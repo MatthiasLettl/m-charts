@@ -10,7 +10,6 @@ export function ThemeModeSwitch() {
   return (
     <Button
       aria-label={`Switch to ${nextMode} mode`}
-      aria-pressed={themeMode === 'dark'}
       className="theme-mode-switch"
       data-testid="theme-mode-switch"
       onClick={() => setThemeMode(nextMode)}

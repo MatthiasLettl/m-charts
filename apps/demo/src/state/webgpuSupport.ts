@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 export type WebgpuSupport = 'checking' | 'available' | 'unavailable';
 
 interface NavigatorWithGpu {
-  gpu?: { requestAdapter: () => Promise<unknown> };
+  gpu?: { requestAdapter: (options?: { powerPreference?: string }) => Promise<unknown> };
 }
 
 let adapterCheck: Promise<boolean> | null = null;
@@ -16,7 +16,10 @@ function getNavigatorGpu(): NavigatorWithGpu['gpu'] {
 function checkAdapter(): Promise<boolean> {
   adapterCheck ??= (async () => {
     try {
-      return (await getNavigatorGpu()?.requestAdapter()) != null;
+      // Same adapter request as the WebGPU routes (plot-engine-webgpu context).
+      return (
+        (await getNavigatorGpu()?.requestAdapter({ powerPreference: 'high-performance' })) != null
+      );
     } catch {
       return false;
     }

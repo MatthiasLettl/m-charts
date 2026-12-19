@@ -8,7 +8,17 @@
 
 @import "tailwindcss/theme.css" layer(theme);
 @import "./styles.css" layer(legacy);
-@import "tailwindcss/utilities.css" layer(utilities);
+/*
+ * Only the Tailwind-styled files are scanned, so ordinary words in the legacy
+ * route code ("table", "fixed", ...) never become utilities that would
+ * override styles.css.
+ */
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./components/ui";
+@source "./lib";
+@source "./routes/OverviewPage.tsx";
+@source "./routes/DemoRouteChrome.tsx";
+@source "./theme";
 
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 

@@ -1,9 +1,9 @@
 import { ArrowRight, ChartColumnStacked, ChartScatter, ChartSpline, Sparkles } from 'lucide-react';
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
-import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group.tsx';
+import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
 import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useWebgpuSupport, type WebgpuSupport } from '../state/webgpuSupport.ts';
@@ -35,6 +35,13 @@ interface ChartFamily {
 }
 
 const WEBGPU_UNAVAILABLE = 'WebGPU is not available in this browser';
+const WEBGPU_STATUS_LABEL: Readonly<Record<WebgpuSupport, string>> = {
+  available: 'up to 25M',
+  checking: 'checking…',
+  unavailable: 'not available',
+};
+// Keeps each card's explicit renderer choice across in-app navigation.
+const rendererChoices = new Map<string, Renderer>();
 const RENDERER_LABEL: Readonly<Record<Renderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 
 export function OverviewPage() {
@@ -303,7 +310,7 @@ export function OverviewPage() {
             </p>
             <div className="mt-1 grid w-full max-w-80 gap-2.5 sm:flex sm:w-auto sm:max-w-none">
               <Button asChild size="lg">
-                <Link to={webgpuSupport === 'unavailable' ? mScatterTarget : mScatterWebgpuTarget}>
+                <Link to={webgpuSupport === 'available' ? mScatterWebgpuTarget : mScatterTarget}>
                   Explore a million points
                   <ArrowRight aria-hidden="true" />
                 </Link>
@@ -357,10 +364,14 @@ function ChartCard({
   family: ChartFamily;
   webgpuSupport: WebgpuSupport;
 }) {
-  const [choice, setChoice] = useState<Renderer | null>(null);
-  // WebGPU leads whenever the browser can run it; WebGL2 is always reachable.
+  const [choice, setChoice] = useState<Renderer | null>(
+    () => rendererChoices.get(family.id) ?? null,
+  );
+  const webgpuStatusId = useId();
+  // WebGPU leads once the browser confirms an adapter; until then (and when it
+  // is unavailable) WebGL2 is selected. WebGL2 is always reachable.
   const renderer: Renderer =
-    webgpuSupport === 'unavailable' ? 'webgl2' : (choice ?? 'webgpu');
+    webgpuSupport === 'available' ? (choice ?? 'webgpu') : 'webgl2';
   const option = family.renderers[renderer];
   const titleId = `chart-card-${family.id}`;
 
@@ -404,28 +415,30 @@ function ChartCard({
           </div>
         </div>
 
-        <ToggleGroup
+        <SegmentedControl
           aria-label={`${family.title} renderer`}
           onValueChange={(value) => {
-            if (value === 'webgpu' || value === 'webgl2') setChoice(value);
+            if (value !== 'webgpu' && value !== 'webgl2') return;
+            rendererChoices.set(family.id, value);
+            setChoice(value);
           }}
-          type="single"
           value={renderer}
         >
-          <ToggleGroupItem
+          <SegmentedControlItem
+            aria-describedby={webgpuStatusId}
             aria-label="WebGPU"
-            disabled={webgpuSupport === 'unavailable'}
+            disabled={webgpuSupport !== 'available'}
             title={webgpuSupport === 'unavailable' ? WEBGPU_UNAVAILABLE : undefined}
             value="webgpu"
           >
             <span className="text-[0.8125rem] font-semibold">WebGPU</span>
-            <span>{webgpuSupport === 'unavailable' ? 'not available' : 'up to 25M'}</span>
-          </ToggleGroupItem>
-          <ToggleGroupItem aria-label="WebGL2" value="webgl2">
+            <span id={webgpuStatusId}>{WEBGPU_STATUS_LABEL[webgpuSupport]}</span>
+          </SegmentedControlItem>
+          <SegmentedControlItem aria-label="WebGL2" value="webgl2">
             <span className="text-[0.8125rem] font-semibold">WebGL2</span>
             <span>ready instantly</span>
-          </ToggleGroupItem>
-        </ToggleGroup>
+          </SegmentedControlItem>
+        </SegmentedControl>
 
         <p className="m-0 min-h-[2.5em] text-xs leading-snug text-muted-foreground">
           {option.note}
@@ -435,19 +448,25 @@ function ChartCard({
         {option.variants.length > 0 ? (
           <div
             aria-label={`${family.title} ${RENDERER_LABEL[renderer]} variants`}
-            className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs"
+            className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-1.5 text-xs"
             role="group"
           >
-            <span className="mr-1 font-medium text-muted-foreground">Variants</span>
-            {option.variants.map((variant) => (
-              <Link
-                className="rounded-sm px-1.5 py-0.5 font-medium text-foreground/80 underline decoration-border underline-offset-4 transition-colors hover:bg-accent hover:text-foreground hover:decoration-foreground/40"
-                key={variant.label}
-                to={variant.to}
-              >
-                {variant.label}
-              </Link>
-            ))}
+            <span className="font-medium text-muted-foreground">Variants</span>
+            <span className="flex flex-wrap gap-x-1 gap-y-0.5">
+              {option.variants.map((variant) => (
+                <Link
+                  className="rounded-sm px-1.5 py-0.5 font-medium text-foreground/80 underline decoration-border underline-offset-4 transition-colors outline-hidden hover:bg-accent hover:text-foreground hover:decoration-foreground/40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground"
+                  key={variant.label}
+                  to={variant.to}
+                >
+                  {variant.label}
+                  <span className="sr-only">
+                    {' '}
+                    ({family.title}, {RENDERER_LABEL[renderer]})
+                  </span>
+                </Link>
+              ))}
+            </span>
           </div>
         ) : null}
 
@@ -564,13 +583,19 @@ function ScatterPreview({ dense = false }: { dense?: boolean }) {
   return (
     <PreviewFrame>
       {points.map((point, index) => (
-        <circle
-          cx={point.x}
-          cy={point.y}
-          fill={point.color}
+        // Zero-length round-capped lines with a non-scaling stroke stay round
+        // even though the preview stretches to its card (preserveAspectRatio="none").
+        <line
           key={index}
           opacity={dense ? 0.62 : 0.78}
-          r={point.r}
+          stroke={point.color}
+          strokeLinecap="round"
+          strokeWidth={point.r * 2.2}
+          vectorEffect="non-scaling-stroke"
+          x1={point.x}
+          x2={point.x}
+          y1={point.y}
+          y2={point.y}
         />
       ))}
     </PreviewFrame>

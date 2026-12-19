@@ -106,17 +106,31 @@ test.beforeAll(() => {
   }
 });
 
-async function stubWebgpuSupport(page: Page, available: boolean) {
-  await page.addInitScript((isAvailable) => {
-    Object.defineProperty(Navigator.prototype, 'gpu', {
-      configurable: true,
-      get: () => (isAvailable ? { requestAdapter: async () => ({}) } : undefined),
-    });
-  }, available);
+type WebgpuStub = 'adapter' | 'missing' | 'null-adapter' | 'reject';
+
+async function stubWebgpuSupport(page: Page, stub: WebgpuStub, delayMs = 0) {
+  await page.addInitScript(
+    ({ delay, kind }) => {
+      const gpu =
+        kind === 'missing'
+          ? undefined
+          : {
+              requestAdapter: () =>
+                new Promise((resolve, reject) => {
+                  setTimeout(() => {
+                    if (kind === 'reject') reject(new Error('stubbed adapter failure'));
+                    else resolve(kind === 'adapter' ? {} : null);
+                  }, delay);
+                }),
+            };
+      Object.defineProperty(Navigator.prototype, 'gpu', { configurable: true, get: () => gpu });
+    },
+    { delay: delayMs, kind: stub },
+  );
 }
 
 test('overview links only custom plot routes and preserves theme', async ({ page }) => {
-  await stubWebgpuSupport(page, true);
+  await stubWebgpuSupport(page, 'adapter');
   await page.goto('/?theme=dark&mode=hover&axis=x');
 
   await expect(
@@ -201,7 +215,15 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     variants('histogram', 'Histogram', 'WebGL2').getByRole('link', { name: 'Multiple tables' }),
   ).toHaveAttribute('href', '/m-histogram?tables=multi&theme=dark');
 
-  await card('scatter').getByRole('radio', { name: 'WebGL2' }).click();
+  // Arrow keys move focus and selection together.
+  await card('scatter').getByRole('radio', { name: 'WebGPU' }).focus();
+  // Radix moves focus on the next tick and selects while the key is held, as a
+  // real key press does; Playwright's press() releases too fast for that.
+  await page.keyboard.down('ArrowRight');
+  await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeFocused();
+  await page.keyboard.up('ArrowRight');
+  await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeChecked();
+  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgl2');
   await card('scatter').getByRole('link', { name: 'Open scatter (WebGL2)' }).click();
   await expect(page).toHaveURL(/\/m-scatter\?mode=hover&axis=x&theme=dark$/);
 
@@ -214,7 +236,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
 });
 
 test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }) => {
-  await stubWebgpuSupport(page, false);
+  await stubWebgpuSupport(page, 'missing');
   await page.goto('/?theme=dark');
 
   await expect(page.getByText('WebGPU is not available in this browser')).toBeVisible();
@@ -239,6 +261,42 @@ test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }
     .getByRole('link', { name: 'Multiple tables' })
     .click();
   await expect(page).toHaveURL('/m-scatter?tables=multi&theme=dark');
+});
+
+for (const stub of ['null-adapter', 'reject'] as const) {
+  test(`overview keeps WebGL2 while the WebGPU check is pending (${stub})`, async ({ page }) => {
+    await stubWebgpuSupport(page, stub, 600);
+    await page.goto('/?theme=dark');
+    const card = page.locator('.prototype-card[data-chart="scatter"]');
+    const webgpu = card.getByRole('radio', { name: 'WebGPU' });
+
+    await expect(card).toHaveAttribute('data-renderer', 'webgl2');
+    await expect(webgpu).toBeDisabled();
+    await expect(card).toContainText('checking');
+    await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
+      'href',
+      '/m-scatter?theme=dark',
+    );
+
+    await expect(card).toContainText('not available');
+    await expect(webgpu).toBeDisabled();
+    await expect(card).toHaveAttribute('data-renderer', 'webgl2');
+  });
+}
+
+test('overview selects WebGPU once a delayed adapter check succeeds', async ({ page }) => {
+  await stubWebgpuSupport(page, 'adapter', 600);
+  await page.goto('/?theme=dark');
+  const card = page.locator('.prototype-card[data-chart="scatter"]');
+
+  await expect(card.getByRole('radio', { name: 'WebGPU' })).toBeDisabled();
+  await expect(card).toHaveAttribute('data-renderer', 'webgl2');
+  await expect(card.getByRole('radio', { name: 'WebGPU' })).toBeChecked();
+  await expect(card).toHaveAttribute('data-renderer', 'webgpu');
+  await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
+    'href',
+    '/m-scatter-webgpu?points=1000000&theme=dark',
+  );
 });
 
 test('m-histogram WebGPU route preserves the histogram surface and reports availability', async ({
