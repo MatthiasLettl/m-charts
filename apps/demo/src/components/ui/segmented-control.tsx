@@ -26,7 +26,7 @@ export function SegmentedControlItem({
   return (
     <RadioGroupPrimitive.Item
       className={cn(
-        'inline-flex min-h-0 min-w-0 flex-col items-center justify-center gap-0 rounded-md border border-transparent bg-transparent px-2 py-1.5 text-xs leading-tight text-muted-foreground shadow-none transition-[color,background-color,box-shadow] outline-hidden hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:text-muted-foreground data-[state=checked]:bg-card data-[state=checked]:text-foreground data-[state=checked]:shadow-xs dark:data-[state=checked]:bg-input',
+        'inline-flex min-h-0 min-w-0 flex-col items-center justify-center gap-0 rounded-md border border-transparent bg-transparent px-2 py-1.5 text-xs leading-tight text-foreground/70 shadow-none transition-[color,background-color,box-shadow] outline-hidden hover:text-foreground focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-foreground disabled:cursor-not-allowed disabled:text-muted-foreground disabled:opacity-100 disabled:hover:text-muted-foreground data-[state=checked]:border-border-strong data-[state=checked]:bg-card data-[state=checked]:text-foreground data-[state=checked]:shadow-xs dark:data-[state=checked]:bg-input',
         className,
       )}
       data-slot="segmented-control-item"

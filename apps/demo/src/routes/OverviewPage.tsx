@@ -334,7 +334,7 @@ export function OverviewPage() {
             <p className="m-0 text-sm text-muted-foreground">
               {webgpuSupport === 'unavailable'
                 ? `${WEBGPU_UNAVAILABLE}, so the cards open the WebGL2 versions.`
-                : 'Every chart runs on WebGPU and WebGL2 with the same interactions.'}
+                : 'Every chart runs on WebGPU and WebGL2. Pick a renderer per card.'}
             </p>
           </div>
           <div className="grid gap-4 lg:grid-cols-3">
@@ -368,6 +368,10 @@ function ChartCard({
     () => rendererChoices.get(family.id) ?? null,
   );
   const webgpuStatusId = useId();
+  const choose = (value: Renderer) => {
+    rendererChoices.set(family.id, value);
+    setChoice(value);
+  };
   // WebGPU leads once the browser confirms an adapter; until then (and when it
   // is unavailable) WebGL2 is selected. WebGL2 is always reachable.
   const renderer: Renderer =
@@ -418,9 +422,7 @@ function ChartCard({
         <SegmentedControl
           aria-label={`${family.title} renderer`}
           onValueChange={(value) => {
-            if (value !== 'webgpu' && value !== 'webgl2') return;
-            rendererChoices.set(family.id, value);
-            setChoice(value);
+            if (value === 'webgpu' || value === 'webgl2') choose(value);
           }}
           value={renderer}
         >
@@ -434,7 +436,13 @@ function ChartCard({
             <span className="text-[0.8125rem] font-semibold">WebGPU</span>
             <span id={webgpuStatusId}>{WEBGPU_STATUS_LABEL[webgpuSupport]}</span>
           </SegmentedControlItem>
-          <SegmentedControlItem aria-label="WebGL2" value="webgl2">
+          <SegmentedControlItem
+            aria-label="WebGL2"
+            // While the WebGPU check runs WebGL2 is already selected, so a
+            // click fires no value change; record it as an explicit choice.
+            onClick={() => choose('webgl2')}
+            value="webgl2"
+          >
             <span className="text-[0.8125rem] font-semibold">WebGL2</span>
             <span>ready instantly</span>
           </SegmentedControlItem>
@@ -455,7 +463,7 @@ function ChartCard({
             <span className="flex flex-wrap gap-x-1 gap-y-0.5">
               {option.variants.map((variant) => (
                 <Link
-                  className="rounded-sm px-1.5 py-0.5 font-medium text-foreground/80 underline decoration-border underline-offset-4 transition-colors outline-hidden hover:bg-accent hover:text-foreground hover:decoration-foreground/40 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-foreground"
+                  className="rounded-sm px-1.5 py-0.5 font-medium text-foreground/80 underline decoration-foreground/30 underline-offset-4 transition-colors outline-hidden hover:bg-accent hover:text-foreground hover:decoration-foreground/40 focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-1 focus-visible:outline-foreground"
                   key={variant.label}
                   to={variant.to}
                 >
@@ -470,7 +478,7 @@ function ChartCard({
           </div>
         ) : null}
 
-        <Button asChild className="mt-auto w-full" size="sm">
+        <Button asChild className="mt-auto w-full" size="sm" variant="outline">
           <Link to={option.open}>
             Open {family.title.toLowerCase()}
             <span className="sr-only"> ({RENDERER_LABEL[renderer]})</span>

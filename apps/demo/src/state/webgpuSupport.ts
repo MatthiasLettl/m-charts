@@ -7,6 +7,8 @@ interface NavigatorWithGpu {
 }
 
 let adapterCheck: Promise<boolean> | null = null;
+// Settled answer, so remounts (e.g. back navigation) skip the checking state.
+let settledSupport: Exclude<WebgpuSupport, 'checking'> | null = null;
 
 function getNavigatorGpu(): NavigatorWithGpu['gpu'] {
   if (typeof navigator === 'undefined') return undefined;
@@ -34,13 +36,14 @@ function checkAdapter(): Promise<boolean> {
  */
 export function useWebgpuSupport(): WebgpuSupport {
   const [support, setSupport] = useState<WebgpuSupport>(() =>
-    getNavigatorGpu() === undefined ? 'unavailable' : 'checking',
+    settledSupport ?? (getNavigatorGpu() === undefined ? 'unavailable' : 'checking'),
   );
   useEffect(() => {
     if (support !== 'checking') return;
     let active = true;
     void checkAdapter().then((available) => {
-      if (active) setSupport(available ? 'available' : 'unavailable');
+      settledSupport = available ? 'available' : 'unavailable';
+      if (active) setSupport(settledSupport);
     });
     return () => {
       active = false;
