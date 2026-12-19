@@ -3119,7 +3119,7 @@ export function MScatterPlotRoute({
                   ) : (
                     <div
                       aria-label="WebGPU dataset size"
-                      className="segmented-control"
+                      className="segmented-control dataset-size-control"
                       data-testid="scatter-webgpu-dataset-size"
                     >
                       {SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((pointCount) => (

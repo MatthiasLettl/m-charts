@@ -1913,7 +1913,7 @@ export function MHistogramPlotRoute({
                   {webgpuStreamingKind !== 'function' ? (
                   <div
                     aria-label="WebGPU histogram dataset size"
-                    className="segmented-control"
+                    className="segmented-control dataset-size-control"
                     data-testid="histogram-webgpu-point-count"
                   >
                     {HISTOGRAM_WEBGPU_POINT_COUNTS.map((count) => (

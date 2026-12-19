@@ -1497,7 +1497,7 @@ export function MParallelPlotRoute({
                   {webgpuStreamingKind !== 'function' ? (
                   <div
                     aria-label="WebGPU parallel dataset size"
-                    className="segmented-control"
+                    className="segmented-control dataset-size-control"
                     data-testid="parallel-webgpu-point-count"
                   >
                     {PARALLEL_WEBGPU_POINT_COUNTS.map((count) => (

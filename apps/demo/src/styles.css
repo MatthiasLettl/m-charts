@@ -3281,7 +3281,8 @@ button.dataset-setup-generate:where(:hover) {
   font-size: 0.625rem;
 }
 
-.segmented-control.axis-control {
+.segmented-control.axis-control,
+.segmented-control.dataset-size-control {
   display: grid;
   grid-auto-columns: minmax(0, 1fr);
   grid-auto-flow: column;
