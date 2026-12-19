@@ -17,8 +17,9 @@ should remain unchanged.
   card has a generated preview and a WebGPU/WebGL2 renderer switch with the
   existing route links. WebGPU is preselected once the browser confirms an
   adapter; while the check runs, or when it fails, WebGL2 stays selected and
-  WebGPU is shown as checking or unavailable. Arrow keys switch the renderer,
-  and the hero shortcut follows the scatter card's choice.
+  WebGPU is shown as checking or unavailable. Arrow keys switch the renderer.
+  The hero shortcut opens the instant WebGL2 scatter unless WebGPU is chosen
+  on the scatter card.
 - Give every chart route a compact top bar with the route title, renderer badge,
   data variant, Overview and GitHub links, and the theme switch. The inspector
   leads with dataset, viewport, and interaction help. The client data pipeline

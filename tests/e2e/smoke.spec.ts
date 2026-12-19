@@ -174,10 +174,9 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     await expect(card(chart).getByRole('radio', { name: 'WebGPU' })).toBeEnabled();
     await expect(card(chart).getByRole('radio', { name: 'WebGPU' })).toBeChecked();
   }
-  await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
-    'href',
-    '/m-scatter-webgpu?points=1000000&theme=dark',
-  );
+  // The hero shortcut opens a chart right away (WebGL2) until WebGPU is chosen.
+  const heroLink = page.getByRole('link', { name: 'Explore a million points' });
+  await expect(heroLink).toHaveAttribute('href', '/m-scatter?mode=hover&axis=x&theme=dark');
 
   const expectedWebgpuLinks: ReadonlyArray<
     readonly [string, string, string, ReadonlyArray<readonly [string, string]>]
@@ -235,6 +234,9 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     variants('histogram', 'Histogram', 'WebGL2').getByRole('link', { name: 'Multiple tables' }),
   ).toHaveAttribute('href', '/m-histogram?tables=multi&theme=dark');
 
+  await card('scatter').getByRole('radio', { name: 'WebGPU' }).click();
+  await expect(heroLink).toHaveAttribute('href', '/m-scatter-webgpu?points=1000000&theme=dark');
+
   // Arrow keys move focus and selection together.
   await card('scatter').getByRole('radio', { name: 'WebGPU' }).focus();
   // Radix moves focus on the next tick and selects while the key is held, as a
@@ -243,11 +245,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeFocused();
   await page.keyboard.up('ArrowRight');
   await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeChecked();
-  // The hero shortcut follows the scatter card's renderer choice.
-  await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
-    'href',
-    '/m-scatter?mode=hover&axis=x&theme=dark',
-  );
+  await expect(heroLink).toHaveAttribute('href', '/m-scatter?mode=hover&axis=x&theme=dark');
   const focusOutline = await card('scatter')
     .getByRole('radio', { name: 'WebGL2' })
     .evaluate((element) => {
@@ -356,7 +354,7 @@ test('overview selects WebGPU once a delayed adapter check succeeds', async ({ p
   await expect(card('histogram').getByRole('radio', { name: 'WebGPU' })).toBeEnabled();
   await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
     'href',
-    '/m-scatter-webgpu?points=1000000&theme=dark',
+    '/m-scatter?theme=dark',
   );
 });
 
@@ -1635,6 +1633,19 @@ test('m-parallel routes render one table multi table and package fixture', async
   await page.goto('/m-parallel-fixture?theme=dark');
   await expect(page.getByTestId('parallel-fast-chart-layout')).toBeVisible();
   await expect(page.getByTestId('parallel-fast-fixture-axis-overlay')).toBeVisible();
+});
+
+test('package fixtures fill the viewport without the demo top bar', async ({ page }) => {
+  for (const path of ['/m-scatter-fixture', '/m-parallel-fixture', '/m-histogram-fixture']) {
+    await page.goto(`${path}?theme=dark`);
+    const shell = page.locator('main.prototype-shell');
+    await expect(shell.locator('.app-topbar')).toHaveCount(0);
+    const viewportHeight = page.viewportSize()?.height ?? 0;
+    const contentHeight = await shell.evaluate(
+      (element) => element.firstElementChild?.getBoundingClientRect().height ?? 0,
+    );
+    expect(contentHeight, path).toBeGreaterThan(viewportHeight * 0.8);
+  }
 });
 
 test('m-parallel WebGPU matches shared dataset controls and reload behavior', async ({

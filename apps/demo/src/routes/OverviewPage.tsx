@@ -319,7 +319,9 @@ export function OverviewPage() {
               <Button asChild size="lg">
                 <Link
                   to={
-                    webgpuSupport === 'available' && choices.scatter !== 'webgl2'
+                    // The shortcut lands on a chart right away: WebGPU first needs a
+                    // one-time dataset generation, so it is used only when chosen.
+                    webgpuSupport === 'available' && choices.scatter === 'webgpu'
                       ? mScatterWebgpuTarget
                       : mScatterTarget
                   }
@@ -447,6 +449,9 @@ function ChartCard({
             aria-describedby={webgpuStatusId}
             aria-label="WebGPU"
             disabled={webgpuSupport !== 'available'}
+            // Clicking the preselected WebGPU fires no value change; record it
+            // as an explicit choice (the hero shortcut follows explicit choices).
+            onClick={() => choose('webgpu')}
             title={webgpuSupport === 'unavailable' ? WEBGPU_UNAVAILABLE : undefined}
             value="webgpu"
           >
@@ -473,7 +478,7 @@ function ChartCard({
         {option.variants.length > 0 ? (
           <div
             aria-label={`${family.title} ${RENDERER_LABEL[renderer]} variants`}
-            className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-1.5 text-xs"
+            className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-1.5 text-xs lg:min-h-[2.75rem]"
             role="group"
           >
             <span className="font-medium text-muted-foreground">Variants</span>

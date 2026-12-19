@@ -259,8 +259,13 @@ kbd {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
-  grid-template-rows: auto minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   background: var(--background);
+}
+
+/* Chart routes add the top bar row; package fixtures keep one full-height row. */
+.prototype-shell:has(> .app-topbar) {
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 .workspace-placeholder h2,
