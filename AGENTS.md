@@ -15,6 +15,8 @@
   generated fixtures, environment setup, or app-only code.
 - Demo routes in `apps/demo` may import `m-charts` package APIs and local
   demo-only data/state/theme modules.
+- The demo's Tailwind CSS only scans the files listed with `@source` in
+  `apps/demo/src/index.css`; add new Tailwind-styled files there.
 - Preserve public API compatibility. Prefer compatibility exports over
   renaming exported types, commands, events, option fields, payload fields,
   binding names, adapter names, or constants.

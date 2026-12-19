@@ -3,7 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>m-charts Demo</title>
+    <title>m-charts — WebGL2 &amp; WebGPU charts</title>
+    <meta name="description" content="Interactive demo of m-charts: WebGL2 and WebGPU scatter plots, histograms, and parallel coordinates for millions of records." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <script>
+      // Apply ?theme= before first paint; ThemeModeProvider keeps it in sync.
+      (function () {
+        var mode = new URLSearchParams(window.location.search).get('theme');
+        if (mode !== 'dark') mode = 'light';
+        document.documentElement.dataset.theme = mode;
+        document.documentElement.style.colorScheme = mode;
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

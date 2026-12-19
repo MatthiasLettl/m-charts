@@ -1,3 +1,4 @@
+import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from '../components/ClientPipelinePanel';
@@ -6,6 +7,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -94,7 +96,11 @@ import {
 } from '../state/webgpuAggregationBackend.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { getFastScatterTheme } from '../theme/plotTheme.ts';
-import { DemoSidebarHeader, InteractionCheatSheet } from './DemoRouteChrome.tsx';
+import {
+  DemoTopBar,
+  InteractionCheatSheet,
+} from './DemoRouteChrome.tsx';
+import { describePendingDataset, describeRouteVariant } from '../state/demoRouteMeta.ts';
 import {
   adaptMixedTablesForFastScatter,
   adaptScatterDatasetForFastScatter,
@@ -189,6 +195,7 @@ import {
   type ScatterWebgpuPlotOptions,
 } from 'm-charts/m-scatter-webgpu';
 import { FastScatterOverlay } from 'm-charts/m-scatter';
+import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
 
 declare global {
   interface Window {
@@ -267,6 +274,8 @@ type DatasetLoadState =
   | { status: 'missing'; message?: string; pointCount: number }
   | {
       status: 'generating';
+      /** Started by an overview `?generate=auto` link, not the Generate button. */
+      automatic?: boolean;
       completedPages: number;
       pageCount: number;
       pointCount: number;
@@ -719,13 +728,15 @@ export function MScatterPlotRoute({
     };
   }, []);
 
-  const generateWebgpuDataset = useCallback(async () => {
+  const generateWebgpuDataset = useCallback(async (options: { automatic?: boolean } = {}) => {
     if (webgpuPointCount === null) return;
     datasetGenerationAbortRef.current?.abort();
     const abortController = new AbortController();
     datasetGenerationAbortRef.current = abortController;
+    const automatic = options.automatic === true;
     setDatasetState({
       status: 'generating',
+      automatic,
       completedPages: 0,
       pageCount: Math.ceil(webgpuPointCount / 250_000),
       pointCount: webgpuPointCount,
@@ -740,6 +751,7 @@ export function MScatterPlotRoute({
           ) {
             setDatasetState({
               status: 'generating',
+              automatic,
               completedPages,
               pageCount,
               pointCount: webgpuPointCount,
@@ -749,11 +761,13 @@ export function MScatterPlotRoute({
         pointCount: webgpuPointCount,
         signal: abortController.signal,
       });
+      // The dataset is stored even when Cancel landed after the last write, so
+      // leave the progress screen for the loading state either way.
       if (
         componentActiveRef.current &&
-        datasetGenerationAbortRef.current === abortController &&
-        !abortController.signal.aborted
+        datasetGenerationAbortRef.current === abortController
       ) {
+        setDatasetState({ status: 'loading' });
         setDatasetRefreshVersion((version) => version + 1);
       }
     } catch (error) {
@@ -781,9 +795,24 @@ export function MScatterPlotRoute({
     }
   }, [webgpuPointCount]);
 
+  const generateWebgpuDatasetAutomatically = useCallback(
+    (options: { automatic: true }) => void generateWebgpuDataset(options),
+    [generateWebgpuDataset],
+  );
+  const autoGeneratePending = useWebgpuAutoGenerate({
+    datasetStatus: datasetState.status,
+    enabled: rendererBackend === 'webgpu',
+    generate: generateWebgpuDatasetAutomatically,
+    pointCount: webgpuPointCount,
+    searchParams,
+    setSearchParams,
+  });
+
   const deleteWebgpuDataset = useCallback(async () => {
     if (webgpuPointCount === null) return;
     datasetGenerationAbortRef.current?.abort();
+    // A run that settles after this delete must not change the screen.
+    datasetGenerationAbortRef.current = null;
     try {
       await deleteStoredScatterWebgpuDataset(webgpuPointCount);
       setDatasetState({ status: 'missing', pointCount: webgpuPointCount });
@@ -2545,6 +2574,15 @@ export function MScatterPlotRoute({
 
   return (
     <main className="prototype-shell scatter-fast-prototype-shell">
+      <DemoTopBar
+        overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
+        renderer={rendererBackend === 'webgpu' ? 'webgpu' : 'webgl2'}
+        title="m-scatter"
+        variant={describeRouteVariant({
+          streamKind: rendererBackend === 'webgpu' ? webgpuStreamKind : null,
+          tableMode,
+        })}
+      />
       <section
         className="workspace"
         aria-label="m-scatter workspace"
@@ -2568,6 +2606,7 @@ export function MScatterPlotRoute({
             ) : rendererBackend === 'webgpu' &&
                 (datasetState.status === 'missing' || datasetState.status === 'generating') ? (
               <WebgpuDatasetSetup
+                automaticPending={autoGeneratePending}
                 datasetState={datasetState}
                 onCancel={() => datasetGenerationAbortRef.current?.abort()}
                 onGenerate={() => void generateWebgpuDataset()}
@@ -3062,12 +3101,6 @@ export function MScatterPlotRoute({
             data-viewport-x-min={formatDiagnosticNumber(urlState?.viewport.x.min)}
             data-testid="scatter-fast-route-diagnostics"
           >
-            <DemoSidebarHeader
-              links={[
-                { icon: 'overview', label: 'Overview', to: createThemeAwareTo('/', searchParams, themeMode) },
-              ]}
-              title={rendererBackend === 'webgpu' ? 'm-scatter WebGPU' : 'm-scatter'}
-            />
             <section className="control-section">
               <h2>Dataset</h2>
               {rendererBackend === 'webgpu' ? (
@@ -3111,7 +3144,7 @@ export function MScatterPlotRoute({
                   ) : (
                     <div
                       aria-label="WebGPU dataset size"
-                      className="segmented-control"
+                      className="segmented-control dataset-size-control"
                       data-testid="scatter-webgpu-dataset-size"
                     >
                       {SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((pointCount) => (
@@ -3206,7 +3239,7 @@ export function MScatterPlotRoute({
                       ? formatCount(
                           streamProgress?.loadedCount ?? plottedDataset?.columns.x.length ?? 0,
                         )
-                      : 'loading'}
+                      : describePendingDataset(datasetState.status)}
                   </dd>
                 </div>
                 <div>
@@ -3261,7 +3294,7 @@ export function MScatterPlotRoute({
                     ))}
                   </div>
                 </div>
-                {rendererBackend === 'webgpu' ? (
+                {rendererBackend === 'webgpu' && visualizationMode !== 'points' ? (
                   <div className="scatter-fast-display-mode-control">
                     <span id="scatter-fast-aggregation-backend-label">
                       Aggregation backend
@@ -3300,22 +3333,20 @@ export function MScatterPlotRoute({
                       role="status"
                     >
                       <span aria-hidden="true" />
-                      {visualizationMode === 'points'
-                        ? 'Inactive in Scatter mode'
-                        : activeWebgpuAggregationBackend === null
-                          ? 'Starting aggregation…'
-                          : activeWebgpuAggregationBackend === 'rust-wasm'
-                            ? 'Running now: Rust/WASM'
-                            : activeWebgpuAggregationBackend === 'typescript' &&
-                                webgpuAggregationBackend !== 'typescript'
-                              ? 'Running now: TypeScript fallback'
-                              : activeWebgpuAggregationBackend === 'typescript'
-                                ? 'Running now: TypeScript'
-                                : 'Running now: external aggregation'}
+                      {activeWebgpuAggregationBackend === null
+                        ? 'Starting aggregation…'
+                        : activeWebgpuAggregationBackend === 'rust-wasm'
+                          ? 'Running now: Rust/WASM'
+                          : activeWebgpuAggregationBackend === 'typescript' &&
+                              webgpuAggregationBackend !== 'typescript'
+                            ? 'Running now: TypeScript fallback'
+                            : activeWebgpuAggregationBackend === 'typescript'
+                              ? 'Running now: TypeScript'
+                              : 'Running now: external aggregation'}
                     </div>
-                    <small>
-                      Bubble and heat-map aggregation only. Auto and Rust/WASM prefer
-                      WebAssembly with an exact TypeScript fallback.
+                    <small className="compact-note">
+                      Auto and Rust/WASM prefer WebAssembly with an exact
+                      TypeScript fallback.
                     </small>
                   </div>
                 ) : null}
@@ -8115,8 +8146,7 @@ function PlaceholderChartShell({
     >
       <div className="scatter-fast-placeholder-copy">
         <p>
-          Placeholder shell for the custom scatter renderer using the existing
-          scatter dataset and URL state.
+          Preparing the scatter renderer…
         </p>
       </div>
     </div>
@@ -8147,12 +8177,14 @@ function PlotLoadingOverlay({
 }
 
 function WebgpuDatasetSetup({
+  automaticPending,
   datasetState,
   onCancel,
   onGenerate,
   onSelectPointCount,
   pointCount,
 }: {
+  automaticPending: boolean;
   datasetState: Extract<DatasetLoadState, { status: 'generating' | 'missing' }>;
   onCancel: () => void;
   onGenerate: () => void;
@@ -8162,24 +8194,44 @@ function WebgpuDatasetSetup({
   const progress = datasetState.status === 'generating' && datasetState.pageCount > 0
     ? datasetState.completedPages / datasetState.pageCount
     : 0;
+  const automatic = datasetState.status === 'generating'
+    ? datasetState.automatic === true
+    : automaticPending;
+  const headingId = useId();
   return (
     <div
       className="workspace-placeholder scatter-webgpu-dataset-setup"
+      data-automatic={automatic ? 'true' : undefined}
       data-testid="scatter-webgpu-dataset-setup"
     >
-      <h2>Generate the WebGPU demo dataset</h2>
-      <p>
-        The data is generated in this browser and kept in IndexedDB for future visits.
-        Nothing is uploaded. The selected dataset uses about {formatBytes(pointCount * 8)}
-        {' '}of browser storage. In multiple-table mode, the build-generated 1,000-record
-        secondary table is added after the primary dataset loads.
-      </p>
+      <span aria-hidden="true" className="dataset-setup-icon">
+        <DatabaseZap />
+      </span>
+      {automatic ? (
+        <>
+          <h2 id={headingId}>Preparing {formatCompactPointCount(pointCount)} points</h2>
+          <p>
+            Generated once in this browser and kept for future visits. Nothing is uploaded.
+          </p>
+        </>
+      ) : (
+        <>
+          <h2>Generate the WebGPU demo dataset</h2>
+          <p>
+            The data is generated in this browser and kept in IndexedDB for future visits.
+            Nothing is uploaded. The selected dataset uses about {formatBytes(pointCount * 8)}
+            {' '}of browser storage. In multiple-table mode, the build-generated 1,000-record
+            secondary table is added after the primary dataset loads.
+          </p>
+        </>
+      )}
       {datasetState.status === 'missing' && datasetState.message !== undefined ? (
         <p role="alert">{datasetState.message}</p>
       ) : null}
       <div
         aria-label="WebGPU dataset size"
         className="segmented-control"
+        hidden={automatic}
         role="group"
       >
         {SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((candidate) => (
@@ -8194,18 +8246,27 @@ function WebgpuDatasetSetup({
           </button>
         ))}
       </div>
-      {datasetState.status === 'generating' ? (
+      {datasetState.status === 'generating' || automatic ? (
         <div aria-live="polite" className="scatter-webgpu-generation-progress" role="status">
-          <progress max={1} value={progress} />
+          <progress
+            aria-label={automatic ? undefined : 'Dataset generation progress'}
+            aria-labelledby={automatic ? headingId : undefined}
+            max={1}
+            value={progress}
+          />
           <span>
-            Generated {datasetState.completedPages} of {datasetState.pageCount} pages
+            {formatCompactPointCount(Math.round(progress * pointCount))} of{' '}
+            {formatCompactPointCount(pointCount)} points
           </span>
-          <button className="secondary-link" onClick={onCancel} type="button">
-            Cancel
-          </button>
+          {datasetState.status === 'generating' ? (
+            <button className="secondary-link" onClick={onCancel} type="button">
+              Cancel
+            </button>
+          ) : null}
         </div>
       ) : (
         <button
+          className="dataset-setup-generate"
           data-testid="scatter-webgpu-generate-dataset"
           onClick={onGenerate}
           type="button"
@@ -8218,9 +8279,9 @@ function WebgpuDatasetSetup({
 }
 
 function formatCompactPointCount(pointCount: number): string {
-  return pointCount >= 1_000_000
-    ? `${pointCount / 1_000_000}M`
-    : pointCount.toLocaleString();
+  if (pointCount >= 999_500) return `${Number((pointCount / 1_000_000).toFixed(2))}M`;
+  if (pointCount >= 1_000) return `${Math.round(pointCount / 1_000)}K`;
+  return String(pointCount);
 }
 
 function MScatterEngineOverlayLayer({

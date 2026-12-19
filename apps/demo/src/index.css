@@ -1,0 +1,59 @@
+/*
+ * Tailwind v4 entry. Layer order: Tailwind theme variables, then the existing
+ * demo stylesheet as `legacy`, then utilities, so utility classes always win
+ * over the chart routes' hand-written CSS. Preflight is intentionally not
+ * imported; styles.css keeps owning element defaults for the chart routes.
+ */
+@layer theme, base, legacy, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "./styles.css" layer(legacy);
+/*
+ * Only the Tailwind-styled files are scanned, so ordinary words in the legacy
+ * route code ("table", "fixed", ...) never become utilities that would
+ * override styles.css.
+ */
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+@source "./components/ui";
+@source "./lib";
+@source "./routes/OverviewPage.tsx";
+@source "./routes/DemoRouteChrome.tsx";
+@source "./theme";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* shadcn/ui token mapping onto the existing CSS variables in styles.css. */
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-brand: var(--brand);
+  --color-plot: var(--plot-bg-muted);
+  --color-plot-grid: var(--plot-grid);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--border);
+  }
+}

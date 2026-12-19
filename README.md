@@ -311,7 +311,7 @@ The WebGPU demo generates its 1M, 10M, or 25M deterministic paged dataset in a
 Web Worker on first use and stores it in IndexedDB for later visits. This is the
 default in development and production; `?webgpuData=http` keeps the generated
 HTTP artifact loader available for diagnostics. The overview's `Streaming`
-actions instead use
+variants (on the WebGPU side of each chart card) instead use
 `?webgpuData=stream-local`, read the same stored pages incrementally, and feed
 them directly to the matching WebGPU streaming constructor. If that size has
 not been stored yet, the identical seeded browser worker supplies the batches
@@ -502,7 +502,11 @@ pnpm dev
 
 The demo routes are:
 
-- `/`: overview
+- `/`: overview with one card per chart; each card switches between the WebGPU
+  and WebGL2 routes and preselects WebGPU when the browser supports it. Its
+  links to the 1M WebGPU scatter and parallel routes add `?generate=auto`,
+  which generates a missing 1M dataset right away (one-shot; removed from the
+  URL once used) instead of showing the Generate step
 - `/m-scatter`, `/m-scatter?tables=multi`, `/m-scatter-fixture`
 - `/m-scatter-webgpu`, `/m-scatter-webgpu?tables=multi`,
   `/m-scatter-webgpu-fixture`, `/m-scatter-webgpu-streaming`
@@ -541,6 +545,11 @@ The demo routes are:
   dataset-size, table-mode, input-mode, and aggregation-backend controls use
   full-document navigation)
 - `?theme=light|dark` works on demo routes
+
+Each chart route shows the plot beside an inspector: dataset and viewport
+controls and a short "How to interact" guide come first. The client data
+pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
+bar links back to the overview, the repository, and the light/dark switch.
 
 Generated demo data lives under `apps/demo/public/data/`, is ignored by git, and
 is not part of the reusable package source.

@@ -4,6 +4,38 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Demo design refresh
+
+- Restyle the demo app with a neutral shadcn/ui-style design system: Geist
+  type, matched light and dark themes, and zinc plot colors. The red-black dark
+  chrome is replaced. The demo now uses Tailwind CSS v4 (without preflight) and
+  shadcn-style Button and segmented-control (Radix radio group) components;
+  the existing route styles sit in a lower cascade layer. The `m-charts`
+  package is unaffected.
+- Rebuild the overview as a compact hero plus a three-card chart gallery
+  (scatter, histogram, parallel coordinates) that is visible on first load. Each
+  card has a generated preview and a WebGPU/WebGL2 renderer switch with the
+  existing route links. WebGPU is preselected once the browser confirms an
+  adapter; while the check runs, or when it fails, WebGL2 stays selected and
+  WebGPU is shown as checking or unavailable. Arrow keys switch the renderer.
+  The hero shortcut follows the scatter card's renderer.
+- Overview links to the 1M WebGPU scatter and parallel routes add
+  `?generate=auto`: a missing 1M dataset is generated right away behind a
+  progress screen, so every overview link lands on a chart. The parameter is
+  removed once used; direct visits and 10M/25M keep the explicit Generate step.
+  Progress reads in points or rows, both routes show their loading state right
+  after generation, and Cancel returns to the setup (or, when the dataset was
+  already stored, to the chart). Where the browser supports Web Locks,
+  generating and deleting one dataset share a lock, so two tabs never generate
+  it twice or delete pages another tab writes.
+- Give every chart route a compact top bar with the route title, renderer badge,
+  data variant, Overview and GitHub links, and the theme switch. The inspector
+  leads with dataset, viewport, and interaction help. The client data pipeline
+  is now a collapsed disclosure; aggregation-backend controls on WebGPU scatter
+  appear only in aggregate modes. WebGPU dataset setup is a focused empty state.
+- No package API or route changes; existing URLs keep working. The only new
+  URL state is the one-shot `?generate=auto` above.
+
 ## Histogram inspection anchors after zoom
 
 - Keep hover and measurement anchors at the center of each bar's visible

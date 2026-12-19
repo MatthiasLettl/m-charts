@@ -14,25 +14,35 @@ export function ClientPipelinePanel({ state, visibleRows, pending, error, onRese
   fieldControl?: ReactNode;
   testId?: string;
 }) {
+  const activeRuleCount = [...state.filters, ...state.transformations, ...state.styles]
+    .filter((rule) => rule.enabled !== false).length;
   return <section className="control-section scatter-client-view-panel chart-client-view-panel" data-testid={testId}>
-    <fieldset disabled={pending} className="client-pipeline-fieldset" aria-busy={pending}>
-      <div className="control-section-heading-row">
-        <div><h2>Client data pipeline</h2><p className="compact-note">Filters, transformations, and styles run locally over resident data.</p></div>
-        <button type="button" data-testid="client-view-reset" onClick={onReset}>Reset all</button>
-      </div>
-      <div className="scatter-client-view-summary" aria-label="Client pipeline summary">
-        <span>{visibleRows.toLocaleString('en-US')} visible</span>
-        <span>{state.filters.length} filters</span><span>{state.transformations.length} transforms</span><span>{state.styles.length} styles</span>
-        <span data-testid="client-view-style-source">{state.sourceStyleMode === 'ignore' ? 'Theme base' : 'Dataset base'}</span>
-      </div>
-      {pending && <p role="status">Applying pipeline…</p>}
-      {error && <p role="alert">{error}</p>}
-      {fieldControl}
-      <details className="control-disclosure" open><summary>Filters</summary><div className="control-disclosure-body">{filters}</div></details>
-      <details className="control-disclosure"><summary>Transformations</summary><div className="control-disclosure-body">{transformations}</div></details>
-      <details className="control-disclosure"><summary>Styles</summary><div className="control-disclosure-body">{styles}</div></details>
-      <details className="control-disclosure"><summary>Pipeline diagnostics and state</summary><div className="control-disclosure-body">{diagnostics}</div></details>
-    </fieldset>
+    <details className="control-disclosure client-pipeline-disclosure">
+      <summary>
+        <h2>Client data pipeline</h2>
+        <span className="client-pipeline-summary-meta">
+          {activeRuleCount === 0 ? 'Filter, transform, restyle' : `${activeRuleCount} active ${activeRuleCount === 1 ? 'rule' : 'rules'}`}
+        </span>
+      </summary>
+      <fieldset disabled={pending} className="client-pipeline-fieldset" aria-busy={pending}>
+        <div className="control-section-heading-row">
+          <p className="compact-note">Filters, transformations, and styles run locally over resident data.</p>
+          <button type="button" data-testid="client-view-reset" onClick={onReset}>Reset all</button>
+        </div>
+        <div className="scatter-client-view-summary" aria-label="Client pipeline summary">
+          <span>{visibleRows.toLocaleString('en-US')} visible</span>
+          <span>{state.filters.length} filters</span><span>{state.transformations.length} transforms</span><span>{state.styles.length} styles</span>
+          <span data-testid="client-view-style-source">{state.sourceStyleMode === 'ignore' ? 'Theme base' : 'Dataset base'}</span>
+        </div>
+        {fieldControl}
+        <details className="control-disclosure" open><summary>Filters</summary><div className="control-disclosure-body">{filters}</div></details>
+        <details className="control-disclosure"><summary>Transformations</summary><div className="control-disclosure-body">{transformations}</div></details>
+        <details className="control-disclosure"><summary>Styles</summary><div className="control-disclosure-body">{styles}</div></details>
+        <details className="control-disclosure"><summary>Pipeline diagnostics and state</summary><div className="control-disclosure-body">{diagnostics}</div></details>
+      </fieldset>
+    </details>
+    {pending && <p role="status">Applying pipeline…</p>}
+    {error && <p role="alert">{error}</p>}
   </section>;
 }
 

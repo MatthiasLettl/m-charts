@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Locator } from '@playwright/test';
 import {
   PARALLEL_ABOVE_VIEWPORT_DISPLAY_VALUE,
   PARALLEL_AXIS_MAX_DISPLAY_VALUE,
@@ -106,7 +106,49 @@ test.beforeAll(() => {
   }
 });
 
+type WebgpuStub = 'adapter' | 'missing' | 'null-adapter' | 'reject';
+
+// Stubs navigator.gpu. With `deferred`, the adapter request stays pending until
+// settleWebgpuCheck() releases it, so the checking state is deterministic.
+async function stubWebgpuSupport(
+  page: Page,
+  stub: WebgpuStub,
+  options: { deferred?: boolean } = {},
+) {
+  await page.addInitScript(
+    ({ deferred, kind }) => {
+      let release = () => {};
+      const gate = deferred
+        ? new Promise<void>((resolve) => {
+            release = resolve;
+          })
+        : Promise.resolve();
+      (window as unknown as { __settleWebgpuCheck?: () => void }).__settleWebgpuCheck = () =>
+        release();
+      const gpu =
+        kind === 'missing'
+          ? undefined
+          : {
+              requestAdapter: () =>
+                gate.then(() => {
+                  if (kind === 'reject') throw new Error('stubbed adapter failure');
+                  return kind === 'adapter' ? {} : null;
+                }),
+            };
+      Object.defineProperty(Navigator.prototype, 'gpu', { configurable: true, get: () => gpu });
+    },
+    { deferred: options.deferred ?? false, kind: stub },
+  );
+}
+
+async function settleWebgpuCheck(page: Page) {
+  await page.evaluate(() =>
+    (window as unknown as { __settleWebgpuCheck?: () => void }).__settleWebgpuCheck?.(),
+  );
+}
+
 test('overview links only custom plot routes and preserves theme', async ({ page }) => {
+  await stubWebgpuSupport(page, 'adapter');
   await page.goto('/?theme=dark&mode=hover&axis=x');
 
   await expect(
@@ -116,101 +158,372 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   ).toBeVisible();
   await expect(page.getByText('MIT license')).toBeVisible();
   await expect(page.getByRole('link', { name: 'MatthiasLettl/m-charts' })).toBeVisible();
-  await expect(page.getByText('m-scatter WebGL2', { exact: true })).toBeVisible();
-  await expect(page.getByText('m-parallel WebGL2', { exact: true })).toBeVisible();
-  await expect(page.getByText('m-histogram WebGL2', { exact: true })).toBeVisible();
   await expect(page.locator('.prototype-card-title')).toHaveText([
-    'm-scatter WebGL2',
-    'm-scatter WebGPU',
-    'm-histogram WebGL2',
-    'm-histogram WebGPU',
-    'm-parallel WebGL2',
-    'm-parallel WebGPU',
+    'Scatter',
+    'Histogram',
+    'Parallel coordinates',
   ]);
-  const parallelWebgpuCard = page
-    .locator('.prototype-card')
-    .filter({ hasText: 'm-parallel WebGPU' });
-  await expect(parallelWebgpuCard).toContainText('WebGL2-compatible interactions');
-  await expect(parallelWebgpuCard).toContainText(
-    'WebGPU computes pairwise density over every record',
-  );
-  await expect(
-    parallelWebgpuCard.getByRole('link', { name: 'One table' }),
-  ).toHaveAttribute(
+
+  const card = (chart: string) => page.locator(`.prototype-card[data-chart="${chart}"]`);
+  const variants = (chart: string, title: string, renderer: string) =>
+    card(chart).getByRole('group', { name: `${title} ${renderer} variants` });
+
+  // WebGPU leads when the browser supports it.
+  for (const chart of ['scatter', 'histogram', 'parallel']) {
+    await expect(card(chart)).toHaveAttribute('data-renderer', 'webgpu');
+    await expect(card(chart).getByRole('radio', { name: 'WebGPU' })).toBeEnabled();
+    await expect(card(chart).getByRole('radio', { name: 'WebGPU' })).toBeChecked();
+  }
+  // The hero shortcut follows the scatter card; overview links to the 1M WebGPU
+  // routes prepare a missing dataset automatically (?generate=auto).
+  const heroLink = page.getByRole('link', { name: 'Explore a million points' });
+  await expect(heroLink).toHaveAttribute(
     'href',
-    '/m-parallel-webgpu?points=1000000&theme=dark',
-  );
-  await expect(
-    parallelWebgpuCard.getByRole('link', { name: 'Multiple tables' }),
-  ).toHaveAttribute(
-    'href',
-    '/m-parallel-webgpu?points=1000000&tables=multi&theme=dark',
-  );
-  const webgpuCard = page.locator('.prototype-card').filter({ hasText: 'm-scatter WebGPU' });
-  await expect(webgpuCard.getByRole('link', { name: 'One table' })).toHaveAttribute(
-    'href',
-    '/m-scatter-webgpu?points=1000000&theme=dark',
-  );
-  await expect(webgpuCard.getByRole('link', { name: 'Multiple tables' })).toHaveAttribute(
-    'href',
-    '/m-scatter-webgpu?points=1000000&tables=multi&theme=dark',
-  );
-  await expect(webgpuCard.getByRole('link', { name: 'Streaming' })).toHaveAttribute(
-    'href',
-    '/m-scatter-webgpu?points=1000000&webgpuData=stream-local&theme=dark',
-  );
-  await expect(webgpuCard.getByRole('link', { name: 'Server stream' })).toHaveAttribute(
-    'href',
-    '/m-scatter-webgpu?webgpuData=stream-function&theme=dark',
-  );
-  const histogramWebgpuCard = page
-    .locator('.prototype-card')
-    .filter({ hasText: 'm-histogram WebGPU' });
-  await expect(histogramWebgpuCard.getByRole('link', { name: 'One table' })).toHaveAttribute(
-    'href',
-    '/m-histogram-webgpu?points=1000000&theme=dark',
-  );
-  await expect(
-    histogramWebgpuCard.getByRole('link', { name: 'Multiple tables' }),
-  ).toHaveAttribute(
-    'href',
-    '/m-histogram-webgpu?points=1000000&tables=multi&theme=dark',
-  );
-  await expect(histogramWebgpuCard.getByRole('link', { name: 'Streaming' })).toHaveAttribute(
-    'href',
-    '/m-histogram-webgpu?points=1000000&webgpuData=stream-local&theme=dark',
-  );
-  await expect(
-    histogramWebgpuCard.getByRole('link', { name: 'Server stream' }),
-  ).toHaveAttribute(
-    'href',
-    '/m-histogram-webgpu?webgpuData=stream-function&theme=dark',
-  );
-  await expect(parallelWebgpuCard.getByRole('link', { name: 'Streaming' })).toHaveAttribute(
-    'href',
-    '/m-parallel-webgpu?points=1000000&webgpuData=stream-local&theme=dark',
-  );
-  await expect(
-    parallelWebgpuCard.getByRole('link', { name: 'Server stream' }),
-  ).toHaveAttribute(
-    'href',
-    '/m-parallel-webgpu?webgpuData=stream-function&theme=dark',
+    '/m-scatter-webgpu?points=1000000&generate=auto&theme=dark',
   );
 
-  await page.getByRole('link', { name: 'One table' }).first().click();
+  const expectedWebgpuLinks: ReadonlyArray<
+    readonly [string, string, string, ReadonlyArray<readonly [string, string]>]
+  > = [
+    [
+      'scatter',
+      'Scatter',
+      '/m-scatter-webgpu?points=1000000&generate=auto&theme=dark',
+      [
+        [
+          'Multiple tables',
+          '/m-scatter-webgpu?points=1000000&tables=multi&generate=auto&theme=dark',
+        ],
+        ['Streaming', '/m-scatter-webgpu?points=1000000&webgpuData=stream-local&theme=dark'],
+        ['Server stream', '/m-scatter-webgpu?webgpuData=stream-function&theme=dark'],
+      ],
+    ],
+    [
+      'histogram',
+      'Histogram',
+      '/m-histogram-webgpu?points=1000000&theme=dark',
+      [
+        ['Multiple tables', '/m-histogram-webgpu?points=1000000&tables=multi&theme=dark'],
+        ['Streaming', '/m-histogram-webgpu?points=1000000&webgpuData=stream-local&theme=dark'],
+        ['Server stream', '/m-histogram-webgpu?webgpuData=stream-function&theme=dark'],
+        ['Pre-aggregated bars', '/m-histogram-webgpu?histMode=bar&theme=dark'],
+      ],
+    ],
+    [
+      'parallel',
+      'Parallel coordinates',
+      '/m-parallel-webgpu?points=1000000&generate=auto&theme=dark',
+      [
+        [
+          'Multiple tables',
+          '/m-parallel-webgpu?points=1000000&tables=multi&generate=auto&theme=dark',
+        ],
+        ['Streaming', '/m-parallel-webgpu?points=1000000&webgpuData=stream-local&theme=dark'],
+        ['Server stream', '/m-parallel-webgpu?webgpuData=stream-function&theme=dark'],
+      ],
+    ],
+  ];
+  for (const [chart, title, openHref, links] of expectedWebgpuLinks) {
+    await expect(
+      card(chart).getByRole('link', { name: `Open ${title.toLowerCase()} (WebGPU)` }),
+    ).toHaveAttribute('href', openHref);
+    const group = variants(chart, title, 'WebGPU');
+    await expect(group.getByRole('link')).toHaveCount(links.length);
+    for (const [name, href] of links) {
+      await expect(
+        group.getByRole('link', { exact: true, name: `${name} (${title}, WebGPU)` }),
+      ).toHaveAttribute('href', href);
+    }
+  }
+
+  // WebGL2 stays one click away and keeps the overview search params.
+  await card('histogram').getByRole('radio', { name: 'WebGL2' }).click();
+  await expect(card('histogram')).toHaveAttribute('data-renderer', 'webgl2');
+  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgpu');
+  await expect(
+    variants('histogram', 'Histogram', 'WebGL2').getByRole('link', { name: 'Multiple tables' }),
+  ).toHaveAttribute('href', '/m-histogram?tables=multi&theme=dark');
+
+  await card('scatter').getByRole('radio', { name: 'WebGPU' }).click();
+  await expect(heroLink).toHaveAttribute(
+    'href',
+    '/m-scatter-webgpu?points=1000000&generate=auto&theme=dark',
+  );
+
+  // Arrow keys move focus and selection together.
+  await card('scatter').getByRole('radio', { name: 'WebGPU' }).focus();
+  // Radix moves focus on the next tick and selects while the key is held, as a
+  // real key press does; Playwright's press() releases too fast for that.
+  await page.keyboard.down('ArrowRight');
+  await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeFocused();
+  await page.keyboard.up('ArrowRight');
+  await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeChecked();
+  await expect(heroLink).toHaveAttribute('href', '/m-scatter?mode=hover&axis=x&theme=dark');
+  const focusOutline = await card('scatter')
+    .getByRole('radio', { name: 'WebGL2' })
+    .evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { style: style.outlineStyle, width: style.outlineWidth };
+    });
+  expect(focusOutline).toEqual({ style: 'solid', width: '2px' });
+  // Tab leaves the radio group for the variant links, then the Open button.
+  const focusedOutline = () =>
+    page.evaluate(() => {
+      const element = document.activeElement;
+      if (!element) return null;
+      const style = getComputedStyle(element);
+      return { name: element.textContent?.trim(), style: style.outlineStyle };
+    });
+  await page.keyboard.press('Tab');
+  expect(await focusedOutline()).toEqual({
+    name: 'Multiple tables (Scatter, WebGL2)',
+    style: 'solid',
+  });
+  await page.keyboard.press('Tab');
+  expect(await focusedOutline()).toEqual({ name: 'Open scatter (WebGL2)', style: 'solid' });
+  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgl2');
+  await card('scatter').getByRole('link', { name: 'Open scatter (WebGL2)' }).click();
   await expect(page).toHaveURL(/\/m-scatter\?mode=hover&axis=x&theme=dark$/);
 
-  await page.goto('/?theme=dark');
-  await page.getByRole('link', { name: 'Multiple tables' }).first().click();
-  await expect(page).toHaveURL('/m-scatter?tables=multi&theme=dark');
+  // The explicit choice survives a round trip, while untouched cards keep WebGPU.
+  await page.goBack();
+  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgl2');
+  await expect(card('histogram')).toHaveAttribute('data-renderer', 'webgl2');
+  await expect(card('parallel')).toHaveAttribute('data-renderer', 'webgpu');
 
   await page.goto('/?theme=dark');
-  await page
-    .locator('.prototype-card')
-    .filter({ hasText: 'm-histogram WebGL2' })
+  await card('histogram').getByRole('radio', { name: 'WebGL2' }).click();
+  await variants('histogram', 'Histogram', 'WebGL2')
     .getByRole('link', { name: 'Pre-aggregated bars' })
     .click();
   await expect(page).toHaveURL('/m-histogram?histMode=bar&theme=dark');
+});
+
+test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }) => {
+  await stubWebgpuSupport(page, 'missing');
+  await page.goto('/?theme=dark');
+
+  await expect(page.getByText('WebGPU is not available in this browser')).toBeVisible();
+  await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
+    'href',
+    '/m-scatter?theme=dark',
+  );
+  for (const [chart, openName, href] of [
+    ['scatter', 'Open scatter (WebGL2)', '/m-scatter?theme=dark'],
+    ['histogram', 'Open histogram (WebGL2)', '/m-histogram?theme=dark'],
+    ['parallel', 'Open parallel coordinates (WebGL2)', '/m-parallel?theme=dark'],
+  ] as const) {
+    const card = page.locator(`.prototype-card[data-chart="${chart}"]`);
+    await expect(card).toHaveAttribute('data-renderer', 'webgl2');
+    await expect(card.getByRole('radio', { name: 'WebGPU' })).toBeDisabled();
+    await expect(card.getByRole('radio', { name: 'WebGL2' })).toBeChecked();
+    await expect(card.getByRole('link', { name: openName })).toHaveAttribute('href', href);
+  }
+
+  await page
+    .locator('.prototype-card[data-chart="scatter"]')
+    .getByRole('link', { name: 'Multiple tables' })
+    .click();
+  await expect(page).toHaveURL('/m-scatter?tables=multi&theme=dark');
+});
+
+for (const stub of ['null-adapter', 'reject'] as const) {
+  test(`overview keeps WebGL2 while the WebGPU check is pending (${stub})`, async ({ page }) => {
+    await stubWebgpuSupport(page, stub, { deferred: true });
+    await page.goto('/?theme=dark');
+    const card = page.locator('.prototype-card[data-chart="scatter"]');
+    const webgpu = card.getByRole('radio', { name: 'WebGPU' });
+
+    await expect(card).toContainText('checking');
+    await expect(card).toHaveAttribute('data-renderer', 'webgl2');
+    await expect(webgpu).toBeDisabled();
+    await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
+      'href',
+      '/m-scatter?theme=dark',
+    );
+
+    await settleWebgpuCheck(page);
+    await expect(card).toContainText('not available');
+    await expect(webgpu).toBeDisabled();
+    await expect(card).toHaveAttribute('data-renderer', 'webgl2');
+  });
+}
+
+test('overview selects WebGPU once a delayed adapter check succeeds', async ({ page }) => {
+  await stubWebgpuSupport(page, 'adapter', { deferred: true });
+  await page.goto('/?theme=dark');
+  const card = (chart: string) => page.locator(`.prototype-card[data-chart="${chart}"]`);
+
+  await expect(card('scatter')).toContainText('checking');
+  await expect(card('scatter').getByRole('radio', { name: 'WebGPU' })).toBeDisabled();
+  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgl2');
+  // An explicit WebGL2 click while checking is kept after the check succeeds.
+  await card('histogram').getByRole('radio', { name: 'WebGL2' }).click();
+
+  await settleWebgpuCheck(page);
+  await expect(card('scatter').getByRole('radio', { name: 'WebGPU' })).toBeChecked();
+  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgpu');
+  await expect(card('histogram')).toHaveAttribute('data-renderer', 'webgl2');
+  await expect(card('histogram').getByRole('radio', { name: 'WebGPU' })).toBeEnabled();
+  await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
+    'href',
+    '/m-scatter-webgpu?points=1000000&generate=auto&theme=dark',
+  );
+});
+
+const SAW_AUTO_SETUP_SCRIPT = () => {
+  // Record whether the automatic progress screen appeared, however briefly.
+  new MutationObserver(() => {
+    if (document.querySelector('[data-automatic="true"]')) {
+      (window as unknown as { __sawAutoSetup?: boolean }).__sawAutoSetup = true;
+    }
+  }).observe(document, { attributes: true, childList: true, subtree: true });
+};
+
+async function sawAutoSetup(page: Page) {
+  return page.evaluate(
+    () => (window as unknown as { __sawAutoSetup?: boolean }).__sawAutoSetup === true,
+  );
+}
+
+test('overview links prepare the 1M WebGPU dataset and land on a chart', async ({ page }) => {
+  test.setTimeout(120_000);
+  test.skip(
+    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
+    'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
+  );
+  await page.addInitScript(SAW_AUTO_SETUP_SCRIPT);
+
+  await page.goto('/?theme=dark');
+  const heroLink = page.getByRole('link', { name: 'Explore a million points' });
+  await expect(heroLink).toHaveAttribute(
+    'href',
+    '/m-scatter-webgpu?points=1000000&generate=auto&theme=dark',
+  );
+  await heroLink.click();
+  await expect(page.getByTestId('scatter-fast-chart-shell')).toHaveAttribute(
+    'data-record-count',
+    '1000000',
+    { timeout: 90_000 },
+  );
+  await expect(page.getByTestId('scatter-fast-interaction-surface')).toHaveAttribute(
+    'data-plot-ready',
+    'true',
+    { timeout: 60_000 },
+  );
+  await expect(page.getByTestId('scatter-webgpu-dataset-setup')).toHaveCount(0);
+  // The one-shot parameter is gone, so a reload or a later deletion never regenerates.
+  expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
+  expect(await sawAutoSetup(page)).toBe(true);
+
+  // The dataset is shared, so the parallel card opens its chart without generating again.
+  await page.goto('/?theme=dark');
+  await page
+    .locator('.prototype-card[data-chart="parallel"]')
+    .getByRole('link', { name: 'Open parallel coordinates (WebGPU)' })
+    .click();
+  await expect(page.getByTestId('parallel-fast-chart-layout')).toHaveAttribute(
+    'data-record-count',
+    '1000000',
+    { timeout: 90_000 },
+  );
+  await expect(page.locator('.parallel-fast-chart-shell')).toHaveAttribute(
+    'data-plot-ready',
+    'true',
+    { timeout: 60_000 },
+  );
+  expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
+  expect(await sawAutoSetup(page)).toBe(false);
+});
+
+test('the parallel card prepares the 1M WebGPU dataset on its own', async ({ page }) => {
+  test.setTimeout(120_000);
+  test.skip(
+    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
+    'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
+  );
+  await page.addInitScript(SAW_AUTO_SETUP_SCRIPT);
+
+  await page.goto('/?theme=light');
+  await page
+    .locator('.prototype-card[data-chart="parallel"]')
+    .getByRole('link', { name: 'Open parallel coordinates (WebGPU)' })
+    .click();
+  await expect(page.locator('.parallel-fast-chart-shell')).toHaveAttribute(
+    'data-plot-ready',
+    'true',
+    { timeout: 90_000 },
+  );
+  await expect(page.getByTestId('parallel-fast-chart-layout')).toHaveAttribute(
+    'data-record-count',
+    '1000000',
+  );
+  await expect(page.getByTestId('parallel-webgpu-dataset-setup')).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
+  expect(await sawAutoSetup(page)).toBe(true);
+});
+
+test('cancelling the automatic preparation returns to the explicit setup', async ({ page }) => {
+  test.setTimeout(90_000);
+  test.skip(
+    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
+    'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
+  );
+  // Keep the first dataset worker silent so that run is still in progress when
+  // Cancel lands; later runs work normally.
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    let silenced = false;
+    window.Worker = class extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (!silenced && String(url).includes('scatterWebgpuDataset')) {
+          silenced = true;
+          this.postMessage = () => {
+            (window as unknown as { __heldDatasetStart?: boolean }).__heldDatasetStart = true;
+          };
+        }
+      }
+    };
+  });
+
+  await page.goto('/m-scatter-webgpu?points=1000000&generate=auto&theme=dark');
+  const setup = page.getByTestId('scatter-webgpu-dataset-setup');
+  await expect(setup).toHaveAttribute('data-automatic', 'true', { timeout: 30_000 });
+  // Cancel only once the silenced worker holds the run, so the retry gets a real worker.
+  await page.waitForFunction(
+    () => (window as unknown as { __heldDatasetStart?: boolean }).__heldDatasetStart === true,
+  );
+  await setup.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('scatter-webgpu-generate-dataset')).toBeVisible();
+  await expect(setup).not.toHaveAttribute('data-automatic', 'true');
+  await expect(setup.getByRole('alert')).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
+
+  // Cancel released the dataset lock, so a manual run completes and loads the chart.
+  await page.getByTestId('scatter-webgpu-generate-dataset').click();
+  await expect(page.getByTestId('scatter-fast-chart-shell')).toHaveAttribute(
+    'data-record-count',
+    '1000000',
+    { timeout: 60_000 },
+  );
+});
+
+test('generate=auto never starts larger WebGPU datasets', async ({ page }) => {
+  test.skip(
+    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
+    'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
+  );
+  await page.addInitScript(SAW_AUTO_SETUP_SCRIPT);
+
+  await page.goto('/m-scatter-webgpu?points=10000000&generate=auto&theme=dark');
+  const setup = page.getByTestId('scatter-webgpu-dataset-setup');
+  await expect(setup).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('scatter-webgpu-generate-dataset')).toBeEnabled();
+  await expect(setup).not.toHaveAttribute('data-automatic', 'true');
+  await expect.poll(() => new URL(page.url()).searchParams.get('generate')).toBeNull();
+  expect(new URL(page.url()).searchParams.get('points')).toBe('10000000');
+  expect(await sawAutoSetup(page)).toBe(false);
 });
 
 test('m-histogram WebGPU route preserves the histogram surface and reports availability', async ({
@@ -505,6 +818,7 @@ test('m-scatter WebGPU preserves supplied styles and switches client style sourc
   const panel = page.getByTestId('scatter-client-view-panel');
   const chart = page.getByTestId('scatter-fast-chart-shell');
   await expect(panel).toBeVisible();
+  await openClientPipeline(panel);
   await expect(page.getByTestId('client-style-dataset-base')).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => chart.getAttribute('data-render-state')).toMatch(/^(ready|error)$/u);
   if (await chart.getAttribute('data-render-state') === 'error') {
@@ -564,6 +878,7 @@ test('m-scatter WebGPU client pipeline filters, transforms, styles, exports, and
   const panel = page.getByTestId('scatter-client-view-panel');
   await expect(panel).toBeVisible();
   await expect(page.getByTestId('client-view-visible-count')).toHaveText('1,000');
+  await openClientPipeline(panel);
   await expect(page.getByTestId('client-style-dataset-base')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('client-view-style-source')).toHaveText('Dataset base');
   const initialState = await page.evaluate(() => window.__scatterClientViewTestHook?.getState());
@@ -690,6 +1005,7 @@ test('m-scatter WebGPU selection actions retain transformed rows and compose fil
   await expect.poll(() => chart.getAttribute('data-render-state')).toMatch(/^(ready|error)$/u);
   test.skip(await chart.getAttribute('data-render-state') === 'error', 'WebGPU adapter unavailable');
   const panel = page.getByTestId('scatter-client-view-panel');
+  await openClientPipeline(panel);
   await panel.getByText('Transformations', { exact: true }).click();
   await page.getByTestId('client-transform-delta').click();
   await page.getByLabel('Scale factor', { exact: true }).fill('-3');
@@ -756,6 +1072,7 @@ test('m-scatter WebGPU configurable styles and transforms feed WASM aggregation'
   await expect.poll(() => chart.getAttribute('data-render-state')).toMatch(/^(ready|error)$/u);
   test.skip(await chart.getAttribute('data-render-state') === 'error', 'WebGPU adapter unavailable');
   const panel = page.getByTestId('scatter-client-view-panel');
+  await openClientPipeline(panel);
   await panel.getByText('Styles', { exact: true }).click();
   await page.getByLabel('Color mapping').selectOption('gradient');
   await page.getByLabel('Glyph shape').selectOption('4');
@@ -1484,6 +1801,25 @@ test('m-parallel routes render one table multi table and package fixture', async
   await page.goto('/m-parallel-fixture?theme=dark');
   await expect(page.getByTestId('parallel-fast-chart-layout')).toBeVisible();
   await expect(page.getByTestId('parallel-fast-fixture-axis-overlay')).toBeVisible();
+});
+
+test('package fixtures fill the viewport without the demo top bar', async ({ page }) => {
+  for (const path of ['/m-scatter-fixture', '/m-parallel-fixture', '/m-histogram-fixture']) {
+    await page.goto(`${path}?theme=dark`);
+    const shell = page.locator('main.prototype-shell');
+    await expect(shell.locator('.app-topbar')).toHaveCount(0);
+    const viewportHeight = page.viewportSize()?.height ?? 0;
+    const content = await shell.evaluate((element) => {
+      const rect = element.firstElementChild?.getBoundingClientRect();
+      const canvases = [...element.querySelectorAll('canvas')].map(
+        (canvas) => canvas.getBoundingClientRect().bottom,
+      );
+      return { bottom: Math.max(0, ...canvases), height: rect?.height ?? 0 };
+    });
+    expect(content.height, path).toBeGreaterThan(viewportHeight * 0.8);
+    // The plot itself fits inside the viewport instead of being clipped.
+    expect(content.bottom, path).toBeLessThanOrEqual(viewportHeight);
+  }
 });
 
 test('m-parallel WebGPU matches shared dataset controls and reload behavior', async ({
@@ -2581,4 +2917,13 @@ async function plotPoint(
 
 async function readHistogramState(page: Page): Promise<unknown> {
   return page.evaluate(() => window.__histogramFastRouteStateTestHook?.() ?? null);
+}
+
+async function openClientPipeline(panel: Locator): Promise<void> {
+  // The client pipeline panel is collapsed by default in the demo sidebar.
+  const disclosure = panel.locator('details.client-pipeline-disclosure');
+  if ((await disclosure.getAttribute('open')) === null) {
+    await disclosure.locator(':scope > summary').click();
+  }
+  await expect(disclosure).toHaveAttribute('open', '');
 }

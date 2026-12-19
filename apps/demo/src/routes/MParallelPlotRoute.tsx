@@ -1,3 +1,4 @@
+import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
@@ -8,6 +9,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -104,9 +106,10 @@ import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { getParallelFastTheme } from '../theme/plotTheme.ts';
 import {
-  DemoSidebarHeader,
+  DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
+import { describePendingDataset, describeRouteVariant } from '../state/demoRouteMeta.ts';
 import { adaptMixedTablesForParallelFast } from 'm-charts/m-parallel';
 import { adaptScatterBenchmarkForParallelFast } from 'm-charts/m-parallel';
 import type { LoadedScatterFastBenchmarkSource } from '../data/fastPlotTableSources.ts';
@@ -129,12 +132,15 @@ import {
   deleteStoredScatterWebgpuDataset,
   generateAndStoreScatterWebgpuDataset,
 } from '../data/scatterWebgpuDatasetStore.ts';
+import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
 
 type ParallelFastDatasetLoadState =
   | { status: 'loading' }
   | { status: 'missing'; message?: string; pointCount: number }
   | {
       status: 'generating';
+      /** Started by an overview `?generate=auto` link, not the Generate button. */
+      automatic?: boolean;
       completedPages: number;
       pageCount: number;
       pointCount: number;
@@ -411,6 +417,7 @@ export function MParallelPlotRoute({
 
   const baseReadyBuffers = bufferState.status === 'ready' ? bufferState.buffers : null;
   const readyBuffers = streamedBuffers ?? baseReadyBuffers;
+  const datasetPending = datasetState.status !== 'loaded';
   const persistedAxisViewports = useMemo(
     () =>
       readyBuffers === null
@@ -542,11 +549,13 @@ export function MParallelPlotRoute({
     window.location.assign(next.href);
   }, [tableMode, webgpuStreaming]);
 
-  const generateWebgpuDataset = useCallback(async () => {
+  const generateWebgpuDataset = useCallback(async (options: { automatic?: boolean } = {}) => {
     datasetGenerationAbortRef.current?.abort();
     const controller = new AbortController();
     datasetGenerationAbortRef.current = controller;
+    const automatic = options.automatic === true;
     setDatasetState({
+      automatic,
       completedPages: 0,
       pageCount: Math.ceil(webgpuPointCount / 250_000),
       pointCount: webgpuPointCount,
@@ -557,6 +566,7 @@ export function MParallelPlotRoute({
         onProgress: ({ completedPages, pageCount }) => {
           if (componentActiveRef.current && !controller.signal.aborted) {
             setDatasetState({
+              automatic,
               completedPages,
               pageCount,
               pointCount: webgpuPointCount,
@@ -567,12 +577,14 @@ export function MParallelPlotRoute({
         pointCount: webgpuPointCount,
         signal: controller.signal,
       });
-      if (componentActiveRef.current && !controller.signal.aborted) {
+      // The dataset is stored even when Cancel landed after the last write, so
+      // leave the progress screen for the loading state either way.
+      if (componentActiveRef.current && datasetGenerationAbortRef.current === controller) {
         setDatasetState({ status: 'loading' });
         setDatasetRefreshVersion((version) => version + 1);
       }
     } catch (error) {
-      if (!componentActiveRef.current) return;
+      if (!componentActiveRef.current || datasetGenerationAbortRef.current !== controller) return;
       setDatasetState({
         ...(controller.signal.aborted
           ? {}
@@ -591,8 +603,23 @@ export function MParallelPlotRoute({
     }
   }, [webgpuPointCount]);
 
+  const generateWebgpuDatasetAutomatically = useCallback(
+    (options: { automatic: true }) => void generateWebgpuDataset(options),
+    [generateWebgpuDataset],
+  );
+  const autoGeneratePending = useWebgpuAutoGenerate({
+    datasetStatus: datasetState.status,
+    enabled: rendererBackend === 'webgpu',
+    generate: generateWebgpuDatasetAutomatically,
+    pointCount: webgpuPointCount,
+    searchParams,
+    setSearchParams,
+  });
+
   const deleteWebgpuDataset = useCallback(async () => {
     datasetGenerationAbortRef.current?.abort();
+    // A run that settles after this delete must not change the screen.
+    datasetGenerationAbortRef.current = null;
     try {
       await deleteStoredScatterWebgpuDataset(webgpuPointCount);
       setBufferState({ status: 'idle' });
@@ -1341,12 +1368,22 @@ export function MParallelPlotRoute({
       aria-label="High-performance parallel coordinate workspace"
       className="prototype-shell parallel-prototype-shell parallel-fast-prototype-shell"
     >
+      <DemoTopBar
+        overviewTo={createThemeAwareTo('/', location.search, themeMode)}
+        renderer={rendererBackend === 'webgpu' ? 'webgpu' : 'webgl2'}
+        title="m-parallel"
+        variant={describeRouteVariant({
+          streamKind: webgpuStreamingKind,
+          tableMode,
+        })}
+      />
       <section className="workspace">
         <div className="workspace-grid parallel-workspace-grid">
           <section className="parallel-main-panel" aria-label="Parallel fast chart panel">
             {datasetState.status === 'missing' ||
             datasetState.status === 'generating' ? (
               <ParallelWebgpuDatasetSetup
+                automaticPending={autoGeneratePending}
                 datasetState={datasetState}
                 onCancel={() => datasetGenerationAbortRef.current?.abort()}
                 onGenerate={() => void generateWebgpuDataset()}
@@ -1478,16 +1515,6 @@ export function MParallelPlotRoute({
             aria-label="Parallel fast diagnostics"
             className="control-panel parallel-control-panel"
           >
-            <DemoSidebarHeader
-              links={[
-                { icon: 'overview', label: 'Overview', to: createThemeAwareTo('/', location.search, themeMode) },
-              ]}
-              title={
-                rendererBackend === 'webgpu'
-                  ? 'm-parallel WebGPU'
-                  : 'm-parallel'
-              }
-            />
             <section className="control-section">
               <h2>Dataset</h2>
               {rendererBackend === 'webgpu' ? (
@@ -1495,7 +1522,7 @@ export function MParallelPlotRoute({
                   {webgpuStreamingKind !== 'function' ? (
                   <div
                     aria-label="WebGPU parallel dataset size"
-                    className="segmented-control"
+                    className="segmented-control dataset-size-control"
                     data-testid="parallel-webgpu-point-count"
                   >
                     {PARALLEL_WEBGPU_POINT_COUNTS.map((count) => (
@@ -1618,12 +1645,19 @@ export function MParallelPlotRoute({
               <dl className="metrics-grid">
                 <MetricTerm
                   label="Records"
-                  value={streamProgress?.loadedCount ?? diagnostics.recordCount}
+                  value={
+                    datasetPending
+                      ? describePendingDataset(datasetState.status)
+                      : (streamProgress?.loadedCount ?? diagnostics.recordCount)
+                  }
                 />
-                <MetricTerm label="Tables" value={`${tableMetadata.tableCount} (${tableMode})`} />
+                <MetricTerm
+                  label="Tables"
+                  value={datasetPending ? tableMode : `${tableMetadata.tableCount} (${tableMode})`}
+                />
                 <MetricTerm
                   label="Parameters"
-                  value={readyBuffers?.axisCount ?? 'n/a'}
+                  value={readyBuffers?.axisCount ?? (datasetPending ? 'pending' : 'n/a')}
                 />
                 {diagnostics.preselectedCount > 0 ? (
                   <MetricTerm label="Preselected" value={diagnostics.preselectedCount} />
@@ -3492,7 +3526,7 @@ function MetricTerm({ label, value }: { label: string; value: number | string })
   return (
     <div>
       <dt>{label}</dt>
-      <dd>{value}</dd>
+      <dd>{typeof value === 'number' ? value.toLocaleString('en-US') : value}</dd>
     </div>
   );
 }
@@ -3815,12 +3849,14 @@ function clampNumber(value: number, min: number, max: number): number {
 }
 
 function ParallelWebgpuDatasetSetup({
+  automaticPending,
   datasetState,
   onCancel,
   onGenerate,
   onSelectPointCount,
   pointCount,
 }: {
+  automaticPending: boolean;
   datasetState: Extract<
     ParallelFastDatasetLoadState,
     { status: 'generating' | 'missing' }
@@ -3833,21 +3869,44 @@ function ParallelWebgpuDatasetSetup({
   const progress = datasetState.status === 'generating' && datasetState.pageCount > 0
     ? datasetState.completedPages / datasetState.pageCount
     : 0;
+  const automatic = datasetState.status === 'generating'
+    ? datasetState.automatic === true
+    : automaticPending;
+  const headingId = useId();
   return (
     <div
       className="workspace-placeholder scatter-webgpu-dataset-setup"
+      data-automatic={automatic ? 'true' : undefined}
       data-testid="parallel-webgpu-dataset-setup"
     >
-      <h2>Generate the WebGPU demo dataset</h2>
-      <p>
-        The shared scatter, histogram, and parallel dataset is generated in this
-        browser and retained in IndexedDB. Nothing is uploaded. It uses about{' '}
-        {formatParallelBytes(pointCount * 8)} of browser storage.
-      </p>
+      <span aria-hidden="true" className="dataset-setup-icon">
+        <DatabaseZap />
+      </span>
+      {automatic ? (
+        <>
+          <h2 id={headingId}>Preparing {formatCompactParallelPointCount(pointCount)} rows</h2>
+          <p>
+            Generated once in this browser and kept for future visits. Nothing is uploaded.
+          </p>
+        </>
+      ) : (
+        <>
+          <h2>Generate the WebGPU demo dataset</h2>
+          <p>
+            The shared scatter, histogram, and parallel dataset is generated in this
+            browser and retained in IndexedDB. Nothing is uploaded. It uses about{' '}
+            {formatParallelBytes(pointCount * 8)} of browser storage.
+          </p>
+        </>
+      )}
       {datasetState.status === 'missing' && datasetState.message !== undefined ? (
         <p role="alert">{datasetState.message}</p>
       ) : null}
-      <div aria-label="WebGPU parallel dataset size" className="segmented-control">
+      <div
+        aria-label="WebGPU parallel dataset size"
+        className="segmented-control"
+        hidden={automatic}
+      >
         {PARALLEL_WEBGPU_POINT_COUNTS.map((candidate) => (
           <button
             className={pointCount === candidate ? 'is-active' : undefined}
@@ -3856,31 +3915,40 @@ function ParallelWebgpuDatasetSetup({
             onClick={() => onSelectPointCount(candidate)}
             type="button"
           >
-            {formatCompactParallelPointCount(candidate)} points
+            {formatCompactParallelPointCount(candidate)} rows
           </button>
         ))}
       </div>
-      {datasetState.status === 'generating' ? (
+      {datasetState.status === 'generating' || automatic ? (
         <div
           aria-live="polite"
           className="scatter-webgpu-generation-progress"
           role="status"
         >
-          <progress max={1} value={progress} />
+          <progress
+            aria-label={automatic ? undefined : 'Dataset generation progress'}
+            aria-labelledby={automatic ? headingId : undefined}
+            max={1}
+            value={progress}
+          />
           <span>
-            Generated {datasetState.completedPages} of {datasetState.pageCount} pages
+            {formatCompactParallelPointCount(Math.round(progress * pointCount))} of{' '}
+            {formatCompactParallelPointCount(pointCount)} rows
           </span>
-          <button className="secondary-link" onClick={onCancel} type="button">
-            Cancel
-          </button>
+          {datasetState.status === 'generating' ? (
+            <button className="secondary-link" onClick={onCancel} type="button">
+              Cancel
+            </button>
+          ) : null}
         </div>
       ) : (
         <button
+          className="dataset-setup-generate"
           data-testid="parallel-webgpu-generate-dataset"
           onClick={onGenerate}
           type="button"
         >
-          Generate {formatCompactParallelPointCount(pointCount)} points locally
+          Generate {formatCompactParallelPointCount(pointCount)} rows locally
         </button>
       )}
     </div>
@@ -3888,9 +3956,9 @@ function ParallelWebgpuDatasetSetup({
 }
 
 function formatCompactParallelPointCount(pointCount: number): string {
-  return pointCount >= 1_000_000
-    ? `${pointCount / 1_000_000}M`
-    : pointCount.toLocaleString('en-US');
+  if (pointCount >= 999_500) return `${Number((pointCount / 1_000_000).toFixed(2))}M`;
+  if (pointCount >= 1_000) return `${Math.round(pointCount / 1_000)}K`;
+  return String(pointCount);
 }
 
 function formatParallelBytes(bytes: number): string {

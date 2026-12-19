@@ -296,7 +296,9 @@ both the option callback and the typed `contextlost`, `contextrestored`, and
 ## Demo and validation
 
 - `/m-parallel-webgpu` supports the shared browser-generated 1M, 10M, and 25M
-  IndexedDB datasets.
+  IndexedDB datasets. Overview links add a one-shot `?generate=auto` that
+  generates a missing 1M dataset behind a progress screen; 10M/25M stay
+  explicit.
 - `?tables=multi` adds the fixed secondary table and table axis.
 - Dataset size and table mode use full-document navigation so the previous
   chart and its GPU/CPU buffers are released before another large dataset is

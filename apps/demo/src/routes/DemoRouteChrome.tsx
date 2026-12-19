@@ -1,15 +1,15 @@
+import { LayoutGrid } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { Button } from '../components/ui/button.tsx';
+import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
+import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 
-interface DemoRouteLink {
-  icon?: 'overview';
-  label: string;
-  to: string;
-}
-
-interface DemoSidebarHeaderProps {
-  links: readonly DemoRouteLink[];
+interface DemoTopBarProps {
+  overviewTo: string;
+  renderer: 'webgl2' | 'webgpu';
   title: string;
+  variant?: string;
 }
 
 interface InteractionCheatSheetProps {
@@ -26,40 +26,118 @@ interface InteractionCheatSheetProps {
   }[];
 }
 
-export function DemoSidebarHeader({ links, title }: DemoSidebarHeaderProps) {
+export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarProps) {
   return (
-    <section className="demo-sidebar-header">
-      <div className="demo-sidebar-title-row">
-        <h1>{title}</h1>
-        <ThemeModeSwitch />
+    <header className="app-topbar sticky top-0 z-30 flex h-13 min-w-0 items-center justify-between gap-3 border-b border-border bg-card px-[clamp(0.6rem,1.2vw,1rem)]">
+      <div className="flex min-w-0 items-center gap-2">
+        <BrandLink compact to={overviewTo} />
+        <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[520px]:hidden">
+          /
+        </span>
+        <h1 className="app-topbar-title m-0 min-w-0 truncate text-[0.9375rem] font-semibold tracking-tight text-foreground">
+          {title}
+        </h1>
+        <RendererBadge renderer={renderer} />
+        {variant === undefined ? null : (
+          <>
+            <span aria-hidden="true" className="mx-1 h-5 w-px bg-border max-[860px]:hidden" />
+            <span className="app-topbar-variant truncate text-[0.8125rem] text-muted-foreground max-[860px]:hidden">
+              {variant}
+            </span>
+          </>
+        )}
       </div>
-      <nav className="route-links" aria-label="Plot navigation">
-        {links.map((link) => (
-          <Link key={`${link.label}-${link.to}`} to={link.to}>
-            {link.icon === 'overview' ? <OverviewIcon /> : null}
-            {link.label}
+      <nav aria-label="Plot navigation" className="flex shrink-0 items-center gap-1">
+        <Button asChild size="sm" variant="ghost">
+          <Link to={overviewTo}>
+            <LayoutGrid aria-hidden="true" />
+            <span className="max-[860px]:sr-only">Overview</span>
           </Link>
-        ))}
+        </Button>
+        <Button asChild size="icon" variant="ghost">
+          <a
+            aria-label="m-charts on GitHub"
+            href={REPOSITORY_URL}
+            rel="noreferrer"
+            target="_blank"
+            title="m-charts on GitHub"
+          >
+            <GithubMark />
+          </a>
+        </Button>
+        <ThemeModeSwitch />
       </nav>
-    </section>
+    </header>
   );
 }
 
-function OverviewIcon() {
+export function RendererBadge({
+  className,
+  renderer,
+}: {
+  className?: string;
+  renderer: 'webgl2' | 'webgpu';
+}) {
   return (
-    <svg
-      aria-hidden="true"
-      className="route-link-icon"
-      fill="none"
-      focusable="false"
-      height="16"
-      viewBox="0 0 16 16"
-      width="16"
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-foreground/75',
+        className,
+      )}
+      data-renderer={renderer}
     >
-      <rect height="5" rx="1" stroke="currentColor" strokeWidth="1.5" width="5" x="2.5" y="2.5" />
-      <rect height="5" rx="1" stroke="currentColor" strokeWidth="1.5" width="5" x="8.5" y="2.5" />
-      <rect height="5" rx="1" stroke="currentColor" strokeWidth="1.5" width="5" x="2.5" y="8.5" />
-      <rect height="5" rx="1" stroke="currentColor" strokeWidth="1.5" width="5" x="8.5" y="8.5" />
+      <span
+        aria-hidden="true"
+        className={cn(
+          'size-1.5 rounded-full',
+          renderer === 'webgpu' ? 'bg-brand' : 'bg-sky-500',
+        )}
+      />
+      {renderer === 'webgpu' ? 'WebGPU' : 'WebGL2'}
+    </span>
+  );
+}
+
+/** The m-charts logo link. `compact` hides the word mark on narrow screens. */
+export function BrandLink({ compact = false, to }: { compact?: boolean; to: string }) {
+  return (
+    <Link
+      aria-label="m-charts home"
+      className={cn(
+        'inline-flex shrink-0 items-center gap-2 rounded-md text-[0.9375rem] font-semibold tracking-tight text-foreground no-underline',
+        FOCUS_OUTLINE,
+      )}
+      to={to}
+    >
+      <BrandMark />
+      <span className={cn(compact && 'max-[520px]:hidden')}>m-charts</span>
+    </Link>
+  );
+}
+
+export function BrandMark() {
+  return (
+    <span
+      aria-hidden="true"
+      className="inline-grid size-7 shrink-0 place-items-center rounded-[0.45rem] bg-primary text-primary-foreground shadow-xs"
+    >
+      <svg className="size-[1.1rem]" fill="none" focusable="false" viewBox="0 0 24 24">
+        <path d="M4 19V5" stroke="currentColor" strokeLinecap="round" strokeWidth="2" />
+        <path d="M4 19h16" stroke="currentColor" strokeLinecap="round" strokeWidth="2" />
+        <circle cx="9" cy="13" fill="currentColor" r="1.6" />
+        <circle cx="13" cy="9" fill="currentColor" r="1.6" />
+        <circle cx="17.5" cy="11" fill="currentColor" r="1.6" />
+        <circle cx="12" cy="14.5" fill="currentColor" opacity="0.55" r="1.2" />
+        <circle cx="16" cy="6" fill="currentColor" opacity="0.55" r="1.2" />
+      </svg>
+    </span>
+  );
+}
+
+export function GithubMark() {
+  return (
+    <svg aria-hidden="true" fill="currentColor" focusable="false" viewBox="0 0 24 24">
+      <path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.04-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.39-5.26 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
     </svg>
   );
 }
