@@ -23,6 +23,9 @@ should remain unchanged.
   `?generate=auto`: a missing 1M dataset is generated right away behind a
   progress screen, so every overview link lands on a chart. The parameter is
   removed once used; direct visits and 10M/25M keep the explicit Generate step.
+  Progress reads in points or rows, the scatter route shows its loading state
+  right after generation, cancelling at any moment returns to the setup, and a
+  Web Lock keeps two tabs from generating the same dataset at once.
 - Give every chart route a compact top bar with the route title, renderer badge,
   data variant, Overview and GitHub links, and the theme switch. The inspector
   leads with dataset, viewport, and interaction help. The client data pipeline

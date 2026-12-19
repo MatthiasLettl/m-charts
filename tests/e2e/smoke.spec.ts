@@ -371,20 +371,28 @@ test('overview selects WebGPU once a delayed adapter check succeeds', async ({ p
   );
 });
 
+const SAW_AUTO_SETUP_SCRIPT = () => {
+  // Record whether the automatic progress screen appeared, however briefly.
+  new MutationObserver(() => {
+    if (document.querySelector('[data-automatic="true"]')) {
+      (window as unknown as { __sawAutoSetup?: boolean }).__sawAutoSetup = true;
+    }
+  }).observe(document, { attributes: true, childList: true, subtree: true });
+};
+
+async function sawAutoSetup(page: Page) {
+  return page.evaluate(
+    () => (window as unknown as { __sawAutoSetup?: boolean }).__sawAutoSetup === true,
+  );
+}
+
 test('overview links prepare the 1M WebGPU dataset and land on a chart', async ({ page }) => {
   test.setTimeout(120_000);
   test.skip(
     process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
     'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
   );
-  // Record whether the automatic progress screen appeared, however briefly.
-  await page.addInitScript(() => {
-    new MutationObserver(() => {
-      if (document.querySelector('[data-automatic="true"]')) {
-        (window as unknown as { __sawAutoSetup?: boolean }).__sawAutoSetup = true;
-      }
-    }).observe(document, { attributes: true, childList: true, subtree: true });
-  });
+  await page.addInitScript(SAW_AUTO_SETUP_SCRIPT);
 
   await page.goto('/?theme=dark');
   const heroLink = page.getByRole('link', { name: 'Explore a million points' });
@@ -398,16 +406,17 @@ test('overview links prepare the 1M WebGPU dataset and land on a chart', async (
     '1000000',
     { timeout: 90_000 },
   );
+  await expect(page.getByTestId('scatter-fast-interaction-surface')).toHaveAttribute(
+    'data-plot-ready',
+    'true',
+    { timeout: 60_000 },
+  );
   await expect(page.getByTestId('scatter-webgpu-dataset-setup')).toHaveCount(0);
   // The one-shot parameter is gone, so a reload or a later deletion never regenerates.
   expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
-  expect(
-    await page.evaluate(
-      () => (window as unknown as { __sawAutoSetup?: boolean }).__sawAutoSetup === true,
-    ),
-  ).toBe(true);
+  expect(await sawAutoSetup(page)).toBe(true);
 
-  // The dataset is shared, so the parallel card opens its chart directly.
+  // The dataset is shared, so the parallel card opens its chart without generating again.
   await page.goto('/?theme=dark');
   await page
     .locator('.prototype-card[data-chart="parallel"]')
@@ -418,7 +427,57 @@ test('overview links prepare the 1M WebGPU dataset and land on a chart', async (
     '1000000',
     { timeout: 90_000 },
   );
+  await expect(page.locator('.parallel-fast-chart-shell')).toHaveAttribute(
+    'data-plot-ready',
+    'true',
+    { timeout: 60_000 },
+  );
   expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
+  expect(await sawAutoSetup(page)).toBe(false);
+});
+
+test('the parallel card prepares the 1M WebGPU dataset on its own', async ({ page }) => {
+  test.setTimeout(120_000);
+  test.skip(
+    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
+    'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
+  );
+  await page.addInitScript(SAW_AUTO_SETUP_SCRIPT);
+
+  await page.goto('/?theme=light');
+  await page
+    .locator('.prototype-card[data-chart="parallel"]')
+    .getByRole('link', { name: 'Open parallel coordinates (WebGPU)' })
+    .click();
+  await expect(page.locator('.parallel-fast-chart-shell')).toHaveAttribute(
+    'data-plot-ready',
+    'true',
+    { timeout: 90_000 },
+  );
+  await expect(page.getByTestId('parallel-fast-chart-layout')).toHaveAttribute(
+    'data-record-count',
+    '1000000',
+  );
+  await expect(page.getByTestId('parallel-webgpu-dataset-setup')).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
+  expect(await sawAutoSetup(page)).toBe(true);
+});
+
+test('generate=auto never starts larger WebGPU datasets', async ({ page }) => {
+  test.skip(
+    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
+    'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
+  );
+  await page.addInitScript(SAW_AUTO_SETUP_SCRIPT);
+
+  await page.goto('/m-scatter-webgpu?points=10000000&generate=auto&theme=dark');
+  const setup = page.getByTestId('scatter-webgpu-dataset-setup');
+  await expect(setup).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('scatter-webgpu-generate-dataset')).toBeEnabled();
+  await expect(setup).not.toHaveAttribute('data-automatic', 'true');
+  await expect.poll(() => new URL(page.url()).searchParams.get('generate')).toBeNull();
+  expect(new URL(page.url()).searchParams.get('points')).toBe('10000000');
+  expect(await sawAutoSetup(page)).toBe(false);
 });
 
 test('m-histogram WebGPU route preserves the histogram surface and reports availability', async ({

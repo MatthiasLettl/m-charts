@@ -370,6 +370,8 @@ and generated X storage. Its 1M/10M/25M pages are generated in a Web Worker and
 persisted in versioned IndexedDB storage by default in development and
 production; size changes reload the document to release the previous large
 allocations, and `?webgpuData=http` enables the diagnostic HTTP page loader.
+The demo overview links add a one-shot `?generate=auto` that generates a
+missing 1M dataset behind a progress screen; 10M/25M stay explicit.
 Immutable coordinate and packed-style buffers are
 filled while mapped and unmapped once, avoiding expanded CPU style arrays,
 repeated `writeBuffer` staging copies, and queue fences during large-dataset

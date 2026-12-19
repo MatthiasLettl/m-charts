@@ -108,14 +108,43 @@ export async function deleteStoredScatterWebgpuDataset(pointCount: number): Prom
   database.close();
 }
 
-export async function generateAndStoreScatterWebgpuDataset(options: {
+interface GenerateScatterWebgpuDatasetOptions {
   onProgress: (progress: { completedPages: number; pageCount: number }) => void;
   pointCount: number;
   signal: AbortSignal;
-}): Promise<StoredScatterWebgpuDataset> {
-  if (options.signal.aborted) {
+}
+
+function throwIfCancelled(signal: AbortSignal): void {
+  if (signal.aborted) {
     throw new DOMException('Dataset generation was cancelled.', 'AbortError');
   }
+}
+
+/**
+ * Generates and stores the shared paged dataset. Generation is serialized per
+ * dataset across tabs (Web Locks), and a dataset another tab finished while
+ * this one waited is reused instead of being rebuilt.
+ */
+export async function generateAndStoreScatterWebgpuDataset(
+  options: GenerateScatterWebgpuDatasetOptions,
+): Promise<StoredScatterWebgpuDataset> {
+  throwIfCancelled(options.signal);
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (locks === undefined) return generateAndStoreUnlocked(options);
+  return locks.request(
+    `m-charts:webgpu-dataset:${scatterWebgpuDatasetId(options.pointCount)}`,
+    { signal: options.signal },
+    async () => {
+      const stored = await getStoredScatterWebgpuDataset(options.pointCount);
+      return stored ?? generateAndStoreUnlocked(options);
+    },
+  );
+}
+
+async function generateAndStoreUnlocked(
+  options: GenerateScatterWebgpuDatasetOptions,
+): Promise<StoredScatterWebgpuDataset> {
+  throwIfCancelled(options.signal);
   await assertStorageHeadroom(options.pointCount);
   void navigator.storage?.persist?.().catch(() => false);
   await deleteStoredScatterWebgpuDataset(options.pointCount);
@@ -126,6 +155,11 @@ export async function generateAndStoreScatterWebgpuDataset(options: {
     startedAt: Date.now(),
     status: 'building',
   });
+  // A cancel during the storage checks above must not start the worker.
+  if (options.signal.aborted) {
+    await deleteStoredScatterWebgpuDataset(options.pointCount).catch(() => undefined);
+    throwIfCancelled(options.signal);
+  }
 
   const worker = new Worker(
     new URL('../workers/scatterWebgpuDataset.worker.ts', import.meta.url),
@@ -147,6 +181,10 @@ export async function generateAndStoreScatterWebgpuDataset(options: {
         rejectAfterWrites(new DOMException('Dataset generation was cancelled.', 'AbortError'));
       };
       options.signal.addEventListener('abort', abort, { once: true });
+      if (options.signal.aborted) {
+        abort();
+        return;
+      }
 
       worker.addEventListener('message', (event: MessageEvent<
         | { manifest: ScatterWebgpuPagedManifest; type: 'complete' }

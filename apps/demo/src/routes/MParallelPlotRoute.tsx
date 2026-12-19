@@ -9,6 +9,7 @@ import { useLocation, useSearchParams } from 'react-router-dom';
 import {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -604,10 +605,11 @@ export function MParallelPlotRoute({
     (options: { automatic: true }) => void generateWebgpuDataset(options),
     [generateWebgpuDataset],
   );
-  useWebgpuAutoGenerate({
+  const autoGeneratePending = useWebgpuAutoGenerate({
     datasetStatus: datasetState.status,
+    enabled: rendererBackend === 'webgpu',
     generate: generateWebgpuDatasetAutomatically,
-    pointCount: rendererBackend === 'webgpu' ? webgpuPointCount : null,
+    pointCount: webgpuPointCount,
     searchParams,
     setSearchParams,
   });
@@ -1377,6 +1379,7 @@ export function MParallelPlotRoute({
             {datasetState.status === 'missing' ||
             datasetState.status === 'generating' ? (
               <ParallelWebgpuDatasetSetup
+                automaticPending={autoGeneratePending}
                 datasetState={datasetState}
                 onCancel={() => datasetGenerationAbortRef.current?.abort()}
                 onGenerate={() => void generateWebgpuDataset()}
@@ -3842,12 +3845,14 @@ function clampNumber(value: number, min: number, max: number): number {
 }
 
 function ParallelWebgpuDatasetSetup({
+  automaticPending,
   datasetState,
   onCancel,
   onGenerate,
   onSelectPointCount,
   pointCount,
 }: {
+  automaticPending: boolean;
   datasetState: Extract<
     ParallelFastDatasetLoadState,
     { status: 'generating' | 'missing' }
@@ -3860,7 +3865,10 @@ function ParallelWebgpuDatasetSetup({
   const progress = datasetState.status === 'generating' && datasetState.pageCount > 0
     ? datasetState.completedPages / datasetState.pageCount
     : 0;
-  const automatic = datasetState.status === 'generating' && datasetState.automatic === true;
+  const automatic = datasetState.status === 'generating'
+    ? datasetState.automatic === true
+    : automaticPending;
+  const headingId = useId();
   return (
     <div
       className="workspace-placeholder scatter-webgpu-dataset-setup"
@@ -3872,7 +3880,7 @@ function ParallelWebgpuDatasetSetup({
       </span>
       {automatic ? (
         <>
-          <h2>Preparing {formatCompactParallelPointCount(pointCount)} rows</h2>
+          <h2 id={headingId}>Preparing {formatCompactParallelPointCount(pointCount)} rows</h2>
           <p>
             Generated once in this browser and kept for future visits. Nothing is uploaded.
           </p>
@@ -3907,19 +3915,27 @@ function ParallelWebgpuDatasetSetup({
           </button>
         ))}
       </div>
-      {datasetState.status === 'generating' ? (
+      {datasetState.status === 'generating' || automatic ? (
         <div
           aria-live="polite"
           className="scatter-webgpu-generation-progress"
           role="status"
         >
-          <progress max={1} value={progress} />
+          <progress
+            aria-label={automatic ? undefined : 'Dataset generation progress'}
+            aria-labelledby={automatic ? headingId : undefined}
+            max={1}
+            value={progress}
+          />
           <span>
-            Generated {datasetState.completedPages} of {datasetState.pageCount} pages
+            {formatCompactParallelPointCount(Math.round(progress * pointCount))} of{' '}
+            {formatCompactParallelPointCount(pointCount)} rows
           </span>
-          <button className="secondary-link" onClick={onCancel} type="button">
-            Cancel
-          </button>
+          {datasetState.status === 'generating' ? (
+            <button className="secondary-link" onClick={onCancel} type="button">
+              Cancel
+            </button>
+          ) : null}
         </div>
       ) : (
         <button

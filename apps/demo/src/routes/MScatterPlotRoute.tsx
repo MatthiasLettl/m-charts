@@ -7,6 +7,7 @@ import {
   startTransition,
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -765,6 +766,9 @@ export function MScatterPlotRoute({
         datasetGenerationAbortRef.current === abortController &&
         !abortController.signal.aborted
       ) {
+        // Leave the progress screen (its Cancel no longer applies) while the
+        // stored dataset loads.
+        setDatasetState({ status: 'loading' });
         setDatasetRefreshVersion((version) => version + 1);
       }
     } catch (error) {
@@ -796,10 +800,11 @@ export function MScatterPlotRoute({
     (options: { automatic: true }) => void generateWebgpuDataset(options),
     [generateWebgpuDataset],
   );
-  useWebgpuAutoGenerate({
+  const autoGeneratePending = useWebgpuAutoGenerate({
     datasetStatus: datasetState.status,
+    enabled: rendererBackend === 'webgpu',
     generate: generateWebgpuDatasetAutomatically,
-    pointCount: rendererBackend === 'webgpu' ? webgpuPointCount : null,
+    pointCount: webgpuPointCount,
     searchParams,
     setSearchParams,
   });
@@ -2600,6 +2605,7 @@ export function MScatterPlotRoute({
             ) : rendererBackend === 'webgpu' &&
                 (datasetState.status === 'missing' || datasetState.status === 'generating') ? (
               <WebgpuDatasetSetup
+                automaticPending={autoGeneratePending}
                 datasetState={datasetState}
                 onCancel={() => datasetGenerationAbortRef.current?.abort()}
                 onGenerate={() => void generateWebgpuDataset()}
@@ -8170,12 +8176,14 @@ function PlotLoadingOverlay({
 }
 
 function WebgpuDatasetSetup({
+  automaticPending,
   datasetState,
   onCancel,
   onGenerate,
   onSelectPointCount,
   pointCount,
 }: {
+  automaticPending: boolean;
   datasetState: Extract<DatasetLoadState, { status: 'generating' | 'missing' }>;
   onCancel: () => void;
   onGenerate: () => void;
@@ -8185,7 +8193,10 @@ function WebgpuDatasetSetup({
   const progress = datasetState.status === 'generating' && datasetState.pageCount > 0
     ? datasetState.completedPages / datasetState.pageCount
     : 0;
-  const automatic = datasetState.status === 'generating' && datasetState.automatic === true;
+  const automatic = datasetState.status === 'generating'
+    ? datasetState.automatic === true
+    : automaticPending;
+  const headingId = useId();
   return (
     <div
       className="workspace-placeholder scatter-webgpu-dataset-setup"
@@ -8197,7 +8208,7 @@ function WebgpuDatasetSetup({
       </span>
       {automatic ? (
         <>
-          <h2>Preparing {formatCompactPointCount(pointCount)} points</h2>
+          <h2 id={headingId}>Preparing {formatCompactPointCount(pointCount)} points</h2>
           <p>
             Generated once in this browser and kept for future visits. Nothing is uploaded.
           </p>
@@ -8234,15 +8245,23 @@ function WebgpuDatasetSetup({
           </button>
         ))}
       </div>
-      {datasetState.status === 'generating' ? (
+      {datasetState.status === 'generating' || automatic ? (
         <div aria-live="polite" className="scatter-webgpu-generation-progress" role="status">
-          <progress max={1} value={progress} />
+          <progress
+            aria-label={automatic ? undefined : 'Dataset generation progress'}
+            aria-labelledby={automatic ? headingId : undefined}
+            max={1}
+            value={progress}
+          />
           <span>
-            Generated {datasetState.completedPages} of {datasetState.pageCount} pages
+            {formatCompactPointCount(Math.round(progress * pointCount))} of{' '}
+            {formatCompactPointCount(pointCount)} points
           </span>
-          <button className="secondary-link" onClick={onCancel} type="button">
-            Cancel
-          </button>
+          {datasetState.status === 'generating' ? (
+            <button className="secondary-link" onClick={onCancel} type="button">
+              Cancel
+            </button>
+          ) : null}
         </div>
       ) : (
         <button
