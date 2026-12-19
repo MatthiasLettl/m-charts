@@ -492,11 +492,14 @@ frame; every record still contributes to the settled aggregation.
 
 ## Demo App
 
-Install workspace dependencies, generate local demo data, and run the Vite app:
+In each fresh checkout or worktree, use the pnpm version pinned in
+`package.json`. Run these commands from the repository root. The setup script
+installs the locked dependencies and regenerates the local demo samples in
+`apps/demo/public/data`. Use `pnpm run setup` with the explicit `run` because
+`pnpm setup` configures pnpm itself.
 
 ```sh
-pnpm install
-pnpm generate:data:local
+pnpm run setup
 pnpm dev
 ```
 
@@ -619,7 +622,9 @@ rustfmt, and Clippy automatically. Restart your terminal after installation, or
 run `. "$HOME/.cargo/env"` in the current shell.
 
 The exact compiler version matters because `pnpm build` compares the compiled
-WASM binary with the checked-in artifact. When intentionally upgrading Rust,
+WASM binary with the checked-in artifact. The build maps Cargo registry source
+paths to `/cargo/registry/src` so dependency panic messages are independent of
+the developer's home directory. When intentionally upgrading Rust,
 update the toolchain pin, run `pnpm build:aggregation-wasm`, and validate the
 regenerated binary with `pnpm test:unit` and the WebGPU browser checks.
 
@@ -643,6 +648,33 @@ pnpm typecheck
 pnpm lint
 ```
 
+### Browser tests
+
+After `pnpm run setup`, install Chromium with `pnpm exec playwright install chromium`
+if the matching Playwright browser is missing. Linked worktrees normally share
+the browser cache. GPU validation requires a working graphics driver and a
+hardware WebGPU adapter.
+
+```sh
+pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts
+pnpm test:e2e:gpu
+```
+
+The first command reports the WebGL2 renderer and WebGPU adapter. The second
+runs the full browser suite. Both start their own demo server. Set
+`M_CHARTS_E2E_PORT` when another worktree is using port 5176.
+
+Playwright chooses the worker count by default. To limit GPU memory use per
+clone, set `git config --local mcharts.gpuWorkers <count>` to a positive integer.
+Linked worktrees share this setting. Pass `--workers=N` to override it for one
+run or use `git config --local --unset mcharts.gpuWorkers` to restore the default.
+
+For interactive testing, run `pnpm test:e2e:gpu:ui` and open
+[Playwright UI](http://127.0.0.1:5187/). Playwright's Chromium renders the
+charts even if the browser displaying the controls lacks WebGPU.
+For a second UI, use a separate UI port as well as a separate demo server
+port, for example `M_CHARTS_E2E_PORT=5177 pnpm test:e2e:gpu:ui --ui-port=5188`.
+
 ### Client pipeline release checks
 
 Client filters remain a generic AST; application query parsing stays outside the
@@ -654,7 +686,7 @@ rule enable/reorder, and style presets over the selected base.
 
 Before release run `pnpm test:release` on a WebGPU-capable machine. It includes
 actual-GPU regression tests and `pnpm benchmark:client-view` at 1M/10M/25M rows.
-The same browser fixtures can be opened in the in-app browser; see
+Opening the same fixtures directly requires WebGPU in the in-app browser. See
 [Client data views](packages/m-charts/CLIENT_DATA_VIEW.md#residency-and-release-validation) for URLs, metrics, budgets and limitations.
 GPU plots expose `waitForGpuIdle()` for submitted-work fencing. Scatter/parallel
 client diagnostics include `totalSourceUploadBytes` and `sourceBufferBuildCount`.

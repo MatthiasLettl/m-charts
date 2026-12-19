@@ -11,7 +11,8 @@ import {
 
 const dataDir = 'apps/demo/public/data';
 
-test.describe.configure({ mode: 'serial' });
+// Share the generated files in order, but keep testing independent pages after a failure.
+test.describe.configure({ mode: 'default' });
 
 test.beforeAll(() => {
   ensureData('scatter-fast-e2e.json', [
@@ -1086,8 +1087,13 @@ test('m-scatter WebGPU configurable styles and transforms feed WASM aggregation'
   expect(state?.sourceStyleMode).toBe('preserve');
   await page.getByTestId('client-style-inspect').click();
   await expect(chart).toHaveAttribute('data-render-state', 'ready');
-  await page.getByRole('radio', { name: 'Bubble', exact: true }).check();
-  await page.getByRole('radio', { name: 'Rust/WASM', exact: true }).check();
+  // The controlled inputs reflect the router state after navigation settles.
+  const bubble = page.getByRole('radio', { name: 'Bubble', exact: true });
+  await bubble.click();
+  await expect(bubble).toBeChecked();
+  const wasm = page.getByRole('radio', { name: 'Rust/WASM', exact: true });
+  await wasm.click();
+  await expect(wasm).toBeChecked();
   await panel.getByText('Transformations', { exact: true }).click();
   await page.getByLabel('Scale factor', { exact: true }).fill('0');
   await page.getByLabel('Offset', { exact: true }).fill('42');
@@ -1973,7 +1979,7 @@ test('m-parallel WebGPU streaming exposes a usable frame while data is arriving'
   });
   expect(await page.screenshot({ clip: untouchedPairs })).toEqual(beforeZoom);
   await expect(chart).toHaveAttribute('data-record-count', '1000000');
-  await page.getByRole('button', { name: 'Reset viewport', exact: true }).click();
+  await page.getByRole('button', { name: 'Show all / Resume following', exact: true }).click();
   await expect(chart).toHaveAttribute('data-axis-viewport-count', '0');
   expect(await page.screenshot({ clip: untouchedPairs })).toEqual(beforeZoom);
 });
@@ -2244,36 +2250,23 @@ test('m-parallel WebGPU loads a stored 10M dataset without a tab crash', async (
       overflowMarkerBounds.y + overflowMarkerBounds.height / 2 -
         overflowHoverPoint.y,
     )).toBeLessThan(8);
-    await expect.poll(() => page.evaluate(() => {
-      return (
+    // Read the full-population count and latency together, before the next aggregation.
+    const overflowHover = await page.waitForFunction((rows) => {
+      const diagnostics = (
         window as typeof window & {
           __parallelFastPrototypeTestHooks?: {
             getWebgpuDiagnostics: () => {
-              hoverFallbackCount: number;
+              hoverSearchRecordCount: number;
               lastHoverResolveMs: number;
               lastHoverUsedFullPopulation: boolean;
             } | null;
           };
         }
-      ).__parallelFastPrototypeTestHooks?.getWebgpuDiagnostics() ?? null;
-    }), { timeout: 10_000 }).toMatchObject({
-      lastHoverUsedFullPopulation: true,
-    });
-    const overflowHoverDiagnostics = await page.evaluate(() => {
-      return (
-        window as typeof window & {
-          __parallelFastPrototypeTestHooks?: {
-            getWebgpuDiagnostics: () => {
-              hoverFallbackCount: number;
-              lastHoverResolveMs: number;
-              lastHoverUsedFullPopulation: boolean;
-            } | null;
-          };
-        }
-      ).__parallelFastPrototypeTestHooks?.getWebgpuDiagnostics() ?? null;
-    });
-    expect(overflowHoverDiagnostics!.hoverFallbackCount).toBeGreaterThan(0);
-    expect(overflowHoverDiagnostics!.lastHoverResolveMs).toBeLessThan(250);
+      ).__parallelFastPrototypeTestHooks?.getWebgpuDiagnostics();
+      if (!diagnostics?.lastHoverUsedFullPopulation || diagnostics.hoverSearchRecordCount !== rows) return null;
+      return { resolveMs: diagnostics.lastHoverResolveMs };
+    }, pointCount, { timeout: 10_000 });
+    expect((await overflowHover.jsonValue()).resolveMs).toBeLessThan(250);
     await page.keyboard.up('Shift');
     const hoverPoint = {
       x: bounds.x + bounds.width * 0.84,
@@ -2463,9 +2456,11 @@ test('m-parallel WebGPU renders density and preserves zoom reset and hover', asy
   await page.getByTestId('parallel-fixture-reset-zoom').click();
   await expect(chart).toHaveAttribute('data-axis-viewport-count', '0');
   await page.keyboard.down('Shift');
+  // The fixture's middle stage is a known crossing. The canvas center is
+  // outside the three-pixel hit tolerance at some viewport sizes.
   await page.mouse.move(
-    bounds.x + bounds.width * 0.5,
-    bounds.y + bounds.height * 0.5,
+    bounds.x + bounds.width / 3,
+    bounds.y + bounds.height * (1 - (PARALLEL_AXIS_MIN_DISPLAY_VALUE + PARALLEL_AXIS_MAX_DISPLAY_VALUE) / 2),
   );
   await expect
     .poll(() => chart.getAttribute('data-hover-source-index'), {

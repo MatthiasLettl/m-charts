@@ -176,7 +176,9 @@ for (const backend of ['typescript', 'rust-wasm'] as const) test(`histogram ${ba
 });
 
 test('resident demo pipelines: filters, transforms, styles, state import and themes without refetch', async ({ page }) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
+  // Wait for worker evaluation of the million-row view after each mutation.
+  const expectPipeline = expect.configure({ timeout: 30_000 });
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
@@ -196,14 +198,14 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
     };
     page.on('request', requestListener);
     await panel.getByTestId('client-filter-category').click();
-    await expect(panel.getByTestId('client-view-visible-count')).toHaveText('400,000');
+    await expectPipeline(panel.getByTestId('client-view-visible-count')).toHaveText('400,000');
     await panel.getByText('Transformations', { exact: true }).click();
     await panel.getByTestId('client-transform-affine').click();
-    await expect(panel.getByTestId('client-view-revision')).toHaveText('2');
+    await expectPipeline(panel.getByTestId('client-view-revision')).toHaveText('2');
     await panel.getByText('Styles', { exact: true }).click();
     await panel.getByLabel('Client color mapping').selectOption('continuous');
     await panel.getByTestId('client-style-preset').click();
-    await expect(panel.getByTestId('client-view-revision')).toHaveText('3');
+    await expectPipeline(panel.getByTestId('client-view-revision')).toHaveText('3');
     await expect.poll(async () => (await canvas.screenshot()).equals(baseline)).toBe(false);
     const state = await panel.getByTestId('client-view-state-json').textContent();
     expect(JSON.parse(state!).styles).toHaveLength(1);
@@ -212,10 +214,10 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
     await expect(panel.getByTestId('client-view-revision')).toHaveText('3');
     await page.screenshot({ path: test.info().outputPath(`${chart}-dark.png`) });
     await panel.getByTestId('client-view-reset').click();
-    await expect(panel.getByTestId('client-view-visible-count')).toHaveText('1,000,000');
+    await expectPipeline(panel.getByTestId('client-view-visible-count')).toHaveText('1,000,000');
     await panel.getByLabel('Import client state JSON').fill(state!);
     await panel.getByRole('button', { name: 'Import state', exact: true }).click();
-    await expect(panel.getByTestId('client-view-visible-count')).toHaveText('400,000');
+    await expectPipeline(panel.getByTestId('client-view-visible-count')).toHaveText('400,000');
     await panel.getByTestId('client-view-reset').click();
     expect(requests).toBe(0);
     page.off('request', requestListener);
