@@ -542,6 +542,11 @@ The demo routes are:
   full-document navigation)
 - `?theme=light|dark` works on demo routes
 
+Each chart route shows the plot beside an inspector: dataset and viewport
+controls and a short "How to interact" guide come first. The client data
+pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
+bar links back to the overview, the repository, and the light/dark switch.
+
 Generated demo data lives under `apps/demo/public/data/`, is ignored by git, and
 is not part of the reusable package source.
 

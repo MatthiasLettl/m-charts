@@ -4,6 +4,20 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Demo design refresh
+
+- Restyle the demo app with a neutral shadcn/ui-style design system in plain
+  CSS tokens: Geist type, matched light and dark themes, and zinc plot colors.
+  The red-black dark chrome is replaced.
+- Rebuild the overview as a hero plus a chart gallery: one card per chart and
+  renderer, each with a generated preview and the existing route links.
+- Give every chart route a compact top bar with the route title, renderer badge,
+  data variant, Overview and GitHub links, and the theme switch. The inspector
+  leads with dataset, viewport, and interaction help. The client data pipeline
+  is now a collapsed disclosure; aggregation-backend controls on WebGPU scatter
+  appear only in aggregate modes. WebGPU dataset setup is a focused empty state.
+- No package API, route, or URL-state changes.
+
 ## Histogram inspection anchors after zoom
 
 - Keep hover and measurement anchors at the center of each bar's visible

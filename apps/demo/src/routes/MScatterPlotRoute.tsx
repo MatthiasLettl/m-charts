@@ -1,3 +1,4 @@
+import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from '../components/ClientPipelinePanel';
@@ -94,7 +95,11 @@ import {
 } from '../state/webgpuAggregationBackend.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { getFastScatterTheme } from '../theme/plotTheme.ts';
-import { DemoSidebarHeader, InteractionCheatSheet } from './DemoRouteChrome.tsx';
+import {
+  DemoTopBar,
+  InteractionCheatSheet,
+} from './DemoRouteChrome.tsx';
+import { describeRouteVariant } from '../state/demoRouteMeta.ts';
 import {
   adaptMixedTablesForFastScatter,
   adaptScatterDatasetForFastScatter,
@@ -2545,6 +2550,15 @@ export function MScatterPlotRoute({
 
   return (
     <main className="prototype-shell scatter-fast-prototype-shell">
+      <DemoTopBar
+        overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
+        renderer={rendererBackend === 'webgpu' ? 'webgpu' : 'webgl2'}
+        title="m-scatter"
+        variant={describeRouteVariant({
+          streamKind: rendererBackend === 'webgpu' ? webgpuStreamKind : null,
+          tableMode,
+        })}
+      />
       <section
         className="workspace"
         aria-label="m-scatter workspace"
@@ -3062,12 +3076,6 @@ export function MScatterPlotRoute({
             data-viewport-x-min={formatDiagnosticNumber(urlState?.viewport.x.min)}
             data-testid="scatter-fast-route-diagnostics"
           >
-            <DemoSidebarHeader
-              links={[
-                { icon: 'overview', label: 'Overview', to: createThemeAwareTo('/', searchParams, themeMode) },
-              ]}
-              title={rendererBackend === 'webgpu' ? 'm-scatter WebGPU' : 'm-scatter'}
-            />
             <section className="control-section">
               <h2>Dataset</h2>
               {rendererBackend === 'webgpu' ? (
@@ -3261,7 +3269,7 @@ export function MScatterPlotRoute({
                     ))}
                   </div>
                 </div>
-                {rendererBackend === 'webgpu' ? (
+                {rendererBackend === 'webgpu' && visualizationMode !== 'points' ? (
                   <div className="scatter-fast-display-mode-control">
                     <span id="scatter-fast-aggregation-backend-label">
                       Aggregation backend
@@ -3300,22 +3308,20 @@ export function MScatterPlotRoute({
                       role="status"
                     >
                       <span aria-hidden="true" />
-                      {visualizationMode === 'points'
-                        ? 'Inactive in Scatter mode'
-                        : activeWebgpuAggregationBackend === null
-                          ? 'Starting aggregation…'
-                          : activeWebgpuAggregationBackend === 'rust-wasm'
-                            ? 'Running now: Rust/WASM'
-                            : activeWebgpuAggregationBackend === 'typescript' &&
-                                webgpuAggregationBackend !== 'typescript'
-                              ? 'Running now: TypeScript fallback'
-                              : activeWebgpuAggregationBackend === 'typescript'
-                                ? 'Running now: TypeScript'
-                                : 'Running now: external aggregation'}
+                      {activeWebgpuAggregationBackend === null
+                        ? 'Starting aggregation…'
+                        : activeWebgpuAggregationBackend === 'rust-wasm'
+                          ? 'Running now: Rust/WASM'
+                          : activeWebgpuAggregationBackend === 'typescript' &&
+                              webgpuAggregationBackend !== 'typescript'
+                            ? 'Running now: TypeScript fallback'
+                            : activeWebgpuAggregationBackend === 'typescript'
+                              ? 'Running now: TypeScript'
+                              : 'Running now: external aggregation'}
                     </div>
-                    <small>
-                      Bubble and heat-map aggregation only. Auto and Rust/WASM prefer
-                      WebAssembly with an exact TypeScript fallback.
+                    <small className="compact-note">
+                      Auto and Rust/WASM prefer WebAssembly with an exact
+                      TypeScript fallback.
                     </small>
                   </div>
                 ) : null}
@@ -8167,6 +8173,9 @@ function WebgpuDatasetSetup({
       className="workspace-placeholder scatter-webgpu-dataset-setup"
       data-testid="scatter-webgpu-dataset-setup"
     >
+      <span aria-hidden="true" className="dataset-setup-icon">
+        <DatabaseZap />
+      </span>
       <h2>Generate the WebGPU demo dataset</h2>
       <p>
         The data is generated in this browser and kept in IndexedDB for future visits.
@@ -8206,6 +8215,7 @@ function WebgpuDatasetSetup({
         </div>
       ) : (
         <button
+          className="dataset-setup-generate"
           data-testid="scatter-webgpu-generate-dataset"
           onClick={onGenerate}
           type="button"

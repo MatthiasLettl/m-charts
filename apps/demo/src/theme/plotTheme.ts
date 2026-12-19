@@ -33,30 +33,32 @@ export interface PlotTheme {
   zeroLineRgba: RgbaTuple;
 }
 
+// Dark fast routes share the neutral zinc surfaces of the demo shell. Marks
+// keep their higher alpha so dense data stays legible on the dark background.
 const FAST_ROUTE_DARK_THEME = {
-  backgroundRgba: [7, 3, 4, 255] as const,
+  backgroundRgba: [17, 17, 19, 255] as const,
   bubbleRgba8: [255, 255, 255, 220] as const,
-  defaultPointRgba8: [255, 242, 236, 255] as const,
-  lineRgba: [255, 92, 70, 54] as const,
+  defaultPointRgba8: [244, 244, 245, 255] as const,
+  lineRgba: [120, 165, 255, 46] as const,
   preselectedRgba: [255, 191, 92, 222] as const,
   selectedRgba: [255, 112, 94, 236] as const,
-  subplotBackgroundRgba: [17, 6, 8, 255] as const,
+  subplotBackgroundRgba: [21, 21, 24, 255] as const,
 } as const;
 
 export const LIGHT_PLOT_THEME: PlotTheme = {
-  axisLabelHex: '#475467',
-  axisLineRgba: [102, 112, 133, 120],
-  axisTitleHex: '#344054',
+  axisLabelHex: '#52525b',
+  axisLineRgba: [113, 113, 122, 120],
+  axisTitleHex: '#3f3f46',
   backgroundRgba: [255, 255, 255, 255],
   bubbleRgba8: [0, 0, 0, 220],
   defaultPointRgba8: [0, 0, 0, 255],
-  gridBoundaryRgba: [52, 64, 84, 34],
-  gridMajorRgba: [52, 64, 84, 54],
-  gridMinorRgba: [52, 64, 84, 24],
+  gridBoundaryRgba: [63, 63, 70, 34],
+  gridMajorRgba: [63, 63, 70, 50],
+  gridMinorRgba: [63, 63, 70, 22],
   lineRgba: [25, 95, 170, 28],
-  navigatorBackgroundRgba: [248, 250, 252, 255],
-  navigatorBorderRgba: [184, 193, 206, 150],
-  navigatorDefocusRgba: [52, 64, 84, 42],
+  navigatorBackgroundRgba: [250, 250, 250, 255],
+  navigatorBorderRgba: [212, 212, 216, 170],
+  navigatorDefocusRgba: [63, 63, 70, 36],
   navigatorHandleRgba: [31, 94, 255, 210],
   navigatorKnobRgba: [255, 255, 255, 220],
   parallelNormalRgba: [34, 94, 168, 18],
@@ -69,29 +71,29 @@ export const LIGHT_PLOT_THEME: PlotTheme = {
   },
   selectedHex: '#e11d48',
   selectedRgba: [224, 77, 62, 178],
-  seriesBackgroundRgba: [251, 253, 255, 255],
-  subplotBackgroundRgba: [246, 249, 253, 255],
-  zeroLineRgba: [17, 24, 39, 132],
+  seriesBackgroundRgba: [255, 255, 255, 255],
+  subplotBackgroundRgba: [250, 250, 250, 255],
+  zeroLineRgba: [24, 24, 27, 132],
 };
 
 export const DARK_PLOT_THEME: PlotTheme = {
-  axisLabelHex: '#cbd5e1',
-  axisLineRgba: [148, 163, 184, 150],
-  axisTitleHex: '#e2e8f0',
-  backgroundRgba: [12, 18, 32, 255],
+  axisLabelHex: '#d4d4d8',
+  axisLineRgba: [161, 161, 170, 150],
+  axisTitleHex: '#e4e4e7',
+  backgroundRgba: [17, 17, 19, 255],
   bubbleRgba8: [125, 211, 252, 225],
   defaultPointRgba8: [226, 232, 240, 255],
-  gridBoundaryRgba: [148, 163, 184, 48],
-  gridMajorRgba: [148, 163, 184, 66],
-  gridMinorRgba: [148, 163, 184, 30],
+  gridBoundaryRgba: [161, 161, 170, 44],
+  gridMajorRgba: [161, 161, 170, 58],
+  gridMinorRgba: [161, 161, 170, 26],
   lineRgba: [96, 165, 250, 42],
-  navigatorBackgroundRgba: [17, 24, 39, 255],
-  navigatorBorderRgba: [100, 116, 139, 170],
-  navigatorDefocusRgba: [2, 6, 23, 92],
+  navigatorBackgroundRgba: [20, 20, 22, 255],
+  navigatorBorderRgba: [82, 82, 91, 170],
+  navigatorDefocusRgba: [0, 0, 0, 92],
   navigatorHandleRgba: [125, 211, 252, 230],
-  navigatorKnobRgba: [30, 41, 59, 235],
+  navigatorKnobRgba: [39, 39, 42, 235],
   parallelNormalRgba: [96, 165, 250, 28],
-  parallelUnselectedRgba: [148, 163, 184, 18],
+  parallelUnselectedRgba: [161, 161, 170, 18],
   preselectedRgba: [250, 204, 21, 210],
   scatterSeriesHex: {
     a: '#7dd3fc',
@@ -100,9 +102,9 @@ export const DARK_PLOT_THEME: PlotTheme = {
   },
   selectedHex: '#fb7185',
   selectedRgba: [251, 113, 133, 220],
-  seriesBackgroundRgba: [15, 23, 42, 255],
-  subplotBackgroundRgba: [17, 24, 39, 255],
-  zeroLineRgba: [226, 232, 240, 150],
+  seriesBackgroundRgba: [17, 17, 19, 255],
+  subplotBackgroundRgba: [21, 21, 24, 255],
+  zeroLineRgba: [228, 228, 231, 150],
 };
 
 export function getPlotTheme(themeMode: ThemeMode): PlotTheme {
@@ -152,8 +154,8 @@ export function getFastScatterTheme(themeMode: ThemeMode): {
     ...(themeMode === 'dark'
       ? {
           alphaScaleMultiplier: 2.65,
-          colorMixAmount: 0.36,
-          colorMixColor: [255, 170, 150] as const,
+          colorMixAmount: 0.18,
+          colorMixColor: [255, 255, 255] as const,
         }
       : {}),
     backgroundColor: rgbaToUnitTuple(plotTheme.backgroundRgba),

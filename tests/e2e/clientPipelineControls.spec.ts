@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Locator } from '@playwright/test';
 import type { ClientDataViewState } from '../../packages/m-charts/src/client-data-view/index.ts';
 
 test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
@@ -16,6 +16,7 @@ for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
     if (chart !== 'histogram') await page.goto(`/m-${chart}-webgpu?points=1000000`);
     const panel = page.getByTestId(chart === 'scatter' ? 'scatter-client-view-panel' : 'client-view-panel');
     await expect(panel).toBeVisible({ timeout: 60_000 });
+    await openClientPipeline(panel);
     await panel.getByText('Pipeline diagnostics and state', { exact: true }).click();
     const state = async () => JSON.parse((await panel.getByTestId('client-view-state-json').textContent())!) as ClientDataViewState;
     const reset = panel.getByTestId('client-view-reset');
@@ -107,4 +108,13 @@ for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
     await expect(panel.getByLabel('Client pipeline summary')).toContainText('1,000,000 visible');
     expect(errors).toEqual([]);
   });
+}
+
+async function openClientPipeline(panel: Locator): Promise<void> {
+  // The client pipeline panel is collapsed by default in the demo sidebar.
+  const disclosure = panel.locator('details.client-pipeline-disclosure');
+  if ((await disclosure.getAttribute('open')) === null) {
+    await disclosure.locator(':scope > summary').click();
+  }
+  await expect(disclosure).toHaveAttribute('open', '');
 }

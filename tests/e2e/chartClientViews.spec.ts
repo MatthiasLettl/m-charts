@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Page, type Locator } from '@playwright/test';
 import type { ParallelWebgpuPlotInstance, ParallelBuffers } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
 import type { HistogramWebgpuPlotInstance, HistogramColumns } from '../../packages/m-charts/src/m-histogram-webgpu/index.ts';
 import type { ClientDataView } from '../../packages/m-charts/src/client-data-view/index.ts';
@@ -185,6 +185,7 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
     await page.goto(`/m-${chart}-webgpu?points=1000000&theme=light`);
     const panel = page.getByTestId('client-view-panel');
     await expect(panel).toBeVisible({ timeout: 60_000 });
+    await openClientPipeline(panel);
     await panel.getByText('Pipeline diagnostics and state', { exact: true }).click();
     await expect(panel.getByTestId('client-view-visible-count')).toHaveText('1,000,000');
     const canvas = page.locator(chart === 'histogram' ? '.histogram-fast-webgpu-canvas' : '.parallel-fast-webgpu-canvas-base');
@@ -222,3 +223,12 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
   }
   expect(errors).toEqual([]);
 });
+
+async function openClientPipeline(panel: Locator): Promise<void> {
+  // The client pipeline panel is collapsed by default in the demo sidebar.
+  const disclosure = panel.locator('details.client-pipeline-disclosure');
+  if ((await disclosure.getAttribute('open')) === null) {
+    await disclosure.locator(':scope > summary').click();
+  }
+  await expect(disclosure).toHaveAttribute('open', '');
+}

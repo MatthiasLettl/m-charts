@@ -1,3 +1,5 @@
+import { Moon, Sun } from 'lucide-react';
+
 import { useThemeMode } from './ThemeModeProvider.tsx';
 
 export function ThemeModeSwitch() {
@@ -11,9 +13,10 @@ export function ThemeModeSwitch() {
       className="theme-mode-switch"
       data-testid="theme-mode-switch"
       onClick={() => setThemeMode(nextMode)}
+      title={`Switch to ${nextMode} mode`}
       type="button"
     >
-      {themeMode === 'dark' ? 'Dark' : 'Light'}
+      {themeMode === 'dark' ? <Moon aria-hidden="true" /> : <Sun aria-hidden="true" />}
     </button>
   );
 }

@@ -1,3 +1,4 @@
+import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
@@ -104,9 +105,10 @@ import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { getParallelFastTheme } from '../theme/plotTheme.ts';
 import {
-  DemoSidebarHeader,
+  DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
+import { describeRouteVariant } from '../state/demoRouteMeta.ts';
 import { adaptMixedTablesForParallelFast } from 'm-charts/m-parallel';
 import { adaptScatterBenchmarkForParallelFast } from 'm-charts/m-parallel';
 import type { LoadedScatterFastBenchmarkSource } from '../data/fastPlotTableSources.ts';
@@ -1341,6 +1343,15 @@ export function MParallelPlotRoute({
       aria-label="High-performance parallel coordinate workspace"
       className="prototype-shell parallel-prototype-shell parallel-fast-prototype-shell"
     >
+      <DemoTopBar
+        overviewTo={createThemeAwareTo('/', location.search, themeMode)}
+        renderer={rendererBackend === 'webgpu' ? 'webgpu' : 'webgl2'}
+        title="m-parallel"
+        variant={describeRouteVariant({
+          streamKind: webgpuStreamingKind,
+          tableMode,
+        })}
+      />
       <section className="workspace">
         <div className="workspace-grid parallel-workspace-grid">
           <section className="parallel-main-panel" aria-label="Parallel fast chart panel">
@@ -1478,16 +1489,6 @@ export function MParallelPlotRoute({
             aria-label="Parallel fast diagnostics"
             className="control-panel parallel-control-panel"
           >
-            <DemoSidebarHeader
-              links={[
-                { icon: 'overview', label: 'Overview', to: createThemeAwareTo('/', location.search, themeMode) },
-              ]}
-              title={
-                rendererBackend === 'webgpu'
-                  ? 'm-parallel WebGPU'
-                  : 'm-parallel'
-              }
-            />
             <section className="control-section">
               <h2>Dataset</h2>
               {rendererBackend === 'webgpu' ? (
@@ -3492,7 +3493,7 @@ function MetricTerm({ label, value }: { label: string; value: number | string })
   return (
     <div>
       <dt>{label}</dt>
-      <dd>{value}</dd>
+      <dd>{typeof value === 'number' ? value.toLocaleString('en-US') : value}</dd>
     </div>
   );
 }
@@ -3838,6 +3839,9 @@ function ParallelWebgpuDatasetSetup({
       className="workspace-placeholder scatter-webgpu-dataset-setup"
       data-testid="parallel-webgpu-dataset-setup"
     >
+      <span aria-hidden="true" className="dataset-setup-icon">
+        <DatabaseZap />
+      </span>
       <h2>Generate the WebGPU demo dataset</h2>
       <p>
         The shared scatter, histogram, and parallel dataset is generated in this
@@ -3876,6 +3880,7 @@ function ParallelWebgpuDatasetSetup({
         </div>
       ) : (
         <button
+          className="dataset-setup-generate"
           data-testid="parallel-webgpu-generate-dataset"
           onClick={onGenerate}
           type="button"

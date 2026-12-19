@@ -44,9 +44,10 @@ import {
 } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import {
-  DemoSidebarHeader,
+  DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
+import { describeRouteVariant } from '../state/demoRouteMeta.ts';
 import {
   buildHistogramAggregation,
   compareHistogramMeasurementReferences,
@@ -1818,6 +1819,16 @@ export function MHistogramPlotRoute({
 
   return (
     <main className="prototype-shell histogram-fast-prototype-shell">
+      <DemoTopBar
+        overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
+        renderer={rendererBackend === 'webgpu' ? 'webgpu' : 'webgl2'}
+        title="m-histogram"
+        variant={describeRouteVariant({
+          barMode: histMode === 'bar',
+          streamKind: webgpuStreamingKind,
+          tableMode,
+        })}
+      />
       <section className="workspace">
         <div className="workspace-grid histogram-fast-workspace-grid">
           <section className="parallel-main-panel" aria-label="Histogram chart panel">
@@ -1895,12 +1906,6 @@ export function MHistogramPlotRoute({
             </div>
           </section>
           <aside className="control-panel">
-            <DemoSidebarHeader
-              links={[
-                { icon: 'overview', label: 'Overview', to: createThemeAwareTo('/', searchParams, themeMode) },
-              ]}
-              title={rendererBackend === 'webgpu' ? 'm-histogram WebGPU' : 'm-histogram'}
-            />
             <section className="control-section">
               <h2>Dataset</h2>
               {rendererBackend === 'webgpu' ? (

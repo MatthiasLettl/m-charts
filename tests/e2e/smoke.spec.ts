@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page, type Locator } from '@playwright/test';
 import {
   PARALLEL_ABOVE_VIEWPORT_DISPLAY_VALUE,
   PARALLEL_AXIS_MAX_DISPLAY_VALUE,
@@ -505,6 +505,7 @@ test('m-scatter WebGPU preserves supplied styles and switches client style sourc
   const panel = page.getByTestId('scatter-client-view-panel');
   const chart = page.getByTestId('scatter-fast-chart-shell');
   await expect(panel).toBeVisible();
+  await openClientPipeline(panel);
   await expect(page.getByTestId('client-style-dataset-base')).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => chart.getAttribute('data-render-state')).toMatch(/^(ready|error)$/u);
   if (await chart.getAttribute('data-render-state') === 'error') {
@@ -564,6 +565,7 @@ test('m-scatter WebGPU client pipeline filters, transforms, styles, exports, and
   const panel = page.getByTestId('scatter-client-view-panel');
   await expect(panel).toBeVisible();
   await expect(page.getByTestId('client-view-visible-count')).toHaveText('1,000');
+  await openClientPipeline(panel);
   await expect(page.getByTestId('client-style-dataset-base')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('client-view-style-source')).toHaveText('Dataset base');
   const initialState = await page.evaluate(() => window.__scatterClientViewTestHook?.getState());
@@ -690,6 +692,7 @@ test('m-scatter WebGPU selection actions retain transformed rows and compose fil
   await expect.poll(() => chart.getAttribute('data-render-state')).toMatch(/^(ready|error)$/u);
   test.skip(await chart.getAttribute('data-render-state') === 'error', 'WebGPU adapter unavailable');
   const panel = page.getByTestId('scatter-client-view-panel');
+  await openClientPipeline(panel);
   await panel.getByText('Transformations', { exact: true }).click();
   await page.getByTestId('client-transform-delta').click();
   await page.getByLabel('Scale factor', { exact: true }).fill('-3');
@@ -756,6 +759,7 @@ test('m-scatter WebGPU configurable styles and transforms feed WASM aggregation'
   await expect.poll(() => chart.getAttribute('data-render-state')).toMatch(/^(ready|error)$/u);
   test.skip(await chart.getAttribute('data-render-state') === 'error', 'WebGPU adapter unavailable');
   const panel = page.getByTestId('scatter-client-view-panel');
+  await openClientPipeline(panel);
   await panel.getByText('Styles', { exact: true }).click();
   await page.getByLabel('Color mapping').selectOption('gradient');
   await page.getByLabel('Glyph shape').selectOption('4');
@@ -2581,4 +2585,13 @@ async function plotPoint(
 
 async function readHistogramState(page: Page): Promise<unknown> {
   return page.evaluate(() => window.__histogramFastRouteStateTestHook?.() ?? null);
+}
+
+async function openClientPipeline(panel: Locator): Promise<void> {
+  // The client pipeline panel is collapsed by default in the demo sidebar.
+  const disclosure = panel.locator('details.client-pipeline-disclosure');
+  if ((await disclosure.getAttribute('open')) === null) {
+    await disclosure.locator(':scope > summary').click();
+  }
+  await expect(disclosure).toHaveAttribute('open', '');
 }
