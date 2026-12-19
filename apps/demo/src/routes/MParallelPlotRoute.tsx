@@ -413,10 +413,7 @@ export function MParallelPlotRoute({
 
   const baseReadyBuffers = bufferState.status === 'ready' ? bufferState.buffers : null;
   const readyBuffers = streamedBuffers ?? baseReadyBuffers;
-  const datasetPending =
-    datasetState.status === 'missing' ||
-    datasetState.status === 'generating' ||
-    datasetState.status === 'error';
+  const datasetPending = datasetState.status !== 'loaded';
   const persistedAxisViewports = useMemo(
     () =>
       readyBuffers === null

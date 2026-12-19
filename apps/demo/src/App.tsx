@@ -1,4 +1,4 @@
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 import { Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
 import { OverviewPage } from './routes/OverviewPage.tsx';
 import { MParallelPlotRoute } from './routes/MParallelPlotRoute.tsx';
@@ -14,7 +14,10 @@ import { MHistogramPlotRoute } from './routes/MHistogramPlotRoute.tsx';
 function ScrollToTopOnPageChange() {
   const { pathname } = useLocation();
   const navigationType = useNavigationType();
+  const previousPathname = useRef(pathname);
   useLayoutEffect(() => {
+    if (previousPathname.current === pathname) return;
+    previousPathname.current = pathname;
     if (navigationType !== 'POP' && window.location.hash === '') window.scrollTo(0, 0);
   }, [navigationType, pathname]);
   return null;
