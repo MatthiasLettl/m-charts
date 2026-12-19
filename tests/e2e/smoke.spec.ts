@@ -463,6 +463,32 @@ test('the parallel card prepares the 1M WebGPU dataset on its own', async ({ pag
   expect(await sawAutoSetup(page)).toBe(true);
 });
 
+test('cancelling the automatic preparation returns to the explicit setup', async ({ page }) => {
+  test.skip(
+    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
+    'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
+  );
+  // Keep the dataset worker silent so the run is still in progress when Cancel lands.
+  await page.addInitScript(() => {
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (String(url).includes('scatterWebgpuDataset')) this.postMessage = () => undefined;
+      }
+    };
+  });
+
+  await page.goto('/m-scatter-webgpu?points=1000000&generate=auto&theme=dark');
+  const setup = page.getByTestId('scatter-webgpu-dataset-setup');
+  await expect(setup).toHaveAttribute('data-automatic', 'true', { timeout: 30_000 });
+  await setup.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.getByTestId('scatter-webgpu-generate-dataset')).toBeVisible();
+  await expect(setup).not.toHaveAttribute('data-automatic', 'true');
+  await expect(setup.getByRole('alert')).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
+});
+
 test('generate=auto never starts larger WebGPU datasets', async ({ page }) => {
   test.skip(
     process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',

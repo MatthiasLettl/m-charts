@@ -577,12 +577,14 @@ export function MParallelPlotRoute({
         pointCount: webgpuPointCount,
         signal: controller.signal,
       });
-      if (componentActiveRef.current && !controller.signal.aborted) {
+      // The dataset is stored even when Cancel landed after the last write, so
+      // leave the progress screen for the loading state either way.
+      if (componentActiveRef.current && datasetGenerationAbortRef.current === controller) {
         setDatasetState({ status: 'loading' });
         setDatasetRefreshVersion((version) => version + 1);
       }
     } catch (error) {
-      if (!componentActiveRef.current) return;
+      if (!componentActiveRef.current || datasetGenerationAbortRef.current !== controller) return;
       setDatasetState({
         ...(controller.signal.aborted
           ? {}
@@ -616,6 +618,8 @@ export function MParallelPlotRoute({
 
   const deleteWebgpuDataset = useCallback(async () => {
     datasetGenerationAbortRef.current?.abort();
+    // A run that settles after this delete must not change the screen.
+    datasetGenerationAbortRef.current = null;
     try {
       await deleteStoredScatterWebgpuDataset(webgpuPointCount);
       setBufferState({ status: 'idle' });
@@ -3911,7 +3915,7 @@ function ParallelWebgpuDatasetSetup({
             onClick={() => onSelectPointCount(candidate)}
             type="button"
           >
-            {formatCompactParallelPointCount(candidate)} points
+            {formatCompactParallelPointCount(candidate)} rows
           </button>
         ))}
       </div>
@@ -3944,7 +3948,7 @@ function ParallelWebgpuDatasetSetup({
           onClick={onGenerate}
           type="button"
         >
-          Generate {formatCompactParallelPointCount(pointCount)} points locally
+          Generate {formatCompactParallelPointCount(pointCount)} rows locally
         </button>
       )}
     </div>
@@ -3952,9 +3956,9 @@ function ParallelWebgpuDatasetSetup({
 }
 
 function formatCompactParallelPointCount(pointCount: number): string {
-  return pointCount >= 1_000_000
-    ? `${pointCount / 1_000_000}M`
-    : pointCount.toLocaleString('en-US');
+  if (pointCount >= 1_000_000) return `${Number((pointCount / 1_000_000).toFixed(2))}M`;
+  if (pointCount >= 1_000) return `${Math.round(pointCount / 1_000)}K`;
+  return String(pointCount);
 }
 
 function formatParallelBytes(bytes: number): string {

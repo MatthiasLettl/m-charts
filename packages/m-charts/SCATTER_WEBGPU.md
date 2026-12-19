@@ -343,8 +343,8 @@ reduces the visible range.
   and WebGPU resources are released before the next cached dataset is loaded.
 - The demo overview links add a one-shot `?generate=auto`: a missing 1M
   dataset is generated behind a progress screen and the parameter is removed.
-  Direct visits and 10M/25M keep the explicit Generate step. Generation is
-  serialized across tabs with a Web Lock where available.
+  Direct visits and 10M/25M keep the explicit Generate step. Generation and
+  deletion of one dataset share a Web Lock across tabs where available.
 - Changing the WebGPU route's X-axis column or switching between X values and
   X index also performs a full-document navigation. The target axis/mode stays
   URL-backed, while stale viewport ranges are cleared so the new representation

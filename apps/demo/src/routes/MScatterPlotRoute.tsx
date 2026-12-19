@@ -761,13 +761,12 @@ export function MScatterPlotRoute({
         pointCount: webgpuPointCount,
         signal: abortController.signal,
       });
+      // The dataset is stored even when Cancel landed after the last write, so
+      // leave the progress screen for the loading state either way.
       if (
         componentActiveRef.current &&
-        datasetGenerationAbortRef.current === abortController &&
-        !abortController.signal.aborted
+        datasetGenerationAbortRef.current === abortController
       ) {
-        // Leave the progress screen (its Cancel no longer applies) while the
-        // stored dataset loads.
         setDatasetState({ status: 'loading' });
         setDatasetRefreshVersion((version) => version + 1);
       }
@@ -812,6 +811,8 @@ export function MScatterPlotRoute({
   const deleteWebgpuDataset = useCallback(async () => {
     if (webgpuPointCount === null) return;
     datasetGenerationAbortRef.current?.abort();
+    // A run that settles after this delete must not change the screen.
+    datasetGenerationAbortRef.current = null;
     try {
       await deleteStoredScatterWebgpuDataset(webgpuPointCount);
       setDatasetState({ status: 'missing', pointCount: webgpuPointCount });
@@ -8278,9 +8279,9 @@ function WebgpuDatasetSetup({
 }
 
 function formatCompactPointCount(pointCount: number): string {
-  return pointCount >= 1_000_000
-    ? `${pointCount / 1_000_000}M`
-    : pointCount.toLocaleString();
+  if (pointCount >= 1_000_000) return `${Number((pointCount / 1_000_000).toFixed(2))}M`;
+  if (pointCount >= 1_000) return `${Math.round(pointCount / 1_000)}K`;
+  return String(pointCount);
 }
 
 function MScatterEngineOverlayLayer({
