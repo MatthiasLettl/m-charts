@@ -194,6 +194,7 @@ import {
   type ScatterWebgpuPlotOptions,
 } from 'm-charts/m-scatter-webgpu';
 import { FastScatterOverlay } from 'm-charts/m-scatter';
+import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
 
 declare global {
   interface Window {
@@ -272,6 +273,8 @@ type DatasetLoadState =
   | { status: 'missing'; message?: string; pointCount: number }
   | {
       status: 'generating';
+      /** Started by an overview `?generate=auto` link, not the Generate button. */
+      automatic?: boolean;
       completedPages: number;
       pageCount: number;
       pointCount: number;
@@ -724,13 +727,15 @@ export function MScatterPlotRoute({
     };
   }, []);
 
-  const generateWebgpuDataset = useCallback(async () => {
+  const generateWebgpuDataset = useCallback(async (options: { automatic?: boolean } = {}) => {
     if (webgpuPointCount === null) return;
     datasetGenerationAbortRef.current?.abort();
     const abortController = new AbortController();
     datasetGenerationAbortRef.current = abortController;
+    const automatic = options.automatic === true;
     setDatasetState({
       status: 'generating',
+      automatic,
       completedPages: 0,
       pageCount: Math.ceil(webgpuPointCount / 250_000),
       pointCount: webgpuPointCount,
@@ -745,6 +750,7 @@ export function MScatterPlotRoute({
           ) {
             setDatasetState({
               status: 'generating',
+              automatic,
               completedPages,
               pageCount,
               pointCount: webgpuPointCount,
@@ -785,6 +791,18 @@ export function MScatterPlotRoute({
       }
     }
   }, [webgpuPointCount]);
+
+  const generateWebgpuDatasetAutomatically = useCallback(
+    (options: { automatic: true }) => void generateWebgpuDataset(options),
+    [generateWebgpuDataset],
+  );
+  useWebgpuAutoGenerate({
+    datasetStatus: datasetState.status,
+    generate: generateWebgpuDatasetAutomatically,
+    pointCount: rendererBackend === 'webgpu' ? webgpuPointCount : null,
+    searchParams,
+    setSearchParams,
+  });
 
   const deleteWebgpuDataset = useCallback(async () => {
     if (webgpuPointCount === null) return;
@@ -8167,27 +8185,41 @@ function WebgpuDatasetSetup({
   const progress = datasetState.status === 'generating' && datasetState.pageCount > 0
     ? datasetState.completedPages / datasetState.pageCount
     : 0;
+  const automatic = datasetState.status === 'generating' && datasetState.automatic === true;
   return (
     <div
       className="workspace-placeholder scatter-webgpu-dataset-setup"
+      data-automatic={automatic ? 'true' : undefined}
       data-testid="scatter-webgpu-dataset-setup"
     >
       <span aria-hidden="true" className="dataset-setup-icon">
         <DatabaseZap />
       </span>
-      <h2>Generate the WebGPU demo dataset</h2>
-      <p>
-        The data is generated in this browser and kept in IndexedDB for future visits.
-        Nothing is uploaded. The selected dataset uses about {formatBytes(pointCount * 8)}
-        {' '}of browser storage. In multiple-table mode, the build-generated 1,000-record
-        secondary table is added after the primary dataset loads.
-      </p>
+      {automatic ? (
+        <>
+          <h2>Preparing {formatCompactPointCount(pointCount)} points</h2>
+          <p>
+            Generated once in this browser and kept for future visits. Nothing is uploaded.
+          </p>
+        </>
+      ) : (
+        <>
+          <h2>Generate the WebGPU demo dataset</h2>
+          <p>
+            The data is generated in this browser and kept in IndexedDB for future visits.
+            Nothing is uploaded. The selected dataset uses about {formatBytes(pointCount * 8)}
+            {' '}of browser storage. In multiple-table mode, the build-generated 1,000-record
+            secondary table is added after the primary dataset loads.
+          </p>
+        </>
+      )}
       {datasetState.status === 'missing' && datasetState.message !== undefined ? (
         <p role="alert">{datasetState.message}</p>
       ) : null}
       <div
         aria-label="WebGPU dataset size"
         className="segmented-control"
+        hidden={automatic}
         role="group"
       >
         {SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((candidate) => (

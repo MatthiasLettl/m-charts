@@ -503,7 +503,10 @@ pnpm dev
 The demo routes are:
 
 - `/`: overview with one card per chart; each card switches between the WebGPU
-  and WebGL2 routes and preselects WebGPU when the browser supports it
+  and WebGL2 routes and preselects WebGPU when the browser supports it. Its
+  links to the 1M WebGPU scatter and parallel routes add `?generate=auto`,
+  which generates a missing 1M dataset right away (one-shot; removed from the
+  URL once used) instead of showing the Generate step
 - `/m-scatter`, `/m-scatter?tables=multi`, `/m-scatter-fixture`
 - `/m-scatter-webgpu`, `/m-scatter-webgpu?tables=multi`,
   `/m-scatter-webgpu-fixture`, `/m-scatter-webgpu-streaming`

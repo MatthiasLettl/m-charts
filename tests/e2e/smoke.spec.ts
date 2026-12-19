@@ -174,9 +174,13 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     await expect(card(chart).getByRole('radio', { name: 'WebGPU' })).toBeEnabled();
     await expect(card(chart).getByRole('radio', { name: 'WebGPU' })).toBeChecked();
   }
-  // The hero shortcut opens a chart right away (WebGL2) until WebGPU is chosen.
+  // The hero shortcut follows the scatter card; overview links to the 1M WebGPU
+  // routes prepare a missing dataset automatically (?generate=auto).
   const heroLink = page.getByRole('link', { name: 'Explore a million points' });
-  await expect(heroLink).toHaveAttribute('href', '/m-scatter?mode=hover&axis=x&theme=dark');
+  await expect(heroLink).toHaveAttribute(
+    'href',
+    '/m-scatter-webgpu?points=1000000&generate=auto&theme=dark',
+  );
 
   const expectedWebgpuLinks: ReadonlyArray<
     readonly [string, string, string, ReadonlyArray<readonly [string, string]>]
@@ -184,9 +188,12 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     [
       'scatter',
       'Scatter',
-      '/m-scatter-webgpu?points=1000000&theme=dark',
+      '/m-scatter-webgpu?points=1000000&generate=auto&theme=dark',
       [
-        ['Multiple tables', '/m-scatter-webgpu?points=1000000&tables=multi&theme=dark'],
+        [
+          'Multiple tables',
+          '/m-scatter-webgpu?points=1000000&tables=multi&generate=auto&theme=dark',
+        ],
         ['Streaming', '/m-scatter-webgpu?points=1000000&webgpuData=stream-local&theme=dark'],
         ['Server stream', '/m-scatter-webgpu?webgpuData=stream-function&theme=dark'],
       ],
@@ -205,9 +212,12 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     [
       'parallel',
       'Parallel coordinates',
-      '/m-parallel-webgpu?points=1000000&theme=dark',
+      '/m-parallel-webgpu?points=1000000&generate=auto&theme=dark',
       [
-        ['Multiple tables', '/m-parallel-webgpu?points=1000000&tables=multi&theme=dark'],
+        [
+          'Multiple tables',
+          '/m-parallel-webgpu?points=1000000&tables=multi&generate=auto&theme=dark',
+        ],
         ['Streaming', '/m-parallel-webgpu?points=1000000&webgpuData=stream-local&theme=dark'],
         ['Server stream', '/m-parallel-webgpu?webgpuData=stream-function&theme=dark'],
       ],
@@ -235,7 +245,10 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   ).toHaveAttribute('href', '/m-histogram?tables=multi&theme=dark');
 
   await card('scatter').getByRole('radio', { name: 'WebGPU' }).click();
-  await expect(heroLink).toHaveAttribute('href', '/m-scatter-webgpu?points=1000000&theme=dark');
+  await expect(heroLink).toHaveAttribute(
+    'href',
+    '/m-scatter-webgpu?points=1000000&generate=auto&theme=dark',
+  );
 
   // Arrow keys move focus and selection together.
   await card('scatter').getByRole('radio', { name: 'WebGPU' }).focus();
@@ -354,8 +367,58 @@ test('overview selects WebGPU once a delayed adapter check succeeds', async ({ p
   await expect(card('histogram').getByRole('radio', { name: 'WebGPU' })).toBeEnabled();
   await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
     'href',
-    '/m-scatter?theme=dark',
+    '/m-scatter-webgpu?points=1000000&generate=auto&theme=dark',
   );
+});
+
+test('overview links prepare the 1M WebGPU dataset and land on a chart', async ({ page }) => {
+  test.setTimeout(120_000);
+  test.skip(
+    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
+    'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
+  );
+  // Record whether the automatic progress screen appeared, however briefly.
+  await page.addInitScript(() => {
+    new MutationObserver(() => {
+      if (document.querySelector('[data-automatic="true"]')) {
+        (window as unknown as { __sawAutoSetup?: boolean }).__sawAutoSetup = true;
+      }
+    }).observe(document, { attributes: true, childList: true, subtree: true });
+  });
+
+  await page.goto('/?theme=dark');
+  const heroLink = page.getByRole('link', { name: 'Explore a million points' });
+  await expect(heroLink).toHaveAttribute(
+    'href',
+    '/m-scatter-webgpu?points=1000000&generate=auto&theme=dark',
+  );
+  await heroLink.click();
+  await expect(page.getByTestId('scatter-fast-chart-shell')).toHaveAttribute(
+    'data-record-count',
+    '1000000',
+    { timeout: 90_000 },
+  );
+  await expect(page.getByTestId('scatter-webgpu-dataset-setup')).toHaveCount(0);
+  // The one-shot parameter is gone, so a reload or a later deletion never regenerates.
+  expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
+  expect(
+    await page.evaluate(
+      () => (window as unknown as { __sawAutoSetup?: boolean }).__sawAutoSetup === true,
+    ),
+  ).toBe(true);
+
+  // The dataset is shared, so the parallel card opens its chart directly.
+  await page.goto('/?theme=dark');
+  await page
+    .locator('.prototype-card[data-chart="parallel"]')
+    .getByRole('link', { name: 'Open parallel coordinates (WebGPU)' })
+    .click();
+  await expect(page.getByTestId('parallel-fast-chart-layout')).toHaveAttribute(
+    'data-record-count',
+    '1000000',
+    { timeout: 90_000 },
+  );
+  expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
 });
 
 test('m-histogram WebGPU route preserves the histogram surface and reports availability', async ({

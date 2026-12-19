@@ -11,6 +11,10 @@ import {
   setOverviewRendererChoice,
 } from '../state/overviewRendererChoices.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
+import {
+  WEBGPU_AUTO_GENERATE_PARAM,
+  WEBGPU_AUTO_GENERATE_VALUE,
+} from '../state/webgpuAutoGenerate.ts';
 import { useWebgpuSupport, type WebgpuSupport } from '../state/webgpuSupport.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -45,6 +49,7 @@ const WEBGPU_STATUS_LABEL: Readonly<Record<WebgpuSupport, string>> = {
   checking: 'checking…',
   unavailable: 'not available',
 };
+const AUTO_GENERATE = { [WEBGPU_AUTO_GENERATE_PARAM]: WEBGPU_AUTO_GENERATE_VALUE } as const;
 const RENDERER_LABEL: Readonly<Record<Renderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 
 export function OverviewPage() {
@@ -66,20 +71,23 @@ export function OverviewPage() {
     themeMode,
     { preserveKeys: ['tables'] },
   );
+  // Overview links to the 1M WebGPU routes generate a missing dataset right
+  // away (?generate=auto), so every link lands on a chart.
   const mScatterWebgpuTarget = createThemeAwareTo(
     '/m-scatter-webgpu',
-    appendSearchParam(location.search, 'points', '1000000'),
+    appendSearchParams(location.search, { points: '1000000', ...AUTO_GENERATE }),
     themeMode,
-    { preserveKeys: ['points'] },
+    { preserveKeys: ['points', WEBGPU_AUTO_GENERATE_PARAM] },
   );
   const mScatterWebgpuMultiTarget = createThemeAwareTo(
     '/m-scatter-webgpu',
     appendSearchParams(location.search, {
       points: '1000000',
       tables: 'multi',
+      ...AUTO_GENERATE,
     }),
     themeMode,
-    { preserveKeys: ['points', 'tables'] },
+    { preserveKeys: ['points', 'tables', WEBGPU_AUTO_GENERATE_PARAM] },
   );
   const mScatterWebgpuStreamingTarget = createThemeAwareTo(
     '/m-scatter-webgpu',
@@ -109,18 +117,19 @@ export function OverviewPage() {
   );
   const mParallelWebgpuTarget = createThemeAwareTo(
     '/m-parallel-webgpu',
-    appendSearchParam(location.search, 'points', '1000000'),
+    appendSearchParams(location.search, { points: '1000000', ...AUTO_GENERATE }),
     themeMode,
-    { preserveKeys: ['points'] },
+    { preserveKeys: ['points', WEBGPU_AUTO_GENERATE_PARAM] },
   );
   const mParallelWebgpuMultiTarget = createThemeAwareTo(
     '/m-parallel-webgpu',
     appendSearchParams(location.search, {
       points: '1000000',
       tables: 'multi',
+      ...AUTO_GENERATE,
     }),
     themeMode,
-    { preserveKeys: ['points', 'tables'] },
+    { preserveKeys: ['points', 'tables', WEBGPU_AUTO_GENERATE_PARAM] },
   );
   const mParallelWebgpuStreamingTarget = createThemeAwareTo(
     '/m-parallel-webgpu',
@@ -198,7 +207,7 @@ export function OverviewPage() {
       preview: (dense) => <ScatterPreview dense={dense} />,
       renderers: {
         webgpu: {
-          note: 'Up to 25M points, exact selection. Generate the dataset once in your browser; it stays stored locally.',
+          note: 'Up to 25M points, exact selection. 1M points are prepared in your browser automatically; larger sizes on request.',
           open: mScatterWebgpuTarget,
           variants: [
             { label: 'Multiple tables', to: mScatterWebgpuMultiTarget },
@@ -250,7 +259,7 @@ export function OverviewPage() {
       preview: (dense) => <ParallelPreview dense={dense} />,
       renderers: {
         webgpu: {
-          note: 'Up to 25M rows as density. Generate the dataset once in your browser; it stays stored locally.',
+          note: 'Up to 25M rows as density. 1M rows are prepared in your browser automatically; larger sizes on request.',
           open: mParallelWebgpuTarget,
           variants: [
             { label: 'Multiple tables', to: mParallelWebgpuMultiTarget },
@@ -319,9 +328,9 @@ export function OverviewPage() {
               <Button asChild size="lg">
                 <Link
                   to={
-                    // The shortcut lands on a chart right away: WebGPU first needs a
-                    // one-time dataset generation, so it is used only when chosen.
-                    webgpuSupport === 'available' && choices.scatter === 'webgpu'
+                    // Follows the scatter card: WebGPU when available (its 1M
+                    // dataset is prepared automatically), otherwise WebGL2.
+                    webgpuSupport === 'available' && choices.scatter !== 'webgl2'
                       ? mScatterWebgpuTarget
                       : mScatterTarget
                   }
@@ -450,7 +459,7 @@ function ChartCard({
             aria-label="WebGPU"
             disabled={webgpuSupport !== 'available'}
             // Clicking the preselected WebGPU fires no value change; record it
-            // as an explicit choice (the hero shortcut follows explicit choices).
+            // as an explicit choice so it is remembered.
             onClick={() => choose('webgpu')}
             title={webgpuSupport === 'unavailable' ? WEBGPU_UNAVAILABLE : undefined}
             value="webgpu"

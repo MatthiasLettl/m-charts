@@ -2424,13 +2424,36 @@ button.dataset-setup-generate:where(:hover) {
 
 .scatter-webgpu-generation-progress {
   width: min(100%, 28rem);
+  justify-items: center;
   color: var(--text-muted);
   font-size: 0.82rem;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .scatter-webgpu-generation-progress progress {
   width: 100%;
+  height: 0.5rem;
+  overflow: hidden;
+  appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: var(--muted);
+  color: var(--primary);
+}
+
+.scatter-webgpu-generation-progress progress::-webkit-progress-bar {
+  border-radius: 999px;
+  background: var(--muted);
+}
+
+.scatter-webgpu-generation-progress progress::-webkit-progress-value {
+  border-radius: 999px;
+  background: var(--primary);
+}
+
+.scatter-webgpu-generation-progress progress::-moz-progress-bar {
+  border-radius: 999px;
+  background: var(--primary);
 }
 
 .scatter-fast-reset-button,
@@ -4166,6 +4189,10 @@ button.dataset-setup-generate:where(:hover) {
 
 /* Segmented controls use the shadcn tabs-list look: a muted track with a raised
    active option. */
+.segmented-control[hidden] {
+  display: none;
+}
+
 .segmented-control {
   border-radius: calc(var(--radius) - 2px);
   background: var(--muted);

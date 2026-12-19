@@ -18,8 +18,11 @@ should remain unchanged.
   existing route links. WebGPU is preselected once the browser confirms an
   adapter; while the check runs, or when it fails, WebGL2 stays selected and
   WebGPU is shown as checking or unavailable. Arrow keys switch the renderer.
-  The hero shortcut opens the instant WebGL2 scatter unless WebGPU is chosen
-  on the scatter card.
+  The hero shortcut follows the scatter card's renderer.
+- Overview links to the 1M WebGPU scatter and parallel routes add
+  `?generate=auto`: a missing 1M dataset is generated right away behind a
+  progress screen, so every overview link lands on a chart. The parameter is
+  removed once used; direct visits and 10M/25M keep the explicit Generate step.
 - Give every chart route a compact top bar with the route title, renderer badge,
   data variant, Overview and GitHub links, and the theme switch. The inspector
   leads with dataset, viewport, and interaction help. The client data pipeline

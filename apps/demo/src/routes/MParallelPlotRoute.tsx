@@ -131,12 +131,15 @@ import {
   deleteStoredScatterWebgpuDataset,
   generateAndStoreScatterWebgpuDataset,
 } from '../data/scatterWebgpuDatasetStore.ts';
+import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
 
 type ParallelFastDatasetLoadState =
   | { status: 'loading' }
   | { status: 'missing'; message?: string; pointCount: number }
   | {
       status: 'generating';
+      /** Started by an overview `?generate=auto` link, not the Generate button. */
+      automatic?: boolean;
       completedPages: number;
       pageCount: number;
       pointCount: number;
@@ -545,11 +548,13 @@ export function MParallelPlotRoute({
     window.location.assign(next.href);
   }, [tableMode, webgpuStreaming]);
 
-  const generateWebgpuDataset = useCallback(async () => {
+  const generateWebgpuDataset = useCallback(async (options: { automatic?: boolean } = {}) => {
     datasetGenerationAbortRef.current?.abort();
     const controller = new AbortController();
     datasetGenerationAbortRef.current = controller;
+    const automatic = options.automatic === true;
     setDatasetState({
+      automatic,
       completedPages: 0,
       pageCount: Math.ceil(webgpuPointCount / 250_000),
       pointCount: webgpuPointCount,
@@ -560,6 +565,7 @@ export function MParallelPlotRoute({
         onProgress: ({ completedPages, pageCount }) => {
           if (componentActiveRef.current && !controller.signal.aborted) {
             setDatasetState({
+              automatic,
               completedPages,
               pageCount,
               pointCount: webgpuPointCount,
@@ -593,6 +599,18 @@ export function MParallelPlotRoute({
       }
     }
   }, [webgpuPointCount]);
+
+  const generateWebgpuDatasetAutomatically = useCallback(
+    (options: { automatic: true }) => void generateWebgpuDataset(options),
+    [generateWebgpuDataset],
+  );
+  useWebgpuAutoGenerate({
+    datasetStatus: datasetState.status,
+    generate: generateWebgpuDatasetAutomatically,
+    pointCount: rendererBackend === 'webgpu' ? webgpuPointCount : null,
+    searchParams,
+    setSearchParams,
+  });
 
   const deleteWebgpuDataset = useCallback(async () => {
     datasetGenerationAbortRef.current?.abort();
@@ -3842,24 +3860,41 @@ function ParallelWebgpuDatasetSetup({
   const progress = datasetState.status === 'generating' && datasetState.pageCount > 0
     ? datasetState.completedPages / datasetState.pageCount
     : 0;
+  const automatic = datasetState.status === 'generating' && datasetState.automatic === true;
   return (
     <div
       className="workspace-placeholder scatter-webgpu-dataset-setup"
+      data-automatic={automatic ? 'true' : undefined}
       data-testid="parallel-webgpu-dataset-setup"
     >
       <span aria-hidden="true" className="dataset-setup-icon">
         <DatabaseZap />
       </span>
-      <h2>Generate the WebGPU demo dataset</h2>
-      <p>
-        The shared scatter, histogram, and parallel dataset is generated in this
-        browser and retained in IndexedDB. Nothing is uploaded. It uses about{' '}
-        {formatParallelBytes(pointCount * 8)} of browser storage.
-      </p>
+      {automatic ? (
+        <>
+          <h2>Preparing {formatCompactParallelPointCount(pointCount)} rows</h2>
+          <p>
+            Generated once in this browser and kept for future visits. Nothing is uploaded.
+          </p>
+        </>
+      ) : (
+        <>
+          <h2>Generate the WebGPU demo dataset</h2>
+          <p>
+            The shared scatter, histogram, and parallel dataset is generated in this
+            browser and retained in IndexedDB. Nothing is uploaded. It uses about{' '}
+            {formatParallelBytes(pointCount * 8)} of browser storage.
+          </p>
+        </>
+      )}
       {datasetState.status === 'missing' && datasetState.message !== undefined ? (
         <p role="alert">{datasetState.message}</p>
       ) : null}
-      <div aria-label="WebGPU parallel dataset size" className="segmented-control">
+      <div
+        aria-label="WebGPU parallel dataset size"
+        className="segmented-control"
+        hidden={automatic}
+      >
         {PARALLEL_WEBGPU_POINT_COUNTS.map((candidate) => (
           <button
             className={pointCount === candidate ? 'is-active' : undefined}
