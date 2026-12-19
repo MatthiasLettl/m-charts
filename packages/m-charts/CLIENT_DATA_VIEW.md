@@ -664,7 +664,11 @@ It requires typecheck, lint, unit tests, the actual-GPU E2E suite, the serial
 1M/10M/25M client pipeline performance gate, and a production build. The GPU
 suite must not be replaced by the default adapter-skipping E2E run.
 
-For the in-app browser, start `pnpm dev --host 127.0.0.1 --port 5181` and open:
+Check the Playwright adapter with `pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts`.
+An in-app browser needs its own WebGPU adapter to run these fixtures.
+To drive Playwright from a browser without WebGPU, run `pnpm test:e2e:gpu:ui`
+and open [Playwright UI](http://127.0.0.1:5187/).
+For direct access with WebGPU, start `pnpm dev --host 127.0.0.1 --port 5181` and open:
 
 - `/@fs/<absolute-repository-path>/tests/browser/clientDataView.html`
 - `/@fs/<absolute-repository-path>/tests/browser/clientViewPerformance.html?rows=1000000`

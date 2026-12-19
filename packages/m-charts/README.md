@@ -475,7 +475,10 @@ rule enable/reorder, and style presets over the selected base.
 
 Before release run `pnpm test:release` on a WebGPU-capable machine. It includes
 actual-GPU regression tests and `pnpm benchmark:client-view` at 1M/10M/25M rows.
-The same browser fixtures can be opened in the in-app browser; see
+In a fresh worktree, run `pnpm run setup` from the workspace root.
+Use `pnpm test:e2e:gpu` for browser validation or `pnpm test:e2e:gpu:ui` to control Playwright's
+Chromium from [a local browser](http://127.0.0.1:5187/). Opening the browser
+fixtures directly requires WebGPU in that browser. See
 [Client data views](CLIENT_DATA_VIEW.md#residency-and-release-validation) for URLs, metrics, budgets and limitations.
 GPU plots expose `waitForGpuIdle()` for submitted-work fencing. Scatter/parallel
 client diagnostics include `totalSourceUploadBytes` and `sourceBufferBuildCount`.

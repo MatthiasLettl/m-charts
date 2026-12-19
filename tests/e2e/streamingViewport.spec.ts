@@ -47,7 +47,9 @@ for (const backend of ['rust-wasm', 'typescript']) {
     await expect(controls).toHaveAttribute('data-following', 'false');
     await expect(page).toHaveURL(/histViewport.signalValue.xMax=/);
     const zoomMax = new URL(page.url()).searchParams.get('histViewport.signalValue.xMax');
-    await expect(page.getByTestId('histogram-webgpu-stream-progress')).toHaveAttribute('data-loaded-count', '1000000');
+    // The four batches above have three deliberate two-second gaps.
+    await expect(page.getByTestId('histogram-webgpu-stream-progress'))
+      .toHaveAttribute('data-loaded-count', '1000000', { timeout: 20_000 });
     expect(new URL(page.url()).searchParams.get('histViewport.signalValue.xMax')).toBe(zoomMax);
     const full = JSON.parse((await controls.getAttribute('data-bounds'))!).subplotById.signalValue;
     await page.getByRole('button', { name: 'Show all / Resume following', exact: true }).click();
@@ -71,7 +73,7 @@ for (const backend of ['rust-wasm', 'typescript']) {
 test('parallel preserves an axis zoom across streamed batches and resumes full domains', async ({ page }) => {
   await page.goto('/m-parallel-webgpu?points=1000000&webgpuData=stream-local&__e2eStreamDelayMs=500');
   const controls = page.getByTestId('streaming-viewport-controls');
-  await expect(controls).toHaveAttribute('data-following', 'true');
+  await expect(controls).toHaveAttribute('data-following', 'true', { timeout: 30_000 });
   const axis = page.locator('.parallel-fast-axis-guide[data-axis="signalValue"]');
   const box = await axis.locator('.parallel-fast-axis-line').boundingBox();
   if (box === null) throw new Error('Parallel signal axis is missing');

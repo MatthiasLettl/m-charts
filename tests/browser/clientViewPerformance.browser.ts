@@ -17,7 +17,7 @@ window.addEventListener('unhandledrejection', (event) => failures.push(String(ev
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 const assert = (condition: unknown, message: string) => { if (!condition) throw new Error(message); };
 const worker = () => createClientDataViewWorkerEvaluator(new Worker(new URL('../../packages/m-charts/src/client-data-view/core/worker.ts', import.meta.url), { type: 'module' }));
-type Diagnostics = { uploadBytes?: number; initialized?: boolean; cacheReady?: boolean; clientView?: { revision?: number; pending?: boolean; viewUploadBytes?: number; totalSourceUploadBytes?: number; sourceBufferBuildCount?: number }; aggregation?: { setupBytes: number } };
+type Diagnostics = { pageCount?: number; uploadBytes?: number; initialized?: boolean; cacheReady?: boolean; clientView?: { revision?: number; pending?: boolean; viewUploadBytes?: number; totalSourceUploadBytes?: number; sourceBufferBuildCount?: number }; aggregation?: { setupBytes: number } };
 type Plot = { dispose(): void; getWebgpuDiagnostics(): Diagnostics; ready: Promise<void>; waitForGpuIdle(): Promise<void> };
 async function settle(plot: Plot) {
   const start = performance.now();
@@ -69,7 +69,13 @@ async function measure(name: string, view: ClientDataView, plot: Plot, coordinat
       assert(d.clientView?.totalSourceUploadBytes === baseline?.totalSourceUploadBytes, `${name}/${operation}: source GPU data re-uploaded`);
       if (operation !== 'transform') assert(coordinateAllocationBytes === 0, `${name}/${operation}: copied coordinate arrays`);
       if (operation === 'filter' && name === 'histogram') assert(wasmSetupBytes === Math.ceil(rows / 32) * 4, 'Histogram must copy only visibility to WASM');
-      if (operation === 'filter' && name === 'parallel') assert(viewUploadBytes === Math.ceil(rows / 32) * 4, 'Parallel density filtering must upload only visibility');
+      if (operation === 'filter' && name === 'parallel') {
+        // All benchmark sizes fill equal pages. Each page ends on a separate mask word.
+        const pages = d.pageCount ?? 0;
+        assert(pages > 0 && rows % pages === 0, 'Expected equal-sized parallel GPU pages');
+        const maskBytes = pages * Math.ceil((rows / pages) / 32) * Uint32Array.BYTES_PER_ELEMENT;
+        assert(viewUploadBytes === maskBytes, `Parallel visibility upload: expected ${maskBytes} bytes, got ${viewUploadBytes}`);
+      }
     }
     elapsed.sort((a, b) => a - b);
     const p95Ms = elapsed[Math.ceil(elapsed.length * 0.95) - 1]!;

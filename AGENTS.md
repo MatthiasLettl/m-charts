@@ -23,6 +23,16 @@
 
 ## Validation
 
+In each fresh checkout or worktree, run `pnpm run setup` from the repository
+root to install dependencies and generate the local demo data. For browser
+tests, install the matching Chromium once per Playwright revision with
+`pnpm exec playwright install chromium` if missing.
+
+On a WebGPU-capable machine, use `pnpm test:e2e:gpu` for WebGL2 and WebGPU
+coverage. To check the adapter first, run
+`pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts`. Set `M_CHARTS_E2E_PORT` to
+a free port when testing multiple worktrees concurrently.
+
 Use the narrowest useful check while iterating, then run broader validation for
 shared behavior:
 

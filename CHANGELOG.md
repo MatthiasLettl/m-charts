@@ -4,6 +4,17 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Worktree setup and GPU validation
+
+- Add `pnpm run setup` for fresh worktrees and `pnpm test:e2e:gpu:ui` for
+  Playwright UI. Allow an optional clone-local GPU worker count.
+- Check browser hardware acceleration, keep smoke tests independent and
+  report hover failures directly. Wait for worker updates and delayed streams.
+- Check parallel hover against the full search population and account for
+  per-page mask alignment in the client-view benchmark.
+- Normalize Cargo registry paths in the shared aggregation WASM so the binary
+  check is reproducible across user directories.
+
 ## Hosted demo storage
 
 - Generate large demo samples in a Web Worker on first use and cache them in

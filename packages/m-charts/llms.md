@@ -3092,6 +3092,12 @@ M_CHARTS_ENABLE_WEBGPU_E2E=1 pnpm test:e2e tests/e2e/clientPipelineControls.spec
 ```
 
 Set `M_CHARTS_E2E_PORT` to use a different test-server port when 5176 is occupied.
+Run `pnpm run setup` once per worktree to install dependencies and generate samples.
+Use `pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts` to check hardware WebGL2
+and WebGPU before `pnpm test:e2e:gpu`. See [browser tests](../../README.md#browser-tests)
+for Chromium setup and optional worker limits.
+Run `pnpm test:e2e:gpu:ui` to control GPU tests at `http://127.0.0.1:5187/`
+from an in-app browser. Playwright's Chromium performs the rendering.
 
 ## Streaming viewport policy
 

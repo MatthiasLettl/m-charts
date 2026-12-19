@@ -5,7 +5,8 @@ test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual We
 
 for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
   test(`${chart}: shared pipeline updates rules, validates import, and resets`, async ({ page }) => {
-    test.setTimeout(120_000);
+    // Each edit can re-evaluate a million rows before the controls are enabled.
+    test.setTimeout(300_000);
     await page.route('**/favicon.ico', (route) => route.fulfill({ status: 204 }));
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
@@ -13,14 +14,15 @@ for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
     // Histogram creates the shared resident dataset without a setup action.
     await page.goto('/m-histogram-webgpu?points=1000000');
     await expect(page.getByTestId('client-view-panel')).toBeVisible({ timeout: 60_000 });
-    if (chart !== 'histogram') await page.goto(`/m-${chart}-webgpu?points=1000000`);
+    if (chart === 'parallel') await page.goto('/m-parallel-webgpu?points=1000000&__e2eParallelFastBrushHook=1');
+    if (chart === 'scatter') await page.goto('/m-scatter-webgpu?points=1000000');
     const panel = page.getByTestId(chart === 'scatter' ? 'scatter-client-view-panel' : 'client-view-panel');
     await expect(panel).toBeVisible({ timeout: 60_000 });
     await openClientPipeline(panel);
     await panel.getByText('Pipeline diagnostics and state', { exact: true }).click();
     const state = async () => JSON.parse((await panel.getByTestId('client-view-state-json').textContent())!) as ClientDataViewState;
     const reset = panel.getByTestId('client-view-reset');
-    const settled = async () => { await expect(reset).toBeEnabled(); };
+    const settled = async () => { await expect(reset).toBeEnabled({ timeout: 30_000 }); };
     await expect(panel.getByLabel('Client pipeline summary')).toContainText('1,000,000 visible');
     await expect(panel.getByText('No rules applied.', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
 
@@ -83,7 +85,17 @@ for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
     await expect(panel.getByTestId('client-filter-selection-outside')).toBeDisabled();
     if (chart !== 'scatter') {
       for (const inside of [true, false]) {
+        if (chart === 'parallel') {
+          // Reset enables the controls before the renderer finishes projecting the new view.
+          await expect.poll(() => page.evaluate(() => (window as Window & {
+            __parallelFastPrototypeTestHooks?: {
+              getWebgpuDiagnostics(): { clientView?: { pending: boolean } } | null;
+            };
+          }).__parallelFastPrototypeTestHooks?.getWebgpuDiagnostics()?.clientView?.pending),
+          { timeout: 30_000 }).toBe(false);
+        }
         const target = chart === 'parallel' ? page.getByLabel('Brush phase', { exact: true }) : page.locator('.histogram-fast-overlay-plot-frame').last();
+        await target.scrollIntoViewIfNeeded();
         const box = await target.boundingBox();
         if (box === null) throw new Error('Missing chart selection target');
         await page.mouse.move(box.x + box.width * (chart === 'parallel' ? 0.5 : 0.2), box.y + box.height * 0.2);

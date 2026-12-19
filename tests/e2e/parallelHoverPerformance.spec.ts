@@ -12,10 +12,13 @@ for (const rows of [1_000_000, 10_000_000, 25_000_000]) {
       if (message.type() === 'error' || (message.type() === 'warning' && /WebGPU|GPUValidation|WGSL/u.test(message.text()))) errors.push(message.text());
     });
     await page.goto(`/@fs${resolve('tests/browser/parallelHover.html')}?rows=${rows}`);
-    await expect(page.getByRole('status')).toHaveText('PASS: all parallel hover checks', { timeout: 90_000 });
+    const status = page.getByRole('status');
+    await expect(status).toHaveText(/^(PASS|FAIL):/u, { timeout: 90_000 });
     await test.info().attach('hover-timings.json', {
       body: await page.locator('#timings').innerText(), contentType: 'application/json',
     });
+    const failures = await page.locator('#results .fail').allTextContents();
+    expect(await status.innerText(), failures.join('\n')).toBe('PASS: all parallel hover checks');
     expect(errors).toEqual([]);
   });
 }
@@ -30,9 +33,12 @@ test('parallel hover: 25M-row demo crossing and sustained pointer movement', asy
     if (message.type() === 'error' || (message.type() === 'warning' && /WebGPU|GPUValidation|WGSL/u.test(message.text()))) errors.push(message.text());
   });
   await page.goto(`/@fs${resolve('tests/browser/parallelHoverCrossing.html')}`);
-  await expect(page.getByRole('status')).toHaveText('PASS', { timeout: 210_000 });
+  const status = page.getByRole('status');
+  await expect(status).toHaveText(/^(PASS|FAIL)$/u, { timeout: 210_000 });
+  const result = await page.locator('#results').innerText();
   await test.info().attach('crossing-hover-timings.json', {
-    body: await page.locator('#results').innerText(), contentType: 'application/json',
+    body: result, contentType: 'application/json',
   });
+  expect(await status.innerText(), result).toBe('PASS');
   expect(errors).toEqual([]);
 });
