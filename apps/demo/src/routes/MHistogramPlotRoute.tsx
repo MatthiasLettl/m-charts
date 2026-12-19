@@ -47,7 +47,7 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { describeRouteVariant } from '../state/demoRouteMeta.ts';
+import { describePendingDataset, describeRouteVariant } from '../state/demoRouteMeta.ts';
 import {
   buildHistogramAggregation,
   compareHistogramMeasurementReferences,
@@ -2115,7 +2115,7 @@ export function MHistogramPlotRoute({
                   <dd>
                     {datasetState.status === 'loaded'
                       ? (streamProgress?.loadedCount ?? datasetState.metadata.recordCount).toLocaleString()
-                      : 'loading'}
+                      : describePendingDataset(datasetState.status)}
                   </dd>
                 </div>
                 <div>

@@ -99,7 +99,7 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { describeRouteVariant } from '../state/demoRouteMeta.ts';
+import { describePendingDataset, describeRouteVariant } from '../state/demoRouteMeta.ts';
 import {
   adaptMixedTablesForFastScatter,
   adaptScatterDatasetForFastScatter,
@@ -3214,11 +3214,7 @@ export function MScatterPlotRoute({
                       ? formatCount(
                           streamProgress?.loadedCount ?? plottedDataset?.columns.x.length ?? 0,
                         )
-                      : datasetState.status === 'missing'
-                        ? 'not generated'
-                        : datasetState.status === 'generating'
-                          ? 'generating'
-                          : 'loading'}
+                      : describePendingDataset(datasetState.status)}
                   </dd>
                 </div>
                 <div>
@@ -8125,8 +8121,7 @@ function PlaceholderChartShell({
     >
       <div className="scatter-fast-placeholder-copy">
         <p>
-          Placeholder shell for the custom scatter renderer using the existing
-          scatter dataset and URL state.
+          Preparing the scatter renderer…
         </p>
       </div>
     </div>

@@ -108,7 +108,7 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { describeRouteVariant } from '../state/demoRouteMeta.ts';
+import { describePendingDataset, describeRouteVariant } from '../state/demoRouteMeta.ts';
 import { adaptMixedTablesForParallelFast } from 'm-charts/m-parallel';
 import { adaptScatterBenchmarkForParallelFast } from 'm-charts/m-parallel';
 import type { LoadedScatterFastBenchmarkSource } from '../data/fastPlotTableSources.ts';
@@ -413,6 +413,10 @@ export function MParallelPlotRoute({
 
   const baseReadyBuffers = bufferState.status === 'ready' ? bufferState.buffers : null;
   const readyBuffers = streamedBuffers ?? baseReadyBuffers;
+  const datasetPending =
+    datasetState.status === 'missing' ||
+    datasetState.status === 'generating' ||
+    datasetState.status === 'error';
   const persistedAxisViewports = useMemo(
     () =>
       readyBuffers === null
@@ -1619,12 +1623,19 @@ export function MParallelPlotRoute({
               <dl className="metrics-grid">
                 <MetricTerm
                   label="Records"
-                  value={streamProgress?.loadedCount ?? diagnostics.recordCount}
+                  value={
+                    datasetPending
+                      ? describePendingDataset(datasetState.status)
+                      : (streamProgress?.loadedCount ?? diagnostics.recordCount)
+                  }
                 />
-                <MetricTerm label="Tables" value={`${tableMetadata.tableCount} (${tableMode})`} />
+                <MetricTerm
+                  label="Tables"
+                  value={datasetPending ? tableMode : `${tableMetadata.tableCount} (${tableMode})`}
+                />
                 <MetricTerm
                   label="Parameters"
-                  value={readyBuffers?.axisCount ?? 'n/a'}
+                  value={readyBuffers?.axisCount ?? (datasetPending ? 'pending' : 'n/a')}
                 />
                 {diagnostics.preselectedCount > 0 ? (
                   <MetricTerm label="Preselected" value={diagnostics.preselectedCount} />

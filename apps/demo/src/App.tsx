@@ -1,5 +1,5 @@
 import { useLayoutEffect } from 'react';
-import { Route, Routes, useLocation } from 'react-router-dom';
+import { Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
 import { OverviewPage } from './routes/OverviewPage.tsx';
 import { MParallelPlotRoute } from './routes/MParallelPlotRoute.tsx';
 import { MParallelPackageFixture } from './routes/MParallelPackageFixture.tsx';
@@ -9,12 +9,14 @@ import { MScatterStreamingRoute } from './routes/MScatterStreamingRoute.tsx';
 import { MHistogramPackageFixture } from './routes/MHistogramPackageFixture.tsx';
 import { MHistogramPlotRoute } from './routes/MHistogramPlotRoute.tsx';
 
-// Start each page at the top; same-page URL updates (search params, hashes) keep their scroll.
+// Start each newly opened page at the top. Back/Forward and same-page URL updates
+// (search params, hashes) keep the browser's scroll position.
 function ScrollToTopOnPageChange() {
   const { pathname } = useLocation();
+  const navigationType = useNavigationType();
   useLayoutEffect(() => {
-    if (window.location.hash === '') window.scrollTo(0, 0);
-  }, [pathname]);
+    if (navigationType !== 'POP' && window.location.hash === '') window.scrollTo(0, 0);
+  }, [navigationType, pathname]);
   return null;
 }
 
