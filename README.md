@@ -661,7 +661,11 @@ pnpm test:e2e:gpu
 ```
 
 The first command reports the WebGL2 renderer and WebGPU adapter. The second
-runs the full browser suite. Both start their own demo server. Set
+runs the full browser suite. Both start their own demo server and run headless.
+On macOS, GPU tests use full Chromium in headless mode for WebGPU canvas
+screenshots. Install the full browser with the command above even if you
+already have the headless shell. To see the browser while debugging, run
+`pnpm test:e2e:gpu --headed`. Set
 `M_CHARTS_E2E_PORT` when another worktree is using port 5176.
 
 Playwright chooses the worker count by default. To limit GPU memory use per

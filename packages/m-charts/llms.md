@@ -3095,7 +3095,9 @@ Set `M_CHARTS_E2E_PORT` to use a different test-server port when 5176 is occupie
 Run `pnpm run setup` once per worktree to install dependencies and generate samples.
 Use `pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts` to check hardware WebGL2
 and WebGPU before `pnpm test:e2e:gpu`. See [browser tests](../../README.md#browser-tests)
-for Chromium setup and optional worker limits.
+for Chromium setup and optional worker limits. GPU tests run headless by
+default and require full Chromium on macOS. Use `--headed` only when a
+visible browser is requested.
 Run `pnpm test:e2e:gpu:ui` to control GPU tests at `http://127.0.0.1:5187/`
 from an in-app browser. Playwright's Chromium performs the rendering.
 

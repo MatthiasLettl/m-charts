@@ -449,8 +449,9 @@ with long arrays capped at 200 entries. Download pipeline state exports the
 complete JSON; previews never change the actual filter membership.
 
 For actual GPU browser validation use
-`M_CHARTS_ENABLE_WEBGPU_E2E=1 pnpm test:e2e`; macOS uses native WebGPU flags and a headed browser for reliable canvas
-presentation, while Linux uses the Vulkan test setup. GPU pixel comparisons capture the
+`pnpm test:e2e:gpu`. Tests run headless by default. macOS uses full Chromium
+for WebGPU canvas presentation, while Linux uses the Vulkan test setup.
+GPU pixel comparisons capture the
 composited canvas because WebGPU presentation textures are not persistent
 `drawImage` readback buffers.
 

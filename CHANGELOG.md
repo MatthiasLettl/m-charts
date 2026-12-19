@@ -4,6 +4,11 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Headless GPU tests
+
+- Run macOS GPU tests in full Chromium's headless mode by default.
+  Use `pnpm test:e2e:gpu --headed` for visible debugging.
+
 ## Worktree setup and GPU validation
 
 - Add `pnpm run setup` for fresh worktrees and `pnpm test:e2e:gpu:ui` for

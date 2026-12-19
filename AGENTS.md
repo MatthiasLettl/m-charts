@@ -29,7 +29,10 @@ tests, install the matching Chromium once per Playwright revision with
 `pnpm exec playwright install chromium` if missing.
 
 On a WebGPU-capable machine, use `pnpm test:e2e:gpu` for WebGL2 and WebGPU
-coverage. To check the adapter first, run
+coverage. Keep automated runs headless. Use `--headed` only on explicit request.
+For interactive checks, prefer an available in-app browser. Use headless
+Playwright when the check requires hardware rendering the preview cannot provide.
+To check the adapter first, run
 `pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts`. Set `M_CHARTS_E2E_PORT` to
 a free port when testing multiple worktrees concurrently.
 

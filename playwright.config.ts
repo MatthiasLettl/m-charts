@@ -36,9 +36,10 @@ export default defineConfig({
   use: {
     baseURL,
     trace: 'on-first-retry',
-    // macOS headless Chromium exposes an adapter but does not reliably present
-    // WebGPU canvases. Explicit GPU runs use the native window compositor.
-    headless: !(enableWebgpu && process.platform === 'darwin'),
+    headless: true,
+    // The default headless shell can expose a macOS GPU adapter but miss canvas frames.
+    // Use full Chromium's headless mode for WebGPU screenshot comparisons.
+    channel: enableWebgpu && process.platform === 'darwin' ? 'chromium' : undefined,
   },
   webServer: {
     command: `pnpm dev --host 127.0.0.1 --port ${port}`,
