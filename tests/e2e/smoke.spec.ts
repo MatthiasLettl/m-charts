@@ -479,7 +479,9 @@ test('cancelling the automatic preparation returns to the explicit setup', async
         super(url, options);
         if (!silenced && String(url).includes('scatterWebgpuDataset')) {
           silenced = true;
-          this.postMessage = () => undefined;
+          this.postMessage = () => {
+            (window as unknown as { __heldDatasetStart?: boolean }).__heldDatasetStart = true;
+          };
         }
       }
     };
@@ -488,6 +490,10 @@ test('cancelling the automatic preparation returns to the explicit setup', async
   await page.goto('/m-scatter-webgpu?points=1000000&generate=auto&theme=dark');
   const setup = page.getByTestId('scatter-webgpu-dataset-setup');
   await expect(setup).toHaveAttribute('data-automatic', 'true', { timeout: 30_000 });
+  // Cancel only once the silenced worker holds the run, so the retry gets a real worker.
+  await page.waitForFunction(
+    () => (window as unknown as { __heldDatasetStart?: boolean }).__heldDatasetStart === true,
+  );
   await setup.getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByTestId('scatter-webgpu-generate-dataset')).toBeVisible();
   await expect(setup).not.toHaveAttribute('data-automatic', 'true');

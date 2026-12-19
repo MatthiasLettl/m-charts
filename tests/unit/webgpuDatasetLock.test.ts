@@ -53,6 +53,10 @@ function createTestLockManager(): LockManager {
 
 const nativeLocks = globalThis.navigator?.locks !== undefined;
 if (!nativeLocks) {
+  if (globalThis.navigator === undefined) {
+    // Older Node versions, or --no-experimental-global-navigator.
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, value: {} });
+  }
   Object.defineProperty(globalThis.navigator, 'locks', {
     configurable: true,
     value: createTestLockManager(),
@@ -180,21 +184,18 @@ assert.equal(
   const lockName = webgpuDatasetLockName(scatterWebgpuDatasetId(1_000_000));
   const generation = navigator.locks.request(lockName, {}, () => generationMayFinish.promise);
   let settled = false;
-  const deletion = deleteStoredScatterWebgpuDataset(1_000_000).then(
-    () => {
+  // Node has no IndexedDB, so the delete fails exactly when it reaches the database.
+  const deletion = assert.rejects(
+    deleteStoredScatterWebgpuDataset(1_000_000).finally(() => {
       settled = true;
-    },
-    () => {
-      // Node has no IndexedDB; reaching the database at all means the lock was granted.
-      settled = true;
-    },
+    }),
+    /IndexedDB is not available/,
   );
   await tick();
   assert.equal(settled, false, 'delete must wait for the generation lock');
   generationMayFinish.resolve();
   await generation;
   await deletion;
-  assert.equal(settled, true);
 }
 
 console.log(
