@@ -1,3 +1,4 @@
+import { fetchDemoSample } from '../data/fetchDemoSample.ts';
 import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
@@ -5599,7 +5600,7 @@ async function loadSchemaFastScatterDataset(
 
   const fetchStartedAt = performance.now();
   const [datasetResponse, schemaResponse] = await Promise.all([
-    fetch(datasetUrl, { headers: { Accept: 'application/json' } }),
+    fetchDemoSample(datasetUrl, { headers: { Accept: 'application/json' } }),
     fetch(schemaUrl, { headers: { Accept: 'application/json' } }),
   ]);
   const fetchMs = performance.now() - fetchStartedAt;
@@ -5679,7 +5680,7 @@ async function loadMixedTableFastScatterDataset(
   fixtureUrl: string,
 ): Promise<Omit<LoadedDatasetState, 'status'>> {
   const fetchStartedAt = performance.now();
-  const response = await fetch(fixtureUrl, {
+  const response = await fetchDemoSample(fixtureUrl, {
     headers: { Accept: 'application/json' },
   });
   const fetchMs = performance.now() - fetchStartedAt;
@@ -5827,7 +5828,7 @@ async function loadColumnarFastScatterDataset(
   ])) as [ScatterFastColumnarManifest, FastScatterDatasetSchema];
   const parseMs = performance.now() - parseStartedAt;
   const binaryUrl = new URL(manifest.binary, manifestResponse.url).toString();
-  const binaryResponse = await fetch(binaryUrl, {
+  const binaryResponse = await fetchDemoSample(binaryUrl, {
     headers: { Accept: 'application/octet-stream' },
   });
   if (!binaryResponse.ok) {

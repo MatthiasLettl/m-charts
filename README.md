@@ -500,6 +500,13 @@ pnpm generate:data:local
 pnpm dev
 ```
 
+Run `pnpm build:vercel` to build the hosted demo. It skips local public data
+and limits the complete static output to 20 MB. A Web Worker generates the
+large built-in samples on first use and caches them in IndexedDB when available.
+The first open takes extra CPU time and the cache uses browser storage. Clearing
+site data removes the samples. Small schema, histogram, secondary-table and
+HTTP streaming files ship with the demo. Custom dataset URLs still use HTTP.
+
 The demo routes are:
 
 - `/`: overview with one card per chart; each card switches between the WebGPU

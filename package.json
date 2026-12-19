@@ -31,7 +31,7 @@
     "build:scatter-wasm": "tsx scripts/build-scatter-wasm.ts",
     "check:scatter-wasm": "tsx scripts/build-scatter-wasm.ts --check",
     "lint:rust": "tsx scripts/check-scatter-rust.ts",
-    "build:vercel": "pnpm clean:data && pnpm generate:data:local && pnpm --filter m-charts build && pnpm --filter @m-charts/demo build",
+    "build:vercel": "pnpm --filter m-charts build && VITE_BROWSER_FIXTURES=1 pnpm --filter @m-charts/demo build && tsx scripts/generate-data.ts --hosted-assets && tsx scripts/check-demo-size.ts",
     "typecheck": "tsc -b",
     "lint": "eslint .",
     "test": "pnpm test:unit",

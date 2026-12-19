@@ -7,6 +7,7 @@ import { createWebgpuServerStreamResponse } from '../../api/webgpu-stream.ts';
 import { WEBGPU_SERVER_STREAM_ENDPOINT } from './src/data/webgpuServerStreamProtocol.ts';
 
 export default defineConfig({
+  build: { copyPublicDir: process.env.VITE_BROWSER_FIXTURES !== '1' },
   plugins: [react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin()],
   resolve: {
     alias: {

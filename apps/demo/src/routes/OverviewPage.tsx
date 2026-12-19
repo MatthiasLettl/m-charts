@@ -216,7 +216,7 @@ export function OverviewPage() {
           ],
         },
         webgl2: {
-          note: '1M points, ready instantly in any WebGL2 browser.',
+          note: 'Scatter, bubble and heat map views. Data is prepared on first use.',
           open: mScatterTarget,
           variants: [{ label: 'Multiple tables', to: mScatterMultiTarget }],
         },
@@ -241,7 +241,7 @@ export function OverviewPage() {
           ],
         },
         webgl2: {
-          note: '1M records, ready instantly in any WebGL2 browser.',
+          note: 'Data is prepared on first use. You can also explore pre-aggregated bars.',
           open: mHistogramTarget,
           variants: [
             { label: 'Multiple tables', to: mHistogramMultiTarget },
@@ -268,7 +268,7 @@ export function OverviewPage() {
           ],
         },
         webgl2: {
-          note: 'Line rendering with adjustable density, ready instantly.',
+          note: 'Lines with adjustable density. Data is prepared on first use.',
           open: mParallelTarget,
           variants: [{ label: 'Multiple tables', to: mParallelMultiTarget }],
         },
@@ -476,7 +476,7 @@ function ChartCard({
             value="webgl2"
           >
             <span className="text-[0.8125rem] font-semibold">WebGL2</span>
-            <span id={webgl2StatusId}>ready instantly</span>
+            <span id={webgl2StatusId}>1M records</span>
           </SegmentedControlItem>
         </SegmentedControl>
 
