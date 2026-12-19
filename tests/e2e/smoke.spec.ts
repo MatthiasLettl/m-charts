@@ -1641,10 +1641,16 @@ test('package fixtures fill the viewport without the demo top bar', async ({ pag
     const shell = page.locator('main.prototype-shell');
     await expect(shell.locator('.app-topbar')).toHaveCount(0);
     const viewportHeight = page.viewportSize()?.height ?? 0;
-    const contentHeight = await shell.evaluate(
-      (element) => element.firstElementChild?.getBoundingClientRect().height ?? 0,
-    );
-    expect(contentHeight, path).toBeGreaterThan(viewportHeight * 0.8);
+    const content = await shell.evaluate((element) => {
+      const rect = element.firstElementChild?.getBoundingClientRect();
+      const canvases = [...element.querySelectorAll('canvas')].map(
+        (canvas) => canvas.getBoundingClientRect().bottom,
+      );
+      return { bottom: Math.max(0, ...canvases), height: rect?.height ?? 0 };
+    });
+    expect(content.height, path).toBeGreaterThan(viewportHeight * 0.8);
+    // The plot itself fits inside the viewport instead of being clipped.
+    expect(content.bottom, path).toBeLessThanOrEqual(viewportHeight);
   }
 });
 

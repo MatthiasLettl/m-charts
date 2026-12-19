@@ -259,12 +259,19 @@ kbd {
   height: 100dvh;
   min-height: 0;
   overflow: hidden;
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
   background: var(--background);
 }
 
-/* Chart routes add the top bar row; package fixtures keep one full-height row. */
-.prototype-shell:has(> .app-topbar) {
+/* Package fixtures have no top bar and keep one full-height row. */
+.prototype-shell.prototype-shell--bare {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+/* Parallel fixture: heading row plus a chart row that fits the viewport. */
+.parallel-fast-route {
+  display: grid;
+  min-height: 0;
   grid-template-rows: auto minmax(0, 1fr);
 }
 

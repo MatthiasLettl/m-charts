@@ -471,7 +471,7 @@ function ChartCard({
           </SegmentedControlItem>
         </SegmentedControl>
 
-        <p className="m-0 min-h-[2.5em] text-xs leading-snug text-muted-foreground">
+        <p className="m-0 min-h-[2.75em] text-xs leading-snug text-muted-foreground">
           {option.note}
         </p>
 

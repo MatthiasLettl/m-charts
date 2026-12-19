@@ -81,7 +81,7 @@ export function RendererBadge({
   return (
     <span
       className={cn(
-        'inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-muted-foreground',
+        'inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-foreground/75',
         className,
       )}
       data-renderer={renderer}

@@ -2,6 +2,7 @@ export const THEME_MODE_OPTIONS = ['light', 'dark'] as const;
 
 export type ThemeMode = (typeof THEME_MODE_OPTIONS)[number];
 
+// apps/demo/index.html repeats this default in its pre-paint theme script.
 export const DEFAULT_THEME_MODE: ThemeMode = 'light';
 export const THEME_PARAM_NAME = 'theme';
 const SCATTER_ROUTE_SEARCH_KEYS = [

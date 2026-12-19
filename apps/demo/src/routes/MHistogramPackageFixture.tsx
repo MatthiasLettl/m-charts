@@ -131,7 +131,7 @@ export function MHistogramPackageFixture({
   }, [histogramTheme, selectedSourceIndices, viewport]);
 
   return (
-    <main className="prototype-shell">
+    <main className="prototype-shell prototype-shell--bare">
       <section className="workspace" aria-label="m-histogram package fixture">
         <div className="histogram-fast-chart-shell" data-testid="histogram-fast-fixture">
           <h1>m-histogram package fixture</h1>

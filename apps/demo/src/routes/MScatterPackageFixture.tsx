@@ -92,7 +92,7 @@ export function MScatterPackageFixture({
   }, [selectedSourceIndices, viewport]);
 
   return (
-    <main className="prototype-shell">
+    <main className="prototype-shell prototype-shell--bare">
       <section className="workspace" aria-label="m-scatter package fixture">
         <div className="scatter-fast-render-shell" data-testid="scatter-fast-fixture">
           <h1 className="scatter-fast-route-title">m-scatter package fixture</h1>

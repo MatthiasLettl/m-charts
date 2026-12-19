@@ -48,7 +48,7 @@ export function MParallelPackageFixture({
   );
 
   return (
-    <main className="prototype-shell">
+    <main className="prototype-shell prototype-shell--bare">
       <section className="workspace" aria-label="m-parallel package fixture">
         <div className="parallel-fast-route">
           <h1>m-parallel package fixture</h1>
