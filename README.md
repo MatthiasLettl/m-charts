@@ -311,7 +311,7 @@ The WebGPU demo generates its 1M, 10M, or 25M deterministic paged dataset in a
 Web Worker on first use and stores it in IndexedDB for later visits. This is the
 default in development and production; `?webgpuData=http` keeps the generated
 HTTP artifact loader available for diagnostics. The overview's `Streaming`
-actions instead use
+variants (on the WebGPU side of each chart card) instead use
 `?webgpuData=stream-local`, read the same stored pages incrementally, and feed
 them directly to the matching WebGPU streaming constructor. If that size has
 not been stored yet, the identical seeded browser worker supplies the batches
@@ -502,7 +502,8 @@ pnpm dev
 
 The demo routes are:
 
-- `/`: overview
+- `/`: overview with one card per chart; each card switches between the WebGPU
+  and WebGL2 routes and preselects WebGPU when the browser supports it
 - `/m-scatter`, `/m-scatter?tables=multi`, `/m-scatter-fixture`
 - `/m-scatter-webgpu`, `/m-scatter-webgpu?tables=multi`,
   `/m-scatter-webgpu-fixture`, `/m-scatter-webgpu-streaming`

@@ -1,12 +1,13 @@
 import type { ServerResponse } from 'node:http';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 
 import { createWebgpuServerStreamResponse } from '../../api/webgpu-stream.ts';
 import { WEBGPU_SERVER_STREAM_ENDPOINT } from './src/data/webgpuServerStreamProtocol.ts';
 
 export default defineConfig({
-  plugins: [react(), webgpuServerStreamDevelopmentPlugin()],
+  plugins: [react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin()],
   resolve: {
     alias: {
       'm-charts/client-data-view': new URL('../../packages/m-charts/src/client-data-view/index.ts', import.meta.url).pathname,

@@ -1,5 +1,7 @@
 import { LayoutGrid } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import { Button } from '../components/ui/button.tsx';
+import { cn } from '../lib/utils.ts';
 import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 
@@ -26,67 +28,99 @@ interface InteractionCheatSheetProps {
 
 export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarProps) {
   return (
-    <header className="app-topbar">
-      <div className="app-topbar-start">
-        <BrandLink to={overviewTo} />
-        <span aria-hidden="true" className="app-topbar-divider">/</span>
-        <h1 className="app-topbar-title">{title}</h1>
-        <span className="renderer-badge" data-renderer={renderer}>
-          {renderer === 'webgpu' ? 'WebGPU' : 'WebGL2'}
+    <header className="app-topbar sticky top-0 z-30 flex h-13 min-w-0 items-center justify-between gap-3 border-b border-border bg-card px-[clamp(0.6rem,1.2vw,1rem)]">
+      <div className="flex min-w-0 items-center gap-2">
+        <BrandLink compact to={overviewTo} />
+        <span aria-hidden="true" className="text-xl font-light text-border max-[520px]:hidden">
+          /
         </span>
+        <h1 className="app-topbar-title m-0 min-w-0 truncate text-[0.9375rem] font-semibold tracking-tight text-foreground">
+          {title}
+        </h1>
+        <RendererBadge renderer={renderer} />
         {variant === undefined ? null : (
           <>
-            <span aria-hidden="true" className="app-topbar-separator" />
-            <span className="app-topbar-variant">{variant}</span>
+            <span aria-hidden="true" className="mx-1 h-5 w-px bg-border max-[860px]:hidden" />
+            <span className="app-topbar-variant truncate text-[0.8125rem] text-muted-foreground max-[860px]:hidden">
+              {variant}
+            </span>
           </>
         )}
       </div>
-      <nav aria-label="Plot navigation" className="app-topbar-actions">
-        <Link className="btn btn-ghost btn-sm" to={overviewTo}>
-          <LayoutGrid aria-hidden="true" />
-          <span className="app-topbar-overview-label">Overview</span>
-        </Link>
-        <a
-          aria-label="m-charts on GitHub"
-          className="btn btn-ghost btn-icon"
-          href={REPOSITORY_URL}
-          rel="noreferrer"
-          target="_blank"
-          title="m-charts on GitHub"
-        >
-          <GithubMark />
-        </a>
+      <nav aria-label="Plot navigation" className="flex shrink-0 items-center gap-1">
+        <Button asChild size="sm" variant="ghost">
+          <Link to={overviewTo}>
+            <LayoutGrid aria-hidden="true" />
+            <span className="max-[860px]:sr-only">Overview</span>
+          </Link>
+        </Button>
+        <Button asChild size="icon" variant="ghost">
+          <a
+            aria-label="m-charts on GitHub"
+            href={REPOSITORY_URL}
+            rel="noreferrer"
+            target="_blank"
+            title="m-charts on GitHub"
+          >
+            <GithubMark />
+          </a>
+        </Button>
         <ThemeModeSwitch />
       </nav>
     </header>
   );
 }
 
-export function BrandLink({ to }: { to: string }) {
+export function RendererBadge({
+  className,
+  renderer,
+}: {
+  className?: string;
+  renderer: 'webgl2' | 'webgpu';
+}) {
   return (
-    <Link aria-label="m-charts home" className="brand-link" to={to}>
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[0.6875rem] font-medium text-muted-foreground',
+        className,
+      )}
+      data-renderer={renderer}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          'size-1.5 rounded-full',
+          renderer === 'webgpu' ? 'bg-brand' : 'bg-sky-500',
+        )}
+      />
+      {renderer === 'webgpu' ? 'WebGPU' : 'WebGL2'}
+    </span>
+  );
+}
+
+/** The m-charts logo link. `compact` hides the word mark on narrow screens. */
+export function BrandLink({ compact = false, to }: { compact?: boolean; to: string }) {
+  return (
+    <Link
+      aria-label="m-charts home"
+      className="inline-flex shrink-0 items-center gap-2 rounded-md text-[0.9375rem] font-semibold tracking-tight text-foreground no-underline"
+      to={to}
+    >
       <BrandMark />
-      <span className="brand-name">m-charts</span>
+      <span className={cn(compact && 'max-[520px]:hidden')}>m-charts</span>
     </Link>
   );
 }
 
 export function BrandMark() {
   return (
-    <span aria-hidden="true" className="brand-mark">
-      <svg fill="none" focusable="false" viewBox="0 0 24 24">
-        <path
-          d="M4 19V5"
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeWidth="2"
-        />
-        <path
-          d="M4 19h16"
-          stroke="currentColor"
-          strokeLinecap="round"
-          strokeWidth="2"
-        />
+    <span
+      aria-hidden="true"
+      className="inline-grid size-7 shrink-0 place-items-center rounded-[0.45rem] bg-primary text-primary-foreground shadow-xs"
+    >
+      <svg className="size-[1.1rem]" fill="none" focusable="false" viewBox="0 0 24 24">
+        <path d="M4 19V5" stroke="currentColor" strokeLinecap="round" strokeWidth="2" />
+        <path d="M4 19h16" stroke="currentColor" strokeLinecap="round" strokeWidth="2" />
         <circle cx="9" cy="13" fill="currentColor" r="1.6" />
         <circle cx="13" cy="9" fill="currentColor" r="1.6" />
         <circle cx="17.5" cy="11" fill="currentColor" r="1.6" />

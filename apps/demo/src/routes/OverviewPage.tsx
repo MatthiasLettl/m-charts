@@ -1,21 +1,46 @@
-import {
-  ArrowRight,
-  ChartColumnStacked,
-  ChartScatter,
-  ChartSpline,
-  Sparkles,
-} from 'lucide-react';
-import type { ReactNode } from 'react';
+import { ArrowRight, ChartColumnStacked, ChartScatter, ChartSpline, Sparkles } from 'lucide-react';
+import { useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+
+import { Button } from '../components/ui/button.tsx';
+import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group.tsx';
+import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
+import { useWebgpuSupport, type WebgpuSupport } from '../state/webgpuSupport.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
-import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
-import { BrandLink, GithubMark } from './DemoRouteChrome.tsx';
+import { BrandLink, GithubMark, RendererBadge } from './DemoRouteChrome.tsx';
+
+type Renderer = 'webgpu' | 'webgl2';
+
+interface ChartLink {
+  label: string;
+  to: string;
+}
+
+interface RendererOption {
+  note: string;
+  open: string;
+  variants: readonly ChartLink[];
+}
+
+interface ChartFamily {
+  description: string;
+  icon: ReactNode;
+  id: 'scatter' | 'histogram' | 'parallel';
+  packageName: string;
+  preview: (dense: boolean) => ReactNode;
+  renderers: Record<Renderer, RendererOption>;
+  title: string;
+}
+
+const WEBGPU_UNAVAILABLE = 'WebGPU is not available in this browser';
+const RENDERER_LABEL: Readonly<Record<Renderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 
 export function OverviewPage() {
   const location = useLocation();
   const { themeMode } = useThemeMode();
+  const webgpuSupport = useWebgpuSupport();
   const mScatterTarget = createThemeAwareTo(
     '/m-scatter',
     location.search,
@@ -149,204 +174,174 @@ export function OverviewPage() {
     { preserveKeys: ['histMode'] },
   );
 
+
+  const families: readonly ChartFamily[] = [
+    {
+      description: 'Zoom, pan, lasso, and measure; switch between points, bubbles, and heat maps.',
+      icon: <ChartScatter />,
+      id: 'scatter',
+      packageName: 'm-scatter',
+      preview: (dense) => <ScatterPreview dense={dense} />,
+      renderers: {
+        webgpu: {
+          note: 'Up to 25M points with exact selection and full detail on zoom.',
+          open: mScatterWebgpuTarget,
+          variants: [
+            { label: 'Multiple tables', to: mScatterWebgpuMultiTarget },
+            { label: 'Streaming', to: mScatterWebgpuStreamingTarget },
+            { label: 'Server stream', to: mScatterWebgpuServerStreamTarget },
+          ],
+        },
+        webgl2: {
+          note: '1M points, ready instantly in any WebGL2 browser.',
+          open: mScatterTarget,
+          variants: [{ label: 'Multiple tables', to: mScatterMultiTarget }],
+        },
+      },
+      title: 'Scatter',
+    },
+    {
+      description: 'Stacked distributions with bin-size control, selection, and pre-aggregated input.',
+      icon: <ChartColumnStacked />,
+      id: 'histogram',
+      packageName: 'm-histogram',
+      preview: (dense) => <HistogramPreview dense={dense} />,
+      renderers: {
+        webgpu: {
+          note: 'Up to 25M records; Rust/WASM aggregates every record, no sampling.',
+          open: mHistogramWebgpuTarget,
+          variants: [
+            { label: 'Multiple tables', to: mHistogramWebgpuMultiTarget },
+            { label: 'Streaming', to: mHistogramWebgpuStreamingTarget },
+            { label: 'Server stream', to: mHistogramWebgpuServerStreamTarget },
+            { label: 'Pre-aggregated bars', to: mHistogramWebgpuBarTarget },
+          ],
+        },
+        webgl2: {
+          note: '1M records, ready instantly in any WebGL2 browser.',
+          open: mHistogramTarget,
+          variants: [
+            { label: 'Multiple tables', to: mHistogramMultiTarget },
+            { label: 'Pre-aggregated bars', to: mHistogramBarTarget },
+          ],
+        },
+      },
+      title: 'Histogram',
+    },
+    {
+      description: 'Compare records across many axes with brushing, axis zoom, and hover inspection.',
+      icon: <ChartSpline />,
+      id: 'parallel',
+      packageName: 'm-parallel',
+      preview: (dense) => <ParallelPreview dense={dense} />,
+      renderers: {
+        webgpu: {
+          note: 'Up to 25M rows as density; axis zoom restores raw lines.',
+          open: mParallelWebgpuTarget,
+          variants: [
+            { label: 'Multiple tables', to: mParallelWebgpuMultiTarget },
+            { label: 'Streaming', to: mParallelWebgpuStreamingTarget },
+            { label: 'Server stream', to: mParallelWebgpuServerStreamTarget },
+          ],
+        },
+        webgl2: {
+          note: 'Line rendering with adjustable density, ready instantly.',
+          open: mParallelTarget,
+          variants: [{ label: 'Multiple tables', to: mParallelMultiTarget }],
+        },
+      },
+      title: 'Parallel coordinates',
+    },
+  ];
+
   return (
-    <div className="overview-shell">
-      <header className="site-header">
-        <div className="site-header-inner">
+    <div className="overview-shell flex min-h-screen flex-col bg-background text-foreground">
+      <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
           <BrandLink to={createThemeAwareTo('/', location.search, themeMode)} />
-          <nav aria-label="Site" className="site-header-actions">
-            <a
-              aria-label="m-charts on GitHub"
-              className="btn btn-ghost btn-sm"
-              href={REPOSITORY_URL}
-              rel="noreferrer"
-              target="_blank"
-            >
-              <GithubMark />
-              <span className="site-header-github-label">GitHub</span>
-            </a>
+          <nav aria-label="Site" className="flex items-center gap-1">
+            <Button asChild size="sm" variant="ghost">
+              <a aria-label="m-charts on GitHub" href={REPOSITORY_URL} rel="noreferrer" target="_blank">
+                <GithubMark />
+                <span className="max-sm:hidden">GitHub</span>
+              </a>
+            </Button>
             <ThemeModeSwitch />
           </nav>
         </div>
       </header>
-      <main className="overview-main" aria-labelledby="overview-title">
-        <section className="hero">
-          <span className="badge">
-            <Sparkles aria-hidden="true" size={14} />
-            Open source · WebGL2 · WebGPU · Rust/WASM
-          </span>
-          <h1 id="overview-title">
-            WebGL2 and WebGPU charts for fast, interactive exploration of large datasets.
-          </h1>
-          <div className="hero-lead">
-            <p>
-              m-charts combines WebGL2 and WebGPU rendering with Rust/WASM
-              aggregation for high-performance data exploration in the browser.
-              This demo covers scatter plots, histograms, and parallel coordinates
-              across datasets of up to 25 million records, with responsive zoom,
-              pan, brushing, selection, measurement, and inspection.
-            </p>
-            <p>
-              The library is open source under the MIT license. Repository:{' '}
-              <a href={REPOSITORY_URL} rel="noreferrer" target="_blank">
+
+      <main aria-labelledby="overview-title" className="flex-1">
+        <section className="relative isolate">
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 -z-10 bg-[radial-gradient(60%_100%_at_50%_0%,var(--brand-soft),transparent_70%)]"
+          />
+          <div className="mx-auto flex max-w-4xl flex-col items-center gap-4 px-4 pt-8 pb-8 text-center sm:px-6 sm:pt-10">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3 py-1 text-xs font-medium text-muted-foreground shadow-xs">
+              <Sparkles aria-hidden="true" className="size-3.5" />
+              Open source · WebGL2 · WebGPU · Rust/WASM
+            </span>
+            <h1
+              className="m-0 text-3xl leading-[1.08] font-bold tracking-tight text-balance sm:text-4xl lg:text-[2.5rem]"
+              id="overview-title"
+            >
+              WebGL2 and WebGPU charts for fast, interactive exploration of large datasets.
+            </h1>
+            <p className="m-0 max-w-[46rem] text-base leading-relaxed text-pretty text-muted-foreground">
+              Scatter plots, histograms, and parallel coordinates for up to 25 million records, explored
+              right in the browser. Open source under the MIT license:{' '}
+              <a
+                className="font-medium text-foreground underline underline-offset-4"
+                href={REPOSITORY_URL}
+                rel="noreferrer"
+                target="_blank"
+              >
                 MatthiasLettl/m-charts
               </a>
               .
             </p>
+            <div className="mt-1 grid w-full max-w-80 gap-2.5 sm:flex sm:w-auto sm:max-w-none">
+              <Button asChild size="lg">
+                <Link to={webgpuSupport === 'unavailable' ? mScatterTarget : mScatterWebgpuTarget}>
+                  Explore a million points
+                  <ArrowRight aria-hidden="true" />
+                </Link>
+              </Button>
+              <Button asChild size="lg" variant="outline">
+                <a href="#chart-gallery">Browse charts</a>
+              </Button>
+            </div>
           </div>
-          <div className="hero-actions">
-            <Link className="btn btn-primary" to={mScatterTarget}>
-              Explore a million points
-              <ArrowRight aria-hidden="true" />
-            </Link>
-            <a className="btn btn-outline" href="#chart-gallery">
-              Browse all charts
-            </a>
-          </div>
-          <dl className="hero-stats">
-            <div>
-              <dt>Records per chart</dt>
-              <dd>Up to 25M</dd>
-            </div>
-            <div>
-              <dt>Chart types</dt>
-              <dd>3</dd>
-            </div>
-            <div>
-              <dt>Renderers</dt>
-              <dd>WebGL2 · WebGPU</dd>
-            </div>
-            <div>
-              <dt>Aggregation</dt>
-              <dd>Rust/WASM</dd>
-            </div>
-          </dl>
         </section>
 
-        <section aria-labelledby="gallery-title" className="gallery" id="chart-gallery">
-          <div className="gallery-heading">
-            <h2 id="gallery-title">Chart gallery</h2>
-            <p>
-              Every chart ships with a WebGL2 and a WebGPU renderer that share the
-              same interactions. Pick a dataset variant to open it.
+        <section
+          aria-labelledby="gallery-title"
+          className="gallery mx-auto max-w-6xl scroll-mt-20 px-4 pb-14 sm:px-6"
+          id="chart-gallery"
+        >
+          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+            <h2 className="m-0 text-xl font-semibold tracking-tight" id="gallery-title">
+              Chart gallery
+            </h2>
+            <p className="m-0 text-sm text-muted-foreground">
+              {webgpuSupport === 'unavailable'
+                ? `${WEBGPU_UNAVAILABLE}, so the cards open the WebGL2 versions.`
+                : 'Every chart runs on WebGPU and WebGL2 with the same interactions.'}
             </p>
           </div>
-
-          <section aria-labelledby="family-scatter" className="chart-family">
-            <div className="chart-family-header">
-              <span aria-hidden="true" className="chart-family-icon">
-                <ChartScatter />
-              </span>
-              <div>
-                <h3 id="family-scatter">Scatter</h3>
-                <p>Zoom, pan, lasso, measure, and switch between points, bubbles, and heat maps.</p>
-              </div>
-            </div>
-            <div className="prototype-card-grid">
-              <ChartCard
-                copy="Explore million-point scatter plots with zoom, pan, lasso, measurement, point, bubble, and heat-map views."
-                links={[
-                  { label: 'One table', to: mScatterTarget },
-                  { label: 'Multiple tables', to: mScatterMultiTarget },
-                ]}
-                preview={<ScatterPreview />}
-                renderer="webgl2"
-                title="m-scatter WebGL2"
-              />
-              <ChartCard
-                copy="Explore up to 25 million points with WebGL2-compatible interactions. Dense views render up to one million representatives per subplot, while selection stays exact and zoom restores full detail."
-                links={[
-                  { label: 'One table', to: mScatterWebgpuTarget },
-                  { label: 'Multiple tables', to: mScatterWebgpuMultiTarget },
-                  { label: 'Streaming', to: mScatterWebgpuStreamingTarget },
-                  { label: 'Server stream', to: mScatterWebgpuServerStreamTarget },
-                ]}
-                preview={<ScatterPreview dense />}
-                renderer="webgpu"
-                title="m-scatter WebGPU"
-              />
-            </div>
-          </section>
-
-          <section aria-labelledby="family-histogram" className="chart-family">
-            <div className="chart-family-header">
-              <span aria-hidden="true" className="chart-family-icon">
-                <ChartColumnStacked />
-              </span>
-              <div>
-                <h3 id="family-histogram">Histogram</h3>
-                <p>Stacked distributions with bin-size control, selection, and pre-aggregated input.</p>
-              </div>
-            </div>
-            <div className="prototype-card-grid">
-              <ChartCard
-                copy="Inspect distributions from raw records, multiple tables, or pre-aggregated bars with selection and bin-size controls."
-                links={[
-                  { label: 'One table', to: mHistogramTarget },
-                  { label: 'Multiple tables', to: mHistogramMultiTarget },
-                  { label: 'Pre-aggregated bars', to: mHistogramBarTarget },
-                ]}
-                preview={<HistogramPreview />}
-                renderer="webgl2"
-                title="m-histogram WebGL2"
-              />
-              <ChartCard
-                copy="Explore distributions across up to 25 million records with WebGL2-compatible interactions. Rust/WASM aggregates every record by default, while WebGPU renders every resulting bin without sampling."
-                links={[
-                  { label: 'One table', to: mHistogramWebgpuTarget },
-                  { label: 'Multiple tables', to: mHistogramWebgpuMultiTarget },
-                  { label: 'Streaming', to: mHistogramWebgpuStreamingTarget },
-                  { label: 'Server stream', to: mHistogramWebgpuServerStreamTarget },
-                  { label: 'Pre-aggregated bars', to: mHistogramWebgpuBarTarget },
-                ]}
-                preview={<HistogramPreview dense />}
-                renderer="webgpu"
-                title="m-histogram WebGPU"
-              />
-            </div>
-          </section>
-
-          <section aria-labelledby="family-parallel" className="chart-family">
-            <div className="chart-family-header">
-              <span aria-hidden="true" className="chart-family-icon">
-                <ChartSpline />
-              </span>
-              <div>
-                <h3 id="family-parallel">Parallel coordinates</h3>
-                <p>Compare records across many axes with brushing, axis zoom, and hover inspection.</p>
-              </div>
-            </div>
-            <div className="prototype-card-grid">
-              <ChartCard
-                copy="Compare many records across axes with brushing, hover inspection, selection export, and adjustable line density."
-                links={[
-                  { label: 'One table', to: mParallelTarget },
-                  { label: 'Multiple tables', to: mParallelMultiTarget },
-                ]}
-                preview={<ParallelPreview />}
-                renderer="webgl2"
-                title="m-parallel WebGL2"
-              />
-              <ChartCard
-                copy="Explore up to 25 million rows with WebGL2-compatible interactions. WebGPU computes pairwise density over every record, while Rust/WASM-backed selection stays exact and axis zoom restores raw-detail lines."
-                links={[
-                  { label: 'One table', to: mParallelWebgpuTarget },
-                  { label: 'Multiple tables', to: mParallelWebgpuMultiTarget },
-                  { label: 'Streaming', to: mParallelWebgpuStreamingTarget },
-                  { label: 'Server stream', to: mParallelWebgpuServerStreamTarget },
-                ]}
-                preview={<ParallelPreview dense />}
-                renderer="webgpu"
-                title="m-parallel WebGPU"
-              />
-            </div>
-          </section>
+          <div className="grid gap-4 lg:grid-cols-3">
+            {families.map((family) => (
+              <ChartCard family={family} key={family.id} webgpuSupport={webgpuSupport} />
+            ))}
+          </div>
         </section>
       </main>
-      <footer className="site-footer">
-        <div className="site-footer-inner">
+
+      <footer className="border-t border-border">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-5 text-sm text-muted-foreground sm:px-6">
           <span>m-charts · MIT</span>
-          <a href={REPOSITORY_URL} rel="noreferrer" target="_blank">
+          <a className="hover:text-foreground" href={REPOSITORY_URL} rel="noreferrer" target="_blank">
             Source on GitHub
           </a>
         </div>
@@ -355,50 +350,114 @@ export function OverviewPage() {
   );
 }
 
-interface ChartCardLink {
-  label: string;
-  to: string;
-}
-
 function ChartCard({
-  copy,
-  links,
-  preview,
-  renderer,
-  title,
+  family,
+  webgpuSupport,
 }: {
-  copy: string;
-  links: readonly ChartCardLink[];
-  preview: ReactNode;
-  renderer: 'webgl2' | 'webgpu';
-  title: string;
+  family: ChartFamily;
+  webgpuSupport: WebgpuSupport;
 }) {
-  const [primary, ...secondary] = links;
+  const [choice, setChoice] = useState<Renderer | null>(null);
+  // WebGPU leads whenever the browser can run it; WebGL2 is always reachable.
+  const renderer: Renderer =
+    webgpuSupport === 'unavailable' ? 'webgl2' : (choice ?? 'webgpu');
+  const option = family.renderers[renderer];
+  const titleId = `chart-card-${family.id}`;
 
   return (
-    <article className="prototype-card" data-renderer={renderer}>
-      <div className="prototype-card-preview">
-        {preview}
-        <span className="renderer-badge" data-renderer={renderer}>
-          {renderer === 'webgpu' ? 'WebGPU' : 'WebGL2'}
-        </span>
+    <article
+      aria-labelledby={titleId}
+      className="prototype-card group/card flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xs sm:max-lg:grid sm:max-lg:grid-cols-[minmax(0,0.9fr)_minmax(0,1.1fr)]"
+      data-chart={family.id}
+      data-renderer={renderer}
+    >
+      <div
+        className="relative aspect-[16/5.5] border-b border-border bg-plot sm:max-lg:aspect-auto sm:max-lg:border-r sm:max-lg:border-b-0"
+        style={PREVIEW_GRID_STYLE}
+      >
+        {family.preview(renderer === 'webgpu')}
+        <RendererBadge
+          className="absolute top-3 left-3 bg-card/90 backdrop-blur-sm"
+          renderer={renderer}
+        />
       </div>
-      <div className="prototype-card-body">
-        <h4 className="prototype-card-title">{title}</h4>
-        <p className="prototype-card-copy">{copy}</p>
-        <div className="prototype-card-actions">
-          {primary === undefined ? null : (
-            <Link className="btn btn-primary btn-sm" to={primary.to}>
-              {primary.label}
-              <ArrowRight aria-hidden="true" />
-            </Link>
-          )}
-          {secondary.map((link) => (
-            <Link className="btn btn-outline btn-sm" key={link.label} to={link.to}>
-              {link.label}
-            </Link>
-          ))}
+      <div className="flex min-w-0 flex-1 flex-col gap-3 p-4 pb-4">
+        <div className="flex items-start gap-3">
+          <span
+            aria-hidden="true"
+            className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted text-muted-foreground [&_svg]:size-4"
+          >
+            {family.icon}
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <h3 className="prototype-card-title m-0 text-base font-semibold" id={titleId}>
+                {family.title}
+              </h3>
+              <code className="bg-transparent p-0 text-xs text-muted-foreground">
+                {family.packageName}
+              </code>
+            </div>
+            <p className="m-0 mt-0.5 text-sm leading-snug text-muted-foreground">
+              {family.description}
+            </p>
+          </div>
         </div>
+
+        <ToggleGroup
+          aria-label={`${family.title} renderer`}
+          onValueChange={(value) => {
+            if (value === 'webgpu' || value === 'webgl2') setChoice(value);
+          }}
+          type="single"
+          value={renderer}
+        >
+          <ToggleGroupItem
+            aria-label="WebGPU"
+            disabled={webgpuSupport === 'unavailable'}
+            title={webgpuSupport === 'unavailable' ? WEBGPU_UNAVAILABLE : undefined}
+            value="webgpu"
+          >
+            <span className="text-[0.8125rem] font-semibold">WebGPU</span>
+            <span>{webgpuSupport === 'unavailable' ? 'not available' : 'up to 25M'}</span>
+          </ToggleGroupItem>
+          <ToggleGroupItem aria-label="WebGL2" value="webgl2">
+            <span className="text-[0.8125rem] font-semibold">WebGL2</span>
+            <span>ready instantly</span>
+          </ToggleGroupItem>
+        </ToggleGroup>
+
+        <p className="m-0 min-h-[2.5em] text-xs leading-snug text-muted-foreground">
+          {option.note}
+          {renderer === 'webgpu' ? ' Data is generated locally on first visit.' : ''}
+        </p>
+
+        {option.variants.length > 0 ? (
+          <div
+            aria-label={`${family.title} ${RENDERER_LABEL[renderer]} variants`}
+            className="flex flex-wrap items-center gap-x-1 gap-y-0.5 text-xs"
+            role="group"
+          >
+            <span className="mr-1 font-medium text-muted-foreground">Variants</span>
+            {option.variants.map((variant) => (
+              <Link
+                className="rounded-sm px-1.5 py-0.5 font-medium text-foreground/80 underline decoration-border underline-offset-4 transition-colors hover:bg-accent hover:text-foreground hover:decoration-foreground/40"
+                key={variant.label}
+                to={variant.to}
+              >
+                {variant.label}
+              </Link>
+            ))}
+          </div>
+        ) : null}
+
+        <Button asChild className="mt-auto w-full" size="sm">
+          <Link to={option.open}>
+            Open {family.title.toLowerCase()}
+            <span className="sr-only"> ({RENDERER_LABEL[renderer]})</span>
+            <ArrowRight aria-hidden="true" />
+          </Link>
+        </Button>
       </div>
     </article>
   );
@@ -425,6 +484,13 @@ const PREVIEW_PALETTE = ['#64748b', '#2563eb', '#059669', '#7c3aed'] as const;
 const PREVIEW_ACCENT = '#ea580c';
 const PREVIEW_WIDTH = 320;
 const PREVIEW_HEIGHT = 140;
+const PREVIEW_AXIS_STYLE = { stroke: 'var(--border-strong)', strokeWidth: 1 } as const;
+const PREVIEW_STRONG_AXIS_STYLE = { stroke: 'var(--plot-axis)', strokeOpacity: 0.55, strokeWidth: 1 } as const;
+const PREVIEW_GRID_STYLE = {
+  backgroundImage:
+    'linear-gradient(var(--plot-grid) 1px, transparent 1px), linear-gradient(90deg, var(--plot-grid) 1px, transparent 1px)',
+  backgroundSize: '100% 25%, 12.5% 100%',
+} as const;
 
 // Deterministic pseudo-random sequence so previews render identically on
 // every visit and in screenshots.
@@ -474,14 +540,15 @@ function PreviewFrame({ children }: { children: ReactNode }) {
   return (
     <svg
       aria-hidden="true"
-      className="preview"
+      className="block size-full"
       focusable="false"
       preserveAspectRatio="none"
       viewBox={`0 0 ${PREVIEW_WIDTH} ${PREVIEW_HEIGHT}`}
     >
-      <line className="preview-axis" x1="14" x2="14" y1="12" y2={PREVIEW_HEIGHT - 14} />
+      <line style={PREVIEW_AXIS_STYLE} vectorEffect="non-scaling-stroke" x1="14" x2="14" y1="12" y2={PREVIEW_HEIGHT - 14} />
       <line
-        className="preview-axis"
+        style={PREVIEW_AXIS_STYLE}
+        vectorEffect="non-scaling-stroke"
         x1="14"
         x2={PREVIEW_WIDTH - 10}
         y1={PREVIEW_HEIGHT - 14}
@@ -580,7 +647,7 @@ function ParallelPreview({ dense = false }: { dense?: boolean }) {
   return (
     <svg
       aria-hidden="true"
-      className="preview"
+      className="block size-full"
       focusable="false"
       preserveAspectRatio="none"
       viewBox={`0 0 ${PREVIEW_WIDTH} ${PREVIEW_HEIGHT}`}
@@ -598,7 +665,15 @@ function ParallelPreview({ dense = false }: { dense?: boolean }) {
         />
       ))}
       {PARALLEL_AXES.map((x) => (
-        <line className="preview-axis preview-axis-strong" key={x} x1={x} x2={x} y1="10" y2={PREVIEW_HEIGHT - 16} />
+        <line
+          key={x}
+          style={PREVIEW_STRONG_AXIS_STYLE}
+          vectorEffect="non-scaling-stroke"
+          x1={x}
+          x2={x}
+          y1="10"
+          y2={PREVIEW_HEIGHT - 16}
+        />
       ))}
     </svg>
   );
