@@ -7,7 +7,8 @@ test('WebGL2 and WebGPU use hardware rendering', async ({ page }) => {
     const gl = document.createElement('canvas').getContext('webgl2');
     if (!gl) throw new Error('WebGL2 context creation failed.');
     const debug = gl.getExtension('WEBGL_debug_renderer_info');
-    const renderer = gl.getParameter(debug?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER) as string;
+    if (!debug) throw new Error('Cannot verify WebGL2 hardware without WEBGL_debug_renderer_info.');
+    const renderer = gl.getParameter(debug.UNMASKED_RENDERER_WEBGL) as string;
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) throw new Error(`No WebGPU adapter. WebGL2 renderer: ${renderer}`);
     const device = await adapter.requestDevice();

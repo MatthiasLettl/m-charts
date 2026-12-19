@@ -2250,8 +2250,9 @@ test('m-parallel WebGPU loads a stored 10M dataset without a tab crash', async (
       overflowMarkerBounds.y + overflowMarkerBounds.height / 2 -
         overflowHoverPoint.y,
     )).toBeLessThan(8);
-    await expect.poll(() => page.evaluate(() => {
-      return (
+    // Read the full-population count and latency together, before the next aggregation.
+    const overflowHover = await page.waitForFunction((rows) => {
+      const diagnostics = (
         window as typeof window & {
           __parallelFastPrototypeTestHooks?: {
             getWebgpuDiagnostics: () => {
@@ -2261,26 +2262,11 @@ test('m-parallel WebGPU loads a stored 10M dataset without a tab crash', async (
             } | null;
           };
         }
-      ).__parallelFastPrototypeTestHooks?.getWebgpuDiagnostics() ?? null;
-    }), { timeout: 10_000 }).toMatchObject({
-      lastHoverUsedFullPopulation: true,
-    });
-    const overflowHoverDiagnostics = await page.evaluate(() => {
-      return (
-        window as typeof window & {
-          __parallelFastPrototypeTestHooks?: {
-            getWebgpuDiagnostics: () => {
-              hoverSearchRecordCount: number;
-              lastHoverResolveMs: number;
-              lastHoverUsedFullPopulation: boolean;
-            } | null;
-          };
-        }
-      ).__parallelFastPrototypeTestHooks?.getWebgpuDiagnostics() ?? null;
-    });
-    // Density hover now searches all rows directly, without a fallback pass.
-    expect(overflowHoverDiagnostics!.hoverSearchRecordCount).toBe(pointCount);
-    expect(overflowHoverDiagnostics!.lastHoverResolveMs).toBeLessThan(250);
+      ).__parallelFastPrototypeTestHooks?.getWebgpuDiagnostics();
+      if (!diagnostics?.lastHoverUsedFullPopulation || diagnostics.hoverSearchRecordCount !== rows) return null;
+      return { resolveMs: diagnostics.lastHoverResolveMs };
+    }, pointCount, { timeout: 10_000 });
+    expect((await overflowHover.jsonValue()).resolveMs).toBeLessThan(250);
     await page.keyboard.up('Shift');
     const hoverPoint = {
       x: bounds.x + bounds.width * 0.84,

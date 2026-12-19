@@ -20,6 +20,8 @@ const rustupCargo = resolve(homedir(), '.cargo/bin/cargo');
 // Dependency panic locations include the local Cargo registry path in the WASM.
 const cargoHome = process.env.CARGO_HOME || resolve(homedir(), '.cargo');
 const registry = resolve(cargoHome, 'registry', 'src');
+// Cargo runs from the workspace root, outside the crate's .cargo config.
+// Explicit environment flags take precedence over Cargo config files.
 const rustFlags = process.env.CARGO_ENCODED_RUSTFLAGS ??
   process.env.RUSTFLAGS?.trim().split(/\s+/u).join('\x1f');
 const encodedFlags = [rustFlags, `--remap-path-prefix=${registry}=/cargo/registry/src`]

@@ -672,6 +672,8 @@ run or use `git config --local --unset mcharts.gpuWorkers` to restore the defaul
 For interactive testing, run `pnpm test:e2e:gpu:ui` and open
 [Playwright UI](http://127.0.0.1:5187/). Playwright's Chromium renders the
 charts even if the browser displaying the controls lacks WebGPU.
+For a second UI, use a separate UI port as well as a separate demo server
+port, for example `M_CHARTS_E2E_PORT=5177 pnpm test:e2e:gpu:ui --ui-port=5188`.
 
 ### Client pipeline release checks
 
