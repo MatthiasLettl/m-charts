@@ -14,15 +14,14 @@ export function ClientPipelinePanel({ state, visibleRows, pending, error, onRese
   fieldControl?: ReactNode;
   testId?: string;
 }) {
-  const activeRuleCount = state.filters.length + state.transformations.length + state.styles.length;
+  const activeRuleCount = [...state.filters, ...state.transformations, ...state.styles]
+    .filter((rule) => rule.enabled !== false).length;
   return <section className="control-section scatter-client-view-panel chart-client-view-panel" data-testid={testId}>
     <details className="control-disclosure client-pipeline-disclosure">
       <summary>
-        <span className="client-pipeline-summary">
-          <h2>Client data pipeline</h2>
-          <span className="client-pipeline-summary-meta">
-            {activeRuleCount === 0 ? 'Filter, transform, restyle' : `${activeRuleCount} active ${activeRuleCount === 1 ? 'rule' : 'rules'}`}
-          </span>
+        <h2>Client data pipeline</h2>
+        <span className="client-pipeline-summary-meta">
+          {activeRuleCount === 0 ? 'Filter, transform, restyle' : `${activeRuleCount} active ${activeRuleCount === 1 ? 'rule' : 'rules'}`}
         </span>
       </summary>
       <fieldset disabled={pending} className="client-pipeline-fieldset" aria-busy={pending}>
@@ -35,8 +34,6 @@ export function ClientPipelinePanel({ state, visibleRows, pending, error, onRese
           <span>{state.filters.length} filters</span><span>{state.transformations.length} transforms</span><span>{state.styles.length} styles</span>
           <span data-testid="client-view-style-source">{state.sourceStyleMode === 'ignore' ? 'Theme base' : 'Dataset base'}</span>
         </div>
-        {pending && <p role="status">Applying pipeline…</p>}
-        {error && <p role="alert">{error}</p>}
         {fieldControl}
         <details className="control-disclosure" open><summary>Filters</summary><div className="control-disclosure-body">{filters}</div></details>
         <details className="control-disclosure"><summary>Transformations</summary><div className="control-disclosure-body">{transformations}</div></details>
@@ -44,6 +41,8 @@ export function ClientPipelinePanel({ state, visibleRows, pending, error, onRese
         <details className="control-disclosure"><summary>Pipeline diagnostics and state</summary><div className="control-disclosure-body">{diagnostics}</div></details>
       </fieldset>
     </details>
+    {pending && <p role="status">Applying pipeline…</p>}
+    {error && <p role="alert">{error}</p>}
   </section>;
 }
 

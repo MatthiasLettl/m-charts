@@ -156,6 +156,7 @@ export function OverviewPage() {
           <BrandLink to={createThemeAwareTo('/', location.search, themeMode)} />
           <nav aria-label="Site" className="site-header-actions">
             <a
+              aria-label="m-charts on GitHub"
               className="btn btn-ghost btn-sm"
               href={REPOSITORY_URL}
               rel="noreferrer"
@@ -194,7 +195,7 @@ export function OverviewPage() {
             </p>
           </div>
           <div className="hero-actions">
-            <Link className="btn btn-primary" to={mScatterWebgpuTarget}>
+            <Link className="btn btn-primary" to={mScatterTarget}>
               Explore a million points
               <ArrowRight aria-hidden="true" />
             </Link>

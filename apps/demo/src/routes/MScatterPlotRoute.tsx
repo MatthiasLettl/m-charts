@@ -3214,7 +3214,11 @@ export function MScatterPlotRoute({
                       ? formatCount(
                           streamProgress?.loadedCount ?? plottedDataset?.columns.x.length ?? 0,
                         )
-                      : 'loading'}
+                      : datasetState.status === 'missing'
+                        ? 'not generated'
+                        : datasetState.status === 'generating'
+                          ? 'generating'
+                          : 'loading'}
                   </dd>
                 </div>
                 <div>
