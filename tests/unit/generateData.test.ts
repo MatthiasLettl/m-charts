@@ -6,6 +6,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import {
+  createDemoColumns,
+  createSecondaryTable,
+  generateDemoSample,
+} from '../../apps/demo/src/data/demoSamples.ts';
+import { createRandom } from '../../apps/demo/src/data/sampleRecords.ts';
+import {
   PARALLEL_PARAMETERS,
   SCATTER_SHAPES,
   SCATTER_STYLE_LIMITS,
@@ -392,6 +398,23 @@ try {
   const secondaryFixture = JSON.parse(
     readFileSync(firstMixedSecondaryPath, 'utf8'),
   ) as MixedTableFixture;
+  // The hosted worker and the CLI must agree, including binary layout,
+  // column padding and the separately deployed WebGPU secondary table.
+  const options = { count: 12, secondaryCount: 3, seed: 42 };
+  for (const [kind, expected] of [
+    ['scatter-fast', scatterFastDataset], ['mixed', mixedFixture],
+  ] as const) {
+    const sample = generateDemoSample(kind, options);
+    assert.deepEqual(JSON.parse(await sample.text()), expected);
+  }
+  assert.deepEqual(
+    Buffer.from(await generateDemoSample('columns', options).arrayBuffer()),
+    scatterFastColumnarBinary,
+  );
+  const random = createRandom(options.seed);
+  createDemoColumns(options, random);
+  assert.deepEqual(createSecondaryTable(options, random), secondaryFixture);
+
   assert.equal(mixedFixture.metadata.version, 1);
   assert.equal(mixedFixture.metadata.count, 15);
   assert.equal(mixedFixture.metadata.seed, 42);

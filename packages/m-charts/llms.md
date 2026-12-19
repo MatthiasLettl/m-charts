@@ -3105,3 +3105,10 @@ fitting with `reason: 'fit'`. Prepared full-stream domains stay stable; parallel
 continues to require them. Histogram `commands.getDataViewport()` calculates
 full-data fit bounds independently of the current zoom. See
 [the viewport policy guide](../../docs/streaming-viewport.md) for defaults, events, and demo verification.
+
+## Hosted demo
+
+`pnpm build:vercel` skips local public fixtures and enforces a 20 MB static
+output budget. Large default samples are generated on demand in a Web Worker
+with an optional IndexedDB cache. Keep `pnpm generate:data:local` for local
+file-based benchmarks. These choices do not affect the package API.

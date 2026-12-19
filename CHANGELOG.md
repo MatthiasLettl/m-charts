@@ -4,6 +4,12 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Hosted demo storage
+
+- Generate large demo samples in a Web Worker on first use and cache them in
+  IndexedDB when available. Keep local benchmark generation and HTTP streaming
+  intact. Limit the static Vercel build to 20 MB.
+
 ## Demo design refresh
 
 - Restyle the demo app with a neutral shadcn/ui-style design system: Geist

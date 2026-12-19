@@ -1,3 +1,4 @@
+import { fetchDemoSample } from './fetchDemoSample.ts';
 import { MIXED_TABLE_NAMES, type MixedTableFixture } from './mixedTableFixtures.ts';
 import {
   createLazySingleTableRecordIdentityArray,
@@ -98,7 +99,7 @@ export async function loadFastPlotMixedTableFixture(
   parseMs: number;
 }> {
   const fetchStartedAt = performance.now();
-  const response = await fetch(fixtureUrl, {
+  const response = await fetchDemoSample(fixtureUrl, {
     headers: { Accept: 'application/json' },
   });
   const fetchMs = performance.now() - fetchStartedAt;
@@ -139,7 +140,7 @@ export async function loadScatterFastBenchmarkSource(
 
   const fetchStartedAt = performance.now();
   const [datasetResponse, schemaResponse] = await Promise.all([
-    fetch(datasetUrl, { headers: { Accept: 'application/json' } }),
+    fetchDemoSample(datasetUrl, { headers: { Accept: 'application/json' } }),
     fetch(schemaUrl, { headers: { Accept: 'application/json' } }),
   ]);
   const fetchMs = performance.now() - fetchStartedAt;
@@ -208,7 +209,7 @@ async function loadScatterFastColumnarBenchmarkSource(
   ])) as [ScatterFastColumnarManifest, FastScatterDatasetSchema];
   const parseMs = performance.now() - parseStartedAt;
   const binaryUrl = new URL(manifest.binary, manifestResponse.url).toString();
-  const binaryResponse = await fetch(binaryUrl, {
+  const binaryResponse = await fetchDemoSample(binaryUrl, {
     headers: { Accept: 'application/octet-stream' },
   });
   if (!binaryResponse.ok) {

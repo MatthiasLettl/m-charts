@@ -449,7 +449,8 @@ MIT. See [LICENSE](LICENSE).
 
 The demo app in `apps/demo` is an integration example, not the package API.
 Generated demo data is local to `apps/demo/public/data/` and is not part of this
-package.
+package. The hosted demo generates large samples in a browser worker and
+caches them in IndexedDB when available.
 
 ## Package Build Checks
 
