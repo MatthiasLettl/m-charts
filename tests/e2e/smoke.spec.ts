@@ -221,7 +221,9 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     const group = variants(chart, title, 'WebGPU');
     await expect(group.getByRole('link')).toHaveCount(links.length);
     for (const [name, href] of links) {
-      await expect(group.getByRole('link', { name })).toHaveAttribute('href', href);
+      await expect(
+        group.getByRole('link', { exact: true, name: `${name} (${title}, WebGPU)` }),
+      ).toHaveAttribute('href', href);
     }
   }
 
@@ -241,6 +243,11 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeFocused();
   await page.keyboard.up('ArrowRight');
   await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeChecked();
+  // The hero shortcut follows the scatter card's renderer choice.
+  await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
+    'href',
+    '/m-scatter?mode=hover&axis=x&theme=dark',
+  );
   const focusOutline = await card('scatter')
     .getByRole('radio', { name: 'WebGL2' })
     .evaluate((element) => {

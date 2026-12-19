@@ -4,7 +4,12 @@ import { Link, useLocation } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
+import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
 import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
+import {
+  getOverviewRendererChoices,
+  setOverviewRendererChoice,
+} from '../state/overviewRendererChoices.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useWebgpuSupport, type WebgpuSupport } from '../state/webgpuSupport.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
@@ -40,14 +45,16 @@ const WEBGPU_STATUS_LABEL: Readonly<Record<WebgpuSupport, string>> = {
   checking: 'checking…',
   unavailable: 'not available',
 };
-// Keeps each card's explicit renderer choice across in-app navigation.
-const rendererChoices = new Map<string, Renderer>();
 const RENDERER_LABEL: Readonly<Record<Renderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 
 export function OverviewPage() {
   const location = useLocation();
   const { themeMode } = useThemeMode();
   const webgpuSupport = useWebgpuSupport();
+  const [choices, setChoices] = useState(getOverviewRendererChoices);
+  const chooseRenderer = (chartId: string, value: Renderer) => {
+    setChoices(setOverviewRendererChoice(chartId, value));
+  };
   const mScatterTarget = createThemeAwareTo(
     '/m-scatter',
     location.search,
@@ -191,7 +198,7 @@ export function OverviewPage() {
       preview: (dense) => <ScatterPreview dense={dense} />,
       renderers: {
         webgpu: {
-          note: 'Up to 25M points with exact selection and full detail on zoom.',
+          note: 'Up to 25M points, exact selection. Generate the dataset once in your browser; it stays stored locally.',
           open: mScatterWebgpuTarget,
           variants: [
             { label: 'Multiple tables', to: mScatterWebgpuMultiTarget },
@@ -215,7 +222,7 @@ export function OverviewPage() {
       preview: (dense) => <HistogramPreview dense={dense} />,
       renderers: {
         webgpu: {
-          note: 'Up to 25M records; Rust/WASM aggregates every record, no sampling.',
+          note: 'Up to 25M records aggregated in Rust/WASM. The dataset is generated in your browser on first open.',
           open: mHistogramWebgpuTarget,
           variants: [
             { label: 'Multiple tables', to: mHistogramWebgpuMultiTarget },
@@ -243,7 +250,7 @@ export function OverviewPage() {
       preview: (dense) => <ParallelPreview dense={dense} />,
       renderers: {
         webgpu: {
-          note: 'Up to 25M rows as density; axis zoom restores raw lines.',
+          note: 'Up to 25M rows as density. Generate the dataset once in your browser; it stays stored locally.',
           open: mParallelWebgpuTarget,
           variants: [
             { label: 'Multiple tables', to: mParallelWebgpuMultiTarget },
@@ -299,7 +306,7 @@ export function OverviewPage() {
               Scatter plots, histograms, and parallel coordinates for up to 25 million records, explored
               right in the browser. Open source under the MIT license:{' '}
               <a
-                className="font-medium text-foreground underline underline-offset-4"
+                className={cn('font-medium text-foreground underline underline-offset-4', FOCUS_OUTLINE)}
                 href={REPOSITORY_URL}
                 rel="noreferrer"
                 target="_blank"
@@ -310,7 +317,13 @@ export function OverviewPage() {
             </p>
             <div className="mt-1 grid w-full max-w-80 gap-2.5 sm:flex sm:w-auto sm:max-w-none">
               <Button asChild size="lg">
-                <Link to={webgpuSupport === 'available' ? mScatterWebgpuTarget : mScatterTarget}>
+                <Link
+                  to={
+                    webgpuSupport === 'available' && choices.scatter !== 'webgl2'
+                      ? mScatterWebgpuTarget
+                      : mScatterTarget
+                  }
+                >
                   Explore a million points
                   <ArrowRight aria-hidden="true" />
                 </Link>
@@ -339,7 +352,13 @@ export function OverviewPage() {
           </div>
           <div className="grid gap-4 lg:grid-cols-3">
             {families.map((family) => (
-              <ChartCard family={family} key={family.id} webgpuSupport={webgpuSupport} />
+              <ChartCard
+                choice={choices[family.id] ?? null}
+                family={family}
+                key={family.id}
+                onChoose={(value) => chooseRenderer(family.id, value)}
+                webgpuSupport={webgpuSupport}
+              />
             ))}
           </div>
         </section>
@@ -348,7 +367,7 @@ export function OverviewPage() {
       <footer className="border-t border-border">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-5 text-sm text-muted-foreground sm:px-6">
           <span>m-charts · MIT</span>
-          <a className="hover:text-foreground" href={REPOSITORY_URL} rel="noreferrer" target="_blank">
+          <a className={cn('rounded-sm hover:text-foreground', FOCUS_OUTLINE)} href={REPOSITORY_URL} rel="noreferrer" target="_blank">
             Source on GitHub
           </a>
         </div>
@@ -358,20 +377,18 @@ export function OverviewPage() {
 }
 
 function ChartCard({
+  choice,
   family,
+  onChoose: choose,
   webgpuSupport,
 }: {
+  choice: Renderer | null;
+  onChoose: (value: Renderer) => void;
   family: ChartFamily;
   webgpuSupport: WebgpuSupport;
 }) {
-  const [choice, setChoice] = useState<Renderer | null>(
-    () => rendererChoices.get(family.id) ?? null,
-  );
   const webgpuStatusId = useId();
-  const choose = (value: Renderer) => {
-    rendererChoices.set(family.id, value);
-    setChoice(value);
-  };
+  const webgl2StatusId = useId();
   // WebGPU leads once the browser confirms an adapter; until then (and when it
   // is unavailable) WebGL2 is selected. WebGL2 is always reachable.
   const renderer: Renderer =
@@ -437,6 +454,7 @@ function ChartCard({
             <span id={webgpuStatusId}>{WEBGPU_STATUS_LABEL[webgpuSupport]}</span>
           </SegmentedControlItem>
           <SegmentedControlItem
+            aria-describedby={webgl2StatusId}
             aria-label="WebGL2"
             // While the WebGPU check runs WebGL2 is already selected, so a
             // click fires no value change; record it as an explicit choice.
@@ -444,13 +462,12 @@ function ChartCard({
             value="webgl2"
           >
             <span className="text-[0.8125rem] font-semibold">WebGL2</span>
-            <span>ready instantly</span>
+            <span id={webgl2StatusId}>ready instantly</span>
           </SegmentedControlItem>
         </SegmentedControl>
 
         <p className="m-0 min-h-[2.5em] text-xs leading-snug text-muted-foreground">
           {option.note}
-          {renderer === 'webgpu' ? ' Data is generated locally on first visit.' : ''}
         </p>
 
         {option.variants.length > 0 ? (

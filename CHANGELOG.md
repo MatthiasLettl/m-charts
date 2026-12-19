@@ -9,14 +9,16 @@ should remain unchanged.
 - Restyle the demo app with a neutral shadcn/ui-style design system: Geist
   type, matched light and dark themes, and zinc plot colors. The red-black dark
   chrome is replaced. The demo now uses Tailwind CSS v4 (without preflight) and
-  shadcn-style Button and segmented-control (Radix radio group) components; the existing route styles sit
-  in a lower cascade layer. The `m-charts` package is unaffected.
+  shadcn-style Button and segmented-control (Radix radio group) components;
+  the existing route styles sit in a lower cascade layer. The `m-charts`
+  package is unaffected.
 - Rebuild the overview as a compact hero plus a three-card chart gallery
   (scatter, histogram, parallel coordinates) that is visible on first load. Each
   card has a generated preview and a WebGPU/WebGL2 renderer switch with the
   existing route links. WebGPU is preselected once the browser confirms an
   adapter; while the check runs, or when it fails, WebGL2 stays selected and
-  WebGPU is shown as checking or unavailable. Arrow keys switch the renderer.
+  WebGPU is shown as checking or unavailable. Arrow keys switch the renderer,
+  and the hero shortcut follows the scatter card's choice.
 - Give every chart route a compact top bar with the route title, renderer badge,
   data variant, Overview and GitHub links, and the theme switch. The inspector
   leads with dataset, viewport, and interaction help. The client data pipeline

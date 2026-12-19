@@ -1,7 +1,7 @@
 import { LayoutGrid } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/button.tsx';
-import { cn } from '../lib/utils.ts';
+import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
 import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 
@@ -31,7 +31,7 @@ export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarP
     <header className="app-topbar sticky top-0 z-30 flex h-13 min-w-0 items-center justify-between gap-3 border-b border-border bg-card px-[clamp(0.6rem,1.2vw,1rem)]">
       <div className="flex min-w-0 items-center gap-2">
         <BrandLink compact to={overviewTo} />
-        <span aria-hidden="true" className="text-xl font-light text-border max-[520px]:hidden">
+        <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[520px]:hidden">
           /
         </span>
         <h1 className="app-topbar-title m-0 min-w-0 truncate text-[0.9375rem] font-semibold tracking-tight text-foreground">
@@ -103,7 +103,10 @@ export function BrandLink({ compact = false, to }: { compact?: boolean; to: stri
   return (
     <Link
       aria-label="m-charts home"
-      className="inline-flex shrink-0 items-center gap-2 rounded-md text-[0.9375rem] font-semibold tracking-tight text-foreground no-underline"
+      className={cn(
+        'inline-flex shrink-0 items-center gap-2 rounded-md text-[0.9375rem] font-semibold tracking-tight text-foreground no-underline',
+        FOCUS_OUTLINE,
+      )}
       to={to}
     >
       <BrandMark />
