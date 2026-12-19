@@ -8279,7 +8279,7 @@ function WebgpuDatasetSetup({
 }
 
 function formatCompactPointCount(pointCount: number): string {
-  if (pointCount >= 1_000_000) return `${Number((pointCount / 1_000_000).toFixed(2))}M`;
+  if (pointCount >= 999_500) return `${Number((pointCount / 1_000_000).toFixed(2))}M`;
   if (pointCount >= 1_000) return `${Math.round(pointCount / 1_000)}K`;
   return String(pointCount);
 }

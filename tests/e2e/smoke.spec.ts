@@ -464,17 +464,23 @@ test('the parallel card prepares the 1M WebGPU dataset on its own', async ({ pag
 });
 
 test('cancelling the automatic preparation returns to the explicit setup', async ({ page }) => {
+  test.setTimeout(90_000);
   test.skip(
     process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
     'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
   );
-  // Keep the dataset worker silent so the run is still in progress when Cancel lands.
+  // Keep the first dataset worker silent so that run is still in progress when
+  // Cancel lands; later runs work normally.
   await page.addInitScript(() => {
     const NativeWorker = window.Worker;
+    let silenced = false;
     window.Worker = class extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
-        if (String(url).includes('scatterWebgpuDataset')) this.postMessage = () => undefined;
+        if (!silenced && String(url).includes('scatterWebgpuDataset')) {
+          silenced = true;
+          this.postMessage = () => undefined;
+        }
       }
     };
   });
@@ -487,6 +493,14 @@ test('cancelling the automatic preparation returns to the explicit setup', async
   await expect(setup).not.toHaveAttribute('data-automatic', 'true');
   await expect(setup.getByRole('alert')).toHaveCount(0);
   expect(new URL(page.url()).searchParams.get('generate')).toBeNull();
+
+  // Cancel released the dataset lock, so a manual run completes and loads the chart.
+  await page.getByTestId('scatter-webgpu-generate-dataset').click();
+  await expect(page.getByTestId('scatter-fast-chart-shell')).toHaveAttribute(
+    'data-record-count',
+    '1000000',
+    { timeout: 60_000 },
+  );
 });
 
 test('generate=auto never starts larger WebGPU datasets', async ({ page }) => {

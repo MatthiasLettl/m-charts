@@ -1,11 +1,63 @@
 import assert from 'node:assert/strict';
 
 import {
+  deleteStoredScatterWebgpuDataset,
+  scatterWebgpuDatasetId,
+} from '../../apps/demo/src/data/scatterWebgpuDatasetStore.ts';
+import {
   reuseOrGenerateDataset,
+  webgpuDatasetLockName,
   withWebgpuDatasetLock,
 } from '../../apps/demo/src/data/webgpuDatasetLock.ts';
 
-assert.ok(globalThis.navigator?.locks, 'These tests need Web Locks (Node 22.12+).');
+/**
+ * Minimal exclusive Web Locks stand-in for Node versions without
+ * `navigator.locks`: FIFO per name, and an abort while waiting rejects.
+ */
+function createTestLockManager(): LockManager {
+  const tails = new Map<string, Promise<void>>();
+  const request = async (
+    name: string,
+    options: LockOptions,
+    callback: (lock: Lock | null) => Promise<unknown>,
+  ) => {
+    const { signal } = options;
+    if (signal?.aborted) throw signal.reason;
+    const previous = tails.get(name) ?? Promise.resolve();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    tails.set(name, previous.then(() => held));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const onAbort = () => reject(signal?.reason);
+        signal?.addEventListener('abort', onAbort, { once: true });
+        void previous.then(() => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        });
+      });
+    } catch (error) {
+      release();
+      throw error;
+    }
+    try {
+      return await callback(null);
+    } finally {
+      release();
+    }
+  };
+  return { query: async () => ({ held: [], pending: [] }), request } as unknown as LockManager;
+}
+
+const nativeLocks = globalThis.navigator?.locks !== undefined;
+if (!nativeLocks) {
+  Object.defineProperty(globalThis.navigator, 'locks', {
+    configurable: true,
+    value: createTestLockManager(),
+  });
+}
 
 const isAbortError = (error: unknown) =>
   error instanceof DOMException && error.name === 'AbortError';
@@ -17,6 +69,8 @@ function deferred() {
   });
   return { promise, resolve };
 }
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 // A delete requested while another tab generates waits for the generation.
 {
@@ -30,7 +84,7 @@ function deferred() {
   const deletion = withWebgpuDatasetLock('lock-order', async () => {
     order.push('delete');
   });
-  await new Promise((resolve) => setTimeout(resolve, 10));
+  await tick();
   assert.deepEqual(order, ['generate:start']);
   generationMayFinish.resolve();
   await Promise.all([generation, deletion]);
@@ -120,4 +174,29 @@ assert.equal(
   'fresh',
 );
 
-console.log('WebGPU dataset lock tests passed');
+// The store's public delete waits for a generation holding the dataset lock.
+{
+  const generationMayFinish = deferred();
+  const lockName = webgpuDatasetLockName(scatterWebgpuDatasetId(1_000_000));
+  const generation = navigator.locks.request(lockName, {}, () => generationMayFinish.promise);
+  let settled = false;
+  const deletion = deleteStoredScatterWebgpuDataset(1_000_000).then(
+    () => {
+      settled = true;
+    },
+    () => {
+      // Node has no IndexedDB; reaching the database at all means the lock was granted.
+      settled = true;
+    },
+  );
+  await tick();
+  assert.equal(settled, false, 'delete must wait for the generation lock');
+  generationMayFinish.resolve();
+  await generation;
+  await deletion;
+  assert.equal(settled, true);
+}
+
+console.log(
+  `WebGPU dataset lock tests passed (${nativeLocks ? 'native' : 'test'} Web Locks)`,
+);

@@ -25,14 +25,16 @@ should remain unchanged.
   removed once used; direct visits and 10M/25M keep the explicit Generate step.
   Progress reads in points or rows, both routes show their loading state right
   after generation, and Cancel returns to the setup (or, when the dataset was
-  already stored, to the chart). Generating and deleting one dataset share a Web
-  Lock, so two tabs never generate it twice or delete pages another tab writes.
+  already stored, to the chart). Where the browser supports Web Locks,
+  generating and deleting one dataset share a lock, so two tabs never generate
+  it twice or delete pages another tab writes.
 - Give every chart route a compact top bar with the route title, renderer badge,
   data variant, Overview and GitHub links, and the theme switch. The inspector
   leads with dataset, viewport, and interaction help. The client data pipeline
   is now a collapsed disclosure; aggregation-backend controls on WebGPU scatter
   appear only in aggregate modes. WebGPU dataset setup is a focused empty state.
-- No package API, route, or URL-state changes.
+- No package API or route changes; existing URLs keep working. The only new
+  URL state is the one-shot `?generate=auto` above.
 
 ## Histogram inspection anchors after zoom
 

@@ -107,6 +107,8 @@ export async function deleteStoredScatterWebgpuDataset(pointCount: number): Prom
   );
 }
 
+// Generation and its cleanup already hold the dataset lock; they must call this
+// unlocked variant, since Web Locks are not reentrant and would deadlock.
 async function deleteDatasetUnlocked(pointCount: number): Promise<void> {
   const datasetId = scatterWebgpuDatasetId(pointCount);
   const database = await openDatabase();
