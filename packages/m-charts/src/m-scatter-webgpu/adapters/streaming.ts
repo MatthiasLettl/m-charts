@@ -475,15 +475,20 @@ export async function mountScatterStream<T extends FastScatterPlotInstance & { r
 
 export const createScatterWebgpuStreamingPlot = createFastScatterWebgpuStreamingPlot;
 
-// Async generators queue return() behind an outstanding next(). Interrupt the
-// read first so both the live encoder and JSON decoder can run their cleanup.
+// Async generators queue return() and throw() behind an outstanding next().
+// Interrupt the read first so the encoder and decoder can run their cleanup.
 function interruptibleBatches<T>(create: (signal: AbortSignal) => AsyncGenerator<T>): AsyncGenerator<T> {
   const controller = new AbortController();
   const batches = create(controller.signal);
   const finish = batches.return.bind(batches);
+  const fail = batches.throw.bind(batches);
   batches.return = (value) => {
     controller.abort();
     return finish(value);
+  };
+  batches.throw = (error) => {
+    controller.abort(error);
+    return fail(error);
   };
   return batches;
 }
@@ -704,9 +709,8 @@ async function* readJsonRecordBatches(
   } finally {
     signal.removeEventListener('abort', cancel);
     // Transport cleanup may reject or stall. Release our lock immediately.
-    const cleanup = signal.aborted ? undefined : reader.cancel().catch(() => undefined);
+    if (!signal.aborted) cancel();
     reader.releaseLock();
-    await cleanup;
   }
 }
 

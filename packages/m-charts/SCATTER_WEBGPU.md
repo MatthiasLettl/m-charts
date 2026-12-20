@@ -501,8 +501,10 @@ ID or `idAt`, the ID is the global zero-based row index as a string.
 Pass an `AbortSignal` as `signal` to cancel startup or a known-count load.
 For a mounted live plot, `plot.streaming.abort()` keeps the loaded prefix
 and `plot.dispose()` removes the chart. All three paths cancel the built-in
-JSON reader and release its lock even when a read is stalled. For custom
-iterators, implement `return()` to interrupt any pending transport work.
+JSON reader and release its lock even when a read is stalled. Direct
+iterator calls to `return()` and `throw()` also interrupt the read.
+Neither a completed array nor a parse error waits for transport cleanup.
+For custom iterators, implement `return()` to interrupt pending transport work.
 
 `count` is optional on the live JSON/record bridge. Supply it when known to
 preallocate storage and validate the final record total; omit it for an

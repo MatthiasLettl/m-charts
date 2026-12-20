@@ -97,9 +97,34 @@ assert.equal((await cancelledIterator.next()).done, false);
 await cancelledIterator.return(undefined);
 assert.equal(streamCancelled, true);
 
+// A transport can keep the connection open after the array ends or parsing
+// fails. Its cleanup must not delay the result or hide the parse error.
+for (const valid of [true, false]) {
+  let cancelled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(valid ? json : '{"records":[x'));
+    },
+    cancel() {
+      cancelled++;
+      return new Promise<void>(() => {});
+    },
+  });
+  const batches = streamFastScatterJsonRecordBatches(body);
+  if (valid) {
+    assert.deepEqual((await batches.next()).value, records);
+    assert.equal((await batches.next()).done, true);
+  } else {
+    await assert.rejects(batches.next(), /Unexpected token/);
+  }
+  assert.equal((await batches.return(undefined)).done, true);
+  assert.equal(body.locked, false);
+  assert.equal(cancelled, 1);
+}
+
 // Neither the JSON parser nor the live encoder can finish a stalled next()
 // unless cancellation reaches the underlying reader.
-for (const mode of ['live', 'load', 'iterator'] as const) {
+for (const mode of ['live', 'load', 'iterator', 'throw'] as const) {
   let cancelled = 0;
   let stalled!: () => void;
   const waiting = new Promise<void>((resolve) => { stalled = resolve; });
@@ -128,10 +153,11 @@ for (const mode of ['live', 'load', 'iterator'] as const) {
   await waiting;
   assert.equal(body.locked, true);
   const reason = new Error('stop waiting');
-  const outcome = mode === 'iterator'
+  const outcome = mode === 'iterator' || mode === 'throw'
     ? pending.then((result) => assert.ok('done' in result && result.done))
     : assert.rejects(pending, (error) => error === reason);
-  if (mode === 'iterator') await iterator.return!();
+  if (mode === 'throw') await assert.rejects(iterator.throw!(reason), (error) => error === reason);
+  else if (mode === 'iterator') await iterator.return!();
   else controller.abort(reason);
   await outcome;
   assert.equal(cancelled, 1, mode);
