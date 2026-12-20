@@ -385,7 +385,8 @@ plot.dispose();
 
 - Create: pass a sized DOM host and complete chart options.
 - Update: call `plot.update(partialOptions)` for controlled state, data, theme,
-  viewport, selection, or renderer changes from the host app.
+  viewport, or selection changes from the host app. The renderer is fixed at
+  creation; to switch backends, dispose the plot and create a new one.
 - Commands: call `plot.commands.*` for semantic user or product actions.
 - Events: subscribe with `plot.on(eventName, handler)` and unsubscribe when the
   observer is no longer needed.
@@ -500,7 +501,7 @@ as a host-controlled fallback where WebGPU is not a hard requirement, or use
 the root factories with `renderer: 'auto'`.
 
 For compatibility, the same modules also stay reachable as subpaths:
-`/plot-engine`, `/m-scatter`, `/m-scatter-webgpu`, `/m-parallel`,
+`/plot-engine`, `/plot-engine-webgpu`, `/m-scatter`, `/m-scatter-webgpu`, `/m-parallel`,
 `/m-parallel-webgpu`, `/m-histogram`, `/m-histogram-webgpu`, `/plots`, and the
 aliases `/scatter`, `/parallel` and `/histogram`. New code should import from
 the root.

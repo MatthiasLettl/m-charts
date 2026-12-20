@@ -42,14 +42,16 @@ const run = (command: string, args: string[], cwd: string) => {
 
 // The npm README repeats the user-facing sections of the root README. Blocks
 // between `<!-- shared:name -->` and `<!-- /shared:name -->` must match exactly.
+const readText = (file: string) => readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
 const sharedBlocks = (file: string) => {
-  const text = readFileSync(file, 'utf8');
+  const text = readText(file);
   const blocks = new Map<string, string>();
   for (const match of text.matchAll(/<!-- shared:([\w-]+) -->\n([\s\S]*?)\n<!-- \/shared:\1 -->/g)) {
     blocks.set(match[1]!, match[2]!);
   }
   const opened = text.match(/<!-- shared:/g)?.length ?? 0;
-  if (opened !== blocks.size) throw new Error(`${file} has unbalanced shared-section markers.`);
+  const closed = text.match(/<!-- \/shared:/g)?.length ?? 0;
+  if (opened !== blocks.size || closed !== blocks.size) throw new Error(`${file} has unbalanced shared-section markers.`);
   return blocks;
 };
 const rootReadme = sharedBlocks(join(root, 'README.md'));
@@ -61,7 +63,7 @@ if (!sharedNames.length || drifted.length) {
     drifted.join(', ') || 'none found'}. Edit README.md and copy each block into the package README.`);
 }
 console.log(`READMEs: ${sharedNames.length} shared sections match`);
-const readmeExamples = [...readFileSync(join(packageDir, 'README.md'), 'utf8').matchAll(/```ts\n([\s\S]*?)```/g)]
+const readmeExamples = [...readText(join(packageDir, 'README.md')).matchAll(/```ts[ \t]*\n([\s\S]*?)```/g)]
   .map((match) => match[1]!);
 
 const work = mkdtempSync(join(tmpdir(), 'm-charts-package-'));
