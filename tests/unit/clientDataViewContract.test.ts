@@ -21,6 +21,20 @@ assert.deepEqual(matching({ op: 'and', args: [] }), [0, 1, 2, 3, 4]);
 assert.deepEqual(matching({ op: 'or', args: [] }), []);
 assert.deepEqual(matching({ op: 'in', field: 'v', values: [] }), []);
 assert.deepEqual(matching({ op: 'notIn', field: 'v', values: [] }), [0, 1]);
+// The bitset path preserves exact membership for IDs outside the field's
+// row range and never truncates a fractional or invalid reading to a row ID.
+const selectedRows = Array.from({ length: 5_000 }, (_, i) => i * 2);
+selectedRows.push(0xffff_ffff);
+const large = createClientDataView({ dataset: {
+  rowCount: 9, fields: { row: { kind: 'numeric', values: [0, 0.1, 1, 2, 8_000, 0xffff_ffff, -2, null, NaN] } },
+} });
+large.addFilter({ id: 'selection', predicate: { field: 'row', op: 'in', values: selectedRows } });
+assert.deepEqual([...large.evaluate().activeSourceIndices], [0, 3, 4, 5]);
+large.updateFilter('selection', { id: 'selection', predicate: { field: 'row', op: 'notIn', values: selectedRows } });
+assert.deepEqual([...large.evaluate().activeSourceIndices], [1, 2, 6]);
+large.updateFilter('selection', { id: 'selection', predicate: { field: 'row', op: 'in', values: [...selectedRows, 0.1, -2] } });
+assert.deepEqual([...large.evaluate().activeSourceIndices], [0, 1, 3, 4, 5, 6]);
+large.dispose();
 assert.deepEqual(matching({ op: 'ne', field: 'v', value: 1 }), [1]);
 assert.deepEqual(matching({ op: 'not', arg: { op: 'eq', field: 'v', value: 1 } }), [1, 2, 3, 4]);
 assert.deepEqual(matching({ op: 'isNull', field: 'v' }), [2, 3, 4]);

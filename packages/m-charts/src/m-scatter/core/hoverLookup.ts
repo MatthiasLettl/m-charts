@@ -1,4 +1,5 @@
 import { getPointIndexAtXOrder, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder } from './xOrder.js';
+import { resolveScatterId } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import {
   getFastScatterBubbleAggregateMembershipSpan,
@@ -307,7 +308,7 @@ export interface FastScatterAggregateLookupInput {
   readonly aggregation: FastScatterAggregationSet;
   readonly bubbleMaxRadiusCssPx?: number;
   readonly bubbleRadiusCssPx?: FastScatterBubbleRadiusResolver;
-  readonly columns: Pick<FastScatterPointColumns, 'ids'>;
+  readonly columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>;
   readonly plotRects: readonly FastScatterPlotRect[];
   readonly pointerCssX: number;
   readonly pointerCssY: number;
@@ -979,7 +980,7 @@ export function lookupFastScatterAggregateHit(
 
 function lookupBubbleAggregateHit(
   subplot: FastScatterBubbleSubplotAggregation,
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   pointerCssX: number,
   pointerCssY: number,
   plotRect: FastScatterPlotRect,
@@ -1121,7 +1122,7 @@ function resolveBubbleAggregateScanRange(
 
 function createBubbleAggregateHoverHit(
   subplot: FastScatterBubbleSubplotAggregation,
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   aggregateIndex: number,
   axisBounds: {
     readonly x: FastScatterAggregateAxisRange;
@@ -1150,7 +1151,7 @@ function createBubbleAggregateHoverHit(
 
 function createHeatmapAggregateHoverHit(
   subplot: FastScatterHeatmapSubplotAggregation,
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   plotRect: FastScatterPlotRect,
   cellIndex: number,
   sampleSize: number | undefined,
@@ -1219,7 +1220,7 @@ function compareAggregateTieBreak(
 }
 
 function materializeSampleIds(
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   membership: FastScatterAggregationMembershipSpan,
   sourceIndices: Uint32Array,
   sampleSize: number | undefined,
@@ -1230,7 +1231,7 @@ function materializeSampleIds(
 
   for (let index = 0; index < count; index += 1) {
     const sourceIndex = sourceIndices[membership.offset + index];
-    sampleIds[index] = columns.ids[sourceIndex] ?? String(sourceIndex);
+    sampleIds[index] = resolveScatterId(columns, sourceIndex) ?? String(sourceIndex);
   }
 
   return sampleIds;

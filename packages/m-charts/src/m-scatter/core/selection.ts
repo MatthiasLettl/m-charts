@@ -1,4 +1,4 @@
-import { findScatterRow } from './sourceSelection.js';
+import { resolveScatterId } from './sourceSelection.js';
 import { getPointIndexAtXOrder, getXScanRange, withScatterXOrder } from './xOrder.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import {
@@ -518,11 +518,7 @@ function materializeIdAtSourceIndex(
   columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   sourceIndex: number,
 ): string {
-  // Preserve source-order IDs. A sparse external ID may only have a
-  // corresponding ID at the displayed row, just as in pointer hover.
-  const id = columns.ids[sourceIndex] ?? (columns.sourceIndex
-    ? columns.ids[findScatterRow(columns.sourceIndex, sourceIndex)]
-    : undefined);
+  const id = resolveScatterId(columns, sourceIndex);
 
   if (id === undefined) {
     throw new Error(

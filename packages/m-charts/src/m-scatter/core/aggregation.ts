@@ -328,8 +328,10 @@ export function locateFastScatterHeatmapCellAtPixel(
     aggregation.plotWidthPx,
     aggregation.xBinCount,
   );
-  const yBin = aggregation.yBinCount - 1 - getPixelBinIndex(
-    plotPixelY,
+  // Invert the coordinate before flooring. Exact cell edges belong to
+  // the upper bin, just as in data-space aggregation.
+  const yBin = getPixelBinIndex(
+    aggregation.plotHeightPx - plotPixelY,
     aggregation.plotHeightPx,
     aggregation.yBinCount,
   );

@@ -1,3 +1,4 @@
+import { collectSourceIndices } from './sourceIndices.js';
 import { materializeHistogramBinSourceIndices } from './aggregation.js';
 import type {
   HistogramAggregationSet,
@@ -980,7 +981,7 @@ function createSelectionResult(input: {
 }): HistogramSelectionResult {
   const kind = input.kind ?? 'replace';
   const materializeSourceIndices = input.materializeSourceIndices ?? true;
-  const sourceIndices: number[] = [];
+  const sourceIndices: Uint32Array[] = [];
   const binDescriptors = input.selectedBins.map(
     (selectedBin) => selectedBin.bin.descriptor,
   );
@@ -1007,20 +1008,19 @@ function createSelectionResult(input: {
       if (binSourceIndices.length < membership.count) {
         sourceIndicesAvailable = false;
       }
-      for (const sourceIndex of binSourceIndices) {
-        sourceIndices.push(sourceIndex);
-      }
+      sourceIndices.push(binSourceIndices);
     }
   }
 
   if (kind === 'append' && materializeSourceIndices && input.currentSourceIndices !== undefined) {
-    for (const sourceIndex of input.currentSourceIndices) {
-      sourceIndices.push(sourceIndex);
-    }
+    const current = input.currentSourceIndices;
+    sourceIndices.push(current instanceof Uint32Array
+      ? current
+      : Uint32Array.from(current, (value) => Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 0));
   }
 
   const normalizedSourceIndices = materializeSourceIndices && sourceIndicesAvailable
-    ? normalizeSourceIndices(sourceIndices)
+    ? collectSourceIndices(sourceIndices)
     : new Uint32Array(0);
   const sampleIds =
     materializeSourceIndices && sourceIndicesAvailable && input.ids !== undefined
@@ -1456,29 +1456,6 @@ function findPlotRect(
   subplotId: HistogramSubplotId,
 ): HistogramPlotRect | null {
   return plotRects.find((rect) => rect.id === subplotId) ?? null;
-}
-
-function normalizeSourceIndices(
-  sourceIndices: readonly number[],
-): HistogramSourceIndexArray {
-  if (sourceIndices.length === 0) {
-    return new Uint32Array(0);
-  }
-
-  const normalized = Array.from(sourceIndices, (value) =>
-    Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 0,
-  );
-  normalized.sort((left, right) => left - right);
-
-  let writeIndex = 0;
-  for (let readIndex = 0; readIndex < normalized.length; readIndex += 1) {
-    if (readIndex === 0 || normalized[readIndex] !== normalized[readIndex - 1]) {
-      normalized[writeIndex] = normalized[readIndex] ?? 0;
-      writeIndex += 1;
-    }
-  }
-
-  return Uint32Array.from(normalized.slice(0, writeIndex));
 }
 
 function updateViewportForSubplot(

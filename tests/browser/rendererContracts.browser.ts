@@ -133,6 +133,69 @@ export async function exerciseParallel(renderer: ResolvedPlotRenderer, aggregati
   try { return await result(); } finally { plot.dispose(); }
 }
 
+export async function filterLargeBin(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
+  const count = 250_000;
+  const parameters = [{ key: 'active', kind: 'boolean' as const, label: 'Active', categories: [
+    { encoded: 0, label: 'No', value: false }, { encoded: 1, label: 'Yes', value: true },
+  ] }];
+  const active = Uint8Array.from({ length: count }, (_, i) => Number(i % 5 !== 0));
+  const columns = { ids: new Array<string>(count).fill('id'), parameters, valuesByParameter: { active } };
+  const view = createHistogramClientDataView({ columns, fields: {
+    sourceRow: { kind: 'numeric', values: Uint32Array.from({ length: count }, (_, i) => i) },
+  } });
+  const plot = await createHistogramPlot(host, {
+    columns, renderer, aggregationBackend, clientView: { view },
+    spec: { mode: 'histogram', parameters, subplots: [{ id: 'active', label: 'Active', parameterKey: 'active' }] },
+  });
+  const { commands } = plot;
+  try {
+    const rect = commands.getPlotRectAtPoint(400, 200)!;
+    const x = rect.xCssPx + rect.widthCssPx * 0.75;
+    const y = rect.yCssPx + rect.heightCssPx / 2;
+    const pending = commands.selectRectangle({
+      subplotId: 'active', bounds: { minX: x - 10, maxX: x + 10, minY: y - 10, maxY: y + 10 },
+    });
+    const ids = commands.materializeSelectionSourceIndices()!.sourceIndices;
+    const kept = [];
+    for (const op of ['in', 'notIn'] as const) {
+      view.addFilter({ id: 'selection', predicate: { field: 'sourceRow', op, values: Array.from(ids) } });
+      kept.push(commands.getRenderSnapshot().aggregation.subplots[0]!.bins.map((bin) => bin.totalCount));
+      view.removeFilter('selection');
+    }
+    const selected = commands.selectBins({ subplotId: 'active', binIndices: [1] });
+    const all = commands.selectBins({ kind: 'append', subplotId: 'active', binIndices: [0, 1] });
+    return {
+      status: pending?.sourceIndicesStatus, ids: [ids.length, ids[0], ids.at(-1)], kept,
+      selected: selected?.selectedSourceCount, all: all?.selectedSourceCount,
+    };
+  } finally { plot.dispose(); view.dispose(); }
+}
+
+export async function inspectSparseAggregates(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
+  const columns = {
+    ids: ['beta', 'alpha'], sourceIndex: Uint32Array.of(100, 99),
+    x: Float64Array.of(0.5, 0.5), y: { y: Float64Array.of(0.5, 0.5) },
+  };
+  const plot = await createScatterPlot(host, { ...scatter, columns, renderer, aggregationBackend });
+  try {
+    const result = [];
+    for (const visualizationMode of ['points', 'bubble', 'heatmap'] as const) {
+      plot.update({ visualizationMode });
+      plot.commands.render();
+      await frame();
+      for (let i = 0; i < 100 && visualizationMode !== 'points' &&
+        plot.commands.getAggregation()?.kind !== visualizationMode; i++) await frame();
+      const p = plot.commands.getPlotRectAtPoint(400, 200)!;
+      const hit = plot.commands.hoverAtPoint({
+        pointerCssX: p.xCssPx + p.widthCssPx / 2, pointerCssY: p.yCssPx + p.heightCssPx / 2,
+        source: 'shift-hover',
+      });
+      result.push([hit?.point.id, hit?.point.sourceIndex, hit?.aggregate?.kind, hit?.aggregate?.sampleIds]);
+    }
+    return result;
+  } finally { plot.dispose(); }
+}
+
 export async function inspectBarComputation(renderer: ResolvedPlotRenderer) {
   const bars = {
     aggregation: normalizeHistogramBarSeries({

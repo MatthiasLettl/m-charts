@@ -73,6 +73,31 @@ for (const chart of charts) {
 }
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
+  for (const backend of ['rust-wasm', 'typescript'] as const) {
+    test(`${renderer} ${backend} keeps rows inside and outside a large histogram bin`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
+        await import(fixture)
+      ).filterLargeBin(renderer, backend), { fixture, renderer, backend });
+      expect(result).toEqual({
+        status: 'pending', ids: [200_000, 1, 249_999], kept: [[0, 200_000], [50_000, 0]],
+        selected: 200_000, all: 250_000,
+      });
+    });
+
+    test(`${renderer} ${backend} retains sparse hover IDs across scatter modes`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
+        await import(fixture)
+      ).inspectSparseAggregates(renderer, backend), { fixture, renderer, backend });
+      expect(result).toEqual([
+        ['alpha', 99, undefined, undefined],
+        ['alpha', 99, 'bubble', ['alpha', 'beta']],
+        ['alpha', 99, 'heatmap', ['alpha', 'beta']],
+      ]);
+    });
+  }
+
   test(`${renderer} distinguishes external histogram bars from computed bins`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const result = await page.evaluate(async ({ fixture, renderer }) => (

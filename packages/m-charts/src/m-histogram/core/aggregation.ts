@@ -1,3 +1,4 @@
+import { createSourceSelection, type SourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import type {
   HistogramAggregationPreparedState,
@@ -103,7 +104,7 @@ export function buildHistogramBins(
     prepareHistogramAggregationState(columns, request.plotSpec);
   const parameterByKey = createParameterLookup(request.plotSpec.parameters);
   const selectedSourceIndices = createSelectedSourceIndexLookup(
-    request.selectedSourceIndices,
+    request.selectedSourceIndices, columns.ids.length,
   );
   const hoverSourceIndex = normalizeOptionalSourceIndex(request.hoverSourceIndex);
   const includeMembership = request.includeMembership ?? true;
@@ -320,7 +321,7 @@ function buildContinuousSubplotAggregation(
   preparedPlan: HistogramPreparedContinuousPlan,
   subplot: HistogramSubplotSpec,
   requestedBinSize: number | null,
-  selectedSourceIndices: ReadonlySet<number>,
+  selectedSourceIndices: SourceSelection | undefined,
   hoverSourceIndex: number | null,
   includeMembership: boolean,
   viewport: HistogramViewport | undefined,
@@ -340,7 +341,7 @@ function buildContinuousSubplotAggregation(
 
   const counts = new Uint32Array(plan.binCount);
   const selectedCounts =
-    selectedSourceIndices.size > 0 ? new Uint32Array(plan.binCount) : null;
+    selectedSourceIndices ? new Uint32Array(plan.binCount) : null;
   const hovered = hoverSourceIndex === null ? null : new Uint8Array(plan.binCount);
   const colorCountsByBin: Array<Map<number, number> | undefined> = new Array(
     plan.binCount,
@@ -390,7 +391,7 @@ function buildContinuousSubplotAggregation(
     totalCount += 1;
     incrementColorCount(colorCountsByBin, binIndex, color);
 
-    if (selectedCounts !== null && selectedSourceIndices.has(sourceIndex)) {
+    if (selectedCounts !== null && selectedSourceIndices?.has(sourceIndex)) {
       selectedCounts[binIndex] += 1;
     }
     if (hovered !== null && sourceIndex === hoverSourceIndex) {
@@ -449,7 +450,7 @@ function buildCategorySubplotAggregation(
   column: HistogramValueColumn,
   parameter: HistogramParameterSpec,
   subplot: HistogramSubplotSpec,
-  selectedSourceIndices: ReadonlySet<number>,
+  selectedSourceIndices: SourceSelection | undefined,
   hoverSourceIndex: number | null,
 ): { metrics: HistogramAggregationBuildMetrics; subplot: HistogramSubplotBins } {
   const plan = createCategoryBinPlan(parameter);
@@ -459,7 +460,7 @@ function buildCategorySubplotAggregation(
 
   const counts = new Uint32Array(plan.categories.length);
   const selectedCounts =
-    selectedSourceIndices.size > 0 ? new Uint32Array(plan.categories.length) : null;
+    selectedSourceIndices ? new Uint32Array(plan.categories.length) : null;
   const hovered =
     hoverSourceIndex === null ? null : new Uint8Array(plan.categories.length);
   const colorCountsByBin: Array<Map<number, number> | undefined> = new Array(
@@ -495,7 +496,7 @@ function buildCategorySubplotAggregation(
     totalCount += 1;
     incrementColorCount(colorCountsByBin, binIndex, color);
 
-    if (selectedCounts !== null && selectedSourceIndices.has(sourceIndex)) {
+    if (selectedCounts !== null && selectedSourceIndices?.has(sourceIndex)) {
       selectedCounts[binIndex] += 1;
     }
     if (hovered !== null && sourceIndex === hoverSourceIndex) {
@@ -979,25 +980,12 @@ function createBinSizeLookupKey(
 }
 
 function createSelectedSourceIndexLookup(
-  selectedSourceIndices:
-    | HistogramSourceIndexArray
-    | ReadonlySet<number>
-    | readonly number[]
-    | undefined,
-): ReadonlySet<number> {
-  if (selectedSourceIndices === undefined) {
-    return new Set();
-  }
-
-  if ('size' in selectedSourceIndices) {
-    return selectedSourceIndices;
-  }
-
-  if (selectedSourceIndices.length === 0) {
-    return new Set();
-  }
-
-  return new Set(selectedSourceIndices);
+  indices: HistogramAggregationRequest['selectedSourceIndices'],
+  rowCount: number,
+): SourceSelection | undefined {
+  if (!indices) return undefined;
+  if ('size' in indices) return indices.size ? indices : undefined;
+  return indices.length ? createSourceSelection(indices, rowCount) : undefined;
 }
 
 function normalizeOptionalSourceIndex(sourceIndex: number | null | undefined): number | null {

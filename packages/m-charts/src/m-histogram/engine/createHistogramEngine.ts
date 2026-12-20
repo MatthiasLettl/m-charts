@@ -48,6 +48,7 @@ import {
   type HistogramViewportChangeReason,
   type HistogramRendererOptions,
 } from '../core/index.js';
+import { collectSourceIndices, sortUniqueSourceIndices } from '../core/sourceIndices.js';
 import type { HistogramPlotCommands } from './histogramCommands.js';
 import type {
   HistogramBrushEvent,
@@ -1389,7 +1390,7 @@ export function createHistogramEngine(
         sourceIndices: new Uint32Array(0),
       };
     }
-    const selected: number[] = [];
+    const selected: Uint32Array[] = [];
     let available = true;
     for (const match of selectedBins) {
       if (match.bin.membership === undefined || !match.bin.membership.sourceIndicesAvailable) {
@@ -1401,11 +1402,11 @@ export function createHistogramEngine(
         available = false;
         continue;
       }
-      selected.push(...sourceIndices);
+      selected.push(sourceIndices);
     }
     return {
       available,
-      sourceIndices: available ? normalizeSourceIndices(selected) : new Uint32Array(0),
+      sourceIndices: available ? collectSourceIndices(selected) : new Uint32Array(0),
     };
   }
 
@@ -1917,14 +1918,14 @@ function normalizeSourceIndices(
   if (sourceIndices === undefined || sourceIndices.length === 0) {
     return new Uint32Array(0);
   }
-  const values = new Set<number>();
+  if (sourceIndices instanceof Uint32Array) return collectSourceIndices([sourceIndices]);
+  const values = new Uint32Array(sourceIndices.length);
+  let length = 0;
   for (const rawValue of sourceIndices) {
     const value = Math.floor(rawValue);
-    if (Number.isSafeInteger(value) && value >= 0) {
-      values.add(value);
-    }
+    if (Number.isSafeInteger(value) && value >= 0) values[length++] = value;
   }
-  return new Uint32Array([...values].sort((first, second) => first - second));
+  return sortUniqueSourceIndices(values.subarray(0, length));
 }
 
 function areSourceIndexArraysEqual(
@@ -1949,13 +1950,7 @@ function mergeSourceIndices(
   first: Uint32Array,
   second: Uint32Array,
 ): Uint32Array {
-  if (first.length === 0) {
-    return normalizeSourceIndices(second);
-  }
-  if (second.length === 0) {
-    return normalizeSourceIndices(first);
-  }
-  return normalizeSourceIndices([...first, ...second]);
+  return collectSourceIndices([first, second]);
 }
 
 function resolveSelectedSourceIndicesForSelection(

@@ -192,6 +192,11 @@ assert.deepEqual(
 assert.equal(locateFastScatterHeatmapCellAtAxisValue(heatmapA!, -0.001, 10), null);
 assert.equal(locateFastScatterHeatmapCellAtAxisValue(heatmapA!, 0, 20.001), null);
 assert.deepEqual(
+  locateFastScatterHeatmapCellAtPixel(heatmapA!, 10, 10),
+  locateFastScatterHeatmapCellAtAxisValue(heatmapA!, 1, 15),
+  'An exact Y edge belongs to the same cell in data and display coordinates.',
+);
+assert.deepEqual(
   locateFastScatterHeatmapCellAtPixel(heatmapA!, 15, 2),
   { cellIndex: 3, xBin: 1, yBin: 1 },
 );
