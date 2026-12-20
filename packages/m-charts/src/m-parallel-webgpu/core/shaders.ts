@@ -400,7 +400,6 @@ struct RenderUniform {
   lineColor: vec4<f32>,
   preselectedColor: vec4<f32>,
   selectedColor: vec4<f32>,
-  selectionHaloColor: vec4<f32>,
 }
 
 @group(0) @binding(0) var<storage, read> bins: array<Bin>;
@@ -434,8 +433,7 @@ fn vertexMain(
   let backgroundCount = bins[instance].count;
   let selectedCount = bins[instance].selected;
   let preselectedCount = bins[instance].preselected;
-  let selectedMode = mode >= 2u;
-  let haloMode = selectedMode && mode != 5u;
+  let selectedMode = mode == 2u;
   var count = backgroundCount;
   let uniformStyle = uniforms.lineColor.a < 0.0;
   var color = uniforms.lineColor;
@@ -447,10 +445,7 @@ fn vertexMain(
     color = uniforms.preselectedColor;
   } else if (selectedMode) {
     count = selectedCount;
-    if (haloMode && selectedCount > 2u) {
-      count = 0u;
-    }
-    color = select(uniforms.selectionHaloColor, uniforms.selectedColor, mode == 5u);
+    color = uniforms.selectedColor;
   } else if (backgroundCount > 0u && !uniformStyle) {
     if (uniforms.selectionActive != 0u) {
       count = backgroundCount - min(backgroundCount, selectedCount);
@@ -470,7 +465,7 @@ fn vertexMain(
   }
   let baseAlpha = select(
     0.10,
-    select(0.24, select(0.78, 0.92, mode == 5u), selectedMode),
+    select(0.24, 0.92, selectedMode),
     mode > 0u,
   );
   var aggregateAlpha = select(
@@ -481,9 +476,6 @@ fn vertexMain(
     ),
     count > 0u,
   );
-  if (haloMode) {
-    aggregateAlpha = min(aggregateAlpha, 0.26);
-  }
   if (uniforms.selectionActive != 0u && !selectedMode) {
     let focusAlpha = select(0.62, 0.48, mode == 1u);
     aggregateAlpha *= focusAlpha;
@@ -497,15 +489,7 @@ fn vertexMain(
   let endX = select(0.0, f32(pair + 1u) / f32(uniforms.axisCount - 1u), uniforms.axisCount > 1u);
   let startPosition = vec2<f32>(startX * 2.0 - 1.0, displayY(startBin) * 2.0 - 1.0);
   let endPosition = vec2<f32>(endX * 2.0 - 1.0, displayY(endBin) * 2.0 - 1.0);
-  var position = select(startPosition, endPosition, vertexIndex > 0u);
-  if (selectedMode && mode != 5u) {
-    let pixelDelta = (endPosition - startPosition) * uniforms.viewportSize * 0.5;
-    let pixelNormal = normalize(vec2<f32>(-pixelDelta.y, pixelDelta.x));
-    var offsetPx = -0.95;
-    if (mode == 3u) { offsetPx = 0.0; }
-    if (mode == 4u) { offsetPx = 0.95; }
-    position += pixelNormal * offsetPx * 2.0 / uniforms.viewportSize;
-  }
+  let position = select(startPosition, endPosition, vertexIndex > 0u);
   var output: VertexOutput;
   output.position = vec4<f32>(position, 0.0, 1.0);
   output.color = vec4<f32>(color.rgb, aggregateAlpha);

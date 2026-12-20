@@ -587,4 +587,25 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     // Bars must use the theme's default blue, drawn without a host-triggered render.
     expect(bluePixels).toBeGreaterThan(500);
   });
+
+  test(`${renderer} parallel draws brushed lines above unselected ones without dark hatching`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const modes = renderer === 'webgpu' ? ['direct', 'density', 'hybrid'] as const : [undefined];
+    for (const renderMode of modes) {
+      const { band, resolvedMode } = await page.evaluate(async ({ fixture, renderer, renderMode }) => {
+        const mounted = await (await import(fixture)).mountBrushedParallel(renderer, renderMode);
+        (window as unknown as { brushed: typeof mounted }).brushed = mounted;
+        return { band: mounted.band, resolvedMode: mounted.renderMode };
+      }, { fixture, renderer, renderMode });
+      expect(resolvedMode).toBe(renderMode);
+      const shot = await page.screenshot({ clip: band });
+      const pixels = await page.evaluate(async ({ fixture, png }) => {
+        (window as unknown as { brushed: { dispose(): void } }).brushed.dispose();
+        return (await import(fixture)).countDarkBlendPixels(png);
+      }, { fixture, png: shot.toString('base64') });
+      // The region lies inside the selected bundle, and nothing dark may cover it.
+      expect(pixels.orange, renderMode).toBeGreaterThan(pixels.total * 0.8);
+      expect(pixels.dark, renderMode).toBeLessThan(pixels.total * 0.001);
+    }
+  });
 }
