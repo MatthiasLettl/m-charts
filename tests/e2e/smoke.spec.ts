@@ -3351,6 +3351,10 @@ test('m-histogram renderer switch keeps selection and client filters', async ({ 
     await expect.poll(readCounts).toEqual({ engine: selected, sidebar: selected });
     await expect(visible).toHaveText(filtered ?? '');
   }
+
+  // The restored selection still feeds "Keep inside" on the replacement plot.
+  await panel.getByTestId('client-filter-selection-inside').click();
+  await expect(visible).toHaveText(selected.toLocaleString('en-US'));
 });
 
 test('m-histogram renderer switch keeps a pre-aggregated bar selection', async ({ page }) => {

@@ -42,6 +42,11 @@ should remain unchanged.
   `encodedOffset`, as `formatFastScatterAxisValue` does. Positions stay
   encoded.
 - Parallel brush bands list the maximum above the minimum, matching the axis.
+- Scatter and histogram numeric tick labels add digits when a narrow zoom
+  would repeat a label, e.g. `1000.0 … 1000.4` instead of `1000` five times.
+- Histogram `update()` and `commands.setBinSizes()` draw the new frame before
+  emitting `layoutchange`, so default axes never sit over stale bars. Hosts no
+  longer need a `commands.render()` call after them; an extra one is harmless.
 - Histograms without a color column draw bars in the theme's
   `defaultBarColor` instead of white, also for rows a client view style
   leaves unstyled. `applyHistogramAggregationColorRules` colors such bars as

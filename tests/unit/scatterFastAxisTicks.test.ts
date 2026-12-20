@@ -231,4 +231,10 @@ assert.deepEqual(scaledTicks.map((tick) => tick.label), [
 ]);
 assert.match(scaledTicks[2]!.label, /^60/);
 
+// A narrow zoom adds digits instead of repeating a label.
+assert.deepEqual(
+  createFastScatterAxisTicks({ kind: 'numeric' }, { count: 5, range: { min: 1000, max: 1000.4 } }).map((tick) => tick.label),
+  ['1000.0', '1000.1', '1000.2', '1000.3', '1000.4'],
+);
+
 console.log('scatter-fast axis tick tests passed');

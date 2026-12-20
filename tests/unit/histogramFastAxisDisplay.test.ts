@@ -98,4 +98,12 @@ assert.equal(
   '0.00 C to 4.00 C',
 );
 
+// A narrow zoom adds digits instead of repeating a label.
+const narrowLabels = createHistogramAxisTicks(
+  { domain: { max: 2000, min: 0 }, key: 'n', kind: 'numeric', label: 'N' },
+  { max: 1000.4, min: 1000 },
+  5,
+).map((tick) => tick.label);
+assert.deepEqual(narrowLabels, ['1000.0', '1000.1', '1000.2', '1000.3', '1000.4']);
+
 console.log('histogram-fast axis display tests passed');

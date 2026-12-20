@@ -713,6 +713,8 @@ export function createHistogramEngine(
         theme: state.options.theme,
         viewport: state.viewport,
       });
+      // Draw before layoutchange, so axes listeners never sit over stale bars.
+      renderer?.render();
       emitLayoutChange('binsizes');
       return state.aggregation;
     },
@@ -943,6 +945,7 @@ export function createHistogramEngine(
         theme: state.options.theme,
         viewport: state.viewport,
       });
+      renderer?.render();
       emitLayoutChange('update');
     },
     use(binding: HistogramBinding) {

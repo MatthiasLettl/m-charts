@@ -2241,7 +2241,12 @@ export function MHistogramPlotRoute() {
             </section>
             {clientViewBinding && <ClientViewControls chart="histogram" view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? []}
               selectedCount={selection?.selectedSourceCount ?? 0}
-              resolveSelectedSourceIndices={() => plotRef.current?.commands.materializeSelectionSourceIndices()?.sourceIndices ?? []}
+              resolveSelectedSourceIndices={() => {
+                const plot = plotRef.current;
+                // A replacement plot (e.g. after a renderer switch) holds the rows without a gesture to materialize.
+                return plot?.commands.materializeSelectionSourceIndices()?.sourceIndices ??
+                  plot?.commands.getStateSnapshot().selectedSourceIndices ?? [];
+              }}
               onApplied={(action) => {
               if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
               if (action === 'reset' || action === 'transformation' || action === 'import') resetViewport();

@@ -613,6 +613,28 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(bluePixels).toBeGreaterThan(500);
   });
 
+  test(`${renderer} histogram redraws after update and setBinSizes without a render call`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    type Mounted = { dispose(): void; rebin(): Promise<void>; recolor(): Promise<void> };
+    const { box } = await page.evaluate(async ({ fixture, renderer }) => {
+      const mounted = await (await import(fixture)).mountUncoloredHistogram(renderer);
+      (window as unknown as { uncolored: typeof mounted }).uncolored = mounted;
+      return { box: mounted.box };
+    }, { fixture, renderer });
+    const blue = async () => {
+      const png = (await page.screenshot({ clip: box })).toString('base64');
+      return page.evaluate(async ({ fixture, png }) => (await import(fixture)).countDefaultBarPixels(png), { fixture, png });
+    };
+    expect(await blue()).toBeGreaterThan(500);
+    const before = await page.screenshot({ clip: box });
+    await page.evaluate(() => (window as unknown as { uncolored: Mounted }).uncolored.rebin());
+    // The default axes redraw on layoutchange, so the bars must follow at once.
+    expect((await page.screenshot({ clip: box })).equals(before)).toBe(false);
+    await page.evaluate(() => (window as unknown as { uncolored: Mounted }).uncolored.recolor());
+    expect(await blue()).toBeLessThan(50);
+    await page.evaluate(() => (window as unknown as { uncolored: Mounted }).uncolored.dispose());
+  });
+
   test(`${renderer} parallel draws brushed lines above unselected ones without dark hatching`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const modes = renderer === 'webgpu' ? ['direct', 'density', 'hybrid'] as const : [undefined];

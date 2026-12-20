@@ -1273,6 +1273,18 @@ export async function mountUncoloredHistogram(renderer: ResolvedPlotRenderer) {
   return {
     box: { x: box.left, y: box.top, width: box.width, height: box.height },
     dispose: () => plot.dispose(),
+    // Neither call is followed by commands.render(): the plot must redraw itself.
+    recolor: async () => {
+      plot.update({ theme: { defaultBarColor: [0.9, 0.1, 0.1, 1] } });
+      await frame();
+      await frame();
+    },
+    rebin: async () => {
+      // Four wide bins instead of the default 64.
+      plot.commands.setBinSizes({ binSizes: [{ binSize: 0.25, mode: 'continuous', parameterKey: 'x', subplotId: 'x' }] });
+      await frame();
+      await frame();
+    },
   };
 }
 

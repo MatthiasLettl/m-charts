@@ -140,23 +140,25 @@ only framework-free color-rule helpers; no copied file needs React or JSX.
 Then rewrite package imports to local copied paths:
 
 ```ts
-// Local workspace/demo package import:
-import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
-import { createScatterPlot as createWebgpuScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
+// Package import (fixed renderers through the root namespaces):
+import { MScatter, MScatterWebgpu } from '@matthiaslettl/m-charts';
+const createScatterPlot = MScatter.createScatterPlot;
+const createWebgpuScatterPlot = MScatterWebgpu.createScatterPlot;
 
 // Source-copy host import:
 import { createScatterPlot } from './vendor/m-charts/m-scatter/engine/index.js';
 import { createScatterPlot as createWebgpuScatterPlot } from './vendor/m-charts/m-scatter-webgpu/engine/index.js';
 ```
 
-For a drop-in renderer switch, keep the factory name and change only the entry
-point:
+For a drop-in renderer switch, keep the factory name and change only the
+namespace:
 
 ```ts
-import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
+import { MScatterWebgpu } from '@matthiaslettl/m-charts';
+const plot = MScatterWebgpu.createScatterPlot(host, options);
 ```
 
-That entry point re-exports the complete WebGL2 scatter API surface and adds
+That namespace re-exports the complete WebGL2 scatter API surface and adds
 WebGPU-specific APIs. Existing columns, options, bindings, commands, overlays,
 events, and callback payloads remain compatible. WebGL2-only creation fields
 are accepted and ignored; WebGPU-only creation fields require plot recreation
@@ -173,17 +175,18 @@ keeps canonical timestamp records across compatible time axes and hides them
 without deletion on incompatible axes. See
 [SCATTER.md](./SCATTER.md#x-reference-lines).
 
-Package consumers switch the factory import from
-`@matthiaslettl/m-charts/m-scatter` to `@matthiaslettl/m-charts/m-scatter-webgpu`,
-or use `@matthiaslettl/m-charts` for automatic selection. Source-copy
+Package consumers switch from `MScatter.createScatterPlot` to
+`MScatterWebgpu.createScatterPlot`, or use the root `createScatterPlot` with
+`renderer: 'auto'` for automatic selection. Source-copy
 consumers keep their `m-scatter/core` imports, add the WebGPU folders above,
 and change the factory import to `m-scatter-webgpu/engine/index.js`. Await `plot.interactive` or `plot.ready`, and
 keep the WebGL2 factory as a host-controlled fallback where WebGPU is not a hard
 requirement. The complete copy/fallback recipe is in
 [docs/source-copy-integration.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter).
 
-For live data, import `createFastScatterWebgpuStreamingPlot` from
-`@matthiaslettl/m-charts/m-scatter-webgpu` and pass a transport-neutral `AsyncIterable` of
+For live data, use `createScatterStreamingPlot` from `@matthiaslettl/m-charts`
+(or `MScatterWebgpu.createFastScatterWebgpuStreamingPlot` for a fixed WebGPU
+plot) and pass a transport-neutral `AsyncIterable` of
 typed-column batches. The first batch creates the plot; subsequent batches are
 appended to persistent GPU buffers. Final count is optional, while
 `expectedCount` and `initialCapacity` are allocation hints. Completion and
@@ -221,19 +224,9 @@ copy matrices, worker setup, CSS/overlay responsibilities, and validation steps.
 
 ## Fixed-renderer import paths
 
-Advanced entries with a fixed renderer, kept for compatibility:
-
-```ts
-import { createEmitter } from '@matthiaslettl/m-charts/plot-engine';
-import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
-import { createScatterPlot as createWebgpuScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
-import { createParallelPlot } from '@matthiaslettl/m-charts/m-parallel';
-import { createParallelPlot as createWebgpuParallelPlot } from '@matthiaslettl/m-charts/m-parallel-webgpu';
-import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram';
-import { createHistogramPlot as createWebgpuHistogramPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
-```
-
-The root package exposes the same modules as namespaces:
+The root package exposes the fixed-renderer modules as namespaces, for example
+`MScatter.createScatterPlot` (WebGL2) and `MScatterWebgpu.createScatterPlot`
+(WebGPU):
 
 ```ts
 import {
@@ -248,16 +241,12 @@ import {
 } from '@matthiaslettl/m-charts';
 ```
 
-Compatibility aliases remain available:
-
-```ts
-import { createScatterPlot } from '@matthiaslettl/m-charts/scatter';
-import { createParallelPlot } from '@matthiaslettl/m-charts/parallel';
-import { createHistogramPlot } from '@matthiaslettl/m-charts/histogram';
-```
-
-In a source-copy integration, use these package imports only if the host app
-has created equivalent path aliases.
+For compatibility, the same modules also stay reachable as subpaths:
+`/plot-engine`, `/m-scatter`, `/m-scatter-webgpu`, `/m-parallel`,
+`/m-parallel-webgpu`, `/m-histogram`, `/m-histogram-webgpu`, and the aliases
+`/scatter`, `/parallel` and `/histogram`. New code should import from the root.
+In a source-copy integration, use package imports only if the host app has
+created equivalent path aliases.
 
 ## Lifecycle Overview
 

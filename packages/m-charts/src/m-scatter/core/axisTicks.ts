@@ -88,15 +88,15 @@ function createNumericTicks(
   const safeCount = Math.max(2, Math.floor(count));
   const span = Math.max(1e-9, range.max - range.min);
 
-  return Array.from({ length: safeCount }, (_, index) => {
-    const value = range.min + (span * index) / (safeCount - 1);
-
-    // Positions stay encoded; labels show the decoded value.
-    return {
-      label: formatFastScatterAxisValue(axis, value),
-      value,
-    };
-  });
+  const values = Array.from({ length: safeCount }, (_, index) => range.min + (span * index) / (safeCount - 1));
+  // Positions stay encoded; labels show the decoded value. Add digits until no
+  // two ticks share a label, e.g. on a narrow zoom.
+  const decoded = values.map((value) => value * (axis?.encodedScale ?? 1) + (axis?.encodedOffset ?? 0));
+  let labels = decoded.map((value) => formatNumericValue(value, axis?.unit));
+  for (let extraDigits = 1; extraDigits <= 8 && new Set(labels).size < labels.length; extraDigits += 1) {
+    labels = decoded.map((value) => formatNumericValue(value, axis?.unit, extraDigits));
+  }
+  return values.map((value, index) => ({ label: labels[index]!, value }));
 }
 
 function createCategoricalTicks(
@@ -152,14 +152,10 @@ function createDatetimeNsTicks(
   return ticks;
 }
 
-function formatNumericValue(value: number, unit: string | undefined): string {
+function formatNumericValue(value: number, unit: string | undefined, extraDigits = 0): string {
   const magnitude = Math.abs(value);
-  const formatted =
-    magnitude >= 1000
-      ? value.toFixed(0)
-      : magnitude >= 10
-        ? value.toFixed(1)
-        : value.toFixed(2);
+  const digits = (magnitude >= 1000 ? 0 : magnitude >= 10 ? 1 : 2) + extraDigits;
+  const formatted = value.toFixed(Math.min(20, digits));
 
   return unit === undefined || unit === '' ? formatted : `${formatted} ${unit}`;
 }
