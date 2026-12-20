@@ -234,12 +234,10 @@ function drawSubplot(
   const continuous = parameter?.kind !== 'categorical' && parameter?.kind !== 'boolean';
   const right = rect.xCssPx + rect.widthCssPx;
   const bottom = rect.yCssPx + rect.heightCssPx;
-  const xTicks = createHistogramAxisTicks(parameter, viewport.x, resolveXTickCount(options, subplot))
-    .map((tick) => ({
-      label: format('x', tick.value, tick.label),
-      value: tick.value,
-      x: histogramAxisToPixel(tick.value, viewport.x, rect.xCssPx, right),
-    }));
+  const formattedXTicks = createHistogramAxisTicks(parameter, viewport.x, resolveXTickCount(options, subplot))
+    .map((tick) => ({ label: format('x', tick.value, tick.label), value: tick.value }));
+  const xTicks = (continuous ? dropRepeatedInteriorTicks(formattedXTicks) : formattedXTicks)
+    .map((tick) => ({ ...tick, x: histogramAxisToPixel(tick.value, viewport.x, rect.xCssPx, right) }));
   const xItems = syncTickGroups(xGroup!, xTicks.length, 'histogram-fast-overlay-x-label');
   xTicks.forEach((tick, index) => {
     const previous = xTicks[index - 1];
@@ -310,6 +308,19 @@ function resolveTitleLength(title: string, rect: HistogramPlotRect): number | un
 }
 
 /** Reuse `<g><line/><text/></g>` tick nodes so pans do not rebuild the DOM. */
+// Boundary ticks are always shown. Drop interior ticks whose label is already
+// shown on the axis, e.g. when a custom formatTick rounds.
+function dropRepeatedInteriorTicks<T extends { readonly label: string }>(ticks: readonly T[]): T[] {
+  if (ticks.length <= 2) return [...ticks];
+  const shown = new Set([ticks[0]!.label, ticks.at(-1)!.label]);
+  const interior = ticks.slice(1, -1).filter((tick) => {
+    if (shown.has(tick.label)) return false;
+    shown.add(tick.label);
+    return true;
+  });
+  return [ticks[0]!, ...interior, ticks.at(-1)!];
+}
+
 function syncTickGroups(parent: SvgElement, count: number, labelClass: string): Array<[SvgElement, SvgElement]> {
   const document = parent.ownerDocument;
   while (parent.children.length > count) parent.lastElementChild!.remove();

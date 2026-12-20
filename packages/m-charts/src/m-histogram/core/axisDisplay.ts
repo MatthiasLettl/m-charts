@@ -83,14 +83,18 @@ function createDatetimeTicks(
 ): readonly HistogramAxisTick[] {
   const safeCount = Math.max(2, Math.floor(count));
   const span = Math.max(1e-9, range.max - range.min);
-  const precision = selectDatetimeTickPrecision(span);
-  return Array.from({ length: safeCount }, (_, index) => {
-    const value = range.min + (span * index) / (safeCount - 1);
-    return {
-      label: formatDatetimeTickValue(parameter, value, precision),
-      value,
-    };
-  });
+  const values = Array.from({ length: safeCount }, (_, index) => range.min + (span * index) / (safeCount - 1));
+  // Start at the precision the span suggests and add detail until no two
+  // ticks share a label, e.g. "2024-06-02" becomes "06-02 07:12".
+  const withDate = span >= ONE_DAY_MS;
+  let labels: string[] = [];
+  for (const precision of DATETIME_TICK_PRECISIONS.slice(
+    DATETIME_TICK_PRECISIONS.indexOf(selectDatetimeTickPrecision(span)),
+  )) {
+    labels = values.map((value) => formatDatetimeTickValue(parameter, value, precision, withDate));
+    if (new Set(labels).size === labels.length) break;
+  }
+  return values.map((value, index) => ({ label: labels[index]!, value }));
 }
 
 function createCategoryTicks(
@@ -150,6 +154,8 @@ function formatDatetimeAxisValue(
 
 type DatetimeTickPrecision = 'date' | 'minute' | 'second' | 'fractional';
 
+const DATETIME_TICK_PRECISIONS: readonly DatetimeTickPrecision[] = ['date', 'minute', 'second', 'fractional'];
+
 function selectDatetimeTickPrecision(spanMs: number): DatetimeTickPrecision {
   if (spanMs >= ONE_DAY_MS) {
     return 'date';
@@ -167,6 +173,7 @@ function formatDatetimeTickValue(
   parameter: HistogramParameterSpec,
   encodedMs: number,
   precision: DatetimeTickPrecision,
+  withDate = false,
 ): string {
   const origin = BigInt(parameter.datetimeOriginNs ?? '0');
   const epochNs = origin + BigInt(Math.round(encodedMs * 1_000_000));
@@ -174,14 +181,15 @@ function formatDatetimeTickValue(
   if (precision === 'date') {
     return parts.date;
   }
-  if (precision === 'minute') {
-    return `${parts.hour}:${parts.minute}`;
-  }
-  if (precision === 'second') {
-    return `${parts.hour}:${parts.minute}:${parts.second}`;
-  }
   const fractional = parts.fractionalSecond.replace(/0+$/, '');
-  return `${parts.hour}:${parts.minute}:${parts.second}${fractional === '' ? '' : `.${fractional}`}`;
+  const time =
+    precision === 'minute'
+      ? `${parts.hour}:${parts.minute}`
+      : precision === 'second'
+        ? `${parts.hour}:${parts.minute}:${parts.second}`
+        : `${parts.hour}:${parts.minute}:${parts.second}${fractional === '' ? '' : `.${fractional}`}`;
+  // Multi-day spans keep the month and day once they need a time of day.
+  return withDate ? `${parts.date.slice(5)} ${time}` : time;
 }
 
 function getUtcDateTimeParts(epochNs: bigint): {

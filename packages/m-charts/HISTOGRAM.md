@@ -306,7 +306,7 @@ Options, all optional:
 | --- | --- | --- |
 | `xTickCount` | one per 84 px of width (140 px for datetimes), 2-5 | Fixed x tick count. Categories always get one tick each. |
 | `yTickCount` | `5` | Count axis tick count. |
-| `formatTick(tick)` | built-in label | Return the label for `{ axis, value, label, subplotId, parameter, parameterKey, rect }`. |
+| `formatTick(tick)` | built-in label | Return the label for `{ axis, value, label, subplotId, parameter, parameterKey, rect }`. On continuous x axes, interior ticks that repeat a shown label are dropped. |
 | `title` | `# <label> (<unit>)` | A string for every subplot, `false` to hide, or a function of the subplot. |
 | `className` | none | Extra class on the root `<svg>`. |
 

@@ -190,6 +190,16 @@ assert.equal(svg.querySelectorAll('histogram-fast-overlay-axis-title')[0]!.getAt
 axes.update({ title: ({ subplotId }) => `Count of ${subplotId}` });
 assert.deepEqual(texts(svg, 'histogram-fast-overlay-axis-title'), ['Count of temperature', 'Count of active']);
 
+// A coarse formatTick cannot show a label twice: repeated interior ticks drop out.
+plot.commands.setViewport({
+  subplotById: { ...viewport.subplotById, temperature: { x: { max: 8, min: 2 }, y: { max: 100, min: 0 } } },
+}, 'programmatic', 'preview');
+axes.update({ formatTick: ({ axis, label, value }) => (axis === 'x' ? String(Math.round(value / 5) * 5) : label), xTickCount: 6 });
+assert.deepEqual(texts(subplot('temperature'), 'histogram-fast-overlay-x-label'), ['0', '5', '10']);
+assert.equal(subplot('temperature').querySelectorAll('histogram-fast-overlay-x-label')[1]!.getAttribute('text-anchor'), 'middle');
+// Category axes keep every category, even when the formatter merges labels.
+assert.deepEqual(texts(subplot('active'), 'histogram-fast-overlay-x-label'), ['0', '0']);
+
 // Dispose removes the DOM and stops listening.
 // Translucent defaults live in the stroke colour, so CSS strokes replace them
 // instead of multiplying with a stroke-opacity.

@@ -26,6 +26,8 @@ should remain unchanged.
 - Parallel datetime ticks gain precision instead of repeating a label, e.g.
   `06-02 03:46` instead of a second `2024-06-02`; the default parallel axes
   also drop interior ticks that repeat a shown label.
+- Histogram datetime ticks (`createHistogramAxisTicks`) do the same, and the
+  default histogram axes drop repeated interior x labels on continuous axes.
 - The neutral `createHistogramPlot` now also sets `getAggregationDiagnostics()`
   on WebGPU.
 - Breaking: remove the React `FastScatterOverlay` component and the

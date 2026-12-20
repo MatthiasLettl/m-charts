@@ -1993,6 +1993,32 @@ test('histogram axis labels fit the plotting area on narrow and wide screens', a
   }
 });
 
+test('m-histogram x axes never show the same label twice', async ({ page }) => {
+  // The generated demo data spans about 2.5 days, where dates alone repeat.
+  for (const width of [1440, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/m-histogram?renderer=webgl2');
+    await expect(page.getByTestId('histogram-fast-route-host')).toHaveAttribute('data-render-state', 'ready', {
+      timeout: 30_000,
+    });
+    const labelsBySubplot = await page.getByTestId('histogram-default-axes').evaluate((svg) =>
+      Array.from(svg.querySelectorAll('.histogram-fast-overlay-plot-frame'), (frame) => ({
+        id: frame.getAttribute('data-plot-id'),
+        labels: Array.from(frame.parentElement!.querySelectorAll('.histogram-fast-overlay-x-label'),
+          (label) => label.textContent?.trim() ?? ''),
+      })));
+    expect(labelsBySubplot.map(({ id }) => id)).toContain('timestampNs');
+    // Distinct by precision, not by dropping ticks: the wide timestamp axis keeps all five.
+    if (width === 1440) {
+      expect(labelsBySubplot.find(({ id }) => id === 'timestampNs')!.labels).toHaveLength(5);
+    }
+    for (const { id, labels } of labelsBySubplot) {
+      expect(labels.length, `${id} labels at ${width}px`).toBeGreaterThan(1);
+      expect(new Set(labels).size, `${id} at ${width}px: ${labels.join(' | ')}`).toBe(labels.length);
+    }
+  }
+});
+
 test('mobile parallel axis labels and zoom controls fit the chart', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   await page.goto('/m-parallel?points=10000&webgpuData=http&pf.signalValue.min=55&pf.signalValue.max=75');

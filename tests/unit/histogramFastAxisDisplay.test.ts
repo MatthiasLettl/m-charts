@@ -40,6 +40,32 @@ assert.deepEqual(
   ],
 );
 
+// Datetime tick labels never repeat: they gain precision when the span's
+// default precision would repeat a value.
+{
+  const DAY_MS = 86_400_000;
+  // 2024-06-01T00:00:00Z, so labels are easy to read.
+  const dayParameter: HistogramParameterSpec = { ...datetimeParameter, datetimeOriginNs: '1717200000000000000' };
+  const labels = (min: number, max: number, count = 5) =>
+    createHistogramAxisTicks(dayParameter, { max, min }, count).map((tick) => tick.label);
+  const assertDistinct = (values: readonly string[]) =>
+    assert.equal(new Set(values).size, values.length, values.join(' | '));
+
+  // The demo's timestamp span: about 2.5 days, so dates alone repeat.
+  assert.deepEqual(labels(0, 2 * DAY_MS), ['06-01 00:00', '06-01 12:00', '06-02 00:00', '06-02 12:00', '06-03 00:00']);
+  // Whole-day steps keep the plain date.
+  assert.deepEqual(labels(0, 4 * DAY_MS), ['2024-06-01', '2024-06-02', '2024-06-03', '2024-06-04', '2024-06-05']);
+  // Hours keep minutes; sub-second spans gain fractions.
+  assert.deepEqual(labels(0, 4 * 3_600_000), ['00:00', '01:00', '02:00', '03:00', '04:00']);
+  assert.deepEqual(labels(0, 2), ['00:00:00', '00:00:00.0005', '00:00:00.001', '00:00:00.0015', '00:00:00.002']);
+  assert.deepEqual(labels(0, 2_000), ['00:00:00', '00:00:00.5', '00:00:01', '00:00:01.5', '00:00:02']);
+  for (const count of [2, 3, 4, 5, 6, 9]) {
+    for (const span of [1.2 * DAY_MS, 1.5 * DAY_MS, 3 * DAY_MS, 40 * DAY_MS, 7_200_000, 90_000, 1_500, 3, 0.004]) {
+      assertDistinct(labels(DAY_MS / 3, DAY_MS / 3 + span, count));
+    }
+  }
+}
+
 assert.equal(formatHistogramAxisValue(numericParameter, 12.5), '12.5 C');
 assert.equal(formatHistogramAxisValue(booleanParameter, 0), 'false');
 assert.match(
