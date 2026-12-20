@@ -10,6 +10,7 @@ import type {
 } from '../../packages/m-charts/src/m-histogram/engine/index.ts';
 import {
   buildHistogramAggregation,
+  buildHistogramRendererBuffers,
   histogramAxisToPixel,
   normalizeHistogramBarSeries,
   prepareHistogramAggregationState,
@@ -369,12 +370,9 @@ assert.deepEqual(plot.commands.getStateSnapshot().viewport, silentViewport);
 const aggregationBeforeThemeUpdate = plot.commands.getStateSnapshot().aggregation;
 plot.update({
   theme: {
-    axisColor: [0.1, 0.2, 0.3, 1],
     backgroundColor: [1, 1, 1, 1],
-    gridColor: [0.8, 0.8, 0.8, 1],
-    labelColor: [0.2, 0.2, 0.2, 1],
-    measurementColor: [0.9, 0.2, 0.2, 1],
-    selectionColor: [0.2, 0.4, 0.9, 1],
+    gridLineColor: [0.8, 0.8, 0.8, 1],
+    selectedOverlayColor: [0.2, 0.4, 0.9, 1],
   },
 });
 assert.equal(plot.commands.getStateSnapshot().aggregation, aggregationBeforeThemeUpdate);
@@ -853,14 +851,13 @@ assert.equal(
 );
 countingPlot.dispose();
 
-console.log('histogram-fast engine tests passed');
-
 // Full-data fitting must work while the displayed bins are restricted by zoom,
 // for both aggregation implementations used by streamed WebGPU histograms.
 for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {
   const fitHost = new FakeElement(document);
   fitHost.setRect(420, 260);
   const provider = new HistogramWebgpuAggregationProvider(aggregationBackend);
+  let renderer!: MockRenderer;
   const fitPlot = createHistogramEngine(
     fitHost as unknown as HTMLElement,
     {
@@ -873,7 +870,10 @@ for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {
       canvasClassName: 'histogram-test-canvas',
       canvasLabel: 'Histogram test canvas',
       canvasRenderer: 'histogram-test',
-      createRenderer: (options) => new MockRenderer(options as HistogramWebglRendererOptions),
+      createRenderer(options) {
+        renderer = new MockRenderer(options as HistogramWebglRendererOptions);
+        return renderer;
+      },
       hostClassName: 'histogram-test-host',
       setupErrorMessage: 'Histogram test setup failed.',
     },
@@ -899,5 +899,76 @@ for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {
   fitPlot.commands.setViewport(fitPlot.commands.getDataViewport(), 'fit');
   assert.ok(fitPlot.commands.getStateSnapshot().viewport.subplotById.temperature.x.max >= 50);
   assert.equal(provider.getDiagnostics().backend, aggregationBackend);
+
+  // The clipped first bin contains only 1.5. After zooming out, 1 becomes
+  // visible in the same bin. Changing bin size also changes its key.
+  const c = fitPlot.commands;
+  const windowAt = (min: number) => ({
+    subplotById: { temperature: { x: { min, max: 8 }, y: { min: 0, max: 4 } } },
+  });
+  const marked = () => {
+    const snapshot = c.getStateSnapshot();
+    return buildHistogramRendererBuffers({
+      aggregation: snapshot.aggregation,
+      layout: snapshot.render.layout,
+      selectedBinKeys: renderer.updates.at(-1)?.selectedBinKeys,
+      viewport: snapshot.viewport,
+    }).metrics.selectedSourceCount;
+  };
+  let changes = 0;
+  fitPlot.on('selectionchange', () => { changes++; });
+  for (const change of [
+    () => c.setViewport(windowAt(0), 'wheel'),
+    () => c.setBinSizes({ binSizes: widerBins, materializeMembership: false }),
+    () => fitPlot.update({ binSizes: widerBins }),
+    () => fitPlot.update({ binSizes: [{ ...widerBins[0]!, subplotId: '' }] }),
+    () => fitPlot.update({ viewport: windowAt(0), selectedSourceIndices: [] }),
+    () => fitPlot.update({ viewport: { subplotById: {
+      temperature: { x: { min: 8, max: 0 }, y: { min: 0, max: 4 } },
+    } } }),
+    () => {
+      c.setViewport(windowAt(0), 'drag', 'preview');
+      fitPlot.update({ selectedSourceIndices: [] });
+      c.setViewport(windowAt(0), 'drag', 'commit');
+    },
+    () => {
+      c.setViewport(windowAt(0), 'drag', 'preview');
+      fitPlot.update({ mode: 'select' });
+      c.setViewport(windowAt(0), 'drag', 'commit');
+      assert.equal(c.getStateSnapshot().aggregation.subplots[0]!.bins[0]!.totalCount, 2);
+    },
+    () => {
+      c.setViewport(windowAt(6), 'drag');
+      assert.equal(marked(), 0);
+      c.setViewport(windowAt(0), 'drag', 'preview');
+      fitPlot.update({ viewport: windowAt(0) });
+    },
+  ]) {
+    fitPlot.update({ binSizes, viewport: windowAt(1.25) });
+    const rect = c.getStateSnapshot().render.layout.plotRects[0]!;
+    const px = rect.xCssPx + rect.widthCssPx * (1.5 - 1.25) / (8 - 1.25);
+    const py = rect.yCssPx + rect.heightCssPx * 0.875;
+    const brush = c.selectRectangle({
+      subplotId: 'temperature', bounds: { minX: px - 2, maxX: px + 2, minY: py - 2, maxY: py + 2 },
+    })!;
+    assert.equal(brush.sourceIndicesStatus, 'pending');
+    assert.equal(brush.selectedSourceCount, 1);
+    assert.equal(marked(), 1);
+    const before = changes;
+    change();
+    assert.equal(marked(), 1, `${aggregationBackend}: keep only the original row highlighted`);
+    // Controlled hosts can echo the deferred event back before export.
+    fitPlot.update({ selectedSourceIndices: brush.sourceIndices, viewport: c.getStateSnapshot().viewport });
+    assert.equal(marked(), 1);
+    assert.equal(c.getStateSnapshot().selectedSourceIndices.length, 0);
+    assert.equal(changes, before);
+    assert.deepEqual([...c.materializeSelectionSourceIndices()!.sourceIndices], [1]);
+    assert.equal(marked(), 1);
+    assert.equal(changes, before + 1);
+    c.clearSelection();
+    assert.equal(marked(), 0);
+  }
   fitPlot.dispose();
 }
+
+console.log('histogram-fast engine tests passed');

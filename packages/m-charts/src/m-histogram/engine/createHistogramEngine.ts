@@ -70,6 +70,8 @@ const DEFAULT_SELECTION_SAMPLE_SIZE = 5;
 interface PendingHistogramSelection {
   readonly bins: readonly HistogramBinDescriptor[];
   readonly binSizes: readonly HistogramBinSizeState[];
+  /** Exact highlights when bin keys no longer identify the brushed rows. */
+  readonly renderSourceIndices?: Uint32Array;
   readonly viewport: HistogramViewport;
 }
 
@@ -80,7 +82,7 @@ interface HistogramEngineState {
   readonly binSizes: readonly HistogramBinSizeState[];
   readonly deferMembership: boolean;
   readonly lastSelection: HistogramSelectionEvent | null;
-  /** Keep the original window and bin geometry without retaining a full membership array. */
+  /** Keep the original window and bin geometry until the host requests the rows. */
   readonly pendingSelection?: PendingHistogramSelection;
   readonly options: HistogramPlotOptions;
   readonly selectionFilters: readonly HistogramSelectionFilter[];
@@ -669,13 +671,13 @@ export function createHistogramEngine(
       if (disposed) {
         return null;
       }
-      const nextState = updateStateForBinSizes(state, request.binSizes, {
-        materializeMembership: request.materializeMembership ?? true,
-      });
-      if (nextState === state) {
+      if (findChangedBinSizeSubplotIds(state.binSizes, request.binSizes).size === 0) {
         return state.aggregation;
       }
-      state = nextState;
+      prepareSelectionHighlights(state.viewport, request.binSizes);
+      state = updateStateForBinSizes(state, request.binSizes, {
+        materializeMembership: request.materializeMembership ?? true,
+      });
       commitHover(null, null);
       renderer?.update({
         aggregation: state.aggregation,
@@ -743,6 +745,7 @@ export function createHistogramEngine(
         shouldUseViewportBoundAggregation(state) &&
         viewportChangeAffectsAggregation(aggregationViewport, normalizedViewport);
       if (phase === 'commit' && aggregationDependsOnViewport) {
+        prepareSelectionHighlights(normalizedViewport, state.binSizes);
         state = rebuildStateAggregation(state, {
           includeMembership: reason === 'programmatic' && !state.deferMembership,
           viewport: normalizedViewport,
@@ -871,7 +874,21 @@ export function createHistogramEngine(
         (partialOptions.columns !== undefined && partialOptions.columns !== state.options.columns) ||
         (partialOptions.spec !== undefined && partialOptions.spec !== state.options.spec)
       )) materializeSelectionFromState();
-      state = reconcileState(state, partialOptions);
+      const committed = state.options.viewport ?? state.viewport;
+      if (state.pendingSelection && (partialOptions.viewport || partialOptions.binSizes)) {
+        prepareSelectionHighlights(
+          normalizeHistogramViewport(partialOptions.viewport, committed),
+          partialOptions.binSizes ?? state.binSizes,
+        );
+      }
+      // An unrelated host update during a drag must not commit the preview.
+      // The visible coordinates may differ from the window used for binning.
+      if (committed !== state.viewport && partialOptions.viewport === undefined) {
+        const next = reconcileState({ ...state, viewport: committed }, partialOptions);
+        state = { ...next, viewport: normalizeHistogramViewport(state.viewport, next.viewport) };
+      } else {
+        state = reconcileState(state, partialOptions);
+      }
       if (partialOptions.hoverSourceIndex !== undefined) {
         activeHover = null;
         activeHoverBin = null;
@@ -967,7 +984,7 @@ export function createHistogramEngine(
     readonly nextFilters?: readonly HistogramSelectionFilter[];
     readonly result: HistogramSelectionResult;
   }): HistogramSelectionEvent {
-    const renderedRows = state.selectedSourceIndices;
+    const renderedRows = state.pendingSelection?.renderSourceIndices ?? state.selectedSourceIndices;
     // Deferred gestures can share one lookup while their window stays the same.
     if (input.kind === 'append' && state.pendingSelection && selectionWindowChanged(state.pendingSelection)) {
       materializeSelectionFromState();
@@ -1370,8 +1387,8 @@ export function createHistogramEngine(
     readonly sourceIndices?: Uint32Array | readonly number[];
     readonly subplotId?: string;
     readonly tool: 'programmatic';
-  }, aggregation = state.aggregation): HistogramSelectionResult {
-    const selectedBins = findSelectedBins(input, aggregation);
+  }): HistogramSelectionResult {
+    const selectedBins = findSelectedBins(input, state.aggregation);
     const sourceIndexResult =
       input.sourceIndices === undefined
         ? materializeSourceIndicesForSelectedBins(selectedBins)
@@ -1383,7 +1400,7 @@ export function createHistogramEngine(
       sourceIndexResult.available ? 'available' : 'unavailable';
     return {
       binDescriptors: selectedBins.map((match) => match.bin.descriptor),
-      candidateBinCount: aggregation.metrics.binCount,
+      candidateBinCount: state.aggregation.metrics.binCount,
       kind: 'replace',
       sampleIds: sourceIndexResult.available
         ? materializeSampleIds(sourceIndexResult.sourceIndices, state.options.columns?.ids)
@@ -1472,40 +1489,62 @@ export function createHistogramEngine(
       findChangedBinSizeSubplotIds(selection.binSizes, state.binSizes).size > 0;
   }
 
-  function materializeSelectionFromState(): HistogramSelectionEvent | null {
-    const previousSelection = state.lastSelection;
-    if (previousSelection === null) {
-      return null;
-    }
-    if (previousSelection.sourceIndicesAvailable) {
-      return previousSelection;
-    }
+  function prepareSelectionHighlights(
+    viewport: HistogramViewport,
+    binSizes: readonly HistogramBinSizeState[],
+  ): void {
     const pending = state.pendingSelection;
-    // Zooming or changing bin sizes must not re-interpret a gesture in the new
-    // window. Only rebuild the original window when its rows are requested.
-    const aggregation = pending && selectionWindowChanged(pending) && shouldUseViewportBoundAggregation(state)
+    if (!pending || pending.renderSourceIndices || !shouldUseViewportBoundAggregation(state)) return;
+    // A parameter-wide size can affect several subplots.
+    const rebinned = pending.binSizes !== binSizes &&
+      findChangedBinSizeSubplotIds(pending.binSizes, binSizes).size > 0;
+    // A clipped bin can gain rows under the same key. A new bin width can
+    // remove the key entirely. Keep offscreen gestures and previews lazy.
+    const needsRows = pending.bins.some((bin) => {
+      const next = viewport.subplotById[bin.subplotId]?.x;
+      if (!next || next.max < bin.min || next.min > bin.max) return false;
+      const original = pending.viewport.subplotById[bin.subplotId]?.x;
+      return rebinned || original?.min !== next.min || original.max !== next.max;
+    });
+    if (!needsRows) return;
+    const renderSourceIndices = resolvePendingRows(pending);
+    if (renderSourceIndices) {
+      // Controlled callers may echo the pending event. Keep the public
+      // selection unchanged until materialization or the next append.
+      state = { ...state, pendingSelection: { ...pending, renderSourceIndices } };
+    }
+  }
+
+  function resolvePendingRows(pending: PendingHistogramSelection): Uint32Array | undefined {
+    if (pending.renderSourceIndices) return pending.renderSourceIndices;
+    const aggregation = selectionWindowChanged(pending) && shouldUseViewportBoundAggregation(state)
       ? buildAggregationForState({ ...state, binSizes: pending.binSizes }, {
           includeMembership: true, viewport: pending.viewport,
         })
       : materializeCurrentAggregationMembership(false);
-    const result = createProgrammaticSelectionResult({
-      binDescriptors: pending?.bins,
-      subplotId: previousSelection.subplotId,
-      tool: 'programmatic',
-    }, aggregation);
-    if (!result.sourceIndicesAvailable || result.selectedBinCount !== (pending?.bins.length ?? 0)) {
-      return previousSelection;
-    }
-    const sourceIndices = state.selectedSourceIndices.length
+    const bins = findSelectedBins({ binDescriptors: pending.bins }, aggregation);
+    if (bins.length !== pending.bins.length) return undefined;
+    const result = materializeSourceIndicesForSelectedBins(bins);
+    if (!result.available) return undefined;
+    return state.selectedSourceIndices.length
       ? mergeSourceIndices(state.selectedSourceIndices, result.sourceIndices)
       : result.sourceIndices;
-    const selection = {
+  }
+
+  function materializeSelectionFromState(): HistogramSelectionEvent | null {
+    const previousSelection = state.lastSelection;
+    if (previousSelection === null || previousSelection.sourceIndicesAvailable) return previousSelection;
+    const sourceIndices = state.pendingSelection
+      ? resolvePendingRows(state.pendingSelection)
+      : state.selectedSourceIndices;
+    if (!sourceIndices) return previousSelection;
+    const selection: HistogramSelectionEvent = {
       ...previousSelection,
       sampleIds: materializeSampleIds(sourceIndices, state.options.columns?.ids),
       selectedSourceCount: sourceIndices.length,
       sourceIndices,
-      sourceIndicesAvailable: result.sourceIndicesAvailable,
-      sourceIndicesStatus: result.sourceIndicesStatus,
+      sourceIndicesAvailable: true,
+      sourceIndicesStatus: 'available',
       viewport: state.viewport,
     };
     state = {
@@ -1643,7 +1682,7 @@ function reconcileState(
       partialOptions.selectedSourceIndices !== undefined ||
       partialOptions.hoverSourceIndex !== undefined ||
       (partialOptions.viewport !== undefined &&
-        viewportChangeAffectsAggregation(previous.viewport, provisionalViewport)) ||
+        viewportChangeAffectsAggregation(previous.options.viewport ?? previous.viewport, provisionalViewport)) ||
       findChangedBinSizeSubplotIds(previous.binSizes, binSizes).size > 0);
   if (needsAggregationRebuild) {
     nextState = rebuildStateAggregation(nextState, {
@@ -1837,7 +1876,7 @@ function buildAggregationForState(
       includeMembership: options.includeMembership,
       plotSpec: state.options.spec,
       preparedState: state.preparedAggregationState,
-      selectedSourceIndices: state.selectedSourceIndices,
+      selectedSourceIndices: state.pendingSelection?.renderSourceIndices ?? state.selectedSourceIndices,
       viewport: shouldUseViewportBoundAggregation(state)
         ? options.viewport ?? state.viewport
         : undefined,
@@ -1853,17 +1892,8 @@ function rebuildStateAggregation(
     readonly viewport?: HistogramViewport;
   },
 ): HistogramEngineState {
-  const viewport = options.viewport ?? state.viewport;
-  const aggregation = buildAggregationForState(
-    {
-      ...state,
-      viewport,
-    },
-    {
-      includeMembership: options.includeMembership,
-      viewport,
-    },
-  );
+  const viewport = options.viewport ?? state.options.viewport ?? state.viewport;
+  const aggregation = buildAggregationForState(state, { ...options, viewport });
   return {
     ...state,
     aggregation,
@@ -1872,7 +1902,7 @@ function rebuildStateAggregation(
       aggregation,
       viewport,
     },
-    viewport,
+    viewport: options.viewport ?? state.viewport,
   };
 }
 
@@ -1883,9 +1913,6 @@ function updateStateForBinSizes(
     readonly materializeMembership: boolean;
   },
 ): HistogramEngineState {
-  if (findChangedBinSizeSubplotIds(state.binSizes, binSizes).size === 0) {
-    return state;
-  }
   const provisionalState: HistogramEngineState = {
     ...state,
     binSizes,
@@ -2043,12 +2070,11 @@ function resolveSelectionSourceCount(
 function getRenderableSelectedBinKeys(
   state: HistogramEngineState,
 ): readonly string[] {
-  // A raw bin may gain rows after the gesture. Once resolved, only highlight
-  // its selected rows. External bars still need their descriptor-based overlay.
-  const bins = shouldUseViewportBoundAggregation(state)
-    ? state.pendingSelection?.bins
-    : state.lastSelection?.binDescriptors;
-  return bins?.map(createBinDescriptorKey) ?? [];
+  if (!shouldUseViewportBoundAggregation(state)) {
+    return state.lastSelection?.binDescriptors.map(createBinDescriptorKey) ?? [];
+  }
+  const pending = state.pendingSelection;
+  return pending && !pending.renderSourceIndices ? pending.bins.map(createBinDescriptorKey) : [];
 }
 
 function aggregationHasPendingMembership(

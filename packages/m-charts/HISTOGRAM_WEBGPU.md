@@ -206,12 +206,15 @@ custom selected source indices do not produce an approximate WASM result.
 WebGPU defers raw source membership during normal viewport and bin-size
 rebuilds. Rectangle and lasso gestures report bin counts and query-ready
 filters immediately. A `pending` selection keeps its original window and
-bin sizes. Use `materializeSelectionSourceIndices()` for those rows and
+bin sizes. If the visible bins change, the renderer can use cached row
+indices to keep the highlights exact without emitting a selection event.
+Use `materializeSelectionSourceIndices()` for those rows and
 `materializeVisibleMembership()` for the currently visible bins. Programmatic
 `selectBins` requests resolve raw rows immediately and include earlier
 gestures when appending. Rows that arrive after a gesture stay unselected.
 The `render` metrics include `selectedBinCount` and `selectedSourceCount`
-for the visible bars, as on WebGL2.
+for the visible bars, as on WebGL2. The latter counts each appearance
+across subplots. Use the materialized selection for a unique row count.
 
 The renderer consumes the shared normalized histogram buffers. It uses one
 instanced draw when visible instances exist, and renders background, grid,

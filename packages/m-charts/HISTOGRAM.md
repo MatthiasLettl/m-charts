@@ -252,15 +252,24 @@ rectangle/lasso selections can report `sourceIndicesStatus: 'pending'`; call
 `plot.commands.materializeSelectionSourceIndices()` for selection filters,
 export or detail panels. The result uses sorted, unique source indices even
 when several selected bins contain the same rows. A deferred gesture keeps
-its original viewport and bin sizes. Zooming or changing bin sizes does not
-force a lookup. New rows streamed into the same bins stay unselected.
+its original viewport and bin sizes. Drag previews and offscreen selections
+stay lazy. When a committed zoom or bin change affects a visible selection,
+the engine can cache the original row indices to draw the exact highlight.
+This emits no extra selection event. New rows streamed into the same bins
+stay unselected.
 
 For raw columns, `selectBins` returns the matching rows immediately, even
 after a wheel zoom. Appending bins or explicit indices resolves a pending
 gesture before combining the rows. Listeners receive one change with sample
 IDs from the union. For supplied bars without membership, the result stays
-`unavailable`. Counts can include unresolved rows and cannot establish a
-unique total until `sourceIndicesAvailable` is true.
+`unavailable`. If you brush count-only bars and then append explicit row
+indices, treat `selectedSourceCount` as an upper bound. An appended row may
+already belong to a selected bar. Only `sourceIndicesAvailable: true`
+guarantees a unique row count.
+
+The `render` metric `selectedSourceCount` sums highlights across visible
+bars. A selected row can appear once in each subplot. Use the materialized
+selection event for the number of unique rows.
 
 Use `materializeVisibleMembership()` after settled raw bin-size changes
 when the host needs source membership for visible bins.
