@@ -505,8 +505,10 @@ export function MParallelPlotRoute() {
   }
   // Loading checks WebGL2 limits once. A later switch to WebGL2 keeps the loaded
   // data, so check again and show the limit instead of mounting oversized buffers.
+  // Only an explicit request counts: Auto's resolved renderer resets on unmount,
+  // which would toggle this check and remount the plot in a loop.
   const webglCapacityError = useMemo(() => {
-    if (expectedRenderer !== 'webgl2' || !pagedDataset || webgpuStreamingKind === 'function' || datasetState.status !== 'loaded') {
+    if (renderer !== 'webgl2' || !pagedDataset || webgpuStreamingKind === 'function' || datasetState.status !== 'loaded') {
       return null;
     }
     try {
@@ -515,7 +517,7 @@ export function MParallelPlotRoute() {
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }
-  }, [datasetState.status, expectedRenderer, pagedDataset, webgpuPointCount, webgpuStreamingKind]);
+  }, [datasetState.status, renderer, pagedDataset, webgpuPointCount, webgpuStreamingKind]);
   const [streamingViewport, setStreamingViewport] = useState<ReturnType<typeof getStreamingViewport>>(null);
   const webgpuStreamingSource =
     datasetState.status === 'loaded' && datasetState.datasetKind === 'webgpu-buffers'
