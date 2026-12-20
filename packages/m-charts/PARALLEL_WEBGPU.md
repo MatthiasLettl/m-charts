@@ -82,7 +82,7 @@ rows so public selection counts and source indices do not become stale.
 The stream owns `buffers`; other mutable interaction/theme options remain
 available through `plot.update(...)`.
 
-The `/m-parallel-webgpu?webgpuData=stream-local` demo progressively delivers
+The `/m-parallel?renderer=webgpu&webgpuData=stream-local` demo progressively delivers
 the same generated typed data and keeps brush/viewport interaction enabled.
 
 ## Large-data renderer
@@ -299,7 +299,7 @@ both the option callback and the typed `contextlost`, `contextrestored`, and
 
 ## Demo and validation
 
-- `/m-parallel-webgpu` supports the shared browser-generated 1M, 10M, and 25M
+- `/m-parallel?renderer=webgpu&points=1000000` supports the shared browser-generated 1M, 10M, and 25M
   IndexedDB datasets. Overview links add a one-shot `?generate=auto` that
   generates a missing 1M dataset behind a progress screen; 10M/25M stay
   explicit.
@@ -308,7 +308,7 @@ both the option callback and the typed `contextlost`, `contextrestored`, and
   chart and its GPU/CPU buffers are released before another large dataset is
   loaded. The route exposes the same explicit local generation, progress,
   cancellation, reuse, and deletion flow as the WebGPU scatter demo.
-- `/m-parallel-webgpu-fixture` is the small package fixture.
+- `/m-parallel-fixture?renderer=webgpu` is the small package fixture.
 
 Run:
 

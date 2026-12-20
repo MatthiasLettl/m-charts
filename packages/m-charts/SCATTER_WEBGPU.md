@@ -337,7 +337,7 @@ reduces the visible range.
 
 ## Demo And Benchmark
 
-- `/m-scatter-webgpu`, `?points=10000000`, and `?points=25000000` offer 1M,
+- `/m-scatter?renderer=webgpu&points=1000000`, `points=10000000`, and `points=25000000` offer 1M,
   10M, and 25M deterministic datasets. On first use, the selected dataset is
   generated in a Web Worker; 250K-point coordinate and style pages are stored
   in versioned IndexedDB records and reused after reload. The route can delete
@@ -374,7 +374,7 @@ reduces the visible range.
   selector reports the implementation that is actually running and calls out
   TypeScript fallback explicitly; advanced diagnostics also show both the
   requested and active backend.
-- `/m-scatter-webgpu-fixture` is the small direct-package fixture.
+- `/m-scatter-fixture?renderer=webgpu` is the small direct-package fixture.
 
 Generate HTTP diagnostic artifacts without constructing a JSON record array or
 one monolithic binary buffer:

@@ -560,64 +560,45 @@ HTTP streaming files ship with the demo. Custom dataset URLs still use HTTP.
 
 The demo routes are:
 
-- `/`: overview with one card per chart; each card switches between the WebGPU
-  and WebGL2 routes and preselects WebGPU when the browser supports it. Its
-  links to the 1M WebGPU scatter and parallel routes add `?generate=auto`,
-  which generates a missing 1M dataset right away (one-shot; removed from the
-  URL once used) instead of showing the Generate step
-- `/m-scatter`, `/m-scatter?tables=multi`, `/m-scatter-fixture`. The
-  `?renderer=auto|webgpu|webgl2` parameter (Auto by default) and the top-bar
-  switch pick the renderer; switching recreates the plot with the same data
-  without a reload. Axes come from the package's `createDefaultScatterAxes`.
-  Old `/m-scatter-webgpu`, `/m-scatter-webgpu-fixture` and
-  `/m-scatter-webgpu-streaming` URLs redirect with `renderer=webgpu`
-  (`?points=1000000|10000000|25000000` selects
-  the generated primary-table size on either renderer; dataset size and table
-  mode switches use a full page refresh to release the previous large CPU/GPU
-  resources; `?webgpuData=stream-local` pages the selected IndexedDB dataset,
-  preserves `tables=multi` when selected,
-  while `?webgpuData=stream-http` fetches a small paged binary sample and
-  exercises unknown-count geometric buffer growth;
-  `?webgpuData=stream-function` consumes the capped Vercel Function response.
-  Both renderers also demonstrate multiple draggable X
-  reference lines: `Alt`/`Option` + double-click creates one through a
-  host-owned naming flow, `Escape` cancels naming or renaming, `Shift` + hover
-  inspects it, and the sidebar supports rename, individual deletion, and
-  clear-all. Canonical timestamp references
-  survive compatible time-axis changes and remain stored but hidden on
-  incompatible X axes.)
-- `/m-parallel`, `/m-parallel?tables=multi`, `/m-parallel-fixture`
-  (`?renderer=auto|webgpu|webgl2` picks the renderer, Auto by default, and the
-  switch in the top bar changes it without reloading the data; the axes come
-  from `createDefaultParallelAxes`; the old `/m-parallel-webgpu` and
-  `/m-parallel-webgpu-fixture` URLs redirect with `renderer=webgpu`;
-  `?points=1000000|10000000|25000000` selects the shared paged dataset on
-  either renderer;
-  `?webgpuData=stream-local` feeds the shared IndexedDB pages directly and
-  retains the selected single-/multiple-table input;
-  `?webgpuData=stream-function` consumes the capped Vercel Function response;
-  committed axis ranges use `pf.<axis>.min`/`pf.<axis>.max` and survive reload)
-- `/m-histogram`, `/m-histogram?tables=multi`,
-  `/m-histogram?histMode=bar`, `/m-histogram-fixture`
-- `/m-histogram-webgpu`, `/m-histogram-webgpu?tables=multi`,
-  `/m-histogram-webgpu?histMode=bar`, `/m-histogram-webgpu-fixture`
-  (`?points=1000000|10000000|25000000`;
-  `?webgpuData=stream-local` maps the shared IndexedDB pages to typed batches
-  and retains the selected single-/multiple-table input;
-  `?webgpuData=stream-function` consumes the capped Vercel Function response;
-  dataset-size, table-mode, input-mode, and aggregation-backend controls use
-  full-document navigation)
+- `/`: overview with one card per chart; each card switches between WebGPU
+  and WebGL2 and preselects WebGPU when the browser supports it. Its links to
+  the 1M WebGPU scatter and parallel views add `?generate=auto`, which
+  generates a missing 1M dataset right away (one-shot; removed from the URL
+  once used) instead of showing the Generate step
+- `/m-scatter`, `/m-histogram` and `/m-parallel`, one route per chart, plus
+  `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
+  `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top
+  bar pick the renderer; switching recreates the plot with the same data
+  without a page reload. All charts draw their axes with the package's default
+  axes bindings. Old `-webgpu`, `-webgpu-fixture` and
+  `/m-scatter-webgpu-streaming` URLs redirect with `renderer=webgpu` and keep
+  the 1M dataset those routes opened by default
+- Data parameters work the same on both renderers:
+  - Without data parameters each route shows its sample dataset.
+  - `?points=1000000|10000000|25000000` opens the generated dataset of that
+    size; dataset-size and table-mode switches use a full page refresh to
+    release the previous large CPU/GPU resources.
+  - `?tables=multi` adds the secondary tables; `/m-histogram?histMode=bar`
+    shows pre-aggregated bars.
+  - `?webgpuData=stream-local` streams the selected IndexedDB dataset and keeps
+    `tables=multi`; `?webgpuData=stream-http` fetches a small paged binary
+    sample with unknown-count buffer growth; `?webgpuData=stream-function`
+    consumes the capped Vercel Function response.
+- Scatter also demonstrates multiple draggable X reference lines:
+  `Alt`/`Option` + double-click creates one through a host-owned naming flow,
+  `Escape` cancels naming or renaming, `Shift` + hover inspects it, and the
+  sidebar supports rename, individual deletion, and clear-all. Canonical
+  timestamp references survive compatible time-axis changes and remain stored
+  but hidden on incompatible X axes.
+- Parallel committed axis ranges use `pf.<axis>.min`/`pf.<axis>.max` and
+  survive reload.
 - `?theme=light|dark` works on demo routes
-
-WebGL2 routes without data parameters keep their original samples. Add
-`?points=1000000` to use the same paged dataset as WebGPU, or use the same
-`webgpuData=stream-local` and `webgpuData=stream-function` switches. The
-existing URL parameter name works for both renderers.
 
 Each chart route shows the plot beside an inspector: dataset and viewport
 controls and a short "How to interact" guide come first. The client data
 pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
-bar links back to the overview, the repository, and the light/dark switch.
+bar holds the renderer switch and links back to the overview, the
+repository, and the light/dark switch.
 
 Generated demo data lives under `apps/demo/public/data/`, is ignored by git, and
 is not part of the reusable package source.

@@ -248,13 +248,13 @@ optional feature.
 
 ## Demo and validation
 
-- `/m-histogram-webgpu`, `?points=10000000`, and `?points=25000000` load the
+- `/m-histogram?renderer=webgpu&points=1000000`, `points=10000000`, and `points=25000000` load the
   shared browser-generated paged dataset.
 - `?tables=multi` adds the fixed secondary table.
 - `?histMode=bar` exercises pre-aggregated stacked bars.
 - `?aggregationBackend=auto|rust-wasm|typescript` recreates the plot with the
   requested backend while preserving URL-owned state.
-- `/m-histogram-webgpu-fixture` is the small direct-package fixture.
+- `/m-histogram-fixture?renderer=webgpu` is the small direct-package fixture.
 
 Run the publication checks:
 

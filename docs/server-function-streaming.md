@@ -48,9 +48,9 @@ GPU pages.
 Use these routes:
 
 ```text
-/m-scatter-webgpu?webgpuData=stream-function
-/m-histogram-webgpu?webgpuData=stream-function
-/m-parallel-webgpu?webgpuData=stream-function
+/m-scatter?renderer=webgpu&webgpuData=stream-function
+/m-histogram?renderer=webgpu&webgpuData=stream-function
+/m-parallel?renderer=webgpu&webgpuData=stream-function
 ```
 
 The route controls label this source `Server function`. It is opt-in and is
