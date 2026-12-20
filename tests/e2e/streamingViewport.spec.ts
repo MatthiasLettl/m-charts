@@ -66,6 +66,38 @@ function registerViewportTests(renderer: string) {
     await expect(tooltip).toBeHidden();
   });
 
+  test('histogram keeps hover and measurement labels inside a narrow viewport', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/m-histogram${suffix}?points=1000000&webgpuData=stream-local&histViewport.signalValue.yMin=0&histViewport.signalValue.yMax=120000`);
+    const host = page.getByTestId('histogram-fast-route-host');
+    await expect(host).toHaveAttribute('data-render-state', 'ready');
+    await expect(page.getByTestId('histogram-webgpu-stream-progress')).toHaveAttribute('data-loaded-count', '1000000');
+    const frame = await page.locator('.histogram-fast-overlay-plot-frame[data-plot-id="signalValue"]').boundingBox();
+    const bounds = await host.boundingBox();
+    if (!frame || !bounds) throw new Error('Histogram frame is missing');
+    const tooltip = page.locator('.histogram-fast-cursor-tooltip');
+    const checkTooltip = async (label: string) => {
+      await expect(tooltip).toContainText(label);
+      const box = await tooltip.boundingBox();
+      if (!box) throw new Error('Histogram tooltip is missing');
+      expect.soft(box.x).toBeGreaterThanOrEqual(bounds.x);
+      expect.soft(box.y).toBeGreaterThanOrEqual(bounds.y);
+      expect.soft(box.x + box.width).toBeLessThanOrEqual(bounds.x + bounds.width);
+      expect.soft(box.y + box.height).toBeLessThanOrEqual(bounds.y + bounds.height);
+    };
+    const y = frame.y + frame.height * 0.96;
+    await page.keyboard.down('Shift');
+    await page.mouse.move(frame.x + frame.width / 2, y);
+    await checkTooltip('records');
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(frame.x + frame.width * 0.56, y);
+    await checkTooltip('center');
+    expect((await tooltip.innerText()).match(/Source n\/a/g)).toHaveLength(1);
+    await page.mouse.up({ button: 'right' });
+    await page.keyboard.up('Shift');
+    await expect(tooltip).toBeHidden();
+  });
+
   for (const backend of ['rust-wasm', 'typescript']) {
     test(`histogram preserves a live zoom and fits latest full data (${backend})`, async ({ page }) => {
       await page.goto(`/m-histogram${suffix}?points=1000000&webgpuData=stream-local&aggregationBackend=${backend}&__e2eStreamDelayMs=2000`);

@@ -2211,6 +2211,15 @@ function HistogramRouteOverlays(props: {
   );
   const pendingBinSizeEntries = Object.entries(pendingBinSizeBySubplot);
 
+  function tooltipStyle({ canvasX, canvasY }: HistogramHoverEvent['canvasPoint']) {
+    // Percentages in translate use the tooltip's own size, including wrapped lines.
+    const x = canvasX < layout.widthCssPx / 2 ? `${canvasX + 12}px` : `${canvasX - 12}px - 100%`;
+    const y = canvasY < layout.heightCssPx / 2 ? `${canvasY + 8}px` : `${canvasY - 8}px - 100%`;
+    return {
+      transform: `translate(clamp(8px, ${x}, ${layout.widthCssPx - 8}px - 100%), clamp(8px, ${y}, ${layout.heightCssPx - 8}px - 100%))`,
+    };
+  }
+
   return (
     <>
       <svg
@@ -2307,15 +2316,7 @@ function HistogramRouteOverlays(props: {
       {measurement !== null ? (
         <div
           className="histogram-fast-cursor-tooltip"
-          style={{
-            transform: `translate(${Math.min(
-              layout.widthCssPx - 220,
-              resolveMeasurementTooltipAnchor(measurement).canvasX + 12,
-            )}px, ${Math.max(
-              8,
-              resolveMeasurementTooltipAnchor(measurement).canvasY - 8,
-            )}px)`,
-          }}
+          style={tooltipStyle(resolveMeasurementTooltipAnchor(measurement))}
         >
           <strong>
             {spec === null
@@ -2330,12 +2331,7 @@ function HistogramRouteOverlays(props: {
       ) : hover !== null ? (
         <div
           className="histogram-fast-cursor-tooltip"
-          style={{
-            transform: `translate(${Math.min(
-              layout.widthCssPx - 220,
-              hover.canvasPoint.canvasX + 12,
-            )}px, ${Math.max(8, hover.canvasPoint.canvasY - 8)}px)`,
-          }}
+          style={tooltipStyle(hover.canvasPoint)}
         >
           <strong>
             {spec === null
@@ -3631,14 +3627,14 @@ function formatHistogramMeasurementSummary(
       : resolveHistogramParameterForSubplot(spec, measurement.reference.bin.subplotId);
   const referenceLabel = formatHistogramBinRange(parameter, measurement.reference.bin);
   if (measurement.current === null) {
-    return `Reference ${referenceLabel} with ${measurement.reference.count.toLocaleString('en-US')} records. ${formatHistogramSourceSummary(measurement.reference.source)}`;
+    return `Reference ${referenceLabel} with ${measurement.reference.count.toLocaleString('en-US')} records`;
   }
   const currentLabel = formatHistogramBinRange(parameter, measurement.current.bin);
   const comparison = compareHistogramMeasurementReferences(
     measurement.reference,
     measurement.current,
   );
-  return `${referenceLabel} (${measurement.reference.count.toLocaleString('en-US')}) to ${currentLabel} (${measurement.current.count.toLocaleString('en-US')}), ${formatHistogramMeasurementDeltaLabel(parameter, comparison, measurement)}. ${formatHistogramSourceSummary(measurement.reference.source)}`;
+  return `${referenceLabel} (${measurement.reference.count.toLocaleString('en-US')}) → ${currentLabel} (${measurement.current.count.toLocaleString('en-US')}), ${formatHistogramMeasurementDeltaLabel(parameter, comparison, measurement)}`;
 }
 
 function formatHistogramSourceSummary(

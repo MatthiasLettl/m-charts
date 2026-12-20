@@ -64,6 +64,7 @@ should remain unchanged.
   both demo variants. Preserve existing links and sample datasets. Avoid
   expanding million-row buffers and hover results in React development
   timings and keep the reference-line editor above the mobile keyboard.
+  Keep histogram hover and measurement labels within the chart on narrow screens.
 - Check the built public surface, source copies, startup failures and
   interactions on both backends. Include `pnpm benchmark:renderers` in
   `pnpm test:release`.
