@@ -35,7 +35,7 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
         route.fulfill({ path: 'apps/demo/public/data/scatter-webgpu-stream.json' }));
     }
     const query = 'points=' + rows + (hardware ? '' : '&webgpuData=http');
-    if (chart === 'parallel') await page.goto(`/m-parallel${suffix}?${query}&__e2eParallelFastBrushHook=1`);
+    if (chart === 'parallel') await page.goto(`/m-parallel?renderer=${renderer}&${query}&__e2eParallelFastBrushHook=1`);
     if (chart === 'scatter') await page.goto(`/m-scatter${suffix}?${query}`);
     const panel = page.getByTestId(chart === 'scatter' ? 'scatter-client-view-panel' : 'client-view-panel');
     await expect(panel).toBeVisible({ timeout: 60_000 });
@@ -163,7 +163,7 @@ test('million-row WebGL2 demos avoid expanding typed arrays in React development
   const cdp = await page.context().newCDPSession(page);
   for (const [path, testId] of [
     ['/m-scatter', 'scatter-fast-chart-shell'],
-    ['/m-parallel', 'parallel-fast-chart-layout'],
+    ['/m-parallel?renderer=webgl2', 'parallel-fast-chart-layout'],
   ] as const) {
     await page.goto(path);
     const chart = page.getByTestId(testId);

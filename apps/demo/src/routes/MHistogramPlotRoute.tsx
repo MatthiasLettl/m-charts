@@ -305,7 +305,7 @@ export function MHistogramPlotRoute({
   const { themeMode } = useThemeMode();
   const histMode = useMemo(() => parseHistogramRouteMode(searchParams), [searchParams]);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
-  const pagedDataset = usesPagedDataset(rendererBackend, searchParams);
+  const pagedDataset = usesPagedDataset(searchParams);
   const webgpuPointCount = useMemo(
     () => parseHistogramWebgpuPointCount(searchParams),
     [searchParams],

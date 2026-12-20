@@ -19,6 +19,7 @@ import type {
   ParallelFastBrushEvent,
   ParallelFastInteractionSource,
   ParallelFastInspectionLookupSource,
+  ParallelFastLayout,
   ParallelFastLineOpacityAdjustment,
 } from './parallelEvents.js';
 import type {
@@ -56,6 +57,8 @@ export interface ParallelFastPlotCommands {
   getCanvas(): HTMLCanvasElement;
   getHoverCanvas(): HTMLCanvasElement;
   getHostElement(): HTMLElement;
+  /** Current host size and axis positions. Changes emit `layoutchange`. */
+  getLayout(): ParallelFastLayout;
   getOverlays(): readonly ParallelFastOverlayDescriptor[];
   getRenderSnapshot(): ParallelFastRenderSnapshot;
   getStateSnapshot(): ParallelFastStateSnapshot;

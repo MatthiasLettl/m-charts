@@ -687,13 +687,21 @@ kbd {
   pointer-events: none;
 }
 
+/* The package axes mount inside the plot host, so they share its rectangle. */
 .parallel-fast-axis-overlay {
   position: absolute;
   z-index: 2;
-  inset: var(--parallel-fast-plot-inset);
+  inset: 0;
   cursor: default;
   pointer-events: auto;
   touch-action: none;
+}
+
+.parallel-fast-inspection-overlay {
+  position: absolute;
+  z-index: 3;
+  inset: var(--parallel-fast-plot-inset);
+  pointer-events: none;
 }
 
 .parallel-fast-axis-guide {

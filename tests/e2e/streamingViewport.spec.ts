@@ -148,7 +148,7 @@ function registerViewportTests(renderer: string) {
   }
 
   test('parallel preserves an axis zoom across streamed batches and resumes full domains', async ({ page }) => {
-    await page.goto(`/m-parallel${suffix}?points=1000000&webgpuData=${stream}&__e2eStreamDelayMs=500`);
+    await page.goto(`/m-parallel?renderer=${renderer.toLowerCase()}&points=1000000&webgpuData=${stream}&__e2eStreamDelayMs=500`);
     const controls = page.getByTestId('streaming-viewport-controls');
     await expect(controls).toHaveAttribute('data-following', 'true', { timeout: 30_000 });
     const axis = page.locator('.parallel-fast-axis-guide[data-axis="signalValue"]');

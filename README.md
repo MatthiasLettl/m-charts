@@ -585,9 +585,12 @@ The demo routes are:
   incompatible X axes. The standalone streaming URL
   is retained as a compatibility redirect.)
 - `/m-parallel`, `/m-parallel?tables=multi`, `/m-parallel-fixture`
-- `/m-parallel-webgpu`, `/m-parallel-webgpu?tables=multi`,
-  `/m-parallel-webgpu-fixture`
-  (`?points=1000000|10000000|25000000` selects the shared paged dataset;
+  (`?renderer=auto|webgpu|webgl2` picks the renderer, Auto by default, and the
+  switch in the top bar changes it without reloading the data; the axes come
+  from `createDefaultParallelAxes`; the old `/m-parallel-webgpu` and
+  `/m-parallel-webgpu-fixture` URLs redirect with `renderer=webgpu`;
+  `?points=1000000|10000000|25000000` selects the shared paged dataset on
+  either renderer;
   `?webgpuData=stream-local` feeds the shared IndexedDB pages directly and
   retains the selected single-/multiple-table input;
   `?webgpuData=stream-function` consumes the capped Vercel Function response;

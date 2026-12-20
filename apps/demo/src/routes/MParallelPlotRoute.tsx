@@ -1,9 +1,7 @@
-import { createParallelStreamingPlot } from '@matthiaslettl/m-charts/plots';
 import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
-import { createParallelClientDataView, evaluateParallelClientView, type ParallelClientViewBinding } from '@matthiaslettl/m-charts/m-parallel-webgpu';
 import { ClientViewControls } from '../components/ClientViewControls';
 import { demoClientFields, useClientViewState } from '../state/demoClientView';
 import { useLocation, useSearchParams } from 'react-router-dom';
@@ -14,7 +12,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type ReactNode,
 } from 'react';
 import {
@@ -49,35 +46,19 @@ import {
   type ParallelParameter,
 } from '../data/types.ts';
 import {
-  type ParallelFastInspectionState,
-  type ParallelFastRendererKind,
-  type ParallelFastRendererMetricsEvent,
-  type ParallelFastRendererState,
-} from '@matthiaslettl/m-charts/m-parallel';
-import {
+  PARALLEL_FAST_DEFAULT_LINE_OPACITY_SCALE,
+  PARALLEL_ABOVE_VIEWPORT_ROUTE_NORMALIZED_Y,
+  PARALLEL_BELOW_VIEWPORT_ROUTE_NORMALIZED_Y,
+  PARALLEL_FAST_LINE_OPACITY_SCALE_PARAM,
+  adaptMixedTablesForParallelFast,
+  adaptScatterBenchmarkForParallelFast,
+  createDefaultParallelAxes,
   createDefaultParallelBindings,
+  createParallelClientDataView,
   createParallelDomBrushHitTest,
   createParallelPlot,
-  type ParallelFastOverlayDescriptor,
-  type ParallelFastOverlayKind,
-  type ParallelLineOpacityAdjustment,
-  type ParallelPlotCommands,
-  type ParallelPlotInstance,
-  type ParallelFastSelectionChangeEvent,
-  type ParallelFastSelectionFilter,
-} from '@matthiaslettl/m-charts/m-parallel';
-import {
-  PARALLEL_FAST_DEFAULT_LINE_OPACITY_SCALE,
-  PARALLEL_ABOVE_VIEWPORT_DISPLAY_VALUE,
-  PARALLEL_ABOVE_VIEWPORT_ROUTE_NORMALIZED_Y,
-  PARALLEL_AXIS_MAX_DISPLAY_VALUE,
-  PARALLEL_AXIS_MIN_DISPLAY_VALUE,
-  PARALLEL_BELOW_VIEWPORT_DISPLAY_VALUE,
-  PARALLEL_BELOW_VIEWPORT_ROUTE_NORMALIZED_Y,
-  PARALLEL_MISSING_AXIS_DISPLAY_VALUE,
-  PARALLEL_FAST_LINE_OPACITY_SCALE_PARAM,
-  PARALLEL_FAST_SMALL_DISCRETE_TICK_LIMIT,
-  createParallelFastAxisTicks,
+  createParallelStreamingPlot,
+  evaluateParallelClientView,
   formatLineOpacityScaleParam,
   formatParallelFastAxisValue,
   formatParallelFastRecordAxisValue,
@@ -87,12 +68,30 @@ import {
   parallelRenderedNormalizedValueToDisplayValue,
   projectParallelViewportNormalizedValue,
   parseLineOpacityScaleSearchParam,
-} from '@matthiaslettl/m-charts/m-parallel';
-import type {
-  ParallelFastAxisKind,
-  ParallelFastAxisMetadata,
-  ParallelFastAxisTick,
-} from '@matthiaslettl/m-charts/m-parallel';
+  type ParallelAxisViewports,
+  type ParallelClientViewBinding,
+  type ParallelFastAxisKind,
+  type ParallelFastAxisMetadata,
+  type ParallelFastInspectionState,
+  type ParallelFastOverlayDescriptor,
+  type ParallelFastOverlayKind,
+  type ParallelFastRendererKind,
+  type ParallelFastRendererMetricsEvent,
+  type ParallelFastRendererState,
+  type ParallelFastSelectionChangeEvent,
+  type ParallelFastSelectionFilter,
+  type ParallelLineOpacityAdjustment,
+  type ParallelPlotCommands,
+  type ParallelPlotInstance,
+  type ParallelWebgpuPlotInstance,
+  type ParallelWebgpuStreamProgress,
+  type ParallelWebgpuStreamSource,
+} from '@matthiaslettl/m-charts';
+import {
+  useDemoRenderer,
+  type DemoRenderer,
+  type ResolvedDemoRenderer,
+} from '../state/demoRenderer.ts';
 import {
   isPlotInteractionGateActive,
   type PlotInteractionGateState,
@@ -111,16 +110,7 @@ import {
 import { assertWebglDatasetFits } from '../data/webglDatasetLimit.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
-import { adaptMixedTablesForParallelFast } from '@matthiaslettl/m-charts/m-parallel';
-import { adaptScatterBenchmarkForParallelFast } from '@matthiaslettl/m-charts/m-parallel';
 import type { LoadedScatterFastBenchmarkSource } from '../data/fastPlotTableSources.ts';
-import {
-  createParallelWebgpuPlot,
-  type ParallelAxisViewports,
-  type ParallelWebgpuPlotInstance,
-  type ParallelWebgpuStreamProgress,
-  type ParallelWebgpuStreamSource,
-} from '@matthiaslettl/m-charts/m-parallel-webgpu';
 import {
   LocalParallelWebgpuDatasetUnavailableError,
   loadParallelWebgpuDataset,
@@ -356,14 +346,19 @@ const PARALLEL_TRY_THIS_ITEMS = [
 ] as const;
 
 const PARALLEL_WEBGPU_POINT_COUNTS = SCATTER_WEBGPU_DEMO_POINT_COUNTS;
-type ParallelRendererBackend = 'webgl2' | 'webgpu';
 
-export function MParallelPlotRoute({
-  rendererBackend = 'webgl2',
-}: {
-  rendererBackend?: ParallelRendererBackend;
-}) {
+export function MParallelPlotRoute() {
   const location = useLocation();
+  const [renderer] = useDemoRenderer();
+  // The plot resolves Auto when it starts. Null while no plot is mounted.
+  const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
+  // Before a plot resolves Auto, describe the renderer it will most likely use.
+  const expectedRenderer: ResolvedDemoRenderer = resolvedRenderer ??
+    (renderer === 'webgl2' || (renderer === 'auto' && !('gpu' in navigator)) ? 'webgl2' : 'webgpu');
+  const expectedRendererRef = useRef(expectedRenderer);
+  useEffect(() => {
+    expectedRendererRef.current = expectedRenderer;
+  }, [expectedRenderer]);
   const [searchParams, setSearchParams] = useSearchParams();
   const { themeMode } = useThemeMode();
   const plotTheme = useMemo(() => getParallelFastTheme(themeMode), [themeMode]);
@@ -473,13 +468,14 @@ export function MParallelPlotRoute({
   const plotInteractionActive = isPlotInteractionGateActive(plotInteractionGate);
   const plotInteractionActiveRef = useRef(plotInteractionActive);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
-  const pagedDataset = usesPagedDataset(rendererBackend, searchParams);
+  const pagedDataset = usesPagedDataset(searchParams);
   const webgpuPointCount = useMemo(
     () => parseParallelWebgpuPointCount(searchParams),
     [searchParams],
   );
   const webgpuStreamingKind = parseStreamKind(searchParams);
   const webgpuStreaming = webgpuStreamingKind !== null;
+  const streamRendererKey = webgpuStreaming ? renderer : null;
   const [streamingViewport, setStreamingViewport] = useState<ReturnType<typeof getStreamingViewport>>(null);
   const webgpuStreamingSource =
     datasetState.status === 'loaded' && datasetState.datasetKind === 'webgpu-buffers'
@@ -698,7 +694,8 @@ export function MParallelPlotRoute({
       try {
         setStreamProgress(null);
         setStreamedBuffers(null);
-        if (rendererBackend === 'webgl2' && pagedDataset && webgpuStreamingKind !== 'function') {
+        // Read through a ref: a renderer switch keeps the loaded dataset.
+        if (expectedRendererRef.current === 'webgl2' && pagedDataset && webgpuStreamingKind !== 'function') {
           assertWebglDatasetFits(webgpuPointCount);
         }
         const loaded =
@@ -805,7 +802,8 @@ export function MParallelPlotRoute({
     mixedTableFixtureUrl,
     nonWebgpuDatasetSearch,
     pagedDataset,
-    rendererBackend,
+    // A stream is consumed once. A renderer switch replays it from the start.
+    streamRendererKey,
     tableMode,
     webgpuManifestUrl,
     webgpuPointCount,
@@ -1015,9 +1013,12 @@ export function MParallelPlotRoute({
     }));
   };
 
+  // Plots start asynchronously. E2E hooks appear once commands can reach one.
+  const [chartAttached, setChartAttached] = useState(false);
   const handleParallelFastHandleChange = useCallback(
     (handle: ParallelFastRoutePlotHandle | null) => {
       chartHandleRef.current = handle;
+      setChartAttached(handle !== null);
     },
     [],
   );
@@ -1153,7 +1154,7 @@ export function MParallelPlotRoute({
   );
 
   useEffect(() => {
-    if (!readyBuffers || !shouldEnableParallelFastBrushHooksForE2e()) {
+    if (!readyBuffers || !chartAttached || !shouldEnableParallelFastBrushHooksForE2e()) {
       return;
     }
 
@@ -1293,6 +1294,7 @@ export function MParallelPlotRoute({
       delete hookWindow.__parallelFastPrototypeTestHooks;
     };
   }, [
+    chartAttached,
     diagnostics.hoverIndexState,
     plotInteractionGate,
     readyBuffers,
@@ -1307,7 +1309,7 @@ export function MParallelPlotRoute({
     >
       <DemoTopBar
         overviewTo={createThemeAwareTo('/', location.search, themeMode)}
-        renderer={rendererBackend}
+        renderer={resolvedRenderer}
         title="m-parallel"
         variant={describeRouteVariant({
           streamKind: webgpuStreamingKind,
@@ -1320,7 +1322,7 @@ export function MParallelPlotRoute({
             {datasetState.status === 'missing' ||
             datasetState.status === 'generating' ? (
               <ParallelWebgpuDatasetSetup
-                rendererBackend={rendererBackend}
+                rendererBackend={expectedRenderer}
                 automaticPending={autoGeneratePending}
                 datasetState={datasetState}
                 onCancel={() => datasetGenerationAbortRef.current?.abort()}
@@ -1384,17 +1386,15 @@ export function MParallelPlotRoute({
                   >
                     <MParallelEngineChart
                       clientView={clientViewBinding}
-                      rendererBackend={rendererBackend}
+                      renderer={renderer}
+                      onRendererResolved={setResolvedRenderer}
                       axisViewports={axisViewports}
                       onAxisViewportsChange={handleAxisViewportsChange}
                       onHandleChange={handleParallelFastHandleChange}
-                      axisOverlay={
-                        <MParallelAxisBrushOverlay
+                      inspectionOverlay={
+                        <MParallelInspectionOverlay
                           axisViewports={axisViewports}
                           buffers={clientDisplayBuffers ?? readyBuffers}
-                          onAxisViewportsChange={(nextAxisViewports) => {
-                            chartHandleRef.current?.setAxisViewports(nextAxisViewports);
-                          }}
                           getOverlays={() => parallelOverlays}
                         />
                       }
@@ -1460,7 +1460,7 @@ export function MParallelPlotRoute({
                   disabled={datasetState.status === 'generating'}
                   onPointCount={selectWebgpuPointCount}
                   pointCount={datasetOverrideUrl === null || pagedDataset ? webgpuPointCount : null}
-                  renderer={rendererBackend}
+                  renderer={expectedRenderer}
                   streamKind={webgpuStreamingKind}
                   tableMode={tableMode}
                 />
@@ -1781,7 +1781,7 @@ export function MParallelPlotRoute({
                       label="Renderer setup"
                       value={formatNullableDuration(diagnostics.rendererSetupMs)}
                     />
-                    <MetricTerm label="Renderer" value={formatRendererKind()} />
+                    <MetricTerm label="Renderer" value={formatRendererKind(resolvedRenderer)} />
                     <MetricTerm label="Density mode" value={diagnostics.densityMode} />
                     <MetricTerm label="Blend mode" value={diagnostics.densityBlendMode} />
                     <MetricTerm
@@ -1865,7 +1865,7 @@ export function MParallelPlotRoute({
                     <MetricTerm label="Hover lookup" value={diagnostics.hoverIndexState} />
                     <MetricTerm
                       label="Hover search"
-                      value={rendererBackend === 'webgpu' ? 'GPU' : 'CPU'}
+                      value={resolvedRenderer === null ? 'pending' : resolvedRenderer === 'webgpu' ? 'GPU' : 'CPU'}
                     />
                     <MetricTerm
                       label="Styled records"
@@ -1904,10 +1904,11 @@ export function MParallelPlotRoute({
 
 function MParallelEngineChart({
   clientView,
-  rendererBackend,
+  renderer,
+  onRendererResolved,
   axisViewports,
   onAxisViewportsChange,
-  axisOverlay,
+  inspectionOverlay,
   brushIntervals,
   buffers,
   getInspection,
@@ -1931,13 +1932,14 @@ function MParallelEngineChart({
   onStreamProgress,
 }: {
   clientView?: ParallelClientViewBinding;
-  rendererBackend: ParallelRendererBackend;
+  renderer: DemoRenderer;
+  onRendererResolved: (renderer: ResolvedDemoRenderer | null) => void;
   axisViewports: ParallelAxisViewports;
   onAxisViewportsChange: (
     axisViewports: ParallelAxisViewports,
     phase: 'preview' | 'commit',
   ) => void;
-  axisOverlay: ReactNode;
+  inspectionOverlay: ReactNode;
   brushIntervals: ParallelBrushIntervals;
   buffers: ParallelBuffers;
   getInspection: () => ParallelFastInspectionState | null;
@@ -2016,6 +2018,7 @@ function MParallelEngineChart({
   }>({ status: 'idle' });
   const [readyStreamingSource, setReadyStreamingSource] =
     useState<ParallelWebgpuStreamSource | null>(null);
+  const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
 
   useEffect(() => {
     callbacksRef.current = {
@@ -2080,10 +2083,6 @@ function MParallelEngineChart({
     const createAndAttachPlot = async () => {
       const commonOptions = {
         axisViewports: initialOptions.axisViewports,
-        baseCanvasClassName:
-          rendererBackend === 'webgpu'
-            ? 'parallel-fast-webgpu-canvas parallel-fast-webgpu-canvas-base'
-            : 'parallel-fast-webgl-canvas parallel-fast-webgl-canvas-base',
         brushIntervals: initialOptions.brushIntervals,
         hoverCanvasClassName:
           'parallel-fast-webgl-canvas parallel-fast-webgl-hover-canvas',
@@ -2104,7 +2103,7 @@ function MParallelEngineChart({
       const plot: ParallelPlotInstance =
         streamingSource !== undefined
           ? await createParallelStreamingPlot(host, {
-              renderer: rendererBackend, signal: creation.signal,
+              renderer, signal: creation.signal,
               ...commonOptions,
               dataSource: streamingSource,
               onStreamProgress: (progress) => {
@@ -2123,23 +2122,19 @@ function MParallelEngineChart({
               );
               return createdPlot;
             })
-          : rendererBackend === 'webgpu'
-            ? createParallelWebgpuPlot(host, {
-                clientView,
-                ...commonOptions,
-                buffers: initialOptions.buffers,
-              })
-            : createParallelPlot(host, {
-                aggregationBackend: 'auto',
-                clientView,
-                ...commonOptions,
-                buffers: initialOptions.buffers,
-              });
+          : await createParallelPlot(host, {
+              renderer, signal: creation.signal,
+              clientView,
+              ...commonOptions,
+              buffers: initialOptions.buffers,
+            });
       if (disposed) {
         plot.dispose();
         return;
       }
       plotRef.current = plot;
+      setResolvedRenderer(plot.renderer);
+      onRendererResolved(plot.renderer);
       onStreamingViewportReady(getStreamingViewport(plot));
       setRenderState({
         message: plot.commands.getRenderSnapshot().renderStateMessage,
@@ -2160,8 +2155,8 @@ function MParallelEngineChart({
           });
         },
         getWebgpuDiagnostics: () =>
-          rendererBackend === 'webgpu'
-            ? (plot as ParallelWebgpuPlotInstance).getWebgpuDiagnostics()
+          plot.renderer === 'webgpu'
+            ? (plot as unknown as ParallelWebgpuPlotInstance).getWebgpuDiagnostics()
             : null,
         requestLineOpacityAdjustment: (adjustment) => {
           plot.commands.requestLineOpacityAdjustment(adjustment, {
@@ -2188,6 +2183,9 @@ function MParallelEngineChart({
       onOverlaysChange(plot.commands.getOverlays());
       const inputElement =
         shell.parentElement instanceof HTMLElement ? shell.parentElement : shell;
+      // Package axes draw the guides and brushes that the DOM hit test reads.
+      // The demo stylesheet styles every axis class, so skip the package defaults.
+      plot.use(createDefaultParallelAxes({ defaultStyles: false }));
       plot.use(
         createDefaultParallelBindings({
           brushHitTest: createParallelDomBrushHitTest(),
@@ -2289,16 +2287,19 @@ function MParallelEngineChart({
       disposed = true;
       creation.abort();
       cleanupAttachedPlot();
+      setResolvedRenderer(null);
+      onRendererResolved(null);
       onStreamingViewportReady(null);
     };
   }, [
     clientView,
     onHandleChange,
+    onRendererResolved,
     onStreamingViewportReady,
     onOverlaysChange,
     plotDataKey,
     preserveDrawingBuffer,
-    rendererBackend,
+    renderer,
     shortcutGate,
     streamingSource,
   ]);
@@ -2341,7 +2342,9 @@ function MParallelEngineChart({
   return (
     <div
       ref={shellRef}
-      aria-label={`Parallel fast ${rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2'} chart`}
+      aria-label={resolvedRenderer === null
+        ? 'Parallel fast chart'
+        : `Parallel fast ${resolvedRenderer === 'webgpu' ? 'WebGPU' : 'WebGL2'} chart`}
       aria-busy={plotPreparing ? true : undefined}
       className="parallel-fast-chart-shell"
       data-plot-ready={plotReadyForInteraction ? 'true' : 'false'}
@@ -2350,9 +2353,11 @@ function MParallelEngineChart({
       <div
         ref={hostRef}
         aria-label={
-          rendererBackend === 'webgpu'
-            ? 'WebGPU density parallel renderer'
-            : 'WebGL2 segment parallel renderer'
+          resolvedRenderer === null
+            ? 'Parallel renderer'
+            : resolvedRenderer === 'webgpu'
+              ? 'WebGPU density parallel renderer'
+              : 'WebGL2 segment parallel renderer'
         }
         className="parallel-fast-chart-host"
         data-axis-count={buffers.axisCount}
@@ -2363,9 +2368,11 @@ function MParallelEngineChart({
         data-gap-count={buffers.lineSeriesBuffers.gapCount}
         data-hover-highlight-count={inspection === null ? 0 : inspection.sourceIndices?.length ?? 1}
         data-hover-visual-mode={
-          rendererBackend === 'webgpu'
-            ? 'canvas2d-hover-overlay'
-            : 'webgl2-hover-overlay-canvas'
+          resolvedRenderer === null
+            ? undefined
+            : resolvedRenderer === 'webgpu'
+              ? 'canvas2d-hover-overlay'
+              : 'webgl2-hover-overlay-canvas'
         }
         data-line-opacity-scale={lineOpacityScale.toFixed(4)}
         data-preselected-highlight-count={
@@ -2377,16 +2384,20 @@ function MParallelEngineChart({
         data-record-count={buffers.recordCount}
         data-render-state={renderState.status}
         data-renderer={
-          rendererBackend === 'webgpu'
-            ? 'webgpu-parallel-density'
-            : 'webgl2-segments'
+          resolvedRenderer === null
+            ? undefined
+            : resolvedRenderer === 'webgpu'
+              ? 'webgpu-parallel-density'
+              : 'webgl2-segments'
         }
         data-sample-count={buffers.lineSeriesBuffers.sampleCount}
         data-selected-highlight-count={selectedHighlightCount}
         data-selected-visual-mode={
-          rendererBackend === 'webgpu'
-            ? 'webgpu-selected-density'
-            : 'webgl2-selected-mask'
+          resolvedRenderer === null
+            ? undefined
+            : resolvedRenderer === 'webgpu'
+              ? 'webgpu-selected-density'
+              : 'webgl2-selected-mask'
         }
         data-selected-visual-precedence="brush-over-dataset"
         data-style-color-format={styleBuffers?.colorFormat ?? 'none'}
@@ -2413,7 +2424,7 @@ function MParallelEngineChart({
           {renderState.message}
         </div>
       ) : null}
-      {axisOverlay}
+      {inspectionOverlay}
     </div>
   );
 }
@@ -2441,436 +2452,25 @@ function PlotLoadingOverlay({
   );
 }
 
-function MParallelAxisBrushOverlay({
+function MParallelInspectionOverlay({
   axisViewports,
   buffers,
-  onAxisViewportsChange,
   getOverlays,
 }: {
   axisViewports: ParallelAxisViewports;
   buffers: ParallelBuffers;
-  onAxisViewportsChange: (axisViewports: ParallelAxisViewports) => void;
   getOverlays: () => readonly ParallelFastOverlayDescriptor[];
 }) {
-  const overlayRef = useRef<HTMLDivElement | null>(null);
-  const [overlayHeightPx, setOverlayHeightPx] = useState<number | null>(null);
-  const overlays = getOverlays();
+  // The package axes draw guides, ticks and brushes. The demo adds only the
+  // inspection markers on top, aligned to the same plot rectangle.
   const inspection =
-    overlays.find((overlay) => overlay.kind === 'inspection')?.inspection ?? null;
-  const brushIntervals = getParallelBrushOverlayIntervals(overlays);
-
-  useEffect(() => {
-    const node = overlayRef.current;
-
-    if (!node) {
-      return undefined;
-    }
-
-    const updateOverlayHeight = () => {
-      setOverlayHeightPx(node.getBoundingClientRect().height);
-    };
-
-    updateOverlayHeight();
-
-    const ResizeObserverCtor = globalThis.ResizeObserver;
-    if (ResizeObserverCtor) {
-      const observer = new ResizeObserverCtor(updateOverlayHeight);
-      observer.observe(node);
-
-      return () => {
-        observer.disconnect();
-      };
-    }
-
-    globalThis.window?.addEventListener('resize', updateOverlayHeight);
-
-    return () => {
-      globalThis.window?.removeEventListener('resize', updateOverlayHeight);
-    };
-  }, []);
-
+    getOverlays().find((overlay) => overlay.kind === 'inspection')?.inspection ?? null;
+  if (inspection === null) return null;
   return (
-    <div
-      aria-label="Parallel fast axis brush overlay"
-      className="parallel-fast-axis-overlay"
-      data-axis-count={buffers.axisCount}
-      data-testid="parallel-fast-axis-overlay"
-      ref={overlayRef}
-      role="group"
-      style={
-        {
-          '--parallel-fast-axis-label-max-width': getAxisLabelMaxWidth(
-            buffers.axisCount,
-          ),
-          '--parallel-fast-axis-tick-max-width': getAxisTickLabelMaxWidth(
-            buffers.axisCount,
-          ),
-        } as CSSProperties
-      }
-    >
-      {inspection ? renderParallelInspectionMarkers(axisViewports, buffers, inspection) : null}
-      {buffers.axisOrder.map((parameter, axisIndex) => {
-        const brushRanges = getBrushRangesForAxis(
-          brushIntervals,
-          parameter,
-        );
-        const completeDomain = buffers.domainsByAxis[parameter];
-        const viewport = axisViewports[parameter];
-        const domain =
-          viewport === null || viewport === undefined
-            ? completeDomain
-            : {
-                max: viewport.max,
-                min: viewport.min,
-                span: viewport.max - viewport.min,
-              };
-        const axisMetadata = (
-          buffers as ParallelBuffers & {
-            axisMetadataByAxis?: Readonly<Record<string, ParallelFastAxisMetadata>>;
-          }
-        ).axisMetadataByAxis?.[parameter];
-        const axisLabel = axisMetadata?.label ?? parameter;
-        const axisKind = axisMetadata?.kind ?? 'numeric';
-        const ticks = createParallelFastAxisTicks(axisMetadata, {
-          count: getParallelFastOverlayTickCount(
-            buffers.axisCount,
-            axisKind,
-            axisMetadata,
-            domain,
-            overlayHeightPx,
-          ),
-          range: domain,
-        });
-        const axisBoundaries = getParallelFastAxisBoundaryLabels(axisMetadata, domain, ticks);
-        const isDiscrete = isParallelFastDiscreteAxisKind(axisKind);
-        const renderedTicks = isDiscrete ? ticks : ticks.slice(1, -1);
-        const unit = axisKind === 'numeric' && axisMetadata?.unit ? ` ${axisMetadata.unit}` : '';
-        const axisLeftPercent =
-          buffers.axisCount <= 1
-            ? 50
-            : (axisIndex / (buffers.axisCount - 1)) * 100;
-        const axisBottomPercent = PARALLEL_AXIS_MIN_DISPLAY_VALUE * 100;
-        const axisTopPercent = (1 - PARALLEL_AXIS_MAX_DISPLAY_VALUE) * 100;
-        const missingAnchorPercent = PARALLEL_MISSING_AXIS_DISPLAY_VALUE * 100;
-        const belowViewportAnchorPercent =
-          PARALLEL_BELOW_VIEWPORT_DISPLAY_VALUE * 100;
-        const aboveViewportAnchorPercent =
-          (1 - PARALLEL_ABOVE_VIEWPORT_DISPLAY_VALUE) * 100;
-        const viewportActive =
-          viewport !== null &&
-          viewport !== undefined &&
-          (viewport.min !== completeDomain.min || viewport.max !== completeDomain.max);
-        const hasBelowViewportValues =
-          viewportActive && completeDomain.min < viewport.min;
-        const hasAboveViewportValues =
-          viewportActive && completeDomain.max > viewport.max;
-        const hasMissingValues =
-          (buffers.missingValueCountByAxis?.[parameter] ?? 0) > 0;
-        const restoreRangeEnd = (end: 'min' | 'max') => {
-          const nextViewport = { min: domain.min, max: domain.max };
-          nextViewport[end] = completeDomain[end];
-          const nextAxisViewports = { ...axisViewports };
-          if (
-            nextViewport.min === completeDomain.min &&
-            nextViewport.max === completeDomain.max
-          ) {
-            delete nextAxisViewports[parameter];
-          } else {
-            nextAxisViewports[parameter] = nextViewport;
-          }
-          onAxisViewportsChange(nextAxisViewports);
-        };
-
-        return (
-          <div
-            aria-label={`Brush ${parameter}`}
-            className={[
-              'parallel-fast-axis-guide',
-              axisIndex === 0 ? 'parallel-fast-axis-guide-first' : '',
-              axisIndex === buffers.axisCount - 1
-                ? 'parallel-fast-axis-guide-last'
-                : '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
-            data-axis={parameter}
-            data-axis-kind={axisKind}
-            data-axis-label={axisLabel}
-            data-above-viewport={hasAboveViewportValues ? 'true' : 'false'}
-            data-below-viewport={hasBelowViewportValues ? 'true' : 'false'}
-            data-missing-values={hasMissingValues ? 'true' : 'false'}
-            data-max-label={axisBoundaries.max.label}
-            data-min-label={axisBoundaries.min.label}
-            data-rendered-tick-labels={renderedTicks.map((tick) => tick.label).join('|')}
-            data-tick-labels={ticks.map((tick) => tick.label).join('|')}
-            key={parameter}
-            style={
-              {
-                '--parallel-fast-normal-axis-bottom': `${axisBottomPercent}%`,
-                '--parallel-fast-normal-axis-top': `${axisTopPercent}%`,
-                '--parallel-fast-missing-axis-anchor': `${missingAnchorPercent}%`,
-                '--parallel-fast-below-viewport-anchor': `${belowViewportAnchorPercent}%`,
-                '--parallel-fast-above-viewport-anchor': `${aboveViewportAnchorPercent}%`,
-                left: `${axisLeftPercent}%`,
-              } as CSSProperties
-            }
-          >
-            <div
-              aria-hidden={!hasMissingValues}
-              aria-label="Missing value"
-              className="parallel-fast-axis-special-rail parallel-fast-axis-missing-rail"
-              data-visible={hasMissingValues ? 'true' : 'false'}
-              title="Missing value — this record has no value for this axis"
-            >
-              <span aria-hidden="true">∅ Missing</span>
-            </div>
-            <div
-              aria-hidden={!hasBelowViewportValues}
-              aria-label="Below visible range"
-              className="parallel-fast-axis-special-rail parallel-fast-axis-overflow-rail parallel-fast-axis-overflow-rail-below"
-              data-visible={hasBelowViewportValues ? 'true' : 'false'}
-              title={`Below visible range (< ${axisBoundaries.min.title})`}
-            />
-            <div
-              aria-hidden={!hasAboveViewportValues}
-              aria-label="Above visible range"
-              className="parallel-fast-axis-special-rail parallel-fast-axis-overflow-rail parallel-fast-axis-overflow-rail-above"
-              data-visible={hasAboveViewportValues ? 'true' : 'false'}
-              title={`Above visible range (> ${axisBoundaries.max.title})`}
-            />
-            {hasBelowViewportValues ? (
-              <button
-                aria-label={`Restore full minimum for ${axisLabel}`}
-                className="parallel-fast-axis-range-reset parallel-fast-axis-range-reset-below"
-                data-testid="parallel-axis-restore-min"
-                onClick={() => restoreRangeEnd('min')}
-                onDoubleClickCapture={(event) => event.stopPropagation()}
-                onPointerDownCapture={(event) => event.stopPropagation()}
-                title="Values below visible range — restore full minimum only"
-                type="button"
-              >
-                <span aria-hidden="true">↓</span>
-                Reset
-              </button>
-            ) : null}
-            {hasAboveViewportValues ? (
-              <button
-                aria-label={`Restore full maximum for ${axisLabel}`}
-                className="parallel-fast-axis-range-reset parallel-fast-axis-range-reset-above"
-                data-testid="parallel-axis-restore-max"
-                onClick={() => restoreRangeEnd('max')}
-                onDoubleClickCapture={(event) => event.stopPropagation()}
-                onPointerDownCapture={(event) => event.stopPropagation()}
-                title="Values above visible range — restore full maximum only"
-                type="button"
-              >
-                <span aria-hidden="true">↑</span>
-                Reset
-              </button>
-            ) : null}
-            <div className="parallel-fast-axis-line" />
-            <div className="parallel-fast-axis-ticks" aria-hidden="true">
-              {renderedTicks.map((tick) => {
-                const normalizedValue = rawValueToNormalized(tick.value, domain);
-
-                return (
-                  <div
-                    className="parallel-fast-axis-tick"
-                    data-axis={parameter}
-                    data-axis-kind={axisKind}
-                    data-full-label={tick.fullLabel ?? tick.label}
-                    data-value={tick.value}
-                    data-testid="parallel-fast-axis-tick"
-                    key={`${parameter}-${tick.value}`}
-                    style={{
-                      top: `${parallelNormalizedValueToTopPercent(normalizedValue)}%`,
-                    }}
-                    title={tick.fullLabel ?? tick.label}
-                  >
-                    <span className="parallel-fast-axis-tick-label">
-                      {unit && tick.label.endsWith(unit) ? (
-                        <>
-                          {tick.label.slice(0, -unit.length)}
-                          <span className="parallel-fast-axis-tick-unit">{unit}</span>
-                        </>
-                      ) : tick.label}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-            {isDiscrete ? null : (
-              <>
-                <div
-                  className="parallel-fast-axis-value parallel-fast-axis-value-max"
-                  data-testid="parallel-fast-axis-value-max"
-                  title={axisBoundaries.max.title}
-                >
-                  {axisBoundaries.max.label}
-                </div>
-                <div
-                  className="parallel-fast-axis-value parallel-fast-axis-value-min"
-                  data-testid="parallel-fast-axis-value-min"
-                  title={axisBoundaries.min.title}
-                >
-                  {axisBoundaries.min.label}
-                </div>
-              </>
-            )}
-            <div
-              className="parallel-fast-axis-label"
-              data-testid="parallel-fast-axis-label"
-              title={axisLabel}
-            >
-              {axisLabel}
-            </div>
-            {brushRanges.map((brushRange, axisRangeIndex) => (
-              <MParallelAxisBrush
-                axisMetadata={getAxisMetadata(buffers, parameter)}
-                axisRangeIndex={axisRangeIndex}
-                domain={domain}
-                parameter={parameter}
-                range={brushRange}
-                key={`${parameter}-${axisRangeIndex}`}
-              />
-            ))}
-          </div>
-        );
-      })}
+    <div className="parallel-fast-inspection-overlay" data-testid="parallel-fast-inspection-overlay">
+      {renderParallelInspectionMarkers(axisViewports, buffers, inspection)}
     </div>
   );
-}
-
-function getParallelBrushOverlayIntervals(
-  overlays: readonly ParallelFastOverlayDescriptor[],
-): ParallelBrushIntervals {
-  return overlays.reduce(
-    (result, overlay) => {
-      if (overlay.kind === 'axis-brush') {
-        return overlay.brushIntervals;
-      }
-      return result;
-    },
-    {} as ParallelBrushIntervals,
-  );
-}
-
-function getAxisLabelMaxWidth(axisCount: number): string {
-  if (axisCount <= 3) {
-    return '9.5rem';
-  }
-
-  if (axisCount <= 5) {
-    return '7.5rem';
-  }
-
-  return '5.25rem';
-}
-
-function getAxisTickLabelMaxWidth(axisCount: number): string {
-  if (axisCount <= 3) {
-    return '6.75rem';
-  }
-
-  if (axisCount <= 5) {
-    return '5.5rem';
-  }
-
-  if (axisCount <= 7) {
-    return '4.5rem';
-  }
-
-  return '3.5rem';
-}
-
-function getParallelFastOverlayTickCount(
-  axisCount: number,
-  axisKind: ParallelFastAxisKind,
-  axis: ParallelFastAxisMetadata | undefined,
-  domain: { max: number; min: number },
-  overlayHeightPx: number | null,
-): number {
-  if (isParallelFastDiscreteAxisKind(axisKind)) {
-    const categoryCount = getVisibleParallelFastDiscreteCategoryCount(axis, domain);
-    const heightLimitedCount =
-      overlayHeightPx === null
-        ? PARALLEL_FAST_SMALL_DISCRETE_TICK_LIMIT
-        : Math.max(2, Math.floor(overlayHeightPx / 24));
-
-    if (
-      categoryCount > 0 &&
-      categoryCount <= PARALLEL_FAST_SMALL_DISCRETE_TICK_LIMIT &&
-      categoryCount <= heightLimitedCount
-    ) {
-      return categoryCount;
-    }
-
-    if (categoryCount > 0) {
-      return Math.min(categoryCount, heightLimitedCount);
-    }
-
-    return axisKind === 'boolean' ? 2 : Math.min(5, heightLimitedCount);
-  }
-
-  if (axisCount >= 8) {
-    return 4;
-  }
-
-  if (axisCount >= 6) {
-    return 5;
-  }
-
-  return 6;
-}
-
-function isParallelFastDiscreteAxisKind(axisKind: ParallelFastAxisKind): boolean {
-  return axisKind === 'categorical' || axisKind === 'boolean';
-}
-
-function getVisibleParallelFastDiscreteCategoryCount(
-  axis: ParallelFastAxisMetadata | undefined,
-  domain: { max: number; min: number },
-): number {
-  if (axis?.kind !== 'categorical' && axis?.kind !== 'boolean') {
-    return 0;
-  }
-
-  return axis.categories.filter(
-    (category) => category.encoded >= domain.min && category.encoded <= domain.max,
-  ).length;
-}
-
-function getParallelFastAxisBoundaryLabels(
-  axis: ParallelFastAxisMetadata | undefined,
-  domain: { max: number; min: number },
-  ticks: readonly ParallelFastAxisTick[],
-): {
-  max: { label: string; title: string };
-  min: { label: string; title: string };
-} {
-  const minTick = ticks[0];
-  const maxTick = ticks[ticks.length - 1];
-
-  return {
-    max: {
-      label:
-        maxTick?.label ??
-        formatParallelFastAxisValue(axis, domain.max),
-      title:
-        maxTick?.fullLabel ??
-        maxTick?.label ??
-        formatParallelFastAxisValue(axis, domain.max),
-    },
-    min: {
-      label:
-        minTick?.label ??
-        formatParallelFastAxisValue(axis, domain.min),
-      title:
-        minTick?.fullLabel ??
-        minTick?.label ??
-        formatParallelFastAxisValue(axis, domain.min),
-    },
-  };
 }
 
 function parallelNormalizedValueToTopPercent(normalizedValue: number): number {
@@ -2880,73 +2480,6 @@ function parallelNormalizedValueToTopPercent(normalizedValue: number): number {
   }
 
   return (1 - displayValue) * 100;
-}
-
-function MParallelAxisBrush({
-  axisMetadata,
-  axisRangeIndex,
-  domain,
-  parameter,
-  range,
-}: {
-  axisMetadata: ParallelFastAxisMetadata | undefined;
-  axisRangeIndex: number;
-  domain: { max: number; min: number; span: number };
-  parameter: ParallelParameter;
-  range: NumericRange;
-}) {
-  const normalizedRange = normalizeRange(range);
-  const maxNormalized = rawValueToNormalized(normalizedRange.max, domain);
-  const minNormalized = rawValueToNormalized(normalizedRange.min, domain);
-  const topPercent = parallelNormalizedValueToTopPercent(maxNormalized);
-  const bottomPercent = parallelNormalizedValueToTopPercent(minNormalized);
-  const brushRangeLabels = formatAxisBrushRangeLabels(
-    axisMetadata,
-    normalizedRange.min,
-    normalizedRange.max,
-  );
-
-  return (
-    <div
-      aria-label={`${parameter} brush range`}
-      className="parallel-fast-axis-brush"
-      data-axis={parameter}
-      data-axis-kind={axisMetadata?.kind ?? 'numeric'}
-      data-axis-range-index={axisRangeIndex}
-      data-brush-max={normalizedRange.max}
-      data-brush-min={normalizedRange.min}
-      data-brush-purpose="selection"
-      data-formatted-max={brushRangeLabels.max}
-      data-formatted-min={brushRangeLabels.min}
-      data-testid="parallel-fast-axis-brush"
-      style={{
-        height: `${Math.max(0, bottomPercent - topPercent)}%`,
-        top: `${topPercent}%`,
-      }}
-    >
-      <>
-        <button
-          aria-label={`Resize ${parameter} brush maximum`}
-          className="parallel-fast-axis-brush-handle parallel-fast-axis-brush-handle-max"
-          type="button"
-        />
-        <button
-          aria-label={`Move ${parameter} brush range`}
-          className="parallel-fast-axis-brush-band"
-          title={`${brushRangeLabels.min} – ${brushRangeLabels.max}`}
-          type="button"
-        >
-          <span>{brushRangeLabels.min}</span>
-          <span>{brushRangeLabels.max}</span>
-        </button>
-        <button
-          aria-label={`Resize ${parameter} brush minimum`}
-          className="parallel-fast-axis-brush-handle parallel-fast-axis-brush-handle-min"
-          type="button"
-        />
-      </>
-    </div>
-  );
 }
 
 function renderParallelInspectionMarkers(
@@ -3400,8 +2933,9 @@ function MetricTerm({ label, value }: { label: string; value: number | string })
   );
 }
 
-function formatRendererKind(): string {
-  return 'WebGL2 segments';
+function formatRendererKind(renderer: ResolvedDemoRenderer | null): string {
+  if (renderer === null) return 'starting';
+  return renderer === 'webgpu' ? 'WebGPU density' : 'WebGL2 segments';
 }
 
 function formatNullableAlpha(value: number | null): string {
@@ -3694,23 +3228,6 @@ function formatAxisBrushSummaryValue(
   );
 
   return min === max ? min : `${min}-${max}`;
-}
-
-function rawValueToNormalized(
-  value: number,
-  domain: { max: number; min: number; span: number },
-): number {
-  if (domain.span === 0) {
-    return 0.5;
-  }
-
-  return clampNumber((value - domain.min) / domain.span, 0, 1);
-}
-
-function normalizeRange(range: NumericRange): NumericRange {
-  return range.min <= range.max
-    ? { max: range.max, min: range.min }
-    : { max: range.min, min: range.max };
 }
 
 function clampNumber(value: number, min: number, max: number): number {

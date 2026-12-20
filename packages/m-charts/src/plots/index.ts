@@ -26,8 +26,11 @@ export {
 } from '../m-histogram/core/index.js';
 export type { HistogramBarSeries, HistogramClientViewBinding, HistogramColumns, HistogramPlotSpec, HistogramViewport } from '../m-histogram/core/index.js';
 
-export { createDefaultParallelBindings, createParallelDomBrushHitTest } from '../m-parallel/engine/index.js';
-export type { DefaultParallelBindingsOptions, ParallelPlotCommands } from '../m-parallel/engine/index.js';
+export { createDefaultParallelAxes, createDefaultParallelBindings, createParallelDomBrushHitTest } from '../m-parallel/engine/index.js';
+export type {
+  DefaultParallelAxes, DefaultParallelAxesOptions, DefaultParallelBindingsOptions, ParallelLayout, ParallelLayoutChangeEvent,
+  ParallelPlotCommands,
+} from '../m-parallel/engine/index.js';
 export {
   createParallelClientDataSet, createParallelClientDataView, createParallelWebgpuBuffers as createParallelPlotBuffers,
 } from '../m-parallel/core/index.js';

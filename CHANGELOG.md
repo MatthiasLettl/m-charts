@@ -16,7 +16,10 @@ should remain unchanged.
   `plot.use(createDefaultScatterAxes())`, `createDefaultHistogramAxes()` and
   `createDefaultParallelAxes()`. They work on both renderers, take options for
   ticks, labels and titles, and can be styled with CSS. Without them the plots
-  draw only data, as before, so hosts can keep their own axes.
+  draw only data, as before, so hosts can keep their own axes. The parallel
+  axes render the guide and brush DOM that `createParallelDomBrushHitTest()`
+  reads, so default brushing works without host axis code.
+- Add `commands.getLayout()` and a `layoutchange` event to all three engines.
 - Breaking: remove the React `FastScatterOverlay` component and the
   `@matthiaslettl/m-charts/m-scatter/react` entry before the first npm release.
   Use `createDefaultScatterAxes()` instead. The package no longer declares a

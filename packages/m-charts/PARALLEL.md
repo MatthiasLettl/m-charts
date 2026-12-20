@@ -90,7 +90,8 @@ plot.dispose();
 ```
 
 `createParallelDomBrushHitTest()` only works if the host renders compatible DOM
-axis guides and brush handles. The default DOM contract selectors expect a
+axis guides and brush handles. `createDefaultParallelAxes()` renders exactly
+that DOM (see [Default Axes](#default-axes)). The default DOM contract selectors expect a
 `.parallel-fast-axis-guide` element with `data-axis="<parameterKey>"`, plus
 existing brush wrappers with `data-axis-range-index="<index>"` when move,
 resize, or remove interactions should target an existing interval. Hosts with
@@ -185,7 +186,7 @@ submitted work and skip decoding the discarded result.
 Most used commands:
 
 - Lifecycle: `render`, `resize`, `getCanvas`, `getHoverCanvas`,
-  `getHostElement`, `getRenderSnapshot`, `getStateSnapshot`.
+  `getHostElement`, `getLayout`, `getRenderSnapshot`, `getStateSnapshot`.
 - Brush/selection: `previewBrushIntervals`, `commitBrushIntervals`,
   `removeBrushInterval`, `clearBrushes`, `setSelectedSourceIndices`,
   `setPreselectedSourceIndices`.
@@ -208,6 +209,9 @@ Important events:
 - `lineopacityadjustrequest`: host handoff for opacity scale policy.
 - `overlaychange`, `metrics`, `renderstatechange`, `contextlost`,
   `contextrestored`, `dispose`.
+- `layoutchange`: the host size (`reason: 'resize'`) or the buffers, axes or
+  domains (`reason: 'data'`, including streamed appends) changed. The payload
+  carries the same layout as `commands.getLayout()`.
 - `axisviewportpreview`, `axisviewportchange`: additive per-axis zoom/pan state
   shared by WebGL-compatible engine integrations and the WebGPU renderer. The
   default pointer binding commits once on release; previews remain available
@@ -216,10 +220,76 @@ Important events:
 Selection filters are the backend-query handoff. Do not infer query predicates
 from overlay DOM.
 
+## Default Axes
+
+`createDefaultParallelAxes(options?)` is an opt-in, framework-free binding that
+draws the axes on WebGL2 and WebGPU plots. Use either it or your own axes:
+
+```ts
+import {
+  createDefaultParallelAxes,
+  createDefaultParallelBindings,
+  createParallelDomBrushHitTest,
+  createParallelPlot,
+} from '@matthiaslettl/m-charts';
+
+const plot = await createParallelPlot(host, { buffers });
+const axes = createDefaultParallelAxes({ tickCount: 5 });
+const axesBinding = plot.use(axes);
+plot.use(createDefaultParallelBindings({
+  brushHitTest: createParallelDomBrushHitTest(),
+  coordinateTarget: host,
+  inputElement: host,
+}));
+axes.update({ tickCount: 4 }); // redraws every attached plot
+axesBinding.dispose(); // removes the axes DOM
+```
+
+It appends `.parallel-fast-axis-overlay` to the plot host and redraws on
+`layoutchange`, `axisviewportpreview`, `axisviewportchange` and brush overlay
+changes. Hover inspection does not redraw it. Each axis is a
+`.parallel-fast-axis-guide[data-axis]` with an axis line, ticks, boundary
+values, a title, missing and overflow rails, brush ranges and, on zoomed axes,
+reset buttons that restore one end of the range.
+
+Options (all optional):
+
+- `tickCount`: ticks per numeric or datetime axis, including both boundaries.
+  Defaults to 6, or 5 from six axes and 4 from eight axes. Categorical and
+  boolean axes label every visible category that fits the plot height.
+- `formatTick(value, axis, metadata)`: replaces tick, boundary and brush labels.
+- `title`: `(axis, metadata) => string`, or `false` to hide axis titles.
+- `restoreButtons`: set `false` to hide the per-end zoom reset buttons.
+- `className`: extra classes on the overlay root.
+- `defaultStyles`: the axes install zero-specificity (`:where()`) default
+  styles and add `parallel-fast-axis-defaults` to the root, so they render
+  without application CSS. Pass `false` when your CSS styles every class below.
+
+CSS hooks: `.parallel-fast-axis-overlay` (sets
+`--parallel-fast-axis-label-max-width` and `--parallel-fast-axis-tick-max-width`),
+`.parallel-fast-axis-guide` (plus `-first` and `-last`, and the
+`--parallel-fast-normal-axis-top`, `--parallel-fast-normal-axis-bottom`,
+`--parallel-fast-missing-axis-anchor`, `--parallel-fast-below-viewport-anchor`
+and `--parallel-fast-above-viewport-anchor` positions),
+`.parallel-fast-axis-line`, `.parallel-fast-axis-ticks`,
+`.parallel-fast-axis-tick`, `.parallel-fast-axis-tick-label`,
+`.parallel-fast-axis-tick-unit`, `.parallel-fast-axis-value-min` and `-max`,
+`.parallel-fast-axis-label`, `.parallel-fast-axis-special-rail`
+(`-missing-rail`, `-overflow-rail-below`, `-overflow-rail-above`, with
+`data-visible`), `.parallel-fast-axis-range-reset` (`-below`, `-above`), and the
+brush classes listed below. Test hooks use `data-testid` values such as
+`parallel-fast-axis-overlay`, `parallel-fast-axis-tick`,
+`parallel-fast-axis-brush` and `parallel-axis-restore-min`/`-max`.
+
+`commands.getLayout()` returns the host size and axis positions that custom
+axes can align to. `layoutchange` fires with `reason: 'resize'` or `'data'`
+when they change.
+
 ## Overlays And Host UI
 
-The engine owns base and hover WebGL canvases. The host owns axis labels, axis
-guides, brush handles, inspection labels, side panels, popovers, URL state,
+The engine owns the base and hover canvases. With `createDefaultParallelAxes`
+the package also draws axis guides, labels and brushes. Otherwise the host owns
+axis labels, axis guides, brush handles. The host always owns inspection labels, side panels, popovers, URL state,
 exports, generated data loading, and diagnostics.
 
 Parallel overlay kinds are `axis-brush`, `color-rule-brush`, and `inspection`.

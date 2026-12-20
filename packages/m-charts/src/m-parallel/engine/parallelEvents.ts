@@ -77,6 +77,24 @@ export interface ParallelFastAxisViewportChangeEvent {
   source: ParallelFastInteractionSource;
 }
 
+/** Plot geometry that framework-free axes and custom overlays align to. */
+export interface ParallelFastLayout {
+  /** Axes in drawing order. */
+  axisOrder: readonly ParallelParameter[];
+  /** Horizontal axis positions as fractions (0-1) of the plot width. */
+  axisPositions: readonly number[];
+  /** Plot host height in CSS pixels. */
+  height: number;
+  /** Plot host width in CSS pixels. */
+  width: number;
+}
+
+export interface ParallelFastLayoutChangeEvent {
+  layout: ParallelFastLayout;
+  /** `resize`: the host size changed. `data`: buffers, axes or domains changed. */
+  reason: 'data' | 'resize';
+}
+
 export interface ParallelFastRenderStateEvent {
   message?: string;
   state: ParallelFastRenderState;
@@ -214,6 +232,7 @@ export interface ParallelFastEngineEvents {
   brushpreview: ParallelFastBrushEvent;
   hovervisualchange: ParallelFastHoverVisualChangeEvent;
   inspectionchange: ParallelFastInspectionChangeEvent;
+  layoutchange: ParallelFastLayoutChangeEvent;
   lineopacityadjustrequest: ParallelFastLineOpacityAdjustRequestEvent;
   metrics: ParallelFastRendererMetricsEvent;
   overlaychange: ParallelFastOverlayChangeEvent;

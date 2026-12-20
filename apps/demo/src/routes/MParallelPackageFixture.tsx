@@ -3,42 +3,26 @@ import {
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
 } from 'react';
 
 import {
-  createParallelFastAxisTicks,
+  createDefaultParallelAxes,
+  createDefaultParallelBindings,
+  createParallelDomBrushHitTest,
   createParallelFastBuffers,
-  formatParallelFastAxisValue,
-  PARALLEL_AXIS_MAX_DISPLAY_VALUE,
-  PARALLEL_AXIS_MIN_DISPLAY_VALUE,
-  PARALLEL_MISSING_AXIS_DISPLAY_VALUE,
-  parallelRenderedNormalizedValueToDisplayValue,
-  type NumericRange,
+  createParallelPlot,
   type ParallelAxisViewports,
   type ParallelBrushIntervals,
   type ParallelBuffers,
-  type ParallelFastAxisMetadata,
   type ParallelFastColumns,
   type ParallelFastRendererMetricsEvent,
-  type ParallelParameter,
-} from '@matthiaslettl/m-charts/m-parallel';
-import {
-  createDefaultParallelBindings,
-  createParallelDomBrushHitTest,
-  createParallelPlot,
   type ParallelPlotInstance,
   type ParallelRenderState,
-} from '@matthiaslettl/m-charts/m-parallel';
-import {
-  createParallelWebgpuPlot,
-} from '@matthiaslettl/m-charts/m-parallel-webgpu';
+} from '@matthiaslettl/m-charts';
+import { useDemoRenderer, type DemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 
-export function MParallelPackageFixture({
-  rendererBackend = 'webgl2',
-}: {
-  rendererBackend?: 'webgl2' | 'webgpu';
-}) {
+export function MParallelPackageFixture() {
+  const [renderer] = useDemoRenderer();
   const buffers = useMemo(() => createFixtureBuffers(), []);
   const [brushIntervals, setBrushIntervals] = useState<ParallelBrushIntervals>({});
   const [selectedSourceIndices, setSelectedSourceIndices] = useState<
@@ -53,7 +37,7 @@ export function MParallelPackageFixture({
         <div className="parallel-fast-route">
           <h1>m-parallel package fixture</h1>
           <FixtureMParallelEngineChart
-            rendererBackend={rendererBackend}
+            renderer={renderer}
             brushIntervals={brushIntervals}
             buffers={buffers}
             onBrushIntervalsChange={(nextBrushIntervals) => {
@@ -73,7 +57,7 @@ export function MParallelPackageFixture({
 }
 
 function FixtureMParallelEngineChart({
-  rendererBackend,
+  renderer,
   brushIntervals,
   buffers,
   onBrushIntervalsChange,
@@ -82,7 +66,7 @@ function FixtureMParallelEngineChart({
   preselectedSourceIndices,
   selectedSourceIndices,
 }: {
-  rendererBackend: 'webgl2' | 'webgpu';
+  renderer: DemoRenderer;
   brushIntervals: ParallelBrushIntervals;
   buffers: ParallelBuffers;
   onBrushIntervalsChange: (brushIntervals: ParallelBrushIntervals) => void;
@@ -102,8 +86,7 @@ function FixtureMParallelEngineChart({
   });
   const onBrushIntervalsChangeRef = useRef(onBrushIntervalsChange);
   const onSelectionChangeRef = useRef(onSelectionChange);
-  const [displayBrushIntervals, setDisplayBrushIntervals] =
-    useState<ParallelBrushIntervals>(brushIntervals);
+  const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
   const [renderState, setRenderState] = useState<ParallelRenderState>('idle');
   const [axisViewports, setAxisViewports] = useState<ParallelAxisViewports>({});
   const [drawCallCount, setDrawCallCount] = useState(0);
@@ -139,11 +122,10 @@ function FixtureMParallelEngineChart({
       return;
     }
     const initialOptions = latestOptionsRef.current;
-    const plotOptions = {
-      baseCanvasClassName:
-        rendererBackend === 'webgpu'
-          ? 'parallel-fast-webgpu-canvas parallel-fast-webgpu-canvas-base'
-          : 'parallel-fast-webgl-canvas parallel-fast-webgl-canvas-base',
+    const creation = new AbortController();
+    void createParallelPlot(host, {
+      renderer,
+      signal: creation.signal,
       buffers,
       brushIntervals: initialOptions.brushIntervals,
       hoverCanvasClassName:
@@ -155,57 +137,49 @@ function FixtureMParallelEngineChart({
       },
       preselectedOverlayEnabled: initialOptions.preselectedOverlayEnabled,
       preselectedSourceIndices: initialOptions.preselectedSourceIndices,
+      // WebGPU only; WebGL2 always draws every segment.
+      renderMode: 'density',
       selectedSourceIndices: initialOptions.selectedSourceIndices,
       selectedVisualUpdateDelayMs: 0,
-    };
-    const plot =
-      rendererBackend === 'webgpu'
-        ? createParallelWebgpuPlot(host, {
-            ...plotOptions,
-            renderMode: 'density',
-          })
-        : createParallelPlot(host, plotOptions);
-    plotRef.current = plot;
-    setRenderState(plot.commands.getRenderSnapshot().renderState);
-    plot.use(
-      createDefaultParallelBindings({
-        brushHitTest: createParallelDomBrushHitTest(),
-        coordinateTarget: host,
-        inputElement: shell,
-      }),
-    );
-    const unsubscribeRenderState = plot.on('renderstatechange', (event) => {
-      setRenderState(event.state);
+    }).then((plot) => {
+      if (creation.signal.aborted) {
+        plot.dispose();
+        return;
+      }
+      plotRef.current = plot;
+      setResolvedRenderer(plot.renderer);
+      setRenderState(plot.commands.getRenderSnapshot().renderState);
+      // The demo stylesheet styles every axis class, so skip the package defaults.
+      plot.use(createDefaultParallelAxes({ defaultStyles: false }));
+      plot.use(
+        createDefaultParallelBindings({
+          brushHitTest: createParallelDomBrushHitTest(),
+          coordinateTarget: host,
+          inputElement: shell,
+        }),
+      );
+      // Disposing the plot removes these listeners.
+      plot.on('renderstatechange', (event) => setRenderState(event.state));
+      plot.on('brushchange', (event) => onBrushIntervalsChangeRef.current(event.brushIntervals));
+      plot.on('selectionchange', (event) => onSelectionChangeRef.current(event.sourceIndices));
+      plot.on('inspectionchange', (event) => {
+        setHoverSourceIndex(event.inspection?.recordIndex ?? null);
+        setHoverCount(event.inspection === null ? 0 : event.inspection.sourceIndices?.length ?? 1);
+      });
+      plot.on('axisviewportchange', (event) => setAxisViewports(event.axisViewports));
+    }, (error: unknown) => {
+      if (!creation.signal.aborted) {
+        setRenderState('error');
+        console.error(error);
+      }
     });
-    const unsubscribeBrushPreview = plot.on('brushpreview', (event) => {
-      setDisplayBrushIntervals(event.brushIntervals);
-    });
-    const unsubscribeBrushChange = plot.on('brushchange', (event) => {
-      setDisplayBrushIntervals(event.brushIntervals);
-      onBrushIntervalsChangeRef.current(event.brushIntervals);
-    });
-    const unsubscribeSelection = plot.on('selectionchange', (event) => {
-      onSelectionChangeRef.current(event.sourceIndices);
-    });
-    const unsubscribeInspection = plot.on('inspectionchange', (event) => {
-      setHoverSourceIndex(event.inspection?.recordIndex ?? null);
-      setHoverCount(event.inspection === null ? 0 : event.inspection.sourceIndices?.length ?? 1);
-    });
-    const unsubscribeAxisViewport = plot.on('axisviewportchange', (event) => {
-      setAxisViewports(event.axisViewports);
-    });
-
     return () => {
-      unsubscribeAxisViewport();
-      unsubscribeInspection();
-      unsubscribeSelection();
-      unsubscribeBrushChange();
-      unsubscribeBrushPreview();
-      unsubscribeRenderState();
+      creation.abort();
+      plotRef.current?.dispose();
       plotRef.current = null;
-      plot.dispose();
+      setResolvedRenderer(null);
     };
-  }, [buffers, rendererBackend]);
+  }, [buffers, renderer]);
 
   useEffect(() => {
     plotRef.current?.update({
@@ -217,7 +191,9 @@ function FixtureMParallelEngineChart({
   return (
     <div
       ref={shellRef}
-      aria-label={`Parallel fast ${rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2'} chart`}
+      aria-label={resolvedRenderer === null
+        ? 'Parallel fast chart'
+        : `Parallel fast ${resolvedRenderer === 'webgpu' ? 'WebGPU' : 'WebGL2'} chart`}
       className="parallel-fast-chart-shell"
       role="region"
       tabIndex={0}
@@ -225,9 +201,11 @@ function FixtureMParallelEngineChart({
       <div
         ref={hostRef}
         aria-label={
-          rendererBackend === 'webgpu'
-            ? 'WebGPU density parallel renderer'
-            : 'WebGL2 segment parallel renderer'
+          resolvedRenderer === null
+            ? 'Parallel renderer'
+            : resolvedRenderer === 'webgpu'
+              ? 'WebGPU density parallel renderer'
+              : 'WebGL2 segment parallel renderer'
         }
         className="parallel-fast-chart-host"
         data-axis-count={buffers.axisCount}
@@ -241,25 +219,22 @@ function FixtureMParallelEngineChart({
         data-record-count={buffers.recordCount}
         data-render-state={renderState}
         data-renderer={
-          rendererBackend === 'webgpu'
-            ? 'webgpu-parallel-density'
-            : 'webgl2-segments'
+          resolvedRenderer === null
+            ? undefined
+            : resolvedRenderer === 'webgpu'
+              ? 'webgpu-parallel-density'
+              : 'webgl2-segments'
         }
         data-sample-count={buffers.lineSeriesBuffers.sampleCount}
         data-selected-count={selectedSourceIndices.length}
         data-testid="parallel-fast-chart-layout"
       />
-      {rendererBackend === 'webgpu' && hoverCount > 0 ? (
+      {resolvedRenderer === 'webgpu' && hoverCount > 0 ? (
         <div className="parallel-fast-inspection-count" role="status">
           {hoverCount.toLocaleString()} {hoverCount === 1 ? 'record' : 'records'} here
           <span>Within 3 px of pointer</span>
         </div>
       ) : null}
-      <FixtureAxisOverlay
-        axisViewports={axisViewports}
-        brushIntervals={displayBrushIntervals}
-        buffers={buffers}
-      />
       <button
         data-testid="parallel-fixture-reset-zoom"
         onClick={() => plotRef.current?.commands.resetAxisViewports()}
@@ -317,216 +292,4 @@ function createFixtureBuffers() {
     },
     { includeWebglSegmentBuffers: true },
   );
-}
-
-function FixtureAxisOverlay({
-  axisViewports,
-  brushIntervals,
-  buffers,
-}: {
-  axisViewports: ParallelAxisViewports;
-  brushIntervals: ParallelBrushIntervals;
-  buffers: ParallelBuffers;
-}) {
-  return (
-    <div
-      className="parallel-fast-axis-overlay"
-      data-axis-count={buffers.axisCount}
-      data-axis-labels={buffers.axisOrder.join('|')}
-      data-testid="parallel-fast-fixture-axis-overlay"
-      style={
-        {
-          '--parallel-fast-axis-label-max-width': '7rem',
-          '--parallel-fast-axis-tick-max-width': '5rem',
-        } as CSSProperties
-      }
-    >
-      {buffers.axisOrder.map((axis, axisIndex) => {
-        const metadata = buffers.axisMetadataByAxis?.[axis];
-        const completeDomain = buffers.domainsByAxis[axis];
-        const viewport = axisViewports[axis];
-        const domain =
-          viewport === null || viewport === undefined
-            ? completeDomain
-            : {
-                max: viewport.max,
-                min: viewport.min,
-                span: viewport.max - viewport.min,
-              };
-        const ticks = createParallelFastAxisTicks(metadata, {
-          count: 3,
-          range: domain,
-        });
-        const axisKind = metadata?.kind ?? 'numeric';
-        const axisLabel = metadata?.label ?? axis;
-        const minLabel = formatParallelFastAxisValue(metadata, domain.min);
-        const maxLabel = formatParallelFastAxisValue(metadata, domain.max);
-        const axisLeftPercent =
-          buffers.axisCount <= 1 ? 50 : (axisIndex / (buffers.axisCount - 1)) * 100;
-        const axisBottomPercent = PARALLEL_AXIS_MIN_DISPLAY_VALUE * 100;
-        const axisTopPercent = (1 - PARALLEL_AXIS_MAX_DISPLAY_VALUE) * 100;
-        const missingAnchorPercent = PARALLEL_MISSING_AXIS_DISPLAY_VALUE * 100;
-        const hasMissingValues =
-          (buffers.missingValueCountByAxis?.[axis] ?? 0) > 0;
-
-        return (
-          <div
-            aria-label={`Brush ${axis}`}
-            className={[
-              'parallel-fast-axis-guide',
-              axisIndex === 0 ? 'parallel-fast-axis-guide-first' : '',
-              axisIndex === buffers.axisCount - 1
-                ? 'parallel-fast-axis-guide-last'
-                : '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
-            data-axis={axis}
-            data-axis-kind={axisKind}
-            data-axis-label={axisLabel}
-            data-missing-values={hasMissingValues ? 'true' : 'false'}
-            data-max-label={maxLabel}
-            data-min-label={minLabel}
-            data-tick-labels={ticks.map((tick) => tick.label).join('|')}
-            key={axis}
-            style={
-              {
-                '--parallel-fast-normal-axis-bottom': `${axisBottomPercent}%`,
-                '--parallel-fast-normal-axis-top': `${axisTopPercent}%`,
-                '--parallel-fast-missing-axis-anchor': `${missingAnchorPercent}%`,
-                left: `${axisLeftPercent}%`,
-              } as CSSProperties
-            }
-          >
-            <div
-              aria-hidden={!hasMissingValues}
-              aria-label="Missing value"
-              className="parallel-fast-axis-special-rail parallel-fast-axis-missing-rail"
-              data-visible={hasMissingValues ? 'true' : 'false'}
-              title="Missing value"
-            >
-              <span aria-hidden="true">∅</span>
-            </div>
-            <div className="parallel-fast-axis-line" />
-            <div className="parallel-fast-axis-label" title={axisLabel}>
-              {axisLabel}
-            </div>
-            {getBrushRangesForAxis(brushIntervals, axis).map((range, axisRangeIndex) => (
-              <FixtureAxisBrush
-                axisMetadata={metadata}
-                axisRangeIndex={axisRangeIndex}
-                domain={domain}
-                key={`${axis}-${axisRangeIndex}`}
-                parameter={axis}
-                range={range}
-              />
-            ))}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
-function parallelNormalizedValueToTopPercent(normalizedValue: number): number {
-  const displayValue = parallelRenderedNormalizedValueToDisplayValue(normalizedValue);
-  if (!Number.isFinite(displayValue)) {
-    return 100;
-  }
-
-  return (1 - displayValue) * 100;
-}
-
-function FixtureAxisBrush({
-  axisMetadata,
-  axisRangeIndex,
-  domain,
-  parameter,
-  range,
-}: {
-  axisMetadata: ParallelFastAxisMetadata | undefined;
-  axisRangeIndex: number;
-  domain: { max: number; min: number; span: number };
-  parameter: ParallelParameter;
-  range: NumericRange;
-}) {
-  const normalizedRange = normalizeRange(range);
-  const topPercent = parallelNormalizedValueToTopPercent(
-    rawValueToNormalized(normalizedRange.max, domain),
-  );
-  const bottomPercent = parallelNormalizedValueToTopPercent(
-    rawValueToNormalized(normalizedRange.min, domain),
-  );
-  const minLabel = formatParallelFastAxisValue(axisMetadata, normalizedRange.min);
-  const maxLabel = formatParallelFastAxisValue(axisMetadata, normalizedRange.max);
-
-  return (
-    <div
-      aria-label={`${parameter} brush range`}
-      className="parallel-fast-axis-brush"
-      data-axis={parameter}
-      data-axis-kind={axisMetadata?.kind ?? 'numeric'}
-      data-axis-range-index={axisRangeIndex}
-      data-testid="parallel-fast-axis-brush"
-      style={{
-        height: `${Math.max(0, bottomPercent - topPercent)}%`,
-        top: `${topPercent}%`,
-      }}
-    >
-      <button
-        aria-label={`Resize ${parameter} brush maximum`}
-        className="parallel-fast-axis-brush-handle parallel-fast-axis-brush-handle-max"
-        type="button"
-      />
-      <button
-        aria-label={`Move ${parameter} brush range`}
-        className="parallel-fast-axis-brush-band"
-        title={`${minLabel} – ${maxLabel}`}
-        type="button"
-      >
-        <span>{minLabel}</span>
-        <span>{maxLabel}</span>
-      </button>
-      <button
-        aria-label={`Resize ${parameter} brush minimum`}
-        className="parallel-fast-axis-brush-handle parallel-fast-axis-brush-handle-min"
-        type="button"
-      />
-    </div>
-  );
-}
-
-function getBrushRangesForAxis(
-  brushIntervals: ParallelBrushIntervals,
-  parameter: ParallelParameter,
-): NumericRange[] {
-  const interval = brushIntervals[parameter];
-
-  if (interval === null || interval === undefined) {
-    return [];
-  }
-
-  return Array.isArray(interval)
-    ? [...(interval as readonly NumericRange[])]
-    : [interval as NumericRange];
-}
-
-function normalizeRange(range: NumericRange): NumericRange {
-  return range.min <= range.max
-    ? range
-    : {
-        max: range.min,
-        min: range.max,
-      };
-}
-
-function rawValueToNormalized(
-  value: number,
-  domain: { max: number; min: number; span: number },
-): number {
-  if (domain.span === 0) {
-    return 0.5;
-  }
-
-  return Math.min(1, Math.max(0, (value - domain.min) / domain.span));
 }
