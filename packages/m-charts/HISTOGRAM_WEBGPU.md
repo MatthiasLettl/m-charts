@@ -204,13 +204,14 @@ inferred domains, non-sequential categories, rgba8 colors, and out-of-row-range
 custom selected source indices do not produce an approximate WASM result.
 
 WebGPU defers raw source membership during normal viewport and bin-size
-rebuilds. Selection still reports the exact sum of selected bin counts and
-query-ready bin filters immediately, with an empty source-index array marked
-pending. `materializeSelectionSourceIndices()` or
-`materializeVisibleMembership()` asks the Rust/WASM session to produce exact
-visible record IDs. A programmatic `selectBins` append also resolves any
-pending gesture so the combined selection keeps the original rows. Cached
-membership for unchanged subplots is retained.
+rebuilds. Rectangle and lasso gestures report bin counts and query-ready
+filters immediately. A `pending` selection keeps its original window and
+bin sizes. Use `materializeSelectionSourceIndices()` for those rows and
+`materializeVisibleMembership()` for the currently visible bins. Programmatic
+`selectBins` requests resolve raw rows immediately and include earlier
+gestures when appending. Rows that arrive after a gesture stay unselected.
+The `render` metrics include `selectedBinCount` and `selectedSourceCount`
+for the visible bars, as on WebGL2.
 
 The renderer consumes the shared normalized histogram buffers. It uses one
 instanced draw when visible instances exist, and renders background, grid,

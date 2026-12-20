@@ -251,11 +251,16 @@ changes and avoid materializing source indices on every wheel event. Large
 rectangle/lasso selections can report `sourceIndicesStatus: 'pending'`; call
 `plot.commands.materializeSelectionSourceIndices()` for selection filters,
 export or detail panels. The result uses sorted, unique source indices even
-when several selected bins contain the same rows. Appending with
-`selectBins({ kind: 'append', ... })` resolves a pending gesture before
-combining its rows with the new bins or explicit indices. Listeners receive
-one change for the append. If a supplied bar lacks row membership, check
-`sourceIndicesAvailable` before using the result as a complete selection.
+when several selected bins contain the same rows. A deferred gesture keeps
+its original viewport and bin sizes. Zooming or changing bin sizes does not
+force a lookup. New rows streamed into the same bins stay unselected.
+
+For raw columns, `selectBins` returns the matching rows immediately, even
+after a wheel zoom. Appending bins or explicit indices resolves a pending
+gesture before combining the rows. Listeners receive one change with sample
+IDs from the union. For supplied bars without membership, the result stays
+`unavailable`. Counts can include unresolved rows and cannot establish a
+unique total until `sourceIndicesAvailable` is true.
 
 Use `materializeVisibleMembership()` after settled raw bin-size changes
 when the host needs source membership for visible bins.

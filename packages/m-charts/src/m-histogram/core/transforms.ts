@@ -986,6 +986,7 @@ function createSelectionResult(input: {
     (selectedBin) => selectedBin.bin.descriptor,
   );
   let sourceIndicesAvailable = true;
+  let pendingMembership = false;
   let selectedSourceCount = 0;
 
   for (const selectedBin of input.selectedBins) {
@@ -996,7 +997,8 @@ function createSelectionResult(input: {
     }
     selectedSourceCount += membership.count;
     if (!membership.sourceIndicesAvailable) {
-      sourceIndicesAvailable = false;
+      if (selectedBin.subplot.sourceIndicesState === 'pending') pendingMembership = true;
+      else sourceIndicesAvailable = false;
       continue;
     }
 
@@ -1019,11 +1021,12 @@ function createSelectionResult(input: {
       : Uint32Array.from(current, (value) => Number.isFinite(value) && value >= 0 ? Math.trunc(value) : 0));
   }
 
-  const normalizedSourceIndices = materializeSourceIndices && sourceIndicesAvailable
+  const resolved = materializeSourceIndices && sourceIndicesAvailable && !pendingMembership;
+  const normalizedSourceIndices = resolved
     ? collectSourceIndices(sourceIndices)
     : new Uint32Array(0);
   const sampleIds =
-    materializeSourceIndices && sourceIndicesAvailable && input.ids !== undefined
+    resolved && input.ids !== undefined
       ? sampleIdsForSourceIndices(
           normalizedSourceIndices,
           input.ids,
@@ -1046,17 +1049,10 @@ function createSelectionResult(input: {
     kind,
     sampleIds,
     selectedBinCount: input.selectedBins.length,
-    selectedSourceCount:
-      materializeSourceIndices && sourceIndicesAvailable
-        ? normalizedSourceIndices.length
-        : selectedSourceCount,
+    selectedSourceCount: resolved ? normalizedSourceIndices.length : selectedSourceCount,
     sourceIndices: normalizedSourceIndices,
-    sourceIndicesAvailable: materializeSourceIndices && sourceIndicesAvailable,
-    sourceIndicesStatus: !sourceIndicesAvailable
-      ? 'unavailable'
-      : materializeSourceIndices
-        ? 'available'
-        : 'pending',
+    sourceIndicesAvailable: resolved,
+    sourceIndicesStatus: !sourceIndicesAvailable ? 'unavailable' : resolved ? 'available' : 'pending',
     subplotId: selectedSubplotId,
     tool: input.tool,
     viewport: input.viewport,

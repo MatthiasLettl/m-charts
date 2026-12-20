@@ -492,9 +492,52 @@ assert.deepEqual(Array.from(union!.sourceIndices), [0, 1, 3]);
 assert.equal(selectionEvents.length, beforeAppend + 1);
 assert.equal(union?.sourceIndicesStatus, 'available');
 assert.equal(union?.selectedSourceCount, 3);
+assert.deepEqual(union?.sampleIds, ['row-0', 'row-1', 'row-3']);
 plot.commands.selectBins({ sourceIndices: [3] });
 plot.commands.selectRectangle({ ...rectangle, kind: 'append' });
 assert.deepEqual(Array.from(plot.commands.materializeSelectionSourceIndices()!.sourceIndices), [0, 1, 3]);
+plot.commands.clearSelection();
+
+// A deferred selection belongs to its original bins, even when the new
+// viewport contains none of those rows or just clips the same bin.
+const away = { subplotById: {
+  ...nextViewport.subplotById,
+  temperature: { x: { min: 6, max: 10 }, y: { min: 0, max: 3 } },
+} };
+const widerBins = [{ ...binSizes[0]!, binSize: 4 }];
+for (const change of [
+  () => plot.commands.setViewport(away, 'wheel'),
+  () => plot.commands.setViewport(previewViewport, 'drag', 'preview'),
+  () => plot.commands.setBinSizes({ binSizes: widerBins, materializeMembership: false }),
+  () => plot.update({ binSizes: widerBins }),
+  () => plot.update({ viewport: away }),
+  () => plot.update({ viewport: { subplotById: {
+    ...away.subplotById, temperature: { x: { min: 1.25, max: 8 }, y: { min: 0, max: 3 } },
+  } } }),
+]) {
+  plot.update({ viewport: nextViewport, binSizes });
+  assert.equal(plot.commands.selectRectangle(rectangle)?.selectedSourceCount, 2);
+  const events = selectionEvents.length;
+  change();
+  const after = plot.commands.getStateSnapshot().viewport;
+  const combined = plot.commands.selectBins({ kind: 'append', sourceIndices: [3] })!;
+  assert.deepEqual([...combined.sourceIndices], [0, 1, 3]);
+  assert.deepEqual(combined.sampleIds, ['row-0', 'row-1', 'row-3']);
+  assert.equal(combined.sourceIndicesStatus, 'available');
+  assert.equal(selectionEvents.length, events + 1);
+  assert.deepEqual(plot.commands.getStateSnapshot().viewport, after);
+  plot.commands.clearSelection();
+}
+plot.update({ viewport: nextViewport, binSizes });
+plot.commands.selectRectangle(rectangle);
+plot.commands.setViewport(away, 'wheel');
+assert.deepEqual([...plot.commands.materializeSelectionSourceIndices()!.sourceIndices], [0, 1]);
+assert.deepEqual(plot.commands.getStateSnapshot().viewport, away);
+plot.commands.clearSelection();
+plot.commands.setViewport(nextViewport, 'wheel');
+const queried = plot.commands.selectBins({ subplotId: 'temperature', binIndices: [0] })!;
+assert.deepEqual([...queried.sourceIndices], [0, 1]);
+assert.equal(queried.sourceIndicesStatus, 'available');
 plot.commands.clearSelection();
 
 const appendSelection = plot.commands.selectBins({
@@ -743,6 +786,22 @@ assert.deepEqual(
 const incomplete = barCommandPlot.commands.selectBins({ kind: 'append', sourceIndices: [99] });
 assert.equal(incomplete?.sourceIndicesAvailable, false);
 assert.equal(incomplete?.sourceIndicesStatus, 'unavailable');
+// A bar can have a count but no row IDs. Appending explicit rows must
+// preserve that known count and still flag the incomplete membership.
+const barRect = barCommandPlot.commands.getRenderSnapshot().layout.plotRects[0]!;
+const barSelection = barCommandPlot.commands.selectRectangle({
+  subplotId: 'temperature',
+  bounds: {
+    minX: barRect.xCssPx, maxX: barRect.xCssPx + barRect.widthCssPx,
+    minY: barRect.yCssPx, maxY: barRect.yCssPx + barRect.heightCssPx,
+  },
+});
+assert.equal(barSelection?.selectedSourceCount, 5);
+const partialBar = barCommandPlot.commands.selectBins({ kind: 'append', sourceIndices: [99] });
+assert.equal(partialBar?.sourceIndicesStatus, 'unavailable');
+assert.equal(partialBar?.selectedSourceCount, 6);
+assert.equal(barCommandPlot.commands.materializeSelectionSourceIndices()?.selectedSourceCount, 6);
+
 const explicitSourceSelection = barCommandPlot.commands.selectBins({
   binIndices: [1],
   sourceIndices: [99],

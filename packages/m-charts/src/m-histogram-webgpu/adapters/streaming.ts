@@ -163,7 +163,6 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
   }
 
   let currentViewport = plot.commands.getStateSnapshot().viewport;
-  let selectedSourceIndices = plotOptions.selectedSourceIndices;
   const originalUpdate = plot.update.bind(plot);
   const viewportTracking = createStreamingViewportController({
     bounds: plot.commands.getDataViewport(),
@@ -192,9 +191,6 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
     viewportTracking.updateBounds(plot.commands.getDataViewport());
     return result;
   };
-  const stopSelectionTracking = plot.on('selectionchange', (event) => {
-    selectedSourceIndices = event.sourceIndices;
-  });
   let disposed = false;
 
   const renderPendingPrefix = (): void => {
@@ -203,9 +199,6 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
     originalUpdate({
       columns: nextColumns,
       viewport: currentViewport,
-      ...(selectedSourceIndices === undefined
-        ? {}
-        : { selectedSourceIndices }),
     });
     viewportTracking.updateBounds(plot.commands.getDataViewport());
     plot.commands.render();
@@ -286,7 +279,6 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
       stopFollowingUserViewport();
       stopZoomStart();
       viewportTracking.dispose();
-      stopSelectionTracking();
       streaming.abort();
       originalDispose();
     },
@@ -306,9 +298,6 @@ export async function mountHistogramStream<T extends HistogramPlotInstance & { r
         if (pauseViewportFollowingOnInteraction &&
           !equalHistogramBounds(updateOptions.viewport, currentViewport)) viewportTracking.pause();
         currentViewport = updateOptions.viewport;
-      }
-      if (updateOptions.selectedSourceIndices !== undefined) {
-        selectedSourceIndices = updateOptions.selectedSourceIndices;
       }
       originalUpdate(updateOptions);
       currentViewport = plot.commands.getStateSnapshot().viewport;
