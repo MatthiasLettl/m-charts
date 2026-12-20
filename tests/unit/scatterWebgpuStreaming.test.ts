@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 
 import {
   createFastScatterJsonRecordBatchSource,
+  createFastScatterWebgpuStreamingPlot,
   createFastScatterWebgpuStreamSourceFromRecordBatches,
   encodeFastScatterSchemaRows,
   loadFastScatterRecordBatchSource,
@@ -96,6 +97,47 @@ assert.equal((await cancelledIterator.next()).done, false);
 await cancelledIterator.return(undefined);
 assert.equal(streamCancelled, true);
 
+// Neither the JSON parser nor the live encoder can finish a stalled next()
+// unless cancellation reaches the underlying reader.
+for (const mode of ['live', 'load', 'iterator'] as const) {
+  let cancelled = 0;
+  let stalled!: () => void;
+  const waiting = new Promise<void>((resolve) => { stalled = resolve; });
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"records":['));
+    },
+    pull() { stalled(); },
+    cancel() {
+      cancelled++;
+      throw new Error('Reader cleanup must not mask cancellation');
+    },
+  }, { highWaterMark: 0 });
+  const controller = new AbortController();
+  const source = createFastScatterJsonRecordBatchSource(body, { schema, count: 1 });
+  assert.equal(body.locked, false);
+  const iterator = source.batches[Symbol.asyncIterator]();
+  const pending = mode === 'live'
+    ? createFastScatterWebgpuStreamingPlot({} as HTMLElement, {
+        dataSource: createFastScatterWebgpuStreamSourceFromRecordBatches(source),
+        signal: controller.signal, mode: 'select', axisMode: 'xy',
+      })
+    : mode === 'load'
+      ? loadFastScatterRecordBatchSource(source, { signal: controller.signal })
+      : iterator.next();
+  await waiting;
+  assert.equal(body.locked, true);
+  const reason = new Error('stop waiting');
+  const outcome = mode === 'iterator'
+    ? pending.then((result) => assert.ok('done' in result && result.done))
+    : assert.rejects(pending, (error) => error === reason);
+  if (mode === 'iterator') await iterator.return!();
+  else controller.abort(reason);
+  await outcome;
+  assert.equal(cancelled, 1, mode);
+  assert.equal(body.locked, false, mode);
+}
+
 const liveSource = createFastScatterWebgpuStreamSourceFromRecordBatches({
   batches: (async function* () {
     yield records.slice(0, 1);
@@ -105,6 +147,15 @@ const liveSource = createFastScatterWebgpuStreamSourceFromRecordBatches({
   idAt: (index) => `live-${index}`,
   schema,
 });
+// Untyped JavaScript consumers can also supply sync iterables to for-await.
+const syncSource = { ...source, batches: [records] as unknown as typeof source.batches };
+const syncLoaded = await loadFastScatterRecordBatchSource(syncSource, { signal: new AbortController().signal });
+assert.deepEqual([...syncLoaded.columns.x], [1, 2, 3]);
+const syncLive = createFastScatterWebgpuStreamSourceFromRecordBatches(syncSource);
+const syncValues = [];
+for await (const batch of syncLive.batches) syncValues.push(...batch.columns.x);
+assert.deepEqual(syncValues, [1, 2, 3]);
+
 assert.equal(liveSource.expectedCount, records.length);
 const liveBatches = [];
 for await (const batch of liveSource.batches) liveBatches.push(batch.columns);

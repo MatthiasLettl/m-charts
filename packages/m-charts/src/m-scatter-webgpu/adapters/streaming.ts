@@ -1,4 +1,4 @@
-import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
+import { closeIterator, iterateWithAbort, nextWithAbort } from '../../plot-engine/core/streamSource.js';
 import { allocateStyleColumns, decodeStyleWords } from '../core/decodeStyles.js';
 import { createScatterSchemaBatchEncoder } from '../../m-scatter/core/axisSchema.js';
 import { encodedScatterRange, observedScatterRange } from '../../m-scatter/core/transforms.js';
@@ -158,7 +158,7 @@ export function createFastScatterWebgpuStreamSourceFromRecordBatches(
   }
   const empty = encodeFastScatterSchemaRows([], source.schema);
   return {
-    batches: encodeLiveRecordBatches(source),
+    batches: interruptibleBatches((signal) => encodeLiveRecordBatches(source, signal)),
     ...(source.count === undefined || source.count === 0
       ? {}
       : { expectedCount: source.count }),
@@ -475,12 +475,33 @@ export async function mountScatterStream<T extends FastScatterPlotInstance & { r
 
 export const createScatterWebgpuStreamingPlot = createFastScatterWebgpuStreamingPlot;
 
+// Async generators queue return() behind an outstanding next(). Interrupt the
+// read first so both the live encoder and JSON decoder can run their cleanup.
+function interruptibleBatches<T>(create: (signal: AbortSignal) => AsyncGenerator<T>): AsyncGenerator<T> {
+  const controller = new AbortController();
+  const batches = create(controller.signal);
+  const finish = batches.return.bind(batches);
+  batches.return = (value) => {
+    controller.abort();
+    return finish(value);
+  };
+  return batches;
+}
+
+function recordBatches({ batches }: FastScatterRecordBatchSource, signal?: AbortSignal) {
+  // Keep the original for-await behavior for JavaScript hosts passing arrays.
+  return signal && typeof batches[Symbol.asyncIterator] === 'function'
+    ? iterateWithAbort(batches, signal)
+    : batches;
+}
+
 async function* encodeLiveRecordBatches(
   source: FastScatterRecordBatchSource,
+  signal: AbortSignal,
 ): AsyncGenerator<FastScatterWebgpuStreamBatch> {
   const encode = createScatterSchemaBatchEncoder(source.schema);
   let loadedCount = 0;
-  for await (const records of source.batches) {
+  for await (const records of recordBatches(source, signal)) {
     if (records.length === 0) continue;
     if (source.count !== undefined && loadedCount + records.length > source.count) {
       throw new Error(
@@ -533,7 +554,7 @@ export async function loadFastScatterRecordBatchSource(
   let output: MutableColumns | null = null;
   let loadedCount = 0;
 
-  for await (const records of source.batches) {
+  for await (const records of recordBatches(source, options.signal)) {
     throwIfAborted(options.signal);
     if (records.length === 0) continue;
     if (loadedCount + records.length > count) {
@@ -581,12 +602,22 @@ export function createFastScatterJsonRecordBatchSource(
   };
 }
 
-export async function* streamFastScatterJsonRecordBatches(
+export function streamFastScatterJsonRecordBatches(
   stream: ReadableStream<Uint8Array>,
   requestedBatchSize = 16_384,
 ): AsyncGenerator<readonly Readonly<Record<string, unknown>>[]> {
+  return interruptibleBatches((signal) => readJsonRecordBatches(stream, requestedBatchSize, signal));
+}
+
+async function* readJsonRecordBatches(
+  stream: ReadableStream<Uint8Array>,
+  requestedBatchSize: number,
+  signal: AbortSignal,
+): AsyncGenerator<readonly Readonly<Record<string, unknown>>[]> {
   const batchSize = Math.max(1, Math.floor(requestedBatchSize));
   const reader = stream.getReader();
+  const cancel = () => { void reader.cancel(signal.reason).catch(() => undefined); };
+  signal.addEventListener('abort', cancel, { once: true });
   const decoder = new TextDecoder();
   let buffer = '';
   let recordsStarted = false;
@@ -601,6 +632,7 @@ export async function* streamFastScatterJsonRecordBatches(
   try {
     while (!finishedRecords) {
       const result = await reader.read();
+      if (signal.aborted) return;
       buffer += decoder.decode(result.value, { stream: !result.done });
       if (!recordsStarted) {
         const recordsArrayStart = findTopLevelRecordsArrayStart(buffer);
@@ -670,12 +702,11 @@ export async function* streamFastScatterJsonRecordBatches(
     }
     if (batch.length > 0) yield batch;
   } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      // The source may already be closed or errored.
-    }
+    signal.removeEventListener('abort', cancel);
+    // Transport cleanup may reject or stall. Release our lock immediately.
+    const cleanup = signal.aborted ? undefined : reader.cancel().catch(() => undefined);
     reader.releaseLock();
+    await cleanup;
   }
 }
 

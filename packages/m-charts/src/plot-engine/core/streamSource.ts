@@ -27,9 +27,18 @@ export function closeIterator(iterator: AsyncIterator<unknown>): void {
 export async function* iterateWithAbort<T>(source: AsyncIterable<T>, signal?: AbortSignal) {
   const iterator = source[Symbol.asyncIterator]();
   let finished = false;
+  // Forward cancellation through nested adapters before the outer promise
+  // settles, including while this generator is suspended at a yield.
+  const close = () => {
+    if (finished) return;
+    finished = true;
+    closeIterator(iterator);
+  };
+  signal?.addEventListener('abort', close, { once: true });
   try {
     for (;;) {
       const result = await nextWithAbort(iterator, signal);
+      signal?.throwIfAborted();
       if (result.done) {
         finished = true;
         return;
@@ -37,6 +46,7 @@ export async function* iterateWithAbort<T>(source: AsyncIterable<T>, signal?: Ab
       yield result.value;
     }
   } finally {
-    if (!finished) closeIterator(iterator);
+    signal?.removeEventListener('abort', close);
+    close();
   }
 }
