@@ -48,6 +48,7 @@ import {
   type HistogramViewportChangeReason,
   type HistogramRendererOptions,
 } from '../core/index.js';
+import { buildHistogramAggregation, createBinSizeLookup, getRequestedBinSize } from '../core/aggregation.js';
 import { collectSourceIndices, sortUniqueSourceIndices } from '../core/sourceIndices.js';
 import type { HistogramPlotCommands } from './histogramCommands.js';
 import type {
@@ -62,7 +63,7 @@ import type {
   HistogramPlotOptions,
   HistogramRendererLike,
 } from './types.js';
-import type { HistogramCursorState, HistogramRenderState } from './histogramState.js';
+import { inheritedHistogramBinSize, type HistogramCursorState, type HistogramRenderState } from './histogramState.js';
 
 const DEFAULT_OVERLAY_CLASS = 'histogram-fast-engine-overlay';
 const DEFAULT_SELECTION_SAMPLE_SIZE = 5;
@@ -350,15 +351,21 @@ export function createHistogramEngine(
       if (disposed) {
         return null;
       }
-      return locateHistogramBinAtPixel({
+      const columns = state.options.columns;
+      const hit = locateHistogramBinAtPixel({
         aggregation: state.aggregation,
         canvasX: pointerCssX,
         canvasY: pointerCssY,
-        ids: state.options.columns?.ids,
+        ids: columns?.ids,
         layout: getCurrentLayout(),
         sampleSize: DEFAULT_SELECTION_SAMPLE_SIZE,
         viewport: state.viewport,
       });
+      if (!hit?.bin.membership?.sourceIndicesAvailable || !columns?.sourceIndex) return hit;
+      const count = Math.min(hit.bin.membership.count, DEFAULT_SELECTION_SAMPLE_SIZE);
+      if (hit.binRef.sampleIds?.length === count) return hit;
+      const indices = materializeHistogramBinSourceIndices(hit.subplot, hit.binIndex).subarray(0, count);
+      return { ...hit, binRef: { ...hit.binRef, sampleIds: materializeSampleIds(indices, columns) } };
     },
     getCanvas() {
       return canvas;
@@ -547,7 +554,8 @@ export function createHistogramEngine(
       }
       const binSize =
         request.binSize ??
-        state.binSizes.find((candidate) => candidate.subplotId === request.subplotId);
+        state.binSizes.find((candidate) => candidate.subplotId === request.subplotId) ??
+        inheritedHistogramBinSize(state, request.subplotId);
       emitter.emit('binsizeadjustrequest', {
         binSize,
         delta: request.delta,
@@ -671,7 +679,7 @@ export function createHistogramEngine(
       if (disposed) {
         return null;
       }
-      if (findChangedBinSizeSubplotIds(state.binSizes, request.binSizes).size === 0) {
+      if (!binSizesChanged(state.binSizes, request.binSizes)) {
         return state.aggregation;
       }
       prepareSelectionHighlights(state.viewport, request.binSizes);
@@ -870,12 +878,20 @@ export function createHistogramEngine(
       }
       // A replacement or growing stream can change which rows belong to a bin.
       // Resolve against the old rows unless the caller supplies the new selection.
-      if (state.pendingSelection && partialOptions.selectedSourceIndices === undefined && (
+      const dataChanged =
         (partialOptions.columns !== undefined && partialOptions.columns !== state.options.columns) ||
-        (partialOptions.spec !== undefined && partialOptions.spec !== state.options.spec)
-      )) materializeSelectionFromState();
+        (partialOptions.spec !== undefined && partialOptions.spec !== state.options.spec);
+      if (state.pendingSelection && partialOptions.selectedSourceIndices === undefined && dataChanged) {
+        materializeSelectionFromState();
+      }
+      const selectedSourceIndices = partialOptions.selectedSourceIndices === undefined
+        ? state.selectedSourceIndices
+        : normalizeSourceIndices(partialOptions.selectedSourceIndices);
+      const selectionChanged = partialOptions.selectedSourceIndices !== undefined &&
+        ((state.pendingSelection !== undefined && dataChanged) ||
+          !areSourceIndexArraysEqual(state.selectedSourceIndices, selectedSourceIndices));
       const committed = state.options.viewport ?? state.viewport;
-      if (state.pendingSelection && (partialOptions.viewport || partialOptions.binSizes)) {
+      if (state.pendingSelection && !selectionChanged && (partialOptions.viewport || partialOptions.binSizes)) {
         prepareSelectionHighlights(
           normalizeHistogramViewport(partialOptions.viewport, committed),
           partialOptions.binSizes ?? state.binSizes,
@@ -883,12 +899,11 @@ export function createHistogramEngine(
       }
       // An unrelated host update during a drag must not commit the preview.
       // The visible coordinates may differ from the window used for binning.
-      if (committed !== state.viewport && partialOptions.viewport === undefined) {
-        const next = reconcileState({ ...state, viewport: committed }, partialOptions);
-        state = { ...next, viewport: normalizeHistogramViewport(state.viewport, next.viewport) };
-      } else {
-        state = reconcileState(state, partialOptions);
-      }
+      const preview = committed !== state.viewport && partialOptions.viewport === undefined;
+      const next = reconcileState(preview ? { ...state, viewport: committed } : state, partialOptions, {
+        dataChanged, selectedSourceIndices, selectionChanged,
+      });
+      state = preview ? { ...next, viewport: normalizeHistogramViewport(state.viewport, next.viewport) } : next;
       if (partialOptions.hoverSourceIndex !== undefined) {
         activeHover = null;
         activeHoverBin = null;
@@ -1027,7 +1042,7 @@ export function createHistogramEngine(
       filters: selectionFilters,
       kind: input.kind,
       sampleIds: input.kind === 'append' && input.result.sourceIndicesAvailable && !pendingSelectionBins.length
-        ? materializeSampleIds(selectedSourceIndices, state.options.columns?.ids)
+        ? materializeSampleIds(selectedSourceIndices, state.options.columns)
         : input.result.sampleIds,
       selectedBinCount: mergedBinDescriptors.length,
       selectedSourceCount: resolveSelectionSourceCount(
@@ -1403,7 +1418,7 @@ export function createHistogramEngine(
       candidateBinCount: state.aggregation.metrics.binCount,
       kind: 'replace',
       sampleIds: sourceIndexResult.available
-        ? materializeSampleIds(sourceIndexResult.sourceIndices, state.options.columns?.ids)
+        ? materializeSampleIds(sourceIndexResult.sourceIndices, state.options.columns)
         : [],
       selectedBinCount: selectedBins.length,
       selectedSourceCount: sourceIndexResult.sourceIndices.length,
@@ -1484,9 +1499,26 @@ export function createHistogramEngine(
     return matches;
   }
 
-  function selectionWindowChanged(selection: PendingHistogramSelection): boolean {
-    return viewportChangeAffectsAggregation(selection.viewport, state.options.viewport ?? state.viewport) ||
-      findChangedBinSizeSubplotIds(selection.binSizes, state.binSizes).size > 0;
+  function selectionWindowChanged(
+    selection: PendingHistogramSelection,
+    viewport = state.options.viewport ?? state.viewport,
+    binSizes = state.binSizes,
+    visibleOnly = false,
+  ): boolean {
+    // The original fixed WebGL2 helper also inherits named widths across
+    // subplots. Use the same lookup rules when deciding if a brush moved.
+    const inherit = state.aggregationProvider.build === buildHistogramAggregation;
+    const resized = binSizesChanged(selection.binSizes, binSizes);
+    const before = resized && createBinSizeLookup(selection.binSizes, inherit);
+    const after = resized && createBinSizeLookup(binSizes, inherit);
+    return selection.bins.some((bin) => {
+      const next = viewport.subplotById[bin.subplotId]?.x;
+      if (visibleOnly && (!next || next.max < bin.min || next.min > bin.max)) return false;
+      const original = selection.viewport.subplotById[bin.subplotId]?.x;
+      return original?.min !== next?.min || original?.max !== next?.max ||
+        (before && after && getRequestedBinSize(before, bin.subplotId, bin.parameterKey) !==
+          getRequestedBinSize(after, bin.subplotId, bin.parameterKey));
+    });
   }
 
   function prepareSelectionHighlights(
@@ -1495,18 +1527,9 @@ export function createHistogramEngine(
   ): void {
     const pending = state.pendingSelection;
     if (!pending || pending.renderSourceIndices || !shouldUseViewportBoundAggregation(state)) return;
-    // A parameter-wide size can affect several subplots.
-    const rebinned = pending.binSizes !== binSizes &&
-      findChangedBinSizeSubplotIds(pending.binSizes, binSizes).size > 0;
     // A clipped bin can gain rows under the same key. A new bin width can
     // remove the key entirely. Keep offscreen gestures and previews lazy.
-    const needsRows = pending.bins.some((bin) => {
-      const next = viewport.subplotById[bin.subplotId]?.x;
-      if (!next || next.max < bin.min || next.min > bin.max) return false;
-      const original = pending.viewport.subplotById[bin.subplotId]?.x;
-      return rebinned || original?.min !== next.min || original.max !== next.max;
-    });
-    if (!needsRows) return;
+    if (!selectionWindowChanged(pending, viewport, binSizes, true)) return;
     const renderSourceIndices = resolvePendingRows(pending);
     if (renderSourceIndices) {
       // Controlled callers may echo the pending event. Keep the public
@@ -1540,7 +1563,7 @@ export function createHistogramEngine(
     if (!sourceIndices) return previousSelection;
     const selection: HistogramSelectionEvent = {
       ...previousSelection,
-      sampleIds: materializeSampleIds(sourceIndices, state.options.columns?.ids),
+      sampleIds: materializeSampleIds(sourceIndices, state.options.columns),
       selectedSourceCount: sourceIndices.length,
       sourceIndices,
       sourceIndicesAvailable: true,
@@ -1626,30 +1649,19 @@ function createInitialState(
 function reconcileState(
   previous: HistogramEngineState,
   partialOptions: Partial<HistogramPlotOptions>,
+  changes: {
+    readonly dataChanged: boolean;
+    readonly selectedSourceIndices: Uint32Array;
+    readonly selectionChanged: boolean;
+  },
 ): HistogramEngineState {
-  const options = {
-    ...previous.options,
-    ...partialOptions,
-  };
+  const options = { ...previous.options, ...partialOptions };
   const binSizes = partialOptions.binSizes ?? previous.binSizes;
-  const selectedSourceIndices =
-    partialOptions.selectedSourceIndices === undefined
-      ? previous.selectedSourceIndices
-      : normalizeSourceIndices(partialOptions.selectedSourceIndices);
-  const columnsChanged =
-    partialOptions.columns !== undefined &&
-    partialOptions.columns !== previous.options.columns;
-  const specChanged =
-    partialOptions.spec !== undefined &&
-    partialOptions.spec !== previous.options.spec;
-  const selectedSourceIndicesChanged =
-    partialOptions.selectedSourceIndices !== undefined &&
-    (!areSourceIndexArraysEqual(previous.selectedSourceIndices, selectedSourceIndices) ||
-      (previous.pendingSelection !== undefined && (columnsChanged || specChanged)));
-  const preparedAggregationState =
-    columnsChanged || specChanged
-      ? createPreparedAggregationState(options, previous.aggregationProvider)
-      : previous.preparedAggregationState;
+  const resized = binSizesChanged(previous.binSizes, binSizes);
+  const { dataChanged, selectedSourceIndices, selectionChanged } = changes;
+  const preparedAggregationState = dataChanged
+    ? createPreparedAggregationState(options, previous.aggregationProvider)
+    : previous.preparedAggregationState;
   const provisionalViewport =
     partialOptions.viewport === undefined
       ? previous.viewport
@@ -1667,23 +1679,22 @@ function reconcileState(
     aggregation: aggregationOverride ?? previous.aggregation,
     binSizes,
     deferMembership: previous.deferMembership,
-    lastSelection: selectedSourceIndicesChanged ? null : previous.lastSelection,
-    pendingSelection: selectedSourceIndicesChanged ? undefined : previous.pendingSelection,
+    lastSelection: selectionChanged ? null : previous.lastSelection,
+    pendingSelection: selectionChanged ? undefined : previous.pendingSelection,
     options,
     preparedAggregationState,
-    selectionFilters: selectedSourceIndicesChanged ? [] : previous.selectionFilters,
+    selectionFilters: selectionChanged ? [] : previous.selectionFilters,
     selectedSourceIndices,
     viewport: provisionalViewport,
   };
   const needsAggregationRebuild =
     aggregationOverride === undefined &&
-    (columnsChanged ||
-      specChanged ||
+    (dataChanged ||
+      resized ||
       partialOptions.selectedSourceIndices !== undefined ||
       partialOptions.hoverSourceIndex !== undefined ||
       (partialOptions.viewport !== undefined &&
-        viewportChangeAffectsAggregation(previous.options.viewport ?? previous.viewport, provisionalViewport)) ||
-      findChangedBinSizeSubplotIds(previous.binSizes, binSizes).size > 0);
+        viewportChangeAffectsAggregation(previous.options.viewport ?? previous.viewport, provisionalViewport)));
   if (needsAggregationRebuild) {
     nextState = rebuildStateAggregation(nextState, {
       includeMembership: !nextState.deferMembership,
@@ -1692,13 +1703,9 @@ function reconcileState(
   }
   const fallbackViewport = createDefaultHistogramViewport(nextState.aggregation);
   const viewport = normalizeHistogramViewport(
-    partialOptions.viewport ??
-      deriveViewportAfterUpdate({
-        fallbackViewport,
-        nextBinSizes: binSizes,
-        partialOptions,
-        previous,
-      }),
+    partialOptions.viewport ?? (resized
+      ? resetViewportYForChangedBinSizes(previous, nextState.aggregation, fallbackViewport)
+      : previous.viewport),
     fallbackViewport,
   );
   nextState = {
@@ -1735,87 +1742,39 @@ function reconcileState(
   };
 }
 
-function deriveViewportAfterUpdate(input: {
-  readonly fallbackViewport: HistogramViewport;
-  readonly nextBinSizes: readonly HistogramBinSizeState[];
-  readonly partialOptions: Partial<HistogramPlotOptions>;
-  readonly previous: HistogramEngineState;
-}): HistogramViewport {
-  if (input.partialOptions.binSizes === undefined) {
-    return input.previous.viewport;
-  }
-  return resetViewportYForChangedBinSizes(
-    input.previous.viewport,
-    input.fallbackViewport,
-    input.previous.binSizes,
-    input.nextBinSizes,
-  );
-}
-
 function resetViewportYForChangedBinSizes(
-  previousViewport: HistogramViewport,
-  fallbackViewport: HistogramViewport,
-  previousBinSizes: readonly HistogramBinSizeState[],
-  nextBinSizes: readonly HistogramBinSizeState[],
+  previous: HistogramEngineState,
+  aggregation: HistogramAggregationSet,
+  fallback: HistogramViewport,
 ): HistogramViewport {
-  const changedSubplotIds = findChangedBinSizeSubplotIds(previousBinSizes, nextBinSizes);
-  if (changedSubplotIds.size === 0) {
-    return previousViewport;
+  // A parameter default may apply to several subplots, except where a named
+  // width overrides it. Compare each actual resolution from the provider.
+  const widths = new Map(previous.aggregation.subplots.map((subplot) =>
+    [subplot.subplotId, subplot.continuousBinResolution?.requestedBinSize]));
+  const subplotById = { ...fallback.subplotById };
+  for (const subplot of aggregation.subplots) {
+    const id = subplot.subplotId;
+    const prior = previous.viewport.subplotById[id];
+    const fitted = fallback.subplotById[id];
+    if (!prior || !fitted) continue;
+    subplotById[id] = widths.get(id) === subplot.continuousBinResolution?.requestedBinSize
+      ? prior
+      : { x: prior.x, y: fitted.y };
   }
-  return {
-    subplotById: Object.fromEntries(
-      Object.entries(fallbackViewport.subplotById).map(([subplotId, fallbackSubplot]) => {
-        const previousSubplot = previousViewport.subplotById[subplotId];
-        if (previousSubplot === undefined) {
-          return [subplotId, fallbackSubplot];
-        }
-        if (!changedSubplotIds.has(subplotId)) {
-          return [subplotId, previousSubplot];
-        }
-        return [
-          subplotId,
-          {
-            x: previousSubplot.x,
-            y: fallbackSubplot.y,
-          },
-        ];
-      }),
-    ),
-  };
+  return { subplotById };
 }
 
-function findChangedBinSizeSubplotIds(
-  previousBinSizes: readonly HistogramBinSizeState[],
-  nextBinSizes: readonly HistogramBinSizeState[],
-): ReadonlySet<string> {
-  const previousLookup = new Map(
-    previousBinSizes.map((binSize) => [createBinSizeStateKey(binSize), binSize.binSize]),
-  );
-  const nextLookup = new Map(
-    nextBinSizes.map((binSize) => [createBinSizeStateKey(binSize), binSize.binSize]),
-  );
-  const subplotIds = new Set<string>();
-  for (const [key, previousValue] of previousLookup) {
-    const nextValue = nextLookup.get(key);
-    if (nextValue === undefined || nextValue !== previousValue) {
-      subplotIds.add(readSubplotIdFromBinSizeKey(key));
-    }
-  }
-  for (const [key, nextValue] of nextLookup) {
-    const previousValue = previousLookup.get(key);
-    if (previousValue === undefined || previousValue !== nextValue) {
-      subplotIds.add(readSubplotIdFromBinSizeKey(key));
-    }
-  }
-  return subplotIds;
-}
-
-function createBinSizeStateKey(binSize: HistogramBinSizeState): string {
-  return `${binSize.subplotId}\u0000${binSize.parameterKey}\u0000${binSize.mode}`;
-}
-
-function readSubplotIdFromBinSizeKey(key: string): string {
-  return key.split('\u0000', 1)[0] ?? '';
+function binSizesChanged(
+  previous: readonly HistogramBinSizeState[],
+  next: readonly HistogramBinSizeState[],
+): boolean {
+  // Order matters for inherited widths and repeated settings.
+  if (previous === next) return false;
+  return previous.length !== next.length || previous.some((a, index) => {
+    const b = next[index]!;
+    return a.binSize !== b.binSize || a.mode !== b.mode ||
+      a.parameterKey !== b.parameterKey || a.subplotId !== b.subplotId;
+  });
 }
 
 function buildAggregationFromOptions(
@@ -1926,12 +1885,7 @@ function updateStateForBinSizes(
     viewport: provisionalState.viewport,
   });
   const fallbackViewport = createDefaultHistogramViewport(aggregatedState.aggregation);
-  const viewport = resetViewportYForChangedBinSizes(
-    state.viewport,
-    fallbackViewport,
-    state.binSizes,
-    binSizes,
-  );
+  const viewport = resetViewportYForChangedBinSizes(state, aggregatedState.aggregation, fallbackViewport);
   const normalizedViewport = normalizeHistogramViewport(viewport, fallbackViewport);
   if (!viewportChangeAffectsAggregation(provisionalState.viewport, normalizedViewport)) {
     return {
@@ -2123,20 +2077,45 @@ function areHistogramViewportsExactlyEqual(
   });
 }
 
+// Keep at most five row hints per sparse column. A host may refill the
+// typed array, so validate the hint against its current contents on every hit.
+const sampleRows = new WeakMap<Uint32Array, number[]>();
+
+function findSampleRow(sourceIndex: Uint32Array, source: number, slot: number): number {
+  const offset = source - sourceIndex[0]!;
+  if (sourceIndex[offset] === source) return offset;
+  const rows = sampleRows.get(sourceIndex) ?? [];
+  const previous = rows[slot];
+  if (previous !== undefined && sourceIndex[previous] === source) return previous;
+  const row = sourceIndex.indexOf(source);
+  if (row < 0) return row;
+  rows[slot] = row;
+  sampleRows.set(sourceIndex, rows);
+  return row;
+}
+
 function materializeSampleIds(
   sourceIndices: Uint32Array,
-  ids: readonly string[] | undefined,
+  columns: HistogramPlotOptions['columns'],
 ): readonly string[] {
-  if (ids === undefined || sourceIndices.length === 0) {
+  if (!columns?.ids || sourceIndices.length === 0) {
     return [];
   }
+  const { ids, sourceIndex } = columns;
   const sampleIds: string[] = [];
   for (
     let index = 0;
     index < sourceIndices.length && sampleIds.length < DEFAULT_SELECTION_SAMPLE_SIZE;
     index += 1
   ) {
-    const id = ids[sourceIndices[index] ?? -1];
+    const source = sourceIndices[index]!;
+    let id = ids[source];
+    // Keep source-ordered IDs first. Only reverse-lookup the sample, never
+    // every missing index in a large programmatic selection.
+    if (id === undefined && sourceIndex && sourceIndex[source] !== source && index < DEFAULT_SELECTION_SAMPLE_SIZE) {
+      const row = findSampleRow(sourceIndex, source, index);
+      if (row >= 0) id = ids[row];
+    }
     if (id !== undefined) {
       sampleIds.push(id);
     }

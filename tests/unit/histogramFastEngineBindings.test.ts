@@ -451,6 +451,22 @@ coordinatePlot.input.dispatchEvent(
 assert.deepEqual(coordinateEvents, ['temperature:-1:wheel']);
 coordinatePlot.plot.dispose();
 
+// A parameter-wide default still hands the host the concrete wheel target.
+const inherited = createBoundPlot(spec, { binSizes: [{ ...binSizes[0]!, subplotId: '' }] });
+const adjustments: unknown[] = [];
+inherited.plot.on('binsizeadjustrequest', ({ binSize, source, subplotId }) => {
+  adjustments.push([source, subplotId, binSize?.subplotId, binSize?.binSize]);
+});
+const inheritedPoint = pointInTemperatureBin(inherited.plot);
+inherited.input.dispatchEvent(event('wheel', { ...inheritedPoint, deltaY: -100 }));
+inherited.plot.commands.requestBinSizeAdjust({ delta: -1, subplotId: 'temperature' });
+assert.deepEqual(adjustments, [
+  ['wheel', 'temperature', 'temperature', 2],
+  ['command', 'temperature', 'temperature', 2],
+]);
+assert.equal(inherited.plot.commands.getStateSnapshot().binSizes[0]?.subplotId, '');
+inherited.plot.dispose();
+
 const tinyPlot = createBoundPlot();
 tinyPlot.host.setRect(0, 0, 40, 30);
 tinyPlot.plot.commands.resize();
@@ -881,10 +897,11 @@ colorBrushPlot.plot.on('brushcommit', (brush) => {
   if (brush.defaultAction === 'none') {
     colorBrushBinCounts.push(brush.range?.bins?.length ?? 0);
     const rect = brush.cssGeometry?.shape === 'rectangle' ? brush.cssGeometry.rect : null;
+    assert.ok(rect);
     colorBrushProjectionChecks.push(
       brush.range?.y?.min === colorBrushViewportBefore.subplotById.temperature?.y.min &&
         brush.range.y.max === colorBrushViewportBefore.subplotById.temperature?.y.max &&
-        rect?.yCssPx === colorBrushRect?.yCssPx &&
+        rect.yCssPx === colorBrushRect?.yCssPx &&
         rect.heightCssPx === colorBrushRect?.heightCssPx,
     );
   }

@@ -10,6 +10,20 @@ import type {
 } from '../core/index.js';
 import type { HistogramOverlayDescriptor } from './histogramOverlays.js';
 
+// Target one subplot when a host supplied only a parameter-wide width.
+export function inheritedHistogramBinSize(
+  state: Pick<HistogramStateSnapshot, 'aggregation' | 'binSizes'>,
+  subplotId: string | undefined,
+): HistogramBinSizeState | undefined {
+  if (subplotId === undefined) return undefined;
+  const subplot = state.aggregation.subplots.find((item) => item.subplotId === subplotId);
+  const binSize = subplot?.continuousBinResolution?.requestedBinSize;
+  if (!subplot || binSize == null) return undefined;
+  const setting = state.binSizes.find((item) =>
+    item.mode === 'continuous' && item.subplotId === '' && item.parameterKey === subplot.parameterKey);
+  return setting && { ...setting, binSize, subplotId };
+}
+
 export type HistogramRenderState = 'error' | 'idle' | 'ready' | 'rendering';
 export type HistogramInteractionMode =
   | 'hover'

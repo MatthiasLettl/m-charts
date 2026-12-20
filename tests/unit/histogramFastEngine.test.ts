@@ -851,6 +851,100 @@ assert.equal(
 );
 countingPlot.dispose();
 
+// External numeric indices need not be positions in the local ID column.
+const sparseHost = new FakeElement(document);
+sparseHost.setRect(420, 260);
+const externalIndices = Uint32Array.of(13, 10, 12, 11);
+const sparse = createHistogramPlot(sparseHost as unknown as HTMLElement, {
+  ...createOptions(rendererFactory),
+  columns: { ...columns, sourceIndex: externalIndices },
+  binSizes: [{ ...binSizes[0]!, binSize: 10 }],
+});
+const sparsePoint = pointInTemperatureBin(sparse);
+const sparseSelection = sparse.commands.selectBins({ subplotId: 'temperature', binIndices: [0] })!;
+assert.deepEqual([...sparseSelection.sourceIndices], [10, 11, 12, 13]);
+assert.deepEqual(sparseSelection.sampleIds, ['row-1', 'row-3', 'row-2', 'row-0']);
+assert.deepEqual(
+  sparse.commands.getBinAtPoint(sparsePoint.x, sparsePoint.y)?.binRef.sampleIds,
+  columns.ids,
+);
+sparse.commands.selectRectangle({
+  bounds: { minX: sparsePoint.x - 1, maxX: sparsePoint.x + 1, minY: sparsePoint.y - 1, maxY: sparsePoint.y + 1 },
+  subplotId: 'temperature',
+});
+assert.deepEqual(sparse.commands.materializeSelectionSourceIndices()?.sampleIds, sparseSelection.sampleIds);
+sparse.commands.selectBins({ sourceIndices: [10] });
+assert.deepEqual(sparse.commands.selectBins({ kind: 'append', sourceIndices: [13] })?.sampleIds, ['row-1', 'row-0']);
+externalIndices.set([11, 12, 13, 10]);
+sparse.update({ columns: { ...columns, sourceIndex: externalIndices } });
+assert.deepEqual(sparse.commands.selectBins({ sourceIndices: [10, 13] })?.sampleIds, ['row-3', 'row-2']);
+sparse.dispose();
+
+// Subplots can inherit the same width or override it independently. Changing
+// the default should refit only the affected Y axes and leave X zoom intact.
+for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {
+  const target = new FakeElement(document);
+  target.setRect(640, 600);
+  const sizes = (width: number, override = 2) => [
+    { ...binSizes[0]!, subplotId: '', binSize: width },
+    { ...binSizes[0]!, subplotId: 'fixed', binSize: override },
+  ];
+  const provider = new HistogramWebgpuAggregationProvider(aggregationBackend);
+  const instance = createHistogramEngine(target as unknown as HTMLElement, {
+    binSizes: sizes(2),
+    columns: { ids: columns.ids, valuesByParameter: { temperature: Float64Array.of(1, 3, 5, 7) } },
+    spec: {
+      mode: 'histogram', parameters: [spec.parameters[0]],
+      subplots: [spec.subplots[0], { ...spec.subplots[0], id: 'fixed' }],
+    },
+  }, {
+    aggregationProvider: provider,
+    canvasClassName: 'chart', canvasLabel: 'Histogram', canvasRenderer: 'test',
+    hostClassName: 'test', setupErrorMessage: 'Histogram setup failed.',
+    createRenderer: (options) => new MockRenderer(options as HistogramWebglRendererOptions),
+    deferMembership: true,
+  });
+  const c = instance.commands;
+  const x = { min: 0.5, max: 8 };
+  const viewport = { subplotById: {
+    temperature: { x, y: { min: 0, max: 1.1 } },
+    fixed: { x, y: { min: 1, max: 9 } },
+  } };
+  for (const apply of [
+    (width: number) => instance.update({ binSizes: sizes(width) }),
+    (width: number) => c.setBinSizes({ binSizes: sizes(width), materializeMembership: false }),
+  ]) {
+    instance.update({ binSizes: sizes(2), viewport });
+    apply(10);
+    const snapshot = c.getStateSnapshot();
+    assert.equal(snapshot.aggregation.subplots[0]!.bins[0]!.totalCount, 4);
+    assert.deepEqual(snapshot.viewport.subplotById.temperature, { x, y: { min: 0, max: 4.4 } });
+    assert.deepEqual(snapshot.viewport.subplotById.fixed, viewport.subplotById.fixed);
+    apply(2);
+    assert.deepEqual(c.getStateSnapshot().viewport, viewport);
+  }
+  // Neither changing a different subplot nor replacing the selection needs
+  // a membership build for the old gesture.
+  const builds = () => provider.getDiagnostics().buildCount;
+  const startBrush = () => {
+    const { x, y } = pointInTemperatureBin(instance);
+    const bounds = { minX: x - 1, maxX: x + 1, minY: y - 1, maxY: y + 1 };
+    assert.equal(c.selectRectangle({ bounds, subplotId: 'temperature' })?.sourceIndicesStatus, 'pending');
+    return builds();
+  };
+  const first = startBrush();
+  c.setBinSizes({ binSizes: sizes(2, 4), materializeMembership: false });
+  assert.equal(builds(), first + 1);
+  assert.deepEqual([...c.materializeSelectionSourceIndices()!.sourceIndices], [0]);
+  const second = startBrush();
+  instance.update({ binSizes: sizes(10), selectedSourceIndices: [3] });
+  assert.equal(builds(), second + 1);
+  assert.deepEqual([...c.getStateSnapshot().selectedSourceIndices], [3]);
+  assert.equal(c.materializeSelectionSourceIndices(), null);
+  assert.equal(provider.getDiagnostics().backend, aggregationBackend);
+  instance.dispose();
+}
+
 // Full-data fitting must work while the displayed bins are restricted by zoom,
 // for both aggregation implementations used by streamed WebGPU histograms.
 for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {

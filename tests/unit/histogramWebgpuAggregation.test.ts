@@ -126,6 +126,19 @@ assert.deepEqual(
 assert.equal(provider.getDiagnostics().lastReusedSubplotCount, 0);
 assert.ok(provider.getDiagnostics().lastVisitedRowCount > 0);
 
+// Requests on either side of the bin limit can share the exact same bins.
+const zoomedWidth = (binSize: number) => provider.build(columns, {
+  ...zoomedRequest,
+  binSizes: [{ binSize, mode: 'continuous', parameterKey: 'value', subplotId: '' }],
+}).subplots[0]!;
+const clamped = zoomedWidth(0.005);
+const atLimit = zoomedWidth(10 / 512);
+assert.equal(atLimit.bins, clamped.bins);
+assert.equal(provider.getDiagnostics().lastVisitedRowCount, 0);
+assert.equal(clamped.continuousBinResolution?.status, 'clamped');
+assert.equal(atLimit.continuousBinResolution?.requestedBinSize, 10 / 512);
+assert.equal(atLimit.continuousBinResolution?.status, 'warned');
+
 const multiSubplotProvider = new HistogramWebgpuAggregationProvider('rust-wasm');
 const multiSubplotSpec: HistogramPlotSpec = {
   ...spec,
@@ -255,7 +268,10 @@ assert.match(
 );
 assert.equal(
   customSourceIndexAggregation.subplots[0]?.bins.reduce(
-    (sum, bin) => sum + bin.selectedCount,
+    (sum, bin) => {
+      assert.ok(bin.selectedCount !== undefined);
+      return sum + bin.selectedCount;
+    },
     0,
   ),
   1,

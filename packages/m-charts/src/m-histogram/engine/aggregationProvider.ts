@@ -396,7 +396,11 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
         cached.planKey === planKey &&
         (!includeMembership || cached.subplot.sourceIndicesAvailable)
       ) {
-        subplots.push(cached.subplot);
+        // Different requests can clamp to the same grid. Reuse its buffers
+        // while reporting the current request without changing old snapshots.
+        subplots.push(cached.subplot.continuousBinResolution?.requestedBinSize === plan.resolution?.requestedBinSize
+          ? cached.subplot
+          : { ...cached.subplot, continuousBinResolution: plan.resolution });
         binCount += cached.metrics.binCount;
         colorSegmentCount += cached.metrics.colorSegmentCount;
         invalidValueCount += cached.metrics.invalidValueCount;

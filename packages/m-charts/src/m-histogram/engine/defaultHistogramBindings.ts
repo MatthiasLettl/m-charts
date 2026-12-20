@@ -25,6 +25,7 @@ import {
   type HistogramViewport,
 } from '../core/index.js';
 import type { HistogramBinding, HistogramPlotInstance } from './types.js';
+import { inheritedHistogramBinSize } from './histogramState.js';
 import type {
   HistogramBrushDefaultAction,
   HistogramBrushEvent,
@@ -315,7 +316,7 @@ function handleWheel(plot: HistogramPlotInstance, event: NormalizedWheelEvent): 
   }
   const binSize = snapshot.binSizes.find(
     (candidate) => candidate.subplotId === plotRect.id && candidate.mode === 'continuous',
-  );
+  ) ?? inheritedHistogramBinSize(snapshot, plotRect.id);
   if (binSize === undefined) {
     return;
   }

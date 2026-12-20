@@ -152,6 +152,14 @@ aggregation, viewport, selected source indices, hover source, theme, and
 renderer options. Use `plot.commands.*` for user intents. Commands emit typed
 events when observers need to react.
 
+Set `subplotId: ''` in a continuous bin-size entry to share a width across
+subplots of that parameter. A named setting overrides the default.
+`setBinSizes` and `update({ binSizes })` preserve X zoom and refit the Y
+axis only where the requested width changes. An explicit `viewport` wins
+in the same update. A wheel request for a shared width identifies the
+specific subplot under the pointer. The host can adjust just that subplot
+or update the shared default.
+
 Lifecycle:
 
 1. Create a sized host DOM element.
@@ -261,7 +269,10 @@ stay unselected.
 For raw columns, `selectBins` returns the matching rows immediately, even
 after a wheel zoom. Appending bins or explicit indices resolves a pending
 gesture before combining the rows. Listeners receive one change with sample
-IDs from the union. For supplied bars without membership, the result stays
+IDs from the union. Selection and hover look up `ids[sourceIndex]` first.
+For sparse external indices without an ID at that position, they use the
+ID of the corresponding local row in `columns.sourceIndex`.
+For supplied bars without membership, the result stays
 `unavailable`. If you brush count-only bars and then append explicit row
 indices, treat `selectedSourceCount` as an upper bound. An appended row may
 already belong to a selected bar. Only `sourceIndicesAvailable: true`

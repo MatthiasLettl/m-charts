@@ -44,6 +44,8 @@
     "tests/unit/sourceCopy.test.ts",
     "tests/unit/publicApiCompatibility.test.ts",
     "tests/unit/histogramFastEngine.test.ts",
+    "tests/unit/histogramFastEngineBindings.test.ts",
+    "tests/unit/histogramWebgpuAggregation.test.ts",
     "tests/unit/scatterAggregationProvider.test.ts",
     "tests/unit/scatterWebgpuStreaming.test.ts",
     "tests/e2e/rendererContracts.spec.ts",

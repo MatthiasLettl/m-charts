@@ -202,6 +202,9 @@ selected counts, hover state, and exact source-index membership. Unsupported
 input falls back as a whole to the TypeScript provider. In particular, strings,
 inferred domains, non-sequential categories, rgba8 colors, and out-of-row-range
 custom selected source indices do not produce an approximate WASM result.
+When different requested widths produce the same grid at the visible bin
+limit, WASM reuses the bins and reports the current request and status.
+Both backends refit only the count axes affected by a shared width change.
 
 WebGPU defers raw source membership during normal viewport and bin-size
 rebuilds. Rectangle and lasso gestures report bin counts and query-ready
