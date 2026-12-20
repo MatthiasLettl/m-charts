@@ -3,12 +3,12 @@ import type {
   HistogramDatasetAdapterMetadata,
   HistogramParameterSpec,
   HistogramPlotSpec,
-} from '@matthiaslettl/m-charts/m-histogram';
-import { adaptMixedTablesForHistogram } from '@matthiaslettl/m-charts/m-histogram';
+} from '@matthiaslettl/m-charts';
+import { adaptMixedTablesForHistogram } from '@matthiaslettl/m-charts';
 import type {
   HistogramWebgpuStreamBatch,
   HistogramWebgpuStreamSource,
-} from '@matthiaslettl/m-charts/m-histogram-webgpu';
+} from '@matthiaslettl/m-charts';
 import type { FastScatterDataDomain } from '@matthiaslettl/m-charts/m-scatter';
 import {
   createParallelWebgpuBuffers,

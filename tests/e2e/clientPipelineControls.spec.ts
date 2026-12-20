@@ -24,7 +24,7 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
     const rows = hardware || chart === 'histogram' ? 1_000_000 : 1000;
     const formatted = rows.toLocaleString('en-US');
     if (hardware || chart === 'histogram') {
-      await page.goto(`/m-histogram${suffix}?points=${rows}`);
+      await page.goto(`/m-histogram?renderer=${renderer}&points=${rows}`);
       await expect(page.getByTestId('client-view-panel')).toBeVisible({ timeout: 60_000 });
       const labels = page.locator('.histogram-fast-overlay-y-label');
       await expect(labels.first()).toBeVisible();

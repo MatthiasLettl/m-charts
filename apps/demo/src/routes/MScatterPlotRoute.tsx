@@ -614,7 +614,7 @@ export function MScatterPlotRoute({
     () => resolveScatterFastSchemaUrl(searchParams),
     [searchParams],
   );
-  const pagedDataset = usesPagedDataset(rendererBackend, searchParams);
+  const pagedDataset = usesPagedDataset(searchParams);
   const webgpuPointCount = useMemo(
     () => pagedDataset ? parseWebgpuPointCount(searchParams) : null,
     [pagedDataset, searchParams],

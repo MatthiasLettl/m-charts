@@ -24,10 +24,10 @@ export function describeRouteVariant({
   return tableMode === 'multi' ? 'Multiple tables' : 'One table';
 }
 
-/** Bare WebGL2 URLs retain the original sample fixtures. Either renderer can
- * open the same paged or streaming dataset by its existing URL parameters. */
-export function usesPagedDataset(renderer: 'webgpu' | 'webgl2', params: URLSearchParams) {
-  return renderer === 'webgpu' || params.has('points') || params.has('webgpuData');
+/** Bare URLs open the sample fixtures on either renderer. The paged or
+ * streaming dataset is chosen by its URL parameters, not by the renderer. */
+export function usesPagedDataset(params: URLSearchParams) {
+  return params.has('points') || params.has('webgpuData');
 }
 
 export function parseStreamKind(params: URLSearchParams): 'function' | 'local' | null {
