@@ -454,6 +454,8 @@ export interface FastScatterControllerOptions {
   columns: FastScatterPointColumns;
   hoverIndex?: FastScatterHoverIndexSet | null;
   focusedPlotId?: string | null;
+  /** Height reserved below the plots for the navigator, in CSS pixels. Defaults to 36. */
+  navigatorCssPx?: number;
   spec: FastScatterPlotSpec;
   viewport: FastScatterViewport;
   mode: FastScatterInteractionMode;

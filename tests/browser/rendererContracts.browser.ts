@@ -1343,3 +1343,68 @@ export async function countDarkBlendPixels(pngBase64: string) {
   }
   return { dark, orange, total: data.length / 4 };
 }
+
+/**
+ * Mounts two stacked scatter plots with one red point in the middle of each.
+ * `scenario` either clears a focus with `focusedPlotId: undefined` or mounts
+ * without a navigator. The result holds the canvas box and the expected point
+ * centers from `getLayout()`, so a screenshot can compare drawn and laid-out positions.
+ */
+export async function mountLayoutScatter(renderer: ResolvedPlotRenderer, scenario: 'clear-focus' | 'no-navigator') {
+  const spec = { xLabel: 'X', plots: [{ id: 'a', yKey: 'a', label: 'A' }, { id: 'b', yKey: 'b', label: 'B' }] };
+  const columns = {
+    ids: ['middle'], x: Float32Array.of(0.5), y: { a: Float32Array.of(0.5), b: Float32Array.of(0.5) },
+    size: Float32Array.of(12), color: Uint32Array.of(0xff0000ff), colorFormat: 'rgba32' as const,
+  };
+  const plot = await createScatterPlot(host, {
+    ...scatter, spec, columns, renderer, preserveDrawingBuffer: true,
+    viewport: { x: unit, yByPlot: { a: unit, b: unit } },
+    ...(scenario === 'no-navigator' ? { navigatorCssPx: 0 } : { focusedPlotId: 'a' }),
+  });
+  for (let i = 0; i < 3; i++) await frame();
+  if (scenario === 'clear-focus') {
+    plot.update({ focusedPlotId: undefined });
+    // No render() call: the update itself must redraw the cleared focus.
+    for (let i = 0; i < 6; i++) await frame();
+  }
+  checkGL(renderer);
+  const box = plot.canvas.getBoundingClientRect();
+  const layout = plot.commands.getLayout();
+  return {
+    box: { x: box.left, y: box.top, width: box.width, height: box.height },
+    focusedPlotId: layout.focusedPlotId,
+    plotRects: layout.plotRects.map((rect) => ({
+      x: rect.xCssPx, y: rect.yCssPx, width: rect.widthCssPx, height: rect.heightCssPx,
+    })),
+    dispose: () => plot.dispose(),
+  };
+}
+
+/** Returns the red pixel count and centroid inside each CSS-pixel rect of a 1x screenshot. */
+export async function locateRedPoints(
+  pngBase64: string,
+  rects: readonly { x: number; y: number; width: number; height: number }[],
+) {
+  const blob = await (await fetch(`data:image/png;base64,${pngBase64}`)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const { data, width } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  return rects.map((rect) => {
+    let count = 0;
+    let sumX = 0;
+    let sumY = 0;
+    for (let y = Math.floor(rect.y); y < Math.ceil(rect.y + rect.height); y++) {
+      for (let x = Math.floor(rect.x); x < Math.ceil(rect.x + rect.width); x++) {
+        const offset = (y * width + x) * 4;
+        if (data[offset]! > 160 && data[offset + 1]! < 110 && data[offset + 2]! < 110) {
+          count++;
+          sumX += x + 0.5;
+          sumY += y + 0.5;
+        }
+      }
+    }
+    return count === 0 ? { count, x: Number.NaN, y: Number.NaN } : { count, x: sumX / count, y: sumY / count };
+  });
+}

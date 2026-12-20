@@ -1437,13 +1437,15 @@ Important `createScatterPlot` options:
 
 - Required: `columns`, `spec`, `viewport`, `mode`, `axisMode`.
 - Interaction/config: `mode: 'zoom' | 'pan' | 'select' | 'lasso' | 'hover' |
-  'measure'`, `axisMode: 'x' | 'y' | 'xy'`, `focusedPlotId`.
+  'measure'`, `axisMode: 'x' | 'y' | 'xy'`, `focusedPlotId` (`null` or
+  `undefined` in `update()` clears the focus).
 - Rendering: `visualizationMode: 'points' | 'bubble' | 'heatmap'`,
   `renderingMode`, `opacityScale`, `pointSizeScale`, `heatmapBinSizePx`,
   `heatmapPalette`, `theme`, `aggregation`.
 - State: `selectedSourceIndices`, `hoverSourceIndex`.
 - Lifecycle/classes: `canvasClassName`, `canvasLabel`, `hostClassName`,
-  `overlayClassName`, `navigatorCssPx`, `preserveDrawingBuffer`,
+  `overlayClassName`, `navigatorCssPx` (height reserved below the plots,
+  default 36; both renderers use it), `preserveDrawingBuffer`,
   `rendererFactory`, `forceWebglUnavailable`.
 - Callbacks: `onViewportChange`, `onSelectionChange`, `onHoverChange`,
   `onMeasurementChange`, `onMetrics`.

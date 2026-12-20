@@ -52,6 +52,11 @@ should remain unchanged.
   outline drawn around "sparse" selected bins stacked into hatching wherever
   many selected lines ran close together, so WebGPU now draws selected and
   preselected paths without that outline, like WebGL2.
+- Scatter points stay inside the plot rects that `commands.getLayout()`, hit
+  testing and the default axes use. `update({ focusedPlotId: undefined })` now
+  clears the focus in both renderers as `null` does; before, WebGL2 kept the
+  focused layout and WebGPU did not redraw. Both renderers now also apply
+  `navigatorCssPx` at mount and on update instead of the default 36 px.
 - Breaking: remove the React `FastScatterOverlay` component and the
   `@matthiaslettl/m-charts/m-scatter/react` entry before the first npm release.
   Use `createDefaultScatterAxes()` instead. The package no longer declares a

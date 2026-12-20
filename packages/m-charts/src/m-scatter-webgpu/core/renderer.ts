@@ -371,7 +371,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       options.selectedSourceIndices !== previous.selectedSourceIndices;
     const viewportChanged = options.viewport !== undefined &&
       !areViewportsEqual(options.viewport, previous.viewport);
-    const nonViewportDrawChanged =
+    const navigatorChanged =
+      'navigatorCssPx' in options && options.navigatorCssPx !== previous.navigatorCssPx;
+    const nonViewportDrawChanged = navigatorChanged ||
       (options.focusedPlotId !== undefined && options.focusedPlotId !== previous.focusedPlotId) ||
       (options.aggregation !== undefined && options.aggregation !== previous.aggregation) ||
       (options.heatmapBinSizePx !== undefined && options.heatmapBinSizePx !== previous.heatmapBinSizePx) ||
@@ -387,6 +389,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       (options.aggregation !== undefined && options.aggregation !== previous.aggregation) ||
       (options.columns !== undefined && options.columns !== previous.columns) ||
       (options.focusedPlotId !== undefined && options.focusedPlotId !== previous.focusedPlotId) ||
+      navigatorChanged ||
       (options.heatmapBinSizePx !== undefined && options.heatmapBinSizePx !== previous.heatmapBinSizePx) ||
       (options.spec !== undefined && options.spec !== previous.spec) ||
       (options.visualizationMode !== undefined && options.visualizationMode !== previous.visualizationMode);
@@ -1307,6 +1310,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const layout = createFastScatterLayout(this.options.spec, {
       focusedPlotId: this.options.focusedPlotId,
       heightCssPx: this.heightCssPx,
+      navigatorCssPx: this.options.navigatorCssPx,
       widthCssPx: this.widthCssPx,
     });
     const displayRenderPlan = layout.plotRects.map((rect) =>
@@ -2059,6 +2063,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const layout = createFastScatterLayout(this.options.spec, {
       focusedPlotId: this.options.focusedPlotId,
       heightCssPx: this.heightCssPx,
+      navigatorCssPx: this.options.navigatorCssPx,
       widthCssPx: this.widthCssPx,
     });
     const renderPlan = layout.plotRects.map((rect) =>
@@ -2666,6 +2671,7 @@ export function fastScatterWebgpuUpdateRequiresDraw(
   return (
     options.aggregation !== undefined ||
     options.focusedPlotId !== undefined ||
+    'navigatorCssPx' in options ||
     options.heatmapBinSizePx !== undefined ||
     options.heatmapPalette !== undefined ||
     options.opacityScale !== undefined ||
