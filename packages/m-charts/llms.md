@@ -192,12 +192,16 @@ src/parallel/...    -> packages/m-charts/src/m-parallel/...
 src/histogram/...   -> packages/m-charts/src/m-histogram/...
 ```
 
-Inside this monorepo, prefer package imports from `@matthiaslettl/m-charts/*`. For external
+Inside this monorepo, prefer the root import `@matthiaslettl/m-charts`. For external
 source-copy integrations, rewrite those imports to the copied local module
 paths. Compatibility aliases are also available for `@matthiaslettl/m-charts/scatter`,
 `@matthiaslettl/m-charts/parallel`, and `@matthiaslettl/m-charts/histogram`.
 
 ## Migrating Existing WebGL2 Scatter To WebGPU
+
+With the root import, nothing changes but the option: pass `renderer: 'webgpu'`
+(or keep `'auto'`) to the async `createScatterPlot`. The rest of this section
+covers integrations that import a fixed-renderer path.
 
 Treat WebGPU as a renderer switch, not a new chart contract. Keep the existing
 scatter columns, spec, viewport, options, bindings, commands, events, overlays,
@@ -709,21 +713,21 @@ For large datasets, mount the chart when the columns are ready and keep
 typed arrays out of changing sidebar props. In development the React profiler
 can enumerate every element while comparing props. Pass counts and formatted
 labels to status panels, or render them directly from the parent.
-The concrete example below uses the WebGL2 scatter entry point.
+The example below uses the root import. `createScatterPlot` is async: it picks
+WebGPU or WebGL2 (`renderer: 'auto'`) and resolves once the plot is mounted.
 
 ```tsx
 import { useEffect, useRef, useState } from 'react';
 import {
+  createDefaultScatterAxes,
   createDefaultScatterBindings,
   createScatterPlot,
+  type FastScatterPlotSpec,
+  type FastScatterViewport,
+  type ScatterDisplayColumns,
   type ScatterOverlayDescriptor,
   type ScatterPlotInstance,
-} from '@matthiaslettl/m-charts/m-scatter';
-import type {
-  ScatterDisplayColumns,
-  FastScatterPlotSpec,
-  FastScatterViewport,
-} from '@matthiaslettl/m-charts/m-scatter';
+} from '@matthiaslettl/m-charts';
 
 export function ScatterHost({
   columns,
@@ -746,40 +750,50 @@ export function ScatterHost({
     if (host === null) {
       return;
     }
+    const controller = new AbortController();
+    let plot: ScatterPlotInstance | null = null;
 
-    const plot = createScatterPlot(host, {
+    void createScatterPlot(host, {
       axisMode: 'xy',
       columns,
       mode: 'pan',
+      renderer: 'auto',
       selectedSourceIndices,
+      signal: controller.signal,
       spec,
       viewport,
-    });
-    const binding = plot.use(createDefaultScatterBindings({
-      easterEgg: { sequence: 'future' },
-      inputElement: host.parentElement ?? host,
-      suppressContextMenu: true,
-    }));
-    const unsubscribeSelection = plot.on('selectionchange', (event) => {
-      setSelectedSourceIndices(event.sourceIndices);
-    });
-    const unsubscribeViewport = plot.on('viewportchange', (event) => {
-      if (event.phase === 'commit') {
-        // Store URL/history state in the app here, then feed it back by update.
+    }).then((created) => {
+      if (controller.signal.aborted) {
+        created.dispose();
+        return;
       }
+      plot = created;
+      created.use(createDefaultScatterBindings({
+        easterEgg: { sequence: 'future' },
+        inputElement: host.parentElement ?? host,
+        suppressContextMenu: true,
+      }));
+      created.use(createDefaultScatterAxes()); // optional
+      created.on('selectionchange', (event) => {
+        setSelectedSourceIndices(event.sourceIndices);
+      });
+      created.on('viewportchange', (event) => {
+        if (event.phase === 'commit') {
+          // Store URL/history state in the app here, then feed it back by update.
+        }
+      });
+      created.on('overlaychange', (event) => {
+        setOverlays(event.overlays);
+      });
+      plotRef.current = created;
+    }, (error: unknown) => {
+      if (!controller.signal.aborted) console.error(error);
     });
-    const unsubscribeOverlay = plot.on('overlaychange', (event) => {
-      setOverlays(event.overlays);
-    });
-    plotRef.current = plot;
 
     return () => {
-      unsubscribeOverlay();
-      unsubscribeViewport();
-      unsubscribeSelection();
-      binding.dispose();
+      controller.abort();
       plotRef.current = null;
-      plot.dispose();
+      plot?.dispose(); // also disposes attached bindings and listeners
     };
   }, []);
 
@@ -805,10 +819,9 @@ descriptors into SVG, DOM, or canvas. For axes, either attach the framework-free
 The example feeds `columns` and `spec` through `update` because those props are
 controlled by the host. If a product treats data/spec changes as a new plot
 identity instead, dispose and recreate the engine on those identity changes.
-For WebGPU, switch the imports and instance type to `m-scatter-webgpu`, observe
-`interactive`/`ready` rejection inside the effect, and dispose before any
-WebGL2 fallback. The example's Easter-egg binding works unchanged with either
-renderer.
+Abort the signal on unmount so a plot that finishes mounting after cleanup is
+disposed. Check `plot.renderer` and `plot.fallbackReason` to see which renderer
+was chosen. The Easter-egg binding works unchanged with either renderer.
 
 ## Default Interaction Summary
 
@@ -991,7 +1004,7 @@ plot.update({ mode: 'lasso' });
 You can also supplement defaults with custom bindings:
 
 ```ts
-import type { ScatterBinding, ScatterPlotInstance } from '@matthiaslettl/m-charts/m-scatter';
+import type { ScatterBinding, ScatterPlotInstance } from '@matthiaslettl/m-charts';
 
 export function createKeyboardBinding(): ScatterBinding {
   return (plot: ScatterPlotInstance) => {
@@ -1208,33 +1221,25 @@ Retrieval rules:
 
 ## Scatter Reference
 
-WebGL2 entry point:
+Entry point (root import; `createScatterPlot` is async and picks the renderer):
 
 ```ts
 import {
-  createDefaultScatterBindings,
-  createScatterPlot,
-} from '@matthiaslettl/m-charts/m-scatter';
-import {
-  createScatterBuffers,
-  createDefaultScatterViewport,
   calculateScatterDomain,
+  createDefaultScatterAxes,
+  createDefaultScatterBindings,
+  createDefaultScatterViewport,
+  createScatterBuffers,
+  createScatterPlot,
   encodeScatterSchemaRows,
   FAST_SCATTER_SHAPE_CODES,
-} from '@matthiaslettl/m-charts/m-scatter';
+  type ScatterPlotInstance,
+} from '@matthiaslettl/m-charts';
 ```
 
-WebGPU-compatible entry point:
-
-```ts
-import {
-  createDefaultScatterBindings,
-  createScatterPlot,
-  type FastScatterWebgpuPlotOptions,
-  type FastScatterWebgpuPlotInstance,
-} from '@matthiaslettl/m-charts/m-scatter-webgpu';
-```
-
+Fixed-renderer paths: `@matthiaslettl/m-charts/m-scatter` (WebGL2, synchronous
+`createScatterPlot`) and `@matthiaslettl/m-charts/m-scatter-webgpu`
+(`FastScatterWebgpuPlotOptions`, `FastScatterWebgpuPlotInstance`).
 The WebGPU entry point is an export/type superset of the WebGL2 scatter entry
 point. Both use the shared contracts below; WebGPU adds asynchronous startup and
 diagnostics rather than a separate interaction API.
@@ -1551,7 +1556,7 @@ Style ranges:
 Scatter symbol and point styling config:
 
 ```ts
-import { FAST_SCATTER_SHAPE_CODES, createScatterBuffers } from '@matthiaslettl/m-charts/m-scatter';
+import { FAST_SCATTER_SHAPE_CODES, createScatterBuffers } from '@matthiaslettl/m-charts';
 
 FAST_SCATTER_SHAPE_CODES;
 // { circle: 0, rectangle: 1, triangle: 2, pin: 3, arrow: 4 }
@@ -1609,7 +1614,7 @@ import {
   buildFastScatterAggregation,
   buildFastScatterBubbleAggregation,
   buildFastScatterHeatmapAggregation,
-} from '@matthiaslettl/m-charts/m-scatter';
+} from '@matthiaslettl/m-charts';
 
 const subplots = spec.plots.map((plot) => ({
   plotHeightPx: 220,
@@ -2060,23 +2065,23 @@ persist the result if needed, then call `plot.update(...)`.
 
 ## Histogram Reference
 
-Entry points:
+Entry point (root import; `createHistogramPlot` is async and picks the renderer):
 
 ```ts
 import {
-  createDefaultHistogramBindings,
-  createHistogramPlot,
-} from '@matthiaslettl/m-charts/m-histogram';
-import {
   buildHistogramAggregation,
+  createDefaultHistogramAxes,
+  createDefaultHistogramBindings,
   createDefaultHistogramViewport,
+  createHistogramPlot,
   normalizeHistogramBarSeries,
-} from '@matthiaslettl/m-charts/m-histogram';
-import {
-  createHistogramPlot as createWebgpuHistogramPlot,
-  type HistogramWebgpuPlotInstance,
-} from '@matthiaslettl/m-charts/m-histogram-webgpu';
+  type HistogramPlotInstance,
+} from '@matthiaslettl/m-charts';
 ```
+
+Fixed-renderer paths: `@matthiaslettl/m-charts/m-histogram` (WebGL2, synchronous
+`createHistogramPlot`) and `@matthiaslettl/m-charts/m-histogram-webgpu`
+(`HistogramWebgpuPlotInstance`).
 
 `m-histogram-webgpu` is an export/type superset of `m-histogram`. Existing
 integrations retain the same options, bindings, commands, events, callbacks,
@@ -2561,20 +2566,22 @@ event; custom axes can use `plot.commands.getLayout()`, `getSpec()` and
 
 ## Parallel Coordinates Reference
 
-Entry points:
+Entry point (root import; `createParallelPlot` is async and picks the renderer):
 
 ```ts
 import {
+  createDefaultParallelAxes,
   createDefaultParallelBindings,
   createParallelDomBrushHitTest,
-  createParallelPlot,
-} from '@matthiaslettl/m-charts/m-parallel';
-import {
-  createParallelPlotBuffers,
   createParallelHoverIndex,
+  createParallelPlot,
+  createParallelPlotBuffers,
   formatParallelFastRecordAxisValue,
-} from '@matthiaslettl/m-charts/m-parallel';
+} from '@matthiaslettl/m-charts';
 ```
+
+Fixed-renderer paths: `@matthiaslettl/m-charts/m-parallel` (WebGL2, synchronous
+`createParallelPlot`) and `@matthiaslettl/m-charts/m-parallel-webgpu`.
 
 Core capabilities:
 
