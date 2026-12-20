@@ -457,7 +457,7 @@ assert.deepEqual(booleanSelection?.filters[0]?.dimensions[0]?.values, [
 ]);
 plot.commands.clearSelection();
 
-const rectangleSelection = plot.commands.selectRectangle({
+const rectangle = {
   bounds: {
     maxX: pointer.x + 24,
     maxY: pointer.y + 18,
@@ -465,7 +465,8 @@ const rectangleSelection = plot.commands.selectRectangle({
     minY: pointer.y - 18,
   },
   subplotId: 'temperature',
-});
+};
+const rectangleSelection = plot.commands.selectRectangle(rectangle);
 assert.equal(rectangleSelection?.sourceIndicesAvailable, false);
 assert.equal(rectangleSelection?.sourceIndicesStatus, 'pending');
 assert.equal(rectangleSelection?.filters.length, 1);
@@ -480,6 +481,20 @@ assert.deepEqual(
   Array.from(materializedRectangleSelection?.sourceIndices ?? []),
   [0, 1],
 );
+plot.commands.clearSelection();
+
+// Appending across deferred gestures and explicit row IDs must keep both sets.
+// Resolving an earlier rectangle internally must not emit a second change.
+plot.commands.selectRectangle(rectangle);
+const beforeAppend = selectionEvents.length;
+const union = plot.commands.selectBins({ kind: 'append', sourceIndices: [1, 3] });
+assert.deepEqual(Array.from(union!.sourceIndices), [0, 1, 3]);
+assert.equal(selectionEvents.length, beforeAppend + 1);
+assert.equal(union?.sourceIndicesStatus, 'available');
+assert.equal(union?.selectedSourceCount, 3);
+plot.commands.selectBins({ sourceIndices: [3] });
+plot.commands.selectRectangle({ ...rectangle, kind: 'append' });
+assert.deepEqual(Array.from(plot.commands.materializeSelectionSourceIndices()!.sourceIndices), [0, 1, 3]);
 plot.commands.clearSelection();
 
 const appendSelection = plot.commands.selectBins({
@@ -725,6 +740,9 @@ assert.deepEqual(
     [10, 20],
   ],
 );
+const incomplete = barCommandPlot.commands.selectBins({ kind: 'append', sourceIndices: [99] });
+assert.equal(incomplete?.sourceIndicesAvailable, false);
+assert.equal(incomplete?.sourceIndicesStatus, 'unavailable');
 const explicitSourceSelection = barCommandPlot.commands.selectBins({
   binIndices: [1],
   sourceIndices: [99],

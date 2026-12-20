@@ -74,6 +74,8 @@ interface HistogramEngineState {
   readonly binSizes: readonly HistogramBinSizeState[];
   readonly deferMembership: boolean;
   readonly lastSelection: HistogramSelectionEvent | null;
+  /** Only deferred bins. Already resolved rows may include explicit IDs outside these bins. */
+  readonly pendingSelectionBins?: readonly HistogramBinDescriptor[];
   readonly options: HistogramPlotOptions;
   readonly selectionFilters: readonly HistogramSelectionFilter[];
   readonly selectedSourceIndices: Uint32Array;
@@ -504,15 +506,6 @@ export function createHistogramEngine(
       if (selection === null) {
         return null;
       }
-      state = {
-        ...state,
-        lastSelection: selection,
-        options: {
-          ...state.options,
-          selectedSourceIndices: selection.sourceIndices,
-        },
-        selectedSourceIndices: selection.sourceIndices,
-      };
       state = rebuildStateAggregation(state, {
         includeMembership:
           !state.deferMembership &&
@@ -598,6 +591,9 @@ export function createHistogramEngine(
         return null;
       }
       const startedAt = performance.now();
+      // Resolve an earlier gesture before adding rows. Only the completed
+      // append should reach selection listeners.
+      if (request.kind === 'append') materializeSelectionFromState();
       const result = createProgrammaticSelectionResult({
         binDescriptors: request.binDescriptors,
         binIndices: request.binIndices,
@@ -964,6 +960,10 @@ export function createHistogramEngine(
             input.result.binDescriptors,
           )
         : input.result.binDescriptors;
+    const deferred = input.result.sourceIndicesAvailable ? [] : input.result.binDescriptors;
+    const pendingSelectionBins = input.kind === 'append'
+      ? mergeBinDescriptors(previousState.pendingSelectionBins, deferred)
+      : deferred;
     const selectedSourceIndices = resolveSelectedSourceIndicesForSelection(previousState, input);
     const selectionFilters =
       input.kind === 'append'
@@ -972,6 +972,7 @@ export function createHistogramEngine(
     state = {
       ...previousState,
       lastSelection: null,
+      pendingSelectionBins,
       options: {
         ...previousState.options,
         selectedSourceIndices,
@@ -992,8 +993,10 @@ export function createHistogramEngine(
         selectedSourceIndices,
       ),
       sourceIndices: selectedSourceIndices,
-      sourceIndicesAvailable: input.result.sourceIndicesAvailable,
-      sourceIndicesStatus: input.result.sourceIndicesStatus,
+      sourceIndicesAvailable: input.result.sourceIndicesAvailable && !pendingSelectionBins.length,
+      sourceIndicesStatus: input.result.sourceIndicesAvailable && pendingSelectionBins.length
+        ? 'unavailable'
+        : input.result.sourceIndicesStatus,
       subplotId: resolveSelectionSubplotId(mergedBinDescriptors),
       tool: input.result.tool,
       viewport: state.viewport,
@@ -1460,20 +1463,31 @@ export function createHistogramEngine(
     }
     materializeCurrentAggregationMembership();
     const result = createProgrammaticSelectionResult({
-      binDescriptors: previousSelection.binDescriptors,
+      binDescriptors: state.pendingSelectionBins,
       materializeSourceIndices: true,
       subplotId: previousSelection.subplotId,
       tool: 'programmatic',
     });
-    return {
+    const sourceIndices = state.selectedSourceIndices.length
+      ? mergeSourceIndices(state.selectedSourceIndices, result.sourceIndices)
+      : result.sourceIndices;
+    const selection = {
       ...previousSelection,
-      sampleIds: result.sampleIds,
-      selectedSourceCount: result.sourceIndices.length,
-      sourceIndices: result.sourceIndices,
+      sampleIds: materializeSampleIds(sourceIndices, state.options.columns?.ids),
+      selectedSourceCount: sourceIndices.length,
+      sourceIndices,
       sourceIndicesAvailable: result.sourceIndicesAvailable,
       sourceIndicesStatus: result.sourceIndicesStatus,
       viewport: state.viewport,
     };
+    state = {
+      ...state,
+      lastSelection: selection,
+      pendingSelectionBins: selection.sourceIndicesAvailable ? undefined : state.pendingSelectionBins,
+      options: { ...state.options, selectedSourceIndices: sourceIndices },
+      selectedSourceIndices: sourceIndices,
+    };
+    return selection;
   }
 
   function materializeCurrentAggregationMembership(): HistogramAggregationSet {
@@ -1581,6 +1595,7 @@ function reconcileState(
     binSizes,
     deferMembership: previous.deferMembership,
     lastSelection: selectedSourceIndicesChanged ? null : previous.lastSelection,
+    pendingSelectionBins: selectedSourceIndicesChanged ? undefined : previous.pendingSelectionBins,
     options,
     preparedAggregationState,
     selectionFilters: selectedSourceIndicesChanged ? [] : previous.selectionFilters,

@@ -208,7 +208,9 @@ rebuilds. Selection still reports the exact sum of selected bin counts and
 query-ready bin filters immediately, with an empty source-index array marked
 pending. `materializeSelectionSourceIndices()` or
 `materializeVisibleMembership()` asks the Rust/WASM session to produce exact
-visible record IDs. Cached membership for unchanged subplots is retained.
+visible record IDs. A programmatic `selectBins` append also resolves any
+pending gesture so the combined selection keeps the original rows. Cached
+membership for unchanged subplots is retained.
 
 The renderer consumes the shared normalized histogram buffers. It uses one
 instanced draw when visible instances exist, and renders background, grid,
