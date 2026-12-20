@@ -116,6 +116,17 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       });
     });
 
+    test(`${renderer} ${backend} refreshes histogram membership, styles and masks on raw column replacement`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
+        await import(fixture)
+      ).inspectHistogramRefill(renderer, backend), { fixture, renderer, backend });
+      expect(result).toEqual({
+        remapped: [1, 0xff0000ff, 11, 'zero'], reversed: [1, 0xff0000ff, 10, 'last'],
+        recolored: [1, 0x00ff00ff, 10, 'last'], hidden: 0,
+      });
+    });
+
     test(`${renderer} ${backend} retains sparse hover IDs across scatter modes`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);
       const result = await page.evaluate(async ({ fixture, renderer, backend }) => (

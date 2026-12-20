@@ -19,6 +19,7 @@ import {
   createContinuousBinPlan,
   getRequestedBinSize,
 } from '../core/aggregation.js';
+import { histogramIndexKey } from '../core/aggregationPlanner.js';
 import type { HistogramAggregationProvider } from './types.js';
 import {
   getAggregationWasm,
@@ -105,7 +106,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   private buildCount = 0;
   private columns: HistogramColumns | null = null;
   private parameterSchemaKey = '';
-  private typescriptPreparation: { values: HistogramColumns['valuesByParameter']; schema: string; state: HistogramAggregationPreparedState } | null = null;
+  private typescriptPreparation: { key: object; schema: string; state: HistogramAggregationPreparedState } | null = null;
   private fallbackReason: string | undefined;
   private indexedRowCount = 0;
   private lastBuildMs = 0;
@@ -132,14 +133,20 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   ): HistogramAggregationPreparedState {
     if (this.requestedBackend !== 'typescript') {
       const setup = this.setupWasm(columns, spec.parameters);
-      if (setup !== null) return setup;
+      if (setup !== null) {
+        this.typescriptPreparation = null;
+        return setup;
+      }
     }
     this.resolvedBackend = 'typescript';
     this.wasmPreparedState = null;
     const schema = JSON.stringify(spec.parameters);
-    if (this.typescriptPreparation?.values === columns.valuesByParameter && this.typescriptPreparation.schema === schema) return this.typescriptPreparation.state;
+    const key = histogramIndexKey(columns);
+    if (this.typescriptPreparation?.key === key && this.typescriptPreparation.schema === schema) {
+      return this.typescriptPreparation.state;
+    }
     const state = prepareHistogramAggregationState(columns, spec);
-    this.typescriptPreparation = { values: columns.valuesByParameter, schema, state };
+    this.typescriptPreparation = { key, schema, state };
     return state;
   }
 
@@ -233,8 +240,8 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
       );
     }
     const schemaKey = JSON.stringify(parameters);
-    if (this.wasm !== null && this.wasmPreparedState !== null &&
-      this.columns?.valuesByParameter === columns.valuesByParameter &&
+    if (this.wasm !== null && this.wasmPreparedState !== null && this.columns !== null &&
+      histogramIndexKey(this.columns) === histogramIndexKey(columns) &&
       this.columns.sourceIndex === columns.sourceIndex && this.parameterSchemaKey === schemaKey) {
       // A view update changes masks/colors, never the immutable sorted indexes.
       let bytes = 0;
@@ -575,6 +582,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   }
 
   private fallback(reason: string): null {
+    this.columns = null;
     this.fallbackReason = reason;
     this.indexedRowCount = 0;
     this.lastHoverSourceIndex = null;

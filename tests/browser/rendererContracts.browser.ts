@@ -309,6 +309,36 @@ export async function inspectSharedBinWidth(renderer: ResolvedPlotRenderer, aggr
   } finally { plot.dispose(); }
 }
 
+export async function inspectHistogramRefill(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
+  const columns = {
+    ids, sourceIndex: Uint32Array.of(13, 10, 12, 11),
+    valuesByParameter: { x: Float64Array.of(0.1, 0.3, 0.5, 0.7) },
+    activeMask: Uint32Array.of(15), color: new Uint32Array(4).fill(0xff0000ff), colorFormat: 'rgba32' as const,
+  };
+  const plot = await createHistogramPlot(host, {
+    renderer, aggregationBackend, columns, spec: histogramSpec,
+    binSizes: [{ parameterKey: 'x', subplotId: 'x', mode: 'continuous', binSize: 0.2 }],
+  });
+  try {
+    const first = () => {
+      plot.update({ columns: { ...columns }, selectedSourceIndices: [] });
+      const bin = plot.commands.getStateSnapshot().aggregation.subplots[0]!.bins[0]!;
+      const selection = plot.commands.selectBins({ subplotId: 'x', binIndices: [0] });
+      return [bin.totalCount, bin.stack[0]?.color, selection?.sourceIndices[0], selection?.sampleIds?.[0]];
+    };
+    columns.sourceIndex.set([11, 12, 13, 10]);
+    const remapped = first();
+    columns.valuesByParameter.x.reverse();
+    const reversed = first();
+    columns.color[3] = 0x00ff00ff;
+    const recolored = first();
+    columns.activeMask[0] = 7;
+    const hidden = first()[0];
+    checkGL(renderer);
+    return { remapped, reversed, recolored, hidden };
+  } finally { plot.dispose(); }
+}
+
 export async function inspectSparseAggregates(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
   const columns = {
     ids: ['beta', 'alpha'], sourceIndex: Uint32Array.of(100, 99),

@@ -277,6 +277,31 @@ assert.equal(
   1,
 );
 
+// A raw replacement may reuse every array. Only immutable view projections
+// can carry the prepared index across distinct column objects.
+for (const backend of ['typescript', 'rust-wasm'] as const) {
+  const raw = {
+    ids: ['a', 'b', 'c', 'd'], sourceIndex: Uint32Array.of(13, 10, 12, 11),
+    valuesByParameter: { value: Float64Array.of(10, 30, 50, 70) },
+  };
+  const current = new HistogramWebgpuAggregationProvider(backend);
+  const readFirst = (input: HistogramColumns) => {
+    const preparedState = current.prepare(input, spec);
+    const { subplots } = current.build(input, {
+      preparedState, plotSpec: spec, includeMembership: true,
+      binSizes: [{ mode: 'continuous', parameterKey: 'value', subplotId: 'value', binSize: 20 }],
+    });
+    assert.equal(current.getDiagnostics().backend, backend);
+    return subplots[0]!.sourceIndices![0];
+  };
+  assert.equal(readFirst(raw), 13);
+  raw.sourceIndex.set([11, 12, 13, 10]);
+  assert.equal(readFirst({ ...raw }), 11);
+  raw.valuesByParameter.value.reverse();
+  assert.equal(readFirst({ ...raw }), 10);
+  current.dispose();
+}
+
 // A sparse selection switches to TypeScript. It must not move a decimal
 // boundary value or propagate a bin size to a different subplot.
 const decimalColumns = {
