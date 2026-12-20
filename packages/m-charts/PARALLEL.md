@@ -13,8 +13,11 @@ the rendered axes. `aggregationBackend` selects the brush computation. The
 fixed WebGL2 entry keeps TypeScript unless explicitly opted into `auto` or
 `rust-wasm`. The neutral entry defaults to `auto`.
 
-For the compatible WebGPU/Wasm pairwise-density backend, see
-[PARALLEL_WEBGPU.md](PARALLEL_WEBGPU.md).
+WebGL2 always draws every line, with an opacity that adapts to the line count.
+WebGPU switches to a pairwise density view for large datasets. The two renderers
+therefore look different from about 1M rows on; commands, events, selection and
+brushing behave the same. For the compatible WebGPU/Wasm pairwise-density
+backend, see [PARALLEL_WEBGPU.md](PARALLEL_WEBGPU.md).
 
 This document is the human-facing API guide. Keep
 [llms.md](llms.md#parallel-coordinates-reference) as the detailed reference for
