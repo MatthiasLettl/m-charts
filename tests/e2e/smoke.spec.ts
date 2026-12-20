@@ -870,6 +870,113 @@ test('m-scatter renderer switch recreates the plot on the other renderer with th
   await expect(chart).toHaveAttribute('data-record-count', recordCount!);
 });
 
+async function switchScatterRenderer(page: Page, renderer: 'auto' | 'webgl2' | 'webgpu') {
+  const chart = page.getByTestId('scatter-fast-chart-shell');
+  // Mark the current canvas so the wait below sees the recreated plot.
+  await chart.locator('canvas').first().evaluate((canvas) => { canvas.dataset.e2ePrevious = '1'; });
+  await page.getByTestId('renderer-switch').getByRole('radio', {
+    exact: true,
+    name: renderer === 'auto' ? /^Auto/u : renderer === 'webgpu' ? 'WebGPU' : 'WebGL2',
+  }).click();
+  await expect(chart.locator('canvas[data-e2e-previous]')).toHaveCount(0, { timeout: 30_000 });
+  await expect(chart.locator('canvas')).not.toHaveCount(0);
+}
+
+test('m-scatter renderer switch keeps the loaded dataset, client view, selection and viewport', async ({ page }) => {
+  test.setTimeout(120_000);
+  const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+  let datasetRequests = 0;
+  await page.route('**/data/scatter-webgpu-10m.json', (route) => {
+    datasetRequests += 1;
+    return route.fulfill({ path: 'apps/demo/public/data/scatter-webgpu-stream.json' });
+  });
+  await page.goto(
+    '/m-scatter?renderer=webgl2&points=1000&webgpuData=http&mode=select&axis=xy&__e2eScatterFastRouteStateHook=1&__e2eScatterFastSelectionHook=1',
+  );
+  const chart = page.getByTestId('scatter-fast-chart-shell');
+  const surface = page.getByTestId('scatter-fast-interaction-surface');
+  const panel = page.getByTestId('scatter-client-view-panel');
+  await expect(panel).toBeVisible({ timeout: 60_000 });
+  await expect(surface).toHaveAttribute('data-plot-ready', 'true', { timeout: 30_000 });
+  await openClientPipeline(panel);
+  await page.getByTestId('client-filter-range').click();
+  await expect(page.getByTestId('client-view-reset')).toBeEnabled({ timeout: 30_000 });
+  const visibleCount = page.getByTestId('client-view-visible-count');
+  await expect.poll(async () => Number((await visibleCount.textContent())?.replace(/,/gu, ''))).toBeLessThan(1000);
+  const filteredCount = await visibleCount.textContent();
+
+  const box = await page.getByTestId('scatter-fast-hit-region').last().boundingBox();
+  if (box === null) throw new Error('Scatter hit region is unavailable.');
+  await page.mouse.move(box.x + box.width * 0.1, box.y + box.height * 0.1);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.9, { steps: 5 });
+  await page.mouse.up({ button: 'right' });
+  const selectedCount = () => page.evaluate(() => window.__scatterFastSelectionTestHook?.getSelectedCount() ?? 0);
+  await expect.poll(selectedCount).toBeGreaterThan(0);
+  const selected = await selectedCount();
+  const viewport = () => page.evaluate(() => window.__scatterFastRouteStateTestHook?.getFastViewport() ?? null);
+  const initialSpan = await getScatterFastViewportXSpan(page);
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.down('Alt');
+  await page.mouse.wheel(0, -400);
+  await page.keyboard.up('Alt');
+  await expect.poll(() => new URL(page.url()).searchParams.has('xMin')).toBe(true);
+  await expect.poll(() => getScatterFastViewportXSpan(page)).toBeLessThan(initialSpan);
+  const viewportBefore = await viewport();
+  expect(await selectedCount()).toBe(selected);
+  const requestsBefore = datasetRequests;
+  expect(requestsBefore).toBeGreaterThan(0);
+  const state = () => page.evaluate(() => window.__scatterClientViewTestHook?.getState() ?? null);
+  const stateBefore = await state();
+  expect(stateBefore?.filters).toHaveLength(1);
+  await page.evaluate(() => { (window as unknown as { __sameDocument?: boolean }).__sameDocument = true; });
+
+  for (const renderer of hardware ? ['webgpu', 'auto', 'webgl2'] as const : ['auto', 'webgl2'] as const) {
+    await switchScatterRenderer(page, renderer);
+    await expect(surface).toHaveAttribute('data-plot-ready', 'true', { timeout: 30_000 });
+    if (renderer !== 'auto') {
+      await expect(chart).toHaveAttribute('data-renderer', `${renderer}-points`);
+    }
+    // Same dataset and client view: no refetch, same rules and visible rows.
+    expect(datasetRequests).toBe(requestsBefore);
+    expect(await state()).toEqual(stateBefore);
+    await expect(visibleCount).toHaveText(filteredCount!);
+    await expect(chart).toHaveAttribute('data-record-count', '1000');
+    expect(await selectedCount()).toBe(selected);
+    expect(await viewport()).toEqual(viewportBefore);
+  }
+  expect(await page.evaluate(() => (window as unknown as { __sameDocument?: boolean }).__sameDocument)).toBe(true);
+});
+
+test('m-scatter renderer switch restarts a local stream from the first batch', async ({ page }) => {
+  test.setTimeout(180_000);
+  const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+  const count = 200_000;
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const [first, ...switches] = hardware
+    ? ['webgpu', 'auto', 'webgpu', 'webgl2', 'auto'] as const
+    : ['webgl2', 'auto', 'webgl2'] as const;
+  await page.goto(`/m-scatter?renderer=${first}&points=${count}&webgpuData=stream-local&__e2eScatterFastRouteStateHook=1`);
+  const chart = page.getByTestId('scatter-fast-chart-shell');
+  const diagnostics = page.getByTestId('scatter-fast-route-diagnostics');
+  const progress = page.getByTestId('scatter-webgpu-stream-progress');
+  const expectComplete = async () => {
+    await expect(diagnostics).toHaveAttribute('data-webgpu-stream-status', 'complete', { timeout: 60_000 });
+    await expect(chart).toHaveAttribute('data-render-state', 'ready');
+    await expect(chart).toHaveAttribute('data-record-count', String(count));
+    await expect(progress).toHaveAttribute('data-loaded-count', String(count));
+  };
+  await expect(diagnostics).toHaveAttribute('data-webgpu-stream-kind', 'local');
+  await expectComplete();
+  for (const renderer of switches) {
+    await switchScatterRenderer(page, renderer);
+    await expectComplete();
+    await expect(page.getByTestId('scatter-fast-render-error')).toHaveCount(0);
+  }
+  expect(errors).toEqual([]);
+});
+
 test('old m-scatter WebGPU URLs redirect to the single route', async ({ page }) => {
   await page.goto('/m-scatter-webgpu?mode=pan&theme=dark#chart');
   await expect(page).toHaveURL(/\/m-scatter\?/u);

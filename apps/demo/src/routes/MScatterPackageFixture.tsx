@@ -54,6 +54,11 @@ export function MScatterPackageFixture() {
       spec,
       viewport: initialViewport,
     }).then((created) => {
+      // The effect can clean up after the plot resolves but before this callback runs.
+      if (creation.signal.aborted) {
+        created.dispose();
+        return;
+      }
       plot = created;
       const webgpu = created.renderer === 'webgpu';
       if (!webgpu) created.canvas.classList.add('scatter-fast-webgl-canvas');
