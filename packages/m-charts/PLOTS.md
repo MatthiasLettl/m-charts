@@ -147,8 +147,10 @@ row occupies a texel in the selection mask. The maximum row count is
   completion. Use `streaming.abort()` to stop loading and keep the partial plot
   or `plot.dispose()` to release it. A supplied signal also stops loading.
   WebGL2 scatter appends new rows into reserved buffers and repopulates
-  earlier rows only on growth. A delayed or stopped stream still displays
-  its last available points. Parallel preserves selection and per-axis zoom
+  earlier rows only on growth. Live previews continue during steady input.
+  Both renderers wait for finite coordinates before treating a scatter
+  axis as observed. A delayed or stopped stream still displays its last
+  available points. Parallel preserves selection and per-axis zoom
   history across batches.
   [Viewport following](../../docs/streaming-viewport.md) works on both backends.
   Packed scatter style pages supplied separately from resident columns must

@@ -772,8 +772,10 @@ bounds and difference ordering. Scatter retains its glyph channels and selection
 menu; histogram and parallel expose color and opacity.
 
 Keep-inside/outside actions (Alt+I / Alt+O outside editable controls) freeze source
-row identities and clear the selection after applying. Reset all clears pipeline
-rules and selection, restores dataset styling, and resets the chart viewport.
+row identities and clear the selection after applying. Histograms resolve the
+selected bins to exact source rows on demand, even for large categories.
+Reset all clears pipeline rules and selection, restores dataset styling, and
+resets the chart viewport.
 Transform edits and successful imports fit the chart's projected values; histogram
 fits the complete resident domain before calculating the visible bins.
 

@@ -249,8 +249,10 @@ integration style; it is not the package API.
 Keep raw values in typed arrays where possible. Debounce continuous bin-size
 changes and avoid materializing source indices on every wheel event. Large
 rectangle/lasso selections can report `sourceIndicesStatus: 'pending'`; call
-`plot.commands.materializeSelectionSourceIndices()` only for export or detail
-panels. Use `materializeVisibleMembership()` after settled raw bin-size changes
+`plot.commands.materializeSelectionSourceIndices()` for selection filters,
+export or detail panels. The result uses sorted, unique source indices even
+when several selected bins contain the same rows.
+Use `materializeVisibleMembership()` after settled raw bin-size changes
 when the host needs source membership for visible bins.
 
 Histogram currently has no dedicated worker source requirement. If a host moves

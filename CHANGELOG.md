@@ -21,8 +21,12 @@ should remain unchanged.
   Fix React-free parallel WebGPU source copies, decimal bin boundaries
   and scatter picking on unordered coordinates. Preserve spacing at large
   time coordinates when uploading scatter points, bubbles and heat maps.
-- Append streamed WebGL2 scatter rows into reusable buffers, cancel stale
-  parallel inspection work and keep histogram axes aligned on resize.
+  Keep sparse IDs consistent across hover modes and refresh indexes when
+  replacing columns. Resolve large histogram selections and numeric row
+  filters without running into JavaScript argument or Set size limits.
+- Append streamed WebGL2 scatter rows into reusable buffers and refresh
+  previews during steady input, even when initial coordinates are missing.
+  Cancel stale parallel inspection work and keep histogram axes aligned on resize.
   Restore the latest parallel data and zoom after a WebGL2 context loss.
   Release pending WebGL2 timing queries when a plot is disposed.
 - Expose the same pipeline, stream and scatter reference-line controls on

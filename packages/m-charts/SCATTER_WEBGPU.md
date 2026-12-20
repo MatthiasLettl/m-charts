@@ -449,8 +449,10 @@ Batch numeric/style storage types must remain consistent. Batches arrive in
 display order (`xOrder` is unsupported), and supplied `sourceIndex` values must
 be contiguous global indices. Use `signal`, `plot.streaming.abort()`, or
 `plot.dispose()` for cancellation. Without a prepared domain or explicit
-viewport, the default `viewportPolicy: 'expand'` follows the growing domain;
-it stops following as soon as the user changes the viewport, so an in-progress
+viewport, the default `viewportPolicy: 'expand'` follows the growing domain.
+Batches without finite coordinates leave that axis unchanged. The first
+observed values replace the temporary range and establish the GPU encoding.
+Tracking stops as soon as the user changes the viewport, so an in-progress
 pan or zoom is not reset by the next batch. Use `preserve` to keep the initial
 viewport fixed even before the first interaction. Abort and transport failures
 reject `plot.streaming.done`; if the plot remains mounted, its loaded prefix

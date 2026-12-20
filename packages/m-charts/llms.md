@@ -56,8 +56,10 @@ without reordering source rows. Use `Float64Array` for absolute millisecond
 timestamps. GPU uploads can shift the origin before conversion to `f32`,
 but cannot recover precision already lost in a `Float32Array`. See the
 [standalone examples](PLOTS.md#mount-a-plot) for all three plot types.
-Replace the X and source-index arrays
-when their values change. Parallel inspection accepts an optional
+For ordinary resident scatter plots, pass a new columns object and refresh
+any caller-provided indexes when replacing data. The plot rebuilds its
+derived indexes even if the new object reuses the typed arrays. Keep source
+data immutable while a client view is attached. Parallel inspection accepts an optional
 `query.isCurrent()` predicate to discard cancelled lookups.
 
 ## Client Data View Integration Checklist

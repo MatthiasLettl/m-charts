@@ -2452,7 +2452,7 @@ function HistogramSubplotOverlay(props: {
               x={rect.xCssPx - 8}
               y={y + 4}
             >
-              {formatCompactNumber(tick)}
+              {formatCompactNumber(tick, 1_000)}
             </text>
           </g>
         );
@@ -3520,10 +3520,10 @@ function formatNumberParam(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toPrecision(8);
 }
 
-function formatCompactNumber(value: number): string {
+function formatCompactNumber(value: number, threshold = 10_000): string {
   return new Intl.NumberFormat('en-US', {
     maximumFractionDigits: Math.abs(value) < 10 ? 2 : 1,
-    notation: Math.abs(value) >= 10000 ? 'compact' : 'standard',
+    notation: Math.abs(value) >= threshold ? 'compact' : 'standard',
   }).format(value);
 }
 

@@ -26,6 +26,10 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
     if (hardware || chart === 'histogram') {
       await page.goto(`/m-histogram${suffix}?points=${rows}`);
       await expect(page.getByTestId('client-view-panel')).toBeVisible({ timeout: 60_000 });
+      const labels = page.locator('.histogram-fast-overlay-y-label');
+      await expect(labels.first()).toBeVisible();
+      // Keep count labels compact on the signal axis below and above 10K.
+      expect((await labels.allTextContents()).some((label) => /\d,\d{3}/u.test(label))).toBe(false);
     } else {
       await page.route('**/data/scatter-webgpu-10m.json', (route) =>
         route.fulfill({ path: 'apps/demo/public/data/scatter-webgpu-stream.json' }));
@@ -112,13 +116,15 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
           { timeout: 30_000 }).toBe(false);
         }
         // The small prefix fits in one process phase. Time still spans many distinct values.
+        // Exercise one large Boolean bin as well as a range of numeric bins.
+        const largeBin = chart === 'histogram' && inside;
         const target = chart === 'parallel'
           ? page.getByLabel(hardware ? 'Brush phase' : 'Brush timestamp', { exact: true })
-          : page.locator('.histogram-fast-overlay-plot-frame').last();
+          : page.locator('.histogram-fast-overlay-plot-frame').nth(largeBin ? 1 : -1);
         await target.scrollIntoViewIfNeeded();
         const box = await target.boundingBox();
         if (box === null) throw new Error('Missing chart selection target');
-        await page.mouse.move(box.x + box.width * (chart === 'parallel' ? 0.5 : 0.2), box.y + box.height * 0.2);
+        await page.mouse.move(box.x + box.width * (chart === 'parallel' ? 0.5 : largeBin ? 0.8 : 0.2), box.y + box.height * 0.2);
         await page.mouse.down({ button: 'right' });
         await page.mouse.move(box.x + box.width * (chart === 'parallel' ? 0.5 : 0.65), box.y + box.height * 0.85, { steps: 8 });
         await page.mouse.up({ button: 'right' });
@@ -126,7 +132,7 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
         const selected = chart === 'histogram'
           ? await page.evaluate(() => window.__histogramFastSelectionTestHook?.()?.selectedSourceCount ?? 0)
           : Number((await page.getByLabel('Parallel fast selected records').locator('dd').first().textContent())!.replace(/,/gu, ''));
-        expect(selected).toBeGreaterThan(0);
+        expect(selected).toBeGreaterThan(largeBin ? 150_000 : 0);
         expect(selected).toBeLessThan(rows);
         if (inside) await page.keyboard.press('Alt+i');
         else await panel.getByTestId('client-filter-selection-outside').click();

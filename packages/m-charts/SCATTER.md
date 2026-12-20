@@ -118,8 +118,10 @@ Optional style data for point mode:
 
 Keep records sorted by nondecreasing X where possible. Hover, selection,
 visible summaries, and aggregation reuse a shared index on unordered X.
-For new coordinates or source mappings, supply new typed arrays to
-`plot.update({ columns })`. The library leaves your row order intact.
+For new coordinates or source mappings, pass a new columns object to
+`plot.update({ columns })`. A replacement refreshes the X and source indexes
+even when it reuses typed arrays. Refresh any explicit `xOrder` and
+`hoverIndex` as well. The library leaves your row order intact.
 For sparse external source IDs, event samples and exports use the ID at
 the displayed row when there is no entry at the external index.
 
