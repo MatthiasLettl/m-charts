@@ -43,6 +43,8 @@ export type {
   FastScatterRenderStateEvent as ScatterRenderStateEvent,
   FastScatterViewportChangeEvent,
   FastScatterViewportChangeEvent as ScatterViewportChangeEvent,
+  FastScatterViewportRenderEvent,
+  FastScatterViewportRenderEvent as ScatterViewportRenderEvent,
   FastScatterViewportUndoRequestEvent,
   FastScatterViewportUndoRequestEvent as ScatterViewportUndoRequestEvent,
 } from './scatterEvents.js';

@@ -238,6 +238,9 @@ Most used commands:
 Important events:
 
 - `viewportchange`: `{ viewport, reason, phase }`.
+- `viewportrender`: `{ viewport }` after the renderer drew a frame. WebGPU
+  can draw a drag preview a frame or more after its `viewportchange`; follow
+  this event to keep custom overlays in step with the points.
 - `layoutchange`: `{ layout, reason }`. `reason` is `resize` when the host
   size changes, `update` when `update()` changes the spec, columns,
   focused plot, navigator height or viewport, and `data` when streamed batches
@@ -296,7 +299,9 @@ axes.redraw(); // for example after state read by formatTick changed
 ```
 
 The axes follow resize, `focusedPlotId`, spec and column changes, streamed
-batches, and every `viewportchange`, including drag and wheel previews. They draw a frame, grid,
+batches and committed viewports. During drags and wheel previews they move
+with the frames the renderer draws (`viewportrender`), so they never run ahead
+of the points. They draw a frame, grid,
 ticks, tick labels, a shared X title under the last subplot and one rotated
 Y title per subplot. Datetime X axes append the shared UTC date to the title.
 

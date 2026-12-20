@@ -275,4 +275,35 @@ plot.dispose();
 assert.equal(attached.parentElement, null);
 assert.equal(host.children.length, 0);
 
+// Renderers that report frames: preview axes wait for the frame that shows
+// the preview, so they never run ahead of the points. Commits draw at once.
+let presentFrame: (() => void) | null = null;
+const framedHost = new FakeElement(document, 'div');
+framedHost.setSize(800, 400);
+const framed = createFastScatterPlot(framedHost as unknown as HTMLElement, {
+  ...options,
+  rendererFactory: (rendererOptions) => {
+    let current = rendererOptions;
+    presentFrame = () => current.onViewportRender?.(current.viewport);
+    return {
+      dispose() {}, render() {}, resize() {},
+      update(next: Partial<typeof rendererOptions>) { current = { ...current, ...next }; },
+    } as unknown as FastScatterRendererLike;
+  },
+});
+const renderedViewports: FastScatterViewport[] = [];
+framed.on('viewportrender', ({ viewport: rendered }) => renderedViewports.push(rendered));
+framed.use(createDefaultScatterAxes());
+const framedRegion = () => (framed.overlayElement as unknown as FakeElement).children[0]!
+  .findAll('scatter-fast-hit-region')[0]!;
+presentFrame!();
+assert.equal(renderedViewports.length, 1, 'Renderer frames emit viewportrender.');
+framed.commands.setViewport({ ...viewport, x: { max: 70, min: 30 } }, 'drag', 'preview');
+assert.equal(framedRegion().getAttribute('data-x-min'), '0', 'Preview axes wait for the frame.');
+presentFrame!();
+assert.equal(framedRegion().getAttribute('data-x-min'), '30', 'The presented frame moves the axes.');
+framed.commands.setViewport({ ...viewport, x: { max: 90, min: 50 } }, 'drag', 'commit');
+assert.equal(framedRegion().getAttribute('data-x-min'), '50', 'Commits draw at once.');
+framed.dispose();
+
 console.log('scatter default axes tests passed');

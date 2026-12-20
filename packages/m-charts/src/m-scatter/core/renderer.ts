@@ -1046,6 +1046,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     gl.disable(gl.SCISSOR_TEST);
     gl.flush();
     this.gpuTimer.end();
+    this.options.onViewportRender?.(this.options.viewport);
     const cpuDurationMs = performance.now() - startedAt;
     this.lastRenderDrawCalls = drawCalls;
     this.lastRenderSubplotCount = renderPlan.subplotCount;

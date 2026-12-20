@@ -246,6 +246,9 @@ export function createFastScatterEngine(
         optionsState.onViewportChange?.(viewport, reason, phase);
         emitter.emit('viewportchange', { phase, reason, viewport });
       },
+      onViewportRender: (viewport) => {
+        if (!disposed) emitter.emit('viewportrender', { viewport });
+      },
     };
   }
 
@@ -2381,6 +2384,7 @@ function buildRendererUpdateOptions(
     onMetrics: rendererOptions.onMetrics,
     onSelectionChange: rendererOptions.onSelectionChange,
     onViewportChange: rendererOptions.onViewportChange,
+    onViewportRender: rendererOptions.onViewportRender,
   };
 }
 

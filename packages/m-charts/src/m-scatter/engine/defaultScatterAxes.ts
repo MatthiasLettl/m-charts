@@ -227,13 +227,24 @@ function mountDefaultScatterAxes(
   };
   draw();
 
+  // Renderers that report their frames move the axes with the frame that
+  // shows a preview, so the axes never run ahead of the points during drags.
+  // Commits still draw at once.
+  let followsFrames = false;
   const subscriptions = [
     plot.on('layoutchange', (event) => {
       layout = event.layout;
       viewport = event.layout.viewport;
       draw();
     }),
+    plot.on('viewportrender', (event) => {
+      followsFrames = true;
+      if (event.viewport === viewport) return;
+      viewport = event.viewport;
+      draw();
+    }),
     plot.on('viewportchange', (event) => {
+      if (event.phase === 'preview' && followsFrames) return;
       viewport = event.viewport;
       draw();
     }),

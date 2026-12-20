@@ -7492,7 +7492,7 @@ function PlaceholderChartShell({
             previewViewportClearFrameRef.current = 0;
           }
           // WebGPU frames arrive asynchronously. Its React overlays follow
-          // commits, while the package axes follow every preview.
+          // commits; the package axes follow the frames the renderer draws.
           if (!webgpu || phase === 'commit') {
             setPreviewViewport(viewport);
           }

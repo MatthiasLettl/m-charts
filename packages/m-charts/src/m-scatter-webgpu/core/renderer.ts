@@ -2227,6 +2227,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     context.device.queue.submit([encoder.finish()]);
     timingFrame?.submitted();
     this.submittedFrameCount += 1;
+    // The canvas shows this frame with the DOM changes of the current task.
+    this.options.onViewportRender?.(this.options.viewport);
     if (frameKind === 'exact') this.inFlightExactFrameCount += 1;
     else this.inFlightCachedFrameCount += 1;
     void context.device.queue.onSubmittedWorkDone().catch(() => undefined).then(() => {

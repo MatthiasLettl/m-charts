@@ -84,9 +84,10 @@ plot.use(axes);
 axes.update({ yTickCount: 4 });
 ```
 
-They follow resize, focus, spec, columns, streamed batches and live viewport
-previews through the `layoutchange` (`reason: 'resize' | 'update' | 'data'`)
-and `viewportchange` events. `plot.commands.getLayout()` returns the same
+They follow resize, focus, spec, columns and streamed batches through
+`layoutchange` (`reason: 'resize' | 'update' | 'data'`), commits through
+`viewportchange`, and drag previews through `viewportrender`, which fires when
+the renderer actually drew a frame, so axes and points stay in step on WebGPU. `plot.commands.getLayout()` returns the same
 geometry for custom axes. Options: `xTickCount`,
 `yTickCount`, `formatTick`, `xTitle` / `yTitle` (string or `false`),
 `hitRegions` and `className`. Restyle the `scatter-fast-overlay-*` classes
