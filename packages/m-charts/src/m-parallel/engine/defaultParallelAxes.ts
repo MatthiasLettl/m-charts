@@ -328,7 +328,7 @@ export function createAxisModel(
     kind,
     label,
     missingValues: (buffers.missingValueCountByAxis?.[axis] ?? 0) > 0,
-    renderedTicks: discrete ? ticks : ticks.slice(1, -1),
+    renderedTicks: discrete ? ticks : getDistinctInteriorTicks(ticks),
     restoreButtons: options.restoreButtons !== false,
     showTitle: options.title !== false,
     ticks,
@@ -516,6 +516,17 @@ function renderAxis(
   });
 
   guide.replaceChildren(...children);
+}
+
+// Boundary values are always shown. Drop interior ticks whose label is
+// already shown on the axis, e.g. when a custom formatTick rounds.
+function getDistinctInteriorTicks(ticks: readonly ParallelFastAxisTick[]): ParallelFastAxisTick[] {
+  const shown = new Set([ticks[0]?.label, ticks.at(-1)?.label]);
+  return ticks.slice(1, -1).filter((tick) => {
+    if (shown.has(tick.label)) return false;
+    shown.add(tick.label);
+    return true;
+  });
 }
 
 /** @internal Exported for unit tests. */

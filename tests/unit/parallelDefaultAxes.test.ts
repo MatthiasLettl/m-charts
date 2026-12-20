@@ -244,6 +244,15 @@ function setBrushes(fake: ReturnType<typeof createFakePlot>, brushIntervals: Par
   assert.equal(custom.label, 'LATENCY');
   assert.equal(custom.aboveViewport, true);
   assert.equal(custom.belowViewport, true);
+  // A coarse formatTick cannot show a label twice: interior repeats drop out.
+  const rounded = createAxisModel(buffers, 'latency', 0, { latency: { max: 100, min: 0 } }, {}, 480, {
+    formatTick: (value) => String(Math.round(value / 50) * 50),
+    tickCount: 6,
+  });
+  assert.deepEqual(rounded.ticks.map((tick) => tick.label), ['0', '0', '50', '50', '100', '100']);
+  assert.equal(rounded.boundaries.min.label, '0');
+  assert.equal(rounded.boundaries.max.label, '100');
+  assert.deepEqual(rounded.renderedTicks.map((tick) => tick.label), ['50']);
 }
 
 // DOM, updates, restore buttons and disposal.

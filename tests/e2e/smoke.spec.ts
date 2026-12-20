@@ -2196,6 +2196,24 @@ test('m-parallel retries a failed WebGL2 capacity check after a renderer switch'
   await expect(page.getByRole('alert')).toContainText('16,777,216 rows per WebGL2 texture');
 });
 
+test('m-parallel axes never show the same label twice', async ({ page }) => {
+  await page.goto('/m-parallel?renderer=webgl2');
+  const chart = page.getByTestId('parallel-fast-chart-layout');
+  await expect(chart).toHaveAttribute('data-render-state', 'ready', { timeout: 30_000 });
+  const labelsByAxis = await page.locator('.parallel-fast-axis-guide').evaluateAll((guides) =>
+    guides.map((guide) => ({
+      axis: guide.getAttribute('data-axis'),
+      labels: [...guide.querySelectorAll(
+        '.parallel-fast-axis-tick-label, .parallel-fast-axis-value-min, .parallel-fast-axis-value-max',
+      )].map((label) => label.textContent?.trim() ?? ''),
+    })));
+  expect(labelsByAxis.length).toBeGreaterThan(1);
+  for (const { axis, labels } of labelsByAxis) {
+    expect(labels.length, `${axis} labels`).toBeGreaterThan(1);
+    expect(new Set(labels).size, `${axis}: ${labels.join(' | ')}`).toBe(labels.length);
+  }
+});
+
 test('old m-parallel WebGPU URLs redirect to the single route', async ({ page }) => {
   await page.goto('/m-parallel-webgpu?theme=dark&tables=multi');
   await expect(page).toHaveURL(/\/m-parallel\?/u);
