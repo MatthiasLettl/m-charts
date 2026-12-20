@@ -496,7 +496,8 @@ function renderAxis(
       title: `${labels.min} – ${labels.max}`,
       type: 'button',
     });
-    for (const text of [labels.min, labels.max]) {
+    // The maximum sits at the top of a vertical axis, so list it first.
+    for (const text of [labels.max, labels.min]) {
       const span = element('span');
       span.textContent = text;
       band.append(span);

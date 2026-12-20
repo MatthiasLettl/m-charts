@@ -22,7 +22,8 @@ should remain unchanged.
   ticks, labels and titles, and can be styled with CSS. Without them the plots
   draw only data, as before, so hosts can keep their own axes. The parallel
   axes render the guide and brush DOM that `createParallelDomBrushHitTest()`
-  reads, so default brushing works without host axis code.
+  reads: pass `brushHitTest: createParallelDomBrushHitTest()` to the default
+  bindings and pointer brushing works without host axis code.
 - Add `commands.getLayout()` and a `layoutchange` event to all three engines,
   and `commands.getSpec()` to the histogram. Export the histogram helpers
   `createHistogramCountTicks`, `formatHistogramAxisTitle` and
@@ -36,6 +37,11 @@ should remain unchanged.
   WebGL2. They were upside down, and rotations turned the opposite way.
 - The neutral `createHistogramPlot` now also sets `getAggregationDiagnostics()`
   on WebGPU.
+- Scatter numeric tick labels from `createFastScatterAxisTicks` (and the
+  default axes) show decoded values for axes with `encodedScale` or
+  `encodedOffset`, as `formatFastScatterAxisValue` does. Positions stay
+  encoded.
+- Parallel brush bands list the maximum above the minimum, matching the axis.
 - Histograms without a color column draw bars in the theme's
   `defaultBarColor` instead of white, also for rows a client view style
   leaves unstyled. WebGL2 histograms draw their first frame

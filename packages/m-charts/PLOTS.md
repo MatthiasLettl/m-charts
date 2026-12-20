@@ -84,8 +84,8 @@ before issuing the command to handle both immediate and deferred results.
 
 ```ts
 import {
-  createDefaultParallelAxes, createDefaultParallelBindings, createParallelPlot,
-  createParallelPlotBuffers,
+  createDefaultParallelAxes, createDefaultParallelBindings, createParallelDomBrushHitTest,
+  createParallelPlot, createParallelPlotBuffers,
 } from '@matthiaslettl/m-charts';
 
 const host = document.querySelector<HTMLElement>('#chart')!;
@@ -98,8 +98,9 @@ const buffers = createParallelPlotBuffers({
   },
 });
 const plot = await createParallelPlot(host, { buffers });
-plot.use(createDefaultParallelBindings());
-plot.use(createDefaultParallelAxes()); // optional
+// Pointer brushing reads the guides and brushes the default axes draw.
+plot.use(createDefaultParallelBindings({ brushHitTest: createParallelDomBrushHitTest() }));
+plot.use(createDefaultParallelAxes()); // optional; without it, pass your own brushHitTest
 plot.on('selectionchange', ({ sourceIndices }) => console.log(sourceIndices));
 plot.commands.commitBrushIntervals({ speed: { min: 14, max: 20 } });
 ```

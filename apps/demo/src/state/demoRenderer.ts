@@ -18,8 +18,10 @@ export function useDemoRenderer(): [DemoRenderer, (next: DemoRenderer) => void] 
   const [searchParams, setSearchParams] = useSearchParams();
   const renderer = parseDemoRenderer(searchParams);
   const setRenderer = useCallback((next: DemoRenderer) => {
-    setSearchParams((current) => {
-      const params = new URLSearchParams(current);
+    setSearchParams(() => {
+      // Routes write some state (e.g. the scatter visualization mode) straight to
+      // history to avoid re-rendering, so start from the live URL, not the router copy.
+      const params = new URLSearchParams(window.location.search);
       if (next === 'auto') params.delete('renderer');
       else params.set('renderer', next);
       return params;

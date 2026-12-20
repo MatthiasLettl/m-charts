@@ -19,12 +19,23 @@ Start here:
 
 ```ts
 import {
+  calculateScatterDomain,
   createDefaultScatterAxes,
   createDefaultScatterBindings,
+  createDefaultScatterViewport,
   createScatterPlot,
 } from '@matthiaslettl/m-charts';
 
-const plot = await createScatterPlot(host, { columns, spec, renderer: 'auto' });
+const dataDomain = calculateScatterDomain(columns, spec);
+const plot = await createScatterPlot(host, {
+  axisMode: 'xy',
+  columns,
+  dataDomain,
+  mode: 'select',
+  renderer: 'auto',
+  spec,
+  viewport: createDefaultScatterViewport(dataDomain),
+});
 plot.use(createDefaultScatterBindings());
 plot.use(createDefaultScatterAxes()); // optional; omit it to draw your own axes
 ```

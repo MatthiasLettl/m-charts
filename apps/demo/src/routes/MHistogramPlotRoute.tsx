@@ -1213,7 +1213,11 @@ export function MHistogramPlotRoute() {
     // A new plot starts without measurements or descriptor overlays.
     setMeasurement(null);
     setOverlays(plot.commands.getOverlays());
-    if (carried !== null) {
+    const carriedDescriptors = carried?.event?.binDescriptors ?? [];
+    if (carried !== null && carried.sourceIndices.length === 0 && carriedDescriptors.length > 0) {
+      // Pre-aggregated bars have no source rows, so restore the selection by bin.
+      setSelection(plot.commands.selectBins({ binDescriptors: carriedDescriptors }) ?? carried.event);
+    } else if (carried !== null) {
       setSelection(carried.sourceIndices.length === 0 ? null : carried.event ?? {
         binDescriptors: [],
         filters: [],
@@ -1316,6 +1320,10 @@ export function MHistogramPlotRoute() {
         pendingMembershipMaterializeRef.current = 0;
       }
       clearPendingBinSizeState();
+      if (mountedPlot === null && carried !== null) {
+        // The replacement never mounted; keep the selection for the next attempt.
+        carriedSelectionRef.current = carried;
+      }
       if (mountedPlot !== null && datasetState.streamingSource === undefined) {
         // Resolve a deferred gesture so the replacement plot gets exact rows.
         const event = mountedPlot.commands.materializeSelectionSourceIndices();

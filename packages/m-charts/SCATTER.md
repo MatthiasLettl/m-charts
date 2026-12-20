@@ -290,7 +290,7 @@ these axes or your own, not both.
 ```ts
 import { createDefaultScatterAxes, createScatterPlot } from '@matthiaslettl/m-charts';
 
-const plot = await createScatterPlot(host, { columns, spec, viewport });
+const plot = await createScatterPlot(host, { columns, spec, viewport, mode: 'pan', axisMode: 'xy' });
 const axes = createDefaultScatterAxes({ yTickCount: 4 });
 const attached = plot.use(axes);
 axes.update({ xTitle: 'Time (s)' }); // merges options, redraws every plot

@@ -91,8 +91,9 @@ function createNumericTicks(
   return Array.from({ length: safeCount }, (_, index) => {
     const value = range.min + (span * index) / (safeCount - 1);
 
+    // Positions stay encoded; labels show the decoded value.
     return {
-      label: formatNumericValue(value, axis?.unit),
+      label: formatFastScatterAxisValue(axis, value),
       value,
     };
   });

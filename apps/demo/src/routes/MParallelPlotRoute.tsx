@@ -496,6 +496,13 @@ export function MParallelPlotRoute() {
   const webgpuStreamingKind = parseStreamKind(searchParams);
   const webgpuStreaming = webgpuStreamingKind !== null;
   const streamRendererKey = webgpuStreaming ? renderer : null;
+  // A renderer switch replays a stream. Drop the consumed source in the same
+  // render, so the new plot never starts from a source whose signal was aborted.
+  const [seenStreamRendererKey, setSeenStreamRendererKey] = useState(streamRendererKey);
+  if (seenStreamRendererKey !== streamRendererKey) {
+    setSeenStreamRendererKey(streamRendererKey);
+    if (streamRendererKey !== null && datasetState.status === 'loaded') setDatasetState({ status: 'loading' });
+  }
   const [streamingViewport, setStreamingViewport] = useState<ReturnType<typeof getStreamingViewport>>(null);
   const webgpuStreamingSource =
     datasetState.status === 'loaded' && datasetState.datasetKind === 'webgpu-buffers'

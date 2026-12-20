@@ -296,6 +296,11 @@ function setBrushes(fake: ReturnType<typeof createFakePlot>, brushIntervals: Par
   assert.equal(brush.getAttribute('data-brush-min'), '20');
   assert.equal(brush.getAttribute('data-axis-range-index'), '0');
   assert.equal(brush.byClass('parallel-fast-axis-brush-band').length, 1);
+  // The band lists the maximum first, matching the top-to-bottom axis.
+  assert.deepEqual(
+    brush.byClass('parallel-fast-axis-brush-band')[0]!.children.map((child) => child.textContent),
+    [brush.getAttribute('data-formatted-max'), brush.getAttribute('data-formatted-min')],
+  );
   assert.equal(brush.byClass('parallel-fast-axis-brush-handle-max').length, 1);
   assert.equal(guides[1]!.byTestId('parallel-fast-axis-brush')[0]!.getAttribute('data-formatted-max'), 'Running');
   // Unchanged axes keep their nodes.

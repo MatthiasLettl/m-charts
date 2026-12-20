@@ -218,4 +218,17 @@ for (const max of [90_000_000, 129_600_000, 200_000_000, 259_200_000, 3_000_000,
 // The shared-date title only appears when every tick has the same date.
 assert.deepEqual(createFastScatterDatetimeTickContext(timeAxis, { count: 5, range: { max: 129_600_000, min: 0 } }), {});
 
+// Scaled numeric axes keep encoded tick positions but label decoded values.
+const scaledTicks = createFastScatterAxisTicks(
+  { kind: 'numeric', encodedScale: 0.0025, encodedOffset: 10, unit: 'a.u.' },
+  { count: 3, range: { min: 0, max: 20_000 } },
+);
+assert.deepEqual(scaledTicks.map((tick) => tick.value), [0, 10_000, 20_000]);
+assert.deepEqual(scaledTicks.map((tick) => tick.label), [
+  formatFastScatterAxisValue({ kind: 'numeric', encodedScale: 0.0025, encodedOffset: 10, unit: 'a.u.' }, 0),
+  formatFastScatterAxisValue({ kind: 'numeric', encodedScale: 0.0025, encodedOffset: 10, unit: 'a.u.' }, 10_000),
+  formatFastScatterAxisValue({ kind: 'numeric', encodedScale: 0.0025, encodedOffset: 10, unit: 'a.u.' }, 20_000),
+]);
+assert.match(scaledTicks[2]!.label, /^60/);
+
 console.log('scatter-fast axis tick tests passed');

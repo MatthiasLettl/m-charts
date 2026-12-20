@@ -868,6 +868,13 @@ test('m-scatter renderer switch recreates the plot on the other renderer with th
   await expect.poll(() => new URL(page.url()).searchParams.has('renderer')).toBe(false);
   await expect(page.getByTestId('renderer-switch-resolved')).toHaveAttribute('data-renderer', 'webgpu');
   await expect(chart).toHaveAttribute('data-record-count', recordCount!);
+
+  // The visualization mode is written straight to history; a switch must keep it.
+  await page.getByRole('radio', { name: 'Bubble', exact: true }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('viz')).toBe('bubble');
+  await rendererSwitch.getByRole('radio', { name: 'WebGL2', exact: true }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('renderer')).toBe('webgl2');
+  expect(new URL(page.url()).searchParams.get('viz')).toBe('bubble');
 });
 
 async function switchScatterRenderer(page: Page, renderer: 'auto' | 'webgl2' | 'webgpu') {
@@ -2338,12 +2345,25 @@ test('m-parallel replays a local stream after each renderer switch', async ({ pa
     ? [['Auto', 'webgpu-parallel-density'], ['WebGPU', 'webgpu-parallel-density'], ['WebGL2', 'webgl2-segments']]
     : [['Auto', 'webgl2-segments']];
   await expectComplete(gpu ? 'webgpu-parallel-density' : 'webgl2-segments');
+  // A switch must not briefly start the new plot from the aborted stream.
+  await page.evaluate(() => {
+    const errors: string[] = [];
+    (window as unknown as { __streamSwitchErrors: string[] }).__streamSwitchErrors = errors;
+    const record = () => {
+      const state = document.querySelector('[data-testid="parallel-fast-chart-layout"]')?.getAttribute('data-render-state');
+      const alert = document.querySelector('[role="alert"]')?.textContent;
+      if (state === 'error') errors.push(`render-state: ${alert ?? ''}`);
+      else if (alert) errors.push(`alert: ${alert}`);
+    };
+    new MutationObserver(record).observe(document.body, { attributes: true, childList: true, subtree: true });
+  });
   for (const [label, renderer] of steps) {
     await page.getByTestId('renderer-switch').locator(`[role="radio"][value="${label.toLowerCase()}"]`).click();
     await expect.poll(() => new URL(page.url()).searchParams.get('renderer'))
       .toBe(label === 'Auto' ? null : label.toLowerCase());
     await expectComplete(renderer);
   }
+  expect(await page.evaluate(() => (window as unknown as { __streamSwitchErrors: string[] }).__streamSwitchErrors)).toEqual([]);
 });
 
 test('m-parallel retries a failed WebGL2 capacity check after a renderer switch', async ({ page }) => {
@@ -3247,6 +3267,32 @@ test('m-histogram renderer switch keeps selection and client filters', async ({ 
     await expect.poll(readCounts).toEqual({ engine: selected, sidebar: selected });
     await expect(visible).toHaveText(filtered ?? '');
   }
+});
+
+test('m-histogram renderer switch keeps a pre-aggregated bar selection', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
+  await page.goto(createHistogramUrl({ histMode: 'bar', renderer: 'webgpu' }));
+  const host = page.getByTestId('histogram-fast-route-host');
+  await expect(host).toHaveAttribute('data-renderer', 'webgpu-histogram');
+  await expect(host).toHaveAttribute('data-render-state', 'ready');
+  const selectedBins = page.locator('.selection-grid > div', { hasText: 'Selected bins' }).locator('dd');
+  await expect(selectedBins).toHaveText('none');
+
+  const frame = await page.locator('.histogram-fast-overlay-plot-frame').first().boundingBox();
+  if (frame === null) throw new Error('Histogram plot frame is unavailable.');
+  await page.mouse.move(frame.x + frame.width * 0.1, frame.y + frame.height * 0.05);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(frame.x + frame.width * 0.7, frame.y + frame.height * 0.98, { steps: 5 });
+  await page.mouse.up({ button: 'right' });
+  await expect(selectedBins).not.toHaveText('none');
+  const selected = await selectedBins.textContent();
+  expect(Number(selected?.replace(/,/gu, ''))).toBeGreaterThan(0);
+
+  // Bars have no source rows, so the replacement plot must restore bins.
+  await page.getByTestId('renderer-switch').getByRole('radio', { name: 'WebGL2', exact: true }).click();
+  await expect(host).toHaveAttribute('data-renderer', 'webgl2-histogram');
+  await expect(host).toHaveAttribute('data-render-state', 'ready');
+  await expect(selectedBins).toHaveText(selected ?? '');
 });
 
 test('m-histogram renderer switch restarts streams with focus kept', async ({ page }) => {
