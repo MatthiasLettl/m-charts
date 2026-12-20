@@ -116,6 +116,7 @@ export function createHistogramEngine(
   let overlays: readonly HistogramOverlayDescriptor[] = [];
   let activeHover: HistogramHoverEvent | null = null;
   let activeHoverBin: HistogramRendererHoverBin | null = null;
+  let hoverClearPending = false;
   let activeMeasurement: HistogramMeasurementEvent | null = null;
 
   const previousHostClassName = hostElement.className;
@@ -901,8 +902,14 @@ export function createHistogramEngine(
       const next = reconcileState(preview ? { ...state, viewport: committed } : state, partialOptions, {
         dataChanged, selectedSourceIndices, selectionChanged,
       });
+      const binsReplaced = activeHover !== null && next.aggregation !== state.aggregation &&
+        (next.aggregation === partialOptions.aggregation || binSizesChanged(state.binSizes, next.binSizes));
       state = preview ? { ...next, viewport: normalizeHistogramViewport(state.viewport, next.viewport) } : next;
-      if (partialOptions.hoverSourceIndex !== undefined) {
+      if (dataChanged || binsReplaced || partialOptions.hoverSourceIndex !== undefined) {
+        // A controlled update is silent. The next pointer miss or clear must
+        // still dismiss a tooltip opened before the data changed.
+        hoverClearPending = partialOptions.hoverSourceIndex === undefined &&
+          (hoverClearPending || activeHover !== null);
         activeHover = null;
         activeHoverBin = null;
       }
@@ -941,9 +948,10 @@ export function createHistogramEngine(
     hoverBin: HistogramRendererHoverBin | null,
     reason: 'binding' | 'command' | 'pointer' | 'programmatic' = 'command',
   ): void {
-    if (disposed || areHoverEventsEquivalent(activeHover, hover)) {
+    if (disposed || (!hoverClearPending && areHoverEventsEquivalent(activeHover, hover))) {
       return;
     }
+    hoverClearPending = false;
     activeHover = hover;
     activeHoverBin = hoverBin;
     renderer?.update({ hoverBin });

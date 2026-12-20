@@ -36,9 +36,13 @@ should remain unchanged.
   selection and hover. Preserve deferred rows with custom aggregation
   providers and support an optional `binSizeScope` hint on those providers.
   Refit count axes even without provider resolution metadata and use the
-  current subplot width for wheel and command events. Rebuild raw histogram
-  indexes when a new columns object wraps refilled arrays, while retaining
-  index reuse across client-view filter and style edits.
+  current subplot width for wheel and command events. Clear stale histogram
+  hover counts and samples when replacing data or appending stream batches.
+  Restore all matching parallel rows when a visibility mask is removed.
+- A new raw histogram `columns` object rebuilds the index on both renderers
+  to account for refilled arrays. This includes color-only replacements on
+  WebGPU. For frequent recoloring or filtering, use a client view to reuse
+  the sorted index.
 - Append streamed WebGL2 scatter rows into reusable buffers and refresh
   previews during steady input, even when initial coordinates are missing.
   Derive stream bounds from unpadded extrema, including single timestamps.

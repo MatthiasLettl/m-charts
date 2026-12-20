@@ -44,7 +44,9 @@ Both renderers keep the same histogram rows selected and highlighted across
 zoom and rebinning. Changing a shared bin width refits the affected count
 axes and preserves zoom on subplots with an unchanged width.
 For raw histograms without a client view, pass a fresh `columns` object
-after refilling arrays. Both backends rebuild their indexes.
+after refilling arrays. Both backends rebuild their indexes and clear
+stale hover data. Use a client view for frequent color changes to avoid
+reindexing. Removing a parallel visibility mask restores all brush matches.
 On numeric parallel axes, tick labels gain precision if zooming would
 otherwise give adjacent ticks the same label.
 The scatter record adapter keeps category codes, time origins and fallback

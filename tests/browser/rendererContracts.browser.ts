@@ -136,6 +136,30 @@ export async function exerciseParallel(renderer: ResolvedPlotRenderer, aggregati
   try { return await result(); } finally { plot.dispose(); }
 }
 
+export async function removeParallelMask(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
+  const { buffers } = parallel;
+  const plot = await createParallelPlot(host, {
+    renderer, aggregationBackend, buffers: { ...buffers, activeMask: Uint32Array.of(0b0010) },
+  });
+  try {
+    const select = (action: () => void) => new Promise<number[]>((resolve) => {
+      const stop = plot.on('selectionchange', ({ sourceIndices }) => {
+        stop();
+        resolve([...sourceIndices]);
+      });
+      action();
+    });
+    const brush = () => plot.commands.commitBrushIntervals({ x: { min: 0.2, max: 0.3 } });
+    const masked = await select(brush);
+    const restored = await select(() => plot.update({ buffers }));
+    // Removing the mask can recreate the renderer. The first selection can
+    // resolve in TypeScript before the new WebGPU WASM session is ready.
+    for (let i = 0; i < 100 && plot.commands.getRenderSnapshot().renderState === 'rendering'; i++) await frame();
+    const repeated = await select(brush);
+    return { masked, restored, repeated, backend: plot.getDiagnostics().aggregationBackend };
+  } finally { plot.dispose(); }
+}
+
 export async function filterLargeBin(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
   const count = 250_000;
   const parameters = [{ key: 'active', kind: 'boolean' as const, label: 'Active', categories: [
@@ -177,6 +201,38 @@ export async function filterLargeBin(renderer: ResolvedPlotRenderer, aggregation
       selected: selected?.selectedSourceCount, all: all?.selectedSourceCount,
     };
   } finally { plot.dispose(); view.dispose(); }
+}
+
+export async function hoverGrowingBin(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
+  let resume!: () => void;
+  const wait = new Promise<void>((resolve) => { resume = resolve; });
+  async function* batches() {
+    yield { columns: { ids: ids.slice(0, 2), valuesByParameter: { x: Float64Array.of(0.1, 0.2) } } };
+    await wait;
+    yield { columns: { ids: ids.slice(2), valuesByParameter: { x: Float64Array.of(0.3, 0.4) } } };
+  }
+  const plot = await createHistogramStreamingPlot(host, {
+    renderer, aggregationBackend,
+    viewport: { subplotById: { x: { x: unit, y: { min: 0, max: 5 } } } },
+    binSizes: [{ subplotId: 'x', parameterKey: 'x', mode: 'continuous', binSize: 0.5 }],
+    dataSource: { batches: batches(), initialCapacity: 4, spec: histogramSpec },
+  });
+  try {
+    const { commands } = plot;
+    const events: (number | null)[] = [];
+    plot.on('hoverchange', (event) => events.push(event?.candidateCount ?? null));
+    const rect = commands.getPlotRectAtPoint(400, 200)!;
+    const hover = () => commands.hoverAtPoint({
+      source: 'shift-hover', pointerCssX: rect.xCssPx + rect.widthCssPx / 4,
+      pointerCssY: rect.yCssPx + rect.heightCssPx * 0.8,
+    })?.candidateCount;
+    const before = hover();
+    resume();
+    await plot.streaming.done;
+    const after = hover();
+    hover();
+    return { before, after, events, snapshot: commands.getStateSnapshot().hover?.candidateCount };
+  } finally { resume(); plot.dispose(); }
 }
 
 export async function selectStreamedBins(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {

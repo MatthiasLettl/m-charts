@@ -65,8 +65,10 @@ export function createParallelGl(
         if (options.aggregationBackend && options.aggregationBackend !== 'typescript') {
           if (indexed?.rawValuesByAxis !== buffers.rawValuesByAxis ||
               indexed.axisOrder !== buffers.axisOrder || indexed.recordCount !== buffers.recordCount) {
-            indexed = buffers;
-            session = ParallelWasmSelectionSession.create(buffers);
+            // A session defaults to its initial mask when select receives
+            // undefined. Keep the reusable index independent of visibility.
+            indexed = { ...buffers, activeMask: undefined };
+            session = ParallelWasmSelectionSession.create(indexed);
           }
           if (session) {
             try {

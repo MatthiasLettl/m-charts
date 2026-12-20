@@ -74,6 +74,22 @@ for (const chart of charts) {
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
   for (const backend of ['rust-wasm', 'typescript'] as const) {
+    test(`${renderer} ${backend} restores parallel brush matches when a mask is removed`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
+        await import(fixture)
+      ).removeParallelMask(renderer, backend), { fixture, renderer, backend });
+      expect(result).toEqual({ masked: [1], restored: [1, 2], repeated: [1, 2], backend });
+    });
+
+    test(`${renderer} ${backend} refreshes hover in a growing histogram bin`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
+        await import(fixture)
+      ).hoverGrowingBin(renderer, backend), { fixture, renderer, backend });
+      expect(result).toEqual({ before: 2, after: 4, events: [2, 4], snapshot: 4 });
+    });
+
     test(`${renderer} ${backend} keeps rows inside and outside a large histogram bin`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);
       const result = await page.evaluate(async ({ fixture, renderer, backend }) => (

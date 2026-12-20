@@ -246,6 +246,9 @@ index, the default binding only uses a small-dataset fallback up to
 Use `previewBrushIntervals(...)` during drags and commit once on pointer up.
 Keep selected source indices as typed arrays and materialize row objects only
 for panels or export.
+Without a client view, `plot.update({ buffers })` with the original unmasked
+buffers restores every row matching the current brush, including when
+WASM reuses its index.
 
 Parallel currently has no dedicated worker source requirement. If a host moves
 buffer building or selection into its own worker, keep the same command/event

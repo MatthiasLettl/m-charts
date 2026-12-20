@@ -748,6 +748,36 @@ const positionedPlot = createHistogramPlot(
 positionedPlot.dispose();
 assert.equal(positionedHost.style.position, 'absolute');
 
+// Replacing rows can change the samples even when the bin and its count are unchanged.
+{
+  const hoverHost = new FakeElement(document);
+  hoverHost.setRect(420, 260);
+  const samples: (string | null)[] = [];
+  const instance = createHistogramPlot(hoverHost as unknown as HTMLElement, {
+    ...createOptions((options) => new MockRenderer(options)),
+    onHoverChange: (event) => samples.push(event?.bin.sampleIds?.[0] ?? null),
+  });
+  const point = pointInTemperatureBin(instance);
+  const inspect = () => instance.commands.hoverAtPoint({
+    pointerCssX: point.x, pointerCssY: point.y, source: 'shift-hover',
+  });
+  assert.equal(inspect()?.candidateCount, 2);
+  instance.update({ axisMode: 'y', binSizes: [...binSizes], selectedSourceIndices: [] });
+  inspect();
+  instance.update({ columns: { ...columns, ids: ['new', 'b', 'c', 'd'] } });
+  assert.equal(instance.commands.getStateSnapshot().hover, null);
+  assert.equal(instance.commands.getRenderSnapshot().hoverBin, null);
+  assert.deepEqual(samples, ['row-0']);
+  assert.equal(inspect()?.candidateCount, 2);
+  inspect();
+  assert.deepEqual(instance.commands.getStateSnapshot().hover?.bin.sampleIds, ['new', 'b']);
+  instance.update({ columns });
+  instance.commands.clearHover();
+  instance.commands.clearHover();
+  assert.deepEqual(samples, ['row-0', 'new', null]);
+  instance.dispose();
+}
+
 const barHost = new FakeElement(document);
 barHost.setRect(420, 260);
 const barAggregation = normalizeHistogramBarSeries({

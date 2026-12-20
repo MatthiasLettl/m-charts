@@ -2387,7 +2387,10 @@ Histogram sample IDs use source order first, then the local row mapped by
 For raw plots without a client view, materialize pending rows before
 refilling arrays and pass a fresh `columns` object to `plot.update` afterwards.
 This refreshes indexes, source IDs, colors and masks on both compute backends.
-Keep the source of a bound client view immutable.
+Even color-only replacements rebuild raw indexes. Use a client view for
+frequent recoloring and keep its source immutable. After replacement or
+stream growth, the cached histogram hover is cleared silently. The next
+`hoverAtPoint` reports current counts and samples, even in the same bin.
 
 Histogram `selectionchange` emits selected bin descriptors, `sourceIndices`,
 `sourceIndicesAvailable`, `sourceIndicesStatus`, `selectedBinCount`,
@@ -3096,6 +3099,8 @@ routes, route state, app data modules, and demo-only fixtures.
   brush selection without remapping source identities. It reuses the GPU device,
   coordinates and styles across unchanged stages and coalesces rapid revisions.
   Its `clientView.pending` diagnostic indicates outstanding GPU projection work.
+  Without a client view, updating the plot with unmasked parallel buffers
+  restores all brush matches on both TypeScript and WASM.
 - Histogram excludes filtered rows before binning/membership, recalculates
   transformed numeric domains, retains viewport/bin-size controls, and clears
   obsolete selection after data/filter edits. Style-only edits preserve selection

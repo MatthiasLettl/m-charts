@@ -160,6 +160,13 @@ colors and the visibility mask. Finish any pending row lookup with
 old buffers. With a client view attached, keep the source immutable and
 apply filters and styles through the view to reuse the index.
 
+Replacing columns, supplying new bars or changing bin sizes through
+`plot.update` clears the previous hover in the plot snapshots. A stream
+append also clears it when the new rows are displayed. These updates are
+silent. The next `hoverAtPoint` reports current counts and available
+samples even in the same bin. A miss or `clearHover()` dismisses the
+previous tooltip once.
+
 Set `subplotId: ''` in a continuous bin-size entry to share a width across
 subplots of that parameter. A named setting overrides the default.
 If a setting occurs more than once for the same subplot and parameter,

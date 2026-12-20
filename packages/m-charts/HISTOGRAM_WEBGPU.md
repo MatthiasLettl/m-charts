@@ -207,7 +207,9 @@ limit, WASM reuses the bins and reports the current request and status.
 Both backends refit only the count axes affected by a shared width change.
 For raw data without a client view, pass a new `columns` object after
 refilling arrays. The plot rebuilds the index and refreshes row IDs, masks
-and colors. See [histogram updates](HISTOGRAM.md#required-options-and-updates).
+and colors. Even a color-only replacement rebuilds the raw index. Use a
+client view for frequent style changes. See [histogram updates](HISTOGRAM.md#required-options-and-updates)
+for hover behavior when the data changes.
 
 WebGPU defers raw source membership during normal viewport and bin-size
 rebuilds. Rectangle and lasso gestures report bin counts and query-ready
