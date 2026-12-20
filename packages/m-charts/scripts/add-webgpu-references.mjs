@@ -8,7 +8,7 @@ const reference = '/// <reference types="@matthiaslettl/m-charts/webgpu-types" /
 let count = 0;
 for (const entry of await readdir('dist', { recursive: true, withFileTypes: true })) {
   if (!entry.isFile() || !entry.name.endsWith('.d.ts')) continue;
-  const path = join(entry.parentPath, entry.name);
+  const path = join(entry.parentPath ?? entry.path, entry.name);
   const source = await readFile(path, 'utf8');
   if (!/\bGPU[A-Z]\w*/u.test(source)) continue;
   if (!source.startsWith(reference)) await writeFile(path, reference + source);

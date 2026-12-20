@@ -58,8 +58,8 @@ zero derived uploads or zero aggregation work.
 
 Start with the [complete source-copy example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/client-data-view-source-copy.md)
 for creation, filtering, calculations, styles, updates, persistence, and cleanup.
-The package imports below describe workspace exports; external users should
-follow the [source-copy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#optional-client-data-views).
+The package imports below work with the installed npm package. To copy the
+source instead, follow the [source-copy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#optional-client-data-views).
 
 ## Mental Model And Execution Order
 

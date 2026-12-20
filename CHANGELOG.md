@@ -12,8 +12,8 @@ should remain unchanged.
 - Breaking: move the React `FastScatterOverlay` component from
   `m-charts/m-scatter` (and the root `MScatter` namespace) to
   `@matthiaslettl/m-charts/m-scatter/react`. No other entry loads React.
-- Make the declarations compile under strict TypeScript 5, 6 and 7 without
-  `skipLibCheck`. A types-only `./webgpu-types` entry loads the `@webgpu/types`
+- Make the declarations compile under strict TypeScript 5.7+, 6 and 7 without
+  `skipLibCheck` (tested with 5.9, 6.0 and 7.1). A types-only `./webgpu-types` entry loads the `@webgpu/types`
   dependency on TypeScript 5 only; TypeScript 6 and later declare WebGPU in
   their DOM library.
 - Publish only built files and docs without source maps, plus

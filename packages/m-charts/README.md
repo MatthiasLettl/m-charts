@@ -22,10 +22,13 @@ npm install @matthiaslettl/m-charts
 The package is ESM-only and has no runtime dependencies. It works with any
 bundler and in plain HTML/JavaScript pages, because the built files use only
 relative imports. React is needed only for the optional
-`@matthiaslettl/m-charts/m-scatter/react` overlay. TypeScript 6 and later
-declare WebGPU in their DOM types. On TypeScript 5 the declarations load
-`@webgpu/types`, which installs with the package. No `tsconfig` change is
-needed.
+`@matthiaslettl/m-charts/m-scatter/react` overlay.
+
+The type declarations need TypeScript 5.7 or later (tested with 5.9, 6.0 and
+7.1) and `moduleResolution` set to `bundler`, `node16` or `nodenext`.
+TypeScript 6 and later declare WebGPU in their DOM types. On TypeScript 5 the
+declarations load `@webgpu/types`, which installs with the package. No other
+`tsconfig` change is needed.
 
 Import what you use from `@matthiaslettl/m-charts/plots`:
 
