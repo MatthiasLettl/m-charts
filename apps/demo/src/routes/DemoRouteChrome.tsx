@@ -43,7 +43,7 @@ export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarP
         <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[520px]:hidden">
           /
         </span>
-        <h1 className="app-topbar-title m-0 min-w-0 truncate text-[0.9375rem] font-semibold tracking-tight text-foreground">
+        <h1 className="app-topbar-title m-0 min-w-0 truncate max-[520px]:sr-only text-[0.9375rem] font-semibold tracking-tight text-foreground">
           {title}
         </h1>
         <RendererSwitch resolved={renderer} />
@@ -63,7 +63,7 @@ export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarP
             <span className="max-[860px]:sr-only">Overview</span>
           </Link>
         </Button>
-        <Button asChild size="icon" variant="ghost">
+        <Button asChild className="max-[520px]:hidden" size="icon" variant="ghost">
           <a
             aria-label="m-charts on GitHub"
             href={REPOSITORY_URL}
@@ -107,13 +107,14 @@ export function RendererSwitch({ resolved }: { resolved: ResolvedDemoRenderer | 
         return (
           <SegmentedControlItem
             aria-label={value === 'auto' ? `Auto, ${autoDetail}` : RENDERER_LABEL[value]}
-            className="flex-row gap-1.5 px-2 py-1 pr-5 font-medium whitespace-nowrap max-[520px]:px-1.5 max-[520px]:pr-4"
+            // Narrow screens drop the check mark; the raised border still marks the choice.
+            className="flex-row gap-1.5 px-2 py-1 pr-5 font-medium whitespace-nowrap max-[520px]:px-2 max-[520px]:[&>span[data-state]]:hidden max-[380px]:px-1.5 max-[380px]:text-[0.6875rem]"
             disabled={unavailable && renderer !== 'webgpu'}
             key={value}
             title={unavailable ? 'WebGPU is not available in this browser' : value === 'auto' ? `Auto: ${autoDetail}` : undefined}
             value={value}
           >
-            {value === 'auto' && resolved !== null ? (
+            {value === 'auto' && renderer === 'auto' && resolved !== null ? (
               <span
                 aria-hidden="true"
                 className={cn('size-1.5 rounded-full', resolved === 'webgpu' ? 'bg-brand' : 'bg-sky-500')}
