@@ -150,3 +150,23 @@ async function openClientPipeline(panel: Locator): Promise<void> {
   }
   await expect(disclosure).toHaveAttribute('open', '');
 }
+
+test('million-row WebGL2 demos avoid expanding typed arrays in React development timings', async ({ page }) => {
+  test.skip(!hardware, 'Uses the full resident samples on the hardware suite.');
+  test.setTimeout(120_000);
+  const cdp = await page.context().newCDPSession(page);
+  for (const [path, testId] of [
+    ['/m-scatter', 'scatter-fast-chart-shell'],
+    ['/m-parallel', 'parallel-fast-chart-layout'],
+  ] as const) {
+    await page.goto(path);
+    const chart = page.getByTestId(testId);
+    await expect(chart).toHaveAttribute('data-render-state', 'ready', { timeout: 50_000 });
+    await expect(chart).toHaveAttribute('data-record-count', '1000000');
+    // React's development profiler can enumerate every element of changed
+    // props. Include typed-array backing stores but exclude driver/GPU memory.
+    const { usedSize, backingStorageSize } = await cdp.send('Runtime.getHeapUsage');
+    expect(usedSize + backingStorageSize, path).toBeLessThan(1024 ** 3);
+  }
+  await cdp.detach();
+});

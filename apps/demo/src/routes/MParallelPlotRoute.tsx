@@ -1562,10 +1562,7 @@ export function MParallelPlotRoute({
             />
             <section className="control-section">
               <h2>Current selection</h2>
-              <MParallelBrushBoundsPanel
-                activeBrushes={selectionState.activeBrushes}
-                buffers={readyBuffers}
-              />
+              {renderParallelBrushBounds(selectionState.activeBrushes, readyBuffers)}
               <dl
                 aria-label="Parallel fast selected records"
                 className="selection-grid"
@@ -3242,13 +3239,11 @@ function applyParallelFastInspectionLabelLayout(
   }
 }
 
-function MParallelBrushBoundsPanel({
-  activeBrushes,
-  buffers,
-}: {
-  activeBrushes: readonly ParallelActiveBrushInterval[];
-  buffers: ParallelBuffers | null;
-}) {
+// Keep million-row buffers out of React's development prop comparisons.
+function renderParallelBrushBounds(
+  activeBrushes: readonly ParallelActiveBrushInterval[],
+  buffers: ParallelBuffers | null,
+) {
   const brushSummary =
     activeBrushes.length === 0
       ? 'none'

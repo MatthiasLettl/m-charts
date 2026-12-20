@@ -2599,7 +2599,13 @@ export function MScatterPlotRoute({
             ) : (
               <PlaceholderChartShell
                 rendererBackend={rendererBackend}
-                datasetState={datasetState}
+                getChartData={() => ({
+                  datasetState,
+                  plottedDataset,
+                  selectedSourceIndices: selectedState?.sourceIndices,
+                  clientViewColumns: clientViewColumns ?? undefined,
+                  webgpuStreamingDisplayColumns: streamedDisplayColumns,
+                })}
                 effectiveMode={effectiveMode}
                 fastViewport={renderedFastViewport}
                 onMetrics={setRenderMetrics}
@@ -2626,7 +2632,6 @@ export function MScatterPlotRoute({
                 onReferenceLineChange={handleReferenceLineChange}
                 onReferenceLineCreateRequest={handleReferenceLineCreateRequest}
                 onReferenceLineHoverChange={setReferenceLineHover}
-                plottedDataset={plottedDataset}
                 plotInteractionGate={plotInteractionGate}
                 opacityScale={opacityScale}
                 pointSizeScale={pointSizeScale}
@@ -2636,14 +2641,12 @@ export function MScatterPlotRoute({
                 renderingMode={renderingMode}
                 referenceLineHover={referenceLineHover}
                 referenceLines={referenceLines}
-                selectedSourceIndices={selectedState?.sourceIndices}
                 onSelectionChange={handleFastSelectionChange}
                 urlState={urlState}
                 theme={fastScatterTheme}
                 visualizationMode={visualizationMode}
                 webgpuAggregationBackend={webgpuAggregationBackend}
                 clientView={scatterClientViewBinding}
-                clientViewColumns={clientViewColumns ?? undefined}
                 webgpuStreamingSource={
                   datasetState.status === 'loaded'
                     ? datasetState.streaming?.source
@@ -2651,7 +2654,6 @@ export function MScatterPlotRoute({
                 }
                 webgpuStreamingComplete={streamProgress?.complete === true}
                 webgpuStreamingColumnsRef={streamedColumnsRef}
-                webgpuStreamingDisplayColumns={streamedDisplayColumns}
                 webgpuStreamingLoadedCount={streamProgress?.loadedCount}
                 onWebgpuStreamProgress={handleWebgpuStreamProgress}
               />
@@ -7019,7 +7021,7 @@ function toWebgpuPlotOptions(
 
 function PlaceholderChartShell({
   rendererBackend,
-  datasetState,
+  getChartData,
   effectiveMode,
   fastViewport,
   focusedPlotId,
@@ -7049,28 +7051,30 @@ function PlaceholderChartShell({
   onViewportChange,
   onViewportUndoRequest,
   pointSizeScale,
-  plottedDataset,
   plotInteractionGate,
   renderingMode,
   referenceLineHover,
   referenceLines,
-  selectedSourceIndices,
   urlState,
   theme,
   opacityScale,
   visualizationMode,
   webgpuAggregationBackend,
   clientView,
-  clientViewColumns,
   webgpuStreamingSource,
   webgpuStreamingComplete = false,
   webgpuStreamingColumnsRef,
-  webgpuStreamingDisplayColumns,
   webgpuStreamingLoadedCount,
   onWebgpuStreamProgress,
 }: {
   rendererBackend: 'webgl2' | 'webgpu';
-  datasetState: Exclude<DatasetLoadState, { status: 'error' }>;
+  getChartData: () => {
+    datasetState: Exclude<DatasetLoadState, { status: 'error' }>;
+    plottedDataset: LoadedFastScatterDataset | null;
+    selectedSourceIndices: Uint32Array | undefined;
+    clientViewColumns?: FastScatterPointColumns;
+    webgpuStreamingDisplayColumns?: FastScatterDisplayColumns | null;
+  };
   effectiveMode: InteractionMode;
   fastViewport: FastScatterViewport | null;
   focusedPlotId: string | null;
@@ -7108,29 +7112,29 @@ function PlaceholderChartShell({
   ) => void;
   onViewportUndoRequest: () => void;
   pointSizeScale: number;
-  plottedDataset: LoadedFastScatterDataset | null;
   plotInteractionGate: PlotInteractionGateState;
   renderingMode: FastScatterRenderingMode;
   referenceLineHover: FastScatterReferenceLineHoverEvent | null;
   referenceLines: readonly FastScatterReferenceLine[];
-  selectedSourceIndices: Uint32Array | undefined;
   urlState: PrototypeSearchState | null;
   theme: ReturnType<typeof getFastScatterTheme>;
   opacityScale: number;
   visualizationMode: FastScatterVisualizationMode;
   webgpuAggregationBackend: AggregationBackend;
   clientView?: FastScatterClientViewBinding;
-  clientViewColumns?: FastScatterPointColumns;
   webgpuStreamingSource?: FastScatterWebgpuStreamSource;
   webgpuStreamingComplete?: boolean;
   webgpuStreamingColumnsRef?: RefObject<FastScatterPointColumns | null>;
-  webgpuStreamingDisplayColumns?: FastScatterDisplayColumns | null;
   webgpuStreamingLoadedCount?: number;
   onWebgpuStreamProgress: (
     progress: FastScatterWebgpuLiveStreamProgress,
     columns?: FastScatterPointColumns,
   ) => void;
 }) {
+  // React's development profiler can enumerate every element of changed typed
+  // array props. Read the current inputs without remounting a single-use stream.
+  const { datasetState, plottedDataset, selectedSourceIndices, clientViewColumns, webgpuStreamingDisplayColumns } =
+    getChartData();
   useEffect(() => {
     if (
       datasetState.status !== 'loaded' ||

@@ -17,7 +17,9 @@ should remain unchanged.
   zoom history and selection across streaming batches on both renderers.
   Fix React-free parallel WebGPU source copies.
 - Expose the same pipeline, stream and scatter reference-line controls on
-  both demo variants. Preserve existing links and sample datasets.
+  both demo variants. Preserve existing links and sample datasets. Avoid
+  expanding million-row buffers in React development timings and keep the
+  reference-line editor above the mobile keyboard.
 - Check the built public surface, source copies, startup failures and
   interactions on both backends. Include `pnpm benchmark:renderers` in
   `pnpm test:release`.

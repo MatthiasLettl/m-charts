@@ -642,6 +642,10 @@ materialized records for export or panel state.
 
 Use a host `div` ref, create the engine in an effect, subscribe to events, attach
 bindings, push state back through `update`, and dispose on unmount.
+For large datasets, mount the chart when the columns are ready and keep
+typed arrays out of changing sidebar props. In development the React profiler
+can enumerate every element while comparing props. Pass counts and formatted
+labels to status panels, or render them directly from the parent.
 The concrete example below uses the WebGL2 scatter entry point.
 
 ```tsx
