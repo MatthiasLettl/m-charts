@@ -1747,7 +1747,7 @@ export function createFastScatterEngine(
       if (
         partialOptions.viewport !== undefined ||
         partialOptions.columns !== undefined ||
-        partialOptions.focusedPlotId !== undefined ||
+        'focusedPlotId' in partialOptions ||
         partialOptions.spec !== undefined
       ) {
         const previousReferenceLineHover = activeReferenceLineHover;
@@ -1764,8 +1764,8 @@ export function createFastScatterEngine(
       }
       if (
         partialOptions.viewport !== undefined || partialOptions.columns !== undefined ||
-        partialOptions.focusedPlotId !== undefined || partialOptions.spec !== undefined ||
-        partialOptions.navigatorCssPx !== undefined
+        'focusedPlotId' in partialOptions || partialOptions.spec !== undefined ||
+        'navigatorCssPx' in partialOptions
       ) {
         emitLayoutChange('update');
       }

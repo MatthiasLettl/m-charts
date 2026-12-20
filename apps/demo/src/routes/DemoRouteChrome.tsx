@@ -40,11 +40,13 @@ export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarP
     <header className="app-topbar sticky top-0 z-30 flex h-13 min-w-0 items-center justify-between gap-3 border-b border-border bg-card px-[clamp(0.6rem,1.2vw,1rem)]">
       <div className="flex min-w-0 items-center gap-2">
         <BrandLink compact to={overviewTo} />
-        <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[520px]:hidden">
+        <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[700px]:hidden">
           /
         </span>
-        <h1 className="app-topbar-title m-0 min-w-0 truncate max-[520px]:sr-only text-[0.9375rem] font-semibold tracking-tight text-foreground">
-          {title}
+        <h1 className="app-topbar-title m-0 min-w-0 truncate max-[380px]:sr-only max-[520px]:text-[0.8125rem] text-[0.9375rem] font-semibold tracking-tight text-foreground">
+          <span className="max-[520px]:hidden">{title}</span>
+          {/* Narrow bars drop the "m-" prefix so the chart name fits next to the switch. */}
+          <span className="hidden max-[520px]:inline">{title.replace(/^m-/, '')}</span>
         </h1>
         <RendererSwitch resolved={renderer} />
         {variant === undefined ? null : (
@@ -57,7 +59,8 @@ export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarP
         )}
       </div>
       <nav aria-label="Plot navigation" className="flex shrink-0 items-center gap-1">
-        <Button asChild size="sm" variant="ghost">
+        {/* Below 520 px the brand logo links to the overview, freeing room for the chart title. */}
+        <Button asChild className="max-[520px]:hidden" size="sm" variant="ghost">
           <Link to={overviewTo}>
             <LayoutGrid aria-hidden="true" />
             <span className="max-[860px]:sr-only">Overview</span>
@@ -169,7 +172,7 @@ export function BrandLink({ compact = false, to }: { compact?: boolean; to: stri
       to={to}
     >
       <BrandMark />
-      <span className={cn(compact && 'max-[520px]:hidden')}>m-charts</span>
+      <span className={cn(compact && 'max-[700px]:hidden')}>m-charts</span>
     </Link>
   );
 }

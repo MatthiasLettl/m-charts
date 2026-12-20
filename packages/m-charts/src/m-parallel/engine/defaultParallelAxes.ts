@@ -649,7 +649,7 @@ const DEFAULT_STYLES = `
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-guide-last .parallel-fast-axis-brush){transform:translateX(-100%)}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-band){position:absolute;inset:0;display:grid;width:100%;padding:0;place-items:center;overflow:hidden;border:1px solid rgba(202,138,4,.9);border-radius:3px;background:rgba(250,204,21,.25);color:inherit;font-size:.55rem;cursor:grab;touch-action:none}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-band span){max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-handle){position:absolute;left:50%;z-index:1;width:1rem;height:.5rem;padding:0;border:1px solid rgba(202,138,4,.9);border-radius:3px;background:#fffbea;cursor:ns-resize;transform:translate(-50%,-50%);touch-action:none}
+:where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-handle){position:absolute;left:50%;z-index:1;width:1rem;height:.5rem;padding:0;border:1px solid rgba(202,138,4,.9);border-radius:3px;background:#facc15;cursor:ns-resize;transform:translate(-50%,-50%);touch-action:none}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-handle-max){top:0}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-handle-min){top:100%}
 `;
