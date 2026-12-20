@@ -1929,7 +1929,7 @@ test('WebGL2 rejects oversized point textures before preparing large datasets', 
     };
   });
   for (const chart of ['scatter', 'parallel']) {
-    await page.goto(`/m-${chart}?points=25000000`);
+    await page.goto(`/m-${chart}?renderer=webgl2&points=25000000`);
     await expect(page.getByRole('alert')).toContainText('16,777,216 rows per WebGL2 texture');
     await expect(page.getByTestId(`${chart}-webgpu-generate-dataset`)).toHaveCount(0);
     const sizes = page.getByTestId(`${chart}-webgpu-${chart === 'scatter' ? 'dataset-size' : 'point-count'}`);
