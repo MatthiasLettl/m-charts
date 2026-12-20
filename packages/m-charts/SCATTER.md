@@ -100,7 +100,10 @@ provenance in events.
 Required data:
 
 - `ids`: stable row IDs.
-- `x`: `Float32Array` or `Float64Array`.
+- `x`: `Float32Array` or `Float64Array`. For absolute milliseconds use
+  `Float64Array`. Both renderers can shift large coordinates before upload
+  to retain small differences. For nanoseconds keep using the schema's
+  explicit time origin and encoded offsets.
 - `y`: record of Y arrays keyed by plotted parameter.
 - `spec.xLabel` and `spec.plots[]` with `id`, `label`, and `yKey`.
 
@@ -109,11 +112,16 @@ Optional style data for point mode:
 - `color` plus `colorFormat: 'rgba8' | 'rgba32'`.
 - `opacity` in `0..1`.
 - `size` in CSS px before `pointSizeScale`.
-- `rotation`, `rotationDegrees`, or `rotationRadians`.
+- `rotation` in radians. Buffer helpers also expose `rotationRadians` and
+  `rotationDegrees` for the host. For hand-built columns, set `rotation`.
 - `shape` using `FAST_SCATTER_SHAPE_CODES`.
 
 Keep records sorted by nondecreasing X where possible. Hover, selection,
-visible summaries, and aggregation can use that ordering.
+visible summaries, and aggregation reuse a shared index on unordered X.
+For new coordinates or source mappings, supply new typed arrays to
+`plot.update({ columns })`. The library leaves your row order intact.
+For sparse external source IDs, event samples and exports use the ID at
+the displayed row when there is no entry at the external index.
 
 ## Required Options And Updates
 

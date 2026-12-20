@@ -194,6 +194,8 @@ the active `aggregationBackend` to detect fallback.
   per-axis offset and scale. Existing `Float32Array` values upload directly,
   while byte-valued axes remain byte-packed. This avoids redundant 10M-row
   conversion passes without changing the public CPU columns.
+- Bubble and heat-map buffers use a local origin for large axis values.
+  Interaction and event payloads retain the original coordinate system.
 - Each point's color, opacity, shape, signed rotation, and size are packed into
   one 32-bit GPU record using RGB565, 4-bit opacity, 6-bit rotation, and 3-bit
   size quantization. Every point remains independently styled. Existing 8-byte

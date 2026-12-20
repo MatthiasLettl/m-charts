@@ -1,3 +1,5 @@
+import { getPointIndexAtXOrder, getXScanRange, withScatterXOrder } from './xOrder.js';
+import { createSourceSelection } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import type {
   FastScatterPointColumns,
@@ -27,7 +29,7 @@ interface MetricAccumulator {
 }
 
 export function createFastScatterCompareSummaries(
-  columns: Pick<FastScatterPointColumns, 'activeMask' | 'x' | 'y'>,
+  columns: Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>,
   spec: FastScatterPlotSpec,
   viewport: FastScatterViewport,
   selectedSourceIndices: Uint32Array,
@@ -43,19 +45,26 @@ export function createFastScatterCompareSummaries(
 }
 
 export function createFastScatterSelectedCompareSummary(
-  columns: Pick<FastScatterPointColumns, 'activeMask' | 'y'>,
+  columns: Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'y'>,
   spec: FastScatterPlotSpec,
   selectedSourceIndices: Uint32Array,
 ): FastScatterCompareSummary {
   const accumulators = createMetricAccumulators(spec);
 
-  for (const sourceIndex of selectedSourceIndices) {
-    if (!clientRowIsActive(columns.activeMask, sourceIndex)) continue;
+  const source = columns.sourceIndex;
+  const selected = source && selectedSourceIndices.length
+    ? createSourceSelection(selectedSourceIndices, source.length)
+    : undefined;
+  const count = selected ? source!.length : selectedSourceIndices.length;
+  for (let i = 0; i < count; i++) {
+    if (selected && !selected.has(source![i]!)) continue;
+    const pointIndex = selected ? i : selectedSourceIndices[i]!;
+    if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
     for (const plot of spec.plots) {
       const y = columns.y[plot.yKey];
 
-      if (y !== undefined && sourceIndex < y.length) {
-        addMetricValue(accumulators[plot.id], y[sourceIndex]);
+      if (y !== undefined && pointIndex < y.length) {
+        addMetricValue(accumulators[plot.id], y[pointIndex]);
       }
     }
   }
@@ -64,16 +73,17 @@ export function createFastScatterSelectedCompareSummary(
 }
 
 export function createFastScatterVisibleCompareSummary(
-  columns: Pick<FastScatterPointColumns, 'activeMask' | 'x' | 'y'>,
+  columns: Pick<FastScatterPointColumns, 'activeMask' | 'x' | 'xOrder' | 'y'>,
   spec: FastScatterPlotSpec,
   viewport: FastScatterViewport,
 ): FastScatterCompareSummary {
   const accumulators = createMetricAccumulators(spec);
   const xRange = normalizeRange(viewport.x);
-  const startIndex = lowerBound(columns.x, xRange.min);
-  const endIndex = upperBound(columns.x, xRange.max);
+  columns = withScatterXOrder(columns);
+  const { startIndex, endIndex } = getXScanRange(columns, xRange);
 
-  for (let pointIndex = startIndex; pointIndex < endIndex; pointIndex += 1) {
+  for (let i = startIndex; i < endIndex; i++) {
+    const pointIndex = getPointIndexAtXOrder(columns, i);
     if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
     for (const plot of spec.plots) {
       const y = columns.y[plot.yKey];
@@ -162,38 +172,4 @@ function normalizeRange(range: { readonly min: number; readonly max: number }): 
   return range.min <= range.max
     ? { max: range.max, min: range.min }
     : { max: range.min, min: range.max };
-}
-
-function lowerBound(values: ArrayLike<number>, target: number): number {
-  let low = 0;
-  let high = values.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-
-    if (values[mid] < target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
-}
-
-function upperBound(values: ArrayLike<number>, target: number): number {
-  let low = 0;
-  let high = values.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-
-    if (values[mid] <= target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
 }

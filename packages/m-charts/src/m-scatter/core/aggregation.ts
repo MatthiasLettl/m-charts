@@ -1,3 +1,4 @@
+import { createXValueReader, getPointIndexAtXOrder, getXScanRange, withScatterXOrder } from './xOrder.js';
 import { createSourceSelection, type SourceSelection } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import type {
@@ -64,6 +65,7 @@ export function buildFastScatterBubbleAggregation(
   request: FastScatterBubbleAggregationRequest,
 ): FastScatterBubbleAggregationSet {
   const buildStartedAt = performance.now();
+  columns = withScatterXOrder(columns);
   const selection = createSourceSelection(request.selectedSourceIndices, columns.x.length);
   const hoverSourceIndex = normalizeOptionalSourceIndex(request.hoverSourceIndex);
   const xRange = normalizeRange(request.xRange);
@@ -101,6 +103,7 @@ export function buildFastScatterHeatmapAggregation(
   request: FastScatterHeatmapAggregationRequest,
 ): FastScatterHeatmapAggregationSet {
   const buildStartedAt = performance.now();
+  columns = withScatterXOrder(columns);
   const selection = createSourceSelection(request.selectedSourceIndices, columns.x.length);
   const hoverSourceIndex = normalizeOptionalSourceIndex(request.hoverSourceIndex);
   const xRange = normalizeRange(request.xRange);
@@ -1008,124 +1011,4 @@ function getPixelBinIndex(pixel: number, sizePx: number, binCount: number): numb
   }
 
   return Math.min(binCount - 1, Math.max(0, Math.floor((pixel / sizePx) * binCount)));
-}
-
-function lowerBound(values: ArrayLike<number>, target: number): number {
-  const read = createXValueReader(values);
-  let low = 0;
-  let high = values.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    if (read(mid) < target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
-}
-
-function upperBound(values: ArrayLike<number>, target: number): number {
-  const read = createXValueReader(values);
-  let low = 0;
-  let high = values.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    if (read(mid) <= target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
-}
-
-function getPointIndexAtXOrder(
-  columns: Pick<FastScatterPointColumns, 'xOrder'>,
-  sortedIndex: number,
-): number {
-  return columns.xOrder?.[sortedIndex] ?? sortedIndex;
-}
-
-function getXValueAtOrder(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  sortedIndex: number,
-): number {
-  return createXValueReader(columns.x)(getPointIndexAtXOrder(columns, sortedIndex));
-}
-
-function createXValueReader(values: ArrayLike<number>): (index: number) => number {
-  if (
-    (values as ArrayLike<number> & { generatedOverlapIndex?: boolean })
-      .generatedOverlapIndex === true
-  ) {
-    return (index) => {
-      const blockStart = Math.floor(index / 24) * 24;
-      const offset = index - blockStart;
-      if (offset >= 2 && offset < 5) return blockStart + 2;
-      if (offset >= 14 && offset < 16) return blockStart + 14;
-      return index;
-    };
-  }
-  return (index) => values[index] ?? Number.NaN;
-}
-
-function getXScanRange(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  range: FastScatterRange,
-): { endIndex: number; startIndex: number } {
-  return {
-    endIndex: upperBoundByX(columns, range.max),
-    startIndex: lowerBoundByX(columns, range.min),
-  };
-}
-
-function lowerBoundByX(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  target: number,
-): number {
-  if (columns.xOrder === undefined) {
-    return lowerBound(columns.x, target);
-  }
-
-  let low = 0;
-  let high = columns.xOrder.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    if (getXValueAtOrder(columns, mid) < target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
-}
-
-function upperBoundByX(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  target: number,
-): number {
-  if (columns.xOrder === undefined) {
-    return upperBound(columns.x, target);
-  }
-
-  let low = 0;
-  let high = columns.xOrder.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    if (getXValueAtOrder(columns, mid) <= target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
 }

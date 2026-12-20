@@ -7,6 +7,35 @@ import type {
 } from './types.js';
 import type { FastScatterEncodedAxis } from './axisSchema.js';
 
+// Upload local coordinates before rounding to f32. Without this subtraction,
+// adjacent epoch timestamps can collapse to the same GPU position. Keep the
+// origin with the buffer so subsequent viewport changes use the same space.
+function scatterRangeOrigin(range?: FastScatterRange): number {
+  return range && Math.abs(range.min) > Math.abs(range.max - range.min) ? range.min : 0;
+}
+
+// Raw buffers survive pan, zoom and append. Choose their origin from the
+// column, independently of the first viewport. Narrow types upload directly.
+export function scatterColumnOrigin(values: FastScatterPointColumns['x']): number {
+  if (!(values instanceof Float64Array || values instanceof Uint32Array)) return 0;
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i]!;
+    if (!Number.isFinite(value)) continue;
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+    // Once the data crosses zero, or spans at least its distance to zero,
+    // shifting the origin cannot improve precision for the full column.
+    if (Math.min(Math.abs(min), Math.abs(max)) <= max - min) return 0;
+  }
+  return Number.isFinite(min) ? min : 0;
+}
+
+export function scatterPlotOrigin(viewport: FastScatterViewport, plotId: string) {
+  return { x: scatterRangeOrigin(viewport.x), y: scatterRangeOrigin(viewport.yByPlot[plotId]) };
+}
+
 export interface FastScatterDataDomain {
   x: FastScatterRange;
   yByPlot: Readonly<Record<string, FastScatterRange>>;

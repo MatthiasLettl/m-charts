@@ -1,6 +1,6 @@
 import { createSourceSelection, type SourceSelection } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
-import { isScatterXSorted } from './xOrder.js';
+import { createXValueReader, getPointIndexAtXOrder, getXScanRange, withScatterXOrder } from './xOrder.js';
 import { getFastScatterAggregationByteLength } from './aggregation.js';
 import {
   type FastScatterBubbleAggregationRequest,
@@ -42,7 +42,12 @@ export function buildScatterBubbleLod(
   const startedAt = performance.now();
   const selected = createSourceSelection(request.selectedSourceIndices, columns.x.length);
   const hoverSourceIndex = normalizeSourceIndex(request.hoverSourceIndex);
-  const scanRange = resolveScanRange(columns, request.xRange);
+  columns = withScatterXOrder(columns);
+  const { min, max } = request.xRange;
+  const { startIndex: start, endIndex: end } = getXScanRange(
+    columns, { min: Math.min(min, max), max: Math.max(min, max) },
+  );
+  const scanRange = { start, end };
   const subplots = request.subplots.map((subplot) => {
     const yValues = columns.y[subplot.yKey];
     if (yValues === undefined) return createEmptySubplot(subplot.plotId, subplot.yKey);
@@ -441,7 +446,7 @@ function visitBubbleGroups(
   };
   let sortedIndex = scanRange.start;
   while (sortedIndex < scanRange.end) {
-    const firstPointIndex = pointIndexAt(columns, sortedIndex);
+    const firstPointIndex = getPointIndexAtXOrder(columns, sortedIndex);
     const x = readX(firstPointIndex);
     if (!Number.isFinite(x)) {
       sortedIndex += 1;
@@ -449,7 +454,7 @@ function visitBubbleGroups(
     }
     let runEnd = sortedIndex + 1;
     while (runEnd < scanRange.end) {
-      const pointIndex = pointIndexAt(columns, runEnd);
+      const pointIndex = getPointIndexAtXOrder(columns, runEnd);
       if (!Object.is(readX(pointIndex), x)) break;
       runEnd += 1;
     }
@@ -468,7 +473,7 @@ function visitBubbleGroups(
     }
     const groups = new Map<number, BubbleGroup>();
     for (let runIndex = sortedIndex; runIndex < runEnd; runIndex += 1) {
-      const pointIndex = pointIndexAt(columns, runIndex);
+      const pointIndex = getPointIndexAtXOrder(columns, runIndex);
       const y = yValues[pointIndex];
       if (!clientRowIsActive(columns.activeMask, pointIndex) || !Number.isFinite(y) || y < yMin || y > yMax) continue;
       const sourceIndex = columns.sourceIndex?.[pointIndex] ?? pointIndex;
@@ -487,102 +492,6 @@ function visitBubbleGroups(
     for (const group of orderedGroups) visitor(x, group);
     sortedIndex = runEnd;
   }
-}
-
-function resolveScanRange(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  rangeInput: { min: number; max: number },
-): { start: number; end: number } {
-  const min = Math.min(rangeInput.min, rangeInput.max);
-  const max = Math.max(rangeInput.min, rangeInput.max);
-  const order = columns.xOrder;
-  if (order === undefined && isScatterXSorted(columns.x)) {
-    return { start: lowerBound(columns.x, min), end: upperBound(columns.x, max) };
-  }
-  if (order !== undefined) {
-    return {
-      start: lowerBoundOrdered(columns.x, order, min),
-      end: upperBoundOrdered(columns.x, order, max),
-    };
-  }
-  return { start: 0, end: columns.x.length };
-}
-
-function pointIndexAt(
-  columns: Pick<FastScatterPointColumns, 'xOrder'>,
-  sortedIndex: number,
-): number {
-  return columns.xOrder?.[sortedIndex] ?? sortedIndex;
-}
-
-function lowerBound(values: ArrayLike<number>, target: number): number {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if ((values[middle] ?? Number.POSITIVE_INFINITY) < target) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
-
-function upperBound(values: ArrayLike<number>, target: number): number {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if ((values[middle] ?? Number.POSITIVE_INFINITY) <= target) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
-
-function lowerBoundOrdered(
-  values: ArrayLike<number>,
-  order: Uint32Array,
-  target: number,
-): number {
-  let low = 0;
-  let high = order.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if ((values[order[middle] ?? 0] ?? Number.POSITIVE_INFINITY) < target) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
-
-function upperBoundOrdered(
-  values: ArrayLike<number>,
-  order: Uint32Array,
-  target: number,
-): number {
-  let low = 0;
-  let high = order.length;
-  while (low < high) {
-    const middle = (low + high) >>> 1;
-    if ((values[order[middle] ?? 0] ?? Number.POSITIVE_INFINITY) <= target) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
-
-function createXValueReader(values: ArrayLike<number>): (index: number) => number {
-  if (isGeneratedOverlapIndex(values)) {
-    return (index) => {
-      const blockStart = Math.floor(index / 24) * 24;
-      const offset = index - blockStart;
-      if (offset >= 2 && offset < 5) return blockStart + 2;
-      if (offset >= 14 && offset < 16) return blockStart + 14;
-      return index;
-    };
-  }
-  return (index) => values[index] ?? Number.NaN;
-}
-
-function isGeneratedOverlapIndex(values: ArrayLike<number>): boolean {
-  return (values as ArrayLike<number> & { generatedOverlapIndex?: boolean })
-    .generatedOverlapIndex === true;
 }
 
 function normalizeSourceIndex(value: number | null | undefined): number | null {

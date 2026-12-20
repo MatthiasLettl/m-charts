@@ -1,3 +1,4 @@
+import { getPointIndexAtXOrder, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder } from './xOrder.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import {
   getFastScatterBubbleAggregateMembershipSpan,
@@ -78,7 +79,7 @@ export async function createFastScatterCompactHoverIndex(
   const compactByYKey: Record<string, FastScatterCompactHoverIndex> = {};
   const blockSize = clampInteger(options.blockSize ?? 256, 32, 4096);
   const requestedYBinCount = clampInteger(options.yBinCount ?? 255, 8, 255);
-  const yieldInterval = Math.max(1, Math.floor(options.yieldInterval ?? 250_000));
+  const yieldInterval = Math.max(1, Math.floor(options.yieldInterval ?? 250_000)) || 250_000;
   const xSorted = columns.xOrder === undefined && (
     options.sortedX === true ||
     await isNondecreasingFiniteAsync(columns.x, yieldInterval)
@@ -86,6 +87,8 @@ export async function createFastScatterCompactHoverIndex(
   if (!xSorted) {
     return { compactByYKey, gridsByYKey: {}, pointCount };
   }
+  // The compact index already checked X. Reuse that result on first hover.
+  withScatterXOrder(columns, true);
 
   for (const yKey of options.yKeys ?? Object.keys(columns.y)) {
     const y = columns.y[yKey];
@@ -414,6 +417,8 @@ export function lookupFastScatterNearestPoint(
     };
   }
 
+  const ordered = withScatterXOrder(input.columns);
+  if (ordered !== input.columns) input = { ...input, columns: ordered };
   const xMin = pixelToAxis(
     input.pointerCssX - input.maxDistanceCssPx,
     input.viewport.x,
@@ -1329,66 +1334,6 @@ function upperBound(values: ArrayLike<number>, target: number): number {
   return low;
 }
 
-function getPointIndexAtXOrder(
-  columns: Pick<FastScatterPointColumns, 'xOrder'>,
-  sortedIndex: number,
-): number {
-  return columns.xOrder?.[sortedIndex] ?? sortedIndex;
-}
-
-function getXValueAtOrder(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  sortedIndex: number,
-): number {
-  return columns.x[getPointIndexAtXOrder(columns, sortedIndex)] ?? Number.NaN;
-}
-
-function lowerBoundByX(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  target: number,
-): number {
-  if (columns.xOrder === undefined) {
-    return lowerBound(columns.x, target);
-  }
-
-  let low = 0;
-  let high = columns.xOrder.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    if (getXValueAtOrder(columns, mid) < target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
-}
-
-function upperBoundByX(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  target: number,
-): number {
-  if (columns.xOrder === undefined) {
-    return upperBound(columns.x, target);
-  }
-
-  let low = 0;
-  let high = columns.xOrder.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    if (getXValueAtOrder(columns, mid) <= target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
-}
-
 function normalizeRange(min: number, max: number): { max: number; min: number } {
   return min <= max ? { max, min } : { max: min, min: max };
 }
@@ -1423,16 +1368,12 @@ async function finiteDomainAsync(
 }
 
 async function isNondecreasingFiniteAsync(
-  values: ArrayLike<number>,
+  values: FastScatterPointColumns['x'],
   yieldInterval: number,
 ): Promise<boolean> {
-  let previous = Number.NEGATIVE_INFINITY;
-  for (let index = 0; index < values.length; index += 1) {
-    const value = values[index];
-    if (index > 0 && index % yieldInterval === 0) await yieldToHost();
-    if (!Number.isFinite(value)) continue;
-    if (value! < previous) return false;
-    previous = value!;
+  for (let start = 0; start < values.length; start += yieldInterval) {
+    if (start > 0) await yieldToHost();
+    if (!isSortedXRange(values, start, Math.min(values.length, start + yieldInterval))) return false;
   }
   return true;
 }

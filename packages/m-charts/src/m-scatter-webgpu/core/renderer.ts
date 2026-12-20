@@ -1,3 +1,4 @@
+import { scatterPlotOrigin } from '../../m-scatter/core/transforms.js';
 import {
   createFastScatterBubbleRadiusPx,
   createFastScatterHeatmapColors,
@@ -54,6 +55,7 @@ import {
 } from './packing.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
 import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
+import { createSourceSelection } from '../../m-scatter/core/sourceSelection.js';
 import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
 import { createFastScatterWebgpuClientStyleMask } from './styleComposition.js';
 import {
@@ -160,6 +162,7 @@ interface GpuResources {
 }
 
 interface AggregatePlotResources {
+  origin: ReturnType<typeof scatterPlotOrigin>;
   bindGroup: GPUBindGroup;
   buffer: GPUBuffer;
   cellHeightPx: number;
@@ -296,6 +299,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private submittedFrameCount = 0;
   private settledFrameCount = 0;
   private streamingAppendPending = false;
+  private pendingSelectionBits?: Uint32Array;
   private streamingQueuedUploadBytes = 0;
   private streamingPreviewTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private nextStreamingPreviewAt = 0;
@@ -449,7 +453,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       return;
     }
 
-    if (nextPointCapacity > gpu.pointCapacity) {
+    const grew = nextPointCapacity > gpu.pointCapacity;
+    if (grew) {
       growGpuPointResources(
         context.device,
         gpu,
@@ -489,6 +494,17 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     // draws execute after the GPU-to-GPU prefix copies on the same queue.
     this.options = { ...this.options, columns };
     this.pointCapacity = nextPointCapacity;
+    if (grew && this.options.selectedSourceIndices?.length) {
+      this.updateSelectedIndices(this.options.selectedSourceIndices);
+    } else if (this.pendingSelectionBits) {
+      // The selection was written for the reserved capacity. Only the
+      // newly visible part contributes to the count and draw decision.
+      for (let row = startPoint; row < columns.x.length; row++) {
+        if (this.pendingSelectionBits[row >>> 5]! & (1 << (row & 31))) gpu.selectedCount++;
+      }
+      gpu.selectedDense = gpu.selectedCount > 0;
+      if (columns.x.length === gpu.pointCapacity) this.pendingSelectionBits = undefined;
+    }
 
     let uploadBytes = materializedIndexedX ? gpu.x.byteLength : 0;
     if (gpu.xIndexedMode === 0 && !materializedIndexedX) {
@@ -550,7 +566,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
 
     gpu.xSorted = gpu.xSorted && (
-      gpu.xIndexedMode !== 0 || isNondecreasingRange(columns.x, startPoint)
+      gpu.xIndexedMode !== 0 || isScatterXSorted(columns.x, startPoint)
     );
     gpu.uploadBytes += uploadBytes;
     this.streamingQueuedUploadBytes += uploadBytes;
@@ -592,6 +608,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   async finishDataAppend(): Promise<void> {
     if (this.disposed) return;
+    this.pendingSelectionBits = undefined;
     if (this.streamingPreviewTimer !== null) {
       globalThis.clearTimeout(this.streamingPreviewTimer);
       this.streamingPreviewTimer = null;
@@ -828,6 +845,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (this.disposed) return;
     this.disposed = true;
     this.lifetime.abort();
+    this.pendingSelectionBits = undefined;
     if (!this.firstFrameResolved) {
       this.firstFrameResolved = true;
       this.resolveFirstFrame();
@@ -1178,12 +1196,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const gpu = this.gpu;
     if (context === null || gpu === null) return;
     const startedAt = performance.now();
-    const pointCount = this.options.columns.x.length;
-    const pointIndices = materializePointIndices(gpu, sourceIndices, pointCount);
-    const dense = pointIndices.length > 0;
-    const upload = dense
-      ? createFastScatterWebgpuSelectedBitset(pointIndices, pointCount)
-      : new Uint32Array(0);
+    const { x, sourceIndex } = this.options.columns;
+    const { bitset: upload, count, pending } = sourceIndices.length === 0
+      ? { bitset: sourceIndices, count: 0, pending: false }
+      : materializeSelection(
+          sourceIndices, x.length, gpu.identitySourceOrder ? undefined : sourceIndex,
+          gpu.inverseSourceIndex, gpu.identitySourceOrder ? gpu.pointCapacity : x.length,
+        );
+    this.pendingSelectionBits = pending ? upload : undefined;
+    const dense = count > 0;
     const requiredCapacity = Math.max(1, nextPowerOfTwo(upload.length));
     let bufferChanged = false;
     if (requiredCapacity > gpu.selectedCapacity) {
@@ -1205,14 +1226,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         upload.byteLength,
       );
     }
-    gpu.selectedCount = pointIndices.length;
+    gpu.selectedCount = count;
     gpu.selectedDense = dense;
     if (bufferChanged) recreatePlotBindGroups(context.device, gpu);
     this.emitMetrics({
       durationMs: performance.now() - startedAt,
       phase: 'selection',
       pointCount: this.options.columns.x.length,
-      selectedPointCount: pointIndices.length,
+      selectedPointCount: count,
       uploadBytes: upload.byteLength,
       detail: JSON.stringify({
         backend: 'webgpu',
@@ -1561,8 +1582,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
             plotY: rect.yCssPx,
             pointSizeScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale),
             theme,
-            xRange: frameViewport.x,
-            yRange,
+            xRange: {
+              min: frameViewport.x.min - aggregatePlot.origin.x,
+              max: frameViewport.x.max - aggregatePlot.origin.x,
+            },
+            yRange: { min: yRange.min - aggregatePlot.origin.y, max: yRange.max - aggregatePlot.origin.y },
           });
           pass.setBindGroup(0, aggregatePlot.bindGroup);
           pass.setPipeline(gpu.aggregatePipeline);
@@ -1834,23 +1858,25 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       : 1;
     this.aggregatePlots = aggregation.kind === 'bubble'
       ? aggregation.subplots.map((subplot, plotIndex) => {
-      const rect = plotRects[plotIndex];
-      const instanceData = createBubbleAggregateInstanceData(
+          const rect = plotRects[plotIndex];
+          const instanceData = createBubbleAggregateInstanceData(
             subplot,
+            scatterPlotOrigin(this.options.viewport, subplot.plotId),
             rect?.widthCssPx ?? 1,
             rect?.heightCssPx ?? 1,
             maxBubbleCount,
           );
-      return this.createAggregatePlotResources(context.device, gpu, mode, subplot.plotId, subplot.yKey, instanceData);
-    })
+          return this.createAggregatePlotResources(context.device, gpu, mode, subplot.plotId, subplot.yKey, instanceData);
+        })
       : aggregation.subplots.map((subplot) => {
-      const instanceData = createHeatmapAggregateInstanceData(
-        subplot,
-        theme,
-        normalizeFastScatterHeatmapPalette(this.options.heatmapPalette),
-      );
-      return this.createAggregatePlotResources(context.device, gpu, mode, subplot.plotId, subplot.yKey, instanceData);
-    });
+          const instanceData = createHeatmapAggregateInstanceData(
+            subplot,
+            scatterPlotOrigin(this.options.viewport, subplot.plotId),
+            theme,
+            normalizeFastScatterHeatmapPalette(this.options.heatmapPalette),
+          );
+          return this.createAggregatePlotResources(context.device, gpu, mode, subplot.plotId, subplot.yKey, instanceData);
+        });
     this.aggregateDirty = false;
     this.aggregateVisualDirty = false;
     this.emitMetrics({
@@ -1907,6 +1933,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         cellHeightPx: instanceData.cellHeightPx,
         cellWidthPx: instanceData.cellWidthPx,
         instanceCount: instanceData.instanceCount,
+        origin: instanceData.origin,
         plotId,
         uniformBuffer,
         yKey,
@@ -2286,6 +2313,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 }
 
 interface AggregateInstanceData {
+  origin: ReturnType<typeof scatterPlotOrigin>;
   cellHeightPx: number;
   cellWidthPx: number;
   data: ArrayBuffer;
@@ -2350,6 +2378,7 @@ function createAggregateMetricDetail(
 
 function createBubbleAggregateInstanceData(
   subplot: FastScatterBubbleSubplotAggregation,
+  origin: AggregateInstanceData['origin'],
   plotWidthPx: number,
   plotHeightPx: number,
   maxCount: number,
@@ -2367,8 +2396,8 @@ function createBubbleAggregateInstanceData(
   const color = 0xffff_ffff;
   for (let index = 0; index < subplot.aggregateCount; index += 1) {
     const offset = index * (AGGREGATE_INSTANCE_BYTES / 4);
-    f32[offset] = subplot.centerX[index] ?? Number.NaN;
-    f32[offset + 1] = subplot.centerY[index] ?? Number.NaN;
+    f32[offset] = subplot.centerX[index]! - origin.x;
+    f32[offset + 1] = subplot.centerY[index]! - origin.y;
     f32[offset + 2] = radii[index] ?? 0;
     f32[offset + 3] = radii[index] ?? 0;
     u32[offset + 4] = color;
@@ -2380,12 +2409,14 @@ function createBubbleAggregateInstanceData(
     cellHeightPx: 0,
     cellWidthPx: 0,
     data,
+    origin,
     instanceCount: subplot.aggregateCount,
   };
 }
 
 function createHeatmapAggregateInstanceData(
   subplot: FastScatterHeatmapSubplotAggregation,
+  origin: AggregateInstanceData['origin'],
   theme: FastScatterTheme,
   palette: Parameters<typeof createFastScatterHeatmapColors>[3],
 ): AggregateInstanceData {
@@ -2402,8 +2433,8 @@ function createHeatmapAggregateInstanceData(
     const xBin = cellIndex % subplot.xBinCount;
     const yBin = Math.floor(cellIndex / subplot.xBinCount);
     const offset = index * (AGGREGATE_INSTANCE_BYTES / 4);
-    f32[offset] = subplot.xRange.min + (xBin + 0.5) * subplot.xBinSize;
-    f32[offset + 1] = subplot.yRange.min + (yBin + 0.5) * subplot.yBinSize;
+    f32[offset] = (subplot.xRange.min - origin.x) + (xBin + 0.5) * subplot.xBinSize;
+    f32[offset + 1] = (subplot.yRange.min - origin.y) + (yBin + 0.5) * subplot.yBinSize;
     f32[offset + 2] = subplot.xBinSize * 0.5;
     f32[offset + 3] = subplot.yBinSize * 0.5;
     const colorOffset = index * 4;
@@ -2421,6 +2452,7 @@ function createHeatmapAggregateInstanceData(
     cellHeightPx: subplot.plotHeightPx / Math.max(1, subplot.yBinCount),
     cellWidthPx: subplot.plotWidthPx / Math.max(1, subplot.xBinCount),
     data,
+    origin,
     instanceCount: populated.length,
   };
 }
@@ -2552,13 +2584,43 @@ export function createFastScatterWebgpuSelectedBitset(
   pointIndices: Uint32Array,
   pointCount: number,
 ): Uint32Array {
-  const bitset = new Uint32Array(Math.ceil(pointCount / 32));
-  for (const pointIndex of pointIndices) {
-    if (pointIndex >= pointCount) continue;
-    const wordIndex = pointIndex >>> 5;
-    bitset[wordIndex] = ((bitset[wordIndex] ?? 0) | (1 << (pointIndex & 31))) >>> 0;
+  return materializeSelection(pointIndices, pointCount).bitset;
+}
+
+function materializeSelection(
+  ids: Uint32Array,
+  pointCount: number,
+  sourceIndex?: Uint32Array,
+  inverse?: Uint32Array,
+  capacity = pointCount,
+): { bitset: Uint32Array; count: number; pending: boolean } {
+  const bitset = new Uint32Array(Math.ceil(capacity / 32));
+  let count = 0;
+  let pending = false;
+  if (sourceIndex && !inverse) {
+    // Widely spaced external IDs would require an unbounded inverse table.
+    // Scan the displayed rows directly and write one bit per matched row.
+    const selected = createSourceSelection(ids, pointCount);
+    for (let row = 0; row < pointCount; row++) {
+      if (selected.has(sourceIndex[row]!)) {
+        bitset[row >>> 5] |= 1 << (row & 31);
+        count++;
+      }
+    }
+  } else {
+    for (const id of ids) {
+      const row = inverse ? inverse[id] : id;
+      if (row === undefined || row >= capacity) continue;
+      const word = row >>> 5;
+      const bit = 1 << (row & 31);
+      if ((bitset[word]! & bit) === 0) {
+        bitset[word] |= bit;
+        if (row < pointCount) count++;
+        else pending = true;
+      }
+    }
   }
-  return bitset;
+  return { bitset, count, pending };
 }
 
 function createStaticIndexBuffer(
@@ -3356,24 +3418,6 @@ function writeStyleQueueData(
   queue.writeBuffer(gpu.styleBufferHigh, 0, queueData.subarray(lowWords));
 }
 
-function isNondecreasingRange(values: ArrayLike<number>, startPoint: number): boolean {
-  let previous = Number.NEGATIVE_INFINITY;
-  for (let index = Math.min(startPoint - 1, values.length - 1); index >= 0; index -= 1) {
-    const value = values[index] ?? Number.NaN;
-    if (Number.isFinite(value)) {
-      previous = value;
-      break;
-    }
-  }
-  for (let index = Math.max(0, startPoint); index < values.length; index += 1) {
-    const value = values[index] ?? Number.NaN;
-    if (!Number.isFinite(value)) continue;
-    if (value < previous) return false;
-    previous = value;
-  }
-  return true;
-}
-
 function createIdentityEncodedColumn(device: GPUDevice, label: string): EncodedColumn {
   const buffer = device.createBuffer({
     label,
@@ -3895,29 +3939,6 @@ function convertLegacyPackedStyleWords(legacy: Uint32Array): Uint32Array {
       (opacity | (shape << 8) | (rotation << 11) | (encodedSize << 21)) >>> 0;
   }
   return converted;
-}
-
-function materializePointIndices(
-  gpu: GpuResources,
-  sourceIndices: Uint32Array,
-  pointCount: number,
-): Uint32Array {
-  if (sourceIndices.length === 0) return sourceIndices;
-  if (gpu.identitySourceOrder) {
-    const valid = sourceIndices.filter((sourceIndex) => sourceIndex < pointCount);
-    return valid.length === sourceIndices.length ? sourceIndices : valid;
-  }
-  const inverse = gpu.inverseSourceIndex;
-  if (inverse !== undefined) {
-    const output = new Uint32Array(sourceIndices.length);
-    let count = 0;
-    for (const sourceIndex of sourceIndices) {
-      const pointIndex = inverse[sourceIndex];
-      if (pointIndex !== undefined && pointIndex !== INVALID_POINT_INDEX) output[count++] = pointIndex;
-    }
-    return output.subarray(0, count);
-  }
-  return new Uint32Array(0);
 }
 
 function recreatePlotBindGroups(device: GPUDevice, gpu: GpuResources): void {

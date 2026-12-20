@@ -1,4 +1,14 @@
 import assert from 'node:assert/strict';
+import { createFastScatterCompactHoverIndex } from '../../packages/m-charts/src/m-scatter/core/hoverLookup.js';
+import { isScatterXSorted } from '../../packages/m-charts/src/m-scatter/core/xOrder.js';
+import { createFastScatterCompareSummaries } from '../../packages/m-charts/src/m-scatter/core/summaryStats.js';
+import {
+  createFastScatterSelectionState,
+  estimateFastScatterSelectionCandidateCount,
+  materializeFastScatterSelectedIds,
+  selectFastScatterSourceIndicesInBounds,
+  selectFastScatterSourceIndicesInPolygon,
+} from '../../packages/m-charts/src/m-scatter/core/selection.js';
 import { createSourceSelection } from '../../packages/m-charts/src/m-scatter/core/sourceSelection.js';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
 import type { FastScatterPointColumns } from '../../packages/m-charts/src/m-scatter/core/types.js';
@@ -64,6 +74,44 @@ for (const mode of ['heatmap', 'bubble'] as const) {
   provider.build(sparse, spec, { ...request, mode, selectedSourceIndices: undefined }, 'auto');
   assert.equal(provider.backend, 'rust-wasm');
 }
+
+// The previous prefix can end in a non-finite value. A later finite
+// append must disable binary-search culling in the raw display order.
+const growing = Float64Array.of(0, 1, Number.NaN, 2);
+assert.equal(isScatterXSorted(growing.subarray(0, 3)), true);
+assert.equal(isScatterXSorted(growing, 3), false);
+const acrossChunks = await createFastScatterCompactHoverIndex(
+  { x: growing, y: { value: Float32Array.of(0, 1, 2, 3) } },
+  { yieldInterval: 3 },
+);
+assert.equal(acrossChunks.compactByYKey?.value, undefined);
+
+// Selection and summaries must use the same order as the aggregation,
+// including a finite coordinate after a NaN and a hidden duplicate.
+const mapped = { ...columns, sourceIndex: Uint32Array.of(14, 99, 12, 21, 22) };
+const bounds = { x: { min: 1.9, max: 2.1 }, y: { min: 0, max: 5 }, yKey: 'value' };
+assert.equal(estimateFastScatterSelectionCandidateCount(mapped, bounds), 1);
+const target = selectFastScatterSourceIndicesInBounds(mapped, bounds);
+assert.deepEqual([...target], [14]);
+assert.deepEqual(createFastScatterSelectionState(mapped, target).sampleIds, ['two']);
+const polygon = selectFastScatterSourceIndicesInPolygon(mapped, {
+  yKey: 'value',
+  points: [{ x: 0.9, y: 1 }, { x: 2.1, y: 1 }, { x: 2.1, y: 5 }, { x: 0.9, y: 5 }],
+});
+assert.deepEqual([...polygon.sourceIndices], [14, 21]);
+assert.deepEqual(materializeFastScatterSelectedIds(mapped, polygon.sourceIndices), ['two', 'one']);
+const summaries = createFastScatterCompareSummaries(
+  mapped, spec, { x: bounds.x, yByPlot: { value: bounds.y } }, polygon.sourceIndices,
+);
+assert.deepEqual(summaries.visible.value, { count: 1, min: 4, max: 4, mean: 4 });
+assert.deepEqual(summaries.selected.value, { count: 2, min: 3, max: 4, mean: 3.5 });
+const external = Uint32Array.from({ length: 64 }, (_, i) => 0xffff_ffff - i);
+const sparseIds = Array.from(external, (id) => String(id));
+assert.deepEqual(
+  materializeFastScatterSelectedIds({ ids: sparseIds, sourceIndex: external }, external.slice().reverse()),
+  [...sparseIds].reverse(),
+);
+assert.throws(() => materializeFastScatterSelectedIds(mapped, Uint32Array.of(1001)), /outside/);
 
 // Large selections retain external IDs without allocating to the largest ID,
 // and without mutating the caller's row order.
