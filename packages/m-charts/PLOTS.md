@@ -146,6 +146,8 @@ row occupies a texel in the selection mask. The maximum row count is
   uses the same iterator and the same prefix. Await `plot.streaming.done` for
   completion. Use `streaming.abort()` to stop loading and keep the partial plot
   or `plot.dispose()` to release it. A supplied signal also stops loading.
+  With `createScatterJsonRecordBatchSource`, cancellation reaches the
+  underlying reader even when it is waiting for the first record.
   WebGL2 scatter appends new rows into reserved buffers and repopulates
   earlier rows only on growth. Live previews continue during steady input.
   Both renderers wait for finite coordinates before treating a scatter
@@ -179,7 +181,8 @@ to opt into the shared computation rules there.
   source IDs outside the dense row range trigger exact TypeScript lookup.
   `selectBins` resolves raw rows by index or bin descriptor immediately.
   Rectangle and lasso results can defer row lookup. Zoom, rebinning and
-  incoming rows leave the original [selection](HISTOGRAM.md#performance-and-workers) intact.
+  incoming rows preserve the original [selection](HISTOGRAM.md#performance-and-workers)
+  and highlight only matching rows in the new bins.
   Bin sizes are scoped by subplot and parameter. An empty subplot ID sets
   a parameter-wide default. The original WebGL2 helper also inherits the
   last size set for that parameter when no matching subplot size exists.

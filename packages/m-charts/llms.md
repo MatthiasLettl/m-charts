@@ -464,7 +464,9 @@ viewport interaction. Completion settles the full loaded population; abort or
 transport failure rejects `streaming.done` and also settles the retained prefix.
 `createFastScatterWebgpuStreamSourceFromRecordBatches`
 bridges existing incremental JSON/application record sources; the older
-known-count materializing loader remains compatible.
+known-count materializing loader remains compatible. Cancelling either
+loader releases the built-in JSON reader even during a stalled read.
+Custom sources should stop their transport in the iterator's `return()`.
 The demo's `?webgpuData=stream-function` path exercises the same bridge against
 the real `/api/webgpu-stream` Vercel Function. The response is fixed at 5,000
 records, uses protocol/count headers and `no-store`, and is mapped to scatter,
@@ -2371,11 +2373,15 @@ Histogram `selectionchange` emits selected bin descriptors, `sourceIndices`,
 `selectedSourceCount`, and query-ready `filters`. Source indices may be
 `pending` after large rectangle/lasso selection; call
 `plot.commands.materializeSelectionSourceIndices()` for export or panel
-materialization. The original rows survive zoom, changed bin sizes and
-stream growth. `selectBins` resolves raw bin indices and descriptors
+materialization. The original rows and their visible highlights survive zoom,
+changed bin sizes and stream growth. An internal lookup for rendering
+does not emit another event. `selectBins` resolves raw bin indices and descriptors
 immediately. An append includes previous gestures and explicit row indices,
 with one event and samples from the union. Check `sourceIndicesAvailable`
-for pre-aggregated bars.
+for pre-aggregated bars. When explicit rows are appended to a brush over
+count-only bars, `selectedSourceCount` is an upper bound because those
+rows may overlap. The separate `render` metric counts highlights across
+visible bars, so a row can contribute once per subplot.
 
 Histogram default binding option shape:
 

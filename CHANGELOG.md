@@ -28,11 +28,15 @@ should remain unchanged.
   argument or Set size limits. Keep pending histogram selections tied to
   the rows brushed before zoom, rebinning or a stream append. Resolve
   programmatic raw bins immediately and return samples from the combined
-  selection. Report the same highlighted row counts on both renderers.
+  selection. Highlight exactly the brushed rows when a clipped bin grows
+  or changes width. Keep drag previews separate from committed binning
+  when the host updates other plot options.
 - Append streamed WebGL2 scatter rows into reusable buffers and refresh
   previews during steady input, even when initial coordinates are missing.
   Derive stream bounds from unpadded extrema, including single timestamps.
   Keep category codes and fallback IDs stable across record batches.
+  Release stalled JSON readers on cancellation or disposal, including
+  before the first live batch and in the known-count loader.
   Establish each nanosecond axis at its first nonmissing timestamp.
   Expand supplied viewports only on axes with observed coordinates.
   Cancel stale parallel inspection work. Keep histogram axes aligned on

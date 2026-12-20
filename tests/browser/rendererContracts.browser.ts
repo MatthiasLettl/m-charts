@@ -7,6 +7,7 @@ import {
   createParallelPlotBuffers,
   createParallelStreamingPlot,
   createScatterClientDataView,
+  createScatterJsonRecordBatchSource,
   createScatterPlot,
   createScatterStreamingPlot,
   createScatterStreamSourceFromRecordBatches,
@@ -230,6 +231,54 @@ export async function selectStreamedBins(renderer: ResolvedPlotRenderer, aggrega
       current: [firstBin.totalCount, firstBin.selectedCount], highlighted,
     };
   } finally { resume(); plot.dispose(); }
+}
+
+export async function inspectPendingBins(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
+  const viewport = (min: number) => ({
+    subplotById: { x: { x: { min, max: 8 }, y: { min: 0, max: 4 } } },
+  });
+  const sizes = (binSize: number) => [{ subplotId: 'x', parameterKey: 'x', mode: 'continuous' as const, binSize }];
+  const plot = await createHistogramPlot(host, {
+    renderer, aggregationBackend, viewport: viewport(1.25), binSizes: sizes(2),
+    columns: { ids, valuesByParameter: { x: Float64Array.of(1, 1.5, 5, 9) } },
+    spec: { ...histogramSpec, parameters: [{ ...histogramSpec.parameters[0]!, domain: { min: 0, max: 10 } }] },
+  });
+  try {
+    const c = plot.commands;
+    let changes = 0;
+    let marked: number | undefined;
+    plot.on('selectionchange', () => { changes++; });
+    plot.on('metrics', (e) => { if (e.phase === 'render') marked = e.selectedSourceCount; });
+    const inspect = () => {
+      c.render();
+      return marked;
+    };
+    const rect = c.getPlotRectAtPoint(400, 200)!;
+    const px = rect.xCssPx + rect.widthCssPx * 0.25 / 6.75;
+    const py = rect.yCssPx + rect.heightCssPx * 0.875;
+    const brush = () => c.selectRectangle({
+      subplotId: 'x', bounds: { minX: px - 2, maxX: px + 2, minY: py - 2, maxY: py + 2 },
+    })!;
+    const first = brush();
+    const visible = [inspect()];
+    c.setViewport(viewport(0), 'wheel');
+    visible.push(inspect());
+    plot.update({ viewport: viewport(0), selectedSourceIndices: first.sourceIndices });
+    visible.push(inspect());
+    c.clearSelection();
+    visible.push(inspect());
+    c.setViewport(viewport(1.25), 'wheel');
+    brush();
+    c.setBinSizes({ binSizes: sizes(4), materializeMembership: false });
+    visible.push(inspect());
+    plot.update({ viewport: viewport(0), binSizes: sizes(1) });
+    visible.push(inspect());
+    const deferred = c.getStateSnapshot().selectedSourceIndices.length;
+    const exported = [...c.materializeSelectionSourceIndices()!.sourceIndices];
+    visible.push(inspect());
+    checkGL(renderer);
+    return { visible, changes, deferred, exported };
+  } finally { plot.dispose(); }
 }
 
 export async function inspectSparseAggregates(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
@@ -775,6 +824,49 @@ export async function abortStream(chart: keyof typeof plots, atStartup: boolean)
   await Promise.race([waiting, result]);
   controller.abort();
   return { outcome: await result, reads, closed };
+}
+
+export async function abortJsonReader(renderer: ResolvedPlotRenderer, mode: 'startup' | 'abort' | 'dispose') {
+  let cancelled = 0;
+  let stalled!: () => void;
+  const waiting = new Promise<void>((resolve) => { stalled = resolve; });
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const first = mode === 'startup' ? '' : '{"x":1,"y":2},';
+      controller.enqueue(new TextEncoder().encode('{"records":[' + first));
+    },
+    pull() { stalled(); },
+    cancel() {
+      cancelled++;
+      return new Promise<void>(() => {}); // The transport never acknowledges cleanup.
+    },
+  }, { highWaterMark: 0 });
+  const controller = new AbortController();
+  const source = createScatterJsonRecordBatchSource(body, {
+    batchSize: 1,
+    schema: {
+      version: 1, x: { column: 'x' }, plots: [{ id: 'y', y: { column: 'y' } }],
+      columns: [{ key: 'x', role: 'x', axisType: 'numeric' }, { key: 'y', role: 'y', axisType: 'numeric' }],
+    },
+  });
+  const starting = createScatterStreamingPlot(host, {
+    renderer, axisMode: 'xy', mode: 'select', signal: controller.signal,
+    dataSource: createScatterStreamSourceFromRecordBatches(source),
+  });
+  const result = starting.then(async (plot) => {
+    try {
+      await waiting;
+      if (mode === 'dispose') plot.dispose();
+      else plot.streaming.abort();
+      await plot.streaming.done;
+    } finally { plot.dispose(); }
+  }).then(() => 'unexpected success', (error: Error) => error.name);
+  if (mode === 'startup') {
+    await waiting;
+    controller.abort();
+  }
+  const outcome = await result;
+  return { outcome, cancelled, locked: body.locked };
 }
 
 export async function exerciseStylePages() {

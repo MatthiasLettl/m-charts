@@ -97,6 +97,14 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       });
     });
 
+    test(`${renderer} ${backend} highlights exact deferred rows across zoom and rebinning`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
+        await import(fixture)
+      ).inspectPendingBins(renderer, backend), { fixture, renderer, backend });
+      expect(result).toEqual({ visible: [1, 1, 1, 0, 1, 1, 1], changes: 4, deferred: 0, exported: [1] });
+    });
+
     test(`${renderer} ${backend} retains sparse hover IDs across scatter modes`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);
       const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
@@ -442,6 +450,17 @@ test('automatic fallback draws paged scatter styles exactly once and matches pac
 });
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} releases stalled JSON readers on startup abort, stream abort and disposal`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(async ({ fixture, renderer }) => {
+      const { abortJsonReader } = await import(fixture);
+      const results = [];
+      for (const mode of ['startup', 'abort', 'dispose']) results.push(await abortJsonReader(renderer, mode));
+      return results;
+    }, { fixture, renderer });
+    expect(result).toEqual(Array(3).fill({ outcome: 'AbortError', cancelled: 1, locked: false }));
+  });
+
   test(`${renderer} startup abort closes a stalled scatter style source`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const result = await page.evaluate(async ({ fixture, renderer }) =>
