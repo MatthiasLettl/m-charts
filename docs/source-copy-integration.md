@@ -9,7 +9,7 @@ For copy-ready snippets, see [docs/examples](examples/README.md).
 
 ## Automatic renderer selection
 
-To copy the complete React-free entry, keep these folders under one
+To copy the complete entry, keep these folders under one
 `src/vendor/m-charts` root, with their original relative layout.
 
 - `plots`, `client-data-view`, `plot-engine` and `plot-engine-webgpu`
@@ -195,9 +195,9 @@ import {
 
 `ScatterPlotOptions` is exported from `m-scatter/engine`, not `core`; when the
 host needs that type, import it alongside the WebGL2 factory or use
-`FastScatterWebgpuPlotOptions` from the WebGPU engine. Avoid the copied
-`m-scatter-webgpu/index.ts` top-level barrel in framework-neutral hosts because
-it re-exports the complete scatter barrel, including optional React helpers.
+`FastScatterWebgpuPlotOptions` from the WebGPU engine. Prefer the WebGPU engine
+barrel over the copied `m-scatter-webgpu/index.ts`, which re-exports the
+complete scatter barrel and so needs every scatter folder.
 
 Creation remains synchronous, but WebGPU startup does not. An unconditional
 switch should surface `plot.interactive` or `plot.ready` rejection in the host:

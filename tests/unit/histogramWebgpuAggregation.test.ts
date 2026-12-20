@@ -11,6 +11,7 @@ import {
 import {
   HistogramWebgpuAggregationProvider,
 } from '../../packages/m-charts/src/m-histogram-webgpu/index.ts';
+import { applyHistogramAggregationColorRules } from '../../packages/m-charts/src/m-histogram/react/colorRules.ts';
 
 const pointCount = 20_000;
 const values = new Float32Array(pointCount);
@@ -405,6 +406,22 @@ customSourceIndexProvider.dispose();
 fractionalCategoryProvider.dispose();
 boundaryProvider.dispose();
 multiSubplotProvider.dispose();
+
+// Uncolored sources aggregate without stacks; color rules must still recolor whole bars.
+for (const [backend, aggregation] of [['rust-wasm', wasm], ['typescript', typescript]] as const) {
+  const recolored = applyHistogramAggregationColorRules(aggregation, [
+    { color: '#112233', id: 'low', kind: 'fixed', parameterKey: 'value', range: { min: 0, max: 50 } },
+  ])!;
+  const bins = recolored.subplots[0]!.bins;
+  const inRange = bins.filter((bin) => bin.totalCount > 0 && bin.descriptor.max <= 50);
+  assert.ok(inRange.length > 0, backend);
+  for (const bin of inRange) {
+    assert.deepEqual(bin.stack, [{ color: 0x112233ff, count: bin.totalCount, endCount: bin.totalCount, startCount: 0 }], backend);
+  }
+  assert.ok(bins.some((bin) => bin.totalCount > 0 && bin.descriptor.min > 50 && bin.stack.length === 0), backend);
+  assert.equal(recolored.metrics.colorSegmentCount, aggregation.metrics.colorSegmentCount + bins.filter((bin) => bin.totalCount > 0 && bin.stack.length === 1).length, backend);
+}
+
 console.log('histogram WebGPU aggregation tests passed');
 
 function toComparableAggregation(aggregation: HistogramAggregationSet) {

@@ -65,30 +65,39 @@ export function applyHistogramAggregationColorRules(
     return aggregation;
   }
 
-  return {
-    ...aggregation,
-    subplots: aggregation.subplots.map((subplot) => ({
-      ...subplot,
-      bins: subplot.bins.map((bin) => {
-        const rule = rules.find(
-          (candidate) =>
-            candidate.parameterKey === bin.descriptor.parameterKey &&
-            aggregationRuleMatchesBin(candidate, bin.descriptor),
-        );
-        if (rule === undefined || bin.stack.length === 0) {
-          return bin;
-        }
-        const value = bin.descriptor.center;
-        const nextColor = resolveRuleColor(rule, value);
+  let addedSegmentCount = 0;
+  const subplots = aggregation.subplots.map((subplot) => ({
+    ...subplot,
+    bins: subplot.bins.map((bin) => {
+      const rule = rules.find(
+        (candidate) =>
+          candidate.parameterKey === bin.descriptor.parameterKey &&
+          aggregationRuleMatchesBin(candidate, bin.descriptor),
+      );
+      if (rule === undefined || bin.totalCount <= 0) {
+        return bin;
+      }
+      const color = packRgba32(resolveRuleColor(rule, bin.descriptor.center));
+      if (bin.stack.length === 0) {
+        // Uncolored sources have no stack; color the whole bar.
+        addedSegmentCount += 1;
         return {
           ...bin,
-          stack: bin.stack.map((segment) => ({
-            ...segment,
-            color: packRgba32(nextColor),
-          })),
+          stack: [{ color, count: bin.totalCount, endCount: bin.totalCount, startCount: 0 }],
         };
-      }),
-    })),
+      }
+      return {
+        ...bin,
+        stack: bin.stack.map((segment) => ({ ...segment, color })),
+      };
+    }),
+  }));
+  return {
+    ...aggregation,
+    metrics: addedSegmentCount === 0
+      ? aggregation.metrics
+      : { ...aggregation.metrics, colorSegmentCount: aggregation.metrics.colorSegmentCount + addedSegmentCount },
+    subplots,
   };
 }
 

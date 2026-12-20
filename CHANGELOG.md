@@ -44,7 +44,8 @@ should remain unchanged.
 - Parallel brush bands list the maximum above the minimum, matching the axis.
 - Histograms without a color column draw bars in the theme's
   `defaultBarColor` instead of white, also for rows a client view style
-  leaves unstyled. WebGL2 histograms draw their first frame
+  leaves unstyled. `applyHistogramAggregationColorRules` colors such bars as
+  one segment. WebGL2 histograms draw their first frame
   and redraw after a resize without a host `commands.render()` call; before,
   the canvas stayed black until the host rendered.
 - WebGPU parallel coordinates draw selected lines above unselected ones, as

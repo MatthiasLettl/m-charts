@@ -130,9 +130,9 @@ contract, add `plot-engine-webgpu`, `m-scatter-webgpu/core`, and
 + import { createFastScatterPlot } from './vendor/m-charts/m-scatter-webgpu/engine/index.js';
 ```
 
-Use the engine barrel in framework-neutral copied hosts. The top-level
-`m-scatter-webgpu/index.ts` re-exports the full `m-scatter` barrel, including
-optional React helpers. See the
+Use the engine barrel in copied hosts. The top-level
+`m-scatter-webgpu/index.ts` re-exports the full `m-scatter` barrel, so it needs
+every scatter folder. See the
 [source-copy migration and WebGL2 fallback guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter)
 and its [copy-ready example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/scatter-webgpu-migration.md).
 

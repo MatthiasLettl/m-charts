@@ -46,8 +46,9 @@ import {
 } from './vendor/m-charts/m-scatter/engine/index.js';
 ```
 
-Avoid importing from the chart top-level barrel in framework-neutral docs or
-source-copy hosts because it can include optional React helper exports.
+In source-copy hosts, prefer the engine barrel. The chart top-level barrel also
+re-exports adapters, workers and the framework-free color-rule helpers, so it
+pulls in more folders.
 
 ## Minimal WebGL2 Example
 
