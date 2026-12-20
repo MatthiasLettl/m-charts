@@ -4007,15 +4007,16 @@ button.dataset-setup-generate:where(:hover) {
   background: color-mix(in srgb, var(--surface) 94%, transparent);
 }
 
-.scatter-reference-line-tooltip,
-:root[data-theme="dark"] .scatter-reference-line-tooltip {
-  border-left-color: #d9485f;
-}
-
 :root[data-theme="dark"] .scatter-reference-line-list li,
 :root[data-theme="dark"] .scatter-reference-line-dialog {
   border-color: var(--border);
   background: var(--surface);
+}
+
+.scatter-reference-line-tooltip,
+:root[data-theme="dark"] .scatter-reference-line-tooltip,
+:root[data-theme="dark"] .scatter-reference-line-list li {
+  border-left-color: #d9485f;
 }
 
 :root[data-theme="dark"] .scatter-reference-line-list span,

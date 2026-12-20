@@ -98,6 +98,7 @@ import {
 } from './DemoRouteChrome.tsx';
 import type { AggregationBackend } from 'm-charts/plots';
 import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
+import { assertWebglDatasetFits } from '../data/webglDatasetLimit.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, usesPagedDataset } from '../state/demoRouteMeta.ts';
 import {
@@ -638,9 +639,9 @@ export function MScatterPlotRoute({
 
     async function loadDataset() {
       try {
-        if (rendererBackend === 'webgpu' && webgpuPointCount !== null &&
-            (webgpuStreamKind === null || webgpuStreamKind === 'local')) {
-          await assertWebgpuPointCapacity(webgpuPointCount);
+        if (webgpuPointCount !== null && (webgpuStreamKind === null || webgpuStreamKind === 'local')) {
+          if (rendererBackend === 'webgpu') await assertWebgpuPointCapacity(webgpuPointCount);
+          else assertWebglDatasetFits(webgpuPointCount);
         }
         const loadResult =
           webgpuPointCount !== null && webgpuStreamKind !== null
@@ -6735,7 +6736,7 @@ async function assertWebgpuPointCapacity(pointCount: number): Promise<void> {
   }
   if (failures.length > 0) {
     throw new Error(
-      `This WebGPU adapter cannot render ${pointCount.toLocaleString()} individually styled points: ${failures.join('; ')}.`,
+      `This WebGPU adapter cannot render ${pointCount.toLocaleString('en-US')} individually styled points: ${failures.join('; ')}.`,
     );
   }
 }
@@ -8788,7 +8789,7 @@ function MScatterEngineOverlayLayer({
           <dl className="scatter-fast-cursor-tooltip-fields">
             <div data-active="true">
               <dt>X</dt>
-              <dd>{referenceLineHover.formattedValue.replace(/^(\d{4}-\d{2}-\d{2})T/u, '$1 ')}</dd>
+              <dd>{formatReferenceLineLabel(referenceLineHover.formattedValue)}</dd>
             </div>
           </dl>
         </div>
@@ -9427,6 +9428,10 @@ function formatRange(range: { min: number; max: number } | undefined): string {
   return `${formatNumber(range.min)} to ${formatNumber(range.max)}`;
 }
 
+function formatReferenceLineLabel(value: string): string {
+  return value.replace(/^(\d{4}-\d{2}-\d{2})T/u, '$1 ');
+}
+
 function formatRouteReferenceLineValue(
   dataset: LoadedFastScatterDataset | null,
   value: number,
@@ -9435,7 +9440,7 @@ function formatRouteReferenceLineValue(
   const axis = columns?.xKey === undefined
     ? undefined
     : columns.axisByColumn?.[columns.xKey];
-  return formatFastScatterAxisValue(axis, value);
+  return formatReferenceLineLabel(formatFastScatterAxisValue(axis, value));
 }
 
 function readStoredRouteReferenceLines(): readonly ScatterReferenceLineRecord[] {

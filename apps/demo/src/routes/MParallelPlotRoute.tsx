@@ -108,6 +108,7 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
+import { assertWebglDatasetFits } from '../data/webglDatasetLimit.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
 import { adaptMixedTablesForParallelFast } from 'm-charts/m-parallel';
@@ -697,6 +698,9 @@ export function MParallelPlotRoute({
       try {
         setStreamProgress(null);
         setStreamedBuffers(null);
+        if (rendererBackend === 'webgl2' && pagedDataset && webgpuStreamingKind !== 'function') {
+          assertWebglDatasetFits(webgpuPointCount);
+        }
         const loaded =
           pagedDataset
             ? await (webgpuStreaming
@@ -801,6 +805,7 @@ export function MParallelPlotRoute({
     mixedTableFixtureUrl,
     nonWebgpuDatasetSearch,
     pagedDataset,
+    rendererBackend,
     tableMode,
     webgpuManifestUrl,
     webgpuPointCount,
@@ -1487,11 +1492,11 @@ export function MParallelPlotRoute({
                   >
                     <div>
                       <dt>Streamed</dt>
-                      <dd>{streamProgress.loadedCount.toLocaleString()}</dd>
+                      <dd>{streamProgress.loadedCount.toLocaleString('en-US')}</dd>
                     </div>
                     <div>
                       <dt>Capacity</dt>
-                      <dd>{streamProgress.capacity.toLocaleString()}</dd>
+                      <dd>{streamProgress.capacity.toLocaleString('en-US')}</dd>
                     </div>
                   </dl>
                 ) : null}
@@ -2122,6 +2127,7 @@ function MParallelEngineChart({
                 buffers: initialOptions.buffers,
               })
             : createParallelPlot(host, {
+                aggregationBackend: 'auto',
                 clientView,
                 ...commonOptions,
                 buffers: initialOptions.buffers,
@@ -2538,9 +2544,8 @@ function MParallelAxisBrushOverlay({
           range: domain,
         });
         const axisBoundaries = getParallelFastAxisBoundaryLabels(axisMetadata, domain, ticks);
-        const renderedTicks = isParallelFastDiscreteAxisKind(axisKind)
-          ? ticks
-          : ticks.slice(1, -1);
+        const isDiscrete = isParallelFastDiscreteAxisKind(axisKind);
+        const renderedTicks = isDiscrete ? ticks : ticks.slice(1, -1);
         const axisLeftPercent =
           buffers.axisCount <= 1
             ? 50
@@ -2688,20 +2693,24 @@ function MParallelAxisBrushOverlay({
                 );
               })}
             </div>
-            <div
-              className="parallel-fast-axis-value parallel-fast-axis-value-max"
-              data-testid="parallel-fast-axis-value-max"
-              title={axisBoundaries.max.title}
-            >
-              {axisBoundaries.max.label}
-            </div>
-            <div
-              className="parallel-fast-axis-value parallel-fast-axis-value-min"
-              data-testid="parallel-fast-axis-value-min"
-              title={axisBoundaries.min.title}
-            >
-              {axisBoundaries.min.label}
-            </div>
+            {isDiscrete ? null : (
+              <>
+                <div
+                  className="parallel-fast-axis-value parallel-fast-axis-value-max"
+                  data-testid="parallel-fast-axis-value-max"
+                  title={axisBoundaries.max.title}
+                >
+                  {axisBoundaries.max.label}
+                </div>
+                <div
+                  className="parallel-fast-axis-value parallel-fast-axis-value-min"
+                  data-testid="parallel-fast-axis-value-min"
+                  title={axisBoundaries.min.title}
+                >
+                  {axisBoundaries.min.label}
+                </div>
+              </>
+            )}
             <div
               className="parallel-fast-axis-label"
               data-testid="parallel-fast-axis-label"
@@ -2965,7 +2974,7 @@ function MParallelInspectionMarkers({
           data-testid="parallel-fast-inspection-count"
           role="status"
         >
-          {matchCount.toLocaleString()} {matchCount === 1 ? 'record' : 'records'} here
+          {matchCount.toLocaleString('en-US')} {matchCount === 1 ? 'record' : 'records'} here
           <span>Within {inspection.hitRadiusPx ?? 3} px of pointer</span>
         </div>
       ) : null}

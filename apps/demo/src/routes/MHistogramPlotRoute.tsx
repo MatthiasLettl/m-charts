@@ -1163,6 +1163,13 @@ export function MHistogramPlotRoute({
         }
       }),
     ];
+    // The engine resizes its canvas independently. Refresh the sibling SVG
+    // from the same layout so labels and hit areas stay aligned on rotation.
+    const overlayResize = new ResizeObserver(() => {
+      if (!disposed) setSnapshot(plot.commands.getStateSnapshot());
+    });
+    overlayResize.observe(host);
+    subscriptions.push(() => overlayResize.disconnect());
     const mountedSnapshot = plot.commands.getStateSnapshot();
     resetViewportSeedRef.current = cloneHistogramViewport(
       createDefaultHistogramViewport(mountedSnapshot.aggregation),
@@ -1750,7 +1757,7 @@ export function MHistogramPlotRoute({
       return;
     }
     await navigator.clipboard?.writeText(exportResult.text);
-    setExportStatus(`Copied ${exportResult.count.toLocaleString()} selected IDs.`);
+    setExportStatus(`Copied ${exportResult.count.toLocaleString('en-US')} selected IDs.`);
   }, [datasetState, selection]);
 
   const handleDownloadSelectedRecords = useCallback(() => {
@@ -1777,7 +1784,7 @@ export function MHistogramPlotRoute({
     anchor.click();
     URL.revokeObjectURL(url);
     setExportStatus(
-      `Downloaded ${exportResult.count.toLocaleString()} selected records.`,
+      `Downloaded ${exportResult.count.toLocaleString('en-US')} selected records.`,
     );
   }, [datasetState, selection]);
 
@@ -1909,11 +1916,11 @@ export function MHistogramPlotRoute({
                   >
                     <div>
                       <dt>Streamed</dt>
-                      <dd>{streamProgress.loadedCount.toLocaleString()}</dd>
+                      <dd>{streamProgress.loadedCount.toLocaleString('en-US')}</dd>
                     </div>
                     <div>
                       <dt>Capacity</dt>
-                      <dd>{streamProgress.capacity.toLocaleString()}</dd>
+                      <dd>{streamProgress.capacity.toLocaleString('en-US')}</dd>
                     </div>
                   </dl>
                 ) : null}
@@ -2010,7 +2017,7 @@ export function MHistogramPlotRoute({
                   <dt>Records</dt>
                   <dd>
                     {datasetState.status === 'loaded'
-                      ? (streamProgress?.loadedCount ?? datasetState.metadata.recordCount).toLocaleString()
+                      ? (streamProgress?.loadedCount ?? datasetState.metadata.recordCount).toLocaleString('en-US')
                       : describePendingDataset(datasetState.status)}
                   </dd>
                 </div>
@@ -2022,7 +2029,7 @@ export function MHistogramPlotRoute({
                   <dt>Parameters</dt>
                   <dd>
                     {datasetState.status === 'loaded'
-                      ? datasetState.spec.parameters.length.toLocaleString()
+                      ? datasetState.spec.parameters.length.toLocaleString('en-US')
                       : 'pending'}
                   </dd>
                 </div>
@@ -2347,7 +2354,7 @@ function HistogramRouteOverlays(props: {
               hover.bin.bin,
             )}
           </span>
-          <span>{hover.bin.count.toLocaleString()} records</span>
+          <span>{hover.bin.count.toLocaleString('en-US')} records</span>
           <span>{formatHistogramSourceSummary(hover.bin.source)}</span>
         </div>
       ) : null}
@@ -2370,7 +2377,13 @@ function HistogramSubplotOverlay(props: {
   if (subplotViewport === undefined || subplotSpec === undefined) {
     return null;
   }
-  const xTicks = createHistogramAxisTicks(parameterSpec, subplotViewport.x);
+  const continuous = parameterSpec?.kind !== 'categorical' && parameterSpec?.kind !== 'boolean';
+  const tickSpacing = parameterSpec?.kind === 'datetime-ns' ? 140 : 84;
+  const tickCount = Math.max(2, Math.min(5, 1 + Math.floor(rect.widthCssPx / tickSpacing)));
+  const xTicks = createHistogramAxisTicks(parameterSpec, subplotViewport.x, tickCount).map((tick) => ({
+    ...tick,
+    x: histogramAxisToPixel(tick.value, subplotViewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx),
+  }));
   const yTicks = createTicks(subplotViewport.y);
   const yAxisTitle = formatHistogramCountAxisTitle(
     parameterSpec,
@@ -2387,13 +2400,16 @@ function HistogramSubplotOverlay(props: {
         x={rect.xCssPx}
         y={rect.yCssPx}
       />
-      {xTicks.map((tick) => {
-        const x = histogramAxisToPixel(
-          tick.value,
-          subplotViewport.x,
-          rect.xCssPx,
-          rect.xCssPx + rect.widthCssPx,
-        );
+      {xTicks.map((tick, index) => {
+        const { x } = tick;
+        const previous = xTicks[index - 1];
+        const next = xTicks[index + 1];
+        const anchor = continuous && !previous ? 'start' : continuous && !next ? 'end' : 'middle';
+        // Let long category labels use the margin beside the outside bars.
+        const left = previous ? (previous.x + x) / 2 + 2 : rect.xCssPx;
+        const right = next ? (next.x + x) / 2 - 2 : rect.xCssPx + rect.widthCssPx;
+        const halfWidth = Math.min(tick.label.length * 3.25, (right - left) / 2);
+        const labelX = continuous ? x : Math.max(left + halfWidth, Math.min(right - halfWidth, x));
         return (
           <g key={`x-${tick.value}`}>
             <line
@@ -2405,8 +2421,8 @@ function HistogramSubplotOverlay(props: {
             />
             <text
               className="histogram-fast-overlay-x-label"
-              textAnchor="middle"
-              x={x}
+              textAnchor={anchor}
+              x={labelX}
               y={rect.yCssPx + rect.heightCssPx + 16}
             >
               {tick.label}
@@ -3096,9 +3112,9 @@ function createDiagnostics(input: {
   return {
     items: [
       ['Render', `${input.rendererState.status}${input.rendererState.message ? `: ${input.rendererState.message}` : ''}`],
-      ['Records', recordCount.toLocaleString()],
+      ['Records', recordCount.toLocaleString('en-US')],
       ['Tables', input.histMode === 'bar' ? 'bar payload' : input.tableMode],
-      ['Parameters', parameterCount.toLocaleString()],
+      ['Parameters', parameterCount.toLocaleString('en-US')],
       [
         'Bin size',
         input.activeRequestedBinSize === null
@@ -3125,33 +3141,33 @@ function createDiagnostics(input: {
         visibleBinCount === null
           ? 'n/a'
           : requestedVisibleBinCount === null
-            ? visibleBinCount.toLocaleString()
-            : `${visibleBinCount.toLocaleString()} effective / ${requestedVisibleBinCount.toLocaleString()} requested`,
+            ? visibleBinCount.toLocaleString('en-US')
+            : `${visibleBinCount.toLocaleString('en-US')} effective / ${requestedVisibleBinCount.toLocaleString('en-US')} requested`,
       ],
-      ['Bins', binCount.toLocaleString()],
-      ['Populated', populatedBinCount.toLocaleString()],
-      ['Stacks', stackSegmentCount.toLocaleString()],
+      ['Bins', binCount.toLocaleString('en-US')],
+      ['Populated', populatedBinCount.toLocaleString('en-US')],
+      ['Stacks', stackSegmentCount.toLocaleString('en-US')],
       ['Aggregate ms', formatOptionalMs(input.metrics?.aggregateBuildMs)],
       [
         'Indexed rows',
         input.aggregationDiagnostics === null
           ? 'n/a'
-          : input.aggregationDiagnostics.indexedRowCount.toLocaleString(),
+          : input.aggregationDiagnostics.indexedRowCount.toLocaleString('en-US'),
       ],
       [
         'Visited rows',
         input.aggregationDiagnostics === null
           ? 'n/a'
-          : input.aggregationDiagnostics.lastVisitedRowCount.toLocaleString(),
+          : input.aggregationDiagnostics.lastVisitedRowCount.toLocaleString('en-US'),
       ],
       [
         'Reused subplots',
         input.aggregationDiagnostics === null
           ? 'n/a'
-          : input.aggregationDiagnostics.lastReusedSubplotCount.toLocaleString(),
+          : input.aggregationDiagnostics.lastReusedSubplotCount.toLocaleString('en-US'),
       ],
       ['Render ms', input.metrics?.phase === 'render' ? formatOptionalMs(input.metrics.durationMs) : 'n/a'],
-      ['Selected', selectedCount.toLocaleString()],
+      ['Selected', selectedCount.toLocaleString('en-US')],
       ['Hover', input.hover === null ? 'none' : input.hover.bin.bin.subplotId],
       ['Measure', input.measurement === null ? 'none' : 'active'],
       ['Source index', sourceIndicesAvailable ? 'available' : 'aggregate only'],
@@ -3603,14 +3619,14 @@ function formatHistogramMeasurementSummary(
       : resolveHistogramParameterForSubplot(spec, measurement.reference.bin.subplotId);
   const referenceLabel = formatHistogramBinRange(parameter, measurement.reference.bin);
   if (measurement.current === null) {
-    return `Reference ${referenceLabel} with ${measurement.reference.count.toLocaleString()} records. ${formatHistogramSourceSummary(measurement.reference.source)}`;
+    return `Reference ${referenceLabel} with ${measurement.reference.count.toLocaleString('en-US')} records. ${formatHistogramSourceSummary(measurement.reference.source)}`;
   }
   const currentLabel = formatHistogramBinRange(parameter, measurement.current.bin);
   const comparison = compareHistogramMeasurementReferences(
     measurement.reference,
     measurement.current,
   );
-  return `${referenceLabel} (${measurement.reference.count.toLocaleString()}) to ${currentLabel} (${measurement.current.count.toLocaleString()}), ${formatHistogramMeasurementDeltaLabel(parameter, comparison, measurement)}. ${formatHistogramSourceSummary(measurement.reference.source)}`;
+  return `${referenceLabel} (${measurement.reference.count.toLocaleString('en-US')}) to ${currentLabel} (${measurement.current.count.toLocaleString('en-US')}), ${formatHistogramMeasurementDeltaLabel(parameter, comparison, measurement)}. ${formatHistogramSourceSummary(measurement.reference.source)}`;
 }
 
 function formatHistogramSourceSummary(
@@ -3644,7 +3660,7 @@ function formatHistogramMeasurementDeltaLabel(
   const countLabel =
     countDelta === 0
       ? 'count 0'
-      : `count ${countDelta > 0 ? '+' : ''}${countDelta.toLocaleString()}`;
+      : `count ${countDelta > 0 ? '+' : ''}${countDelta.toLocaleString('en-US')}`;
   if (measurement.current?.bin.category !== undefined) {
     const referenceLabel = formatHistogramBinLabel(parameter, measurement.reference.bin);
     const currentLabel = formatHistogramBinLabel(parameter, measurement.current.bin);

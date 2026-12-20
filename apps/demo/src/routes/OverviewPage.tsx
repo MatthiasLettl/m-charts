@@ -183,7 +183,7 @@ export function OverviewPage() {
           ],
         },
         webgl2: {
-          note: 'Scatter, bubble and heat map views. Data is prepared on first use.',
+          note: 'Start with 1M points. Larger datasets depend on graphics memory and texture limits.',
           open: mScatterTarget,
           variants: [
             { label: 'Multiple tables', to: mScatterMultiTarget },
@@ -210,7 +210,7 @@ export function OverviewPage() {
           ],
         },
         webgl2: {
-          note: 'Data is prepared on first use. You can also explore pre-aggregated bars.',
+          note: 'Start with 1M records, choose a larger dataset or explore pre-aggregated bars.',
           open: mHistogramTarget,
           variants: [
             { label: 'Multiple tables', to: mHistogramMultiTarget },
@@ -237,7 +237,7 @@ export function OverviewPage() {
           ],
         },
         webgl2: {
-          note: 'Adjust line opacity and inspect overlapping paths. Data is prepared on first use.',
+          note: 'Start with 1M rows. Larger datasets depend on graphics memory and texture limits.',
           open: mParallelTarget,
           variants: [
             { label: 'Multiple tables', to: mParallelMultiTarget },
@@ -448,7 +448,7 @@ function ChartCard({
             value="webgl2"
           >
             <span className="text-[0.8125rem] font-semibold">WebGL2</span>
-            <span id={webgl2StatusId}>1M records</span>
+            <span id={webgl2StatusId}>1M default</span>
           </SegmentedControlItem>
         </SegmentedControl>
 

@@ -1145,7 +1145,11 @@ for (const renderer of ['WebGL2', 'WebGPU']) test(`m-scatter ${renderer} referen
   if (overlayBox === null) throw new Error('Reference-line overlay is unavailable.');
   await page.keyboard.down('Shift');
   await page.mouse.move(overlayBox.x + originalX, box.y + box.height * 0.55);
-  await expect(page.getByTestId('scatter-reference-line-tooltip')).toContainText('Video cue');
+  const tooltip = page.getByTestId('scatter-reference-line-tooltip');
+  await expect(tooltip).toContainText('Video cue');
+  const label = await controls.locator('.scatter-reference-line-list li span').first().innerText();
+  await expect(tooltip.locator('dd')).toHaveText(label);
+  expect(label).not.toMatch(/^\d{4}-\d{2}-\d{2}T/u);
   await page.keyboard.up('Shift');
   await expect(page.getByTestId('scatter-reference-line-tooltip')).toHaveCount(0);
 
@@ -1209,7 +1213,8 @@ test.describe('mobile scatter reference lines', () => {
         coordinate: { kind: 'datetime-ns', epochNs: '1700000000000000000', referenceSpaceId: 'demo-time' },
       }]));
     });
-    await page.goto('/m-scatter?points=1000&webgpuData=http');
+    await page.goto('/m-scatter?points=1000&webgpuData=http&theme=dark');
+    await expect(page.locator('.scatter-reference-line-list li')).toHaveCSS('border-left-color', 'rgb(217, 72, 95)');
     const rename = page.getByRole('button', { name: 'Rename Threshold' });
     await rename.tap();
     const dialog = page.getByTestId('scatter-reference-line-dialog');
@@ -1224,6 +1229,33 @@ test.describe('mobile scatter reference lines', () => {
     await expect(dialog).toHaveCount(0);
     await expect(rename).toBeFocused();
   });
+});
+
+test('m-scatter WebGL2 streams a large dataset and preserves interactive zoom', async ({ page }) => {
+  const count = Number(process.env.M_CHARTS_STREAM_E2E_POINTS ?? 0);
+  test.skip(count < 10_000_000 || process.env.M_CHARTS_STREAM_E2E_FULL !== '1',
+    'Set M_CHARTS_STREAM_E2E_POINTS and M_CHARTS_STREAM_E2E_FULL=1 for the large stream.');
+  test.setTimeout(180_000);
+  await page.goto(`/m-scatter?webgpuData=stream-local&points=${count}&__e2eScatterFastRouteStateHook=1`);
+  const shell = page.getByTestId('scatter-fast-chart-shell');
+  const progress = page.getByTestId('scatter-webgpu-stream-progress');
+  await expect(shell).toHaveAttribute('data-render-state', 'ready', { timeout: 30_000 });
+  await expect.poll(async () => Number(await progress.getAttribute('data-loaded-count')),
+    { timeout: 30_000 }).toBeGreaterThanOrEqual(1_000_000);
+  const initialSpan = await getScatterFastViewportXSpan(page);
+  await page.getByTestId('scatter-fast-hit-region').last().hover();
+  await page.keyboard.down('Alt');
+  await page.mouse.wheel(0, -400);
+  await page.keyboard.up('Alt');
+  await expect.poll(() => getScatterFastViewportXSpan(page)).toBeLessThan(initialSpan);
+  await expect(page.getByTestId('scatter-fast-route-diagnostics'))
+    .toHaveAttribute('data-webgpu-stream-status', 'complete', { timeout: 120_000 });
+  await expect(shell).toHaveAttribute('data-record-count', String(count));
+  expect(await getScatterFastViewportXSpan(page)).toBeLessThan(initialSpan);
+  await expect(page.getByTestId('streaming-viewport-controls')).toHaveAttribute('data-following', 'false');
+  const error = await shell.locator('canvas').first().evaluate((canvas: HTMLCanvasElement) =>
+    canvas.getContext('webgl2')?.getError());
+  expect(error).toBe(0);
 });
 
 test('m-scatter WebGPU streaming is integrated and preserves its viewport', async ({
@@ -1815,11 +1847,55 @@ test('m-scatter aggregate modes render sparse alternate x-axis values', async ({
   }
 });
 
+test('WebGL2 rejects oversized point textures before preparing large datasets', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = WebGL2RenderingContext.prototype.getParameter;
+    WebGL2RenderingContext.prototype.getParameter = function (key) {
+      return key === this.MAX_TEXTURE_SIZE ? 4096 : original.call(this, key);
+    };
+  });
+  for (const chart of ['scatter', 'parallel']) {
+    await page.goto(`/m-${chart}?points=25000000`);
+    await expect(page.getByRole('alert')).toContainText('16,777,216 rows per WebGL2 texture');
+    await expect(page.getByTestId(`${chart}-webgpu-generate-dataset`)).toHaveCount(0);
+    const sizes = page.getByTestId(`${chart}-webgpu-${chart === 'scatter' ? 'dataset-size' : 'point-count'}`);
+    await sizes.getByRole('button', { name: '10M' }).click();
+    await expect(page.getByTestId(`${chart}-webgpu-generate-dataset`)).toBeVisible();
+  }
+});
+
+test('histogram axis labels fit the plotting area on narrow and wide screens', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto(createHistogramUrl({}));
+  const chart = page.getByTestId('histogram-fast-route-host');
+  await expect(chart).toHaveAttribute('data-render-state', 'ready');
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [320, 390, 800, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect.poll(() => page.locator('.histogram-fast-overlay').evaluate((host) => {
+      const area = host.getBoundingClientRect();
+      if (!(host instanceof SVGSVGElement) || Math.abs(host.viewBox.baseVal.width - area.width) > 1) return false;
+      const labels = Array.from(host.querySelectorAll('.histogram-fast-overlay-x-label'),
+        (label) => label.getBoundingClientRect());
+      return labels.length > 0 && labels.every((box, i) => {
+        const previous = labels[i - 1];
+        return box.left >= area.left && box.right <= area.right &&
+          (!previous || previous.y !== box.y || box.left > previous.right);
+      });
+    }), `histogram at ${width}px`).toBe(true);
+  }
+});
+
 test('mobile parallel axis labels and zoom controls fit the chart', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   await page.goto('/m-parallel?points=10000&webgpuData=http&pf.signalValue.min=55&pf.signalValue.max=75');
   const chart = page.locator('.parallel-fast-chart-shell');
   await expect(chart.getByTestId('parallel-axis-restore-max')).toBeVisible();
+  for (const kind of ['categorical', 'boolean']) {
+    const axis = chart.locator(`.parallel-fast-axis-guide[data-axis-kind="${kind}"]`).first();
+    await expect(axis.locator('.parallel-fast-axis-tick-label').first()).toBeVisible();
+    await expect(axis.locator('.parallel-fast-axis-value')).toHaveCount(0);
+  }
   await page.evaluate(() => document.fonts.ready);
   const bounds = await chart.evaluate((host) => {
     const right = host.getBoundingClientRect().right;
