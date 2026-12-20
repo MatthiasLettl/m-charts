@@ -38,10 +38,12 @@ const PAGE_TITLES: Readonly<Record<string, string>> = {
 function DocumentMeta() {
   const { pathname } = useLocation();
   useEffect(() => {
-    const page = PAGE_TITLES[pathname];
+    // Routes match case-insensitively and with a trailing slash.
+    const path = pathname.toLowerCase().replace(/\/+$/u, '');
+    const page = PAGE_TITLES[path];
     document.title = page === undefined ? SITE_TITLE : `${page} — m-charts`;
     document.querySelector('link[rel="canonical"]')
-      ?.setAttribute('href', `${SITE_URL}${page === undefined ? '/' : pathname}`);
+      ?.setAttribute('href', `${SITE_URL}${page === undefined ? '/' : path}`);
   }, [pathname]);
   return null;
 }

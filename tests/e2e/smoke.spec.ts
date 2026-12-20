@@ -167,14 +167,14 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
     expect(response.headers()['content-type'], asset).toContain('image/png');
   }
 
-  for (const [path, title] of [
+  for (const [path, title, canonicalPath = path] of [
     ['/m-scatter', 'Scatter plot'],
     ['/m-histogram', 'Histogram'],
-    ['/m-parallel', 'Parallel coordinates'],
+    ['/M-Parallel/', 'Parallel coordinates', '/m-parallel'],
   ]) {
     await page.goto(`${path}?renderer=webgl2&theme=dark`);
     await expect(page).toHaveTitle(`${title} — m-charts`);
-    await expect(canonical).toHaveAttribute('href', `${site}${path}`);
+    await expect(canonical).toHaveAttribute('href', `${site}${canonicalPath}`);
     await expect(meta('name="theme-color"')).toHaveAttribute('content', '#09090b');
   }
 
@@ -771,12 +771,15 @@ test('theme switch is URL backed on custom routes', async ({ page }) => {
     'data-render-state',
     'ready',
   );
+  const themeColor = page.locator('meta[name="theme-color"]');
   await page.getByTestId('theme-mode-switch').click();
   await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('dark');
+  await expect(themeColor).toHaveAttribute('content', '#09090b');
   expect(new URL(page.url()).searchParams.get('mode')).toBe('hover');
   expect(new URL(page.url()).searchParams.get('axis')).toBe('x');
   await page.getByTestId('theme-mode-switch').click();
   await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await expect(themeColor).toHaveAttribute('content', '#fafafa');
 });
 
 test('public chart pages expose overview link and hide package fixtures', async ({ page }) => {
