@@ -186,6 +186,9 @@ to opt into the shared computation rules there.
   Bin sizes are scoped by subplot and parameter. An empty subplot ID sets
   a parameter-wide default. Changing it refits the affected Y axes and
   preserves X zoom. A viewport supplied in the same update takes precedence.
+  When reusing raw arrays without a client view, finish any pending row
+  lookup before refilling them. Pass a new `columns` object to `update`
+  so the plot rebuilds its index.
   The original WebGL2 helper also inherits the last size set for that
   parameter when no matching subplot size exists.
 - Scatter bubble and heat-map requests use the same builders on both

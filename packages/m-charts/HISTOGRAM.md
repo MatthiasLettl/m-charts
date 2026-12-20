@@ -152,8 +152,18 @@ aggregation, viewport, selected source indices, hover source, theme, and
 renderer options. Use `plot.commands.*` for user intents. Commands emit typed
 events when observers need to react.
 
+For a raw histogram without a client view, replace data with a fresh
+`columns` object. After refilling existing arrays, call
+`plot.update({ columns: { ...columns } })` to refresh values, row IDs,
+colors and the visibility mask. Finish any pending row lookup with
+`plot.commands.materializeSelectionSourceIndices()` before overwriting the
+old buffers. With a client view attached, keep the source immutable and
+apply filters and styles through the view to reuse the index.
+
 Set `subplotId: ''` in a continuous bin-size entry to share a width across
 subplots of that parameter. A named setting overrides the default.
+If a setting occurs more than once for the same subplot and parameter,
+the last continuous entry controls both binning and adjustment requests.
 `setBinSizes` and `update({ binSizes })` preserve X zoom and refit the Y
 axis only where the requested width changes. An explicit `viewport` wins
 in the same update. A wheel request for a shared width identifies the
@@ -162,6 +172,8 @@ or update the shared default.
 
 Custom `HistogramAggregationProvider` implementations can omit `binSizeScope`.
 The engine then preserves the original rows before any visible width change.
+If the provider omits `continuousBinResolution`, the engine uses the
+requested widths to decide which count axes to refit.
 Providers matching the built-in rules can specify `'subplot'` for independent
 named widths or `'parameter'` for the legacy inheritance rule. This lets
 unaffected selections stay lazy.

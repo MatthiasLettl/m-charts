@@ -35,6 +35,10 @@ should remain unchanged.
   when WASM reuses the same bins. Resolve sparse sample IDs for histogram
   selection and hover. Preserve deferred rows with custom aggregation
   providers and support an optional `binSizeScope` hint on those providers.
+  Refit count axes even without provider resolution metadata and use the
+  current subplot width for wheel and command events. Rebuild raw histogram
+  indexes when a new columns object wraps refilled arrays, while retaining
+  index reuse across client-view filter and style edits.
 - Append streamed WebGL2 scatter rows into reusable buffers and refresh
   previews during steady input, even when initial coordinates are missing.
   Derive stream bounds from unpadded extrema, including single timestamps.

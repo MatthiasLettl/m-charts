@@ -43,6 +43,8 @@ It also exports `normalizeHistogramBarSeries` for pre-aggregated bars.
 Both renderers keep the same histogram rows selected and highlighted across
 zoom and rebinning. Changing a shared bin width refits the affected count
 axes and preserves zoom on subplots with an unchanged width.
+For raw histograms without a client view, pass a fresh `columns` object
+after refilling arrays. Both backends rebuild their indexes.
 The scatter record adapter keeps category codes, time origins and fallback
 row IDs consistent across batches. Aborting a built-in JSON source releases
 its reader even while the next record is still pending.

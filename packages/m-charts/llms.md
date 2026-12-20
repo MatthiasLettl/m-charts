@@ -2373,11 +2373,18 @@ Events:
 In continuous `binSizes`, `subplotId: ''` is the parameter default. A named
 width overrides it. A width change refits only the affected Y axes unless
 the host supplies a viewport. Wheel requests identify the target subplot.
+Both wheel and command requests use the last continuous setting for the
+target subplot and parameter, then the parameter default.
 Custom aggregation providers need no changes. Their optional `binSizeScope`
 can declare `'subplot'` or legacy `'parameter'` inheritance to avoid a row
-lookup when unrelated widths change.
+lookup when unrelated widths change. If `continuousBinResolution` is absent,
+the engine compares requested settings to refit count axes.
 Histogram sample IDs use source order first, then the local row mapped by
 `columns.sourceIndex` for sparse external indices.
+For raw plots without a client view, materialize pending rows before
+refilling arrays and pass a fresh `columns` object to `plot.update` afterwards.
+This refreshes indexes, source IDs, colors and masks on both compute backends.
+Keep the source of a bound client view immutable.
 
 Histogram `selectionchange` emits selected bin descriptors, `sourceIndices`,
 `sourceIndicesAvailable`, `sourceIndicesStatus`, `selectedBinCount`,
