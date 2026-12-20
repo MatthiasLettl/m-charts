@@ -48,8 +48,12 @@ npm, so the first version is published by hand.
    - Repository: `m-charts`
    - Workflow filename: `release.yml`
    - Environment name: `npm`
-   - Allow direct publishing with `npm publish` (not only staged publishing),
-     if npm offers that choice
+   - Allowed actions: leave **Allow `npm publish`** and **Allow `npm dist-tag`**
+     unchecked. The workflow only runs `npm stage publish`, so every release
+     waits for a maintainer's two-factor approval on npm.
+
+   npm marks the connection as pending until the workflow has staged a version
+   through it, which must happen within a few days.
 6. Recommended: on the same settings page, set **Publishing access** to
    **Require two-factor authentication and disallow tokens**. Trusted
    Publishing keeps working, and no long-lived token can publish.
@@ -77,13 +81,26 @@ npm, so the first version is published by hand.
 
 4. The release workflow runs the CI checks, verifies that the tag points to a
    commit on `main` and matches the package version, and runs
-   `npm publish --provenance` through Trusted Publishing, without a token. Versions with a prerelease suffix, such as
-   `0.2.0-beta.1`, are published under the `next` dist-tag instead of `latest`.
-5. Check the result on npmjs.com (provenance badge) or with
+   `npm stage publish --provenance` through Trusted Publishing, without a
+   token. Versions with a prerelease suffix, such as `0.2.0-beta.1`, are staged
+   under the `next` dist-tag instead of `latest`.
+5. Approve the staged version with two-factor authentication from a
+   logged-in terminal (`npm login --auth-type=web` works with a passkey):
+
+   ```sh
+   npm stage list @matthiaslettl/m-charts
+   npm stage approve <stage-id> --auth-type=web
+   ```
+
+   Nothing is installable before the approval.
+6. Check the result on npmjs.com (provenance badge) or with
    `npm view @matthiaslettl/m-charts version`.
 
 ## When something goes wrong
 
+- **A staged version is wrong:** reject it with
+  `npm stage reject <stage-id>`, fix the cause through a pull request, and tag
+  again as below.
 - **The workflow fails before publishing:** fix the cause through a pull
   request, delete the tag (`git push origin :refs/tags/v0.2.0`,
   `git tag -d v0.2.0`), and tag again.

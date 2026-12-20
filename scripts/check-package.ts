@@ -54,8 +54,9 @@ try {
   const missing = targets(manifest.exports).map((target) => 'package/' + target.slice(2))
     .filter((target) => !files.includes(target));
   if (missing.length) throw new Error(`Tarball is missing export targets: ${missing.join(', ')}`);
-  const unexpected = files.filter((file) => file.endsWith('.map') || file.startsWith('package/src/'));
-  if (unexpected.length) throw new Error(`Tarball contains source files or maps: ${unexpected.slice(0, 5).join(', ')}`);
+  const unexpected = files.filter((file) => file.endsWith('.map') || file.startsWith('package/src/')
+    || file.includes('/testing/'));
+  if (unexpected.length) throw new Error(`Tarball contains source files, maps or test helpers: ${unexpected.slice(0, 5).join(', ')}`);
   console.log(`Tarball: ${files.length} files, ${(readFileSync(tarball).length / 1024).toFixed(0)} KiB`);
 
   const consumer = join(work, 'consumer');

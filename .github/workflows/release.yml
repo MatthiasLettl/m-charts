@@ -1,7 +1,8 @@
 name: Release
 
-# Pushing a v* tag publishes packages/m-charts to npm through Trusted
-# Publishing (OIDC). No npm token is stored. See RELEASING.md.
+# Pushing a v* tag stages packages/m-charts on npm through Trusted
+# Publishing (OIDC). A maintainer then approves the staged version with
+# two-factor authentication. No npm token is stored. See RELEASING.md.
 on:
   push:
     tags: ['v*']
@@ -53,7 +54,7 @@ jobs:
             echo "::notice::@matthiaslettl/m-charts@${version} is already on npm. Skipping publish."
             echo "published=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Publish to npm
+      - name: Stage on npm
         if: steps.version.outputs.published != 'true'
         working-directory: packages/m-charts
-        run: npm publish --provenance --access public --tag "${{ steps.version.outputs.dist_tag }}"
+        run: npm stage publish --provenance --access public --tag "${{ steps.version.outputs.dist_tag }}"
