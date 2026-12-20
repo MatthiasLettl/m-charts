@@ -1395,12 +1395,12 @@ export function MParallelPlotRoute({
                           onAxisViewportsChange={(nextAxisViewports) => {
                             chartHandleRef.current?.setAxisViewports(nextAxisViewports);
                           }}
-                          overlays={parallelOverlays}
+                          getOverlays={() => parallelOverlays}
                         />
                       }
                       brushIntervals={selectionState.brushIntervals}
                       buffers={readyBuffers}
-                      inspection={inspectionState}
+                      getInspection={() => inspectionState}
                       lineOpacityScale={lineOpacityScale}
                       onSelectionChange={(event, source) => {
                         handleParallelSelectionChange(event, source);
@@ -1910,7 +1910,7 @@ function MParallelEngineChart({
   axisOverlay,
   brushIntervals,
   buffers,
-  inspection,
+  getInspection,
   lineOpacityScale = 1,
   onBrushIntervalsPreview,
   onHandleChange,
@@ -1940,7 +1940,7 @@ function MParallelEngineChart({
   axisOverlay: ReactNode;
   brushIntervals: ParallelBrushIntervals;
   buffers: ParallelBuffers;
-  inspection: ParallelFastInspectionState | null;
+  getInspection: () => ParallelFastInspectionState | null;
   lineOpacityScale?: number;
   onSelectionChange: (
     event: ParallelFastSelectionChangeEvent,
@@ -1972,6 +1972,9 @@ function MParallelEngineChart({
     buffers: ParallelBuffers,
   ) => void;
 }) {
+  // React's development profiler walks changed props. Keep the potentially
+  // million-row hit list in the inspection and overlay snapshots.
+  const inspection = getInspection();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
   const pendingBrushCommitSourceRef = useRef<string | null>(null);
@@ -2442,15 +2445,16 @@ function MParallelAxisBrushOverlay({
   axisViewports,
   buffers,
   onAxisViewportsChange,
-  overlays,
+  getOverlays,
 }: {
   axisViewports: ParallelAxisViewports;
   buffers: ParallelBuffers;
   onAxisViewportsChange: (axisViewports: ParallelAxisViewports) => void;
-  overlays: readonly ParallelFastOverlayDescriptor[];
+  getOverlays: () => readonly ParallelFastOverlayDescriptor[];
 }) {
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const [overlayHeightPx, setOverlayHeightPx] = useState<number | null>(null);
+  const overlays = getOverlays();
   const inspection =
     overlays.find((overlay) => overlay.kind === 'inspection')?.inspection ?? null;
   const brushIntervals = getParallelBrushOverlayIntervals(overlays);
@@ -2504,13 +2508,7 @@ function MParallelAxisBrushOverlay({
         } as CSSProperties
       }
     >
-      {inspection ? (
-        <MParallelInspectionMarkers
-          axisViewports={axisViewports}
-          buffers={buffers}
-          inspection={inspection}
-        />
-      ) : null}
+      {inspection ? renderParallelInspectionMarkers(axisViewports, buffers, inspection) : null}
       {buffers.axisOrder.map((parameter, axisIndex) => {
         const brushRanges = getBrushRangesForAxis(
           brushIntervals,
@@ -2943,15 +2941,11 @@ function MParallelAxisBrush({
   );
 }
 
-function MParallelInspectionMarkers({
-  axisViewports,
-  buffers,
-  inspection,
-}: {
-  axisViewports: ParallelAxisViewports;
-  buffers: ParallelBuffers;
-  inspection: ParallelFastInspectionState;
-}) {
+function renderParallelInspectionMarkers(
+  axisViewports: ParallelAxisViewports,
+  buffers: ParallelBuffers,
+  inspection: ParallelFastInspectionState,
+) {
   const matchCount = inspection.sourceIndices?.length ?? 1;
   const axisLabels = matchCount > 1 ? [] : getParallelFastInspectionAxisLabels(
     axisViewports,

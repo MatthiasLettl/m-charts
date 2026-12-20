@@ -2421,7 +2421,20 @@ test('m-parallel WebGPU loads a stored 10M dataset without a tab crash', async (
       return { resolveMs: diagnostics.lastHoverResolveMs };
     }, pointCount, { timeout: 10_000 });
     expect((await overflowHover.jsonValue()).resolveMs).toBeLessThan(250);
+    const hitCount = Number(await chart.getAttribute('data-hover-highlight-count'));
+    expect(hitCount).toBeGreaterThan(1);
+    await expect.poll(() => page.evaluate(() => (
+      window as typeof window & {
+        __parallelFastPrototypeTestHooks?: {
+          getInspection: () => { sourceIndices?: Uint32Array } | null;
+        };
+      }
+    ).__parallelFastPrototypeTestHooks?.getInspection()?.sourceIndices?.length)).toBe(hitCount);
+    const hitLabel = page.getByTestId('parallel-fast-inspection-count');
+    await expect(hitLabel).toContainText(`${hitCount.toLocaleString('en-US')} records here`);
     await page.keyboard.up('Shift');
+    await expect(hitLabel).toBeHidden();
+    await expect(chart).toHaveAttribute('data-hover-highlight-count', '0');
     const hoverPoint = {
       x: bounds.x + bounds.width * 0.84,
       y: bounds.y + bounds.height * 0.5,

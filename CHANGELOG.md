@@ -48,14 +48,15 @@ should remain unchanged.
   JSON results and parse errors even if transport cleanup stalls.
   Establish each nanosecond axis at its first nonmissing timestamp.
   Expand supplied viewports only on axes with observed coordinates.
-  Cancel stale parallel inspection work. Keep histogram axes aligned on
-  resize and count labels distinct at high zoom.
+  Cancel stale parallel inspection work and skip empty WebGPU density
+  lines so they do not delay hover after zoom. Keep histogram axes aligned
+  on resize and count labels distinct at high zoom.
   Restore the latest parallel data and zoom after a WebGL2 context loss.
   Release pending WebGL2 timing queries when a plot is disposed.
 - Expose the same pipeline, stream and scatter reference-line controls on
   both demo variants. Preserve existing links and sample datasets. Avoid
-  expanding million-row buffers in React development timings and keep the
-  reference-line editor above the mobile keyboard.
+  expanding million-row buffers and hover results in React development
+  timings and keep the reference-line editor above the mobile keyboard.
 - Check the built public surface, source copies, startup failures and
   interactions on both backends. Include `pnpm benchmark:renderers` in
   `pnpm test:release`.
