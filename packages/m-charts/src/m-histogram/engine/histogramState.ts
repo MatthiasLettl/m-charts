@@ -10,18 +10,31 @@ import type {
 } from '../core/index.js';
 import type { HistogramOverlayDescriptor } from './histogramOverlays.js';
 
-// Target one subplot when a host supplied only a parameter-wide width.
-export function inheritedHistogramBinSize(
+// Match the aggregation lookup: the last continuous setting for this subplot
+// and parameter wins over any shared default, regardless of list order.
+export function histogramBinSizeForAdjustment(
   state: Pick<HistogramStateSnapshot, 'aggregation' | 'binSizes'>,
   subplotId: string | undefined,
 ): HistogramBinSizeState | undefined {
   if (subplotId === undefined) return undefined;
   const subplot = state.aggregation.subplots.find((item) => item.subplotId === subplotId);
-  const binSize = subplot?.continuousBinResolution?.requestedBinSize;
-  if (!subplot || binSize == null) return undefined;
-  const setting = state.binSizes.find((item) =>
-    item.mode === 'continuous' && item.subplotId === '' && item.parameterKey === subplot.parameterKey);
-  return setting && { ...setting, binSize, subplotId };
+  if (!subplot) return undefined;
+  const categorical = subplot.bins[0]?.descriptor.category !== undefined;
+  let shared: HistogramBinSizeState | undefined;
+  let fixed: HistogramBinSizeState | undefined;
+  for (let i = state.binSizes.length - 1; i >= 0; i--) {
+    const item = state.binSizes[i]!;
+    if (item.parameterKey !== subplot.parameterKey) continue;
+    if (item.subplotId === subplotId) {
+      if (item.mode === 'fixed-category') fixed ??= item;
+      else if (!categorical) return item;
+    } else if (item.subplotId === '' && item.mode === 'continuous') {
+      shared ??= item;
+    }
+  }
+  if (!shared || categorical) return fixed;
+  const binSize = subplot.continuousBinResolution?.requestedBinSize ?? shared.binSize;
+  return { ...shared, binSize, subplotId };
 }
 
 export type HistogramRenderState = 'error' | 'idle' | 'ready' | 'rendering';

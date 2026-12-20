@@ -43,6 +43,7 @@ import {
   type HistogramSelectionResult,
   type HistogramSelectionSource,
   type HistogramSourceIndicesStatus,
+  type HistogramSubplotBins,
   type HistogramViewport,
   type HistogramViewportChangePhase,
   type HistogramViewportChangeReason,
@@ -63,7 +64,7 @@ import type {
   HistogramPlotOptions,
   HistogramRendererLike,
 } from './types.js';
-import { inheritedHistogramBinSize, type HistogramCursorState, type HistogramRenderState } from './histogramState.js';
+import { histogramBinSizeForAdjustment, type HistogramCursorState, type HistogramRenderState } from './histogramState.js';
 
 const DEFAULT_OVERLAY_CLASS = 'histogram-fast-engine-overlay';
 const DEFAULT_SELECTION_SAMPLE_SIZE = 5;
@@ -552,10 +553,7 @@ export function createHistogramEngine(
       if (disposed) {
         return;
       }
-      const binSize =
-        request.binSize ??
-        state.binSizes.find((candidate) => candidate.subplotId === request.subplotId) ??
-        inheritedHistogramBinSize(state, request.subplotId);
+      const binSize = request.binSize ?? histogramBinSizeForAdjustment(state, request.subplotId);
       emitter.emit('binsizeadjustrequest', {
         binSize,
         delta: request.delta,
@@ -1704,7 +1702,7 @@ function reconcileState(
   const fallbackViewport = createDefaultHistogramViewport(nextState.aggregation);
   const viewport = normalizeHistogramViewport(
     partialOptions.viewport ?? (resized
-      ? resetViewportYForChangedBinSizes(previous, nextState.aggregation, fallbackViewport)
+      ? resetViewportYForChangedBinSizes(previous, nextState, fallbackViewport)
       : previous.viewport),
     fallbackViewport,
   );
@@ -1742,24 +1740,54 @@ function reconcileState(
   };
 }
 
+function compareBinSizeRequests(
+  previous: HistogramEngineState,
+  next: HistogramEngineState,
+  inheritByParameter: boolean,
+) {
+  const before = createBinSizeLookup(previous.binSizes, inheritByParameter);
+  const after = createBinSizeLookup(next.binSizes, inheritByParameter);
+  return (old: HistogramSubplotBins, current: HistogramSubplotBins) =>
+    getRequestedBinSize(before, old.subplotId, old.parameterKey) !==
+    getRequestedBinSize(after, current.subplotId, current.parameterKey);
+}
+
 function resetViewportYForChangedBinSizes(
   previous: HistogramEngineState,
-  aggregation: HistogramAggregationSet,
+  next: HistogramEngineState,
   fallback: HistogramViewport,
 ): HistogramViewport {
-  // A parameter default may apply to several subplots, except where a named
-  // width overrides it. Compare each actual resolution from the provider.
-  const widths = new Map(previous.aggregation.subplots.map((subplot) =>
-    [subplot.subplotId, subplot.continuousBinResolution?.requestedBinSize]));
+  const priorSubplots = new Map(previous.aggregation.subplots.map((subplot) => [subplot.subplotId, subplot]));
+  const scope = next.aggregationProvider.binSizeScope;
+  let requestChanged: ReturnType<typeof compareBinSizeRequests> | undefined;
+  let inheritedChanged: ReturnType<typeof compareBinSizeRequests> | undefined;
   const subplotById = { ...fallback.subplotById };
-  for (const subplot of aggregation.subplots) {
+  for (const subplot of next.aggregation.subplots) {
     const id = subplot.subplotId;
     const prior = previous.viewport.subplotById[id];
     const fitted = fallback.subplotById[id];
     if (!prior || !fitted) continue;
-    subplotById[id] = widths.get(id) === subplot.continuousBinResolution?.requestedBinSize
-      ? prior
-      : { x: prior.x, y: fitted.y };
+    const old = priorSubplots.get(id);
+    let changed = false;
+    if (old?.continuousBinResolution && subplot.continuousBinResolution) {
+      changed = old.continuousBinResolution.requestedBinSize !== subplot.continuousBinResolution.requestedBinSize;
+    } else if (old && !subplot.bins[0]?.descriptor.category) {
+      // Providers may omit resolution metadata. Compare the requests on
+      // both sides so adding or removing metadata alone never resets zoom.
+      requestChanged ??= compareBinSizeRequests(previous, next, scope === 'parameter');
+      changed = requestChanged(old, subplot);
+      if (scope === undefined) {
+        // A wrapper may inherit a sibling's width. When the two policies
+        // disagree, use the actual bin grid to avoid resetting unrelated zoom.
+        inheritedChanged ??= compareBinSizeRequests(previous, next, true);
+        if (changed !== inheritedChanged(old, subplot)) {
+          const first = old.bins[0]?.descriptor;
+          const current = subplot.bins[0]?.descriptor;
+          changed = old.binCount !== subplot.binCount || first?.min !== current?.min || first?.max !== current?.max;
+        }
+      }
+    }
+    subplotById[id] = changed ? { x: prior.x, y: fitted.y } : prior;
   }
   return { subplotById };
 }
@@ -1885,7 +1913,7 @@ function updateStateForBinSizes(
     viewport: provisionalState.viewport,
   });
   const fallbackViewport = createDefaultHistogramViewport(aggregatedState.aggregation);
-  const viewport = resetViewportYForChangedBinSizes(state, aggregatedState.aggregation, fallbackViewport);
+  const viewport = resetViewportYForChangedBinSizes(state, aggregatedState, fallbackViewport);
   const normalizedViewport = normalizeHistogramViewport(viewport, fallbackViewport);
   if (!viewportChangeAffectsAggregation(provisionalState.viewport, normalizedViewport)) {
     return {

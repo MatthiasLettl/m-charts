@@ -465,6 +465,30 @@ assert.deepEqual(adjustments, [
   ['command', 'temperature', 'temperature', 2],
 ]);
 assert.equal(inherited.plot.commands.getStateSnapshot().binSizes[0]?.subplotId, '');
+const stale = { ...binSizes[0]!, parameterKey: 'active' };
+const latest = { ...binSizes[0]!, binSize: 4 };
+for (const settings of [
+  [binSizes[0]!, latest],
+  [stale, latest],
+  [stale, { ...latest, subplotId: '' }],
+  [latest, { ...binSizes[0]!, subplotId: '' }],
+]) {
+  adjustments.length = 0;
+  inherited.plot.update({ binSizes: settings });
+  const point = pointInTemperatureBin(inherited.plot);
+  inherited.input.dispatchEvent(event('wheel', { ...point, deltaY: -100 }));
+  inherited.plot.commands.requestBinSizeAdjust({ delta: -1, subplotId: 'temperature' });
+  assert.deepEqual(adjustments, [
+    ['wheel', 'temperature', 'temperature', 4],
+    ['command', 'temperature', 'temperature', 4],
+  ]);
+}
+adjustments.length = 0;
+inherited.plot.update({ binSizes: [stale] });
+inherited.input.dispatchEvent(event('wheel', { ...pointInTemperatureBin(inherited.plot), deltaY: -100 }));
+assert.deepEqual(adjustments, []);
+inherited.plot.commands.requestBinSizeAdjust({ delta: 1, binSize: latest });
+assert.deepEqual(adjustments, [['command', 'temperature', 'temperature', 4]]);
 inherited.plot.dispose();
 
 const tinyPlot = createBoundPlot();

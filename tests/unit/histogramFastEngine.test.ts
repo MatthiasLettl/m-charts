@@ -812,6 +812,7 @@ barCommandPlot.dispose();
 const countingHost = new FakeElement(document);
 countingHost.setRect(420, 260);
 let aggregationBuildCount = 0;
+let omitResolution = false;
 const countingPlot = createHistogramEngine(
   countingHost as unknown as HTMLElement,
   createOptions((rendererOptions) => new MockRenderer(rendererOptions)),
@@ -819,7 +820,12 @@ const countingPlot = createHistogramEngine(
     aggregationProvider: {
       build(currentColumns, request) {
         aggregationBuildCount += 1;
-        return buildHistogramAggregation(currentColumns, request);
+        const result = buildHistogramAggregation(currentColumns, request);
+        if (!omitResolution) return result;
+        return {
+          ...result,
+          subplots: result.subplots.map((subplot) => ({ ...subplot, continuousBinResolution: undefined })),
+        };
       },
       dispose() {},
       prepare: prepareHistogramAggregationState,
@@ -866,6 +872,30 @@ const originalRows = countingPlot.commands.selectRectangle({
 assert.equal(originalRows?.sourceIndicesStatus, 'pending');
 countingPlot.commands.setBinSizes({ binSizes: siblingWidth(4), materializeMembership: false });
 assert.deepEqual([...countingPlot.commands.materializeSelectionSourceIndices()!.sourceIndices], [0, 1]);
+// A custom provider may omit continuousBinResolution on any build.
+omitResolution = true;
+const customWidths = (binSize: number) => [...siblingWidth(2), { ...binSizes[0]!, binSize }];
+const customZoom = { x: { min: 0.5, max: 8 }, y: { min: 0, max: 1.1 } };
+const siblingZoom = { ...customZoom, y: { min: 1, max: 9 } };
+countingPlot.update({
+  columns: { ids: columns.ids, valuesByParameter: { temperature: Float64Array.of(1, 3, 5, 7) } },
+  binSizes: customWidths(2), selectedSourceIndices: [],
+  viewport: { subplotById: { temperature: customZoom, sibling: siblingZoom } },
+});
+const customAxes = () => countingPlot.commands.getStateSnapshot().viewport.subplotById;
+countingPlot.commands.setBinSizes({ binSizes: customWidths(10) });
+assert.deepEqual(customAxes().temperature, { x: customZoom.x, y: { min: 0, max: 4.4 } });
+assert.deepEqual(customAxes().sibling, siblingZoom);
+// The same grid can be inherited from a sibling instead of an explicit default.
+const shared = { ...binSizes[0]!, subplotId: '', binSize: 2 };
+countingPlot.update({ binSizes: [shared], viewport: { subplotById: { temperature: siblingZoom, sibling: customZoom } } });
+countingPlot.update({ binSizes: siblingWidth(2) });
+assert.deepEqual(customAxes().temperature, siblingZoom);
+countingPlot.update({ binSizes: siblingWidth(10) });
+assert.deepEqual(customAxes().temperature, { x: customZoom.x, y: { min: 0, max: 4.4 } });
+omitResolution = false;
+countingPlot.update({ binSizes: customWidths(2) });
+assert.deepEqual(customAxes(), { temperature: customZoom, sibling: customZoom });
 countingPlot.dispose();
 
 // External numeric indices need not be positions in the local ID column.
