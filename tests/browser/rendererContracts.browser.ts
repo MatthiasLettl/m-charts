@@ -271,10 +271,17 @@ export async function inspectHistogramWindow(renderer: ResolvedPlotRenderer, agg
     hover();
     view.removeFilter('keep');
     const unfiltered = { cleared: cleared(), eventCount: events.length };
-    commands.hoverAtPoint({ source: 'shift-hover', pointerCssX: 0, pointerCssY: 0 });
+    const miss = () => commands.hoverAtPoint({ source: 'shift-hover', pointerCssX: 0, pointerCssY: 0 });
+    miss();
+    commands.clearHover();
+    hover();
+    // Controlled hosts can reset the source in the same update as the zoom.
+    plot.update({ viewport: viewport(0.125), hoverSourceIndex: null });
+    const combined = { cleared: cleared(), eventCount: events.length };
+    miss();
     commands.clearHover();
     checkGL(renderer);
-    return { initial, clipped, restored, filtered, unfiltered, events, callbacks };
+    return { initial, clipped, restored, filtered, unfiltered, combined, events, callbacks };
   } finally { plot.dispose(); view.dispose(); }
 }
 

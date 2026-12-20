@@ -39,7 +39,9 @@ should remain unchanged.
   current subplot width for wheel and command events. Clear stale histogram
   hover counts and samples on data replacement, stream growth or horizontal
   zoom. After client filters or transforms reset a hover, the next miss or
-  `clearHover()` dismisses the previous tooltip once.
+  `clearHover()` dismisses the previous tooltip once. Preserve that dismissal
+  when a host resets `hoverSourceIndex` together with a new X range, bin
+  width or bar series.
   Restore all matching parallel rows when a visibility mask is removed.
 - A new raw histogram `columns` object rebuilds the index on both renderers
   to account for refilled arrays. This includes color-only replacements on
@@ -64,7 +66,8 @@ should remain unchanged.
   both demo variants. Preserve existing links and sample datasets. Avoid
   expanding million-row buffers and hover results in React development
   timings and keep the reference-line editor above the mobile keyboard.
-  Keep histogram hover and measurement labels within the chart on narrow screens.
+  Keep histogram hover and measurement labels within the chart on narrow screens
+  and show the category pair once when comparing bars.
 - Check the built public surface, source copies, startup failures and
   interactions on both backends. Include `pnpm benchmark:renderers` in
   `pnpm test:release`.

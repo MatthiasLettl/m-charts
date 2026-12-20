@@ -95,13 +95,14 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
         await import(fixture)
       ).inspectHistogramWindow(renderer, backend), { fixture, renderer, backend });
-      const events = [3, 2, 3, null, 2, null];
+      const events = [3, 2, 3, null, 2, null, 3, null];
       expect(result).toEqual({
         initial: 3, events, callbacks: events,
         clipped: { cleared: true, count: 2, snapshot: 2 },
         restored: { cleared: true, count: 3, snapshot: 3 },
         filtered: { cleared: true, eventCount: 3 },
         unfiltered: { cleared: true, eventCount: 5 },
+        combined: { cleared: true, eventCount: 7 },
       });
     });
 

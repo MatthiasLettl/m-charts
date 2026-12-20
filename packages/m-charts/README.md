@@ -60,9 +60,10 @@ and redraw automatically. The pipeline applies source filters, ordered
 transformations, post-transform filters, then styles. Export/import versioned
 JSON state for application-owned persistence and synchronization.
 
-Scatter and parallel reuse GPU source coordinates; edits update visibility and
-changed derived buffers. Raw histograms reuse CPU/WASM columns and indexes,
-reaggregate affected bins, and upload bar geometry. Rule evaluation is TypeScript
+Scatter and parallel reuse GPU source coordinates and update visibility and
+changed derived buffers. Raw histograms reuse CPU/WASM columns, reaggregate
+affected bins, and upload bar geometry. On fixed WebGL2, pass an explicit
+`aggregationBackend` to reuse sorted indexes. Rule evaluation is TypeScript
 with an optional module worker, so residency reduces source-transfer costs but
 does not remove evaluation, allocation, or derived-upload costs. Source styling
 is the default base; scatter renders all five style channels, parallel and
@@ -487,13 +488,16 @@ pnpm --filter m-charts typecheck
 
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
-without copying source coordinate columns. WebGPU histograms retain sorted
-indexes across filter and style edits. Scatter theme changes retain GPU source
-buffers. Difference overflow becomes a missing value. All three demos support
+without copying source coordinate columns. Histogram client views reuse
+unchanged sorted indexes across filter and style edits with `m-charts/plots`
+and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
+enable reuse. Scatter theme changes retain GPU source buffers.
+Difference overflow becomes a missing value. All three demos support
 pipeline import/export, rule enable/reorder, and style presets over the selected base.
 
 Before release run `pnpm test:release` on a WebGPU-capable machine. It includes
-actual-GPU regression tests and `pnpm benchmark:client-view` at 1M/10M/25M rows.
+actual-GPU regression tests, `pnpm benchmark:renderers` and
+`pnpm benchmark:client-view` at 1M/10M/25M rows.
 In a fresh worktree, run `pnpm run setup` from the workspace root.
 Use `pnpm test:e2e:gpu` for browser validation or `pnpm test:e2e:gpu:ui` to control Playwright's
 Chromium from [a local browser](http://127.0.0.1:5187/). Opening the browser

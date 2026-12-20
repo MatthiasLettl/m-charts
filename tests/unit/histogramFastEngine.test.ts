@@ -818,6 +818,29 @@ const barAggregation = normalizeHistogramBarSeries({
   parameterKey: 'temperature',
   subplotId: 'temperature',
 });
+// A source-only reset is silent. If the bins also change, the next clear
+// must dismiss the old pointer tooltip exactly once.
+for (const change of ['source', 'width', 'bars']) {
+  const instance = createHistogramPlot(barHost as unknown as HTMLElement, change === 'bars'
+    ? { aggregation: barAggregation, rendererFactory, spec: { ...spec, mode: 'bar' } }
+    : createOptions(rendererFactory));
+  const events: (number | null)[] = [];
+  instance.on('hoverchange', (event) => events.push(event?.candidateCount ?? null));
+  const { x, y } = pointInTemperatureBin(instance);
+  instance.commands.hoverAtPoint({ pointerCssX: x, pointerCssY: y, source: 'shift-hover' });
+  instance.update({
+    hoverSourceIndex: null,
+    ...(change === 'width' ? { binSizes: [{ ...binSizes[0]!, binSize: 1.25 }] } : {}),
+    ...(change === 'bars' ? { aggregation: { ...barAggregation } } : {}),
+  });
+  assert.deepEqual(events, [2]);
+  assert.equal(instance.commands.getStateSnapshot().hover, null);
+  instance.commands.clearHover();
+  instance.commands.clearHover();
+  assert.deepEqual(events, change === 'source' ? [2] : [2, null], change);
+  instance.dispose();
+}
+
 const barCommandPlot = createHistogramPlot(barHost as unknown as HTMLElement, {
   aggregation: barAggregation,
   rendererFactory: (rendererOptions) => new MockRenderer(rendererOptions),

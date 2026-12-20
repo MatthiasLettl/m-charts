@@ -174,7 +174,9 @@ Read `plot.commands.getStateSnapshot().hover` after an edit to refresh a
 custom tooltip immediately. The next `hoverAtPoint` reports current counts
 and available samples even in the same bin. If the pointer misses or the
 host calls `clearHover()` before another hit, listeners receive one
-`hoverchange` event with a `null` payload.
+`hoverchange` event with a `null` payload. This also applies when the same
+update resets `hoverSourceIndex` and changes the hovered bin. Updating
+`hoverSourceIndex` alone stays silent.
 
 Set `subplotId: ''` in a continuous bin-size entry to share a width across
 subplots of that parameter. A named setting overrides the default.

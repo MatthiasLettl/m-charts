@@ -582,9 +582,12 @@ view.addStyle({ id: 'blue', channels: {
 } });
 ```
 
-Histogram passes an active-row mask to binning and membership lookup. Filter-only
-edits retain the original columns and sorted indexes in both TypeScript and
-Rust/WASM; only the visibility mask is copied into an existing WASM session.
+Histogram passes an active-row mask to binning and membership lookup.
+In this WebGPU example, filter and style edits retain the original columns
+and unchanged sorted indexes in both TypeScript and Rust/WASM. On fixed
+WebGL2, set `aggregationBackend` explicitly to reuse the index. When a filter
+changes only row visibility, an existing WASM session receives just the
+updated mask.
 Domains and invalid-value statistics of a cached continuous index describe the
 resident source column; bin counts and membership describe visible rows. Computed colors use packed RGBA32 stacks; encoded categorical filters
 retain the WASM-compatible unsigned representation. Numeric transformations
@@ -597,8 +600,8 @@ after the edit to refresh a custom tooltip immediately. The next miss or
 hover and selection. Source-index membership still identifies original
 records, including a supplied `columns.sourceIndex` mapping.
 
-WASM remains an aggregation/selection backend; the shared view evaluator is
-TypeScript. Histogram style-only changes reuse sorted coordinate indexes.
+WASM handles aggregation and selection. The shared view evaluator runs in
+TypeScript.
 Existing WASM eligibility rules and exact TypeScript fallback still apply
 (for example, raw string categories or external selection indices outside the
 row range). Histogram diagnostics include `clientView` evaluation metrics and

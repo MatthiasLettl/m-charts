@@ -487,8 +487,11 @@ validation details.
 For repeated local exploration of a fully loaded dataset, attach a client view
 at plot creation on either backend. Filters, calculations and styles update the
 resident view without refetching the source. Scatter/parallel keep GPU source
-coordinates; raw histograms reuse CPU/WASM columns and indexes and rebuild the
-resulting bins. The shared evaluator runs in TypeScript with an optional worker.
+coordinates. Raw histograms reuse CPU/WASM columns and rebuild the resulting
+bins. Filter and style edits reuse unchanged sorted indexes with the shared
+`plots` entry and fixed WebGPU. On fixed WebGL2, pass `aggregationBackend`
+explicitly to enable reuse. The shared evaluator runs in TypeScript with an
+optional worker.
 Omit `clientView` to keep your existing update/streaming workflow.
 
 Import the chart-specific controller factory from the copied shared chart

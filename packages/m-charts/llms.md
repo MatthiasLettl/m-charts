@@ -2395,7 +2395,8 @@ edit. Replacement or stream growth silently clears the cached hover. The
 next `hoverAtPoint` reports current counts and samples, even in the same bin.
 The same applies when a filter, transform or committed X range changes
 the hovered bin's rows. A subsequent miss or `clearHover()` dismisses the
-previous tooltip once. Style edits alone preserve hover.
+previous tooltip once, even if the same update also resets `hoverSourceIndex`.
+A source-only reset stays silent. Style edits alone preserve hover.
 
 Histogram `selectionchange` emits selected bin descriptors, `sourceIndices`,
 `sourceIndicesAvailable`, `sourceIndicesStatus`, `selectedBinCount`,
@@ -3108,8 +3109,9 @@ routes, route state, app data modules, and demo-only fixtures.
   restores all brush matches on both TypeScript and WASM.
 - Histogram excludes filtered rows before binning/membership, recalculates
   transformed numeric domains, retains viewport/bin-size controls, and clears
-  obsolete selection after data/filter edits. Style-only edits preserve selection
-  and reuse sorted coordinate indexes. Eligible typed columns retain WASM aggregation; existing
+  obsolete selection after data/filter edits. Style-only edits preserve selection.
+  On fixed WebGL2, pass an explicit `aggregationBackend` to reuse sorted
+  indexes. Eligible typed columns retain WASM aggregation and the existing
   exact TypeScript fallback rules still apply.
 - A client binding is creation-bound: source buffers/columns cannot be replaced;
   histogram aggregation overrides are also creation-bound. Histogram specs may
@@ -3141,13 +3143,16 @@ routes, route state, app data modules, and demo-only fixtures.
 
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
-without copying source coordinate columns. WebGPU histograms retain sorted
-indexes across filter and style edits. Scatter theme changes retain GPU source
-buffers. Difference overflow becomes a missing value. All three demos support
+without copying source coordinate columns. Histogram client views reuse
+unchanged sorted indexes across filter and style edits with `m-charts/plots`
+and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
+enable reuse. Scatter theme changes retain GPU source buffers.
+Difference overflow becomes a missing value. All three demos support
 pipeline import/export, rule enable/reorder, and style presets over the selected base.
 
 Before release run `pnpm test:release` on a WebGPU-capable machine. It includes
-actual-GPU regression tests and `pnpm benchmark:client-view` at 1M/10M/25M rows.
+actual-GPU regression tests, `pnpm benchmark:renderers` and
+`pnpm benchmark:client-view` at 1M/10M/25M rows.
 The same browser fixtures can be opened in the in-app browser; see
 [CLIENT_DATA_VIEW.md](CLIENT_DATA_VIEW.md#residency-and-release-validation) for URLs, metrics, budgets and limitations.
 GPU plots expose `waitForGpuIdle()` for submitted-work fencing. Scatter/parallel

@@ -906,14 +906,14 @@ export function createHistogramEngine(
       const next = reconcileState(preview ? { ...state, viewport: committed } : state, partialOptions, {
         dataChanged, selectedSourceIndices, selectionChanged,
       });
+      // Reconcile the pointer hit before a controlled source reset can erase it.
+      // Hosts may send both the new bins and the reset in one update.
+      if (dataChanged || next.aggregation !== state.aggregation) {
+        reconcileHover(next, partialOptions.aggregation);
+      }
       if (partialOptions.hoverSourceIndex !== undefined) {
-        // Client filters and transforms also reset the controlled source.
-        // A host echo must not consume the pending pointer dismissal.
-        hoverClearPending ||= dataChanged && activeHover !== null;
         activeHover = null;
         activeHoverBin = null;
-      } else if (dataChanged || next.aggregation !== state.aggregation) {
-        reconcileHover(next, partialOptions.aggregation);
       }
       state = preview ? { ...next, viewport: normalizeHistogramViewport(state.viewport, next.viewport) } : next;
       renderer?.update({

@@ -94,6 +94,17 @@ function registerViewportTests(renderer: string) {
     await checkTooltip('center');
     expect((await tooltip.innerText()).match(/Source n\/a/g)).toHaveLength(1);
     await page.mouse.up({ button: 'right' });
+
+    const phase = page.locator('.histogram-fast-overlay-plot-frame[data-plot-id="phase"]');
+    const box = await phase.boundingBox();
+    if (!box) throw new Error('Phase frame is missing');
+    const phaseY = box.y + box.height * 0.9;
+    await page.mouse.move(box.x + box.width / 8, phaseY);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(box.x + box.width * 3 / 8, phaseY);
+    await checkTooltip('Ramp');
+    await expect(tooltip).toContainText(/Idle \([\d,]+\) → Ramp \([\d,]+\), count \+/);
+    await page.mouse.up({ button: 'right' });
     await page.keyboard.up('Shift');
     await expect(tooltip).toBeHidden();
   });

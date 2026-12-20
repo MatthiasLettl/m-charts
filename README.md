@@ -745,9 +745,11 @@ port, for example `M_CHARTS_E2E_PORT=5177 pnpm test:e2e:gpu:ui --ui-port=5188`.
 
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
-without copying source coordinate columns. WebGPU histograms retain sorted
-indexes across filter and style edits. Scatter theme changes retain GPU source
-buffers. Difference overflow becomes a missing value. All three demos support
+without copying source coordinate columns. Histogram client views reuse
+unchanged sorted indexes across filter and style edits with `m-charts/plots`
+and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
+enable reuse. Scatter theme changes retain GPU source buffers.
+Difference overflow becomes a missing value. All three demos support
 pipeline import/export, rule enable/reorder, and style presets over the selected base.
 
 Before release run `pnpm test:release` on a WebGPU-capable machine. It includes

@@ -55,7 +55,6 @@ import {
   createDefaultHistogramViewport,
   createHistogramAxisTicks,
   formatHistogramAxisValue,
-  formatHistogramBinLabel,
   formatHistogramBinRange,
   histogramAxisToPixel,
   type HistogramAggregationSet,
@@ -3670,9 +3669,7 @@ function formatHistogramMeasurementDeltaLabel(
       ? 'count 0'
       : `count ${countDelta > 0 ? '+' : ''}${countDelta.toLocaleString('en-US')}`;
   if (measurement.current?.bin.category !== undefined) {
-    const referenceLabel = formatHistogramBinLabel(parameter, measurement.reference.bin);
-    const currentLabel = formatHistogramBinLabel(parameter, measurement.current.bin);
-    return `${referenceLabel} -> ${currentLabel}, ${countLabel}`;
+    return countLabel;
   }
   const centerDelta = comparison.rangeCenterDelta;
   const centerLabel = formatHistogramDeltaValue(parameter, centerDelta);
