@@ -74,8 +74,8 @@ Parallel inspection accepts an optional
 Use the optional client API for repeated filtering, transformations, and styling
 of a fully loaded dataset, especially when large source uploads or server round
 trips would dominate interaction latency. Discover it through the
-[README overview and diagram](../../README.md#optional-client-side-data-views),
-[complete source-copy example](../../docs/examples/client-data-view-source-copy.md),
+[README overview and diagram](https://github.com/MatthiasLettl/m-charts/blob/main/README.md#optional-client-side-data-views),
+[complete source-copy example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/client-data-view-source-copy.md),
 and [Client Data Views reference](CLIENT_DATA_VIEW.md).
 
 1. Copy `src/client-data-view` alongside the shared plot-engine and chart slices.
@@ -162,7 +162,7 @@ src/histogram/...   -> packages/m-charts/src/m-histogram/...
 Inside this monorepo, prefer package imports from `@matthiaslettl/m-charts/*`. For external
 source-copy integrations, rewrite those imports to the copied local module
 paths. Compatibility aliases are also available for `@matthiaslettl/m-charts/scatter`,
-`@matthiaslettl/m-charts/parallel`, and `@matthiaslettl/m-charts/histogram` in local workspace builds.
+`@matthiaslettl/m-charts/parallel`, and `@matthiaslettl/m-charts/histogram`.
 
 ## Migrating Existing WebGL2 Scatter To WebGPU
 
@@ -3184,7 +3184,7 @@ M_CHARTS_ENABLE_WEBGPU_E2E=1 pnpm test:e2e tests/e2e/clientPipelineControls.spec
 Set `M_CHARTS_E2E_PORT` to use a different test-server port when 5176 is occupied.
 Run `pnpm run setup` once per worktree to install dependencies and generate samples.
 Use `pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts` to check hardware WebGL2
-and WebGPU before `pnpm test:e2e:gpu`. See [browser tests](../../README.md#browser-tests)
+and WebGPU before `pnpm test:e2e:gpu`. See [browser tests](https://github.com/MatthiasLettl/m-charts/blob/main/README.md#browser-tests)
 for Chromium setup and optional worker limits. GPU tests run headless by
 default and require full Chromium on macOS. Use `--headed` only when a
 visible browser is requested. For the larger single-worker run, set
@@ -3207,7 +3207,7 @@ Viewport events identify automatic updates with `reason: 'stream'` and explicit
 fitting with `reason: 'fit'`. Prepared full-stream domains stay stable; parallel
 continues to require them. Histogram `commands.getDataViewport()` calculates
 full-data fit bounds independently of the current zoom. See
-[the viewport policy guide](../../docs/streaming-viewport.md) for defaults, events, and demo verification.
+[the viewport policy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md) for defaults, events, and demo verification.
 
 ## Hosted demo
 

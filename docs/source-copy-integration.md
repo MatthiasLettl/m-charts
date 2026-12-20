@@ -16,7 +16,7 @@ To copy the complete React-free entry, keep these folders under one
 - `core` and `engine` from each of `m-scatter`, `m-histogram` and `m-parallel`
 - `core`, `engine` and `adapters` from each corresponding `m-*-webgpu` folder
 
-Install `@webgpu/types` as a dev dependency; the WebGPU modules reference it. The embedded Rust
+Include `@webgpu/types` if the host DOM types lack WebGPU. The embedded Rust
 module ships inside `plot-engine/core`. No separate WASM fetch is needed.
 
 ```ts

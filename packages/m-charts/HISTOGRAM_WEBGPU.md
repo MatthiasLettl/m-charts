@@ -74,7 +74,7 @@ plot instead of passing those fields to `plot.update(...)`.
 The repository's `?webgpuData=stream-function` demo maps the same genuinely
 chunked Vercel Function response used by scatter into histogram batches and
 never materializes the complete HTTP body. See the
-[server-function streaming guide](../../docs/server-function-streaming.md).
+[server-function streaming guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/server-function-streaming.md).
 
 The `/m-histogram-webgpu?webgpuData=stream-local` demo progressively delivers
 the generated raw typed columns while all histogram interactions remain live.
@@ -161,7 +161,7 @@ Then change only the constructor import:
 ```
 
 See
-[the copy-ready migration and fallback example](../../docs/examples/histogram-webgpu-migration.md)
+[the copy-ready migration and fallback example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/histogram-webgpu-migration.md)
 for a complete host lifecycle.
 
 ## Readiness and device lifecycle
@@ -302,9 +302,9 @@ The resident demo includes controls and state export/import for this pipeline.
 
 Use this optional API for repeated exploration of large loaded datasets without
 refetching and rebuilding source buffers on every edit. Start with the
-[complete source-copy example](../../docs/examples/client-data-view-source-copy.md)
+[complete source-copy example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/client-data-view-source-copy.md)
 for controller updates, persistence, worker setup, and disposal, and the
-[README diagram](../../README.md#optional-client-side-data-views) for the architecture.
+[README diagram](https://github.com/MatthiasLettl/m-charts/blob/main/README.md#optional-client-side-data-views) for the architecture.
 Histogram filtering reuses resident CPU/WASM columns and sorted indexes,
 reaggregates affected bins, and uploads bar geometry. This raw-row binding does
 not apply to pre-aggregated bars or streaming append. Rule evaluation remains
@@ -351,4 +351,4 @@ Viewport events identify automatic updates with `reason: 'stream'` and explicit
 fitting with `reason: 'fit'`. Prepared full-stream domains stay stable; parallel
 continues to require them. Histogram `commands.getDataViewport()` calculates
 full-data fit bounds independently of the current zoom. See
-[the viewport policy guide](../../docs/streaming-viewport.md) for defaults, events, and demo verification.
+[the viewport policy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md) for defaults, events, and demo verification.

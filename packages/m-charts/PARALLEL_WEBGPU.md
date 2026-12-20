@@ -20,7 +20,7 @@ await plot.interactive;
 
 The original `m-parallel` entry remains WebGL2. A host may dispose a failed
 WebGPU instance and create the WebGL2 plot as its product fallback.
-See the [copy-ready migration example](../../docs/examples/parallel-webgpu-migration.md)
+See the [copy-ready migration example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/parallel-webgpu-migration.md)
 for source-copy paths, startup handling, and a complete fallback lifecycle.
 
 The demo's ↑ Reset / ↓ Reset pills restore only the maximum/minimum of one axis,
@@ -68,7 +68,7 @@ available until disposal.
 The repository's `?webgpuData=stream-function` demo maps the same genuinely
 chunked Vercel Function response used by scatter into parallel columns and
 packed pages and never materializes the complete HTTP body. See the
-[server-function streaming guide](../../docs/server-function-streaming.md).
+[server-function streaming guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/server-function-streaming.md).
 
 Decoders that already produce quantized record-major values may attach a
 `packedPage: { start, count, values, densityStyles }` to each batch. These pages
@@ -388,9 +388,9 @@ The resident demo includes controls and state export/import for this pipeline.
 
 Use this optional API for repeated exploration of large loaded datasets without
 refetching and rebuilding source buffers on every edit. Start with the
-[complete source-copy example](../../docs/examples/client-data-view-source-copy.md)
+[complete source-copy example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/client-data-view-source-copy.md)
 for controller updates, persistence, worker setup, and disposal, and the
-[README diagram](../../README.md#optional-client-side-data-views) for the architecture.
+[README diagram](https://github.com/MatthiasLettl/m-charts/blob/main/README.md#optional-client-side-data-views) for the architecture.
 GPU source coordinates remain resident; visibility and changed derived
 coordinates/styles still require updates. Rules evaluate in TypeScript, with an
 optional module worker. Streaming append requires omitting the binding.
@@ -431,4 +431,4 @@ Viewport events identify automatic updates with `reason: 'stream'` and explicit
 fitting with `reason: 'fit'`. Prepared full-stream domains stay stable; parallel
 continues to require them. Histogram `commands.getDataViewport()` calculates
 full-data fit bounds independently of the current zoom. See
-[the viewport policy guide](../../docs/streaming-viewport.md) for defaults, events, and demo verification.
+[the viewport policy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md) for defaults, events, and demo verification.

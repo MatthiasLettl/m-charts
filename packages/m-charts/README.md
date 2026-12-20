@@ -22,8 +22,10 @@ npm install @matthiaslettl/m-charts
 The package is ESM-only and has no runtime dependencies. It works with any
 bundler and in plain HTML/JavaScript pages, because the built files use only
 relative imports. React is needed only for the optional
-`@matthiaslettl/m-charts/m-scatter/react` overlay. TypeScript users get the
-WebGPU DOM types through `@webgpu/types`, which installs with the package.
+`@matthiaslettl/m-charts/m-scatter/react` overlay. TypeScript 6 and later
+declare WebGPU in their DOM types. On TypeScript 5 the declarations load
+`@webgpu/types`, which installs with the package. No `tsconfig` change is
+needed.
 
 Import what you use from `@matthiaslettl/m-charts/plots`:
 
@@ -96,8 +98,8 @@ The binding requires complete resident rows and excludes streaming append and
 pre-aggregated bars. Recreate view and plot for a new dataset; use `updateFields`
 for same-row metadata. Dispose plots before the controller.
 
-See the [architecture overview](../../README.md#optional-client-side-data-views),
-[complete source-copy example](../../docs/examples/client-data-view-source-copy.md),
+See the [architecture overview](https://github.com/MatthiasLettl/m-charts/blob/main/README.md#optional-client-side-data-views),
+[complete source-copy example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/client-data-view-source-copy.md),
 and [client data-view API guide](CLIENT_DATA_VIEW.md) for setup, expressions,
 worker evaluation, lifecycle, performance, and diagnostics.
 
@@ -168,13 +170,14 @@ keeps canonical timestamp records across compatible time axes and hides them
 without deletion on incompatible axes. See
 [SCATTER.md](./SCATTER.md#x-reference-lines).
 
-Because external adoption currently uses source-copy rather than package
-imports, existing consumers should keep their `m-scatter/core` imports, add the
-WebGPU folders above, and change the factory import to
-`m-scatter-webgpu/engine/index.js`. Await `plot.interactive` or `plot.ready`, and
+Package consumers switch the factory import from
+`@matthiaslettl/m-charts/m-scatter` to `@matthiaslettl/m-charts/m-scatter-webgpu`,
+or use `@matthiaslettl/m-charts/plots` for automatic selection. Source-copy
+consumers keep their `m-scatter/core` imports, add the WebGPU folders above,
+and change the factory import to `m-scatter-webgpu/engine/index.js`. Await `plot.interactive` or `plot.ready`, and
 keep the WebGL2 factory as a host-controlled fallback where WebGPU is not a hard
 requirement. The complete copy/fallback recipe is in
-[docs/source-copy-integration.md](../../docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter).
+[docs/source-copy-integration.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter).
 
 For live data, import `createFastScatterWebgpuStreamingPlot` from
 `@matthiaslettl/m-charts/m-scatter-webgpu` and pass a transport-neutral `AsyncIterable` of
@@ -208,9 +211,9 @@ without packed pages retain a geometrically growing replacement fallback.
 The repository also includes a complete, cost-bounded server example: a capped
 Vercel Function returns one chunked JSON response, and both renderers in the three demos
 adapt `response.body` without materializing it first. See
-[docs/server-function-streaming.md](../../docs/server-function-streaming.md).
+[docs/server-function-streaming.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/server-function-streaming.md).
 
-See [docs/source-copy-integration.md](../../docs/source-copy-integration.md) for
+See [docs/source-copy-integration.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md) for
 copy matrices, worker setup, CSS/overlay responsibilities, and validation steps.
 
 ## Workspace Import Paths
@@ -517,7 +520,7 @@ pnpm check:package
 
 `pnpm check:package` packs the package, installs the tarball into a temporary
 consumer without React, and checks the published files, runtime imports, strict
-TypeScript resolution (Bundler and NodeNext, without `skipLibCheck`),
+TypeScript 5, 6 and 7 resolution (Bundler and NodeNext, without `skipLibCheck`),
 React-free bundles and the gzip budgets above. Releases are described in
 [RELEASING.md](https://github.com/MatthiasLettl/m-charts/blob/main/RELEASING.md).
 
@@ -554,4 +557,4 @@ Viewport events identify automatic updates with `reason: 'stream'` and explicit
 fitting with `reason: 'fit'`. Prepared full-stream domains stay stable; parallel
 continues to require them. Histogram `commands.getDataViewport()` calculates
 full-data fit bounds independently of the current zoom. See
-[the viewport policy guide](../../docs/streaming-viewport.md) for defaults, events, and demo verification.
+[the viewport policy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md) for defaults, events, and demo verification.

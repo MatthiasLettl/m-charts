@@ -56,10 +56,10 @@ copies, and GPU projections still consume memory and time. Measure evaluation
 and settled-frame latency separately; zero source-upload bytes does not mean
 zero derived uploads or zero aggregation work.
 
-Start with the [complete source-copy example](../../docs/examples/client-data-view-source-copy.md)
+Start with the [complete source-copy example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/client-data-view-source-copy.md)
 for creation, filtering, calculations, styles, updates, persistence, and cleanup.
 The package imports below describe workspace exports; external users should
-follow the [source-copy guide](../../docs/source-copy-integration.md#optional-client-data-views).
+follow the [source-copy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#optional-client-data-views).
 
 ## Mental Model And Execution Order
 
@@ -107,7 +107,7 @@ row counts; measure representative pipelines on deployment devices.
 ```ts
 import { createClientDataViewWorkerEvaluator } from '@matthiaslettl/m-charts/client-data-view';
 
-// workerUrl points to the bundled m-charts/client-data-view/worker entry.
+// workerUrl points to the bundled @matthiaslettl/m-charts/client-data-view/worker entry.
 // Resolve/bundle it with your application's module-worker tooling.
 const asyncEvaluator = createClientDataViewWorkerEvaluator(
   new Worker(workerUrl, { type: 'module' }),

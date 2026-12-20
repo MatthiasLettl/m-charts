@@ -1,4 +1,3 @@
-/// <reference types="@webgpu/types" preserve="true" />
 import {
   PARALLEL_WEBGPU_HOVER_OVERLAY_COMPUTE_SHADER,
   PARALLEL_WEBGPU_HOVER_OVERLAY_RENDER_SHADER,

@@ -12,13 +12,16 @@ should remain unchanged.
 - Breaking: move the React `FastScatterOverlay` component from
   `m-charts/m-scatter` (and the root `MScatter` namespace) to
   `@matthiaslettl/m-charts/m-scatter/react`. No other entry loads React.
-- Ship WebGPU declaration types through a `@webgpu/types` dependency, so strict
-  TypeScript consumers compile without `skipLibCheck`.
+- Make the declarations compile under strict TypeScript 5, 6 and 7 without
+  `skipLibCheck`. A types-only `./webgpu-types` entry loads the `@webgpu/types`
+  dependency on TypeScript 5 only; TypeScript 6 and later declare WebGPU in
+  their DOM library.
 - Publish only built files and docs without source maps, plus
-  `THIRD_PARTY_NOTICES.md` for the Rust code in the embedded WASM module.
+  `THIRD_PARTY_NOTICES.md` for the Rust code in the embedded WASM module
+  (smallvec, the Rust standard library, hashbrown and dlmalloc).
 - Add `pnpm check:package`, which installs the packed tarball into a consumer
-  without React and checks files, runtime imports, strict types and gzip
-  budgets for the `/plots` imports.
+  without React and checks files, export targets, runtime imports, strict
+  types on TypeScript 5, 6 and 7 and gzip budgets for the `/plots` imports.
 - Add GitHub Actions CI and a tag-triggered release workflow that publishes
   with npm Trusted Publishing and provenance. See `RELEASING.md`.
 

@@ -158,7 +158,7 @@ row occupies a texel in the selection mask. The maximum row count is
   global row index as a string. A delayed or stopped stream still displays
   its last available points. Parallel preserves selection and per-axis
   zoom history across batches.
-  [Viewport following](../../docs/streaming-viewport.md) works on both backends.
+  [Viewport following](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md) works on both backends.
   Packed scatter style pages supplied separately from resident columns must
   be reproducible by `createPages()` for a retry.
 

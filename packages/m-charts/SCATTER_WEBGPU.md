@@ -104,9 +104,9 @@ metadata columns, state synchronization, performance behavior, and demo flows.
 
 Use this optional API for repeated exploration of large loaded datasets without
 refetching and rebuilding source buffers on every edit. Start with the
-[complete source-copy example](../../docs/examples/client-data-view-source-copy.md)
+[complete source-copy example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/client-data-view-source-copy.md)
 for controller updates, persistence, worker setup, and disposal, and the
-[README diagram](../../README.md#optional-client-side-data-views) for the architecture.
+[README diagram](https://github.com/MatthiasLettl/m-charts/blob/main/README.md#optional-client-side-data-views) for the architecture.
 GPU source coordinates remain resident; visibility and changed derived
 coordinates/styles still require updates. Rules evaluate in TypeScript, with an
 optional module worker. Streaming append requires omitting the binding.
@@ -133,8 +133,8 @@ contract, add `plot-engine-webgpu`, `m-scatter-webgpu/core`, and
 Use the engine barrel in framework-neutral copied hosts. The top-level
 `m-scatter-webgpu/index.ts` re-exports the full `m-scatter` barrel, including
 optional React helpers. See the
-[source-copy migration and WebGL2 fallback guide](../../docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter)
-and its [copy-ready example](../../docs/examples/scatter-webgpu-migration.md).
+[source-copy migration and WebGL2 fallback guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter)
+and its [copy-ready example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/scatter-webgpu-migration.md).
 
 The WebGL2 creation-only fields `forceWebglUnavailable`,
 `preserveDrawingBuffer`, and `rendererFactory` are accepted and ignored by the
@@ -522,7 +522,7 @@ same chart-facing contract.
 The repository demo exercises this exact path with a capped Vercel Function at
 `/api/webgpu-stream`: it passes `response.body` to the JSON record-batch adapter
 and never calls `response.json()`. See the
-[server-function streaming guide](../../docs/server-function-streaming.md) for
+[server-function streaming guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/server-function-streaming.md) for
 the protocol, cost boundary, local development, and deployment checks.
 
 Use the opt-in WebGPU smoke suite on Linux:
@@ -616,4 +616,4 @@ Viewport events identify automatic updates with `reason: 'stream'` and explicit
 fitting with `reason: 'fit'`. Prepared full-stream domains stay stable; parallel
 continues to require them. Histogram `commands.getDataViewport()` calculates
 full-data fit bounds independently of the current zoom. See
-[the viewport policy guide](../../docs/streaming-viewport.md) for defaults, events, and demo verification.
+[the viewport policy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md) for defaults, events, and demo verification.

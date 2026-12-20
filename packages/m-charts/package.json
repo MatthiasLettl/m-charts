@@ -15,6 +15,7 @@
   "homepage": "https://github.com/MatthiasLettl/m-charts/tree/main/packages/m-charts#readme",
   "files": [
     "dist",
+    "types",
     "*.md"
   ],
   "keywords": [
@@ -93,6 +94,10 @@
       "types": "./dist/m-histogram/index.d.ts",
       "import": "./dist/m-histogram/index.js"
     },
+    "./webgpu-types": {
+      "types@<6": "./types/webgpu.d.ts",
+      "types": "./types/none.d.ts"
+    },
     "./package.json": "./package.json",
     "./client-data-view/worker": {
       "import": "./dist/client-data-view/core/worker.js"
@@ -100,7 +105,7 @@
   },
   "scripts": {
     "clean": "node -e \"for (const p of ['dist', '../../node_modules/.tmp/tsconfig.m-charts.tsbuildinfo']) require('node:fs').rmSync(p, { recursive: true, force: true })\"",
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node scripts/add-webgpu-references.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepack": "pnpm run clean && pnpm run build"
   },

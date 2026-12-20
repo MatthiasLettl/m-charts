@@ -1,4 +1,3 @@
-/// <reference types="@webgpu/types" preserve="true" />
 import type {
   HistogramRendererOptions,
 } from '../../m-histogram/core/index.js';

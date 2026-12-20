@@ -46,6 +46,7 @@ export default tseslint.config(
       'api/**/*.{ts,tsx}',
       'eslint.config.js',
       'scripts/**/*.{ts,tsx}',
+      'packages/*/scripts/**/*.mjs',
       'tests/**/*.{ts,tsx}',
     ],
     languageOptions: {

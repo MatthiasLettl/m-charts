@@ -48,6 +48,8 @@ npm, so the first version is published by hand.
    - Repository: `m-charts`
    - Workflow filename: `release.yml`
    - Environment name: `npm`
+   - Allow direct publishing with `npm publish` (not only staged publishing),
+     if npm offers that choice
 6. Recommended: on the same settings page, set **Publishing access** to
    **Require two-factor authentication and disallow tokens**. Trusted
    Publishing keeps working, and no long-lived token can publish.
@@ -73,9 +75,9 @@ npm, so the first version is published by hand.
    git push origin v0.2.0
    ```
 
-4. The release workflow runs the CI checks, verifies that the tag matches the
-   package version, and runs `npm publish --provenance` through Trusted
-   Publishing, without a token. Versions with a prerelease suffix, such as
+4. The release workflow runs the CI checks, verifies that the tag points to a
+   commit on `main` and matches the package version, and runs
+   `npm publish --provenance` through Trusted Publishing, without a token. Versions with a prerelease suffix, such as
    `0.2.0-beta.1`, are published under the `next` dist-tag instead of `latest`.
 5. Check the result on npmjs.com (provenance badge) or with
    `npm view @matthiaslettl/m-charts version`.
