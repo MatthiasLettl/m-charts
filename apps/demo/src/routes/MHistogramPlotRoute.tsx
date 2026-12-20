@@ -438,6 +438,12 @@ export function MHistogramPlotRoute() {
   const searchParamsRef = useRef(searchParams);
   // Selection of the plot being replaced, e.g. on a renderer switch. It is
   // reused only for the same resident dataset.
+  // Options the current plot was created with, to apply changes made during startup.
+  const createdOptionsRef = useRef<{
+    binSizes: typeof binSizes;
+    focusedSubplotId: typeof focusedSubplotId;
+    theme: typeof histogramTheme;
+  } | null>(null);
   const carriedSelectionRef = useRef<{
     dataset: HistogramDatasetState;
     event: HistogramSelectionEvent | null;
@@ -1011,6 +1017,7 @@ export function MHistogramPlotRoute() {
       theme: histogramTheme,
       viewport: initialViewport ?? undefined,
     };
+    createdOptionsRef.current = { binSizes, focusedSubplotId, theme: histogramTheme };
     let disposed = false;
     const creation = new AbortController();
     let mountedPlot: HistogramPlotInstance | null = null;
@@ -1377,11 +1384,25 @@ export function MHistogramPlotRoute() {
     if (plot === null || datasetState.status !== 'loaded') {
       return;
     }
-    // A new streaming plot already starts from these options. Re-sending the
-    // viewport here would pin it before the stream has grown.
+    // A new streaming plot starts from the options it was created with.
+    // Re-sending the viewport would pin it before the stream has grown, so only
+    // apply options that changed while the plot was starting.
     const newPlot = updatedPlotVersionRef.current !== plotVersion;
     updatedPlotVersionRef.current = plotVersion;
-    if (newPlot && datasetState.streamingSource !== undefined) return;
+    if (newPlot && datasetState.streamingSource !== undefined) {
+      const created = createdOptionsRef.current;
+      const changed = {
+        ...(created?.binSizes !== binSizes ? { binSizes } : {}),
+        ...(created?.focusedSubplotId !== focusedSubplotId ? { focusedSubplotId } : {}),
+        ...(created?.theme !== histogramTheme ? { theme: histogramTheme } : {}),
+      };
+      if (Object.keys(changed).length > 0) {
+        plot.update(changed);
+        setSnapshot(plot.commands.getStateSnapshot());
+        plot.commands.render();
+      }
+      return;
+    }
     const currentSnapshot = plot.commands.getStateSnapshot();
     const preserveViewport = areHistogramBinSizeStatesEqual(
       currentSnapshot.binSizes,

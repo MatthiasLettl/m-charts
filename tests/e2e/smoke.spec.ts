@@ -3419,6 +3419,30 @@ test('m-histogram renderer switch restarts streams with focus kept', async ({ pa
   expect(errors).toEqual([]);
 });
 
+test('m-histogram streaming applies a theme change made while a renderer switch starts the new plot', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
+  await gateWebgpuAdapter(page);
+  await page.goto('/m-histogram?renderer=webgl2&theme=dark&webgpuData=stream-function&__e2ePreserveDrawingBuffer=1');
+  const host = page.getByTestId('histogram-fast-route-host');
+  await expect(host).toHaveAttribute('data-renderer', 'webgl2-histogram');
+  await expect(host).toHaveAttribute('data-render-state', 'ready');
+  const canvas = '[data-testid="histogram-fast-engine-canvas"]';
+  await expect.poll(() => readCanvasCornerPixel(page, canvas)).toEqual(PLOT_DARK_BACKGROUND);
+
+  // Streaming plots skip the regular re-apply on attach, so the change must still land.
+  await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eHoldAdapter());
+  await page.getByTestId('renderer-switch').getByRole('radio', { name: 'WebGPU', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eAdapterWaiting))
+    .toBe(true);
+  await page.getByTestId('theme-mode-switch').click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eReleaseAdapter());
+
+  await expect(host).toHaveAttribute('data-renderer', 'webgpu-histogram');
+  await expect(host).toHaveAttribute('data-render-state', 'ready', { timeout: 30_000 });
+  await expect.poll(() => readCanvasCornerPixel(page, canvas)).toEqual(PLOT_LIGHT_BACKGROUND);
+});
+
 test('old m-histogram WebGPU URLs redirect to the shared route', async ({ page }) => {
   const gpu = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
   await page.goto('/m-histogram-webgpu?theme=dark');
