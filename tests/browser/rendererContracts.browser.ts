@@ -1224,3 +1224,42 @@ export function checkParallelTextureBoundary() {
     draws: last.draws,
   };
 }
+
+/** One large up-pointing triangle in the middle of the plot, for orientation checks. */
+export async function mountTriangle(renderer: ResolvedPlotRenderer) {
+  const columns = {
+    ids: ['tip'], x: Float32Array.of(0.5), y: { y: Float32Array.of(0.5) },
+    size: Float32Array.of(40), shape: Uint8Array.of(2), color: Uint32Array.of(0xff0000ff), colorFormat: 'rgba32' as const,
+  };
+  const plot = await createScatterPlot(host, { ...scatter, columns, renderer, preserveDrawingBuffer: true });
+  await frame();
+  await frame();
+  const rect = plot.commands.getPlotRectAtPoint(400, 200)!;
+  const box = plot.canvas.getBoundingClientRect();
+  return {
+    center: { x: box.left + rect.xCssPx + rect.widthCssPx / 2, y: box.top + rect.yCssPx + rect.heightCssPx / 2 },
+    dispose: () => plot.dispose(),
+  };
+}
+
+/** Counts strongly red pixels in the upper and lower half of a screenshot. */
+export async function countRedHalves(pngBase64: string) {
+  const blob = await (await fetch(`data:image/png;base64,${pngBase64}`)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const { data, width, height } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  let top = 0;
+  let bottom = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 4;
+      if (data[offset]! > 160 && data[offset + 1]! < 110 && data[offset + 2]! < 110) {
+        if (y < height / 2) top++;
+        else bottom++;
+      }
+    }
+  }
+  return { top, bottom };
+}

@@ -32,6 +32,8 @@ should remain unchanged.
   instead of repeating a label, e.g. `06-02 03:46` instead of a second
   `2024-06-02`. The default axes also drop interior ticks that repeat a shown
   label, for example from a custom `formatTick`.
+- WebGPU scatter draws triangle, pin and arrow glyphs pointing the same way as
+  WebGL2. They were upside down, and rotations turned the opposite way.
 - The neutral `createHistogramPlot` now also sets `getAggregationDiagnostics()`
   on WebGPU.
 - Breaking: remove the React `FastScatterOverlay` component and the

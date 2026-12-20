@@ -553,3 +553,22 @@ test('WebGL2 preserves parallel lines across texture rows and uploads only the z
   const result = await page.evaluate(async (url) => (await import(url)).checkParallelTextureBoundary(), fixture);
   expect(result).toEqual({ identical: true, moved: true, highlighted: true, columnsUploaded: 1, draws: [2, 4] });
 });
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} scatter draws triangle glyphs pointing up`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { center } = await page.evaluate(async ({ fixture, renderer }) => {
+      const mounted = await (await import(fixture)).mountTriangle(renderer);
+      (window as unknown as { triangle: typeof mounted }).triangle = mounted;
+      return { center: mounted.center };
+    }, { fixture, renderer });
+    const shot = await page.screenshot({ clip: { x: center.x - 30, y: center.y - 30, width: 60, height: 60 } });
+    const halves = await page.evaluate(async ({ fixture, png }) => {
+      (window as unknown as { triangle: { dispose(): void } }).triangle.dispose();
+      return (await import(fixture)).countRedHalves(png);
+    }, { fixture, png: shot.toString('base64') });
+    // An up-pointing triangle has its tip on top and its wide base below.
+    expect(halves.top + halves.bottom).toBeGreaterThan(20);
+    expect(halves.bottom).toBeGreaterThan(halves.top * 1.5);
+  });
+}
