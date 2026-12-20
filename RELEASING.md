@@ -53,7 +53,8 @@ npm, so the first version is published by hand.
      waits for a maintainer's two-factor approval on npm.
 
    npm marks the connection as pending until the workflow has staged a version
-   through it, which must happen within a few days.
+   through it. Tag and approve a release within two days of creating the
+   connection; npm shows the deadline on the Trusted Publisher card.
 6. Recommended: on the same settings page, set **Publishing access** to
    **Require two-factor authentication and disallow tokens**. Trusted
    Publishing keeps working, and no long-lived token can publish.
@@ -94,7 +95,7 @@ npm, so the first version is published by hand.
 
    Nothing is installable before the approval.
 6. Check the result on npmjs.com (provenance badge) or with
-   `npm view @matthiaslettl/m-charts version`.
+   `npm view @matthiaslettl/m-charts dist-tags`.
 
 ## When something goes wrong
 
