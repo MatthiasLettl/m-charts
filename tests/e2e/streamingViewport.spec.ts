@@ -43,6 +43,29 @@ function registerViewportTests(renderer: string) {
     await expect(controls).toHaveAttribute('data-following', 'true');
   });
 
+  test('histogram dismisses a stale tooltip when a stream grows under a stationary pointer', async ({ page }) => {
+    await page.goto(`/m-histogram${suffix}?points=1000000&webgpuData=stream-local&__e2eStreamDelayMs=1500`);
+    const frame = page.locator('.histogram-fast-overlay-plot-frame[data-plot-id="signalValue"]');
+    const tooltip = page.locator('.histogram-fast-cursor-tooltip');
+    const progress = page.getByTestId('histogram-webgpu-stream-progress');
+    await expect(page.getByTestId('histogram-fast-route-host')).toHaveAttribute('data-render-state', 'ready');
+    const box = await frame.boundingBox();
+    if (!box) throw new Error('Histogram frame is missing');
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height * 0.84;
+    await page.keyboard.down('Shift');
+    await page.mouse.move(x, y);
+    await expect(tooltip).toContainText('records');
+    const first = await tooltip.innerText();
+    await expect(progress).toHaveAttribute('data-loaded-count', '1000000', { timeout: 20_000 });
+    await expect(tooltip).toBeHidden();
+    await page.mouse.move(x + 1, y);
+    await expect(tooltip).toContainText('records');
+    expect(await tooltip.innerText()).not.toBe(first);
+    await page.keyboard.up('Shift');
+    await expect(tooltip).toBeHidden();
+  });
+
   for (const backend of ['rust-wasm', 'typescript']) {
     test(`histogram preserves a live zoom and fits latest full data (${backend})`, async ({ page }) => {
       await page.goto(`/m-histogram${suffix}?points=1000000&webgpuData=stream-local&aggregationBackend=${backend}&__e2eStreamDelayMs=2000`);

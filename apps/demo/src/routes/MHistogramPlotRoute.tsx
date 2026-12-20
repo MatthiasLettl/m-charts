@@ -398,11 +398,11 @@ export function MHistogramPlotRoute({
     useState<HistogramWebgpuStreamProgress | null>(null);
   const streamedColumnsRef = useRef<HistogramColumns | null>(null);
   const [selection, setSelection] = useState<HistogramSelectionEvent | null>(null);
-  const [hover, setHover] = useState<HistogramHoverEvent | null>(null);
   const [measurement, setMeasurement] = useState<HistogramMeasurementEvent | null>(
     null,
   );
   const [snapshot, setSnapshot] = useState<HistogramStateSnapshot | null>(null);
+  const hover = snapshot?.hover ?? null;
   const [overlays, setOverlays] = useState<readonly HistogramOverlayDescriptor[]>([]);
   const [exportStatus, setExportStatus] = useState<string>('No export yet.');
   const [pendingBinSizeBySubplot, setPendingBinSizeBySubplot] = useState<
@@ -632,7 +632,7 @@ export function MHistogramPlotRoute({
       setStreamProgress(null);
       streamedColumnsRef.current = null;
       setSelection(null);
-      setHover(null);
+      setSnapshot(null);
       setMeasurement(null);
       clearPendingBinSizeState();
       recordLastBinSizeCycle(null);
@@ -1074,10 +1074,7 @@ export function MHistogramPlotRoute({
         handleMetrics(event);
         setAggregationDiagnostics(readAggregationDiagnostics(plot));
       }),
-      plot.on('hoverchange', (event) => {
-        setHover(event);
-        setSnapshot(plot.commands.getStateSnapshot());
-      }),
+      plot.on('hoverchange', () => setSnapshot(plot.commands.getStateSnapshot())),
       plot.on('measurementchange', (event) => {
         setMeasurement(event);
         setSnapshot(plot.commands.getStateSnapshot());
@@ -2148,7 +2145,6 @@ export function MHistogramPlotRoute({
               const next = plotRef.current?.commands.getStateSnapshot();
               setSnapshot(next ?? null);
               if (!next?.selectedSourceIndices.length) setSelection(null);
-              if (next?.hover == null) setHover(null);
             }} />}
             <section className="control-section">
               <details className="control-disclosure route-advanced-diagnostics">
