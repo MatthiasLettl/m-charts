@@ -14,7 +14,11 @@ should remain unchanged.
   entries remain.
 - Add opt-in, framework-free default axes for all three charts:
   `plot.use(createDefaultScatterAxes())`, `createDefaultHistogramAxes()` and
-  `createDefaultParallelAxes()`. They work on both renderers, take options for
+  `createDefaultParallelAxes()`. The scatter binding also has
+  `update(options)` and `redraw()`, and its `layoutchange` event reports
+  `reason: 'data'` when streamed batches change axis metadata. A new
+  `viewportrender` event reports the viewport of each drawn frame; the
+  default axes follow it during drags so they stay in step with WebGPU frames. They work on both renderers, take options for
   ticks, labels and titles, and can be styled with CSS. Without them the plots
   draw only data, as before, so hosts can keep their own axes. The parallel
   axes render the guide and brush DOM that `createParallelDomBrushHitTest()`
@@ -23,11 +27,11 @@ should remain unchanged.
   and `commands.getSpec()` to the histogram. Export the histogram helpers
   `createHistogramCountTicks`, `formatHistogramAxisTitle` and
   `formatHistogramCountAxisTitle`.
-- Parallel datetime ticks gain precision instead of repeating a label, e.g.
-  `06-02 03:46` instead of a second `2024-06-02`; the default parallel axes
-  also drop interior ticks that repeat a shown label.
-- Histogram datetime ticks (`createHistogramAxisTicks`) do the same, and the
-  default histogram axes drop repeated interior x labels on continuous axes.
+- Datetime ticks on all three charts (`createFastScatterAxisTicks`,
+  `createHistogramAxisTicks`, `createParallelFastAxisTicks`) gain precision
+  instead of repeating a label, e.g. `06-02 03:46` instead of a second
+  `2024-06-02`. The default axes also drop interior ticks that repeat a shown
+  label, for example from a custom `formatTick`.
 - The neutral `createHistogramPlot` now also sets `getAggregationDiagnostics()`
   on WebGPU.
 - Breaking: remove the React `FastScatterOverlay` component and the

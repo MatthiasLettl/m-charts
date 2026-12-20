@@ -81,11 +81,22 @@ Parallel inspection accepts an optional
 
 ### Default scatter axes
 
-`plot.use(createDefaultScatterAxes(options?))` adds framework-free SVG axes to
-a scatter plot on either renderer and returns a disposable that removes them.
-They follow resize, focus, spec, columns and live viewport previews through
-the `layoutchange` and `viewportchange` events. `plot.commands.getLayout()`
-returns the same geometry for custom axes. Options: `xTickCount`,
+`createDefaultScatterAxes(options?)` returns a binding with `attach(plot)`,
+`update(options)` and `redraw()`. It draws framework-free SVG axes on either
+renderer; `plot.use(axes)` attaches them and returns a disposable that removes
+them. `update` merges options and redraws every attached plot:
+
+```ts
+const axes = createDefaultScatterAxes();
+plot.use(axes);
+axes.update({ yTickCount: 4 });
+```
+
+They follow resize, focus, spec, columns and streamed batches through
+`layoutchange` (`reason: 'resize' | 'update' | 'data'`), commits through
+`viewportchange`, and drag previews through `viewportrender`, which fires when
+the renderer actually drew a frame, so axes and points stay in step on WebGPU. `plot.commands.getLayout()` returns the same
+geometry for custom axes. Options: `xTickCount`,
 `yTickCount`, `formatTick`, `xTitle` / `yTitle` (string or `false`),
 `hitRegions` and `className`. Restyle the `scatter-fast-overlay-*` classes
 with CSS. See [Default Axes](SCATTER.md#default-axes). Use either these axes

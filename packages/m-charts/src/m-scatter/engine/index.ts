@@ -4,7 +4,7 @@ export {
 } from './createScatterPlot.js';
 export { createDefaultScatterBindings } from './defaultScatterBindings.js';
 export { createDefaultScatterAxes } from './defaultScatterAxes.js';
-export type { DefaultScatterAxesOptions, DefaultScatterAxesTickContext } from './defaultScatterAxes.js';
+export type { DefaultScatterAxes, DefaultScatterAxesOptions, DefaultScatterAxesTickContext } from './defaultScatterAxes.js';
 export type {
   DefaultScatterBindingsOptions,
   ScatterEasterEggBindingOptions,
@@ -43,6 +43,8 @@ export type {
   FastScatterRenderStateEvent as ScatterRenderStateEvent,
   FastScatterViewportChangeEvent,
   FastScatterViewportChangeEvent as ScatterViewportChangeEvent,
+  FastScatterViewportRenderEvent,
+  FastScatterViewportRenderEvent as ScatterViewportRenderEvent,
   FastScatterViewportUndoRequestEvent,
   FastScatterViewportUndoRequestEvent as ScatterViewportUndoRequestEvent,
 } from './scatterEvents.js';

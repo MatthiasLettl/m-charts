@@ -238,9 +238,13 @@ Most used commands:
 Important events:
 
 - `viewportchange`: `{ viewport, reason, phase }`.
+- `viewportrender`: `{ viewport }` after the renderer drew a frame. WebGPU
+  can draw a drag preview a frame or more after its `viewportchange`; follow
+  this event to keep custom overlays in step with the points.
 - `layoutchange`: `{ layout, reason }`. `reason` is `resize` when the host
-  size changes and `update` when `update()` changes the spec, columns,
-  focused plot, navigator height or viewport.
+  size changes, `update` when `update()` changes the spec, columns,
+  focused plot, navigator height or viewport, and `data` when streamed batches
+  change the columns' axis metadata (for example new categories).
 - `selectionchange`: source indices, selected count, selected ID samples,
   selection kind/tool, viewport, and query-ready filters.
 - `hoverchange`: active point or aggregate, source index, labels, canvas point,
@@ -278,19 +282,26 @@ Scatter overlay kinds include `rectangle-zoom`, `rectangle-selection`, `lasso`,
 ## Default Axes
 
 `createDefaultScatterAxes(options?)` draws framework-free SVG axes on either
-renderer. Pass it to `plot.use()`; the returned disposable removes the SVG.
-Use either these axes or your own, not both.
+renderer. It returns a `DefaultScatterAxes` binding with `attach(plot)`,
+`update(options)` and `redraw()`. Pass it to `plot.use()`; the returned
+disposable removes the SVG. One binding can serve several plots. Use either
+these axes or your own, not both.
 
 ```ts
 import { createDefaultScatterAxes, createScatterPlot } from '@matthiaslettl/m-charts';
 
 const plot = await createScatterPlot(host, { columns, spec, viewport });
-const axes = plot.use(createDefaultScatterAxes({ yTickCount: 4 }));
-// Later: axes.dispose();
+const axes = createDefaultScatterAxes({ yTickCount: 4 });
+const attached = plot.use(axes);
+axes.update({ xTitle: 'Time (s)' }); // merges options, redraws every plot
+axes.redraw(); // for example after state read by formatTick changed
+// Later: attached.dispose();
 ```
 
-The axes follow resize, `focusedPlotId`, spec and column changes, and every
-`viewportchange`, including drag and wheel previews. They draw a frame, grid,
+The axes follow resize, `focusedPlotId`, spec and column changes, streamed
+batches and committed viewports. During drags and wheel previews they move
+with the frames the renderer draws (`viewportrender`), so they never run ahead
+of the points. They draw a frame, grid,
 ticks, tick labels, a shared X title under the last subplot and one rotated
 Y title per subplot. Datetime X axes append the shared UTC date to the title.
 

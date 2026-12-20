@@ -194,4 +194,28 @@ assert.equal(
   '2024-06-01T00:00:01.000000123 UTC',
 );
 
+// Short multi-day spans add the time of day until every label differs.
+const timeAxis = encoded.columns.axisByColumn.time;
+const labelsFor = (max: number, count = 5) =>
+  createFastScatterAxisTicks(timeAxis, { count, range: { max, min: 0 } }).map((tick) => tick.label);
+const dayAndHalf = labelsFor(129_600_000);
+assert.deepEqual(dayAndHalf, ['06-01 00:00', '06-01 09:00', '06-01 18:00', '06-02 03:00', '06-02 12:00']);
+const threeDays = labelsFor(259_200_000);
+assert.deepEqual(threeDays, ['06-01 00:00', '06-01 18:00', '06-02 12:00', '06-03 06:00', '06-04 00:00']);
+// Whole-day steps keep the plain date.
+assert.deepEqual(labelsFor(345_600_000), ['2024-06-01', '2024-06-02', '2024-06-03', '2024-06-04', '2024-06-05']);
+// A span of just over one day keeps the date next to each time.
+assert.deepEqual(labelsFor(86_400_000 + 4_000, 5), [
+  '06-01 00:00', '06-01 06:00', '06-01 12:00', '06-01 18:00', '06-02 00:00',
+]);
+assert.deepEqual(labelsFor(90_000, 7), ['00:00:00', '00:00:15', '00:00:30', '00:00:45', '00:01:00', '00:01:15', '00:01:30']);
+for (const max of [90_000_000, 129_600_000, 200_000_000, 259_200_000, 3_000_000, 61_000, 1500]) {
+  for (const count of [3, 5, 7, 9]) {
+    const labels = labelsFor(max, count);
+    assert.equal(new Set(labels).size, labels.length, `Distinct labels for ${max} ms / ${count}: ${labels.join(' | ')}`);
+  }
+}
+// The shared-date title only appears when every tick has the same date.
+assert.deepEqual(createFastScatterDatetimeTickContext(timeAxis, { count: 5, range: { max: 129_600_000, min: 0 } }), {});
+
 console.log('scatter-fast axis tick tests passed');

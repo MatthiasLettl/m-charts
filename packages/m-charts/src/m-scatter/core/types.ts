@@ -477,6 +477,8 @@ export interface FastScatterControllerOptions {
   onHoverChange?: (hover: FastScatterHoverEvent | null) => void;
   onMeasurementChange?: (measurement: FastScatterMeasurementEvent | null) => void;
   onMetrics?: (metrics: FastScatterMetricsEvent) => void;
+  /** @internal Renderer hook: called after a frame for `viewport` was submitted to the canvas. */
+  onViewportRender?: (viewport: FastScatterViewport) => void;
 }
 
 /** Backend-neutral renderer input shared by the WebGL2 and WebGPU adapters. */

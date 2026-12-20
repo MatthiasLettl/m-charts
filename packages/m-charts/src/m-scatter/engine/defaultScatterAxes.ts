@@ -119,19 +119,19 @@ export function createScatterAxesModel(
       rect,
       showXLabels,
       xRange: viewport.x,
-      xTicks: xTicks.map((tick, index) => ({
+      xTicks: dropRepeatedInteriorTicks(xTicks.map((tick, index) => ({
         anchor: index === 0 ? 'start' : index === xTicks.length - 1 ? 'end' : 'middle',
         label: format('x', tick.value, tick.label),
         pixel: axisToPixel(tick.value, viewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx),
-      })),
+      }))),
       xTitle,
       yKey: plot.yKey,
       yRange,
-      yTicks: yTicks.map((tick) => ({
-        anchor: 'end',
+      yTicks: dropRepeatedInteriorTicks(yTicks.map((tick) => ({
+        anchor: 'end' as const,
         label: format('y', tick.value, tick.label),
         pixel: axisToPixel(tick.value, yRange, rect.yCssPx + rect.heightCssPx, rect.yCssPx),
-      })),
+      }))),
       yTitle,
       yTitleLength: yTitle === null ? undefined : getYTitleLength(yTitle, rect),
     });
@@ -139,69 +139,124 @@ export function createScatterAxesModel(
   return models;
 }
 
+export interface DefaultScatterAxes {
+  /** Prepends the axes to the plot overlay. Disposing removes their DOM. */
+  attach(plot: FastScatterPlotInstance): Disposable;
+  /** Merges options into the current ones and redraws every attached plot. */
+  update(options: Partial<DefaultScatterAxesOptions>): void;
+  /** Redraws every attached plot, for example after a `formatTick` input changed. */
+  redraw(): void;
+}
+
+interface MountedAxes extends Disposable {
+  draw(): void;
+}
+
 /**
  * Framework-free SVG axes for scatter plots on either renderer. Draws a frame,
  * grid, ticks, tick labels and titles per subplot, follows resize, focus,
- * spec, column and live viewport changes, and removes its DOM on dispose.
+ * spec, column, appended data and live viewport changes, and removes its DOM
+ * on dispose.
  *
  * ```ts
- * const axes = plot.use(createDefaultScatterAxes({ yTickCount: 4 }));
- * axes.dispose();
+ * const axes = createDefaultScatterAxes({ yTickCount: 4 });
+ * const attached = plot.use(axes);
+ * axes.update({ xTitle: 'Time' });
+ * attached.dispose();
  * ```
  */
-export function createDefaultScatterAxes(options: DefaultScatterAxesOptions = {}) {
-  return (plot: FastScatterPlotInstance): Disposable => {
-    const document = plot.overlayElement.ownerDocument;
-    const svg = createSvg(document, 'svg', {
-      'aria-hidden': 'true',
-      class: ['scatter-fast-overlay', options.className].filter(Boolean).join(' '),
-      'data-testid': 'scatter-fast-overlay',
-    });
-    Object.assign(svg.style, {
-      display: 'block', left: '0', overflow: 'visible', pointerEvents: 'none', position: 'absolute', top: '0',
-    });
-    plot.overlayElement.prepend(svg);
-
-    let layout = plot.commands.getLayout();
-    let viewport = layout.viewport;
-    // Keep one node set per subplot so element handles survive redraws.
-    const plots = new Map<string, PlotNodes>();
-    const draw = () => {
-      setAttributes(svg, {
-        height: layout.heightCssPx,
-        viewBox: `0 0 ${layout.widthCssPx} ${layout.heightCssPx}`,
-        width: layout.widthCssPx,
+export function createDefaultScatterAxes(initialOptions: DefaultScatterAxesOptions = {}): DefaultScatterAxes {
+  let options: DefaultScatterAxesOptions = { ...initialOptions };
+  const mounted = new Set<MountedAxes>();
+  return {
+    attach(plot) {
+      const axes = mountDefaultScatterAxes(plot, () => options);
+      mounted.add(axes);
+      return toDisposable(() => {
+        if (!mounted.delete(axes)) return;
+        axes.dispose();
       });
-      const models = createScatterAxesModel(layout, viewport, options);
-      const current = new Set(models.map((model) => model.plotId));
-      for (const id of plots.keys()) if (!current.has(id)) plots.delete(id);
-      svg.replaceChildren(...models.map((model) => {
-        let nodes = plots.get(model.plotId);
-        if (nodes === undefined) {
-          nodes = createPlotNodes(document, model.plotId);
-          plots.set(model.plotId, nodes);
-        }
-        updatePlotNodes(document, nodes, model, options.hitRegions !== false);
-        return nodes.group;
-      }));
-    };
-    draw();
+    },
+    update(nextOptions) {
+      options = { ...options, ...nextOptions };
+      for (const axes of mounted) axes.draw();
+    },
+    redraw() {
+      for (const axes of mounted) axes.draw();
+    },
+  };
+}
 
-    const subscriptions = [
-      plot.on('layoutchange', (event) => {
-        layout = event.layout;
-        viewport = event.layout.viewport;
-        draw();
-      }),
-      plot.on('viewportchange', (event) => {
-        viewport = event.viewport;
-        draw();
-      }),
-    ];
-    return toDisposable(() => {
+function mountDefaultScatterAxes(
+  plot: FastScatterPlotInstance,
+  getOptions: () => DefaultScatterAxesOptions,
+): MountedAxes {
+  const document = plot.overlayElement.ownerDocument;
+  const svg = createSvg(document, 'svg', { 'aria-hidden': 'true', 'data-testid': 'scatter-fast-overlay' });
+  Object.assign(svg.style, {
+    display: 'block', left: '0', overflow: 'visible', pointerEvents: 'none', position: 'absolute', top: '0',
+  });
+  plot.overlayElement.prepend(svg);
+
+  let layout = plot.commands.getLayout();
+  let viewport = layout.viewport;
+  let disposed = false;
+  // Keep one node set per subplot so element handles survive redraws.
+  const plots = new Map<string, PlotNodes>();
+  const draw = () => {
+    if (disposed) return;
+    const options = getOptions();
+    setAttributes(svg, {
+      class: ['scatter-fast-overlay', options.className].filter(Boolean).join(' '),
+      height: layout.heightCssPx,
+      viewBox: `0 0 ${layout.widthCssPx} ${layout.heightCssPx}`,
+      width: layout.widthCssPx,
+    });
+    const models = createScatterAxesModel(layout, viewport, options);
+    const current = new Set(models.map((model) => model.plotId));
+    for (const id of plots.keys()) if (!current.has(id)) plots.delete(id);
+    svg.replaceChildren(...models.map((model) => {
+      let nodes = plots.get(model.plotId);
+      if (nodes === undefined) {
+        nodes = createPlotNodes(document, model.plotId);
+        plots.set(model.plotId, nodes);
+      }
+      updatePlotNodes(document, nodes, model, options.hitRegions !== false);
+      return nodes.group;
+    }));
+  };
+  draw();
+
+  // Renderers that report their frames move the axes with the frame that
+  // shows a preview, so the axes never run ahead of the points during drags.
+  // Commits still draw at once.
+  let followsFrames = false;
+  const subscriptions = [
+    plot.on('layoutchange', (event) => {
+      layout = event.layout;
+      viewport = event.layout.viewport;
+      draw();
+    }),
+    plot.on('viewportrender', (event) => {
+      followsFrames = true;
+      if (event.viewport === viewport) return;
+      viewport = event.viewport;
+      draw();
+    }),
+    plot.on('viewportchange', (event) => {
+      if (event.phase === 'preview' && followsFrames) return;
+      viewport = event.viewport;
+      draw();
+    }),
+  ];
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
       subscriptions.forEach((unsubscribe) => unsubscribe());
       svg.remove();
-    });
+    },
+    draw,
   };
 }
 
@@ -323,6 +378,21 @@ function updatePlotNodes(document: Document, nodes: PlotNodes, model: ScatterAxe
   if (children.length !== nodes.group.children.length || children.some((child, index) => nodes.group.children[index] !== child)) {
     nodes.group.replaceChildren(...children);
   }
+}
+
+// Boundary ticks are always shown. Drop interior ticks whose label is already
+// on the axis, for example when a custom formatTick rounds.
+function dropRepeatedInteriorTicks(ticks: TickModel[]): TickModel[] {
+  if (ticks.length <= 2) return ticks;
+  const first = ticks[0]!;
+  const last = ticks[ticks.length - 1]!;
+  const shown = new Set([first.label, last.label]);
+  const interior = ticks.slice(1, -1).filter((tick) => {
+    if (shown.has(tick.label)) return false;
+    shown.add(tick.label);
+    return true;
+  });
+  return [first, ...interior, last];
 }
 
 function setText(element: Element, content: string): void {
