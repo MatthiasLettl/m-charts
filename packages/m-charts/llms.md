@@ -3173,8 +3173,8 @@ routes, route state, app data modules, and demo-only fixtures.
 ## Optional parallel and histogram client views
 
 - Import `createParallelClientDataView({ buffers, fields?, datasetKey?, datasetVersion?, state?, onListenerError? })`
-  from `@matthiaslettl/m-charts/m-parallel-webgpu`, or `createHistogramClientDataView({ columns, ... })`
-  from `@matthiaslettl/m-charts/m-histogram-webgpu`. Pass `clientView: { view }` at creation.
+  from `@matthiaslettl/m-charts`, or `createHistogramClientDataView({ columns, ... })`
+  from `@matthiaslettl/m-charts`. Pass `clientView: { view }` at creation.
 - Shared controller semantics match scatter: source filters → transforms → result filters → styles; typed
   predicates, generic calculations, affine and grouped/ordered differences; transactional JSON state
   mutations, read-only snapshots and isolated listener errors.

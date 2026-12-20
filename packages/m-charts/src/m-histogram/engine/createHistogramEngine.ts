@@ -275,6 +275,7 @@ export function createHistogramEngine(
       devicePixelRatio: globalThis.devicePixelRatio || 1,
       layout: getCurrentLayout(),
     });
+    renderer.render();
   }
 
   function handleSetupError(error: unknown, fallback: string): void {

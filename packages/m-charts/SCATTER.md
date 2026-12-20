@@ -317,7 +317,7 @@ Options, all optional:
 | `hitRegions` | `true` | Transparent per-plot rects with viewport data attributes |
 | `className` | none | Extra class names on the root `<svg>` |
 
-To change options, dispose the axes and call `plot.use()` again.
+To change options later, call `axes.update(partialOptions)`; it merges them and redraws.
 
 The SVG is the first child of `plot.overlayElement`, with
 `pointer-events: none`. Elements use `currentColor` presentation attributes,

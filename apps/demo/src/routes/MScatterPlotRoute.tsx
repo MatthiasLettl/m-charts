@@ -2620,6 +2620,12 @@ export function MScatterPlotRoute() {
                 onSelectPointCount={selectWebgpuPointCount}
                 pointCount={webgpuPointCount ?? DEFAULT_WEBGPU_POINT_COUNT}
               />
+            ) : requestedRenderer !== 'auto' && capacityKey !== null && capacityCheck?.key !== capacityKey ? (
+              // An explicit switch waits for that renderer's size check. Auto skips
+              // this, since its key changes once the renderer resolves.
+              <div className="workspace-placeholder" role="status">
+                <p>Checking dataset size…</p>
+              </div>
             ) : (
               <PlaceholderChartShell
                 rendererBackend={rendererBackend}

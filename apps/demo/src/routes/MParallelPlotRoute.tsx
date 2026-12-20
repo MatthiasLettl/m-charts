@@ -503,6 +503,19 @@ export function MParallelPlotRoute() {
     setSeenStreamRendererKey(streamRendererKey);
     if (streamRendererKey !== null && datasetState.status === 'loaded') setDatasetState({ status: 'loading' });
   }
+  // Loading checks WebGL2 limits once. A later switch to WebGL2 keeps the loaded
+  // data, so check again and show the limit instead of mounting oversized buffers.
+  const webglCapacityError = useMemo(() => {
+    if (expectedRenderer !== 'webgl2' || !pagedDataset || webgpuStreamingKind === 'function' || datasetState.status !== 'loaded') {
+      return null;
+    }
+    try {
+      assertWebglDatasetFits(webgpuPointCount);
+      return null;
+    } catch (error) {
+      return error instanceof Error ? error.message : String(error);
+    }
+  }, [datasetState.status, expectedRenderer, pagedDataset, webgpuPointCount, webgpuStreamingKind]);
   const [streamingViewport, setStreamingViewport] = useState<ReturnType<typeof getStreamingViewport>>(null);
   const webgpuStreamingSource =
     datasetState.status === 'loaded' && datasetState.datasetKind === 'webgpu-buffers'
@@ -1381,7 +1394,12 @@ export function MParallelPlotRoute() {
                 {datasetState.message}
               </div>
             ) : null}
-            {datasetState.status === 'loaded' ? (
+            {datasetState.status === 'loaded' && webglCapacityError !== null ? (
+              <div className="workspace-placeholder lc-status-error" role="alert">
+                {webglCapacityError}
+              </div>
+            ) : null}
+            {datasetState.status === 'loaded' && webglCapacityError === null ? (
               <>
                 {bufferState.status === 'building' || bufferState.status === 'idle' ? (
                   <div className="workspace-placeholder" role="status">
