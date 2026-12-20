@@ -36,6 +36,10 @@ should remain unchanged.
   WebGL2. They were upside down, and rotations turned the opposite way.
 - The neutral `createHistogramPlot` now also sets `getAggregationDiagnostics()`
   on WebGPU.
+- Histograms without a color column draw bars in the theme's
+  `defaultBarColor` instead of white. WebGL2 histograms draw their first frame
+  and redraw after a resize without a host `commands.render()` call; before,
+  the canvas stayed black until the host rendered.
 - Breaking: remove the React `FastScatterOverlay` component and the
   `@matthiaslettl/m-charts/m-scatter/react` entry before the first npm release.
   Use `createDefaultScatterAxes()` instead. The package no longer declares a

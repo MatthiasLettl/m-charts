@@ -1263,3 +1263,30 @@ export async function countRedHalves(pngBase64: string) {
   }
   return { top, bottom };
 }
+
+/** Mounts a histogram without a color column and never calls `render()`. */
+export async function mountUncoloredHistogram(renderer: ResolvedPlotRenderer) {
+  const plot = await createHistogramPlot(host, { ...histogram, renderer });
+  await frame();
+  await frame();
+  const box = plot.canvas.getBoundingClientRect();
+  return {
+    box: { x: box.left, y: box.top, width: box.width, height: box.height },
+    dispose: () => plot.dispose(),
+  };
+}
+
+/** Counts pixels close to the default histogram bar blue in a screenshot. */
+export async function countDefaultBarPixels(pngBase64: string) {
+  const blob = await (await fetch(`data:image/png;base64,${pngBase64}`)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  let count = 0;
+  for (let offset = 0; offset < data.length; offset += 4) {
+    if (data[offset]! < 90 && data[offset + 1]! > 80 && data[offset + 1]! < 150 && data[offset + 2]! > 140) count++;
+  }
+  return count;
+}

@@ -270,6 +270,10 @@ Options (all optional):
   without application CSS. Pass `false` when your CSS styles every class below,
   including the root's position (for example `position: absolute; inset: 0`).
 
+The axis titles sit about 1.8rem below the plot host, under the lowest
+boundary value. Leave that much room below the host, for example with
+`padding-bottom: 2rem` on its container, or hide them with `title: false`.
+
 CSS hooks: `.parallel-fast-axis-overlay` (sets
 `--parallel-fast-axis-label-max-width` and `--parallel-fast-axis-tick-max-width`),
 `.parallel-fast-axis-guide` (plus `-first` and `-last`, and the

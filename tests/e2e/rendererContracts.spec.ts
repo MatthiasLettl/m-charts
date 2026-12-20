@@ -571,4 +571,20 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(halves.top + halves.bottom).toBeGreaterThan(20);
     expect(halves.bottom).toBeGreaterThan(halves.top * 1.5);
   });
+
+  test(`${renderer} histogram draws default-colored bars without a render call`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { box } = await page.evaluate(async ({ fixture, renderer }) => {
+      const mounted = await (await import(fixture)).mountUncoloredHistogram(renderer);
+      (window as unknown as { uncolored: typeof mounted }).uncolored = mounted;
+      return { box: mounted.box };
+    }, { fixture, renderer });
+    const shot = await page.screenshot({ clip: box });
+    const bluePixels = await page.evaluate(async ({ fixture, png }) => {
+      (window as unknown as { uncolored: { dispose(): void } }).uncolored.dispose();
+      return (await import(fixture)).countDefaultBarPixels(png);
+    }, { fixture, png: shot.toString('base64') });
+    // Bars must use the theme's default blue, drawn without a host-triggered render.
+    expect(bluePixels).toBeGreaterThan(500);
+  });
 }

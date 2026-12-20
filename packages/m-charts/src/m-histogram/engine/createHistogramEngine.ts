@@ -322,6 +322,8 @@ export function createHistogramEngine(
         devicePixelRatio: event.devicePixelRatio,
         layout: getCurrentLayout(),
       });
+      // Resizing can clear the canvas, and the first resize is the first frame.
+      renderer?.render();
       emitLayoutChange('resize');
     }),
   );
