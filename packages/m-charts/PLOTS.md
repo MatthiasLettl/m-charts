@@ -151,9 +151,11 @@ row occupies a texel in the selection mask. The maximum row count is
   Both renderers wait for finite coordinates before treating a scatter
   axis as observed. Single-record batches contribute their coordinates
   without adding their temporary display margins to the accumulated bounds.
-  A delayed or stopped stream still displays its last
-  available points. Parallel preserves selection and per-axis zoom
-  history across batches.
+  `createScatterStreamSourceFromRecordBatches` maintains one category
+  dictionary and one time origin per axis. Missing IDs default to the
+  global row index as a string. A delayed or stopped stream still displays
+  its last available points. Parallel preserves selection and per-axis
+  zoom history across batches.
   [Viewport following](../../docs/streaming-viewport.md) works on both backends.
   Packed scatter style pages supplied separately from resident columns must
   be reproducible by `createPages()` for a retry.
@@ -175,6 +177,9 @@ to opt into the shared computation rules there.
   This skips binning and reports `aggregationBackend: 'external'` in diagnostics.
   For scatter and histogram membership, selected
   source IDs outside the dense row range trigger exact TypeScript lookup.
+  `selectBins` resolves raw rows by index or bin descriptor immediately.
+  Rectangle and lasso results can defer row lookup. Zoom, rebinning and
+  incoming rows leave the original [selection](HISTOGRAM.md#performance-and-workers) intact.
   Bin sizes are scoped by subplot and parameter. An empty subplot ID sets
   a parameter-wide default. The original WebGL2 helper also inherits the
   last size set for that parameter when no matching subplot size exists.

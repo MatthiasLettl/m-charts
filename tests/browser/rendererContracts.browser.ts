@@ -10,6 +10,7 @@ import {
   createScatterPlot,
   createScatterStreamingPlot,
   createScatterStreamSourceFromRecordBatches,
+  type encodeScatterSchemaRows,
   normalizeHistogramBarSeries,
   type AggregationBackend,
   type PlotRenderer,
@@ -175,6 +176,60 @@ export async function filterLargeBin(renderer: ResolvedPlotRenderer, aggregation
       selected: selected?.selectedSourceCount, all: all?.selectedSourceCount,
     };
   } finally { plot.dispose(); view.dispose(); }
+}
+
+export async function selectStreamedBins(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
+  let resume!: () => void;
+  const wait = new Promise<void>((resolve) => { resume = resolve; });
+  async function* batches() {
+    yield { columns: { ids, valuesByParameter: { x: Float64Array.of(1, 1.5, 5, 9) } } };
+    await wait;
+    // The arriving row also belongs to the first bin, but wasn't in the brush.
+    yield { columns: { ids: ['new'], valuesByParameter: { x: Float64Array.of(1.5) } } };
+  }
+  const viewport = (min: number, max: number) => ({
+    subplotById: { x: { x: { min, max }, y: { min: 0, max: 4 } } },
+  });
+  const plot = await createHistogramStreamingPlot(host, {
+    renderer, aggregationBackend, viewport: viewport(0, 10),
+    binSizes: [{ subplotId: 'x', parameterKey: 'x', mode: 'continuous', binSize: 2 }],
+    dataSource: {
+      batches: batches(), initialCapacity: 4,
+      spec: { ...histogramSpec, parameters: [{ ...histogramSpec.parameters[0]!, domain: { min: 0, max: 10 } }] },
+    },
+  });
+  try {
+    const { commands } = plot;
+    commands.setViewport(viewport(0, 8), 'wheel');
+    const queried = commands.selectBins({ subplotId: 'x', binIndices: [0] })!;
+    commands.clearSelection();
+    commands.setViewport(viewport(0, 10), 'wheel');
+    const rect = commands.getPlotRectAtPoint(400, 200)!;
+    const px = rect.xCssPx + rect.widthCssPx * 0.1;
+    const py = rect.yCssPx + rect.heightCssPx * 0.75;
+    let changes = 0;
+    plot.on('selectionchange', () => { changes++; });
+    const pending = commands.selectRectangle({
+      subplotId: 'x', bounds: { minX: px - 3, minY: py - 3, maxX: px + 3, maxY: py + 3 },
+    })!;
+    commands.setViewport(viewport(6, 10), 'drag', 'preview');
+    commands.setViewport(viewport(6, 10), 'drag', 'commit');
+    const lazy = commands.getStateSnapshot().selectedSourceIndices.length;
+    resume();
+    await plot.streaming.done;
+    const combined = commands.selectBins({ kind: 'append', sourceIndices: [3] })!;
+    let highlighted: number | undefined;
+    plot.on('metrics', (event) => {
+      if (event.phase === 'render') highlighted = event.selectedSourceCount;
+    });
+    commands.setViewport(viewport(0, 10), 'wheel');
+    const firstBin = commands.getStateSnapshot().aggregation.subplots[0]!.bins[0]!;
+    return {
+      queried: [...queried.sourceIndices], status: pending.sourceIndicesStatus, lazy, changes,
+      combined: [...combined.sourceIndices], samples: combined.sampleIds, available: combined.sourceIndicesAvailable,
+      current: [firstBin.totalCount, firstBin.selectedCount], highlighted,
+    };
+  } finally { resume(); plot.dispose(); }
 }
 
 export async function inspectSparseAggregates(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
@@ -438,6 +493,37 @@ export async function expandStaggeredAxes(renderer: ResolvedPlotRenderer) {
   try {
     await plot.streaming.done;
     return { bounds: plot.streaming.getBounds(), viewport: plot.commands.getStateSnapshot().viewport };
+  } finally { plot.dispose(); }
+}
+
+export async function streamTypedRecords(renderer: ResolvedPlotRenderer, grow: boolean) {
+  const dataSource = createScatterStreamSourceFromRecordBatches({
+    batches: (async function* () {
+      yield [{ x: null, y: 'North' }];
+      yield [{ x: '1717200000000000001', y: 'South' }, { x: '1717200000000000002', y: 'North' }];
+    })(),
+    schema: {
+      version: 1,
+      columns: [{ key: 'x', role: 'x', axisType: 'datetime-ns' }, { key: 'y', role: 'y', axisType: 'categorical' }],
+      x: { column: 'x' }, plots: [{ id: 'y', y: { column: 'y' } }],
+    },
+    ...(grow ? {} : { count: 3 }),
+  });
+  const plot = await createScatterStreamingPlot(host, {
+    renderer, mode: 'select', axisMode: 'xy', dataSource: grow ? { ...dataSource, initialCapacity: 1 } : dataSource,
+  });
+  try {
+    await plot.streaming.done;
+    const columns = plot.streaming.getColumns();
+    const { x, y } = (columns as ReturnType<typeof encodeScatterSchemaRows>['columns']).axisByColumn;
+    if (x?.kind !== 'datetime-ns' || y?.kind !== 'categorical') throw new Error('Missing stream axes');
+    const selected = plot.commands.selectRectangle({
+      plotId: 'y', bounds: { x: { min: -1e-8, max: 1e-8 }, y: { min: 0.75, max: 1.25 }, yKey: 'y' },
+    });
+    return {
+      ids: [...columns.ids], times: [...x.epochNsValues], categories: y.categories.map((category) => category.label),
+      values: [...columns.y.y!], selected: [...selected!.sourceIndices], bounds: plot.streaming.getBounds(),
+    };
   } finally { plot.dispose(); }
 }
 

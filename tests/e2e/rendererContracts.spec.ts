@@ -86,6 +86,17 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       });
     });
 
+    test(`${renderer} ${backend} keeps brushed rows across zoom and histogram stream growth`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
+        await import(fixture)
+      ).selectStreamedBins(renderer, backend), { fixture, renderer, backend });
+      expect(result).toEqual({
+        queried: [0, 1], status: 'pending', lazy: 0, changes: 2, combined: [0, 1, 3],
+        samples: ['zero', 'first', 'last'], available: true, current: [3, 2], highlighted: 3,
+      });
+    });
+
     test(`${renderer} ${backend} retains sparse hover IDs across scatter modes`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);
       const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
@@ -108,6 +119,20 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       bounds: { x: { min: 94, max: 226 }, yByPlot: { y: { min: -501, max: -479 } } },
       viewport: { x: { min: 90, max: 226 }, yByPlot: { y: { min: -600, max: -400 } } },
     });
+  });
+
+  test(`${renderer} preserves category and nanosecond identities across record batches`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    for (const grow of [true, false]) {
+      const result = await page.evaluate(async ({ fixture, renderer, grow }) => (
+        await import(fixture)
+      ).streamTypedRecords(renderer, grow), { fixture, renderer, grow });
+      expect(result).toEqual({
+        ids: ['0', '1', '2'], times: ['', '1717200000000000001', '1717200000000000002'],
+        categories: ['North', 'South'], values: [0, 1, 0], selected: [1],
+        bounds: { x: { min: -5e-8, max: 1.05e-6 }, yByPlot: { y: { min: -0.5, max: 1.5 } } },
+      });
+    }
   });
 
   test(`${renderer} fits single-record batches independently of timestamp magnitude`, async ({ page }) => {

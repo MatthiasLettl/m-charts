@@ -62,6 +62,10 @@ derived indexes even if the new object reuses the typed arrays or includes
 an `activeMask` bitset. Keep source data immutable while a client view is
 attached. Unknown-domain streams merge actual batch extrema before padding
 and retain millisecond spacing after a single initial timestamp.
+The scatter record adapter shares category codes across batches, starts
+each datetime axis at its first valid timestamp and uses global row
+indices for missing IDs. Missing timestamps have `NaN` coordinates and
+empty `epochNsValues` entries.
 Parallel inspection accepts an optional
 `query.isCurrent()` predicate to discard cancelled lookups.
 
@@ -2367,8 +2371,11 @@ Histogram `selectionchange` emits selected bin descriptors, `sourceIndices`,
 `selectedSourceCount`, and query-ready `filters`. Source indices may be
 `pending` after large rectangle/lasso selection; call
 `plot.commands.materializeSelectionSourceIndices()` for export or panel
-materialization. A `selectBins` append resolves pending bins and preserves
-explicit row indices. Check `sourceIndicesAvailable` for pre-aggregated bars.
+materialization. The original rows survive zoom, changed bin sizes and
+stream growth. `selectBins` resolves raw bin indices and descriptors
+immediately. An append includes previous gestures and explicit row indices,
+with one event and samples from the union. Check `sourceIndicesAvailable`
+for pre-aggregated bars.
 
 Histogram default binding option shape:
 

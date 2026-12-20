@@ -40,7 +40,11 @@ missing coordinates has a temporary display range. A lone value also gets a
 temporary margin. The next distinct value sets the true span. Neither temporary
 range contributes to the accumulated bounds. With a supplied viewport and
 `expand`, only axes with observed coordinates expand. Later empty batches
-leave the range unchanged.
+leave the range unchanged. The scatter record adapter waits for the first
+valid datetime on each axis before choosing its time origin. Category
+codes and fallback row IDs remain stable across batches. A histogram
+gesture selects only the rows loaded when it was made, even when later
+batches add to the same visible bins.
 Explicit fitting or resuming may shrink the viewport.
 An initial viewport with explicit `expand` remains in place until bounds change
 or the application explicitly fits/resumes.

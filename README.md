@@ -40,6 +40,9 @@ follow the same pattern. Existing synchronous factories, aliases and fixed
 renderer imports keep working. The fixed WebGL2 factories keep TypeScript
 by default. The neutral entry prefers Rust/WASM with a TypeScript fallback.
 It also exports `normalizeHistogramBarSeries` for pre-aggregated bars.
+Both renderers preserve histogram selections across zoom and rebinning.
+The scatter record adapter keeps category codes, time origins and fallback
+row IDs consistent across batches.
 See [Choosing a renderer](packages/m-charts/PLOTS.md)
 for standalone examples, startup, cancellation, data views and computation options.
 
