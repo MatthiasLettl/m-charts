@@ -37,8 +37,11 @@ console.log(plot.renderer, plot.fallbackReason);
 
 `createHistogramPlot`, `createParallelPlot` and the three streaming factories
 follow the same pattern. Existing synchronous factories, aliases and fixed
-renderer imports keep working. See [Choosing a renderer](packages/m-charts/PLOTS.md)
-for startup, cancellation, data views and computation options.
+renderer imports keep working. The fixed WebGL2 factories keep TypeScript
+by default. The neutral entry prefers Rust/WASM with a TypeScript fallback.
+It also exports `normalizeHistogramBarSeries` for pre-aggregated bars.
+See [Choosing a renderer](packages/m-charts/PLOTS.md)
+for standalone examples, startup, cancellation, data views and computation options.
 
 ## Features
 
@@ -100,6 +103,9 @@ for startup, cancellation, data views and computation options.
 
 - `m-scatter`, `m-histogram`, and `m-parallel` use WebGL2. They require a
   WebGL2-capable browser and do not support WebGL1-only environments.
+  Scatter and parallel coordinates need one texture pixel per record. The
+  demo checks large datasets against the device limit before generation.
+  Available memory can impose a smaller practical limit.
 - `m-scatter-webgpu`, `m-histogram-webgpu`, and `m-parallel-webgpu` use
   WebGPU. They
   require a secure context and a browser/device that can return a WebGPU
@@ -706,6 +712,14 @@ Playwright chooses the worker count by default. To limit GPU memory use per
 clone, set `git config --local mcharts.gpuWorkers <count>` to a positive integer.
 Linked worktrees share this setting. Pass `--workers=N` to override it for one
 run or use `git config --local --unset mcharts.gpuWorkers` to restore the default.
+
+To exercise both scatter renderers through the last batch of a 10M-point stream
+and include the 10M-row parallel memory test, run the following on a GPU host
+with enough memory. The parallel fixture is generated locally on first use.
+
+```sh
+M_CHARTS_ENABLE_PARALLEL_10M_E2E=1 M_CHARTS_STREAM_E2E_POINTS=10000000 M_CHARTS_STREAM_E2E_FULL=1 pnpm test:e2e:gpu --workers=1
+```
 
 For interactive testing, run `pnpm test:e2e:gpu:ui` and open
 [Playwright UI](http://127.0.0.1:5187/). Playwright's Chromium renders the

@@ -9,13 +9,15 @@ import {
   createScatterClientDataView,
   createScatterPlot,
   createScatterStreamingPlot,
+  normalizeHistogramBarSeries,
   type AggregationBackend,
   type PlotRenderer,
   type RendererOptions,
   type ResolvedPlotRenderer,
 } from 'm-charts/plots';
 
-import { createParallelFastBuffers } from '../../packages/m-charts/src/m-parallel/core/index.js';
+import { createHistogramPlot as createLegacyHistogram } from '../../packages/m-charts/src/m-histogram/engine/index.js';
+import { createParallelFastBuffers, ParallelWebgl2SegmentRenderer } from '../../packages/m-charts/src/m-parallel/core/index.js';
 import { createParallelPlot as createLegacyParallel } from '../../packages/m-charts/src/m-parallel/engine/index.js';
 import { createFastScatterPlot as createLegacyScatter } from '../../packages/m-charts/src/m-scatter/engine/index.js';
 
@@ -75,11 +77,12 @@ export async function exerciseParallel(renderer: ResolvedPlotRenderer, aggregati
     selectedVisualUpdateDelayMs: 0,
   });
   const commands = plot.commands;
-  const inspect = (normalizedValue: number) => commands.resolveInspectionAtPoint({
-    axisPosition: 0.5, normalizedValue, maxDistancePx: 20, plotHeightPx: 400, plotWidthPx: 800,
+  const inspect = (normalizedValue: number, isCurrent?: () => boolean) => commands.resolveInspectionAtPoint({
+    isCurrent, axisPosition: 0.5, normalizedValue, maxDistancePx: 20, plotHeightPx: 400, plotWidthPx: 800,
   });
   const result = async () => {
     const initial = await inspect(0.375);
+    if (await inspect(0.375, () => false)) throw new Error('Cancelled inspection returned a stale result.');
     const canvas = commands.getCanvas();
     const before = renderer === 'webgl2' ? canvas.toDataURL() : '';
     commands.setAxisViewports({ x: { min: 0, max: 0.5 } });
@@ -130,6 +133,25 @@ export async function exerciseParallel(renderer: ResolvedPlotRenderer, aggregati
   try { return await result(); } finally { plot.dispose(); }
 }
 
+export async function inspectBarComputation(renderer: ResolvedPlotRenderer) {
+  const bars = {
+    aggregation: normalizeHistogramBarSeries({
+      parameterKey: 'x', subplotId: 'x', bins: [{ min: 0, max: 1, count: 8 }],
+    }),
+    spec: { ...histogramSpec, mode: 'bar' as const },
+  };
+  const plot = await createHistogramPlot(host, { ...bars, renderer });
+  try {
+    const initial = plot.getDiagnostics().aggregationBackend;
+    plot.update(histogram);
+    const raw = plot.getDiagnostics().aggregationBackend;
+    plot.update(bars);
+    const restored = plot.getDiagnostics().aggregationBackend;
+    checkGL(renderer);
+    return { initial, raw, restored };
+  } finally { plot.dispose(); }
+}
+
 export async function exerciseHistogram(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
   const view = createHistogramClientDataView(histogram);
   const plot = await createHistogramPlot(host, { ...histogram, renderer, aggregationBackend, clientView: { view } });
@@ -178,7 +200,131 @@ export async function exerciseScatter(renderer: ResolvedPlotRenderer, aggregatio
   } finally { plot.dispose(); }
 }
 
-export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRenderer) {
+export async function mountShiftedScatter(
+  renderer: ResolvedPlotRenderer,
+  visualizationMode: 'points' | 'bubble' | 'heatmap',
+  shifted: boolean,
+) {
+  const xStart = shifted ? 1_700_000_000_000 : 0;
+  const yStart = shifted ? 1_700_000_000 : 0;
+  const values = [1, 3, 5, 7, 9];
+  const plot = await createScatterPlot(host, {
+    ...scatter, renderer, visualizationMode, selectedSourceIndices: Uint32Array.of(2),
+    columns: {
+      ids: values.map(String),
+      x: Float64Array.from(values, (value) => xStart + value),
+      y: { y: Uint32Array.from(values, (value) => yStart + value) },
+      size: new Float32Array(values.length).fill(12),
+    },
+  });
+  // Applications can fit the loaded series after the first frame.
+  await frame();
+  plot.update({ viewport: {
+    x: { min: xStart, max: xStart + 10 },
+    yByPlot: { y: { min: yStart, max: yStart + 10 } },
+  } });
+  await frame();
+  plot.commands.render();
+  await frame();
+  await frame();
+  checkGL(renderer);
+  return plot;
+}
+
+export async function mountMappedScatter(renderer: ResolvedPlotRenderer, sparse: boolean) {
+  const columns = {
+    ids: ['two', 'zero', 'one', 'target', 'end'],
+    x: Float32Array.of(0.75, 0, 0.25, 0.5, 1),
+    y: { y: new Float32Array(5).fill(0.5) },
+    size: new Float32Array(5).fill(7),
+    sourceIndex: sparse ? Uint32Array.of(14, 99, 12, 21, 22) : undefined,
+  };
+  const plot = await createScatterPlot(host, { ...scatter, columns, renderer, preserveDrawingBuffer: true });
+  const { commands } = plot;
+  await frame();
+  return {
+    async select() {
+      plot.update({ selectedSourceIndices: Uint32Array.of(sparse ? 21 : 3) });
+      commands.render();
+      await frame();
+      await frame();
+      checkGL(renderer);
+      return [...commands.getStateSnapshot().selectedSourceIndices];
+    },
+    inspect() {
+      const rect = commands.getPlotRectAtPoint(400, 200)!;
+      const hit = commands.hoverAtPoint({
+        pointerCssX: rect.xCssPx + 0.75 * rect.widthCssPx,
+        pointerCssY: rect.yCssPx + 0.5 * rect.heightCssPx,
+        source: 'shift-hover',
+      });
+      const hover = commands.getStateSnapshot().hoverSourceIndex;
+      const marker = commands.togglePointMarker({ sourceIndex: 14 });
+      commands.setHoverSourceIndex(21);
+      const programmatic = commands.getStateSnapshot().hoverSourceIndex;
+      const selection = commands.selectRectangle({
+        plotId: 'y', bounds: { x: { min: 0.74, max: 0.76 }, y: unit, yKey: 'y' },
+      });
+      return { hit: hit?.point.sourceIndex, hover, marker, programmatic, selection: [...selection?.sourceIndices ?? []] };
+    },
+    dispose: () => plot.dispose(),
+  };
+}
+
+export async function measureWebglStream(grow: boolean) {
+  const pageSize = 128;
+  const pages = 24;
+  const total = pageSize * pages;
+  let uploaded = 0;
+  const options = {
+    axisMode: scatter.axisMode, mode: scatter.mode, renderer: 'webgl2' as const,
+    viewport: scatter.viewport, preserveDrawingBuffer: true,
+  };
+  async function* batches() {
+    for (let start = 0; start < total; start += pageSize) {
+      const row = (index: number) => start + index;
+      yield {
+        columns: {
+          x: Float64Array.from({ length: pageSize }, (_, i) => row(i) / total),
+          y: { y: Float32Array.from({ length: pageSize }, (_, i) => 0.1 + (row(i) % 17) / 20) },
+          ids: Array.from({ length: pageSize }, (_, i) => String(row(i))),
+        },
+        packedStyles: new Uint32Array(pageSize).fill(((start % 31) | (15 << 16) | (3 << 29)) >>> 0),
+      };
+    }
+  }
+  const plot = await createScatterStreamingPlot(host, {
+    ...options,
+    dataSource: {
+      spec: scatterSpec, batches: batches(),
+      ...(grow ? { initialCapacity: pageSize } : { expectedCount: total }),
+    },
+    onMetrics(event) {
+      if (event.phase === 'buffer-upload') uploaded += JSON.parse(event.detail ?? '{}').uploadBytes ?? 0;
+    },
+  });
+  const selectedSourceIndices = Uint32Array.of(12, 2900);
+  try {
+    plot.update({ selectedSourceIndices });
+    await plot.streaming.done;
+    plot.commands.render();
+    checkGL('webgl2');
+    const actual = plot.canvas.toDataURL();
+    const columns = plot.streaming.getColumns();
+    const viewport = plot.commands.getStateSnapshot().viewport;
+    plot.dispose();
+    const reference = await createScatterPlot(host, {
+      ...options, viewport, selectedSourceIndices, spec: scatterSpec, columns,
+    });
+    try {
+      reference.commands.render();
+      checkGL('webgl2');
+      return { equal: actual === reference.canvas.toDataURL(), total: columns.x.length, uploaded };
+    } finally { reference.dispose(); }
+  } finally { plot.dispose(); }
+}
+
+export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRenderer, initialCapacity = 2) {
   const progress: number[] = [];
   let reads = 0;
   let closed = 0;
@@ -193,6 +339,7 @@ export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRe
       } finally { closed++; }
     })();
   }
+  let selectedPointCount = -1;
   const subset = (i: number) => ({ ids: ids.slice(i, i + 2), x: x.slice(i, i + 2), y: y.slice(i, i + 2) });
   const plot = chart === 'parallel' ? await createParallelStreamingPlot(host, {
     ...settings, brushIntervals: { x: { min: 0.2, max: 0.3 } },
@@ -211,8 +358,15 @@ export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRe
       }),
     },
   }) : await createScatterStreamingPlot(host, {
-    ...settings, mode: 'select', axisMode: 'xy', dataSource: {
-      initialCapacity: 2, spec: scatterSpec, batches: source((i) => {
+    ...settings, mode: 'select', axisMode: 'xy',
+    selectedSourceIndices: Uint32Array.of(0, 3),
+    onMetrics(event) {
+      if (event.phase === 'render' && event.pointCount === 4) {
+        selectedPointCount = event.selectedPointCount ?? JSON.parse(event.detail ?? '{}').selectedOverlay?.selectedPointCount;
+      }
+    },
+    dataSource: {
+      initialCapacity, spec: scatterSpec, batches: source((i) => {
         const { ids, x, y } = subset(i);
         return { columns: { ids, x, y: { y } }, packedStyles: new Uint32Array(2).fill((31 | (15 << 16) | (3 << 29)) >>> 0) };
       }),
@@ -221,16 +375,31 @@ export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRe
   try {
     await plot.streaming.done;
     await frame();
+    for (let i = 0; chart === 'scatter' && i < 30 && selectedPointCount < 0; i++) await frame();
     checkGL(plot.renderer);
     const controller = plot.streaming;
     const data = 'getBuffers' in controller ? controller.getBuffers() : controller.getColumns();
     const state = plot.commands.getStateSnapshot();
     return {
       renderer: plot.renderer, reads, closed, progress, ids: Array.from(data.ids), complete: controller.getProgress().complete,
-      selected: [...state.selectedSourceIndices],
+      selected: [...state.selectedSourceIndices], selectedPointCount,
       colors: 'color' in data && data.color instanceof Uint32Array ? [...data.color] : [],
     };
   } finally { plot.dispose(); }
+}
+
+export function exerciseLegacyDefaults() {
+  const bins = createLegacyHistogram(host, histogram);
+  try {
+    bins.commands.render();
+    checkGL('webgl2');
+  } finally { bins.dispose(); }
+  const lines = createLegacyParallel(host, parallel);
+  try {
+    lines.commands.commitBrushIntervals({ x: { min: 0.2, max: 0.3 } });
+    checkGL('webgl2');
+    return [...lines.commands.getStateSnapshot().selectedSourceIndices];
+  } finally { lines.dispose(); }
 }
 
 export function legacyScatterAggregation() {
@@ -391,8 +560,15 @@ export async function inspectExpandedMissingValues() {
   try {
     await frame();
     blank = legacy.commands.getCanvas().toDataURL();
+    const overlay = legacy.commands.getHoverCanvas();
+    const clear = overlay.toDataURL();
+    legacy.commands.setHoverSourceIndex(0);
+    if (overlay.toDataURL() !== clear) throw new Error('Legacy hover drew a missing endpoint absent from the base.');
+    legacy.commands.setHoverSourceIndex(null);
     legacy.commands.setAxisViewports({ x: { min: 0, max: 0.5 } });
     legacy.commands.render();
+    legacy.commands.setHoverSourceIndex(0);
+    if (overlay.toDataURL() === clear) throw new Error('Zoomed hover did not draw the visible missing-value route.');
     checkGL('webgl2');
   } finally { legacy.dispose(); }
 
@@ -402,6 +578,10 @@ export async function inspectExpandedMissingValues() {
     const hit = await plot.commands.resolveInspectionAtPoint({
       axisPosition: 0, normalizedValue: 0, plotWidthPx: 800, plotHeightPx: 400, maxDistancePx: 3,
     });
+    const overlay = plot.commands.getHoverCanvas();
+    const clear = overlay.toDataURL();
+    plot.commands.setHoverSourceIndex(0);
+    if (overlay.toDataURL() === clear) throw new Error('Neutral hover did not draw the visible missing-value route.');
     checkGL(plot.renderer);
     return {
       expanded: buffers.webglSegmentBuffers?.segmentCount,
@@ -410,4 +590,54 @@ export async function inspectExpandedMissingValues() {
       sources: [...(hit?.sourceIndices ?? [])],
     };
   } finally { plot.dispose(); }
+}
+
+export function checkParallelTextureBoundary() {
+  const count = 4097;
+  const draw = (row: number) => {
+    const values = new Float32Array(count);
+    values[2] = 1;
+    values[row] = 0.25;
+    const buffers = createParallelPlotBuffers({
+      axisOrder: ['x', 'y', 'z'], valuesByAxis: { x: values, y: values, z: values },
+      ids: Array.from({ length: count }, (_, i) => String(i)),
+    });
+    const canvas = host.appendChild(document.createElement('canvas'));
+    canvas.style.cssText = 'width:300px;height:150px';
+    const renderer = new ParallelWebgl2SegmentRenderer(canvas, buffers, { preserveDrawingBuffer: true });
+    const gl = canvas.getContext('webgl2')!;
+    const upload = gl.texSubImage2D;
+    let columnsUploaded = 0;
+    gl.texSubImage2D = new Proxy(upload, {
+      apply(target, context, args) {
+        if (args[7] === gl.FLOAT) columnsUploaded++;
+        return Reflect.apply(target, context, args);
+      },
+    });
+    try {
+      renderer.draw();
+      const original = canvas.toDataURL();
+      renderer.updateAxisViewports({ y: { min: 0, max: 0.5 } });
+      const base = renderer.draw();
+      const zoomed = canvas.toDataURL();
+      renderer.updateSelectedSourceIndices(buffers, new Uint32Array([row]));
+      const overlay = renderer.draw();
+      const selected = canvas.toDataURL();
+      checkGL('webgl2');
+      return { original, zoomed, selected, columnsUploaded, draws: [base?.drawCallCount, overlay?.drawCallCount] };
+    } finally {
+      gl.texSubImage2D = upload;
+      renderer.dispose();
+      canvas.remove();
+    }
+  };
+  const first = draw(0);
+  const last = draw(count - 1);
+  return {
+    identical: first.original === last.original && first.zoomed === last.zoomed && first.selected === last.selected,
+    moved: last.original !== last.zoomed,
+    highlighted: last.zoomed !== last.selected,
+    columnsUploaded: last.columnsUploaded,
+    draws: last.draws,
+  };
 }

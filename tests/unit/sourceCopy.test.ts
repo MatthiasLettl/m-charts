@@ -7,7 +7,7 @@ const src = resolve('packages/m-charts/src');
 
 // Simulate the documented minimal source tree, including transitive and type-only
 // imports. A host should not need JSX, React, a demo alias, or an adjacent chart.
-function checkCopy(label: string, folders: string[], entries: string[], gpu: boolean, example?: string) {
+function checkCopy(label: string, folders: string[], entries: string[], gpu: boolean, examples: string[] = []) {
   const options: ts.CompilerOptions = {
     strict: true, noEmit: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
@@ -21,14 +21,12 @@ function checkCopy(label: string, folders: string[], entries: string[], gpu: boo
     return exists(file);
   };
   const files = entries.map((entry) => resolve(src, entry, 'index.ts'));
-  if (example) {
-    const consumer = resolve(src, 'consumer.ts');
-    const read = host.getSourceFile;
-    host.getSourceFile = (file, ...args) => file === consumer
-      ? ts.createSourceFile(file, example, ts.ScriptTarget.ES2022)
-      : read(file, ...args);
-    files.push(consumer);
-  }
+  const consumers = new Map(examples.map((example, i) => [resolve(src, `consumer-${i}.ts`), example]));
+  const read = host.getSourceFile;
+  host.getSourceFile = (file, ...args) => consumers.has(file)
+    ? ts.createSourceFile(file, consumers.get(file)!, ts.ScriptTarget.ES2022)
+    : read(file, ...args);
+  files.push(...consumers.keys());
   const program = ts.createProgram(files, options, host);
   const diagnostics = ts.getPreEmitDiagnostics(program);
   assert.equal(diagnostics.length, 0, label + '\n' + ts.formatDiagnostics(diagnostics, host));
@@ -46,6 +44,9 @@ for (const name of ['scatter', 'parallel', 'histogram']) {
   checkCopy(name + ' WebGPU', [...shared, ...common, ...gpu, 'plot-engine-webgpu'], gpu, true);
 }
 const guide = readFileSync(resolve(src, '../PLOTS.md'), 'utf8');
-const example = guide.split('```ts\n')[1]?.split('```')[0];
-assert.ok(example, 'Expected a copy-ready TypeScript example.');
-checkCopy('renderer-neutral plots', plots, ['plots'], true, example.replace('m-charts/plots', './plots/index.js'));
+const examples = Array.from(guide.matchAll(/```ts\n([\s\S]*?)```/g), (match) =>
+  match[1]!.replaceAll('m-charts/plots', './plots/index.js'));
+for (const name of ['Scatter', 'Histogram', 'Parallel']) {
+  assert.ok(examples.some((code) => code.includes(`await create${name}Plot(`)), `Missing ${name} example`);
+}
+checkCopy('renderer-neutral plots', plots, ['plots'], true, examples);

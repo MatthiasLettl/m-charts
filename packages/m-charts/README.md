@@ -5,8 +5,7 @@ repository. WebGL2 powers scatter, parallel-coordinate, and histogram engines;
 the isolated WebGPU scatter backend supports point, bubble, and heat-map modes,
 the isolated WebGPU histogram backend renders exact aggregated bars, and the
 isolated WebGPU parallel backend renders pairwise density plus exact-style LOD.
-All
-reuse their existing public contracts and interaction engines.
+All three plots reuse their public contracts and interaction engines.
 
 The chart engines are framework-neutral rendering islands. A host application
 creates a plot in a DOM element, pushes controlled state through
@@ -35,6 +34,10 @@ from `m-charts/plots` and await creation. The same entry exports
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
 more batches. Explicit renderer choices are strict. Read `plot.renderer`,
 `plot.fallbackReason` and `plot.getDiagnostics()` on the returned instance.
+For histogram bar mode, pass `aggregation: normalizeHistogramBarSeries(series)`.
+The neutral diagnostics report `aggregationBackend: 'external'` for supplied bars.
+The [standalone examples](PLOTS.md#mount-a-plot) show how to fit a scatter
+viewport, filter a histogram and brush parallel axes without React.
 
 Both backends support resident `clientView` bindings, scatter reference lines,
 compact parallel buffers, axis zoom and overlap inspection. Aggregation is

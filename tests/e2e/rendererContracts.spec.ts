@@ -66,12 +66,75 @@ for (const chart of charts) {
         progress: [2, 4, 4], ids: ['zero', 'first', 'second', 'last'],
       });
       if (chart === 'parallel') expect(result.selected).toEqual([1, 2]);
+      if (chart === 'scatter') expect(result.selectedPointCount).toBe(2);
       if (chart === 'scatter' && renderer !== 'webgpu') expect(result.colors).toEqual(Array(4).fill(0xff0000ff));
     });
   }
 }
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} distinguishes external histogram bars from computed bins`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(async ({ fixture, renderer }) => (
+      await import(fixture)
+    ).inspectBarComputation(renderer), { fixture, renderer });
+    expect(result).toEqual({ initial: 'external', raw: 'rust-wasm', restored: 'external' });
+  });
+
+  test(`${renderer} selects rows arriving later in a reserved scatter buffer`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(async ({ fixture, renderer }) => (
+      await import(fixture)
+    ).exerciseStream('scatter', renderer, 4), { fixture, renderer });
+    expect(result.selectedPointCount).toBe(2);
+    expect(result.selected).toEqual([0, 3]);
+  });
+
+  for (const mode of ['points', 'bubble', 'heatmap'] as const) {
+    test(`${renderer} scatter ${mode} preserve spacing at epoch-scale coordinates`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const capture = async (shifted: boolean) => {
+        const plot = await page.evaluateHandle(async ({ fixture, renderer, mode, shifted }) =>
+          (await import(fixture)).mountShiftedScatter(renderer, mode, shifted), { fixture, renderer, mode, shifted });
+        try {
+          return await page.locator('#host canvas').screenshot();
+        } finally {
+          await plot.evaluate((instance) => instance.dispose());
+          await plot.dispose();
+        }
+      };
+      const expected = await capture(false);
+      expect((await capture(true)).equals(expected)).toBe(true);
+    });
+  }
+
+  test(`${renderer} highlights sparse scatter IDs and picks unordered coordinates`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const canvas = page.locator('#host canvas');
+    const capture = async (sparse: boolean) => {
+      const plot = await page.evaluateHandle(async ({ fixture, renderer, sparse }) =>
+        (await import(fixture)).mountMappedScatter(renderer, sparse), { fixture, renderer, sparse });
+      try {
+        const before = await canvas.screenshot();
+        const ids = await plot.evaluate((instance) => instance.select());
+        const selected = await canvas.screenshot();
+        const inspection = sparse ? await plot.evaluate((instance) => instance.inspect()) : null;
+        return { before, ids, selected, inspection };
+      } finally {
+        await plot.evaluate((instance) => instance.dispose());
+        await plot.dispose();
+      }
+    };
+    const dense = await capture(false);
+    const mapped = await capture(true);
+    expect(dense.ids).toEqual([3]);
+    expect(mapped.ids).toEqual([21]);
+    expect(dense.before.equals(dense.selected)).toBe(false);
+    expect(mapped.before.equals(dense.before)).toBe(true);
+    expect(mapped.selected.equals(dense.selected)).toBe(true);
+    expect(mapped.inspection).toEqual({ hit: 14, hover: 14, marker: true, programmatic: 21, selection: [14] });
+  });
+
   for (const preference of ['rust-wasm', 'typescript', 'no-wasm'] as const) {
     const backend = preference === 'no-wasm' ? 'typescript' : preference;
     for (const chart of charts) {
@@ -96,6 +159,19 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   }
 }
 
+for (const grow of [false, true]) {
+  test(`WebGL2 scatter appends only new rows between allocations (grow=${grow})`, async ({ page }) => {
+    const result = await page.evaluate(async ({ fixture, grow }) =>
+      (await import(fixture)).measureWebglStream(grow), { fixture, grow });
+    expect(result.total).toBe(3_072);
+    expect(result.equal).toBe(true);
+    // 25 bytes per row including one Y series. Geometric reallocation can
+    // revisit a prefix, but never once per batch.
+    expect(result.uploaded).toBeGreaterThanOrEqual(25 * result.total);
+    expect(result.uploaded).toBeLessThan(25 * result.total * (grow ? 3 : 1.1));
+  });
+}
+
 test('startup abort and failed fallback release the host', async ({ page }) => {
   const result = await page.evaluate(async (url) => {
     const { plots } = await import(url);
@@ -109,6 +185,61 @@ test('startup abort and failed fallback release the host', async ({ page }) => {
     return { aborted, failures };
   }, fixture);
   expect(result).toEqual({ aborted: 'AbortError', failures: 2 });
+});
+
+test('fixed WebGL2 factories keep TypeScript defaults, neutral factories opt into WASM', async ({ page }) => {
+  const result = await page.evaluate(async (url) => {
+    let instances = 0;
+    WebAssembly.Instance = new Proxy(WebAssembly.Instance, {
+      construct(target, args) {
+        instances++;
+        return Reflect.construct(target, args);
+      },
+    });
+    const api = await import(url);
+    const selection = api.exerciseLegacyDefaults();
+    api.legacyScatterAggregation();
+    const legacy = instances;
+    const backends = [];
+    for (const run of [api.exerciseScatter, api.exerciseHistogram, api.exerciseParallel]) {
+      backends.push((await run('webgl2')).backend);
+    }
+    return { backends, legacy, selection };
+  }, fixture);
+  expect(result).toEqual({ backends: Array(3).fill('rust-wasm'), legacy: 0, selection: [1, 2] });
+});
+
+test('disposing WebGL2 plots releases outstanding GPU timer queries', async ({ page }) => {
+  const result = await page.evaluate(async (url) => {
+    const { plots } = await import(url);
+    const queries = new Set<WebGLQuery>();
+    const proto = WebGL2RenderingContext.prototype;
+    const { createQuery, deleteQuery } = proto;
+    proto.createQuery = function () {
+      const query = createQuery.call(this);
+      if (query) queries.add(query);
+      return query;
+    };
+    proto.deleteQuery = function (query) {
+      if (query) queries.delete(query);
+      deleteQuery.call(this, query);
+    };
+    let supported = false;
+    let pending = 0;
+    for (const chart of ['scatter', 'histogram'] as const) {
+      const plot = await plots[chart]({ renderer: 'webgl2' });
+      const gl = document.querySelector<HTMLCanvasElement>('#host canvas')!.getContext('webgl2')!;
+      supported ||= !!gl.getExtension('EXT_disjoint_timer_query_webgl2');
+      plot.commands.render();
+      pending += queries.size;
+      plot.dispose();
+      plot.dispose();
+      if (gl.getError() !== gl.NO_ERROR) throw new Error('Invalid cleanup of GPU timer queries.');
+    }
+    return { pending, remaining: queries.size, supported };
+  }, fixture);
+  if (result.supported) expect(result.pending).toBeGreaterThan(0);
+  expect(result.remaining).toBe(0);
 });
 
 test('legacy scatter retains its complete bubble colors and owned memberships across redraws', async ({ page }) => {
@@ -194,4 +325,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
 test('neutral WebGL2 draws the same missing-value segments it picks with legacy buffers', async ({ page }) => {
   const result = await page.evaluate(async (url) => (await import(url)).inspectExpandedMissingValues(), fixture);
   expect(result).toEqual({ expanded: 0, drawn: 2, visible: true, sources: [0] });
+});
+
+test('WebGL2 preserves parallel lines across texture rows and uploads only the zoomed axis', async ({ page }) => {
+  const result = await page.evaluate(async (url) => (await import(url)).checkParallelTextureBoundary(), fixture);
+  expect(result).toEqual({ identical: true, moved: true, highlighted: true, columnsUploaded: 1, draws: [2, 4] });
 });

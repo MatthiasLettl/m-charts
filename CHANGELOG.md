@@ -11,11 +11,20 @@ should remain unchanged.
   choices are strict. Existing fixed imports and aliases keep their signatures.
 - Support resident client views on WebGL2, compact parallel buffers, axis
   viewports and overlapping paths. Keep the legacy expanded-buffer hover
-  behavior and the fixed WebGL2 scatter aggregation defaults.
+  behavior and all three fixed WebGL2 TypeScript defaults. Keep the hover
+  overlay aligned with the visible segments at missing endpoints.
+- Export `normalizeHistogramBarSeries` from `m-charts/plots` and report
+  supplied bars as `external` in the neutral diagnostics.
 - Share Rust/WASM computation and TypeScript fallback across renderers.
   Preserve selection for sparse scatter source IDs and retain parallel
   zoom history and selection across streaming batches on both renderers.
-  Fix React-free parallel WebGPU source copies.
+  Fix React-free parallel WebGPU source copies, decimal bin boundaries
+  and scatter picking on unordered coordinates. Preserve spacing at large
+  time coordinates when uploading scatter points, bubbles and heat maps.
+- Append streamed WebGL2 scatter rows into reusable buffers, cancel stale
+  parallel inspection work and keep histogram axes aligned on resize.
+  Restore the latest parallel data and zoom after a WebGL2 context loss.
+  Release pending WebGL2 timing queries when a plot is disposed.
 - Expose the same pipeline, stream and scatter reference-line controls on
   both demo variants. Preserve existing links and sample datasets. Avoid
   expanding million-row buffers in React development timings and keep the

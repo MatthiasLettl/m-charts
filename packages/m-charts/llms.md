@@ -39,12 +39,26 @@ from `m-charts/plots` and await creation. The same entry exports
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
 more batches. Explicit renderer choices are strict. Read `plot.renderer`,
 `plot.fallbackReason` and `plot.getDiagnostics()` on the returned instance.
+For histogram bar mode, pass `aggregation: normalizeHistogramBarSeries(series)`.
+The neutral diagnostics report `aggregationBackend: 'external'` for supplied bars.
 
 Both backends support resident `clientView` bindings, scatter reference lines,
 compact parallel buffers, axis zoom and overlap inspection. Aggregation is
-an independent creation option. Existing fixed imports and `Fast` aliases
-stay synchronous for resident plots. See [Choosing a renderer](PLOTS.md)
+an independent creation option. The neutral entry defaults to `auto`.
+Omit `aggregationBackend` on fixed WebGL2 imports to keep TypeScript and
+the original bin-size inheritance for repeated histogram parameters.
+Existing fixed imports and `Fast` aliases stay synchronous for resident plots. See [Choosing a renderer](PLOTS.md)
 for the React-free entry, fallback boundaries and fixed WebGL2 defaults.
+
+WebGL2 scatter fills the reserved stream buffers incrementally. On both
+renderers, scatter hover, selection and aggregation share the X ordering
+without reordering source rows. Use `Float64Array` for absolute millisecond
+timestamps. GPU uploads can shift the origin before conversion to `f32`,
+but cannot recover precision already lost in a `Float32Array`. See the
+[standalone examples](PLOTS.md#mount-a-plot) for all three plot types.
+Replace the X and source-index arrays
+when their values change. Parallel inspection accepts an optional
+`query.isCurrent()` predicate to discard cancelled lookups.
 
 ## Client Data View Integration Checklist
 
@@ -246,7 +260,8 @@ For source-copy integrations, retain `plot-engine`, `client-data-view`, `m-paral
 `m-parallel-webgpu/engine`. Await `plot.interactive` or `plot.ready`, handle
 rejection, and dispose before creating a WebGL2 fallback.
 Compact `createParallelWebgpuBuffers` output works on both backends.
-WebGL2 renders compact columns with instanced segments. The copy-ready example is
+WebGL2 stores one float texture per axis and draws each adjacent axis pair in
+one call per layer. The copy-ready example is
 `docs/examples/parallel-webgpu-migration.md`.
 
 The WebGPU entry is an export/type superset. Its creation-only options are
@@ -1271,7 +1286,7 @@ const columns: ScatterDisplayColumns = {
   colorFormat: 'rgba8',
   opacity: new Float32Array([1, 0.75]),
   size: new Float32Array([4, 6]),
-  rotationDegrees: new Float32Array([0, 45]),
+  rotation: new Float32Array([0, Math.PI / 4]),
   shape: new Uint8Array([0, 2]),
   sourceIndex: new Uint32Array([0, 1]),
 };
@@ -3116,7 +3131,10 @@ Use `pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts` to check hardware WebGL2
 and WebGPU before `pnpm test:e2e:gpu`. See [browser tests](../../README.md#browser-tests)
 for Chromium setup and optional worker limits. GPU tests run headless by
 default and require full Chromium on macOS. Use `--headed` only when a
-visible browser is requested.
+visible browser is requested. For the larger single-worker run, set
+`M_CHARTS_ENABLE_PARALLEL_10M_E2E=1` for the parallel memory test and both
+`M_CHARTS_STREAM_E2E_POINTS=10000000` and `M_CHARTS_STREAM_E2E_FULL=1` to
+exercise WebGL2 and WebGPU scatter through the last batch.
 Run `pnpm test:e2e:gpu:ui` to control GPU tests at `http://127.0.0.1:5187/`
 from an in-app browser. Playwright's Chromium performs the rendering.
 

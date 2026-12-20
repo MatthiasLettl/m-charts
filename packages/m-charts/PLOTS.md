@@ -10,7 +10,38 @@ from the copied `plots/index.js` as described in the
 
 ## Mount a plot
 
-Give the host a nonzero size. The example uses an existing HTML element.
+Give the host a nonzero width and height before awaiting startup, for example
+`<div id="chart" style="height: 400px"></div>`. A hidden WebGPU scatter plot
+can wait for its first visible frame. Run one example per host.
+Call `plot.dispose()` before removing or reusing the element.
+
+### Scatter
+
+Use the column domain to fit the initial viewport. Reuse that domain when
+mounting so the engine can skip a second scan.
+
+```ts
+import {
+  calculateScatterDomain, createDefaultScatterBindings,
+  createDefaultScatterViewport, createScatterPlot,
+} from 'm-charts/plots';
+
+const host = document.querySelector<HTMLElement>('#chart')!;
+const columns = {
+  ids: ['A', 'B', 'C'],
+  x: new Float64Array([1, 2, 3]),
+  y: { score: new Float32Array([0.2, 0.8, 0.6]) },
+};
+const spec = { xLabel: 'Sample', plots: [{ id: 'score', yKey: 'score', label: 'Score' }] };
+const dataDomain = calculateScatterDomain(columns, spec);
+const plot = await createScatterPlot(host, {
+  columns, spec, dataDomain, viewport: createDefaultScatterViewport(dataDomain),
+  mode: 'select', axisMode: 'xy',
+});
+plot.use(createDefaultScatterBindings());
+```
+
+### Histogram with a client filter
 
 ```ts
 import {
@@ -38,9 +69,32 @@ plot.use(createDefaultHistogramBindings());
 plot.on('selectionchange', ({ sourceIndices }) => console.log(sourceIndices));
 view.addFilter({ id: 'upper-half', predicate: { field: 'score', op: 'gte', value: 0.5 } });
 console.log(plot.renderer, plot.fallbackReason, plot.getDiagnostics());
-// On unmount
-plot.dispose();
 ```
+
+### Parallel coordinates
+
+Brush results can arrive asynchronously. Subscribe to `selectionchange`
+before issuing the command to handle both immediate and deferred results.
+
+```ts
+import { createDefaultParallelBindings, createParallelPlot, createParallelPlotBuffers } from 'm-charts/plots';
+
+const host = document.querySelector<HTMLElement>('#chart')!;
+const buffers = createParallelPlotBuffers({
+  ids: ['A', 'B', 'C'],
+  axisOrder: ['speed', 'score'],
+  valuesByAxis: {
+    speed: new Float32Array([12, 19, 16]),
+    score: new Float32Array([0.2, 0.8, 0.6]),
+  },
+});
+const plot = await createParallelPlot(host, { buffers });
+plot.use(createDefaultParallelBindings());
+plot.on('selectionchange', ({ sourceIndices }) => console.log(sourceIndices));
+plot.commands.commitBrushIntervals({ speed: { min: 14, max: 20 } });
+```
+
+## Startup behavior
 
 | Creation option | Startup behavior |
 | --- | --- |
@@ -64,14 +118,16 @@ WebGPU readiness, GPU fences or detailed device diagnostics.
 | Histogram | `createHistogramPlot` | `columns` and `spec`, or pre-aggregated bars | `createHistogramStreamingPlot` |
 | Parallel | `createParallelPlot` | `buffers: createParallelPlotBuffers(columns)` | `createParallelStreamingPlot` |
 
-Both renderers accept the same compact parallel buffers. WebGL2 draws
-instanced adjacent-axis segments, WebGPU can also aggregate density on the
-GPU. Density, timestamp and representative-sampling settings tune WebGPU.
+Both renderers accept the same compact parallel buffers. WebGL2 draws each
+adjacent axis pair in a single call per layer. WebGPU can also aggregate density
+on the GPU. Density, timestamp and representative-sampling settings tune WebGPU.
 Visual sampling and antialiasing can differ. The shared interaction contract
 covers brush payloads, per-axis viewports, undo, reset and hover matches within
 3 CSS pixels. A fixed WebGL2 plot with original expanded buffers keeps the
 single-record lookup at full extent. Scatter reference lines and their
-callbacks work on both renderers.
+callbacks work on both renderers. For WebGL2 scatter and parallel, each
+row occupies a texel in the selection mask. The maximum row count is
+`MAX_TEXTURE_SIZE ** 2`, subject to available memory.
 
 ## Resident data or streaming
 
@@ -90,7 +146,10 @@ callbacks work on both renderers.
   uses the same iterator and the same prefix. Await `plot.streaming.done` for
   completion. Use `streaming.abort()` to stop loading and keep the partial plot
   or `plot.dispose()` to release it. A supplied signal also stops loading.
-  Appending parallel batches preserves selection and per-axis zoom history.
+  WebGL2 scatter appends new rows into reserved buffers and repopulates
+  earlier rows only on growth. A delayed or stopped stream still displays
+  its last available points. Parallel preserves selection and per-axis zoom
+  history across batches.
   [Viewport following](../../docs/streaming-viewport.md) works on both backends.
   Packed scatter style pages supplied separately from resident columns must
   be reproducible by `createPages()` for a retry.
@@ -103,9 +162,18 @@ Each chart owns its session. Unsupported data or unavailable WebAssembly
 use TypeScript. `typescript` skips WASM. Read
 `plot.getDiagnostics().aggregationBackend` after the operation of interest.
 
-- Raw histograms index compatible typed columns for binning. Pre-aggregated
-  bars skip raw binning. For scatter and histogram membership, selected
+The neutral entry defaults to `auto`. All three original WebGL2 factories
+keep their TypeScript computation when the option is omitted. Pass `auto`
+to opt into the shared computation rules there.
+
+- Raw histograms index compatible typed columns for binning. For supplied
+  bars, use `spec.mode: 'bar'` with `aggregation: normalizeHistogramBarSeries(series)`.
+  This skips binning and reports `aggregationBackend: 'external'` in diagnostics.
+  For scatter and histogram membership, selected
   source IDs outside the dense row range trigger exact TypeScript lookup.
+  Bin sizes are scoped by subplot and parameter. An empty subplot ID sets
+  a parameter-wide default. The original WebGL2 helper also inherits the
+  last size set for that parameter when no matching subplot size exists.
 - Scatter bubble and heat-map requests use the same builders on both
   renderers. The bubble display budget is one million aggregates per subplot.
   WASM arrays can be views into resident storage. Copy retained results
