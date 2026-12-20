@@ -67,13 +67,21 @@ function createNumericTicks(
 ): readonly HistogramAxisTick[] {
   const safeCount = Math.max(2, Math.floor(count));
   const span = Math.max(1e-9, range.max - range.min);
-  return Array.from({ length: safeCount }, (_, index) => {
-    const value = range.min + (span * index) / (safeCount - 1);
-    return {
-      label: formatNumericValue(value, parameter?.unit),
-      value,
-    };
-  });
+  const values = Array.from({ length: safeCount }, (_, index) => range.min + (span * index) / (safeCount - 1));
+  // Add digits until no two ticks share a label, e.g. on a narrow zoom.
+  const labels = uniqueNumericLabels((extraDigits) =>
+    values.map((value) => formatNumericValue(value, parameter?.unit, extraDigits)));
+  return values.map((value, index) => ({ label: labels[index]!, value }));
+}
+
+function uniqueNumericLabels(format: (extraDigits: number) => string[]): string[] {
+  const plain = format(0);
+  for (let extraDigits = 1; extraDigits <= 8 && new Set(plain).size < plain.length; extraDigits += 1) {
+    const labels = format(extraDigits);
+    if (new Set(labels).size === labels.length) return labels;
+  }
+  // A near-constant range never separates; keep the short labels.
+  return plain;
 }
 
 function createDatetimeTicks(
@@ -83,14 +91,18 @@ function createDatetimeTicks(
 ): readonly HistogramAxisTick[] {
   const safeCount = Math.max(2, Math.floor(count));
   const span = Math.max(1e-9, range.max - range.min);
-  const precision = selectDatetimeTickPrecision(span);
-  return Array.from({ length: safeCount }, (_, index) => {
-    const value = range.min + (span * index) / (safeCount - 1);
-    return {
-      label: formatDatetimeTickValue(parameter, value, precision),
-      value,
-    };
-  });
+  const values = Array.from({ length: safeCount }, (_, index) => range.min + (span * index) / (safeCount - 1));
+  // Start at the precision the span suggests and add detail until no two
+  // ticks share a label, e.g. "2024-06-02" becomes "06-02 07:12".
+  const withDate = span >= ONE_DAY_MS;
+  let labels: string[] = [];
+  for (const precision of DATETIME_TICK_PRECISIONS.slice(
+    DATETIME_TICK_PRECISIONS.indexOf(selectDatetimeTickPrecision(span)),
+  )) {
+    labels = values.map((value) => formatDatetimeTickValue(parameter, value, precision, withDate));
+    if (new Set(labels).size === labels.length) break;
+  }
+  return values.map((value, index) => ({ label: labels[index]!, value }));
 }
 
 function createCategoryTicks(
@@ -128,14 +140,10 @@ function formatCategoryLabel(
   return fallbackLabel ?? String(value);
 }
 
-function formatNumericValue(value: number, unit: string | undefined): string {
+function formatNumericValue(value: number, unit: string | undefined, extraDigits = 0): string {
   const magnitude = Math.abs(value);
-  const formatted =
-    magnitude >= 1000
-      ? value.toFixed(0)
-      : magnitude >= 10
-        ? value.toFixed(1)
-        : value.toFixed(2);
+  const digits = (magnitude >= 1000 ? 0 : magnitude >= 10 ? 1 : 2) + extraDigits;
+  const formatted = value.toFixed(Math.min(20, digits));
   return unit === undefined || unit === '' ? formatted : `${formatted} ${unit}`;
 }
 
@@ -149,6 +157,8 @@ function formatDatetimeAxisValue(
 }
 
 type DatetimeTickPrecision = 'date' | 'minute' | 'second' | 'fractional';
+
+const DATETIME_TICK_PRECISIONS: readonly DatetimeTickPrecision[] = ['date', 'minute', 'second', 'fractional'];
 
 function selectDatetimeTickPrecision(spanMs: number): DatetimeTickPrecision {
   if (spanMs >= ONE_DAY_MS) {
@@ -167,6 +177,7 @@ function formatDatetimeTickValue(
   parameter: HistogramParameterSpec,
   encodedMs: number,
   precision: DatetimeTickPrecision,
+  withDate = false,
 ): string {
   const origin = BigInt(parameter.datetimeOriginNs ?? '0');
   const epochNs = origin + BigInt(Math.round(encodedMs * 1_000_000));
@@ -174,14 +185,15 @@ function formatDatetimeTickValue(
   if (precision === 'date') {
     return parts.date;
   }
-  if (precision === 'minute') {
-    return `${parts.hour}:${parts.minute}`;
-  }
-  if (precision === 'second') {
-    return `${parts.hour}:${parts.minute}:${parts.second}`;
-  }
   const fractional = parts.fractionalSecond.replace(/0+$/, '');
-  return `${parts.hour}:${parts.minute}:${parts.second}${fractional === '' ? '' : `.${fractional}`}`;
+  const time =
+    precision === 'minute'
+      ? `${parts.hour}:${parts.minute}`
+      : precision === 'second'
+        ? `${parts.hour}:${parts.minute}:${parts.second}`
+        : `${parts.hour}:${parts.minute}:${parts.second}${fractional === '' ? '' : `.${fractional}`}`;
+  // Multi-day spans keep the month and day once they need a time of day.
+  return withDate ? `${parts.date.slice(5)} ${time}` : time;
 }
 
 function getUtcDateTimeParts(epochNs: bigint): {
@@ -213,4 +225,71 @@ function formatDatetimeNsEpochValue(epochNs: bigint): string {
   );
   const iso = date.toISOString().slice(0, 19);
   return fractionalSecond === '' ? `${iso}Z` : `${iso}.${fractionalSecond}Z`;
+}
+
+const compactCountFormat = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+const standardCountFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+const smallCountFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+function formatCompactCount(value: number): string {
+  const magnitude = Math.abs(value);
+  const formatter = magnitude >= 1_000
+    ? compactCountFormat
+    : magnitude < 10 ? smallCountFormat : standardCountFormat;
+  return formatter.format(value);
+}
+
+/**
+ * Evenly spaced ticks for a count axis, labelled compactly (`1.2K`). When
+ * zooming makes neighbours round to the same label, the whole axis switches
+ * to one shared precision so labels stay distinct.
+ */
+export function createHistogramCountTicks(
+  range: HistogramRange,
+  count = 5,
+): readonly HistogramAxisTick[] {
+  const safeCount = Math.max(2, Math.floor(count));
+  const span = range.max - range.min;
+  const values = Number.isFinite(span) && span > 0
+    ? Array.from({ length: safeCount }, (_, index) => range.min + span * (index / (safeCount - 1)))
+    : [range.min];
+  const ticks = values.map((value) => ({ label: formatCompactCount(value), value }));
+  if (new Set(ticks.map(({ label }) => label)).size === ticks.length) return ticks;
+
+  const formatter = new Intl.NumberFormat('en-US', {
+    maximumFractionDigits: Math.min(
+      20,
+      Math.max(1, 1 - Math.floor(Math.log10(span / (safeCount - 1)))),
+    ),
+    useGrouping: Math.max(Math.abs(range.min), Math.abs(range.max)) < 1_000_000,
+  });
+  const precise = values.map((value) => ({ label: formatter.format(value), value }));
+  // Long grouped labels would not fit the left margin.
+  return precise.some(({ label }) => label.length > 8)
+    ? precise.map((tick) => ({ ...tick, label: tick.label.replaceAll(',', '') }))
+    : precise;
+}
+
+/** Parameter label with its unit, unless the label already ends with it. */
+export function formatHistogramAxisTitle(
+  parameter: HistogramParameterSpec | undefined,
+  fallback: string,
+): string {
+  if (parameter === undefined) return fallback;
+  const { label, unit } = parameter;
+  if (unit === undefined || unit === '') return label;
+  const normalizedLabel = label.trim().toLowerCase();
+  const normalizedUnit = unit.trim().toLowerCase();
+  if (normalizedLabel.endsWith(`(${normalizedUnit})`) || normalizedLabel.endsWith(` ${normalizedUnit}`)) {
+    return label;
+  }
+  return `${label} (${unit})`;
+}
+
+/** Count axis title for a histogram subplot, such as `# Temperature (°C)`. */
+export function formatHistogramCountAxisTitle(
+  parameter: HistogramParameterSpec | undefined,
+  fallback: string,
+): string {
+  return `# ${formatHistogramAxisTitle(parameter, fallback)}`;
 }

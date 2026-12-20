@@ -1,13 +1,22 @@
 import { LayoutGrid } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/button.tsx';
+import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
 import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
 import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
+import {
+  DEMO_RENDERERS,
+  useDemoRenderer,
+  type DemoRenderer,
+  type ResolvedDemoRenderer,
+} from '../state/demoRenderer.ts';
+import { useWebgpuSupport } from '../state/webgpuSupport.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 
 interface DemoTopBarProps {
   overviewTo: string;
-  renderer: 'webgl2' | 'webgpu';
+  /** Renderer the mounted plot uses, or null while it starts. */
+  renderer: ResolvedDemoRenderer | null;
   title: string;
   variant?: string;
 }
@@ -31,13 +40,15 @@ export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarP
     <header className="app-topbar sticky top-0 z-30 flex h-13 min-w-0 items-center justify-between gap-3 border-b border-border bg-card px-[clamp(0.6rem,1.2vw,1rem)]">
       <div className="flex min-w-0 items-center gap-2">
         <BrandLink compact to={overviewTo} />
-        <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[520px]:hidden">
+        <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[700px]:hidden">
           /
         </span>
-        <h1 className="app-topbar-title m-0 min-w-0 truncate text-[0.9375rem] font-semibold tracking-tight text-foreground">
-          {title}
+        <h1 className="app-topbar-title m-0 min-w-0 truncate max-[380px]:sr-only max-[520px]:text-[0.8125rem] text-[0.9375rem] font-semibold tracking-tight text-foreground">
+          <span className="max-[520px]:hidden">{title}</span>
+          {/* Narrow bars drop the "m-" prefix so the chart name fits next to the switch. */}
+          <span className="hidden max-[520px]:inline">{title.replace(/^m-/, '')}</span>
         </h1>
-        <RendererBadge renderer={renderer} />
+        <RendererSwitch resolved={renderer} />
         {variant === undefined ? null : (
           <>
             <span aria-hidden="true" className="mx-1 h-5 w-px bg-border max-[860px]:hidden" />
@@ -48,13 +59,14 @@ export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarP
         )}
       </div>
       <nav aria-label="Plot navigation" className="flex shrink-0 items-center gap-1">
-        <Button asChild size="sm" variant="ghost">
+        {/* Below 520 px the brand logo links to the overview, freeing room for the chart title. */}
+        <Button asChild className="max-[520px]:hidden" size="sm" variant="ghost">
           <Link to={overviewTo}>
             <LayoutGrid aria-hidden="true" />
             <span className="max-[860px]:sr-only">Overview</span>
           </Link>
         </Button>
-        <Button asChild size="icon" variant="ghost">
+        <Button asChild className="max-[520px]:hidden" size="icon" variant="ghost">
           <a
             aria-label="m-charts on GitHub"
             href={REPOSITORY_URL}
@@ -68,6 +80,56 @@ export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarP
         <ThemeModeSwitch />
       </nav>
     </header>
+  );
+}
+
+const RENDERER_LABEL: Readonly<Record<DemoRenderer, string>> = {
+  auto: 'Auto',
+  webgl2: 'WebGL2',
+  webgpu: 'WebGPU',
+};
+
+/** Picks the renderer through the `renderer` URL parameter. The plot keeps its data. */
+export function RendererSwitch({ resolved }: { resolved: ResolvedDemoRenderer | null }) {
+  const [renderer, setRenderer] = useDemoRenderer();
+  const webgpuSupport = useWebgpuSupport();
+  const autoDetail = resolved === null ? 'starting' : `using ${RENDERER_LABEL[resolved]}`;
+  return (
+    <SegmentedControl
+      aria-label="Renderer"
+      className="shrink-0 gap-0.5 p-0.5"
+      data-resolved-renderer={resolved ?? undefined}
+      data-testid="renderer-switch"
+      onValueChange={(value) => {
+        if (DEMO_RENDERERS.includes(value as DemoRenderer)) setRenderer(value as DemoRenderer);
+      }}
+      value={renderer}
+    >
+      {DEMO_RENDERERS.map((value) => {
+        const unavailable = value === 'webgpu' && webgpuSupport === 'unavailable';
+        return (
+          <SegmentedControlItem
+            aria-label={value === 'auto' ? `Auto, ${autoDetail}` : RENDERER_LABEL[value]}
+            // Narrow screens drop the check mark; the raised border still marks the choice.
+            className="flex-row gap-1.5 px-2 py-1 pr-5 font-medium whitespace-nowrap max-[520px]:px-2 max-[520px]:[&>span[data-state]]:hidden max-[380px]:px-1.5 max-[380px]:text-[0.6875rem]"
+            disabled={unavailable && renderer !== 'webgpu'}
+            key={value}
+            title={unavailable ? 'WebGPU is not available in this browser' : value === 'auto' ? `Auto: ${autoDetail}` : undefined}
+            value={value}
+          >
+            {value === 'auto' && renderer === 'auto' && resolved !== null ? (
+              <span
+                aria-hidden="true"
+                className={cn('size-1.5 rounded-full', resolved === 'webgpu' ? 'bg-brand' : 'bg-sky-500')}
+                data-testid="renderer-switch-resolved"
+                data-renderer={resolved}
+              />
+            ) : null}
+            {RENDERER_LABEL[value]}
+          </SegmentedControlItem>
+        );
+      })}
+    </SegmentedControl>
   );
 }
 
@@ -110,7 +172,7 @@ export function BrandLink({ compact = false, to }: { compact?: boolean; to: stri
       to={to}
     >
       <BrandMark />
-      <span className={cn(compact && 'max-[520px]:hidden')}>m-charts</span>
+      <span className={cn(compact && 'max-[700px]:hidden')}>m-charts</span>
     </Link>
   );
 }

@@ -208,7 +208,7 @@ async function benchmarkScatterFastRoute(
 
   try {
     await page.goto(
-      `${baseUrl}/m-scatter?__benchmark=1&__e2eScatterFastRouteStateHook=1&__e2eScatterFastSelectionHook=1&__e2eScatterFastHoverHook=1&__e2eScatterFastMeasurementHook=1&mode=pan&axis=xy`,
+      `${baseUrl}/m-scatter?renderer=webgl2&__benchmark=1&__e2eScatterFastRouteStateHook=1&__e2eScatterFastSelectionHook=1&__e2eScatterFastHoverHook=1&__e2eScatterFastMeasurementHook=1&mode=pan&axis=xy`,
       {
         timeout: ROUTE_READY_TIMEOUT_MS,
         waitUntil: 'domcontentloaded',

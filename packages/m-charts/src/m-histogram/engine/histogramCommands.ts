@@ -6,9 +6,11 @@ import type {
   HistogramBinSizeState,
   HistogramDragPanResult,
   HistogramHoverEvent,
+  HistogramLayout,
   HistogramMeasurementEvent,
   HistogramPixelBounds,
   HistogramPlotRect,
+  HistogramPlotSpec,
   HistogramPoint,
   HistogramRectangleZoomAxisModeStrategy,
   HistogramRectangleZoomResult,
@@ -37,11 +39,15 @@ export interface HistogramPlotCommands {
   getCanvas(): HTMLCanvasElement;
   getHostElement(): HTMLElement;
   getOverlayElement(): HTMLDivElement;
+  /** Current CSS-pixel layout of the host and its subplot rects. */
+  getLayout(): HistogramLayout;
   getOverlays(): readonly HistogramOverlayDescriptor[];
   getPlotRectAtPoint(pointerCssX: number, pointerCssY: number): HistogramPlotRect | null;
   getRenderSnapshot(): HistogramRenderSnapshot;
   /** Full-data fit bounds at the current bin sizes, without changing the viewport. */
   getDataViewport(): HistogramViewport;
+  /** The plot spec currently in use, including any `update({ spec })`. */
+  getSpec(): HistogramPlotSpec;
   getStateSnapshot(): HistogramStateSnapshot;
   emitBrushEvent(event: HistogramBrushEvent): void;
   hoverAtPoint(request: {

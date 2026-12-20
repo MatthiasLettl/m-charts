@@ -76,7 +76,7 @@ chunked Vercel Function response used by scatter into histogram batches and
 never materializes the complete HTTP body. See the
 [server-function streaming guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/server-function-streaming.md).
 
-The `/m-histogram-webgpu?webgpuData=stream-local` demo progressively delivers
+The `/m-histogram?renderer=webgpu&webgpuData=stream-local` demo progressively delivers
 the generated raw typed columns while all histogram interactions remain live.
 
 `auto` is the default and selects Rust/WASM for typed continuous and unsigned
@@ -98,8 +98,8 @@ bar sampling or histogram LOD.
 Pre-aggregated `mode: 'bar'` input bypasses raw aggregation and uses the same
 rendering and interaction contract.
 
-The `/m-histogram-webgpu` demo reuses the browser-generated, IndexedDB-backed
-WebGPU scatter dataset and its 250,000-row pages. Its process-phase,
+The `/m-histogram?renderer=webgpu&points=1000000` demo reuses the
+browser-generated, IndexedDB-backed WebGPU scatter dataset and its 250,000-row pages. Its process-phase,
 acceptance, signal-value, and per-record palette columns become three stacked
 histogram subplots. It supports 1M, 10M, and 25M records, the same fixed
 1,000-record secondary table in multiple-table mode, raw and pre-aggregated
@@ -248,13 +248,13 @@ optional feature.
 
 ## Demo and validation
 
-- `/m-histogram-webgpu`, `?points=10000000`, and `?points=25000000` load the
+- `/m-histogram?renderer=webgpu&points=1000000`, `points=10000000`, and `points=25000000` load the
   shared browser-generated paged dataset.
 - `?tables=multi` adds the fixed secondary table.
 - `?histMode=bar` exercises pre-aggregated stacked bars.
 - `?aggregationBackend=auto|rust-wasm|typescript` recreates the plot with the
   requested backend while preserving URL-owned state.
-- `/m-histogram-webgpu-fixture` is the small direct-package fixture.
+- `/m-histogram-fixture?renderer=webgpu` is the small direct-package fixture.
 
 Run the publication checks:
 

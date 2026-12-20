@@ -88,14 +88,17 @@ function createNumericTicks(
   const safeCount = Math.max(2, Math.floor(count));
   const span = Math.max(1e-9, range.max - range.min);
 
-  return Array.from({ length: safeCount }, (_, index) => {
-    const value = range.min + (span * index) / (safeCount - 1);
-
-    return {
-      label: formatNumericValue(value, axis?.unit),
-      value,
-    };
-  });
+  const values = Array.from({ length: safeCount }, (_, index) => range.min + (span * index) / (safeCount - 1));
+  // Positions stay encoded; labels show the decoded value. Add digits until no
+  // two ticks share a label, e.g. on a narrow zoom.
+  const decoded = values.map((value) => value * (axis?.encodedScale ?? 1) + (axis?.encodedOffset ?? 0));
+  let labels = decoded.map((value) => formatNumericValue(value, axis?.unit));
+  for (let extraDigits = 1; extraDigits <= 8 && new Set(labels).size < labels.length; extraDigits += 1) {
+    const candidate = decoded.map((value) => formatNumericValue(value, axis?.unit, extraDigits));
+    // A near-constant range never separates; keep the short labels then.
+    if (new Set(candidate).size === candidate.length) labels = candidate;
+  }
+  return values.map((value, index) => ({ label: labels[index]!, value }));
 }
 
 function createCategoricalTicks(
@@ -130,26 +133,31 @@ function createDatetimeNsTicks(
 ): FastScatterAxisTick[] {
   const safeCount = Math.max(2, Math.floor(count));
   const span = Math.max(1e-9, range.max - range.min);
-  const precision = selectDatetimeTickPrecision(span * (axis.encodedScaleMs ?? 1));
-
-  return Array.from({ length: safeCount }, (_, index) => {
-    const value = range.min + (span * index) / (safeCount - 1);
-
-    return {
-      label: formatDatetimeNsTickValue(axis, value, precision),
-      value,
-    };
-  });
+  const spanMs = span * (axis.encodedScaleMs ?? 1);
+  const ticks = Array.from({ length: safeCount }, (_, index) => ({
+    label: '',
+    value: range.min + (span * index) / (safeCount - 1),
+  }));
+  // Start at the precision the span suggests and add detail until no two
+  // ticks share a label, e.g. "2024-06-02" becomes "06-02 07:12".
+  const withDate = spanMs >= ONE_DAY_MS;
+  const precisions = DATETIME_TICK_PRECISIONS.slice(
+    DATETIME_TICK_PRECISIONS.indexOf(selectDatetimeTickPrecision(spanMs)),
+  );
+  for (const precision of precisions) {
+    const labels = ticks.map((tick) => formatDatetimeNsTickValue(axis, tick.value, precision, withDate));
+    ticks.forEach((tick, index) => {
+      tick.label = labels[index]!;
+    });
+    if (new Set(labels).size === labels.length) break;
+  }
+  return ticks;
 }
 
-function formatNumericValue(value: number, unit: string | undefined): string {
+function formatNumericValue(value: number, unit: string | undefined, extraDigits = 0): string {
   const magnitude = Math.abs(value);
-  const formatted =
-    magnitude >= 1000
-      ? value.toFixed(0)
-      : magnitude >= 10
-        ? value.toFixed(1)
-        : value.toFixed(2);
+  const digits = (magnitude >= 1000 ? 0 : magnitude >= 10 ? 1 : 2) + extraDigits;
+  const formatted = value.toFixed(Math.min(20, digits));
 
   return unit === undefined || unit === '' ? formatted : `${formatted} ${unit}`;
 }
@@ -165,6 +173,13 @@ function formatDatetimeNsValue(
 }
 
 type DatetimeTickPrecision = 'date' | 'minute' | 'second' | 'fractional';
+
+const DATETIME_TICK_PRECISIONS: readonly DatetimeTickPrecision[] = [
+  'date',
+  'minute',
+  'second',
+  'fractional',
+];
 
 const ONE_SECOND_MS = 1000;
 const ONE_HOUR_MS = 3_600_000;
@@ -190,6 +205,7 @@ function formatDatetimeNsTickValue(
   axis: FastScatterDatetimeNsAxis,
   encodedMs: number,
   precision: DatetimeTickPrecision,
+  withDate = false,
 ): string {
   const epochNs = axis.datetimeOriginNsBigInt + BigInt(
     Math.round(encodedMs * (axis.encodedScaleMs ?? 1) * 1_000_000),
@@ -200,17 +216,16 @@ function formatDatetimeNsTickValue(
     return parts.date;
   }
 
-  if (precision === 'minute') {
-    return `${parts.hour}:${parts.minute}`;
-  }
-
-  if (precision === 'second') {
-    return `${parts.hour}:${parts.minute}:${parts.second}`;
-  }
-
   const fractional = parts.fractionalSecond.replace(/0+$/, '');
+  const time =
+    precision === 'minute'
+      ? `${parts.hour}:${parts.minute}`
+      : precision === 'second'
+        ? `${parts.hour}:${parts.minute}:${parts.second}`
+        : `${parts.hour}:${parts.minute}:${parts.second}${fractional === '' ? '' : `.${fractional}`}`;
 
-  return `${parts.hour}:${parts.minute}:${parts.second}${fractional === '' ? '' : `.${fractional}`}`;
+  // Multi-day spans keep the month and day once they need a time of day.
+  return withDate ? `${parts.date.slice(5)} ${time}` : time;
 }
 
 function getSharedUtcDateLabel(

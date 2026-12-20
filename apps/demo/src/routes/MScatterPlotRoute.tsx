@@ -1,4 +1,3 @@
-import { createScatterStreamingPlot, createScatterPlot as mountScatterPlot, type ScatterStreamingPlotInstance } from '@matthiaslettl/m-charts/plots';
 import { fetchDemoSample } from '../data/fetchDemoSample.ts';
 import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
@@ -13,6 +12,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MutableRefObject,
   type RefObject,
   type SetStateAction,
 } from 'react';
@@ -96,17 +96,21 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import type { AggregationBackend } from '@matthiaslettl/m-charts/plots';
 import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
 import { assertWebglDatasetFits } from '../data/webglDatasetLimit.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, usesPagedDataset } from '../state/demoRouteMeta.ts';
+import { useDemoRenderer, type DemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import {
   adaptMixedTablesForFastScatter,
   adaptScatterDatasetForFastScatter,
-} from '@matthiaslettl/m-charts/m-scatter';
-import { diagnoseWebgpuSupport } from '@matthiaslettl/m-charts/plot-engine-webgpu';
-import {
+  createDefaultScatterAxes,
+  createDefaultScatterBindings,
+  createFastScatterClientDataView,
+  createScatterPlot,
+  createScatterStreamingPlot,
+  diagnoseWebgpuSupport,
+  evaluateFastScatterClientView,
   axisToPixel,
   calculateFastScatterDomain,
   computeFastScatterOutOfRangeMarkers,
@@ -168,20 +172,13 @@ import {
   type FastScatterViewportChangeReason,
   type FastScatterViewportChangePhase,
   type FastScatterVisualizationMode,
-} from '@matthiaslettl/m-charts/m-scatter';
-import {
-  createDefaultScatterBindings,
-  createScatterPlot,
+  type AggregationBackend,
+  type FastScatterPlotOptions as ScatterPlotOptions,
   type ScatterOverlayDescriptor,
   type ScatterPlotInstance,
-  type ScatterPlotOptions,
   type ScatterRenderState,
-} from '@matthiaslettl/m-charts/m-scatter';
-import {
-  createFastScatterClientDataView,
-  evaluateFastScatterClientView,
-  createScatterWebgpuPlot,
-  type ClientDataView,
+  type ScatterStreamingPlotInstance,
+  type ClientDataViewInstance as ClientDataView,
   type ClientDataViewState,
   type FastScatterClientViewBinding,
   type FastScatterWebgpuDiagnostics,
@@ -190,8 +187,7 @@ import {
   type FastScatterWebgpuStreamSource,
   type ScatterWebgpuPlotInstance,
   type ScatterWebgpuPlotOptions,
-} from '@matthiaslettl/m-charts/m-scatter-webgpu';
-import { FastScatterOverlay } from '@matthiaslettl/m-charts/m-scatter/react';
+} from '@matthiaslettl/m-charts';
 import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
 
 declare global {
@@ -227,6 +223,7 @@ declare global {
       getFocusedPlotId: () => string | null;
       getFastViewport: () => FastScatterViewport | null;
       getWebgpuDiagnostics: () => FastScatterWebgpuDiagnostics | null;
+      getRendererDiagnostics: () => ReturnType<ScatterPlotInstance['getDiagnostics']> | null;
       getHeatmapBinSizePx: () => number;
       getOpacityScale: () => number;
       getPendingViewportCommit: () => {
@@ -566,14 +563,21 @@ interface RendererMetricsState {
   } | null;
 }
 
-export interface MScatterPlotRouteProps {
-  rendererBackend?: 'webgl2' | 'webgpu';
-}
-
-export function MScatterPlotRoute({
-  rendererBackend = 'webgl2',
-}: MScatterPlotRouteProps = {}) {
+export function MScatterPlotRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
+  const [requestedRenderer] = useDemoRenderer();
+  const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
+  // Auto can fall back to WebGL2 at runtime. Remember where it landed so
+  // capacity checks follow the renderer that actually draws.
+  const [autoResolvedRenderer, setAutoResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
+  const handleRendererResolved = useCallback((renderer: ResolvedDemoRenderer | null) => {
+    setResolvedRenderer(renderer);
+    if (renderer !== null && requestedRenderer === 'auto') setAutoResolvedRenderer(renderer);
+  }, [requestedRenderer]);
+  // Before the plot resolves, size checks and labels assume the likely backend.
+  const expectedRenderer: ResolvedDemoRenderer = requestedRenderer === 'webgl2' ||
+    (requestedRenderer === 'auto' && !('gpu' in navigator)) ? 'webgl2' : 'webgpu';
+  const rendererBackend = resolvedRenderer ?? expectedRenderer;
   const { themeMode } = useThemeMode();
   const webgpuStreamKind = useMemo(
     () => parseWebgpuStreamKind(searchParams),
@@ -614,11 +618,48 @@ export function MScatterPlotRoute({
     () => resolveScatterFastSchemaUrl(searchParams),
     [searchParams],
   );
-  const pagedDataset = usesPagedDataset(rendererBackend, searchParams);
+  const pagedDataset = usesPagedDataset(searchParams);
   const webgpuPointCount = useMemo(
     () => pagedDataset ? parseWebgpuPointCount(searchParams) : null,
     [pagedDataset, searchParams],
   );
+  // Generated datasets have renderer-specific size limits. They are checked
+  // apart from loading, so a renderer switch keeps the loaded dataset and its
+  // client view, and a failed check reruns for the next renderer.
+  const capacityRenderer: ResolvedDemoRenderer | null =
+    webgpuPointCount === null || (webgpuStreamKind !== null && webgpuStreamKind !== 'local')
+      ? null
+      : requestedRenderer === 'auto'
+        ? autoResolvedRenderer ?? expectedRenderer
+        : requestedRenderer;
+  const capacityKey = capacityRenderer === null ? null : `${capacityRenderer}:${webgpuPointCount}`;
+  const [capacityCheck, setCapacityCheck] = useState<{ error: string | null; key: string } | null>(null);
+  // Lives here, not in the chart shell, which unmounts during a capacity check.
+  const pointMarkerSourceIndicesRef = useRef<readonly number[]>([]);
+  // Loading starts once any renderer accepted this size, and is not repeated on switches.
+  const [capacityClearedPointCount, setCapacityClearedPointCount] = useState<number | null>(null);
+  useEffect(() => {
+    if (capacityRenderer === null || webgpuPointCount === null) return;
+    let active = true;
+    const key = `${capacityRenderer}:${webgpuPointCount}`;
+    void (async () => {
+      let error: string | null = null;
+      try {
+        if (capacityRenderer === 'webgpu') await assertWebgpuPointCapacity(webgpuPointCount);
+        else assertWebglDatasetFits(webgpuPointCount);
+      } catch (caught) {
+        error = caught instanceof Error ? caught.message : 'Unknown dataset capacity error.';
+      }
+      if (!active) return;
+      setCapacityCheck({ error, key });
+      if (error === null) setCapacityClearedPointCount(webgpuPointCount);
+    })();
+    return () => {
+      active = false;
+    };
+  }, [capacityRenderer, webgpuPointCount]);
+  const capacityError = capacityKey !== null && capacityCheck?.key === capacityKey ? capacityCheck.error : null;
+  const datasetCapacityReady = capacityRenderer === null || capacityClearedPointCount === webgpuPointCount;
   const useHttpWebgpuDataset =
     webgpuStreamKind === null &&
     searchParams.get(WEBGPU_DATA_SOURCE_PARAM) === 'http';
@@ -639,10 +680,6 @@ export function MScatterPlotRoute({
 
     async function loadDataset() {
       try {
-        if (webgpuPointCount !== null && (webgpuStreamKind === null || webgpuStreamKind === 'local')) {
-          if (rendererBackend === 'webgpu') await assertWebgpuPointCapacity(webgpuPointCount);
-          else assertWebglDatasetFits(webgpuPointCount);
-        }
         const loadResult =
           webgpuPointCount !== null && webgpuStreamKind !== null
               ? await loadWebgpuStreamingDataset(
@@ -705,6 +742,7 @@ export function MScatterPlotRoute({
       }
     }
 
+    if (!datasetCapacityReady) return;
     void loadDataset();
 
     return () => {
@@ -712,8 +750,8 @@ export function MScatterPlotRoute({
       abortController.abort();
     };
   }, [
+    datasetCapacityReady,
     mixedTableFixtureUrl,
-    rendererBackend,
     scatterFastSchemaDataUrl,
     scatterFastSchemaUrl,
     datasetRefreshVersion,
@@ -845,9 +883,15 @@ export function MScatterPlotRoute({
   }, [webgpuStreamKind]);
 
   const handleWebgpuStreamProgress = useCallback((
-    progress: FastScatterWebgpuLiveStreamProgress,
+    progress: FastScatterWebgpuLiveStreamProgress | null,
     columns?: FastScatterPointColumns,
   ) => {
+    if (progress === null) {
+      streamedColumnsRef.current = null;
+      setStreamedDisplayColumns(null);
+      setStreamProgress(null);
+      return;
+    }
     if (columns !== undefined && progress.complete) {
       streamedColumnsRef.current = columns;
       setStreamedDisplayColumns(
@@ -2230,14 +2274,6 @@ export function MScatterPlotRoute({
         return;
       }
 
-      if (rendererBackend === 'webgpu') {
-        const nextParams = new URLSearchParams(searchParamsRef.current);
-        nextParams.set(FAST_SCATTER_X_MODE_PARAM, nextMode);
-        clearFastScatterViewportSearchParams(nextParams);
-        navigateWithFullPageRefresh(nextParams);
-        return;
-      }
-
       const axisDataset = createFastScatterRouteDatasetForXAxis(
         datasetState.adaptedDataset,
         xAxisKey,
@@ -2296,7 +2332,6 @@ export function MScatterPlotRoute({
       datasetState,
       plottedDataset,
       renderedFastViewport,
-      rendererBackend,
       setSearchParams,
       webgpuStreamKind,
       xAxisKey,
@@ -2306,16 +2341,6 @@ export function MScatterPlotRoute({
   const updateXAxisKey = useCallback(
     (key: string) => {
       if (datasetState.status !== 'loaded' || webgpuStreamKind !== null) {
-        return;
-      }
-
-      if (rendererBackend === 'webgpu') {
-        if (key === xAxisKey) return;
-        const nextParams = new URLSearchParams(searchParamsRef.current);
-        nextParams.set(FAST_SCATTER_X_AXIS_PARAM, key);
-        nextParams.set(FAST_SCATTER_X_MODE_PARAM, DEFAULT_FAST_SCATTER_X_MODE);
-        clearFastScatterViewportSearchParams(nextParams);
-        navigateWithFullPageRefresh(nextParams);
         return;
       }
 
@@ -2345,7 +2370,7 @@ export function MScatterPlotRoute({
         viewport: nextViewport,
       });
     },
-    [datasetState, rendererBackend, setSearchParams, webgpuStreamKind, xAxisKey],
+    [datasetState, setSearchParams, webgpuStreamKind],
   );
 
   useEffect(() => {
@@ -2443,9 +2468,10 @@ export function MScatterPlotRoute({
         fastScatterPlotRef.current?.commands.getStateSnapshot().viewport ??
         renderedFastViewport,
       getWebgpuDiagnostics: () => {
-        const plot = fastScatterPlotRef.current as ScatterWebgpuPlotInstance | null;
+        const plot = fastScatterPlotRef.current as Partial<ScatterWebgpuPlotInstance> | null;
         return plot?.getWebgpuDiagnostics?.() ?? null;
       },
+      getRendererDiagnostics: () => fastScatterPlotRef.current?.getDiagnostics() ?? null,
       getHeatmapBinSizePx: () => heatmapBinSizePx,
       getOpacityScale: () => opacityScale,
       getPendingViewportCommit: () => {
@@ -2560,7 +2586,7 @@ export function MScatterPlotRoute({
     <main className="prototype-shell scatter-fast-prototype-shell">
       <DemoTopBar
         overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
-        renderer={rendererBackend}
+        renderer={resolvedRenderer}
         title="m-scatter"
         variant={describeRouteVariant({
           streamKind: webgpuStreamKind,
@@ -2582,10 +2608,10 @@ export function MScatterPlotRoute({
               <ClientSelectionMenu menu={selectionMenu}
                 onDismiss={() => setSelectionMenu(null)} onKeep={keepSelectionWithClientFilter} />
             )}
-            {datasetState.status === 'error' ? (
+            {capacityError !== null || datasetState.status === 'error' ? (
               <div className="workspace-placeholder" role="alert">
                 <h2>Scatter dataset unavailable</h2>
-                <p>{datasetState.message}</p>
+                <p>{capacityError ?? (datasetState.status === 'error' ? datasetState.message : '')}</p>
               </div>
             ) : (datasetState.status === 'missing' || datasetState.status === 'generating') ? (
               <WebgpuDatasetSetup
@@ -2597,9 +2623,18 @@ export function MScatterPlotRoute({
                 onSelectPointCount={selectWebgpuPointCount}
                 pointCount={webgpuPointCount ?? DEFAULT_WEBGPU_POINT_COUNT}
               />
+            ) : requestedRenderer !== 'auto' && capacityKey !== null && capacityCheck?.key !== capacityKey ? (
+              // An explicit switch waits for that renderer's size check. Auto skips
+              // this, since its key changes once the renderer resolves.
+              <div className="workspace-placeholder" role="status">
+                <p>Checking dataset size…</p>
+              </div>
             ) : (
               <PlaceholderChartShell
+                pointMarkerSourceIndicesRef={pointMarkerSourceIndicesRef}
                 rendererBackend={rendererBackend}
+                requestedRenderer={requestedRenderer}
+                onRendererResolved={handleRendererResolved}
                 getChartData={() => ({
                   datasetState,
                   plottedDataset,
@@ -4412,12 +4447,13 @@ async function loadWebgpuStreamingDataset(
   secondaryFixtureUrl: string | null,
 ): Promise<Omit<LoadedDatasetState, 'status'>> {
   const fetchStartedAt = performance.now();
-  const prepared = await prepareScatterWebgpuDemoStream({
+  const prepare = () => prepareScatterWebgpuDemoStream({
     kind,
     pointCount: requestedPointCount,
     ...(secondaryFixtureUrl === null ? {} : { secondaryFixtureUrl }),
     signal,
   });
+  const prepared = await prepare();
   const unknownDomain = isDemoTestControlEnabled(new URLSearchParams(window.location.search), '__e2eStreamUnknownDomain');
   const batchColumns = (input: FastScatterPointColumns): FastScatterPointColumns => {
     if (!unknownDomain) return input;
@@ -4439,13 +4475,20 @@ async function loadWebgpuStreamingDataset(
       ]),
     ) } as FastScatterPointColumns;
   };
-  const source: FastScatterWebgpuStreamSource = unknownDomain ? {
+  // A renderer switch creates a new plot that streams again from the first
+  // batch. The prepared stream is single-use, so later plots prepare a new one.
+  let initialClaimed = false;
+  const source: FastScatterWebgpuStreamSource = {
     ...prepared.source,
-    domain: undefined,
+    ...(unknownDomain ? { domain: undefined } : {}),
     batches: { async *[Symbol.asyncIterator]() {
-      for await (const batch of prepared.source.batches) yield { ...batch, columns: batchColumns(batch.columns) };
+      const batches = initialClaimed ? (await prepare()).source.batches : prepared.source.batches;
+      initialClaimed = true;
+      for await (const batch of batches) {
+        yield unknownDomain ? { ...batch, columns: batchColumns(batch.columns) } : batch;
+      }
     } },
-  } : prepared.source;
+  };
   const columns = batchColumns(prepared.firstBatch.columns) as FastScatterDisplayColumns;
   const packedStyleBytes = prepared.firstBatch.packedStyles?.byteLength ?? 0;
   const byteLength = columns.x.byteLength + Object.values(columns.y).reduce(
@@ -5421,12 +5464,6 @@ function clearFastScatterViewportSearchParams(params: URLSearchParams): void {
   for (const key of [...params.keys()]) {
     if (key.startsWith('sf.')) params.delete(key);
   }
-}
-
-function navigateWithFullPageRefresh(params: URLSearchParams): void {
-  const next = new URL(window.location.href);
-  next.search = params.toString();
-  window.location.assign(next.href);
 }
 
 function getPrototypeViewportYRange(
@@ -6996,7 +7033,49 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
   }
 }
 
-function toWebgpuPlotOptions(
+const SCATTER_STARTUP_OPTION_KEYS = [
+  'axisMode',
+  'focusedPlotId',
+  'heatmapBinSizePx',
+  'heatmapPalette',
+  'mode',
+  'opacityScale',
+  'pointSizeScale',
+  'renderingMode',
+  'selectedSourceIndices',
+  'theme',
+  'visualizationMode',
+] as const satisfies readonly (keyof ScatterPlotOptions)[];
+const SCATTER_STARTUP_DATA_OPTION_KEYS = [
+  'columns',
+  'hoverIndex',
+  'spec',
+] as const satisfies readonly (keyof ScatterPlotOptions)[];
+
+/** The options that changed between plot creation and attachment. A streaming
+ * plot keeps its own data, and an unchanged viewport is not re-sent so the
+ * stream can still grow it. */
+function getChangedScatterStartupOptions(
+  initial: ScatterPlotOptions,
+  latest: ScatterPlotOptions,
+  streaming: boolean,
+): Partial<ScatterPlotOptions> {
+  const changed: Partial<Record<keyof ScatterPlotOptions, unknown>> = {};
+  const keys = streaming
+    ? SCATTER_STARTUP_OPTION_KEYS
+    : [...SCATTER_STARTUP_OPTION_KEYS, ...SCATTER_STARTUP_DATA_OPTION_KEYS];
+  for (const key of keys) {
+    if (!Object.is(initial[key], latest[key])) changed[key] = latest[key];
+  }
+  if (!areFastScatterViewportsEqual(initial.viewport, latest.viewport)) {
+    changed.viewport = latest.viewport;
+  }
+  return changed as Partial<ScatterPlotOptions>;
+}
+
+/** One option set for both renderers. Rows without style columns get the
+ * indexed demo palette on WebGPU and WebGL2 alike. */
+function toRendererPlotOptions(
   options: ScatterPlotOptions,
   packedStyles?: FastScatterWebgpuPackedStyles,
   aggregationBackend: AggregationBackend = 'auto',
@@ -7011,8 +7090,6 @@ function toWebgpuPlotOptions(
   return {
     ...options,
     aggregationBackend,
-    canvasClassName: 'scatter-fast-engine-canvas scatter-fast-webgpu-canvas',
-    hostClassName: 'scatter-fast-engine-host scatter-fast-webgpu-host',
     indexedStyle,
     packedStyles,
     requestTimestampQuery: true,
@@ -7022,6 +7099,8 @@ function toWebgpuPlotOptions(
 
 function PlaceholderChartShell({
   rendererBackend,
+  requestedRenderer,
+  onRendererResolved,
   getChartData,
   effectiveMode,
   fastViewport,
@@ -7067,8 +7146,14 @@ function PlaceholderChartShell({
   webgpuStreamingColumnsRef,
   webgpuStreamingLoadedCount,
   onWebgpuStreamProgress,
+  pointMarkerSourceIndicesRef,
 }: {
-  rendererBackend: 'webgl2' | 'webgpu';
+  /** Point markers of the last plot, kept by the route so they survive a remount. */
+  pointMarkerSourceIndicesRef: MutableRefObject<readonly number[]>;
+  /** Resolved renderer, or the expected one while the plot mounts. */
+  rendererBackend: ResolvedDemoRenderer;
+  requestedRenderer: DemoRenderer;
+  onRendererResolved: (renderer: ResolvedDemoRenderer | null) => void;
   getChartData: () => {
     datasetState: Exclude<DatasetLoadState, { status: 'error' }>;
     plottedDataset: LoadedFastScatterDataset | null;
@@ -7127,8 +7212,9 @@ function PlaceholderChartShell({
   webgpuStreamingComplete?: boolean;
   webgpuStreamingColumnsRef?: RefObject<FastScatterPointColumns | null>;
   webgpuStreamingLoadedCount?: number;
+  /** `null` resets progress before a new plot streams from the first batch. */
   onWebgpuStreamProgress: (
-    progress: FastScatterWebgpuLiveStreamProgress,
+    progress: FastScatterWebgpuLiveStreamProgress | null,
     columns?: FastScatterPointColumns,
   ) => void;
 }) {
@@ -7261,7 +7347,6 @@ function PlaceholderChartShell({
     message?: string;
     status: ScatterRenderState;
   }>({ status: 'idle' });
-  const pointMarkerSourceIndicesRef = useRef<readonly number[]>([]);
   const hasFastViewport = fastViewport !== null;
 
   const currentEngineOptions = useMemo<ScatterPlotOptions | null>(() => {
@@ -7272,7 +7357,6 @@ function PlaceholderChartShell({
     const query = new URLSearchParams(window.location.search);
     return {
       axisMode: urlState?.axis ?? 'xy',
-      canvasClassName: 'scatter-fast-webgl-canvas',
       columns: clientViewColumns ?? plottedDataset.columns,
       focusedPlotId,
       forceWebglUnavailable: isDemoTestControlEnabled(
@@ -7282,7 +7366,6 @@ function PlaceholderChartShell({
       heatmapBinSizePx,
       heatmapPalette,
       hoverIndex: plottedDataset.hoverIndex,
-      hostClassName: 'scatter-fast-webgl-host',
       mode: effectiveMode,
       onMetrics: (metrics) => {
         if (metrics.phase === 'render') {
@@ -7430,11 +7513,13 @@ function PlaceholderChartShell({
         return;
       }
       plotRef.current = plot;
+      const webgpu = plot.renderer === 'webgpu';
+      onRendererResolved(plot.renderer);
       onStreamingViewportReady(getStreamingViewport(plot));
-      plot.canvas.dataset.testid =
-        rendererBackend === 'webgpu'
-          ? 'scatter-fast-webgpu-canvas'
-          : 'scatter-fast-webgl-canvas';
+      // Engine defaults add the WebGPU classes. Keep the WebGL2 test hooks.
+      if (!webgpu) plot.canvas.classList.add('scatter-fast-webgl-canvas');
+      plot.canvas.dataset.testid = webgpu ? 'scatter-fast-webgpu-canvas' : 'scatter-fast-webgl-canvas';
+      plot.use(createDefaultScatterAxes());
       plot.use(
         createDefaultScatterBindings({
           easterEgg: { sequence: 'future' },
@@ -7450,7 +7535,20 @@ function PlaceholderChartShell({
       for (const sourceIndex of pointMarkerSourceIndicesRef.current) {
         plot.commands.togglePointMarker({ sourceIndex });
       }
-      plot.update({ onMetrics: undefined });
+      // Options can change while the plot starts (WebGPU startup, a renderer
+      // switch). The update effects skip them without a plot, so apply them now.
+      const latestOptions = latestEngineOptionsRef.current ?? initialOptions;
+      plot.update({
+        onMetrics: undefined,
+        ...getChangedScatterStartupOptions(
+          initialOptions,
+          latestOptions,
+          webgpuStreamingSource !== undefined,
+        ),
+      });
+      if (latestOptions.referenceLines !== initialOptions.referenceLines) {
+        plot.commands.setReferenceLines(latestOptions.referenceLines ?? []);
+      }
 
       const subscriptions = [
         plot.on('viewportchange', ({ phase, reason, viewport }) => {
@@ -7458,7 +7556,9 @@ function PlaceholderChartShell({
             window.cancelAnimationFrame(previewViewportClearFrameRef.current);
             previewViewportClearFrameRef.current = 0;
           }
-          if (rendererBackend !== 'webgpu' || phase === 'commit') {
+          // WebGPU frames arrive asynchronously. Its React overlays follow
+          // commits; the package axes follow the frames the renderer draws.
+          if (!webgpu || phase === 'commit') {
             setPreviewViewport(viewport);
           }
           latestEngineHandlersRef.current.onViewportChange(viewport, reason, phase);
@@ -7518,7 +7618,7 @@ function PlaceholderChartShell({
         }),
         plot.on('metrics', (metrics) => {
           if (
-            rendererBackend === 'webgpu' && metrics.phase === 'render' &&
+            webgpu && metrics.phase === 'render' &&
             parseMetricDetail(metrics.detail).cachedInteractionFrame === true
           ) {
             return;
@@ -7539,7 +7639,7 @@ function PlaceholderChartShell({
             });
             return;
           }
-          if (rendererBackend === 'webgpu' && metrics.phase === 'interaction') {
+          if (webgpu && metrics.phase === 'interaction') {
             pendingInteractionMetricsRef.current = metrics;
             return;
           }
@@ -7576,7 +7676,7 @@ function PlaceholderChartShell({
         renderSnapshot.renderState,
         renderSnapshot.renderStateMessage,
       );
-      if (rendererBackend === 'webgpu' && renderSnapshot.renderState === 'rendering') {
+      if (webgpu && renderSnapshot.renderState === 'rendering') {
         const message = 'Initializing WebGPU adapter, pipelines, and persistent buffers.';
         setEngineRenderState({ message, status: 'rendering' });
         latestEngineHandlersRef.current.onRenderStateChange('rendering', message);
@@ -7596,28 +7696,32 @@ function PlaceholderChartShell({
         if (plotRef.current === plot) {
           plotRef.current = null;
         }
+        onRendererResolved(null);
         plot.dispose();
       };
     };
 
     const createPlot = async () => {
       if (webgpuStreamingSource !== undefined) {
-        const webgpuOptions: ScatterWebgpuPlotOptions = rendererBackend === 'webgpu'
-          ? toWebgpuPlotOptions(initialOptions, undefined, webgpuAggregationBackend)
-          : { ...initialOptions, aggregationBackend: webgpuAggregationBackend };
         const {
           columns: _columns,
           dataDomain: _dataDomain,
+          indexedStyle: _indexedStyle,
+          packedStyles: _packedStyles,
           pointCapacity: _pointCapacity,
           spec: _spec,
           viewport,
           ...streamOptions
-        } = webgpuOptions;
+        } = toRendererPlotOptions(initialOptions, undefined, webgpuAggregationBackend);
         void _pointCapacity;
+        void _indexedStyle;
+        void _packedStyles;
         let streamingPlot: ScatterStreamingPlotInstance | null = null;
+        // A recreated plot (for example after a renderer switch) streams from the start.
+        onWebgpuStreamProgress(null);
         streamingPlot = await createScatterStreamingPlot(host, {
           ...streamOptions,
-          renderer: rendererBackend,
+          renderer: requestedRenderer,
           signal: creation.signal,
           dataSource: webgpuStreamingSource,
           onStreamProgress: (progress) => {
@@ -7653,26 +7757,14 @@ function PlaceholderChartShell({
         attachPlot(streamingPlot);
         return;
       }
-      attachPlot(
-        rendererBackend === 'webgpu'
-          ? createScatterWebgpuPlot(
-              host,
-              {
-                ...toWebgpuPlotOptions(
-                  initialOptions,
-                  plotCreationDataset?.packedStyles,
-                  webgpuAggregationBackend,
-                ),
-                clientView,
-              },
-            )
-          : plotCreationDataset?.packedStyles
-            ? await mountScatterPlot(host, {
-                ...initialOptions, clientView, renderer: 'webgl2', signal: creation.signal,
-                packedStyles: plotCreationDataset.packedStyles, aggregationBackend: webgpuAggregationBackend,
-              })
-            : createScatterPlot(host, { ...initialOptions, clientView, aggregationBackend: webgpuAggregationBackend }),
-      );
+      const plot = await createScatterPlot(host, {
+        ...toRendererPlotOptions(initialOptions, plotCreationDataset?.packedStyles, webgpuAggregationBackend),
+        clientView,
+        renderer: requestedRenderer,
+        signal: creation.signal,
+      });
+      if (disposed) { plot.dispose(); return; }
+      attachPlot(plot);
     };
     void createPlot().catch((error: unknown) => {
       if (disposed) return;
@@ -7694,7 +7786,9 @@ function PlaceholderChartShell({
     onStreamingViewportReady,
     plotCreationDataset,
     plotRef,
-    rendererBackend,
+    pointMarkerSourceIndicesRef,
+    onRendererResolved,
+    requestedRenderer,
     webgpuAggregationBackend,
     webgpuStreamingSource,
   ]);
@@ -7961,11 +8055,7 @@ function PlaceholderChartShell({
           <div
             ref={engineHostRef}
             aria-label={`${rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2'} scatter-fast point canvas host`}
-            className={
-              rendererBackend === 'webgpu'
-                ? 'scatter-fast-webgpu-host'
-                : 'scatter-fast-webgl-host'
-            }
+            className="scatter-fast-plot-host"
             data-axis={urlState?.axis ?? 'xy'}
             data-cursor={engineCursor}
             data-focused-plot={focusedPlotId ?? 'all'}
@@ -7993,16 +8083,6 @@ function PlaceholderChartShell({
               event.stopPropagation();
             }}
           />
-          {engineLayout === null ? null : (
-            <FastScatterOverlay
-              columns={plottedDataset.columns}
-              heightCssPx={engineLayout.heightCssPx}
-              plotRects={engineLayout.plotRects}
-              spec={plottedDataset.spec}
-              viewport={previewViewport ?? fastViewport}
-              widthCssPx={engineLayout.widthCssPx}
-            />
-          )}
           {engineLayout === null ? null : (
             <MScatterEngineOverlayLayer
               columns={

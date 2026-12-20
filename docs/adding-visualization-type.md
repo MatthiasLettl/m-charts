@@ -5,11 +5,13 @@ when adding a new chart family.
 
 ## Renderer parity
 
-Expose each new chart through `@matthiaslettl/m-charts/plots`. Keep one framework-neutral
+Expose each new chart through the renderer-neutral `src/plots` factories, which the
+root `@matthiaslettl/m-charts` entry re-exports. Keep one framework-neutral
 engine for commands, bindings, overlays, events and row identities. Implement
 the rendering paths for WebGPU and WebGL2. Keep renderer-specific resource
 management and tuning inside each backend. Include the same interactions,
-resident pipeline and stream controls in both demo variants.
+resident pipeline and stream controls on both renderers of the chart's demo
+route, and offer framework-free default axes as an opt-in binding.
 
 Exercise the common contract on both backends in `rendererContracts.spec.ts`,
 including automatic startup failure, explicit choice and disposal. Add the

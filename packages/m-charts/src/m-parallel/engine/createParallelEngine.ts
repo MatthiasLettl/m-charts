@@ -33,6 +33,7 @@ import type {
 import type {
   ParallelFastEngineEvents,
   ParallelFastBrushEvent,
+  ParallelFastLayout,
   ParallelFastLineOpacityAdjustment,
   ParallelFastRendererMetricsEvent,
   ParallelFastSelectionFilter,
@@ -70,6 +71,13 @@ const growingStreams = new WeakSet<ParallelFastPlotInstance>();
 /** @internal Called only by the adapter that owns all subsequent buffer updates. */
 export function registerParallelStream(plot: ParallelFastPlotInstance): void {
   growingStreams.add(plot);
+}
+
+const layoutNotifiers = new WeakMap<ParallelFastPlotInstance, () => void>();
+
+/** @internal Resident stream appends grow the buffers in place, without `update()`. */
+export function notifyParallelDataLayoutChange(plot: ParallelFastPlotInstance): void {
+  layoutNotifiers.get(plot)?.();
 }
 
 export interface ParallelEngineDependencies {
@@ -757,6 +765,22 @@ export function createParallelEngine(
     }
   }
 
+  function getLayout(): ParallelFastLayout {
+    const rect = hostElement.getBoundingClientRect();
+    const { axisOrder } = optionsState.buffers;
+    const count = axisOrder.length;
+    return {
+      axisOrder,
+      axisPositions: axisOrder.map((_, index) => (count <= 1 ? 0.5 : index / (count - 1))),
+      height: Math.max(0, rect.height),
+      width: Math.max(0, rect.width),
+    };
+  }
+
+  function emitLayoutChange(reason: 'data' | 'resize'): void {
+    if (!disposed) emitter.emit('layoutchange', { layout: getLayout(), reason });
+  }
+
   function syncCanvasSize(): void {
     const rect = hostElement.getBoundingClientRect();
     const dpr = globalThis.devicePixelRatio || 1;
@@ -1026,6 +1050,7 @@ export function createParallelEngine(
       }
       syncCanvasSize();
       scheduleRender();
+      emitLayoutChange('resize');
     }),
   );
 
@@ -1039,6 +1064,7 @@ export function createParallelEngine(
     getHostElement() {
       return hostElement;
     },
+    getLayout,
     getOverlays() {
       return overlays;
     },
@@ -1143,6 +1169,7 @@ export function createParallelEngine(
       }
       syncCanvasSize();
       drawNow();
+      emitLayoutChange('resize');
     },
     setHoverSourceIndex(sourceIndex) {
       return applyHoverVisualState({
@@ -1299,6 +1326,7 @@ export function createParallelEngine(
             syncBrushOverlay();
             emitRenderState('ready');
             scheduleRender();
+            emitLayoutChange('data');
           }, (error: unknown) => {
             if (!disposed && renderer === activeRenderer && optionsState.buffers === requestedBuffers) handleSetupError(error, 'Client-view buffer update failed.');
           });
@@ -1346,6 +1374,7 @@ export function createParallelEngine(
         }
         syncBrushOverlay();
         syncInspectionOverlay();
+        emitLayoutChange('data');
         return;
       }
       if (partialOptions.brushIntervals !== undefined) {
@@ -1399,6 +1428,7 @@ export function createParallelEngine(
     },
   };
 
+  layoutNotifiers.set(instance, () => emitLayoutChange('data'));
   syncBrushOverlay('replace');
   syncInspectionOverlay('replace');
 

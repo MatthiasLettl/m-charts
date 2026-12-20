@@ -19,6 +19,7 @@ import {
   formatFastScatterColumnValueForDisplay,
   type FastScatterControllerOptions,
   type FastScatterDataDomain,
+  type FastScatterDisplayColumns,
   type FastScatterAggregationSet,
   type FastScatterBubbleAggregationSet,
   type FastScatterHoverEvent,
@@ -70,6 +71,8 @@ import type { FastScatterPlotCommands } from './scatterCommands.js';
 import type {
   FastScatterBrushEvent,
   FastScatterEngineEvents,
+  FastScatterLayoutChangeEvent,
+  FastScatterLayoutSnapshot,
 } from './scatterEvents.js';
 import type { FastScatterOverlayDescriptor, FastScatterOverlayKind } from './scatterOverlays.js';
 import type { FastScatterCursorState, FastScatterRenderState } from './scatterState.js';
@@ -243,6 +246,9 @@ export function createFastScatterEngine(
         optionsState.onViewportChange?.(viewport, reason, phase);
         emitter.emit('viewportchange', { phase, reason, viewport });
       },
+      onViewportRender: (viewport) => {
+        if (!disposed) emitter.emit('viewportrender', { viewport });
+      },
     };
   }
 
@@ -255,6 +261,7 @@ export function createFastScatterEngine(
     refreshNavigatorOverlay();
     refreshPointMarkerOverlays();
     refreshReferenceLineOverlays();
+    emitLayoutChange('resize');
   }
 
   function createRenderer(): void {
@@ -313,6 +320,22 @@ export function createFastScatterEngine(
 
   function getCurrentPlotRects() {
     return getCurrentLayout().plotRects;
+  }
+
+  function getLayoutSnapshot(): FastScatterLayoutSnapshot {
+    const { axisByColumn, xKey } = optionsState.columns as FastScatterDisplayColumns;
+    return {
+      ...getCurrentLayout(),
+      axisByColumn,
+      focusedPlotId: optionsState.focusedPlotId ?? null,
+      spec: optionsState.spec,
+      viewport: optionsState.viewport,
+      xKey,
+    };
+  }
+
+  function emitLayoutChange(reason: FastScatterLayoutChangeEvent['reason']): void {
+    if (!disposed) emitter.emit('layoutchange', { layout: getLayoutSnapshot(), reason });
   }
 
   function getHostLayoutRect(): DOMRect {
@@ -389,6 +412,7 @@ export function createFastScatterEngine(
       refreshNavigatorOverlay();
       refreshPointMarkerOverlays();
       refreshReferenceLineOverlays();
+      emitLayoutChange('resize');
     }),
   );
 
@@ -497,6 +521,9 @@ export function createFastScatterEngine(
     },
     getReferenceLines() {
       return referenceLines;
+    },
+    getLayout() {
+      return getLayoutSnapshot();
     },
     getPlotRectAtPoint(pointerCssX, pointerCssY) {
       return findFastScatterPlotRectAtPoint(
@@ -1666,10 +1693,16 @@ export function createFastScatterEngine(
     on(event, handler) {
       return emitter.on(event, handler);
     },
-    update(partialOptions: Partial<FastScatterPlotOptions>) {
+    update(requestedOptions: Partial<FastScatterPlotOptions>) {
       if (disposed) {
         return;
       }
+      // An explicit `focusedPlotId: undefined` clears the focus. The renderers
+      // treat `undefined` as "not provided", so pass the clear on as `null`.
+      const partialOptions: Partial<FastScatterPlotOptions> =
+        'focusedPlotId' in requestedOptions && requestedOptions.focusedPlotId === undefined
+          ? { ...requestedOptions, focusedPlotId: null }
+          : requestedOptions;
       const next = partialOptions.columns;
       if (next && next !== optionsState.columns && !boundScatterColumns.has(next)) {
         resetScatterIndexes(next);
@@ -1720,7 +1753,8 @@ export function createFastScatterEngine(
       if (
         partialOptions.viewport !== undefined ||
         partialOptions.columns !== undefined ||
-        partialOptions.focusedPlotId !== undefined ||
+        'focusedPlotId' in partialOptions ||
+        'navigatorCssPx' in partialOptions ||
         partialOptions.spec !== undefined
       ) {
         const previousReferenceLineHover = activeReferenceLineHover;
@@ -1734,6 +1768,13 @@ export function createFastScatterEngine(
       }
       if (nextReferenceLines !== undefined) {
         replaceReferenceLines(nextReferenceLines);
+      }
+      if (
+        partialOptions.viewport !== undefined || partialOptions.columns !== undefined ||
+        'focusedPlotId' in partialOptions || partialOptions.spec !== undefined ||
+        'navigatorCssPx' in partialOptions
+      ) {
+        emitLayoutChange('update');
       }
     },
     use(binding: FastScatterBinding) {
@@ -1763,9 +1804,15 @@ export function createFastScatterEngine(
       renderer?.update({ columns });
     }
     const domainChanged = !areFastScatterDataDomainsEqual(dataDomain, nextDomain);
+    const previousColumns = optionsState.columns as FastScatterDisplayColumns;
+    const nextColumns = columns as FastScatterDisplayColumns;
+    const axesChanged = previousColumns.axisByColumn !== nextColumns.axisByColumn ||
+      previousColumns.xKey !== nextColumns.xKey;
     optionsState = { ...optionsState, columns, dataDomain: nextDomain };
     dataDomain = nextDomain;
     if (domainChanged) refreshNavigatorOverlay();
+    // Appended batches can add categories or widen datetime spans; axes read them from the layout.
+    if (axesChanged) emitLayoutChange('data');
     if (pointMarkerSourceIndices.length > 0) refreshPointMarkerOverlays();
     if (referenceLines.length > 0) refreshReferenceLineOverlays();
   });
@@ -2329,7 +2376,6 @@ function buildRendererUpdateOptions(
   delete controllerOptions.dataDomain;
   delete controllerOptions.forceWebglUnavailable;
   delete controllerOptions.hostClassName;
-  delete controllerOptions.navigatorCssPx;
   delete controllerOptions.onReferenceLineChange;
   delete controllerOptions.onReferenceLineCreateRequest;
   delete controllerOptions.onReferenceLineHoverChange;
@@ -2344,6 +2390,7 @@ function buildRendererUpdateOptions(
     onMetrics: rendererOptions.onMetrics,
     onSelectionChange: rendererOptions.onSelectionChange,
     onViewportChange: rendererOptions.onViewportChange,
+    onViewportRender: rendererOptions.onViewportRender,
   };
 }
 

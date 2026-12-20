@@ -84,8 +84,8 @@ const draws: number[][] = [];
 renderer.drawDensity({ draw: (...args) => { draws.push(args); } }, 0, 1);
 assert.deepEqual(draws, [[2, 2 * 35 ** 2, 0, 0]], 'both untouched density pairs remain drawn');
 draws.length = 0;
-renderer.drawDensity({ draw: (...args) => { draws.push(args); } }, 1, 5);
-assert.deepEqual(draws, Array.from({ length: 5 }, (_, mode) => [
+renderer.drawDensity({ draw: (...args) => { draws.push(args); } }, 1, 2);
+assert.deepEqual(draws, Array.from({ length: 2 }, (_, mode) => [
   2, 2 * 35 ** 2, 0, (mode + 1) * 3 * 35 ** 2,
 ]), 'selected and preselected density also preserve untouched pairs');
 

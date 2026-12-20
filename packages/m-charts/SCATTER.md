@@ -30,7 +30,7 @@ signatures, event payload types, provenance, and migration notes.
 
 For public source-copy integration, copy `plot-engine` and `client-data-view` plus
 `m-scatter/core` and `m-scatter/engine` into the host app. Add
-`m-scatter/adapters`, `m-scatter/workers`, or `m-scatter/react` only when the
+`m-scatter/adapters`, `m-scatter/workers`, or `m-scatter/react` (color rules) only when the
 host uses those optional helpers. Import from copied `core` and `engine` paths:
 
 ```ts
@@ -46,8 +46,9 @@ import {
 } from './vendor/m-charts/m-scatter/engine/index.js';
 ```
 
-Avoid importing from the chart top-level barrel in framework-neutral docs or
-source-copy hosts because it can include optional React helper exports.
+In source-copy hosts, prefer the engine barrel. The chart top-level barrel also
+re-exports adapters, workers and the framework-free color-rule helpers, so it
+pulls in more folders.
 
 ## Minimal WebGL2 Example
 
@@ -219,6 +220,8 @@ Most used commands:
 
 - Lifecycle: `render`, `resize`, `getCanvas`, `getHostElement`,
   `getOverlayElement`, `getRenderSnapshot`, `getStateSnapshot`.
+- Layout: `getLayout` returns the plot, chart and navigator rects plus the
+  spec, focused plot, viewport, `xKey` and `axisByColumn` that axes draw from.
 - Viewport: `setViewport`, `zoomAtPointer`, `zoomToRectangle`, `panFromDrag`,
   `dragNavigator`, `requestViewportUndo`.
 - Selection: `selectRectangle`, `selectLasso`, `clearSelection`.
@@ -236,6 +239,13 @@ Most used commands:
 Important events:
 
 - `viewportchange`: `{ viewport, reason, phase }`.
+- `viewportrender`: `{ viewport }` after the renderer drew a frame. WebGPU
+  can draw a drag preview a frame or more after its `viewportchange`; follow
+  this event to keep custom overlays in step with the points.
+- `layoutchange`: `{ layout, reason }`. `reason` is `resize` when the host
+  size changes, `update` when `update()` changes the spec, columns,
+  focused plot, navigator height or viewport, and `data` when streamed batches
+  change the columns' axis metadata (for example new categories).
 - `selectionchange`: source indices, selected count, selected ID samples,
   selection kind/tool, viewport, and query-ready filters.
 - `hoverchange`: active point or aggregate, source index, labels, canvas point,
@@ -269,6 +279,64 @@ Scatter overlay kinds include `rectangle-zoom`, `rectangle-selection`, `lasso`,
 `committed-selection`, `color-rule-brush`, `hover-guide`, `measurement-guide`,
 `cursor-tooltip`, `navigator`, `out-of-range-markers`, `point-marker`, and
 `reference-line`.
+
+## Default Axes
+
+`createDefaultScatterAxes(options?)` draws framework-free SVG axes on either
+renderer. It returns a `DefaultScatterAxes` binding with `attach(plot)`,
+`update(options)` and `redraw()`. Pass it to `plot.use()`; the returned
+disposable removes the SVG. One binding can serve several plots. Use either
+these axes or your own, not both.
+
+```ts
+import { createDefaultScatterAxes, createScatterPlot } from '@matthiaslettl/m-charts';
+
+const plot = await createScatterPlot(host, { columns, spec, viewport, mode: 'pan', axisMode: 'xy' });
+const axes = createDefaultScatterAxes({ yTickCount: 4 });
+const attached = plot.use(axes);
+axes.update({ xTitle: 'Time (s)' }); // merges options, redraws every plot
+axes.redraw(); // for example after state read by formatTick changed
+// Later: attached.dispose();
+```
+
+The axes follow resize, `focusedPlotId`, spec and column changes, streamed
+batches and committed viewports. During drags and wheel previews they move
+with the frames the renderer draws (`viewportrender`), so they never run ahead
+of the points. They draw a frame, grid,
+ticks, tick labels, a shared X title under the last subplot and one rotated
+Y title per subplot. Datetime X axes append the shared UTC date to the title.
+
+Options, all optional:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `xTickCount` | 5, or 3 below 360 CSS px | X ticks per subplot |
+| `yTickCount` | 3 | Y ticks per subplot, at most 3 below 96 CSS px |
+| `formatTick` | built-in | `({ axis, value, label, plotId, columnKey, encodedAxis }) => string` |
+| `xTitle` | `spec.xLabel` | Title string, or `false` to hide |
+| `yTitle` | each plot's `label` | One title for every subplot, or `false` to hide |
+| `hitRegions` | `true` | Transparent per-plot rects with viewport data attributes |
+| `className` | none | Extra class names on the root `<svg>` |
+
+To change options later, call `axes.update(partialOptions)`; it merges them and redraws.
+
+The SVG is the first child of `plot.overlayElement`, with
+`pointer-events: none`. Elements use `currentColor` presentation attributes,
+so they read on light and dark hosts without CSS. Any CSS rule on these
+classes overrides them:
+
+| Class | Element |
+| --- | --- |
+| `scatter-fast-overlay` | Root `<svg>` (`data-testid="scatter-fast-overlay"`) |
+| `scatter-fast-hit-region` | Plot rect with `data-plot-id`, `data-plot-index`, `data-y-key`, `data-x-min/max`, `data-y-min/max` |
+| `scatter-fast-overlay-plot-frame` | Plot frame |
+| `scatter-fast-overlay-grid-line` | Grid lines |
+| `scatter-fast-overlay-axis-line`, `scatter-fast-overlay-axis-tick` | Axis lines and tick marks |
+| `scatter-fast-overlay-x-label`, `scatter-fast-overlay-y-label` | Tick labels |
+| `scatter-fast-overlay-axis-title` with `scatter-fast-overlay-x-title` or `scatter-fast-overlay-y-title` | Titles |
+
+Each subplot is a `<g data-testid="scatter-fast-overlay-plot-<id>">`. Hit
+regions ignore pointer events unless your CSS sets `pointer-events`.
 
 ## X Reference Lines
 

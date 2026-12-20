@@ -58,10 +58,6 @@
       "types": "./dist/m-scatter/index.d.ts",
       "import": "./dist/m-scatter/index.js"
     },
-    "./m-scatter/react": {
-      "types": "./dist/m-scatter/react/index.d.ts",
-      "import": "./dist/m-scatter/react/index.js"
-    },
     "./m-scatter-webgpu": {
       "types": "./dist/m-scatter-webgpu/index.d.ts",
       "import": "./dist/m-scatter-webgpu/index.js"
@@ -108,14 +104,6 @@
     "build": "pnpm run clean && tsc -p tsconfig.json && node scripts/add-webgpu-references.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepack": "pnpm run build"
-  },
-  "peerDependencies": {
-    "react": ">=18"
-  },
-  "peerDependenciesMeta": {
-    "react": {
-      "optional": true
-    }
   },
   "dependencies": {
     "@webgpu/types": "^0.1.71"

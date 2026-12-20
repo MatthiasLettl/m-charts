@@ -553,3 +553,106 @@ test('WebGL2 preserves parallel lines across texture rows and uploads only the z
   const result = await page.evaluate(async (url) => (await import(url)).checkParallelTextureBoundary(), fixture);
   expect(result).toEqual({ identical: true, moved: true, highlighted: true, columnsUploaded: 1, draws: [2, 4] });
 });
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} scatter draws triangle glyphs pointing up`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { center } = await page.evaluate(async ({ fixture, renderer }) => {
+      const mounted = await (await import(fixture)).mountTriangle(renderer);
+      (window as unknown as { triangle: typeof mounted }).triangle = mounted;
+      return { center: mounted.center };
+    }, { fixture, renderer });
+    const shot = await page.screenshot({ clip: { x: center.x - 30, y: center.y - 30, width: 60, height: 60 } });
+    const halves = await page.evaluate(async ({ fixture, png }) => {
+      (window as unknown as { triangle: { dispose(): void } }).triangle.dispose();
+      return (await import(fixture)).countRedHalves(png);
+    }, { fixture, png: shot.toString('base64') });
+    // An up-pointing triangle has its tip on top and its wide base below.
+    expect(halves.top + halves.bottom).toBeGreaterThan(20);
+    expect(halves.bottom).toBeGreaterThan(halves.top * 1.5);
+  });
+
+  for (const scenario of ['clear-focus', 'no-navigator'] as const) {
+    test(`${renderer} scatter draws points inside getLayout() plot rects (${scenario})`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const { box, focusedPlotId, plotRects } = await page.evaluate(async ({ fixture, renderer, scenario }) => {
+        const mounted = await (await import(fixture)).mountLayoutScatter(renderer, scenario);
+        (window as unknown as { layoutScatter: typeof mounted }).layoutScatter = mounted;
+        return { box: mounted.box, focusedPlotId: mounted.focusedPlotId, plotRects: mounted.plotRects };
+      }, { fixture, renderer, scenario });
+      const shot = await page.screenshot({ clip: box });
+      const points = await page.evaluate(async ({ fixture, png, plotRects }) => {
+        (window as unknown as { layoutScatter: { dispose(): void } }).layoutScatter.dispose();
+        return (await import(fixture)).locateRedPoints(png, plotRects);
+      }, { fixture, png: shot.toString('base64'), plotRects });
+      expect(focusedPlotId).toBeNull();
+      expect(plotRects).toHaveLength(2);
+      // Each plot's point sits at the center of the rect the engine reports.
+      for (const [index, rect] of plotRects.entries()) {
+        const point = points[index]!;
+        expect(point.count, `red pixels in plot ${index}`).toBeGreaterThan(40);
+        expect(Math.abs(point.x - (rect.x + rect.width / 2)), `x of plot ${index}`).toBeLessThan(2);
+        expect(Math.abs(point.y - (rect.y + rect.height / 2)), `y of plot ${index}`).toBeLessThan(2);
+      }
+    });
+  }
+
+  test(`${renderer} histogram draws default-colored bars without a render call`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { box } = await page.evaluate(async ({ fixture, renderer }) => {
+      const mounted = await (await import(fixture)).mountUncoloredHistogram(renderer);
+      (window as unknown as { uncolored: typeof mounted }).uncolored = mounted;
+      return { box: mounted.box };
+    }, { fixture, renderer });
+    const shot = await page.screenshot({ clip: box });
+    const bluePixels = await page.evaluate(async ({ fixture, png }) => {
+      (window as unknown as { uncolored: { dispose(): void } }).uncolored.dispose();
+      return (await import(fixture)).countDefaultBarPixels(png);
+    }, { fixture, png: shot.toString('base64') });
+    // Bars must use the theme's default blue, drawn without a host-triggered render.
+    expect(bluePixels).toBeGreaterThan(500);
+  });
+
+  test(`${renderer} histogram redraws after update and setBinSizes without a render call`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    type Mounted = { dispose(): void; rebin(): Promise<void>; recolor(): Promise<void> };
+    const { box } = await page.evaluate(async ({ fixture, renderer }) => {
+      const mounted = await (await import(fixture)).mountUncoloredHistogram(renderer);
+      (window as unknown as { uncolored: typeof mounted }).uncolored = mounted;
+      return { box: mounted.box };
+    }, { fixture, renderer });
+    const blue = async () => {
+      const png = (await page.screenshot({ clip: box })).toString('base64');
+      return page.evaluate(async ({ fixture, png }) => (await import(fixture)).countDefaultBarPixels(png), { fixture, png });
+    };
+    expect(await blue()).toBeGreaterThan(500);
+    const before = await page.screenshot({ clip: box });
+    await page.evaluate(() => (window as unknown as { uncolored: Mounted }).uncolored.rebin());
+    // The default axes redraw on layoutchange, so the bars must follow at once.
+    expect((await page.screenshot({ clip: box })).equals(before)).toBe(false);
+    await page.evaluate(() => (window as unknown as { uncolored: Mounted }).uncolored.recolor());
+    expect(await blue()).toBeLessThan(50);
+    await page.evaluate(() => (window as unknown as { uncolored: Mounted }).uncolored.dispose());
+  });
+
+  test(`${renderer} parallel draws brushed lines above unselected ones without dark hatching`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const modes = renderer === 'webgpu' ? ['direct', 'density', 'hybrid'] as const : [undefined];
+    for (const renderMode of modes) {
+      const { band, resolvedMode } = await page.evaluate(async ({ fixture, renderer, renderMode }) => {
+        const mounted = await (await import(fixture)).mountBrushedParallel(renderer, renderMode);
+        (window as unknown as { brushed: typeof mounted }).brushed = mounted;
+        return { band: mounted.band, resolvedMode: mounted.renderMode };
+      }, { fixture, renderer, renderMode });
+      expect(resolvedMode).toBe(renderMode);
+      const shot = await page.screenshot({ clip: band });
+      const pixels = await page.evaluate(async ({ fixture, png }) => {
+        (window as unknown as { brushed: { dispose(): void } }).brushed.dispose();
+        return (await import(fixture)).countDarkBlendPixels(png);
+      }, { fixture, png: shot.toString('base64') });
+      // The region lies inside the selected bundle, and nothing dark may cover it.
+      expect(pixels.orange, renderMode).toBeGreaterThan(pixels.total * 0.8);
+      expect(pixels.dark, renderMode).toBeLessThan(pixels.total * 0.001);
+    }
+  });
+}

@@ -186,7 +186,8 @@ fn pointVertex(
     plotOrigin.x + normalizedX * plotSize.x,
     plotOrigin.y + (1.0 - normalizedY) * plotSize.y,
   );
-  let positionPx = centerPx + rotatedCorner * sizePx;
+  // Glyphs are defined with +y up, as in WebGL2 clip space; pixel rows grow downward.
+  let positionPx = centerPx + vec2f(rotatedCorner.x, -rotatedCorner.y) * sizePx;
   let clip = vec2f(
     positionPx.x / canvasSize.x * 2.0 - 1.0,
     1.0 - positionPx.y / canvasSize.y * 2.0,

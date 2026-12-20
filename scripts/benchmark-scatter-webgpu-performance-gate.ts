@@ -75,7 +75,7 @@ async function runBenchmark(baseUrl: string, current: Options) {
 
     const navigationStartedAt = performance.now();
     await page.goto(
-      `${baseUrl}/m-scatter-webgpu?points=${current.count}&mode=pan&axis=xy&viz=${current.visualizationMode}&__e2eScatterFastRouteStateHook=1&__e2eScatterFastHoverHook=1`,
+      `${baseUrl}/m-scatter?renderer=webgpu&points=${current.count}&mode=pan&axis=xy&viz=${current.visualizationMode}&__e2eScatterFastRouteStateHook=1&__e2eScatterFastHoverHook=1`,
       { timeout: 900_000, waitUntil: 'domcontentloaded' },
     );
     await Promise.race([

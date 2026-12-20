@@ -4,6 +4,77 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## One route per chart, default axes and a single import
+
+- Import everything from the root `@matthiaslettl/m-charts`. It now exports
+  the renderer-neutral factories, default bindings, data helpers, client data
+  views and all types flat, next to the existing namespaces. Where modules
+  share a name, the root keeps the renderer-neutral API, for example the async
+  `createScatterPlot`. Bundlers still keep only what you import. All subpath
+  entries remain.
+- Add opt-in, framework-free default axes for all three charts:
+  `plot.use(createDefaultScatterAxes())`, `createDefaultHistogramAxes()` and
+  `createDefaultParallelAxes()`. The scatter binding also has
+  `update(options)` and `redraw()`, and its `layoutchange` event reports
+  `reason: 'data'` when streamed batches change axis metadata. A new
+  `viewportrender` event reports the viewport of each drawn frame; the
+  default axes follow it during drags so they stay in step with WebGPU frames. They work on both renderers, take options for
+  ticks, labels and titles, and can be styled with CSS. Without them the plots
+  draw only data, as before, so hosts can keep their own axes. The parallel
+  axes render the guide and brush DOM that `createParallelDomBrushHitTest()`
+  reads: pass `brushHitTest: createParallelDomBrushHitTest()` to the default
+  bindings and pointer brushing works without host axis code.
+- Add `commands.getLayout()` and a `layoutchange` event to all three engines,
+  and `commands.getSpec()` to the histogram. Export the histogram helpers
+  `createHistogramCountTicks`, `formatHistogramAxisTitle` and
+  `formatHistogramCountAxisTitle`.
+- Datetime ticks on all three charts (`createFastScatterAxisTicks`,
+  `createHistogramAxisTicks`, `createParallelFastAxisTicks`) gain precision
+  instead of repeating a label, e.g. `06-02 03:46` instead of a second
+  `2024-06-02`. The default axes also drop interior ticks that repeat a shown
+  label, for example from a custom `formatTick`.
+- WebGPU scatter draws triangle, pin and arrow glyphs pointing the same way as
+  WebGL2. They were upside down, and rotations turned the opposite way.
+- The neutral `createHistogramPlot` now also sets `getAggregationDiagnostics()`
+  on WebGPU.
+- Scatter numeric tick labels from `createFastScatterAxisTicks` (and the
+  default axes) show decoded values for axes with `encodedScale` or
+  `encodedOffset`, as `formatFastScatterAxisValue` does. Positions stay
+  encoded.
+- Parallel brush bands list the maximum above the minimum, matching the axis.
+- Scatter and histogram numeric tick labels add digits when a narrow zoom
+  would repeat a label, e.g. `1000.0 … 1000.4` instead of `1000` five times.
+- Histogram `update()` and `commands.setBinSizes()` draw the new frame before
+  emitting `layoutchange`, so default axes never sit over stale bars. Hosts no
+  longer need a `commands.render()` call after them; an extra one is harmless.
+- Histograms without a color column draw bars in the theme's
+  `defaultBarColor` instead of white, also for rows a client view style
+  leaves unstyled. `applyHistogramAggregationColorRules` colors such bars as
+  one segment. WebGL2 histograms draw their first frame
+  and redraw after a resize without a host `commands.render()` call; before,
+  the canvas stayed black until the host rendered.
+- WebGPU parallel coordinates draw selected lines above unselected ones, as
+  WebGL2 does. Brushed bundles no longer show dark gray streaks: the dark
+  outline drawn around "sparse" selected bins stacked into hatching wherever
+  many selected lines ran close together, so WebGPU now draws selected and
+  preselected paths without that outline, like WebGL2.
+- Scatter points stay inside the plot rects that `commands.getLayout()`, hit
+  testing and the default axes use. `update({ focusedPlotId: undefined })` now
+  clears the focus in both renderers as `null` does; before, WebGL2 kept the
+  focused layout and WebGPU did not redraw. Both renderers now also apply
+  `navigatorCssPx` at mount and on update instead of the default 36 px.
+- Breaking: remove the React `FastScatterOverlay` component and the
+  `@matthiaslettl/m-charts/m-scatter/react` entry before the first npm release.
+  Use `createDefaultScatterAxes()` instead. The package no longer declares a
+  React peer dependency and contains no React code.
+- Demo: each chart has one route with an Auto/WebGPU/WebGL2 switch in the top
+  bar (`?renderer=auto|webgpu|webgl2`, default Auto). The old `-webgpu` routes
+  redirect with `renderer=webgpu` and keep their default 1M dataset. Bare
+  routes open the sample dataset on either renderer; `points` or `webgpuData`
+  select the large dataset. All demo
+  charts use the default axes and import only from the root entry. Switching
+  the renderer, the scatter X axis or X mode no longer reloads the page.
+
 ## npm package preparation
 
 - Rename the package to `@matthiaslettl/m-charts` and prepare it for npm. All

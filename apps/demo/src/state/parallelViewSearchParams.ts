@@ -2,7 +2,7 @@ import type {
   ParallelAxisDomains,
   ParallelAxisViewports,
   ParallelParameter,
-} from '@matthiaslettl/m-charts/m-parallel';
+} from '@matthiaslettl/m-charts';
 
 export const PARALLEL_AXIS_VIEWPORT_PARAM_PREFIX = 'pf.';
 

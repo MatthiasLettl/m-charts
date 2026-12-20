@@ -1,6 +1,6 @@
 # Streaming viewport control
 
-All three streaming factories in `@matthiaslettl/m-charts/plots` and the fixed WebGPU
+All three streaming factories in `@matthiaslettl/m-charts` and the fixed WebGPU
 streaming factories expose the same viewport controls on
 `plot.streaming`. WASM/TypeScript aggregation choice does not change this policy.
 
@@ -102,7 +102,7 @@ Development-only test controls (ignored by production builds):
 - `__e2eStreamUnknownDomain=1`: use batch-derived scatter axis bounds to exercise
   unknown-domain growth while retaining axis labels/encoding.
 
-Example: `/m-scatter-webgpu?points=1000000&webgpuData=stream-local&__e2eStreamDelayMs=1000&__e2eStreamUnknownDomain=1`.
+Example: `/m-scatter?renderer=webgpu&points=1000000&webgpuData=stream-local&__e2eStreamDelayMs=1000&__e2eStreamUnknownDomain=1`.
 
 Verify growth, zoom/pan while batches arrive, preservation of that viewport,
 resumption to the newest bounds, fit-once remaining paused, and a saved zoom

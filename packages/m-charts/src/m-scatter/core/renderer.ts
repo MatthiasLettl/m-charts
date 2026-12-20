@@ -404,6 +404,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const focusedPlotChanged =
       options.focusedPlotId !== undefined &&
       options.focusedPlotId !== this.options.focusedPlotId;
+    const navigatorChanged =
+      'navigatorCssPx' in options && options.navigatorCssPx !== this.options.navigatorCssPx;
     const selectionChanged =
       options.selectedSourceIndices !== undefined &&
       options.selectedSourceIndices !== this.selectedSourceIndices;
@@ -491,7 +493,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.updateHoverSourceIndex(options.hoverSourceIndex ?? null);
     }
 
-    if (specChanged || focusedPlotChanged) {
+    if (specChanged || focusedPlotChanged || navigatorChanged) {
       this.updatePlotRects();
       this.aggregateBuffersDirty = true;
     }
@@ -500,6 +502,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       columnsChanged ||
       specChanged ||
       focusedPlotChanged ||
+      navigatorChanged ||
       selectionChanged ||
       viewportChanged ||
       renderingModeChanged ||
@@ -515,6 +518,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         columnsChanged ||
         specChanged ||
         focusedPlotChanged ||
+        navigatorChanged ||
         selectionChanged ||
         viewportChanged ||
         visualizationModeChanged ||
@@ -722,6 +726,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         ? createFastScatterLayout(this.options.spec, {
             focusedPlotId: this.options.focusedPlotId,
             heightCssPx: this.heightCssPx,
+            navigatorCssPx: this.options.navigatorCssPx,
             widthCssPx: this.widthCssPx,
           }).plotRects
         : [];
@@ -1046,6 +1051,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     gl.disable(gl.SCISSOR_TEST);
     gl.flush();
     this.gpuTimer.end();
+    this.options.onViewportRender?.(this.options.viewport);
     const cpuDurationMs = performance.now() - startedAt;
     this.lastRenderDrawCalls = drawCalls;
     this.lastRenderSubplotCount = renderPlan.subplotCount;

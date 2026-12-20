@@ -11,7 +11,6 @@ for (const renderer of ['webgl2', 'webgpu']) {
 }
 
 function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' | 'parallel') {
-  const suffix = renderer === 'webgpu' ? '-webgpu' : '';
   test(`${chart}: shared pipeline updates rules, validates import, and resets`, async ({ page }) => {
     // Each edit can re-evaluate a million rows before the controls are enabled.
     test.setTimeout(300_000);
@@ -24,7 +23,7 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
     const rows = hardware || chart === 'histogram' ? 1_000_000 : 1000;
     const formatted = rows.toLocaleString('en-US');
     if (hardware || chart === 'histogram') {
-      await page.goto(`/m-histogram${suffix}?points=${rows}`);
+      await page.goto(`/m-histogram?renderer=${renderer}&points=${rows}`);
       await expect(page.getByTestId('client-view-panel')).toBeVisible({ timeout: 60_000 });
       const labels = page.locator('.histogram-fast-overlay-y-label');
       await expect(labels.first()).toBeVisible();
@@ -35,8 +34,8 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
         route.fulfill({ path: 'apps/demo/public/data/scatter-webgpu-stream.json' }));
     }
     const query = 'points=' + rows + (hardware ? '' : '&webgpuData=http');
-    if (chart === 'parallel') await page.goto(`/m-parallel${suffix}?${query}&__e2eParallelFastBrushHook=1`);
-    if (chart === 'scatter') await page.goto(`/m-scatter${suffix}?${query}`);
+    if (chart === 'parallel') await page.goto(`/m-parallel?renderer=${renderer}&${query}&__e2eParallelFastBrushHook=1`);
+    if (chart === 'scatter') await page.goto(`/m-scatter?renderer=${renderer}&${query}`);
     const panel = page.getByTestId(chart === 'scatter' ? 'scatter-client-view-panel' : 'client-view-panel');
     await expect(panel).toBeVisible({ timeout: 60_000 });
     await openClientPipeline(panel);
@@ -162,8 +161,8 @@ test('million-row WebGL2 demos avoid expanding typed arrays in React development
   test.setTimeout(120_000);
   const cdp = await page.context().newCDPSession(page);
   for (const [path, testId] of [
-    ['/m-scatter', 'scatter-fast-chart-shell'],
-    ['/m-parallel', 'parallel-fast-chart-layout'],
+    ['/m-scatter?renderer=webgl2', 'scatter-fast-chart-shell'],
+    ['/m-parallel?renderer=webgl2', 'parallel-fast-chart-layout'],
   ] as const) {
     await page.goto(path);
     const chart = page.getByTestId(testId);

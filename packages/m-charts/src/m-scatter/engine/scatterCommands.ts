@@ -20,7 +20,7 @@ import type {
   FastScatterWheelZoomResult,
 } from '../core/index.js';
 import type { FastScatterOverlayDescriptor, FastScatterOverlayKind } from './scatterOverlays.js';
-import type { FastScatterBrushEvent } from './scatterEvents.js';
+import type { FastScatterBrushEvent, FastScatterLayoutSnapshot } from './scatterEvents.js';
 import type {
   FastScatterReferenceLine,
   FastScatterReferenceLineChangePhase,
@@ -52,6 +52,8 @@ export interface FastScatterPlotCommands {
     pointerCssY: number;
   }): FastScatterReferenceLineHit | null;
   getReferenceLines(): readonly FastScatterReferenceLine[];
+  /** Plot, navigator and axis geometry for the current host size and options. */
+  getLayout(): FastScatterLayoutSnapshot;
   getPlotRectAtPoint(pointerCssX: number, pointerCssY: number): FastScatterPlotRect | null;
   getPlotXKey(): string | null;
   getPlotYKey(plotId: string): string | null;

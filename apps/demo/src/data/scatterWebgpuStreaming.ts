@@ -1,22 +1,16 @@
-import type {
-  FastScatterDataDomain,
-  FastScatterEncodedAxis,
-  FastScatterPlotSpec,
-  FastScatterPointColumns,
-  FastScatterTypedNumericArray,
-} from '@matthiaslettl/m-charts/m-scatter';
 import {
   adaptMixedTablesForFastScatter,
-  createPaddedFastScatterDomainRange,
-} from '@matthiaslettl/m-charts/m-scatter';
-import type {
-  FastScatterWebgpuStreamBatch,
-  FastScatterWebgpuStreamSource,
-} from '@matthiaslettl/m-charts/m-scatter-webgpu';
-import {
   createFastScatterJsonRecordBatchSource,
   createFastScatterWebgpuStreamSourceFromRecordBatches,
-} from '@matthiaslettl/m-charts/m-scatter-webgpu';
+  createPaddedFastScatterDomainRange,
+  type FastScatterDataDomain,
+  type FastScatterEncodedAxis,
+  type FastScatterPlotSpec,
+  type FastScatterPointColumns,
+  type FastScatterTypedNumericArray,
+  type FastScatterWebgpuStreamBatch,
+  type FastScatterWebgpuStreamSource,
+} from '@matthiaslettl/m-charts';
 
 import {
   SCATTER_WEBGPU_DEFAULT_SEED,

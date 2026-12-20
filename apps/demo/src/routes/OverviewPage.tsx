@@ -60,109 +60,28 @@ export function OverviewPage() {
   const chooseRenderer = (chartId: string, value: Renderer) => {
     setChoices(setOverviewRendererChoice(chartId, value));
   };
-  const mScatterTarget = createThemeAwareTo(
-    '/m-scatter',
-    location.search,
+  // Each card opens the chart's single route with the chosen renderer. The
+  // larger WebGPU samples generate a missing dataset right away
+  // (?generate=auto), so every link lands on a chart.
+  const target = (
+    path: string,
+    renderer: Renderer,
+    values: Readonly<Record<string, string>> = {},
+  ) => createThemeAwareTo(
+    path,
+    appendSearchParams(location.search, { renderer, ...values }),
     themeMode,
+    { preserveKeys: ['renderer', ...Object.keys(values)] },
   );
-  const mScatterMultiTarget = createThemeAwareTo(
-    '/m-scatter',
-    appendSearchParam(location.search, 'tables', 'multi'),
-    themeMode,
-    { preserveKeys: ['tables'] },
-  );
-  // Overview links to the 1M WebGPU routes generate a missing dataset right
-  // away (?generate=auto), so every link lands on a chart.
-  const mScatterWebgpuTarget = createThemeAwareTo(
-    '/m-scatter-webgpu',
-    appendSearchParams(location.search, { points: '1000000', ...AUTO_GENERATE }),
-    themeMode,
-    { preserveKeys: ['points', WEBGPU_AUTO_GENERATE_PARAM] },
-  );
-  const mScatterWebgpuMultiTarget = createThemeAwareTo(
-    '/m-scatter-webgpu',
-    appendSearchParams(location.search, {
-      points: '1000000',
-      tables: 'multi',
-      ...AUTO_GENERATE,
-    }),
-    themeMode,
-    { preserveKeys: ['points', 'tables', WEBGPU_AUTO_GENERATE_PARAM] },
-  );
-  const mParallelTarget = createThemeAwareTo(
-    '/m-parallel',
-    location.search,
-    themeMode,
-  );
-  const mParallelMultiTarget = createThemeAwareTo(
-    '/m-parallel',
-    appendSearchParam(location.search, 'tables', 'multi'),
-    themeMode,
-    { preserveKeys: ['tables'] },
-  );
-  const mParallelWebgpuTarget = createThemeAwareTo(
-    '/m-parallel-webgpu',
-    appendSearchParams(location.search, { points: '1000000', ...AUTO_GENERATE }),
-    themeMode,
-    { preserveKeys: ['points', WEBGPU_AUTO_GENERATE_PARAM] },
-  );
-  const mParallelWebgpuMultiTarget = createThemeAwareTo(
-    '/m-parallel-webgpu',
-    appendSearchParams(location.search, {
-      points: '1000000',
-      tables: 'multi',
-      ...AUTO_GENERATE,
-    }),
-    themeMode,
-    { preserveKeys: ['points', 'tables', WEBGPU_AUTO_GENERATE_PARAM] },
-  );
-  const mHistogramTarget = createThemeAwareTo(
-    '/m-histogram',
-    location.search,
-    themeMode,
-  );
-  const mHistogramMultiTarget = createThemeAwareTo(
-    '/m-histogram',
-    appendSearchParam(location.search, 'tables', 'multi'),
-    themeMode,
-    { preserveKeys: ['tables'] },
-  );
-  const mHistogramBarTarget = createThemeAwareTo(
-    '/m-histogram',
-    appendSearchParam(location.search, 'histMode', 'bar'),
-    themeMode,
-    { preserveKeys: ['histMode'] },
-  );
-  const mHistogramWebgpuTarget = createThemeAwareTo(
-    '/m-histogram-webgpu',
-    appendSearchParam(location.search, 'points', '1000000'),
-    themeMode,
-    { preserveKeys: ['points'] },
-  );
-  const mHistogramWebgpuMultiTarget = createThemeAwareTo(
-    '/m-histogram-webgpu',
-    appendSearchParams(location.search, { points: '1000000', tables: 'multi' }),
-    themeMode,
-    { preserveKeys: ['points', 'tables'] },
-  );
-  const mHistogramWebgpuBarTarget = createThemeAwareTo(
-    '/m-histogram-webgpu',
-    appendSearchParam(location.search, 'histMode', 'bar'),
-    themeMode,
-    { preserveKeys: ['histMode'] },
-  );
-
-  const streamVariants = (path: string): ChartLink[] => [
+  const largeSample = { points: '1000000', ...AUTO_GENERATE };
+  const streamVariants = (path: string, renderer: Renderer): ChartLink[] => [
     {
       label: 'Streaming',
-      to: createThemeAwareTo(path,
-        appendSearchParams(location.search, { points: '1000000', webgpuData: 'stream-local' }),
-        themeMode, { preserveKeys: ['points', 'webgpuData'] }),
+      to: target(path, renderer, { points: '1000000', webgpuData: 'stream-local' }),
     },
     {
       label: 'Server stream',
-      to: createThemeAwareTo(path, appendSearchParam(location.search, 'webgpuData', 'stream-function'),
-        themeMode, { preserveKeys: ['webgpuData'] }),
+      to: target(path, renderer, { webgpuData: 'stream-function' }),
     },
   ];
 
@@ -176,18 +95,18 @@ export function OverviewPage() {
       renderers: {
         webgpu: {
           note: 'Up to 25M points, exact selection. Your browser prepares 1M points automatically and larger sizes on request.',
-          open: mScatterWebgpuTarget,
+          open: target('/m-scatter', 'webgpu', largeSample),
           variants: [
-            { label: 'Multiple tables', to: mScatterWebgpuMultiTarget },
-            ...streamVariants('/m-scatter-webgpu'),
+            { label: 'Multiple tables', to: target('/m-scatter', 'webgpu', { ...largeSample, tables: 'multi' }) },
+            ...streamVariants('/m-scatter', 'webgpu'),
           ],
         },
         webgl2: {
           note: 'Start with 1M points. Larger datasets depend on graphics memory and texture limits.',
-          open: mScatterTarget,
+          open: target('/m-scatter', 'webgl2'),
           variants: [
-            { label: 'Multiple tables', to: mScatterMultiTarget },
-            ...streamVariants('/m-scatter'),
+            { label: 'Multiple tables', to: target('/m-scatter', 'webgl2', { tables: 'multi' }) },
+            ...streamVariants('/m-scatter', 'webgl2'),
           ],
         },
       },
@@ -202,20 +121,20 @@ export function OverviewPage() {
       renderers: {
         webgpu: {
           note: 'Up to 25M records aggregated in Rust/WASM. The dataset is generated in your browser on first open.',
-          open: mHistogramWebgpuTarget,
+          open: target('/m-histogram', 'webgpu', { points: '1000000' }),
           variants: [
-            { label: 'Multiple tables', to: mHistogramWebgpuMultiTarget },
-            ...streamVariants('/m-histogram-webgpu'),
-            { label: 'Pre-aggregated bars', to: mHistogramWebgpuBarTarget },
+            { label: 'Multiple tables', to: target('/m-histogram', 'webgpu', { points: '1000000', tables: 'multi' }) },
+            ...streamVariants('/m-histogram', 'webgpu'),
+            { label: 'Pre-aggregated bars', to: target('/m-histogram', 'webgpu', { histMode: 'bar' }) },
           ],
         },
         webgl2: {
           note: 'Start with 1M records, choose a larger dataset or explore pre-aggregated bars.',
-          open: mHistogramTarget,
+          open: target('/m-histogram', 'webgl2'),
           variants: [
-            { label: 'Multiple tables', to: mHistogramMultiTarget },
-            ...streamVariants('/m-histogram'),
-            { label: 'Pre-aggregated bars', to: mHistogramBarTarget },
+            { label: 'Multiple tables', to: target('/m-histogram', 'webgl2', { tables: 'multi' }) },
+            ...streamVariants('/m-histogram', 'webgl2'),
+            { label: 'Pre-aggregated bars', to: target('/m-histogram', 'webgl2', { histMode: 'bar' }) },
           ],
         },
       },
@@ -230,18 +149,18 @@ export function OverviewPage() {
       renderers: {
         webgpu: {
           note: 'View up to 25M rows as density. Your browser prepares 1M rows automatically and larger sizes on request.',
-          open: mParallelWebgpuTarget,
+          open: target('/m-parallel', 'webgpu', largeSample),
           variants: [
-            { label: 'Multiple tables', to: mParallelWebgpuMultiTarget },
-            ...streamVariants('/m-parallel-webgpu'),
+            { label: 'Multiple tables', to: target('/m-parallel', 'webgpu', { ...largeSample, tables: 'multi' }) },
+            ...streamVariants('/m-parallel', 'webgpu'),
           ],
         },
         webgl2: {
-          note: 'Start with 1M rows. Larger datasets depend on graphics memory and texture limits.',
-          open: mParallelTarget,
+          note: 'Start with 1M rows, drawn as individual lines. Larger datasets depend on graphics memory and texture limits.',
+          open: target('/m-parallel', 'webgl2'),
           variants: [
-            { label: 'Multiple tables', to: mParallelMultiTarget },
-            ...streamVariants('/m-parallel'),
+            { label: 'Multiple tables', to: target('/m-parallel', 'webgl2', { tables: 'multi' }) },
+            ...streamVariants('/m-parallel', 'webgl2'),
           ],
         },
       },
@@ -303,8 +222,8 @@ export function OverviewPage() {
                     // Follows the scatter card: WebGPU when available (its 1M
                     // dataset is prepared automatically), otherwise WebGL2.
                     webgpuSupport === 'available' && choices.scatter !== 'webgl2'
-                      ? mScatterWebgpuTarget
-                      : mScatterTarget
+                      ? target('/m-scatter', 'webgpu', largeSample)
+                      : target('/m-scatter', 'webgl2')
                   }
                 >
                   Explore a million points
@@ -491,10 +410,6 @@ function ChartCard({
       </div>
     </article>
   );
-}
-
-function appendSearchParam(search: string, key: string, value: string): string {
-  return appendSearchParams(search, { [key]: value });
 }
 
 function appendSearchParams(

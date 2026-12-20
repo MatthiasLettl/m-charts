@@ -4,10 +4,13 @@ import type {
   BrushNumericRange,
 } from '../../plot-engine/core/index.js';
 import type {
+  FastScatterEncodedAxis,
   FastScatterHeatmapPalette,
   FastScatterHoverEvent,
+  FastScatterLayout,
   FastScatterMeasurementEvent,
   FastScatterMetricsEvent,
+  FastScatterPlotSpec,
   FastScatterSelectionEvent,
   FastScatterViewport,
   FastScatterViewportChangeReason,
@@ -32,6 +35,35 @@ export interface FastScatterViewportChangeEvent {
   phase: FastScatterViewportChangePhase;
   reason: FastScatterViewportChangeReason;
   viewport: FastScatterViewport;
+}
+
+/**
+ * The viewport of a frame the renderer just drew. WebGPU can draw previews a
+ * frame or more after `viewportchange`; overlays that must line up with the
+ * points during drags, like the default axes, follow this event instead.
+ */
+export interface FastScatterViewportRenderEvent {
+  viewport: FastScatterViewport;
+}
+
+/** Current geometry plus the inputs that axes and other overlays draw from. */
+export interface FastScatterLayoutSnapshot extends FastScatterLayout {
+  /** Encoded axis metadata from the plotted columns, keyed by column. */
+  readonly axisByColumn?: Readonly<Record<string, FastScatterEncodedAxis>>;
+  readonly focusedPlotId: string | null;
+  readonly spec: FastScatterPlotSpec;
+  /** Last committed or previewed viewport. */
+  readonly viewport: FastScatterViewport;
+  readonly xKey?: string;
+}
+
+export interface FastScatterLayoutChangeEvent {
+  layout: FastScatterLayoutSnapshot;
+  /**
+   * `resize` for host size changes, `update` for `update()` options that move
+   * axes, `data` when appended batches change columns or axis metadata.
+   */
+  reason: 'data' | 'resize' | 'update';
 }
 
 export interface FastScatterActivePlotChangeEvent {
@@ -109,6 +141,7 @@ export interface FastScatterEngineEvents {
   cursorchange: FastScatterCursorChangeEvent;
   heatmapbinsizeadjustrequest: FastScatterHeatmapBinSizeAdjustRequestEvent;
   hoverchange: FastScatterHoverEvent | null;
+  layoutchange: FastScatterLayoutChangeEvent;
   measurementchange: FastScatterMeasurementEvent | null;
   metrics: FastScatterMetricsEvent;
   overlaychange: FastScatterOverlayChangeEvent;
@@ -120,6 +153,7 @@ export interface FastScatterEngineEvents {
   renderstatechange: FastScatterRenderStateEvent;
   selectionchange: FastScatterSelectionEvent;
   viewportchange: FastScatterViewportChangeEvent;
+  viewportrender: FastScatterViewportRenderEvent;
   viewportundorequest: FastScatterViewportUndoRequestEvent;
 }
 

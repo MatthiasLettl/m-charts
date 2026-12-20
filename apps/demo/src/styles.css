@@ -687,13 +687,21 @@ kbd {
   pointer-events: none;
 }
 
+/* The package axes mount inside the plot host, so they share its rectangle. */
 .parallel-fast-axis-overlay {
   position: absolute;
   z-index: 2;
-  inset: var(--parallel-fast-plot-inset);
+  inset: 0;
   cursor: default;
   pointer-events: auto;
   touch-action: none;
+}
+
+.parallel-fast-inspection-overlay {
+  position: absolute;
+  z-index: 3;
+  inset: var(--parallel-fast-plot-inset);
+  pointer-events: none;
 }
 
 .parallel-fast-axis-guide {
@@ -1414,6 +1422,7 @@ kbd {
   text-shadow: none;
 }
 
+.scatter-fast-plot-host,
 .scatter-fast-webgl-host,
 .scatter-fast-webgpu-host {
   position: relative;
@@ -1425,11 +1434,13 @@ kbd {
   cursor: default;
 }
 
+.scatter-fast-plot-host[data-cursor="crosshair"],
 .scatter-fast-webgl-host[data-cursor="crosshair"],
 .scatter-fast-webgpu-host[data-cursor="crosshair"] {
   cursor: crosshair;
 }
 
+.scatter-fast-plot-host[data-cursor="col-resize"],
 .scatter-fast-webgl-host[data-cursor="col-resize"],
 .scatter-fast-webgpu-host[data-cursor="col-resize"] {
   cursor: col-resize;
@@ -2086,7 +2097,9 @@ kbd {
   z-index: 1;
 }
 
-.histogram-fast-overlay {
+/* Package default axes (inside the engine overlay) and the demo's interaction layer above them. */
+.histogram-fast-overlay,
+.histogram-fast-interaction-overlay {
   position: absolute;
   inset: 0;
   z-index: 2;

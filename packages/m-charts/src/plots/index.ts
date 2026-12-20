@@ -7,8 +7,11 @@ export type {
 export type { PlotRenderer, RendererInfo, RendererOptions, ResolvedPlotRenderer } from './renderer.js';
 export type { AggregationBackend, ResolvedAggregationBackend } from '../plot-engine/core/aggregationWasm.js';
 
-export { createDefaultScatterBindings } from '../m-scatter/engine/index.js';
-export type { DefaultScatterBindingsOptions, ScatterPlotCommands, ScatterReferenceLine } from '../m-scatter/engine/index.js';
+export { createDefaultScatterAxes, createDefaultScatterBindings } from '../m-scatter/engine/index.js';
+export type {
+  DefaultScatterAxes, DefaultScatterAxesOptions, DefaultScatterAxesTickContext, DefaultScatterBindingsOptions,
+  ScatterLayoutChangeEvent, ScatterLayoutSnapshot, ScatterPlotCommands, ScatterReferenceLine,
+} from '../m-scatter/engine/index.js';
 export {
   calculateScatterDomain, createDefaultScatterViewport, createScatterBuffers, encodeScatterSchemaRows,
   createFastScatterClientDataView as createScatterClientDataView,
@@ -19,15 +22,23 @@ export type {
   FastScatterClientViewBinding as ScatterClientViewBinding,
 } from '../m-scatter/core/index.js';
 
-export { createDefaultHistogramBindings } from '../m-histogram/engine/index.js';
-export type { DefaultHistogramBindingsOptions, HistogramPlotCommands } from '../m-histogram/engine/index.js';
+export { createDefaultHistogramAxes, createDefaultHistogramBindings } from '../m-histogram/engine/index.js';
+export type {
+  DefaultHistogramAxes, DefaultHistogramAxesOptions, DefaultHistogramAxisSubplot, DefaultHistogramAxisTickContext,
+  DefaultHistogramBindingsOptions, HistogramLayoutChangeEvent, HistogramPlotCommands,
+} from '../m-histogram/engine/index.js';
 export {
   createDefaultHistogramViewport, createHistogramClientDataSet, createHistogramClientDataView, normalizeHistogramBarSeries,
 } from '../m-histogram/core/index.js';
-export type { HistogramBarSeries, HistogramClientViewBinding, HistogramColumns, HistogramPlotSpec, HistogramViewport } from '../m-histogram/core/index.js';
+export type {
+  HistogramBarSeries, HistogramClientViewBinding, HistogramColumns, HistogramLayout, HistogramPlotSpec, HistogramViewport,
+} from '../m-histogram/core/index.js';
 
-export { createDefaultParallelBindings, createParallelDomBrushHitTest } from '../m-parallel/engine/index.js';
-export type { DefaultParallelBindingsOptions, ParallelPlotCommands } from '../m-parallel/engine/index.js';
+export { createDefaultParallelAxes, createDefaultParallelBindings, createParallelDomBrushHitTest } from '../m-parallel/engine/index.js';
+export type {
+  DefaultParallelAxes, DefaultParallelAxesOptions, DefaultParallelBindingsOptions, ParallelLayout, ParallelLayoutChangeEvent,
+  ParallelPlotCommands,
+} from '../m-parallel/engine/index.js';
 export {
   createParallelClientDataSet, createParallelClientDataView, createParallelWebgpuBuffers as createParallelPlotBuffers,
 } from '../m-parallel/core/index.js';

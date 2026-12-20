@@ -112,9 +112,6 @@ importers:
       '@webgpu/types':
         specifier: ^0.1.71
         version: 0.1.71
-      react:
-        specifier: '>=18'
-        version: 19.2.7
 
 packages:
 

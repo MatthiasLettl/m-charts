@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from 'react';
-import type { StreamingViewportController } from '@matthiaslettl/m-charts/plot-engine';
+import type { StreamingViewportController } from '@matthiaslettl/m-charts';
 
 export function StreamingViewportControls({ controller }: {
   controller: StreamingViewportController<unknown> | null;

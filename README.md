@@ -18,8 +18,8 @@ npm install @matthiaslettl/m-charts
 ```
 
 The package is ESM-only, has no runtime dependencies and works with any bundler
-or in plain HTML/JavaScript pages. Import what you use from
-`@matthiaslettl/m-charts/plots`; bundlers drop the plots you do not import. See
+or in plain HTML/JavaScript pages. Import everything from
+`@matthiaslettl/m-charts`; bundlers drop what you do not import. See
 the [package README](packages/m-charts/README.md#installation) for entry points
 and bundle sizes, and [RELEASING.md](RELEASING.md) for the release process.
 Copying the source remains possible; see
@@ -27,15 +27,20 @@ Copying the source remains possible; see
 
 ## Choose a renderer
 
-The framework-free `@matthiaslettl/m-charts/plots` entry selects WebGPU by default and
+The framework-free factories select WebGPU by default and
 retries with WebGL2 if WebGPU startup fails. Use `renderer: 'webgpu'` or
 `renderer: 'webgl2'` to require a specific backend.
 
 ```ts
-import { createScatterPlot, createDefaultScatterBindings } from '@matthiaslettl/m-charts/plots';
+import {
+  createDefaultScatterAxes,
+  createDefaultScatterBindings,
+  createScatterPlot,
+} from '@matthiaslettl/m-charts';
 
 const plot = await createScatterPlot(host, { ...options, renderer: 'auto' });
 plot.use(createDefaultScatterBindings());
+plot.use(createDefaultScatterAxes()); // optional; or draw your own axes
 console.log(plot.renderer, plot.fallbackReason);
 ```
 
@@ -107,7 +112,7 @@ for standalone examples, startup, cancellation, data views and computation optio
 - Optional [client-side filtering, transformations, and styling](#optional-client-side-data-views)
   over resident datasets, avoiding repeated source loads/uploads during exploration.
 - Typed-array data contracts for high-volume rendering and selection flows.
-- Framework-neutral `core` and `engine` modules with optional React helpers.
+- Framework-neutral `core` and `engine` modules, with optional default axes.
 - Imperative lifecycle: create a plot in a DOM host, call `update(...)`, invoke
   `commands.*`, observe `plot.on(...)`, attach optional bindings with `use(...)`,
   and release resources with `dispose()`.
@@ -239,7 +244,7 @@ Both support the creation-only aggregation backend selector.
 Parallel follows the same compatibility model: `m-parallel` retains WebGL2,
 while `m-parallel-webgpu` injects asynchronous pairwise density, exact
 selection finalization, rendered-line hover, and axis viewport rendering.
-Parallel Shift-hover through `@matthiaslettl/m-charts/plots` highlights every active record within 3 CSS pixels
+Parallel Shift-hover through `@matthiaslettl/m-charts` highlights every active record within 3 CSS pixels
 of the pointer (or a caller's tighter tolerance), including overlapping paths
 that diverge on other axes. The demo shows the full match count and reserves
 individual axis labels for a single match. Inspection adds optional
@@ -555,59 +560,45 @@ HTTP streaming files ship with the demo. Custom dataset URLs still use HTTP.
 
 The demo routes are:
 
-- `/`: overview with one card per chart; each card switches between the WebGPU
-  and WebGL2 routes and preselects WebGPU when the browser supports it. Its
-  links to the 1M WebGPU scatter and parallel routes add `?generate=auto`,
-  which generates a missing 1M dataset right away (one-shot; removed from the
-  URL once used) instead of showing the Generate step
-- `/m-scatter`, `/m-scatter?tables=multi`, `/m-scatter-fixture`
-- `/m-scatter-webgpu`, `/m-scatter-webgpu?tables=multi`,
-  `/m-scatter-webgpu-fixture`, `/m-scatter-webgpu-streaming`
-  (`?points=1000000|10000000|25000000` selects
-  the primary-table size; WebGPU dataset size, table mode, and X-axis/mode
-  switches use a full page refresh to release the previous large CPU/GPU
-  resources; `?webgpuData=stream-local` pages the selected IndexedDB dataset,
-  preserves `tables=multi` when selected,
-  while `?webgpuData=stream-http` fetches a small paged binary sample and
-  exercises unknown-count geometric buffer growth;
-  `?webgpuData=stream-function` consumes the capped Vercel Function response.
-  Both scatter routes also demonstrate multiple draggable X
-  reference lines: `Alt`/`Option` + double-click creates one through a
-  host-owned naming flow, `Escape` cancels naming or renaming, `Shift` + hover
-  inspects it, and the sidebar supports rename, individual deletion, and
-  clear-all. Canonical timestamp references
-  survive compatible time-axis changes and remain stored but hidden on
-  incompatible X axes. The standalone streaming URL
-  is retained as a compatibility redirect.)
-- `/m-parallel`, `/m-parallel?tables=multi`, `/m-parallel-fixture`
-- `/m-parallel-webgpu`, `/m-parallel-webgpu?tables=multi`,
-  `/m-parallel-webgpu-fixture`
-  (`?points=1000000|10000000|25000000` selects the shared paged dataset;
-  `?webgpuData=stream-local` feeds the shared IndexedDB pages directly and
-  retains the selected single-/multiple-table input;
-  `?webgpuData=stream-function` consumes the capped Vercel Function response;
-  committed axis ranges use `pf.<axis>.min`/`pf.<axis>.max` and survive reload)
-- `/m-histogram`, `/m-histogram?tables=multi`,
-  `/m-histogram?histMode=bar`, `/m-histogram-fixture`
-- `/m-histogram-webgpu`, `/m-histogram-webgpu?tables=multi`,
-  `/m-histogram-webgpu?histMode=bar`, `/m-histogram-webgpu-fixture`
-  (`?points=1000000|10000000|25000000`;
-  `?webgpuData=stream-local` maps the shared IndexedDB pages to typed batches
-  and retains the selected single-/multiple-table input;
-  `?webgpuData=stream-function` consumes the capped Vercel Function response;
-  dataset-size, table-mode, input-mode, and aggregation-backend controls use
-  full-document navigation)
+- `/`: overview with one card per chart; each card switches between WebGPU
+  and WebGL2 and preselects WebGPU when the browser supports it. Its links to
+  the 1M WebGPU scatter and parallel views add `?generate=auto`, which
+  generates a missing 1M dataset right away (one-shot; removed from the URL
+  once used) instead of showing the Generate step
+- `/m-scatter`, `/m-histogram` and `/m-parallel`, one route per chart, plus
+  `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
+  `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top
+  bar pick the renderer; switching recreates the plot with the same data
+  without a page reload. All charts draw their axes with the package's default
+  axes bindings. Old `-webgpu`, `-webgpu-fixture` and
+  `/m-scatter-webgpu-streaming` URLs redirect with `renderer=webgpu` and keep
+  the 1M dataset those routes opened by default
+- Data parameters work the same on both renderers:
+  - Without data parameters each route shows its sample dataset.
+  - `?points=1000000|10000000|25000000` opens the generated dataset of that
+    size; dataset-size and table-mode switches use a full page refresh to
+    release the previous large CPU/GPU resources.
+  - `?tables=multi` adds the secondary tables; `/m-histogram?histMode=bar`
+    shows pre-aggregated bars.
+  - `?webgpuData=stream-local` streams the selected IndexedDB dataset and keeps
+    `tables=multi`; `?webgpuData=stream-http` fetches a small paged binary
+    sample with unknown-count buffer growth; `?webgpuData=stream-function`
+    consumes the capped Vercel Function response.
+- Scatter also demonstrates multiple draggable X reference lines:
+  `Alt`/`Option` + double-click creates one through a host-owned naming flow,
+  `Escape` cancels naming or renaming, `Shift` + hover inspects it, and the
+  sidebar supports rename, individual deletion, and clear-all. Canonical
+  timestamp references survive compatible time-axis changes and remain stored
+  but hidden on incompatible X axes.
+- Parallel committed axis ranges use `pf.<axis>.min`/`pf.<axis>.max` and
+  survive reload.
 - `?theme=light|dark` works on demo routes
-
-WebGL2 routes without data parameters keep their original samples. Add
-`?points=1000000` to use the same paged dataset as WebGPU, or use the same
-`webgpuData=stream-local` and `webgpuData=stream-function` switches. The
-existing URL parameter name works for both renderers.
 
 Each chart route shows the plot beside an inspector: dataset and viewport
 controls and a short "How to interact" guide come first. The client data
 pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
-bar links back to the overview, the repository, and the light/dark switch.
+bar holds the renderer switch and links back to the overview, the
+repository, and the light/dark switch.
 
 Generated demo data lives under `apps/demo/public/data/`, is ignored by git, and
 is not part of the reusable package source.
@@ -750,7 +741,7 @@ port, for example `M_CHARTS_E2E_PORT=5177 pnpm test:e2e:gpu:ui --ui-port=5188`.
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
 without copying source coordinate columns. Histogram client views reuse
-unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts/plots`
+unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts`
 and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
 enable reuse. Scatter theme changes retain GPU source buffers.
 Difference overflow becomes a missing value. All three demos support

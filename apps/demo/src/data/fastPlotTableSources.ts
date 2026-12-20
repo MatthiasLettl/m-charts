@@ -12,7 +12,7 @@ import {
   type FastScatterEncodedSchemaColumns,
   type FastScatterEncodeSchemaResult,
   type FastScatterPlotSpec,
-} from '@matthiaslettl/m-charts/m-scatter';
+} from '@matthiaslettl/m-charts';
 
 export const SCATTER_FAST_DATASET_URL = '/data/scatter-fast-sample.json';
 export const SCATTER_FAST_SCHEMA_URL = '/data/scatter-fast-schema.json';

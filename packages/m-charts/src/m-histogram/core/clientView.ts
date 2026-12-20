@@ -86,19 +86,23 @@ export function evaluateHistogramClientView(
   const fallback = JSON.stringify(defaultColor);
   const reuseStyles = previous?.source === source && previous.result.styles === evaluation.styles && previous.result.sourceStyleMode === sourceStyleMode && previous.fallback === fallback;
   const hasStyles = evaluation.styles.color !== undefined || evaluation.styles.opacity !== undefined;
-  const fallbackColor = sourceStyleMode === 'preserve' && source.color === undefined ? [255, 255, 255, 255] : defaultColor;
-  const uniform = hasStyles ? uniformClientColor(evaluation, sourceStyleMode === 'preserve', source.color, fallbackColor) : undefined;
+  // Unstyled rows use the theme's default bar color, so styled and unstyled bars match the plain plot.
+  const uniform = hasStyles ? uniformClientColor(evaluation, sourceStyleMode === 'preserve', source.color, defaultColor) : undefined;
+  const packedDefault = ((defaultColor[0]! << 24) | (defaultColor[1]! << 16) | (defaultColor[2]! << 8) | defaultColor[3]!) >>> 0;
   const rgba = reuseStyles ? previous.result.columns.color : uniform !== undefined ? new Uint32Array(source.ids.length).fill(uniform) : hasStyles
-    ? composeClientRowColors(evaluation, sourceStyleMode === 'preserve', source.color, source.color instanceof Uint32Array || source.colorFormat === 'rgba32', sourceStyleMode === 'preserve' && source.color === undefined ? [255, 255, 255, 255] : defaultColor)
+    ? composeClientRowColors(evaluation, sourceStyleMode === 'preserve', source.color, source.color instanceof Uint32Array || source.colorFormat === 'rgba32', defaultColor)
     : sourceStyleMode === 'preserve' ? source.color : new Uint32Array(source.ids.length).fill(
       ((defaultColor[0]! << 24) | (defaultColor[1]! << 16) | (defaultColor[2]! << 8) | defaultColor[3]!) >>> 0,
     );
-  const color = hasStyles && rgba instanceof Uint8Array ? Uint32Array.from({ length: source.ids.length }, (_, row) => {
+  const composed = hasStyles && rgba instanceof Uint8Array ? Uint32Array.from({ length: source.ids.length }, (_, row) => {
     const i = row * 4;
     return ((rgba[i]! << 24) | (rgba[i + 1]! << 16) | (rgba[i + 2]! << 8) | rgba[i + 3]!) >>> 0;
   }) : rgba;
+  // Rules that color no row leave an uncolored source uncolored, with identical stacks.
+  const color = !reuseStyles && hasStyles && sourceStyleMode === 'preserve' && source.color === undefined &&
+    composed instanceof Uint32Array && composed.every((value) => value === packedDefault) ? undefined : composed;
   const columns: HistogramColumns = { ...source, activeMask: evaluation.activeMask, parameters, valuesByParameter, color,
-    colorFormat: hasStyles || sourceStyleMode === 'ignore' ? 'rgba32' : source.colorFormat };
+    colorFormat: color !== undefined && (hasStyles || sourceStyleMode === 'ignore') ? 'rgba32' : source.colorFormat };
   registerHistogramProjection(columns);
   const result = { ...evaluation, columns, sourceStyleMode };
   caches.set(binding, { source, fields: evaluation.fields, mapping, result, fallback });

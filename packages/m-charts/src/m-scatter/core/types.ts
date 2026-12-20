@@ -454,6 +454,8 @@ export interface FastScatterControllerOptions {
   columns: FastScatterPointColumns;
   hoverIndex?: FastScatterHoverIndexSet | null;
   focusedPlotId?: string | null;
+  /** Height reserved below the plots for the navigator, in CSS pixels. Defaults to 36. */
+  navigatorCssPx?: number;
   spec: FastScatterPlotSpec;
   viewport: FastScatterViewport;
   mode: FastScatterInteractionMode;
@@ -477,6 +479,8 @@ export interface FastScatterControllerOptions {
   onHoverChange?: (hover: FastScatterHoverEvent | null) => void;
   onMeasurementChange?: (measurement: FastScatterMeasurementEvent | null) => void;
   onMetrics?: (metrics: FastScatterMetricsEvent) => void;
+  /** @internal Renderer hook: called after a frame for `viewport` was submitted to the canvas. */
+  onViewportRender?: (viewport: FastScatterViewport) => void;
 }
 
 /** Backend-neutral renderer input shared by the WebGL2 and WebGPU adapters. */

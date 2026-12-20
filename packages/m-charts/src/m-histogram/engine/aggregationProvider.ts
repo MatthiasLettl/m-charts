@@ -478,8 +478,9 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
         const colorStart = colorOffsets[localIndex] ?? 0;
         const colorEnd = colorOffsets[localIndex + 1] ?? colorStart;
         let stackStart = 0;
+        // Without a color column, leave the stack empty so the theme's bar color applies.
         const stack = Array.from(
-          { length: Math.max(0, colorEnd - colorStart) },
+          { length: this.columns?.color === undefined ? 0 : Math.max(0, colorEnd - colorStart) },
           (_, colorIndex) => {
             const flatIndex = colorStart + colorIndex;
             const segmentCount = colorCounts[flatIndex] ?? 0;

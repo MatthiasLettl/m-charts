@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-import { ParallelRepresentativeAccumulator } from '@matthiaslettl/m-charts/m-parallel-webgpu';
+import { ParallelRepresentativeAccumulator } from '@matthiaslettl/m-charts';
 
 import {
   getStoredScatterWebgpuDataset,

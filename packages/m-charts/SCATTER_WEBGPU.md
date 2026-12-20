@@ -33,7 +33,7 @@ aggregation, upload point buffers, or schedule a WebGPU draw.
 ## Import And Lifecycle
 
 The package import below uses the fixed WebGPU entry. Most applications should
-start with `@matthiaslettl/m-charts/plots`; the source-copy path described
+start with `@matthiaslettl/m-charts`; the source-copy path described
 below remains available.
 
 ```ts
@@ -130,9 +130,9 @@ contract, add `plot-engine-webgpu`, `m-scatter-webgpu/core`, and
 + import { createFastScatterPlot } from './vendor/m-charts/m-scatter-webgpu/engine/index.js';
 ```
 
-Use the engine barrel in framework-neutral copied hosts. The top-level
-`m-scatter-webgpu/index.ts` re-exports the full `m-scatter` barrel, including
-optional React helpers. See the
+Use the engine barrel in copied hosts. The top-level
+`m-scatter-webgpu/index.ts` re-exports the full `m-scatter` barrel, so it needs
+every scatter folder. See the
 [source-copy migration and WebGL2 fallback guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter)
 and its [copy-ready example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/scatter-webgpu-migration.md).
 
@@ -337,7 +337,7 @@ reduces the visible range.
 
 ## Demo And Benchmark
 
-- `/m-scatter-webgpu`, `?points=10000000`, and `?points=25000000` offer 1M,
+- `/m-scatter?renderer=webgpu&points=1000000`, `points=10000000`, and `points=25000000` offer 1M,
   10M, and 25M deterministic datasets. On first use, the selected dataset is
   generated in a Web Worker; 250K-point coordinate and style pages are stored
   in versioned IndexedDB records and reused after reload. The route can delete
@@ -374,7 +374,7 @@ reduces the visible range.
   selector reports the implementation that is actually running and calls out
   TypeScript fallback explicitly; advanced diagnostics also show both the
   requested and active backend.
-- `/m-scatter-webgpu-fixture` is the small direct-package fixture.
+- `/m-scatter-fixture?renderer=webgpu` is the small direct-package fixture.
 
 Generate HTTP diagnostic artifacts without constructing a JSON record array or
 one monolithic binary buffer:

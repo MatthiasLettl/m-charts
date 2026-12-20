@@ -7,24 +7,45 @@ parallel-coordinate engines; WebGPU is an alternative point, bubble, and
 heat-map scatter renderer, histogram renderer, and pairwise-density parallel
 renderer over the same respective public contracts.
 
-Install the package with `npm install @matthiaslettl/m-charts`. It is ESM-only
-and has no runtime dependencies. Start with the renderer-neutral
-`@matthiaslettl/m-charts/plots` entry and import only the factories you use.
-React is needed only for `@matthiaslettl/m-charts/m-scatter/react`. Copying
+Install the package with `npm install @matthiaslettl/m-charts`. It is ESM-only,
+has no runtime dependencies and needs no UI framework. Import everything from
+the root `@matthiaslettl/m-charts`; bundlers keep only what you use. Where
+modules share a name, the root keeps the renderer-neutral API (for example the
+async `createScatterPlot`); fixed-renderer factories stay reachable through the
+root namespaces (`MScatter`, `MScatterWebgpu`, …) and the subpaths below. Copying
 `packages/m-charts/src` into a host application remains an alternative.
 
-The advanced entries below have a fixed renderer and keep their `Fast*` names
-for compatibility:
+Start here:
 
 ```ts
-import { createEmitter } from '@matthiaslettl/m-charts/plot-engine';
-import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
-import { createScatterPlot as createWebgpuScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
-import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram';
-import { createHistogramPlot as createWebgpuHistogramPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
-import { createParallelPlot } from '@matthiaslettl/m-charts/m-parallel';
-import { createParallelPlot as createWebgpuParallelPlot } from '@matthiaslettl/m-charts/m-parallel-webgpu';
+import {
+  calculateScatterDomain,
+  createDefaultScatterAxes,
+  createDefaultScatterBindings,
+  createDefaultScatterViewport,
+  createScatterPlot,
+} from '@matthiaslettl/m-charts';
+
+const dataDomain = calculateScatterDomain(columns, spec);
+const plot = await createScatterPlot(host, {
+  axisMode: 'xy',
+  columns,
+  dataDomain,
+  mode: 'select',
+  renderer: 'auto',
+  spec,
+  viewport: createDefaultScatterViewport(dataDomain),
+});
+plot.use(createDefaultScatterBindings());
+plot.use(createDefaultScatterAxes()); // optional; omit it to draw your own axes
 ```
+
+Histogram and parallel follow the same pattern. Fixed-renderer factories are
+advanced, synchronous APIs with `Fast*` names kept for compatibility. Reach them
+through the root namespaces, for example `MScatter.createScatterPlot` (WebGL2)
+and `MScatterWebgpu.createScatterPlot` (WebGPU). The older subpaths
+(`/plots`, `/m-scatter`, `/m-scatter-webgpu`, `/m-histogram`, `/m-parallel`,
+`/plot-engine`, …) export the same modules and remain supported.
 
 The demo routes in `apps/demo` are integration examples, not the library API.
 Routes own React state, URL state, side panels, exports, popovers, diagnostics,
@@ -33,7 +54,7 @@ generated data loading, and host-specific product policy.
 ## Automatic renderer selection
 
 Import `createScatterPlot`, `createHistogramPlot` or `createParallelPlot`
-from `@matthiaslettl/m-charts/plots` and await creation. The same entry exports
+from `@matthiaslettl/m-charts` and await creation. The same entry exports
 `createScatterStreamingPlot`, `createHistogramStreamingPlot` and
 `createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
@@ -68,6 +89,29 @@ indices for missing IDs. Missing timestamps have `NaN` coordinates and
 empty `epochNsValues` entries.
 Parallel inspection accepts an optional
 `query.isCurrent()` predicate to discard cancelled lookups.
+
+### Default scatter axes
+
+`createDefaultScatterAxes(options?)` returns a binding with `attach(plot)`,
+`update(options)` and `redraw()`. It draws framework-free SVG axes on either
+renderer; `plot.use(axes)` attaches them and returns a disposable that removes
+them. `update` merges options and redraws every attached plot:
+
+```ts
+const axes = createDefaultScatterAxes();
+plot.use(axes);
+axes.update({ yTickCount: 4 });
+```
+
+They follow resize, focus, spec, columns and streamed batches through
+`layoutchange` (`reason: 'resize' | 'update' | 'data'`), commits through
+`viewportchange`, and drag previews through `viewportrender`, which fires when
+the renderer actually drew a frame, so axes and points stay in step on WebGPU. `plot.commands.getLayout()` returns the same
+geometry for custom axes. Options: `xTickCount`,
+`yTickCount`, `formatTick`, `xTitle` / `yTitle` (string or `false`),
+`hitRegions` and `className`. Restyle the `scatter-fast-overlay-*` classes
+with CSS. See [Default Axes](SCATTER.md#default-axes). Use either these axes
+or your own, never both.
 
 ## Client Data View Integration Checklist
 
@@ -159,12 +203,16 @@ src/parallel/...    -> packages/m-charts/src/m-parallel/...
 src/histogram/...   -> packages/m-charts/src/m-histogram/...
 ```
 
-Inside this monorepo, prefer package imports from `@matthiaslettl/m-charts/*`. For external
+Inside this monorepo, prefer the root import `@matthiaslettl/m-charts`. For external
 source-copy integrations, rewrite those imports to the copied local module
 paths. Compatibility aliases are also available for `@matthiaslettl/m-charts/scatter`,
 `@matthiaslettl/m-charts/parallel`, and `@matthiaslettl/m-charts/histogram`.
 
 ## Migrating Existing WebGL2 Scatter To WebGPU
+
+With the root import, nothing changes but the option: pass `renderer: 'webgpu'`
+(or keep `'auto'`) to the async `createScatterPlot`. The rest of this section
+covers integrations that import a fixed-renderer path.
 
 Treat WebGPU as a renderer switch, not a new chart contract. Keep the existing
 scatter columns, spec, viewport, options, bindings, commands, events, overlays,
@@ -563,7 +611,6 @@ packages/m-charts/src/m-scatter-webgpu/engine
 Optional helpers:
 
 ```text
-packages/m-charts/src/m-scatter/react/overlays.tsx
 packages/m-charts/src/m-scatter-webgpu/adapters
 packages/m-charts/src/<viz>/react/colorRules.ts
 packages/m-charts/src/m-scatter/workers
@@ -677,21 +724,21 @@ For large datasets, mount the chart when the columns are ready and keep
 typed arrays out of changing sidebar props. In development the React profiler
 can enumerate every element while comparing props. Pass counts and formatted
 labels to status panels, or render them directly from the parent.
-The concrete example below uses the WebGL2 scatter entry point.
+The example below uses the root import. `createScatterPlot` is async: it picks
+WebGPU or WebGL2 (`renderer: 'auto'`) and resolves once the plot is mounted.
 
 ```tsx
 import { useEffect, useRef, useState } from 'react';
 import {
+  createDefaultScatterAxes,
   createDefaultScatterBindings,
   createScatterPlot,
+  type FastScatterPlotSpec,
+  type FastScatterViewport,
+  type ScatterDisplayColumns,
   type ScatterOverlayDescriptor,
   type ScatterPlotInstance,
-} from '@matthiaslettl/m-charts/m-scatter';
-import type {
-  ScatterDisplayColumns,
-  FastScatterPlotSpec,
-  FastScatterViewport,
-} from '@matthiaslettl/m-charts/m-scatter';
+} from '@matthiaslettl/m-charts';
 
 export function ScatterHost({
   columns,
@@ -714,40 +761,50 @@ export function ScatterHost({
     if (host === null) {
       return;
     }
+    const controller = new AbortController();
+    let plot: ScatterPlotInstance | null = null;
 
-    const plot = createScatterPlot(host, {
+    void createScatterPlot(host, {
       axisMode: 'xy',
       columns,
       mode: 'pan',
+      renderer: 'auto',
       selectedSourceIndices,
+      signal: controller.signal,
       spec,
       viewport,
-    });
-    const binding = plot.use(createDefaultScatterBindings({
-      easterEgg: { sequence: 'future' },
-      inputElement: host.parentElement ?? host,
-      suppressContextMenu: true,
-    }));
-    const unsubscribeSelection = plot.on('selectionchange', (event) => {
-      setSelectedSourceIndices(event.sourceIndices);
-    });
-    const unsubscribeViewport = plot.on('viewportchange', (event) => {
-      if (event.phase === 'commit') {
-        // Store URL/history state in the app here, then feed it back by update.
+    }).then((created) => {
+      if (controller.signal.aborted) {
+        created.dispose();
+        return;
       }
+      plot = created;
+      created.use(createDefaultScatterBindings({
+        easterEgg: { sequence: 'future' },
+        inputElement: host.parentElement ?? host,
+        suppressContextMenu: true,
+      }));
+      created.use(createDefaultScatterAxes()); // optional
+      created.on('selectionchange', (event) => {
+        setSelectedSourceIndices(event.sourceIndices);
+      });
+      created.on('viewportchange', (event) => {
+        if (event.phase === 'commit') {
+          // Store URL/history state in the app here, then feed it back by update.
+        }
+      });
+      created.on('overlaychange', (event) => {
+        setOverlays(event.overlays);
+      });
+      plotRef.current = created;
+    }, (error: unknown) => {
+      if (!controller.signal.aborted) console.error(error);
     });
-    const unsubscribeOverlay = plot.on('overlaychange', (event) => {
-      setOverlays(event.overlays);
-    });
-    plotRef.current = plot;
 
     return () => {
-      unsubscribeOverlay();
-      unsubscribeViewport();
-      unsubscribeSelection();
-      binding.dispose();
+      controller.abort();
       plotRef.current = null;
-      plot.dispose();
+      plot?.dispose(); // also disposes attached bindings and listeners
     };
   }, []);
 
@@ -767,17 +824,15 @@ export function ScatterHost({
 The host element must have stable nonzero dimensions. Engines use
 `ResizeObserver`; call `plot.commands.resize()` only for layout changes the
 observer cannot detect.
-`MyScatterOverlay` stands for any host-owned overlay renderer; React hosts can
-import `FastScatterOverlay` from `@matthiaslettl/m-charts/m-scatter/react` or use
-`packages/m-charts/src/m-scatter/react/overlays.tsx` as an example, and non-React hosts can
-render the same descriptors into SVG, DOM, or canvas.
+`MyScatterOverlay` stands for any host-owned overlay renderer that draws the
+descriptors into SVG, DOM, or canvas. For axes, either attach the framework-free
+`createDefaultScatterAxes()` binding or draw your own.
 The example feeds `columns` and `spec` through `update` because those props are
 controlled by the host. If a product treats data/spec changes as a new plot
 identity instead, dispose and recreate the engine on those identity changes.
-For WebGPU, switch the imports and instance type to `m-scatter-webgpu`, observe
-`interactive`/`ready` rejection inside the effect, and dispose before any
-WebGL2 fallback. The example's Easter-egg binding works unchanged with either
-renderer.
+Abort the signal on unmount so a plot that finishes mounting after cleanup is
+disposed. Check `plot.renderer` and `plot.fallbackReason` to see which renderer
+was chosen. The Easter-egg binding works unchanged with either renderer.
 
 ## Default Interaction Summary
 
@@ -888,8 +943,8 @@ Parallel coordinates:
   record. Selected-only bins render without the original series color beneath
   the stronger committed-selection overlay. While selection is active,
   remaining density retains 62% opacity with mild desaturation, exact-color
-  representatives retain 42%, dense selected bundles use a clean bright-yellow
-  line, and only sparse selected bins receive a subtle contrasting halo.
+  representatives retain 42%, and selected paths draw as clean bright-yellow
+  lines above every unselected line, without an outline, as in WebGL2.
 - Holding `Shift` while moving the pointer inspects the nearest source line
   in WebGL2. WebGPU highlights all records within 3 CSS pixels and dims the
   background without redrawing it. Use `inspection.sourceIndices` for the group;
@@ -905,8 +960,8 @@ Parallel coordinates:
   `Meta`.
 - Parallel brushing and brush removal require `brushHitTest` in
   `createDefaultParallelBindings`. `createParallelDomBrushHitTest()` works with
-  the demo app's DOM axis overlay; custom hosts can inject their own SVG/canvas hit
-  test. Without a hit test, inspection and keyboard shortcuts still work.
+  the DOM of `createDefaultParallelAxes()`; custom hosts can inject their own
+  SVG/canvas hit test. Without a hit test, inspection and keyboard shortcuts still work.
 
 Selection kinds are currently `replace` and `append`. Subtract selection is not
 part of the reusable API.
@@ -960,7 +1015,7 @@ plot.update({ mode: 'lasso' });
 You can also supplement defaults with custom bindings:
 
 ```ts
-import type { ScatterBinding, ScatterPlotInstance } from '@matthiaslettl/m-charts/m-scatter';
+import type { ScatterBinding, ScatterPlotInstance } from '@matthiaslettl/m-charts';
 
 export function createKeyboardBinding(): ScatterBinding {
   return (plot: ScatterPlotInstance) => {
@@ -1177,33 +1232,25 @@ Retrieval rules:
 
 ## Scatter Reference
 
-WebGL2 entry point:
+Entry point (root import; `createScatterPlot` is async and picks the renderer):
 
 ```ts
 import {
-  createDefaultScatterBindings,
-  createScatterPlot,
-} from '@matthiaslettl/m-charts/m-scatter';
-import {
-  createScatterBuffers,
-  createDefaultScatterViewport,
   calculateScatterDomain,
+  createDefaultScatterAxes,
+  createDefaultScatterBindings,
+  createDefaultScatterViewport,
+  createScatterBuffers,
+  createScatterPlot,
   encodeScatterSchemaRows,
   FAST_SCATTER_SHAPE_CODES,
-} from '@matthiaslettl/m-charts/m-scatter';
+  type ScatterPlotInstance,
+} from '@matthiaslettl/m-charts';
 ```
 
-WebGPU-compatible entry point:
-
-```ts
-import {
-  createDefaultScatterBindings,
-  createScatterPlot,
-  type FastScatterWebgpuPlotOptions,
-  type FastScatterWebgpuPlotInstance,
-} from '@matthiaslettl/m-charts/m-scatter-webgpu';
-```
-
+Fixed-renderer paths: `@matthiaslettl/m-charts/m-scatter` (WebGL2, synchronous
+`createScatterPlot`) and `@matthiaslettl/m-charts/m-scatter-webgpu`
+(`FastScatterWebgpuPlotOptions`, `FastScatterWebgpuPlotInstance`).
 The WebGPU entry point is an export/type superset of the WebGL2 scatter entry
 point. Both use the shared contracts below; WebGPU adds asynchronous startup and
 diagnostics rather than a separate interaction API.
@@ -1390,13 +1437,15 @@ Important `createScatterPlot` options:
 
 - Required: `columns`, `spec`, `viewport`, `mode`, `axisMode`.
 - Interaction/config: `mode: 'zoom' | 'pan' | 'select' | 'lasso' | 'hover' |
-  'measure'`, `axisMode: 'x' | 'y' | 'xy'`, `focusedPlotId`.
+  'measure'`, `axisMode: 'x' | 'y' | 'xy'`, `focusedPlotId` (`null` or
+  `undefined` in `update()` clears the focus).
 - Rendering: `visualizationMode: 'points' | 'bubble' | 'heatmap'`,
   `renderingMode`, `opacityScale`, `pointSizeScale`, `heatmapBinSizePx`,
   `heatmapPalette`, `theme`, `aggregation`.
 - State: `selectedSourceIndices`, `hoverSourceIndex`.
 - Lifecycle/classes: `canvasClassName`, `canvasLabel`, `hostClassName`,
-  `overlayClassName`, `navigatorCssPx`, `preserveDrawingBuffer`,
+  `overlayClassName`, `navigatorCssPx` (height reserved below the plots,
+  default 36; both renderers use it), `preserveDrawingBuffer`,
   `rendererFactory`, `forceWebglUnavailable`.
 - Callbacks: `onViewportChange`, `onSelectionChange`, `onHoverChange`,
   `onMeasurementChange`, `onMetrics`.
@@ -1520,7 +1569,7 @@ Style ranges:
 Scatter symbol and point styling config:
 
 ```ts
-import { FAST_SCATTER_SHAPE_CODES, createScatterBuffers } from '@matthiaslettl/m-charts/m-scatter';
+import { FAST_SCATTER_SHAPE_CODES, createScatterBuffers } from '@matthiaslettl/m-charts';
 
 FAST_SCATTER_SHAPE_CODES;
 // { circle: 0, rectangle: 1, triangle: 2, pin: 3, arrow: 4 }
@@ -1578,7 +1627,7 @@ import {
   buildFastScatterAggregation,
   buildFastScatterBubbleAggregation,
   buildFastScatterHeatmapAggregation,
-} from '@matthiaslettl/m-charts/m-scatter';
+} from '@matthiaslettl/m-charts';
 
 const subplots = spec.plots.map((plot) => ({
   plotHeightPx: 220,
@@ -2029,23 +2078,23 @@ persist the result if needed, then call `plot.update(...)`.
 
 ## Histogram Reference
 
-Entry points:
+Entry point (root import; `createHistogramPlot` is async and picks the renderer):
 
 ```ts
 import {
-  createDefaultHistogramBindings,
-  createHistogramPlot,
-} from '@matthiaslettl/m-charts/m-histogram';
-import {
   buildHistogramAggregation,
+  createDefaultHistogramAxes,
+  createDefaultHistogramBindings,
   createDefaultHistogramViewport,
+  createHistogramPlot,
   normalizeHistogramBarSeries,
-} from '@matthiaslettl/m-charts/m-histogram';
-import {
-  createHistogramPlot as createWebgpuHistogramPlot,
-  type HistogramWebgpuPlotInstance,
-} from '@matthiaslettl/m-charts/m-histogram-webgpu';
+  type HistogramPlotInstance,
+} from '@matthiaslettl/m-charts';
 ```
+
+Fixed-renderer paths: `@matthiaslettl/m-charts/m-histogram` (WebGL2, synchronous
+`createHistogramPlot`) and `@matthiaslettl/m-charts/m-histogram-webgpu`
+(`HistogramWebgpuPlotInstance`).
 
 `m-histogram-webgpu` is an export/type superset of `m-histogram`. Existing
 integrations retain the same options, bindings, commands, events, callbacks,
@@ -2512,22 +2561,40 @@ Continuous histograms should preserve the user-requested bin size in app/URL
 state and read `continuousBinResolution` from aggregation output to understand
 effective bin size, visible bin count, warning, and clamping status.
 
+### Histogram default axes
+
+`const axes = createDefaultHistogramAxes(); plot.use(axes); axes.update({...})`
+draws subplot frames, grid lines, x and count tick labels and the
+`# <label> (<unit>)` count title as a framework-free SVG inside
+`plot.overlayElement`. It works on both renderers. The binding has `attach`,
+`update` (merges options, redraws every attached plot) and `redraw`; dispose
+what `plot.use()` returns, or the plot, to remove the SVG. Options: `xTickCount`,
+`yTickCount`, `formatTick`, `title` (string, `false` or function) and
+`className`. CSS hooks: `histogram-fast-overlay` (root `<svg>`),
+`-plot-frame` (`<rect data-plot-id>`), `-grid-line`, `-x-label`, `-y-label`
+and `-axis-title`, each prefixed with `histogram-fast-overlay`. Defaults use
+`currentColor`; strokes use `color-mix()` alpha, not `stroke-opacity`. The axes follow `viewportchange` and the new `layoutchange`
+event; custom axes can use `plot.commands.getLayout()`, `getSpec()` and
+`createHistogramCountTicks()`. Pick these axes or your own, not both.
+
 ## Parallel Coordinates Reference
 
-Entry points:
+Entry point (root import; `createParallelPlot` is async and picks the renderer):
 
 ```ts
 import {
+  createDefaultParallelAxes,
   createDefaultParallelBindings,
   createParallelDomBrushHitTest,
-  createParallelPlot,
-} from '@matthiaslettl/m-charts/m-parallel';
-import {
-  createParallelPlotBuffers,
   createParallelHoverIndex,
+  createParallelPlot,
+  createParallelPlotBuffers,
   formatParallelFastRecordAxisValue,
-} from '@matthiaslettl/m-charts/m-parallel';
+} from '@matthiaslettl/m-charts';
 ```
+
+Fixed-renderer paths: `@matthiaslettl/m-charts/m-parallel` (WebGL2, synchronous
+`createParallelPlot`) and `@matthiaslettl/m-charts/m-parallel-webgpu`.
 
 Core capabilities:
 
@@ -3004,8 +3071,26 @@ All overlay descriptors have at least `id` and `kind`. Common descriptor shapes:
 - Parallel `axis-brush` and `color-rule-brush` carry `activeBrushes` and
   `brushIntervals`; `inspection` carries the current inspection payload.
 
-`createParallelDomBrushHitTest()` is optional and tied to the default/demo DOM
-axis overlay class contract. It looks for `.parallel-fast-axis-guide`,
+### Parallel default axes
+
+`const axes = createDefaultParallelAxes(options?); plot.use(axes);
+axes.update({...})` draws framework-free axes on both renderers: guides, ticks,
+boundary values, titles, missing/overflow rails, brush ranges and per-end zoom
+reset buttons, appended to the plot host as `.parallel-fast-axis-overlay`. Its
+guides and brushes are the DOM that `createParallelDomBrushHitTest()` reads, so
+`createDefaultParallelBindings` brushes on them. Use either the default axes or
+your own, not both. Options: `tickCount`, `formatTick(value, axis, metadata)`,
+`title` (function or `false`), `restoreButtons`, `className`, `defaultStyles`
+(`false` skips the zero-specificity `:where()` defaults, including the root's
+position, when your CSS styles every class). The binding has
+`update(partialOptions)` (merges, then redraws every attached plot) and
+`redraw()`; disposing the `use()` result removes the DOM. Custom axes align with
+`commands.getLayout()` (host size and axis positions as 0-1 fractions) and the
+`layoutchange` event (`reason: 'resize' | 'data'`; `commands.resize()` also
+emits `'resize'`). Class names and test IDs are listed in `PARALLEL.md`.
+
+`createParallelDomBrushHitTest()` is optional and tied to the default axes DOM
+class contract. It looks for `.parallel-fast-axis-guide`,
 `.parallel-fast-axis-brush`, `.parallel-fast-axis-brush-handle-min`,
 `.parallel-fast-axis-brush-handle-max`, and `.parallel-fast-axis-brush-band`.
 The axis guide must expose `data-axis`, and existing brush wrappers should
@@ -3090,8 +3175,8 @@ routes, route state, app data modules, and demo-only fixtures.
 ## Optional parallel and histogram client views
 
 - Import `createParallelClientDataView({ buffers, fields?, datasetKey?, datasetVersion?, state?, onListenerError? })`
-  from `@matthiaslettl/m-charts/m-parallel-webgpu`, or `createHistogramClientDataView({ columns, ... })`
-  from `@matthiaslettl/m-charts/m-histogram-webgpu`. Pass `clientView: { view }` at creation.
+  from `@matthiaslettl/m-charts`, or `createHistogramClientDataView({ columns, ... })`
+  from `@matthiaslettl/m-charts`. Pass `clientView: { view }` at creation.
 - Shared controller semantics match scatter: source filters → transforms → result filters → styles; typed
   predicates, generic calculations, affine and grouped/ordered differences; transactional JSON state
   mutations, read-only snapshots and isolated listener errors.
@@ -3145,7 +3230,7 @@ routes, route state, app data modules, and demo-only fixtures.
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
 without copying source coordinate columns. Histogram client views reuse
-unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts/plots`
+unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts`
 and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
 enable reuse. Scatter theme changes retain GPU source buffers.
 Difference overflow becomes a missing value. All three demos support

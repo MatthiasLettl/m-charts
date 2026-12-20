@@ -17,6 +17,7 @@ assert.deepEqual(customOptions, {
 const benchmarkUrl = new URL(createParallelFastBenchmarkUrl('http://127.0.0.1:5186'));
 
 assert.equal(benchmarkUrl.pathname, '/m-parallel');
+assert.equal(benchmarkUrl.searchParams.get('renderer'), 'webgl2');
 assert.equal(
   benchmarkUrl.searchParams.get('__e2eParallelFastDataset'),
   PARALLEL_FAST_ROUTE_DATASET_URL,

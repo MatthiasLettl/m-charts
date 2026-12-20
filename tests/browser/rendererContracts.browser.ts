@@ -1224,3 +1224,199 @@ export function checkParallelTextureBoundary() {
     draws: last.draws,
   };
 }
+
+/** One large up-pointing triangle in the middle of the plot, for orientation checks. */
+export async function mountTriangle(renderer: ResolvedPlotRenderer) {
+  const columns = {
+    ids: ['tip'], x: Float32Array.of(0.5), y: { y: Float32Array.of(0.5) },
+    size: Float32Array.of(40), shape: Uint8Array.of(2), color: Uint32Array.of(0xff0000ff), colorFormat: 'rgba32' as const,
+  };
+  const plot = await createScatterPlot(host, { ...scatter, columns, renderer, preserveDrawingBuffer: true });
+  await frame();
+  await frame();
+  const rect = plot.commands.getPlotRectAtPoint(400, 200)!;
+  const box = plot.canvas.getBoundingClientRect();
+  return {
+    center: { x: box.left + rect.xCssPx + rect.widthCssPx / 2, y: box.top + rect.yCssPx + rect.heightCssPx / 2 },
+    dispose: () => plot.dispose(),
+  };
+}
+
+/** Counts strongly red pixels in the upper and lower half of a screenshot. */
+export async function countRedHalves(pngBase64: string) {
+  const blob = await (await fetch(`data:image/png;base64,${pngBase64}`)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const { data, width, height } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  let top = 0;
+  let bottom = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 4;
+      if (data[offset]! > 160 && data[offset + 1]! < 110 && data[offset + 2]! < 110) {
+        if (y < height / 2) top++;
+        else bottom++;
+      }
+    }
+  }
+  return { top, bottom };
+}
+
+/** Mounts a histogram without a color column and never calls `render()`. */
+export async function mountUncoloredHistogram(renderer: ResolvedPlotRenderer) {
+  const plot = await createHistogramPlot(host, { ...histogram, renderer });
+  await frame();
+  await frame();
+  const box = plot.canvas.getBoundingClientRect();
+  return {
+    box: { x: box.left, y: box.top, width: box.width, height: box.height },
+    dispose: () => plot.dispose(),
+    // Neither call is followed by commands.render(): the plot must redraw itself.
+    recolor: async () => {
+      plot.update({ theme: { defaultBarColor: [0.9, 0.1, 0.1, 1] } });
+      await frame();
+      await frame();
+    },
+    rebin: async () => {
+      // Four wide bins instead of the default 64.
+      plot.commands.setBinSizes({ binSizes: [{ binSize: 0.25, mode: 'continuous', parameterKey: 'x', subplotId: 'x' }] });
+      await frame();
+      await frame();
+    },
+  };
+}
+
+/** Counts pixels close to the default histogram bar blue in a screenshot. */
+export async function countDefaultBarPixels(pngBase64: string) {
+  const blob = await (await fetch(`data:image/png;base64,${pngBase64}`)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  let count = 0;
+  for (let offset = 0; offset < data.length; offset += 4) {
+    if (data[offset]! < 90 && data[offset + 1]! > 80 && data[offset + 1]! < 150 && data[offset + 2]! > 140) count++;
+  }
+  return count;
+}
+
+/** Mounts 2000 crossing parallel rows and brushes axis `c` to [20, 60]. */
+export async function mountBrushedParallel(renderer: ResolvedPlotRenderer, renderMode?: 'density' | 'direct' | 'hybrid') {
+  const count = 2000;
+  let seed = 7;
+  const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  const valuesByAxis = { a: new Float32Array(count), b: new Float32Array(count), c: new Float32Array(count) };
+  for (let row = 0; row < count; row++) {
+    valuesByAxis.a[row] = random() * 100;
+    valuesByAxis.b[row] = random() * 100;
+    valuesByAxis.c[row] = random() * 100;
+  }
+  for (const values of Object.values(valuesByAxis)) {
+    values[0] = 0;
+    values[1] = 100;
+  }
+  const buffers = createParallelPlotBuffers({
+    axisOrder: ['a', 'b', 'c'], valuesByAxis, ids: Array.from({ length: count }, (_, row) => String(row)),
+  });
+  // Hybrid is automatic: it starts once rows exceed the direct segment limit.
+  const modeOptions = renderMode === 'hybrid' ? { directSegmentLimit: 1000 } : { renderMode };
+  const plot = await createParallelPlot(host, { renderer, buffers, ...modeOptions });
+  plot.commands.commitBrushIntervals({ c: { min: 20, max: 60 } });
+  for (let i = 0; i < 20; i++) await frame();
+  const box = host.querySelector('canvas')!.getBoundingClientRect();
+  return {
+    box: { x: box.left, y: box.top, width: box.width, height: box.height },
+    // The middle of the a-to-b segments, where selected and unselected rows cross densely.
+    band: { x: box.left + box.width * 0.15, y: box.top + box.height * 0.25, width: box.width * 0.2, height: box.height * 0.5 },
+    renderMode: (plot as { getWebgpuDiagnostics?(): { renderMode: string } }).getWebgpuDiagnostics?.().renderMode,
+    dispose: () => plot.dispose(),
+  };
+}
+
+/** Counts dark pixels, such as stacked selection outlines, and selected-orange pixels. */
+export async function countDarkBlendPixels(pngBase64: string) {
+  const blob = await (await fetch(`data:image/png;base64,${pngBase64}`)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  let dark = 0;
+  let orange = 0;
+  for (let offset = 0; offset < data.length; offset += 4) {
+    const red = data[offset]!;
+    const green = data[offset + 1]!;
+    const blue = data[offset + 2]!;
+    if (red < 140 && green < 140 && blue < 170) dark++;
+    if (red > 200 && green > 120 && blue < 110) orange++;
+  }
+  return { dark, orange, total: data.length / 4 };
+}
+
+/**
+ * Mounts two stacked scatter plots with one red point in the middle of each.
+ * `scenario` either clears a focus with `focusedPlotId: undefined` or mounts
+ * without a navigator. The result holds the canvas box and the expected point
+ * centers from `getLayout()`, so a screenshot can compare drawn and laid-out positions.
+ */
+export async function mountLayoutScatter(renderer: ResolvedPlotRenderer, scenario: 'clear-focus' | 'no-navigator') {
+  const spec = { xLabel: 'X', plots: [{ id: 'a', yKey: 'a', label: 'A' }, { id: 'b', yKey: 'b', label: 'B' }] };
+  const columns = {
+    ids: ['middle'], x: Float32Array.of(0.5), y: { a: Float32Array.of(0.5), b: Float32Array.of(0.5) },
+    size: Float32Array.of(12), color: Uint32Array.of(0xff0000ff), colorFormat: 'rgba32' as const,
+  };
+  const plot = await createScatterPlot(host, {
+    ...scatter, spec, columns, renderer, preserveDrawingBuffer: true,
+    viewport: { x: unit, yByPlot: { a: unit, b: unit } },
+    ...(scenario === 'no-navigator' ? { navigatorCssPx: 0 } : { focusedPlotId: 'a' }),
+  });
+  for (let i = 0; i < 3; i++) await frame();
+  if (scenario === 'clear-focus') {
+    plot.update({ focusedPlotId: undefined });
+    // No render() call: the update itself must redraw the cleared focus.
+    for (let i = 0; i < 6; i++) await frame();
+  }
+  checkGL(renderer);
+  const box = plot.canvas.getBoundingClientRect();
+  const layout = plot.commands.getLayout();
+  return {
+    box: { x: box.left, y: box.top, width: box.width, height: box.height },
+    focusedPlotId: layout.focusedPlotId,
+    plotRects: layout.plotRects.map((rect) => ({
+      x: rect.xCssPx, y: rect.yCssPx, width: rect.widthCssPx, height: rect.heightCssPx,
+    })),
+    dispose: () => plot.dispose(),
+  };
+}
+
+/** Returns the red pixel count and centroid inside each CSS-pixel rect of a 1x screenshot. */
+export async function locateRedPoints(
+  pngBase64: string,
+  rects: readonly { x: number; y: number; width: number; height: number }[],
+) {
+  const blob = await (await fetch(`data:image/png;base64,${pngBase64}`)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const { data, width } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  return rects.map((rect) => {
+    let count = 0;
+    let sumX = 0;
+    let sumY = 0;
+    for (let y = Math.floor(rect.y); y < Math.ceil(rect.y + rect.height); y++) {
+      for (let x = Math.floor(rect.x); x < Math.ceil(rect.x + rect.width); x++) {
+        const offset = (y * width + x) * 4;
+        if (data[offset]! > 160 && data[offset + 1]! < 110 && data[offset + 2]! < 110) {
+          count++;
+          sumX += x + 0.5;
+          sumY += y + 0.5;
+        }
+      }
+    }
+    return count === 0 ? { count, x: Number.NaN, y: Number.NaN } : { count, x: sumX / count, y: sumY / count };
+  });
+}

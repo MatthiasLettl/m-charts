@@ -6,7 +6,7 @@ import {
 import {
   FAST_SCATTER_VISUALIZATION_MODES,
   type FastScatterVisualizationMode,
-} from '@matthiaslettl/m-charts/m-scatter';
+} from '@matthiaslettl/m-charts';
 
 export const INTERACTION_MODES = [
   'zoom',

@@ -1,6 +1,7 @@
 import { prepareParallelBinding } from '../../m-parallel/engine/clientBinding.js';
 import {
   createParallelEngine,
+  notifyParallelDataLayoutChange,
 } from '../../m-parallel/engine/createParallelEngine.js';
 import type {
   ParallelBuffers,
@@ -167,6 +168,7 @@ export function createParallelWebgpuPlot(
     if (clientView !== undefined) throw new TypeError('Streaming append is unavailable while clientView is attached.');
     const activeRenderer = renderer ?? initialRenderer;
     await activeRenderer.appendPackedPage(page, buffers);
+    notifyParallelDataLayoutChange(webgpuPlot);
   });
   return webgpuPlot;
 }

@@ -5,6 +5,7 @@ import ts from 'typescript';
 
 // Captured from the published surface before renderer selection (86e3936).
 // Only additions are free. The WebGPU entries also inherit their WebGL2 contract.
+// The React-only ./m-scatter/react entry was removed before the first npm release.
 type Surface = Record<string, string[]>;
 const baseline: Record<string, Surface> = JSON.parse(readFileSync(
   new URL('./fixtures/plot-api.json', import.meta.url), 'utf8',

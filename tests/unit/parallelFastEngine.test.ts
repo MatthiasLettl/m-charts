@@ -1045,6 +1045,32 @@ const document = installDomGlobals();
   zoomedBrushPlot.dispose();
 }
 
+{
+  // Framework-free axes align to the host size and axis positions.
+  const layoutHost = new FakeElement(document);
+  layoutHost.setRect(320, 180);
+  const layoutPlot = createParallelFastPlot(layoutHost as unknown as HTMLElement, {
+    buffers: createBuffers(),
+    ...createRendererFactories([], []),
+  });
+  const layout = layoutPlot.commands.getLayout();
+  const axisCount = layoutPlot.commands.getStateSnapshot().buffers.axisOrder.length;
+  assert.equal(layout.width, 320);
+  assert.equal(layout.height, 180);
+  assert.equal(layout.axisOrder.length, axisCount);
+  assert.equal(layout.axisPositions[0], 0);
+  assert.equal(layout.axisPositions[axisCount - 1], 1);
+  const layoutReasons: string[] = [];
+  layoutPlot.on('layoutchange', (event) => layoutReasons.push(event.reason));
+  layoutPlot.update({ lineOpacityScale: 1 });
+  assert.deepEqual(layoutReasons, [], 'style-only updates keep the layout');
+  layoutPlot.update({ buffers: createBuffers() });
+  assert.deepEqual(layoutReasons, ['data']);
+  layoutPlot.commands.resize();
+  assert.deepEqual(layoutReasons, ['data', 'resize'], 'commands.resize() reports the new layout');
+  layoutPlot.dispose();
+}
+
 const host = new FakeElement(document);
 host.setRect(320, 180);
 const renderers: MockRenderer[] = [];

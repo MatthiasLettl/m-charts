@@ -389,7 +389,8 @@ function buildContinuousSubplotAggregation(
 
     counts[binIndex] += 1;
     totalCount += 1;
-    incrementColorCount(colorCountsByBin, binIndex, color);
+    // Without a color column, leave the stack empty so the theme's bar color applies.
+    if (columns.color !== undefined) incrementColorCount(colorCountsByBin, binIndex, color);
 
     if (selectedCounts !== null && selectedSourceIndices?.has(sourceIndex)) {
       selectedCounts[binIndex] += 1;
@@ -494,7 +495,8 @@ function buildCategorySubplotAggregation(
     binIndicesByRow[rowIndex] = binIndex;
     counts[binIndex] += 1;
     totalCount += 1;
-    incrementColorCount(colorCountsByBin, binIndex, color);
+    // Without a color column, leave the stack empty so the theme's bar color applies.
+    if (columns.color !== undefined) incrementColorCount(colorCountsByBin, binIndex, color);
 
     if (selectedCounts !== null && selectedSourceIndices?.has(sourceIndex)) {
       selectedCounts[binIndex] += 1;

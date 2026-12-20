@@ -45,7 +45,7 @@ edits have no cost:
 | Raw histogram edits | Reuse resident CPU/WASM columns, reaggregate affected bins/stacks, and upload the resulting bar geometry. Raw rows are not a GPU point buffer. |
 
 Filter and style edits reuse unchanged sorted histogram indexes with
-`@matthiaslettl/m-charts/plots` and fixed WebGPU. On fixed WebGL2, set `aggregationBackend`
+`@matthiaslettl/m-charts` and fixed WebGPU. On fixed WebGL2, set `aggregationBackend`
 explicitly to enable reuse. Otherwise the original TypeScript helper sorts
 the rows again on each edit.
 
@@ -105,7 +105,7 @@ row counts; measure representative pipelines on deployment devices.
 ### Optional worker evaluation
 
 ```ts
-import { createClientDataViewWorkerEvaluator } from '@matthiaslettl/m-charts/client-data-view';
+import { createClientDataViewWorkerEvaluator } from '@matthiaslettl/m-charts';
 
 // workerUrl points to the bundled @matthiaslettl/m-charts/client-data-view/worker entry.
 // Resolve/bundle it with your application's module-worker tooling.
@@ -145,12 +145,9 @@ release subscriptions and the worker. See the demo's worker URL setup for Vite.
 ## Creating And Attaching A View
 
 ```ts
-import {
-  createFastScatterClientDataView,
-  createScatterPlot,
-} from '@matthiaslettl/m-charts/m-scatter-webgpu';
+import { createScatterClientDataView, createScatterPlot } from '@matthiaslettl/m-charts';
 
-const view = createFastScatterClientDataView({
+const view = createScatterClientDataView({
   columns,
   datasetKey: 'measurements',
   datasetVersion: 'query-result-42',
@@ -164,7 +161,7 @@ const view = createFastScatterClientDataView({
   },
 });
 
-const plot = createScatterPlot(host, {
+const plot = await createScatterPlot(host, {
   axisMode: 'xy',
   mode: 'zoom',
   clientView: { view },
@@ -419,7 +416,7 @@ or synchronization interface.
 
 ## Demo And Diagnostics
 
-Both `/m-scatter` and `/m-scatter-webgpu` offer a “Client data pipeline” panel for
+`/m-scatter` offers a “Client data pipeline” panel on both renderers for
 non-streaming datasets. Numeric, category, and boolean presets combine with
 selection filters. Right-drag a rectangle (or Space + right-drag a lasso) to
 open selection actions: **Keep inside / remove outside** or **Keep outside /
@@ -514,10 +511,7 @@ Channels that do not apply to a chart (such as glyph shape on a histogram) have
 no rendering effect; a controller can still be shared with a scatter chart.
 
 ```ts
-import {
-  createParallelClientDataView,
-  createParallelWebgpuPlot,
-} from '@matthiaslettl/m-charts/m-parallel-webgpu';
+import { createParallelClientDataView, createParallelPlot } from '@matthiaslettl/m-charts';
 
 // Finish loading every CPU column before creating a resident view. Lazy
 // decoder columns that are still being filled are not an immutable dataset.
@@ -531,7 +525,7 @@ const view = createParallelClientDataView({
     ) },
   },
 });
-const plot = createParallelWebgpuPlot(host, { buffers, clientView: { view } });
+const plot = await createParallelPlot(host, { buffers, clientView: { view } });
 await plot.ready;
 view.addFilter({ id: 'range', predicate: {
   op: 'between', field: 'signal', min: 10, max: 80,
@@ -565,13 +559,10 @@ request. `getWebgpuDiagnostics().clientView` reports evaluation metrics,
 `plot.ready` describes initial startup.
 
 ```ts
-import {
-  createHistogramClientDataView,
-  createHistogramWebgpuPlot,
-} from '@matthiaslettl/m-charts/m-histogram-webgpu';
+import { createHistogramClientDataView, createHistogramPlot } from '@matthiaslettl/m-charts';
 
 const view = createHistogramClientDataView({ columns, datasetKey: 'measurements' });
-const plot = createHistogramWebgpuPlot(host, {
+const plot = await createHistogramPlot(host, {
   columns, spec, aggregationBackend: 'auto', clientView: { view },
 });
 await plot.ready;
@@ -583,7 +574,7 @@ view.addStyle({ id: 'blue', channels: {
 ```
 
 Histogram passes an active-row mask to binning and membership lookup.
-In this WebGPU example, filter and style edits retain the original columns
+In this example, filter and style edits retain the original columns
 and unchanged sorted indexes in both TypeScript and Rust/WASM. On fixed
 WebGL2, set `aggregationBackend` explicitly to reuse the index. When a filter
 changes only row visibility, an existing WASM session receives just the

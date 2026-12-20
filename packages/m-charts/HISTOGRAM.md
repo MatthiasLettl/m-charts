@@ -242,7 +242,8 @@ state, export panels, and diagnostics. Those are not library responsibilities.
 Most used commands:
 
 - Lifecycle: `render`, `resize`, `getCanvas`, `getHostElement`,
-  `getOverlayElement`, `getRenderSnapshot`, `getStateSnapshot`.
+  `getOverlayElement`, `getRenderSnapshot`, `getStateSnapshot`, `getLayout`,
+  `getSpec`.
 - Geometry: `getPlotRectAtPoint`, `getBinAtPoint`, `queryBinsInRectangle`,
   `queryBinsInLasso`.
 - Viewport: `setViewport`, `zoomAtPointer`, `zoomToRectangle`, `panFromDrag`,
@@ -258,6 +259,9 @@ Most used commands:
 Important events:
 
 - `viewportchange`: `{ viewport, reason, phase }`.
+- `layoutchange`: `{ layout, reason }` after a resize (`'resize'`), an
+  `update()` (`'update'`) or `setBinSizes` (`'binsizes'`). Plot rects or
+  ranges may have moved.
 - `selectionchange`: selected bin descriptors, source indices, materialization
   status, selected source/bin counts, selection kind/tool, viewport, and
   query-ready filters.
@@ -275,6 +279,64 @@ Important events:
 Selection filters are the backend-query handoff. Do not infer query predicates
 from overlay DOM.
 
+## Default Axes
+
+`createDefaultHistogramAxes(options?)` is an opt-in, framework-free binding
+that draws each subplot's frame, grid lines, x and count tick labels and a
+rotated count title as SVG. It works with both renderers and every factory
+that returns a histogram instance:
+
+```ts
+import { createDefaultHistogramAxes, createHistogramPlot } from '@matthiaslettl/m-charts';
+
+const plot = await createHistogramPlot(host, { columns, spec, binSizes });
+const axes = createDefaultHistogramAxes({ title: false });
+const attached = plot.use(axes);
+axes.update({ yTickCount: 3 }); // merges options and redraws every attached plot
+// Later: attached.dispose() removes the SVG. plot.dispose() also removes it.
+```
+
+Use either these axes or your own axis UI, not both. The axes redraw on
+`viewportchange` (including drag previews) and `layoutchange`, and reuse their
+tick nodes while panning.
+
+Options, all optional:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `xTickCount` | one per 84 px of width (140 px for datetimes), 2-5 | Fixed x tick count. Categories always get one tick each. |
+| `yTickCount` | `5` | Count axis tick count. |
+| `formatTick(tick)` | built-in label | Return the label for `{ axis, value, label, subplotId, parameter, parameterKey, rect }`. On continuous x axes, interior ticks that repeat a shown label are dropped. |
+| `title` | `# <label> (<unit>)` | A string for every subplot, `false` to hide, or a function of the subplot. |
+| `className` | none | Extra class on the root `<svg>`. |
+
+`createDefaultHistogramAxes()` returns a `DefaultHistogramAxes` binding with
+`attach(plot)`, `update(options)` and `redraw()`. One binding can serve several
+plots: `update()` merges the options and redraws each attached plot, and
+`redraw()` forces a redraw, such as after a host CSS change. `plot.use(axes)`
+returns the Disposable for that plot.
+
+The SVG is appended to `plot.overlayElement` with `pointer-events: none`.
+Elements carry presentation attributes based on `currentColor`, so they render
+without CSS. Frames and grid lines use a translucent
+`color-mix(in srgb, currentColor N%, transparent)` stroke rather than
+`stroke-opacity`, so a CSS `stroke` replaces the default alpha instead of
+multiplying with it. CSS rules on these classes override them:
+
+| Class | Element |
+| --- | --- |
+| `histogram-fast-overlay` | Root `<svg>` (`data-testid="histogram-default-axes"`). |
+| `histogram-fast-overlay-plot-frame` | Subplot frame `<rect data-plot-id>`. Its parent `<g>` holds that subplot's ticks. |
+| `histogram-fast-overlay-grid-line` | Grid `<line>` per tick. |
+| `histogram-fast-overlay-x-label` | X tick `<text>`. |
+| `histogram-fast-overlay-y-label` | Count tick `<text>`, squeezed horizontally when long. |
+| `histogram-fast-overlay-axis-title` | Rotated count title `<text>`. |
+
+The same tick and title helpers are exported for custom axes:
+`createHistogramAxisTicks`, `createHistogramCountTicks(range, count?)`,
+`formatHistogramAxisTitle` and `formatHistogramCountAxisTitle`. Read geometry
+with `plot.commands.getLayout()` and the spec with `plot.commands.getSpec()`.
+
 ## Overlays And Host UI
 
 The engine owns WebGL drawing and emits plain overlay descriptors. The host owns
@@ -284,8 +346,9 @@ Histogram overlay kinds include `rectangle-zoom`, `rectangle-selection`,
 `lasso`, `committed-selection`, `color-rule-brush`, `hover-guide`,
 `measurement-guide`, `cursor-tooltip`, and `custom`.
 
-The host is responsible for visible axis/sidebar UI, popovers, URL state,
-exports, generated data loading, and diagnostics. The demo route shows one
+The host is responsible for sidebar UI, popovers, URL state, exports,
+generated data loading, and diagnostics. Axes are the host's too, unless it
+opts into [Default Axes](#default-axes). The demo route shows one
 integration style; it is not the package API.
 
 ## Performance And Workers
