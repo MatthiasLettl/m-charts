@@ -9,7 +9,7 @@ export type { AggregationBackend, ResolvedAggregationBackend } from '../plot-eng
 
 export { createDefaultScatterAxes, createDefaultScatterBindings } from '../m-scatter/engine/index.js';
 export type {
-  DefaultScatterAxesOptions, DefaultScatterAxesTickContext, DefaultScatterBindingsOptions,
+  DefaultScatterAxes, DefaultScatterAxesOptions, DefaultScatterAxesTickContext, DefaultScatterBindingsOptions,
   ScatterLayoutChangeEvent, ScatterLayoutSnapshot, ScatterPlotCommands, ScatterReferenceLine,
 } from '../m-scatter/engine/index.js';
 export {

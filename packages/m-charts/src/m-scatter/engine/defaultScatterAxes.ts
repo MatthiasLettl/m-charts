@@ -139,69 +139,113 @@ export function createScatterAxesModel(
   return models;
 }
 
+export interface DefaultScatterAxes {
+  /** Prepends the axes to the plot overlay. Disposing removes their DOM. */
+  attach(plot: FastScatterPlotInstance): Disposable;
+  /** Merges options into the current ones and redraws every attached plot. */
+  update(options: Partial<DefaultScatterAxesOptions>): void;
+  /** Redraws every attached plot, for example after a `formatTick` input changed. */
+  redraw(): void;
+}
+
+interface MountedAxes extends Disposable {
+  draw(): void;
+}
+
 /**
  * Framework-free SVG axes for scatter plots on either renderer. Draws a frame,
  * grid, ticks, tick labels and titles per subplot, follows resize, focus,
- * spec, column and live viewport changes, and removes its DOM on dispose.
+ * spec, column, appended data and live viewport changes, and removes its DOM
+ * on dispose.
  *
  * ```ts
- * const axes = plot.use(createDefaultScatterAxes({ yTickCount: 4 }));
- * axes.dispose();
+ * const axes = createDefaultScatterAxes({ yTickCount: 4 });
+ * const attached = plot.use(axes);
+ * axes.update({ xTitle: 'Time' });
+ * attached.dispose();
  * ```
  */
-export function createDefaultScatterAxes(options: DefaultScatterAxesOptions = {}) {
-  return (plot: FastScatterPlotInstance): Disposable => {
-    const document = plot.overlayElement.ownerDocument;
-    const svg = createSvg(document, 'svg', {
-      'aria-hidden': 'true',
-      class: ['scatter-fast-overlay', options.className].filter(Boolean).join(' '),
-      'data-testid': 'scatter-fast-overlay',
-    });
-    Object.assign(svg.style, {
-      display: 'block', left: '0', overflow: 'visible', pointerEvents: 'none', position: 'absolute', top: '0',
-    });
-    plot.overlayElement.prepend(svg);
-
-    let layout = plot.commands.getLayout();
-    let viewport = layout.viewport;
-    // Keep one node set per subplot so element handles survive redraws.
-    const plots = new Map<string, PlotNodes>();
-    const draw = () => {
-      setAttributes(svg, {
-        height: layout.heightCssPx,
-        viewBox: `0 0 ${layout.widthCssPx} ${layout.heightCssPx}`,
-        width: layout.widthCssPx,
+export function createDefaultScatterAxes(initialOptions: DefaultScatterAxesOptions = {}): DefaultScatterAxes {
+  let options: DefaultScatterAxesOptions = { ...initialOptions };
+  const mounted = new Set<MountedAxes>();
+  return {
+    attach(plot) {
+      const axes = mountDefaultScatterAxes(plot, () => options);
+      mounted.add(axes);
+      return toDisposable(() => {
+        if (!mounted.delete(axes)) return;
+        axes.dispose();
       });
-      const models = createScatterAxesModel(layout, viewport, options);
-      const current = new Set(models.map((model) => model.plotId));
-      for (const id of plots.keys()) if (!current.has(id)) plots.delete(id);
-      svg.replaceChildren(...models.map((model) => {
-        let nodes = plots.get(model.plotId);
-        if (nodes === undefined) {
-          nodes = createPlotNodes(document, model.plotId);
-          plots.set(model.plotId, nodes);
-        }
-        updatePlotNodes(document, nodes, model, options.hitRegions !== false);
-        return nodes.group;
-      }));
-    };
-    draw();
+    },
+    update(nextOptions) {
+      options = { ...options, ...nextOptions };
+      for (const axes of mounted) axes.draw();
+    },
+    redraw() {
+      for (const axes of mounted) axes.draw();
+    },
+  };
+}
 
-    const subscriptions = [
-      plot.on('layoutchange', (event) => {
-        layout = event.layout;
-        viewport = event.layout.viewport;
-        draw();
-      }),
-      plot.on('viewportchange', (event) => {
-        viewport = event.viewport;
-        draw();
-      }),
-    ];
-    return toDisposable(() => {
+function mountDefaultScatterAxes(
+  plot: FastScatterPlotInstance,
+  getOptions: () => DefaultScatterAxesOptions,
+): MountedAxes {
+  const document = plot.overlayElement.ownerDocument;
+  const svg = createSvg(document, 'svg', { 'aria-hidden': 'true', 'data-testid': 'scatter-fast-overlay' });
+  Object.assign(svg.style, {
+    display: 'block', left: '0', overflow: 'visible', pointerEvents: 'none', position: 'absolute', top: '0',
+  });
+  plot.overlayElement.prepend(svg);
+
+  let layout = plot.commands.getLayout();
+  let viewport = layout.viewport;
+  let disposed = false;
+  // Keep one node set per subplot so element handles survive redraws.
+  const plots = new Map<string, PlotNodes>();
+  const draw = () => {
+    if (disposed) return;
+    const options = getOptions();
+    setAttributes(svg, {
+      class: ['scatter-fast-overlay', options.className].filter(Boolean).join(' '),
+      height: layout.heightCssPx,
+      viewBox: `0 0 ${layout.widthCssPx} ${layout.heightCssPx}`,
+      width: layout.widthCssPx,
+    });
+    const models = createScatterAxesModel(layout, viewport, options);
+    const current = new Set(models.map((model) => model.plotId));
+    for (const id of plots.keys()) if (!current.has(id)) plots.delete(id);
+    svg.replaceChildren(...models.map((model) => {
+      let nodes = plots.get(model.plotId);
+      if (nodes === undefined) {
+        nodes = createPlotNodes(document, model.plotId);
+        plots.set(model.plotId, nodes);
+      }
+      updatePlotNodes(document, nodes, model, options.hitRegions !== false);
+      return nodes.group;
+    }));
+  };
+  draw();
+
+  const subscriptions = [
+    plot.on('layoutchange', (event) => {
+      layout = event.layout;
+      viewport = event.layout.viewport;
+      draw();
+    }),
+    plot.on('viewportchange', (event) => {
+      viewport = event.viewport;
+      draw();
+    }),
+  ];
+  return {
+    dispose() {
+      if (disposed) return;
+      disposed = true;
       subscriptions.forEach((unsubscribe) => unsubscribe());
       svg.remove();
-    });
+    },
+    draw,
   };
 }
 

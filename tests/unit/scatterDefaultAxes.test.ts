@@ -7,6 +7,7 @@ import {
   type FastScatterPlotOptions,
   type FastScatterRendererLike,
 } from '../../packages/m-charts/src/m-scatter/engine/index.ts';
+import { appendFastScatterEngineData } from '../../packages/m-charts/src/m-scatter/engine/createScatterEngine.ts';
 import { createScatterAxesModel } from '../../packages/m-charts/src/m-scatter/engine/defaultScatterAxes.ts';
 import type { FastScatterViewport } from '../../packages/m-charts/src/m-scatter/core/index.ts';
 
@@ -60,6 +61,13 @@ class FakeElement {
   }
   setSize(width: number, height: number): void {
     this.size = { height, width };
+  }
+  /** Every descendant with this class. */
+  findAllByClass(className: string): FakeElement[] {
+    return this.children.flatMap((child) => [
+      ...((child.getAttribute('class') ?? '').split(' ').includes(className) ? [child] : []),
+      ...child.findAllByClass(className),
+    ]);
   }
   /** Every descendant with this `data-testid`. */
   findAll(testId: string): FakeElement[] {
@@ -162,7 +170,8 @@ assert.equal(createScatterAxesModel(layout, viewport, { xTitle: false })[1]!.xTi
 // DOM, live updates and cleanup.
 const layoutEvents: FastScatterLayoutChangeEvent['reason'][] = [];
 plot.on('layoutchange', ({ reason }) => layoutEvents.push(reason));
-const axes = plot.use(createDefaultScatterAxes({ className: 'custom-axes' }));
+const axesBinding = createDefaultScatterAxes({ className: 'custom-axes' });
+const axes = plot.use(axesBinding);
 const svg = overlay.children[0]!;
 assert.equal(svg.tagName, 'svg');
 assert.equal(svg.getAttribute('class'), 'scatter-fast-overlay custom-axes');
@@ -191,6 +200,41 @@ const focused = plot.commands.getLayout().plotRects;
 assert.ok(focused[0]!.heightCssPx > focused[1]!.heightCssPx);
 assert.equal(hitRegions()[0]!.getAttribute('height'), String(focused[0]!.heightCssPx));
 
+// Appended batches that bring new axis metadata redraw the axes.
+const yLabels = () => svg.findAllByClass('scatter-fast-overlay-y-label').map((label) => label.textContent);
+assert.ok(yLabels().some((label) => label.endsWith('ms')));
+const appendDomain = { x: { max: 100, min: 0 }, yByPlot: { a: { max: 10, min: 0 }, b: { max: 1, min: -1 } } };
+const appendedColumns = {
+  ...options.columns,
+  axisByColumn: { a: { columnKey: 'a', kind: 'numeric' as const, parameterName: 'a', title: 'A', unit: 'V' } },
+};
+await appendFastScatterEngineData(plot, {
+  capacity: 2, columns: appendedColumns, dataDomain: appendDomain, startPoint: 2,
+});
+assert.deepEqual(layoutEvents, ['update', 'data']);
+assert.equal(plot.commands.getLayout().axisByColumn?.a?.unit, 'V');
+assert.ok(yLabels().some((label) => label.endsWith('V')), 'Axes read appended axis metadata.');
+assert.ok(!yLabels().some((label) => label.endsWith('ms')));
+await appendFastScatterEngineData(plot, {
+  capacity: 2, columns: { ...appendedColumns }, dataDomain: appendDomain, startPoint: 2,
+});
+assert.deepEqual(layoutEvents, ['update', 'data'], 'Batches with the same axis metadata stay quiet.');
+
+// update() merges options and redraws; redraw() picks up external formatter state.
+axesBinding.update({ xTitle: 'Seconds' });
+assert.equal(svg.findAll('scatter-fast-overlay-x-title')[0]!.textContent, 'Seconds');
+assert.equal(svg.getAttribute('class'), 'scatter-fast-overlay custom-axes', 'update() keeps earlier options.');
+let tickSuffix = '';
+axesBinding.update({ className: 'other-axes', formatTick: ({ label }) => `${label}${tickSuffix}` });
+assert.equal(svg.getAttribute('class'), 'scatter-fast-overlay other-axes');
+assert.ok(!yLabels().some((label) => label?.endsWith('!')));
+tickSuffix = '!';
+axesBinding.redraw();
+assert.ok(yLabels().every((label) => label?.endsWith('!')), 'redraw() reruns the formatter.');
+assert.equal(svg.findAll('scatter-fast-overlay-x-title')[0]!.textContent, 'Seconds');
+axesBinding.update({ className: 'custom-axes', formatTick: undefined, xTitle: undefined });
+assert.equal(svg.findAll('scatter-fast-overlay-x-title')[0]!.textContent, 'Time');
+
 // Hidden titles leave the DOM, and the hit regions can be turned off.
 const plain = plot.use(createDefaultScatterAxes({ hitRegions: false, xTitle: false, yTitle: false }));
 const plainSvg = overlay.children[0]!;
@@ -203,12 +247,12 @@ assert.equal(overlay.children[0], svg);
 
 // Options that do not move axes stay quiet.
 plot.update({ pointSizeScale: 2 });
-assert.deepEqual(layoutEvents, ['update']);
+assert.deepEqual(layoutEvents, ['update', 'data']);
 
 // Resize follows the host.
 host.setSize(400, 300);
 plot.commands.resize();
-assert.deepEqual(layoutEvents, ['update', 'resize']);
+assert.deepEqual(layoutEvents, ['update', 'data', 'resize']);
 assert.equal(svg.getAttribute('viewBox'), '0 0 400 300');
 assert.equal(createScatterAxesModel(plot.commands.getLayout(), viewport)[1]!.xTicks.length, 3, 'Narrow plots use three x ticks.');
 
@@ -218,6 +262,9 @@ assert.equal(svg.parentElement, null);
 assert.ok(!overlay.children.includes(svg));
 plot.commands.setViewport({ ...viewport, x: { max: 60, min: 40 } }, 'programmatic', 'commit');
 assert.equal(hitRegions()[0]!.getAttribute('data-x-min'), lastXMin, 'Disposed axes no longer redraw.');
+axesBinding.redraw();
+axes.dispose();
+assert.ok(!overlay.children.includes(svg), 'redraw() and a second dispose() ignore detached plots.');
 
 // Disposing the plot removes axes that are still attached.
 plot.use(createDefaultScatterAxes());

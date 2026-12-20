@@ -14,7 +14,9 @@ should remain unchanged.
   entries remain.
 - Add opt-in, framework-free default axes for all three charts:
   `plot.use(createDefaultScatterAxes())`, `createDefaultHistogramAxes()` and
-  `createDefaultParallelAxes()`. They work on both renderers, take options for
+  `createDefaultParallelAxes()`. The scatter binding also has
+  `update(options)` and `redraw()`, and its `layoutchange` event reports
+  `reason: 'data'` when streamed batches change axis metadata. They work on both renderers, take options for
   ticks, labels and titles, and can be styled with CSS. Without them the plots
   draw only data, as before, so hosts can keep their own axes. The parallel
   axes render the guide and brush DOM that `createParallelDomBrushHitTest()`

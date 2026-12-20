@@ -1794,9 +1794,15 @@ export function createFastScatterEngine(
       renderer?.update({ columns });
     }
     const domainChanged = !areFastScatterDataDomainsEqual(dataDomain, nextDomain);
+    const previousColumns = optionsState.columns as FastScatterDisplayColumns;
+    const nextColumns = columns as FastScatterDisplayColumns;
+    const axesChanged = previousColumns.axisByColumn !== nextColumns.axisByColumn ||
+      previousColumns.xKey !== nextColumns.xKey;
     optionsState = { ...optionsState, columns, dataDomain: nextDomain };
     dataDomain = nextDomain;
     if (domainChanged) refreshNavigatorOverlay();
+    // Appended batches can add categories or widen datetime spans; axes read them from the layout.
+    if (axesChanged) emitLayoutChange('data');
     if (pointMarkerSourceIndices.length > 0) refreshPointMarkerOverlays();
     if (referenceLines.length > 0) refreshReferenceLineOverlays();
   });

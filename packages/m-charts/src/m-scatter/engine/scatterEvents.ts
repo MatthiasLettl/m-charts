@@ -50,8 +50,11 @@ export interface FastScatterLayoutSnapshot extends FastScatterLayout {
 
 export interface FastScatterLayoutChangeEvent {
   layout: FastScatterLayoutSnapshot;
-  /** `resize` for host size changes, `update` for `update()` options that move axes. */
-  reason: 'resize' | 'update';
+  /**
+   * `resize` for host size changes, `update` for `update()` options that move
+   * axes, `data` when appended batches change columns or axis metadata.
+   */
+  reason: 'data' | 'resize' | 'update';
 }
 
 export interface FastScatterActivePlotChangeEvent {
