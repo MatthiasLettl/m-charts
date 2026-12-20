@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { inflateSync } from 'node:zlib';
 
 import { expect, test, type Page, type Locator } from '@playwright/test';
 import {
@@ -875,6 +876,33 @@ test('m-scatter renderer switch recreates the plot on the other renderer with th
   await rendererSwitch.getByRole('radio', { name: 'WebGL2', exact: true }).click();
   await expect.poll(() => new URL(page.url()).searchParams.get('renderer')).toBe('webgl2');
   expect(new URL(page.url()).searchParams.get('viz')).toBe('bubble');
+});
+
+test('m-scatter applies a theme change made while a renderer switch starts the new plot', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
+  await gateWebgpuAdapter(page);
+  await page.goto(
+    '/m-scatter?renderer=webgl2&theme=dark&__e2eScatterFastSchemaDataset=1&__e2eScatterFastSchemaDataUrl=/data/scatter-fast-e2e.json&__e2eScatterFastSchemaUrl=/data/scatter-fast-e2e-schema.json',
+  );
+  const chart = page.getByTestId('scatter-fast-chart-shell');
+  const surface = page.getByTestId('scatter-fast-interaction-surface');
+  await expect(surface).toHaveAttribute('data-plot-ready', 'true');
+  await expect.poll(() => readCanvasCornerPixel(page, '[data-testid="scatter-fast-webgl-canvas"]'))
+    .toEqual(PLOT_DARK_BACKGROUND);
+
+  // Hold WebGPU startup, change the theme while the new plot is pending, then let it attach.
+  await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eHoldAdapter());
+  await page.getByTestId('renderer-switch').getByRole('radio', { name: 'WebGPU', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eAdapterWaiting))
+    .toBe(true);
+  await page.getByTestId('theme-mode-switch').click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eReleaseAdapter());
+
+  await expect(chart).toHaveAttribute('data-renderer', 'webgpu-points');
+  await expect(surface).toHaveAttribute('data-plot-ready', 'true', { timeout: 30_000 });
+  await expect.poll(() => readCanvasCornerPixel(page, '[data-testid="scatter-fast-webgpu-canvas"]'))
+    .toEqual(PLOT_LIGHT_BACKGROUND);
 });
 
 async function switchScatterRenderer(page: Page, renderer: 'auto' | 'webgl2' | 'webgpu') {
@@ -2388,6 +2416,62 @@ test('m-parallel retries a failed WebGL2 capacity check after a renderer switch'
   await expect(page.getByRole('alert')).toContainText('16,777,216 rows per WebGL2 texture');
 });
 
+test('m-parallel applies a theme change made while a renderer switch starts the new plot', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
+  await gateWebgpuAdapter(page);
+  await page.goto('/m-parallel?renderer=webgl2&theme=dark&__e2eParallelFastDataset=/data/parallel-e2e.json');
+  const chart = page.getByTestId('parallel-fast-chart-layout');
+  await expect(chart).toHaveAttribute('data-render-state', 'ready');
+  await expect.poll(() => readCanvasCornerPixel(page, '.parallel-fast-webgl-canvas-base'))
+    .toEqual(PLOT_DARK_BACKGROUND);
+
+  await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eHoldAdapter());
+  await page.getByTestId('renderer-switch').locator('[role="radio"][value="webgpu"]').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eAdapterWaiting))
+    .toBe(true);
+  await page.getByTestId('theme-mode-switch').click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eReleaseAdapter());
+
+  await expect(chart).toHaveAttribute('data-renderer', 'webgpu-parallel-density');
+  await expect(chart).toHaveAttribute('data-render-state', 'ready', { timeout: 30_000 });
+  await expect.poll(() => readCanvasCornerPixel(page, '.parallel-fast-webgpu-canvas-base'))
+    .toEqual(PLOT_LIGHT_BACKGROUND);
+});
+
+test('m-parallel checks WebGL2 limits before reloading a stream on an explicit switch', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
+  test.setTimeout(120_000);
+  await page.addInitScript(() => {
+    const getParameter = WebGL2RenderingContext.prototype.getParameter;
+    WebGL2RenderingContext.prototype.getParameter = function (key) {
+      return key === this.MAX_TEXTURE_SIZE ? 2048 : getParameter.call(this, key);
+    };
+    // The local stream reads browser storage first. Count it to see whether the
+    // route started loading a dataset WebGL2 cannot hold.
+    const open = IDBFactory.prototype.open;
+    const counter = window as unknown as { __e2eIndexedDbOpens: number };
+    counter.__e2eIndexedDbOpens = 0;
+    IDBFactory.prototype.open = function (...args: Parameters<IDBFactory['open']>) {
+      counter.__e2eIndexedDbOpens += 1;
+      return open.apply(this, args);
+    };
+  });
+  await page.goto('/m-parallel?renderer=webgpu&points=10000000&webgpuData=stream-local');
+  const chart = page.getByTestId('parallel-fast-chart-layout');
+  const rendererSwitch = page.getByTestId('renderer-switch');
+  await expect(chart).toHaveAttribute('data-renderer', 'webgpu-parallel-density', { timeout: 60_000 });
+  await expect(rendererSwitch).toHaveAttribute('data-resolved-renderer', 'webgpu');
+  await page.evaluate(() => { (window as unknown as { __e2eIndexedDbOpens: number }).__e2eIndexedDbOpens = 0; });
+
+  // The WebGPU plot is still mounted when WebGL2 is requested. The reload must
+  // use the requested renderer, not the one the old plot resolved.
+  await rendererSwitch.locator('[role="radio"][value="webgl2"]').click();
+  await expect(page.getByRole('alert')).toContainText('4,194,304 rows per WebGL2 texture');
+  expect(await page.evaluate(() => (window as unknown as { __e2eIndexedDbOpens: number }).__e2eIndexedDbOpens))
+    .toBe(0);
+});
+
 test('m-parallel axes never show the same label twice', async ({ page }) => {
   await page.goto('/m-parallel?renderer=webgl2');
   const chart = page.getByTestId('parallel-fast-chart-layout');
@@ -3661,6 +3745,67 @@ async function assertCanvasNonBlank(page: Page, selector: string): Promise<void>
       }),
     )
     .toBe(true);
+}
+
+type E2eAdapterGate = {
+  __e2eAdapterWaiting: boolean;
+  __e2eHoldAdapter(): void;
+  __e2eReleaseAdapter(): void;
+};
+
+/** Lets a test hold `navigator.gpu.requestAdapter` to keep WebGPU startup pending. */
+async function gateWebgpuAdapter(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const gpu = (navigator as Navigator & { gpu?: object }).gpu;
+    if (gpu === undefined) return;
+    const prototype = Object.getPrototypeOf(gpu) as { requestAdapter(...args: unknown[]): Promise<unknown> };
+    const requestAdapter = prototype.requestAdapter;
+    const gate = window as unknown as E2eAdapterGate;
+    let held: Promise<void> | null = null;
+    let release = () => {};
+    gate.__e2eAdapterWaiting = false;
+    gate.__e2eHoldAdapter = () => {
+      held = new Promise((resolve) => { release = resolve; });
+    };
+    gate.__e2eReleaseAdapter = () => {
+      held = null;
+      gate.__e2eAdapterWaiting = false;
+      release();
+    };
+    prototype.requestAdapter = async function (this: unknown, ...args: unknown[]) {
+      if (held !== null) {
+        gate.__e2eAdapterWaiting = true;
+        await held;
+      }
+      return requestAdapter.apply(this, args);
+    };
+  });
+}
+
+const PLOT_DARK_BACKGROUND = [17, 17, 19];
+const PLOT_LIGHT_BACKGROUND = [255, 255, 255];
+
+/** Reads one composited pixel near the canvas corner, where the plot clears to its theme background. */
+async function readCanvasCornerPixel(page: Page, selector: string): Promise<number[]> {
+  const box = await page.locator(selector).first().boundingBox();
+  if (box === null) return [];
+  const png = await page.screenshot({
+    animations: 'disabled',
+    clip: { height: 1, width: 1, x: Math.round(box.x + 3), y: Math.round(box.y + 3) },
+  });
+  // A 1x1 8-bit RGB(A) PNG: the row's filter cannot change its only pixel.
+  const colorType = png[25];
+  const idat: Buffer[] = [];
+  for (let offset = 8; offset < png.length;) {
+    const length = png.readUInt32BE(offset);
+    if (png.toString('ascii', offset + 4, offset + 8) === 'IDAT') {
+      idat.push(png.subarray(offset + 8, offset + 8 + length));
+    }
+    offset += length + 12;
+  }
+  const row = inflateSync(Buffer.concat(idat));
+  expect(colorType === 2 || colorType === 6).toBe(true);
+  return [row[1]!, row[2]!, row[3]!];
 }
 
 async function getCanvasPixelSignature(page: Page, selector: string): Promise<string> {

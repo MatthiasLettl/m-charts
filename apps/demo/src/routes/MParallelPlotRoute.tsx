@@ -357,15 +357,28 @@ const PARALLEL_TRY_THIS_ITEMS = [
 ] as const;
 
 const PARALLEL_WEBGPU_POINT_COUNTS = SCATTER_WEBGPU_DEMO_POINT_COUNTS;
+// Plot options with an update effect. Attaching a plot re-applies the ones that
+// changed during its asynchronous startup.
+const PARALLEL_STARTUP_OPTION_KEYS = [
+  'inspection',
+  'lineOpacityScale',
+  'preselectedOverlayEnabled',
+  'preselectedSourceIndices',
+  'selectedVisualUpdateDelayMs',
+  'theme',
+] as const;
 
 export function MParallelPlotRoute() {
   const location = useLocation();
   const [renderer] = useDemoRenderer();
   // The plot resolves Auto when it starts. Null while no plot is mounted.
   const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
-  // Before a plot resolves Auto, describe the renderer it will most likely use.
-  const expectedRenderer: ResolvedDemoRenderer = resolvedRenderer ??
-    (renderer === 'webgl2' || (renderer === 'auto' && !('gpu' in navigator)) ? 'webgl2' : 'webgpu');
+  // An explicit request wins: after a switch the old plot still reports its
+  // renderer until it unmounts. Auto uses the plot's resolved renderer, and
+  // before that the renderer it will most likely use.
+  const expectedRenderer: ResolvedDemoRenderer = renderer !== 'auto'
+    ? renderer
+    : resolvedRenderer ?? ('gpu' in navigator ? 'webgpu' : 'webgl2');
   const expectedRendererRef = useRef(expectedRenderer);
   useEffect(() => {
     expectedRendererRef.current = expectedRenderer;
@@ -2193,6 +2206,13 @@ function MParallelEngineChart({
         return;
       }
       plotRef.current = plot;
+      // Options can change while the plot starts (WebGPU startup, a renderer
+      // switch). The update effects skip them without a plot, so apply them now.
+      const latestOptions = latestEngineOptionsRef.current;
+      const changedOptions = Object.fromEntries(PARALLEL_STARTUP_OPTION_KEYS
+        .filter((key) => !Object.is(initialOptions[key], latestOptions[key]))
+        .map((key) => [key, latestOptions[key]])) as Parameters<ParallelPlotInstance['update']>[0];
+      if (Object.keys(changedOptions).length > 0) plot.update(changedOptions);
       setResolvedRenderer(plot.renderer);
       onRendererResolved(plot.renderer);
       onStreamingViewportReady(getStreamingViewport(plot));

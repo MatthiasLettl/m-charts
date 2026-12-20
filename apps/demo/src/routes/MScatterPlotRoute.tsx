@@ -7029,6 +7029,46 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
   }
 }
 
+const SCATTER_STARTUP_OPTION_KEYS = [
+  'axisMode',
+  'focusedPlotId',
+  'heatmapBinSizePx',
+  'heatmapPalette',
+  'mode',
+  'opacityScale',
+  'pointSizeScale',
+  'renderingMode',
+  'selectedSourceIndices',
+  'theme',
+  'visualizationMode',
+] as const satisfies readonly (keyof ScatterPlotOptions)[];
+const SCATTER_STARTUP_DATA_OPTION_KEYS = [
+  'columns',
+  'hoverIndex',
+  'spec',
+] as const satisfies readonly (keyof ScatterPlotOptions)[];
+
+/** The options that changed between plot creation and attachment. A streaming
+ * plot keeps its own data, and an unchanged viewport is not re-sent so the
+ * stream can still grow it. */
+function getChangedScatterStartupOptions(
+  initial: ScatterPlotOptions,
+  latest: ScatterPlotOptions,
+  streaming: boolean,
+): Partial<ScatterPlotOptions> {
+  const changed: Partial<Record<keyof ScatterPlotOptions, unknown>> = {};
+  const keys = streaming
+    ? SCATTER_STARTUP_OPTION_KEYS
+    : [...SCATTER_STARTUP_OPTION_KEYS, ...SCATTER_STARTUP_DATA_OPTION_KEYS];
+  for (const key of keys) {
+    if (!Object.is(initial[key], latest[key])) changed[key] = latest[key];
+  }
+  if (!areFastScatterViewportsEqual(initial.viewport, latest.viewport)) {
+    changed.viewport = latest.viewport;
+  }
+  return changed as Partial<ScatterPlotOptions>;
+}
+
 /** One option set for both renderers. Rows without style columns get the
  * indexed demo palette on WebGPU and WebGL2 alike. */
 function toRendererPlotOptions(
@@ -7489,7 +7529,20 @@ function PlaceholderChartShell({
       for (const sourceIndex of pointMarkerSourceIndicesRef.current) {
         plot.commands.togglePointMarker({ sourceIndex });
       }
-      plot.update({ onMetrics: undefined });
+      // Options can change while the plot starts (WebGPU startup, a renderer
+      // switch). The update effects skip them without a plot, so apply them now.
+      const latestOptions = latestEngineOptionsRef.current ?? initialOptions;
+      plot.update({
+        onMetrics: undefined,
+        ...getChangedScatterStartupOptions(
+          initialOptions,
+          latestOptions,
+          webgpuStreamingSource !== undefined,
+        ),
+      });
+      if (latestOptions.referenceLines !== initialOptions.referenceLines) {
+        plot.commands.setReferenceLines(latestOptions.referenceLines ?? []);
+      }
 
       const subscriptions = [
         plot.on('viewportchange', ({ phase, reason, viewport }) => {
