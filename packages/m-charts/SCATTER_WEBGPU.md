@@ -490,6 +490,14 @@ const plot = await createFastScatterWebgpuStreamingPlot(host, {
 });
 ```
 
+The record adapter and the known-count loader share one encoding per
+stream. Category codes follow the schema order, then first appearance
+across batches. Each `datetime-ns` axis uses its first valid timestamp
+as the origin, even after batches of missing values. A missing value has
+a `NaN` coordinate and an empty string in `epochNsValues`. Use
+`numericStorage: 'float64'` for fine time offsets on Y. Without an explicit
+ID or `idAt`, the ID is the global zero-based row index as a string.
+
 `count` is optional on the live JSON/record bridge. Supply it when known to
 preallocate storage and validate the final record total; omit it for an
 open-ended response and let storage grow geometrically. The legacy

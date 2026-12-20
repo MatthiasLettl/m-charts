@@ -1,5 +1,5 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
-import { boundScatterColumns, resetScatterIndexes } from '../core/columnCache.js';
+import { boundScatterColumns, resetScatterIndexes, retainScatterIndexes } from '../core/columnCache.js';
 import { evaluateFastScatterClientView, type FastScatterClientViewEvaluation } from '../core/clientView.js';
 import type { FastScatterPlotInstance, FastScatterPlotOptions } from './types.js';
 
@@ -7,7 +7,7 @@ export function prepareScatterBinding(options: FastScatterPlotOptions, source = 
   const { columns, clientView } = options;
   // A remount may reuse storage from a disposed plot. Clear stale order
   // before the initial projection or renderer can consult it.
-  resetScatterIndexes(source);
+  resetScatterIndexes(source, clientView !== undefined);
   if (!clientView) return;
   let { theme, hoverIndex } = options;
   const evaluate = () => {
@@ -24,6 +24,7 @@ export function prepareScatterBinding(options: FastScatterPlotOptions, source = 
     hoverIndex: effectiveIndex(),
     attach(plot: FastScatterPlotInstance, apply?: (next: FastScatterClientViewEvaluation) => void) {
       plot.use(() => validateBinding(clientView.view, columns.x.length, fields));
+      plot.use(() => retainScatterIndexes(source));
       const update = plot.update.bind(plot);
       const refresh = (mutable: Parameters<typeof update>[0] = {}) => {
         evaluation = evaluate();

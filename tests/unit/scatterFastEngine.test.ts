@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 
+import { createFastScatterClientDataView } from '../../packages/m-charts/src/m-scatter/core/clientView.ts';
+import { withScatterXOrder } from '../../packages/m-charts/src/m-scatter/core/xOrder.ts';
 import { createFastScatterPlot } from '../../packages/m-charts/src/m-scatter/engine/index.ts';
 import { createFastScatterEngine } from '../../packages/m-charts/src/m-scatter/engine/createScatterEngine.ts';
 import type {
@@ -989,5 +991,33 @@ assert.equal(
   'asynchronous renderer failed',
 );
 asynchronousPlot.dispose();
+
+// Concurrent views share one X lookup. After the last one unmounts, the
+// application is free to refill the arrays before mounting a new view.
+const sharedColumns = { ids: ['a', 'b'], x: Float64Array.of(1, 0), y: { y: Float32Array.of(2, 3) } };
+const mountShared = () => {
+  const host = new FakeElement(document);
+  host.setRect(320, 180);
+  const view = createFastScatterClientDataView({ columns: sharedColumns });
+  const shared = createFastScatterPlot(host as unknown as HTMLElement, {
+    ...createOptions(rendererFactory), columns: { ...sharedColumns }, clientView: { view },
+  });
+  return () => { shared.dispose(); view.dispose(); };
+};
+const order = () => withScatterXOrder({ x: sharedColumns.x, xOrder: undefined }).xOrder;
+const closeFirst = mountShared();
+const cached = order();
+assert.deepEqual(cached, Uint32Array.of(1, 0));
+const closeSecond = mountShared();
+assert.equal(order(), cached);
+closeFirst();
+const closeThird = mountShared();
+assert.equal(order(), cached);
+closeSecond();
+closeThird();
+sharedColumns.x.set([0, 1]);
+const closeLast = mountShared();
+assert.equal(order(), undefined);
+closeLast();
 
 console.log('scatter-fast engine lifecycle tests passed');

@@ -1,5 +1,6 @@
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
 import { allocateStyleColumns, decodeStyleWords } from '../core/decodeStyles.js';
+import { createScatterSchemaBatchEncoder } from '../../m-scatter/core/axisSchema.js';
 import { encodedScatterRange, observedScatterRange } from '../../m-scatter/core/transforms.js';
 import type { FastScatterPlotInstance } from '../../m-scatter/engine/types.js';
 import {
@@ -477,7 +478,7 @@ export const createScatterWebgpuStreamingPlot = createFastScatterWebgpuStreaming
 async function* encodeLiveRecordBatches(
   source: FastScatterRecordBatchSource,
 ): AsyncGenerator<FastScatterWebgpuStreamBatch> {
-  let axisByColumn: FastScatterEncodedSchemaColumns['axisByColumn'] | undefined;
+  const encode = createScatterSchemaBatchEncoder(source.schema);
   let loadedCount = 0;
   for await (const records of source.batches) {
     if (records.length === 0) continue;
@@ -486,10 +487,7 @@ async function* encodeLiveRecordBatches(
         `Stream supplied more records than its declared count ${source.count}.`,
       );
     }
-    const encoded = encodeFastScatterSchemaRows(records, source.schema);
-    const encodedColumns = encoded.columns as FastScatterEncodedSchemaColumns;
-    axisByColumn ??= encodedColumns.axisByColumn;
-    normalizeLiveBatchAxes(encodedColumns, axisByColumn);
+    const { columns: encodedColumns } = encode(records);
     const y = Object.fromEntries(
       Object.entries(encodedColumns.y).map(([key, values]) => [
         key,
@@ -501,22 +499,16 @@ async function* encodeLiveRecordBatches(
     );
     const columns: LiveEncodedColumns = {
       ...encodedColumns,
-      axisByColumn,
       ids: source.idAt === undefined
         ? encodedColumns.ids
         : Array.from(
             { length: records.length },
             (_, index) => source.idAt!(loadedCount + index),
           ),
-      sourceIndex: Uint32Array.from(
-        { length: records.length },
-        (_, index) => loadedCount + index,
-      ),
       y,
     };
     loadedCount += records.length;
-    // Keep the first batch's datetime origin, but describe this batch's
-    // coordinates after conversion, including a one-value range.
+    // Record the actual extrema after conversion to the requested storage.
     yield { columns: finalizeAxes(columns) };
     await yieldToBrowser();
   }
@@ -524,29 +516,6 @@ async function* encodeLiveRecordBatches(
     throw new Error(
       `Stream ended after ${loadedCount} records; expected ${source.count}.`,
     );
-  }
-}
-
-function normalizeLiveBatchAxes(
-  columns: LiveEncodedColumns,
-  referenceAxes: FastScatterEncodedSchemaColumns['axisByColumn'],
-): void {
-  const valuesByKey: Record<string, FastScatterTypedNumericArray | undefined> = {
-    ...columns.y,
-    ...(columns.xKey === undefined ? {} : { [columns.xKey]: columns.x }),
-  };
-  for (const [key, values] of Object.entries(valuesByKey)) {
-    if (values === undefined) continue;
-    const reference = referenceAxes[key];
-    const batchAxis = columns.axisByColumn[key];
-    if (reference?.kind !== 'datetime-ns' || batchAxis?.kind !== 'datetime-ns') continue;
-    const deltaMs = Number(
-      batchAxis.datetimeOriginNsBigInt - reference.datetimeOriginNsBigInt,
-    ) / 1_000_000;
-    if (deltaMs === 0) continue;
-    for (let index = 0; index < values.length; index += 1) {
-      values[index] = (values[index] ?? Number.NaN) + deltaMs;
-    }
   }
 }
 
@@ -559,7 +528,8 @@ export async function loadFastScatterRecordBatchSource(
     throw new Error('A streamed scatter source requires a non-negative, known record count.');
   }
   throwIfAborted(options.signal);
-  const empty = encodeFastScatterSchemaRows([], source.schema);
+  const encode = createScatterSchemaBatchEncoder(source.schema);
+  const empty = encode([]);
   let output: MutableColumns | null = null;
   let loadedCount = 0;
 
@@ -571,7 +541,7 @@ export async function loadFastScatterRecordBatchSource(
         `Stream supplied more records than its declared count ${count}.`,
       );
     }
-    const encoded = encodeFastScatterSchemaRows(records, source.schema);
+    const encoded = encode(records);
     output ??= allocateColumns(encoded.columns, count, source);
     copyColumns(output, encoded.columns, loadedCount);
     loadedCount += records.length;
@@ -797,14 +767,12 @@ function allocateColumns(
 
 function copyColumns(
   output: MutableColumns,
-  page: FastScatterPointColumns,
+  page: FastScatterEncodedSchemaColumns,
   offset: number,
 ): void {
-  copyAxisValues(output, page, page.xKey ?? output.xKey, output.x, page.x, offset);
-  for (const [key, values] of Object.entries(page.y)) {
-    const target = output.y[key];
-    if (target !== undefined) copyAxisValues(output, page, key, target, values, offset);
-  }
+  output.axisByColumn = page.axisByColumn;
+  output.x.set(page.x, offset);
+  for (const [key, values] of Object.entries(page.y)) output.y[key]?.set(values, offset);
   if (Array.isArray(output.ids)) {
     for (let index = 0; index < page.ids.length; index += 1) {
       output.ids[offset + index] = page.ids[index]!;
@@ -828,36 +796,12 @@ function createLazyStringArray(
   return createReadonlyArrayView(length, getValue);
 }
 
-function copyAxisValues(
-  output: MutableColumns,
-  page: FastScatterPointColumns,
-  key: string | undefined,
-  target: FastScatterTypedNumericArray,
-  values: FastScatterTypedNumericArray,
-  offset: number,
-): void {
-  const outputAxis = key === undefined ? undefined : output.axisByColumn?.[key];
-  const pageAxis = key === undefined || !('axisByColumn' in page)
-    ? undefined
-    : (page as FastScatterEncodedSchemaColumns).axisByColumn[key];
-  if (outputAxis?.kind !== 'datetime-ns' || pageAxis?.kind !== 'datetime-ns') {
-    target.set(values, offset);
-    return;
-  }
-  const originDeltaMs = Number(
-    pageAxis.datetimeOriginNsBigInt - outputAxis.datetimeOriginNsBigInt,
-  ) / 1_000_000;
-  for (let index = 0; index < values.length; index += 1) {
-    target[offset + index] = (values[index] ?? Number.NaN) + originDeltaMs;
-  }
-}
-
 function finalizeAxes(columns: MutableColumns): MutableColumns {
   if (columns.axisByColumn === undefined) return columns;
   const next: Record<string, FastScatterEncodedAxis> = {};
   for (const [key, axis] of Object.entries(columns.axisByColumn)) {
     const values = key === columns.xKey ? columns.x : columns.y[key];
-    if (values === undefined) {
+    if (values === undefined || axis.kind === 'categorical' || axis.kind === 'boolean') {
       next[key] = axis;
       continue;
     }
@@ -883,19 +827,11 @@ function createLazyEpochNsValues(
   values: FastScatterTypedNumericArray,
   encodedScaleMs = 1,
 ): readonly string[] {
-  return new Proxy({ length: values.length }, {
-    get(target, property) {
-      if (property === 'length') return target.length;
-      if (typeof property === 'string' && /^(0|[1-9]\d*)$/u.test(property)) {
-        const index = Number(property);
-        if (index >= target.length) return undefined;
-        return (
-          originNs + BigInt(Math.round((values[index] ?? 0) * encodedScaleMs * 1_000_000))
-        ).toString();
-      }
-      return undefined;
-    },
-  }) as unknown as readonly string[];
+  return createReadonlyArrayView(values.length, (index) => {
+    const value = values[index]!;
+    if (!Number.isFinite(value)) return '';
+    return (originNs + BigInt(Math.round(value * encodedScaleMs * 1_000_000))).toString();
+  });
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -1029,7 +965,6 @@ function createStreamColumnStorage(
   idAt: ((sourceIndex: number) => string) | undefined,
   packedStyles: Uint32Array | undefined,
 ): StreamColumnStorage {
-  const encoded = template as FastScatterEncodedSchemaColumns;
   const rotation = template.rotation === undefined && template.rotationRadians === undefined
     ? undefined
     : new Float32Array(capacity);
@@ -1045,9 +980,6 @@ function createStreamColumnStorage(
         allocateNumericLike(values, capacity),
       ]),
     ),
-    ...(encoded.axisByColumn === undefined
-      ? {}
-      : { axisByColumn: { ...encoded.axisByColumn } }),
     ...(template.xKey === undefined ? {} : { xKey: template.xKey }),
     ...(template.color instanceof Uint8Array
       ? { color: new Uint8Array(capacity * 4), colorFormat: 'rgba8' as const }
@@ -1155,6 +1087,10 @@ function appendStreamColumns(
     batch.recordIdentityBySourceIndex,
     offset,
   );
+  // The record encoder can discover more categories or the first timestamp
+  // on a later page. Publish that metadata along with the appended values.
+  const axes = (batch as Partial<FastScatterEncodedSchemaColumns>).axisByColumn;
+  if (axes) storage.axisByColumn = axes;
 }
 
 function createVisibleStreamColumns(

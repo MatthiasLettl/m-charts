@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createFastScatterJsonRecordBatchSource,
   createFastScatterWebgpuStreamSourceFromRecordBatches,
+  encodeFastScatterSchemaRows,
   loadFastScatterRecordBatchSource,
   streamFastScatterJsonRecordBatches,
   type FastScatterDatasetSchema,
@@ -191,6 +192,69 @@ const lastAxis = (liveDatetimeBatches[1] as FastScatterEncodedSchemaColumns).axi
 assert.deepEqual(lastAxis.domain, { min: 2000, max: 2000 });
 assert.ok(lastAxis.kind === 'datetime-ns');
 assert.equal(lastAxis.epochNsValues[0], datetimeRecords[2]!.timestampNs);
+
+// Category and datetime encoding must be independent of record page boundaries.
+// This also covers a timestamp of zero and rows without an explicit ID.
+const mixedSchema: FastScatterDatasetSchema = {
+  version: 1,
+  columns: [
+    { key: 'id', role: 'id' },
+    { key: 'region', axisType: 'categorical', role: 'x' },
+    { key: 'room', axisType: 'categorical', role: 'y', categories: [
+      { value: 'A', label: 'Alpha', order: 2 }, { value: 'B', label: 'Beta', order: 1 },
+    ] },
+    { key: 't', axisType: 'datetime-ns', role: 'y' },
+    { key: 'z', axisType: 'datetime-ns', role: 'y' },
+  ],
+  x: { column: 'region' },
+  plots: ['room', 't', 'z'].map((column) => ({ id: column, y: { column } })),
+};
+const mixedRows = [
+  { region: 'North', t: null, z: '0', room: 'A' },
+  { region: 'South', t: '1717200000000000001', z: null, room: 'C', id: 'named' },
+  { region: 'North', t: '1717200000000000002', z: '1', room: 'B' },
+  { region: null, t: null, z: '-1', room: 'D' },
+];
+const resident = encodeFastScatterSchemaRows(mixedRows, mixedSchema).columns;
+for (const size of [1, 2, 3, 4]) {
+  const batches = async function* () {
+    for (let i = 0; i < mixedRows.length; i += size) yield mixedRows.slice(i, i + size);
+  };
+  const options = { schema: mixedSchema, numericStorage: 'float64' as const };
+  const loaded = await loadFastScatterRecordBatchSource({
+    ...options, count: mixedRows.length, batches: batches(),
+  });
+  const live: FastScatterEncodedSchemaColumns[] = [];
+  for await (const batch of createFastScatterWebgpuStreamSourceFromRecordBatches({
+    ...options, batches: batches(),
+  }).batches) live.push(batch.columns as FastScatterEncodedSchemaColumns);
+  if (size === 1) {
+    const first = live[0]!.axisByColumn.region!;
+    assert.ok(first.kind === 'categorical');
+    assert.deepEqual(first.categories.map((category) => category.value), ['North']);
+  }
+  assert.deepEqual(live.flatMap((page) => [...page.sourceIndex]), [0, 1, 2, 3]);
+  for (const pages of [live, [loaded.columns as FastScatterEncodedSchemaColumns]]) {
+    assert.deepEqual(pages.flatMap((page) => [...page.x]), [...resident.x]);
+    assert.deepEqual(pages.flatMap((page) => [...page.ids]), ['0', 'named', '2', '3']);
+    for (const key of ['room', 't', 'z']) {
+      assert.deepEqual(pages.flatMap((page) => [...page.y[key]!]), [...resident.y[key]!]);
+    }
+    const axes = pages.at(-1)!.axisByColumn;
+    for (const key of ['region', 'room']) assert.deepEqual(axes[key], resident.axisByColumn[key]);
+    for (const key of ['t', 'z']) {
+      const expected = resident.axisByColumn[key]!;
+      const actual = axes[key]!;
+      assert.ok(expected.kind === 'datetime-ns' && actual.kind === 'datetime-ns');
+      assert.equal(actual.datetimeOriginNsBigInt, expected.datetimeOriginNsBigInt);
+      assert.deepEqual(pages.flatMap(({ axisByColumn }) => {
+        const axis = axisByColumn[key]!;
+        assert.ok(axis.kind === 'datetime-ns');
+        return [...axis.epochNsValues];
+      }), expected.epochNsValues);
+    }
+  }
+}
 
 await assert.rejects(
   loadFastScatterRecordBatchSource(

@@ -7,6 +7,10 @@ application-owned X reference lines,
 navigator range control, and typed event handoff to the host application.
 
 Pass `clientView: { view }` to filter, transform and style resident data.
+Plots sharing immutable client-view buffers reuse their X and source-row
+indexes. After the last bound plot is disposed, a new mount checks the arrays
+again. The [record adapter](SCATTER_WEBGPU.md#streaming-sources) keeps category
+codes, datetime origins and generated IDs consistent across batches.
 The fixed WebGL2 factory keeps its owned TypeScript bubble and heat-map
 results by default. Set `aggregationBackend: 'auto'` to use the shared
 WASM/TypeScript builders and the bounded bubble display budget. For automatic
