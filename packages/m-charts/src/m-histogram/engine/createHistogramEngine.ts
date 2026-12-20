@@ -1505,8 +1505,8 @@ export function createHistogramEngine(
     binSizes = state.binSizes,
     visibleOnly = false,
   ): boolean {
-    // The original fixed WebGL2 helper also inherits named widths across
-    // subplots. Use the same lookup rules when deciding if a brush moved.
+    // The legacy aggregation helper inherits named widths across subplots.
+    // Use its lookup rules when deciding whether a brush needs row IDs.
     const inherit = state.aggregationProvider.build === buildHistogramAggregation;
     const resized = binSizesChanged(selection.binSizes, binSizes);
     const before = resized && createBinSizeLookup(selection.binSizes, inherit);
