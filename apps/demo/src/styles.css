@@ -827,11 +827,11 @@ kbd {
 }
 
 .parallel-fast-axis-guide-first .parallel-fast-axis-range-reset {
-  transform: translateX(-35%);
+  transform: translateX(-0.75rem);
 }
 
 .parallel-fast-axis-guide-last .parallel-fast-axis-range-reset {
-  transform: translateX(-65%);
+  transform: translateX(calc(0.75rem - 100%));
 }
 
 .parallel-fast-axis-guide-first .parallel-fast-axis-missing-rail span {
@@ -1579,10 +1579,6 @@ kbd {
 .scatter-reference-line[data-dragging="true"] {
   filter: drop-shadow(0 0 3px rgba(217, 72, 95, 0.62));
   stroke-width: 2.5;
-}
-
-.scatter-reference-line-tooltip {
-  border-left-color: #d9485f;
 }
 
 .scatter-reference-line-tooltip .scatter-fast-cursor-tooltip-fields div {
@@ -3853,8 +3849,20 @@ button.dataset-setup-generate:where(:hover) {
   }
 
   .parallel-fast-axis-label {
-    max-width: 4.7rem;
+    width: max-content;
+    max-width: min(7.5rem, 19vw);
+    max-height: 2lh;
     font-size: 0.62rem;
+    text-align: center;
+    white-space: normal;
+  }
+
+  .parallel-fast-axis-guide-first .parallel-fast-axis-label {
+    transform: translateX(-0.6rem);
+  }
+
+  .parallel-fast-axis-guide-last .parallel-fast-axis-label {
+    transform: translateX(0.6rem);
   }
 
   .parallel-fast-axis-value {
@@ -3997,6 +4005,11 @@ button.dataset-setup-generate:where(:hover) {
 :root[data-theme="dark"] .scatter-fast-cursor-tooltip {
   border-color: rgba(161, 161, 170, 0.42);
   background: color-mix(in srgb, var(--surface) 94%, transparent);
+}
+
+.scatter-reference-line-tooltip,
+:root[data-theme="dark"] .scatter-reference-line-tooltip {
+  border-left-color: #d9485f;
 }
 
 :root[data-theme="dark"] .scatter-reference-line-list li,

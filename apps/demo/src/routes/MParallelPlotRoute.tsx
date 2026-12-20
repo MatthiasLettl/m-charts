@@ -2746,7 +2746,7 @@ function getAxisLabelMaxWidth(axisCount: number): string {
   }
 
   if (axisCount <= 5) {
-    return '7rem';
+    return '7.5rem';
   }
 
   return '5.25rem';

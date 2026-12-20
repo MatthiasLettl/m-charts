@@ -1815,6 +1815,25 @@ test('m-scatter aggregate modes render sparse alternate x-axis values', async ({
   }
 });
 
+test('mobile parallel axis labels and zoom controls fit the chart', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto('/m-parallel?points=10000&webgpuData=http&pf.signalValue.min=55&pf.signalValue.max=75');
+  const chart = page.locator('.parallel-fast-chart-shell');
+  await expect(chart.getByTestId('parallel-axis-restore-max')).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  const bounds = await chart.evaluate((host) => {
+    const right = host.getBoundingClientRect().right;
+    const labels = Array.from(host.querySelectorAll('.parallel-fast-axis-label'), (el) => el.getBoundingClientRect());
+    const resets = Array.from(host.querySelectorAll('.parallel-fast-axis-range-reset'), (el) => el.getBoundingClientRect());
+    return {
+      inset: Math.min(...resets.map((box) => right - box.right)),
+      gap: Math.min(...labels.slice(1).map((box, i) => box.left - labels[i]!.right)),
+    };
+  });
+  expect(bounds.inset).toBeGreaterThan(0);
+  expect(bounds.gap).toBeGreaterThan(0);
+});
+
 test('m-parallel routes render one table multi table and package fixture', async ({ page }) => {
   await page.goto(
     '/m-parallel?__e2ePreserveDrawingBuffer=1&__e2eParallelFastDataset=/data/parallel-e2e.json',

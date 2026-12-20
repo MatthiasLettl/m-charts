@@ -8788,7 +8788,7 @@ function MScatterEngineOverlayLayer({
           <dl className="scatter-fast-cursor-tooltip-fields">
             <div data-active="true">
               <dt>X</dt>
-              <dd>{referenceLineHover.formattedValue}</dd>
+              <dd>{referenceLineHover.formattedValue.replace(/^(\d{4}-\d{2}-\d{2})T/u, '$1 ')}</dd>
             </div>
           </dl>
         </div>
