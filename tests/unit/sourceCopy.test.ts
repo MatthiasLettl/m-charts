@@ -45,7 +45,7 @@ for (const name of ['scatter', 'parallel', 'histogram']) {
 }
 const guide = readFileSync(resolve(src, '../PLOTS.md'), 'utf8');
 const examples = Array.from(guide.matchAll(/```ts\n([\s\S]*?)```/g), (match) =>
-  match[1]!.replaceAll('m-charts/plots', './plots/index.js'));
+  match[1]!.replaceAll('@matthiaslettl/m-charts/plots', './plots/index.js'));
 for (const name of ['Scatter', 'Histogram', 'Parallel']) {
   assert.ok(examples.some((code) => code.includes(`await create${name}Plot(`)), `Missing ${name} example`);
 }

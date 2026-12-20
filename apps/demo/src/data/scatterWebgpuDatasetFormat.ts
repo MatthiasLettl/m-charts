@@ -1,4 +1,4 @@
-import type { FastScatterDatasetSchema, FastScatterRange } from 'm-charts/m-scatter';
+import type { FastScatterDatasetSchema, FastScatterRange } from '@matthiaslettl/m-charts/m-scatter';
 
 import {
   SCATTER_SHAPES,

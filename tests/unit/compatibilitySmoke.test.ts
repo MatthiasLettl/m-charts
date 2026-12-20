@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
-import { PlotEngine, MScatter, MParallel, MHistogram } from 'm-charts';
-import { createEmitter, type TypedEmitter } from 'm-charts/plot-engine';
+import { PlotEngine, MScatter, MParallel, MHistogram } from '@matthiaslettl/m-charts';
+import { createEmitter, type TypedEmitter } from '@matthiaslettl/m-charts/plot-engine';
 import {
   applyScatterColorRules,
   createDefaultScatterBindings,
@@ -10,8 +10,8 @@ import {
   type FastScatterPlotInstance,
   type FastScatterPlotSpec,
   type ScatterBrushEvent,
-} from 'm-charts/m-scatter';
-import { createScatterPlot as createScatterPlotAlias } from 'm-charts/scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
+import { createScatterPlot as createScatterPlotAlias } from '@matthiaslettl/m-charts/scatter';
 import {
   applyParallelColorRules,
   createDefaultParallelBindings,
@@ -19,8 +19,8 @@ import {
   type ParallelBuffers,
   type ParallelFastPlotSpec,
   type ParallelPlotInstance,
-} from 'm-charts/m-parallel';
-import { createParallelPlot as createParallelPlotAlias } from 'm-charts/parallel';
+} from '@matthiaslettl/m-charts/m-parallel';
+import { createParallelPlot as createParallelPlotAlias } from '@matthiaslettl/m-charts/parallel';
 import {
   applyHistogramColorRules,
   createDefaultHistogramBindings,
@@ -28,12 +28,12 @@ import {
   type HistogramColumns,
   type HistogramPlotInstance,
   type HistogramPlotSpec,
-} from 'm-charts/m-histogram';
-import { createHistogramPlot as createHistogramPlotAlias } from 'm-charts/histogram';
-import { createScatterPlot as createGpuScatter } from 'm-charts/m-scatter-webgpu';
-import { createParallelPlot as createGpuParallel } from 'm-charts/m-parallel-webgpu';
-import { createHistogramPlot as createGpuHistogram } from 'm-charts/m-histogram-webgpu';
-import type { FastScatterPointColumns, FastScatterViewport } from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-histogram';
+import { createHistogramPlot as createHistogramPlotAlias } from '@matthiaslettl/m-charts/histogram';
+import { createScatterPlot as createGpuScatter } from '@matthiaslettl/m-charts/m-scatter-webgpu';
+import { createParallelPlot as createGpuParallel } from '@matthiaslettl/m-charts/m-parallel-webgpu';
+import { createHistogramPlot as createGpuHistogram } from '@matthiaslettl/m-charts/m-histogram-webgpu';
+import type { FastScatterPointColumns, FastScatterViewport } from '@matthiaslettl/m-charts/m-scatter';
 
 type CompatibilitySurface = {
   emitter: TypedEmitter<{ brush: ScatterBrushEvent }>;

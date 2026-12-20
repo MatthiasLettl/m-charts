@@ -13,22 +13,50 @@ creates a plot in a DOM element, pushes controlled state through
 `plot.on(...)`, attaches optional input bindings with `plot.use(...)`, and calls
 `plot.dispose()` when the host screen unmounts.
 
-## Public Usage Status
+## Installation
 
-`m-charts` is not published to npm yet, and `npm install m-charts` is not a
-supported consumer path. Public adopters should copy the relevant source from
-`packages/m-charts/src` into their application and rewrite imports to local
-module paths. npm publication may come later, but it is not the current
-integration path.
+```sh
+npm install @matthiaslettl/m-charts
+```
 
-The package metadata and exports support local workspace and demo builds. This
-package is private and has no npm publishing or package-release workflow. The
-supported external integration path is source-copy.
+The package is ESM-only and has no runtime dependencies. It works with any
+bundler and in plain HTML/JavaScript pages, because the built files use only
+relative imports. React is needed only for the optional
+`@matthiaslettl/m-charts/m-scatter/react` overlay.
+
+The type declarations need TypeScript 5.7 or later (tested with 5.9, 6.0 and
+7.1) and `moduleResolution` set to `bundler`, `node16` or `nodenext`.
+TypeScript 6 and later declare WebGPU in their DOM types. On TypeScript 5 the
+declarations load `@webgpu/types`, which installs with the package. No other
+`tsconfig` change is needed.
+
+Import what you use from `@matthiaslettl/m-charts/plots`:
+
+```ts
+import { createScatterPlot } from '@matthiaslettl/m-charts/plots';
+```
+
+Bundlers keep only the plots you import. Measured with esbuild (minified,
+gzip): scatter about 133 KiB, histogram about 96 KiB, parallel about 104 KiB,
+all three about 239 KiB. `pnpm check:package` enforces these budgets.
+
+Prefer `/plots` over the root `@matthiaslettl/m-charts` entry, which re-exports
+every module as a namespace for compatibility. The fixed-renderer entries
+(`/m-scatter`, `/m-scatter-webgpu`, `/m-histogram`, `/m-histogram-webgpu`,
+`/m-parallel`, `/m-parallel-webgpu`, `/plot-engine`, `/plot-engine-webgpu`) are
+advanced, lower-level APIs. They keep their existing `Fast*` names for
+compatibility; new code should start with `/plots`.
+
+Releases below 1.0 may change public APIs in minor versions. Read the
+[changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md)
+before upgrading. Copying the source instead of installing the package remains
+possible; see the
+[source-copy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md).
 
 ## Automatic renderer selection
 
 Import `createScatterPlot`, `createHistogramPlot` or `createParallelPlot`
-from `m-charts/plots` and await creation. The same entry exports
+from `@matthiaslettl/m-charts/plots` and await creation. The same entry exports
 `createScatterStreamingPlot`, `createHistogramStreamingPlot` and
 `createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
@@ -73,8 +101,8 @@ The binding requires complete resident rows and excludes streaming append and
 pre-aggregated bars. Recreate view and plot for a new dataset; use `updateFields`
 for same-row metadata. Dispose plots before the controller.
 
-See the [architecture overview](../../README.md#optional-client-side-data-views),
-[complete source-copy example](../../docs/examples/client-data-view-source-copy.md),
+See the [architecture overview](https://github.com/MatthiasLettl/m-charts/blob/main/README.md#optional-client-side-data-views),
+[complete source-copy example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/client-data-view-source-copy.md),
 and [client data-view API guide](CLIENT_DATA_VIEW.md) for setup, expressions,
 worker evaluation, lifecycle, performance, and diagnostics.
 
@@ -113,8 +141,8 @@ Then rewrite package imports to local copied paths:
 
 ```ts
 // Local workspace/demo package import:
-import { createScatterPlot } from 'm-charts/m-scatter';
-import { createScatterPlot as createWebgpuScatterPlot } from 'm-charts/m-scatter-webgpu';
+import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
+import { createScatterPlot as createWebgpuScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
 
 // Source-copy host import:
 import { createScatterPlot } from './vendor/m-charts/m-scatter/engine/index.js';
@@ -125,7 +153,7 @@ For a drop-in renderer switch, keep the factory name and change only the entry
 point:
 
 ```ts
-import { createScatterPlot } from 'm-charts/m-scatter-webgpu';
+import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
 ```
 
 That entry point re-exports the complete WebGL2 scatter API surface and adds
@@ -145,16 +173,17 @@ keeps canonical timestamp records across compatible time axes and hides them
 without deletion on incompatible axes. See
 [SCATTER.md](./SCATTER.md#x-reference-lines).
 
-Because external adoption currently uses source-copy rather than package
-imports, existing consumers should keep their `m-scatter/core` imports, add the
-WebGPU folders above, and change the factory import to
-`m-scatter-webgpu/engine/index.js`. Await `plot.interactive` or `plot.ready`, and
+Package consumers switch the factory import from
+`@matthiaslettl/m-charts/m-scatter` to `@matthiaslettl/m-charts/m-scatter-webgpu`,
+or use `@matthiaslettl/m-charts/plots` for automatic selection. Source-copy
+consumers keep their `m-scatter/core` imports, add the WebGPU folders above,
+and change the factory import to `m-scatter-webgpu/engine/index.js`. Await `plot.interactive` or `plot.ready`, and
 keep the WebGL2 factory as a host-controlled fallback where WebGPU is not a hard
 requirement. The complete copy/fallback recipe is in
-[docs/source-copy-integration.md](../../docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter).
+[docs/source-copy-integration.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter).
 
 For live data, import `createFastScatterWebgpuStreamingPlot` from
-`m-charts/m-scatter-webgpu` and pass a transport-neutral `AsyncIterable` of
+`@matthiaslettl/m-charts/m-scatter-webgpu` and pass a transport-neutral `AsyncIterable` of
 typed-column batches. The first batch creates the plot; subsequent batches are
 appended to persistent GPU buffers. Final count is optional, while
 `expectedCount` and `initialCapacity` are allocation hints. Completion and
@@ -185,24 +214,23 @@ without packed pages retain a geometrically growing replacement fallback.
 The repository also includes a complete, cost-bounded server example: a capped
 Vercel Function returns one chunked JSON response, and both renderers in the three demos
 adapt `response.body` without materializing it first. See
-[docs/server-function-streaming.md](../../docs/server-function-streaming.md).
+[docs/server-function-streaming.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/server-function-streaming.md).
 
-See [docs/source-copy-integration.md](../../docs/source-copy-integration.md) for
+See [docs/source-copy-integration.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md) for
 copy matrices, worker setup, CSS/overlay responsibilities, and validation steps.
 
 ## Workspace Import Paths
 
-These imports describe the local monorepo build surface and the intended future
-package boundary:
+Advanced entries with a fixed renderer:
 
 ```ts
-import { createEmitter } from 'm-charts/plot-engine';
-import { createScatterPlot } from 'm-charts/m-scatter';
-import { createScatterPlot as createWebgpuScatterPlot } from 'm-charts/m-scatter-webgpu';
-import { createParallelPlot } from 'm-charts/m-parallel';
-import { createParallelPlot as createWebgpuParallelPlot } from 'm-charts/m-parallel-webgpu';
-import { createHistogramPlot } from 'm-charts/m-histogram';
-import { createHistogramPlot as createWebgpuHistogramPlot } from 'm-charts/m-histogram-webgpu';
+import { createEmitter } from '@matthiaslettl/m-charts/plot-engine';
+import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
+import { createScatterPlot as createWebgpuScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
+import { createParallelPlot } from '@matthiaslettl/m-charts/m-parallel';
+import { createParallelPlot as createWebgpuParallelPlot } from '@matthiaslettl/m-charts/m-parallel-webgpu';
+import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram';
+import { createHistogramPlot as createWebgpuHistogramPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
 ```
 
 The root package also exposes namespaces:
@@ -217,19 +245,26 @@ import {
   MParallelWebgpu,
   MHistogram,
   MHistogramWebgpu,
-} from 'm-charts';
+} from '@matthiaslettl/m-charts';
 ```
 
-Compatibility aliases are available inside the workspace:
+Compatibility aliases remain available:
 
 ```ts
-import { createScatterPlot } from 'm-charts/scatter';
-import { createParallelPlot } from 'm-charts/parallel';
-import { createHistogramPlot } from 'm-charts/histogram';
+import { createScatterPlot } from '@matthiaslettl/m-charts/scatter';
+import { createParallelPlot } from '@matthiaslettl/m-charts/parallel';
+import { createHistogramPlot } from '@matthiaslettl/m-charts/histogram';
 ```
 
-Do not use these package imports in an external source-copy integration unless
-the host app has created equivalent path aliases.
+The React overlay component lives in its own entry so that the other entries
+never load React:
+
+```ts
+import { FastScatterOverlay } from '@matthiaslettl/m-charts/m-scatter/react';
+```
+
+In a source-copy integration, use these package imports only if the host app
+has created equivalent path aliases.
 
 ## Lifecycle Overview
 
@@ -465,7 +500,8 @@ filter preserves exact nearest-point results with lower resident memory.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE). The embedded WebAssembly module includes
+third-party Rust code; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 The demo app in `apps/demo` is an integration example, not the package API.
 Generated demo data is local to `apps/demo/public/data/` and is not part of this
@@ -480,16 +516,23 @@ Clippy). It verifies the checked-in aggregation binary before building the
 package and demo; see the root README for toolchain upgrade steps.
 
 ```sh
-pnpm --filter m-charts build
-pnpm --filter m-charts typecheck
+pnpm --filter @matthiaslettl/m-charts build
+pnpm --filter @matthiaslettl/m-charts typecheck
+pnpm check:package
 ```
+
+`pnpm check:package` packs the package, installs the tarball into a temporary
+consumer without React, and checks the published files, runtime imports, strict
+TypeScript 5, 6 and 7 resolution (Bundler and NodeNext, without `skipLibCheck`),
+React-free bundles and the gzip budgets above. Releases are described in
+[RELEASING.md](https://github.com/MatthiasLettl/m-charts/blob/main/RELEASING.md).
 
 ### Client pipeline release checks
 
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
 without copying source coordinate columns. Histogram client views reuse
-unchanged sorted indexes across filter and style edits with `m-charts/plots`
+unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts/plots`
 and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
 enable reuse. Scatter theme changes retain GPU source buffers.
 Difference overflow becomes a missing value. All three demos support
@@ -517,4 +560,4 @@ Viewport events identify automatic updates with `reason: 'stream'` and explicit
 fitting with `reason: 'fit'`. Prepared full-stream domains stay stable; parallel
 continues to require them. Histogram `commands.getDataViewport()` calculates
 full-data fit bounds independently of the current zoom. See
-[the viewport policy guide](../../docs/streaming-viewport.md) for defaults, events, and demo verification.
+[the viewport policy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md) for defaults, events, and demo verification.

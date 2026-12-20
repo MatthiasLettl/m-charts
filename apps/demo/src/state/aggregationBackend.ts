@@ -1,4 +1,4 @@
-import type { AggregationBackend } from 'm-charts/plots';
+import type { AggregationBackend } from '@matthiaslettl/m-charts/plots';
 
 export const AGGREGATION_BACKEND_PARAM = 'aggregationBackend';
 

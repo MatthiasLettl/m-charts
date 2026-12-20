@@ -1,12 +1,12 @@
 # Choosing a renderer
 
-The framework-free `m-charts/plots` entry provides asynchronous factories for
+The framework-free `@matthiaslettl/m-charts/plots` entry provides asynchronous factories for
 scatter, histogram and parallel coordinates. Use it when the application can
 await startup. Existing imports, including the short paths, `Fast` names and
 WebGPU-specific entries, keep their original signatures and renderer choice.
-No migration is required. The package is private. For source copies, import
-from the copied `plots/index.js` as described in the
-[source-copy guide](../../docs/source-copy-integration.md#automatic-renderer-selection).
+No migration is required. Install with `npm install @matthiaslettl/m-charts`.
+For source copies, import from the copied `plots/index.js` as described in the
+[source-copy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#automatic-renderer-selection).
 
 ## Mount a plot
 
@@ -24,7 +24,7 @@ mounting so the engine can skip a second scan.
 import {
   calculateScatterDomain, createDefaultScatterBindings,
   createDefaultScatterViewport, createScatterPlot,
-} from 'm-charts/plots';
+} from '@matthiaslettl/m-charts/plots';
 
 const host = document.querySelector<HTMLElement>('#chart')!;
 const columns = {
@@ -46,7 +46,7 @@ plot.use(createDefaultScatterBindings());
 ```ts
 import {
   createHistogramPlot, createDefaultHistogramBindings, createHistogramClientDataView,
-} from 'm-charts/plots';
+} from '@matthiaslettl/m-charts/plots';
 
 const host = document.querySelector<HTMLElement>('#chart')!;
 const columns = {
@@ -77,7 +77,7 @@ Brush results can arrive asynchronously. Subscribe to `selectionchange`
 before issuing the command to handle both immediate and deferred results.
 
 ```ts
-import { createDefaultParallelBindings, createParallelPlot, createParallelPlotBuffers } from 'm-charts/plots';
+import { createDefaultParallelBindings, createParallelPlot, createParallelPlotBuffers } from '@matthiaslettl/m-charts/plots';
 
 const host = document.querySelector<HTMLElement>('#chart')!;
 const buffers = createParallelPlotBuffers({
@@ -158,7 +158,7 @@ row occupies a texel in the selection mask. The maximum row count is
   global row index as a string. A delayed or stopped stream still displays
   its last available points. Parallel preserves selection and per-axis
   zoom history across batches.
-  [Viewport following](../../docs/streaming-viewport.md) works on both backends.
+  [Viewport following](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md) works on both backends.
   Packed scatter style pages supplied separately from resident columns must
   be reproducible by `createPages()` for a retry.
 

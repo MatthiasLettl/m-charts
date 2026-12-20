@@ -1,8 +1,8 @@
-import { createHistogramStreamingPlot } from 'm-charts/plots';
+import { createHistogramStreamingPlot } from '@matthiaslettl/m-charts/plots';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
-import { createHistogramClientDataView, type HistogramClientViewBinding } from 'm-charts/m-histogram-webgpu';
+import { createHistogramClientDataView, type HistogramClientViewBinding } from '@matthiaslettl/m-charts/m-histogram-webgpu';
 import { ClientViewControls } from '../components/ClientViewControls';
 import { demoClientFields } from '../state/demoClientView';
 import {
@@ -46,7 +46,7 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import type { AggregationBackend } from 'm-charts/plots';
+import type { AggregationBackend } from '@matthiaslettl/m-charts/plots';
 import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
@@ -72,31 +72,31 @@ import {
   type HistogramSubplotId,
   type HistogramViewport,
   type HistogramViewportChangeReason,
-} from 'm-charts/m-histogram';
+} from '@matthiaslettl/m-charts/m-histogram';
 import {
   adaptHistogramBarDemoPayload,
   adaptMixedTablesForHistogram,
   adaptScatterFastBenchmarkSourceForHistogram,
   type HistogramBarDemoPayload,
   type HistogramDatasetAdapterMetadata,
-} from 'm-charts/m-histogram';
+} from '@matthiaslettl/m-charts/m-histogram';
 import {
   createDefaultHistogramBindings,
   createHistogramPlot,
   type HistogramPlotInstance,
-} from 'm-charts/m-histogram';
-import type { HistogramOverlayDescriptor } from 'm-charts/m-histogram';
+} from '@matthiaslettl/m-charts/m-histogram';
+import type { HistogramOverlayDescriptor } from '@matthiaslettl/m-charts/m-histogram';
 import type {
   HistogramRenderState,
   HistogramStateSnapshot,
-} from 'm-charts/m-histogram';
+} from '@matthiaslettl/m-charts/m-histogram';
 import {
   createHistogramWebgpuPlot,
   type HistogramWebgpuPlotDiagnostics,
   type HistogramWebgpuPlotInstance,
   type HistogramWebgpuStreamProgress,
   type HistogramWebgpuStreamSource,
-} from 'm-charts/m-histogram-webgpu';
+} from '@matthiaslettl/m-charts/m-histogram-webgpu';
 
 const HISTOGRAM_MODE_PARAM = 'histMode';
 const HISTOGRAM_WEBGPU_POINT_COUNT_PARAM = 'points';

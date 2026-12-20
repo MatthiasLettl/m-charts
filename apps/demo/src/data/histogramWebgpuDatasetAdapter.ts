@@ -5,7 +5,7 @@ import {
   type HistogramParameterSpec,
   type HistogramPlotSpec,
   type HistogramValueColumn,
-} from 'm-charts/m-histogram';
+} from '@matthiaslettl/m-charts/m-histogram';
 
 import type { FastRouteTableMode } from './fastRouteDataMode.ts';
 import { loadFastPlotMixedTableFixture } from './fastPlotTableSources.ts';

@@ -36,7 +36,7 @@ Vercel Function ReadableStream
   -> createFastScatterJsonRecordBatchSource
   -> createFastScatterWebgpuStreamSourceFromRecordBatches
   -> scatter typed batches
-  -> scatter / histogram / parallel streaming constructor in m-charts/plots
+  -> scatter / histogram / parallel streaming constructor in @matthiaslettl/m-charts/plots
 ```
 
 The client never calls `response.json()`. The shared JSON decoder extracts the

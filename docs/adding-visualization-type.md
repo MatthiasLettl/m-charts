@@ -5,7 +5,7 @@ when adding a new chart family.
 
 ## Renderer parity
 
-Expose each new chart through `m-charts/plots`. Keep one framework-neutral
+Expose each new chart through `@matthiaslettl/m-charts/plots`. Keep one framework-neutral
 engine for commands, bindings, overlays, events and row identities. Implement
 the rendering paths for WebGPU and WebGL2. Keep renderer-specific resource
 management and tuning inside each backend. Include the same interactions,

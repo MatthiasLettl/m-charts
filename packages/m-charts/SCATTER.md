@@ -20,7 +20,7 @@ For the WebGPU renderer that reuses this data, engine, command, event, binding,
 and overlay contract, see [SCATTER_WEBGPU.md](SCATTER_WEBGPU.md). Existing
 WebGL2 integrations can add the WebGPU source folders and switch only the
 factory import; the source-copy and fallback procedure is documented under
-[Migrating An Existing WebGL2 Scatter](../../docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter).
+[Migrating An Existing WebGL2 Scatter](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md#migrating-an-existing-webgl2-scatter).
 
 This document is the human-facing API guide. Keep
 [llms.md](llms.md#scatter-reference) as the detailed reference for full command

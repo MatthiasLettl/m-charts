@@ -7,23 +7,23 @@ parallel-coordinate engines; WebGPU is an alternative point, bubble, and
 heat-map scatter renderer, histogram renderer, and pairwise-density parallel
 renderer over the same respective public contracts.
 
-`m-charts` is not published to npm yet, and `npm install m-charts` is not a
-supported consumer path. The current public usage path is source-copy
-integration: copy the relevant `packages/m-charts/src` plot-engine and chart
-logic into the host application, then rewrite imports to the copied local module
-paths.
+Install the package with `npm install @matthiaslettl/m-charts`. It is ESM-only
+and has no runtime dependencies. Start with the renderer-neutral
+`@matthiaslettl/m-charts/plots` entry and import only the factories you use.
+React is needed only for `@matthiaslettl/m-charts/m-scatter/react`. Copying
+`packages/m-charts/src` into a host application remains an alternative.
 
-The package imports below describe the local workspace/demo build surface and
-the intended package boundary for a future package release:
+The advanced entries below have a fixed renderer and keep their `Fast*` names
+for compatibility:
 
 ```ts
-import { createEmitter } from 'm-charts/plot-engine';
-import { createScatterPlot } from 'm-charts/m-scatter';
-import { createScatterPlot as createWebgpuScatterPlot } from 'm-charts/m-scatter-webgpu';
-import { createHistogramPlot } from 'm-charts/m-histogram';
-import { createHistogramPlot as createWebgpuHistogramPlot } from 'm-charts/m-histogram-webgpu';
-import { createParallelPlot } from 'm-charts/m-parallel';
-import { createParallelPlot as createWebgpuParallelPlot } from 'm-charts/m-parallel-webgpu';
+import { createEmitter } from '@matthiaslettl/m-charts/plot-engine';
+import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
+import { createScatterPlot as createWebgpuScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
+import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram';
+import { createHistogramPlot as createWebgpuHistogramPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
+import { createParallelPlot } from '@matthiaslettl/m-charts/m-parallel';
+import { createParallelPlot as createWebgpuParallelPlot } from '@matthiaslettl/m-charts/m-parallel-webgpu';
 ```
 
 The demo routes in `apps/demo` are integration examples, not the library API.
@@ -33,7 +33,7 @@ generated data loading, and host-specific product policy.
 ## Automatic renderer selection
 
 Import `createScatterPlot`, `createHistogramPlot` or `createParallelPlot`
-from `m-charts/plots` and await creation. The same entry exports
+from `@matthiaslettl/m-charts/plots` and await creation. The same entry exports
 `createScatterStreamingPlot`, `createHistogramStreamingPlot` and
 `createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
@@ -74,14 +74,14 @@ Parallel inspection accepts an optional
 Use the optional client API for repeated filtering, transformations, and styling
 of a fully loaded dataset, especially when large source uploads or server round
 trips would dominate interaction latency. Discover it through the
-[README overview and diagram](../../README.md#optional-client-side-data-views),
-[complete source-copy example](../../docs/examples/client-data-view-source-copy.md),
+[README overview and diagram](https://github.com/MatthiasLettl/m-charts/blob/main/README.md#optional-client-side-data-views),
+[complete source-copy example](https://github.com/MatthiasLettl/m-charts/blob/main/docs/examples/client-data-view-source-copy.md),
 and [Client Data Views reference](CLIENT_DATA_VIEW.md).
 
 1. Copy `src/client-data-view` alongside the shared plot-engine and chart slices.
    Current core exports need it even without a binding. For workspace imports,
-   shared APIs/types live in `m-charts/client-data-view`; the worker has its own
-   `m-charts/client-data-view/worker` entry.
+   shared APIs/types live in `@matthiaslettl/m-charts/client-data-view`; the worker has its own
+   `@matthiaslettl/m-charts/client-data-view/worker` entry.
 2. Use `createFastScatterClientDataView({ columns })`,
    `createParallelClientDataView({ buffers })`, or
    `createHistogramClientDataView({ columns })` from either fixed chart entry.
@@ -159,10 +159,10 @@ src/parallel/...    -> packages/m-charts/src/m-parallel/...
 src/histogram/...   -> packages/m-charts/src/m-histogram/...
 ```
 
-Inside this monorepo, prefer package imports from `m-charts/*`. For external
+Inside this monorepo, prefer package imports from `@matthiaslettl/m-charts/*`. For external
 source-copy integrations, rewrite those imports to the copied local module
-paths. Compatibility aliases are also available for `m-charts/scatter`,
-`m-charts/parallel`, and `m-charts/histogram` in local workspace builds.
+paths. Compatibility aliases are also available for `@matthiaslettl/m-charts/scatter`,
+`@matthiaslettl/m-charts/parallel`, and `@matthiaslettl/m-charts/histogram`.
 
 ## Migrating Existing WebGL2 Scatter To WebGPU
 
@@ -174,8 +174,8 @@ For a workspace package consumer, retain the factory name and change only the
 entry point:
 
 ```diff
-- import { createScatterPlot } from 'm-charts/m-scatter';
-+ import { createScatterPlot } from 'm-charts/m-scatter-webgpu';
+- import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
++ import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
 ```
 
 For the supported external source-copy path:
@@ -215,8 +215,8 @@ and shared CSS hooks.
 For a workspace package consumer:
 
 ```diff
-- import { createHistogramPlot } from 'm-charts/m-histogram';
-+ import { createHistogramPlot } from 'm-charts/m-histogram-webgpu';
+- import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram';
++ import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
 ```
 
 For source-copy integrations:
@@ -260,8 +260,8 @@ Keep `ParallelBuffers`, bindings, commands, brush/selection events, overlays,
 themes, inspection payloads, and controlled updates. Change the factory entry:
 
 ```diff
-- import { createParallelPlot } from 'm-charts/m-parallel';
-+ import { createParallelPlot } from 'm-charts/m-parallel-webgpu';
+- import { createParallelPlot } from '@matthiaslettl/m-charts/m-parallel';
++ import { createParallelPlot } from '@matthiaslettl/m-charts/m-parallel-webgpu';
 ```
 
 For source-copy integrations, retain `plot-engine`, `client-data-view`, `m-parallel/core`, and
@@ -438,8 +438,8 @@ base sample preserves distribution texture. `settledExact`,
 `settledPointCoverage`, `lodPointCount`, `lodPointBudget`, `lodStride`, and
 `overviewRepresentativeCount` expose the active tradeoff.
 
-`m-charts/m-scatter-webgpu` is an export/type superset of
-`m-charts/m-scatter`: an existing integration can retain
+`@matthiaslettl/m-charts/m-scatter-webgpu` is an export/type superset of
+`@matthiaslettl/m-charts/m-scatter`: an existing integration can retain
 `createFastScatterPlot` or `createScatterPlot` and change only the import path.
 The same option object is accepted, including ignored WebGL2 creation fields.
 The `aggregationBackend`, `indexedStyle`, `packedStyles`, and
@@ -686,12 +686,12 @@ import {
   createScatterPlot,
   type ScatterOverlayDescriptor,
   type ScatterPlotInstance,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 import type {
   ScatterDisplayColumns,
   FastScatterPlotSpec,
   FastScatterViewport,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 
 export function ScatterHost({
   columns,
@@ -768,7 +768,8 @@ The host element must have stable nonzero dimensions. Engines use
 `ResizeObserver`; call `plot.commands.resize()` only for layout changes the
 observer cannot detect.
 `MyScatterOverlay` stands for any host-owned overlay renderer; React hosts can
-use `packages/m-charts/src/m-scatter/react/overlays.tsx` as an example, and non-React hosts can
+import `FastScatterOverlay` from `@matthiaslettl/m-charts/m-scatter/react` or use
+`packages/m-charts/src/m-scatter/react/overlays.tsx` as an example, and non-React hosts can
 render the same descriptors into SVG, DOM, or canvas.
 The example feeds `columns` and `spec` through `update` because those props are
 controlled by the host. If a product treats data/spec changes as a new plot
@@ -959,7 +960,7 @@ plot.update({ mode: 'lasso' });
 You can also supplement defaults with custom bindings:
 
 ```ts
-import type { ScatterBinding, ScatterPlotInstance } from 'm-charts/m-scatter';
+import type { ScatterBinding, ScatterPlotInstance } from '@matthiaslettl/m-charts/m-scatter';
 
 export function createKeyboardBinding(): ScatterBinding {
   return (plot: ScatterPlotInstance) => {
@@ -1182,14 +1183,14 @@ WebGL2 entry point:
 import {
   createDefaultScatterBindings,
   createScatterPlot,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 import {
   createScatterBuffers,
   createDefaultScatterViewport,
   calculateScatterDomain,
   encodeScatterSchemaRows,
   FAST_SCATTER_SHAPE_CODES,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 ```
 
 WebGPU-compatible entry point:
@@ -1200,7 +1201,7 @@ import {
   createScatterPlot,
   type FastScatterWebgpuPlotOptions,
   type FastScatterWebgpuPlotInstance,
-} from 'm-charts/m-scatter-webgpu';
+} from '@matthiaslettl/m-charts/m-scatter-webgpu';
 ```
 
 The WebGPU entry point is an export/type superset of the WebGL2 scatter entry
@@ -1236,7 +1237,7 @@ visibility masks and transformed coordinate arrays; GPU updates reuse those
 buffers and coalesce rapid revisions. Use one `replaceState` to batch related
 edits, or configure `asyncEvaluator: createClientDataViewWorkerEvaluator(worker)`
 and await `batchAsync(() => { /* ordinary setters */ })` / `replaceStateAsync`.
-Bundle the `m-charts/client-data-view/worker` entry as a dedicated module worker.
+Bundle the `@matthiaslettl/m-charts/client-data-view/worker` entry as a dedicated module worker.
 It clones source data once, preserves unchanged result references, bounds requests
 to one running plus latest queued, and discards stale results. Worker methods
 return false if superseded; failures preserve committed state. Dispose charts,
@@ -1519,7 +1520,7 @@ Style ranges:
 Scatter symbol and point styling config:
 
 ```ts
-import { FAST_SCATTER_SHAPE_CODES, createScatterBuffers } from 'm-charts/m-scatter';
+import { FAST_SCATTER_SHAPE_CODES, createScatterBuffers } from '@matthiaslettl/m-charts/m-scatter';
 
 FAST_SCATTER_SHAPE_CODES;
 // { circle: 0, rectangle: 1, triangle: 2, pin: 3, arrow: 4 }
@@ -1577,7 +1578,7 @@ import {
   buildFastScatterAggregation,
   buildFastScatterBubbleAggregation,
   buildFastScatterHeatmapAggregation,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 
 const subplots = spec.plots.map((plot) => ({
   plotHeightPx: 220,
@@ -2034,16 +2035,16 @@ Entry points:
 import {
   createDefaultHistogramBindings,
   createHistogramPlot,
-} from 'm-charts/m-histogram';
+} from '@matthiaslettl/m-charts/m-histogram';
 import {
   buildHistogramAggregation,
   createDefaultHistogramViewport,
   normalizeHistogramBarSeries,
-} from 'm-charts/m-histogram';
+} from '@matthiaslettl/m-charts/m-histogram';
 import {
   createHistogramPlot as createWebgpuHistogramPlot,
   type HistogramWebgpuPlotInstance,
-} from 'm-charts/m-histogram-webgpu';
+} from '@matthiaslettl/m-charts/m-histogram-webgpu';
 ```
 
 `m-histogram-webgpu` is an export/type superset of `m-histogram`. Existing
@@ -2520,12 +2521,12 @@ import {
   createDefaultParallelBindings,
   createParallelDomBrushHitTest,
   createParallelPlot,
-} from 'm-charts/m-parallel';
+} from '@matthiaslettl/m-charts/m-parallel';
 import {
   createParallelPlotBuffers,
   createParallelHoverIndex,
   formatParallelFastRecordAxisValue,
-} from 'm-charts/m-parallel';
+} from '@matthiaslettl/m-charts/m-parallel';
 ```
 
 Core capabilities:
@@ -3089,8 +3090,8 @@ routes, route state, app data modules, and demo-only fixtures.
 ## Optional parallel and histogram client views
 
 - Import `createParallelClientDataView({ buffers, fields?, datasetKey?, datasetVersion?, state?, onListenerError? })`
-  from `m-charts/m-parallel-webgpu`, or `createHistogramClientDataView({ columns, ... })`
-  from `m-charts/m-histogram-webgpu`. Pass `clientView: { view }` at creation.
+  from `@matthiaslettl/m-charts/m-parallel-webgpu`, or `createHistogramClientDataView({ columns, ... })`
+  from `@matthiaslettl/m-charts/m-histogram-webgpu`. Pass `clientView: { view }` at creation.
 - Shared controller semantics match scatter: source filters → transforms → result filters → styles; typed
   predicates, generic calculations, affine and grouped/ordered differences; transactional JSON state
   mutations, read-only snapshots and isolated listener errors.
@@ -3144,7 +3145,7 @@ routes, route state, app data modules, and demo-only fixtures.
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
 without copying source coordinate columns. Histogram client views reuse
-unchanged sorted indexes across filter and style edits with `m-charts/plots`
+unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts/plots`
 and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
 enable reuse. Scatter theme changes retain GPU source buffers.
 Difference overflow becomes a missing value. All three demos support
@@ -3183,7 +3184,7 @@ M_CHARTS_ENABLE_WEBGPU_E2E=1 pnpm test:e2e tests/e2e/clientPipelineControls.spec
 Set `M_CHARTS_E2E_PORT` to use a different test-server port when 5176 is occupied.
 Run `pnpm run setup` once per worktree to install dependencies and generate samples.
 Use `pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts` to check hardware WebGL2
-and WebGPU before `pnpm test:e2e:gpu`. See [browser tests](../../README.md#browser-tests)
+and WebGPU before `pnpm test:e2e:gpu`. See [browser tests](https://github.com/MatthiasLettl/m-charts/blob/main/README.md#browser-tests)
 for Chromium setup and optional worker limits. GPU tests run headless by
 default and require full Chromium on macOS. Use `--headed` only when a
 visible browser is requested. For the larger single-worker run, set
@@ -3206,7 +3207,7 @@ Viewport events identify automatic updates with `reason: 'stream'` and explicit
 fitting with `reason: 'fit'`. Prepared full-stream domains stay stable; parallel
 continues to require them. Histogram `commands.getDataViewport()` calculates
 full-data fit bounds independently of the current zoom. See
-[the viewport policy guide](../../docs/streaming-viewport.md) for defaults, events, and demo verification.
+[the viewport policy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md) for defaults, events, and demo verification.
 
 ## Hosted demo
 

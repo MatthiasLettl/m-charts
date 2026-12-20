@@ -14,15 +14,15 @@ import {
   type HistogramRendererTheme,
   type HistogramSelectionEvent,
   type HistogramViewport,
-} from 'm-charts/m-histogram';
+} from '@matthiaslettl/m-charts/m-histogram';
 import {
   createDefaultHistogramBindings,
   createHistogramPlot,
   type HistogramOverlayDescriptor,
   type HistogramPlotInstance,
   type HistogramRenderState,
-} from 'm-charts/m-histogram';
-import { createHistogramWebgpuPlot } from 'm-charts/m-histogram-webgpu';
+} from '@matthiaslettl/m-charts/m-histogram';
+import { createHistogramWebgpuPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
 
 export function MHistogramPackageFixture({
   rendererBackend = 'webgl2',

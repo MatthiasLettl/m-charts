@@ -2,8 +2,8 @@
 
 ## Supported Versions
 
-This repository is pre-1.0 and is not published to npm. Security fixes are
-handled on the latest `main` branch.
+This project is pre-1.0. Security fixes are handled on the latest `main` branch
+and released in the newest published version of `@matthiaslettl/m-charts`.
 
 ## Reporting a Vulnerability
 

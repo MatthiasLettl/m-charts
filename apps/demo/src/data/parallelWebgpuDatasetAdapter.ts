@@ -1,4 +1,4 @@
-import { createClientDataFingerprint } from 'm-charts/client-data-view';
+import { createClientDataFingerprint } from '@matthiaslettl/m-charts/client-data-view';
 import {
   createParallelWebgpuBuffers,
   type ParallelAxisDomains,
@@ -8,7 +8,7 @@ import {
   type ParallelWebgpuPackedData,
   type ParallelWebgpuPackedPage,
   type ParallelWebgpuStreamSource,
-} from 'm-charts/m-parallel-webgpu';
+} from '@matthiaslettl/m-charts/m-parallel-webgpu';
 
 import type { FastRouteTableMode } from './fastRouteDataMode.ts';
 import { loadFastPlotMixedTableFixture } from './fastPlotTableSources.ts';

@@ -41,7 +41,7 @@ import {
   type ScatterRecord,
   type ScatterStyleGroup,
 } from '../apps/demo/src/data/types.ts';
-import type { FastScatterDatasetSchema } from 'm-charts/m-scatter';
+import type { FastScatterDatasetSchema } from '@matthiaslettl/m-charts/m-scatter';
 
 type DatasetKind =
   | 'scatter'

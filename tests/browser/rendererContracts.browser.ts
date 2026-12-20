@@ -17,7 +17,7 @@ import {
   type PlotRenderer,
   type RendererOptions,
   type ResolvedPlotRenderer,
-} from 'm-charts/plots';
+} from '@matthiaslettl/m-charts/plots';
 
 import { createHistogramPlot as createLegacyHistogram } from '../../packages/m-charts/src/m-histogram/engine/index.js';
 import { createParallelFastBuffers, ParallelWebgl2SegmentRenderer } from '../../packages/m-charts/src/m-parallel/core/index.js';

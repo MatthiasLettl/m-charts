@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from './ClientPipelinePanel';
-import type { ClientDataView, ClientDataViewState, ClientStyleRule, ClientDataExpression } from 'm-charts/client-data-view';
+import type { ClientDataView, ClientDataViewState, ClientStyleRule, ClientDataExpression } from '@matthiaslettl/m-charts/client-data-view';
 import { useClientViewState } from '../state/demoClientView';
 
 export type ClientPipelineAction = 'filter' | 'selection' | 'transformation' | 'style' | 'reset' | 'import';

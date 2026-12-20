@@ -1,9 +1,9 @@
-import { createParallelStreamingPlot } from 'm-charts/plots';
+import { createParallelStreamingPlot } from '@matthiaslettl/m-charts/plots';
 import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
-import { createParallelClientDataView, evaluateParallelClientView, type ParallelClientViewBinding } from 'm-charts/m-parallel-webgpu';
+import { createParallelClientDataView, evaluateParallelClientView, type ParallelClientViewBinding } from '@matthiaslettl/m-charts/m-parallel-webgpu';
 import { ClientViewControls } from '../components/ClientViewControls';
 import { demoClientFields, useClientViewState } from '../state/demoClientView';
 import { useLocation, useSearchParams } from 'react-router-dom';
@@ -53,7 +53,7 @@ import {
   type ParallelFastRendererKind,
   type ParallelFastRendererMetricsEvent,
   type ParallelFastRendererState,
-} from 'm-charts/m-parallel';
+} from '@matthiaslettl/m-charts/m-parallel';
 import {
   createDefaultParallelBindings,
   createParallelDomBrushHitTest,
@@ -65,7 +65,7 @@ import {
   type ParallelPlotInstance,
   type ParallelFastSelectionChangeEvent,
   type ParallelFastSelectionFilter,
-} from 'm-charts/m-parallel';
+} from '@matthiaslettl/m-charts/m-parallel';
 import {
   PARALLEL_FAST_DEFAULT_LINE_OPACITY_SCALE,
   PARALLEL_ABOVE_VIEWPORT_DISPLAY_VALUE,
@@ -87,12 +87,12 @@ import {
   parallelRenderedNormalizedValueToDisplayValue,
   projectParallelViewportNormalizedValue,
   parseLineOpacityScaleSearchParam,
-} from 'm-charts/m-parallel';
+} from '@matthiaslettl/m-charts/m-parallel';
 import type {
   ParallelFastAxisKind,
   ParallelFastAxisMetadata,
   ParallelFastAxisTick,
-} from 'm-charts/m-parallel';
+} from '@matthiaslettl/m-charts/m-parallel';
 import {
   isPlotInteractionGateActive,
   type PlotInteractionGateState,
@@ -111,8 +111,8 @@ import {
 import { assertWebglDatasetFits } from '../data/webglDatasetLimit.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
-import { adaptMixedTablesForParallelFast } from 'm-charts/m-parallel';
-import { adaptScatterBenchmarkForParallelFast } from 'm-charts/m-parallel';
+import { adaptMixedTablesForParallelFast } from '@matthiaslettl/m-charts/m-parallel';
+import { adaptScatterBenchmarkForParallelFast } from '@matthiaslettl/m-charts/m-parallel';
 import type { LoadedScatterFastBenchmarkSource } from '../data/fastPlotTableSources.ts';
 import {
   createParallelWebgpuPlot,
@@ -120,7 +120,7 @@ import {
   type ParallelWebgpuPlotInstance,
   type ParallelWebgpuStreamProgress,
   type ParallelWebgpuStreamSource,
-} from 'm-charts/m-parallel-webgpu';
+} from '@matthiaslettl/m-charts/m-parallel-webgpu';
 import {
   LocalParallelWebgpuDatasetUnavailableError,
   loadParallelWebgpuDataset,
