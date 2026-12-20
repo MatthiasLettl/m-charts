@@ -877,6 +877,46 @@ assert.deepEqual(activePlotEvents, [
   { next: 'plot-y', previous: null, reason: 'pointer' },
 ]);
 
+// An explicit `focusedPlotId: undefined` clears the focus everywhere: the
+// renderers ignore `undefined`, so the engine forwards the clear as `null`.
+const lastRendererUpdate = () =>
+  renderers[0]!.updates.at(-1) as { focusedPlotId?: string | null; navigatorCssPx?: number };
+plot.update({ focusedPlotId: 'plot-y' });
+assert.equal(lastRendererUpdate().focusedPlotId, 'plot-y');
+assert.equal(plot.commands.getLayout().focusedPlotId, 'plot-y');
+plot.update({ focusedPlotId: undefined });
+assert.equal(lastRendererUpdate().focusedPlotId, null);
+assert.equal(plot.commands.getLayout().focusedPlotId, null);
+
+// The navigator height reaches the renderers at creation and on update, so
+// they lay out the same plot rects as the engine.
+const defaultPlotHeight = plot.commands.getLayout().plotRects[0]!.heightCssPx;
+const navigatorLayouts: number[] = [];
+const stopNavigatorLayouts = plot.on('layoutchange', ({ layout }) => {
+  navigatorLayouts.push(layout.plotRects[0]!.heightCssPx);
+});
+plot.update({ navigatorCssPx: 0 });
+assert.equal(lastRendererUpdate().navigatorCssPx, 0);
+assert.equal(plot.commands.getLayout().plotRects[0]!.heightCssPx, defaultPlotHeight + 36);
+plot.update({ navigatorCssPx: undefined });
+assert.ok('navigatorCssPx' in lastRendererUpdate());
+assert.equal(lastRendererUpdate().navigatorCssPx, undefined);
+assert.equal(plot.commands.getLayout().plotRects[0]!.heightCssPx, defaultPlotHeight);
+assert.deepEqual(navigatorLayouts, [defaultPlotHeight + 36, defaultPlotHeight]);
+stopNavigatorLayouts();
+const navigatorHost = new FakeElement(document);
+navigatorHost.setRect(320, 180);
+let createdNavigatorCssPx: number | undefined;
+const navigatorPlot = createFastScatterPlot(navigatorHost as unknown as HTMLElement, {
+  ...createOptions((rendererOptions) => {
+    createdNavigatorCssPx = rendererOptions.navigatorCssPx;
+    return new MockRenderer(() => {});
+  }),
+  navigatorCssPx: 0,
+});
+assert.equal(createdNavigatorCssPx, 0);
+navigatorPlot.dispose();
+
 host.setRect(640, 240);
 plot.commands.resize();
 assert.deepEqual(renderers[0]!.resizes.at(-1), { dpr: 2, height: 240, width: 640 });

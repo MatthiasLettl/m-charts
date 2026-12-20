@@ -572,6 +572,31 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(halves.bottom).toBeGreaterThan(halves.top * 1.5);
   });
 
+  for (const scenario of ['clear-focus', 'no-navigator'] as const) {
+    test(`${renderer} scatter draws points inside getLayout() plot rects (${scenario})`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const { box, focusedPlotId, plotRects } = await page.evaluate(async ({ fixture, renderer, scenario }) => {
+        const mounted = await (await import(fixture)).mountLayoutScatter(renderer, scenario);
+        (window as unknown as { layoutScatter: typeof mounted }).layoutScatter = mounted;
+        return { box: mounted.box, focusedPlotId: mounted.focusedPlotId, plotRects: mounted.plotRects };
+      }, { fixture, renderer, scenario });
+      const shot = await page.screenshot({ clip: box });
+      const points = await page.evaluate(async ({ fixture, png, plotRects }) => {
+        (window as unknown as { layoutScatter: { dispose(): void } }).layoutScatter.dispose();
+        return (await import(fixture)).locateRedPoints(png, plotRects);
+      }, { fixture, png: shot.toString('base64'), plotRects });
+      expect(focusedPlotId).toBeNull();
+      expect(plotRects).toHaveLength(2);
+      // Each plot's point sits at the center of the rect the engine reports.
+      for (const [index, rect] of plotRects.entries()) {
+        const point = points[index]!;
+        expect(point.count, `red pixels in plot ${index}`).toBeGreaterThan(40);
+        expect(Math.abs(point.x - (rect.x + rect.width / 2)), `x of plot ${index}`).toBeLessThan(2);
+        expect(Math.abs(point.y - (rect.y + rect.height / 2)), `y of plot ${index}`).toBeLessThan(2);
+      }
+    });
+  }
+
   test(`${renderer} histogram draws default-colored bars without a render call`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const { box } = await page.evaluate(async ({ fixture, renderer }) => {

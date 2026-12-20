@@ -1693,10 +1693,16 @@ export function createFastScatterEngine(
     on(event, handler) {
       return emitter.on(event, handler);
     },
-    update(partialOptions: Partial<FastScatterPlotOptions>) {
+    update(requestedOptions: Partial<FastScatterPlotOptions>) {
       if (disposed) {
         return;
       }
+      // An explicit `focusedPlotId: undefined` clears the focus. The renderers
+      // treat `undefined` as "not provided", so pass the clear on as `null`.
+      const partialOptions: Partial<FastScatterPlotOptions> =
+        'focusedPlotId' in requestedOptions && requestedOptions.focusedPlotId === undefined
+          ? { ...requestedOptions, focusedPlotId: null }
+          : requestedOptions;
       const next = partialOptions.columns;
       if (next && next !== optionsState.columns && !boundScatterColumns.has(next)) {
         resetScatterIndexes(next);
@@ -1748,6 +1754,7 @@ export function createFastScatterEngine(
         partialOptions.viewport !== undefined ||
         partialOptions.columns !== undefined ||
         'focusedPlotId' in partialOptions ||
+        'navigatorCssPx' in partialOptions ||
         partialOptions.spec !== undefined
       ) {
         const previousReferenceLineHover = activeReferenceLineHover;
@@ -2369,7 +2376,6 @@ function buildRendererUpdateOptions(
   delete controllerOptions.dataDomain;
   delete controllerOptions.forceWebglUnavailable;
   delete controllerOptions.hostClassName;
-  delete controllerOptions.navigatorCssPx;
   delete controllerOptions.onReferenceLineChange;
   delete controllerOptions.onReferenceLineCreateRequest;
   delete controllerOptions.onReferenceLineHoverChange;
