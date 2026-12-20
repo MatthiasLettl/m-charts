@@ -235,6 +235,49 @@ export async function hoverGrowingBin(renderer: ResolvedPlotRenderer, aggregatio
   } finally { resume(); plot.dispose(); }
 }
 
+export async function inspectHistogramWindow(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
+  const view = createHistogramClientDataView(histogram);
+  const viewport = (min: number) => ({ subplotById: { x: { x: { min, max: 1 }, y: { min: 0, max: 4 } } } });
+  const events: (number | null)[] = [];
+  const callbacks: (number | null)[] = [];
+  const plot = await createHistogramPlot(host, {
+    ...histogram, renderer, aggregationBackend, clientView: { view }, viewport: viewport(0),
+    binSizes: [{ subplotId: 'x', parameterKey: 'x', mode: 'continuous', binSize: 0.5 }],
+    onHoverChange: (event) => callbacks.push(event?.candidateCount ?? null),
+  });
+  try {
+    const { commands } = plot;
+    plot.on('hoverchange', (event) => events.push(event?.candidateCount ?? null));
+    const rect = commands.getPlotRectAtPoint(400, 200)!;
+    const hover = () => commands.hoverAtPoint({
+      source: 'shift-hover', pointerCssX: rect.xCssPx + rect.widthCssPx / 4,
+      pointerCssY: rect.yCssPx + rect.heightCssPx * 0.9,
+    })?.candidateCount;
+    const cleared = () => !commands.getStateSnapshot().hover && !commands.getRenderSnapshot().hoverBin;
+    const inspect = () => ({
+      cleared: cleared(), count: hover(), snapshot: commands.getStateSnapshot().hover?.candidateCount,
+    });
+    const initial = hover();
+    // Clip one row while retaining the same bin descriptor.
+    plot.update({ viewport: viewport(0.125) });
+    const clipped = inspect();
+    commands.setViewport(viewport(0));
+    const restored = inspect();
+    view.addFilter({ id: 'keep', predicate: { field: 'x', op: 'eq', value: 0.25 } });
+    const filtered = { cleared: cleared(), eventCount: events.length };
+    plot.update({ hoverSourceIndex: null }); // A host echo must not consume the pending dismissal.
+    commands.clearHover();
+    commands.clearHover();
+    hover();
+    view.removeFilter('keep');
+    const unfiltered = { cleared: cleared(), eventCount: events.length };
+    commands.hoverAtPoint({ source: 'shift-hover', pointerCssX: 0, pointerCssY: 0 });
+    commands.clearHover();
+    checkGL(renderer);
+    return { initial, clipped, restored, filtered, unfiltered, events, callbacks };
+  } finally { plot.dispose(); view.dispose(); }
+}
+
 export async function selectStreamedBins(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
   let resume!: () => void;
   const wait = new Promise<void>((resolve) => { resume = resolve; });

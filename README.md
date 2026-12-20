@@ -45,8 +45,9 @@ zoom and rebinning. Changing a shared bin width refits the affected count
 axes and preserves zoom on subplots with an unchanged width.
 For raw histograms without a client view, pass a fresh `columns` object
 after refilling arrays. Both backends rebuild their indexes and clear
-stale hover data. Use a client view for frequent color changes to avoid
-reindexing. Removing a parallel visibility mask restores all brush matches.
+stale hover data. To reuse the index across color changes, use a client
+view and set `aggregationBackend` explicitly on fixed WebGL2.
+Removing a parallel visibility mask restores all brush matches.
 On numeric parallel axes, tick labels gain precision if zooming would
 otherwise give adjacent ticks the same label.
 The scatter record adapter keeps category codes, time origins and fallback
@@ -159,8 +160,9 @@ it through `view.addFilter(...)`, `view.addTransformation(...)`, and
 filtered source arrays or replace the plot for each rule edit.
 
 Scatter and parallel keep GPU source coordinates resident and update visibility
-and changed derived coordinates/styles. Histograms reuse CPU/WASM source columns
-and sorted indexes, reaggregate affected bins, and upload resulting bar geometry.
+and changed derived coordinates/styles. Histograms reuse CPU/WASM source columns,
+reaggregate affected bins, and upload resulting bar geometry. The fixed WebGL2
+histogram rebuilds sorted indexes on each edit if `aggregationBackend` is omitted.
 The shared rule evaluator runs in TypeScript, with an optional module worker;
 GPU buffer reuse does not eliminate CPU evaluation or derived uploads. Measure
 representative pipelines on your target devices.
@@ -743,10 +745,10 @@ port, for example `M_CHARTS_E2E_PORT=5177 pnpm test:e2e:gpu:ui --ui-port=5188`.
 
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
-without copying source coordinate columns. Histogram retains sorted indexes across
-filter/style edits; scatter theme changes retain GPU source buffers. Difference
-overflow becomes a missing value. All three demos support pipeline import/export,
-rule enable/reorder, and style presets over the selected base.
+without copying source coordinate columns. WebGPU histograms retain sorted
+indexes across filter and style edits. Scatter theme changes retain GPU source
+buffers. Difference overflow becomes a missing value. All three demos support
+pipeline import/export, rule enable/reorder, and style presets over the selected base.
 
 Before release run `pnpm test:release` on a WebGPU-capable machine. It includes
 actual-GPU regression tests, `pnpm benchmark:renderers` and

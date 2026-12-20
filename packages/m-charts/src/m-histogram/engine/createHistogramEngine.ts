@@ -754,10 +754,12 @@ export function createHistogramEngine(
         viewportChangeAffectsAggregation(aggregationViewport, normalizedViewport);
       if (phase === 'commit' && aggregationDependsOnViewport) {
         prepareSelectionHighlights(normalizedViewport, state.binSizes);
-        state = rebuildStateAggregation(state, {
+        const next = rebuildStateAggregation(state, {
           includeMembership: reason === 'programmatic' && !state.deferMembership,
           viewport: normalizedViewport,
         });
+        reconcileHover(next);
+        state = next;
       } else {
         state = {
           ...state,
@@ -782,6 +784,7 @@ export function createHistogramEngine(
       }
       renderer?.update({
         aggregation: state.aggregation,
+        hoverBin: activeHoverBin,
         selectedBinKeys: getRenderableSelectedBinKeys(state),
         viewport: state.viewport,
       });
@@ -904,11 +907,13 @@ export function createHistogramEngine(
         dataChanged, selectedSourceIndices, selectionChanged,
       });
       if (partialOptions.hoverSourceIndex !== undefined) {
-        hoverClearPending = false;
+        // Client filters and transforms also reset the controlled source.
+        // A host echo must not consume the pending pointer dismissal.
+        hoverClearPending ||= dataChanged && activeHover !== null;
         activeHover = null;
         activeHoverBin = null;
       } else if (dataChanged || next.aggregation !== state.aggregation) {
-        reconcileHover(next, partialOptions);
+        reconcileHover(next, partialOptions.aggregation);
       }
       state = preview ? { ...next, viewport: normalizeHistogramViewport(state.viewport, next.viewport) } : next;
       renderer?.update({
@@ -941,21 +946,27 @@ export function createHistogramEngine(
 
   return instance;
 
-  function reconcileHover(next: HistogramEngineState, update: Partial<HistogramPlotOptions>): void {
+  function reconcileHover(next: HistogramEngineState, override?: HistogramAggregationSet): void {
     if (!activeHover || !activeHoverBin) return;
     const before = state.options.columns;
     const after = next.options.columns;
-    const sameBins = state.options.spec === next.options.spec &&
-      next.aggregation !== update.aggregation && !binSizesChanged(state.binSizes, next.binSizes);
-    if (sameBins && before === after) return;
+    const { subplotId, binIndex } = activeHoverBin;
+    // A shifted window can clip different rows from the same bin, even
+    // with an unchanged count. Compare against the last committed range.
+    const from = (state.options.viewport ?? state.viewport).subplotById[subplotId]?.x;
+    const to = next.viewport.subplotById[subplotId]?.x;
+    const sameBins = from?.min === to?.min && from?.max === to?.max &&
+      state.options.spec === next.options.spec && next.aggregation !== override &&
+      !binSizesChanged(state.binSizes, next.binSizes);
     // A style-only projection retains row membership, but has a new color stack.
     if (sameBins && before && after && before.activeMask === after.activeMask &&
       histogramIndexKey(before) === histogramIndexKey(after)) {
-      const { subplotId, binIndex } = activeHoverBin;
       const bin = next.aggregation.subplots.find((s) => s.subplotId === subplotId)?.bins[binIndex];
       if (bin && bin.totalCount === activeHover.candidateCount &&
         createBinDescriptorKey(bin.descriptor) === createBinDescriptorKey(activeHover.bin.bin)) {
-        activeHover = { ...activeHover, bin: { ...activeHover.bin, stack: bin.stack } };
+        if (before !== after) {
+          activeHover = { ...activeHover, bin: { ...activeHover.bin, stack: bin.stack } };
+        }
         return;
       }
     }

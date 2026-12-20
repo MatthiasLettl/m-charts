@@ -90,6 +90,21 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(result).toEqual({ before: 2, after: 4, events: [2, 4], snapshot: 4 });
     });
 
+    test(`${renderer} ${backend} refreshes histogram hover across zoom and filter edits`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
+        await import(fixture)
+      ).inspectHistogramWindow(renderer, backend), { fixture, renderer, backend });
+      const events = [3, 2, 3, null, 2, null];
+      expect(result).toEqual({
+        initial: 3, events, callbacks: events,
+        clipped: { cleared: true, count: 2, snapshot: 2 },
+        restored: { cleared: true, count: 3, snapshot: 3 },
+        filtered: { cleared: true, eventCount: 3 },
+        unfiltered: { cleared: true, eventCount: 5 },
+      });
+    });
+
     test(`${renderer} ${backend} keeps rows inside and outside a large histogram bin`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);
       const result = await page.evaluate(async ({ fixture, renderer, backend }) => (

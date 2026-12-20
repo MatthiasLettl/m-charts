@@ -778,6 +778,36 @@ assert.equal(positionedHost.style.position, 'absolute');
   instance.dispose();
 }
 
+// Clipping the same bin to a different pair of rows must refresh its samples.
+{
+  const instance = createHistogramPlot(host as unknown as HTMLElement, {
+    ...createOptions(rendererFactory),
+    columns: { ...columns, valuesByParameter: { ...columns.valuesByParameter, temperature: [0.25, 0.75, 1.5, 9] } },
+  });
+  const { commands } = instance;
+  const viewport = (min: number, max: number) => ({
+    subplotById: { ...previewViewport.subplotById, temperature: { x: { min, max }, y: { min: 0, max: 3 } } },
+  });
+  const samples: (readonly string[] | null)[] = [];
+  instance.on('hoverchange', (event) => samples.push(event?.bin.sampleIds ?? null));
+  const inspect = () => {
+    const point = pointInTemperatureBin(instance);
+    commands.hoverAtPoint({ pointerCssX: point.x, pointerCssY: point.y, source: 'shift-hover' });
+  };
+  instance.update({ viewport: viewport(0, 1.25) });
+  inspect();
+  const shifted = viewport(0.5, 1.75);
+  commands.setViewport(shifted, 'programmatic', 'preview');
+  commands.setViewport(shifted);
+  assert.equal(commands.getStateSnapshot().hover, null);
+  assert.equal(renderers.at(-1)?.updates.at(-1)?.hoverBin, null);
+  inspect();
+  instance.update({ viewport: shifted });
+  inspect();
+  assert.deepEqual(samples, [['row-0', 'row-1'], ['row-1', 'row-2']]);
+  instance.dispose();
+}
+
 const barHost = new FakeElement(document);
 barHost.setRect(420, 260);
 const barAggregation = normalizeHistogramBarSeries({

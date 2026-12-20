@@ -2388,9 +2388,14 @@ For raw plots without a client view, materialize pending rows before
 refilling arrays and pass a fresh `columns` object to `plot.update` afterwards.
 This refreshes indexes, source IDs, colors and masks on both compute backends.
 Even color-only replacements rebuild raw indexes. Use a client view for
-frequent recoloring and keep its source immutable. After replacement or
-stream growth, the cached histogram hover is cleared silently. The next
-`hoverAtPoint` reports current counts and samples, even in the same bin.
+frequent recoloring and keep its source immutable. On fixed WebGL2, pass
+`aggregationBackend` explicitly to reuse the index, even for `'typescript'`.
+Omitting it keeps the original bin-size inheritance and sorts again on each
+edit. Replacement or stream growth silently clears the cached hover. The
+next `hoverAtPoint` reports current counts and samples, even in the same bin.
+The same applies when a filter, transform or committed X range changes
+the hovered bin's rows. A subsequent miss or `clearHover()` dismisses the
+previous tooltip once. Style edits alone preserve hover.
 
 Histogram `selectionchange` emits selected bin descriptors, `sourceIndices`,
 `sourceIndicesAvailable`, `sourceIndicesStatus`, `selectedBinCount`,
@@ -3136,10 +3141,10 @@ routes, route state, app data modules, and demo-only fixtures.
 
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
-without copying source coordinate columns. Histogram retains sorted indexes across
-filter/style edits; scatter theme changes retain GPU source buffers. Difference
-overflow becomes a missing value. All three demos support pipeline import/export,
-rule enable/reorder, and style presets over the selected base.
+without copying source coordinate columns. WebGPU histograms retain sorted
+indexes across filter and style edits. Scatter theme changes retain GPU source
+buffers. Difference overflow becomes a missing value. All three demos support
+pipeline import/export, rule enable/reorder, and style presets over the selected base.
 
 Before release run `pnpm test:release` on a WebGPU-capable machine. It includes
 actual-GPU regression tests and `pnpm benchmark:client-view` at 1M/10M/25M rows.

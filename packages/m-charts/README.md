@@ -487,10 +487,10 @@ pnpm --filter m-charts typecheck
 
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
-without copying source coordinate columns. Histogram retains sorted indexes across
-filter/style edits; scatter theme changes retain GPU source buffers. Difference
-overflow becomes a missing value. All three demos support pipeline import/export,
-rule enable/reorder, and style presets over the selected base.
+without copying source coordinate columns. WebGPU histograms retain sorted
+indexes across filter and style edits. Scatter theme changes retain GPU source
+buffers. Difference overflow becomes a missing value. All three demos support
+pipeline import/export, rule enable/reorder, and style presets over the selected base.
 
 Before release run `pnpm test:release` on a WebGPU-capable machine. It includes
 actual-GPU regression tests and `pnpm benchmark:client-view` at 1M/10M/25M rows.

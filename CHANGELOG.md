@@ -37,12 +37,14 @@ should remain unchanged.
   providers and support an optional `binSizeScope` hint on those providers.
   Refit count axes even without provider resolution metadata and use the
   current subplot width for wheel and command events. Clear stale histogram
-  hover counts and samples when replacing data or appending stream batches.
+  hover counts and samples on data replacement, stream growth or horizontal
+  zoom. After client filters or transforms reset a hover, the next miss or
+  `clearHover()` dismisses the previous tooltip once.
   Restore all matching parallel rows when a visibility mask is removed.
 - A new raw histogram `columns` object rebuilds the index on both renderers
   to account for refilled arrays. This includes color-only replacements on
-  WebGPU. For frequent recoloring or filtering, use a client view to reuse
-  the sorted index.
+  WebGPU. Client views can reuse the sorted index across filter and style
+  edits. On fixed WebGL2, set `aggregationBackend` explicitly to enable reuse.
 - Append streamed WebGL2 scatter rows into reusable buffers and refresh
   previews during steady input, even when initial coordinates are missing.
   Derive stream bounds from unpadded extrema, including single timestamps.

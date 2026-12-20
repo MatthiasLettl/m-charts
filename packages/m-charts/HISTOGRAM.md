@@ -158,15 +158,23 @@ For a raw histogram without a client view, replace data with a fresh
 colors and the visibility mask. Finish any pending row lookup with
 `plot.commands.materializeSelectionSourceIndices()` before overwriting the
 old buffers. With a client view attached, keep the source immutable and
-apply filters and styles through the view to reuse the index.
+apply filters and styles through the view. On fixed WebGL2, set
+`aggregationBackend` explicitly at creation to reuse unchanged sorted
+indexes across these edits. Omitting it keeps the original TypeScript
+helper, which sorts again on each edit. Setting `aggregationBackend` to
+`'typescript'` enables index reuse and scopes named bin sizes to their subplot.
 
-Replacing columns, supplying new bars or changing bin sizes through
-`plot.update` clears the previous hover in the plot snapshots. A stream
-append also clears it when the new rows are displayed. These updates are
-silent. The next `hoverAtPoint` reports current counts and available
-samples even in the same bin. A miss or `clearHover()` dismisses the
-previous tooltip once. Style-only client view edits keep the hovered
-bin and refresh its color stack.
+The same bin can contain different rows after a filter, transformation,
+stream append or horizontal zoom. The plot clears the old hover and marker
+silently when it displays new rows, commits a new X range for the hovered
+subplot or receives new columns, bars or bin sizes through `plot.update`.
+Style-only client view edits keep the hover and refresh its color stack.
+
+Read `plot.commands.getStateSnapshot().hover` after an edit to refresh a
+custom tooltip immediately. The next `hoverAtPoint` reports current counts
+and available samples even in the same bin. If the pointer misses or the
+host calls `clearHover()` before another hit, listeners receive one
+`hoverchange` event with a `null` payload.
 
 Set `subplotId: ''` in a continuous bin-size entry to share a width across
 subplots of that parameter. A named setting overrides the default.

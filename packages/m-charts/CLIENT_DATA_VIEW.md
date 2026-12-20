@@ -42,7 +42,12 @@ edits have no cost:
 | Scatter/parallel filtering | Reuse immutable GPU source coordinates; update visibility and active/representative data. If transforms depend on filtered rows, recompute affected derived coordinates too. |
 | Coordinate transformations | Evaluate derived fields and upload changed chart coordinates; preserve source rows and their identities. |
 | Styling | Reuse unchanged coordinates; evaluate and upload changed style data, composing over source styles by default. |
-| Raw histogram edits | Reuse resident CPU/WASM columns and unchanged sorted indexes, reaggregate affected bins/stacks, and upload the resulting bar geometry. Raw rows are not a GPU point buffer. |
+| Raw histogram edits | Reuse resident CPU/WASM columns, reaggregate affected bins/stacks, and upload the resulting bar geometry. Raw rows are not a GPU point buffer. |
+
+Filter and style edits reuse unchanged sorted histogram indexes with
+`m-charts/plots` and fixed WebGPU. On fixed WebGL2, set `aggregationBackend`
+explicitly to enable reuse. Otherwise the original TypeScript helper sorts
+the rows again on each edit.
 
 The shared evaluator runs in TypeScript, synchronously by default or in an
 optional module worker. WebGL2 and WebGPU handle rendering. WebGPU can also
@@ -585,9 +590,11 @@ resident source column; bin counts and membership describe visible rows. Compute
 retain the WASM-compatible unsigned representation. Numeric transformations
 recalculate parameter domains rather than excluding values using old domains.
 The existing viewport and requested bin sizes remain under host control.
-A pipeline edit redraws automatically. Data/filter changes clear histogram hover
-and selection so stale bin descriptors cannot refer to a previous distribution;
-style-only edits retain them. Source-index membership still identifies original
+A pipeline edit redraws automatically. Data and filter changes silently clear
+histogram hover and selection. Read `plot.commands.getStateSnapshot().hover`
+after the edit to refresh a custom tooltip immediately. The next miss or
+`clearHover()` dismisses the old tooltip once. Style-only edits preserve
+hover and selection. Source-index membership still identifies original
 records, including a supplied `columns.sourceIndex` mapping.
 
 WASM remains an aggregation/selection backend; the shared view evaluator is
