@@ -229,6 +229,8 @@ type HistogramRouteHookState = {
   recordCount: number;
   renderState: RendererState;
   selectedCount: number;
+  /** Rows the plot itself has selected, to compare with the sidebar after a plot is replaced. */
+  engineSelectedCount: number;
   sourceIndicesAvailable: boolean;
   stackSegmentCount: number;
   tableMode: FastRouteTableMode;
@@ -434,6 +436,13 @@ export function MHistogramPlotRoute() {
   const suppressViewportHistoryRef = useRef(false);
   const lastBinSizeCycleRef = useRef<HistogramBinSizeCycleMetrics | null>(null);
   const searchParamsRef = useRef(searchParams);
+  // Selection of the plot being replaced, e.g. on a renderer switch. It is
+  // reused only for the same resident dataset.
+  const carriedSelectionRef = useRef<{
+    dataset: HistogramDatasetState;
+    event: HistogramSelectionEvent | null;
+    sourceIndices: Uint32Array;
+  } | null>(null);
   const setRouterSearchParamsRef = useRef(setRouterSearchParams);
 
   const recordLastBinSizeCycle = useCallback(
@@ -984,6 +993,11 @@ export function MHistogramPlotRoute() {
       return;
     }
 
+    const carried = carriedSelectionRef.current?.dataset === datasetState &&
+      datasetState.streamingSource === undefined
+      ? carriedSelectionRef.current
+      : null;
+    carriedSelectionRef.current = null;
     const commonOptions = {
       aggregation: datasetState.aggregation,
       axisMode: interactionAxis,
@@ -992,7 +1006,7 @@ export function MHistogramPlotRoute() {
       mode: selectionMode,
       overlayClassName: 'histogram-fast-engine-overlay',
       preserveDrawingBuffer,
-      selectedSourceIndices: initialSelectedSourceIndices,
+      selectedSourceIndices: carried?.sourceIndices ?? initialSelectedSourceIndices,
       spec: datasetState.spec,
       theme: histogramTheme,
       viewport: initialViewport ?? undefined,
@@ -1016,6 +1030,7 @@ export function MHistogramPlotRoute() {
               axisMode: commonOptions.axisMode,
               binSizes: commonOptions.binSizes,
               dataSource: datasetState.streamingSource,
+              focusedSubplotId,
               mode: commonOptions.mode,
               onStreamProgress: (progress) => {
                 if (disposed) return;
@@ -1195,7 +1210,26 @@ export function MHistogramPlotRoute() {
       message: mountedSnapshot.render.renderStateMessage,
       status: mountedSnapshot.render.renderState,
     });
-    if (initialSelectedSourceIndices.length > 0) {
+    // A new plot starts without measurements or descriptor overlays.
+    setMeasurement(null);
+    setOverlays(plot.commands.getOverlays());
+    if (carried !== null) {
+      setSelection(carried.sourceIndices.length === 0 ? null : carried.event ?? {
+        binDescriptors: [],
+        filters: [],
+        kind: 'replace',
+        selectedBinCount: 0,
+        selectedSourceCount: carried.sourceIndices.length,
+        sourceIndices: carried.sourceIndices,
+        sourceIndicesAvailable: true,
+        tool: 'rectangle',
+        viewport: mountedSnapshot.viewport,
+      });
+    } else if (datasetState.streamingSource !== undefined) {
+      // A restarted stream starts without the previous selection.
+      setSelection(null);
+    }
+    if (carried === null && initialSelectedSourceIndices.length > 0) {
       setSelection({
         binDescriptors: [],
         filters: [],
@@ -1282,6 +1316,15 @@ export function MHistogramPlotRoute() {
         pendingMembershipMaterializeRef.current = 0;
       }
       clearPendingBinSizeState();
+      if (mountedPlot !== null && datasetState.streamingSource === undefined) {
+        // Resolve a deferred gesture so the replacement plot gets exact rows.
+        const event = mountedPlot.commands.materializeSelectionSourceIndices();
+        carriedSelectionRef.current = {
+          dataset: datasetState,
+          event,
+          sourceIndices: event?.sourceIndices ?? mountedPlot.commands.getStateSnapshot().selectedSourceIndices,
+        };
+      }
       axes?.dispose();
       binding?.dispose();
       for (const unsubscribe of subscriptions) {
@@ -2995,6 +3038,7 @@ function createDiagnostics(input: {
           recordCount,
           renderState: input.rendererState,
           selectedCount,
+          engineSelectedCount: input.snapshot?.selectedSourceIndices.length ?? 0,
           sourceIndicesAvailable,
           stackSegmentCount,
           tableMode: input.tableMode,

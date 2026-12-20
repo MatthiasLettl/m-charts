@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import {
   createDefaultHistogramAxes,
   createHistogramPlot,
-  type DefaultHistogramAxes,
   type HistogramRendererLike,
 } from '../../packages/m-charts/src/m-histogram/engine/index.ts';
 import {
@@ -134,9 +133,10 @@ plot.on('layoutchange', (event) => layoutEvents.push(event.reason));
 assert.equal(plot.commands.getSpec(), spec);
 assert.equal(plot.commands.getLayout().widthCssPx, 420);
 
-const axes = plot.use(createDefaultHistogramAxes()) as DefaultHistogramAxes;
+const axes = createDefaultHistogramAxes();
+const attached = plot.use(axes);
 const svg = overlay.children[0]!;
-assert.equal(axes.element, svg as unknown as SVGSVGElement);
+assert.equal(svg.getAttribute('data-testid') ?? svg.dataset.testid, 'histogram-default-axes');
 assert.equal(svg.getAttribute('class'), 'histogram-fast-overlay');
 assert.equal(svg.getAttribute('viewBox'), '0 0 420 260');
 assert.equal(svg.style.pointerEvents, 'none');
@@ -191,7 +191,36 @@ axes.update({ title: ({ subplotId }) => `Count of ${subplotId}` });
 assert.deepEqual(texts(svg, 'histogram-fast-overlay-axis-title'), ['Count of temperature', 'Count of active']);
 
 // Dispose removes the DOM and stops listening.
-axes.dispose();
+// Translucent defaults live in the stroke colour, so CSS strokes replace them
+// instead of multiplying with a stroke-opacity.
+const frame = svg.querySelectorAll('histogram-fast-overlay-plot-frame')[0]!;
+const gridLine = svg.querySelectorAll('histogram-fast-overlay-grid-line')[0]!;
+assert.equal(frame.getAttribute('stroke'), 'color-mix(in srgb, currentColor 35%, transparent)');
+assert.equal(gridLine.getAttribute('stroke'), 'color-mix(in srgb, currentColor 15%, transparent)');
+assert.equal(frame.getAttribute('stroke-opacity'), null);
+assert.equal(gridLine.getAttribute('stroke-opacity'), null);
+
+// One binding can serve several plots; update() and redraw() reach each one.
+const secondHost = new FakeNode(document, 'div');
+secondHost.setRect(300, 200);
+const secondPlot = createHistogramPlot(secondHost as unknown as HTMLElement, {
+  columns, rendererFactory: () => renderer, spec,
+});
+const secondAttached = secondPlot.use(axes);
+const secondSvg = (secondPlot.overlayElement as unknown as FakeNode).children[0]!;
+axes.update({ className: 'shared' });
+assert.equal(svg.getAttribute('class'), 'histogram-fast-overlay shared');
+assert.equal(secondSvg.getAttribute('class'), 'histogram-fast-overlay shared');
+// update() merges: the earlier title function still applies.
+assert.deepEqual(texts(secondSvg, 'histogram-fast-overlay-axis-title'), ['Count of temperature', 'Count of active']);
+secondHost.setRect(320, 200);
+axes.redraw();
+assert.equal(secondSvg.getAttribute('viewBox'), '0 0 320 200');
+secondAttached.dispose();
+assert.equal((secondPlot.overlayElement as unknown as FakeNode).children.length, 0);
+secondPlot.dispose();
+
+attached.dispose();
 assert.equal(overlay.children.length, 0);
 plot.commands.setViewport(viewport, 'programmatic', 'commit');
 assert.equal(overlay.children.length, 0);

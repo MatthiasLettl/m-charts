@@ -2526,15 +2526,17 @@ effective bin size, visible bin count, warning, and clamping status.
 
 ### Histogram default axes
 
-`plot.use(createDefaultHistogramAxes(options?))` draws subplot frames, grid
-lines, x and count tick labels and the `# <label> (<unit>)` count title as a
-framework-free SVG inside `plot.overlayElement`. It works on both renderers;
-dispose the returned object, or the plot, to remove it. Options: `xTickCount`,
+`const axes = createDefaultHistogramAxes(); plot.use(axes); axes.update({...})`
+draws subplot frames, grid lines, x and count tick labels and the
+`# <label> (<unit>)` count title as a framework-free SVG inside
+`plot.overlayElement`. It works on both renderers. The binding has `attach`,
+`update` (merges options, redraws every attached plot) and `redraw`; dispose
+what `plot.use()` returns, or the plot, to remove the SVG. Options: `xTickCount`,
 `yTickCount`, `formatTick`, `title` (string, `false` or function) and
 `className`. CSS hooks: `histogram-fast-overlay` (root `<svg>`),
 `-plot-frame` (`<rect data-plot-id>`), `-grid-line`, `-x-label`, `-y-label`
 and `-axis-title`, each prefixed with `histogram-fast-overlay`. Defaults use
-`currentColor`. The axes follow `viewportchange` and the new `layoutchange`
+`currentColor`; strokes use `color-mix()` alpha, not `stroke-opacity`. The axes follow `viewportchange` and the new `layoutchange`
 event; custom axes can use `plot.commands.getLayout()`, `getSpec()` and
 `createHistogramCountTicks()`. Pick these axes or your own, not both.
 
