@@ -1,7 +1,7 @@
 // Packs the library and installs the tarball into a throwaway consumer without
 // React. Checks what an npm user gets: the published files, runtime and type
-// resolution of every entry on TypeScript 5, 6 and 7, React-free bundles and
-// the plot bundle budgets.
+// resolution of every entry on TypeScript 5, 6 and 7, the README examples,
+// React-free bundles and the plot bundle budgets.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -40,6 +40,32 @@ const run = (command: string, args: string[], cwd: string) => {
   }
 };
 
+// The npm README repeats the user-facing sections of the root README. Blocks
+// between `<!-- shared:name -->` and `<!-- /shared:name -->` must match exactly.
+const readText = (file: string) => readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+const sharedBlocks = (file: string) => {
+  const text = readText(file);
+  const blocks = new Map<string, string>();
+  for (const match of text.matchAll(/<!-- shared:([\w-]+) -->\n([\s\S]*?)\n<!-- \/shared:\1 -->/g)) {
+    blocks.set(match[1]!, match[2]!);
+  }
+  const opened = text.match(/<!-- shared:/g)?.length ?? 0;
+  const closed = text.match(/<!-- \/shared:/g)?.length ?? 0;
+  if (opened !== blocks.size || closed !== blocks.size) throw new Error(`${file} has unbalanced shared-section markers.`);
+  return blocks;
+};
+const rootReadme = sharedBlocks(join(root, 'README.md'));
+const packageReadme = sharedBlocks(join(packageDir, 'README.md'));
+const sharedNames = [...new Set([...rootReadme.keys(), ...packageReadme.keys()])];
+const drifted = sharedNames.filter((key) => rootReadme.get(key) !== packageReadme.get(key));
+if (!sharedNames.length || drifted.length) {
+  throw new Error(`README.md and packages/m-charts/README.md differ in shared sections: ${
+    drifted.join(', ') || 'none found'}. Edit README.md and copy each block into the package README.`);
+}
+console.log(`READMEs: ${sharedNames.length} shared sections match`);
+const readmeExamples = [...readText(join(packageDir, 'README.md')).matchAll(/```ts[ \t]*\n([\s\S]*?)```/g)]
+  .map((match) => match[1]!);
+
 const work = mkdtempSync(join(tmpdir(), 'm-charts-package-'));
 try {
   run('pnpm', ['pack', '--pack-destination', work], packageDir);
@@ -54,8 +80,9 @@ try {
   const missing = targets(manifest.exports).map((target) => 'package/' + target.slice(2))
     .filter((target) => !files.includes(target));
   if (missing.length) throw new Error(`Tarball is missing export targets: ${missing.join(', ')}`);
-  const unexpected = files.filter((file) => file.endsWith('.map') || file.startsWith('package/src/'));
-  if (unexpected.length) throw new Error(`Tarball contains source files or maps: ${unexpected.slice(0, 5).join(', ')}`);
+  const unexpected = files.filter((file) => file.endsWith('.map') || file.startsWith('package/src/')
+    || file.includes('/testing/'));
+  if (unexpected.length) throw new Error(`Tarball contains source files, maps or test helpers: ${unexpected.slice(0, 5).join(', ')}`);
   console.log(`Tarball: ${files.length} files, ${(readFileSync(tarball).length / 1024).toFixed(0)} KiB`);
 
   const consumer = join(work, 'consumer');
@@ -74,6 +101,11 @@ try {
   console.log(`Runtime imports: ${entries.length} entries`);
 
   // Types: strict consumer without skipLibCheck, ambient types or React.
+  const exampleFiles = readmeExamples.map((code, index) => {
+    const file = `readme-example-${index + 1}.ts`;
+    writeFileSync(join(consumer, file), `${code}\nexport {};\n`);
+    return file;
+  });
   writeFileSync(join(consumer, 'types.ts'), [
     ...entries.map((key, index) => `import * as entry${index} from '${specifier(key)}';`),
     `import type { PlotRenderer } from '${name}/plots';`,
@@ -90,11 +122,11 @@ try {
           strict: true, skipLibCheck: false, noEmit: true, types: [], target: 'ES2022',
           lib: ['ES2022', 'DOM', 'DOM.Iterable'], module, moduleResolution,
         },
-        files: ['types.ts'],
+        files: ['types.ts', ...exampleFiles],
       }));
       run(spec ? process.execPath : tsc, spec ? [tsc, '-p', 'tsconfig.json'] : ['-p', 'tsconfig.json'], consumer);
     }
-    console.log(`Types: ${version}, Bundler and NodeNext, without skipLibCheck`);
+    console.log(`Types: ${version}, Bundler and NodeNext, without skipLibCheck, ${exampleFiles.length} README examples`);
   }
 
   // Bundles: no entry may need React, and the plot imports stay in budget.

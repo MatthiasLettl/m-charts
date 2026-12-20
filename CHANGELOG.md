@@ -4,6 +4,24 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## 0.1.1
+
+- Leave the internal test helpers (`*/testing/*`) out of the npm package. No
+  entry point exported or imported them.
+- Rewrite the npm README for package users: live demo link, quick start
+  with root imports, features, renderer selection, data views, architecture,
+  lifecycle, streaming and docs links. Source-copy setup and repository checks
+  moved to the root README and `docs/`. The shared sections of both READMEs
+  must stay identical, and `pnpm check:package` type-checks the package
+  README examples.
+- Stage releases on npm instead of publishing them directly: a `v*` tag stages
+  the version through Trusted Publishing, and a maintainer approves it with
+  two-factor authentication. See `RELEASING.md`.
+
+## 0.1.0
+
+First npm release of `@matthiaslettl/m-charts`. It contains every entry below.
+
 ## One route per chart, default axes and a single import
 
 - Import everything from the root `@matthiaslettl/m-charts`. It now exports
