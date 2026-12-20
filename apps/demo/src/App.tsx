@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
 import { OverviewPage } from './routes/OverviewPage.tsx';
 import { MParallelPlotRoute } from './routes/MParallelPlotRoute.tsx';
@@ -19,6 +19,32 @@ function ScrollToTopOnPageChange() {
     previousPathname.current = pathname;
     if (navigationType !== 'POP' && window.location.hash === '') window.scrollTo(0, 0);
   }, [navigationType, pathname]);
+  return null;
+}
+
+const SITE_URL = 'https://m-charts.matthiaslettl.com';
+const SITE_TITLE = 'm-charts — WebGL2 & WebGPU charts';
+const PAGE_TITLES: Readonly<Record<string, string>> = {
+  '/m-histogram': 'Histogram',
+  '/m-histogram-fixture': 'Histogram fixture',
+  '/m-parallel': 'Parallel coordinates',
+  '/m-parallel-fixture': 'Parallel coordinates fixture',
+  '/m-scatter': 'Scatter plot',
+  '/m-scatter-fixture': 'Scatter plot fixture',
+};
+
+// Names each chart page in the tab and history and points the canonical link
+// at the page without its query. Link previews use the static tags in index.html.
+function DocumentMeta() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    // Routes match case-insensitively and with a trailing slash.
+    const path = pathname.toLowerCase().replace(/\/+$/u, '');
+    const page = PAGE_TITLES[path];
+    document.title = page === undefined ? SITE_TITLE : `${page} — m-charts`;
+    document.querySelector('link[rel="canonical"]')
+      ?.setAttribute('href', `${SITE_URL}${page === undefined ? '/' : path}`);
+  }, [pathname]);
   return null;
 }
 
@@ -47,6 +73,7 @@ export default function App() {
   return (
     <>
       <ScrollToTopOnPageChange />
+      <DocumentMeta />
       <Routes>
         <Route path="/" element={<OverviewPage />} />
         <Route path="/m-scatter" element={<MScatterPlotRoute />} />

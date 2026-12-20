@@ -27,6 +27,8 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.theme = themeMode;
     document.documentElement.style.colorScheme = themeMode;
+    document.querySelector('meta[name="theme-color"]')
+      ?.setAttribute('content', themeMode === 'dark' ? '#09090b' : '#fafafa');
   }, [themeMode]);
 
   const value = useMemo<ThemeModeContextValue>(

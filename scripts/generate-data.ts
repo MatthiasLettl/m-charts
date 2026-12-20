@@ -1006,7 +1006,9 @@ function deriveColumnarManifestPath(outPath: string): string {
 async function writeHostedAssets(): Promise<void> {
   const dir = resolve('apps/demo/dist/data');
   await mkdir(dir, { recursive: true });
-  await copyFile('apps/demo/public/favicon.svg', resolve(dir, '../favicon.svg'));
+  for (const file of ['favicon.svg', 'apple-touch-icon.png', 'og.png']) {
+    await copyFile(`apps/demo/public/${file}`, resolve(dir, '..', file));
+  }
   await writeDataset({
     ...DEFAULT_OPTIONS, kind: 'histogram-bars', count: HISTOGRAM_BARS_DEFAULT_COUNT,
     out: resolve(dir, 'histogram-bars-sample.json'),

@@ -4,6 +4,13 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- Demo: add link previews (Open Graph and Twitter tags with a 1200×630
+  image of the three charts in dark mode), an Apple touch icon, a
+  `theme-color` that follows the light/dark switch, and a title and canonical
+  link per chart page.
+
 ## 0.1.1
 
 - Leave the internal test helpers (`*/testing/*`) out of the npm package. No
