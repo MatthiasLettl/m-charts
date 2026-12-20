@@ -52,28 +52,34 @@ export async function createWebgpuContext(
           : { maxStorageBufferBindingSize: requestedStorageSize }),
       };
   const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
-  const canvasContext = options.canvas.getContext('webgpu');
-  if (canvasContext === null) {
+  try {
+    const canvasContext = options.canvas.getContext('webgpu');
+    if (canvasContext === null) {
+      throw new Error('The canvas could not create a WebGPU context.');
+    }
+
+    const format = gpu.getPreferredCanvasFormat();
+    canvasContext.configure({
+      alphaMode: options.alphaMode ?? 'opaque',
+      device,
+      format,
+    });
+    void device.lost.then((info) => options.onDeviceLost?.(info));
+
+    return {
+      adapter,
+      canvasContext,
+      device,
+      format,
+      limits: snapshotWebgpuDeviceLimits(device.limits),
+      timestampQuerySupported,
+    };
+  } catch (error) {
+    // Before ownership passes to the renderer, even a failed configure() must
+    // release the device so a startup fallback does not strand GPU resources.
     device.destroy();
-    throw new Error('The canvas could not create a WebGPU context.');
+    throw error;
   }
-
-  const format = gpu.getPreferredCanvasFormat();
-  canvasContext.configure({
-    alphaMode: options.alphaMode ?? 'opaque',
-    device,
-    format,
-  });
-  void device.lost.then((info) => options.onDeviceLost?.(info));
-
-  return {
-    adapter,
-    canvasContext,
-    device,
-    format,
-    limits: snapshotWebgpuDeviceLimits(device.limits),
-    timestampQuerySupported,
-  };
 }
 
 export async function diagnoseWebgpuSupport(): Promise<WebgpuSupportDiagnostic> {

@@ -6,7 +6,7 @@ import {
   type ParallelBrushSelectionResult,
   type ParallelBuffers,
   type ParallelParameter,
-} from '../../m-parallel/index.js';
+} from '../../m-parallel/core/index.js';
 
 export function selectParallelRecordsFromCandidateMask(
   buffers: ParallelBuffers,

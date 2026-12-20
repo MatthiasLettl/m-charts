@@ -6,6 +6,12 @@ rectangle and lasso selection, hover inspection, measurements, point markers,
 application-owned X reference lines,
 navigator range control, and typed event handoff to the host application.
 
+Pass `clientView: { view }` to filter, transform and style resident data.
+The fixed WebGL2 factory keeps its owned TypeScript bubble and heat-map
+results by default. Set `aggregationBackend: 'auto'` to use the shared
+WASM/TypeScript builders and the bounded bubble display budget. For automatic
+renderer selection or typed streams use [the asynchronous factories](PLOTS.md).
+
 For the WebGPU renderer that reuses this data, engine, command, event, binding,
 and overlay contract, see [SCATTER_WEBGPU.md](SCATTER_WEBGPU.md). Existing
 WebGL2 integrations can add the WebGPU source folders and switch only the

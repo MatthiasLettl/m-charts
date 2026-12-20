@@ -26,16 +26,32 @@ The package metadata and exports support local workspace and demo builds. This
 package is private and has no npm publishing or package-release workflow. The
 supported external integration path is source-copy.
 
+## Automatic renderer selection
+
+Import `createScatterPlot`, `createHistogramPlot` or `createParallelPlot`
+from `m-charts/plots` and await creation. The same entry exports
+`createScatterStreamingPlot`, `createHistogramStreamingPlot` and
+`createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
+The default `auto` retries failed WebGPU startup on WebGL2 before consuming
+more batches. Explicit renderer choices are strict. Read `plot.renderer`,
+`plot.fallbackReason` and `plot.getDiagnostics()` on the returned instance.
+
+Both backends support resident `clientView` bindings, scatter reference lines,
+compact parallel buffers, axis zoom and overlap inspection. Aggregation is
+an independent creation option. Existing fixed imports and `Fast` aliases
+stay synchronous for resident plots. See [Choosing a renderer](PLOTS.md)
+for the React-free entry, fallback boundaries and fixed WebGL2 defaults.
+
 ## Optional Client-Side Data Views
 
-Attach `clientView: { view }` at WebGPU plot creation to filter, transform, and
+Attach `clientView: { view }` when creating a resident plot to filter, transform, and
 style a fully loaded dataset without refetching or replacing its source buffers.
 This is useful for low-latency exploration of large resident datasets. Omitting
 the option preserves existing data replacement and streaming workflows.
 
 Create the shared controller with `createFastScatterClientDataView({ columns })`,
 `createParallelClientDataView({ buffers })`, or
-`createHistogramClientDataView({ columns })` from the corresponding WebGPU entry.
+`createHistogramClientDataView({ columns })` from the corresponding chart entry.
 Edit it with `addFilter`, `addTransformation`, and `addStyle`; charts subscribe
 and redraw automatically. The pipeline applies source filters, ordered
 transformations, post-transform filters, then styles. Export/import versioned
@@ -163,7 +179,7 @@ columns remain segmented rather than being recopied for every prefix. Streams
 without packed pages retain a geometrically growing replacement fallback.
 
 The repository also includes a complete, cost-bounded server example: a capped
-Vercel Function returns one chunked JSON response, and all three WebGPU demos
+Vercel Function returns one chunked JSON response, and both renderers in the three demos
 adapt `response.body` without materializing it first. See
 [docs/server-function-streaming.md](../../docs/server-function-streaming.md).
 
@@ -358,7 +374,7 @@ theme, and wheel interaction contracts.
 Sorted-X bubble and heat-map aggregation use a Rust/WASM resident-memory
 session by default: columns copy once when aggregate mode is first entered,
 while subsequent builds and their exact membership results remain zero-copy.
-Set the WebGPU-only `aggregationBackend` option to `auto`, `rust-wasm`, or
+Set the shared `aggregationBackend` option to `auto`, `rust-wasm`, or
 `typescript` to select the implementation explicitly for profiling.
 `getWebgpuDiagnostics()` exposes both the requested and active aggregation
 backend plus WASM setup/build/memory metrics. Rust/WASM requests still use the
@@ -377,7 +393,7 @@ Rust/WASM aggregation binary, while unsupported column/category/color shapes
 use the exact TypeScript builder. Continuous parameters receive persistent
 sorted row-order indexes, so viewport/bin-size rebuilds visit visible candidates
 and reuse unchanged subplot results. Exact source membership remains on the
-Rust/WASM path. Pre-aggregated bar mode bypasses raw aggregation. The WebGPU-only
+Rust/WASM path. Pre-aggregated bar mode bypasses raw aggregation. The shared
 `aggregationBackend` option selects `auto`, `rust-wasm`, or `typescript`, and
 `getWebgpuDiagnostics()` reports the requested and active backend, fallback
 reason, setup/build timing, upload bytes, render timing, and device limits.

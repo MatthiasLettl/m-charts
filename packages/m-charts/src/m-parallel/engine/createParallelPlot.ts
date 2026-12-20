@@ -1,3 +1,6 @@
+import { ParallelWasmSelectionSession } from '../core/wasmSelection.js';
+import { selectParallelRecordIdsByBrushes, type ParallelBuffers } from '../core/buffers.js';
+import { prepareParallelBinding } from './clientBinding.js';
 import {
   createWebGlContextLifecycle,
 } from '../../plot-engine/core/index.js';
@@ -18,10 +21,25 @@ export function createParallelFastPlot(
   hostElement: HTMLElement,
   options: ParallelFastPlotOptions,
 ): ParallelFastPlotInstance {
-  return createParallelEngine(
+  return createParallelGl(hostElement, options, 'legacy');
+}
+
+/** @internal Expanded legacy buffers use the original nearest-record bindings until zoomed. */
+export function createParallelGl(
+  hostElement: HTMLElement,
+  options: ParallelFastPlotOptions,
+  inspection: 'legacy' | 'overlap',
+): ParallelFastPlotInstance {
+  const binding = prepareParallelBinding(options);
+  // Keep the legacy synchronous brush event contract. Sessions are lazy
+  // and a filter/style revision reuses the already indexed source columns.
+  let indexed: ParallelBuffers | undefined;
+  let session: ParallelWasmSelectionSession | null = null;
+  const plot = createParallelEngine(
     hostElement,
     {
       ...options,
+      buffers: binding?.initial ?? options.buffers,
       baseCanvasClassName:
         options.baseCanvasClassName ??
         'parallel-fast-webgl-canvas parallel-fast-webgl-canvas-base',
@@ -37,6 +55,24 @@ export function createParallelFastPlot(
       rendererKind: options.rendererKind ?? 'webgl2-segments',
     },
     {
+      useLegacyInspection: inspection === 'legacy' && !binding && !options.rendererFactory,
+      selectByBrushes(buffers, intervals) {
+        if (options.aggregationBackend !== 'typescript') {
+          if (indexed?.rawValuesByAxis !== buffers.rawValuesByAxis ||
+              indexed.axisOrder !== buffers.axisOrder || indexed.recordCount !== buffers.recordCount) {
+            indexed = buffers;
+            session = ParallelWasmSelectionSession.create(buffers);
+          }
+          if (session) {
+            try {
+              return session.select(intervals, buffers.activeMask);
+            } catch {
+              session = null;
+            }
+          }
+        }
+        return selectParallelRecordIdsByBrushes(buffers, intervals);
+      },
       attachContextLifecycle(canvas, callbacks) {
         return createWebGlContextLifecycle(canvas, {
           onLost: callbacks.onLost,
@@ -55,14 +91,23 @@ export function createParallelFastPlot(
         if (options.forceWebglUnavailable) {
           throw new Error(WEBGL_UNAVAILABLE_MESSAGE);
         }
+        // The neutral API uses identical adjacent-axis routing for picking
+        // and drawing, including missing values at the ends of a record.
         return new ParallelWebgl2SegmentRenderer(
           canvas,
-          buffers,
+          inspection === 'overlap' && buffers.webglSegmentBuffers
+            ? { ...buffers, webglSegmentBuffers: undefined }
+            : buffers,
           rendererOptions,
         );
       },
     },
   );
+  binding?.attach(plot);
+  plot.use(() => () => { session = null; indexed = undefined; });
+  return Object.assign(plot, {
+    getAggregationDiagnostics: () => ({ backend: session ? 'rust-wasm' as const : 'typescript' as const }),
+  });
 }
 
 export const createParallelPlot = createParallelFastPlot;

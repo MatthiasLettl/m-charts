@@ -1,8 +1,11 @@
+import { webglMaskDimensions } from '../../plot-engine/core/webglMask.js';
+import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { inspectParallelColumns, projectParallelDisplayColumn, type ParallelInspectionQuery } from './inspection.js';
 import {
   PARALLEL_AXIS_MIN_DISPLAY_VALUE,
   PARALLEL_AXIS_MAX_DISPLAY_VALUE,
   PARALLEL_MISSING_AXIS_DISPLAY_VALUE,
-  PARALLEL_MISSING_AXIS_ROUTE_NORMALIZED_Y,
+  type ParallelAxisViewports,
   type ParallelBuffers,
 } from './buffers.js';
 
@@ -47,104 +50,51 @@ export interface ParallelFastTheme {
   selectedColor: readonly [number, number, number, number];
 }
 
-const SHADER_NORMALIZED_Y_MIN =
-  PARALLEL_MISSING_AXIS_ROUTE_NORMALIZED_Y.toFixed(6);
-const SHADER_DISPLAY_Y_MIN = PARALLEL_MISSING_AXIS_DISPLAY_VALUE.toFixed(6);
-const SHADER_AXIS_MIN_DISPLAY_Y = PARALLEL_AXIS_MIN_DISPLAY_VALUE.toFixed(6);
-const SHADER_AXIS_MAX_DISPLAY_Y = PARALLEL_AXIS_MAX_DISPLAY_VALUE.toFixed(6);
-
 const VERTEX_SHADER_SOURCE = `#version 300 es
-in vec2 a_position;
-in uint a_sourceIndex;
+layout(location = 0) in vec2 a_position;
+layout(location = 1) in uint a_sourceIndex;
+layout(location = 2) in float a_left;
+layout(location = 3) in float a_right;
 
 uniform float u_axisSpan;
+uniform int u_pair;
+uniform int u_width;
 uniform bool u_useStyle;
-uniform int u_styleWidth;
-uniform sampler2D u_styleTexture;
+uniform bool u_overlay;
+uniform vec4 u_color;
+uniform sampler2D u_style;
+uniform sampler2D u_mask;
 
-out vec4 v_styleColor;
-
-float displayY(float value) {
-  float projected = clamp(value, ${SHADER_NORMALIZED_Y_MIN}, 1.0);
-  float displayValue = projected <= 0.0
-    ? ${SHADER_DISPLAY_Y_MIN} + ((projected - ${SHADER_NORMALIZED_Y_MIN}) / (0.0 - ${SHADER_NORMALIZED_Y_MIN})) * (${SHADER_AXIS_MIN_DISPLAY_Y} - ${SHADER_DISPLAY_Y_MIN})
-    : ${SHADER_AXIS_MIN_DISPLAY_Y} + projected * (${SHADER_AXIS_MAX_DISPLAY_Y} - ${SHADER_AXIS_MIN_DISPLAY_Y});
-  return displayValue * 2.0 - 1.0;
-}
+out vec4 v_color;
 
 void main() {
-  int styleX = int(a_sourceIndex % uint(u_styleWidth));
-  int styleY = int(a_sourceIndex / uint(u_styleWidth));
-  v_styleColor = texelFetch(u_styleTexture, ivec2(styleX, styleY), 0);
-  float normalizedX = u_axisSpan <= 0.0 ? 0.0 : a_position.x / u_axisSpan;
-  float x = normalizedX * 2.0 - 1.0;
-  float y = displayY(a_position.y);
-  gl_Position = vec4(x, y, 0.0, 1.0);
-}
-`;
-
-const SELECTED_VERTEX_SHADER_SOURCE = `#version 300 es
-in vec2 a_position;
-in uint a_sourceIndex;
-
-uniform float u_axisSpan;
-uniform int u_maskWidth;
-uniform sampler2D u_selectedMask;
-
-flat out int v_selected;
-
-float displayY(float value) {
-  float projected = clamp(value, ${SHADER_NORMALIZED_Y_MIN}, 1.0);
-  float displayValue = projected <= 0.0
-    ? ${SHADER_DISPLAY_Y_MIN} + ((projected - ${SHADER_NORMALIZED_Y_MIN}) / (0.0 - ${SHADER_NORMALIZED_Y_MIN})) * (${SHADER_AXIS_MIN_DISPLAY_Y} - ${SHADER_DISPLAY_Y_MIN})
-    : ${SHADER_AXIS_MIN_DISPLAY_Y} + projected * (${SHADER_AXIS_MAX_DISPLAY_Y} - ${SHADER_AXIS_MIN_DISPLAY_Y});
-  return displayValue * 2.0 - 1.0;
-}
-
-void main() {
-  int sourceIndex = int(a_sourceIndex);
-  int maskX = sourceIndex % u_maskWidth;
-  int maskY = sourceIndex / u_maskWidth;
-  v_selected = int(texelFetch(u_selectedMask, ivec2(maskX, maskY), 0).r * 255.0 + 0.5);
-  float x = u_axisSpan <= 0.0 ? 0.0 : (a_position.x / u_axisSpan) * 2.0 - 1.0;
-  float y = displayY(a_position.y);
-  gl_Position = vec4(x, y, 0.0, 1.0);
+  // A negative pair draws a caller's existing expanded WebGL segment buffer.
+  bool expanded = u_pair < 0;
+  int row = expanded ? int(a_sourceIndex) : gl_InstanceID;
+  ivec2 pixel = ivec2(row % u_width, row / u_width);
+  vec4 style = texelFetch(u_style, pixel, 0);
+  bool visible = u_overlay ? texelFetch(u_mask, pixel, 0).r > 0.5 : style.a > 0.0;
+  if (!visible) {
+    gl_Position = vec4(2., 2., 0., 1.);
+    v_color = vec4(0.);
+    return;
+  }
+  v_color = u_overlay ? u_color : vec4(u_useStyle ? style.rgb : u_color.rgb, u_color.a * style.a);
+  float x = expanded ? a_position.x : float(u_pair + gl_VertexID);
+  float y = gl_VertexID == 0 ? a_left : a_right;
+  if (expanded) {
+    y = a_position.y < 0.0 ? ${PARALLEL_MISSING_AXIS_DISPLAY_VALUE.toFixed(8)} :
+      mix(${PARALLEL_AXIS_MIN_DISPLAY_VALUE.toFixed(8)}, ${PARALLEL_AXIS_MAX_DISPLAY_VALUE.toFixed(8)}, a_position.y);
+  }
+  gl_Position = vec4(2.0 * x / max(1.0, u_axisSpan) - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
 }
 `;
 
 const FRAGMENT_SHADER_SOURCE = `#version 300 es
 precision mediump float;
-
-uniform vec4 u_color;
-uniform bool u_useStyle;
-
-in vec4 v_styleColor;
-
+in vec4 v_color;
 out vec4 outColor;
-
-void main() {
-  outColor = u_useStyle
-    ? vec4(v_styleColor.rgb, u_color.a * v_styleColor.a)
-    : u_color;
-}
-`;
-
-const SELECTED_FRAGMENT_SHADER_SOURCE = `#version 300 es
-precision mediump float;
-
-flat in int v_selected;
-
-uniform vec4 u_color;
-
-out vec4 outColor;
-
-void main() {
-  if (v_selected == 0) {
-    discard;
-  }
-
-  outColor = u_color;
-}
+void main() { outColor = v_color; }
 `;
 
 const DENSITY_MODE = 'adaptive-alpha-source-over';
@@ -166,526 +116,312 @@ const DEFAULT_THEME: ParallelFastTheme = {
 export class ParallelWebgl2SegmentRenderer {
   readonly setupMetrics: ParallelWebgl2RendererSetupMetrics;
 
-  private readonly axisSpan: number;
-  private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
-  private readonly hasStyleBuffers: boolean;
-  private readonly maskHeight: number;
-  private readonly maskWidth: number;
-  private readonly positionBuffer: WebGLBuffer;
-  private readonly positionLocation: number;
-  private readonly preselectedMask: Uint8Array;
-  private readonly preselectedMaskTexture: WebGLTexture;
-  private preselectedRecordCount = 0;
   private readonly program: WebGLProgram;
-  private readonly sourceIndexBuffer: WebGLBuffer;
-  private readonly sourceIndexLocation: number;
-  private readonly selectedMask: Uint8Array;
-  private readonly selectedMaskTexture: WebGLTexture;
-  private readonly selectedPositionLocation: number;
-  private readonly selectedProgram: WebGLProgram;
-  private readonly selectedSourceIndexLocation: number;
-  private readonly styleTexture: WebGLTexture;
-  private readonly styleWidth: number;
-  private readonly lineAlpha: number;
+  private readonly vao: WebGLVertexArrayObject;
+  private readonly uniforms: Record<'axisSpan' | 'pair' | 'width' | 'style' | 'useStyle' | 'mask' | 'overlay' | 'color', WebGLUniformLocation>;
+  private readonly width: number;
+  private readonly height: number;
+  private readonly mask: Uint8Array;
+  private readonly selected: WebGLTexture;
+  private readonly preselected: WebGLTexture;
+  private readonly style: WebGLTexture;
+  private readonly expanded: WebGLBuffer[] = [];
+  private readonly columns: { data: Float32Array; buffer?: WebGLBuffer }[] = [];
+  private viewports: ParallelAxisViewports = {};
+  private version = 0;
+  private selectedCount = 0;
+  private preselectedCount = 0;
+  private selectedLineAlpha = MAX_SELECTED_LINE_ALPHA;
   private hoverFocusActive = false;
   private lineOpacityScale: number;
-  private selectedRecordCount = 0;
-  private selectedSegmentCount = 0;
-  private selectedLineAlpha = MAX_SELECTED_LINE_ALPHA;
-  private selectedVertexCount = 0;
   private theme: ParallelFastTheme;
-  private readonly uniforms: {
-    axisSpan: WebGLUniformLocation;
-    color: WebGLUniformLocation;
-    styleTexture: WebGLUniformLocation;
-    useStyle: WebGLUniformLocation;
-    styleWidth: WebGLUniformLocation;
-  };
-  private readonly selectedUniforms: {
-    axisSpan: WebGLUniformLocation;
-    color: WebGLUniformLocation;
-    maskWidth: WebGLUniformLocation;
-    selectedMask: WebGLUniformLocation;
-  };
-  private readonly vao: WebGLVertexArrayObject;
-  private readonly vertexCount: number;
 
   constructor(
-    canvas: HTMLCanvasElement,
-    buffers: ParallelBuffers,
+    private readonly canvas: HTMLCanvasElement,
+    private buffers: ParallelBuffers,
     options: ParallelWebgl2SegmentRendererOptions = {},
   ) {
     this.theme = options.theme ?? DEFAULT_THEME;
     this.lineOpacityScale = normalizeLineOpacityScale(options.lineOpacityScale);
-    const segmentBuffers = buffers.webglSegmentBuffers;
-
-    if (!segmentBuffers) {
-      throw new Error('WebGL2 segment buffers were not built for this dataset.');
-    }
-
     const gl = canvas.getContext('webgl2', {
-      alpha: false,
-      antialias: false,
-      powerPreference: 'high-performance',
+      alpha: false, antialias: false, powerPreference: 'high-performance',
       preserveDrawingBuffer: options.preserveDrawingBuffer === true,
     });
-
-    if (!gl) {
-      throw new Error('WebGL2 is unavailable in this browser.');
-    }
-
-    const uploadStartedAt = performance.now();
-    const program = createProgram(gl, VERTEX_SHADER_SOURCE, FRAGMENT_SHADER_SOURCE);
-    const selectedProgram = createProgram(
-      gl,
-      SELECTED_VERTEX_SHADER_SOURCE,
-      SELECTED_FRAGMENT_SHADER_SOURCE,
-    );
-    const positionLocation = gl.getAttribLocation(program, 'a_position');
-    const sourceIndexLocation = gl.getAttribLocation(program, 'a_sourceIndex');
-    const selectedPositionLocation = gl.getAttribLocation(selectedProgram, 'a_position');
-    const selectedSourceIndexLocation = gl.getAttribLocation(
-      selectedProgram,
-      'a_sourceIndex',
-    );
-    const axisSpanLocation = gl.getUniformLocation(program, 'u_axisSpan');
-    const colorLocation = gl.getUniformLocation(program, 'u_color');
-    const styleWidthLocation = gl.getUniformLocation(program, 'u_styleWidth');
-    const useStyleLocation = gl.getUniformLocation(program, 'u_useStyle');
-    const styleTextureLocation = gl.getUniformLocation(program, 'u_styleTexture');
-    const selectedAxisSpanLocation = gl.getUniformLocation(
-      selectedProgram,
-      'u_axisSpan',
-    );
-    const selectedColorLocation = gl.getUniformLocation(selectedProgram, 'u_color');
-    const maskWidthLocation = gl.getUniformLocation(selectedProgram, 'u_maskWidth');
-    const selectedMaskLocation = gl.getUniformLocation(
-      selectedProgram,
-      'u_selectedMask',
-    );
-    const vao = gl.createVertexArray();
-    const positionBuffer = gl.createBuffer();
-    const sourceIndexBuffer = gl.createBuffer();
-    const preselectedMaskTexture = gl.createTexture();
-    const selectedMaskTexture = gl.createTexture();
-    const styleTexture = gl.createTexture();
-
-    if (
-      positionLocation < 0 ||
-      sourceIndexLocation < 0 ||
-      selectedPositionLocation < 0 ||
-      selectedSourceIndexLocation < 0 ||
-      !axisSpanLocation ||
-      !colorLocation ||
-      !styleWidthLocation ||
-      !useStyleLocation ||
-      !styleTextureLocation ||
-      !selectedAxisSpanLocation ||
-      !selectedColorLocation ||
-      !maskWidthLocation ||
-      !selectedMaskLocation
-    ) {
-      throw new Error('WebGL2 renderer shader bindings could not be resolved.');
-    }
-    if (
-      !vao ||
-      !positionBuffer ||
-      !sourceIndexBuffer ||
-      !preselectedMaskTexture ||
-      !selectedMaskTexture ||
-      !styleTexture
-    ) {
-      throw new Error('WebGL2 renderer buffers could not be allocated.');
-    }
-
-    gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, segmentBuffers.positions, gl.STATIC_DRAW);
-    gl.enableVertexAttribArray(positionLocation);
-    gl.vertexAttribPointer(
-      positionLocation,
-      segmentBuffers.valuesPerVertex,
-      gl.FLOAT,
-      false,
-      0,
-      0,
-    );
-    gl.bindBuffer(gl.ARRAY_BUFFER, sourceIndexBuffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      segmentBuffers.sourceIndicesByVertex ??
-        expandSegmentSourceIndicesByVertex(segmentBuffers.sourceIndices),
-      gl.STATIC_DRAW,
-    );
-    gl.enableVertexAttribArray(sourceIndexLocation);
-    gl.vertexAttribIPointer(sourceIndexLocation, 1, gl.UNSIGNED_INT, 0, 0);
-    gl.bindVertexArray(null);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
-
-    const maskWidth = Math.max(1, Math.min(gl.getParameter(gl.MAX_TEXTURE_SIZE), 4096));
-    const maskHeight = Math.max(1, Math.ceil(buffers.recordCount / maskWidth));
-    const preselectedMask = new Uint8Array(maskWidth * maskHeight);
-    const selectedMask = new Uint8Array(maskWidth * maskHeight);
-    const styleWidth = maskWidth;
-    const styleHeight = maskHeight;
-    const styleRgba = createStyleTextureBuffer(
-      buffers.styleBuffers?.color,
-      buffers.recordCount,
-      styleWidth,
-      styleHeight,
-    );
-
-    gl.bindTexture(gl.TEXTURE_2D, preselectedMaskTexture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.R8,
-      maskWidth,
-      maskHeight,
-      0,
-      gl.RED,
-      gl.UNSIGNED_BYTE,
-      preselectedMask,
-    );
-    gl.bindTexture(gl.TEXTURE_2D, selectedMaskTexture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.R8,
-      maskWidth,
-      maskHeight,
-      0,
-      gl.RED,
-      gl.UNSIGNED_BYTE,
-      selectedMask,
-    );
-    gl.bindTexture(gl.TEXTURE_2D, styleTexture);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA8,
-      styleWidth,
-      styleHeight,
-      0,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      styleRgba,
-    );
-    gl.bindTexture(gl.TEXTURE_2D, null);
-
-    this.axisSpan = Math.max(0, buffers.axisCount - 1);
-    this.canvas = canvas;
+    if (!gl) throw new Error('WebGL2 is unavailable in this browser.');
     this.gl = gl;
-    this.hasStyleBuffers = buffers.styleBuffers !== undefined;
-    this.maskHeight = maskHeight;
-    this.maskWidth = maskWidth;
-    this.positionBuffer = positionBuffer;
-    this.positionLocation = positionLocation;
-    this.preselectedMask = preselectedMask;
-    this.preselectedMaskTexture = preselectedMaskTexture;
-    this.program = program;
-    this.sourceIndexBuffer = sourceIndexBuffer;
-    this.sourceIndexLocation = sourceIndexLocation;
-    this.selectedMask = selectedMask;
-    this.selectedMaskTexture = selectedMaskTexture;
-    this.selectedPositionLocation = selectedPositionLocation;
-    this.selectedProgram = selectedProgram;
-    this.selectedSourceIndexLocation = selectedSourceIndexLocation;
-    this.styleTexture = styleTexture;
-    this.styleWidth = styleWidth;
-    this.lineAlpha = resolveAdaptiveAlpha(
-      buffers.recordCount,
-      MIN_BACKGROUND_LINE_ALPHA,
-      MAX_BACKGROUND_LINE_ALPHA,
-      BACKGROUND_LINE_ALPHA_BUDGET,
-    );
+    const uploadStartedAt = performance.now();
+    const mask = webglMaskDimensions(buffers.recordCount, Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)));
+    this.width = mask.width;
+    this.height = mask.height;
+    this.mask = new Uint8Array(this.width * this.height);
+    this.program = createProgram(gl, VERTEX_SHADER_SOURCE, FRAGMENT_SHADER_SOURCE);
+    const uniform = (name: string) => {
+      const location = gl.getUniformLocation(this.program, 'u_' + name);
+      if (location === null) throw new Error('Missing parallel WebGL2 uniform ' + name);
+      return location;
+    };
     this.uniforms = {
-      axisSpan: axisSpanLocation,
-      color: colorLocation,
-      styleTexture: styleTextureLocation,
-      useStyle: useStyleLocation,
-      styleWidth: styleWidthLocation,
+      axisSpan: uniform('axisSpan'), pair: uniform('pair'), width: uniform('width'), color: uniform('color'),
+      style: uniform('style'), mask: uniform('mask'), useStyle: uniform('useStyle'), overlay: uniform('overlay'),
     };
-    this.selectedUniforms = {
-      axisSpan: selectedAxisSpanLocation,
-      color: selectedColorLocation,
-      maskWidth: maskWidthLocation,
-      selectedMask: selectedMaskLocation,
-    };
+    const vao = gl.createVertexArray();
+    if (!vao) throw new Error('WebGL2 could not allocate a parallel vertex array.');
     this.vao = vao;
-    this.vertexCount = segmentBuffers.segmentCount * segmentBuffers.verticesPerSegment;
+    this.selected = this.createTexture(false);
+    this.preselected = this.createTexture(false);
+    this.style = this.createTexture(true);
+    this.uploadStyle();
+
+    // Preserve prebuilt input and its original segment routing. Compact inputs
+    // use one attribute per endpoint, shared between adjacent pairs.
+    const segments = buffers.activeMask ? undefined : buffers.webglSegmentBuffers;
+    gl.bindVertexArray(vao);
+    if (segments?.segmentCount) {
+      this.expanded.push(this.uploadBuffer(segments.positions));
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      this.expanded.push(this.uploadBuffer(segments.sourceIndicesByVertex ??
+        expandSegmentSourceIndicesByVertex(segments.sourceIndices)));
+      gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
+    } else {
+      // WebGL requires an enabled, non-instanced attribute on every draw,
+      // including after zooming a dataset with no original line segments.
+      this.expanded.push(this.uploadBuffer(new Float32Array([0, 0, 1, 0])));
+      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+      if (!segments) this.uploadColumns();
+    }
+    gl.enableVertexAttribArray(0);
+    gl.bindVertexArray(null);
+    const segmentCount = segments?.segmentCount ?? buffers.recordCount * Math.max(0, buffers.axisCount - 1);
     this.setupMetrics = {
-      blendMode: BLEND_MODE,
-      densityMode: DENSITY_MODE,
-      lineAlpha: this.lineAlpha,
-      lineOpacityScale: this.lineOpacityScale,
-      segmentCount: segmentBuffers.segmentCount,
-      selectedLineAlpha: this.selectedLineAlpha,
-      uploadMs: performance.now() - uploadStartedAt,
-      vertexCount: this.vertexCount,
+      blendMode: BLEND_MODE, densityMode: DENSITY_MODE,
+      lineAlpha: resolveAdaptiveAlpha(buffers.recordCount, MIN_BACKGROUND_LINE_ALPHA, MAX_BACKGROUND_LINE_ALPHA, BACKGROUND_LINE_ALPHA_BUDGET),
+      lineOpacityScale: this.lineOpacityScale, selectedLineAlpha: this.selectedLineAlpha,
+      segmentCount, vertexCount: segmentCount * 2, uploadMs: performance.now() - uploadStartedAt,
     };
   }
 
-  updateTheme(theme: ParallelFastTheme | undefined): void {
+  private createTexture(style: boolean): WebGLTexture {
+    const gl = this.gl;
+    const texture = gl.createTexture();
+    if (!texture) throw new Error('WebGL2 could not allocate a parallel texture.');
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, style ? gl.RGBA8 : gl.R8, this.width, this.height);
+    return texture;
+  }
+
+  private uploadBuffer(data: Float32Array | Uint32Array, previous?: WebGLBuffer): WebGLBuffer {
+    const gl = this.gl;
+    const buffer = previous ?? gl.createBuffer();
+    if (!buffer) throw new Error('WebGL2 could not allocate a parallel buffer.');
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+    return buffer;
+  }
+
+  private displayColumn = (i: number) => {
+    const axis = this.buffers.axisOrder[i]!;
+    this.columns[i] ??= { data: projectParallelDisplayColumn(this.buffers, axis, this.viewports[axis]) };
+    return this.columns[i]!.data;
+  };
+
+  private uploadColumns(previous?: ParallelAxisViewports) {
+    for (let i = 0; i < this.buffers.axisCount; i++) {
+      const axis = this.buffers.axisOrder[i]!;
+      const column = this.columns[i];
+      const before = previous?.[axis];
+      const after = this.viewports[axis];
+      if (column?.buffer && previous && before?.min === after?.min && before?.max === after?.max) continue;
+      const data = projectParallelDisplayColumn(this.buffers, axis, after);
+      this.columns[i] = { data, buffer: this.uploadBuffer(data, column?.buffer) };
+    }
+  }
+
+  private uploadStyle() {
+    const gl = this.gl;
+    const { styleBuffers, activeMask, recordCount } = this.buffers;
+    const rgba = new Uint8Array(this.mask.length * 4);
+    const colors = styleBuffers?.color;
+    if (!colors) rgba.fill(255);
+    else if (colors instanceof Uint8Array || colors instanceof Uint8ClampedArray) {
+      rgba.set(colors.subarray(0, recordCount * 4));
+    } else if (colors.__parallelCompactGetPackedRgba) {
+      const read = colors.__parallelCompactGetPackedRgba;
+      const packed = new DataView(rgba.buffer);
+      for (let row = 0; row < recordCount; row++) packed.setUint32(row * 4, read(row), true);
+    } else {
+      for (let i = 0; i < recordCount * 4; i++) rgba[i] = colors[i] ?? 0;
+    }
+    if (activeMask) {
+      for (let row = 0; row < recordCount; row++) {
+        if (!clientRowIsActive(activeMask, row)) rgba[row * 4 + 3] = 0;
+      }
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.style);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.width, this.height, gl.RGBA, gl.UNSIGNED_BYTE, rgba);
+  }
+
+  updateAxisViewports(next: ParallelAxisViewports) {
+    const previous = this.viewports;
+    if (this.buffers.axisOrder.every((axis) => previous[axis]?.min === next[axis]?.min &&
+        previous[axis]?.max === next[axis]?.max)) return;
+    this.version++;
+    this.viewports = next;
+    this.uploadColumns(previous);
+  }
+
+  async updateClientViewBuffers(next: ParallelBuffers) {
+    const previous = this.buffers;
+    this.version++;
+    this.buffers = next;
+    if (previous.rawValuesByAxis !== next.rawValuesByAxis) this.uploadColumns();
+    if (previous.styleBuffers !== next.styleBuffers || previous.activeMask !== next.activeMask) this.uploadStyle();
+  }
+
+  resolveInspection(query: ParallelInspectionQuery) {
+    const version = this.version;
+    return inspectParallelColumns(this.buffers, query, this.viewports, this.displayColumn, () => this.version === version);
+  }
+
+  updateTheme(theme: ParallelFastTheme | undefined) {
     this.theme = theme ?? DEFAULT_THEME;
   }
 
-  updateLineOpacityScale(lineOpacityScale: number): void {
-    this.lineOpacityScale = normalizeLineOpacityScale(lineOpacityScale);
+  updateLineOpacityScale(scale: number) {
+    this.lineOpacityScale = normalizeLineOpacityScale(scale);
   }
 
   setHoverFocusActive(active: boolean): boolean {
-    if (this.hoverFocusActive === active) {
-      return false;
-    }
-
+    const changed = this.hoverFocusActive !== active;
     this.hoverFocusActive = active;
-    return true;
+    return changed;
   }
 
-  dispose(): void {
-    this.gl.deleteBuffer(this.positionBuffer);
-    this.gl.deleteBuffer(this.sourceIndexBuffer);
-    this.gl.deleteTexture(this.preselectedMaskTexture);
-    this.gl.deleteTexture(this.selectedMaskTexture);
-    this.gl.deleteTexture(this.styleTexture);
-    this.gl.deleteVertexArray(this.vao);
-    this.gl.deleteProgram(this.program);
-    this.gl.deleteProgram(this.selectedProgram);
+  dispose() {
+    this.version++;
+    const gl = this.gl;
+    for (const buffer of this.expanded) gl.deleteBuffer(buffer);
+    for (const column of this.columns) if (column?.buffer) gl.deleteBuffer(column.buffer);
+    this.columns.length = 0;
+    gl.deleteTexture(this.preselected);
+    gl.deleteTexture(this.selected);
+    gl.deleteTexture(this.style);
+    gl.deleteVertexArray(this.vao);
+    gl.deleteProgram(this.program);
   }
 
-  updatePreselectedSourceIndices(
-    buffers: ParallelBuffers,
-    preselectedSourceIndices: Uint32Array,
-  ): void {
-    this.preselectedMask.fill(0);
-    let preselectedRecordCount = 0;
-
-    for (const sourceIndex of preselectedSourceIndices) {
-      if (
-        Number.isInteger(sourceIndex) &&
-        sourceIndex >= 0 &&
-        sourceIndex < buffers.recordCount &&
-        this.preselectedMask[sourceIndex] === 0
-      ) {
-        this.preselectedMask[sourceIndex] = 255;
-        preselectedRecordCount += 1;
+  private updateMask(buffers: ParallelBuffers, indices: Uint32Array, texture: WebGLTexture) {
+    const start = performance.now();
+    this.mask.fill(0);
+    let count = 0;
+    for (const row of indices) {
+      if (row < buffers.recordCount && !this.mask[row] && clientRowIsActive(buffers.activeMask, row)) {
+        this.mask[row] = 255;
+        count++;
       }
     }
-
     const gl = this.gl;
-    gl.bindTexture(gl.TEXTURE_2D, this.preselectedMaskTexture);
+    const upload = performance.now();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      this.maskWidth,
-      this.maskHeight,
-      gl.RED,
-      gl.UNSIGNED_BYTE,
-      this.preselectedMask,
-    );
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    this.preselectedRecordCount = preselectedRecordCount;
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.width, this.height, gl.RED, gl.UNSIGNED_BYTE, this.mask);
+    return { count, maskBuildMs: upload - start, maskGpuUploadMs: performance.now() - upload };
   }
 
-  updateSelectedSourceIndices(
-    buffers: ParallelBuffers,
-    selectedSourceIndices: Uint32Array,
-  ): ParallelWebgl2SelectedUpdateMetrics {
-    const updateStartedAt = performance.now();
-    const maskBuildStartedAt = performance.now();
-    this.selectedMask.fill(0);
-    let selectedRecordCount = 0;
+  updatePreselectedSourceIndices(buffers: ParallelBuffers, indices: Uint32Array) {
+    this.preselectedCount = this.updateMask(buffers, indices, this.preselected).count;
+  }
 
-    for (const sourceIndex of selectedSourceIndices) {
-      if (
-        Number.isInteger(sourceIndex) &&
-        sourceIndex >= 0 &&
-        sourceIndex < buffers.recordCount &&
-        this.selectedMask[sourceIndex] === 0
-      ) {
-        this.selectedMask[sourceIndex] = 255;
-        selectedRecordCount += 1;
-      }
-    }
-
-    const maskBuildMs = performance.now() - maskBuildStartedAt;
-    const gl = this.gl;
-    const gpuUploadStartedAt = performance.now();
-
-    gl.bindTexture(gl.TEXTURE_2D, this.selectedMaskTexture);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    gl.texSubImage2D(
-      gl.TEXTURE_2D,
-      0,
-      0,
-      0,
-      this.maskWidth,
-      this.maskHeight,
-      gl.RED,
-      gl.UNSIGNED_BYTE,
-      this.selectedMask,
-    );
-    gl.bindTexture(gl.TEXTURE_2D, null);
-    const maskGpuUploadMs = performance.now() - gpuUploadStartedAt;
-    this.selectedRecordCount = selectedRecordCount;
-    this.selectedSegmentCount = selectedRecordCount * Math.max(0, buffers.axisCount - 1);
-    this.selectedVertexCount = this.selectedSegmentCount * 2;
-    this.selectedLineAlpha =
-      selectedRecordCount === 0
-        ? MAX_SELECTED_LINE_ALPHA
-        : resolveAdaptiveAlpha(
-            selectedRecordCount,
-            MIN_SELECTED_LINE_ALPHA,
-            MAX_SELECTED_LINE_ALPHA,
-            SELECTED_LINE_ALPHA_BUDGET,
-          );
-
+  updateSelectedSourceIndices(buffers: ParallelBuffers, indices: Uint32Array): ParallelWebgl2SelectedUpdateMetrics {
+    const start = performance.now();
+    const { count, maskBuildMs, maskGpuUploadMs } = this.updateMask(buffers, indices, this.selected);
+    this.selectedCount = count;
+    const segments = count * Math.max(0, buffers.axisCount - 1);
+    this.selectedLineAlpha = resolveAdaptiveAlpha(count, MIN_SELECTED_LINE_ALPHA, MAX_SELECTED_LINE_ALPHA, SELECTED_LINE_ALPHA_BUDGET);
     return {
-      bufferCreationMs: 0,
-      gpuUploadMs: 0,
-      maskBuildMs,
-      maskGpuUploadMs,
-      selectedLineAlpha: this.selectedLineAlpha,
-      selectedRecordCount,
-      selectedSegmentCount: this.selectedSegmentCount,
-      selectedVertexCount: this.selectedVertexCount,
-      updateMs: performance.now() - updateStartedAt,
+      bufferCreationMs: 0, gpuUploadMs: 0, maskBuildMs, maskGpuUploadMs,
+      selectedLineAlpha: this.selectedLineAlpha, selectedRecordCount: count, selectedSegmentCount: segments,
+      selectedVertexCount: segments * 2, updateMs: performance.now() - start,
     };
   }
 
   draw(): ParallelWebgl2RendererDrawMetrics | null {
     const rect = this.canvas.getBoundingClientRect();
-
-    if (rect.width <= 0 || rect.height <= 0) {
-      return null;
-    }
-
-    const redrawStartedAt = performance.now();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const started = performance.now();
     const pixelRatio = Math.max(1, window.devicePixelRatio || 1);
     const width = Math.max(1, Math.floor(rect.width * pixelRatio));
     const height = Math.max(1, Math.floor(rect.height * pixelRatio));
-    const gl = this.gl;
-
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
     }
-
+    const gl = this.gl;
+    const u = this.uniforms;
     gl.viewport(0, 0, width, height);
     gl.clearColor(...this.theme.backgroundColor);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(this.program);
     gl.bindVertexArray(this.vao);
-    gl.uniform1f(this.uniforms.axisSpan, this.axisSpan);
-    gl.uniform1i(this.uniforms.styleWidth, this.styleWidth);
-    gl.uniform1i(this.uniforms.useStyle, this.hasStyleBuffers ? 1 : 0);
-    gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, this.styleTexture);
-    gl.uniform1i(this.uniforms.styleTexture, 1);
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.uniform4f(
-      this.uniforms.color,
-      this.theme.lineColor[0],
-      this.theme.lineColor[1],
-      this.theme.lineColor[2],
-      clamp(
-        this.lineAlpha *
-          this.lineOpacityScale *
-          (this.hoverFocusActive ? HOVER_BACKGROUND_OPACITY_MULTIPLIER : 1),
-        0,
-        1,
-      ),
-    );
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-    gl.vertexAttribPointer(this.positionLocation, 2, gl.FLOAT, false, 0, 0);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.sourceIndexBuffer);
-    gl.vertexAttribIPointer(this.sourceIndexLocation, 1, gl.UNSIGNED_INT, 0, 0);
-    gl.drawArrays(gl.LINES, 0, this.vertexCount);
+    gl.uniform1f(u.axisSpan, Math.max(1, this.buffers.axisCount - 1));
+    gl.uniform1i(u.width, this.width);
+    gl.uniform1i(u.useStyle, this.buffers.styleBuffers ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, this.style);
+    gl.uniform1i(u.style, 1);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(u.mask, 0);
 
-    if (this.preselectedRecordCount > 0) {
-      gl.useProgram(this.selectedProgram);
-      gl.uniform4f(this.selectedUniforms.color, ...this.theme.preselectedColor);
-      gl.uniform1f(this.selectedUniforms.axisSpan, this.axisSpan);
-      gl.uniform1i(this.selectedUniforms.maskWidth, this.maskWidth);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.preselectedMaskTexture);
-      gl.uniform1i(this.selectedUniforms.selectedMask, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-      gl.enableVertexAttribArray(this.selectedPositionLocation);
-      gl.vertexAttribPointer(this.selectedPositionLocation, 2, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.sourceIndexBuffer);
-      gl.enableVertexAttribArray(this.selectedSourceIndexLocation);
-      gl.vertexAttribIPointer(
-        this.selectedSourceIndexLocation,
-        1,
-        gl.UNSIGNED_INT,
-        0,
-        0,
-      );
-      gl.drawArrays(gl.LINES, 0, this.vertexCount);
+    const expanded = this.buffers.activeMask === undefined && this.buffers.webglSegmentBuffers !== undefined &&
+      Object.values(this.viewports).every((viewport) => viewport == null);
+    if (expanded && this.setupMetrics.segmentCount === 0) {
+      gl.bindVertexArray(null);
+      return { drawCallCount: 0, redrawMs: performance.now() - started };
     }
-
-    if (this.selectedVertexCount > 0) {
-      gl.useProgram(this.selectedProgram);
-      gl.uniform4f(
-        this.selectedUniforms.color,
-        this.theme.selectedColor[0],
-        this.theme.selectedColor[1],
-        this.theme.selectedColor[2],
-        this.selectedLineAlpha,
-      );
-      gl.uniform1f(this.selectedUniforms.axisSpan, this.axisSpan);
-      gl.uniform1i(this.selectedUniforms.maskWidth, this.maskWidth);
-      gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.selectedMaskTexture);
-      gl.uniform1i(this.selectedUniforms.selectedMask, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-      gl.enableVertexAttribArray(this.selectedPositionLocation);
-      gl.vertexAttribPointer(this.selectedPositionLocation, 2, gl.FLOAT, false, 0, 0);
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.sourceIndexBuffer);
-      gl.enableVertexAttribArray(this.selectedSourceIndexLocation);
-      gl.vertexAttribIPointer(
-        this.selectedSourceIndexLocation,
-        1,
-        gl.UNSIGNED_INT,
-        0,
-        0,
-      );
-      gl.drawArrays(gl.LINES, 0, this.vertexCount);
+    if (expanded) gl.enableVertexAttribArray(1);
+    else gl.disableVertexAttribArray(1);
+    for (const index of [2, 3]) {
+      if (expanded) gl.disableVertexAttribArray(index);
+      else {
+        gl.enableVertexAttribArray(index);
+        gl.vertexAttribDivisor(index, 1);
+      }
     }
-
+    if (!expanded) gl.vertexAttribI4ui(1, 0, 0, 0, 0);
+    let drawCallCount = 0;
+    const drawLayer = (mask: WebGLTexture | null, color: readonly number[], alpha: number) => {
+      gl.bindTexture(gl.TEXTURE_2D, mask ?? this.selected);
+      gl.uniform1i(u.overlay, mask ? 1 : 0);
+      gl.uniform4f(u.color, color[0]!, color[1]!, color[2]!, alpha);
+      if (expanded) {
+        gl.uniform1i(u.pair, -1);
+        gl.drawArrays(gl.LINES, 0, this.setupMetrics.vertexCount);
+        drawCallCount++;
+      } else {
+        for (let pair = 0; pair < this.buffers.axisCount - 1; pair++) {
+          gl.uniform1i(u.pair, pair);
+          for (let i = 0; i < 2; i++) {
+            gl.bindBuffer(gl.ARRAY_BUFFER, this.columns[pair + i]!.buffer!);
+            gl.vertexAttribPointer(i + 2, 1, gl.FLOAT, false, 0, 0);
+          }
+          gl.drawArraysInstanced(gl.LINES, 0, 2, this.buffers.recordCount);
+          drawCallCount++;
+        }
+      }
+    };
+    drawLayer(null, this.theme.lineColor, clamp(this.setupMetrics.lineAlpha * this.lineOpacityScale *
+      (this.hoverFocusActive ? HOVER_BACKGROUND_OPACITY_MULTIPLIER : 1), 0, 1));
+    if (this.preselectedCount) drawLayer(this.preselected, this.theme.preselectedColor, this.theme.preselectedColor[3]);
+    if (this.selectedCount) drawLayer(this.selected, this.theme.selectedColor, this.selectedLineAlpha);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     gl.flush();
-
-    return {
-      drawCallCount:
-        (this.vertexCount > 0 ? 1 : 0) +
-        (this.preselectedRecordCount > 0 ? 1 : 0) +
-        (this.selectedRecordCount > 0 ? 1 : 0),
-      redrawMs: performance.now() - redrawStartedAt,
-    };
+    return { drawCallCount, redrawMs: performance.now() - started };
   }
 }
 
@@ -710,25 +446,6 @@ function normalizeLineOpacityScale(lineOpacityScale: number | undefined): number
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-function createStyleTextureBuffer(
-  styleColor: ArrayLike<number> | undefined,
-  recordCount: number,
-  textureWidth: number,
-  textureHeight: number,
-): Uint8Array {
-  const rgba = new Uint8Array(textureWidth * textureHeight * 4);
-
-  if (styleColor === undefined) {
-    return rgba;
-  }
-
-  const count = Math.min(styleColor.length, recordCount * 4);
-  for (let index = 0; index < count; index += 1) {
-    rgba[index] = styleColor[index] ?? 0;
-  }
-  return rgba;
 }
 
 function expandSegmentSourceIndicesByVertex(sourceIndices: Uint32Array): Uint32Array {

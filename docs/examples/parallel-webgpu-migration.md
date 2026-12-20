@@ -6,7 +6,6 @@ folders, then add:
 
 ```text
 packages/m-charts/src/client-data-view -> src/vendor/m-charts/client-data-view
-packages/m-charts/src/client-data-view -> src/vendor/m-charts/client-data-view
 packages/m-charts/src/plot-engine-webgpu -> src/vendor/m-charts/plot-engine-webgpu
 packages/m-charts/src/m-parallel-webgpu/core -> src/vendor/m-charts/m-parallel-webgpu/core
 packages/m-charts/src/m-parallel-webgpu/engine -> src/vendor/m-charts/m-parallel-webgpu/engine
@@ -16,9 +15,10 @@ packages/m-charts/src/m-parallel-webgpu/adapters -> src/vendor/m-charts/m-parall
 The shared `client-data-view` folder is required by current chart core exports.
 Enabling the pipeline remains optional; see the
 [resident client-view example](client-data-view-source-copy.md) before adding
-`clientView`. Its binding cannot be forwarded to the WebGL2 fallback below.
+`clientView`. Both renderers accept the same resident binding. For built-in
+startup fallback, see [automatic renderer selection](../source-copy-integration.md#automatic-renderer-selection).
 
-The shared `plot-engine-webgpu` copy includes the embedded selection WASM
+The shared `plot-engine` copy includes the embedded selection WASM
 binary. Add `@webgpu/types` to the host TypeScript configuration when its DOM
 declarations do not include WebGPU.
 
@@ -139,11 +139,10 @@ adapter's buffer/binding limits or that device and shader initialization will
 succeed. Dispose a failed WebGPU instance before creating WebGL2 in the same
 host.
 
-Use buffers built by `createParallelBuffers` when the same option object may
-fall back to WebGL2. `createParallelWebgpuBuffers` deliberately omits expanded
-WebGL line/segment buffers and is for WebGPU-only integrations.
+Both renderers can use `createParallelBuffers` or the compact
+`createParallelWebgpuBuffers`. Compact buffers avoid expanded WebGL geometry.
 
-WebGPU adds six creation-only options: `aggregationBackend`, `binResolution`,
+WebGPU accepts the creation-only settings `aggregationBackend`, `binResolution`,
 `directSegmentLimit`, `renderMode`, `representativeRecordLimit`, and
 `requestTimestampQuery`. Recreate the WebGPU plot to change any of them;
 continue using `plot.update(...)` for shared mutable parallel options. The

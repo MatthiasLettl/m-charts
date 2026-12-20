@@ -1,3 +1,4 @@
+import { createSourceSelection, type SourceSelection } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import type {
   FastScatterAggregationRequest,
@@ -63,7 +64,7 @@ export function buildFastScatterBubbleAggregation(
   request: FastScatterBubbleAggregationRequest,
 ): FastScatterBubbleAggregationSet {
   const buildStartedAt = performance.now();
-  const selection = createSelectedSourceIndexLookup(request.selectedSourceIndices);
+  const selection = createSourceSelection(request.selectedSourceIndices, columns.x.length);
   const hoverSourceIndex = normalizeOptionalSourceIndex(request.hoverSourceIndex);
   const xRange = normalizeRange(request.xRange);
   const subplots = request.subplots.map((subplot) =>
@@ -100,7 +101,7 @@ export function buildFastScatterHeatmapAggregation(
   request: FastScatterHeatmapAggregationRequest,
 ): FastScatterHeatmapAggregationSet {
   const buildStartedAt = performance.now();
-  const selection = createSelectedSourceIndexLookup(request.selectedSourceIndices);
+  const selection = createSourceSelection(request.selectedSourceIndices, columns.x.length);
   const hoverSourceIndex = normalizeOptionalSourceIndex(request.hoverSourceIndex);
   const xRange = normalizeRange(request.xRange);
   const heatBinPx = normalizeHeatBinPx(request.heatBinPx);
@@ -408,7 +409,7 @@ function buildBubbleSubplotAggregation(
   >,
   subplot: FastScatterAggregationSubplotRequest,
   xRange: FastScatterRange,
-  selection: ReadonlySet<number>,
+  selection: SourceSelection,
   hoverSourceIndex: number | null,
 ): FastScatterBubbleSubplotAggregation {
   const yColumn = columns.y[subplot.yKey];
@@ -543,7 +544,7 @@ function buildHeatmapSubplotAggregation(
   subplot: FastScatterAggregationSubplotRequest,
   xRange: FastScatterRange,
   heatBinPx: number,
-  selection: ReadonlySet<number>,
+  selection: SourceSelection,
   hoverSourceIndex: number | null,
 ): FastScatterHeatmapSubplotAggregation {
   const yRange = normalizeRange(subplot.yRange);
@@ -841,16 +842,6 @@ function createHeatmapCellLocationFromCellIndex(
     xBin: cellIndex % aggregation.xBinCount,
     yBin: Math.floor(cellIndex / aggregation.xBinCount),
   };
-}
-
-function createSelectedSourceIndexLookup(
-  sourceIndices: Uint32Array | undefined,
-): ReadonlySet<number> {
-  if (sourceIndices === undefined || sourceIndices.length === 0) {
-    return new Set<number>();
-  }
-
-  return new Set<number>(sourceIndices);
 }
 
 function readPackedColorAtPoint(

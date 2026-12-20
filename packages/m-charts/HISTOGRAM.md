@@ -5,6 +5,12 @@ Histogram is the WebGL2 histogram and bar-aggregation engine under
 pre-aggregated bar mode, stacked subplots, rectangle/lasso bin selection, hover,
 measurement, bin-size requests, and typed event handoff to the host.
 
+Both renderers support `clientView: { view }` on raw columns and
+`aggregationBackend: 'auto' | 'rust-wasm' | 'typescript'` at creation.
+The default prefers Rust/WASM on compatible data and falls back to TypeScript.
+Pre-aggregated bars bypass raw binning. See [Choosing a renderer](PLOTS.md)
+for the streaming and automatic factories.
+
 This document is the human-facing API guide. Keep
 [llms.md](llms.md#histogram-reference) as the detailed reference for full
 command signatures, event payload types, provenance, and bin-size planning

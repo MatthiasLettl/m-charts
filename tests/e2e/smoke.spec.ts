@@ -280,6 +280,10 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     name: 'Multiple tables (Scatter, WebGL2)',
     style: 'solid',
   });
+  for (const label of ['Streaming', 'Server stream']) {
+    await page.keyboard.press('Tab');
+    expect(await focusedOutline()).toEqual({ name: `${label} (Scatter, WebGL2)`, style: 'solid' });
+  }
   await page.keyboard.press('Tab');
   expect(await focusedOutline()).toEqual({ name: 'Open scatter (WebGL2)', style: 'solid' });
   await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgl2');
@@ -1112,15 +1116,15 @@ test('m-scatter WebGPU configurable styles and transforms feed WASM aggregation'
   expect(errors).toEqual([]);
 });
 
-test('m-scatter WebGPU reference lines create, rename, inspect, drag, and delete', async ({
+for (const renderer of ['WebGL2', 'WebGPU']) test(`m-scatter ${renderer} reference lines create, rename, inspect, drag, and delete`, async ({
   page,
 }) => {
-  await page.goto('/m-scatter-webgpu?points=1000&webgpuData=http');
+  await page.goto(`/m-scatter${renderer === 'WebGPU' ? '-webgpu' : ''}?points=1000&webgpuData=http`);
   const chart = page.getByTestId('scatter-fast-chart-shell');
   await expect(chart).toBeVisible();
   const hitRegion = page.getByTestId('scatter-fast-hit-region').first();
   const box = await hitRegion.boundingBox();
-  if (box === null) throw new Error('WebGPU scatter hit region is unavailable.');
+  if (box === null) throw new Error('Scatter hit region is unavailable.');
 
   await page.keyboard.down('Alt');
   await page.mouse.dblclick(box.x + box.width * 0.4, box.y + box.height * 0.5);
@@ -1193,6 +1197,33 @@ test('m-scatter WebGPU reference lines create, rename, inspect, drag, and delete
   await page.getByTestId('scatter-reference-line-clear-all').click();
   await expect(controls).toHaveAttribute('data-reference-line-count', '0');
   await expect(page.getByTestId('scatter-reference-line-layer')).toHaveCount(0);
+});
+
+test.describe('mobile scatter reference lines', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('rename stays above the keyboard and Escape preserves the name', async ({ page }) => {
+    await page.addInitScript(() => {
+      sessionStorage.setItem('m-charts:scatter-webgpu:reference-lines', JSON.stringify([{
+        id: 'demo-reference-1', label: 'Threshold', axis: 'x',
+        coordinate: { kind: 'datetime-ns', epochNs: '1700000000000000000', referenceSpaceId: 'demo-time' },
+      }]));
+    });
+    await page.goto('/m-scatter?points=1000&webgpuData=http');
+    const rename = page.getByRole('button', { name: 'Rename Threshold' });
+    await rename.tap();
+    const dialog = page.getByTestId('scatter-reference-line-dialog');
+    const input = dialog.getByRole('textbox');
+    await expect(input).toBeFocused();
+    // Smaller input text triggers Safari's page zoom. Reserve the lower half
+    // of the visual viewport for the keyboard and its suggestion bar.
+    expect(await input.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
+    expect(await dialog.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThan(844 / 2);
+    await input.fill('New name');
+    await input.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(rename).toBeFocused();
+  });
 });
 
 test('m-scatter WebGPU streaming is integrated and preserves its viewport', async ({
@@ -1606,7 +1637,7 @@ test('m-scatter WebGPU opt-in renders and preserves pan and selection interactio
   })).toBe('bitset');
   const hitRegion = page.getByTestId('scatter-fast-hit-region').first();
   const box = await hitRegion.boundingBox();
-  if (box === null) throw new Error('WebGPU scatter hit region is unavailable.');
+  if (box === null) throw new Error('Scatter hit region is unavailable.');
   await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.5);
   await page.mouse.down({ button: 'middle' });
   await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.55, { steps: 5 });

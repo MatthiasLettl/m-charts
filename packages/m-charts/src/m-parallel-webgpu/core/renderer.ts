@@ -14,7 +14,7 @@ import {
   type ParallelWebgl2RendererDrawMetrics,
   type ParallelWebgl2RendererSetupMetrics,
   type ParallelWebgl2SelectedUpdateMetrics,
-} from '../../m-parallel/index.js';
+} from '../../m-parallel/core/index.js';
 import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
 import {
   createWebgpuContext,

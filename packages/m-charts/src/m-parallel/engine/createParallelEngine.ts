@@ -63,6 +63,15 @@ const DEFAULT_HOST_CLASS = 'parallel-fast-engine-host';
 const DEFAULT_HOVER_CANVAS_CLASS = 'parallel-fast-engine-hover-canvas';
 const DEFAULT_SELECTED_VISUAL_UPDATE_DELAY_MS = 100;
 
+// A growing stream retains its axes, row identities, and command history.
+// Ordinary buffer replacements continue to start a new dataset.
+const growingStreams = new WeakSet<ParallelFastPlotInstance>();
+
+/** @internal Called only by the adapter that owns all subsequent buffer updates. */
+export function registerParallelStream(plot: ParallelFastPlotInstance): void {
+  growingStreams.add(plot);
+}
+
 export interface ParallelEngineDependencies {
   attachContextLifecycle?: (
     canvas: HTMLCanvasElement,
@@ -74,6 +83,8 @@ export interface ParallelEngineDependencies {
   hoverRendererFactory?: NonNullable<
     ParallelFastPlotOptions['hoverRendererFactory']
   >;
+  useLegacyInspection?: boolean;
+  selectByBrushes?: typeof selectParallelRecordIdsByBrushes;
   rendererFactory?: NonNullable<ParallelFastPlotOptions['rendererFactory']>;
 }
 
@@ -82,6 +93,7 @@ export function createParallelEngine(
   options: ParallelFastPlotOptions,
   dependencies: ParallelEngineDependencies = {},
 ): ParallelFastPlotInstance {
+  const selectByBrushes = dependencies.selectByBrushes ?? selectParallelRecordIdsByBrushes;
   const emitter = createEmitter<ParallelFastEngineEvents>();
   const disposables = new DisposableStack();
   const bindingDisposables = new DisposableStack();
@@ -120,7 +132,7 @@ export function createParallelEngine(
   const axisViewportHistory: ParallelAxisViewports[] = [];
 
   if (activeBrushes.length > 0 && !optionsState.deferSelectionUntilRenderer) {
-    const initialSelection = selectParallelRecordIdsByBrushes(
+    const initialSelection = selectByBrushes(
       optionsState.buffers,
       brushIntervals,
     );
@@ -321,7 +333,7 @@ export function createParallelEngine(
           }
         : renderer?.selectByBrushes !== undefined
           ? renderer.selectByBrushes(optionsState.buffers, nextBrushIntervals)
-          : selectParallelRecordIdsByBrushes(
+          : selectByBrushes(
               optionsState.buffers,
               nextBrushIntervals,
             );
@@ -504,6 +516,7 @@ export function createParallelEngine(
     hasAppliedPreselectedVisual = false;
     hasAppliedSelectedVisual = false;
     hoverState = { dimBackground: false, sourceIndex: null };
+    canvas.style.opacity = '';
 
     setupStartedAt = performance.now();
     const generation = ++rendererGeneration;
@@ -851,7 +864,7 @@ export function createParallelEngine(
     }
 
     hoverState = { ...resolvedState };
-    // Dim through composition without rebuilding the WebGPU density layer.
+    // Both built-in renderers can dim the base canvas without redrawing any rows.
     canvas.style.opacity = resolvedState.dimBackground ? '0.25' : '';
     const hoverMetrics = sourceChanged
       ? resolvedState.sourceIndices !== undefined && hoverRenderer.setHoverSourceIndices !== undefined
@@ -870,7 +883,8 @@ export function createParallelEngine(
         };
     let baseDrawMetrics: ParallelWebgl2RendererDrawMetrics | null = null;
     let baseRedrawMs: number | null = null;
-    if (dimChanged && renderer.setHoverFocusActive(resolvedState.dimBackground)) {
+    if (dimChanged && optionsState.rendererFactory &&
+        renderer.setHoverFocusActive(resolvedState.dimBackground)) {
       baseDrawMetrics = renderer.draw();
       baseRedrawMs = baseDrawMetrics?.redrawMs ?? null;
       emitMetrics({
@@ -944,15 +958,15 @@ export function createParallelEngine(
   }
 
   function getStateSnapshot(): ParallelFastStateSnapshot {
-    const segmentCount = optionsState.buffers.webglSegmentBuffers?.segmentCount ?? 0;
-    const verticesPerSegment =
-      optionsState.buffers.webglSegmentBuffers?.verticesPerSegment ?? 0;
+    const expanded = optionsState.buffers.webglSegmentBuffers;
+    const webgl = optionsState.rendererKind === 'webgl2-segments' ? renderer?.setupMetrics : undefined;
+    const segmentCount = webgl?.segmentCount ?? expanded?.segmentCount ?? 0;
     return {
       bufferStats: {
         axisCount: optionsState.buffers.axisCount,
         recordCount: optionsState.buffers.recordCount,
         webglSegmentCount: segmentCount,
-        webglVertexCount: segmentCount * verticesPerSegment,
+        webglVertexCount: webgl?.vertexCount ?? segmentCount * (expanded?.verticesPerSegment ?? 0),
       },
       buffers: optionsState.buffers,
       brush: {
@@ -1112,6 +1126,10 @@ export function createParallelEngine(
       );
     },
     resolveInspectionAtPoint(query) {
+      // Preserve the supplied hover index and the synchronous tie-break of
+      // existing WebGL2 plots. It cannot answer queries in zoomed coordinates.
+      if (dependencies.useLegacyInspection && optionsState.buffers.webglSegmentBuffers &&
+          Object.values(axisViewports).every((viewport) => viewport == null)) return null;
       return renderer?.resolveInspection?.(query) ?? null;
     },
     resize() {
@@ -1129,7 +1147,8 @@ export function createParallelEngine(
     },
     setHoverState(state) {
       return applyHoverVisualState({
-        dimBackground: false,
+        dimBackground: state.dimBackground,
+        sourceIndices: state.sourceIndices,
         sourceIndex: normalizeSourceIndex(state.sourceIndex, optionsState.buffers.recordCount),
       });
     },
@@ -1240,6 +1259,8 @@ export function createParallelEngine(
         optionsState.preserveDrawingBuffer !== previousPreserveDrawingBuffer
       ) {
         if (previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined &&
+          previousBuffers.recordCount === optionsState.buffers.recordCount &&
+          previousBuffers.axisOrder === optionsState.buffers.axisOrder &&
           optionsState.preserveDrawingBuffer === previousPreserveDrawingBuffer && renderer?.updateClientViewBuffers !== undefined) {
           cancelScheduledSelectedVisualUpdate();
           selectionRequestSequence += 1;
@@ -1247,11 +1268,12 @@ export function createParallelEngine(
           activeBrushes = getActiveBrushes(brushIntervals, optionsState.buffers);
           axisViewports = cloneAxisViewports(optionsState.axisViewports);
           axisViewportPreviewOrigin = null;
-          inspection = null;
           const requestedBuffers = optionsState.buffers;
           const activeRenderer = renderer;
-          hoverRenderer?.setHoverSourceIndex(requestedBuffers, null);
-          syncInspectionOverlay('clear');
+          if (inspection || hoverState.sourceIndex !== null || hoverState.sourceIndices) {
+            setInspectionState(null, { source: 'command' });
+          }
+          hoverRenderer?.updateAxisViewports?.(axisViewports);
           emitRenderState('rendering');
           void activeRenderer.updateClientViewBuffers!(requestedBuffers).then(() => {
             if (disposed || optionsState.buffers !== requestedBuffers || renderer !== activeRenderer) return;
@@ -1265,13 +1287,15 @@ export function createParallelEngine(
               applySelectedVisual();
               emitProgrammaticSelectionChange(optionsState.selectedSourceIndices, 'command');
             } else {
-              computeAndCommitSelection(brushIntervals, 'set', 'command', { scheduleVisualUpdate: false });
+              computeAndCommitSelection(brushIntervals, 'set', 'command', {
+                scheduleVisualUpdate: activeRenderer.selectByBrushes === undefined,
+              });
             }
             syncBrushOverlay();
             emitRenderState('ready');
             scheduleRender();
           }, (error: unknown) => {
-            if (!disposed && renderer === activeRenderer) handleSetupError(error, 'Client-view buffer update failed.');
+            if (!disposed && renderer === activeRenderer && optionsState.buffers === requestedBuffers) handleSetupError(error, 'Client-view buffer update failed.');
           });
           return;
         }
@@ -1280,8 +1304,11 @@ export function createParallelEngine(
         activeBrushes = getActiveBrushes(brushIntervals, optionsState.buffers);
         inspection = optionsState.inspection;
         axisViewports = cloneAxisViewports(optionsState.axisViewports);
-        axisViewportPreviewOrigin = null;
-        axisViewportHistory.length = 0;
+        const appending = growingStreams.has(instance) && previousBuffers !== optionsState.buffers;
+        if (!appending) {
+          axisViewportPreviewOrigin = null;
+          axisViewportHistory.length = 0;
+        }
         if (partialOptions.brushIntervals !== undefined) {
           const event = createParallelBrushEvent({
             activeBrushes,
@@ -1293,7 +1320,12 @@ export function createParallelEngine(
           emitter.emit('brushcommit', event as ParallelFastBrushEvent & { phase: 'commit' });
           emitter.emit('brushchange', event);
         }
-        if (optionsState.deferSelectionUntilRenderer) {
+        if (appending && activeBrushes.length === 0) {
+          // A programmatic selection still refers to the same rows. Do not
+          // briefly clear it or notify listeners of a nonexistent change.
+          selectionRequestSequence += 1;
+          recreateRenderers();
+        } else if (optionsState.deferSelectionUntilRenderer) {
           selectionRequestSequence += 1;
           recreateRenderers();
           if (activeBrushes.length === 0) {

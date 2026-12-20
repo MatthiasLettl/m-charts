@@ -3,6 +3,20 @@
 Follow the existing scatter, histogram, and parallel-coordinate package shape
 when adding a new chart family.
 
+## Renderer parity
+
+Expose each new chart through `m-charts/plots`. Keep one framework-neutral
+engine for commands, bindings, overlays, events and row identities. Implement
+the rendering paths for WebGPU and WebGL2. Keep renderer-specific resource
+management and tuning inside each backend. Include the same interactions,
+resident pipeline and stream controls in both demo variants.
+
+Exercise the common contract on both backends in `rendererContracts.spec.ts`,
+including automatic startup failure, explicit choice and disposal. Add the
+chart to the source-copy test and renderer benchmark. The public API fixture
+is a compatibility floor. Extend it for new public names and preserve existing
+signatures and aliases. Run `pnpm test:release` on real GPU hardware.
+
 ## Package Shape
 
 Create a new visualization subtree under `packages/m-charts/src`:

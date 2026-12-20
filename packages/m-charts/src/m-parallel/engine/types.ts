@@ -1,3 +1,5 @@
+import type { ParallelClientViewBinding } from '../core/clientView.js';
+import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import type { Disposable, Unsubscribe } from '../../plot-engine/core/index.js';
 import type {
   ParallelBrushIntervals,
@@ -109,6 +111,10 @@ export type ParallelFastHoverRendererFactory = (
 ) => ParallelFastHoverRendererLike;
 
 export interface ParallelFastPlotOptions {
+  /** Creation-only preference. Unsupported inputs retain exact TypeScript computation. */
+  aggregationBackend?: AggregationBackend;
+  /** Creation-only pipeline over resident source rows. */
+  clientView?: ParallelClientViewBinding;
   axisViewports?: ParallelAxisViewports;
   baseCanvasClassName?: string;
   baseCanvasLabel?: string;
@@ -143,6 +149,8 @@ export type ParallelFastBinding =
     };
 
 export interface ParallelFastPlotInstance extends Disposable {
+  /** Computation used by the built-in WebGL2 renderer. */
+  getAggregationDiagnostics?(): { backend: 'rust-wasm' | 'typescript' };
   readonly commands: ParallelFastPlotCommands;
   readonly hostElement: HTMLElement;
   dispose(): void;
@@ -150,7 +158,7 @@ export interface ParallelFastPlotInstance extends Disposable {
     event: K,
     handler: (payload: ParallelFastEngineEvents[K]) => void,
   ): Unsubscribe;
-  update(options: Partial<ParallelFastPlotOptions>): void;
+  update(options: Partial<Omit<ParallelFastPlotOptions, 'aggregationBackend' | 'clientView'>>): void;
   use(binding: ParallelFastBinding): Disposable;
 }
 

@@ -6,7 +6,6 @@ add:
 
 ```text
 packages/m-charts/src/client-data-view -> src/vendor/m-charts/client-data-view
-packages/m-charts/src/client-data-view -> src/vendor/m-charts/client-data-view
 packages/m-charts/src/plot-engine-webgpu -> src/vendor/m-charts/plot-engine-webgpu
 packages/m-charts/src/m-histogram-webgpu/core -> src/vendor/m-charts/m-histogram-webgpu/core
 packages/m-charts/src/m-histogram-webgpu/engine -> src/vendor/m-charts/m-histogram-webgpu/engine
@@ -16,9 +15,10 @@ packages/m-charts/src/m-histogram-webgpu/adapters -> src/vendor/m-charts/m-histo
 The shared `client-data-view` folder is required by current chart core exports.
 Enabling the pipeline remains optional; see the
 [resident client-view example](client-data-view-source-copy.md) before adding
-`clientView`. Its binding cannot be forwarded to the WebGL2 fallback below.
+`clientView`. Both renderers accept the same resident binding. For built-in
+startup fallback, see [automatic renderer selection](../source-copy-integration.md#automatic-renderer-selection).
 
-The shared `plot-engine-webgpu` copy includes the embedded aggregation WASM
+The shared `plot-engine` copy includes the embedded aggregation WASM
 binary. Add `@webgpu/types` to the host TypeScript configuration when its DOM
 declarations do not include WebGPU.
 
@@ -137,7 +137,7 @@ feature exposure alone cannot guarantee device creation, shader setup, or the
 first submitted frame. Dispose a failed WebGPU instance before creating WebGL2
 in the same host.
 
-WebGPU adds the creation-only `aggregationBackend` and `requestTimestampQuery`
+WebGPU accepts the creation-only `aggregationBackend` and `requestTimestampQuery`
 options. `aggregationBackend` accepts `auto`, `rust-wasm`, or `typescript`;
 `auto` and `rust-wasm` prefer Rust/WebAssembly with exact TypeScript fallback,
 while `typescript` bypasses WebAssembly. Recreate the WebGPU plot to change

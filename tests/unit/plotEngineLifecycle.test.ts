@@ -5,6 +5,12 @@ import {
   createResizeLifecycle,
   createWebGlContextLifecycle,
 } from '../../packages/m-charts/src/plot-engine/core/index.ts';
+import { webglMaskDimensions } from '../../packages/m-charts/src/plot-engine/core/webglMask.ts';
+
+assert.deepEqual(webglMaskDimensions(0, 2048), { width: 2048, height: 1 });
+assert.deepEqual(webglMaskDimensions(25_000_000, 8192), { width: 4096, height: 6104 });
+assert.deepEqual(webglMaskDimensions(8192 ** 2, 8192), { width: 8192, height: 8192 });
+assert.throws(() => webglMaskDimensions(25_000_000, 4096), RangeError);
 
 type Listener = (event: Event) => void;
 

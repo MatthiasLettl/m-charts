@@ -1,0 +1,70 @@
+import { validateBinding } from '../../client-data-view/core/validateBinding.js';
+import { evaluateHistogramClientView } from '../core/clientView.js';
+import type { HistogramPlotInstance, HistogramPlotOptions } from './types.js';
+
+export function prepareHistogramBinding(options: HistogramPlotOptions) {
+  const { columns, clientView } = options;
+  if (!clientView) return;
+  if (!columns || options.spec.mode !== 'histogram') {
+    throw new TypeError('Histogram clientView requires raw columns in histogram mode; pre-aggregated bars have no row pipeline.');
+  }
+
+  let sourceSpec = options.spec;
+  let theme = options.theme;
+  const evaluate = () => evaluateHistogramClientView(
+    clientView, columns, theme?.defaultBarColor?.map((v) => Math.round(v * 255)),
+  );
+  let evaluation = evaluate();
+  const projectSpec = () => ({
+    ...sourceSpec,
+    parameters: sourceSpec.parameters.map((parameter) => {
+      const projected = evaluation.columns.parameters?.find((p) => p.key === parameter.key);
+      const original = columns.parameters?.find((p) => p.key === parameter.key);
+      return projected && projected !== original ? { ...projected, label: parameter.label } : parameter;
+    }),
+  });
+  let spec = projectSpec();
+  const fields = Object.keys(columns.valuesByParameter).map((key) => clientView.fieldByParameter?.[key] ?? key);
+  return {
+    initial: { columns: evaluation.columns, spec, aggregation: undefined },
+    diagnostics: () => ({
+      ...evaluation.metrics, revision: evaluation.revision, sourceStyleMode: evaluation.sourceStyleMode,
+    }),
+    attach(plot: HistogramPlotInstance) {
+      plot.use(() => validateBinding(clientView.view, columns.ids.length, fields));
+      const update = plot.update.bind(plot);
+      plot.update = ({ columns: nextColumns, spec: nextSpec, aggregation, ...mutable }) => {
+        if (nextColumns !== undefined && nextColumns !== columns) {
+          throw new TypeError('Histogram source columns are immutable while clientView is attached; recreate the view and plot for a new dataset.');
+        }
+        if (aggregation !== undefined) throw new TypeError('An aggregation override is unavailable while clientView is attached.');
+        if (nextSpec !== undefined) {
+          if (nextSpec.mode !== 'histogram' || nextSpec.parameters.some((p) => !Object.hasOwn(columns.valuesByParameter, p.key))) {
+            throw new TypeError('Client histogram specs require resident raw parameters.');
+          }
+          sourceSpec = nextSpec;
+          spec = projectSpec();
+        }
+        if (mutable.theme !== undefined && mutable.theme !== theme) {
+          theme = mutable.theme;
+          evaluation = evaluate();
+          update({ ...mutable, columns: evaluation.columns, spec });
+        } else {
+          update(nextSpec === undefined ? mutable : { ...mutable, spec });
+        }
+      };
+      plot.use(() => clientView.view.on('change', () => {
+        const previous = evaluation;
+        evaluation = evaluate();
+        if (previous.fields !== evaluation.fields) spec = projectSpec();
+        const dataChanged = previous.columns.valuesByParameter !== evaluation.columns.valuesByParameter ||
+          previous.activeMask !== evaluation.activeMask;
+        update({
+          columns: evaluation.columns, spec,
+          ...(dataChanged ? { selectedSourceIndices: [], hoverSourceIndex: null } : {}),
+        });
+        plot.commands.render();
+      }));
+    },
+  };
+}

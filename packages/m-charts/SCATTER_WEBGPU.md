@@ -1,10 +1,13 @@
 # Scatter WebGPU
 
+For automatic WebGPU startup with a WebGL2 fallback, see
+[Choosing a renderer](PLOTS.md). The fixed entry below always selects WebGPU.
+
 `m-scatter-webgpu` is an alternative renderer over the same public scatter
 contract, designed for larger resident datasets and bounded GPU work rather
 than a different interaction model. It preserves the `m-scatter` columns,
 viewport, styling, commands, events, bindings, overlays, and interaction
-semantics while leaving the WebGL2 renderer and its routes unchanged.
+semantics across both demo routes.
 
 Settled point views render every visible point through one million points per
 subplot. Denser views render a deterministic sample capped at one million
@@ -136,7 +139,7 @@ and its [copy-ready example](../../docs/examples/scatter-webgpu-migration.md).
 The WebGL2 creation-only fields `forceWebglUnavailable`,
 `preserveDrawingBuffer`, and `rendererFactory` are accepted and ignored by the
 WebGPU factory so a shared option object does not require conditional cleanup.
-WebGPU adds five creation-only fields: `aggregationBackend`, `clientView`,
+The creation-only fields include `aggregationBackend`, `clientView`,
 `indexedStyle`, `packedStyles`, and `requestTimestampQuery`. Recreate the plot
 to change the attached view controller; mutate its typed state to update the
 resident projection. The attached view and source `columns` form one immutable
@@ -172,9 +175,8 @@ Add `@webgpu/types` to TypeScript builds whose DOM declarations do not yet
 include WebGPU globals. This affects type checking only and does not enable
 WebGPU at runtime.
 
-`aggregationBackend` is a WebGPU-only creation option passed to
-`createFastScatterPlot(...)` or `createScatterPlot(...)`; it is not an option on
-the WebGL2 `m-scatter` factory and it does not affect point mode. It accepts
+`aggregationBackend` is a creation option on both fixed factories.
+It applies to bubble and heat-map modes. WebGPU accepts
 `auto` (the default), `rust-wasm`, or `typescript`. Both `auto` and `rust-wasm`
 prefer the resident Rust/WebAssembly builder for supported sorted-X bubble and
 heat-map inputs. `rust-wasm` is a preference rather than a strict requirement:
@@ -569,7 +571,7 @@ indexes; scatter/parallel masks retain GPU source coordinates.
 
 ## Shared demo pipeline panel
 
-The resident WebGPU demos use the same panel header, summary, rule lists,
+The resident WebGL2 and WebGPU demos use the same panel header, summary, rule lists,
 diagnostics, and state download/import controls. Reset all clears rules and
 selection, restores dataset styles, and resets the viewport. Keep-inside/outside
 buttons and Alt+I / Alt+O capture source identities and clear the selection.

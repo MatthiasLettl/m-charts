@@ -1,3 +1,4 @@
+import { createParallelStreamingPlot } from 'm-charts/plots';
 import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
@@ -27,14 +28,14 @@ import {
   type ParallelBuffers,
 } from '../data/parallelBuffers.ts';
 import {
-  FAST_ROUTE_TABLES_PARAM,
   MIXED_TABLE_FIXTURE_URL,
-  formatFastRouteTableMode,
   parseFastRouteTableMode,
   type FastRouteTableMode,
 } from '../data/fastRouteDataMode.ts';
 import {
   loadFastPlotMixedTableFixture,
+  FAST_PLOT_E2E_SCHEMA_DATA_URL_PARAM,
+  FAST_PLOT_E2E_SCHEMA_URL_PARAM,
   loadScatterFastBenchmarkSource,
   resolveFastPlotFixtureUrl,
 } from '../data/fastPlotTableSources.ts';
@@ -80,7 +81,6 @@ import {
   formatLineOpacityScaleParam,
   formatParallelFastAxisValue,
   formatParallelFastRecordAxisValue,
-  createParallelHoverIndex,
   readParallelNormalizedValue,
   getNextLineOpacityScale,
   getPreviousLineOpacityScale,
@@ -92,7 +92,6 @@ import type {
   ParallelFastAxisKind,
   ParallelFastAxisMetadata,
   ParallelFastAxisTick,
-  ParallelHoverIndex,
 } from 'm-charts/m-parallel';
 import {
   isPlotInteractionGateActive,
@@ -109,13 +108,13 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { describePendingDataset, describeRouteVariant } from '../state/demoRouteMeta.ts';
+import { DatasetControls } from '../components/DatasetControls.tsx';
+import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
 import { adaptMixedTablesForParallelFast } from 'm-charts/m-parallel';
 import { adaptScatterBenchmarkForParallelFast } from 'm-charts/m-parallel';
 import type { LoadedScatterFastBenchmarkSource } from '../data/fastPlotTableSources.ts';
 import {
   createParallelWebgpuPlot,
-  createParallelWebgpuStreamingPlot,
   type ParallelAxisViewports,
   type ParallelWebgpuPlotInstance,
   type ParallelWebgpuStreamProgress,
@@ -343,7 +342,7 @@ const PARALLEL_TRY_THIS_ITEMS = [
   },
   {
     label: 'Inspect',
-    detail: 'Hold Shift to inspect paths under the pointer. WebGPU highlights all records within 3 px; axis values appear for a single match.',
+    detail: 'Hold Shift to highlight all paths within 3 px of the pointer. A single match shows its axis values.',
   },
   {
     label: 'Opacity',
@@ -393,7 +392,6 @@ export function MParallelPlotRoute({
   const [tableMetadata, setTableMetadata] = useState<ParallelFastTableMetadata>(() =>
     createEmptyParallelFastTableMetadata(),
   );
-  const [hoverIndex, setHoverIndex] = useState<ParallelHoverIndex | null>(null);
   const [streamProgress, setStreamProgress] =
     useState<ParallelWebgpuStreamProgress | null>(null);
   const [streamedBuffers, setStreamedBuffers] = useState<ParallelBuffers | null>(null);
@@ -474,13 +472,12 @@ export function MParallelPlotRoute({
   const plotInteractionActive = isPlotInteractionGateActive(plotInteractionGate);
   const plotInteractionActiveRef = useRef(plotInteractionActive);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
+  const pagedDataset = usesPagedDataset(rendererBackend, searchParams);
   const webgpuPointCount = useMemo(
     () => parseParallelWebgpuPointCount(searchParams),
     [searchParams],
   );
-  const webgpuStreamingKind = rendererBackend === 'webgpu'
-    ? parseParallelWebgpuStreamKind(searchParams)
-    : null;
+  const webgpuStreamingKind = parseStreamKind(searchParams);
   const webgpuStreaming = webgpuStreamingKind !== null;
   const [streamingViewport, setStreamingViewport] = useState<ReturnType<typeof getStreamingViewport>>(null);
   const webgpuStreamingSource =
@@ -490,10 +487,10 @@ export function MParallelPlotRoute({
   const clientDatasetVersion = datasetState.status === 'loaded' && datasetState.datasetKind === 'webgpu-buffers'
     ? (datasetState.dataset as LoadedParallelWebgpuDataset).datasetVersion : undefined;
   const clientViewBinding = useMemo<ParallelClientViewBinding | undefined>(() =>
-    rendererBackend !== 'webgpu' || webgpuStreaming || readyBuffers === null ? undefined : {
+    webgpuStreaming || readyBuffers === null ? undefined : {
       view: createParallelClientDataView({ buffers: readyBuffers, datasetKey: 'parallel-webgpu-demo',
         datasetVersion: clientDatasetVersion, fingerprint: clientDatasetVersion === undefined, asyncEvaluator: createDemoAsyncEvaluator(), fields: demoClientFields(readyBuffers.recordCount) }),
-    }, [readyBuffers, rendererBackend, webgpuStreaming, clientDatasetVersion]);
+    }, [readyBuffers, webgpuStreaming, clientDatasetVersion]);
   useDisposeClientView(clientViewBinding?.view);
   const clientViewState = useClientViewState(clientViewBinding?.view);
   const clientDisplayBuffers = useMemo(() => clientViewBinding === undefined || readyBuffers === null
@@ -516,38 +513,22 @@ export function MParallelPlotRoute({
     () => resolveFastPlotFixtureUrl(searchParams, MIXED_TABLE_FIXTURE_URL),
     [searchParams],
   );
-  const nonWebgpuDatasetSearch = rendererBackend === 'webgpu'
-    ? ''
-    : searchParams.toString();
+  // Zoom, brushing and theme URL changes must not reload the dataset.
+  const sourceParams = new URLSearchParams();
+  if (!pagedDataset) {
+    for (const key of [FAST_PLOT_E2E_SCHEMA_DATA_URL_PARAM, FAST_PLOT_E2E_SCHEMA_URL_PARAM]) {
+      const value = searchParams.get(key);
+      if (value !== null) sourceParams.set(key, value);
+    }
+  }
+  const nonWebgpuDatasetSearch = sourceParams.toString();
 
   const selectWebgpuPointCount = useCallback((pointCount: number) => {
-    if (pointCount === webgpuPointCount) return;
+    if (pagedDataset && pointCount === webgpuPointCount) return;
     const next = new URL(window.location.href);
     next.searchParams.set('points', String(pointCount));
     window.location.assign(next.href);
-  }, [webgpuPointCount]);
-
-  const selectWebgpuStreaming = useCallback(() => {
-    const next = new URL(window.location.href);
-    next.searchParams.set('webgpuData', 'stream-local');
-    window.location.assign(next.href);
-  }, []);
-
-  const selectWebgpuStreamKind = useCallback((kind: 'function' | 'local') => {
-    const next = new URL(window.location.href);
-    next.searchParams.set('webgpuData', `stream-${kind}`);
-    window.location.assign(next.href);
-  }, []);
-
-  const selectWebgpuTableMode = useCallback((mode: FastRouteTableMode) => {
-    if (mode === tableMode && !webgpuStreaming) return;
-    const next = new URL(window.location.href);
-    next.searchParams.delete('webgpuData');
-    const value = formatFastRouteTableMode(mode);
-    if (value === null) next.searchParams.delete(FAST_ROUTE_TABLES_PARAM);
-    else next.searchParams.set(FAST_ROUTE_TABLES_PARAM, value);
-    window.location.assign(next.href);
-  }, [tableMode, webgpuStreaming]);
+  }, [pagedDataset, webgpuPointCount]);
 
   const generateWebgpuDataset = useCallback(async (options: { automatic?: boolean } = {}) => {
     datasetGenerationAbortRef.current?.abort();
@@ -591,7 +572,7 @@ export function MParallelPlotRoute({
           : {
               message: error instanceof Error
                 ? error.message
-                : 'Unknown WebGPU dataset generation error.',
+                : 'Unknown dataset generation error.',
             }),
         pointCount: webgpuPointCount,
         status: 'missing',
@@ -609,7 +590,7 @@ export function MParallelPlotRoute({
   );
   const autoGeneratePending = useWebgpuAutoGenerate({
     datasetStatus: datasetState.status,
-    enabled: rendererBackend === 'webgpu',
+    enabled: pagedDataset,
     generate: generateWebgpuDatasetAutomatically,
     pointCount: webgpuPointCount,
     searchParams,
@@ -717,7 +698,7 @@ export function MParallelPlotRoute({
         setStreamProgress(null);
         setStreamedBuffers(null);
         const loaded =
-          rendererBackend === 'webgpu'
+          pagedDataset
             ? await (webgpuStreaming
               ? prepareParallelWebgpuDemoStream({
                   kind: webgpuStreamingKind ?? 'local',
@@ -789,8 +770,7 @@ export function MParallelPlotRoute({
         }
 
         if (
-          error instanceof LocalParallelWebgpuDatasetUnavailableError &&
-          rendererBackend === 'webgpu'
+          error instanceof LocalParallelWebgpuDatasetUnavailableError && pagedDataset
         ) {
           setDatasetState({
             pointCount: webgpuPointCount,
@@ -820,7 +800,7 @@ export function MParallelPlotRoute({
     datasetRefreshVersion,
     mixedTableFixtureUrl,
     nonWebgpuDatasetSearch,
-    rendererBackend,
+    pagedDataset,
     tableMode,
     webgpuManifestUrl,
     webgpuPointCount,
@@ -864,7 +844,8 @@ export function MParallelPlotRoute({
             : createParallelFastRouteBuffers(
                 datasetState,
                 {
-                  includeWebglSegmentBuffers: true,
+                  includeWebglSegmentBuffers: false,
+                  includeLineSeriesBuffers: false,
                 },
                 tableMode,
               );
@@ -876,19 +857,16 @@ export function MParallelPlotRoute({
         }
 
         setBufferState({ buffers, status: 'ready' });
-        setHoverIndex(null);
         setTableMetadata(routeBuffers.tableMetadata);
         setDiagnostics((currentDiagnostics) => ({
           ...currentDiagnostics,
           bufferBuildMs,
           tableMode,
           gapCount: buffers.lineSeriesBuffers.gapCount,
-          hoverIndexState:
-            rendererBackend === 'webgpu' ? 'ready' : 'building',
-          hoverIndexBuildMs: rendererBackend === 'webgpu' ? 0 : null,
+          hoverIndexState: 'ready',
+          hoverIndexBuildMs: 0,
           hoverIndexBytes: 0,
-          hoverLookupSource:
-            rendererBackend === 'webgpu' ? 'index' : 'none',
+          hoverLookupSource: 'index',
           preselectedCount: buffers.preselectedCount,
           recordCount: buffers.recordCount,
           sampleCount: buffers.lineSeriesBuffers.sampleCount,
@@ -920,53 +898,7 @@ export function MParallelPlotRoute({
     return () => {
       isActive = false;
     };
-  }, [datasetState, rendererBackend, tableMode]);
-
-  useEffect(() => {
-    if (!baseReadyBuffers) {
-      return;
-    }
-    if (rendererBackend === 'webgpu') {
-      return;
-    }
-
-    let isActive = true;
-    const timeout = window.setTimeout(() => {
-      try {
-        setDiagnostics((currentDiagnostics) => ({
-          ...currentDiagnostics,
-          hoverIndexState: 'building',
-          hoverIndexBuildMs: null,
-          hoverIndexBytes: 0,
-        }));
-        const nextIndex = createParallelHoverIndex(baseReadyBuffers);
-        if (!isActive) {
-          return;
-        }
-        setHoverIndex(nextIndex);
-        setDiagnostics((currentDiagnostics) => ({
-          ...currentDiagnostics,
-          hoverIndexBuildMs: nextIndex.metrics.buildMs,
-          hoverIndexBytes: nextIndex.metrics.byteLength,
-          hoverIndexState: 'ready',
-        }));
-      } catch {
-        if (!isActive) {
-          return;
-        }
-        setHoverIndex(null);
-        setDiagnostics((currentDiagnostics) => ({
-          ...currentDiagnostics,
-          hoverIndexState: 'error',
-        }));
-      }
-    }, 0);
-
-    return () => {
-      isActive = false;
-      window.clearTimeout(timeout);
-    };
-  }, [baseReadyBuffers, rendererBackend]);
+  }, [datasetState, tableMode]);
 
   const handleRendererMetricsChange = (event: ParallelFastRendererMetricsEvent) => {
     const clientDiagnostics = chartHandleRef.current?.getWebgpuDiagnostics()?.clientView;
@@ -1370,7 +1302,7 @@ export function MParallelPlotRoute({
     >
       <DemoTopBar
         overviewTo={createThemeAwareTo('/', location.search, themeMode)}
-        renderer={rendererBackend === 'webgpu' ? 'webgpu' : 'webgl2'}
+        renderer={rendererBackend}
         title="m-parallel"
         variant={describeRouteVariant({
           streamKind: webgpuStreamingKind,
@@ -1383,6 +1315,7 @@ export function MParallelPlotRoute({
             {datasetState.status === 'missing' ||
             datasetState.status === 'generating' ? (
               <ParallelWebgpuDatasetSetup
+                rendererBackend={rendererBackend}
                 automaticPending={autoGeneratePending}
                 datasetState={datasetState}
                 onCancel={() => datasetGenerationAbortRef.current?.abort()}
@@ -1462,7 +1395,6 @@ export function MParallelPlotRoute({
                       }
                       brushIntervals={selectionState.brushIntervals}
                       buffers={readyBuffers}
-                      hoverIndex={hoverIndex}
                       inspection={inspectionState}
                       lineOpacityScale={lineOpacityScale}
                       onSelectionChange={(event, source) => {
@@ -1517,131 +1449,63 @@ export function MParallelPlotRoute({
           >
             <section className="control-section">
               <h2>Dataset</h2>
-              {rendererBackend === 'webgpu' ? (
-                <div className="scatter-webgpu-dataset-controls">
-                  {webgpuStreamingKind !== 'function' ? (
-                  <div
-                    aria-label="WebGPU parallel dataset size"
-                    className="segmented-control dataset-size-control"
-                    data-testid="parallel-webgpu-point-count"
-                  >
-                    {PARALLEL_WEBGPU_POINT_COUNTS.map((count) => (
-                      <button
-                        className={webgpuPointCount === count ? 'is-active' : undefined}
-                        disabled={datasetState.status === 'generating'}
-                        key={count}
-                        onClick={() => selectWebgpuPointCount(count)}
-                        type="button"
-                      >
-                        {formatCompactParallelPointCount(count)}
-                      </button>
-                    ))}
-                  </div>
-                  ) : (
-                    <p className="compact-note">
-                      The server-function sample is hard-capped at 5,000 records.
-                    </p>
-                  )}
-                  <div
-                    aria-label="WebGPU parallel dataset mode"
-                    className="segmented-control scatter-webgpu-table-mode-control"
-                    data-testid="parallel-webgpu-table-mode"
-                  >
-                    {(['single', 'multi', 'stream'] as const).map((mode) => (
-                      <button
-                        aria-pressed={mode === 'stream' ? webgpuStreaming : !webgpuStreaming && tableMode === mode}
-                        className={
-                          (mode === 'stream' ? webgpuStreaming : !webgpuStreaming && tableMode === mode)
-                            ? 'is-active'
-                            : undefined
-                        }
-                        disabled={datasetState.status === 'generating'}
-                        key={mode}
-                        onClick={() => mode === 'stream'
-                          ? selectWebgpuStreaming()
-                          : selectWebgpuTableMode(mode)}
-                        type="button"
-                      >
-                        {mode === 'single'
-                          ? 'Single table'
-                          : mode === 'multi' ? 'Multiple tables' : 'Streaming'}
-                      </button>
-                    ))}
-                  </div>
-                  {webgpuStreaming ? (
-                    <div
-                      aria-label="WebGPU parallel streaming source"
-                      className="segmented-control scatter-webgpu-stream-source-control"
-                      data-testid="parallel-webgpu-stream-source"
-                    >
-                      {(['local', 'function'] as const).map((kind) => (
-                        <button
-                          aria-pressed={webgpuStreamingKind === kind}
-                          className={webgpuStreamingKind === kind ? 'is-active' : undefined}
-                          key={kind}
-                          onClick={() => selectWebgpuStreamKind(kind)}
-                          type="button"
-                        >
-                          {kind === 'local' ? 'Browser local' : 'Server function'}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  {webgpuStreaming ? (
+              <div className="scatter-webgpu-dataset-controls">
+                <DatasetControls
+                  chart="parallel"
+                  disabled={datasetState.status === 'generating'}
+                  onPointCount={selectWebgpuPointCount}
+                  pointCount={datasetOverrideUrl === null || pagedDataset ? webgpuPointCount : null}
+                  renderer={rendererBackend}
+                  streamKind={webgpuStreamingKind}
+                  tableMode={tableMode}
+                />
+                <details
+                  className="control-disclosure scatter-webgpu-dataset-details"
+                  data-testid="parallel-webgpu-dataset-details"
+                >
+                  <summary>Dataset details</summary>
+                  <div className="control-disclosure-body">
                     <p className="compact-note">
                       {webgpuStreamingKind === 'function'
-                        ? 'Streams one capped, genuinely chunked JSON response from the Vercel Function.'
-                        : <>Streams the selected {tableMode === 'multi' ? 'multiple-table' : 'single-table'} dataset from browser-local pages (IndexedDB when stored).</>}
+                        ? 'The browser decodes the JSON response in batches and draws each batch as it arrives.'
+                        : webgpuStreaming
+                        ? 'You can zoom, brush and inspect the rows already loaded while the remaining batches arrive.'
+                        : 'Includes the original record colors from the shared dataset.'}
                     </p>
-                  ) : null}
-                  <details
-                    className="control-disclosure scatter-webgpu-dataset-details"
-                    data-testid="parallel-webgpu-dataset-details"
+                    <p className="compact-note">
+                      The renderer draws every record. Exact hover and axis
+                      brush selection also resolve against the complete source data.
+                      Multiple tables adds a second table of 1,000 records.
+                    </p>
+                  </div>
+                </details>
+                {streamProgress !== null ? (
+                  <dl
+                    className="metrics-grid"
+                    data-loaded-count={streamProgress.loadedCount}
+                    data-testid="parallel-webgpu-stream-progress"
                   >
-                    <summary>Dataset details</summary>
-                    <div className="control-disclosure-body">
-                      <p className="compact-note">
-                        {webgpuStreamingKind === 'function'
-                          ? 'The browser passes response.body to the incremental JSON-record decoder, maps each batch to parallel-coordinate columns and packed GPU pages, and never materializes the complete HTTP payload first.'
-                          : webgpuStreaming
-                          ? 'Streaming uses the same renderer, axes, density aggregation, and interactions. Batches come from the shared browser-local dataset; the seeded worker is used only when no stored copy exists.'
-                          : 'Uses the same locally generated, paged dataset as m-scatter and m-histogram WebGPU, including each record\'s color.'}
-                      </p>
-                      <p className="compact-note">
-                        Density rendering evaluates every record. Exact hover and axis
-                        brush selection also resolve against the complete source data.
-                        Multiple tables adds the fixed 1,000-record secondary table.
-                      </p>
+                    <div>
+                      <dt>Streamed</dt>
+                      <dd>{streamProgress.loadedCount.toLocaleString()}</dd>
                     </div>
-                  </details>
-                  {streamProgress !== null ? (
-                    <dl
-                      className="metrics-grid"
-                      data-loaded-count={streamProgress.loadedCount}
-                      data-testid="parallel-webgpu-stream-progress"
-                    >
-                      <div>
-                        <dt>Streamed</dt>
-                        <dd>{streamProgress.loadedCount.toLocaleString()}</dd>
-                      </div>
-                      <div>
-                        <dt>Capacity</dt>
-                        <dd>{streamProgress.capacity.toLocaleString()}</dd>
-                      </div>
-                    </dl>
-                  ) : null}
-                  {datasetState.status === 'loaded' && webgpuManifestUrl === undefined && !webgpuStreaming ? (
-                    <button
-                      className="secondary-link"
-                      data-testid="parallel-webgpu-delete-dataset"
-                      onClick={() => void deleteWebgpuDataset()}
-                      type="button"
-                    >
-                      Delete local dataset
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
+                    <div>
+                      <dt>Capacity</dt>
+                      <dd>{streamProgress.capacity.toLocaleString()}</dd>
+                    </div>
+                  </dl>
+                ) : null}
+                {pagedDataset && datasetState.status === 'loaded' && webgpuManifestUrl === undefined && !webgpuStreaming ? (
+                  <button
+                    className="secondary-link"
+                    data-testid="parallel-webgpu-delete-dataset"
+                    onClick={() => void deleteWebgpuDataset()}
+                    type="button"
+                  >
+                    Delete local dataset
+                  </button>
+                ) : null}
+              </div>
               <dl className="metrics-grid">
                 <MetricTerm
                   label="Records"
@@ -1996,10 +1860,10 @@ export function MParallelPlotRoute({
                       label="Hover visual"
                       value={formatNullableDuration(diagnostics.hoverVisualUpdateMs)}
                     />
-                    <MetricTerm label="Hover index" value={diagnostics.hoverIndexState} />
+                    <MetricTerm label="Hover lookup" value={diagnostics.hoverIndexState} />
                     <MetricTerm
-                      label="Hover index build"
-                      value={formatNullableDuration(diagnostics.hoverIndexBuildMs)}
+                      label="Hover search"
+                      value={rendererBackend === 'webgpu' ? 'GPU' : 'CPU'}
                     />
                     <MetricTerm
                       label="Styled records"
@@ -2016,7 +1880,7 @@ export function MParallelPlotRoute({
                       value={diagnostics.selectedLineSampleCount.toLocaleString('en-US')}
                     />
                     <MetricTerm
-                      label="WebGL segments"
+                      label="Segments"
                       value={diagnostics.webglSegmentCount.toLocaleString('en-US')}
                     />
                     <MetricTerm
@@ -2044,7 +1908,6 @@ function MParallelEngineChart({
   axisOverlay,
   brushIntervals,
   buffers,
-  hoverIndex,
   inspection,
   lineOpacityScale = 1,
   onBrushIntervalsPreview,
@@ -2075,7 +1938,6 @@ function MParallelEngineChart({
   axisOverlay: ReactNode;
   brushIntervals: ParallelBrushIntervals;
   buffers: ParallelBuffers;
-  hoverIndex: ParallelHoverIndex | null;
   inspection: ParallelFastInspectionState | null;
   lineOpacityScale?: number;
   onSelectionChange: (
@@ -2112,7 +1974,6 @@ function MParallelEngineChart({
   const shellRef = useRef<HTMLDivElement | null>(null);
   const pendingBrushCommitSourceRef = useRef<string | null>(null);
   const plotRef = useRef<ParallelPlotInstance | null>(null);
-  const latestHoverIndexRef = useRef<ParallelHoverIndex | null>(hoverIndex);
   const latestEngineOptionsRef = useRef({
     axisViewports,
     brushIntervals,
@@ -2176,10 +2037,6 @@ function MParallelEngineChart({
   const plotDataKey = streamingSource ?? buffers;
 
   useEffect(() => {
-    latestHoverIndexRef.current = hoverIndex;
-  }, [hoverIndex]);
-
-  useEffect(() => {
     latestEngineOptionsRef.current = {
       axisViewports,
       brushIntervals,
@@ -2213,6 +2070,7 @@ function MParallelEngineChart({
     }
     const initialOptions = latestEngineOptionsRef.current;
     let disposed = false;
+    const creation = new AbortController();
     let cleanupAttachedPlot = () => undefined;
     const createAndAttachPlot = async () => {
       const commonOptions = {
@@ -2236,20 +2094,23 @@ function MParallelEngineChart({
         theme: initialOptions.theme,
       };
       let streamingPlot: Awaited<
-        ReturnType<typeof createParallelWebgpuStreamingPlot>
+        ReturnType<typeof createParallelStreamingPlot>
       > | null = null;
       const plot: ParallelPlotInstance =
-        rendererBackend === 'webgpu' && streamingSource !== undefined
-          ? await createParallelWebgpuStreamingPlot(host, {
+        streamingSource !== undefined
+          ? await createParallelStreamingPlot(host, {
+              renderer: rendererBackend, signal: creation.signal,
               ...commonOptions,
               dataSource: streamingSource,
               onStreamProgress: (progress) => {
+                if (disposed) return;
                 callbacksRef.current.onStreamProgress(
                   progress,
                   streamingPlot?.streaming.getBuffers() ?? initialOptions.buffers,
                 );
               },
             }).then((createdPlot) => {
+              if (disposed) return createdPlot;
               streamingPlot = createdPlot;
               callbacksRef.current.onStreamProgress(
                 createdPlot.streaming.getProgress(),
@@ -2264,6 +2125,7 @@ function MParallelEngineChart({
                 buffers: initialOptions.buffers,
               })
             : createParallelPlot(host, {
+                clientView,
                 ...commonOptions,
                 buffers: initialOptions.buffers,
               });
@@ -2271,121 +2133,121 @@ function MParallelEngineChart({
         plot.dispose();
         return;
       }
-    plotRef.current = plot;
+      plotRef.current = plot;
       onStreamingViewportReady(getStreamingViewport(plot));
-    setRenderState({
-      message: plot.commands.getRenderSnapshot().renderStateMessage,
-      status: plot.commands.getRenderSnapshot().renderState,
-    });
-    const handle: ParallelFastRoutePlotHandle = {
-      clearBrushes: (source = 'brush') => {
-        pendingBrushCommitSourceRef.current = source;
-        plot.commands.clearBrushes({ source: 'route' });
-      },
-      clearOverlays: (kind) => {
-        plot.commands.clearOverlays(kind);
-      },
-      commitBrushIntervals: (nextBrushIntervals, source = 'brush') => {
-        pendingBrushCommitSourceRef.current = source;
-        plot.commands.commitBrushIntervals(nextBrushIntervals, {
-          source: 'route',
-        });
-      },
-      getWebgpuDiagnostics: () =>
-        rendererBackend === 'webgpu'
-          ? (plot as ParallelWebgpuPlotInstance).getWebgpuDiagnostics()
-          : null,
-      requestLineOpacityAdjustment: (adjustment) => {
-        plot.commands.requestLineOpacityAdjustment(adjustment, {
-          source: 'route',
-        });
-      },
-      resetAxisViewports: () => {
-        const streaming = getStreamingViewport(plot);
-        if (streaming !== null) streaming.setViewportFollowing(true);
-        else plot.commands.resetAxisViewports({ source: 'route' });
-      },
-      setAxisViewports: (nextAxisViewports) => {
-        plot.commands.setAxisViewports(nextAxisViewports, { source: 'route' });
-      },
-      setInspection: (nextInspection, resolveMs = null) => {
-        plot.commands.setInspection(nextInspection, {
-          lookupSource: nextInspection === null ? 'none' : 'index',
-          resolveMs,
-          source: 'route',
-        });
-      },
-    };
-    onHandleChange(handle);
-    onOverlaysChange(plot.commands.getOverlays());
-    const inputElement =
-      shell.parentElement instanceof HTMLElement ? shell.parentElement : shell;
-    plot.use(
-      createDefaultParallelBindings({
-        brushHitTest: createParallelDomBrushHitTest(),
-        coordinateTarget: host,
-        ignoreKeyboardTarget: shouldIgnoreParallelFastShortcutTarget,
-        inputElement,
-        inspection: {
-          explicitHoverModeActive: isParallelFastExplicitHoverModeActive,
-          getHoverIndex: () => latestHoverIndexRef.current,
-          maxDistancePx: PARALLEL_FAST_INSPECT_MAX_DISTANCE_PX,
-          smallDatasetFallbackRecordLimit: 20_000,
+      setRenderState({
+        message: plot.commands.getRenderSnapshot().renderStateMessage,
+        status: plot.commands.getRenderSnapshot().renderState,
+      });
+      const handle: ParallelFastRoutePlotHandle = {
+        clearBrushes: (source = 'brush') => {
+          pendingBrushCommitSourceRef.current = source;
+          plot.commands.clearBrushes({ source: 'route' });
         },
-        keyboardTarget: window,
-        shortcutGate,
-      }),
-    );
-    const unsubscribeRenderState = plot.on('renderstatechange', (event) => {
-      setRenderState({ message: event.message, status: event.state });
-      if (streamingSource !== undefined && event.state === 'ready') {
-        setReadyStreamingSource(streamingSource);
-      }
-    });
-    const unsubscribeBrushPreview = plot.on('brushpreview', (event) => {
-      if (event.defaultAction !== 'select') {
-        return;
-      }
-      callbacksRef.current.onBrushIntervalsPreview(event.brushIntervals);
-    });
-    const unsubscribeOverlay = plot.on('overlaychange', (event) => {
-      callbacksRef.current.onOverlaysChange(event.overlays);
-    });
-    const unsubscribeSelection = plot.on('selectionchange', (event) => {
-      const source =
-        pendingBrushCommitSourceRef.current ??
-        (event.source === 'keyboard' && event.reason === 'clear'
-          ? 'escape'
-          : event.source === 'pointer' && event.reason === 'remove'
-            ? 'double-click-remove'
-          : 'brush');
-      pendingBrushCommitSourceRef.current = null;
-      callbacksRef.current.onSelectionChange(event, source);
-    });
-    const unsubscribeInspection = plot.on('inspectionchange', (event) => {
-      callbacksRef.current.onInspectionChange(
-        event.inspection,
-        event.resolveMs,
-        event.lookupSource,
+        clearOverlays: (kind) => {
+          plot.commands.clearOverlays(kind);
+        },
+        commitBrushIntervals: (nextBrushIntervals, source = 'brush') => {
+          pendingBrushCommitSourceRef.current = source;
+          plot.commands.commitBrushIntervals(nextBrushIntervals, {
+            source: 'route',
+          });
+        },
+        getWebgpuDiagnostics: () =>
+          rendererBackend === 'webgpu'
+            ? (plot as ParallelWebgpuPlotInstance).getWebgpuDiagnostics()
+            : null,
+        requestLineOpacityAdjustment: (adjustment) => {
+          plot.commands.requestLineOpacityAdjustment(adjustment, {
+            source: 'route',
+          });
+        },
+        resetAxisViewports: () => {
+          const streaming = getStreamingViewport(plot);
+          if (streaming !== null) streaming.setViewportFollowing(true);
+          else plot.commands.resetAxisViewports({ source: 'route' });
+        },
+        setAxisViewports: (nextAxisViewports) => {
+          plot.commands.setAxisViewports(nextAxisViewports, { source: 'route' });
+        },
+        setInspection: (nextInspection, resolveMs = null) => {
+          plot.commands.setInspection(nextInspection, {
+            lookupSource: nextInspection === null ? 'none' : 'index',
+            resolveMs,
+            source: 'route',
+          });
+        },
+      };
+      onHandleChange(handle);
+      onOverlaysChange(plot.commands.getOverlays());
+      const inputElement =
+        shell.parentElement instanceof HTMLElement ? shell.parentElement : shell;
+      plot.use(
+        createDefaultParallelBindings({
+          brushHitTest: createParallelDomBrushHitTest(),
+          coordinateTarget: host,
+          ignoreKeyboardTarget: shouldIgnoreParallelFastShortcutTarget,
+          inputElement,
+          inspection: {
+            explicitHoverModeActive: isParallelFastExplicitHoverModeActive,
+            maxDistancePx: PARALLEL_FAST_INSPECT_MAX_DISTANCE_PX,
+            smallDatasetFallbackRecordLimit: 20_000,
+          },
+          keyboardTarget: window,
+          shortcutGate,
+        }),
       );
-    });
-    const unsubscribeLineOpacity = plot.on('lineopacityadjustrequest', (event) => {
-      callbacksRef.current.onLineOpacityAdjustRequest(event.adjustment);
-    });
-    const unsubscribeAxisViewport = plot.on('axisviewportchange', (event) => {
-      callbacksRef.current.onAxisViewportsChange(event.axisViewports, 'commit');
-    });
-    const unsubscribeAxisViewportPreview = plot.on(
-      'axisviewportpreview',
-      (event) => {
-        callbacksRef.current.onAxisViewportsChange(event.axisViewports, 'preview');
-      },
-    );
+      const unsubscribeRenderState = plot.on('renderstatechange', (event) => {
+        setRenderState({ message: event.message, status: event.state });
+        if (streamingSource !== undefined && event.state === 'ready') {
+          setReadyStreamingSource(streamingSource);
+        }
+      });
+      const unsubscribeBrushPreview = plot.on('brushpreview', (event) => {
+        if (event.defaultAction !== 'select') {
+          return;
+        }
+        callbacksRef.current.onBrushIntervalsPreview(event.brushIntervals);
+      });
+      const unsubscribeOverlay = plot.on('overlaychange', (event) => {
+        callbacksRef.current.onOverlaysChange(event.overlays);
+      });
+      const unsubscribeSelection = plot.on('selectionchange', (event) => {
+        const source =
+          pendingBrushCommitSourceRef.current ??
+          (event.source === 'keyboard' && event.reason === 'clear'
+            ? 'escape'
+            : event.source === 'pointer' && event.reason === 'remove'
+              ? 'double-click-remove'
+            : 'brush');
+        pendingBrushCommitSourceRef.current = null;
+        callbacksRef.current.onSelectionChange(event, source);
+      });
+      const unsubscribeInspection = plot.on('inspectionchange', (event) => {
+        callbacksRef.current.onInspectionChange(
+          event.inspection,
+          event.resolveMs,
+          event.lookupSource,
+        );
+      });
+      const unsubscribeLineOpacity = plot.on('lineopacityadjustrequest', (event) => {
+        callbacksRef.current.onLineOpacityAdjustRequest(event.adjustment);
+      });
+      const unsubscribeAxisViewport = plot.on('axisviewportchange', (event) => {
+        callbacksRef.current.onAxisViewportsChange(event.axisViewports, 'commit');
+      });
+      const unsubscribeAxisViewportPreview = plot.on(
+        'axisviewportpreview',
+        (event) => {
+          callbacksRef.current.onAxisViewportsChange(event.axisViewports, 'preview');
+        },
+      );
 
       const activeStreamingPlot = streamingSource === undefined
         ? null
-        : plot as Awaited<ReturnType<typeof createParallelWebgpuStreamingPlot>>;
+        : plot as Awaited<ReturnType<typeof createParallelStreamingPlot>>;
       if (activeStreamingPlot !== null) {
+        if (plot.commands.getRenderSnapshot().renderState === 'ready') setReadyStreamingSource(streamingSource ?? null);
         void activeStreamingPlot.streaming.done.catch((error: unknown) => {
           if (disposed) return;
           setRenderState({
@@ -2419,6 +2281,7 @@ function MParallelEngineChart({
 
     return () => {
       disposed = true;
+      creation.abort();
       cleanupAttachedPlot();
       onStreamingViewportReady(null);
     };
@@ -3849,6 +3712,7 @@ function clampNumber(value: number, min: number, max: number): number {
 }
 
 function ParallelWebgpuDatasetSetup({
+  rendererBackend,
   automaticPending,
   datasetState,
   onCancel,
@@ -3856,6 +3720,7 @@ function ParallelWebgpuDatasetSetup({
   onSelectPointCount,
   pointCount,
 }: {
+  rendererBackend: 'webgpu' | 'webgl2';
   automaticPending: boolean;
   datasetState: Extract<
     ParallelFastDatasetLoadState,
@@ -3891,7 +3756,7 @@ function ParallelWebgpuDatasetSetup({
         </>
       ) : (
         <>
-          <h2>Generate the WebGPU demo dataset</h2>
+          <h2>Generate the shared demo dataset</h2>
           <p>
             The shared scatter, histogram, and parallel dataset is generated in this
             browser and retained in IndexedDB. Nothing is uploaded. It uses about{' '}
@@ -3903,7 +3768,7 @@ function ParallelWebgpuDatasetSetup({
         <p role="alert">{datasetState.message}</p>
       ) : null}
       <div
-        aria-label="WebGPU parallel dataset size"
+        aria-label={`${rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2'} parallel dataset size`}
         className="segmented-control"
         hidden={automatic}
       >
@@ -3968,19 +3833,13 @@ function formatParallelBytes(bytes: number): string {
 
 function parseParallelWebgpuPointCount(
   searchParams: URLSearchParams,
-): (typeof PARALLEL_WEBGPU_POINT_COUNTS)[number] {
+): number {
   const parsed = Number(searchParams.get('points'));
+  // Like scatter, HTTP manifests can serve a small prefix of a stored sample.
+  if (searchParams.get('webgpuData') === 'http' && Number.isSafeInteger(parsed) &&
+      parsed > 0 && parsed < PARALLEL_WEBGPU_POINT_COUNTS[0]) return parsed;
   return PARALLEL_WEBGPU_POINT_COUNTS.find((count) => count === parsed) ??
     PARALLEL_WEBGPU_POINT_COUNTS[0];
-}
-
-function parseParallelWebgpuStreamKind(
-  searchParams: URLSearchParams,
-): 'function' | 'local' | null {
-  const value = searchParams.get('webgpuData');
-  if (value === 'stream-local') return 'local';
-  if (value === 'stream-function') return 'function';
-  return null;
 }
 
 async function loadParallelFastRouteDataset(
@@ -4068,7 +3927,7 @@ function getParallelFastRouteRecordCount(
 
 function createParallelFastRouteBuffers(
   datasetState: Extract<ParallelFastDatasetLoadState, { status: 'loaded' }>,
-  options: { includeWebglSegmentBuffers: true },
+  options: { includeWebglSegmentBuffers: false; includeLineSeriesBuffers: false },
   tableMode: FastRouteTableMode,
 ): { buffers: ParallelBuffers; tableMetadata: ParallelFastTableMetadata } {
   if (datasetState.datasetKind === 'scatter-fast-benchmark') {

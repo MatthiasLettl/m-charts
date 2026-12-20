@@ -13,7 +13,7 @@ const binaryPath = resolve(
 );
 const outputPath = resolve(
   root,
-  'packages/m-charts/src/plot-engine-webgpu/core/aggregationWasmBinary.ts',
+  'packages/m-charts/src/plot-engine/core/aggregationWasmBinary.ts',
 );
 
 const rustupCargo = resolve(homedir(), '.cargo/bin/cargo');

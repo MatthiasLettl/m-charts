@@ -1,0 +1,197 @@
+import { resolve } from 'node:path';
+import { expect, test, type Page } from '@playwright/test';
+
+const fixture = `/@fs${resolve('tests/browser/rendererContracts.browser.ts')}`;
+const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+const charts = ['scatter', 'histogram', 'parallel'] as const;
+const errors = new WeakMap<Page, string[]>();
+
+test.beforeEach(async ({ page }) => {
+  const messages: string[] = [];
+  errors.set(page, messages);
+  page.on('pageerror', (error) => messages.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() === 'error' || /INVALID_OPERATION|INVALID_VALUE|GPUValidationError/.test(message.text())) messages.push(message.text());
+  });
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+});
+test.afterEach(async ({ page }) => {
+  await expect(page.locator('#host > *')).toHaveCount(0);
+  expect(errors.get(page)).toEqual([]);
+});
+
+for (const chart of charts) {
+  test(`${chart} automatic startup cleans a failed WebGPU mount, explicit choices are strict`, async ({ page }) => {
+    const result = await page.evaluate(async ({ fixture, chart }) => {
+      const { startup } = await import(fixture);
+      let requests = 0;
+      const host = document.querySelector('#host')!;
+      host.className = 'untouched';
+      Object.defineProperty(navigator, 'gpu', { configurable: true, value: {
+        async requestAdapter() { requests++; return null; },
+      } });
+      const gl = await startup(chart, 'webgl2');
+      const skippedGpu = requests === 0;
+      const fallback = await startup(chart);
+      const explicit = await startup(chart, 'webgpu').then(() => '', (error: Error) => error.message);
+      Object.defineProperty(navigator, 'gpu', { value: undefined });
+      const missing = await startup(chart);
+      return { gl, skippedGpu, fallback, explicit, missing, requests, restored: host.className };
+    }, { fixture, chart });
+    const direct = { renderer: 'webgl2', state: 'ready', canvases: chart === 'parallel' ? 2 : 1 };
+    expect(result.gl).toMatchObject(direct);
+    expect(result.skippedGpu).toBe(true);
+    expect(result.requests).toBe(2);
+    expect(result.fallback).toMatchObject({ ...direct, fallbackReason: expect.stringMatching(/adapter/i) });
+    expect(result.explicit).toMatch(/adapter/i);
+    expect(result.missing).toMatchObject({ ...direct, fallbackReason: expect.stringMatching(/unavailable/i) });
+    expect(result.restored).toBe('untouched');
+  });
+
+  test(`${chart} defaults to hardware WebGPU when available`, async ({ page }) => {
+    test.skip(!hardware);
+    const result = await page.evaluate(async ({ fixture, chart }) => (await import(fixture)).startup(chart), { fixture, chart });
+    expect(result).toMatchObject({ renderer: 'webgpu', state: 'ready' });
+  });
+
+  for (const renderer of ['webgl2', 'webgpu', 'auto'] as const) {
+    test(`${chart} ${renderer} consumes one stream exactly once and preserves its first batch`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const result = await page.evaluate(async ({ fixture, chart, renderer }) => {
+        if (renderer === 'auto') Object.defineProperty(navigator, 'gpu', { value: { requestAdapter: async () => null } });
+        return (await import(fixture)).exerciseStream(chart, renderer);
+      }, { fixture, chart, renderer });
+      expect(result).toMatchObject({
+        renderer: renderer === 'auto' ? 'webgl2' : renderer, reads: 2, closed: 1, complete: true,
+        progress: [2, 4, 4], ids: ['zero', 'first', 'second', 'last'],
+      });
+      if (chart === 'parallel') expect(result.selected).toEqual([1, 2]);
+      if (chart === 'scatter' && renderer !== 'webgpu') expect(result.colors).toEqual(Array(4).fill(0xff0000ff));
+    });
+  }
+}
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  for (const preference of ['rust-wasm', 'typescript', 'no-wasm'] as const) {
+    const backend = preference === 'no-wasm' ? 'typescript' : preference;
+    for (const chart of charts) {
+      test(`${chart} ${renderer} ${preference} applies resident filters and interactions`, async ({ page }) => {
+        test.skip(renderer === 'webgpu' && !hardware);
+        const result = await page.evaluate(async ({ fixture, renderer, preference, chart }) => {
+          if (preference === 'no-wasm') Object.defineProperty(globalThis, 'WebAssembly', { value: undefined });
+          const backend = preference === 'no-wasm' ? 'auto' : preference;
+          const api = await import(fixture);
+          return api[{ scatter: 'exerciseScatter', parallel: 'exerciseParallel', histogram: 'exerciseHistogram' }[chart]](renderer, backend);
+        }, { fixture, renderer, preference, chart });
+        if (chart === 'scatter') expect(result).toEqual({
+          backend, changes: [0.75], value: 0.75, changed: true, selection: [1, 2], total: 2,
+        });
+        if (chart === 'histogram') expect(result).toEqual({ backend, initial: 4, filtered: 2, color: 0xff0000ff, restored: 4 });
+        if (chart === 'parallel') expect(result).toEqual({
+          backend, initial: [1, 2], moved: true, stale: null, overlap: [1, 2], selection: [1, 2],
+          remaining: [], empty: null, cleared: true, restored: true, dimmedWithoutRedraw: true,
+        });
+      });
+    }
+  }
+}
+
+test('startup abort and failed fallback release the host', async ({ page }) => {
+  const result = await page.evaluate(async (url) => {
+    const { plots } = await import(url);
+    const controller = new AbortController();
+    Object.defineProperty(navigator, 'gpu', { configurable: true, value: {
+      requestAdapter: () => new Promise(() => controller.abort()),
+    } });
+    const aborted = await plots.scatter({ signal: controller.signal }).catch((error: Error) => error.name);
+    Object.defineProperty(navigator, 'gpu', { value: undefined });
+    const failures = await plots.histogram({ forceWebglUnavailable: true }).catch((error: AggregateError) => error.errors.length);
+    return { aborted, failures };
+  }, fixture);
+  expect(result).toEqual({ aborted: 'AbortError', failures: 2 });
+});
+
+test('legacy scatter retains its complete bubble colors and owned memberships across redraws', async ({ page }) => {
+  const result = await page.evaluate(async (url) => (await import(url)).legacyScatterAggregation(), fixture);
+  expect(result).toEqual({ colors: [0xffffeeee, 0xff123456, 0xffabcdef], members: [0, 1, 2, 3], counts: [1, 2, 1] });
+});
+
+test('failed WebGPU configuration releases the device before fallback', async ({ page }) => {
+  const result = await page.evaluate(async (url) => {
+    const { startup } = await import(url);
+    const events: string[] = [];
+    Object.defineProperty(navigator, 'gpu', { value: {
+      getPreferredCanvasFormat: () => 'bgra8unorm',
+      requestAdapter: async () => ({
+        features: new Set(), limits: { maxBufferSize: 1e9, maxStorageBufferBindingSize: 1e9 },
+        requestDevice: async () => ({ destroy: () => events.push('destroy') }),
+      }),
+    } });
+    const create = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = new Proxy(create, {
+      apply(target, canvas, args) {
+        if (args[0] === 'webgpu') return { configure() { throw new Error('configure failed'); } };
+        if (args[0] === 'webgl2') events.push('mount');
+        return Reflect.apply(target, canvas, args);
+      },
+    });
+    try {
+      return { result: await startup('scatter'), events };
+    } finally {
+      HTMLCanvasElement.prototype.getContext = create;
+    }
+  }, fixture);
+  expect(result.events.slice(0, 2)).toEqual(['destroy', 'mount']);
+  expect(result.result).toMatchObject({ renderer: 'webgl2', fallbackReason: 'configure failed' });
+});
+
+for (const chart of charts) {
+  test(`${chart} closes a stalled iterator once, before and after the first frame`, async ({ page }) => {
+    const results = await page.evaluate(async ({ fixture, chart }) => {
+      const { abortStream } = await import(fixture);
+      return [await abortStream(chart, true), await abortStream(chart, false)];
+    }, { fixture, chart });
+    expect(results).toEqual([1, 2].map((reads) => ({ outcome: 'AbortError', reads, closed: 1 })));
+  });
+}
+
+test('automatic fallback draws paged scatter styles exactly once and matches packed colors', async ({ page }) => {
+  const result = await page.evaluate(async (url) => {
+    Object.defineProperty(navigator, 'gpu', { value: { requestAdapter: async () => null } });
+    return (await import(url)).exerciseStylePages();
+  }, fixture);
+  expect(result).toEqual({ renderer: 'webgl2', same: true, reads: 1 });
+});
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} startup abort closes a stalled scatter style source`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(async ({ fixture, renderer }) =>
+      (await import(fixture)).abortStylePages(renderer), { fixture, renderer });
+    expect(result).toEqual({ result: 'AbortError', closed: 1 });
+  });
+}
+
+test('invalid renderer is rejected before requesting an adapter or mounting a canvas', async ({ page }) => {
+  const result = await page.evaluate(async (url) => {
+    let requests = 0;
+    Object.defineProperty(navigator, 'gpu', { value: { requestAdapter: async () => { requests++; return null; } } });
+    const error = await (await import(url)).startup('scatter', 'canvas').catch((error: Error) => error.name);
+    return { error, requests };
+  }, fixture);
+  expect(result).toEqual({ error: 'TypeError', requests: 0 });
+});
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} appending parallel rows preserves zoom history and programmatic selection`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(async ({ fixture, renderer }) =>
+      (await import(fixture)).growParallelStream(renderer), { fixture, renderer });
+    expect(result).toEqual({ rows: 4, selected: [1], lostSelection: false, current: 0.5, previous: 0.75 });
+  });
+}
+
+test('neutral WebGL2 draws the same missing-value segments it picks with legacy buffers', async ({ page }) => {
+  const result = await page.evaluate(async (url) => (await import(url)).inspectExpandedMissingValues(), fixture);
+  expect(result).toEqual({ expanded: 0, drawn: 2, visible: true, sources: [0] });
+});

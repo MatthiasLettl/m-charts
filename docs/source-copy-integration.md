@@ -7,6 +7,29 @@ documents the current public path.
 
 For copy-ready snippets, see [docs/examples](examples/README.md).
 
+## Automatic renderer selection
+
+To copy the complete React-free entry, keep these folders under one
+`src/vendor/m-charts` root, with their original relative layout.
+
+- `plots`, `client-data-view`, `plot-engine` and `plot-engine-webgpu`
+- `core` and `engine` from each of `m-scatter`, `m-histogram` and `m-parallel`
+- `core`, `engine` and `adapters` from each corresponding `m-*-webgpu` folder
+
+Include `@webgpu/types` if the host DOM types lack WebGPU. The embedded Rust
+module ships inside `plot-engine/core`. No separate WASM fetch is needed.
+
+```ts
+import { createScatterPlot } from './vendor/m-charts/plots/index.js';
+
+const plot = await createScatterPlot(host, { ...options, renderer: 'auto' });
+```
+
+See [Choosing a renderer](../packages/m-charts/PLOTS.md) for a standalone
+example, startup behavior, supported input and stream cancellation. The
+fixed-backend slices below remain available for smaller source copies.
+Copy all shared folders together when upgrading.
+
 ## Copy The Required Source
 
 Always copy the shared plot engine and client-data-view source with any chart:
@@ -29,9 +52,9 @@ as the default required source. Add `adapters`, scatter `workers`, or chart
 | Scatter | `packages/m-charts/src/m-scatter/core`, `packages/m-charts/src/m-scatter/engine` | Add `workers` for worker-backed aggregation/selection, `adapters` for dataset helpers, and `react` only for React helpers. |
 | Scatter WebGPU | The WebGL2 scatter `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-scatter-webgpu/core`, and `packages/m-charts/src/m-scatter-webgpu/engine` | Supports point, bubble, and heat-map modes. Add `m-scatter-webgpu/adapters` for live typed batches or streamed JSON records, and `@webgpu/types` when the TypeScript DOM library does not declare WebGPU. |
 | Histogram | `packages/m-charts/src/m-histogram/core`, `packages/m-charts/src/m-histogram/engine` | Add `adapters` for dataset helpers and `react` only for React helpers. |
-| Histogram WebGPU | The histogram `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-histogram-webgpu/core`, and `packages/m-charts/src/m-histogram-webgpu/engine` | Add `m-histogram-webgpu/adapters` for live typed batches and `@webgpu/types` when the host TypeScript DOM library does not declare WebGPU. The shared WebGPU folder contains the embedded Rust aggregation binary. |
+| Histogram WebGPU | The histogram `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-histogram-webgpu/core`, and `packages/m-charts/src/m-histogram-webgpu/engine` | Add `m-histogram-webgpu/adapters` for live typed batches and `@webgpu/types` when the host TypeScript DOM library does not declare WebGPU. The shared `plot-engine` folder contains the embedded Rust aggregation binary. |
 | Parallel | `packages/m-charts/src/m-parallel/core`, `packages/m-charts/src/m-parallel/engine` | Add `adapters` for dataset helpers and `react` only for React helpers. |
-| Parallel WebGPU | The parallel `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-parallel-webgpu/core`, and `packages/m-charts/src/m-parallel-webgpu/engine` | Add `m-parallel-webgpu/adapters` for live typed batches and `@webgpu/types` when the host TypeScript DOM library does not declare WebGPU. Use `createParallelWebgpuBuffers` only when WebGL2 fallback is not required. |
+| Parallel WebGPU | The parallel `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-parallel-webgpu/core`, and `packages/m-charts/src/m-parallel-webgpu/engine` | Add `m-parallel-webgpu/adapters` for live typed batches and `@webgpu/types` when the host TypeScript DOM library does not declare WebGPU. Both renderers support `createParallelWebgpuBuffers`. |
 
 The `core` and `engine` folders are framework-neutral. The `react` folders are
 optional helpers only. Full chart-folder copies are possible, but non-React
@@ -113,7 +136,7 @@ import {
 } from './vendor/m-charts/m-histogram-webgpu/engine/index.js';
 ```
 
-The WebGPU entry point is a compatibility superset. It adds the creation-only
+The WebGPU entry point is a compatibility superset. It supports the creation-only
 `aggregationBackend` and `requestTimestampQuery` options plus readiness and
 diagnostic APIs. `aggregationBackend` defaults to `auto` (Rust/WASM with an
 exact TypeScript compatibility fallback).
@@ -240,10 +263,10 @@ failed WebGPU instance before creating WebGL2 in the same host.
 
 The WebGL2-only creation fields `forceWebglUnavailable`,
 `preserveDrawingBuffer`, and `rendererFactory` are accepted and ignored by the
-WebGPU factory. WebGPU adds the creation-only `aggregationBackend`,
+WebGPU factory. The creation-only settings include `aggregationBackend`,
 `indexedStyle`, `packedStyles`, and `requestTimestampQuery` fields; recreate the
-plot to change them. `aggregationBackend` is not a WebGL2 option and applies
-only to WebGPU bubble/heat-map aggregation: `auto` and `rust-wasm` prefer
+plot to change them. Both renderers support `aggregationBackend` for
+bubble and heat-map aggregation. `auto` and `rust-wasm` prefer
 Rust/WebAssembly with exact TypeScript fallback, while `typescript` bypasses
 WebAssembly. Continue using `plot.update(...)` for shared mutable state.
 The WebGPU instance also adds `getWebgpuDiagnostics()`. The command surface is
@@ -325,7 +348,7 @@ try {
 
 The WebGL2-only `forceWebglUnavailable`, `preserveDrawingBuffer`, and
 `rendererFactory` fields are accepted and ignored by the WebGPU factory.
-WebGPU adds the creation-only `aggregationBackend` and
+WebGPU accepts the creation-only `aggregationBackend` and
 `requestTimestampQuery`; recreate the plot to change them.
 `aggregationBackend: 'auto' | 'rust-wasm' | 'typescript'` selects the exact raw
 aggregation implementation. `auto` and `rust-wasm` prefer the embedded
@@ -405,7 +428,7 @@ try {
 }
 ```
 
-WebGPU adds the creation-only `aggregationBackend`, `binResolution`,
+WebGPU accepts the creation-only `aggregationBackend`, `binResolution`,
 `directSegmentLimit`, `renderMode`, `representativeRecordLimit`, and
 `requestTimestampQuery` options. The WebGL2-only `forceWebglUnavailable` and
 `rendererFactory` fields are accepted and ignored. A custom
@@ -451,11 +474,9 @@ cancel ingestion. The loaded prefix stays usable after a post-startup failure.
 WebGL2 fallback after a stream failure requires a restartable source or retained
 columns because an arbitrary `AsyncIterable` may already have been consumed.
 
-Applications retaining WebGL2 support should use regular
-`createParallelBuffers`, diagnose WebGPU, attempt asynchronous startup, dispose
-a failed WebGPU instance, and only then create WebGL2 in the same host. Compact
-`createParallelWebgpuBuffers` output intentionally omits expanded WebGL line and
-segment buffers. See
+The compact `createParallelWebgpuBuffers` output also works with WebGL2.
+When choosing a backend manually, dispose a failed WebGPU instance before
+starting WebGL2 in the same host. See
 [the copy-ready parallel migration example](examples/parallel-webgpu-migration.md)
 and [the WebGPU parallel guide](../packages/m-charts/PARALLEL_WEBGPU.md) for
 fallback code, lifecycle, rendering, exact selection, diagnostics, and
@@ -464,14 +485,15 @@ validation details.
 ## Optional Client Data Views
 
 For repeated local exploration of a fully loaded dataset, attach a client view
-at WebGPU plot creation. Filters, calculations, and styles then update the
+at plot creation on either backend. Filters, calculations and styles update the
 resident view without refetching the source. Scatter/parallel keep GPU source
 coordinates; raw histograms reuse CPU/WASM columns and indexes and rebuild the
 resulting bins. The shared evaluator runs in TypeScript with an optional worker.
 Omit `clientView` to keep your existing update/streaming workflow.
 
 Import the chart-specific controller factory from the copied shared chart
-`core/index.js`, and its plot factory from the WebGPU `engine/index.js`:
+`core/index.js` and its plot factory from the chosen `engine/index.js`.
+These examples use the fixed WebGPU entry.
 
 | Chart | Controller factory | Plot factory |
 | --- | --- | --- |
@@ -611,16 +633,15 @@ You can pass chart contracts directly or copy optional adapters:
   `HistogramAggregationSet`, and `HistogramViewport`, or copy
   `m-histogram/adapters`.
 - Histogram WebGPU: pass the same histogram contract and include the shared
-  `plot-engine-webgpu` folder containing the embedded aggregation binary.
+  `plot-engine-webgpu` folder. The embedded binary lives in `plot-engine/core`.
   Typed raw columns with explicit domains can use Rust/WASM; pre-aggregated bar
   input and TypeScript fallback require no different data contract.
 - Parallel: pass `ParallelBuffers`, usually built with
   `createParallelFastBuffersFromDataset(...)` from `m-parallel/adapters` or with
   lower-level buffer helpers from `m-parallel/core`.
-- Parallel WebGPU: pass the same `ParallelBuffers` contract. WebGPU-only hosts
-  can use `createParallelWebgpuBuffers` or its packed-page source to avoid
-  WebGL line/segment expansion; hosts retaining WebGL2 fallback should use
-  regular parallel buffers.
+- Parallel WebGPU accepts the same `ParallelBuffers` contract. Compact
+  `createParallelWebgpuBuffers` inputs avoid line and segment expansion and
+  also work on WebGL2.
 
 Demo route loaders and generated fixtures are examples, not reusable API.
 

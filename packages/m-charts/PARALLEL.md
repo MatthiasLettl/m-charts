@@ -4,6 +4,13 @@ Parallel coordinates is the WebGL2 line-segment engine under
 `packages/m-charts/src/m-parallel`. It supports numeric, categorical, boolean,
 and datetime axes; axis brush intervals; selected and preselected overlays;
 hover inspection; per-record color/opacity; and typed event handoff to the host.
+
+The [renderer-neutral entry](PLOTS.md) accepts compact columns with per-axis
+zoom, pan, undo, reset and overlapping paths within 3 CSS pixels. The fixed
+WebGL2 factory still consults the supplied hover index for expanded buffers
+at full extent. Compact inputs and resident `clientView` plots pick against
+the rendered axes. `aggregationBackend` selects the brush computation.
+
 For the compatible WebGPU/Wasm pairwise-density backend, see
 [PARALLEL_WEBGPU.md](PARALLEL_WEBGPU.md).
 

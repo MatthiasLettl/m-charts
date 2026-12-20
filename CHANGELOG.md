@@ -4,6 +4,24 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Renderer selection and WebGL2 parity
+
+- Add the React-free `m-charts/plots` entry. Its async resident and streaming
+  factories prefer WebGPU and retry startup with WebGL2. Explicit renderer
+  choices are strict. Existing fixed imports and aliases keep their signatures.
+- Support resident client views on WebGL2, compact parallel buffers, axis
+  viewports and overlapping paths. Keep the legacy expanded-buffer hover
+  behavior and the fixed WebGL2 scatter aggregation defaults.
+- Share Rust/WASM computation and TypeScript fallback across renderers.
+  Preserve selection for sparse scatter source IDs and retain parallel
+  zoom history and selection across streaming batches on both renderers.
+  Fix React-free parallel WebGPU source copies.
+- Expose the same pipeline, stream and scatter reference-line controls on
+  both demo variants. Preserve existing links and sample datasets.
+- Check the built public surface, source copies, startup failures and
+  interactions on both backends. Include `pnpm benchmark:renderers` in
+  `pnpm test:release`.
+
 ## Headless GPU tests
 
 - Run macOS GPU tests in full Chromium's headless mode by default.

@@ -28,7 +28,7 @@ back to the identical seeded browser worker when a stored copy is absent.
 
 ## End-to-end path
 
-All three WebGPU routes use the same response and public streaming contracts:
+The WebGPU and WebGL2 routes for all three charts use the same response.
 
 ```text
 Vercel Function ReadableStream
@@ -36,7 +36,7 @@ Vercel Function ReadableStream
   -> createFastScatterJsonRecordBatchSource
   -> createFastScatterWebgpuStreamSourceFromRecordBatches
   -> scatter typed batches
-  -> scatter / histogram / parallel WebGPU streaming constructor
+  -> scatter / histogram / parallel streaming constructor in m-charts/plots
 ```
 
 The client never calls `response.json()`. The shared JSON decoder extracts the

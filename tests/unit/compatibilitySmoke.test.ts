@@ -30,6 +30,10 @@ import {
   type HistogramPlotSpec,
 } from 'm-charts/m-histogram';
 import { createHistogramPlot as createHistogramPlotAlias } from 'm-charts/histogram';
+import { createScatterPlot as createGpuScatter } from 'm-charts/m-scatter-webgpu';
+import { createParallelPlot as createGpuParallel } from 'm-charts/m-parallel-webgpu';
+import { createHistogramPlot as createGpuHistogram } from 'm-charts/m-histogram-webgpu';
+import type { FastScatterPointColumns, FastScatterViewport } from 'm-charts/m-scatter';
 
 type CompatibilitySurface = {
   emitter: TypedEmitter<{ brush: ScatterBrushEvent }>;
@@ -54,6 +58,42 @@ export function compilePackageCompatibilitySmoke(surface: CompatibilitySurface):
   void createHistogramPlot;
   void createDefaultHistogramBindings;
   void applyHistogramColorRules({ ids: [] } as unknown as HistogramColumns, []);
+}
+
+// Compile unchanged consumer calls, including synchronous creation, callbacks,
+// bindings, updates and the WebGPU-specific readiness and diagnostic methods.
+export function compileExistingApplication(
+  host: HTMLElement, columns: FastScatterPointColumns, spec: FastScatterPlotSpec, viewport: FastScatterViewport,
+  buffers: ParallelBuffers, histogramColumns: HistogramColumns, histogramSpec: HistogramPlotSpec,
+) {
+  const scatter = { columns, spec, viewport, axisMode: 'xy' as const, mode: 'select' as const };
+  const histogram = { columns: histogramColumns, spec: histogramSpec };
+  const countRows = (rows: Uint32Array) => rows.length;
+  const points: FastScatterPlotInstance = createScatterPlotAlias(host, {
+    ...scatter, onSelectionChange: ({ sourceIndices }) => countRows(sourceIndices),
+    onViewportChange: (next, reason, phase) => void [next.x, reason, phase],
+  });
+  points.on('brushcommit', (event: ScatterBrushEvent) => void event.phase);
+  points.commands.setViewport(viewport);
+  points.update({ viewport });
+  points.use(createDefaultScatterBindings());
+  const axes: ParallelPlotInstance = createParallelPlotAlias(host, { buffers });
+  axes.on('selectionchange', ({ sourceIndices }) => countRows(sourceIndices));
+  axes.commands.commitBrushIntervals({ x: { min: 0, max: 1 } });
+  axes.use(createDefaultParallelBindings());
+  const bins: HistogramPlotInstance = createHistogramPlot(host, {
+    ...histogram, onSelectionChange: (event) => void event.selectedSourceCount,
+  });
+  bins.update({ selectedSourceIndices: [0] });
+  bins.use(createDefaultHistogramBindings());
+  const gpu = [createGpuScatter(host, scatter), createGpuParallel(host, { buffers }), createGpuHistogram(host, histogram)];
+  for (const plot of gpu) {
+    void plot.interactive;
+    void plot.ready;
+    void plot.getWebgpuDiagnostics();
+    void plot.waitForGpuIdle();
+  }
+  for (const plot of [points, axes, bins, ...gpu]) plot.dispose();
 }
 
 assert.equal(typeof PlotEngine.createEmitter, 'function');

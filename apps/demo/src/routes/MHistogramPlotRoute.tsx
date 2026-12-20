@@ -1,3 +1,4 @@
+import { createHistogramStreamingPlot } from 'm-charts/plots';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
@@ -13,10 +14,8 @@ import {
 } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  FAST_ROUTE_TABLES_PARAM,
   HISTOGRAM_BARS_DATASET_URL,
   MIXED_TABLE_FIXTURE_URL,
-  formatFastRouteTableMode,
   parseFastRouteTableMode,
   type FastRouteTableMode,
 } from '../data/fastRouteDataMode.ts';
@@ -47,9 +46,11 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { describePendingDataset, describeRouteVariant } from '../state/demoRouteMeta.ts';
+import type { AggregationBackend } from 'm-charts/plots';
+import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
+import { DatasetControls } from '../components/DatasetControls.tsx';
+import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
 import {
-  buildHistogramAggregation,
   compareHistogramMeasurementReferences,
   createDefaultHistogramViewport,
   createHistogramAxisTicks,
@@ -92,8 +93,6 @@ import type {
 } from 'm-charts/m-histogram';
 import {
   createHistogramWebgpuPlot,
-  createHistogramWebgpuStreamingPlot,
-  type HistogramWebgpuAggregationBackend,
   type HistogramWebgpuPlotDiagnostics,
   type HistogramWebgpuPlotInstance,
   type HistogramWebgpuStreamProgress,
@@ -102,7 +101,6 @@ import {
 
 const HISTOGRAM_MODE_PARAM = 'histMode';
 const HISTOGRAM_WEBGPU_POINT_COUNT_PARAM = 'points';
-const HISTOGRAM_WEBGPU_AGGREGATION_BACKEND_PARAM = 'aggregationBackend';
 const HISTOGRAM_WEBGPU_POINT_COUNTS = [1_000_000, 10_000_000, 25_000_000] as const;
 const HISTOGRAM_BIN_SIZE_PARAM = 'binSize';
 const HISTOGRAM_BIN_SIZE_PREFIX = 'histBinSize';
@@ -308,17 +306,16 @@ export function MHistogramPlotRoute({
   const { themeMode } = useThemeMode();
   const histMode = useMemo(() => parseHistogramRouteMode(searchParams), [searchParams]);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
+  const pagedDataset = usesPagedDataset(rendererBackend, searchParams);
   const webgpuPointCount = useMemo(
     () => parseHistogramWebgpuPointCount(searchParams),
     [searchParams],
   );
   const webgpuAggregationBackend = useMemo(
-    () => parseHistogramWebgpuAggregationBackend(searchParams),
+    () => parseAggregationBackend(searchParams),
     [searchParams],
   );
-  const webgpuStreamingKind = rendererBackend === 'webgpu'
-    ? parseHistogramWebgpuStreamKind(searchParams)
-    : null;
+  const webgpuStreamingKind = parseStreamKind(searchParams);
   const webgpuStreaming = webgpuStreamingKind !== null;
   const selectionMode = useMemo(
     () => parseHistogramSelectionMode(searchParams),
@@ -395,8 +392,8 @@ export function MHistogramPlotRoute({
   });
   const [rendererState, setRendererState] = useState<RendererState>({ status: 'idle' });
   const [metrics, setMetrics] = useState<HistogramMetricsEvent | null>(null);
-  const [webgpuDiagnostics, setWebgpuDiagnostics] =
-    useState<HistogramWebgpuPlotDiagnostics | null>(null);
+  const [aggregationDiagnostics, setAggregationDiagnostics] =
+    useState<HistogramWebgpuPlotDiagnostics['aggregation'] | null>(null);
   const [streamProgress, setStreamProgress] =
     useState<HistogramWebgpuStreamProgress | null>(null);
   const streamedColumnsRef = useRef<HistogramColumns | null>(null);
@@ -644,7 +641,7 @@ export function MHistogramPlotRoute({
         const loaded =
           histMode === 'bar'
             ? await loadHistogramBarDataset(startedAt)
-            : rendererBackend === 'webgpu' && webgpuStreaming
+            : webgpuStreaming
               ? await prepareHistogramWebgpuDemoStream({
                     kind: webgpuStreamingKind ?? 'local',
                     pointCount: webgpuPointCount,
@@ -664,7 +661,7 @@ export function MHistogramPlotRoute({
                     status: 'loaded' as const,
                     streamingSource: source,
                   }))
-            : rendererBackend === 'webgpu'
+            : pagedDataset
               ? {
                   ...(await loadHistogramWebgpuDataset({
                     fixtureUrl: mixedTableFixtureUrl,
@@ -709,7 +706,7 @@ export function MHistogramPlotRoute({
     histMode,
     mixedTableFixtureUrl,
     recordLastBinSizeCycle,
-    rendererBackend,
+    pagedDataset,
     scatterFastLoadParams,
     tableMode,
     webgpuPointCount,
@@ -718,11 +715,11 @@ export function MHistogramPlotRoute({
   ]);
 
   const clientViewBinding = useMemo<HistogramClientViewBinding | undefined>(() => {
-    if (rendererBackend !== 'webgpu' || datasetState.status !== 'loaded' || datasetState.streamingSource !== undefined || histMode !== 'histogram' || datasetState.columns === undefined) return undefined;
+    if (datasetState.status !== 'loaded' || datasetState.streamingSource !== undefined || histMode !== 'histogram' || datasetState.columns === undefined) return undefined;
     const columns = datasetState.columns;
     return { view: createHistogramClientDataView({ columns, datasetKey: 'histogram-webgpu-demo',
       fingerprint: true, asyncEvaluator: createDemoAsyncEvaluator(), fields: demoClientFields(columns.ids.length, columns.sourceIndex) }) };
-  }, [datasetState, histMode, rendererBackend]);
+  }, [datasetState, histMode]);
   useDisposeClientView(clientViewBinding?.view);
   const binSizes = useMemo(() => {
     if (datasetState.status !== 'loaded' || histMode !== 'histogram') {
@@ -771,18 +768,9 @@ export function MHistogramPlotRoute({
     if (datasetState.status !== 'loaded') {
       return null;
     }
-    // The WebGPU raw route derives its URL-owned viewport from the first
-    // Rust/WASM aggregation below, avoiding a duplicate TypeScript build for
-    // the large generated dataset.
-    if (rendererBackend === 'webgpu' && histMode === 'histogram') {
-      return null;
-    }
-    const aggregation = buildRouteAggregationForViewport(
-      datasetState,
-      histMode,
-      binSizes,
-      initialSelectedSourceIndices,
-    );
+    // For raw data, derive the URL viewport from the engine's first result.
+    // Building it here as well would repeat the full aggregation.
+    const aggregation = histMode === 'bar' ? datasetState.aggregation ?? null : null;
     if (aggregation === null) {
       return null;
     }
@@ -795,11 +783,8 @@ export function MHistogramPlotRoute({
       fallbackViewport,
     );
   }, [
-    binSizes,
     datasetState,
     histMode,
-    initialSelectedSourceIndices,
-    rendererBackend,
     viewportSearchKey,
   ]);
 
@@ -1011,23 +996,26 @@ export function MHistogramPlotRoute({
       viewport: initialViewport ?? undefined,
     };
     let disposed = false;
+    const creation = new AbortController();
     let mountedPlot: HistogramPlotInstance | null = null;
     let streamingPlot: Awaited<
-      ReturnType<typeof createHistogramWebgpuStreamingPlot>
+      ReturnType<typeof createHistogramStreamingPlot>
     > | null = null;
     let binding: { dispose(): void } | null = null;
     let subscriptions: Array<() => void> = [];
 
     const createAndAttachPlot = async () => {
       const plot: HistogramPlotInstance =
-        rendererBackend === 'webgpu' && datasetState.streamingSource !== undefined
-          ? await createHistogramWebgpuStreamingPlot(host, {
+        datasetState.streamingSource !== undefined
+          ? await createHistogramStreamingPlot(host, {
+              renderer: rendererBackend, signal: creation.signal,
               aggregationBackend: webgpuAggregationBackend,
               axisMode: commonOptions.axisMode,
               binSizes: commonOptions.binSizes,
               dataSource: datasetState.streamingSource,
               mode: commonOptions.mode,
               onStreamProgress: (progress) => {
+                if (disposed) return;
                 setStreamProgress(progress);
                 if (streamingPlot !== null) {
                   streamedColumnsRef.current = streamingPlot.streaming.getColumns();
@@ -1043,6 +1031,7 @@ export function MHistogramPlotRoute({
               viewport: commonOptions.viewport,
               viewportPolicy: commonOptions.viewport === undefined ? 'expand' : 'preserve',
             }).then((createdPlot) => {
+              if (disposed) return createdPlot;
               streamingPlot = createdPlot;
               streamedColumnsRef.current = createdPlot.streaming.getColumns();
               setStreamProgress(createdPlot.streaming.getProgress());
@@ -1054,7 +1043,9 @@ export function MHistogramPlotRoute({
                 ...commonOptions,
                 aggregationBackend: webgpuAggregationBackend,
               })
-            : createHistogramPlot(host, commonOptions);
+            : createHistogramPlot(host, {
+                ...commonOptions, clientView: clientViewBinding, aggregationBackend: webgpuAggregationBackend,
+              });
       if (disposed) {
         plot.dispose();
         return;
@@ -1077,15 +1068,11 @@ export function MHistogramPlotRoute({
     subscriptions = [
       plot.on('renderstatechange', (event) => {
         setRendererState({ message: event.message, status: event.state });
-        if (isHistogramWebgpuPlot(plot)) {
-          setWebgpuDiagnostics(plot.getWebgpuDiagnostics());
-        }
+        setAggregationDiagnostics(readAggregationDiagnostics(plot));
       }),
       plot.on('metrics', (event) => {
         handleMetrics(event);
-        if (isHistogramWebgpuPlot(plot)) {
-          setWebgpuDiagnostics(plot.getWebgpuDiagnostics());
-        }
+        setAggregationDiagnostics(readAggregationDiagnostics(plot));
       }),
       plot.on('hoverchange', (event) => {
         setHover(event);
@@ -1193,9 +1180,7 @@ export function MHistogramPlotRoute({
       viewportCommitSeq: 0,
     });
     setSnapshot(mountedSnapshot);
-    if (isHistogramWebgpuPlot(plot)) {
-      setWebgpuDiagnostics(plot.getWebgpuDiagnostics());
-    }
+    setAggregationDiagnostics(readAggregationDiagnostics(plot));
     setRendererState({
       message: mountedSnapshot.render.renderStateMessage,
       status: mountedSnapshot.render.renderState,
@@ -1216,9 +1201,10 @@ export function MHistogramPlotRoute({
     plot.commands.render();
       if ('streaming' in plot) {
         const streamingPlot = plot as Awaited<
-          ReturnType<typeof createHistogramWebgpuStreamingPlot>
+          ReturnType<typeof createHistogramStreamingPlot>
         >;
         const captureFinalColumns = () => {
+          if (disposed) return;
           streamedColumnsRef.current = streamingPlot.streaming.getColumns();
           setSnapshot(streamingPlot.commands.getStateSnapshot());
         };
@@ -1272,6 +1258,7 @@ export function MHistogramPlotRoute({
 
     return () => {
       disposed = true;
+      creation.abort();
       cancelPendingViewportWrite();
       cancelPendingViewportReconcile();
       if (pendingMembershipMaterializeRef.current !== 0) {
@@ -1284,7 +1271,7 @@ export function MHistogramPlotRoute({
         unsubscribe();
       }
       mountedPlot?.dispose();
-      setWebgpuDiagnostics(null);
+      setAggregationDiagnostics(null);
       if (plotRef.current === mountedPlot) {
         plotRef.current = null;
         setStreamingViewport(null);
@@ -1370,7 +1357,7 @@ export function MHistogramPlotRoute({
     const routeViewport =
       initialViewport ??
       (
-        rendererBackend === 'webgpu' && histMode === 'histogram'
+        histMode === 'histogram'
           ? parseHistogramViewportSearchParams(
               new URLSearchParams(viewportSearchKey),
               createDefaultHistogramViewport(
@@ -1419,7 +1406,6 @@ export function MHistogramPlotRoute({
     datasetState.status,
     histMode,
     initialViewport,
-    rendererBackend,
     viewportSearchKey,
   ]);
 
@@ -1443,7 +1429,7 @@ export function MHistogramPlotRoute({
         snapshot,
         tableMode,
         viewportSyncDiagnostics,
-        webgpuDiagnostics,
+        aggregationDiagnostics,
       }),
     [
       activeContinuousBinResolution,
@@ -1463,7 +1449,7 @@ export function MHistogramPlotRoute({
       snapshot,
       tableMode,
       viewportSyncDiagnostics,
-      webgpuDiagnostics,
+      aggregationDiagnostics,
     ],
   );
   const selectionCallbackPreview = useMemo(
@@ -1618,33 +1604,11 @@ export function MHistogramPlotRoute({
   );
 
   const selectWebgpuPointCount = useCallback((pointCount: number) => {
-    if (pointCount === webgpuPointCount) return;
+    if (pagedDataset && pointCount === webgpuPointCount) return;
     const next = new URL(window.location.href);
     next.searchParams.set(HISTOGRAM_WEBGPU_POINT_COUNT_PARAM, String(pointCount));
     window.location.assign(next.href);
-  }, [webgpuPointCount]);
-
-  const selectWebgpuTableMode = useCallback((mode: FastRouteTableMode) => {
-    if (mode === tableMode && !webgpuStreaming) return;
-    const next = new URL(window.location.href);
-    next.searchParams.delete('webgpuData');
-    const value = formatFastRouteTableMode(mode);
-    if (value === null) next.searchParams.delete(FAST_ROUTE_TABLES_PARAM);
-    else next.searchParams.set(FAST_ROUTE_TABLES_PARAM, value);
-    window.location.assign(next.href);
-  }, [tableMode, webgpuStreaming]);
-
-  const selectWebgpuStreaming = useCallback(() => {
-    const next = new URL(window.location.href);
-    next.searchParams.set('webgpuData', 'stream-local');
-    window.location.assign(next.href);
-  }, []);
-
-  const selectWebgpuStreamKind = useCallback((kind: 'function' | 'local') => {
-    const next = new URL(window.location.href);
-    next.searchParams.set('webgpuData', `stream-${kind}`);
-    window.location.assign(next.href);
-  }, []);
+  }, [pagedDataset, webgpuPointCount]);
 
   const selectHistogramMode = useCallback((mode: HistogramRouteMode) => {
     if (mode === histMode) return;
@@ -1659,13 +1623,13 @@ export function MHistogramPlotRoute({
   }, [histMode]);
 
   const selectWebgpuAggregationBackend = useCallback(
-    (backend: HistogramWebgpuAggregationBackend) => {
+    (backend: AggregationBackend) => {
       if (backend === webgpuAggregationBackend) return;
       const next = new URL(window.location.href);
       if (backend === 'auto') {
-        next.searchParams.delete(HISTOGRAM_WEBGPU_AGGREGATION_BACKEND_PARAM);
+        next.searchParams.delete(AGGREGATION_BACKEND_PARAM);
       } else {
-        next.searchParams.set(HISTOGRAM_WEBGPU_AGGREGATION_BACKEND_PARAM, backend);
+        next.searchParams.set(AGGREGATION_BACKEND_PARAM, backend);
       }
       window.location.assign(next.href);
     },
@@ -1821,7 +1785,7 @@ export function MHistogramPlotRoute({
     <main className="prototype-shell histogram-fast-prototype-shell">
       <DemoTopBar
         overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
-        renderer={rendererBackend === 'webgpu' ? 'webgpu' : 'webgl2'}
+        renderer={rendererBackend}
         title="m-histogram"
         variant={describeRouteVariant({
           barMode: histMode === 'bar',
@@ -1908,207 +1872,139 @@ export function MHistogramPlotRoute({
           <aside className="control-panel">
             <section className="control-section">
               <h2>Dataset</h2>
-              {rendererBackend === 'webgpu' ? (
-                <div className="scatter-webgpu-dataset-controls">
-                  {webgpuStreamingKind !== 'function' ? (
-                  <div
-                    aria-label="WebGPU histogram dataset size"
-                    className="segmented-control dataset-size-control"
-                    data-testid="histogram-webgpu-point-count"
-                  >
-                    {HISTOGRAM_WEBGPU_POINT_COUNTS.map((count) => (
-                      <button
-                        className={webgpuPointCount === count ? 'is-active' : undefined}
-                        disabled={histMode === 'bar'}
-                        key={count}
-                        onClick={() => selectWebgpuPointCount(count)}
-                        type="button"
-                      >
-                        {count / 1_000_000}M
-                      </button>
-                    ))}
-                  </div>
-                  ) : (
-                    <p className="compact-note">
-                      The server-function sample is hard-capped at 5,000 records.
-                    </p>
-                  )}
-                  {webgpuStreaming ? (
+              <div className="scatter-webgpu-dataset-controls">
+                <DatasetControls
+                  chart="histogram"
+                  disabled={histMode === 'bar'}
+                  onPointCount={selectWebgpuPointCount}
+                  pointCount={histMode === 'bar' ? null : webgpuPointCount}
+                  renderer={rendererBackend}
+                  streamKind={webgpuStreamingKind}
+                  tableMode={tableMode}
+                />
+                <details
+                  className="control-disclosure scatter-webgpu-dataset-details"
+                  data-testid="histogram-webgpu-dataset-details"
+                >
+                  <summary>Dataset details</summary>
+                  <div className="control-disclosure-body">
                     <p className="compact-note">
                       {webgpuStreamingKind === 'function'
-                        ? 'Streams one capped, genuinely chunked JSON response from the Vercel Function.'
-                        : <>Streams the selected {tableMode === 'multi' ? 'multiple-table' : 'single-table'} dataset from browser-local pages (IndexedDB when stored).</>}
+                        ? 'The browser passes response.body to the incremental JSON-record decoder, maps each batch to histogram columns, and never materializes the complete HTTP payload first.'
+                        : webgpuStreaming
+                        ? 'Streaming uses the same renderer, axes, aggregation, and interactions. Batches come from the shared browser-local dataset; the seeded worker is used only when no stored copy exists.'
+                        : 'Includes process phase, acceptance, signal value, and the original record colors.'}
                     </p>
-                  ) : null}
-                  <div
-                    aria-label="WebGPU histogram dataset mode"
-                    className="segmented-control scatter-webgpu-table-mode-control"
-                    data-testid="histogram-webgpu-table-mode"
+                    <p className="compact-note">
+                      Every selected record contributes to aggregation at every size.
+                      Multiple tables adds the same fixed 1,000-record secondary table.
+                    </p>
+                  </div>
+                </details>
+                {streamProgress !== null ? (
+                  <dl
+                    className="metrics-grid"
+                    data-loaded-count={streamProgress.loadedCount}
+                    data-testid="histogram-webgpu-stream-progress"
                   >
-                    {(['single', 'multi', 'stream'] as const).map((mode) => (
-                      <button
-                        aria-pressed={mode === 'stream' ? webgpuStreaming : !webgpuStreaming && tableMode === mode}
+                    <div>
+                      <dt>Streamed</dt>
+                      <dd>{streamProgress.loadedCount.toLocaleString()}</dd>
+                    </div>
+                    <div>
+                      <dt>Capacity</dt>
+                      <dd>{streamProgress.capacity.toLocaleString()}</dd>
+                    </div>
+                  </dl>
+                ) : null}
+                <div className="scatter-fast-display-mode-control">
+                  <span id="histogram-webgpu-input-mode-label">Input mode</span>
+                  <div
+                    aria-labelledby="histogram-webgpu-input-mode-label"
+                    className="segmented-control scatter-fast-plot-mode-radio-group histogram-webgpu-input-mode-control"
+                    data-testid="histogram-webgpu-input-mode"
+                    role="radiogroup"
+                  >
+                    {([
+                      { label: 'Raw records', value: 'histogram' },
+                      { label: 'Pre-aggregated bars', value: 'bar' },
+                    ] as const).map((option) => (
+                      <label
+                        className={histMode === option.value ? 'is-active' : undefined}
+                        key={option.value}
+                      >
+                        <input
+                          checked={histMode === option.value}
+                          name="histogram-webgpu-input-mode"
+                          onChange={() => selectHistogramMode(option.value)}
+                          type="radio"
+                          value={option.value}
+                        />
+                        <span>{option.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+                <div className="scatter-fast-display-mode-control">
+                  <span id="histogram-webgpu-aggregation-backend-label">
+                    Aggregation backend
+                  </span>
+                  <div
+                    aria-labelledby="histogram-webgpu-aggregation-backend-label"
+                    className="segmented-control scatter-fast-plot-mode-radio-group scatter-fast-aggregation-backend-radio-group"
+                    data-testid="histogram-webgpu-aggregation-backend"
+                    role="radiogroup"
+                  >
+                    {([
+                      { label: 'Auto', value: 'auto' },
+                      { label: 'Rust/WASM', value: 'rust-wasm' },
+                      { label: 'TypeScript', value: 'typescript' },
+                    ] as const).map((option) => (
+                      <label
                         className={
-                          (mode === 'stream' ? webgpuStreaming : !webgpuStreaming && tableMode === mode)
+                          webgpuAggregationBackend === option.value
                             ? 'is-active'
                             : undefined
                         }
-                        disabled={histMode === 'bar'}
-                        key={mode}
-                        onClick={() => mode === 'stream'
-                          ? selectWebgpuStreaming()
-                          : selectWebgpuTableMode(mode)}
-                        type="button"
+                        data-disabled={histMode === 'bar' ? 'true' : undefined}
+                        key={option.value}
                       >
-                        {mode === 'single'
-                          ? 'Single table'
-                          : mode === 'multi' ? 'Multiple tables' : 'Streaming'}
-                      </button>
+                        <input
+                          checked={webgpuAggregationBackend === option.value}
+                          disabled={histMode === 'bar'}
+                          name="histogram-webgpu-aggregation-backend"
+                          onChange={() => selectWebgpuAggregationBackend(option.value)}
+                          type="radio"
+                          value={option.value}
+                        />
+                        <span>{option.label}</span>
+                      </label>
                     ))}
                   </div>
-                  {webgpuStreaming ? (
-                    <div
-                      aria-label="WebGPU histogram streaming source"
-                      className="segmented-control scatter-webgpu-stream-source-control"
-                      data-testid="histogram-webgpu-stream-source"
-                    >
-                      {(['local', 'function'] as const).map((kind) => (
-                        <button
-                          aria-pressed={webgpuStreamingKind === kind}
-                          className={webgpuStreamingKind === kind ? 'is-active' : undefined}
-                          key={kind}
-                          onClick={() => selectWebgpuStreamKind(kind)}
-                          type="button"
-                        >
-                          {kind === 'local' ? 'Browser local' : 'Server function'}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  <details
-                    className="control-disclosure scatter-webgpu-dataset-details"
-                    data-testid="histogram-webgpu-dataset-details"
-                  >
-                    <summary>Dataset details</summary>
-                    <div className="control-disclosure-body">
-                      <p className="compact-note">
-                        {webgpuStreamingKind === 'function'
-                          ? 'The browser passes response.body to the incremental JSON-record decoder, maps each batch to histogram columns, and never materializes the complete HTTP payload first.'
-                          : webgpuStreaming
-                          ? 'Streaming uses the same renderer, axes, aggregation, and interactions. Batches come from the shared browser-local dataset; the seeded worker is used only when no stored copy exists.'
-                          : 'Uses the same locally generated, paged dataset as m-scatter WebGPU: process phase, acceptance, signal value, and the same per-record palette.'}
-                      </p>
-                      <p className="compact-note">
-                        Every selected record contributes to aggregation at every size.
-                        Multiple tables adds the same fixed 1,000-record secondary table.
-                      </p>
-                    </div>
-                  </details>
-                  {streamProgress !== null ? (
-                    <dl
-                      className="metrics-grid"
-                      data-loaded-count={streamProgress.loadedCount}
-                      data-testid="histogram-webgpu-stream-progress"
-                    >
-                      <div>
-                        <dt>Streamed</dt>
-                        <dd>{streamProgress.loadedCount.toLocaleString()}</dd>
-                      </div>
-                      <div>
-                        <dt>Capacity</dt>
-                        <dd>{streamProgress.capacity.toLocaleString()}</dd>
-                      </div>
-                    </dl>
-                  ) : null}
-                  <div className="scatter-fast-display-mode-control">
-                    <span id="histogram-webgpu-input-mode-label">Input mode</span>
-                    <div
-                      aria-labelledby="histogram-webgpu-input-mode-label"
-                      className="segmented-control scatter-fast-plot-mode-radio-group histogram-webgpu-input-mode-control"
-                      data-testid="histogram-webgpu-input-mode"
-                      role="radiogroup"
-                    >
-                      {([
-                        { label: 'Raw records', value: 'histogram' },
-                        { label: 'Pre-aggregated bars', value: 'bar' },
-                      ] as const).map((option) => (
-                        <label
-                          className={histMode === option.value ? 'is-active' : undefined}
-                          key={option.value}
-                        >
-                          <input
-                            checked={histMode === option.value}
-                            name="histogram-webgpu-input-mode"
-                            onChange={() => selectHistogramMode(option.value)}
-                            type="radio"
-                            value={option.value}
-                          />
-                          <span>{option.label}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="scatter-fast-display-mode-control">
-                    <span id="histogram-webgpu-aggregation-backend-label">
-                      Aggregation backend
-                    </span>
-                    <div
-                      aria-labelledby="histogram-webgpu-aggregation-backend-label"
-                      className="segmented-control scatter-fast-plot-mode-radio-group scatter-fast-aggregation-backend-radio-group"
-                      data-testid="histogram-webgpu-aggregation-backend"
-                      role="radiogroup"
-                    >
-                      {([
-                        { label: 'Auto', value: 'auto' },
-                        { label: 'Rust/WASM', value: 'rust-wasm' },
-                        { label: 'TypeScript', value: 'typescript' },
-                      ] as const).map((option) => (
-                        <label
-                          className={
-                            webgpuAggregationBackend === option.value
-                              ? 'is-active'
-                              : undefined
-                          }
-                          data-disabled={histMode === 'bar' ? 'true' : undefined}
-                          key={option.value}
-                        >
-                          <input
-                            checked={webgpuAggregationBackend === option.value}
-                            disabled={histMode === 'bar'}
-                            name="histogram-webgpu-aggregation-backend"
-                            onChange={() => selectWebgpuAggregationBackend(option.value)}
-                            type="radio"
-                            value={option.value}
-                          />
-                          <span>{option.label}</span>
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                  <div
-                    aria-live="polite"
-                    className="scatter-fast-aggregation-backend-indicator"
-                    data-backend={webgpuDiagnostics?.aggregation.backend ?? 'pending'}
-                    data-testid="histogram-webgpu-aggregation-backend-active"
-                    role="status"
-                  >
-                    {histMode === 'bar'
-                      ? 'pre-aggregated (bypassed)'
-                      : webgpuDiagnostics?.aggregation.backend === 'rust-wasm'
-                        ? 'Running now: Rust/WASM'
-                        : webgpuDiagnostics?.aggregation.backend === 'typescript'
-                          ? 'Running now: TypeScript'
-                          : 'Starting aggregation…'}
-                    {webgpuDiagnostics?.aggregation.fallbackReason === undefined
-                      ? null
-                      : ` — ${webgpuDiagnostics.aggregation.fallbackReason}`}
-                  </div>
-                  <small>
-                    Auto and Rust/WASM prefer WebAssembly with an exact TypeScript
-                    fallback.
-                  </small>
                 </div>
-              ) : null}
+                <div
+                  aria-live="polite"
+                  className="scatter-fast-aggregation-backend-indicator"
+                  data-backend={aggregationDiagnostics?.backend ?? 'pending'}
+                  data-testid="histogram-webgpu-aggregation-backend-active"
+                  role="status"
+                >
+                  {histMode === 'bar'
+                    ? 'pre-aggregated (bypassed)'
+                    : aggregationDiagnostics?.backend === 'rust-wasm'
+                      ? 'Running now: Rust/WASM'
+                      : aggregationDiagnostics?.backend === 'typescript'
+                        ? 'Running now: TypeScript'
+                        : 'Starting aggregation…'}
+                  {aggregationDiagnostics?.fallbackReason === undefined
+                    ? null
+                    : ` — ${aggregationDiagnostics.fallbackReason}`}
+                </div>
+                <small>
+                  Auto and Rust/WASM prefer WebAssembly with an exact TypeScript
+                  fallback.
+                </small>
+              </div>
               <dl className="metrics-grid">
                 <div>
                   <dt>Records</dt>
@@ -2285,15 +2181,6 @@ export function MHistogramPlotRoute({
       </section>
     </main>
   );
-}
-
-function parseHistogramWebgpuStreamKind(
-  searchParams: URLSearchParams,
-): 'function' | 'local' | null {
-  const value = searchParams.get('webgpuData');
-  if (value === 'stream-local') return 'local';
-  if (value === 'stream-function') return 'function';
-  return null;
 }
 
 function HistogramRouteOverlays(props: {
@@ -2698,11 +2585,8 @@ function parseHistogramWebgpuPointCount(params: URLSearchParams): number {
     : HISTOGRAM_WEBGPU_POINT_COUNTS[0];
 }
 
-function parseHistogramWebgpuAggregationBackend(
-  params: URLSearchParams,
-): HistogramWebgpuAggregationBackend {
-  const value = params.get(HISTOGRAM_WEBGPU_AGGREGATION_BACKEND_PARAM);
-  return value === 'rust-wasm' || value === 'typescript' ? value : 'auto';
+function readAggregationDiagnostics(plot: HistogramPlotInstance) {
+  return isHistogramWebgpuPlot(plot) ? plot.getWebgpuDiagnostics().aggregation : plot.getAggregationDiagnostics?.() ?? null;
 }
 
 function isHistogramWebgpuPlot(
@@ -2808,25 +2692,6 @@ function createRouteBinSizes(
         subplotId: subplot.id,
       },
     ];
-  });
-}
-
-function buildRouteAggregationForViewport(
-  datasetState: Extract<HistogramDatasetState, { status: 'loaded' }>,
-  histMode: HistogramRouteMode,
-  binSizes: readonly HistogramBinSizeState[],
-  selectedSourceIndices: Uint32Array,
-): HistogramAggregationSet | null {
-  if (histMode === 'bar') {
-    return datasetState.aggregation ?? null;
-  }
-  if (datasetState.columns === undefined) {
-    return datasetState.aggregation ?? null;
-  }
-  return buildHistogramAggregation(datasetState.columns, {
-    binSizes,
-    plotSpec: datasetState.spec,
-    selectedSourceIndices,
   });
 }
 
@@ -3132,7 +2997,7 @@ function createDiagnostics(input: {
     lastViewportWriteSeq: number | null;
     viewportCommitSeq: number;
   };
-  webgpuDiagnostics: HistogramWebgpuPlotDiagnostics | null;
+  aggregationDiagnostics: HistogramWebgpuPlotDiagnostics['aggregation'] | null;
 }): {
   items: readonly (readonly [string, string])[];
   routeState: HistogramRouteHookState | null;
@@ -3269,21 +3134,21 @@ function createDiagnostics(input: {
       ['Aggregate ms', formatOptionalMs(input.metrics?.aggregateBuildMs)],
       [
         'Indexed rows',
-        input.webgpuDiagnostics === null
+        input.aggregationDiagnostics === null
           ? 'n/a'
-          : input.webgpuDiagnostics.aggregation.indexedRowCount.toLocaleString(),
+          : input.aggregationDiagnostics.indexedRowCount.toLocaleString(),
       ],
       [
         'Visited rows',
-        input.webgpuDiagnostics === null
+        input.aggregationDiagnostics === null
           ? 'n/a'
-          : input.webgpuDiagnostics.aggregation.lastVisitedRowCount.toLocaleString(),
+          : input.aggregationDiagnostics.lastVisitedRowCount.toLocaleString(),
       ],
       [
         'Reused subplots',
-        input.webgpuDiagnostics === null
+        input.aggregationDiagnostics === null
           ? 'n/a'
-          : input.webgpuDiagnostics.aggregation.lastReusedSubplotCount.toLocaleString(),
+          : input.aggregationDiagnostics.lastReusedSubplotCount.toLocaleString(),
       ],
       ['Render ms', input.metrics?.phase === 'render' ? formatOptionalMs(input.metrics.durationMs) : 'n/a'],
       ['Selected', selectedCount.toLocaleString()],

@@ -1,3 +1,5 @@
+import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
+import type { HistogramPlotInstance } from '../../m-histogram/engine/types.js';
 import {
   bindStreamingViewportInteractions,
   createStreamingViewportController,
@@ -72,6 +74,15 @@ export async function createHistogramWebgpuStreamingPlot(
   hostElement: HTMLElement,
   options: HistogramWebgpuStreamingPlotOptions,
 ): Promise<HistogramWebgpuStreamingPlotInstance> {
+  return mountHistogramStream(hostElement, options, createHistogramWebgpuPlot);
+}
+
+/** @internal Acquire the source exactly once, including on an automatic renderer retry. */
+export async function mountHistogramStream<T extends HistogramPlotInstance & { readonly interactive: Promise<void> }>(
+  hostElement: HTMLElement,
+  options: HistogramWebgpuStreamingPlotOptions,
+  mount: (host: HTMLElement, settings: HistogramWebgpuPlotOptions) => T | Promise<T>,
+): Promise<Omit<T, 'update'> & Pick<HistogramWebgpuStreamingPlotInstance, 'streaming' | 'update'>> {
   const {
     dataSource,
     onStreamProgress,
@@ -90,8 +101,8 @@ export async function createHistogramWebgpuStreamingPlot(
 
   const abortController = new AbortController();
   const abortFromCaller = () => abortController.abort(signal?.reason);
-  signal?.addEventListener('abort', abortFromCaller, { once: true });
   const iterator = dataSource.batches[Symbol.asyncIterator]();
+  signal?.addEventListener('abort', abortFromCaller, { once: true });
   let first: HistogramWebgpuStreamBatch | null;
   try {
     first = await readNextNonEmptyBatch(iterator, abortController.signal);
@@ -134,15 +145,16 @@ export async function createHistogramWebgpuStreamingPlot(
   );
   let progress = createProgress(loadedCount, capacity, false, dataSource.expectedCount);
 
-  let plot: HistogramWebgpuPlotInstance;
+  let plot: T;
   try {
     onStreamProgress?.(progress);
-    plot = createHistogramWebgpuPlot(hostElement, {
+    const mounting = mount(hostElement, {
       ...plotOptions,
       columns,
       spec: dataSource.spec,
       ...(requestedViewport === undefined ? {} : { viewport: requestedViewport }),
     });
+    plot = mounting instanceof Promise ? await mounting : mounting;
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
     abortController.abort(error);
@@ -266,7 +278,7 @@ export async function createHistogramWebgpuStreamingPlot(
     getProgress: () => progress,
   };
   const originalDispose = plot.dispose.bind(plot);
-  Object.assign(plot, {
+  return Object.assign(plot, {
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -305,7 +317,6 @@ export async function createHistogramWebgpuStreamingPlot(
       }
     },
   });
-  return plot as HistogramWebgpuStreamingPlotInstance;
 }
 
 function validateBatch(
@@ -687,25 +698,6 @@ async function readNextNonEmptyBatch(
     const result = await nextWithAbort(iterator, signal);
     if (result.done) return null;
     if (result.value.columns.ids.length > 0) return result.value;
-  }
-}
-
-async function nextWithAbort<T>(iterator: AsyncIterator<T>, signal: AbortSignal) {
-  throwIfAborted(signal);
-  return await new Promise<IteratorResult<T>>((resolve, reject) => {
-    const onAbort = () => reject(abortReason(signal));
-    signal.addEventListener('abort', onAbort, { once: true });
-    void iterator.next().then(resolve, reject).finally(() => {
-      signal.removeEventListener('abort', onAbort);
-    });
-  });
-}
-
-function closeIterator(iterator: AsyncIterator<unknown>): void {
-  try {
-    void iterator.return?.().catch(() => undefined);
-  } catch {
-    // Stream completion/abort remains the primary result.
   }
 }
 

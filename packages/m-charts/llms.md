@@ -30,6 +30,22 @@ The demo routes in `apps/demo` are integration examples, not the library API.
 Routes own React state, URL state, side panels, exports, popovers, diagnostics,
 generated data loading, and host-specific product policy.
 
+## Automatic renderer selection
+
+Import `createScatterPlot`, `createHistogramPlot` or `createParallelPlot`
+from `m-charts/plots` and await creation. The same entry exports
+`createScatterStreamingPlot`, `createHistogramStreamingPlot` and
+`createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
+The default `auto` retries failed WebGPU startup on WebGL2 before consuming
+more batches. Explicit renderer choices are strict. Read `plot.renderer`,
+`plot.fallbackReason` and `plot.getDiagnostics()` on the returned instance.
+
+Both backends support resident `clientView` bindings, scatter reference lines,
+compact parallel buffers, axis zoom and overlap inspection. Aggregation is
+an independent creation option. Existing fixed imports and `Fast` aliases
+stay synchronous for resident plots. See [Choosing a renderer](PLOTS.md)
+for the React-free entry, fallback boundaries and fixed WebGL2 defaults.
+
 ## Client Data View Integration Checklist
 
 Use the optional client API for repeated filtering, transformations, and styling
@@ -45,7 +61,7 @@ and [Client Data Views reference](CLIENT_DATA_VIEW.md).
    `m-charts/client-data-view/worker` entry.
 2. Use `createFastScatterClientDataView({ columns })`,
    `createParallelClientDataView({ buffers })`, or
-   `createHistogramClientDataView({ columns })` from the chart's WebGPU entry.
+   `createHistogramClientDataView({ columns })` from either fixed chart entry.
    Attach `clientView: { view }` at creation; mutate the view to redraw. Avoid
    rebuilding filtered source arrays or calling `plot.update({ columns })` on
    every rule edit. Omitting the binding preserves existing chart workflows.
@@ -74,8 +90,8 @@ and [Client Data Views reference](CLIENT_DATA_VIEW.md).
 7. Keep row identities/order immutable. For new data, dispose/recreate both plot
    and view. Use `updateFields` only for same-row fields. Give persisted state a
    content/order-aware `datasetVersion` or opt into `fingerprint: true`.
-   `clientView` is unavailable for WebGL2 rendering, streaming append, and
-   pre-aggregated histogram bars. Do not pass it through a WebGL2 fallback.
+   Both renderers accept the same resident `clientView`. Streaming append
+   and pre-aggregated histogram bars require a different data lifecycle.
 8. Subscribe to `view.on('change', ...)` for all commits, including batch/import
    events; stage-specific events only cover individual-stage mutations. Host
    apps own persistence/transports and selection-to-filter actions. After
@@ -141,7 +157,7 @@ entry point:
 
 For the supported external source-copy path:
 
-1. Keep `plot-engine`, `m-scatter/core`, and `m-scatter/engine`.
+1. Keep `plot-engine`, `client-data-view`, `m-scatter/core`, and `m-scatter/engine`.
 2. Add `plot-engine-webgpu`, `m-scatter-webgpu/core`, and
   `m-scatter-webgpu/engine`; add `m-scatter-webgpu/adapters` for known-count
   record streams or unknown-count live typed-batch streams.
@@ -158,7 +174,7 @@ For the supported external source-copy path:
 
 The WebGL2-only creation fields `forceWebglUnavailable`,
 `preserveDrawingBuffer`, and `rendererFactory` are accepted and ignored by the
-WebGPU factory. WebGPU adds the creation-only `aggregationBackend`, `clientView`,
+WebGPU factory. The creation-only settings include `aggregationBackend`, `clientView`,
 `indexedStyle`, `packedStyles`, and `requestTimestampQuery` options; recreate
 the plot to change them. The command surface is retained, including
 renderer-owned `playEasterEgg()` playback on both backends. The full human guide
@@ -182,7 +198,7 @@ For a workspace package consumer:
 
 For source-copy integrations:
 
-1. Keep `plot-engine`, `m-histogram/core`, and `m-histogram/engine`.
+1. Keep `plot-engine`, `client-data-view`, `m-histogram/core`, and `m-histogram/engine`.
 2. Add `plot-engine-webgpu`, `m-histogram-webgpu/core`, and
    `m-histogram-webgpu/engine`.
 3. Keep utility/data imports from `m-histogram/core` and change the factory
@@ -225,20 +241,19 @@ themes, inspection payloads, and controlled updates. Change the factory entry:
 + import { createParallelPlot } from 'm-charts/m-parallel-webgpu';
 ```
 
-For source-copy integrations, retain `plot-engine`, `m-parallel/core`, and
+For source-copy integrations, retain `plot-engine`, `client-data-view`, `m-parallel/core`, and
 `m-parallel/engine`; add `plot-engine-webgpu`, `m-parallel-webgpu/core`, and
 `m-parallel-webgpu/engine`. Await `plot.interactive` or `plot.ready`, handle
 rejection, and dispose before creating a WebGL2 fallback.
-Use regular parallel buffers for a dual-backend fallback; compact
-`createParallelWebgpuBuffers` output intentionally omits WebGL line/segment
-expansion. The copy-ready example is
+Compact `createParallelWebgpuBuffers` output works on both backends.
+WebGL2 renders compact columns with instanced segments. The copy-ready example is
 `docs/examples/parallel-webgpu-migration.md`.
 
 The WebGPU entry is an export/type superset. Its creation-only options are
 `aggregationBackend`, `binResolution`, `directSegmentLimit`, `renderMode`,
 `representativeRecordLimit`, and `requestTimestampQuery`.
 `createParallelWebgpuBuffers` omits line-series/WebGL expansion for large
-WebGPU-only data, reuses compact raw/style views, and derives normalized CPU
+datasets, reuses compact raw/style views, and derives normalized CPU
 values on demand. Its optional second argument accepts exact prepared domains,
 missing counts, trusted encoded typed columns, and an asynchronous packed-page
 source. Demo page decoding uses that source to fuse and stream work from a
@@ -301,7 +316,7 @@ Custom hover renderers can implement `setHoverSourceIndices`; legacy
 renderers continue receiving `setHoverSourceIndex` for the nearest member.
 Scratch buffers use exclusive leases. Bindings serialize pointer lookups and
 coalesce movement; leave, Shift release, viewport changes and disposal invalidate
-pending results. WebGL2 keeps its existing single-record inspection.
+pending results. Fixed WebGL2 plots with expanded buffers retain their single-record lookup at full extent.
 Hybrid zoom and pan preserve the representative source indices, exact styles,
 and population across every axis, including missing and out-of-range values.
 Only segments adjacent to adjusted axes change geometry; untouched pairs keep
@@ -400,7 +415,7 @@ base sample preserves distribution texture. `settledExact`,
 `m-charts/m-scatter`: an existing integration can retain
 `createFastScatterPlot` or `createScatterPlot` and change only the import path.
 The same option object is accepted, including ignored WebGL2 creation fields.
-The WebGPU-only `aggregationBackend`, `indexedStyle`, `packedStyles`, and
+The `aggregationBackend`, `indexedStyle`, `packedStyles`, and
 `requestTimestampQuery` fields are creation-only and are intentionally excluded
 from the WebGPU instance's `update` type. Shared host/canvas CSS classes remain
 present alongside WebGPU-specific classes. WebGPU initialization, device loss,
@@ -1368,7 +1383,7 @@ interface FastScatterWebgpuPlotInstance extends FastScatterPlotInstance {
 }
 ```
 
-All four WebGPU-only options are creation-only and excluded from the WebGPU
+All four options are creation-only and excluded from the WebGPU
 instance's `update` type. `interactive` resolves after the first displayed
 frame; `ready` resolves after the first complete settled frame. Both reject on
 WebGPU startup failure. `getWebgpuDiagnostics()` reports readiness, active and
@@ -3003,7 +3018,7 @@ Boundary tests protect reusable `core` and `engine` layers from imports of React
 routes, route state, app data modules, and demo-only fixtures.
 
 
-## Optional WebGPU parallel and histogram client views
+## Optional parallel and histogram client views
 
 - Import `createParallelClientDataView({ buffers, fields?, datasetKey?, datasetVersion?, state?, onListenerError? })`
   from `m-charts/m-parallel-webgpu`, or `createHistogramClientDataView({ columns, ... })`
@@ -3071,7 +3086,7 @@ client diagnostics include `totalSourceUploadBytes` and `sourceBufferBuildCount`
 
 ## Demo pipeline controls
 
-The resident WebGPU scatter, histogram, and parallel demos share the pipeline
+The resident WebGL2 and WebGPU demos share the pipeline
 panel, row/rule summary, rule controls, diagnostics, and state download/import.
 Range/category/boolean/text presets and affine/difference transforms update their
 existing rule; calculations and style presets append rules. Histogram and

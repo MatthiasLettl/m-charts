@@ -13,7 +13,7 @@ import {
   type ParallelWebgl2HoverUpdateMetrics,
 } from '../../m-parallel/core/index.js';
 import type { ParallelFastHoverRendererLike } from '../../m-parallel/engine/index.js';
-import type { ParallelFastTheme } from '../../m-parallel/index.js';
+import type { ParallelFastTheme } from '../../m-parallel/core/index.js';
 
 const DEFAULT_HOVER = [0.98, 0.72, 0.08, 1] as const;
 

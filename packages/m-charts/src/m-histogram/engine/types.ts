@@ -1,3 +1,5 @@
+import type { HistogramClientViewBinding } from '../core/clientView.js';
+import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import type { Disposable, Unsubscribe } from '../../plot-engine/core/index.js';
 import type {
   HistogramAggregationPreparedState,
@@ -82,6 +84,10 @@ export type HistogramRendererFactory = (
 ) => HistogramRendererLike;
 
 export interface HistogramPlotOptions {
+  /** Creation-only preference. Unsupported inputs retain exact TypeScript computation. */
+  aggregationBackend?: AggregationBackend;
+  /** Creation-only pipeline over resident source rows. */
+  clientView?: HistogramClientViewBinding;
   aggregation?: HistogramAggregationSet;
   axisMode?: 'x' | 'xy' | 'y';
   binSizes?: readonly HistogramBinSizeState[];
@@ -118,6 +124,8 @@ export type HistogramBinding =
     };
 
 export interface HistogramPlotInstance extends Disposable {
+  /** Computation used by the built-in WebGL2 renderer. */
+  getAggregationDiagnostics?(): import('./aggregationProvider.js').HistogramAggregationDiagnostics;
   readonly canvas: HTMLCanvasElement;
   readonly commands: HistogramPlotCommands;
   readonly hostElement: HTMLElement;
@@ -127,6 +135,6 @@ export interface HistogramPlotInstance extends Disposable {
     event: K,
     handler: (payload: HistogramEngineEvents[K]) => void,
   ): Unsubscribe;
-  update(options: Partial<HistogramPlotOptions>): void;
+  update(options: Partial<Omit<HistogramPlotOptions, 'aggregationBackend' | 'clientView'>>): void;
   use(binding: HistogramBinding): Disposable;
 }

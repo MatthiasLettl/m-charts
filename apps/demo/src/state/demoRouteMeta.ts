@@ -23,3 +23,16 @@ export function describeRouteVariant({
   if (streamKind !== null) return 'Streaming';
   return tableMode === 'multi' ? 'Multiple tables' : 'One table';
 }
+
+/** Bare WebGL2 URLs retain the original sample fixtures. Either renderer can
+ * open the same paged or streaming dataset by its existing URL parameters. */
+export function usesPagedDataset(renderer: 'webgpu' | 'webgl2', params: URLSearchParams) {
+  return renderer === 'webgpu' || params.has('points') || params.has('webgpuData');
+}
+
+export function parseStreamKind(params: URLSearchParams): 'function' | 'local' | null {
+  const value = params.get('webgpuData');
+  if (value === 'stream-local') return 'local';
+  if (value === 'stream-function') return 'function';
+  return null;
+}

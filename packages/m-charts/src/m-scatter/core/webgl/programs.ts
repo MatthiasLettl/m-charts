@@ -14,6 +14,7 @@ export interface FastScatterPointProgram {
   uniforms: {
     alphaScale: WebGLUniformLocation;
     devicePixelRatio: WebGLUniformLocation;
+    filterEnabled: WebGLUniformLocation;
     selectedMask: WebGLUniformLocation;
     selectedMaskWidth: WebGLUniformLocation;
     selectedOverlayColor: WebGLUniformLocation;
@@ -103,6 +104,7 @@ uniform vec2 u_xRange;
 uniform vec2 u_yRange;
 uniform float u_alphaScale;
 uniform float u_devicePixelRatio;
+uniform bool u_filterEnabled;
 uniform sampler2D u_selectedMask;
 uniform int u_selectedMaskWidth;
 uniform vec4 u_selectedOverlayColor;
@@ -121,7 +123,7 @@ out vec2 v_local;
 void main() {
   int sourceIndex = gl_InstanceID;
   float selectedMaskValue = 0.0;
-  if (u_selectedOverlayEnabled) {
+  if (u_selectedOverlayEnabled || u_filterEnabled) {
     selectedMaskValue = texelFetch(
       u_selectedMask,
       ivec2(sourceIndex % u_selectedMaskWidth, sourceIndex / u_selectedMaskWidth),
@@ -144,7 +146,8 @@ void main() {
     (sizePx / max(u_viewportSizePx.x, 1.0)) * 2.0,
     (sizePx / max(u_viewportSizePx.y, 1.0)) * 2.0
   );
-  bool culled =
+  // R8 stores hidden (64), visible (0), or selected (255) in row order.
+  bool culled = (selectedMaskValue > 0.0 && selectedMaskValue < 0.5) ||
     abs(clipX) > 1000000.0 ||
     abs(clipY) > 1000000.0 ||
     clipX < -1.0 - glyphClipSize.x ||
@@ -480,6 +483,7 @@ export function createFastScatterPointProgram(
   const yRangeLocation = gl.getUniformLocation(program, 'u_yRange');
   const alphaScaleLocation = gl.getUniformLocation(program, 'u_alphaScale');
   const devicePixelRatioLocation = gl.getUniformLocation(program, 'u_devicePixelRatio');
+  const filterEnabledLocation = gl.getUniformLocation(program, 'u_filterEnabled');
   const selectedMaskLocation = gl.getUniformLocation(program, 'u_selectedMask');
   const selectedMaskWidthLocation = gl.getUniformLocation(program, 'u_selectedMaskWidth');
   const selectedOverlayColorLocation = gl.getUniformLocation(program, 'u_selectedOverlayColor');
@@ -504,6 +508,7 @@ export function createFastScatterPointProgram(
     yRangeLocation === null ||
     alphaScaleLocation === null ||
     devicePixelRatioLocation === null ||
+    filterEnabledLocation === null ||
     selectedMaskLocation === null ||
     selectedMaskWidthLocation === null ||
     selectedOverlayColorLocation === null ||
@@ -535,6 +540,7 @@ export function createFastScatterPointProgram(
     uniforms: {
       alphaScale: alphaScaleLocation,
       devicePixelRatio: devicePixelRatioLocation,
+      filterEnabled: filterEnabledLocation,
       selectedMask: selectedMaskLocation,
       selectedMaskWidth: selectedMaskWidthLocation,
       selectedOverlayColor: selectedOverlayColorLocation,

@@ -1,3 +1,6 @@
+import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
+import { registerParallelStream } from '../../m-parallel/engine/createParallelEngine.js';
+import type { ParallelFastPlotInstance } from '../../m-parallel/engine/types.js';
 import {
   bindStreamingViewportInteractions,
   createStreamingViewportController,
@@ -82,6 +85,15 @@ export async function createParallelWebgpuStreamingPlot(
   hostElement: HTMLElement,
   options: ParallelWebgpuStreamingPlotOptions,
 ): Promise<ParallelWebgpuStreamingPlotInstance> {
+  return mountParallelStream(hostElement, options, createParallelWebgpuPlot);
+}
+
+/** @internal Acquire the source exactly once, including on an automatic renderer retry. */
+export async function mountParallelStream<T extends ParallelFastPlotInstance & { readonly interactive: Promise<void> }>(
+  hostElement: HTMLElement,
+  options: ParallelWebgpuStreamingPlotOptions,
+  mount: (host: HTMLElement, settings: ParallelWebgpuPlotOptions) => T | Promise<T>,
+): Promise<Omit<T, 'update'> & Pick<ParallelWebgpuStreamingPlotInstance, 'streaming' | 'update'>> {
   const {
     dataSource, onStreamProgress, signal,
     viewportPolicy = Object.values(options.axisViewports ?? {}).some((range) => range != null) ? 'preserve' : 'expand',
@@ -94,8 +106,8 @@ export async function createParallelWebgpuStreamingPlot(
 
   const abortController = new AbortController();
   const abortFromCaller = () => abortController.abort(signal?.reason);
-  signal?.addEventListener('abort', abortFromCaller, { once: true });
   const iterator = dataSource.batches[Symbol.asyncIterator]();
+  signal?.addEventListener('abort', abortFromCaller, { once: true });
   const batches: ParallelFastColumns[] = [];
   const bufferBatches: ParallelBuffers[] = [];
   const packedPages: ParallelWebgpuPackedPage[] = [];
@@ -142,16 +154,13 @@ export async function createParallelWebgpuStreamingPlot(
   }
   let loadedCount = firstCount;
   let renderedCount = loadedCount;
-  let nextRenderCount = getNextRenderCount(
-    renderedCount,
-    dataSource.expectedCount,
-  );
   let progress = createProgress(loadedCount, capacity, false, dataSource.expectedCount);
 
-  let plot: ParallelWebgpuPlotInstance;
+  let plot: T;
   try {
     onStreamProgress?.(progress);
-    plot = createParallelWebgpuPlot(hostElement, { ...plotOptions, buffers });
+    const mounting = mount(hostElement, { ...plotOptions, buffers });
+    plot = mounting instanceof Promise ? await mounting : mounting;
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
     abortController.abort(error);
@@ -159,9 +168,16 @@ export async function createParallelWebgpuStreamingPlot(
     throw error;
   }
 
+  registerParallelStream(plot);
+  const gpu = isWebgpuPlot(plot) ? plot : undefined;
+  // WebGL streams rebuild geometrically, keeping a visible intermediate frame
+  // on four-page datasets and the total uploaded prefix bounded by 3x the input.
+  const nextPrefix = () => getNextRenderCount(
+    renderedCount, dataSource.expectedCount, gpu ? RENDER_PREFIX_GROWTH_FACTOR : 2,
+  );
+  let nextRenderCount = nextPrefix();
   let currentAxisViewports: ParallelAxisViewports = plotOptions.axisViewports ?? {};
   let currentBrushIntervals: ParallelBrushIntervals = plotOptions.brushIntervals ?? {};
-  let currentSelectedSourceIndices = plotOptions.selectedSourceIndices;
   const originalUpdate = plot.update.bind(plot);
   const viewportTracking = createStreamingViewportController({
     bounds: dataSource.domainsByAxis,
@@ -185,9 +201,6 @@ export async function createParallelWebgpuStreamingPlot(
   const stopBrushTracking = plot.on('brushchange', (event) => {
     currentBrushIntervals = event.brushIntervals;
   });
-  const stopSelectionTracking = plot.on('selectionchange', (event) => {
-    currentSelectedSourceIndices = event.sourceIndices;
-  });
   let disposed = false;
 
   const renderPendingPrefix = async (): Promise<void> => {
@@ -200,29 +213,21 @@ export async function createParallelWebgpuStreamingPlot(
       plotOptions.representativeRecordLimit,
       capacity,
     );
-    const selectedSourceIndices = currentSelectedSourceIndices;
     await waitForParallelBrushSelection(
       plot,
       currentBrushIntervals,
-      () => updateParallelWebgpuStreamBuffers(plot, {
-        axisViewports: currentAxisViewports,
-        brushIntervals: currentBrushIntervals,
-        buffers: nextBuffers,
-      }),
+      async () => {
+        const next = {
+          axisViewports: currentAxisViewports, brushIntervals: currentBrushIntervals, buffers: nextBuffers,
+        };
+        if (gpu) return updateParallelWebgpuStreamBuffers(gpu, next);
+        originalUpdate(next);
+        assertStreamRender(plot);
+      },
     );
-    if (
-      selectedSourceIndices !== undefined &&
-      !hasParallelBrushIntervals(currentBrushIntervals)
-    ) {
-      currentSelectedSourceIndices = selectedSourceIndices;
-      plot.update({ selectedSourceIndices });
-    }
     buffers = nextBuffers;
     renderedCount = loadedCount;
-    nextRenderCount = getNextRenderCount(
-      renderedCount,
-      dataSource.expectedCount,
-    );
+    nextRenderCount = nextPrefix();
   };
 
   const done = (async () => {
@@ -254,7 +259,7 @@ export async function createParallelWebgpuStreamingPlot(
         loadedCount = nextLoadedCount;
         const previousCapacity = capacity;
         capacity = growCapacity(capacity, loadedCount);
-        if (result.value.packedPage !== undefined) {
+        if (gpu && result.value.packedPage !== undefined) {
           if (capacity > previousCapacity) {
             await renderPendingPrefix();
           } else {
@@ -271,7 +276,7 @@ export async function createParallelWebgpuStreamingPlot(
               currentBrushIntervals,
               async () => {
                 await appendParallelWebgpuStreamPage(
-                  plot,
+                  gpu,
                   result.value.packedPage!,
                   nextBuffers,
                 );
@@ -282,10 +287,7 @@ export async function createParallelWebgpuStreamingPlot(
             );
             buffers = nextBuffers;
             renderedCount = loadedCount;
-            nextRenderCount = getNextRenderCount(
-              renderedCount,
-              dataSource.expectedCount,
-            );
+            nextRenderCount = nextPrefix();
           }
         } else if (
           loadedCount >= nextRenderCount ||
@@ -338,7 +340,7 @@ export async function createParallelWebgpuStreamingPlot(
     getProgress: () => progress,
   };
   const originalDispose = plot.dispose.bind(plot);
-  Object.assign(plot, {
+  return Object.assign(plot, {
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -347,7 +349,6 @@ export async function createParallelWebgpuStreamingPlot(
       stopFollowingUserViewport();
       viewportTracking.dispose();
       stopBrushTracking();
-      stopSelectionTracking();
       streaming.abort();
       originalDispose();
     },
@@ -365,7 +366,6 @@ export async function createParallelWebgpuStreamingPlot(
       originalUpdate(updateOptions);
     },
   });
-  return plot as ParallelWebgpuStreamingPlotInstance;
 }
 
 export const createParallelFastWebgpuStreamingPlot =
@@ -536,8 +536,11 @@ function createSegmentedNumericView(
   const counts = values.map((value) => value.length);
   const offsets = prefixOffsets(counts);
   const length = counts.reduce((sum, count) => sum + count, 0);
+  let batchIndex = 0;
   const getValue = (index: number) => {
-    const batchIndex = findBatchIndex(index, offsets, counts);
+    if (batchIndex < 0 || index < offsets[batchIndex]! || index >= offsets[batchIndex]! + counts[batchIndex]!) {
+      batchIndex = findBatchIndex(index, offsets, counts);
+    }
     return batchIndex < 0
       ? Number.NaN
       : values[batchIndex]![index - offsets[batchIndex]!] ?? Number.NaN;
@@ -569,13 +572,16 @@ function createSegmentedRgbaView(
       ? 0
       : colors[batchIndex]![(sourceIndex - offsets[batchIndex]!) * 4 + channel] ?? 0;
   };
-  const getPackedRgba = (sourceIndex: number) =>
-    (
-      getChannel(sourceIndex, 0) |
-      (getChannel(sourceIndex, 1) << 8) |
-      (getChannel(sourceIndex, 2) << 16) |
-      (getChannel(sourceIndex, 3) << 24)
-    ) >>> 0;
+  let current = 0;
+  const getPackedRgba = (sourceIndex: number) => {
+    if (current < 0 || sourceIndex < offsets[current]! || sourceIndex >= offsets[current]! + recordCounts[current]!) {
+      current = findBatchIndex(sourceIndex, offsets, recordCounts);
+    }
+    if (current < 0) return 0;
+    const rgba = colors[current]!;
+    const start = (sourceIndex - offsets[current]!) * 4;
+    return (rgba[start]! | (rgba[start + 1]! << 8) | (rgba[start + 2]! << 16) | (rgba[start + 3]! << 24)) >>> 0;
+  };
   const target = {
     __parallelCompactGetPackedRgba: getPackedRgba,
     __parallelCompactRgbaView: true as const,
@@ -795,8 +801,18 @@ function hasParallelBrushIntervals(brushes: ParallelBrushIntervals): boolean {
   );
 }
 
+function isWebgpuPlot(plot: ParallelFastPlotInstance): plot is ParallelWebgpuPlotInstance {
+  return 'getWebgpuDiagnostics' in plot;
+}
+
+function assertStreamRender(plot: ParallelFastPlotInstance) {
+  plot.commands.render();
+  const snapshot = plot.commands.getRenderSnapshot();
+  if (snapshot.renderState === 'error') throw new Error(snapshot.renderStateMessage ?? 'Parallel stream render failed.');
+}
+
 async function waitForParallelBrushSelection(
-  plot: ParallelWebgpuPlotInstance,
+  plot: ParallelFastPlotInstance,
   brushes: ParallelBrushIntervals,
   action: () => Promise<void>,
 ): Promise<void> {
@@ -804,9 +820,11 @@ async function waitForParallelBrushSelection(
     await action();
     return;
   }
+  let stopDispose: () => void = () => {};
   let stopSelection: () => void = () => {};
   let stopRenderState: () => void = () => {};
   const selection = new Promise<void>((resolve, reject) => {
+    stopDispose = plot.on('dispose', () => resolve());
     stopSelection = plot.on('selectionchange', () => resolve());
     stopRenderState = plot.on('renderstatechange', (event) => {
       if (event.state === 'error') {
@@ -815,9 +833,9 @@ async function waitForParallelBrushSelection(
     });
   });
   try {
-    await action();
-    await selection;
+    await Promise.all([action(), selection]);
   } finally {
+    stopDispose();
     stopSelection();
     stopRenderState();
   }
@@ -831,25 +849,6 @@ async function readNextNonEmptyBatch(
     const result = await nextWithAbort(iterator, signal);
     if (result.done) return null;
     if (result.value.columns.ids.length > 0) return result.value;
-  }
-}
-
-async function nextWithAbort<T>(iterator: AsyncIterator<T>, signal: AbortSignal) {
-  throwIfAborted(signal);
-  return await new Promise<IteratorResult<T>>((resolve, reject) => {
-    const onAbort = () => reject(abortReason(signal));
-    signal.addEventListener('abort', onAbort, { once: true });
-    void iterator.next().then(resolve, reject).finally(() => {
-      signal.removeEventListener('abort', onAbort);
-    });
-  });
-}
-
-function closeIterator(iterator: AsyncIterator<unknown>): void {
-  try {
-    void iterator.return?.().catch(() => undefined);
-  } catch {
-    // Stream completion/abort remains the primary result.
   }
 }
 
@@ -872,15 +871,16 @@ function growCapacity(capacity: number, count: number): number {
 function getNextRenderCount(
   renderedCount: number,
   expectedCount: number | undefined,
+  factor: number,
 ): number {
-  const doubled = Math.min(
+  const threshold = Math.min(
     Number.MAX_SAFE_INTEGER,
     Math.max(
       renderedCount + 1,
-      renderedCount * RENDER_PREFIX_GROWTH_FACTOR,
+      renderedCount * factor,
     ),
   );
-  return expectedCount === undefined ? doubled : Math.min(expectedCount, doubled);
+  return expectedCount === undefined ? threshold : Math.min(expectedCount, threshold);
 }
 
 function createProgress(

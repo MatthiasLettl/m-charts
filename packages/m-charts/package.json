@@ -34,6 +34,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./plots": {
+      "types": "./dist/plots/index.d.ts",
+      "import": "./dist/plots/index.js"
+    },
     "./plot-engine": {
       "types": "./dist/plot-engine/index.d.ts",
       "import": "./dist/plot-engine/index.js"

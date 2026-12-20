@@ -89,21 +89,6 @@ export function OverviewPage() {
     themeMode,
     { preserveKeys: ['points', 'tables', WEBGPU_AUTO_GENERATE_PARAM] },
   );
-  const mScatterWebgpuStreamingTarget = createThemeAwareTo(
-    '/m-scatter-webgpu',
-    appendSearchParams(location.search, {
-      points: '1000000',
-      webgpuData: 'stream-local',
-    }),
-    themeMode,
-    { preserveKeys: ['points', 'webgpuData'] },
-  );
-  const mScatterWebgpuServerStreamTarget = createThemeAwareTo(
-    '/m-scatter-webgpu',
-    appendSearchParam(location.search, 'webgpuData', 'stream-function'),
-    themeMode,
-    { preserveKeys: ['webgpuData'] },
-  );
   const mParallelTarget = createThemeAwareTo(
     '/m-parallel',
     location.search,
@@ -130,21 +115,6 @@ export function OverviewPage() {
     }),
     themeMode,
     { preserveKeys: ['points', 'tables', WEBGPU_AUTO_GENERATE_PARAM] },
-  );
-  const mParallelWebgpuStreamingTarget = createThemeAwareTo(
-    '/m-parallel-webgpu',
-    appendSearchParams(location.search, {
-      points: '1000000',
-      webgpuData: 'stream-local',
-    }),
-    themeMode,
-    { preserveKeys: ['points', 'webgpuData'] },
-  );
-  const mParallelWebgpuServerStreamTarget = createThemeAwareTo(
-    '/m-parallel-webgpu',
-    appendSearchParam(location.search, 'webgpuData', 'stream-function'),
-    themeMode,
-    { preserveKeys: ['webgpuData'] },
   );
   const mHistogramTarget = createThemeAwareTo(
     '/m-histogram',
@@ -175,21 +145,6 @@ export function OverviewPage() {
     themeMode,
     { preserveKeys: ['points', 'tables'] },
   );
-  const mHistogramWebgpuStreamingTarget = createThemeAwareTo(
-    '/m-histogram-webgpu',
-    appendSearchParams(location.search, {
-      points: '1000000',
-      webgpuData: 'stream-local',
-    }),
-    themeMode,
-    { preserveKeys: ['points', 'webgpuData'] },
-  );
-  const mHistogramWebgpuServerStreamTarget = createThemeAwareTo(
-    '/m-histogram-webgpu',
-    appendSearchParam(location.search, 'webgpuData', 'stream-function'),
-    themeMode,
-    { preserveKeys: ['webgpuData'] },
-  );
   const mHistogramWebgpuBarTarget = createThemeAwareTo(
     '/m-histogram-webgpu',
     appendSearchParam(location.search, 'histMode', 'bar'),
@@ -197,28 +152,43 @@ export function OverviewPage() {
     { preserveKeys: ['histMode'] },
   );
 
+  const streamVariants = (path: string): ChartLink[] => [
+    {
+      label: 'Streaming',
+      to: createThemeAwareTo(path,
+        appendSearchParams(location.search, { points: '1000000', webgpuData: 'stream-local' }),
+        themeMode, { preserveKeys: ['points', 'webgpuData'] }),
+    },
+    {
+      label: 'Server stream',
+      to: createThemeAwareTo(path, appendSearchParam(location.search, 'webgpuData', 'stream-function'),
+        themeMode, { preserveKeys: ['webgpuData'] }),
+    },
+  ];
 
   const families: readonly ChartFamily[] = [
     {
-      description: 'Zoom, pan, lasso, and measure; switch between points, bubbles, and heat maps.',
+      description: 'Zoom, pan, lasso, and measure in point, bubble, and heat map views.',
       icon: <ChartScatter />,
       id: 'scatter',
       packageName: 'm-scatter',
       preview: (dense) => <ScatterPreview dense={dense} />,
       renderers: {
         webgpu: {
-          note: 'Up to 25M points, exact selection. 1M points are prepared in your browser automatically; larger sizes on request.',
+          note: 'Up to 25M points, exact selection. Your browser prepares 1M points automatically and larger sizes on request.',
           open: mScatterWebgpuTarget,
           variants: [
             { label: 'Multiple tables', to: mScatterWebgpuMultiTarget },
-            { label: 'Streaming', to: mScatterWebgpuStreamingTarget },
-            { label: 'Server stream', to: mScatterWebgpuServerStreamTarget },
+            ...streamVariants('/m-scatter-webgpu'),
           ],
         },
         webgl2: {
           note: 'Scatter, bubble and heat map views. Data is prepared on first use.',
           open: mScatterTarget,
-          variants: [{ label: 'Multiple tables', to: mScatterMultiTarget }],
+          variants: [
+            { label: 'Multiple tables', to: mScatterMultiTarget },
+            ...streamVariants('/m-scatter'),
+          ],
         },
       },
       title: 'Scatter',
@@ -235,8 +205,7 @@ export function OverviewPage() {
           open: mHistogramWebgpuTarget,
           variants: [
             { label: 'Multiple tables', to: mHistogramWebgpuMultiTarget },
-            { label: 'Streaming', to: mHistogramWebgpuStreamingTarget },
-            { label: 'Server stream', to: mHistogramWebgpuServerStreamTarget },
+            ...streamVariants('/m-histogram-webgpu'),
             { label: 'Pre-aggregated bars', to: mHistogramWebgpuBarTarget },
           ],
         },
@@ -245,6 +214,7 @@ export function OverviewPage() {
           open: mHistogramTarget,
           variants: [
             { label: 'Multiple tables', to: mHistogramMultiTarget },
+            ...streamVariants('/m-histogram'),
             { label: 'Pre-aggregated bars', to: mHistogramBarTarget },
           ],
         },
@@ -259,18 +229,20 @@ export function OverviewPage() {
       preview: (dense) => <ParallelPreview dense={dense} />,
       renderers: {
         webgpu: {
-          note: 'Up to 25M rows as density. 1M rows are prepared in your browser automatically; larger sizes on request.',
+          note: 'View up to 25M rows as density. Your browser prepares 1M rows automatically and larger sizes on request.',
           open: mParallelWebgpuTarget,
           variants: [
             { label: 'Multiple tables', to: mParallelWebgpuMultiTarget },
-            { label: 'Streaming', to: mParallelWebgpuStreamingTarget },
-            { label: 'Server stream', to: mParallelWebgpuServerStreamTarget },
+            ...streamVariants('/m-parallel-webgpu'),
           ],
         },
         webgl2: {
-          note: 'Lines with adjustable density. Data is prepared on first use.',
+          note: 'Adjust line opacity and inspect overlapping paths. Data is prepared on first use.',
           open: mParallelTarget,
-          variants: [{ label: 'Multiple tables', to: mParallelMultiTarget }],
+          variants: [
+            { label: 'Multiple tables', to: mParallelMultiTarget },
+            ...streamVariants('/m-parallel'),
+          ],
         },
       },
       title: 'Parallel coordinates',

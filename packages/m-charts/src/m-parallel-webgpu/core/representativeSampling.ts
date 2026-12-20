@@ -2,7 +2,7 @@ import { clientRowIsActive } from '../../client-data-view/core/chartProjection.j
 import type {
   ParallelBuffers,
   ParallelFastAxisMetadata,
-} from '../../m-parallel/index.js';
+} from '../../m-parallel/core/index.js';
 
 const REPRESENTATIVE_BLOCK_SIZE = 4_096;
 const REPRESENTATIVE_CATEGORY_LIMIT = 16;

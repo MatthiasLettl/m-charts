@@ -1,5 +1,4 @@
 import {
-  buildFastScatterAggregation,
   createFastScatterBubbleRadiusPx,
   createFastScatterHeatmapColors,
   createFastScatterLayout,
@@ -53,10 +52,11 @@ import {
   encodeFastScatterWebgpuValue,
   packFastScatterWebgpuStyle,
 } from './packing.js';
-import { buildFastScatterWebgpuBubbleAggregation } from './aggregation.js';
+import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
+import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
+import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
 import { createFastScatterWebgpuClientStyleMask } from './styleComposition.js';
 import {
-  FastScatterWebgpuWasmAggregationSession,
   type FastScatterWebgpuWasmAggregationDiagnostics,
 } from './wasmAggregation.js';
 import type {
@@ -260,14 +260,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private aggregation: FastScatterAggregationSet | null = null;
   private aggregationBackend: 'external' | 'rust-wasm' | 'typescript' = 'typescript';
   private readonly aggregationBackendPreference: FastScatterWebgpuAggregationBackend;
-  private aggregationWasm: FastScatterWebgpuWasmAggregationSession | null = null;
-  private aggregationWasmAttempted = false;
+  private readonly aggregationProvider = new ScatterAggregationProvider();
   private animationFrame = 0;
   private cacheReady = false;
   private cacheSnapshot: CachedFrameSnapshot | null = null;
   private context: WebgpuContext | null = null;
   private devicePixelRatio = 1;
   private disposed = false;
+  private readonly lifetime = new AbortController();
   private exactRequested = true;
   private easterEggPlayback: FastScatterEasterEggPlayback | null = null;
   private easterEggResources: EasterEggResources | null = null;
@@ -554,8 +554,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     );
     gpu.uploadBytes += uploadBytes;
     this.streamingQueuedUploadBytes += uploadBytes;
-    this.aggregationWasm = null;
-    this.aggregationWasmAttempted = false;
+    this.aggregationProvider.reset();
     this.aggregateDirty = true;
     this.aggregateVisualDirty = true;
     // Appending points makes the cached frame incomplete, but it does not make
@@ -710,7 +709,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   getDiagnostics(): FastScatterWebgpuDiagnostics {
-    const wasmDiagnostics = this.aggregationWasm?.getDiagnostics();
+    const wasmDiagnostics = this.aggregationProvider.getWasmDiagnostics();
     const wasmResidentBytes = wasmDiagnostics?.residentBytes ?? 0;
     const aggregateBytes = calculateAggregateGpuResidentBytes(this.aggregatePlots);
     const residentBytes = (this.gpu === null
@@ -828,6 +827,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.lifetime.abort();
     if (!this.firstFrameResolved) {
       this.firstFrameResolved = true;
       this.resolveFirstFrame();
@@ -938,6 +938,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.pointCapacity,
       this.rendererOptions.dataDomain,
       this.clientViewEvaluation !== null,
+      this.lifetime.signal,
     );
     if (this.disposed || version !== this.rebuildVersion) {
       destroyGpuResources(next);
@@ -1111,7 +1112,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       gpu.clientViewDefaultColor = defaultColor;
       gpu.x = nextX;
       gpu.xIndexedMode = 0;
-      gpu.xSorted = isNondecreasing(evaluation.renderColumns.x);
+      gpu.xSorted = isScatterXSorted(evaluation.renderColumns.x);
       for (const plot of gpu.plots) {
         plot.overviewBuffer = drawIndexBuffer;
         plot.overviewCount = drawIndices.length;
@@ -1137,10 +1138,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       const sameCoordinates = previous?.renderColumns.x === evaluation.renderColumns.x &&
         Object.keys(evaluation.renderColumns.y).every((key) => previous.renderColumns.y[key] === evaluation.renderColumns.y[key]);
       if (sameCoordinates) {
-        if (!sameMask) this.aggregationWasm?.updateActiveMask(evaluation.activeMask);
+        if (!sameMask) this.aggregationProvider.updateActiveMask(evaluation.activeMask);
       } else {
-        this.aggregationWasm = null;
-        this.aggregationWasmAttempted = false;
+        this.aggregationProvider.reset();
       }
       this.aggregateDirty = true;
       this.aggregateVisualDirty = true;
@@ -1311,8 +1311,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       : this.options.viewport;
     if (visualizationMode === 'points') {
       this.deleteAggregateResources();
-      this.aggregationWasm = null;
-      this.aggregationWasmAttempted = false;
+      this.aggregationProvider.reset();
       this.aggregationBackend = 'typescript';
       this.aggregateDirty = true;
       this.aggregateVisualDirty = true;
@@ -1321,7 +1320,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
     const frameAggregation = this.aggregation;
     const aggregateResidentBytes = calculateAggregateGpuResidentBytes(this.aggregatePlots) +
-      (this.aggregationWasm?.getDiagnostics().residentBytes ?? 0);
+      (this.aggregationProvider.getWasmDiagnostics()?.residentBytes ?? 0);
     const totalPlotArea = displayRenderPlan.reduce(
       (total, rect) => total + rect.widthCssPx * rect.heightCssPx,
       0,
@@ -1421,7 +1420,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           aggregate: createAggregateMetricDetail(
             frameAggregation,
             this.aggregationBackend,
-            this.aggregationWasm?.getDiagnostics(),
+            this.aggregationProvider.getWasmDiagnostics(),
           ),
           backend: 'webgpu',
           cacheBytes: gpu.cacheWidth * gpu.cacheHeight * 8,
@@ -1720,7 +1719,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         aggregate: createAggregateMetricDetail(
           frameAggregation,
           this.aggregationBackend,
-          this.aggregationWasm?.getDiagnostics(),
+          this.aggregationProvider.getWasmDiagnostics(),
         ),
         backend: 'webgpu',
         cacheBytes: gpu.cacheWidth * gpu.cacheHeight * 8,
@@ -1803,33 +1802,21 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       if (external !== undefined) {
         aggregation = external?.kind === mode ? external : null;
         this.aggregationBackend = 'external';
-      } else if (mode === 'bubble') {
-        this.ensureWasmAggregationSession(gpu);
-        const request = {
-          hoverSourceIndex: null,
-          mode: 'bubble' as const,
-          selectedSourceIndices: this.options.selectedSourceIndices,
-          subplots,
-          xRange: this.options.viewport.x,
-        };
-        const wasmAggregation = this.buildWasmAggregation(request);
-        aggregation = wasmAggregation ??
-          buildFastScatterWebgpuBubbleAggregation(this.options.columns, request);
-        this.aggregationBackend = wasmAggregation === null ? 'typescript' : 'rust-wasm';
       } else {
-        this.ensureWasmAggregationSession(gpu);
-        const request = {
-          heatBinPx: normalizeHeatmapBinSize(this.options.heatmapBinSizePx),
+        const common = {
           hoverSourceIndex: null,
-          mode: 'heatmap' as const,
           selectedSourceIndices: this.options.selectedSourceIndices,
           subplots,
           xRange: this.options.viewport.x,
         };
-        const wasmAggregation = this.buildWasmAggregation(request);
-        aggregation = wasmAggregation ??
-          buildFastScatterAggregation(this.options.columns, request);
-        this.aggregationBackend = wasmAggregation === null ? 'typescript' : 'rust-wasm';
+        aggregation = this.aggregationProvider.build(
+          this.options.columns, this.options.spec,
+          mode === 'bubble' ? { ...common, mode } : {
+            ...common, mode, heatBinPx: normalizeHeatmapBinSize(this.options.heatmapBinSizePx),
+          },
+          this.aggregationBackendPreference, gpu.xSorted,
+        );
+        this.aggregationBackend = this.aggregationProvider.backend;
       }
       this.aggregation = aggregation;
     }
@@ -1883,28 +1870,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         0,
       ),
     });
-  }
-
-  private ensureWasmAggregationSession(gpu: GpuResources): void {
-    if (this.aggregationBackendPreference === 'typescript') return;
-    if (this.aggregationWasmAttempted) return;
-    this.aggregationWasmAttempted = true;
-    this.aggregationWasm = FastScatterWebgpuWasmAggregationSession.create(
-      this.options.columns,
-      this.options.spec,
-      gpu.xSorted || this.options.columns.xOrder !== undefined,
-    );
-  }
-
-  private buildWasmAggregation(
-    request: Parameters<FastScatterWebgpuWasmAggregationSession['build']>[0],
-  ): FastScatterAggregationSet | null {
-    try {
-      return this.aggregationWasm?.build(request) ?? null;
-    } catch {
-      this.aggregationWasm = null;
-      return null;
-    }
   }
 
   private createAggregatePlotResources(
@@ -2105,10 +2070,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         cachedInteractionFrame: true,
         coalescedFrameCount: this.coalescedFrameCount,
         estimatedPeakBytes: calculateGpuResidentBytes(gpu) +
-          (this.aggregationWasm?.getDiagnostics().residentBytes ?? 0) +
+          (this.aggregationProvider.getWasmDiagnostics()?.residentBytes ?? 0) +
           MAX_UPLOAD_STAGING_BYTES,
         residentBytes: calculateGpuResidentBytes(gpu) +
-          (this.aggregationWasm?.getDiagnostics().residentBytes ?? 0),
+          (this.aggregationProvider.getWasmDiagnostics()?.residentBytes ?? 0),
         submittedFrameCount: this.submittedFrameCount,
       }),
     });
@@ -2309,8 +2274,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private destroyResources(): void {
     this.deleteAggregateResources();
     this.deleteEasterEggResources();
-    this.aggregationWasm = null;
-    this.aggregationWasmAttempted = false;
+    this.aggregationProvider.reset();
     this.aggregationBackend = 'typescript';
     if (this.gpu !== null) destroyGpuResources(this.gpu);
     this.gpu = null;
@@ -2661,6 +2625,7 @@ async function createGpuResources(
   requestedPointCapacity = columns.x.length,
   dataDomain?: FastScatterDataDomain,
   clientViewEnabled = false,
+  signal?: AbortSignal,
 ): Promise<GpuResources> {
   const { device } = context;
   const theme = requestedTheme ?? DEFAULT_THEME;
@@ -2686,7 +2651,7 @@ async function createGpuResources(
           pointCapacity,
           dataDomain?.x,
         ),
-    createStyleBuffer(device, columns, theme, packedStyles, pointCapacity, clientViewEnabled),
+    createStyleBuffer(device, columns, theme, packedStyles, pointCapacity, clientViewEnabled, signal),
     createSourceMapping(columns),
     Promise.all(yKeys.map(async (yKey) => {
       const values = columns.y[yKey];
@@ -3067,7 +3032,7 @@ async function createGpuResources(
     x,
     sourceX: x,
     xIndexedMode: indexedXMode,
-    xSorted: (indexedXMode !== 0 || isNondecreasing(columns.x)) && columns.xOrder === undefined,
+    xSorted: (indexedXMode !== 0 || isScatterXSorted(columns.x)) && columns.xOrder === undefined,
     clientViewBuffers: new Set(),
     clientViewDrawIndices: new Uint32Array(0),
     clientViewAppliedEvaluation: null,
@@ -3453,6 +3418,7 @@ async function createStyleBuffer(
   packedStyles?: FastScatterWebgpuPackedStyles,
   requestedCapacity = columns.x.length,
   forcePerPoint = false,
+  signal?: AbortSignal,
 ): Promise<{
   auxiliaryBuffers?: readonly GPUBuffer[];
   buffer: GPUBuffer;
@@ -3531,7 +3497,7 @@ async function createStyleBuffer(
       }
     } else {
       let nextPoint = 0;
-      for await (const page of packedStyles.createPages()) {
+      for await (const page of iterateWithAbort(packedStyles.createPages(), signal)) {
         if (page.startPoint !== nextPoint || page.data.length % inputWordsPerPoint !== 0) {
           throw new Error(
             `Streamed WebGPU style page starts at ${page.startPoint}; expected ${nextPoint}.`,
@@ -4504,23 +4470,6 @@ function assertPackedStylesCanRebuild(
   throw new Error(
     'WebGPU scatter cannot rebuild or restore after streamed packed-style batches were released; recreate the stream-backed plot.',
   );
-}
-
-function isNondecreasing(values: ArrayLike<number>): boolean {
-  let previous = Number.NEGATIVE_INFINITY;
-  let invalidSeen = false;
-  for (let index = 0; index < values.length; index += 1) {
-    const value = values[index] ?? Number.NaN;
-    if (!Number.isFinite(value)) {
-      invalidSeen = true;
-      continue;
-    }
-    // Binary-search culling treats invalid values as a trailing +infinity
-    // bucket. A finite value after an invalid hole is therefore not sorted.
-    if (invalidSeen || value < previous) return false;
-    previous = value;
-  }
-  return true;
 }
 
 function isIndexedXRangeCompatible(

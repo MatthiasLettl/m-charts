@@ -1,3 +1,4 @@
+import { withProjectedXOrder } from './xOrder.js';
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { decodeClientField, projectClientField, originalClientValues } from '../../client-data-view/core/encoding.js';
 import type { FastScatterEncodedAxis } from './axisSchema.js';
@@ -261,33 +262,6 @@ function mergeShapeChannel(
     if (computed.assigned[index] !== 0) output[index] = computed.values[index] ?? 0;
   }
   return output;
-}
-
-function withProjectedXOrder(columns: FastScatterPointColumns): FastScatterPointColumns {
-  const values = columns.x;
-  let previous = Number.NEGATIVE_INFINITY;
-  let naturallySorted = true;
-  for (let index = 0; index < values.length; index += 1) {
-    const value = values[index] ?? Number.NaN;
-    if (!Number.isFinite(value) || value < previous) {
-      naturallySorted = false;
-      break;
-    }
-    previous = value;
-  }
-  if (naturallySorted) return { ...columns, xOrder: undefined };
-
-  const indices = Uint32Array.from({ length: values.length }, (_, index) => index);
-  indices.sort((left, right) => {
-    const leftValue = values[left] ?? Number.NaN;
-    const rightValue = values[right] ?? Number.NaN;
-    const leftFinite = Number.isFinite(leftValue);
-    const rightFinite = Number.isFinite(rightValue);
-    if (leftFinite !== rightFinite) return leftFinite ? -1 : 1;
-    if (leftFinite && rightFinite && leftValue !== rightValue) return leftValue - rightValue;
-    return left - right;
-  });
-  return { ...columns, xOrder: indices };
 }
 
 function requireScatterCoordinateField(

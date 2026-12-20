@@ -1,3 +1,4 @@
+import { createScatterStreamingPlot, createScatterPlot as mountScatterPlot, type ScatterStreamingPlotInstance } from 'm-charts/plots';
 import { fetchDemoSample } from '../data/fetchDemoSample.ts';
 import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
@@ -19,9 +20,7 @@ import { flushSync } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 
 import {
-  FAST_ROUTE_TABLES_PARAM,
   MIXED_TABLE_FIXTURE_URL,
-  formatFastRouteTableMode,
   parseFastRouteTableMode,
   type FastRouteTableMode,
 } from '../data/fastRouteDataMode.ts';
@@ -91,17 +90,16 @@ import {
   type ViewportState,
 } from '../state/viewSearchParams.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
-import {
-  FAST_SCATTER_WEBGPU_AGGREGATION_BACKEND_PARAM,
-  parseFastScatterWebgpuAggregationBackend,
-} from '../state/webgpuAggregationBackend.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { getFastScatterTheme } from '../theme/plotTheme.ts';
 import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { describePendingDataset, describeRouteVariant } from '../state/demoRouteMeta.ts';
+import type { AggregationBackend } from 'm-charts/plots';
+import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
+import { DatasetControls } from '../components/DatasetControls.tsx';
+import { describePendingDataset, describeRouteVariant, usesPagedDataset } from '../state/demoRouteMeta.ts';
 import {
   adaptMixedTablesForFastScatter,
   adaptScatterDatasetForFastScatter,
@@ -181,16 +179,13 @@ import {
 import {
   createFastScatterClientDataView,
   evaluateFastScatterClientView,
-  createScatterWebgpuStreamingPlot,
   createScatterWebgpuPlot,
   type ClientDataView,
   type ClientDataViewState,
   type FastScatterClientViewBinding,
-  type FastScatterWebgpuAggregationBackend,
   type FastScatterWebgpuDiagnostics,
   type FastScatterWebgpuPackedStyles,
   type FastScatterWebgpuLiveStreamProgress,
-  type FastScatterWebgpuStreamingPlotInstance,
   type FastScatterWebgpuStreamSource,
   type ScatterWebgpuPlotInstance,
   type ScatterWebgpuPlotOptions,
@@ -433,7 +428,7 @@ const FAST_SCATTER_WEBGPU_AGGREGATION_BACKEND_OPTIONS = [
   { label: 'TypeScript', value: 'typescript' },
 ] as const satisfies readonly {
   label: string;
-  value: FastScatterWebgpuAggregationBackend;
+  value: AggregationBackend;
 }[];
 const VIEWPORT_HISTORY_LIMIT = 48;
 const DRAG_SEARCH_WRITE_DEBOUNCE_MS = 180;
@@ -580,8 +575,8 @@ export function MScatterPlotRoute({
   const [searchParams, setSearchParams] = useSearchParams();
   const { themeMode } = useThemeMode();
   const webgpuStreamKind = useMemo(
-    () => rendererBackend === 'webgpu' ? parseWebgpuStreamKind(searchParams) : null,
-    [rendererBackend, searchParams],
+    () => parseWebgpuStreamKind(searchParams),
+    [searchParams],
   );
   const xMode = useMemo(
     () => webgpuStreamKind === null
@@ -590,7 +585,7 @@ export function MScatterPlotRoute({
     [searchParams, webgpuStreamKind],
   );
   const webgpuAggregationBackend = useMemo(
-    () => parseFastScatterWebgpuAggregationBackend(searchParams),
+    () => parseAggregationBackend(searchParams),
     [searchParams],
   );
   const fastScatterTheme = useMemo(
@@ -618,12 +613,13 @@ export function MScatterPlotRoute({
     () => resolveScatterFastSchemaUrl(searchParams),
     [searchParams],
   );
+  const pagedDataset = usesPagedDataset(rendererBackend, searchParams);
   const webgpuPointCount = useMemo(
-    () => rendererBackend === 'webgpu' ? parseWebgpuPointCount(searchParams) : null,
-    [rendererBackend, searchParams],
+    () => pagedDataset ? parseWebgpuPointCount(searchParams) : null,
+    [pagedDataset, searchParams],
   );
   const useHttpWebgpuDataset =
-    rendererBackend === 'webgpu' && webgpuStreamKind === null &&
+    webgpuStreamKind === null &&
     searchParams.get(WEBGPU_DATA_SOURCE_PARAM) === 'http';
   const webgpuDatasetMode = webgpuStreamKind === null ? tableMode : 'stream';
   const datasetGenerationAbortRef = useRef<AbortController | null>(null);
@@ -642,6 +638,10 @@ export function MScatterPlotRoute({
 
     async function loadDataset() {
       try {
+        if (rendererBackend === 'webgpu' && webgpuPointCount !== null &&
+            (webgpuStreamKind === null || webgpuStreamKind === 'local')) {
+          await assertWebgpuPointCapacity(webgpuPointCount);
+        }
         const loadResult =
           webgpuPointCount !== null && webgpuStreamKind !== null
               ? await loadWebgpuStreamingDataset(
@@ -712,6 +712,7 @@ export function MScatterPlotRoute({
     };
   }, [
     mixedTableFixtureUrl,
+    rendererBackend,
     scatterFastSchemaDataUrl,
     scatterFastSchemaUrl,
     datasetRefreshVersion,
@@ -785,7 +786,7 @@ export function MScatterPlotRoute({
           status: 'missing',
           message: error instanceof Error
             ? error.message
-            : 'Unknown WebGPU dataset generation error.',
+            : 'Unknown dataset generation error.',
           pointCount: webgpuPointCount,
         });
       }
@@ -802,7 +803,7 @@ export function MScatterPlotRoute({
   );
   const autoGeneratePending = useWebgpuAutoGenerate({
     datasetStatus: datasetState.status,
-    enabled: rendererBackend === 'webgpu',
+    enabled: pagedDataset,
     generate: generateWebgpuDatasetAutomatically,
     pointCount: webgpuPointCount,
     searchParams,
@@ -831,21 +832,6 @@ export function MScatterPlotRoute({
     next.searchParams.set(WEBGPU_POINT_COUNT_PARAM, String(pointCount));
     window.location.assign(next.href);
   }, [webgpuPointCount]);
-
-  const selectWebgpuTableMode = useCallback((mode: FastRouteTableMode) => {
-    if (mode === tableMode && webgpuStreamKind === null) return;
-    const next = new URL(window.location.href);
-    if (webgpuStreamKind !== null) {
-      next.searchParams.delete(WEBGPU_DATA_SOURCE_PARAM);
-    }
-    const value = formatFastRouteTableMode(mode);
-    if (value === null) {
-      next.searchParams.delete(FAST_ROUTE_TABLES_PARAM);
-    } else {
-      next.searchParams.set(FAST_ROUTE_TABLES_PARAM, value);
-    }
-    window.location.assign(next.href);
-  }, [tableMode, webgpuStreamKind]);
 
   const selectWebgpuStreamKind = useCallback((kind: ScatterWebgpuDemoStreamKind) => {
     if (kind === webgpuStreamKind) return;
@@ -902,10 +888,10 @@ export function MScatterPlotRoute({
   }) ?? null, [plottedDataset]);
   const clientViewColumns = useMemo<FastScatterPointColumns | null>(() => {
     if (
-      rendererBackend !== 'webgpu' || plottedDataset === null || webgpuStreamKind !== null
+      plottedDataset === null || webgpuStreamKind !== null
     ) return null;
     return plottedDataset.columns;
-  }, [plottedDataset, rendererBackend, webgpuStreamKind]);
+  }, [plottedDataset, webgpuStreamKind]);
   const clientView = useMemo<ClientDataView | null>(() => {
     if (
       clientViewColumns === null
@@ -1002,9 +988,7 @@ export function MScatterPlotRoute({
     };
   }, [plottedDataset, xMode]);
   const [referenceLineRecords, setReferenceLineRecords] =
-    useState<readonly ScatterReferenceLineRecord[]>(() =>
-      rendererBackend === 'webgpu' ? readStoredRouteReferenceLines() : [],
-    );
+    useState<readonly ScatterReferenceLineRecord[]>(readStoredRouteReferenceLines);
   const referenceLines = useMemo(
     () => referenceLineRecords.flatMap((record) => {
       const line = projectScatterReferenceLine(record, referenceLineAxisContext);
@@ -1046,7 +1030,6 @@ export function MScatterPlotRoute({
   }, []);
 
   useEffect(() => {
-    if (rendererBackend !== 'webgpu') return;
     try {
       globalThis.sessionStorage?.setItem(
         FAST_SCATTER_REFERENCE_LINE_STORAGE_KEY,
@@ -1055,7 +1038,7 @@ export function MScatterPlotRoute({
     } catch {
       // The demo remains usable when browser storage is disabled or unavailable.
     }
-  }, [referenceLineRecords, rendererBackend]);
+  }, [referenceLineRecords]);
 
   const handleReferenceLineCreateRequest = useCallback((
     request: FastScatterReferenceLineCreateRequestEvent,
@@ -1378,11 +1361,11 @@ export function MScatterPlotRoute({
   );
 
   const updateWebgpuAggregationBackend = useCallback(
-    (backend: FastScatterWebgpuAggregationBackend) => {
+    (backend: AggregationBackend) => {
       cancelPendingInteractionSearchState();
       const baseParams = new URLSearchParams(window.location.search);
       const nextParams = new URLSearchParams(baseParams);
-      nextParams.set(FAST_SCATTER_WEBGPU_AGGREGATION_BACKEND_PARAM, backend);
+      nextParams.set(AGGREGATION_BACKEND_PARAM, backend);
       if (nextParams.toString() === baseParams.toString()) return;
       searchParamsRef.current = nextParams;
       setRenderMetrics(null);
@@ -1972,7 +1955,7 @@ export function MScatterPlotRoute({
   }, [clientView, latestSelectionEvent, clearSelectedSourceIndices, applyClientMutation]);
 
   useEffect(() => {
-    if (rendererBackend !== 'webgpu') return;
+    if (!clientView) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (!event.altKey || event.repeat ||
         (event.target instanceof HTMLElement && event.target.closest('input, select, textarea, [contenteditable="true"]'))) return;
@@ -1983,17 +1966,16 @@ export function MScatterPlotRoute({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [keepSelectionWithClientFilter, rendererBackend]);
+  }, [clientView, keepSelectionWithClientFilter]);
 
   useEffect(() => {
-    if (rendererBackend !== 'webgpu') return;
     window.__scatterClientViewTestHook = {
       getState: () => clientView?.exportState() ?? null,
       keepSelection: keepSelectionWithClientFilter,
       reset: resetClientView,
     };
     return () => { delete window.__scatterClientViewTestHook; };
-  }, [clientView, keepSelectionWithClientFilter, rendererBackend, resetClientView]);
+  }, [clientView, keepSelectionWithClientFilter, resetClientView]);
 
   const materializeSelectedRecordsForUserExport = useCallback(
     (mode: 'copy' | 'download') => {
@@ -2577,10 +2559,10 @@ export function MScatterPlotRoute({
     <main className="prototype-shell scatter-fast-prototype-shell">
       <DemoTopBar
         overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
-        renderer={rendererBackend === 'webgpu' ? 'webgpu' : 'webgl2'}
+        renderer={rendererBackend}
         title="m-scatter"
         variant={describeRouteVariant({
-          streamKind: rendererBackend === 'webgpu' ? webgpuStreamKind : null,
+          streamKind: webgpuStreamKind,
           tableMode,
         })}
       />
@@ -2604,9 +2586,9 @@ export function MScatterPlotRoute({
                 <h2>Scatter dataset unavailable</h2>
                 <p>{datasetState.message}</p>
               </div>
-            ) : rendererBackend === 'webgpu' &&
-                (datasetState.status === 'missing' || datasetState.status === 'generating') ? (
+            ) : (datasetState.status === 'missing' || datasetState.status === 'generating') ? (
               <WebgpuDatasetSetup
+                rendererBackend={rendererBackend}
                 automaticPending={autoGeneratePending}
                 datasetState={datasetState}
                 onCancel={() => datasetGenerationAbortRef.current?.abort()}
@@ -3104,134 +3086,64 @@ export function MScatterPlotRoute({
           >
             <section className="control-section">
               <h2>Dataset</h2>
-              {rendererBackend === 'webgpu' ? (
-                <div className="scatter-webgpu-dataset-controls">
-                  <div
-                    aria-label="WebGPU dataset mode"
-                    className="segmented-control scatter-webgpu-table-mode-control"
-                    data-testid="scatter-webgpu-table-mode"
-                  >
-                    {(['single', 'multi', 'stream'] as const).map((mode) => (
-                      <button
-                        aria-pressed={webgpuDatasetMode === mode}
-                        className={webgpuDatasetMode === mode ? 'is-active' : undefined}
-                        disabled={datasetState.status === 'generating'}
-                        key={mode}
-                        onClick={() => mode === 'stream'
-                          ? selectWebgpuStreamKind('local')
-                          : selectWebgpuTableMode(mode)}
-                        type="button"
-                      >
-                        {mode === 'single'
-                          ? 'Single table'
-                          : mode === 'multi' ? 'Multiple tables' : 'Streaming'}
-                      </button>
-                    ))}
-                  </div>
-                  {webgpuStreamKind === 'local' ? (
+              <div className="scatter-webgpu-dataset-controls">
+                <DatasetControls
+                  chart="scatter"
+                  disabled={datasetState.status === 'generating'}
+                  onPointCount={selectWebgpuPointCount}
+                  onStreamKind={selectWebgpuStreamKind}
+                  pointCount={webgpuPointCount ?? DEFAULT_WEBGPU_POINT_COUNT}
+                  renderer={rendererBackend}
+                  streamKind={webgpuStreamKind}
+                  tableMode={tableMode}
+                />
+                <details
+                  className="control-disclosure scatter-webgpu-dataset-details"
+                  data-testid="scatter-webgpu-dataset-details"
+                >
+                  <summary>Dataset details</summary>
+                  <div className="control-disclosure-body">
                     <p className="compact-note">
-                      Streams the selected {tableMode === 'multi' ? 'multiple-table' : 'single-table'} dataset from browser-local pages (IndexedDB when stored).
+                      {webgpuStreamKind === null
+                        ? 'Primary table size. The multiple-table demo adds a fixed 1,000-record secondary table with shared and secondary-only columns.'
+                        : webgpuStreamKind === 'function'
+                          ? 'A small Vercel Function sends one genuinely chunked JSON response. The browser decodes records incrementally into typed batches without calling response.json().'
+                          : 'Streaming uses the same renderer, axes, interaction bindings, and display modes. Browser-local batches use IndexedDB or the seeded worker; static HTTP batches arrive from small binary pages.'}
                     </p>
-                  ) : null}
-                  {webgpuStreamKind === 'http' || webgpuStreamKind === 'function' ? (
-                    <p className="compact-note" data-testid="scatter-webgpu-http-stream-size">
-                      The {webgpuStreamKind === 'function'
-                        ? 'Vercel Function demonstration uses a capped live response'
-                        : 'static HTTP demonstration uses a small paged sample'}
-                      ({formatCount(datasetState.status === 'loaded'
-                        ? datasetState.tableMetadata?.tableRecordCounts['benchmark-primary'] ?? 0
-                        : 0)} points).
+                    <p className="compact-note">
+                      {rendererBackend === 'webgpu' ? 'Denser views use a deterministic representative sample above one million points per subplot. ' : ''}
+                      Rectangle and lasso selection evaluate every source record.
                     </p>
-                  ) : (
-                    <div
-                      aria-label="WebGPU dataset size"
-                      className="segmented-control dataset-size-control"
-                      data-testid="scatter-webgpu-dataset-size"
-                    >
-                      {SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((pointCount) => (
-                        <button
-                          className={webgpuPointCount === pointCount ? 'is-active' : undefined}
-                          disabled={datasetState.status === 'generating'}
-                          key={pointCount}
-                          onClick={() => selectWebgpuPointCount(pointCount)}
-                          type="button"
-                        >
-                          {formatCompactPointCount(pointCount)}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                  {webgpuStreamKind !== null ? (
-                    <div
-                      aria-label="WebGPU streaming source"
-                      className="segmented-control scatter-webgpu-stream-source-control"
-                      data-testid="scatter-webgpu-stream-source"
-                    >
-                      {(['local', 'http', 'function'] as const).map((kind) => (
-                        <button
-                          aria-pressed={webgpuStreamKind === kind}
-                          className={webgpuStreamKind === kind ? 'is-active' : undefined}
-                          key={kind}
-                          onClick={() => selectWebgpuStreamKind(kind)}
-                          type="button"
-                        >
-                          {kind === 'local'
-                            ? 'Browser local'
-                            : kind === 'http' ? 'Static HTTP pages' : 'Server function'}
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  <details
-                    className="control-disclosure scatter-webgpu-dataset-details"
-                    data-testid="scatter-webgpu-dataset-details"
+                  </div>
+                </details>
+                {streamProgress !== null ? (
+                  <dl
+                    className="metrics-grid"
+                    data-loaded-count={streamProgress.loadedCount}
+                    data-testid="scatter-webgpu-stream-progress"
                   >
-                    <summary>Dataset details</summary>
-                    <div className="control-disclosure-body">
-                      <p className="compact-note">
-                        {webgpuStreamKind === null
-                          ? 'Primary table size. The multiple-table demo adds a fixed 1,000-record secondary table with shared and secondary-only columns.'
-                          : webgpuStreamKind === 'function'
-                            ? 'A small Vercel Function sends one genuinely chunked JSON response. The browser decodes records incrementally into typed batches without calling response.json().'
-                            : 'Streaming uses the same renderer, axes, interaction bindings, and display modes. Browser-local batches use IndexedDB or the seeded worker; static HTTP batches arrive from small binary pages.'}
-                      </p>
-                      <p className="compact-note">
-                        Settled point views draw every visible record through one million
-                        per subplot. Denser views use a deterministic representative
-                        sample; rectangle and lasso selection still evaluate every source
-                        record.
-                      </p>
+                    <div>
+                      <dt>Streamed</dt>
+                      <dd>{formatCount(streamProgress.loadedCount)}</dd>
                     </div>
-                  </details>
-                  {streamProgress !== null ? (
-                    <dl
-                      className="metrics-grid"
-                      data-loaded-count={streamProgress.loadedCount}
-                      data-testid="scatter-webgpu-stream-progress"
-                    >
-                      <div>
-                        <dt>Streamed</dt>
-                        <dd>{formatCount(streamProgress.loadedCount)}</dd>
-                      </div>
-                      <div>
-                        <dt>Capacity</dt>
-                        <dd>{formatCount(streamProgress.capacity)}</dd>
-                      </div>
-                    </dl>
-                  ) : null}
-                  {webgpuStreamKind === null && !useHttpWebgpuDataset &&
-                      datasetState.status === 'loaded' ? (
-                    <button
-                      className="secondary-link"
-                      data-testid="scatter-webgpu-delete-dataset"
-                      onClick={() => void deleteWebgpuDataset()}
-                      type="button"
-                    >
-                      Delete local dataset
-                    </button>
-                  ) : null}
-                </div>
-              ) : null}
+                    <div>
+                      <dt>Capacity</dt>
+                      <dd>{formatCount(streamProgress.capacity)}</dd>
+                    </div>
+                  </dl>
+                ) : null}
+                {pagedDataset && webgpuStreamKind === null && !useHttpWebgpuDataset &&
+                    datasetState.status === 'loaded' ? (
+                  <button
+                    className="secondary-link"
+                    data-testid="scatter-webgpu-delete-dataset"
+                    onClick={() => void deleteWebgpuDataset()}
+                    type="button"
+                  >
+                    Delete local dataset
+                  </button>
+                ) : null}
+              </div>
               <dl className="metrics-grid">
                 <div>
                   <dt>Records</dt>
@@ -3295,7 +3207,7 @@ export function MScatterPlotRoute({
                     ))}
                   </div>
                 </div>
-                {rendererBackend === 'webgpu' && visualizationMode !== 'points' ? (
+                {visualizationMode !== 'points' ? (
                   <div className="scatter-fast-display-mode-control">
                     <span id="scatter-fast-aggregation-backend-label">
                       Aggregation backend
@@ -3509,84 +3421,78 @@ export function MScatterPlotRoute({
               </div>
             </section>
             <StreamingViewportControls controller={streamingViewport} />
-            {rendererBackend === 'webgpu' ? (
-              <section
-                className="control-section scatter-reference-line-controls"
-                data-reference-line-count={referenceLineRecords.length}
-                data-testid="scatter-reference-line-controls"
-                data-visible-reference-line-count={referenceLines.length}
-              >
-                <div className="scatter-reference-line-heading">
-                  <h2>X reference lines</h2>
-                  {referenceLineRecords.length === 0 ? null : (
-                    <button
-                      className="secondary-link"
-                      data-testid="scatter-reference-line-clear-all"
-                      onClick={clearReferenceLines}
-                      type="button"
-                    >
-                      Clear all
-                    </button>
-                  )}
-                </div>
-                {referenceLineRecords.length === 0 ? (
-                  <p className="compact-note">
-                    Alt/Option-double-click inside a subplot to add a draggable line.
-                  </p>
-                ) : (
-                  <ul className="scatter-reference-line-list">
-                    {referenceLineRecords.map((record) => {
-                      const line = referenceLineById.get(record.id);
-                      return (
-                        <li
-                          data-reference-line-id={record.id}
-                          data-reference-line-visible={line === undefined ? 'false' : 'true'}
-                          key={record.id}
-                        >
-                          <div>
-                            <strong>{record.label ?? record.id}</strong>
-                            <span>
-                              {line === undefined
-                                ? 'Hidden on current X axis'
-                                : formatRouteReferenceLineValue(plottedDataset, line.value)}
-                            </span>
-                          </div>
-                          <div className="scatter-reference-line-actions">
-                            <button
-                              aria-label={`Rename ${record.label ?? record.id}`}
-                              className="secondary-link"
-                              onClick={() => openReferenceLineEditor({
-                                id: record.id,
-                                isNew: false,
-                                name: record.label ?? record.id,
-                              })}
-                              type="button"
-                            >
-                              Rename
-                            </button>
-                            <button
-                              aria-label={`Delete ${record.label ?? record.id}`}
-                              className="secondary-link danger-link"
-                              data-testid="scatter-reference-line-delete"
-                              onClick={() => removeReferenceLine(record.id)}
-                              type="button"
-                            >
-                              Delete
-                            </button>
-                          </div>
-                        </li>
-                      );
-                    })}
-                  </ul>
+            <section
+              className="control-section scatter-reference-line-controls"
+              data-reference-line-count={referenceLineRecords.length}
+              data-testid="scatter-reference-line-controls"
+              data-visible-reference-line-count={referenceLines.length}
+            >
+              <div className="scatter-reference-line-heading">
+                <h2>X reference lines</h2>
+                {referenceLineRecords.length === 0 ? null : (
+                  <button
+                    className="secondary-link"
+                    data-testid="scatter-reference-line-clear-all"
+                    onClick={clearReferenceLines}
+                    type="button"
+                  >
+                    Clear all
+                  </button>
                 )}
-              </section>
-            ) : null}
+              </div>
+              {referenceLineRecords.length === 0 ? (
+                <p className="compact-note">
+                  Alt/Option-double-click inside a subplot to add a draggable line.
+                </p>
+              ) : (
+                <ul className="scatter-reference-line-list">
+                  {referenceLineRecords.map((record) => {
+                    const line = referenceLineById.get(record.id);
+                    return (
+                      <li
+                        data-reference-line-id={record.id}
+                        data-reference-line-visible={line === undefined ? 'false' : 'true'}
+                        key={record.id}
+                      >
+                        <div>
+                          <strong>{record.label ?? record.id}</strong>
+                          <span>
+                            {line === undefined
+                              ? 'Hidden on current X axis'
+                              : formatRouteReferenceLineValue(plottedDataset, line.value)}
+                          </span>
+                        </div>
+                        <div className="scatter-reference-line-actions">
+                          <button
+                            aria-label={`Rename ${record.label ?? record.id}`}
+                            className="secondary-link"
+                            onClick={() => openReferenceLineEditor({
+                              id: record.id,
+                              isNew: false,
+                              name: record.label ?? record.id,
+                            })}
+                            type="button"
+                          >
+                            Rename
+                          </button>
+                          <button
+                            aria-label={`Delete ${record.label ?? record.id}`}
+                            className="secondary-link danger-link"
+                            data-testid="scatter-reference-line-delete"
+                            onClick={() => removeReferenceLine(record.id)}
+                            type="button"
+                          >
+                            Delete
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
             <InteractionCheatSheet
-              groups={
-                rendererBackend === 'webgpu'
-                  ? [...SCATTER_SHORTCUT_GROUPS, SCATTER_REFERENCE_LINE_SHORTCUT_GROUP]
-                  : SCATTER_SHORTCUT_GROUPS
-              }
+              groups={[...SCATTER_SHORTCUT_GROUPS, SCATTER_REFERENCE_LINE_SHORTCUT_GROUP]}
               tryItems={SCATTER_TRY_THIS_ITEMS}
             />
             <section className="control-section">
@@ -3623,7 +3529,7 @@ export function MScatterPlotRoute({
                 </div>
               )}
             </section>
-            {rendererBackend !== 'webgpu' || clientView === null || clientViewState === null
+            {clientView === null || clientViewState === null
               ? null
               : (
                 <ClientPipelinePanel
@@ -3860,23 +3766,21 @@ export function MScatterPlotRoute({
                         : 'ready'}
                   </dd>
                 </div>
-                {rendererBackend === 'webgpu' ? (
-                  <>
-                    <div>
-                      <dt>Aggregate requested</dt>
-                      <dd data-testid="scatter-fast-aggregate-backend-preference">
-                        {webgpuAggregationBackend}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>Aggregate active</dt>
-                      <dd data-testid="scatter-fast-aggregate-backend-active">
-                        {renderMetricDetail?.aggregate?.backend ??
-                          (visualizationMode === 'points' ? 'not applicable' : 'pending')}
-                      </dd>
-                    </div>
-                  </>
-                ) : null}
+                <>
+                  <div>
+                    <dt>Aggregate requested</dt>
+                    <dd data-testid="scatter-fast-aggregate-backend-preference">
+                      {webgpuAggregationBackend}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Aggregate active</dt>
+                    <dd data-testid="scatter-fast-aggregate-backend-active">
+                      {renderMetricDetail?.aggregate?.backend ??
+                        (visualizationMode === 'points' ? 'not applicable' : 'pending')}
+                    </dd>
+                  </div>
+                </>
                 <div>
                   <dt>Aggregate total</dt>
                   <dd data-testid="scatter-fast-aggregate-count">
@@ -4399,7 +4303,7 @@ export function MScatterPlotRoute({
           </aside>
         </div>
       </section>
-      {rendererBackend !== 'webgpu' || referenceLineEditor === null ? null : (
+      {referenceLineEditor === null ? null : (
         <div className="scatter-reference-line-dialog-backdrop">
           <section
             aria-labelledby="scatter-reference-line-dialog-title"
@@ -4505,7 +4409,6 @@ async function loadWebgpuStreamingDataset(
   secondaryFixtureUrl: string | null,
 ): Promise<Omit<LoadedDatasetState, 'status'>> {
   const fetchStartedAt = performance.now();
-  if (kind === 'local') await assertWebgpuPointCapacity(requestedPointCount);
   const prepared = await prepareScatterWebgpuDemoStream({
     kind,
     pointCount: requestedPointCount,
@@ -6262,7 +6165,6 @@ async function loadPagedWebgpuScatterDataset(
   buildHoverIndex = true,
 ): Promise<Omit<LoadedDatasetState, 'status'>> {
   const fetchStartedAt = performance.now();
-  await assertWebgpuPointCapacity(requestedPointCount);
   throwIfAborted(signal);
   let source = providedSource;
   if (source === undefined) {
@@ -7094,7 +6996,7 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 function toWebgpuPlotOptions(
   options: ScatterPlotOptions,
   packedStyles?: FastScatterWebgpuPackedStyles,
-  aggregationBackend: FastScatterWebgpuAggregationBackend = 'auto',
+  aggregationBackend: AggregationBackend = 'auto',
 ): ScatterWebgpuPlotOptions {
   const indexedStyle =
     packedStyles === undefined &&
@@ -7216,7 +7118,7 @@ function PlaceholderChartShell({
   theme: ReturnType<typeof getFastScatterTheme>;
   opacityScale: number;
   visualizationMode: FastScatterVisualizationMode;
-  webgpuAggregationBackend: FastScatterWebgpuAggregationBackend;
+  webgpuAggregationBackend: AggregationBackend;
   clientView?: FastScatterClientViewBinding;
   clientViewColumns?: FastScatterPointColumns;
   webgpuStreamingSource?: FastScatterWebgpuStreamSource;
@@ -7515,195 +7417,189 @@ function PlaceholderChartShell({
       return;
     }
     let disposed = false;
+    const creation = new AbortController();
     let cleanupPlot = () => {};
     const attachPlot = (plot: ScatterPlotInstance) => {
       if (disposed) {
         plot.dispose();
         return;
       }
-    plotRef.current = plot;
-    onStreamingViewportReady(getStreamingViewport(plot));
-    plot.canvas.dataset.testid =
-      rendererBackend === 'webgpu'
-        ? 'scatter-fast-webgpu-canvas'
-        : 'scatter-fast-webgl-canvas';
-    plot.use(
-      createDefaultScatterBindings({
-        easterEgg: { sequence: 'future' },
-        inputElement: host.parentElement ?? host,
-        referenceLineGestures: rendererBackend === 'webgpu'
-          ? {
-              create: { button: 0, modifiers: { altKey: true } },
-              drag: { button: 0, hitToleranceCssPx: 7 },
-              hover: {
-                hitToleranceCssPx: 7,
-                modifiers: { shiftKey: true },
-              },
-            }
-          : false,
-        suppressContextMenu: true,
-      }),
-    );
-    for (const sourceIndex of pointMarkerSourceIndicesRef.current) {
-      plot.commands.togglePointMarker({ sourceIndex });
-    }
-    plot.update({ onMetrics: undefined });
+      plotRef.current = plot;
+      onStreamingViewportReady(getStreamingViewport(plot));
+      plot.canvas.dataset.testid =
+        rendererBackend === 'webgpu'
+          ? 'scatter-fast-webgpu-canvas'
+          : 'scatter-fast-webgl-canvas';
+      plot.use(
+        createDefaultScatterBindings({
+          easterEgg: { sequence: 'future' },
+          inputElement: host.parentElement ?? host,
+          referenceLineGestures: {
+            create: { button: 0, modifiers: { altKey: true } },
+            drag: { button: 0, hitToleranceCssPx: 7 },
+            hover: { hitToleranceCssPx: 7, modifiers: { shiftKey: true } },
+          },
+          suppressContextMenu: true,
+        }),
+      );
+      for (const sourceIndex of pointMarkerSourceIndicesRef.current) {
+        plot.commands.togglePointMarker({ sourceIndex });
+      }
+      plot.update({ onMetrics: undefined });
 
-    const subscriptions = [
-      plot.on('viewportchange', ({ phase, reason, viewport }) => {
+      const subscriptions = [
+        plot.on('viewportchange', ({ phase, reason, viewport }) => {
+          if (previewViewportClearFrameRef.current !== 0) {
+            window.cancelAnimationFrame(previewViewportClearFrameRef.current);
+            previewViewportClearFrameRef.current = 0;
+          }
+          if (rendererBackend !== 'webgpu' || phase === 'commit') {
+            setPreviewViewport(viewport);
+          }
+          latestEngineHandlersRef.current.onViewportChange(viewport, reason, phase);
+          if (phase === 'commit' && pendingInteractionMetricsRef.current !== null) {
+            const pendingMetrics = pendingInteractionMetricsRef.current;
+            pendingInteractionMetricsRef.current = null;
+            latestEngineHandlersRef.current.onRendererMetrics((previous) =>
+              updateRendererMetrics(previous, pendingMetrics),
+            );
+          }
+          if (phase === 'commit') {
+            previewViewportClearFrameRef.current = window.requestAnimationFrame(() => {
+              previewViewportClearFrameRef.current = 0;
+              setPreviewViewport(null);
+            });
+          }
+        }),
+        plot.on('selectionchange', (selection) => {
+          latestEngineHandlersRef.current.onSelectionChange(selection);
+        }),
+        plot.on('hoverchange', (hover) => {
+          queueMicrotask(() => {
+            if (plotRef.current !== plot) return;
+            flushSync(() => setImmediateHoverInspection(hover));
+          });
+          startTransition(() => {
+            latestEngineHandlersRef.current.onHoverChange(hover);
+          });
+        }),
+        plot.on('measurementchange', (measurement) => {
+          queueMicrotask(() => {
+            if (plotRef.current !== plot) return;
+            flushSync(() => setImmediateMeasurementInspection(measurement));
+          });
+          startTransition(() => {
+            latestEngineHandlersRef.current.onMeasurementChange(measurement);
+          });
+        }),
+        plot.on('referencelinechange', (event) => {
+          latestEngineHandlersRef.current.onReferenceLineChange(event);
+        }),
+        plot.on('referencelinecreaterequest', (event) => {
+          latestEngineHandlersRef.current.onReferenceLineCreateRequest(event);
+        }),
+        plot.on('referencelinehoverchange', (event) => {
+          latestEngineHandlersRef.current.onReferenceLineHoverChange(event);
+        }),
+        plot.on('activeplotchange', ({ plotId }) => {
+          latestEngineHandlersRef.current.onActivePlotChange(plotId);
+        }),
+        plot.on('cursorchange', ({ cursor }) => {
+          setEngineCursor(cursor);
+        }),
+        plot.on('renderstatechange', ({ message, state }) => {
+          setEngineRenderState({ message, status: state });
+          latestEngineHandlersRef.current.onRenderStateChange(state, message);
+        }),
+        plot.on('metrics', (metrics) => {
+          if (
+            rendererBackend === 'webgpu' && metrics.phase === 'render' &&
+            parseMetricDetail(metrics.detail).cachedInteractionFrame === true
+          ) {
+            return;
+          }
+          if (metrics.phase === 'render') {
+            latestEngineHandlersRef.current.onMetrics(metrics);
+          }
+          if (metrics.phase === 'hover') {
+            const now = performance.now();
+            if (now - lastHoverMetricsPublishedAtRef.current < 100) {
+              return;
+            }
+            lastHoverMetricsPublishedAtRef.current = now;
+            startTransition(() => {
+              latestEngineHandlersRef.current.onRendererMetrics((previous) =>
+                updateRendererMetrics(previous, metrics),
+              );
+            });
+            return;
+          }
+          if (rendererBackend === 'webgpu' && metrics.phase === 'interaction') {
+            pendingInteractionMetricsRef.current = metrics;
+            return;
+          }
+          latestEngineHandlersRef.current.onRendererMetrics((previous) =>
+            updateRendererMetrics(previous, metrics),
+          );
+        }),
+        plot.on('pointsizeadjustrequest', ({ delta }) => {
+          latestEngineHandlersRef.current.onPointSizeWheelAdjust(
+            delta >= 0 ? 'increase' : 'decrease',
+          );
+        }),
+        plot.on('heatmapbinsizeadjustrequest', ({ delta }) => {
+          latestEngineHandlersRef.current.onHeatmapBinSizeWheelAdjust(
+            delta >= 0 ? 'increase' : 'decrease',
+          );
+        }),
+        plot.on('viewportundorequest', () => {
+          latestEngineHandlersRef.current.onViewportUndoRequest();
+        }),
+        plot.on('overlaychange', ({ overlays }) => {
+          setEngineOverlays(overlays);
+        }),
+      ];
+
+      const renderSnapshot = plot.commands.getRenderSnapshot();
+      setEngineCursor(plot.commands.getStateSnapshot().cursor);
+      setEngineOverlays(plot.commands.getOverlays());
+      setEngineRenderState({
+        message: renderSnapshot.renderStateMessage,
+        status: renderSnapshot.renderState,
+      });
+      latestEngineHandlersRef.current.onRenderStateChange(
+        renderSnapshot.renderState,
+        renderSnapshot.renderStateMessage,
+      );
+      if (rendererBackend === 'webgpu' && renderSnapshot.renderState === 'rendering') {
+        const message = 'Initializing WebGPU adapter, pipelines, and persistent buffers.';
+        setEngineRenderState({ message, status: 'rendering' });
+        latestEngineHandlersRef.current.onRenderStateChange('rendering', message);
+      }
+
+      cleanupPlot = () => {
         if (previewViewportClearFrameRef.current !== 0) {
           window.cancelAnimationFrame(previewViewportClearFrameRef.current);
           previewViewportClearFrameRef.current = 0;
         }
-        if (rendererBackend !== 'webgpu' || phase === 'commit') {
-          setPreviewViewport(viewport);
+        pointMarkerSourceIndicesRef.current =
+          plot.commands.getStateSnapshot().pointMarkerSourceIndices;
+        subscriptions.forEach((unsubscribe) => unsubscribe());
+        setEngineOverlays([]);
+        setEngineCursor('default');
+        setEngineRenderState({ status: 'idle' });
+        if (plotRef.current === plot) {
+          plotRef.current = null;
         }
-        latestEngineHandlersRef.current.onViewportChange(viewport, reason, phase);
-        if (phase === 'commit' && pendingInteractionMetricsRef.current !== null) {
-          const pendingMetrics = pendingInteractionMetricsRef.current;
-          pendingInteractionMetricsRef.current = null;
-          latestEngineHandlersRef.current.onRendererMetrics((previous) =>
-            updateRendererMetrics(previous, pendingMetrics),
-          );
-        }
-        if (phase === 'commit') {
-          previewViewportClearFrameRef.current = window.requestAnimationFrame(() => {
-            previewViewportClearFrameRef.current = 0;
-            setPreviewViewport(null);
-          });
-        }
-      }),
-      plot.on('selectionchange', (selection) => {
-        latestEngineHandlersRef.current.onSelectionChange(selection);
-      }),
-      plot.on('hoverchange', (hover) => {
-        queueMicrotask(() => {
-          if (plotRef.current !== plot) return;
-          flushSync(() => setImmediateHoverInspection(hover));
-        });
-        startTransition(() => {
-          latestEngineHandlersRef.current.onHoverChange(hover);
-        });
-      }),
-      plot.on('measurementchange', (measurement) => {
-        queueMicrotask(() => {
-          if (plotRef.current !== plot) return;
-          flushSync(() => setImmediateMeasurementInspection(measurement));
-        });
-        startTransition(() => {
-          latestEngineHandlersRef.current.onMeasurementChange(measurement);
-        });
-      }),
-      plot.on('referencelinechange', (event) => {
-        latestEngineHandlersRef.current.onReferenceLineChange(event);
-      }),
-      plot.on('referencelinecreaterequest', (event) => {
-        latestEngineHandlersRef.current.onReferenceLineCreateRequest(event);
-      }),
-      plot.on('referencelinehoverchange', (event) => {
-        latestEngineHandlersRef.current.onReferenceLineHoverChange(event);
-      }),
-      plot.on('activeplotchange', ({ plotId }) => {
-        latestEngineHandlersRef.current.onActivePlotChange(plotId);
-      }),
-      plot.on('cursorchange', ({ cursor }) => {
-        setEngineCursor(cursor);
-      }),
-      plot.on('renderstatechange', ({ message, state }) => {
-        setEngineRenderState({ message, status: state });
-        latestEngineHandlersRef.current.onRenderStateChange(state, message);
-      }),
-      plot.on('metrics', (metrics) => {
-        if (
-          rendererBackend === 'webgpu' && metrics.phase === 'render' &&
-          parseMetricDetail(metrics.detail).cachedInteractionFrame === true
-        ) {
-          return;
-        }
-        if (metrics.phase === 'render') {
-          latestEngineHandlersRef.current.onMetrics(metrics);
-        }
-        if (metrics.phase === 'hover') {
-          const now = performance.now();
-          if (now - lastHoverMetricsPublishedAtRef.current < 100) {
-            return;
-          }
-          lastHoverMetricsPublishedAtRef.current = now;
-          startTransition(() => {
-            latestEngineHandlersRef.current.onRendererMetrics((previous) =>
-              updateRendererMetrics(previous, metrics),
-            );
-          });
-          return;
-        }
-        if (rendererBackend === 'webgpu' && metrics.phase === 'interaction') {
-          pendingInteractionMetricsRef.current = metrics;
-          return;
-        }
-        latestEngineHandlersRef.current.onRendererMetrics((previous) =>
-          updateRendererMetrics(previous, metrics),
-        );
-      }),
-      plot.on('pointsizeadjustrequest', ({ delta }) => {
-        latestEngineHandlersRef.current.onPointSizeWheelAdjust(
-          delta >= 0 ? 'increase' : 'decrease',
-        );
-      }),
-      plot.on('heatmapbinsizeadjustrequest', ({ delta }) => {
-        latestEngineHandlersRef.current.onHeatmapBinSizeWheelAdjust(
-          delta >= 0 ? 'increase' : 'decrease',
-        );
-      }),
-      plot.on('viewportundorequest', () => {
-        latestEngineHandlersRef.current.onViewportUndoRequest();
-      }),
-      plot.on('overlaychange', ({ overlays }) => {
-        setEngineOverlays(overlays);
-      }),
-    ];
-
-    const renderSnapshot = plot.commands.getRenderSnapshot();
-    setEngineCursor(plot.commands.getStateSnapshot().cursor);
-    setEngineOverlays(plot.commands.getOverlays());
-    setEngineRenderState({
-      message: renderSnapshot.renderStateMessage,
-      status: renderSnapshot.renderState,
-    });
-    latestEngineHandlersRef.current.onRenderStateChange(
-      renderSnapshot.renderState,
-      renderSnapshot.renderStateMessage,
-    );
-    if (rendererBackend === 'webgpu') {
-      const message = 'Initializing WebGPU adapter, pipelines, and persistent buffers.';
-      setEngineRenderState({ message, status: 'rendering' });
-      latestEngineHandlersRef.current.onRenderStateChange('rendering', message);
-    }
-
-    cleanupPlot = () => {
-      if (previewViewportClearFrameRef.current !== 0) {
-        window.cancelAnimationFrame(previewViewportClearFrameRef.current);
-        previewViewportClearFrameRef.current = 0;
-      }
-      pointMarkerSourceIndicesRef.current =
-        plot.commands.getStateSnapshot().pointMarkerSourceIndices;
-      subscriptions.forEach((unsubscribe) => unsubscribe());
-      setEngineOverlays([]);
-      setEngineCursor('default');
-      setEngineRenderState({ status: 'idle' });
-      if (plotRef.current === plot) {
-        plotRef.current = null;
-      }
-      plot.dispose();
-    };
+        plot.dispose();
+      };
     };
 
     const createPlot = async () => {
-      if (rendererBackend === 'webgpu' && webgpuStreamingSource !== undefined) {
-        const webgpuOptions = toWebgpuPlotOptions(
-          initialOptions,
-          undefined,
-          webgpuAggregationBackend,
-        );
+      if (webgpuStreamingSource !== undefined) {
+        const webgpuOptions: ScatterWebgpuPlotOptions = rendererBackend === 'webgpu'
+          ? toWebgpuPlotOptions(initialOptions, undefined, webgpuAggregationBackend)
+          : { ...initialOptions, aggregationBackend: webgpuAggregationBackend };
         const {
           columns: _columns,
           dataDomain: _dataDomain,
@@ -7713,11 +7609,14 @@ function PlaceholderChartShell({
           ...streamOptions
         } = webgpuOptions;
         void _pointCapacity;
-        let streamingPlot: FastScatterWebgpuStreamingPlotInstance | null = null;
-        streamingPlot = await createScatterWebgpuStreamingPlot(host, {
+        let streamingPlot: ScatterStreamingPlotInstance | null = null;
+        streamingPlot = await createScatterStreamingPlot(host, {
           ...streamOptions,
+          renderer: rendererBackend,
+          signal: creation.signal,
           dataSource: webgpuStreamingSource,
           onStreamProgress: (progress) => {
+            if (disposed) return;
             onWebgpuStreamProgress(
               progress,
               progress.complete
@@ -7731,6 +7630,7 @@ function PlaceholderChartShell({
           ))
             ? 'expand' : 'preserve',
         });
+        if (disposed) { streamingPlot.dispose(); return; }
         onWebgpuStreamProgress(
           streamingPlot.streaming.getProgress(),
           streamingPlot.streaming.getProgress().complete
@@ -7761,7 +7661,12 @@ function PlaceholderChartShell({
                 clientView,
               },
             )
-          : createScatterPlot(host, initialOptions),
+          : plotCreationDataset?.packedStyles
+            ? await mountScatterPlot(host, {
+                ...initialOptions, clientView, renderer: 'webgl2', signal: creation.signal,
+                packedStyles: plotCreationDataset.packedStyles, aggregationBackend: webgpuAggregationBackend,
+              })
+            : createScatterPlot(host, { ...initialOptions, clientView, aggregationBackend: webgpuAggregationBackend }),
       );
     };
     void createPlot().catch((error: unknown) => {
@@ -7773,6 +7678,7 @@ function PlaceholderChartShell({
 
     return () => {
       disposed = true;
+      creation.abort();
       cleanupPlot();
       onStreamingViewportReady(null);
     };
@@ -8178,6 +8084,7 @@ function PlotLoadingOverlay({
 }
 
 function WebgpuDatasetSetup({
+  rendererBackend,
   automaticPending,
   datasetState,
   onCancel,
@@ -8185,6 +8092,7 @@ function WebgpuDatasetSetup({
   onSelectPointCount,
   pointCount,
 }: {
+  rendererBackend: 'webgpu' | 'webgl2';
   automaticPending: boolean;
   datasetState: Extract<DatasetLoadState, { status: 'generating' | 'missing' }>;
   onCancel: () => void;
@@ -8217,7 +8125,7 @@ function WebgpuDatasetSetup({
         </>
       ) : (
         <>
-          <h2>Generate the WebGPU demo dataset</h2>
+          <h2>Generate the shared demo dataset</h2>
           <p>
             The data is generated in this browser and kept in IndexedDB for future visits.
             Nothing is uploaded. The selected dataset uses about {formatBytes(pointCount * 8)}
@@ -8230,7 +8138,7 @@ function WebgpuDatasetSetup({
         <p role="alert">{datasetState.message}</p>
       ) : null}
       <div
-        aria-label="WebGPU dataset size"
+        aria-label={`${rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2'} dataset size`}
         className="segmented-control"
         hidden={automatic}
         role="group"

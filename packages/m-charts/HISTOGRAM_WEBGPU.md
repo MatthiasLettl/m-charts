@@ -1,5 +1,8 @@
 # WebGPU Histogram
 
+For automatic WebGPU startup with a WebGL2 fallback, see
+[Choosing a renderer](PLOTS.md). The fixed entry below always selects WebGPU.
+
 `m-charts/m-histogram-webgpu` is an export and type superset of
 `m-charts/m-histogram`. To migrate an existing integration, keep the options,
 bindings, commands, event subscriptions, callbacks, overlays, and update calls,
@@ -26,7 +29,7 @@ The WebGPU plot adds:
 
 The WebGL2-only `forceWebglUnavailable`, `preserveDrawingBuffer`, and
 `rendererFactory` options remain accepted so applications can share an option
-object between factories; the WebGPU factory ignores them. The two WebGPU-only
+object between factories; the WebGPU factory ignores them. Both creation-only
 options are excluded from `plot.update(...)`. Recreate the plot to change
 either one.
 
@@ -312,7 +315,7 @@ indexes; scatter/parallel masks retain GPU source coordinates.
 
 ## Shared demo pipeline panel
 
-The resident WebGPU demos use the same panel header, summary, rule lists,
+The resident WebGL2 and WebGPU demos use the same panel header, summary, rule lists,
 diagnostics, and state download/import controls. Reset all clears rules and
 selection, restores dataset styles, and resets the viewport. Keep-inside/outside
 buttons and Alt+I / Alt+O capture source identities and clear the selection.

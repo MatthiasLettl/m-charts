@@ -1,8 +1,8 @@
+import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { viewportNormalizedValue } from './inspection.js';
 import {
-  PARALLEL_AXIS_MIN_DISPLAY_VALUE,
-  PARALLEL_AXIS_MAX_DISPLAY_VALUE,
-  PARALLEL_MISSING_AXIS_DISPLAY_VALUE,
-  PARALLEL_MISSING_AXIS_ROUTE_NORMALIZED_Y,
+  type ParallelAxisViewports,
+  parallelRenderedNormalizedValueToDisplayValue,
   forEachParallelRoutedSegment,
   type ParallelBuffers,
 } from './buffers.js';
@@ -30,28 +30,17 @@ export interface ParallelWebgl2HoverOverlayRendererOptions {
   theme?: ParallelFastTheme;
 }
 
-const SHADER_NORMALIZED_Y_MIN =
-  PARALLEL_MISSING_AXIS_ROUTE_NORMALIZED_Y.toFixed(6);
-const SHADER_DISPLAY_Y_MIN = PARALLEL_MISSING_AXIS_DISPLAY_VALUE.toFixed(6);
-const SHADER_AXIS_MIN_DISPLAY_Y = PARALLEL_AXIS_MIN_DISPLAY_VALUE.toFixed(6);
-const SHADER_AXIS_MAX_DISPLAY_Y = PARALLEL_AXIS_MAX_DISPLAY_VALUE.toFixed(6);
-
+// Stream large overlap groups in bounded batches instead of expanding the
+// Cartesian product of axes and records in host and graphics memory.
+const MAX_BATCH_SEGMENTS = 65_536;
 const VERTEX_SHADER_SOURCE = `#version 300 es
 in vec2 a_position;
 
 uniform float u_axisSpan;
 
-float displayY(float value) {
-  float projected = clamp(value, ${SHADER_NORMALIZED_Y_MIN}, 1.0);
-  float displayValue = projected <= 0.0
-    ? ${SHADER_DISPLAY_Y_MIN} + ((projected - ${SHADER_NORMALIZED_Y_MIN}) / (0.0 - ${SHADER_NORMALIZED_Y_MIN})) * (${SHADER_AXIS_MIN_DISPLAY_Y} - ${SHADER_DISPLAY_Y_MIN})
-    : ${SHADER_AXIS_MIN_DISPLAY_Y} + projected * (${SHADER_AXIS_MAX_DISPLAY_Y} - ${SHADER_AXIS_MIN_DISPLAY_Y});
-  return displayValue * 2.0 - 1.0;
-}
-
 void main() {
   float x = u_axisSpan <= 0.0 ? 0.0 : (a_position.x / u_axisSpan) * 2.0 - 1.0;
-  float y = displayY(a_position.y);
+  float y = a_position.y * 2.0 - 1.0;
   gl_Position = vec4(x, y, 0.0, 1.0);
 }
 `;
@@ -84,7 +73,11 @@ export class ParallelWebgl2HoverOverlayRenderer {
   private hoverVertexCount = 0;
   private readonly positionBuffer: WebGLBuffer;
   private readonly positionLocation: number;
-  private readonly positionsScratch: Float32Array;
+  private positionsScratch: Float32Array;
+  private sourceIndices: Uint32Array = new Uint32Array(0);
+  private viewports: ParallelAxisViewports = {};
+  private buffers: ParallelBuffers;
+  private dirty = false;
   private readonly program: WebGLProgram;
   private theme: ParallelFastTheme;
   private readonly uniforms: {
@@ -99,6 +92,7 @@ export class ParallelWebgl2HoverOverlayRenderer {
   ) {
     this.axisSpan = Math.max(0, buffers.axisCount - 1);
     this.canvas = canvas;
+    this.buffers = buffers;
     this.theme = options.theme ?? DEFAULT_THEME;
     this.positionsScratch = new Float32Array(Math.max(0, buffers.axisCount - 1) * 4);
 
@@ -147,6 +141,7 @@ export class ParallelWebgl2HoverOverlayRenderer {
   }
 
   clear(): ParallelWebgl2HoverDrawMetrics | null {
+    this.sourceIndices = new Uint32Array(0);
     this.hoverRecordIndex = null;
     this.hoverSegmentCount = 0;
     this.hoverVertexCount = 0;
@@ -180,7 +175,7 @@ export class ParallelWebgl2HoverOverlayRenderer {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
 
-    if (this.hoverVertexCount <= 0) {
+    if (this.sourceIndices.length === 0 || !this.axisSpan) {
       gl.flush();
       return {
         drawCallCount: 0,
@@ -202,89 +197,97 @@ export class ParallelWebgl2HoverOverlayRenderer {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
     gl.enableVertexAttribArray(this.positionLocation);
     gl.vertexAttribPointer(this.positionLocation, 2, gl.FLOAT, false, 0, 0);
-    gl.lineWidth(2);
-    gl.drawArrays(gl.LINES, 0, this.hoverVertexCount);
+    gl.lineWidth(this.sourceIndices.length > 1 ? 1 : 2);
+    let drawCallCount = 0;
+    const capacity = Math.max(1, Math.floor(MAX_BATCH_SEGMENTS / this.axisSpan));
+    const batched = this.sourceIndices.length > capacity;
+    for (let start = 0; start < this.sourceIndices.length; start += capacity) {
+      if (batched || this.dirty) this.upload(start, Math.min(this.sourceIndices.length, start + capacity));
+      if (this.hoverVertexCount > 0) {
+        gl.drawArrays(gl.LINES, 0, this.hoverVertexCount);
+        drawCallCount++;
+      }
+    }
     gl.lineWidth(1);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     gl.flush();
 
-    return {
-      drawCallCount: 1,
-      redrawMs: performance.now() - redrawStartedAt,
-    };
+    return { drawCallCount, redrawMs: performance.now() - redrawStartedAt };
+  }
+
+  updateAxisViewports(viewports: ParallelAxisViewports) {
+    this.viewports = viewports;
+    this.dirty = true;
+  }
+
+  private upload(start: number, end: number) {
+    const gl = this.gl;
+    const { axisOrder, recordCount, activeMask } = this.buffers;
+    const required = (end - start) * this.axisSpan * 4;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+    if (required > this.positionsScratch.length) {
+      this.positionsScratch = new Float32Array(required);
+      gl.bufferData(gl.ARRAY_BUFFER, this.positionsScratch.byteLength, gl.DYNAMIC_DRAW);
+    }
+    const target = this.positionsScratch;
+    let offset = 0;
+    for (let i = start; i < end; i++) {
+      const row = this.sourceIndices[i]!;
+      if (row >= recordCount || !clientRowIsActive(activeMask, row)) continue;
+      let previous = 0;
+      for (let axis = 0; axis < axisOrder.length; axis++) {
+        const y = parallelRenderedNormalizedValueToDisplayValue(
+          viewportNormalizedValue(this.buffers, axisOrder[axis]!, row, this.viewports),
+        );
+        if (axis > 0) {
+          target[offset++] = axis - 1;
+          target[offset++] = previous;
+          target[offset++] = axis;
+          target[offset++] = y;
+        }
+        previous = y;
+      }
+    }
+    if (offset > 0) gl.bufferSubData(gl.ARRAY_BUFFER, 0, target, 0, offset);
+    this.hoverSegmentCount = offset / 4;
+    this.hoverVertexCount = offset / 2;
+    this.dirty = false;
+    return offset * Float32Array.BYTES_PER_ELEMENT;
   }
 
   setHoverSourceIndex(
     buffers: ParallelBuffers,
     sourceIndex: number | null,
   ): ParallelWebgl2HoverUpdateMetrics {
-    const updateStartedAt = performance.now();
-    const normalizedSourceIndex = normalizeHoverSourceIndex(
-      sourceIndex,
-      buffers.recordCount,
-    );
+    const row = normalizeHoverSourceIndex(sourceIndex, buffers.recordCount);
+    return this.setHoverSourceIndices(buffers, row === null ? new Uint32Array(0) : new Uint32Array([row]));
+  }
 
-    if (normalizedSourceIndex === null) {
-      const changed = this.hoverRecordIndex !== null || this.hoverVertexCount !== 0;
-      this.hoverRecordIndex = null;
-      this.hoverSegmentCount = 0;
-      this.hoverVertexCount = 0;
-      return {
-        changed,
-        gpuUploadMs: 0,
-        hoverRecordIndex: null,
-        hoverSegmentCount: 0,
-        hoverVertexCount: 0,
-        updateMs: performance.now() - updateStartedAt,
-        uploadBytes: 0,
-      };
-    }
-
-    if (this.hoverRecordIndex === normalizedSourceIndex) {
-      return {
-        changed: false,
-        gpuUploadMs: 0,
-        hoverRecordIndex: normalizedSourceIndex,
-        hoverSegmentCount: this.hoverSegmentCount,
-        hoverVertexCount: this.hoverVertexCount,
-        updateMs: performance.now() - updateStartedAt,
-        uploadBytes: 0,
-      };
-    }
-
-    const floatCount = writeOneRecordSegmentPositions(
-      buffers,
-      normalizedSourceIndex,
-      this.positionsScratch,
-    );
-    const uploadBytes = floatCount * Float32Array.BYTES_PER_ELEMENT;
-    const gl = this.gl;
-    const gpuUploadStartedAt = performance.now();
-
-    if (floatCount > 0) {
-      gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
-      gl.bufferSubData(
-        gl.ARRAY_BUFFER,
-        0,
-        this.positionsScratch,
-        0,
-        floatCount,
-      );
-      gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    }
-
-    const gpuUploadMs = performance.now() - gpuUploadStartedAt;
-    this.hoverRecordIndex = normalizedSourceIndex;
-    this.hoverSegmentCount = floatCount / 4;
+  setHoverSourceIndices(
+    buffers: ParallelBuffers,
+    sourceIndices: Uint32Array,
+  ): ParallelWebgl2HoverUpdateMetrics {
+    const started = performance.now();
+    const changed = this.dirty || this.buffers !== buffers || (this.sourceIndices !== sourceIndices &&
+      (sourceIndices.length !== this.sourceIndices.length || sourceIndices.length >= 4096 ||
+        sourceIndices.some((row, i) => row !== this.sourceIndices[i])));
+    this.buffers = buffers;
+    this.sourceIndices = sourceIndices;
+    this.hoverRecordIndex = sourceIndices[0] ?? null;
+    this.hoverSegmentCount = sourceIndices.length * this.axisSpan;
     this.hoverVertexCount = this.hoverSegmentCount * 2;
-
+    let uploadBytes = 0;
+    if (changed && this.hoverSegmentCount > 0 && this.hoverSegmentCount <= MAX_BATCH_SEGMENTS) {
+      uploadBytes = this.upload(0, sourceIndices.length);
+      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
+    }
     return {
-      changed: true,
-      gpuUploadMs,
-      hoverRecordIndex: normalizedSourceIndex,
+      changed,
+      gpuUploadMs: uploadBytes ? performance.now() - started : 0,
+      hoverRecordIndex: this.hoverRecordIndex,
       hoverSegmentCount: this.hoverSegmentCount,
       hoverVertexCount: this.hoverVertexCount,
-      updateMs: performance.now() - updateStartedAt,
+      updateMs: performance.now() - started,
       uploadBytes,
     };
   }

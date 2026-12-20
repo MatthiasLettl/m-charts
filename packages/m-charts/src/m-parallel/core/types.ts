@@ -53,6 +53,7 @@ export type ParallelFastColorArray =
   | ParallelFastRgbaView
   | readonly (`#${string}` | string | null | undefined)[];
 export interface ParallelFastRgbaView {
+  readonly __parallelCompactGetPackedRgba?: (sourceIndex: number) => number;
   readonly __parallelCompactRgbaView: true;
   readonly [index: number]: number;
   readonly length: number;

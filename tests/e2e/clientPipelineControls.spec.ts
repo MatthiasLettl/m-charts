@@ -1,9 +1,17 @@
 import { test, expect, type Locator } from '@playwright/test';
 import type { ClientDataViewState } from '../../packages/m-charts/src/client-data-view/index.ts';
 
-test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
+const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
 
-for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
+for (const renderer of ['webgl2', 'webgpu']) {
+  test.describe(renderer, () => {
+    test.skip(renderer === 'webgpu' && !hardware, 'Requires an actual WebGPU adapter.');
+    for (const chart of ['scatter', 'histogram', 'parallel'] as const) registerPipelineTest(renderer, chart);
+  });
+}
+
+function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' | 'parallel') {
+  const suffix = renderer === 'webgpu' ? '-webgpu' : '';
   test(`${chart}: shared pipeline updates rules, validates import, and resets`, async ({ page }) => {
     // Each edit can re-evaluate a million rows before the controls are enabled.
     test.setTimeout(300_000);
@@ -11,11 +19,20 @@ for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
     const errors: string[] = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
-    // Histogram creates the shared resident dataset without a setup action.
-    await page.goto('/m-histogram-webgpu?points=1000000');
-    await expect(page.getByTestId('client-view-panel')).toBeVisible({ timeout: 60_000 });
-    if (chart === 'parallel') await page.goto('/m-parallel-webgpu?points=1000000&__e2eParallelFastBrushHook=1');
-    if (chart === 'scatter') await page.goto('/m-scatter-webgpu?points=1000000');
+    // Exercise the same controls on SwiftShader with a small HTTP prefix.
+    // The hardware suite always runs a million records on each renderer.
+    const rows = hardware || chart === 'histogram' ? 1_000_000 : 1000;
+    const formatted = rows.toLocaleString('en-US');
+    if (hardware || chart === 'histogram') {
+      await page.goto(`/m-histogram${suffix}?points=${rows}`);
+      await expect(page.getByTestId('client-view-panel')).toBeVisible({ timeout: 60_000 });
+    } else {
+      await page.route('**/data/scatter-webgpu-10m.json', (route) =>
+        route.fulfill({ path: 'apps/demo/public/data/scatter-webgpu-stream.json' }));
+    }
+    const query = 'points=' + rows + (hardware ? '' : '&webgpuData=http');
+    if (chart === 'parallel') await page.goto(`/m-parallel${suffix}?${query}&__e2eParallelFastBrushHook=1`);
+    if (chart === 'scatter') await page.goto(`/m-scatter${suffix}?${query}`);
     const panel = page.getByTestId(chart === 'scatter' ? 'scatter-client-view-panel' : 'client-view-panel');
     await expect(panel).toBeVisible({ timeout: 60_000 });
     await openClientPipeline(panel);
@@ -23,7 +40,7 @@ for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
     const state = async () => JSON.parse((await panel.getByTestId('client-view-state-json').textContent())!) as ClientDataViewState;
     const reset = panel.getByTestId('client-view-reset');
     const settled = async () => { await expect(reset).toBeEnabled({ timeout: 30_000 }); };
-    await expect(panel.getByLabel('Client pipeline summary')).toContainText('1,000,000 visible');
+    await expect(panel.getByLabel('Client pipeline summary')).toContainText(`${formatted} visible`);
     await expect(panel.getByText('No rules applied.', { exact: true }).first()).toBeVisible({ timeout: 60_000 });
 
     await panel.getByTestId('client-filter-category').click(); await settled();
@@ -75,7 +92,7 @@ for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
 
     await reset.click(); await settled();
     await expect(panel.getByRole('alert')).toHaveCount(0);
-    await expect(panel.getByTestId('client-view-visible-count')).toHaveText('1,000,000');
+    await expect(panel.getByTestId('client-view-visible-count')).toHaveText(formatted);
     expect(await state()).toMatchObject({ filters: [], transformations: [], styles: [], sourceStyleMode: 'preserve' });
     await panel.getByLabel('Import client state JSON').fill(JSON.stringify(saved));
     await panel.getByRole('button', { name: 'Import state', exact: true }).click(); await settled();
@@ -85,7 +102,7 @@ for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
     await expect(panel.getByTestId('client-filter-selection-outside')).toBeDisabled();
     if (chart !== 'scatter') {
       for (const inside of [true, false]) {
-        if (chart === 'parallel') {
+        if (chart === 'parallel' && renderer === 'webgpu') {
           // Reset enables the controls before the renderer finishes projecting the new view.
           await expect.poll(() => page.evaluate(() => (window as Window & {
             __parallelFastPrototypeTestHooks?: {
@@ -94,7 +111,10 @@ for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
           }).__parallelFastPrototypeTestHooks?.getWebgpuDiagnostics()?.clientView?.pending),
           { timeout: 30_000 }).toBe(false);
         }
-        const target = chart === 'parallel' ? page.getByLabel('Brush phase', { exact: true }) : page.locator('.histogram-fast-overlay-plot-frame').last();
+        // The small prefix fits in one process phase. Time still spans many distinct values.
+        const target = chart === 'parallel'
+          ? page.getByLabel(hardware ? 'Brush phase' : 'Brush timestamp', { exact: true })
+          : page.locator('.histogram-fast-overlay-plot-frame').last();
         await target.scrollIntoViewIfNeeded();
         const box = await target.boundingBox();
         if (box === null) throw new Error('Missing chart selection target');
@@ -107,17 +127,17 @@ for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
           ? await page.evaluate(() => window.__histogramFastSelectionTestHook?.()?.selectedSourceCount ?? 0)
           : Number((await page.getByLabel('Parallel fast selected records').locator('dd').first().textContent())!.replace(/,/gu, ''));
         expect(selected).toBeGreaterThan(0);
-        expect(selected).toBeLessThan(1_000_000);
+        expect(selected).toBeLessThan(rows);
         if (inside) await page.keyboard.press('Alt+i');
         else await panel.getByTestId('client-filter-selection-outside').click();
         await settled();
-        await expect(panel.getByTestId('client-view-visible-count')).toHaveText((inside ? selected : 1_000_000 - selected).toLocaleString('en-US'));
+        await expect(panel.getByTestId('client-view-visible-count')).toHaveText((inside ? selected : rows - selected).toLocaleString('en-US'));
         await expect(panel.getByTestId('client-filter-selection-inside')).toBeDisabled();
         await reset.click(); await settled();
       }
     }
     await page.getByRole('button', { name: 'Switch to dark mode' }).click();
-    await expect(panel.getByLabel('Client pipeline summary')).toContainText('1,000,000 visible');
+    await expect(panel.getByLabel('Client pipeline summary')).toContainText(`${formatted} visible`);
     expect(errors).toEqual([]);
   });
 }

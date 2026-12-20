@@ -1,3 +1,6 @@
+import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
+import { allocateStyleColumns, decodeStyleWords } from '../core/decodeStyles.js';
+import type { FastScatterPlotInstance } from '../../m-scatter/engine/types.js';
 import {
   bindStreamingViewportInteractions,
   createStreamingViewportController,
@@ -188,6 +191,19 @@ export async function createFastScatterWebgpuStreamingPlot(
   hostElement: HTMLElement,
   options: FastScatterWebgpuStreamingPlotOptions,
 ): Promise<FastScatterWebgpuStreamingPlotInstance> {
+  return mountScatterStream(hostElement, options, createFastScatterWebgpuPlot);
+}
+
+/** @internal Acquire the source exactly once, including on an automatic renderer retry. */
+export async function mountScatterStream<T extends FastScatterPlotInstance & { readonly interactive: Promise<void> }>(
+  hostElement: HTMLElement,
+  options: FastScatterWebgpuStreamingPlotOptions,
+  mount: (
+    host: HTMLElement,
+    settings: FastScatterWebgpuPlotOptions,
+    webglColumns: () => FastScatterPointColumns,
+  ) => T | Promise<T>,
+): Promise<Omit<T, 'update'> & Pick<FastScatterWebgpuStreamingPlotInstance, 'streaming' | 'update'>> {
   const {
     dataSource,
     onStreamProgress,
@@ -205,43 +221,58 @@ export async function createFastScatterWebgpuStreamingPlot(
 
   const abortController = new AbortController();
   const abortFromCaller = () => abortController.abort(signal?.reason);
-  signal?.addEventListener('abort', abortFromCaller, { once: true });
   const iterator = dataSource.batches[Symbol.asyncIterator]();
+  signal?.addEventListener('abort', abortFromCaller, { once: true });
+  let iteratorClosed = false;
+  const close = () => {
+    if (iteratorClosed) return;
+    iteratorClosed = true;
+    closeIterator(iterator);
+  };
   let first: FastScatterWebgpuStreamBatch | null;
   try {
     first = await readNextNonEmptyBatch(iterator, abortController.signal);
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
-    closeStreamIterator(iterator);
+    close();
     throw error;
   }
   if (first === null) {
     signal?.removeEventListener('abort', abortFromCaller);
-    closeStreamIterator(iterator);
+    close();
     throw new Error('A streamed scatter source ended before supplying a non-empty batch.');
   }
-  const firstCount = validateStreamBatch(first, dataSource.spec, 0);
-  const storageCapacity = normalizeStreamCapacity(
-    dataSource.expectedCount ?? dataSource.initialCapacity,
-    firstCount,
-  );
-  let pointCapacity = normalizeStreamCapacity(
-    dataSource.initialCapacity ?? dataSource.expectedCount,
-    firstCount,
-  );
-  const storage = createStreamColumnStorage(
-    first.columns,
-    storageCapacity,
-    dataSource.idAt,
-    first.packedStyles,
-  );
-  appendStreamColumns(storage, first, 0);
-  let loadedCount = firstCount;
-  let dataDomain = dataSource.domain ?? calculateFastScatterDomain(
-    createVisibleStreamColumns(storage, loadedCount),
-    dataSource.spec,
-  );
-  updateStreamAxisDomains(storage, dataDomain, dataSource.spec);
+  let loadedCount: number;
+  let pointCapacity: number;
+  let storage: StreamColumnStorage;
+  let dataDomain: FastScatterDataDomain;
+  try {
+    loadedCount = validateStreamBatch(first, dataSource.spec, 0);
+    const storageCapacity = normalizeStreamCapacity(
+      dataSource.expectedCount ?? dataSource.initialCapacity,
+      loadedCount,
+    );
+    pointCapacity = normalizeStreamCapacity(
+      dataSource.initialCapacity ?? dataSource.expectedCount,
+      loadedCount,
+    );
+    storage = createStreamColumnStorage(
+      first.columns,
+      storageCapacity,
+      dataSource.idAt,
+      first.packedStyles,
+    );
+    appendStreamColumns(storage, first, 0);
+    dataDomain = dataSource.domain ?? calculateFastScatterDomain(
+      createVisibleStreamColumns(storage, loadedCount),
+      dataSource.spec,
+    );
+    updateStreamAxisDomains(storage, dataDomain, dataSource.spec);
+  } catch (error) {
+    signal?.removeEventListener('abort', abortFromCaller);
+    close();
+    throw error;
+  }
   let progress: FastScatterWebgpuLiveStreamProgress = {
     capacity: pointCapacity,
     complete: false,
@@ -250,10 +281,10 @@ export async function createFastScatterWebgpuStreamingPlot(
       : { expectedCount: dataSource.expectedCount }),
     loadedCount,
   };
-  let plot: FastScatterWebgpuPlotInstance;
+  let plot: T;
   try {
     onStreamProgress?.(progress);
-    plot = createFastScatterWebgpuPlot(hostElement, {
+    const mounting = mount(hostElement, {
       ...plotOptions,
       columns: createVisibleStreamColumns(storage, loadedCount),
       dataDomain,
@@ -273,11 +304,22 @@ export async function createFastScatterWebgpuStreamingPlot(
           }),
       spec: dataSource.spec,
       viewport: requestedViewport ?? createDefaultFastScatterViewport(dataDomain),
+    }, () => {
+      // Only a WebGL2 mount expands the styles. Keep the existing source and
+      // coordinate storage even when the automatic WebGPU attempt failed.
+      const packed = first.packedStyles;
+      if (packed) {
+        const styles = allocateStyleColumns(storage.capacity);
+        decodeStyleWords({ data: packed, styleStrideBytes: 4, maxPointSize: 8 }, loadedCount, styles);
+        Object.assign(storage, styles, { decodePacked: true });
+      }
+      return createVisibleStreamColumns(storage, loadedCount);
     });
+    plot = mounting instanceof Promise ? await mounting : mounting;
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
     if (!abortController.signal.aborted) abortController.abort(error);
-    closeStreamIterator(iterator);
+    close();
     throw error;
   }
   let disposed = false;
@@ -312,7 +354,7 @@ export async function createFastScatterWebgpuStreamingPlot(
       await plot.interactive;
       while (!abortController.signal.aborted) {
         throwIfAborted(signal);
-        const result = await readStreamIteratorNext(iterator, abortController.signal);
+        const result = await nextWithAbort(iterator, abortController.signal);
         if (result.done) break;
         const batch = result.value;
         const batchCount = validateStreamBatch(batch, dataSource.spec, loadedCount);
@@ -382,7 +424,7 @@ export async function createFastScatterWebgpuStreamingPlot(
         }
       }
       signal?.removeEventListener('abort', abortFromCaller);
-      if (!disposed) closeStreamIterator(iterator);
+      close();
     }
   })();
   void done.catch(() => undefined);
@@ -392,13 +434,13 @@ export async function createFastScatterWebgpuStreamingPlot(
     ...viewportTracking.controller,
     abort(reason = new DOMException('Scatter stream loading was aborted.', 'AbortError')) {
       if (!abortController.signal.aborted) abortController.abort(reason);
-      closeStreamIterator(iterator);
+      close();
     },
     done,
     getColumns: () => createVisibleStreamColumns(storage, loadedCount),
     getProgress: () => progress,
   };
-  Object.assign(plot, {
+  return Object.assign(plot, {
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -425,7 +467,6 @@ export async function createFastScatterWebgpuStreamingPlot(
       originalUpdate(updateOptions);
     },
   });
-  return plot as FastScatterWebgpuStreamingPlotInstance;
 }
 
 export const createScatterWebgpuStreamingPlot = createFastScatterWebgpuStreamingPlot;
@@ -882,6 +923,7 @@ interface StreamColumnStorage {
   idAt?: (sourceIndex: number) => string;
   opacity?: Float32Array;
   hasPackedStyles: boolean;
+  decodePacked?: boolean;
   recordIdentityBySourceIndex?: FastScatterRecordIdentity[];
   rotation?: Float32Array;
   shape?: Uint8Array;
@@ -899,39 +941,9 @@ async function readNextNonEmptyBatch(
 ): Promise<FastScatterWebgpuStreamBatch | null> {
   while (true) {
     throwIfAborted(signal);
-    const result = await readStreamIteratorNext(iterator, signal);
+    const result = await nextWithAbort(iterator, signal);
     if (result.done) return null;
     if (result.value.columns.x.length > 0) return result.value;
-  }
-}
-
-function readStreamIteratorNext(
-  iterator: AsyncIterator<FastScatterWebgpuStreamBatch>,
-  signal: AbortSignal,
-): Promise<IteratorResult<FastScatterWebgpuStreamBatch>> {
-  if (signal.aborted) {
-    return Promise.reject(signal.reason ??
-      new DOMException('Scatter stream loading was aborted.', 'AbortError'));
-  }
-  return new Promise((resolve, reject) => {
-    const handleAbort = () => {
-      reject(signal.reason ??
-        new DOMException('Scatter stream loading was aborted.', 'AbortError'));
-    };
-    signal.addEventListener('abort', handleAbort, { once: true });
-    void iterator.next().then(resolve, reject).finally(() => {
-      signal.removeEventListener('abort', handleAbort);
-    });
-  });
-}
-
-function closeStreamIterator(
-  iterator: AsyncIterator<FastScatterWebgpuStreamBatch>,
-): void {
-  try {
-    void Promise.resolve(iterator.return?.()).catch(() => undefined);
-  } catch {
-    // Iterator cleanup must not replace the stream or abort result.
   }
 }
 
@@ -1117,22 +1129,31 @@ function appendStreamColumns(
       storage.ids[offset + index] = batch.ids[index]!;
     }
   }
-  if (storage.color instanceof Uint8Array && batch.color instanceof Uint8Array) {
-    storage.color.set(batch.color, offset * 4);
-  } else if (storage.color instanceof Uint32Array && batch.color instanceof Uint32Array) {
-    storage.color.set(batch.color, offset);
-  } else if (storage.color !== undefined || batch.color !== undefined) {
-    throw new Error('Streamed scatter color storage changed between batches.');
+  if (packedStyles && storage.decodePacked) {
+    if (!(storage.color instanceof Uint32Array) || !storage.opacity || !storage.rotation ||
+        !storage.shape || !storage.size) throw new Error('Missing stream style columns.');
+    decodeStyleWords({ data: packedStyles, styleStrideBytes: 4, maxPointSize: 8 }, batch.x.length, {
+      color: storage.color, colorFormat: 'rgba32', opacity: storage.opacity,
+      rotation: storage.rotation, shape: storage.shape, size: storage.size,
+    }, offset);
+  } else {
+    if (storage.color instanceof Uint8Array && batch.color instanceof Uint8Array) {
+      storage.color.set(batch.color, offset * 4);
+    } else if (storage.color instanceof Uint32Array && batch.color instanceof Uint32Array) {
+      storage.color.set(batch.color, offset);
+    } else if (storage.color !== undefined || batch.color !== undefined) {
+      throw new Error('Streamed scatter color storage changed between batches.');
+    }
+    copyOptionalStreamColumn(storage.opacity, batch.opacity, offset, 'opacity');
+    copyOptionalStreamColumn(
+      storage.rotation,
+      batch.rotation ?? batch.rotationRadians,
+      offset,
+      'rotation',
+    );
+    copyOptionalStreamColumn(storage.shape, batch.shape, offset, 'shape');
+    copyOptionalStreamColumn(storage.size, batch.size, offset, 'size');
   }
-  copyOptionalStreamColumn(storage.opacity, batch.opacity, offset, 'opacity');
-  copyOptionalStreamColumn(
-    storage.rotation,
-    batch.rotation ?? batch.rotationRadians,
-    offset,
-    'rotation',
-  );
-  copyOptionalStreamColumn(storage.shape, batch.shape, offset, 'shape');
-  copyOptionalStreamColumn(storage.size, batch.size, offset, 'size');
   copyOptionalStreamColumn(storage.sourceIndex, batch.sourceIndex, offset, 'sourceIndex');
   copyOptionalStringValues(storage.tableBySourceIndex, batch.tableBySourceIndex, offset, 'table');
   copyOptionalRecordIdentities(

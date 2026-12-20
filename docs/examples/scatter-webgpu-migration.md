@@ -13,7 +13,8 @@ packages/m-charts/src/m-scatter-webgpu/engine -> src/vendor/m-charts/m-scatter-w
 The shared `client-data-view` folder is required by current chart core exports.
 Enabling the pipeline remains optional; see the
 [resident client-view example](client-data-view-source-copy.md) before adding
-`clientView`. Its binding cannot be forwarded to the WebGL2 fallback below.
+`clientView`. Both renderers accept the same resident binding. For built-in
+startup fallback, see [automatic renderer selection](../source-copy-integration.md#automatic-renderer-selection).
 
 Copy `m-scatter-webgpu/adapters` for unknown- or known-count live typed batches,
 streamed JSON record encoding, or the legacy preloading adapter. Add
@@ -127,10 +128,10 @@ adapter's buffer/binding limits or that device and shader initialization will
 succeed. Dispose a failed WebGPU instance before creating WebGL2 in the same
 host.
 
-WebGPU adds four creation-only options: `aggregationBackend`, `indexedStyle`,
+WebGPU accepts the creation-only settings `aggregationBackend`, `indexedStyle`,
 `packedStyles`, and `requestTimestampQuery`. `aggregationBackend` accepts
-`auto`, `rust-wasm`, or `typescript` for WebGPU bubble/heat-map aggregation; it
-is not a WebGL2 option. `auto` and `rust-wasm` prefer Rust/WebAssembly with exact
+`auto`, `rust-wasm` or `typescript` on both renderers for bubble and heat-map
+aggregation. `auto` and `rust-wasm` prefer Rust/WebAssembly with exact
 TypeScript fallback, while `typescript` bypasses WebAssembly. Recreate the
 WebGPU plot to change any of these options; continue using `plot.update(...)`
 for shared mutable scatter options.
