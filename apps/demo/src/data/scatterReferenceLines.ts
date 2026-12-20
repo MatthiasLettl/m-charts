@@ -1,7 +1,7 @@
 import type {
   FastScatterEncodedAxis,
   FastScatterReferenceLine,
-} from '@matthiaslettl/m-charts/m-scatter';
+} from '@matthiaslettl/m-charts';
 
 const NS_PER_MS = 1_000_000;
 const DATETIME_REFERENCE_SPACE_ID = 'demo-time';

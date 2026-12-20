@@ -4,6 +4,15 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- Add `createDefaultScatterAxes(options?)`: framework-free SVG axes for
+  scatter plots on WebGPU and WebGL2, used with `plot.use()`. Add the
+  `getLayout()` command and the `layoutchange` event to scatter plots. The
+  demo scatter route uses them instead of its React overlay.
+- Demo: `/m-scatter` picks its renderer from `?renderer=auto|webgpu|webgl2`
+  and switches without reloading. `/m-scatter-webgpu` URLs redirect there.
+
 ## npm package preparation
 
 - Rename the package to `@matthiaslettl/m-charts` and prepare it for npm. All

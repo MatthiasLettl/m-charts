@@ -419,7 +419,7 @@ or synchronization interface.
 
 ## Demo And Diagnostics
 
-Both `/m-scatter` and `/m-scatter-webgpu` offer a “Client data pipeline” panel for
+`/m-scatter` offers a “Client data pipeline” panel on both renderers for
 non-streaming datasets. Numeric, category, and boolean presets combine with
 selection filters. Right-drag a rectangle (or Space + right-drag a lasso) to
 open selection actions: **Keep inside / remove outside** or **Keep outside /

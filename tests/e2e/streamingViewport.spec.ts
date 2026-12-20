@@ -15,7 +15,7 @@ function registerViewportTests(renderer: string) {
   const stream = hardware ? 'stream-local' : 'stream-function';
 
   test('scatter follows unknown bounds, preserves zoom, and resumes after fit once', async ({ page }) => {
-    await page.goto(`/m-scatter${suffix}?points=1000000&webgpuData=${stream}&__e2eStreamDelayMs=500&__e2eStreamUnknownDomain=1`);
+    await page.goto(`/m-scatter?renderer=${renderer.toLowerCase()}&points=1000000&webgpuData=${stream}&__e2eStreamDelayMs=500&__e2eStreamUnknownDomain=1`);
     const controls = page.getByTestId('streaming-viewport-controls');
     await expect(controls).toHaveAttribute('data-following', 'true');
     const bounds = async () => JSON.parse((await controls.getAttribute('data-bounds'))!).x.max as number;

@@ -1,26 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import type {
-  FastScatterDisplayColumns,
-  FastScatterPlotSpec,
-  FastScatterViewport,
-} from '@matthiaslettl/m-charts/m-scatter';
 import {
+  createDefaultScatterAxes,
   createDefaultScatterBindings,
   createScatterPlot,
+  type FastScatterDisplayColumns,
+  type FastScatterPlotSpec,
+  type FastScatterViewport,
   type ScatterPlotInstance,
-  type ScatterPlotOptions,
   type ScatterRenderState,
-} from '@matthiaslettl/m-charts/m-scatter';
-import {
-  createScatterWebgpuPlot,
-} from '@matthiaslettl/m-charts/m-scatter-webgpu';
+} from '@matthiaslettl/m-charts';
+import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 
-export function MScatterPackageFixture({
-  rendererBackend = 'webgl2',
-}: {
-  rendererBackend?: 'webgl2' | 'webgpu';
-} = {}) {
+export function MScatterPackageFixture() {
+  const [requestedRenderer] = useDemoRenderer();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<ScatterPlotInstance | null>(null);
   const { columns, spec, viewport: initialViewport } = useMemo(
@@ -33,20 +26,19 @@ export function MScatterPackageFixture({
     Uint32Array<ArrayBufferLike>
   >(initialSelectedSourceIndices);
   const [renderState, setRenderState] = useState<ScatterRenderState>('idle');
+  const [renderer, setRenderer] = useState<ResolvedDemoRenderer | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
     if (host === null) {
       return;
     }
-    let isActive = true;
+    const creation = new AbortController();
+    let plot: ScatterPlotInstance | null = null;
+    let unsubscribeRenderState = () => {};
 
-    const plotOptions: ScatterPlotOptions = {
+    void createScatterPlot(host, {
       axisMode: 'xy',
-      canvasClassName:
-        rendererBackend === 'webgpu'
-          ? 'scatter-fast-engine-canvas scatter-fast-webgpu-canvas'
-          : 'scatter-fast-engine-canvas scatter-fast-webgl-canvas',
       columns,
       mode: 'pan',
       onSelectionChange: (event) => {
@@ -56,33 +48,37 @@ export function MScatterPackageFixture({
         setViewport(nextViewport);
       },
       pointSizeScale: 1.25,
+      renderer: requestedRenderer,
       selectedSourceIndices: initialSelectedSourceIndices,
+      signal: creation.signal,
       spec,
       viewport: initialViewport,
-    };
-    const plot = rendererBackend === 'webgpu'
-      ? createScatterWebgpuPlot(host, plotOptions)
-      : createScatterPlot(host, plotOptions);
-    plot.use(createDefaultScatterBindings({ easterEgg: { sequence: 'future' } }));
-    plot.canvas.dataset.testid = rendererBackend === 'webgpu'
-      ? 'scatter-fast-webgpu-canvas'
-      : 'scatter-fast-webgl-canvas';
-    const unsubscribeRenderState = plot.on('renderstatechange', ({ state }) => {
-      if (isActive) setRenderState(state);
+    }).then((created) => {
+      plot = created;
+      const webgpu = created.renderer === 'webgpu';
+      if (!webgpu) created.canvas.classList.add('scatter-fast-webgl-canvas');
+      created.canvas.dataset.testid = webgpu ? 'scatter-fast-webgpu-canvas' : 'scatter-fast-webgl-canvas';
+      created.use(createDefaultScatterAxes());
+      created.use(createDefaultScatterBindings({ easterEgg: { sequence: 'future' } }));
+      unsubscribeRenderState = created.on('renderstatechange', ({ state }) => setRenderState(state));
+      plotRef.current = created;
+      setRenderer(created.renderer);
+      setRenderState(created.commands.getStateSnapshot().render.renderState);
+    }, (error: unknown) => {
+      if (creation.signal.aborted) return;
+      console.error(error);
+      setRenderState('error');
     });
-    const currentRenderState = plot.commands.getStateSnapshot().render.renderState;
-    queueMicrotask(() => {
-      if (isActive) setRenderState(currentRenderState);
-    });
-    plotRef.current = plot;
 
     return () => {
-      isActive = false;
+      creation.abort();
       unsubscribeRenderState();
       plotRef.current = null;
-      plot.dispose();
+      plot?.dispose();
+      setRenderer(null);
+      setRenderState('idle');
     };
-  }, [columns, initialSelectedSourceIndices, initialViewport, rendererBackend, spec]);
+  }, [columns, initialSelectedSourceIndices, initialViewport, requestedRenderer, spec]);
 
   useEffect(() => {
     plotRef.current?.update({
@@ -99,50 +95,14 @@ export function MScatterPackageFixture({
           <div
             ref={hostRef}
             aria-label="m-scatter package fixture engine host"
-            className="scatter-fast-webgl-host"
+            className="scatter-fast-plot-host"
             data-record-count={columns.x.length}
             data-render-state={renderState}
-            data-renderer={`${rendererBackend}-points`}
+            data-renderer={renderer === null ? 'pending' : `${renderer}-points`}
             data-selected-count={selectedSourceIndices.length}
             data-testid="scatter-fast-chart-shell"
             style={{ height: '24rem' }}
-          >
-            <svg
-              aria-hidden="true"
-              className="scatter-fast-overlay"
-              data-testid="scatter-fast-overlay"
-              height="100%"
-              viewBox="0 0 100 100"
-              width="100%"
-            >
-              {spec.plots.map((plot, index) => {
-                const height = 100 / spec.plots.length;
-                const y = height * index;
-                return (
-                  <g key={plot.id}>
-                    <rect
-                      className="scatter-fast-overlay-plot-frame"
-                      fill="none"
-                      height={height}
-                      width={100}
-                      x={0}
-                      y={y}
-                    />
-                    <rect
-                      className="scatter-fast-hit-region"
-                      data-plot-id={plot.id}
-                      data-plot-index={index}
-                      data-testid="scatter-fast-hit-region"
-                      height={height}
-                      width={100}
-                      x={0}
-                      y={y}
-                    />
-                  </g>
-                );
-              })}
-            </svg>
-          </div>
+          />
         </div>
       </section>
     </main>
