@@ -26,6 +26,7 @@ should remain unchanged.
   filters without running into JavaScript argument or Set size limits.
 - Append streamed WebGL2 scatter rows into reusable buffers and refresh
   previews during steady input, even when initial coordinates are missing.
+  Expand supplied viewports only on axes with observed coordinates.
   Cancel stale parallel inspection work and keep histogram axes aligned on resize.
   Restore the latest parallel data and zoom after a WebGL2 context loss.
   Release pending WebGL2 timing queries when a plot is disposed.

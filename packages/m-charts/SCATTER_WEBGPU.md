@@ -452,6 +452,8 @@ be contiguous global indices. Use `signal`, `plot.streaming.abort()`, or
 viewport, the default `viewportPolicy: 'expand'` follows the growing domain.
 Batches without finite coordinates leave that axis unchanged. The first
 observed values replace the temporary range and establish the GPU encoding.
+If you provide a viewport with `expand`, a batch that extends X leaves any
+still-empty Y axes at their supplied bounds, and vice versa.
 Tracking stops as soon as the user changes the viewport, so an in-progress
 pan or zoom is not reset by the next batch. Use `preserve` to keep the initial
 viewport fixed even before the first interaction. Abort and transport failures

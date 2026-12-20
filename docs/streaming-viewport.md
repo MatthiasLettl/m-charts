@@ -37,7 +37,8 @@ defaults to `preserve`. Parallel follows by default unless non-null axis viewpor
 provided. These defaults can be overridden explicitly. Automatic updates expand
 without shrinking an observed range. For scatter, an axis containing only
 missing coordinates has a temporary display range. Its first finite values
-replace that placeholder. Later empty batches leave the range unchanged.
+replace that placeholder. With an explicit viewport and `expand`, only axes
+with observed coordinates expand. Later empty batches leave the range unchanged.
 Explicit fitting or resuming may shrink the viewport.
 An initial viewport with explicit `expand` remains in place until bounds change
 or the application explicitly fits/resumes.

@@ -794,6 +794,8 @@ Streaming plots expose `streaming.getBounds()`, `getViewportFollowing()`,
 'followingchange', handler)`. Automatic growth pauses on viewport interaction;
 fit-once stays paused and explicit resume fits the latest bounds immediately.
 Use `pauseViewportFollowingOnInteraction: false` for application-owned policy.
+For scatter streams with `viewportPolicy: 'expand'`, each axis keeps its
+supplied bounds until finite values on that axis extend the range.
 Viewport events identify automatic updates with `reason: 'stream'` and explicit
 fitting with `reason: 'fit'`. Prepared full-stream domains stay stable; parallel
 continues to require them. Histogram `commands.getDataViewport()` calculates

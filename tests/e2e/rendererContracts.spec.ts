@@ -98,6 +98,17 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     });
   }
 
+  test(`${renderer} expands only observed scatter axes in a supplied viewport`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(async ({ fixture, renderer }) => (
+      await import(fixture)
+    ).expandStaggeredAxes(renderer), { fixture, renderer });
+    expect(result).toEqual({
+      bounds: { x: { min: 99, max: 221 }, yByPlot: { y: { min: -501, max: -479 } } },
+      viewport: { x: { min: 95, max: 221 }, yByPlot: { y: { min: -600, max: -400 } } },
+    });
+  });
+
   test(`${renderer} recalculates X order when new columns reuse the same arrays`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const result = await page.evaluate(async ({ fixture, renderer }) => (

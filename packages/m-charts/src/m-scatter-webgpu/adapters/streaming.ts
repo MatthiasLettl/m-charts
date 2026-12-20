@@ -247,7 +247,7 @@ export async function mountScatterStream<T extends FastScatterPlotInstance & { r
   let pointCapacity: number;
   let storage: StreamColumnStorage;
   let dataDomain: FastScatterDataDomain;
-  const extendDomain = createStreamDomainTracker(dataSource.spec);
+  const { extendDomain, expandRange } = createStreamDomainTracker(dataSource.spec);
   try {
     loadedCount = validateStreamBatch(first, dataSource.spec, 0);
     const storageCapacity = normalizeStreamCapacity(
@@ -336,9 +336,9 @@ export async function mountScatterStream<T extends FastScatterPlotInstance & { r
       const fit = reason === 'fit' || (previousBounds !== undefined && equalScatterBounds(current, previousBounds));
       previousBounds = fit ? bounds : undefined;
       plot.commands.setViewport(fit ? fitted : {
-        x: mergeStreamRange(current.x, fitted.x),
+        x: expandRange(null, current.x),
         yByPlot: Object.fromEntries(Object.entries(fitted.yByPlot).map(([id, range]) => [
-          id, mergeStreamRange(current.yByPlot[id] ?? range, range),
+          id, expandRange(id, current.yByPlot[id] ?? range),
         ])),
       }, reason);
     },
@@ -1367,7 +1367,7 @@ function createStreamDomainTracker(spec: FastScatterPlotSpec) {
     ranges.set(id, merged);
     return merged;
   }
-  return (columns: FastScatterPointColumns): FastScatterDataDomain => {
+  function extendDomain(columns: FastScatterPointColumns): FastScatterDataDomain {
     const next = calculateFastScatterDomain(columns, spec);
     return {
       x: extend(null, next.x, columns.x),
@@ -1375,7 +1375,12 @@ function createStreamDomainTracker(spec: FastScatterPlotSpec) {
         id, extend(id, next.yByPlot[id]!, columns.y[yKey]!),
       ])),
     };
-  };
+  }
+  function expandRange(id: string | null, current: FastScatterRange): FastScatterRange {
+    const observed = ranges.get(id);
+    return observed ? mergeStreamRange(current, observed) : current;
+  }
+  return { extendDomain, expandRange };
 }
 
 function mergeStreamRange(

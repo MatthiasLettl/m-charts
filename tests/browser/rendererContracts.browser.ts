@@ -390,6 +390,26 @@ export async function liveWebglPreviews() {
   } finally { plot.dispose(); }
 }
 
+export async function expandStaggeredAxes(renderer: ResolvedPlotRenderer) {
+  const values = (min: number) => Float64Array.of(min, min + 20);
+  async function* batches() {
+    // X grows before Y has any observations. Its placeholder isn't a Y sample.
+    for (const [x, y] of [[NaN, NaN], [100, NaN], [200, -500]] as const) {
+      yield { columns: { ids: ['a', 'b'], x: values(x), y: { y: values(y) } } };
+    }
+  }
+  const plot = await createScatterStreamingPlot(host, {
+    renderer, mode: scatter.mode, axisMode: scatter.axisMode,
+    dataSource: { spec: scatterSpec, batches: batches() },
+    viewport: { x: { min: 95, max: 125 }, yByPlot: { y: { min: -600, max: -400 } } },
+    viewportPolicy: 'expand',
+  });
+  try {
+    await plot.streaming.done;
+    return { bounds: plot.streaming.getBounds(), viewport: plot.commands.getStateSnapshot().viewport };
+  } finally { plot.dispose(); }
+}
+
 export async function lateCoordinates(
   renderer: ResolvedPlotRenderer, grow: boolean, start: number, known: boolean,
 ) {
