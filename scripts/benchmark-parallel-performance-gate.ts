@@ -761,6 +761,8 @@ export function createParallelFastBenchmarkUrl(baseUrl: string): string {
     __e2eParallelFastBrushHook: '1',
     __e2eParallelFastDataset: PARALLEL_FAST_ROUTE_DATASET_URL,
     __parallelFastHoverMode: '1',
+    // The gate measures the WebGL2 renderer; Auto would pick WebGPU when available.
+    renderer: 'webgl2',
   });
 
   return `${baseUrl}/m-parallel?${searchParams}`;

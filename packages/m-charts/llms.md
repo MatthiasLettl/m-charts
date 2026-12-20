@@ -15,18 +15,26 @@ async `createScatterPlot`); fixed-renderer factories stay reachable through the
 root namespaces (`MScatter`, `MScatterWebgpu`, …) and the subpaths below. Copying
 `packages/m-charts/src` into a host application remains an alternative.
 
-The advanced entries below have a fixed renderer and keep their `Fast*` names
-for compatibility:
+Start here:
 
 ```ts
-import { createEmitter } from '@matthiaslettl/m-charts/plot-engine';
-import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
-import { createScatterPlot as createWebgpuScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
-import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram';
-import { createHistogramPlot as createWebgpuHistogramPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
-import { createParallelPlot } from '@matthiaslettl/m-charts/m-parallel';
-import { createParallelPlot as createWebgpuParallelPlot } from '@matthiaslettl/m-charts/m-parallel-webgpu';
+import {
+  createDefaultScatterAxes,
+  createDefaultScatterBindings,
+  createScatterPlot,
+} from '@matthiaslettl/m-charts';
+
+const plot = await createScatterPlot(host, { columns, spec, renderer: 'auto' });
+plot.use(createDefaultScatterBindings());
+plot.use(createDefaultScatterAxes()); // optional; omit it to draw your own axes
 ```
+
+Histogram and parallel follow the same pattern. Fixed-renderer factories are
+advanced, synchronous APIs with `Fast*` names kept for compatibility. Reach them
+through the root namespaces, for example `MScatter.createScatterPlot` (WebGL2)
+and `MScatterWebgpu.createScatterPlot` (WebGPU). The older subpaths
+(`/plots`, `/m-scatter`, `/m-scatter-webgpu`, `/m-histogram`, `/m-parallel`,
+`/plot-engine`, …) export the same modules and remain supported.
 
 The demo routes in `apps/demo` are integration examples, not the library API.
 Routes own React state, URL state, side panels, exports, popovers, diagnostics,
