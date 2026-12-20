@@ -15,18 +15,26 @@ async `createScatterPlot`); fixed-renderer factories stay reachable through the
 root namespaces (`MScatter`, `MScatterWebgpu`, …) and the subpaths below. Copying
 `packages/m-charts/src` into a host application remains an alternative.
 
-The advanced entries below have a fixed renderer and keep their `Fast*` names
-for compatibility:
+Start here:
 
 ```ts
-import { createEmitter } from '@matthiaslettl/m-charts/plot-engine';
-import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
-import { createScatterPlot as createWebgpuScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
-import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram';
-import { createHistogramPlot as createWebgpuHistogramPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
-import { createParallelPlot } from '@matthiaslettl/m-charts/m-parallel';
-import { createParallelPlot as createWebgpuParallelPlot } from '@matthiaslettl/m-charts/m-parallel-webgpu';
+import {
+  createDefaultScatterAxes,
+  createDefaultScatterBindings,
+  createScatterPlot,
+} from '@matthiaslettl/m-charts';
+
+const plot = await createScatterPlot(host, { columns, spec, renderer: 'auto' });
+plot.use(createDefaultScatterBindings());
+plot.use(createDefaultScatterAxes()); // optional; omit it to draw your own axes
 ```
+
+Histogram and parallel follow the same pattern. Fixed-renderer factories are
+advanced, synchronous APIs with `Fast*` names kept for compatibility. Reach them
+through the root namespaces, for example `MScatter.createScatterPlot` (WebGL2)
+and `MScatterWebgpu.createScatterPlot` (WebGPU). The older subpaths
+(`/plots`, `/m-scatter`, `/m-scatter-webgpu`, `/m-histogram`, `/m-parallel`,
+`/plot-engine`, …) export the same modules and remain supported.
 
 The demo routes in `apps/demo` are integration examples, not the library API.
 Routes own React state, URL state, side panels, exports, popovers, diagnostics,
@@ -2537,15 +2545,17 @@ effective bin size, visible bin count, warning, and clamping status.
 
 ### Histogram default axes
 
-`plot.use(createDefaultHistogramAxes(options?))` draws subplot frames, grid
-lines, x and count tick labels and the `# <label> (<unit>)` count title as a
-framework-free SVG inside `plot.overlayElement`. It works on both renderers;
-dispose the returned object, or the plot, to remove it. Options: `xTickCount`,
+`const axes = createDefaultHistogramAxes(); plot.use(axes); axes.update({...})`
+draws subplot frames, grid lines, x and count tick labels and the
+`# <label> (<unit>)` count title as a framework-free SVG inside
+`plot.overlayElement`. It works on both renderers. The binding has `attach`,
+`update` (merges options, redraws every attached plot) and `redraw`; dispose
+what `plot.use()` returns, or the plot, to remove the SVG. Options: `xTickCount`,
 `yTickCount`, `formatTick`, `title` (string, `false` or function) and
 `className`. CSS hooks: `histogram-fast-overlay` (root `<svg>`),
 `-plot-frame` (`<rect data-plot-id>`), `-grid-line`, `-x-label`, `-y-label`
 and `-axis-title`, each prefixed with `histogram-fast-overlay`. Defaults use
-`currentColor`. The axes follow `viewportchange` and the new `layoutchange`
+`currentColor`; strokes use `color-mix()` alpha, not `stroke-opacity`. The axes follow `viewportchange` and the new `layoutchange`
 event; custom axes can use `plot.commands.getLayout()`, `getSpec()` and
 `createHistogramCountTicks()`. Pick these axes or your own, not both.
 
@@ -3043,19 +3053,21 @@ All overlay descriptors have at least `id` and `kind`. Common descriptor shapes:
 
 ### Parallel default axes
 
-`plot.use(createDefaultParallelAxes(options?))` draws framework-free axes on
-both renderers: guides, ticks, boundary values, titles, missing/overflow rails,
-brush ranges and per-end zoom reset buttons, appended to the plot host as
-`.parallel-fast-axis-overlay`. Its guides and brushes are the DOM that
-`createParallelDomBrushHitTest()` reads, so `createDefaultParallelBindings`
-brushes on them. Use either the default axes or your own, not both.
-Options: `tickCount`, `formatTick(value, axis, metadata)`, `title` (function or
-`false`), `restoreButtons`, `className`, `defaultStyles` (`false` skips the
-zero-specificity `:where()` defaults when your CSS styles every class). The
-returned binding has `update(options)`; disposing the `use()` result removes
-the DOM. Custom axes align with `commands.getLayout()` (host size and axis
-positions as 0-1 fractions) and the `layoutchange` event (`reason: 'resize' |
-'data'`). Class names and test IDs are listed in `PARALLEL.md`.
+`const axes = createDefaultParallelAxes(options?); plot.use(axes);
+axes.update({...})` draws framework-free axes on both renderers: guides, ticks,
+boundary values, titles, missing/overflow rails, brush ranges and per-end zoom
+reset buttons, appended to the plot host as `.parallel-fast-axis-overlay`. Its
+guides and brushes are the DOM that `createParallelDomBrushHitTest()` reads, so
+`createDefaultParallelBindings` brushes on them. Use either the default axes or
+your own, not both. Options: `tickCount`, `formatTick(value, axis, metadata)`,
+`title` (function or `false`), `restoreButtons`, `className`, `defaultStyles`
+(`false` skips the zero-specificity `:where()` defaults, including the root's
+position, when your CSS styles every class). The binding has
+`update(partialOptions)` (merges, then redraws every attached plot) and
+`redraw()`; disposing the `use()` result removes the DOM. Custom axes align with
+`commands.getLayout()` (host size and axis positions as 0-1 fractions) and the
+`layoutchange` event (`reason: 'resize' | 'data'`; `commands.resize()` also
+emits `'resize'`). Class names and test IDs are listed in `PARALLEL.md`.
 
 `createParallelDomBrushHitTest()` is optional and tied to the default axes DOM
 class contract. It looks for `.parallel-fast-axis-guide`,

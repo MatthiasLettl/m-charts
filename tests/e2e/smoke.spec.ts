@@ -2077,6 +2077,13 @@ test('histogram axis labels fit the plotting area on narrow and wide screens', a
   const chart = page.getByTestId('histogram-fast-route-host');
   await expect(chart).toHaveAttribute('data-render-state', 'ready');
   await page.evaluate(() => document.fonts.ready);
+  // The demo CSS colours replace the axes' default alpha instead of multiplying with it.
+  const strokes = await page.evaluate(() => ['grid-line', 'plot-frame'].map((part) => {
+    const style = getComputedStyle(document.querySelector(`.histogram-fast-overlay-${part}`)!);
+    return [style.stroke, style.strokeOpacity];
+  }));
+  expect(strokes[0]).toEqual(['rgba(113, 113, 122, 0.24)', '1']);
+  expect(strokes[1]![1]).toBe('1');
   for (const width of [320, 390, 800, 1440]) {
     await page.setViewportSize({ width, height: 844 });
     await expect.poll(() => page.locator('.histogram-fast-overlay').evaluate((host) => {
@@ -2198,6 +2205,120 @@ test('m-parallel switches renderer in place and keeps the data', async ({ page }
   await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.6, { steps: 4 });
   await page.mouse.up({ button: 'right' });
   await expect(guide.getByTestId('parallel-fast-axis-brush')).toHaveCount(1);
+});
+
+test('m-parallel keeps brushes and axis zoom across a renderer switch', async ({ page }) => {
+  const gpu = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+  await page.goto(
+    '/m-parallel?renderer=webgl2&__e2eParallelFastBrushHook=1&__e2eParallelFastDataset=/data/parallel-e2e.json',
+  );
+  const chart = page.getByTestId('parallel-fast-chart-layout');
+  await expect(chart).toHaveAttribute('data-render-state', 'ready');
+  const hooksReady = () => page.evaluate(() => typeof (window as typeof window & {
+    __parallelFastPrototypeTestHooks?: { setAxisViewports?: unknown };
+  }).__parallelFastPrototypeTestHooks?.setAxisViewports === 'function');
+  await expect.poll(hooksReady).toBe(true);
+  await page.evaluate(() => (window as typeof window & {
+    __parallelFastPrototypeTestHooks?: {
+      setAxisViewports(viewports: Record<string, { max: number; min: number }>): void;
+    };
+  }).__parallelFastPrototypeTestHooks?.setAxisViewports({ memoryUsage: { max: 70, min: 60 } }));
+  await expect(page.getByTestId('parallel-viewport-status')).toHaveText('1 axis adjusted');
+
+  const brushed = page.locator('.parallel-fast-axis-guide:not([data-axis="memoryUsage"])').first();
+  const brushedAxis = await brushed.getAttribute('data-axis');
+  const box = await brushed.boundingBox();
+  if (box === null) throw new Error('Parallel axis guide is unavailable.');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.2);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.7, { steps: 4 });
+  await page.mouse.up({ button: 'right' });
+  const selection = page.getByLabel('Parallel fast selected records');
+  await expect(selection).toHaveAttribute('data-active-brush-count', '1');
+  const selected = await selection.getAttribute('data-selected-count');
+  expect(Number(selected)).toBeGreaterThan(0);
+  const zoomedTicks = await page.locator('.parallel-fast-axis-guide[data-axis="memoryUsage"]')
+    .getAttribute('data-tick-labels');
+
+  const target = gpu ? 'WebGPU' : 'Auto';
+  await page.getByTestId('renderer-switch').locator(`[role="radio"][value="${target.toLowerCase()}"]`).click();
+  // Auto is the default and drops the parameter.
+  await expect.poll(() => new URL(page.url()).searchParams.get('renderer'))
+    .toBe(gpu ? 'webgpu' : null);
+  if (gpu) await expect(chart).toHaveAttribute('data-renderer', 'webgpu-parallel-density');
+  await expect(chart).toHaveAttribute('data-render-state', 'ready', { timeout: 30_000 });
+  await expect(selection).toHaveAttribute('data-active-brush-count', '1');
+  await expect(selection).toHaveAttribute('data-selected-count', selected!);
+  await expect(page.locator(`.parallel-fast-axis-guide[data-axis="${brushedAxis}"]`)
+    .getByTestId('parallel-fast-axis-brush')).toHaveCount(1);
+  await expect(page.getByTestId('parallel-viewport-status')).toHaveText('1 axis adjusted');
+  await expect(page.locator('.parallel-fast-axis-guide[data-axis="memoryUsage"]'))
+    .toHaveAttribute('data-tick-labels', zoomedTicks!);
+  expect(new URL(page.url()).searchParams.get('pf.memoryUsage.min')).toBe('60');
+});
+
+test('m-parallel replays a local stream after each renderer switch', async ({ page }) => {
+  test.setTimeout(240_000);
+  const gpu = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+  await page.goto(`/m-parallel?renderer=${gpu ? 'webgpu' : 'webgl2'}&points=1000000&webgpuData=stream-local`);
+  const chart = page.getByTestId('parallel-fast-chart-layout');
+  const progress = page.getByTestId('parallel-webgpu-stream-progress');
+  const expectComplete = async (renderer: string) => {
+    await expect(chart).toHaveAttribute('data-renderer', renderer, { timeout: 60_000 });
+    await expect(progress).toHaveAttribute('data-loaded-count', '1000000', { timeout: 120_000 });
+    await expect(chart).toHaveAttribute('data-record-count', '1000000', { timeout: 120_000 });
+    await expect(chart).toHaveAttribute('data-render-state', 'ready', { timeout: 120_000 });
+  };
+  const steps: [string, string][] = gpu
+    ? [['Auto', 'webgpu-parallel-density'], ['WebGPU', 'webgpu-parallel-density'], ['WebGL2', 'webgl2-segments']]
+    : [['Auto', 'webgl2-segments']];
+  await expectComplete(gpu ? 'webgpu-parallel-density' : 'webgl2-segments');
+  for (const [label, renderer] of steps) {
+    await page.getByTestId('renderer-switch').locator(`[role="radio"][value="${label.toLowerCase()}"]`).click();
+    await expect.poll(() => new URL(page.url()).searchParams.get('renderer'))
+      .toBe(label === 'Auto' ? null : label.toLowerCase());
+    await expectComplete(renderer);
+  }
+});
+
+test('m-parallel retries a failed WebGL2 capacity check after a renderer switch', async ({ page }) => {
+  test.skip(
+    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
+    'The WebGPU option is disabled without a WebGPU adapter.',
+  );
+  await page.addInitScript(() => {
+    const original = WebGL2RenderingContext.prototype.getParameter;
+    WebGL2RenderingContext.prototype.getParameter = function (key) {
+      return key === this.MAX_TEXTURE_SIZE ? 4096 : original.call(this, key);
+    };
+  });
+  await page.goto('/m-parallel?renderer=webgl2&points=25000000');
+  await expect(page.getByRole('alert')).toContainText('16,777,216 rows per WebGL2 texture');
+  await page.getByTestId('renderer-switch').locator('[role="radio"][value="webgpu"]').click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('renderer')).toBe('webgpu');
+  // A fresh browser has no stored 25M dataset, so the check passes and offers generation.
+  await expect(page.getByTestId('parallel-webgpu-generate-dataset')).toBeVisible();
+  await expect(page.getByText('rows per WebGL2 texture')).toHaveCount(0);
+  await page.getByTestId('renderer-switch').locator('[role="radio"][value="webgl2"]').click();
+  await expect(page.getByRole('alert')).toContainText('16,777,216 rows per WebGL2 texture');
+});
+
+test('m-parallel axes never show the same label twice', async ({ page }) => {
+  await page.goto('/m-parallel?renderer=webgl2');
+  const chart = page.getByTestId('parallel-fast-chart-layout');
+  await expect(chart).toHaveAttribute('data-render-state', 'ready', { timeout: 30_000 });
+  const labelsByAxis = await page.locator('.parallel-fast-axis-guide').evaluateAll((guides) =>
+    guides.map((guide) => ({
+      axis: guide.getAttribute('data-axis'),
+      labels: [...guide.querySelectorAll(
+        '.parallel-fast-axis-tick-label, .parallel-fast-axis-value-min, .parallel-fast-axis-value-max',
+      )].map((label) => label.textContent?.trim() ?? ''),
+    })));
+  expect(labelsByAxis.length).toBeGreaterThan(1);
+  for (const { axis, labels } of labelsByAxis) {
+    expect(labels.length, `${axis} labels`).toBeGreaterThan(1);
+    expect(new Set(labels).size, `${axis}: ${labels.join(' | ')}`).toBe(labels.length);
+  }
 });
 
 test('old m-parallel WebGPU URLs redirect to the single route', async ({ page }) => {
@@ -3019,6 +3140,88 @@ test('m-histogram renderer switch recreates the plot with the same data', async 
   await expect(host).toHaveAttribute('data-renderer', 'webgpu-histogram');
   await expect(host).toHaveAttribute('data-render-state', 'ready');
   await expect.poll(readData).toEqual(before);
+});
+
+test('m-histogram renderer switch keeps selection and client filters', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
+  test.setTimeout(120_000);
+  await page.goto(createHistogramUrl({ renderer: 'webgpu' }));
+  const host = page.getByTestId('histogram-fast-route-host');
+  await expect(host).toHaveAttribute('data-renderer', 'webgpu-histogram');
+  await expect(host).toHaveAttribute('data-render-state', 'ready');
+
+  const panel = page.getByTestId('client-view-panel');
+  await openClientPipeline(panel);
+  await panel.getByText('Pipeline diagnostics and state', { exact: true }).click();
+  const visible = panel.getByTestId('client-view-visible-count');
+  const unfiltered = await visible.textContent();
+  await panel.getByTestId('client-filter-category').click();
+  await expect(visible).not.toHaveText(unfiltered ?? '');
+  const filtered = await visible.textContent();
+
+  const frame = await page.locator('.histogram-fast-overlay-plot-frame').last().boundingBox();
+  if (frame === null) throw new Error('Histogram plot frame is unavailable.');
+  await page.mouse.move(frame.x + frame.width * 0.2, frame.y + frame.height * 0.1);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(frame.x + frame.width * 0.6, frame.y + frame.height * 0.95, { steps: 5 });
+  await page.mouse.up({ button: 'right' });
+  type Counts = { engineSelectedCount: number; selectedCount: number } | null;
+  const readCounts = async () => {
+    const state = await readHistogramState(page) as Counts;
+    return state && { engine: state.engineSelectedCount, sidebar: state.selectedCount };
+  };
+  await expect.poll(async () => (await readCounts())?.sidebar ?? 0).toBeGreaterThan(0);
+  const selected = (await readCounts())!.sidebar;
+
+  const rendererSwitch = page.getByTestId('renderer-switch');
+  for (const [option, resolved] of [['WebGL2', 'webgl2'], [/^Auto/u, 'webgpu']] as const) {
+    await rendererSwitch.getByRole('radio', { name: option }).click();
+    await expect(host).toHaveAttribute('data-renderer', `${resolved}-histogram`);
+    await expect(host).toHaveAttribute('data-render-state', 'ready');
+    // The replacement plot holds the same rows the sidebar reports.
+    await expect.poll(readCounts).toEqual({ engine: selected, sidebar: selected });
+    await expect(visible).toHaveText(filtered ?? '');
+  }
+});
+
+test('m-histogram renderer switch restarts streams with focus kept', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
+  test.setTimeout(180_000);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const host = page.getByTestId('histogram-fast-route-host');
+  const progress = page.getByTestId('histogram-webgpu-stream-progress');
+  const rendererSwitch = page.getByTestId('renderer-switch');
+  const frameHeights = () => page.locator('.histogram-fast-overlay-plot-frame').evaluateAll((frames) =>
+    Object.fromEntries(frames.map((frame) => [
+      frame.getAttribute('data-plot-id'), frame.getBoundingClientRect().height,
+    ])));
+  const expectStreamed = async (renderer: 'webgl2' | 'webgpu', count: string, focused?: string) => {
+    await expect(host).toHaveAttribute('data-renderer', `${renderer}-histogram`, { timeout: 60_000 });
+    await expect(host).toHaveAttribute('data-render-state', 'ready', { timeout: 60_000 });
+    await expect(progress).toHaveAttribute('data-loaded-count', count, { timeout: 90_000 });
+    if (focused !== undefined) {
+      await expect.poll(async () => {
+        const heights = await frameHeights();
+        const others = Object.entries(heights).filter(([id]) => id !== focused).map(([, height]) => height);
+        return others.length > 0 && others.every((height) => heights[focused]! > height * 1.5);
+      }).toBe(true);
+    }
+  };
+
+  await page.goto('/m-histogram?renderer=webgpu&points=1000000&webgpuData=stream-local&subplot=signalValue');
+  await expectStreamed('webgpu', '1000000', 'signalValue');
+  for (const [option, resolved] of [[/^Auto/u, 'webgpu'], ['WebGL2', 'webgl2'], ['WebGPU', 'webgpu']] as const) {
+    await rendererSwitch.getByRole('radio', { name: option }).click();
+    await expectStreamed(resolved, '1000000', 'signalValue');
+    expect(new URL(page.url()).searchParams.get('webgpuData')).toBe('stream-local');
+  }
+
+  await page.goto('/m-histogram?renderer=webgl2&webgpuData=stream-function');
+  await expectStreamed('webgl2', '5000');
+  await rendererSwitch.getByRole('radio', { name: 'WebGPU' }).click();
+  await expectStreamed('webgpu', '5000');
+  expect(errors).toEqual([]);
 });
 
 test('old m-histogram WebGPU URLs redirect to the shared route', async ({ page }) => {

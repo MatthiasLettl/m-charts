@@ -10,7 +10,10 @@ For source copies, import from the copied `plots/index.js` as described in the
 
 ## Mount a plot
 
-Give the host a nonzero width and height before awaiting startup, for example
+The plots draw only data. Attach the optional default axes binding for each
+chart, or draw your own axes from `plot.commands.getLayout()` and the
+`layoutchange` and `viewportchange` events. Give the host a nonzero width and
+height before awaiting startup, for example
 `<div id="chart" style="height: 400px"></div>`. A hidden WebGPU scatter plot
 can wait for its first visible frame. Run one example per host.
 Call `plot.dispose()` before removing or reusing the element.
@@ -22,7 +25,7 @@ mounting so the engine can skip a second scan.
 
 ```ts
 import {
-  calculateScatterDomain, createDefaultScatterBindings,
+  calculateScatterDomain, createDefaultScatterAxes, createDefaultScatterBindings,
   createDefaultScatterViewport, createScatterPlot,
 } from '@matthiaslettl/m-charts';
 
@@ -39,13 +42,15 @@ const plot = await createScatterPlot(host, {
   mode: 'select', axisMode: 'xy',
 });
 plot.use(createDefaultScatterBindings());
+plot.use(createDefaultScatterAxes()); // optional
 ```
 
 ### Histogram with a client filter
 
 ```ts
 import {
-  createHistogramPlot, createDefaultHistogramBindings, createHistogramClientDataView,
+  createHistogramPlot, createDefaultHistogramAxes, createDefaultHistogramBindings,
+  createHistogramClientDataView,
 } from '@matthiaslettl/m-charts';
 
 const host = document.querySelector<HTMLElement>('#chart')!;
@@ -66,6 +71,7 @@ const plot = await createHistogramPlot(host, {
   clientView: { view },
 });
 plot.use(createDefaultHistogramBindings());
+plot.use(createDefaultHistogramAxes()); // optional
 plot.on('selectionchange', ({ sourceIndices }) => console.log(sourceIndices));
 view.addFilter({ id: 'upper-half', predicate: { field: 'score', op: 'gte', value: 0.5 } });
 console.log(plot.renderer, plot.fallbackReason, plot.getDiagnostics());
@@ -77,7 +83,10 @@ Brush results can arrive asynchronously. Subscribe to `selectionchange`
 before issuing the command to handle both immediate and deferred results.
 
 ```ts
-import { createDefaultParallelBindings, createParallelPlot, createParallelPlotBuffers } from '@matthiaslettl/m-charts';
+import {
+  createDefaultParallelAxes, createDefaultParallelBindings, createParallelPlot,
+  createParallelPlotBuffers,
+} from '@matthiaslettl/m-charts';
 
 const host = document.querySelector<HTMLElement>('#chart')!;
 const buffers = createParallelPlotBuffers({
@@ -90,6 +99,7 @@ const buffers = createParallelPlotBuffers({
 });
 const plot = await createParallelPlot(host, { buffers });
 plot.use(createDefaultParallelBindings());
+plot.use(createDefaultParallelAxes()); // optional
 plot.on('selectionchange', ({ sourceIndices }) => console.log(sourceIndices));
 plot.commands.commitBrushIntervals({ speed: { min: 14, max: 20 } });
 ```

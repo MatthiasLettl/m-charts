@@ -1066,6 +1066,8 @@ const document = installDomGlobals();
   assert.deepEqual(layoutReasons, [], 'style-only updates keep the layout');
   layoutPlot.update({ buffers: createBuffers() });
   assert.deepEqual(layoutReasons, ['data']);
+  layoutPlot.commands.resize();
+  assert.deepEqual(layoutReasons, ['data', 'resize'], 'commands.resize() reports the new layout');
   layoutPlot.dispose();
 }
 

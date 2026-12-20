@@ -889,6 +889,8 @@ export function createHistogramFastBenchmarkUrl(
     searchParams.set('histMode', 'bar');
   }
 
+  // The gate measures the WebGL2 renderer; Auto would pick WebGPU when available.
+  searchParams.set('renderer', 'webgl2');
   return `${baseUrl}/m-histogram?${searchParams}`;
 }
 

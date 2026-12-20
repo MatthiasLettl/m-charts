@@ -49,11 +49,18 @@ export interface DefaultHistogramAxesOptions {
   yTickCount?: number;
 }
 
-export interface DefaultHistogramAxes extends Disposable {
-  readonly element: SVGSVGElement;
-  /** Redraw now, such as after a host CSS change the plot cannot observe. */
+/** A `plot.use()` binding. One instance can serve several plots. */
+export interface DefaultHistogramAxes {
+  /** Appends the axes to the plot overlay. Disposing removes their DOM. */
+  attach(plot: HistogramPlotInstance): Disposable;
+  /** Redraws every attached plot, such as after a host CSS change the plot cannot observe. */
   redraw(): void;
-  /** Merge new options and redraw. */
+  /** Merges options and redraws every attached plot. */
+  update(options: Partial<DefaultHistogramAxesOptions>): void;
+}
+
+interface MountedAxes extends Disposable {
+  redraw(): void;
   update(options: DefaultHistogramAxesOptions): void;
 }
 
@@ -62,16 +69,39 @@ type SvgElement = SVGElement;
 /**
  * Framework-free subplot axes for a histogram plot: a frame per subplot, grid
  * lines, x and count tick labels, and a rotated count title. Works with either
- * renderer. Use `plot.use(createDefaultHistogramAxes())`; disposing removes the DOM.
+ * renderer. Use `plot.use(createDefaultHistogramAxes())`; disposing the
+ * returned Disposable removes the DOM.
  */
-export function createDefaultHistogramAxes(options: DefaultHistogramAxesOptions = {}) {
-  return (plot: HistogramPlotInstance): DefaultHistogramAxes => mountDefaultHistogramAxes(plot, options);
+export function createDefaultHistogramAxes(
+  initialOptions: DefaultHistogramAxesOptions = {},
+): DefaultHistogramAxes {
+  let options = { ...initialOptions };
+  const mounted = new Set<MountedAxes>();
+  return {
+    attach(plot) {
+      const axes = mountDefaultHistogramAxes(plot, options);
+      mounted.add(axes);
+      return {
+        dispose() {
+          mounted.delete(axes);
+          axes.dispose();
+        },
+      };
+    },
+    redraw() {
+      for (const axes of mounted) axes.redraw();
+    },
+    update(nextOptions) {
+      options = { ...options, ...nextOptions };
+      for (const axes of mounted) axes.update(options);
+    },
+  };
 }
 
 function mountDefaultHistogramAxes(
   plot: HistogramPlotInstance,
   initialOptions: DefaultHistogramAxesOptions,
-): DefaultHistogramAxes {
+): MountedAxes {
   let options = { ...initialOptions };
   let disposed = false;
   const document = plot.overlayElement.ownerDocument;
@@ -132,10 +162,9 @@ function mountDefaultHistogramAxes(
   redraw();
 
   return {
-    element: root,
     redraw: () => redraw(),
     update(next) {
-      options = { ...options, ...next };
+      options = next;
       applyClassName();
       redraw();
     },
@@ -167,8 +196,7 @@ function createSubplotGroup(document: Document): SvgElement {
   setAttributes(frame, {
     class: 'histogram-fast-overlay-plot-frame',
     fill: 'none',
-    stroke: 'currentColor',
-    'stroke-opacity': '0.35',
+    stroke: mixCurrentColor(35),
     'stroke-width': '1',
     'vector-effect': 'non-scaling-stroke',
   });
@@ -290,8 +318,7 @@ function syncTickGroups(parent: SvgElement, count: number, labelClass: string): 
     const line = createSvg(document, 'line');
     setAttributes(line, {
       class: 'histogram-fast-overlay-grid-line',
-      stroke: 'currentColor',
-      'stroke-opacity': '0.15',
+      stroke: mixCurrentColor(15),
       'stroke-width': '1',
       'vector-effect': 'non-scaling-stroke',
     });
@@ -301,6 +328,12 @@ function syncTickGroups(parent: SvgElement, count: number, labelClass: string): 
     parent.append(tick);
   }
   return Array.from(parent.children, (tick) => [tick.children[0] as SvgElement, tick.children[1] as SvgElement]);
+}
+
+// A translucent default stroke. Unlike stroke-opacity, a CSS `stroke`
+// override then fully replaces it instead of multiplying with it.
+function mixCurrentColor(percent: number): string {
+  return `color-mix(in srgb, currentColor ${percent}%, transparent)`;
 }
 
 function createSvg(document: Document, tag: string): SvgElement {

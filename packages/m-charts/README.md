@@ -35,9 +35,10 @@ Import everything from the package root:
 import { createScatterPlot, createDefaultScatterAxes } from '@matthiaslettl/m-charts';
 ```
 
-Bundlers keep only what you import. Measured with esbuild (minified,
-gzip): scatter about 133 KiB, histogram about 96 KiB, parallel about 104 KiB,
-all three about 239 KiB. `pnpm check:package` enforces these budgets.
+Bundlers keep only what you import. Measured with esbuild (minified, gzip),
+each chart with its factory, default bindings and default axes: scatter about
+141 KiB, histogram about 103 KiB, parallel about 115 KiB, all three about
+224 KiB. `pnpm check:package` enforces these budgets.
 
 The root exports the renderer-neutral factories, default bindings and axes,
 data helpers, client data views and all public types. Where two modules use the

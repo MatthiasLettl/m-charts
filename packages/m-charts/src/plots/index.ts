@@ -24,12 +24,15 @@ export type {
 
 export { createDefaultHistogramAxes, createDefaultHistogramBindings } from '../m-histogram/engine/index.js';
 export type {
-  DefaultHistogramAxes, DefaultHistogramAxesOptions, DefaultHistogramBindingsOptions, HistogramPlotCommands,
+  DefaultHistogramAxes, DefaultHistogramAxesOptions, DefaultHistogramAxisSubplot, DefaultHistogramAxisTickContext,
+  DefaultHistogramBindingsOptions, HistogramLayoutChangeEvent, HistogramPlotCommands,
 } from '../m-histogram/engine/index.js';
 export {
   createDefaultHistogramViewport, createHistogramClientDataSet, createHistogramClientDataView, normalizeHistogramBarSeries,
 } from '../m-histogram/core/index.js';
-export type { HistogramBarSeries, HistogramClientViewBinding, HistogramColumns, HistogramPlotSpec, HistogramViewport } from '../m-histogram/core/index.js';
+export type {
+  HistogramBarSeries, HistogramClientViewBinding, HistogramColumns, HistogramLayout, HistogramPlotSpec, HistogramViewport,
+} from '../m-histogram/core/index.js';
 
 export { createDefaultParallelAxes, createDefaultParallelBindings, createParallelDomBrushHitTest } from '../m-parallel/engine/index.js';
 export type {
