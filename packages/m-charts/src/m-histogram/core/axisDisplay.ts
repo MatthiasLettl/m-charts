@@ -75,11 +75,13 @@ function createNumericTicks(
 }
 
 function uniqueNumericLabels(format: (extraDigits: number) => string[]): string[] {
-  let labels = format(0);
-  for (let extraDigits = 1; extraDigits <= 8 && new Set(labels).size < labels.length; extraDigits += 1) {
-    labels = format(extraDigits);
+  const plain = format(0);
+  for (let extraDigits = 1; extraDigits <= 8 && new Set(plain).size < plain.length; extraDigits += 1) {
+    const labels = format(extraDigits);
+    if (new Set(labels).size === labels.length) return labels;
   }
-  return labels;
+  // A near-constant range never separates; keep the short labels.
+  return plain;
 }
 
 function createDatetimeTicks(

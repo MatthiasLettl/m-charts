@@ -106,4 +106,13 @@ const narrowLabels = createHistogramAxisTicks(
 ).map((tick) => tick.label);
 assert.deepEqual(narrowLabels, ['1000.0', '1000.1', '1000.2', '1000.3', '1000.4']);
 
+assert.deepEqual(
+  createHistogramAxisTicks(
+    { domain: { max: 100, min: 0 }, key: 'n', kind: 'numeric', label: 'N' },
+    { max: 50 + 1e-9, min: 50 - 1e-9 },
+    4,
+  ).map((tick) => tick.label),
+  ['50.0', '50.0', '50.0', '50.0'],
+);
+
 console.log('histogram-fast axis display tests passed');

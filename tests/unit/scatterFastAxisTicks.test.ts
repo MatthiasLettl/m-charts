@@ -237,4 +237,10 @@ assert.deepEqual(
   ['1000.0', '1000.1', '1000.2', '1000.3', '1000.4'],
 );
 
+// A near-constant range keeps short labels instead of long, still repeated ones.
+assert.deepEqual(
+  createFastScatterAxisTicks({ kind: 'numeric' }, { count: 4, range: { min: 50 - 1e-9, max: 50 + 1e-9 } }).map((tick) => tick.label),
+  ['50.0', '50.0', '50.0', '50.0'],
+);
+
 console.log('scatter-fast axis tick tests passed');

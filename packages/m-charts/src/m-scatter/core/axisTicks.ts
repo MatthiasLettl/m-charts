@@ -94,7 +94,9 @@ function createNumericTicks(
   const decoded = values.map((value) => value * (axis?.encodedScale ?? 1) + (axis?.encodedOffset ?? 0));
   let labels = decoded.map((value) => formatNumericValue(value, axis?.unit));
   for (let extraDigits = 1; extraDigits <= 8 && new Set(labels).size < labels.length; extraDigits += 1) {
-    labels = decoded.map((value) => formatNumericValue(value, axis?.unit, extraDigits));
+    const candidate = decoded.map((value) => formatNumericValue(value, axis?.unit, extraDigits));
+    // A near-constant range never separates; keep the short labels then.
+    if (new Set(candidate).size === candidate.length) labels = candidate;
   }
   return values.map((value, index) => ({ label: labels[index]!, value }));
 }
