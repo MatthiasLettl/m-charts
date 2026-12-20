@@ -281,6 +281,34 @@ export async function inspectPendingBins(renderer: ResolvedPlotRenderer, aggrega
   } finally { plot.dispose(); }
 }
 
+export async function inspectSharedBinWidth(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
+  const width = (binSize: number) => [
+    { parameterKey: 'x', subplotId: '', mode: 'continuous' as const, binSize },
+    { parameterKey: 'x', subplotId: 'fixed', mode: 'continuous' as const, binSize: 0.2 },
+  ];
+  const plot = await createHistogramPlot(host, {
+    renderer, aggregationBackend, binSizes: width(0.2),
+    columns: { ids, sourceIndex: Uint32Array.of(13, 10, 12, 11), valuesByParameter: { x: Float64Array.of(0.1, 0.3, 0.5, 0.7) } },
+    spec: { ...histogramSpec, subplots: [...histogramSpec.subplots, { id: 'fixed', label: 'Fixed', parameterKey: 'x' }] },
+  });
+  try {
+    const c = plot.commands;
+    const limits = () => {
+      c.render();
+      const { x, fixed } = c.getStateSnapshot().viewport.subplotById;
+      return [x!.y.max, fixed!.y.max];
+    };
+    const initial = limits();
+    c.setBinSizes({ binSizes: width(1), materializeMembership: false });
+    const combined = limits();
+    const chosen = c.selectBins({ subplotId: 'x', binIndices: [0] })!;
+    plot.update({ binSizes: width(0.2) });
+    const restored = limits();
+    checkGL(renderer);
+    return { initial, combined, restored, indices: [...chosen.sourceIndices], samples: chosen.sampleIds };
+  } finally { plot.dispose(); }
+}
+
 export async function inspectSparseAggregates(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
   const columns = {
     ids: ['beta', 'alpha'], sourceIndex: Uint32Array.of(100, 99),

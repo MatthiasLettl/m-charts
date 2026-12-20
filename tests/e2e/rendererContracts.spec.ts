@@ -105,6 +105,17 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(result).toEqual({ visible: [1, 1, 1, 0, 1, 1, 1], changes: 4, deferred: 0, exported: [1] });
     });
 
+    test(`${renderer} ${backend} refits inherited bin widths and samples sparse histogram IDs`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const result = await page.evaluate(async ({ fixture, renderer, backend }) => (
+        await import(fixture)
+      ).inspectSharedBinWidth(renderer, backend), { fixture, renderer, backend });
+      expect(result).toEqual({
+        initial: [1.1, 1.1], combined: [4.4, 1.1], restored: [1.1, 1.1],
+        indices: [10, 11, 12, 13], samples: ['first', 'last', 'second', 'zero'],
+      });
+    });
+
     test(`${renderer} ${backend} retains sparse hover IDs across scatter modes`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);
       const result = await page.evaluate(async ({ fixture, renderer, backend }) => (

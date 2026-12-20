@@ -30,13 +30,17 @@ should remain unchanged.
   programmatic raw bins immediately and return samples from the combined
   selection. Highlight exactly the brushed rows when a clipped bin grows
   or changes width. Keep drag previews separate from committed binning
-  when the host updates other plot options.
+  when the host updates other plot options. Refit count axes for inherited
+  widths, preserve named overrides, and report the current request even
+  when WASM reuses the same bins. Resolve sparse sample IDs for histogram
+  selection and hover.
 - Append streamed WebGL2 scatter rows into reusable buffers and refresh
   previews during steady input, even when initial coordinates are missing.
   Derive stream bounds from unpadded extrema, including single timestamps.
   Keep category codes and fallback IDs stable across record batches.
   Release stalled JSON readers on cancellation or disposal, including
-  before the first live batch and in the known-count loader.
+  before the first live batch and in the known-count loader. Return completed
+  JSON results and parse errors even if transport cleanup stalls.
   Establish each nanosecond axis at its first nonmissing timestamp.
   Expand supplied viewports only on axes with observed coordinates.
   Cancel stale parallel inspection work. Keep histogram axes aligned on

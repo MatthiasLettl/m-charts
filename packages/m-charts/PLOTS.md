@@ -184,8 +184,10 @@ to opt into the shared computation rules there.
   incoming rows preserve the original [selection](HISTOGRAM.md#performance-and-workers)
   and highlight only matching rows in the new bins.
   Bin sizes are scoped by subplot and parameter. An empty subplot ID sets
-  a parameter-wide default. The original WebGL2 helper also inherits the
-  last size set for that parameter when no matching subplot size exists.
+  a parameter-wide default. Changing it refits the affected Y axes and
+  preserves X zoom. A viewport supplied in the same update takes precedence.
+  The original WebGL2 helper also inherits the last size set for that
+  parameter when no matching subplot size exists.
 - Scatter bubble and heat-map requests use the same builders on both
   renderers. The bubble display budget is one million aggregates per subplot.
   WASM arrays can be views into resident storage. Copy retained results

@@ -466,6 +466,8 @@ transport failure rejects `streaming.done` and also settles the retained prefix.
 bridges existing incremental JSON/application record sources; the older
 known-count materializing loader remains compatible. Cancelling either
 loader releases the built-in JSON reader even during a stalled read.
+Direct `return()` and `throw()` interrupt a pending JSON read. Completion
+and parse errors settle independently of the transport's cleanup promise.
 Custom sources should stop their transport in the iterator's `return()`.
 The demo's `?webgpuData=stream-function` path exercises the same bridge against
 the real `/api/webgpu-stream` Vercel Function. The response is fixed at 5,000
@@ -2367,6 +2369,12 @@ Events:
 - `binsizeadjustrequest`
 - `viewportundorequest`
 - `contextlost`, `contextrestored`
+
+In continuous `binSizes`, `subplotId: ''` is the parameter default. A named
+width overrides it. A width change refits only the affected Y axes unless
+the host supplies a viewport. Wheel requests identify the target subplot.
+Histogram sample IDs use source order first, then the local row mapped by
+`columns.sourceIndex` for sparse external indices.
 
 Histogram `selectionchange` emits selected bin descriptors, `sourceIndices`,
 `sourceIndicesAvailable`, `sourceIndicesStatus`, `selectedBinCount`,
