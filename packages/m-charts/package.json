@@ -105,9 +105,9 @@
   },
   "scripts": {
     "clean": "node -e \"for (const p of ['dist', '../../node_modules/.tmp/tsconfig.m-charts.tsbuildinfo']) require('node:fs').rmSync(p, { recursive: true, force: true })\"",
-    "build": "tsc -p tsconfig.json && node scripts/add-webgpu-references.mjs",
+    "build": "pnpm run clean && tsc -p tsconfig.json && node scripts/add-webgpu-references.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "prepack": "pnpm run clean && pnpm run build"
+    "prepack": "pnpm run build"
   },
   "peerDependencies": {
     "react": ">=18"
