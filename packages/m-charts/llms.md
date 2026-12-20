@@ -357,6 +357,9 @@ the lightweight overlay and commit the viewport once on release, avoiding live
 line/density recomputation. A commit recomputes only density pairs adjacent to
 axes whose viewport changed. Programmatic previews can still emit
 `axisviewportpreview`; committed gestures emit `axisviewportchange`.
+`createParallelFastAxisTicks` uses the numeric step to distinguish adjacent
+labels that round to the same value. Standalone `formatParallelFastAxisValue`
+retains its original rounding.
 Out-of-viewport values route to fixed above/below rails, distinct from the
 neutral missing-value rail. Hosts can use
 `ParallelBuffers.missingValueCountByAxis` to show missing-value affordances

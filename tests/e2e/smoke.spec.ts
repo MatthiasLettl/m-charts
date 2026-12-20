@@ -1935,6 +1935,14 @@ test('mobile parallel axis labels and zoom controls fit the chart', async ({ pag
   });
   expect(bounds.inset).toBeGreaterThan(0);
   expect(bounds.gap).toBeGreaterThan(0);
+
+  await page.goto('/m-parallel?points=10000&webgpuData=http&pf.signalValue.min=67.5&pf.signalValue.max=67.5001');
+  const signal = chart.locator('.parallel-fast-axis-guide[data-axis="signalValue"]');
+  await expect(signal.getByTestId('parallel-fast-axis-value-max')).toHaveText('67.5001 a.u.');
+  await page.evaluate(() => document.fonts.ready);
+  const ticks = signal.locator('.parallel-fast-axis-tick-label');
+  await expect(ticks).toHaveText(['67.50002', '67.50004', '67.50006', '67.50008'], { useInnerText: true });
+  expect(await ticks.evaluateAll((items) => items.every((el) => el.scrollWidth <= el.clientWidth))).toBe(true);
 });
 
 test('m-parallel routes render one table multi table and package fixture', async ({ page }) => {

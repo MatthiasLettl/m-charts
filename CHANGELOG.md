@@ -50,7 +50,8 @@ should remain unchanged.
   Expand supplied viewports only on axes with observed coordinates.
   Cancel stale parallel inspection work and skip empty WebGPU density
   lines so they do not delay hover after zoom. Keep histogram axes aligned
-  on resize and count labels distinct at high zoom.
+  on resize and distinguish histogram counts and numeric parallel ticks
+  at high zoom.
   Restore the latest parallel data and zoom after a WebGL2 context loss.
   Release pending WebGL2 timing queries when a plot is disposed.
 - Expose the same pipeline, stream and scatter reference-line controls on

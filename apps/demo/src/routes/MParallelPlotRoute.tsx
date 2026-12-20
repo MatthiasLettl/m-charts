@@ -2544,6 +2544,7 @@ function MParallelAxisBrushOverlay({
         const axisBoundaries = getParallelFastAxisBoundaryLabels(axisMetadata, domain, ticks);
         const isDiscrete = isParallelFastDiscreteAxisKind(axisKind);
         const renderedTicks = isDiscrete ? ticks : ticks.slice(1, -1);
+        const unit = axisKind === 'numeric' && axisMetadata?.unit ? ` ${axisMetadata.unit}` : '';
         const axisLeftPercent =
           buffers.axisCount <= 1
             ? 50
@@ -2686,7 +2687,14 @@ function MParallelAxisBrushOverlay({
                     }}
                     title={tick.fullLabel ?? tick.label}
                   >
-                    <span className="parallel-fast-axis-tick-label">{tick.label}</span>
+                    <span className="parallel-fast-axis-tick-label">
+                      {unit && tick.label.endsWith(unit) ? (
+                        <>
+                          {tick.label.slice(0, -unit.length)}
+                          <span className="parallel-fast-axis-tick-unit">{unit}</span>
+                        </>
+                      ) : tick.label}
+                    </span>
                   </div>
                 );
               })}

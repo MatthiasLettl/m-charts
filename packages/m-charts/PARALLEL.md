@@ -257,6 +257,10 @@ for axis pan. Middle click invokes viewport undo. Programmatic hosts can use
 `setAxisViewports`, `undoAxisViewport`, and `resetAxisViewports`; viewport
 ranges do not change brush selection semantics.
 
+For numeric axes, `createParallelFastAxisTicks` increases decimal precision
+when neighboring ticks would have identical labels. The demo keeps the unit
+on the endpoints and hides repeated units on phones up to 480 CSS pixels wide.
+
 The shared WebGL2/WebGPU demo overlay shows ↑ Reset / ↓ Reset pills connected to overflow
 rails only where a range is clipped. Each restores just that axis's full
 maximum/minimum through `setAxisViewports`, preserving its opposite bound,

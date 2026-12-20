@@ -1339,9 +1339,9 @@ function createParallelNumericTicks(
   { count = 5, range }: { count?: number; range: { max: number; min: number } },
 ): ParallelFastAxisTick[] {
   const safeCount = Math.max(2, Math.floor(count));
-  const span = Math.max(1e-9, range.max - range.min);
+  const span = range.max <= range.min ? 1e-9 : range.max - range.min;
 
-  return Array.from({ length: safeCount }, (_, index) => {
+  const ticks = Array.from({ length: safeCount }, (_, index) => {
     const value = range.min + (span * index) / (safeCount - 1);
 
     return {
@@ -1349,6 +1349,19 @@ function createParallelNumericTicks(
       value,
     };
   });
+
+  // Keep the usual labels unless a zoom step is smaller than their precision.
+  if (
+    range.max > range.min && Number.isFinite(span) &&
+    ticks.some((tick, index) => tick.label === ticks[index - 1]?.label)
+  ) {
+    const step = span / (safeCount - 1);
+    const digits = Math.max(0, 1 - Math.floor(Math.log10(step)));
+    const formatter = digits <= 20 ? new Intl.NumberFormat('en-US', { maximumFractionDigits: digits }) : null;
+    const suffix = axis?.unit ? ` ${axis.unit}` : '';
+    for (const tick of ticks) tick.label = (formatter?.format(tick.value) ?? String(tick.value)) + suffix;
+  }
+  return ticks;
 }
 
 function createParallelCategoricalTicks(

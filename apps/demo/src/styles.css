@@ -946,7 +946,7 @@ kbd {
 .parallel-fast-axis-value {
   position: absolute;
   left: 50%;
-  max-width: min(var(--parallel-fast-axis-tick-max-width, 5.5rem), 20vw);
+  max-width: min(var(--parallel-fast-axis-tick-max-width, 5.5rem), 23vw);
   overflow: hidden;
   padding: 0.1rem 0.25rem;
   border-radius: 999px;
@@ -3784,6 +3784,13 @@ button.dataset-setup-generate:where(:hover) {
 .lc-status-error {
   color: var(--accent-red);
   font-weight: 600;
+}
+
+@media (max-width: 480px) {
+  /* Numeric endpoints already show the unit. Save the middle ticks for digits. */
+  .parallel-fast-axis-tick-unit {
+    display: none;
+  }
 }
 
 @media (max-width: 860px) {

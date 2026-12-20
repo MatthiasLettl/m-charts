@@ -67,6 +67,25 @@ assert.equal(Number.isNaN(buffers.rawValuesByAxis.latency[2]), true);
 assert.equal(Number.isNaN(buffers.rawValuesByAxis.observedAt[2]), true);
 
 assert.deepEqual(
+  createParallelFastAxisTicks(buffers.axisMetadataByAxis.latency, {
+    count: 6, range: { min: 67.5, max: 67.7 },
+  }).map((tick) => tick.label),
+  ['67.5 ms', '67.54 ms', '67.58 ms', '67.62 ms', '67.66 ms', '67.7 ms'],
+);
+assert.deepEqual(
+  createParallelFastAxisTicks(undefined, {
+    range: { min: 1000, max: 1000.1 },
+  }).map((tick) => tick.label),
+  ['1,000', '1,000.025', '1,000.05', '1,000.075', '1,000.1'],
+);
+assert.equal(formatParallelFastAxisValue(buffers.axisMetadataByAxis.latency, 67.54), '67.5 ms');
+for (const max of [1e-10, 1e-24]) {
+  const ticks = createParallelFastAxisTicks(undefined, { range: { min: 0, max } });
+  assert.equal(ticks.at(-1)?.value, max);
+  assert.equal(new Set(ticks.map((tick) => tick.label)).size, ticks.length);
+}
+
+assert.deepEqual(
   createParallelFastAxisTicks(buffers.axisMetadataByAxis.stage, {
     range: buffers.domainsByAxis.stage,
   }),
