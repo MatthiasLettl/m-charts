@@ -214,3 +214,70 @@ function formatDatetimeNsEpochValue(epochNs: bigint): string {
   const iso = date.toISOString().slice(0, 19);
   return fractionalSecond === '' ? `${iso}Z` : `${iso}.${fractionalSecond}Z`;
 }
+
+const compactCountFormat = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+const standardCountFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+const smallCountFormat = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
+function formatCompactCount(value: number): string {
+  const magnitude = Math.abs(value);
+  const formatter = magnitude >= 1_000
+    ? compactCountFormat
+    : magnitude < 10 ? smallCountFormat : standardCountFormat;
+  return formatter.format(value);
+}
+
+/**
+ * Evenly spaced ticks for a count axis, labelled compactly (`1.2K`). When
+ * zooming makes neighbours round to the same label, the whole axis switches
+ * to one shared precision so labels stay distinct.
+ */
+export function createHistogramCountTicks(
+  range: HistogramRange,
+  count = 5,
+): readonly HistogramAxisTick[] {
+  const safeCount = Math.max(2, Math.floor(count));
+  const span = range.max - range.min;
+  const values = Number.isFinite(span) && span > 0
+    ? Array.from({ length: safeCount }, (_, index) => range.min + span * (index / (safeCount - 1)))
+    : [range.min];
+  const ticks = values.map((value) => ({ label: formatCompactCount(value), value }));
+  if (new Set(ticks.map(({ label }) => label)).size === ticks.length) return ticks;
+
+  const formatter = new Intl.NumberFormat('en-US', {
+    maximumFractionDigits: Math.min(
+      20,
+      Math.max(1, 1 - Math.floor(Math.log10(span / (safeCount - 1)))),
+    ),
+    useGrouping: Math.max(Math.abs(range.min), Math.abs(range.max)) < 1_000_000,
+  });
+  const precise = values.map((value) => ({ label: formatter.format(value), value }));
+  // Long grouped labels would not fit the left margin.
+  return precise.some(({ label }) => label.length > 8)
+    ? precise.map((tick) => ({ ...tick, label: tick.label.replaceAll(',', '') }))
+    : precise;
+}
+
+/** Parameter label with its unit, unless the label already ends with it. */
+export function formatHistogramAxisTitle(
+  parameter: HistogramParameterSpec | undefined,
+  fallback: string,
+): string {
+  if (parameter === undefined) return fallback;
+  const { label, unit } = parameter;
+  if (unit === undefined || unit === '') return label;
+  const normalizedLabel = label.trim().toLowerCase();
+  const normalizedUnit = unit.trim().toLowerCase();
+  if (normalizedLabel.endsWith(`(${normalizedUnit})`) || normalizedLabel.endsWith(` ${normalizedUnit}`)) {
+    return label;
+  }
+  return `${label} (${unit})`;
+}
+
+/** Count axis title for a histogram subplot, such as `# Temperature (°C)`. */
+export function formatHistogramCountAxisTitle(
+  parameter: HistogramParameterSpec | undefined,
+  fallback: string,
+): string {
+  return `# ${formatHistogramAxisTitle(parameter, fallback)}`;
+}

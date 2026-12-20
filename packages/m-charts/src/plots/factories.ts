@@ -49,7 +49,11 @@ export async function createHistogramPlot(host: HTMLElement, options: HistogramP
   const { renderer, signal, ...rest } = options;
   const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
   const plot = await mountPlot<HistogramInstance>({ renderer, signal },
-    () => createHistogramWebgpuPlot(host, settings),
+    () => {
+      // Expose the same aggregation counters on both renderers.
+      const gpu = createHistogramWebgpuPlot(host, settings);
+      return Object.assign(gpu, { getAggregationDiagnostics: () => gpu.getWebgpuDiagnostics().aggregation });
+    },
     () => createHistogramGl(host, settings),
   );
   // A plot can switch between raw columns and supplied bars on update.

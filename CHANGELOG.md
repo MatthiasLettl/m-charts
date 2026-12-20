@@ -4,6 +4,21 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Histogram default axes and renderer switch
+
+- Add `createDefaultHistogramAxes(options?)`, framework-free SVG subplot axes
+  for histograms on either renderer, exported from the root and `/plots`.
+  Add `createHistogramCountTicks`, `formatHistogramAxisTitle` and
+  `formatHistogramCountAxisTitle`.
+- Add the histogram `layoutchange` event and the `getLayout()` and `getSpec()`
+  commands.
+- The neutral `createHistogramPlot` now sets `getAggregationDiagnostics()` on
+  WebGPU too.
+- Demo: `/m-histogram` takes `renderer=auto|webgpu|webgl2` and switches without
+  a reload. `/m-histogram-webgpu` redirects there. Bare `/m-histogram` opens the
+  sample dataset on either renderer; `points` or `webgpuData` select the large
+  dataset.
+
 ## npm package preparation
 
 - Rename the package to `@matthiaslettl/m-charts` and prepare it for npm. All

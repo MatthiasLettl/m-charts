@@ -8,7 +8,10 @@ export {
 } from './aggregationPlanner.js';
 export {
   createHistogramAxisTicks,
+  createHistogramCountTicks,
+  formatHistogramAxisTitle,
   formatHistogramAxisValue,
+  formatHistogramCountAxisTitle,
   formatHistogramBinLabel,
   formatHistogramBinRange,
 } from './axisDisplay.js';
