@@ -1,13 +1,22 @@
 import { LayoutGrid } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/button.tsx';
+import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
 import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
 import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
+import {
+  DEMO_RENDERERS,
+  useDemoRenderer,
+  type DemoRenderer,
+  type ResolvedDemoRenderer,
+} from '../state/demoRenderer.ts';
+import { useWebgpuSupport } from '../state/webgpuSupport.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 
 interface DemoTopBarProps {
   overviewTo: string;
-  renderer: 'webgl2' | 'webgpu';
+  /** Renderer the mounted plot uses, or null while it starts. */
+  renderer: ResolvedDemoRenderer | null;
   title: string;
   variant?: string;
 }
@@ -37,7 +46,7 @@ export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarP
         <h1 className="app-topbar-title m-0 min-w-0 truncate text-[0.9375rem] font-semibold tracking-tight text-foreground">
           {title}
         </h1>
-        <RendererBadge renderer={renderer} />
+        <RendererSwitch resolved={renderer} />
         {variant === undefined ? null : (
           <>
             <span aria-hidden="true" className="mx-1 h-5 w-px bg-border max-[860px]:hidden" />
@@ -68,6 +77,55 @@ export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarP
         <ThemeModeSwitch />
       </nav>
     </header>
+  );
+}
+
+const RENDERER_LABEL: Readonly<Record<DemoRenderer, string>> = {
+  auto: 'Auto',
+  webgl2: 'WebGL2',
+  webgpu: 'WebGPU',
+};
+
+/** Picks the renderer through the `renderer` URL parameter. The plot keeps its data. */
+export function RendererSwitch({ resolved }: { resolved: ResolvedDemoRenderer | null }) {
+  const [renderer, setRenderer] = useDemoRenderer();
+  const webgpuSupport = useWebgpuSupport();
+  const autoDetail = resolved === null ? 'starting' : `using ${RENDERER_LABEL[resolved]}`;
+  return (
+    <SegmentedControl
+      aria-label="Renderer"
+      className="shrink-0 gap-0.5 p-0.5"
+      data-resolved-renderer={resolved ?? undefined}
+      data-testid="renderer-switch"
+      onValueChange={(value) => {
+        if (DEMO_RENDERERS.includes(value as DemoRenderer)) setRenderer(value as DemoRenderer);
+      }}
+      value={renderer}
+    >
+      {DEMO_RENDERERS.map((value) => {
+        const unavailable = value === 'webgpu' && webgpuSupport === 'unavailable';
+        return (
+          <SegmentedControlItem
+            aria-label={value === 'auto' ? `Auto, ${autoDetail}` : RENDERER_LABEL[value]}
+            className="flex-row gap-1.5 px-2 py-1 pr-5 font-medium whitespace-nowrap max-[520px]:px-1.5 max-[520px]:pr-4"
+            disabled={unavailable && renderer !== 'webgpu'}
+            key={value}
+            title={unavailable ? 'WebGPU is not available in this browser' : value === 'auto' ? `Auto: ${autoDetail}` : undefined}
+            value={value}
+          >
+            {value === 'auto' && resolved !== null ? (
+              <span
+                aria-hidden="true"
+                className={cn('size-1.5 rounded-full', resolved === 'webgpu' ? 'bg-brand' : 'bg-sky-500')}
+                data-testid="renderer-switch-resolved"
+                data-renderer={resolved}
+              />
+            ) : null}
+            {RENDERER_LABEL[value]}
+          </SegmentedControlItem>
+        );
+      })}
+    </SegmentedControl>
   );
 }
 

@@ -318,12 +318,6 @@
       "rendererFactory renderingMode selectedSourceIndices spec theme viewport visualizationMode"
     ]
   },
-  "./m-scatter/react": {
-    "values": [
-      "FastScatterOverlay"
-    ],
-    "types": []
-  },
   "./m-scatter-webgpu": {
     "values": [
       "FAST_SCATTER_WEBGPU_MAX_BUBBLE_AGGREGATES_PER_SUBPLOT",

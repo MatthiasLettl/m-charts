@@ -13,18 +13,17 @@ const root = resolve(import.meta.dirname, '..');
 const packageDir = join(root, 'packages/m-charts');
 const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
 const name: string = manifest.name;
-const reactEntries = new Set(['./m-scatter/react']);
-const skipped = new Set(['./package.json', './webgpu-types', './client-data-view/worker', ...reactEntries]);
+const skipped = new Set(['./package.json', './webgpu-types', './client-data-view/worker']);
 const entries = Object.keys(manifest.exports).filter((key) => !skipped.has(key));
 // TypeScript 6 and later declare WebGPU in lib.dom; 5 needs @webgpu/types.
 const compilers = { '5': '', '6': 'typescript@6', '7': 'typescript@7' };
 const specifier = (key: string) => name + key.slice(1);
 
-// gzip budgets in KiB for the documented /plots imports, with about 5% headroom.
+// gzip budgets in KiB for the documented root imports, with about 5% headroom.
 const budgets: Record<string, [string, number]> = {
-  scatter: [`export { createScatterPlot } from '${name}/plots';`, 140],
-  histogram: [`export { createHistogramPlot } from '${name}/plots';`, 101],
-  parallel: [`export { createParallelPlot } from '${name}/plots';`, 110],
+  scatter: [`export { createScatterPlot } from '${name}';`, 140],
+  histogram: [`export { createHistogramPlot } from '${name}';`, 101],
+  parallel: [`export { createParallelPlot } from '${name}';`, 110],
   'all plots': [`export * from '${name}/plots';`, 251],
 };
 

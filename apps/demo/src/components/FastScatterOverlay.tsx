@@ -8,7 +8,7 @@ import {
   type FastScatterPlotSpec,
   type FastScatterRange,
   type FastScatterViewport,
-} from '../core/index.js';
+} from '@matthiaslettl/m-charts';
 
 interface FastScatterOverlayProps {
   columns: FastScatterDisplayColumns;

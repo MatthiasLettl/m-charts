@@ -191,7 +191,7 @@ import {
   type ScatterWebgpuPlotInstance,
   type ScatterWebgpuPlotOptions,
 } from '@matthiaslettl/m-charts/m-scatter-webgpu';
-import { FastScatterOverlay } from '@matthiaslettl/m-charts/m-scatter/react';
+import { FastScatterOverlay } from '../components/FastScatterOverlay.tsx';
 import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
 
 declare global {

@@ -1,11 +1,10 @@
 import { useLayoutEffect, useRef } from 'react';
-import { Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
+import { Navigate, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
 import { OverviewPage } from './routes/OverviewPage.tsx';
 import { MParallelPlotRoute } from './routes/MParallelPlotRoute.tsx';
 import { MParallelPackageFixture } from './routes/MParallelPackageFixture.tsx';
 import { MScatterPackageFixture } from './routes/MScatterPackageFixture.tsx';
 import { MScatterPlotRoute } from './routes/MScatterPlotRoute.tsx';
-import { MScatterStreamingRoute } from './routes/MScatterStreamingRoute.tsx';
 import { MHistogramPackageFixture } from './routes/MHistogramPackageFixture.tsx';
 import { MHistogramPlotRoute } from './routes/MHistogramPlotRoute.tsx';
 
@@ -23,6 +22,27 @@ function ScrollToTopOnPageChange() {
   return null;
 }
 
+/**
+ * Opens an old `-webgpu` URL on the chart's single route with `renderer=webgpu`.
+ * `pagedDefault` keeps the large generated dataset those routes opened by default.
+ */
+function LegacyRendererRedirect({
+  pagedDefault = false,
+  params = {},
+  to,
+}: {
+  pagedDefault?: boolean;
+  params?: Readonly<Record<string, string>>;
+  to: string;
+}) {
+  const { hash, search } = useLocation();
+  const next = new URLSearchParams(search);
+  next.set('renderer', 'webgpu');
+  for (const [key, value] of Object.entries(params)) if (!next.has(key)) next.set(key, value);
+  if (pagedDefault && !next.has('points') && !next.has('webgpuData')) next.set('points', '1000000');
+  return <Navigate replace to={{ hash, pathname: to, search: `?${next.toString()}` }} />;
+}
+
 export default function App() {
   return (
     <>
@@ -31,35 +51,30 @@ export default function App() {
         <Route path="/" element={<OverviewPage />} />
         <Route path="/m-scatter" element={<MScatterPlotRoute />} />
         <Route path="/m-scatter-fixture" element={<MScatterPackageFixture />} />
-        <Route
-          path="/m-scatter-webgpu"
-          element={<MScatterPlotRoute rendererBackend="webgpu" />}
-        />
-        <Route
-          path="/m-scatter-webgpu-fixture"
-          element={<MScatterPackageFixture rendererBackend="webgpu" />}
-        />
-        <Route path="/m-scatter-webgpu-streaming" element={<MScatterStreamingRoute />} />
         <Route path="/m-parallel" element={<MParallelPlotRoute />} />
         <Route path="/m-parallel-fixture" element={<MParallelPackageFixture />} />
+        <Route path="/m-histogram" element={<MHistogramPlotRoute />} />
+        <Route path="/m-histogram-fixture" element={<MHistogramPackageFixture />} />
+        {/* Earlier releases had one route per renderer. Old links keep working. */}
+        <Route
+          path="/m-scatter-webgpu"
+          element={<LegacyRendererRedirect pagedDefault to="/m-scatter" />}
+        />
+        <Route
+          path="/m-scatter-webgpu-streaming"
+          element={<LegacyRendererRedirect params={{ webgpuData: 'stream-local' }} to="/m-scatter" />}
+        />
         <Route
           path="/m-parallel-webgpu"
-          element={<MParallelPlotRoute rendererBackend="webgpu" />}
+          element={<LegacyRendererRedirect pagedDefault to="/m-parallel" />}
         />
-        <Route
-          path="/m-parallel-webgpu-fixture"
-          element={<MParallelPackageFixture rendererBackend="webgpu" />}
-        />
-        <Route path="/m-histogram" element={<MHistogramPlotRoute />} />
         <Route
           path="/m-histogram-webgpu"
-          element={<MHistogramPlotRoute rendererBackend="webgpu" />}
+          element={<LegacyRendererRedirect pagedDefault to="/m-histogram" />}
         />
-        <Route path="/m-histogram-fixture" element={<MHistogramPackageFixture />} />
-        <Route
-          path="/m-histogram-webgpu-fixture"
-          element={<MHistogramPackageFixture rendererBackend="webgpu" />}
-        />
+        <Route path="/m-scatter-webgpu-fixture" element={<LegacyRendererRedirect to="/m-scatter-fixture" />} />
+        <Route path="/m-parallel-webgpu-fixture" element={<LegacyRendererRedirect to="/m-parallel-fixture" />} />
+        <Route path="/m-histogram-webgpu-fixture" element={<LegacyRendererRedirect to="/m-histogram-fixture" />} />
       </Routes>
     </>
   );
