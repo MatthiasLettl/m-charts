@@ -98,6 +98,14 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     });
   }
 
+  test(`${renderer} recalculates X order when new columns reuse the same arrays`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(async ({ fixture, renderer }) => (
+      await import(fixture)
+    ).inspectReusedColumns(renderer), { fixture, renderer });
+    expect(result).toEqual([[12, 'last'], [12, 'first'], [10, 'second']]);
+  });
+
   test(`${renderer} distinguishes external histogram bars from computed bins`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const result = await page.evaluate(async ({ fixture, renderer }) => (
@@ -184,7 +192,37 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   }
 }
 
+test('WebGL2 shows previews throughout steady fixed-domain streams', async ({ page }) => {
+  const result = await page.evaluate(async (url) => (await import(url)).liveWebglPreviews(), fixture);
+  expect(result.previews.length).toBeGreaterThan(0);
+  expect(result.finalCount).toBe(77);
+});
+
 for (const grow of [false, true]) {
+  for (const renderer of ['webgl2', 'webgpu'] as const) {
+    test(`${renderer} sets coordinate origins on first finite batch (grow=${grow})`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const capture = async (start: number, known: boolean) => {
+        const plot = await page.evaluateHandle(async ({ fixture, renderer, grow, start, known }) => (
+          await import(fixture)
+        ).lateCoordinates(renderer, grow, start, known), { fixture, renderer, grow, start, known });
+        try {
+          const range = { min: start - 0.5, max: start + 10.5 };
+          const expected = { x: range, yByPlot: { y: range } };
+          expect(await plot.evaluate((p) => p.streaming.getBounds())).toMatchObject(expected);
+          expect(await plot.evaluate((p) => p.commands.getStateSnapshot().viewport)).toMatchObject(expected);
+          return await page.locator('#host canvas').screenshot();
+        } finally {
+          await plot.evaluate((p) => p.dispose());
+          await plot.dispose();
+        }
+      };
+      const reference = await capture(0, true);
+      expect((await capture(1_700_000_000_000, true)).equals(reference)).toBe(true);
+      expect((await capture(1_700_000_000_000, false)).equals(reference)).toBe(true);
+    });
+  }
+
   test(`WebGL2 scatter appends only new rows between allocations (grow=${grow})`, async ({ page }) => {
     const result = await page.evaluate(async ({ fixture, grow }) =>
       (await import(fixture)).measureWebglStream(grow), { fixture, grow });

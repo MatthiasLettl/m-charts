@@ -16,7 +16,7 @@ function scatterRangeOrigin(range?: FastScatterRange): number {
 
 // Raw buffers survive pan, zoom and append. Choose their origin from the
 // column, independently of the first viewport. Narrow types upload directly.
-export function scatterColumnOrigin(values: FastScatterPointColumns['x']): number {
+export function scatterColumnOrigin(values: FastScatterPointColumns['x']): number | undefined {
   if (!(values instanceof Float64Array || values instanceof Uint32Array)) return 0;
   let min = Infinity;
   let max = -Infinity;
@@ -29,7 +29,9 @@ export function scatterColumnOrigin(values: FastScatterPointColumns['x']): numbe
     // shifting the origin cannot improve precision for the full column.
     if (Math.min(Math.abs(min), Math.abs(max)) <= max - min) return 0;
   }
-  return Number.isFinite(min) ? min : 0;
+  // The first stream batch can consist entirely of missing values.
+  // Leave the origin unset until the first finite coordinates arrive.
+  return Number.isFinite(min) ? min : undefined;
 }
 
 export function scatterPlotOrigin(viewport: FastScatterViewport, plotId: string) {

@@ -16,6 +16,7 @@ import {
   type FastScatterEncodedSchemaColumns,
   type FastScatterPlotSpec,
   type FastScatterPointColumns,
+  type FastScatterRange,
   type FastScatterRecordIdentity,
   type FastScatterTypedNumericArray,
   type FastScatterViewport,
@@ -246,6 +247,7 @@ export async function mountScatterStream<T extends FastScatterPlotInstance & { r
   let pointCapacity: number;
   let storage: StreamColumnStorage;
   let dataDomain: FastScatterDataDomain;
+  const extendDomain = createStreamDomainTracker(dataSource.spec);
   try {
     loadedCount = validateStreamBatch(first, dataSource.spec, 0);
     const storageCapacity = normalizeStreamCapacity(
@@ -263,10 +265,7 @@ export async function mountScatterStream<T extends FastScatterPlotInstance & { r
       first.packedStyles,
     );
     appendStreamColumns(storage, first, 0);
-    dataDomain = dataSource.domain ?? calculateFastScatterDomain(
-      createVisibleStreamColumns(storage, loadedCount),
-      dataSource.spec,
-    );
+    dataDomain = dataSource.domain ?? extendDomain(createVisibleStreamColumns(storage, loadedCount));
     updateStreamAxisDomains(storage, dataDomain, dataSource.spec);
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
@@ -324,6 +323,7 @@ export async function mountScatterStream<T extends FastScatterPlotInstance & { r
   }
   let disposed = false;
   const originalUpdate = plot.update.bind(plot);
+  let previousBounds = requestedViewport === undefined ? dataDomain : undefined;
   const viewportTracking = createStreamingViewportController({
     bounds: dataDomain,
     following: viewportPolicy === 'expand',
@@ -331,7 +331,11 @@ export async function mountScatterStream<T extends FastScatterPlotInstance & { r
     apply: (bounds, reason) => {
       const fitted = createDefaultFastScatterViewport(bounds);
       const current = plot.commands.getStateSnapshot().viewport;
-      plot.commands.setViewport(reason === 'fit' ? fitted : {
+      // A fitted placeholder must give way to the first observed domain.
+      // Keep any wider viewport the host supplied while following.
+      const fit = reason === 'fit' || (previousBounds !== undefined && equalScatterBounds(current, previousBounds));
+      previousBounds = fit ? bounds : undefined;
+      plot.commands.setViewport(fit ? fitted : {
         x: mergeStreamRange(current.x, fitted.x),
         yByPlot: Object.fromEntries(Object.entries(fitted.yByPlot).map(([id, range]) => [
           id, mergeStreamRange(current.yByPlot[id] ?? range, range),
@@ -369,10 +373,7 @@ export async function mountScatterStream<T extends FastScatterPlotInstance & { r
           dataSource.expectedCount,
         );
         if (dataSource.domain === undefined) {
-          dataDomain = mergeStreamDomains(
-            dataDomain,
-            calculateFastScatterDomain(batch.columns, dataSource.spec),
-          );
+          dataDomain = extendDomain(batch.columns);
         }
         updateStreamAxisDomains(storage, dataDomain, dataSource.spec);
         const columns = createVisibleStreamColumns(storage, loadedCount);
@@ -1355,18 +1356,25 @@ function createReadonlyArrayView<T>(
   }) as unknown as readonly T[];
 }
 
-function mergeStreamDomains(
-  current: FastScatterDataDomain,
-  next: FastScatterDataDomain,
-): FastScatterDataDomain {
-  return {
-    x: mergeStreamRange(current.x, next.x),
-    yByPlot: Object.fromEntries(
-      Object.entries(current.yByPlot).map(([plotId, range]) => [
-        plotId,
-        mergeStreamRange(range, next.yByPlot[plotId] ?? range),
-      ]),
-    ),
+// Empty axes still need a drawable viewport, but their default 0..1 range
+// is not data. Accumulate only observed ranges, independently for each axis.
+function createStreamDomainTracker(spec: FastScatterPlotSpec) {
+  const ranges = new Map<string | null, FastScatterRange>();
+  function extend(id: string | null, next: FastScatterRange, values: FastScatterTypedNumericArray) {
+    const previous = ranges.get(id);
+    if (!values.some(Number.isFinite)) return previous ?? next;
+    const merged = previous ? mergeStreamRange(previous, next) : next;
+    ranges.set(id, merged);
+    return merged;
+  }
+  return (columns: FastScatterPointColumns): FastScatterDataDomain => {
+    const next = calculateFastScatterDomain(columns, spec);
+    return {
+      x: extend(null, next.x, columns.x),
+      yByPlot: Object.fromEntries(spec.plots.map(({ id, yKey }) => [
+        id, extend(id, next.yByPlot[id]!, columns.y[yKey]!),
+      ])),
+    };
   };
 }
 

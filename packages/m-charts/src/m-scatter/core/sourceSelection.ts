@@ -6,6 +6,10 @@ export { createSourceSelection, type SourceSelection } from '../../client-data-v
 // markers. Avoid materializing a Map entry for every row of a large plot.
 const lookups = new WeakMap<Uint32Array, Map<number, number> | Uint32Array>();
 
+export function invalidateScatterRows(source: Uint32Array): void {
+  lookups.delete(source);
+}
+
 export function findScatterRow(source: Uint32Array, id: number): number {
   if (source[id] === id) return id;
   let index = lookups.get(source);

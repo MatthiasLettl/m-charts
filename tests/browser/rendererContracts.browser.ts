@@ -334,6 +334,93 @@ export async function mountMappedScatter(renderer: ResolvedPlotRenderer, sparse:
   };
 }
 
+export async function inspectReusedColumns(renderer: ResolvedPlotRenderer) {
+  const columns = {
+    x: Float64Array.of(0, 0.5, 1), y: { y: Float32Array.of(0.5, 0.5, 0.5) },
+    ids: ['first', 'second', 'last'], sourceIndex: Uint32Array.of(10, 11, 12),
+  };
+  const plot = await createScatterPlot(host, { ...scatter, columns, renderer });
+  const select = () => plot.commands.selectRectangle({
+    plotId: 'y', bounds: { x: { min: 0.99, max: 1 }, y: unit, yKey: 'y' },
+  });
+  try {
+    const initial = select();
+    // A caller can reuse backing storage while replacing the columns object.
+    columns.x.set([1, 0, 0.5]);
+    columns.sourceIndex.set([12, 10, 11]);
+    plot.update({ columns: { ...columns } });
+    const updated = select();
+    columns.x.set([0.5, 1, 0]);
+    plot.update({ columns: { ...columns } });
+    const reordered = select();
+    return [initial, updated, reordered].map((event) => [event?.sourceIndices[0], event?.sampleIds?.[0]]);
+  } finally { plot.dispose(); }
+}
+
+export async function liveWebglPreviews() {
+  const frames: number[] = [];
+  const batch = (n: number) => ({
+    columns: { ids: new Array<string>(n).fill('id'), x: new Float32Array(n), y: { y: new Float32Array(n) } },
+  });
+  let previews: number[] = [];
+  async function* batches() {
+    yield batch(64);
+    yield batch(1);
+    // Let the first scheduled frame draw, then keep appending below the
+    // geometric preview threshold and faster than the preview interval.
+    await frame();
+    await frame();
+    for (let i = 0; i < 12; i++) {
+      yield batch(1);
+      await new Promise((resolve) => setTimeout(resolve, 32));
+    }
+    previews = frames.filter((count) => count > 65);
+  }
+  const plot = await createScatterStreamingPlot(host, {
+    renderer: 'webgl2', mode: 'select', axisMode: 'xy', viewportPolicy: 'preserve',
+    dataSource: { spec: scatterSpec, batches: batches(), domain: scatter.viewport },
+    onMetrics(event) {
+      if (event.phase === 'render' && event.pointCount !== undefined) frames.push(event.pointCount);
+    },
+  });
+  try {
+    await plot.streaming.done;
+    await frame();
+    return { previews, finalCount: frames.at(-1) };
+  } finally { plot.dispose(); }
+}
+
+export async function lateCoordinates(
+  renderer: ResolvedPlotRenderer, grow: boolean, start: number, known: boolean,
+) {
+  const range = { min: start - 0.5, max: start + 10.5 };
+  async function* batches() {
+    // Missing batches can also arrive after the first finite coordinates.
+    for (const values of [[NaN], [NaN], [0, 3, 5, 7, 10], [NaN]]) {
+      const coordinates = Float64Array.from(values, (value) => start + value);
+      yield { columns: { ids: values.map(String), x: coordinates, y: { y: coordinates } } };
+    }
+  }
+  const plot = await createScatterStreamingPlot(host, {
+    renderer, mode: scatter.mode, axisMode: scatter.axisMode,
+    dataSource: {
+      spec: scatterSpec, batches: batches(),
+      domain: known ? { x: range, yByPlot: { y: range } } : undefined,
+      ...(grow ? { initialCapacity: 2 } : { expectedCount: 8 }),
+    },
+  });
+  try {
+    await plot.streaming.done;
+    plot.commands.render();
+    await frame();
+    await frame();
+    return plot;
+  } catch (error) {
+    plot.dispose();
+    throw error;
+  }
+}
+
 export async function measureWebglStream(grow: boolean) {
   const pageSize = 128;
   const pages = 24;

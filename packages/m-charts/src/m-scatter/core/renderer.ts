@@ -62,7 +62,7 @@ interface StreamWrite {
 }
 
 interface PlotBuffers {
-  yOrigin: number;
+  yOrigin: number | undefined;
   buffer: WebGLBuffer;
   plotId: string;
   vao: WebGLVertexArrayObject;
@@ -258,7 +258,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private readonly selectedMaskTexture: WebGLTexture;
   private readonly unitQuadBuffer: WebGLBuffer;
   private readonly xBuffer: WebGLBuffer;
-  private xOrigin = 0;
+  private xOrigin?: number;
   private aggregateBuffersDirty = true;
   private readonly aggregationPreference?: AggregationBackend;
   private aggregationBackend: 'rust-wasm' | 'typescript' | 'external' = 'typescript';
@@ -550,10 +550,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
     // A growth reuses the VAOs and repopulates each buffer once. All
     // intervening writes convert and transfer only the appended range.
     const write = { capacity: this.streamCapacity, start: grow ? 0 : startPoint, uploadBytes: 0 };
-    this.writePointBuffer(this.xBuffer, toFloat32Array(columns.x.subarray(write.start), this.xOrigin), write);
+    const x = columns.x.subarray(write.start);
+    this.xOrigin ??= scatterColumnOrigin(x);
+    this.writePointBuffer(this.xBuffer, toFloat32Array(x, this.xOrigin), write);
     this.uploadStyles(columns, write);
-    for (const { buffer, yKey, yOrigin } of this.plotBuffers) {
-      this.writePointBuffer(buffer, toFloat32Array(columns.y[yKey]!.subarray(write.start), yOrigin), write);
+    for (const plot of this.plotBuffers) {
+      const y = columns.y[plot.yKey]!.subarray(write.start);
+      plot.yOrigin ??= scatterColumnOrigin(y);
+      this.writePointBuffer(plot.buffer, toFloat32Array(y, plot.yOrigin), write);
     }
     this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
     this.options = { ...this.options, columns };
@@ -580,8 +584,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (count >= this.nextPreviewCount) {
       this.nextPreviewCount = count * 2;
       this.scheduleDraw();
-    } else if (this.animationFrame === 0) {
-      window.clearTimeout(this.previewTimer);
+    } else if (this.animationFrame === 0 && this.previewTimer === undefined) {
+      // A steady producer must not postpone an already scheduled preview.
       this.previewTimer = window.setTimeout(() => this.scheduleDraw(), 150);
     }
   }
@@ -1182,8 +1186,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     gl.useProgram(this.pointProgram.program);
     gl.uniform2f(
       this.pointProgram.uniforms.xRange,
-      this.options.viewport.x.min - this.xOrigin,
-      this.options.viewport.x.max - this.xOrigin,
+      this.options.viewport.x.min - (this.xOrigin ?? 0),
+      this.options.viewport.x.max - (this.xOrigin ?? 0),
     );
     gl.uniform1f(this.pointProgram.uniforms.devicePixelRatio, pixelRatio);
     gl.activeTexture(gl.TEXTURE0);
@@ -1234,8 +1238,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       }
       gl.uniform2f(
         this.pointProgram.uniforms.yRange,
-        item.yRange.min - plotBuffer.yOrigin,
-        item.yRange.max - plotBuffer.yOrigin,
+        item.yRange.min - (plotBuffer.yOrigin ?? 0),
+        item.yRange.max - (plotBuffer.yOrigin ?? 0),
       );
       gl.uniform2f(
         this.pointProgram.uniforms.viewportSizePx,
@@ -1263,8 +1267,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
         applyDeviceViewport(this.gl, this.canvas.height, item.deviceRect);
         gl.uniform2f(
           this.pointProgram.uniforms.yRange,
-          item.yRange.min - plotBuffer.yOrigin,
-          item.yRange.max - plotBuffer.yOrigin,
+          item.yRange.min - (plotBuffer.yOrigin ?? 0),
+          item.yRange.max - (plotBuffer.yOrigin ?? 0),
         );
         gl.uniform2f(
           this.pointProgram.uniforms.viewportSizePx,
@@ -2878,7 +2882,7 @@ function sumUploadBytes(
   return buffers.reduce((total, buffer) => total + buffer.uploadBytes, 0);
 }
 
-function toFloat32Array(values: ArrayLike<number>, origin: number): Float32Array {
+function toFloat32Array(values: ArrayLike<number>, origin = 0): Float32Array {
   if (origin === 0) return values instanceof Float32Array ? values : Float32Array.from(values);
   const local = new Float32Array(values.length);
   for (let i = 0; i < local.length; i++) local[i] = values[i]! - origin;

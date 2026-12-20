@@ -3,8 +3,12 @@ import type { FastScatterPointColumns } from './types.js';
 type XColumns = Pick<FastScatterPointColumns, 'x' | 'xOrder'>;
 
 // Share a lazy projection across hover, selection, summaries and aggregation.
-// The caller owns the original row order. A new X column invalidates the index.
+// The caller owns the original row order and may reuse the underlying storage.
 const projections = new WeakMap<XColumns['x'], Uint32Array | null>();
+
+export function invalidateScatterXOrder(values: XColumns['x']): void {
+  projections.delete(values);
+}
 
 export function isScatterXSorted(values: XColumns['x'], start = 0): boolean {
   if ((values as { generatedOverlapIndex?: boolean }).generatedOverlapIndex) return true;

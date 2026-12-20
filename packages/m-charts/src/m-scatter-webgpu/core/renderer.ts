@@ -1,4 +1,4 @@
-import { scatterPlotOrigin } from '../../m-scatter/core/transforms.js';
+import { scatterColumnOrigin, scatterPlotOrigin } from '../../m-scatter/core/transforms.js';
 import {
   createFastScatterBubbleRadiusPx,
   createFastScatterHeatmapColors,
@@ -72,6 +72,7 @@ interface EncodedColumn {
   buffer: GPUBuffer;
   byteLength: number;
   encoding: ColumnEncoding;
+  awaitingValues?: boolean;
   storageMode: 0 | 1 | 2;
 }
 
@@ -3186,6 +3187,7 @@ async function createEncodedColumn(
       ? Math.ceil(pointCount / (compactUint8 ? 4 : 2)) * Uint32Array.BYTES_PER_ELEMENT
       : pointCount * Float32Array.BYTES_PER_ELEMENT,
     encoding: { offset, scale },
+    awaitingValues: !Number.isFinite(min),
     storageMode: compactUint8 ? 1 : compactUint16 ? 2 : 0,
   };
 }
@@ -3299,6 +3301,16 @@ function uploadEncodedColumnRange(
   endPoint: number,
 ): number {
   if (endPoint <= startPoint) return 0;
+  // A missing prefix only contains NaN, so its encoding can still change
+  // without rewriting any uploaded rows. A placeholder domain near zero
+  // would otherwise collapse adjacent timestamps to the same float.
+  if (column.awaitingValues) {
+    const origin = scatterColumnOrigin(values.subarray(startPoint, endPoint));
+    if (origin !== undefined) {
+      column.encoding = { offset: origin, scale: 1 };
+      column.awaitingValues = false;
+    }
+  }
   const pointsPerWord = column.storageMode === 1 ? 4 : column.storageMode === 2 ? 2 : 1;
   const alignedStart = Math.floor(startPoint / pointsPerWord) * pointsPerWord;
   const alignedEnd = Math.ceil(endPoint / pointsPerWord) * pointsPerWord;
