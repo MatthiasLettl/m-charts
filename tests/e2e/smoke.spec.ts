@@ -1881,6 +1881,13 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
         .locator('..').locator('.histogram-fast-overlay-y-label');
       await expect(labels).toHaveText([0, 25, 50, 75, 100].map((delta) => (min + delta).toLocaleString('en-US')));
     }
+    search.set('histViewport.accepted.yMax', '110010');
+    await page.goto(`/m-histogram${suffix}?${search}`);
+    const labels = page.locator('[data-plot-id="accepted"].histogram-fast-overlay-plot-frame')
+      .locator('..').locator('.histogram-fast-overlay-y-label');
+    await expect(labels).toHaveText(['110000', '110002.5', '110005', '110007.5', '110010']);
+    const scales = await labels.evaluateAll((items) => items.map((item) => (item as SVGTextElement).getCTM()?.a));
+    expect(new Set(scales).size).toBe(1);
   });
 }
 

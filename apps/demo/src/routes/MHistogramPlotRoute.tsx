@@ -2385,6 +2385,7 @@ function HistogramSubplotOverlay(props: {
     x: histogramAxisToPixel(tick.value, subplotViewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx),
   }));
   const yTicks = createCountTicks(subplotViewport.y);
+  const yLabelScale = Math.min(1, 8 / Math.max(...yTicks.map(({ label }) => label.length)));
   const yAxisTitle = formatHistogramCountAxisTitle(
     parameterSpec,
     subplotSpec.parameterKey,
@@ -2448,11 +2449,8 @@ function HistogramSubplotOverlay(props: {
             />
             <text
               className="histogram-fast-overlay-y-label"
-              lengthAdjust="spacingAndGlyphs"
               textAnchor="end"
-              textLength={label.length > 8 ? HISTOGRAM_Y_AXIS_TITLE_X_OFFSET - 20 : undefined}
-              x={rect.xCssPx - 8}
-              y={y + 4}
+              transform={`translate(${rect.xCssPx - 8} ${y + 4}) scale(${yLabelScale} 1)`}
             >
               {label}
             </text>
@@ -3498,7 +3496,11 @@ function createCountTicks(range: { max: number; min: number }) {
     maximumFractionDigits: Math.min(20, Math.max(1, 1 - Math.floor(Math.log10(span / 4)))),
     useGrouping: Math.max(Math.abs(range.min), Math.abs(range.max)) < 1_000_000,
   });
-  return values.map((value) => ({ value, label: formatter.format(value) }));
+  const precise = values.map((value) => ({ value, label: formatter.format(value) }));
+  if (precise.some(({ label }) => label.length > 8)) {
+    for (const tick of precise) tick.label = tick.label.replaceAll(',', '');
+  }
+  return precise;
 }
 
 function parseFiniteParam(params: URLSearchParams, key: string): number | null {
