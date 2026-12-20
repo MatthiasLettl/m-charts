@@ -1864,6 +1864,26 @@ test('WebGL2 rejects oversized point textures before preparing large datasets', 
   }
 });
 
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} keeps zoomed histogram counts distinct`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');
+    const suffix = renderer === 'webgpu' ? '-webgpu' : '';
+    await page.setViewportSize({ width: 390, height: 844 });
+    const search = new URLSearchParams({ points: '1000000' });
+    const axes = { signalValue: 1_000, phase: 10_000, accepted: 110_000 };
+    for (const [id, min] of Object.entries(axes)) {
+      search.set(`histViewport.${id}.yMin`, String(min));
+      search.set(`histViewport.${id}.yMax`, String(min + 100));
+    }
+    await page.goto(`/m-histogram${suffix}?${search}`);
+    for (const [id, min] of Object.entries(axes)) {
+      const labels = page.locator(`[data-plot-id="${id}"].histogram-fast-overlay-plot-frame`)
+        .locator('..').locator('.histogram-fast-overlay-y-label');
+      await expect(labels).toHaveText([0, 25, 50, 75, 100].map((delta) => (min + delta).toLocaleString('en-US')));
+    }
+  });
+}
+
 test('histogram axis labels fit the plotting area on narrow and wide screens', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   await page.goto(createHistogramUrl({}));

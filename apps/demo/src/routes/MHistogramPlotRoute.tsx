@@ -2384,7 +2384,7 @@ function HistogramSubplotOverlay(props: {
     ...tick,
     x: histogramAxisToPixel(tick.value, subplotViewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx),
   }));
-  const yTicks = createTicks(subplotViewport.y);
+  const yTicks = createCountTicks(subplotViewport.y);
   const yAxisTitle = formatHistogramCountAxisTitle(
     parameterSpec,
     subplotSpec.parameterKey,
@@ -2430,7 +2430,7 @@ function HistogramSubplotOverlay(props: {
           </g>
         );
       })}
-      {yTicks.map((tick) => {
+      {yTicks.map(({ value: tick, label }) => {
         const y = histogramAxisToPixel(
           tick,
           subplotViewport.y,
@@ -2448,11 +2448,13 @@ function HistogramSubplotOverlay(props: {
             />
             <text
               className="histogram-fast-overlay-y-label"
+              lengthAdjust="spacingAndGlyphs"
               textAnchor="end"
+              textLength={label.length > 8 ? HISTOGRAM_Y_AXIS_TITLE_X_OFFSET - 20 : undefined}
               x={rect.xCssPx - 8}
               y={y + 4}
             >
-              {formatCompactNumber(tick, 1_000)}
+              {label}
             </text>
           </g>
         );
@@ -3482,12 +3484,21 @@ function stringifyRecordValue(value: unknown): unknown {
   return typeof value === 'bigint' ? value.toString() : value;
 }
 
-function createTicks(range: { max: number; min: number }): readonly number[] {
+function createCountTicks(range: { max: number; min: number }) {
   const span = range.max - range.min;
-  if (!Number.isFinite(span) || span <= 0) {
-    return [range.min];
-  }
-  return [0, 0.25, 0.5, 0.75, 1].map((t) => range.min + span * t);
+  const values = Number.isFinite(span) && span > 0
+    ? [0, 0.25, 0.5, 0.75, 1].map((t) => range.min + span * t)
+    : [range.min];
+  const ticks = values.map((value) => ({ value, label: formatCompactNumber(value, 1_000) }));
+  if (new Set(ticks.map(({ label }) => label)).size === ticks.length) return ticks;
+
+  // At high zoom, adjacent counts can round to the same compact label.
+  // Choose one precision for the entire axis and stay within the margin.
+  const formatter = new Intl.NumberFormat('en-US', {
+    maximumFractionDigits: Math.min(20, Math.max(1, 1 - Math.floor(Math.log10(span / 4)))),
+    useGrouping: Math.max(Math.abs(range.min), Math.abs(range.max)) < 1_000_000,
+  });
+  return values.map((value) => ({ value, label: formatter.format(value) }));
 }
 
 function parseFiniteParam(params: URLSearchParams, key: string): number | null {
@@ -3520,11 +3531,14 @@ function formatNumberParam(value: number): string {
   return Number.isInteger(value) ? String(value) : value.toPrecision(8);
 }
 
+const compactNumber = new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+const standardNumber = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+const smallNumber = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+
 function formatCompactNumber(value: number, threshold = 10_000): string {
-  return new Intl.NumberFormat('en-US', {
-    maximumFractionDigits: Math.abs(value) < 10 ? 2 : 1,
-    notation: Math.abs(value) >= threshold ? 'compact' : 'standard',
-  }).format(value);
+  const magnitude = Math.abs(value);
+  const formatter = magnitude >= threshold ? compactNumber : magnitude < 10 ? smallNumber : standardNumber;
+  return formatter.format(value);
 }
 
 function formatOptionalMs(value: number | undefined): string {
