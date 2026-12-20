@@ -1331,7 +1331,8 @@ test('m-scatter WebGPU streaming is integrated and preserves its viewport', asyn
       await page.keyboard.up('Alt');
       await expect.poll(() => getScatterFastViewportXSpan(page), { timeout: 2_000 })
         .toBeLessThan(streamingXSpan);
-      await page.getByRole('button', { name: 'Reset viewport' }).click();
+      await page.getByTestId('scatter-fast-reset-viewport').click();
+      await expect(page.getByTestId('streaming-viewport-controls')).toHaveAttribute('data-following', 'true');
       await expect.poll(async () => Number(
         await page.getByTestId('scatter-webgpu-stream-progress').getAttribute('data-loaded-count'),
       ), { timeout: 120_000 }).toBeGreaterThanOrEqual(2_000_000);
