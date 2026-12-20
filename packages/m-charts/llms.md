@@ -3032,19 +3032,21 @@ All overlay descriptors have at least `id` and `kind`. Common descriptor shapes:
 
 ### Parallel default axes
 
-`plot.use(createDefaultParallelAxes(options?))` draws framework-free axes on
-both renderers: guides, ticks, boundary values, titles, missing/overflow rails,
-brush ranges and per-end zoom reset buttons, appended to the plot host as
-`.parallel-fast-axis-overlay`. Its guides and brushes are the DOM that
-`createParallelDomBrushHitTest()` reads, so `createDefaultParallelBindings`
-brushes on them. Use either the default axes or your own, not both.
-Options: `tickCount`, `formatTick(value, axis, metadata)`, `title` (function or
-`false`), `restoreButtons`, `className`, `defaultStyles` (`false` skips the
-zero-specificity `:where()` defaults when your CSS styles every class). The
-returned binding has `update(options)`; disposing the `use()` result removes
-the DOM. Custom axes align with `commands.getLayout()` (host size and axis
-positions as 0-1 fractions) and the `layoutchange` event (`reason: 'resize' |
-'data'`). Class names and test IDs are listed in `PARALLEL.md`.
+`const axes = createDefaultParallelAxes(options?); plot.use(axes);
+axes.update({...})` draws framework-free axes on both renderers: guides, ticks,
+boundary values, titles, missing/overflow rails, brush ranges and per-end zoom
+reset buttons, appended to the plot host as `.parallel-fast-axis-overlay`. Its
+guides and brushes are the DOM that `createParallelDomBrushHitTest()` reads, so
+`createDefaultParallelBindings` brushes on them. Use either the default axes or
+your own, not both. Options: `tickCount`, `formatTick(value, axis, metadata)`,
+`title` (function or `false`), `restoreButtons`, `className`, `defaultStyles`
+(`false` skips the zero-specificity `:where()` defaults, including the root's
+position, when your CSS styles every class). The binding has
+`update(partialOptions)` (merges, then redraws every attached plot) and
+`redraw()`; disposing the `use()` result removes the DOM. Custom axes align with
+`commands.getLayout()` (host size and axis positions as 0-1 fractions) and the
+`layoutchange` event (`reason: 'resize' | 'data'`; `commands.resize()` also
+emits `'resize'`). Class names and test IDs are listed in `PARALLEL.md`.
 
 `createParallelDomBrushHitTest()` is optional and tied to the default axes DOM
 class contract. It looks for `.parallel-fast-axis-guide`,

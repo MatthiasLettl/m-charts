@@ -269,6 +269,13 @@ function setBrushes(fake: ReturnType<typeof createFakePlot>, brushIntervals: Par
   assert.equal(root.byTestId('parallel-axis-restore-min').length, 0);
   // Default styles install once, as a <style> where constructed sheets are unavailable.
   assert.equal(fake.document.head.children.length, 1);
+  // The default stylesheet, not inline styles, positions the root, so host CSS can override it.
+  assert.equal(root.style.values.has('position'), false);
+  assert.equal(root.style.values.has('inset'), false);
+  assert.match(
+    (fake.document.head.children[0] as FakeElement).textContent,
+    /:where\(\.parallel-fast-axis-defaults\)\{position:absolute;inset:0;/u,
+  );
 
   // Hover inspection changes overlays without touching the brushes: no rebuild.
   const latencyTicks = guides[0]!.byTestId('parallel-fast-axis-tick')[0];
@@ -306,11 +313,25 @@ function setBrushes(fake: ReturnType<typeof createFakePlot>, brushIntervals: Par
 
   // Options can change in place.
   axes.update({ defaultStyles: false, restoreButtons: false, title: false });
-  assert.equal(root.className, 'parallel-fast-axis-overlay');
+  assert.equal(root.className, 'parallel-fast-axis-overlay my-axes');
   assert.equal(root.byTestId('parallel-fast-axis-label').length, 0);
   assert.equal(fake.document.head.children.length, 0);
+  // update() merges: a later partial update keeps the earlier options.
+  const latencyTickCount = () =>
+    root.byClass('parallel-fast-axis-guide')[1]!.byTestId('parallel-fast-axis-tick').length;
+  const defaultTickCount = latencyTickCount();
+  axes.update({ tickCount: 3 });
+  assert.equal(root.className, 'parallel-fast-axis-overlay my-axes');
+  assert.equal(root.byTestId('parallel-fast-axis-label').length, 0);
+  assert.ok(latencyTickCount() < defaultTickCount);
+
+  // redraw() rebuilds from the current plot state without an event.
+  const beforeRedraw = root.byClass('parallel-fast-axis-guide')[0]!.byTestId('parallel-fast-axis-tick')[0];
+  axes.redraw();
+  assert.notEqual(root.byClass('parallel-fast-axis-guide')[0]!.byTestId('parallel-fast-axis-tick')[0], beforeRedraw);
 
   disposable.dispose();
+  axes.redraw();
   assert.equal(fake.host.children.length, 0);
   assert.equal(fake.handlerCount(), 0);
   disposable.dispose();

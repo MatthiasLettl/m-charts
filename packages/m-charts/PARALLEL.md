@@ -234,14 +234,15 @@ import {
 } from '@matthiaslettl/m-charts';
 
 const plot = await createParallelPlot(host, { buffers });
-const axes = createDefaultParallelAxes({ tickCount: 5 });
+const axes = createDefaultParallelAxes();
 const axesBinding = plot.use(axes);
 plot.use(createDefaultParallelBindings({
   brushHitTest: createParallelDomBrushHitTest(),
   coordinateTarget: host,
   inputElement: host,
 }));
-axes.update({ tickCount: 4 }); // redraws every attached plot
+axes.update({ tickCount: 4 }); // merges options, redraws every attached plot
+axes.redraw(); // forces a redraw, e.g. after host CSS changed
 axesBinding.dispose(); // removes the axes DOM
 ```
 
@@ -263,7 +264,8 @@ Options (all optional):
 - `className`: extra classes on the overlay root.
 - `defaultStyles`: the axes install zero-specificity (`:where()`) default
   styles and add `parallel-fast-axis-defaults` to the root, so they render
-  without application CSS. Pass `false` when your CSS styles every class below.
+  without application CSS. Pass `false` when your CSS styles every class below,
+  including the root's position (for example `position: absolute; inset: 0`).
 
 CSS hooks: `.parallel-fast-axis-overlay` (sets
 `--parallel-fast-axis-label-max-width` and `--parallel-fast-axis-tick-max-width`),
@@ -282,8 +284,8 @@ brush classes listed below. Test hooks use `data-testid` values such as
 `parallel-fast-axis-brush` and `parallel-axis-restore-min`/`-max`.
 
 `commands.getLayout()` returns the host size and axis positions that custom
-axes can align to. `layoutchange` fires with `reason: 'resize'` or `'data'`
-when they change.
+axes can align to. `layoutchange` fires with `reason: 'resize'` (host resize or
+`commands.resize()`) or `'data'` when they change.
 
 ## Overlays And Host UI
 

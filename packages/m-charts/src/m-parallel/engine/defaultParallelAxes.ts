@@ -53,11 +53,14 @@ export interface DefaultParallelAxesOptions {
 export interface DefaultParallelAxes {
   /** Appends the axes to the plot host. Disposing removes their DOM. */
   attach(plot: ParallelFastPlotInstance): Disposable;
-  /** Replaces the options of every attached plot and redraws. */
-  update(options: DefaultParallelAxesOptions): void;
+  /** Merges options into the current ones and redraws every attached plot. */
+  update(options: Partial<DefaultParallelAxesOptions>): void;
+  /** Redraws every attached plot, e.g. after host CSS changed the layout. */
+  redraw(): void;
 }
 
 interface MountedAxes extends Disposable {
+  redraw(): void;
   update(options: DefaultParallelAxesOptions): void;
 }
 
@@ -101,8 +104,11 @@ export function createDefaultParallelAxes(
       };
     },
     update(nextOptions) {
-      options = nextOptions;
-      for (const axes of mounted) axes.update(nextOptions);
+      options = { ...options, ...nextOptions };
+      for (const axes of mounted) axes.update(options);
+    },
+    redraw() {
+      for (const axes of mounted) axes.redraw();
     },
   };
 }
@@ -123,7 +129,6 @@ function mountDefaultParallelAxes(
   root.setAttribute('aria-label', 'Parallel fast axis brush overlay');
   root.setAttribute('data-testid', 'parallel-fast-axis-overlay');
   root.setAttribute('role', 'group');
-  setStyles(root, { inset: '0', position: 'absolute' });
   host.append(root);
 
   function render(): void {
@@ -205,6 +210,11 @@ function mountDefaultParallelAxes(
     releaseStyles = null;
   }
 
+  function redraw(): void {
+    for (const nodes of axes.values()) nodes.key = '';
+    render();
+  }
+
   render();
 
   return {
@@ -218,9 +228,9 @@ function mountDefaultParallelAxes(
         releaseStyles = null;
       }
       options = nextOptions;
-      for (const nodes of axes.values()) nodes.key = '';
-      render();
+      redraw();
     },
+    redraw,
   };
 }
 
