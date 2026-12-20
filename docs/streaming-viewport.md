@@ -1,6 +1,6 @@
 # Streaming viewport control
 
-All three streaming factories in `@matthiaslettl/m-charts/plots` and the fixed WebGPU
+All three streaming factories in `@matthiaslettl/m-charts` and the fixed WebGPU
 streaming factories expose the same viewport controls on
 `plot.streaming`. WASM/TypeScript aggregation choice does not change this policy.
 

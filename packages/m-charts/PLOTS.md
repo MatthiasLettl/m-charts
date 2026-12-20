@@ -1,6 +1,6 @@
 # Choosing a renderer
 
-The framework-free `@matthiaslettl/m-charts/plots` entry provides asynchronous factories for
+The framework-free `@matthiaslettl/m-charts` entry provides asynchronous factories for
 scatter, histogram and parallel coordinates. Use it when the application can
 await startup. Existing imports, including the short paths, `Fast` names and
 WebGPU-specific entries, keep their original signatures and renderer choice.
@@ -24,7 +24,7 @@ mounting so the engine can skip a second scan.
 import {
   calculateScatterDomain, createDefaultScatterBindings,
   createDefaultScatterViewport, createScatterPlot,
-} from '@matthiaslettl/m-charts/plots';
+} from '@matthiaslettl/m-charts';
 
 const host = document.querySelector<HTMLElement>('#chart')!;
 const columns = {
@@ -46,7 +46,7 @@ plot.use(createDefaultScatterBindings());
 ```ts
 import {
   createHistogramPlot, createDefaultHistogramBindings, createHistogramClientDataView,
-} from '@matthiaslettl/m-charts/plots';
+} from '@matthiaslettl/m-charts';
 
 const host = document.querySelector<HTMLElement>('#chart')!;
 const columns = {
@@ -77,7 +77,7 @@ Brush results can arrive asynchronously. Subscribe to `selectionchange`
 before issuing the command to handle both immediate and deferred results.
 
 ```ts
-import { createDefaultParallelBindings, createParallelPlot, createParallelPlotBuffers } from '@matthiaslettl/m-charts/plots';
+import { createDefaultParallelBindings, createParallelPlot, createParallelPlotBuffers } from '@matthiaslettl/m-charts';
 
 const host = document.querySelector<HTMLElement>('#chart')!;
 const buffers = createParallelPlotBuffers({

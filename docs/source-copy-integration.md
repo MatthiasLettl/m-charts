@@ -2,7 +2,7 @@
 
 Most applications should install the package with
 `npm install @matthiaslettl/m-charts` and import from
-`@matthiaslettl/m-charts/plots`. This guide covers the alternative: copying the
+`@matthiaslettl/m-charts`. This guide covers the alternative: copying the
 source into a host application, for example to patch it locally.
 
 For copy-ready snippets, see [docs/examples](examples/README.md).
@@ -49,17 +49,15 @@ as the default required source. Add `adapters`, scatter `workers`, or chart
 
 | Chart | Required source | Optional source |
 | --- | --- | --- |
-| Scatter | `packages/m-charts/src/m-scatter/core`, `packages/m-charts/src/m-scatter/engine` | Add `workers` for worker-backed aggregation/selection, `adapters` for dataset helpers, and `react` only for React helpers. |
+| Scatter | `packages/m-charts/src/m-scatter/core`, `packages/m-charts/src/m-scatter/engine` | Add `workers` for worker-backed aggregation/selection, `adapters` for dataset helpers, and `react` for the framework-free color-rule helpers. |
 | Scatter WebGPU | The WebGL2 scatter `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-scatter-webgpu/core`, and `packages/m-charts/src/m-scatter-webgpu/engine` | Supports point, bubble, and heat-map modes. Add `m-scatter-webgpu/adapters` for live typed batches or streamed JSON records, and `@webgpu/types` when the TypeScript DOM library does not declare WebGPU. |
-| Histogram | `packages/m-charts/src/m-histogram/core`, `packages/m-charts/src/m-histogram/engine` | Add `adapters` for dataset helpers and `react` only for React helpers. |
+| Histogram | `packages/m-charts/src/m-histogram/core`, `packages/m-charts/src/m-histogram/engine` | Add `adapters` for dataset helpers and `react` for the framework-free color-rule helpers. |
 | Histogram WebGPU | The histogram `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-histogram-webgpu/core`, and `packages/m-charts/src/m-histogram-webgpu/engine` | Add `m-histogram-webgpu/adapters` for live typed batches and `@webgpu/types` when the host TypeScript DOM library does not declare WebGPU. The shared `plot-engine` folder contains the embedded Rust aggregation binary. |
-| Parallel | `packages/m-charts/src/m-parallel/core`, `packages/m-charts/src/m-parallel/engine` | Add `adapters` for dataset helpers and `react` only for React helpers. |
+| Parallel | `packages/m-charts/src/m-parallel/core`, `packages/m-charts/src/m-parallel/engine` | Add `adapters` for dataset helpers and `react` for the framework-free color-rule helpers. |
 | Parallel WebGPU | The parallel `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-parallel-webgpu/core`, and `packages/m-charts/src/m-parallel-webgpu/engine` | Add `m-parallel-webgpu/adapters` for live typed batches and `@webgpu/types` when the host TypeScript DOM library does not declare WebGPU. Both renderers support `createParallelWebgpuBuffers`. |
 
-The `core` and `engine` folders are framework-neutral. The `react` folders are
-optional helpers only. Full chart-folder copies are possible, but non-React
-hosts should exclude/remove `react` folders or replace chart `index.ts` barrels
-so copied source does not require React or JSX configuration. Do not copy demo
+All copied folders are framework-neutral. Despite their name, the `react`
+folders hold only color-rule helpers and need neither React nor JSX. Do not copy demo
 routes, generated datasets, app state, URL helpers, benchmark scripts, e2e
 hooks, or local environment files as library code.
 

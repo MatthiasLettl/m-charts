@@ -21,8 +21,7 @@ npm install @matthiaslettl/m-charts
 
 The package is ESM-only and has no runtime dependencies. It works with any
 bundler and in plain HTML/JavaScript pages, because the built files use only
-relative imports. React is needed only for the optional
-`@matthiaslettl/m-charts/m-scatter/react` overlay.
+relative imports. It needs no UI framework.
 
 The type declarations need TypeScript 5.7 or later (tested with 5.9, 6.0 and
 7.1) and `moduleResolution` set to `bundler`, `node16` or `nodenext`.
@@ -30,22 +29,23 @@ TypeScript 6 and later declare WebGPU in their DOM types. On TypeScript 5 the
 declarations load `@webgpu/types`, which installs with the package. No other
 `tsconfig` change is needed.
 
-Import what you use from `@matthiaslettl/m-charts/plots`:
+Import everything from the package root:
 
 ```ts
-import { createScatterPlot } from '@matthiaslettl/m-charts/plots';
+import { createScatterPlot, createDefaultScatterAxes } from '@matthiaslettl/m-charts';
 ```
 
-Bundlers keep only the plots you import. Measured with esbuild (minified,
+Bundlers keep only what you import. Measured with esbuild (minified,
 gzip): scatter about 133 KiB, histogram about 96 KiB, parallel about 104 KiB,
 all three about 239 KiB. `pnpm check:package` enforces these budgets.
 
-Prefer `/plots` over the root `@matthiaslettl/m-charts` entry, which re-exports
-every module as a namespace for compatibility. The fixed-renderer entries
-(`/m-scatter`, `/m-scatter-webgpu`, `/m-histogram`, `/m-histogram-webgpu`,
-`/m-parallel`, `/m-parallel-webgpu`, `/plot-engine`, `/plot-engine-webgpu`) are
-advanced, lower-level APIs. They keep their existing `Fast*` names for
-compatibility; new code should start with `/plots`.
+The root exports the renderer-neutral factories, default bindings and axes,
+data helpers, client data views and all public types. Where two modules use the
+same name, the root keeps the renderer-neutral one, for example the async
+`createScatterPlot`. Renderer-specific factories stay available through the
+root namespaces (`MScatter`, `MScatterWebgpu`, `MHistogram`, …). The subpath
+entries (`/plots`, `/m-scatter`, `/m-scatter-webgpu`, …) remain for
+compatibility and keep their existing `Fast*` names.
 
 Releases below 1.0 may change public APIs in minor versions. Read the
 [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md)
@@ -56,7 +56,7 @@ possible; see the
 ## Automatic renderer selection
 
 Import `createScatterPlot`, `createHistogramPlot` or `createParallelPlot`
-from `@matthiaslettl/m-charts/plots` and await creation. The same entry exports
+from `@matthiaslettl/m-charts` and await creation. The same entry exports
 `createScatterStreamingPlot`, `createHistogramStreamingPlot` and
 `createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
@@ -133,9 +133,8 @@ packages/m-charts/src/m-parallel-webgpu/adapters -> src/vendor/m-charts/m-parall
 ```
 
 Add chart `adapters`, scatter `workers`, or chart `react` folders only when the
-host uses those optional helpers. Full chart-folder copies are possible, but
-non-React hosts should exclude/remove `react` folders or replace chart
-`index.ts` barrels so copied source does not require React or JSX configuration.
+host uses those optional helpers. Despite their name, the `react` folders hold
+only framework-free color-rule helpers; no copied file needs React or JSX.
 
 Then rewrite package imports to local copied paths:
 
@@ -175,7 +174,7 @@ without deletion on incompatible axes. See
 
 Package consumers switch the factory import from
 `@matthiaslettl/m-charts/m-scatter` to `@matthiaslettl/m-charts/m-scatter-webgpu`,
-or use `@matthiaslettl/m-charts/plots` for automatic selection. Source-copy
+or use `@matthiaslettl/m-charts` for automatic selection. Source-copy
 consumers keep their `m-scatter/core` imports, add the WebGPU folders above,
 and change the factory import to `m-scatter-webgpu/engine/index.js`. Await `plot.interactive` or `plot.ready`, and
 keep the WebGL2 factory as a host-controlled fallback where WebGPU is not a hard
@@ -219,9 +218,9 @@ adapt `response.body` without materializing it first. See
 See [docs/source-copy-integration.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md) for
 copy matrices, worker setup, CSS/overlay responsibilities, and validation steps.
 
-## Workspace Import Paths
+## Fixed-renderer import paths
 
-Advanced entries with a fixed renderer:
+Advanced entries with a fixed renderer, kept for compatibility:
 
 ```ts
 import { createEmitter } from '@matthiaslettl/m-charts/plot-engine';
@@ -233,7 +232,7 @@ import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram';
 import { createHistogramPlot as createWebgpuHistogramPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
 ```
 
-The root package also exposes namespaces:
+The root package exposes the same modules as namespaces:
 
 ```ts
 import {
@@ -254,13 +253,6 @@ Compatibility aliases remain available:
 import { createScatterPlot } from '@matthiaslettl/m-charts/scatter';
 import { createParallelPlot } from '@matthiaslettl/m-charts/parallel';
 import { createHistogramPlot } from '@matthiaslettl/m-charts/histogram';
-```
-
-The React overlay component lives in its own entry so that the other entries
-never load React:
-
-```ts
-import { FastScatterOverlay } from '@matthiaslettl/m-charts/m-scatter/react';
 ```
 
 In a source-copy integration, use these package imports only if the host app
@@ -362,8 +354,7 @@ plot.on('viewportchange', ({ viewport }) => {
 React is optional. In React, use a `div` ref, create the plot in an effect,
 subscribe to events in that effect, push prop/state changes through
 `plot.update(...)`, render overlay descriptors in React if desired, and dispose
-the plot in the effect cleanup. React helpers live under chart `react` subtrees;
-`core` and `engine` modules must stay free of React dependencies.
+the plot in the effect cleanup. The package itself contains no React code.
 
 ## Rendering Backends And Workers
 
@@ -532,7 +523,7 @@ React-free bundles and the gzip budgets above. Releases are described in
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
 without copying source coordinate columns. Histogram client views reuse
-unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts/plots`
+unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts`
 and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
 enable reuse. Scatter theme changes retain GPU source buffers.
 Difference overflow becomes a missing value. All three demos support

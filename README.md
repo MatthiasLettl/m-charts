@@ -18,8 +18,8 @@ npm install @matthiaslettl/m-charts
 ```
 
 The package is ESM-only, has no runtime dependencies and works with any bundler
-or in plain HTML/JavaScript pages. Import what you use from
-`@matthiaslettl/m-charts/plots`; bundlers drop the plots you do not import. See
+or in plain HTML/JavaScript pages. Import everything from
+`@matthiaslettl/m-charts`; bundlers drop what you do not import. See
 the [package README](packages/m-charts/README.md#installation) for entry points
 and bundle sizes, and [RELEASING.md](RELEASING.md) for the release process.
 Copying the source remains possible; see
@@ -27,15 +27,20 @@ Copying the source remains possible; see
 
 ## Choose a renderer
 
-The framework-free `@matthiaslettl/m-charts/plots` entry selects WebGPU by default and
+The framework-free factories select WebGPU by default and
 retries with WebGL2 if WebGPU startup fails. Use `renderer: 'webgpu'` or
 `renderer: 'webgl2'` to require a specific backend.
 
 ```ts
-import { createScatterPlot, createDefaultScatterBindings } from '@matthiaslettl/m-charts/plots';
+import {
+  createDefaultScatterAxes,
+  createDefaultScatterBindings,
+  createScatterPlot,
+} from '@matthiaslettl/m-charts';
 
 const plot = await createScatterPlot(host, { ...options, renderer: 'auto' });
 plot.use(createDefaultScatterBindings());
+plot.use(createDefaultScatterAxes()); // optional; or draw your own axes
 console.log(plot.renderer, plot.fallbackReason);
 ```
 
@@ -107,7 +112,7 @@ for standalone examples, startup, cancellation, data views and computation optio
 - Optional [client-side filtering, transformations, and styling](#optional-client-side-data-views)
   over resident datasets, avoiding repeated source loads/uploads during exploration.
 - Typed-array data contracts for high-volume rendering and selection flows.
-- Framework-neutral `core` and `engine` modules with optional React helpers.
+- Framework-neutral `core` and `engine` modules, with optional default axes.
 - Imperative lifecycle: create a plot in a DOM host, call `update(...)`, invoke
   `commands.*`, observe `plot.on(...)`, attach optional bindings with `use(...)`,
   and release resources with `dispose()`.
@@ -239,7 +244,7 @@ Both support the creation-only aggregation backend selector.
 Parallel follows the same compatibility model: `m-parallel` retains WebGL2,
 while `m-parallel-webgpu` injects asynchronous pairwise density, exact
 selection finalization, rendered-line hover, and axis viewport rendering.
-Parallel Shift-hover through `@matthiaslettl/m-charts/plots` highlights every active record within 3 CSS pixels
+Parallel Shift-hover through `@matthiaslettl/m-charts` highlights every active record within 3 CSS pixels
 of the pointer (or a caller's tighter tolerance), including overlapping paths
 that diverge on other axes. The demo shows the full match count and reserves
 individual axis labels for a single match. Inspection adds optional
@@ -750,7 +755,7 @@ port, for example `M_CHARTS_E2E_PORT=5177 pnpm test:e2e:gpu:ui --ui-port=5188`.
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
 without copying source coordinate columns. Histogram client views reuse
-unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts/plots`
+unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts`
 and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
 enable reuse. Scatter theme changes retain GPU source buffers.
 Difference overflow becomes a missing value. All three demos support

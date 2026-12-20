@@ -7,10 +7,12 @@ parallel-coordinate engines; WebGPU is an alternative point, bubble, and
 heat-map scatter renderer, histogram renderer, and pairwise-density parallel
 renderer over the same respective public contracts.
 
-Install the package with `npm install @matthiaslettl/m-charts`. It is ESM-only
-and has no runtime dependencies. Start with the renderer-neutral
-`@matthiaslettl/m-charts/plots` entry and import only the factories you use.
-React is needed only for `@matthiaslettl/m-charts/m-scatter/react`. Copying
+Install the package with `npm install @matthiaslettl/m-charts`. It is ESM-only,
+has no runtime dependencies and needs no UI framework. Import everything from
+the root `@matthiaslettl/m-charts`; bundlers keep only what you use. Where
+modules share a name, the root keeps the renderer-neutral API (for example the
+async `createScatterPlot`); fixed-renderer factories stay reachable through the
+root namespaces (`MScatter`, `MScatterWebgpu`, …) and the subpaths below. Copying
 `packages/m-charts/src` into a host application remains an alternative.
 
 The advanced entries below have a fixed renderer and keep their `Fast*` names
@@ -33,7 +35,7 @@ generated data loading, and host-specific product policy.
 ## Automatic renderer selection
 
 Import `createScatterPlot`, `createHistogramPlot` or `createParallelPlot`
-from `@matthiaslettl/m-charts/plots` and await creation. The same entry exports
+from `@matthiaslettl/m-charts` and await creation. The same entry exports
 `createScatterStreamingPlot`, `createHistogramStreamingPlot` and
 `createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
@@ -563,7 +565,6 @@ packages/m-charts/src/m-scatter-webgpu/engine
 Optional helpers:
 
 ```text
-packages/m-charts/src/m-scatter/react/overlays.tsx
 packages/m-charts/src/m-scatter-webgpu/adapters
 packages/m-charts/src/<viz>/react/colorRules.ts
 packages/m-charts/src/m-scatter/workers
@@ -767,10 +768,9 @@ export function ScatterHost({
 The host element must have stable nonzero dimensions. Engines use
 `ResizeObserver`; call `plot.commands.resize()` only for layout changes the
 observer cannot detect.
-`MyScatterOverlay` stands for any host-owned overlay renderer; React hosts can
-import `FastScatterOverlay` from `@matthiaslettl/m-charts/m-scatter/react` or use
-`packages/m-charts/src/m-scatter/react/overlays.tsx` as an example, and non-React hosts can
-render the same descriptors into SVG, DOM, or canvas.
+`MyScatterOverlay` stands for any host-owned overlay renderer that draws the
+descriptors into SVG, DOM, or canvas. For axes, either attach the framework-free
+`createDefaultScatterAxes()` binding or draw your own.
 The example feeds `columns` and `spec` through `update` because those props are
 controlled by the host. If a product treats data/spec changes as a new plot
 identity instead, dispose and recreate the engine on those identity changes.
@@ -3145,7 +3145,7 @@ routes, route state, app data modules, and demo-only fixtures.
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
 without copying source coordinate columns. Histogram client views reuse
-unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts/plots`
+unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts`
 and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
 enable reuse. Scatter theme changes retain GPU source buffers.
 Difference overflow becomes a missing value. All three demos support

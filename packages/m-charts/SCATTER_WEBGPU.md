@@ -33,7 +33,7 @@ aggregation, upload point buffers, or schedule a WebGPU draw.
 ## Import And Lifecycle
 
 The package import below uses the fixed WebGPU entry. Most applications should
-start with `@matthiaslettl/m-charts/plots`; the source-copy path described
+start with `@matthiaslettl/m-charts`; the source-copy path described
 below remains available.
 
 ```ts

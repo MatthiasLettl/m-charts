@@ -4,6 +4,28 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## One route per chart, default axes and a single import
+
+- Import everything from the root `@matthiaslettl/m-charts`. It now exports
+  the renderer-neutral factories, default bindings, data helpers, client data
+  views and all types flat, next to the existing namespaces. Where modules
+  share a name, the root keeps the renderer-neutral API, for example the async
+  `createScatterPlot`. Bundlers still keep only what you import. All subpath
+  entries remain.
+- Add opt-in, framework-free default axes for all three charts:
+  `plot.use(createDefaultScatterAxes())`, `createDefaultHistogramAxes()` and
+  `createDefaultParallelAxes()`. They work on both renderers, take options for
+  ticks, labels and titles, and can be styled with CSS. Without them the plots
+  draw only data, as before, so hosts can keep their own axes.
+- Breaking: remove the React `FastScatterOverlay` component and the
+  `@matthiaslettl/m-charts/m-scatter/react` entry before the first npm release.
+  Use `createDefaultScatterAxes()` instead. The package no longer declares a
+  React peer dependency and contains no React code.
+- Demo: each chart has one route with an Auto/WebGPU/WebGL2 switch in the top
+  bar (`?renderer=auto|webgpu|webgl2`, default Auto). The old `-webgpu` routes
+  redirect with `renderer=webgpu` and keep their default 1M dataset. All demo
+  charts use the default axes and import only from the root entry.
+
 ## npm package preparation
 
 - Rename the package to `@matthiaslettl/m-charts` and prepare it for npm. All

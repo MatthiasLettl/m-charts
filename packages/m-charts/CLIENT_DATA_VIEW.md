@@ -45,7 +45,7 @@ edits have no cost:
 | Raw histogram edits | Reuse resident CPU/WASM columns, reaggregate affected bins/stacks, and upload the resulting bar geometry. Raw rows are not a GPU point buffer. |
 
 Filter and style edits reuse unchanged sorted histogram indexes with
-`@matthiaslettl/m-charts/plots` and fixed WebGPU. On fixed WebGL2, set `aggregationBackend`
+`@matthiaslettl/m-charts` and fixed WebGPU. On fixed WebGL2, set `aggregationBackend`
 explicitly to enable reuse. Otherwise the original TypeScript helper sorts
 the rows again on each edit.
 
