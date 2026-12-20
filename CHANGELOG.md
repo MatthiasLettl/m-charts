@@ -37,7 +37,8 @@ should remain unchanged.
 - The neutral `createHistogramPlot` now also sets `getAggregationDiagnostics()`
   on WebGPU.
 - Histograms without a color column draw bars in the theme's
-  `defaultBarColor` instead of white. WebGL2 histograms draw their first frame
+  `defaultBarColor` instead of white, also for rows a client view style
+  leaves unstyled. WebGL2 histograms draw their first frame
   and redraw after a resize without a host `commands.render()` call; before,
   the canvas stayed black until the host rendered.
 - Breaking: remove the React `FastScatterOverlay` component and the

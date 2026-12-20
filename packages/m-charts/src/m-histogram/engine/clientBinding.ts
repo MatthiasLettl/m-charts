@@ -1,5 +1,6 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { evaluateHistogramClientView } from '../core/clientView.js';
+import { resolveHistogramRendererTheme } from '../core/renderer.js';
 import type { HistogramPlotInstance, HistogramPlotOptions } from './types.js';
 
 export function prepareHistogramBinding(options: HistogramPlotOptions) {
@@ -12,7 +13,7 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
   let sourceSpec = options.spec;
   let theme = options.theme;
   const evaluate = () => evaluateHistogramClientView(
-    clientView, columns, theme?.defaultBarColor?.map((v) => Math.round(v * 255)),
+    clientView, columns, resolveHistogramRendererTheme(theme).defaultBarColor.map((v) => Math.round(v * 255)),
   );
   let evaluation = evaluate();
   const projectSpec = () => ({
