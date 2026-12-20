@@ -46,15 +46,27 @@ export async function createScatterPlot(host: HTMLElement, options: ScatterPlotO
 }
 
 export async function createHistogramPlot(host: HTMLElement, options: HistogramPlotOptions): Promise<HistogramPlotInstance> {
-  const { renderer, signal, ...settings } = options;
-  return mountPlot<HistogramInstance>({ renderer, signal },
+  const { renderer, signal, ...rest } = options;
+  const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
+  const plot = await mountPlot<HistogramInstance>({ renderer, signal },
     () => createHistogramWebgpuPlot(host, settings),
     () => createHistogramGl(host, settings),
   );
+  // A plot can switch between raw columns and supplied bars on update.
+  // The provider's last computation then describes the previous dataset.
+  const getDiagnostics = plot.getDiagnostics;
+  plot.getDiagnostics = () => {
+    const diagnostics = getDiagnostics();
+    return plot.commands.getRenderSnapshot().aggregation.mode === 'bar'
+      ? { ...diagnostics, aggregationBackend: 'external' }
+      : diagnostics;
+  };
+  return plot;
 }
 
 export async function createParallelPlot(host: HTMLElement, options: ParallelPlotOptions): Promise<ParallelPlotInstance> {
-  const { renderer, signal, ...settings } = options;
+  const { renderer, signal, ...rest } = options;
+  const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
   return mountPlot<ParallelInstance>({ renderer, signal },
     () => createParallelWebgpuPlot(host, settings),
     () => createParallelGl(host, settings, 'overlap'),

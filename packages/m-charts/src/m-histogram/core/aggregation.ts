@@ -58,6 +58,8 @@ export interface HistogramCalculatedDomain {
 }
 
 interface ContinuousBinPlan {
+  readonly domain: HistogramRange;
+  readonly totalBinCount: number;
   readonly binCount: number;
   readonly binSize: number;
   readonly globalIndexStart: number;
@@ -86,11 +88,20 @@ export function buildHistogramAggregation(
   columns: HistogramColumns,
   request: HistogramAggregationRequest,
 ): HistogramAggregationSet {
+  // Preserve the parameter-wide defaults of the original WebGL2 helper.
+  return buildHistogramBins(columns, request, createBinSizeLookup(request.binSizes, true));
+}
+
+/** @internal Engines with a backend choice scope named settings per subplot. */
+export function buildHistogramBins(
+  columns: HistogramColumns,
+  request: HistogramAggregationRequest,
+  binSizeBySubplotAndParameter = createBinSizeLookup(request.binSizes),
+): HistogramAggregationSet {
   const preparedState =
     request.preparedState ??
     prepareHistogramAggregationState(columns, request.plotSpec);
   const parameterByKey = createParameterLookup(request.plotSpec.parameters);
-  const binSizeBySubplotAndParameter = createBinSizeLookup(request.binSizes);
   const selectedSourceIndices = createSelectedSourceIndexLookup(
     request.selectedSourceIndices,
   );
@@ -614,7 +625,7 @@ function finalizeSubplotAggregation(input: {
   };
 }
 
-function createContinuousBinPlan(
+export function createContinuousBinPlan(
   domainRange: HistogramRange,
   resolution: HistogramSubplotBins['continuousBinResolution'],
 ): ContinuousBinPlan {
@@ -651,6 +662,8 @@ function createContinuousBinPlan(
         );
 
   return {
+    domain: normalizedDomain,
+    totalBinCount,
     binCount: globalIndexEnd - globalIndexStart + 1,
     binSize,
     globalIndexStart,
@@ -751,15 +764,13 @@ function createCategoryBinDescriptor(
 }
 
 function getContinuousBinIndex(value: number, plan: ContinuousBinPlan): number {
-  if (value < plan.min || value > plan.max) {
-    return -1;
-  }
-
   if (value === plan.max) {
     return plan.binCount - 1;
   }
 
-  const binIndex = Math.floor((value - plan.min) / plan.binSize);
+  // The WASM builder uses the domain origin. Subtracting the visible
+  // origin before division can round a decimal value into an adjacent bin.
+  const binIndex = Math.floor((value - plan.domain.min) / plan.binSize) - plan.globalIndexStart;
   return binIndex >= 0 && binIndex < plan.binCount ? binIndex : -1;
 }
 
@@ -920,8 +931,9 @@ function createParameterLookup(
   return lookup;
 }
 
-function createBinSizeLookup(
+export function createBinSizeLookup(
   binSizes: readonly HistogramBinSizeState[] | undefined,
+  inheritByParameter = false,
 ): ReadonlyMap<string, number> {
   const lookup = new Map<string, number>();
   if (binSizes === undefined) {
@@ -937,17 +949,21 @@ function createBinSizeLookup(
       createBinSizeLookupKey(binSize.subplotId, binSize.parameterKey),
       binSize.binSize,
     );
-    lookup.set(createBinSizeLookupKey('', binSize.parameterKey), binSize.binSize);
+    if (inheritByParameter) {
+      lookup.set(createBinSizeLookupKey('', binSize.parameterKey), binSize.binSize);
+    }
   }
 
   return lookup;
 }
 
-function getRequestedBinSize(
+export function getRequestedBinSize(
   lookup: ReadonlyMap<string, number>,
   subplotId: HistogramSubplotId,
   parameterKey: HistogramParameterKey,
 ): number | null {
+  // A named setting applies to that subplot only. An explicit empty ID
+  // is the parameter-wide default for other subplots.
   return (
     lookup.get(createBinSizeLookupKey(subplotId, parameterKey)) ??
     lookup.get(createBinSizeLookupKey('', parameterKey)) ??

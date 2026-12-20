@@ -10,7 +10,7 @@ export type { AggregationBackend, ResolvedAggregationBackend } from '../plot-eng
 export { createDefaultScatterBindings } from '../m-scatter/engine/index.js';
 export type { DefaultScatterBindingsOptions, ScatterPlotCommands, ScatterReferenceLine } from '../m-scatter/engine/index.js';
 export {
-  createDefaultScatterViewport, createScatterBuffers, encodeScatterSchemaRows,
+  calculateScatterDomain, createDefaultScatterViewport, createScatterBuffers, encodeScatterSchemaRows,
   createFastScatterClientDataView as createScatterClientDataView,
   createFastScatterClientDataSet as createScatterClientDataSet,
 } from '../m-scatter/core/index.js';
@@ -21,8 +21,10 @@ export type {
 
 export { createDefaultHistogramBindings } from '../m-histogram/engine/index.js';
 export type { DefaultHistogramBindingsOptions, HistogramPlotCommands } from '../m-histogram/engine/index.js';
-export { createDefaultHistogramViewport, createHistogramClientDataSet, createHistogramClientDataView } from '../m-histogram/core/index.js';
-export type { HistogramClientViewBinding, HistogramColumns, HistogramPlotSpec, HistogramViewport } from '../m-histogram/core/index.js';
+export {
+  createDefaultHistogramViewport, createHistogramClientDataSet, createHistogramClientDataView, normalizeHistogramBarSeries,
+} from '../m-histogram/core/index.js';
+export type { HistogramBarSeries, HistogramClientViewBinding, HistogramColumns, HistogramPlotSpec, HistogramViewport } from '../m-histogram/core/index.js';
 
 export { createDefaultParallelBindings, createParallelDomBrushHitTest } from '../m-parallel/engine/index.js';
 export type { DefaultParallelBindingsOptions, ParallelPlotCommands } from '../m-parallel/engine/index.js';

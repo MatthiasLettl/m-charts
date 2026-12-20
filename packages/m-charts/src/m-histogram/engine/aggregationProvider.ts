@@ -1,5 +1,4 @@
 import {
-  buildHistogramAggregation,
   prepareHistogramAggregationState,
   resolveHistogramContinuousBinSize,
   type HistogramAggregationBuildMetrics,
@@ -7,7 +6,6 @@ import {
   type HistogramAggregationRequest,
   type HistogramAggregationSet,
   type HistogramBin,
-  type HistogramBinSizeState,
   type HistogramColumns,
   type HistogramParameterSpec,
   type HistogramPlotSpec,
@@ -15,6 +13,12 @@ import {
   type HistogramRange,
   type HistogramSubplotBins,
 } from '../core/index.js';
+import {
+  buildHistogramBins,
+  createBinSizeLookup,
+  createContinuousBinPlan,
+  getRequestedBinSize,
+} from '../core/aggregation.js';
 import type { HistogramAggregationProvider } from './types.js';
 import {
   getAggregationWasm,
@@ -151,7 +155,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     }
     if (result === null) {
       this.resolvedBackend = 'typescript';
-      result = buildHistogramAggregation(columns, {
+      result = buildHistogramBins(columns, {
         ...request,
         preparedState:
           request.preparedState !== undefined &&
@@ -382,7 +386,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
         parameter,
         parameter.domain,
         request.viewport?.subplotById[subplot.id]?.x,
-        binSizeByKey.get(`${subplot.id}\u0000${subplot.parameterKey}`) ?? null,
+        getRequestedBinSize(binSizeByKey, subplot.id, subplot.parameterKey),
       );
       const planKey = createWasmPlanKey(plan);
       const cached = this.subplotCache.get(subplot.id);
@@ -615,35 +619,11 @@ function createWasmPlan(
     requestedBinSize,
     visibleRange,
   });
-  const binSize = resolution.effectiveBinSize;
-  const totalBinCount = Math.max(1, Math.ceil((domain.max - domain.min) / binSize));
-  const globalIndexStart = Math.max(
-    0,
-    Math.min(
-      totalBinCount - 1,
-      Math.floor((visibleRange.min - domain.min) / binSize),
-    ),
-  );
-  const globalIndexEnd = Math.max(
-    globalIndexStart,
-    Math.min(
-      totalBinCount - 1,
-      Math.ceil((visibleRange.max - domain.min) / binSize) - 1,
-    ),
-  );
   return {
-    binCount: globalIndexEnd - globalIndexStart + 1,
-    binSize,
+    ...createContinuousBinPlan(domain, resolution),
     candidateMax: resolution.visibleRange.max,
     candidateMin: resolution.visibleRange.min,
-    domain,
-    globalIndexStart,
-    max: globalIndexEnd === totalBinCount - 1
-      ? domain.max
-      : Math.min(domain.max, domain.min + (globalIndexEnd + 1) * binSize),
-    min: domain.min + globalIndexStart * binSize,
     resolution,
-    totalBinCount,
   };
 }
 
@@ -717,17 +697,6 @@ function createLightweightPreparedState(
       } satisfies HistogramPreparedContinuousPlan,
     ])),
   };
-}
-
-function createBinSizeLookup(
-  binSizes?: readonly HistogramBinSizeState[],
-): ReadonlyMap<string, number> {
-  return new Map(
-    (binSizes ?? []).map((state) => [
-      `${state.subplotId}\u0000${state.parameterKey}`,
-      state.binSize,
-    ]),
-  );
 }
 
 function setSelection(

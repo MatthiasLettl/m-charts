@@ -1,3 +1,4 @@
+import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { histogramAxisToPixel } from './transforms.js';
 import type {
   HistogramAggregationSet,
@@ -109,19 +110,6 @@ interface HistogramGlProgram {
   };
 }
 
-interface HistogramGpuTimer {
-  readonly supported: boolean;
-  begin(): void;
-  dispose(): void;
-  end(): void;
-  poll(): number | undefined;
-}
-
-interface WebglTimerExtension {
-  readonly GPU_DISJOINT_EXT: GLenum;
-  readonly TIME_ELAPSED_EXT: GLenum;
-}
-
 interface MutableBufferMetrics {
   backgroundInstanceCount: number;
   barInstanceCount: number;
@@ -193,7 +181,7 @@ export class HistogramWebglRenderer {
   private readonly canvas: HTMLCanvasElement;
   private readonly colorBuffer: WebGLBuffer;
   private readonly gl: WebGL2RenderingContext;
-  private readonly gpuTimer: HistogramGpuTimer;
+  private readonly gpuTimer: WebglGpuTimer;
   private readonly program: HistogramGlProgram;
   private readonly rectBuffer: WebGLBuffer;
   private readonly unitQuadBuffer: WebGLBuffer;
@@ -235,7 +223,7 @@ export class HistogramWebglRenderer {
     this.gl = gl;
     const setupStartedAt = now();
     this.program = createHistogramProgram(gl);
-    this.gpuTimer = createHistogramGpuTimer(gl);
+    this.gpuTimer = createWebglGpuTimer(gl);
     this.unitQuadBuffer = createRequiredBuffer(
       gl,
       'histogram unit quad buffer',
@@ -346,7 +334,8 @@ export class HistogramWebglRenderer {
     }
 
     this.syncCanvasSize();
-    const previousGpuDurationMs = this.gpuTimer.poll();
+    const previousTiming = this.gpuTimer.poll();
+    const previousGpuDurationMs = previousTiming?.disjoint ? undefined : previousTiming?.durationMs;
     const startedAt = now();
     const gl = this.gl;
     const buffers = this.uploadBuffersIfNeeded();
@@ -1461,78 +1450,6 @@ function createRequiredVertexArray(
   }
 
   return vao;
-}
-
-function createHistogramGpuTimer(gl: WebGL2RenderingContext): HistogramGpuTimer {
-  const extension = gl.getExtension(
-    'EXT_disjoint_timer_query_webgl2',
-  ) as WebglTimerExtension | null;
-  if (extension === null) {
-    return {
-      supported: false,
-      begin: () => undefined,
-      dispose: () => undefined,
-      end: () => undefined,
-      poll: () => undefined,
-    };
-  }
-
-  let activeQuery: WebGLQuery | null = null;
-  let pendingQuery: WebGLQuery | null = null;
-
-  return {
-    supported: true,
-    begin: () => {
-      if (activeQuery !== null || pendingQuery !== null) {
-        return;
-      }
-
-      activeQuery = gl.createQuery();
-      if (activeQuery !== null) {
-        gl.beginQuery(extension.TIME_ELAPSED_EXT, activeQuery);
-      }
-    },
-    dispose: () => {
-      if (activeQuery !== null) {
-        gl.deleteQuery(activeQuery);
-        activeQuery = null;
-      }
-      if (pendingQuery !== null) {
-        gl.deleteQuery(pendingQuery);
-        pendingQuery = null;
-      }
-    },
-    end: () => {
-      if (activeQuery === null) {
-        return;
-      }
-
-      gl.endQuery(extension.TIME_ELAPSED_EXT);
-      pendingQuery = activeQuery;
-      activeQuery = null;
-    },
-    poll: () => {
-      if (pendingQuery === null) {
-        return undefined;
-      }
-
-      const available = Boolean(
-        gl.getQueryParameter(pendingQuery, gl.QUERY_RESULT_AVAILABLE),
-      );
-      const disjoint = Boolean(gl.getParameter(extension.GPU_DISJOINT_EXT));
-      if (!available || disjoint) {
-        return undefined;
-      }
-
-      const elapsedNs = Number(
-        gl.getQueryParameter(pendingQuery, gl.QUERY_RESULT),
-      );
-      gl.deleteQuery(pendingQuery);
-      pendingQuery = null;
-
-      return Number.isFinite(elapsedNs) ? elapsedNs / 1_000_000 : undefined;
-    },
-  };
 }
 
 function normalizeDevicePixelRatio(value: number | undefined): number {

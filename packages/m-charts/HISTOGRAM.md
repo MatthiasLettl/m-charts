@@ -7,8 +7,13 @@ measurement, bin-size requests, and typed event handoff to the host.
 
 Both renderers support `clientView: { view }` on raw columns and
 `aggregationBackend: 'auto' | 'rust-wasm' | 'typescript'` at creation.
-The default prefers Rust/WASM on compatible data and falls back to TypeScript.
-Pre-aggregated bars bypass raw binning. See [Choosing a renderer](PLOTS.md)
+The neutral entry defaults to `auto` and prefers Rust/WASM with a TypeScript
+fallback. Both scope named bin sizes to their subplot. Omitting the option on
+the fixed WebGL2 entry keeps the original TypeScript helper, including its
+parameter-wide default for other subplots using the same parameter.
+The neutral entry also exports `normalizeHistogramBarSeries`. Pre-aggregated
+bars bypass raw binning and report `'external'` in
+`plot.getDiagnostics().aggregationBackend`. See [Choosing a renderer](PLOTS.md)
 for the streaming and automatic factories.
 
 This document is the human-facing API guide. Keep

@@ -1,6 +1,10 @@
 import { prepareHistogramBinding } from './clientBinding.js';
 import { createWebGlContextLifecycle } from '../../plot-engine/core/index.js';
-import { HistogramWebglRenderer } from '../core/index.js';
+import {
+  HistogramWebglRenderer,
+  buildHistogramAggregation,
+  prepareHistogramAggregationState,
+} from '../core/index.js';
 import { AutoHistogramAggregationProvider } from './aggregationProvider.js';
 import { createHistogramEngine } from './createHistogramEngine.js';
 import type { HistogramPlotInstance, HistogramPlotOptions } from './types.js';
@@ -13,9 +17,15 @@ export function createHistogramPlot(
   options: HistogramPlotOptions,
 ): HistogramPlotInstance {
   const binding = prepareHistogramBinding(options);
-  const aggregationProvider = new AutoHistogramAggregationProvider(options.aggregationBackend);
+  const aggregationProvider = options.aggregationBackend === undefined
+    ? undefined
+    : new AutoHistogramAggregationProvider(options.aggregationBackend);
   const plot = createHistogramEngine(hostElement, { ...options, ...binding?.initial }, {
-    aggregationProvider,
+    aggregationProvider: aggregationProvider ?? {
+      build: buildHistogramAggregation,
+      dispose: () => {},
+      prepare: prepareHistogramAggregationState,
+    },
     assertAvailable(currentOptions) {
       if (currentOptions.forceWebglUnavailable) {
         throw new Error(WEBGL_UNAVAILABLE_MESSAGE);
@@ -46,5 +56,6 @@ export function createHistogramPlot(
     setupErrorMessage: 'Unknown histogram WebGL2 renderer setup error.',
   });
   binding?.attach(plot);
+  if (!aggregationProvider) return plot;
   return Object.assign(plot, { getAggregationDiagnostics: () => aggregationProvider.getDiagnostics() });
 }

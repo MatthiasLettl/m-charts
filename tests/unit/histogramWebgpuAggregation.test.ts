@@ -261,6 +261,46 @@ assert.equal(
   1,
 );
 
+// A sparse selection switches to TypeScript. It must not move a decimal
+// boundary value or propagate a bin size to a different subplot.
+const decimalColumns = {
+  ids: ['external'], sourceIndex: Uint32Array.of(90),
+  valuesByParameter: { value: Float64Array.of(1.2) },
+};
+const decimalSpec: HistogramPlotSpec = {
+  ...spec,
+  parameters: [{ ...spec.parameters[0]!, domain: { min: 0, max: 2 } }],
+  subplots: [...spec.subplots, { id: 'full', label: 'Full range', parameterKey: 'value' }],
+};
+const decimalRequest: HistogramAggregationRequest = {
+  plotSpec: decimalSpec,
+  binSizes: [{ mode: 'continuous', parameterKey: 'value', subplotId: 'value', binSize: 0.2 }],
+  viewport: { subplotById: { value: { x: { min: 0.2, max: 1.6 }, y: { min: 0, max: 1 } } } },
+};
+assert.deepEqual(
+  buildHistogramAggregation(decimalColumns, decimalRequest).subplots.map((p) => p.binCount),
+  [7, 10],
+  'The fixed WebGL2 helper still inherits sizes across subplots of the same parameter',
+);
+const decimalProvider = new HistogramWebgpuAggregationProvider();
+const decimalState = decimalProvider.prepare(decimalColumns, decimalSpec);
+for (const selected of [false, true, false]) {
+  const result = decimalProvider.build(decimalColumns, {
+    ...decimalRequest,
+    preparedState: decimalState,
+    selectedSourceIndices: selected ? Uint32Array.of(90) : undefined,
+  });
+  assert.equal(decimalProvider.getDiagnostics().backend, selected ? 'typescript' : 'rust-wasm');
+  assert.deepEqual(result.subplots.map((p) => p.binCount), [7, 64]);
+  for (const subplot of result.subplots) {
+    const occupied = subplot.bins.find((bin) => bin.totalCount === 1)!;
+    assert.equal(occupied.descriptor.index, subplot.subplotId === 'value' ? 5 : 38);
+    assert.equal(occupied.selectedCount, Number(selected));
+    assert.deepEqual(subplot.sourceIndices, Uint32Array.of(90));
+  }
+}
+decimalProvider.dispose();
+
 const fractionalCategoryProvider = new HistogramWebgpuAggregationProvider('rust-wasm');
 const fractionalCategoryColumns: HistogramColumns = {
   ...categoryColumns,
