@@ -16,6 +16,8 @@ const SCATTER_ROUTE_SEARCH_KEYS = [
   'bMax',
   'cMin',
   'cMax',
+  // The renderer choice is a view setting like the mode and viewport.
+  'renderer',
 ] as const;
 
 interface CreateThemeAwareToOptions {

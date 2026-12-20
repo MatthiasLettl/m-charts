@@ -565,25 +565,27 @@ The demo routes are:
   links to the 1M WebGPU scatter and parallel routes add `?generate=auto`,
   which generates a missing 1M dataset right away (one-shot; removed from the
   URL once used) instead of showing the Generate step
-- `/m-scatter`, `/m-scatter?tables=multi`, `/m-scatter-fixture`
-- `/m-scatter-webgpu`, `/m-scatter-webgpu?tables=multi`,
-  `/m-scatter-webgpu-fixture`, `/m-scatter-webgpu-streaming`
+- `/m-scatter`, `/m-scatter?tables=multi`, `/m-scatter-fixture`. The
+  `?renderer=auto|webgpu|webgl2` parameter (Auto by default) and the top-bar
+  switch pick the renderer; switching recreates the plot with the same data
+  without a reload. Axes come from the package's `createDefaultScatterAxes`.
+  Old `/m-scatter-webgpu`, `/m-scatter-webgpu-fixture` and
+  `/m-scatter-webgpu-streaming` URLs redirect with `renderer=webgpu`
   (`?points=1000000|10000000|25000000` selects
-  the primary-table size; WebGPU dataset size, table mode, and X-axis/mode
-  switches use a full page refresh to release the previous large CPU/GPU
+  the generated primary-table size on either renderer; dataset size and table
+  mode switches use a full page refresh to release the previous large CPU/GPU
   resources; `?webgpuData=stream-local` pages the selected IndexedDB dataset,
   preserves `tables=multi` when selected,
   while `?webgpuData=stream-http` fetches a small paged binary sample and
   exercises unknown-count geometric buffer growth;
   `?webgpuData=stream-function` consumes the capped Vercel Function response.
-  Both scatter routes also demonstrate multiple draggable X
+  Both renderers also demonstrate multiple draggable X
   reference lines: `Alt`/`Option` + double-click creates one through a
   host-owned naming flow, `Escape` cancels naming or renaming, `Shift` + hover
   inspects it, and the sidebar supports rename, individual deletion, and
   clear-all. Canonical timestamp references
   survive compatible time-axis changes and remain stored but hidden on
-  incompatible X axes. The standalone streaming URL
-  is retained as a compatibility redirect.)
+  incompatible X axes.)
 - `/m-parallel`, `/m-parallel?tables=multi`, `/m-parallel-fixture`
   (`?renderer=auto|webgpu|webgl2` picks the renderer, Auto by default, and the
   switch in the top bar changes it without reloading the data; the axes come

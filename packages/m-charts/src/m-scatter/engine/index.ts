@@ -3,6 +3,8 @@ export {
   createFastScatterPlot as createScatterPlot,
 } from './createScatterPlot.js';
 export { createDefaultScatterBindings } from './defaultScatterBindings.js';
+export { createDefaultScatterAxes } from './defaultScatterAxes.js';
+export type { DefaultScatterAxesOptions, DefaultScatterAxesTickContext } from './defaultScatterAxes.js';
 export type {
   DefaultScatterBindingsOptions,
   ScatterEasterEggBindingOptions,
@@ -27,6 +29,10 @@ export type {
   FastScatterEngineEventName as ScatterEngineEventName,
   FastScatterEngineEvents,
   FastScatterEngineEvents as ScatterEngineEvents,
+  FastScatterLayoutChangeEvent,
+  FastScatterLayoutChangeEvent as ScatterLayoutChangeEvent,
+  FastScatterLayoutSnapshot,
+  FastScatterLayoutSnapshot as ScatterLayoutSnapshot,
   FastScatterHeatmapBinSizeAdjustRequestEvent,
   FastScatterHeatmapBinSizeAdjustRequestEvent as ScatterHeatmapBinSizeAdjustRequestEvent,
   FastScatterOverlayChangeEvent,

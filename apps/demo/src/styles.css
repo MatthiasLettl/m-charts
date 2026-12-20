@@ -1422,6 +1422,7 @@ kbd {
   text-shadow: none;
 }
 
+.scatter-fast-plot-host,
 .scatter-fast-webgl-host,
 .scatter-fast-webgpu-host {
   position: relative;
@@ -1433,11 +1434,13 @@ kbd {
   cursor: default;
 }
 
+.scatter-fast-plot-host[data-cursor="crosshair"],
 .scatter-fast-webgl-host[data-cursor="crosshair"],
 .scatter-fast-webgpu-host[data-cursor="crosshair"] {
   cursor: crosshair;
 }
 
+.scatter-fast-plot-host[data-cursor="col-resize"],
 .scatter-fast-webgl-host[data-cursor="col-resize"],
 .scatter-fast-webgpu-host[data-cursor="col-resize"] {
   cursor: col-resize;

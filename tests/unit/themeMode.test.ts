@@ -26,6 +26,10 @@ assert.equal(
   '/m-scatter?mode=hover&axis=x&theme=dark',
 );
 assert.equal(
+  createThemeAwareTo('/m-scatter', 'renderer=webgl2&mode=hover&points=1000', 'dark'),
+  '/m-scatter?mode=hover&renderer=webgl2&theme=dark',
+);
+assert.equal(
   createThemeAwareTo(
     '/m-parallel',
     'mode=hover&axis=x&tables=multi',

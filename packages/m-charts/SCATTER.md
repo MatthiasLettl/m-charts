@@ -219,6 +219,8 @@ Most used commands:
 
 - Lifecycle: `render`, `resize`, `getCanvas`, `getHostElement`,
   `getOverlayElement`, `getRenderSnapshot`, `getStateSnapshot`.
+- Layout: `getLayout` returns the plot, chart and navigator rects plus the
+  spec, focused plot, viewport, `xKey` and `axisByColumn` that axes draw from.
 - Viewport: `setViewport`, `zoomAtPointer`, `zoomToRectangle`, `panFromDrag`,
   `dragNavigator`, `requestViewportUndo`.
 - Selection: `selectRectangle`, `selectLasso`, `clearSelection`.
@@ -236,6 +238,9 @@ Most used commands:
 Important events:
 
 - `viewportchange`: `{ viewport, reason, phase }`.
+- `layoutchange`: `{ layout, reason }`. `reason` is `resize` when the host
+  size changes and `update` when `update()` changes the spec, columns,
+  focused plot, navigator height or viewport.
 - `selectionchange`: source indices, selected count, selected ID samples,
   selection kind/tool, viewport, and query-ready filters.
 - `hoverchange`: active point or aggregate, source index, labels, canvas point,
@@ -269,6 +274,57 @@ Scatter overlay kinds include `rectangle-zoom`, `rectangle-selection`, `lasso`,
 `committed-selection`, `color-rule-brush`, `hover-guide`, `measurement-guide`,
 `cursor-tooltip`, `navigator`, `out-of-range-markers`, `point-marker`, and
 `reference-line`.
+
+## Default Axes
+
+`createDefaultScatterAxes(options?)` draws framework-free SVG axes on either
+renderer. Pass it to `plot.use()`; the returned disposable removes the SVG.
+Use either these axes or your own, not both.
+
+```ts
+import { createDefaultScatterAxes, createScatterPlot } from '@matthiaslettl/m-charts';
+
+const plot = await createScatterPlot(host, { columns, spec, viewport });
+const axes = plot.use(createDefaultScatterAxes({ yTickCount: 4 }));
+// Later: axes.dispose();
+```
+
+The axes follow resize, `focusedPlotId`, spec and column changes, and every
+`viewportchange`, including drag and wheel previews. They draw a frame, grid,
+ticks, tick labels, a shared X title under the last subplot and one rotated
+Y title per subplot. Datetime X axes append the shared UTC date to the title.
+
+Options, all optional:
+
+| Option | Default | Effect |
+| --- | --- | --- |
+| `xTickCount` | 5, or 3 below 360 CSS px | X ticks per subplot |
+| `yTickCount` | 3 | Y ticks per subplot, at most 3 below 96 CSS px |
+| `formatTick` | built-in | `({ axis, value, label, plotId, columnKey, encodedAxis }) => string` |
+| `xTitle` | `spec.xLabel` | Title string, or `false` to hide |
+| `yTitle` | each plot's `label` | One title for every subplot, or `false` to hide |
+| `hitRegions` | `true` | Transparent per-plot rects with viewport data attributes |
+| `className` | none | Extra class names on the root `<svg>` |
+
+To change options, dispose the axes and call `plot.use()` again.
+
+The SVG is the first child of `plot.overlayElement`, with
+`pointer-events: none`. Elements use `currentColor` presentation attributes,
+so they read on light and dark hosts without CSS. Any CSS rule on these
+classes overrides them:
+
+| Class | Element |
+| --- | --- |
+| `scatter-fast-overlay` | Root `<svg>` (`data-testid="scatter-fast-overlay"`) |
+| `scatter-fast-hit-region` | Plot rect with `data-plot-id`, `data-plot-index`, `data-y-key`, `data-x-min/max`, `data-y-min/max` |
+| `scatter-fast-overlay-plot-frame` | Plot frame |
+| `scatter-fast-overlay-grid-line` | Grid lines |
+| `scatter-fast-overlay-axis-line`, `scatter-fast-overlay-axis-tick` | Axis lines and tick marks |
+| `scatter-fast-overlay-x-label`, `scatter-fast-overlay-y-label` | Tick labels |
+| `scatter-fast-overlay-axis-title` with `scatter-fast-overlay-x-title` or `scatter-fast-overlay-y-title` | Titles |
+
+Each subplot is a `<g data-testid="scatter-fast-overlay-plot-<id>">`. Hit
+regions ignore pointer events unless your CSS sets `pointer-events`.
 
 ## X Reference Lines
 

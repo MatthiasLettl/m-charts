@@ -34,7 +34,8 @@ should remain unchanged.
   redirect with `renderer=webgpu` and keep their default 1M dataset. Bare
   routes open the sample dataset on either renderer; `points` or `webgpuData`
   select the large dataset. All demo
-  charts use the default axes and import only from the root entry.
+  charts use the default axes and import only from the root entry. Switching
+  the renderer, the scatter X axis or X mode no longer reloads the page.
 
 ## npm package preparation
 
