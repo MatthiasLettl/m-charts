@@ -149,6 +149,42 @@ async function settleWebgpuCheck(page: Page) {
   );
 }
 
+test('pages set their title, canonical link and share preview tags', async ({ page, request }) => {
+  const site = 'https://m-charts.matthiaslettl.com';
+  const canonical = page.locator('link[rel="canonical"]');
+  const meta = (selector: string) => page.locator(`meta[${selector}]`);
+
+  await page.goto('/');
+  await expect(page).toHaveTitle('m-charts — WebGL2 & WebGPU charts');
+  await expect(canonical).toHaveAttribute('href', `${site}/`);
+  await expect(meta('name="theme-color"')).toHaveAttribute('content', '#fafafa');
+  await expect(meta('property="og:image"')).toHaveAttribute('content', `${site}/og.png`);
+  await expect(meta('property="og:url"')).toHaveAttribute('content', `${site}/`);
+  await expect(meta('name="twitter:card"')).toHaveAttribute('content', 'summary_large_image');
+  for (const asset of ['/og.png', '/apple-touch-icon.png']) {
+    const response = await request.get(asset);
+    expect(response.ok(), asset).toBe(true);
+    expect(response.headers()['content-type'], asset).toContain('image/png');
+  }
+
+  for (const [path, title] of [
+    ['/m-scatter', 'Scatter plot'],
+    ['/m-histogram', 'Histogram'],
+    ['/m-parallel', 'Parallel coordinates'],
+  ]) {
+    await page.goto(`${path}?renderer=webgl2&theme=dark`);
+    await expect(page).toHaveTitle(`${title} — m-charts`);
+    await expect(canonical).toHaveAttribute('href', `${site}${path}`);
+    await expect(meta('name="theme-color"')).toHaveAttribute('content', '#09090b');
+  }
+
+  // Client-side navigation updates the title and canonical link too.
+  await page.getByRole('link', { name: 'Overview' }).click();
+  await expect(page).toHaveURL(/\/\?/);
+  await expect(page).toHaveTitle('m-charts — WebGL2 & WebGPU charts');
+  await expect(canonical).toHaveAttribute('href', `${site}/`);
+});
+
 test('overview links only custom plot routes and preserves theme', async ({ page }) => {
   await stubWebgpuSupport(page, 'adapter');
   await page.goto('/?theme=dark&mode=hover&axis=x');

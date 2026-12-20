@@ -6,6 +6,23 @@
     <title>m-charts — WebGL2 &amp; WebGPU charts</title>
     <meta name="description" content="Interactive demo of m-charts: WebGL2 and WebGPU scatter plots, histograms, and parallel coordinates for millions of records." />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="canonical" href="https://m-charts.matthiaslettl.com/" />
+    <meta name="theme-color" content="#fafafa" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="m-charts" />
+    <meta property="og:title" content="m-charts — WebGL2 &amp; WebGPU charts" />
+    <meta property="og:description" content="Interactive demo of m-charts: WebGL2 and WebGPU scatter plots, histograms, and parallel coordinates for millions of records." />
+    <meta property="og:url" content="https://m-charts.matthiaslettl.com/" />
+    <meta property="og:image" content="https://m-charts.matthiaslettl.com/og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="m-charts: scatter plot, histogram and parallel coordinates rendered with one million records in dark mode." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="m-charts — WebGL2 &amp; WebGPU charts" />
+    <meta name="twitter:description" content="Interactive demo of m-charts: WebGL2 and WebGPU scatter plots, histograms, and parallel coordinates for millions of records." />
+    <meta name="twitter:image" content="https://m-charts.matthiaslettl.com/og.png" />
     <script>
       // Apply ?theme= before first paint; ThemeModeProvider keeps it in sync.
       (function () {
@@ -13,6 +30,7 @@
         if (mode !== 'dark') mode = 'light';
         document.documentElement.dataset.theme = mode;
         document.documentElement.style.colorScheme = mode;
+        document.querySelector('meta[name="theme-color"]').content = mode === 'dark' ? '#09090b' : '#fafafa';
       })();
     </script>
   </head>
