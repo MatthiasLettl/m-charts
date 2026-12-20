@@ -1,6 +1,6 @@
 {
   "name": "@matthiaslettl/m-charts",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "WebGL2 and WebGPU charting library for large datasets, with high-performance scatter, histogram, and parallel-coordinate interactions.",
   "type": "module",
   "license": "MIT",
@@ -12,7 +12,7 @@
   "bugs": {
     "url": "https://github.com/MatthiasLettl/m-charts/issues"
   },
-  "homepage": "https://github.com/MatthiasLettl/m-charts/tree/main/packages/m-charts#readme",
+  "homepage": "https://m-charts.matthiaslettl.com",
   "files": [
     "dist",
     "!dist/**/testing",

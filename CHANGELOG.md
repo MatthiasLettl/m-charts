@@ -4,8 +4,11 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 0.1.2
 
+- Point the package `homepage` at the live demo,
+  https://m-charts.matthiaslettl.com. The npm page keeps linking the GitHub
+  repository separately.
 - Demo: add link previews (Open Graph and Twitter tags with a 1200×630
   image of the three charts in dark mode), an Apple touch icon, a
   `theme-color` that follows the light/dark switch, and a title and canonical
