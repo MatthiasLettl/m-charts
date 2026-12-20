@@ -119,19 +119,19 @@ export function createScatterAxesModel(
       rect,
       showXLabels,
       xRange: viewport.x,
-      xTicks: xTicks.map((tick, index) => ({
+      xTicks: dropRepeatedInteriorTicks(xTicks.map((tick, index) => ({
         anchor: index === 0 ? 'start' : index === xTicks.length - 1 ? 'end' : 'middle',
         label: format('x', tick.value, tick.label),
         pixel: axisToPixel(tick.value, viewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx),
-      })),
+      }))),
       xTitle,
       yKey: plot.yKey,
       yRange,
-      yTicks: yTicks.map((tick) => ({
-        anchor: 'end',
+      yTicks: dropRepeatedInteriorTicks(yTicks.map((tick) => ({
+        anchor: 'end' as const,
         label: format('y', tick.value, tick.label),
         pixel: axisToPixel(tick.value, yRange, rect.yCssPx + rect.heightCssPx, rect.yCssPx),
-      })),
+      }))),
       yTitle,
       yTitleLength: yTitle === null ? undefined : getYTitleLength(yTitle, rect),
     });
@@ -378,6 +378,21 @@ function updatePlotNodes(document: Document, nodes: PlotNodes, model: ScatterAxe
   if (children.length !== nodes.group.children.length || children.some((child, index) => nodes.group.children[index] !== child)) {
     nodes.group.replaceChildren(...children);
   }
+}
+
+// Boundary ticks are always shown. Drop interior ticks whose label is already
+// on the axis, for example when a custom formatTick rounds.
+function dropRepeatedInteriorTicks(ticks: TickModel[]): TickModel[] {
+  if (ticks.length <= 2) return ticks;
+  const first = ticks[0]!;
+  const last = ticks[ticks.length - 1]!;
+  const shown = new Set([first.label, last.label]);
+  const interior = ticks.slice(1, -1).filter((tick) => {
+    if (shown.has(tick.label)) return false;
+    shown.add(tick.label);
+    return true;
+  });
+  return [first, ...interior, last];
 }
 
 function setText(element: Element, content: string): void {

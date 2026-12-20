@@ -166,6 +166,12 @@ assert.equal(custom[1]!.xTitle, 'Seconds');
 assert.equal(custom[0]!.yTicks.length, 4);
 assert.deepEqual(custom.map((plotModel) => plotModel.yTitle), [null, null]);
 assert.equal(createScatterAxesModel(layout, viewport, { xTitle: false })[1]!.xTitle, null);
+// Interior ticks that repeat a shown label are dropped; boundaries stay.
+const rounded = createScatterAxesModel(layout, viewport, {
+  formatTick: ({ axis, label, value }) => axis === 'x' ? String(Math.round(value / 50) * 50) : label,
+});
+assert.deepEqual(rounded[1]!.xTicks.map((tick) => tick.label), ['0', '50', '100']);
+assert.deepEqual(rounded[1]!.xTicks.map((tick) => tick.anchor), ['start', 'middle', 'end']);
 
 // DOM, live updates and cleanup.
 const layoutEvents: FastScatterLayoutChangeEvent['reason'][] = [];

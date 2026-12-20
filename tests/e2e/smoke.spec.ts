@@ -977,6 +977,45 @@ test('m-scatter renderer switch restarts a local stream from the first batch', a
   expect(errors).toEqual([]);
 });
 
+test('m-scatter axes never show the same label twice', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto(
+    '/m-scatter?renderer=webgl2&__e2eScatterFastRouteStateHook=1&__e2eScatterFastSchemaDataset=1&__e2eScatterFastSchemaDataUrl=/data/scatter-fast-e2e.json&__e2eScatterFastSchemaUrl=/data/scatter-fast-e2e-schema.json',
+  );
+  const surface = page.getByTestId('scatter-fast-interaction-surface');
+  await expect(surface).toHaveAttribute('data-plot-ready', 'true', { timeout: 60_000 });
+  const full = await page.evaluate(() => window.__scatterFastRouteStateTestHook?.getFastViewport() ?? null);
+  expect(full).not.toBeNull();
+  const hour = 3_600_000;
+  // Datetime x spans in ms, including the 1.5-3 day spans that used to repeat dates.
+  for (const span of [36 * hour, 54 * hour, 72 * hour, 30 * hour, 2 * hour, null]) {
+    const url = new URL(page.url());
+    if (span === null) {
+      url.searchParams.delete('xMin');
+      url.searchParams.delete('xMax');
+    } else {
+      url.searchParams.set('xMin', String(full!.x.min));
+      url.searchParams.set('xMax', String(full!.x.min + span));
+    }
+    await page.goto(url.href);
+    await expect(surface).toHaveAttribute('data-plot-ready', 'true', { timeout: 30_000 });
+    const axes = await page.getByTestId('scatter-fast-overlay').evaluate((svg) =>
+      [...svg.querySelectorAll('g[data-plot-id]')].map((group) => ({
+        plot: group.getAttribute('data-plot-id'),
+        x: [...group.querySelectorAll('.scatter-fast-overlay-x-label')].map((label) => label.textContent ?? ''),
+        y: [...group.querySelectorAll('.scatter-fast-overlay-y-label')].map((label) => label.textContent ?? ''),
+      })));
+    expect(axes.some(({ x }) => x.length > 1)).toBe(true);
+    for (const { plot, x, y } of axes) {
+      expect(new Set(x).size, `${span} ms, ${plot} x: ${x.join(' | ')}`).toBe(x.length);
+      expect(new Set(y).size, `${span} ms, ${plot} y: ${y.join(' | ')}`).toBe(y.length);
+    }
+    if (span === 36 * hour) {
+      expect(axes.flatMap(({ x }) => x).every((label) => /^\d{2}-\d{2} \d{2}:\d{2}$/u.test(label))).toBe(true);
+    }
+  }
+});
+
 test('old m-scatter WebGPU URLs redirect to the single route', async ({ page }) => {
   await page.goto('/m-scatter-webgpu?mode=pan&theme=dark#chart');
   await expect(page).toHaveURL(/\/m-scatter\?/u);
