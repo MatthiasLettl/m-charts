@@ -19,6 +19,7 @@ import {
   formatFastScatterColumnValueForDisplay,
   type FastScatterControllerOptions,
   type FastScatterDataDomain,
+  type FastScatterDisplayColumns,
   type FastScatterAggregationSet,
   type FastScatterBubbleAggregationSet,
   type FastScatterHoverEvent,
@@ -70,6 +71,8 @@ import type { FastScatterPlotCommands } from './scatterCommands.js';
 import type {
   FastScatterBrushEvent,
   FastScatterEngineEvents,
+  FastScatterLayoutChangeEvent,
+  FastScatterLayoutSnapshot,
 } from './scatterEvents.js';
 import type { FastScatterOverlayDescriptor, FastScatterOverlayKind } from './scatterOverlays.js';
 import type { FastScatterCursorState, FastScatterRenderState } from './scatterState.js';
@@ -255,6 +258,7 @@ export function createFastScatterEngine(
     refreshNavigatorOverlay();
     refreshPointMarkerOverlays();
     refreshReferenceLineOverlays();
+    emitLayoutChange('resize');
   }
 
   function createRenderer(): void {
@@ -313,6 +317,22 @@ export function createFastScatterEngine(
 
   function getCurrentPlotRects() {
     return getCurrentLayout().plotRects;
+  }
+
+  function getLayoutSnapshot(): FastScatterLayoutSnapshot {
+    const { axisByColumn, xKey } = optionsState.columns as FastScatterDisplayColumns;
+    return {
+      ...getCurrentLayout(),
+      axisByColumn,
+      focusedPlotId: optionsState.focusedPlotId ?? null,
+      spec: optionsState.spec,
+      viewport: optionsState.viewport,
+      xKey,
+    };
+  }
+
+  function emitLayoutChange(reason: FastScatterLayoutChangeEvent['reason']): void {
+    if (!disposed) emitter.emit('layoutchange', { layout: getLayoutSnapshot(), reason });
   }
 
   function getHostLayoutRect(): DOMRect {
@@ -389,6 +409,7 @@ export function createFastScatterEngine(
       refreshNavigatorOverlay();
       refreshPointMarkerOverlays();
       refreshReferenceLineOverlays();
+      emitLayoutChange('resize');
     }),
   );
 
@@ -497,6 +518,9 @@ export function createFastScatterEngine(
     },
     getReferenceLines() {
       return referenceLines;
+    },
+    getLayout() {
+      return getLayoutSnapshot();
     },
     getPlotRectAtPoint(pointerCssX, pointerCssY) {
       return findFastScatterPlotRectAtPoint(
@@ -1734,6 +1758,13 @@ export function createFastScatterEngine(
       }
       if (nextReferenceLines !== undefined) {
         replaceReferenceLines(nextReferenceLines);
+      }
+      if (
+        partialOptions.viewport !== undefined || partialOptions.columns !== undefined ||
+        partialOptions.focusedPlotId !== undefined || partialOptions.spec !== undefined ||
+        partialOptions.navigatorCssPx !== undefined
+      ) {
+        emitLayoutChange('update');
       }
     },
     use(binding: FastScatterBinding) {

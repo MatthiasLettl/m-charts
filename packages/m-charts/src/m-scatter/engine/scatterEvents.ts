@@ -4,10 +4,13 @@ import type {
   BrushNumericRange,
 } from '../../plot-engine/core/index.js';
 import type {
+  FastScatterEncodedAxis,
   FastScatterHeatmapPalette,
   FastScatterHoverEvent,
+  FastScatterLayout,
   FastScatterMeasurementEvent,
   FastScatterMetricsEvent,
+  FastScatterPlotSpec,
   FastScatterSelectionEvent,
   FastScatterViewport,
   FastScatterViewportChangeReason,
@@ -32,6 +35,23 @@ export interface FastScatterViewportChangeEvent {
   phase: FastScatterViewportChangePhase;
   reason: FastScatterViewportChangeReason;
   viewport: FastScatterViewport;
+}
+
+/** Current geometry plus the inputs that axes and other overlays draw from. */
+export interface FastScatterLayoutSnapshot extends FastScatterLayout {
+  /** Encoded axis metadata from the plotted columns, keyed by column. */
+  readonly axisByColumn?: Readonly<Record<string, FastScatterEncodedAxis>>;
+  readonly focusedPlotId: string | null;
+  readonly spec: FastScatterPlotSpec;
+  /** Last committed or previewed viewport. */
+  readonly viewport: FastScatterViewport;
+  readonly xKey?: string;
+}
+
+export interface FastScatterLayoutChangeEvent {
+  layout: FastScatterLayoutSnapshot;
+  /** `resize` for host size changes, `update` for `update()` options that move axes. */
+  reason: 'resize' | 'update';
 }
 
 export interface FastScatterActivePlotChangeEvent {
@@ -109,6 +129,7 @@ export interface FastScatterEngineEvents {
   cursorchange: FastScatterCursorChangeEvent;
   heatmapbinsizeadjustrequest: FastScatterHeatmapBinSizeAdjustRequestEvent;
   hoverchange: FastScatterHoverEvent | null;
+  layoutchange: FastScatterLayoutChangeEvent;
   measurementchange: FastScatterMeasurementEvent | null;
   metrics: FastScatterMetricsEvent;
   overlaychange: FastScatterOverlayChangeEvent;

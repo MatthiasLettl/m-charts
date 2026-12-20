@@ -7,8 +7,11 @@ export type {
 export type { PlotRenderer, RendererInfo, RendererOptions, ResolvedPlotRenderer } from './renderer.js';
 export type { AggregationBackend, ResolvedAggregationBackend } from '../plot-engine/core/aggregationWasm.js';
 
-export { createDefaultScatterBindings } from '../m-scatter/engine/index.js';
-export type { DefaultScatterBindingsOptions, ScatterPlotCommands, ScatterReferenceLine } from '../m-scatter/engine/index.js';
+export { createDefaultScatterAxes, createDefaultScatterBindings } from '../m-scatter/engine/index.js';
+export type {
+  DefaultScatterAxesOptions, DefaultScatterAxesTickContext, DefaultScatterBindingsOptions,
+  ScatterLayoutChangeEvent, ScatterLayoutSnapshot, ScatterPlotCommands, ScatterReferenceLine,
+} from '../m-scatter/engine/index.js';
 export {
   calculateScatterDomain, createDefaultScatterViewport, createScatterBuffers, encodeScatterSchemaRows,
   createFastScatterClientDataView as createScatterClientDataView,

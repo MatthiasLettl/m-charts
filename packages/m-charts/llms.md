@@ -69,6 +69,18 @@ empty `epochNsValues` entries.
 Parallel inspection accepts an optional
 `query.isCurrent()` predicate to discard cancelled lookups.
 
+### Default scatter axes
+
+`plot.use(createDefaultScatterAxes(options?))` adds framework-free SVG axes to
+a scatter plot on either renderer and returns a disposable that removes them.
+They follow resize, focus, spec, columns and live viewport previews through
+the `layoutchange` and `viewportchange` events. `plot.commands.getLayout()`
+returns the same geometry for custom axes. Options: `xTickCount`,
+`yTickCount`, `formatTick`, `xTitle` / `yTitle` (string or `false`),
+`hitRegions` and `className`. Restyle the `scatter-fast-overlay-*` classes
+with CSS. See [Default Axes](SCATTER.md#default-axes). Use either these axes
+or your own, never both.
+
 ## Client Data View Integration Checklist
 
 Use the optional client API for repeated filtering, transformations, and styling
