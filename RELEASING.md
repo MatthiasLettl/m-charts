@@ -93,7 +93,17 @@ npm, so the first version is published by hand.
    npm stage approve <stage-id> --auth-type=web
    ```
 
-   Nothing is installable before the approval.
+   Nothing is installable before the approval. The stage ID is also in the
+   workflow log ("staged with id …").
+
+   - Right after staging, npm runs an automated review and `npm stage list`
+     shows `status: validating`. This takes a few minutes; approving earlier
+     fails with `409 … automated review hasn't finished`. Wait for
+     `status: staged`.
+   - `--auth-type=web` prints a link for the passkey confirmation. It expires
+     after about five minutes, and the command then fails with
+     `404 … /-/v1/done`. Run the command again for a fresh link.
+   - Run `npm logout` afterwards.
 6. Check the result on npmjs.com (provenance badge) or with
    `npm view @matthiaslettl/m-charts dist-tags`.
 
