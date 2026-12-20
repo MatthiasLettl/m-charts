@@ -41,6 +41,11 @@ should remain unchanged.
   leaves unstyled. WebGL2 histograms draw their first frame
   and redraw after a resize without a host `commands.render()` call; before,
   the canvas stayed black until the host rendered.
+- WebGPU parallel coordinates draw selected lines above unselected ones, as
+  WebGL2 does. Brushed bundles no longer show dark gray streaks: the dark
+  outline drawn around "sparse" selected bins stacked into hatching wherever
+  many selected lines ran close together, so WebGPU now draws selected and
+  preselected paths without that outline, like WebGL2.
 - Breaking: remove the React `FastScatterOverlay` component and the
   `@matthiaslettl/m-charts/m-scatter/react` entry before the first npm release.
   Use `createDefaultScatterAxes()` instead. The package no longer declares a

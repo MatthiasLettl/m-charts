@@ -154,11 +154,10 @@ Committed selected density is rendered last with stronger opacity. Background
 counts exclude selected records while a selection is active, so bins consisting
 only of selected paths show the selection color without the original series
 color underneath. Remaining density keeps 62% opacity with mild desaturation,
-while exact-color representatives retain 42%. Dense selected bundles render as
-clean bright-yellow paths; only sparse selected bins receive a subtle,
-viewport-aware contrasting halo. This keeps the full population readable,
-avoids dark hatching in dense selections, and makes sparse selected paths
-independent of the underlying series palette.
+while exact-color representatives retain 42%. Selected paths render as clean
+bright-yellow lines above every unselected line, without an outline, as in
+WebGL2. This keeps the full population readable and avoids dark hatching in
+dense selections.
 
 Shift-hover collects every record within 3 CSS pixels of the pointer, or the
 caller's `maxDistancePx` if smaller. Full paths are highlighted with a translucent

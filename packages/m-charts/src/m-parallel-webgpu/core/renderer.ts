@@ -49,7 +49,7 @@ const BIN_WORDS = 8;
 const BIN_BYTES = BIN_WORDS * Uint32Array.BYTES_PER_ELEMENT;
 const AXIS_CONFIG_BYTES = 64;
 const COMPUTE_UNIFORM_BYTES = 64;
-const RENDER_UNIFORM_BYTES = 96;
+const RENDER_UNIFORM_BYTES = 80;
 const DIRECT_UNIFORM_BYTES = 48;
 const HOVER_UNIFORM_BYTES = 64;
 const EMPTY_BUFFER_BYTES = 16;
@@ -549,7 +549,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     if (this.densityVisible && this.diagnostics.binCount > 0) {
       pass.setPipeline(this.gpu.renderPipeline);
       pass.setBindGroup(0, this.gpu.renderBindGroup);
-      drawCallCount += this.drawDensity(pass, 1, 5);
+      // Preselected, then selected paths: both above every unselected line.
+      drawCallCount += this.drawDensity(pass, 1, 2);
     }
     pass.end();
     device.queue.submit([encoder.finish()]);
@@ -1918,11 +1919,6 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     );
     writeColor(floats, 12, this.theme.preselectedColor);
     writeColor(floats, 16, this.theme.selectedColor);
-    writeColor(
-      floats,
-      20,
-      selectionHaloColorForBackground(this.theme.backgroundColor),
-    );
     this.context.device.queue.writeBuffer(this.gpu.renderUniformBuffer, 0, data);
   }
 
@@ -2652,16 +2648,6 @@ function packRgba8(
     (byte(color[2]) << 16) |
     (byte(color[3]) << 24)
   ) >>> 0;
-}
-
-function selectionHaloColorForBackground(
-  background: readonly [number, number, number, number],
-): readonly [number, number, number, number] {
-  const luminance =
-    background[0] * 0.2126 + background[1] * 0.7152 + background[2] * 0.0722;
-  return luminance > 0.5
-    ? [0.07, 0.09, 0.13, 0.86]
-    : [0.98, 0.98, 0.94, 0.8];
 }
 
 function normalizeRaw(

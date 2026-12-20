@@ -919,8 +919,8 @@ Parallel coordinates:
   record. Selected-only bins render without the original series color beneath
   the stronger committed-selection overlay. While selection is active,
   remaining density retains 62% opacity with mild desaturation, exact-color
-  representatives retain 42%, dense selected bundles use a clean bright-yellow
-  line, and only sparse selected bins receive a subtle contrasting halo.
+  representatives retain 42%, and selected paths draw as clean bright-yellow
+  lines above every unselected line, without an outline, as in WebGL2.
 - Holding `Shift` while moving the pointer inspects the nearest source line
   in WebGL2. WebGPU highlights all records within 3 CSS pixels and dims the
   background without redrawing it. Use `inspection.sourceIndices` for the group;

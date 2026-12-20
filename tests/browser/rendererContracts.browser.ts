@@ -1290,3 +1290,56 @@ export async function countDefaultBarPixels(pngBase64: string) {
   }
   return count;
 }
+
+/** Mounts 2000 crossing parallel rows and brushes axis `c` to [20, 60]. */
+export async function mountBrushedParallel(renderer: ResolvedPlotRenderer, renderMode?: 'density' | 'direct' | 'hybrid') {
+  const count = 2000;
+  let seed = 7;
+  const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  const valuesByAxis = { a: new Float32Array(count), b: new Float32Array(count), c: new Float32Array(count) };
+  for (let row = 0; row < count; row++) {
+    valuesByAxis.a[row] = random() * 100;
+    valuesByAxis.b[row] = random() * 100;
+    valuesByAxis.c[row] = random() * 100;
+  }
+  for (const values of Object.values(valuesByAxis)) {
+    values[0] = 0;
+    values[1] = 100;
+  }
+  const buffers = createParallelPlotBuffers({
+    axisOrder: ['a', 'b', 'c'], valuesByAxis, ids: Array.from({ length: count }, (_, row) => String(row)),
+  });
+  // Hybrid is automatic: it starts once rows exceed the direct segment limit.
+  const modeOptions = renderMode === 'hybrid' ? { directSegmentLimit: 1000 } : { renderMode };
+  const plot = await createParallelPlot(host, { renderer, buffers, ...modeOptions });
+  plot.commands.commitBrushIntervals({ c: { min: 20, max: 60 } });
+  for (let i = 0; i < 20; i++) await frame();
+  const box = host.querySelector('canvas')!.getBoundingClientRect();
+  return {
+    box: { x: box.left, y: box.top, width: box.width, height: box.height },
+    // The middle of the a-to-b segments, where selected and unselected rows cross densely.
+    band: { x: box.left + box.width * 0.15, y: box.top + box.height * 0.25, width: box.width * 0.2, height: box.height * 0.5 },
+    renderMode: (plot as { getWebgpuDiagnostics?(): { renderMode: string } }).getWebgpuDiagnostics?.().renderMode,
+    dispose: () => plot.dispose(),
+  };
+}
+
+/** Counts dark pixels, such as stacked selection outlines, and selected-orange pixels. */
+export async function countDarkBlendPixels(pngBase64: string) {
+  const blob = await (await fetch(`data:image/png;base64,${pngBase64}`)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  let dark = 0;
+  let orange = 0;
+  for (let offset = 0; offset < data.length; offset += 4) {
+    const red = data[offset]!;
+    const green = data[offset + 1]!;
+    const blue = data[offset + 2]!;
+    if (red < 140 && green < 140 && blue < 170) dark++;
+    if (red > 200 && green > 120 && blue < 110) orange++;
+  }
+  return { dark, orange, total: data.length / 4 };
+}
