@@ -33,7 +33,8 @@ should remain unchanged.
   when the host updates other plot options. Refit count axes for inherited
   widths, preserve named overrides, and report the current request even
   when WASM reuses the same bins. Resolve sparse sample IDs for histogram
-  selection and hover.
+  selection and hover. Preserve deferred rows with custom aggregation
+  providers and support an optional `binSizeScope` hint on those providers.
 - Append streamed WebGL2 scatter rows into reusable buffers and refresh
   previews during steady input, even when initial coordinates are missing.
   Derive stream bounds from unpadded extrema, including single timestamps.

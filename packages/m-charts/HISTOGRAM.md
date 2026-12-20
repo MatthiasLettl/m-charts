@@ -160,6 +160,12 @@ in the same update. A wheel request for a shared width identifies the
 specific subplot under the pointer. The host can adjust just that subplot
 or update the shared default.
 
+Custom `HistogramAggregationProvider` implementations can omit `binSizeScope`.
+The engine then preserves the original rows before any visible width change.
+Providers matching the built-in rules can specify `'subplot'` for independent
+named widths or `'parameter'` for the legacy inheritance rule. This lets
+unaffected selections stay lazy.
+
 Lifecycle:
 
 1. Create a sized host DOM element.

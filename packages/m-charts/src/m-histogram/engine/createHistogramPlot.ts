@@ -22,6 +22,7 @@ export function createHistogramPlot(
     : new AutoHistogramAggregationProvider(options.aggregationBackend);
   const plot = createHistogramEngine(hostElement, { ...options, ...binding?.initial }, {
     aggregationProvider: aggregationProvider ?? {
+      binSizeScope: 'parameter',
       build: buildHistogramAggregation,
       dispose: () => {},
       prepare: prepareHistogramAggregationState,

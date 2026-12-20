@@ -48,7 +48,7 @@ import {
   type HistogramViewportChangeReason,
   type HistogramRendererOptions,
 } from '../core/index.js';
-import { buildHistogramAggregation, createBinSizeLookup, getRequestedBinSize } from '../core/aggregation.js';
+import { createBinSizeLookup, getRequestedBinSize } from '../core/aggregation.js';
 import { collectSourceIndices, sortUniqueSourceIndices } from '../core/sourceIndices.js';
 import type { HistogramPlotCommands } from './histogramCommands.js';
 import type {
@@ -1505,19 +1505,19 @@ export function createHistogramEngine(
     binSizes = state.binSizes,
     visibleOnly = false,
   ): boolean {
-    // The legacy aggregation helper inherits named widths across subplots.
-    // Use its lookup rules when deciding whether a brush needs row IDs.
-    const inherit = state.aggregationProvider.build === buildHistogramAggregation;
+    const scope = state.aggregationProvider.binSizeScope;
     const resized = binSizesChanged(selection.binSizes, binSizes);
-    const before = resized && createBinSizeLookup(selection.binSizes, inherit);
-    const after = resized && createBinSizeLookup(binSizes, inherit);
+    const before = resized && createBinSizeLookup(selection.binSizes, scope === 'parameter');
+    const after = resized && createBinSizeLookup(binSizes, scope === 'parameter');
     return selection.bins.some((bin) => {
       const next = viewport.subplotById[bin.subplotId]?.x;
       if (visibleOnly && (!next || next.max < bin.min || next.min > bin.max)) return false;
       const original = selection.viewport.subplotById[bin.subplotId]?.x;
-      return original?.min !== next?.min || original?.max !== next?.max ||
-        (before && after && getRequestedBinSize(before, bin.subplotId, bin.parameterKey) !==
-          getRequestedBinSize(after, bin.subplotId, bin.parameterKey));
+      if (original?.min !== next?.min || original?.max !== next?.max) return true;
+      if (!before || !after) return false;
+      // A custom provider may inherit or otherwise reinterpret any setting.
+      return scope === undefined || getRequestedBinSize(before, bin.subplotId, bin.parameterKey) !==
+        getRequestedBinSize(after, bin.subplotId, bin.parameterKey);
     });
   }
 

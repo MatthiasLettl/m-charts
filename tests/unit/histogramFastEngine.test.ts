@@ -849,6 +849,23 @@ assert.equal(
   2,
   'A bin-size update should aggregate once when viewport normalization only changes Y.',
 );
+// Wrapping a provider must not lose the inherited width of a sibling subplot.
+const siblingWidth = (binSize: number) => [{ ...binSizes[0]!, subplotId: 'sibling', binSize }];
+countingPlot.update({
+  binSizes: siblingWidth(2),
+  spec: { ...spec, subplots: [spec.subplots[0], { ...spec.subplots[0], id: 'sibling' }] },
+});
+const brushPoint = pointInTemperatureBin(countingPlot);
+const originalRows = countingPlot.commands.selectRectangle({
+  subplotId: 'temperature',
+  bounds: {
+    minX: brushPoint.x - 1, maxX: brushPoint.x + 1,
+    minY: brushPoint.y - 1, maxY: brushPoint.y + 1,
+  },
+});
+assert.equal(originalRows?.sourceIndicesStatus, 'pending');
+countingPlot.commands.setBinSizes({ binSizes: siblingWidth(4), materializeMembership: false });
+assert.deepEqual([...countingPlot.commands.materializeSelectionSourceIndices()!.sourceIndices], [0, 1]);
 countingPlot.dispose();
 
 // External numeric indices need not be positions in the local ID column.

@@ -34,6 +34,8 @@ export interface HistogramRendererLike extends Disposable {
 }
 
 export interface HistogramAggregationProvider extends Disposable {
+  /** Scope of named widths. Omit for a custom policy to keep deferred selections exact. */
+  readonly binSizeScope?: 'parameter' | 'subplot';
   build(
     columns: HistogramColumns,
     request: HistogramAggregationRequest,

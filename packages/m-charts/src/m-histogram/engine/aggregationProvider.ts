@@ -101,6 +101,7 @@ interface CachedWasmSubplot {
 }
 
 export class AutoHistogramAggregationProvider implements HistogramAggregationProvider {
+  readonly binSizeScope = 'subplot';
   private buildCount = 0;
   private columns: HistogramColumns | null = null;
   private parameterSchemaKey = '';

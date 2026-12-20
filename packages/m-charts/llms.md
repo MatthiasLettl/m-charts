@@ -2373,6 +2373,9 @@ Events:
 In continuous `binSizes`, `subplotId: ''` is the parameter default. A named
 width overrides it. A width change refits only the affected Y axes unless
 the host supplies a viewport. Wheel requests identify the target subplot.
+Custom aggregation providers need no changes. Their optional `binSizeScope`
+can declare `'subplot'` or legacy `'parameter'` inheritance to avoid a row
+lookup when unrelated widths change.
 Histogram sample IDs use source order first, then the local row mapped by
 `columns.sourceIndex` for sparse external indices.
 
