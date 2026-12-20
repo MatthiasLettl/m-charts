@@ -438,6 +438,13 @@ export function MHistogramPlotRoute() {
   const searchParamsRef = useRef(searchParams);
   // Selection of the plot being replaced, e.g. on a renderer switch. It is
   // reused only for the same resident dataset.
+  // The sidebar selection, read when a plot is replaced, and a counter that
+  // "Clear selection" bumps so a plot still starting up drops a carried selection.
+  const selectionRef = useRef<HistogramSelectionEvent | null>(null);
+  const selectionClearVersionRef = useRef(0);
+  useEffect(() => {
+    selectionRef.current = selection;
+  }, [selection]);
   // Options the current plot was created with, to apply changes made during startup.
   const createdOptionsRef = useRef<{
     binSizes: typeof binSizes;
@@ -1004,6 +1011,8 @@ export function MHistogramPlotRoute() {
       ? carriedSelectionRef.current
       : null;
     carriedSelectionRef.current = null;
+    const clearVersion = selectionClearVersionRef.current;
+    const clearedDuringStartup = () => selectionClearVersionRef.current !== clearVersion;
     const commonOptions = {
       aggregation: datasetState.aggregation,
       axisMode: interactionAxis,
@@ -1221,7 +1230,11 @@ export function MHistogramPlotRoute() {
     setMeasurement(null);
     setOverlays(plot.commands.getOverlays());
     const carriedDescriptors = carried?.event?.binDescriptors ?? [];
-    if (carried !== null && carried.sourceIndices.length === 0 && carriedDescriptors.length > 0) {
+    if (clearedDuringStartup()) {
+      // "Clear selection" ran while this plot was starting; drop what it was created with.
+      plot.commands.clearSelection();
+      setSelection(null);
+    } else if (carried !== null && carried.sourceIndices.length === 0 && carriedDescriptors.length > 0) {
       // Pre-aggregated bars have no source rows, so restore the selection by bin.
       setSelection(plot.commands.selectBins({ binDescriptors: carriedDescriptors }) ?? carried.event);
     } else if (carried !== null) {
@@ -1240,7 +1253,7 @@ export function MHistogramPlotRoute() {
       // A restarted stream starts without the previous selection.
       setSelection(null);
     }
-    if (carried === null && initialSelectedSourceIndices.length > 0) {
+    if (carried === null && initialSelectedSourceIndices.length > 0 && !clearedDuringStartup()) {
       setSelection({
         binDescriptors: [],
         filters: [],
@@ -1327,17 +1340,22 @@ export function MHistogramPlotRoute() {
         pendingMembershipMaterializeRef.current = 0;
       }
       clearPendingBinSizeState();
-      if (mountedPlot === null && carried !== null) {
+      if (mountedPlot === null && carried !== null && !clearedDuringStartup()) {
         // The replacement never mounted; keep the selection for the next attempt.
         carriedSelectionRef.current = carried;
       }
       if (mountedPlot !== null && datasetState.streamingSource === undefined) {
         // Resolve a deferred gesture so the replacement plot gets exact rows.
-        const event = mountedPlot.commands.materializeSelectionSourceIndices();
+        const selectedRows = mountedPlot.commands.getStateSnapshot().selectedSourceIndices;
+        // A replaced plot has rows but no gesture; keep the sidebar event (bins,
+        // filters) while it still describes those rows.
+        const current = selectionRef.current;
+        const event = mountedPlot.commands.materializeSelectionSourceIndices() ??
+          (current !== null && haveSameRows(current.sourceIndices, selectedRows) ? current : null);
         carriedSelectionRef.current = {
           dataset: datasetState,
           event,
-          sourceIndices: event?.sourceIndices ?? mountedPlot.commands.getStateSnapshot().selectedSourceIndices,
+          sourceIndices: event?.sourceIndices ?? selectedRows,
         };
       }
       axes?.dispose();
@@ -1837,6 +1855,7 @@ export function MHistogramPlotRoute() {
   }, []);
 
   const clearSelection = useCallback(() => {
+    selectionClearVersionRef.current += 1;
     plotRef.current?.commands.clearSelection();
     setSelection(null);
     setExportStatus('Selection cleared.');
@@ -3637,3 +3656,11 @@ function resolveHistogramContinuousBinResolutionForSubplot(
 }
 
 export type { HistogramRouteHookState };
+
+function haveSameRows(left: ArrayLike<number>, right: ArrayLike<number>): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}

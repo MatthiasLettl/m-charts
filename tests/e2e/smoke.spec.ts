@@ -3341,6 +3341,9 @@ test('m-histogram renderer switch keeps selection and client filters', async ({ 
   };
   await expect.poll(async () => (await readCounts())?.sidebar ?? 0).toBeGreaterThan(0);
   const selected = (await readCounts())!.sidebar;
+  const selectedBins = page.locator('.selection-grid > div', { hasText: 'Selected bins' }).locator('dd');
+  const binCount = await selectedBins.textContent();
+  expect(Number(binCount?.replace(/,/gu, ''))).toBeGreaterThan(0);
 
   const rendererSwitch = page.getByTestId('renderer-switch');
   for (const [option, resolved] of [['WebGL2', 'webgl2'], [/^Auto/u, 'webgpu']] as const) {
@@ -3350,11 +3353,44 @@ test('m-histogram renderer switch keeps selection and client filters', async ({ 
     // The replacement plot holds the same rows the sidebar reports.
     await expect.poll(readCounts).toEqual({ engine: selected, sidebar: selected });
     await expect(visible).toHaveText(filtered ?? '');
+    // The bin count survives every switch, not only the first.
+    await expect(selectedBins).toHaveText(binCount ?? '');
   }
 
   // The restored selection still feeds "Keep inside" on the replacement plot.
   await panel.getByTestId('client-filter-selection-inside').click();
   await expect(visible).toHaveText(selected.toLocaleString('en-US'));
+});
+
+test('m-histogram clearing a selection during a renderer switch keeps it cleared', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
+  await gateWebgpuAdapter(page);
+  await page.goto(createHistogramUrl({ renderer: 'webgl2' }));
+  const host = page.getByTestId('histogram-fast-route-host');
+  await expect(host).toHaveAttribute('data-render-state', 'ready');
+  const frame = await page.locator('.histogram-fast-overlay-plot-frame').last().boundingBox();
+  if (frame === null) throw new Error('Histogram plot frame is unavailable.');
+  await page.mouse.move(frame.x + frame.width * 0.2, frame.y + frame.height * 0.1);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(frame.x + frame.width * 0.6, frame.y + frame.height * 0.95, { steps: 5 });
+  await page.mouse.up({ button: 'right' });
+  type Counts = { engineSelectedCount: number; selectedCount: number } | null;
+  const readCounts = async () => {
+    const state = await readHistogramState(page) as Counts;
+    return state && { engine: state.engineSelectedCount, sidebar: state.selectedCount };
+  };
+  await expect.poll(async () => (await readCounts())?.sidebar ?? 0).toBeGreaterThan(0);
+
+  // Hold WebGPU startup, clear the selection, then let the new plot attach.
+  await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eHoldAdapter());
+  await page.getByTestId('renderer-switch').getByRole('radio', { name: 'WebGPU', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eAdapterWaiting))
+    .toBe(true);
+  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eReleaseAdapter());
+  await expect(host).toHaveAttribute('data-renderer', 'webgpu-histogram');
+  await expect(host).toHaveAttribute('data-render-state', 'ready', { timeout: 30_000 });
+  await expect.poll(readCounts).toEqual({ engine: 0, sidebar: 0 });
 });
 
 test('m-histogram renderer switch keeps a pre-aggregated bar selection', async ({ page }) => {

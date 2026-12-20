@@ -12,6 +12,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MutableRefObject,
   type RefObject,
   type SetStateAction,
 } from 'react';
@@ -633,6 +634,8 @@ export function MScatterPlotRoute() {
         : requestedRenderer;
   const capacityKey = capacityRenderer === null ? null : `${capacityRenderer}:${webgpuPointCount}`;
   const [capacityCheck, setCapacityCheck] = useState<{ error: string | null; key: string } | null>(null);
+  // Lives here, not in the chart shell, which unmounts during a capacity check.
+  const pointMarkerSourceIndicesRef = useRef<readonly number[]>([]);
   // Loading starts once any renderer accepted this size, and is not repeated on switches.
   const [capacityClearedPointCount, setCapacityClearedPointCount] = useState<number | null>(null);
   useEffect(() => {
@@ -2628,6 +2631,7 @@ export function MScatterPlotRoute() {
               </div>
             ) : (
               <PlaceholderChartShell
+                pointMarkerSourceIndicesRef={pointMarkerSourceIndicesRef}
                 rendererBackend={rendererBackend}
                 requestedRenderer={requestedRenderer}
                 onRendererResolved={handleRendererResolved}
@@ -7142,7 +7146,10 @@ function PlaceholderChartShell({
   webgpuStreamingColumnsRef,
   webgpuStreamingLoadedCount,
   onWebgpuStreamProgress,
+  pointMarkerSourceIndicesRef,
 }: {
+  /** Point markers of the last plot, kept by the route so they survive a remount. */
+  pointMarkerSourceIndicesRef: MutableRefObject<readonly number[]>;
   /** Resolved renderer, or the expected one while the plot mounts. */
   rendererBackend: ResolvedDemoRenderer;
   requestedRenderer: DemoRenderer;
@@ -7340,7 +7347,6 @@ function PlaceholderChartShell({
     message?: string;
     status: ScatterRenderState;
   }>({ status: 'idle' });
-  const pointMarkerSourceIndicesRef = useRef<readonly number[]>([]);
   const hasFastViewport = fastViewport !== null;
 
   const currentEngineOptions = useMemo<ScatterPlotOptions | null>(() => {
@@ -7780,6 +7786,7 @@ function PlaceholderChartShell({
     onStreamingViewportReady,
     plotCreationDataset,
     plotRef,
+    pointMarkerSourceIndicesRef,
     onRendererResolved,
     requestedRenderer,
     webgpuAggregationBackend,
