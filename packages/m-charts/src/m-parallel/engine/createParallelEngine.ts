@@ -1169,6 +1169,7 @@ export function createParallelEngine(
       }
       syncCanvasSize();
       drawNow();
+      emitLayoutChange('resize');
     },
     setHoverSourceIndex(sourceIndex) {
       return applyHoverVisualState({

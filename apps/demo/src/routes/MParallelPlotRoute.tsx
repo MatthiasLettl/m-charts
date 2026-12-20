@@ -126,7 +126,13 @@ import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
 
 type ParallelFastDatasetLoadState =
   | { status: 'loading' }
-  | { status: 'missing'; message?: string; pointCount: number }
+  | {
+      status: 'missing';
+      /** The renderer whose capacity check this state passed. */
+      capacityRenderer?: ResolvedDemoRenderer;
+      message?: string;
+      pointCount: number;
+    }
   | {
       status: 'generating';
       /** Started by an overview `?generate=auto` link, not the Generate button. */
@@ -135,7 +141,12 @@ type ParallelFastDatasetLoadState =
       pageCount: number;
       pointCount: number;
     }
-  | { status: 'error'; message: string }
+  | {
+      status: 'error';
+      message: string;
+      /** The renderer whose capacity check failed. */
+      capacityRenderer?: ResolvedDemoRenderer;
+    }
   | {
       status: 'loaded';
       dataset:
@@ -366,6 +377,15 @@ export function MParallelPlotRoute() {
     status: 'loading',
   });
   const [datasetRefreshVersion, setDatasetRefreshVersion] = useState(0);
+  // A renderer switch keeps loaded data, but retries a failed capacity check.
+  if (
+    (datasetState.status === 'error' || datasetState.status === 'missing') &&
+    datasetState.capacityRenderer !== undefined &&
+    datasetState.capacityRenderer !== expectedRenderer
+  ) {
+    setDatasetState({ status: 'loading' });
+    setDatasetRefreshVersion((version) => version + 1);
+  }
   const [bufferState, setBufferState] = useState<ParallelFastBufferState>({
     status: 'idle',
   });
@@ -691,12 +711,24 @@ export function MParallelPlotRoute() {
     const controller = new AbortController();
 
     async function loadDataset() {
+      const capacityRenderer = expectedRendererRef.current;
       try {
         setStreamProgress(null);
         setStreamedBuffers(null);
         // Read through a ref: a renderer switch keeps the loaded dataset.
-        if (expectedRendererRef.current === 'webgl2' && pagedDataset && webgpuStreamingKind !== 'function') {
-          assertWebglDatasetFits(webgpuPointCount);
+        if (capacityRenderer === 'webgl2' && pagedDataset && webgpuStreamingKind !== 'function') {
+          try {
+            assertWebglDatasetFits(webgpuPointCount);
+          } catch (error) {
+            if (isActive) {
+              setDatasetState({
+                capacityRenderer,
+                message: error instanceof Error ? error.message : String(error),
+                status: 'error',
+              });
+            }
+            return;
+          }
         }
         const loaded =
           pagedDataset
@@ -774,6 +806,7 @@ export function MParallelPlotRoute() {
           error instanceof LocalParallelWebgpuDatasetUnavailableError && pagedDataset
         ) {
           setDatasetState({
+            capacityRenderer,
             pointCount: webgpuPointCount,
             status: 'missing',
           });
