@@ -115,6 +115,38 @@ assert.deepEqual(
   ],
 );
 
+// Datetime tick labels never repeat: they gain precision when the span's
+// default precision would repeat a value.
+{
+  const observedAt = buffers.axisMetadataByAxis.observedAt;
+  const DAY_MS = 86_400_000;
+  const labels = (min: number, max: number, count = 6) =>
+    createParallelFastAxisTicks(observedAt, { count, range: { max, min } }).map((tick) => tick.label);
+  const assertDistinct = (values: string[]) => assert.equal(new Set(values).size, values.length, values.join(', '));
+
+  // The generated demo span: about 2.5 days, 6 ticks, so dates alone repeat.
+  const multiDay = labels(0, 2.5 * DAY_MS);
+  assertDistinct(multiDay);
+  assert.deepEqual(multiDay, ['06-01 00:00', '06-01 12:00', '06-02 00:00', '06-02 12:00', '06-03 00:00', '06-03 12:00']);
+  // Whole days keep the short date form.
+  assert.deepEqual(labels(0, 5 * DAY_MS), ['2024-06-01', '2024-06-02', '2024-06-03', '2024-06-04', '2024-06-05', '2024-06-06']);
+  // Hours keep minutes, short second spans gain fractions.
+  assert.deepEqual(labels(0, 3_600_000 * 5), ['00:00', '01:00', '02:00', '03:00', '04:00', '05:00']);
+  const subSecondSteps = labels(0, 2_000);
+  assertDistinct(subSecondSteps);
+  assert.equal(subSecondSteps[1], '00:00:00.4');
+  // Full labels stay complete for titles.
+  assert.equal(
+    createParallelFastAxisTicks(observedAt, { count: 2, range: { max: DAY_MS, min: 0 } })[0]?.fullLabel,
+    formatParallelFastAxisValue(observedAt, 0),
+  );
+  for (const count of [2, 4, 5, 6, 9]) {
+    for (const span of [1.2 * DAY_MS, 3 * DAY_MS, 40 * DAY_MS, 7_200_000, 90_000, 1_500, 3]) {
+      assertDistinct(labels(0, span, count));
+    }
+  }
+}
+
 const smallCategoryLabels = Array.from({ length: 12 }, (_, index) => `Label ${index}`);
 const smallCategoryBuffers = createParallelFastBuffers({
   axes: [

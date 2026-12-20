@@ -1389,18 +1389,25 @@ function createParallelDatetimeNsTicks(
 ): ParallelFastAxisTick[] {
   const safeCount = Math.max(2, Math.floor(count));
   const span = Math.max(1e-9, range.max - range.min);
-  const precision = selectParallelDatetimeTickPrecision(span);
-
-  return Array.from({ length: safeCount }, (_, index) => {
+  const ticks = Array.from({ length: safeCount }, (_, index) => {
     const value = range.min + (span * index) / (safeCount - 1);
     const epochNs = axis.datetimeOriginNsBigInt + BigInt(Math.round(value * Number(NS_PER_MS)));
-
-    return {
-      fullLabel: formatDatetimeNsEpochValue(epochNs),
-      label: formatParallelDatetimeNsTickValue(epochNs, precision),
-      value,
-    };
+    return { epochNs, fullLabel: formatDatetimeNsEpochValue(epochNs), label: '', value };
   });
+  // Start at the precision the span suggests and add detail until no two
+  // ticks share a label, e.g. "2024-06-02" becomes "06-02 07:12".
+  const withDate = span >= ONE_DAY_MS;
+  const precisions = PARALLEL_DATETIME_TICK_PRECISIONS.slice(
+    PARALLEL_DATETIME_TICK_PRECISIONS.indexOf(selectParallelDatetimeTickPrecision(span)),
+  );
+  for (const precision of precisions) {
+    const labels = ticks.map((tick) => formatParallelDatetimeNsTickValue(tick.epochNs, precision, withDate));
+    ticks.forEach((tick, index) => {
+      tick.label = labels[index]!;
+    });
+    if (new Set(labels).size === labels.length) break;
+  }
+  return ticks.map(({ fullLabel, label, value }) => ({ fullLabel, label, value }));
 }
 
 function sampleParallelTickValues<T>(
@@ -1803,6 +1810,13 @@ function formatBooleanCategoryLabel(
 
 type ParallelDatetimeTickPrecision = 'date' | 'minute' | 'second' | 'fractional';
 
+const PARALLEL_DATETIME_TICK_PRECISIONS: readonly ParallelDatetimeTickPrecision[] = [
+  'date',
+  'minute',
+  'second',
+  'fractional',
+];
+
 const ONE_SECOND_MS = 1000;
 const ONE_HOUR_MS = 3_600_000;
 const ONE_DAY_MS = 86_400_000;
@@ -1826,6 +1840,7 @@ function selectParallelDatetimeTickPrecision(spanMs: number): ParallelDatetimeTi
 function formatParallelDatetimeNsTickValue(
   epochNs: bigint,
   precision: ParallelDatetimeTickPrecision,
+  withDate = false,
 ): string {
   const parts = getParallelUtcDateTimeParts(epochNs);
 
@@ -1833,17 +1848,16 @@ function formatParallelDatetimeNsTickValue(
     return parts.date;
   }
 
-  if (precision === 'minute') {
-    return `${parts.hour}:${parts.minute}`;
-  }
-
-  if (precision === 'second') {
-    return `${parts.hour}:${parts.minute}:${parts.second}`;
-  }
-
   const fractional = parts.fractionalSecond.replace(/0+$/u, '');
+  const time =
+    precision === 'minute'
+      ? `${parts.hour}:${parts.minute}`
+      : precision === 'second'
+        ? `${parts.hour}:${parts.minute}:${parts.second}`
+        : `${parts.hour}:${parts.minute}:${parts.second}${fractional === '' ? '' : `.${fractional}`}`;
 
-  return `${parts.hour}:${parts.minute}:${parts.second}${fractional === '' ? '' : `.${fractional}`}`;
+  // Multi-day spans keep the month and day once they need a time of day.
+  return withDate ? `${parts.date.slice(5)} ${time}` : time;
 }
 
 function getParallelUtcDateTimeParts(epochNs: bigint): {
