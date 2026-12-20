@@ -213,14 +213,14 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     [
       'parallel',
       'Parallel coordinates',
-      '/m-parallel-webgpu?points=1000000&generate=auto&theme=dark',
+      '/m-parallel?renderer=webgpu&points=1000000&generate=auto&theme=dark',
       [
         [
           'Multiple tables',
-          '/m-parallel-webgpu?points=1000000&tables=multi&generate=auto&theme=dark',
+          '/m-parallel?renderer=webgpu&points=1000000&generate=auto&tables=multi&theme=dark',
         ],
-        ['Streaming', '/m-parallel-webgpu?points=1000000&webgpuData=stream-local&theme=dark'],
-        ['Server stream', '/m-parallel-webgpu?webgpuData=stream-function&theme=dark'],
+        ['Streaming', '/m-parallel?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
+        ['Server stream', '/m-parallel?renderer=webgpu&webgpuData=stream-function&theme=dark'],
       ],
     ],
   ];
@@ -316,7 +316,7 @@ test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }
   for (const [chart, openName, href] of [
     ['scatter', 'Open scatter (WebGL2)', '/m-scatter?theme=dark'],
     ['histogram', 'Open histogram (WebGL2)', '/m-histogram?theme=dark'],
-    ['parallel', 'Open parallel coordinates (WebGL2)', '/m-parallel?theme=dark'],
+    ['parallel', 'Open parallel coordinates (WebGL2)', '/m-parallel?renderer=webgl2&theme=dark'],
   ] as const) {
     const card = page.locator(`.prototype-card[data-chart="${chart}"]`);
     await expect(card).toHaveAttribute('data-renderer', 'webgl2');
@@ -1947,7 +1947,7 @@ test('mobile parallel axis labels and zoom controls fit the chart', async ({ pag
 
 test('m-parallel routes render one table multi table and package fixture', async ({ page }) => {
   await page.goto(
-    '/m-parallel?__e2ePreserveDrawingBuffer=1&__e2eParallelFastDataset=/data/parallel-e2e.json',
+    '/m-parallel?renderer=webgl2&__e2ePreserveDrawingBuffer=1&__e2eParallelFastDataset=/data/parallel-e2e.json',
   );
   await expect(page.getByTestId('parallel-fast-chart-layout')).toBeVisible();
   await expect(page.getByTestId('parallel-fast-route-diagnostics')).toContainText('WebGL2');
@@ -1958,7 +1958,7 @@ test('m-parallel routes render one table multi table and package fixture', async
   await assertCanvasNonBlank(page, '.parallel-fast-webgl-canvas');
 
   await page.goto(
-    '/m-parallel?tables=multi&__e2ePreserveDrawingBuffer=1&__e2eFastTableFixture=/data/mixed-table-e2e.json',
+    '/m-parallel?renderer=webgl2&tables=multi&__e2ePreserveDrawingBuffer=1&__e2eFastTableFixture=/data/mixed-table-e2e.json',
   );
   await expect(page.getByTestId('parallel-fast-chart-layout')).toBeVisible();
   await expect(page.getByTestId('parallel-fast-route-diagnostics')).toHaveAttribute(
@@ -1968,7 +1968,70 @@ test('m-parallel routes render one table multi table and package fixture', async
 
   await page.goto('/m-parallel-fixture?theme=dark');
   await expect(page.getByTestId('parallel-fast-chart-layout')).toBeVisible();
-  await expect(page.getByTestId('parallel-fast-fixture-axis-overlay')).toBeVisible();
+  // The fixture uses the package default axes.
+  await expect(page.getByTestId('parallel-fast-axis-overlay')).toBeVisible();
+  await expect(page.locator('.parallel-fast-axis-guide')).toHaveCount(4);
+});
+
+test('m-parallel switches renderer in place and keeps the data', async ({ page }) => {
+  test.skip(
+    process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1',
+    'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
+  );
+  await page.goto('/m-parallel?renderer=webgl2&__e2eParallelFastDataset=/data/parallel-e2e.json');
+  const chart = page.getByTestId('parallel-fast-chart-layout');
+  await expect(chart).toHaveAttribute('data-renderer', 'webgl2-segments');
+  await expect(chart).toHaveAttribute('data-render-state', 'ready');
+  await expect(page.locator('.parallel-fast-webgl-canvas-base')).toHaveCount(1);
+  const records = await chart.getAttribute('data-record-count');
+  const axes = await page.locator('.parallel-fast-axis-guide').evaluateAll((guides) =>
+    guides.map((guide) => `${guide.getAttribute('data-axis')}:${guide.getAttribute('data-tick-labels')}`));
+  expect(axes.length).toBeGreaterThan(1);
+  await page.evaluate(() => {
+    (globalThis as typeof globalThis & { __parallelSwitchMarker?: string }).__parallelSwitchMarker = 'kept';
+  });
+
+  const rendererSwitch = page.getByTestId('renderer-switch');
+  await rendererSwitch.getByRole('radio', { name: 'WebGPU' }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('renderer')).toBe('webgpu');
+  await expect(chart).toHaveAttribute('data-renderer', 'webgpu-parallel-density');
+  await expect(chart).toHaveAttribute('data-render-state', 'ready', { timeout: 30_000 });
+  await expect(rendererSwitch).toHaveAttribute('data-resolved-renderer', 'webgpu');
+  await expect(page.locator('.parallel-fast-webgpu-canvas-base')).toHaveCount(1);
+  await expect(page.locator('.parallel-fast-webgl-canvas-base')).toHaveCount(0);
+  await expect(chart).toHaveAttribute('data-record-count', records!);
+  // One set of package axes, rebuilt for the new plot from the same data.
+  await expect(page.getByTestId('parallel-fast-axis-overlay')).toHaveCount(1);
+  expect(await page.locator('.parallel-fast-axis-guide').evaluateAll((guides) =>
+    guides.map((guide) => `${guide.getAttribute('data-axis')}:${guide.getAttribute('data-tick-labels')}`))).toEqual(axes);
+  expect(await page.evaluate(() =>
+    (globalThis as typeof globalThis & { __parallelSwitchMarker?: string }).__parallelSwitchMarker,
+  )).toBe('kept');
+  await expect(page.getByTestId('parallel-fast-route-diagnostics')).toContainText('WebGPU density');
+
+  // Brushing works through the default axes on the new renderer.
+  const guide = page.locator('.parallel-fast-axis-guide').first();
+  const box = await guide.boundingBox();
+  if (box === null) throw new Error('Parallel axis guide is unavailable.');
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.3);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.6, { steps: 4 });
+  await page.mouse.up({ button: 'right' });
+  await expect(guide.getByTestId('parallel-fast-axis-brush')).toHaveCount(1);
+});
+
+test('old m-parallel WebGPU URLs redirect to the single route', async ({ page }) => {
+  await page.goto('/m-parallel-webgpu?theme=dark&tables=multi');
+  await expect(page).toHaveURL(/\/m-parallel\?/u);
+  const params = new URL(page.url()).searchParams;
+  expect(Object.fromEntries(params)).toEqual({
+    points: '1000000', renderer: 'webgpu', tables: 'multi', theme: 'dark',
+  });
+  await expect(page.getByRole('heading', { name: 'm-parallel' })).toBeVisible();
+  await expect(page.getByTestId('renderer-switch').getByRole('radio', { name: 'WebGPU' })).toBeChecked();
+
+  await page.goto('/m-parallel-webgpu-fixture');
+  await expect(page).toHaveURL('/m-parallel-fixture?renderer=webgpu');
 });
 
 test('package fixtures fill the viewport without the demo top bar', async ({ page }) => {
@@ -1993,7 +2056,7 @@ test('package fixtures fill the viewport without the demo top bar', async ({ pag
 test('m-parallel WebGPU matches shared dataset controls and reload behavior', async ({
   page,
 }) => {
-  await page.goto('/m-parallel-webgpu?points=1000000&theme=dark');
+  await page.goto('/m-parallel?renderer=webgpu&points=1000000&theme=dark');
   await expect(page.getByTestId('parallel-webgpu-dataset-setup')).toBeVisible();
   const sizeControl = page.getByTestId('parallel-webgpu-point-count');
   await expect(sizeControl.getByRole('button', { name: '1M' })).toHaveClass(/is-active/u);
@@ -2060,7 +2123,7 @@ test('m-parallel WebGPU streaming exposes a usable frame while data is arriving'
     'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
   );
   await page.goto(
-    '/m-parallel-webgpu?points=1000000&webgpuData=stream-local&__e2eParallelFastBrushHook=1',
+    '/m-parallel?renderer=webgpu&points=1000000&webgpuData=stream-local&__e2eParallelFastBrushHook=1',
     { waitUntil: 'domcontentloaded' },
   );
   const chart = page.getByTestId('parallel-fast-chart-layout');
@@ -2166,7 +2229,7 @@ test('m-parallel WebGPU loads a stored 10M dataset without a tab crash', async (
   page.on('pageerror', (error) => gpuErrors.push(error.message));
   const pointCount = 10_000_000;
   await page.goto(
-    `/m-parallel-webgpu?points=${pointCount}&webgpuData=http&__e2eParallelFastBrushHook=1&__e2eParallelWebgpuManifest=/data/parallel-webgpu-10m-e2e.json`,
+    `/m-parallel?renderer=webgpu&points=${pointCount}&webgpuData=http&__e2eParallelFastBrushHook=1&__e2eParallelWebgpuManifest=/data/parallel-webgpu-10m-e2e.json`,
   );
   const chart = page.getByTestId('parallel-fast-chart-layout');
   await expect(chart).toHaveAttribute('data-record-count', String(pointCount), {
@@ -2545,7 +2608,7 @@ test('m-parallel WebGPU renders density and preserves zoom reset and hover', asy
     }
   });
   page.on('pageerror', (error) => gpuErrors.push(error.message));
-  await page.goto('/m-parallel-webgpu-fixture');
+  await page.goto('/m-parallel-fixture?renderer=webgpu');
   const chart = page.getByTestId('parallel-fast-chart-layout');
   await expect(chart).toHaveAttribute('data-renderer', 'webgpu-parallel-density');
   await page.waitForTimeout(1_000);

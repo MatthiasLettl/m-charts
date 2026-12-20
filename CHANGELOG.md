@@ -4,6 +4,17 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- Add `createDefaultParallelAxes(options?)`, framework-free parallel axes for
+  WebGL2 and WebGPU plots. They render the guide and brush DOM that
+  `createParallelDomBrushHitTest()` reads, so default brushing works without
+  host axis code. Add the parallel `commands.getLayout()` command and the
+  `layoutchange` event.
+- Demo: `/m-parallel` creates its plot with the renderer-neutral
+  `createParallelPlot` and switches renderer through `?renderer=` without
+  reloading data. `/m-parallel-webgpu` redirects there.
+
 ## npm package preparation
 
 - Rename the package to `@matthiaslettl/m-charts` and prepare it for npm. All

@@ -4,6 +4,8 @@ export {
 } from './createParallelPlot.js';
 export { createParallelEngine } from './createParallelEngine.js';
 export type { ParallelEngineDependencies } from './createParallelEngine.js';
+export { createDefaultParallelAxes } from './defaultParallelAxes.js';
+export type { DefaultParallelAxes, DefaultParallelAxesOptions } from './defaultParallelAxes.js';
 export {
   createDefaultParallelBindings,
   createParallelDomBrushHitTest,
@@ -42,6 +44,10 @@ export type {
   ParallelFastInspectionChangeEvent,
   ParallelFastInspectionLookupSource,
   ParallelFastInteractionSource,
+  ParallelFastLayout,
+  ParallelFastLayout as ParallelLayout,
+  ParallelFastLayoutChangeEvent,
+  ParallelFastLayoutChangeEvent as ParallelLayoutChangeEvent,
   ParallelFastLineOpacityAdjustment,
   ParallelFastLineOpacityAdjustment as ParallelLineOpacityAdjustment,
   ParallelFastLineOpacityAdjustRequestEvent,
