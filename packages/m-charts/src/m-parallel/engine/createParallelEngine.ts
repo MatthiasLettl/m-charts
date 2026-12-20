@@ -103,6 +103,7 @@ export function createParallelEngine(
   }
 
   let disposed = false;
+  let webglContextLost = false;
   let optionsState = normalizeOptions(options);
   let renderer: ParallelFastRendererLike | null = null;
   let hoverRenderer: ParallelFastHoverRendererLike | null = null;
@@ -508,7 +509,9 @@ export function createParallelEngine(
   }
 
   function createRenderers(): void {
-    if (disposed || renderer !== null) {
+    // Streams can still update buffers and selection during a context loss.
+    // Rebuild once with the latest state when WebGL2 is available again.
+    if (disposed || webglContextLost || renderer !== null) {
       return;
     }
     emitRenderState('rendering');
@@ -998,6 +1001,7 @@ export function createParallelEngine(
         if (disposed) {
           return;
         }
+        webglContextLost = true;
         emitMetrics({ rendererKind: optionsState.rendererKind, rendererState: 'rendering' });
         emitter.emit('contextlost', { originalEvent: event });
         emitRenderState('rendering', 'WebGL2 context lost; waiting for restore.');
@@ -1008,6 +1012,7 @@ export function createParallelEngine(
           return;
         }
         emitter.emit('contextrestored', { originalEvent: event });
+        webglContextLost = false;
         recreateRenderers();
       },
       }),

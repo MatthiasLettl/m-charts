@@ -1,3 +1,4 @@
+import type { ParallelInspectionQuery } from '../core/inspection.js';
 import type { InputModifiers } from '../../plot-engine/core/index.js';
 import type {
   ParallelBrushIntervals,
@@ -83,13 +84,7 @@ export interface ParallelFastPlotCommands {
     axisRangeIndex: number,
     options?: ParallelFastBrushCommandOptions,
   ): void;
-  resolveInspectionAtPoint(query: {
-    axisPosition: number;
-    maxDistancePx: number;
-    normalizedValue: number;
-    plotHeightPx: number;
-    plotWidthPx: number;
-  }): Promise<import('../core/index.js').ParallelNearestRecordResult | null> | null;
+  resolveInspectionAtPoint(query: ParallelInspectionQuery): Promise<import('../core/index.js').ParallelNearestRecordResult | null> | null;
   resize(): void;
   setHoverSourceIndex(sourceIndex: number | null): ParallelWebgl2HoverUpdateMetrics | null;
   setHoverState(state: ParallelFastHoverVisualState): ParallelWebgl2HoverUpdateMetrics | null;

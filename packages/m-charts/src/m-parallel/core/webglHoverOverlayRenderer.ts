@@ -66,6 +66,7 @@ const DEFAULT_THEME: ParallelFastTheme = {
 
 export class ParallelWebgl2HoverOverlayRenderer {
   private readonly axisSpan: number;
+  private readonly expandedRouting: boolean;
   private readonly canvas: HTMLCanvasElement;
   private readonly gl: WebGL2RenderingContext;
   private hoverRecordIndex: number | null = null;
@@ -91,6 +92,7 @@ export class ParallelWebgl2HoverOverlayRenderer {
     options: ParallelWebgl2HoverOverlayRendererOptions = {},
   ) {
     this.axisSpan = Math.max(0, buffers.axisCount - 1);
+    this.expandedRouting = buffers.webglSegmentBuffers !== undefined && buffers.activeMask === undefined;
     this.canvas = canvas;
     this.buffers = buffers;
     this.theme = options.theme ?? DEFAULT_THEME;
@@ -230,10 +232,21 @@ export class ParallelWebgl2HoverOverlayRenderer {
       gl.bufferData(gl.ARRAY_BUFFER, this.positionsScratch.byteLength, gl.DYNAMIC_DRAW);
     }
     const target = this.positionsScratch;
+    const expanded = this.expandedRouting && Object.values(this.viewports).every((viewport) => viewport == null);
     let offset = 0;
     for (let i = start; i < end; i++) {
       const row = this.sourceIndices[i]!;
       if (row >= recordCount || !clientRowIsActive(activeMask, row)) continue;
+      if (expanded) {
+        // Original full-range segments skip missing endpoints and reconnect
+        // interior gaps via the missing-value rail.
+        const count = writeOneRecordSegmentPositions(this.buffers, row, offset ? target.subarray(offset) : target);
+        for (let j = offset + 1; j < offset + count; j += 2) {
+          target[j] = parallelRenderedNormalizedValueToDisplayValue(target[j]!);
+        }
+        offset += count;
+        continue;
+      }
       let previous = 0;
       for (let axis = 0; axis < axisOrder.length; axis++) {
         const y = parallelRenderedNormalizedValueToDisplayValue(
@@ -274,12 +287,14 @@ export class ParallelWebgl2HoverOverlayRenderer {
     this.buffers = buffers;
     this.sourceIndices = sourceIndices;
     this.hoverRecordIndex = sourceIndices[0] ?? null;
-    this.hoverSegmentCount = sourceIndices.length * this.axisSpan;
-    this.hoverVertexCount = this.hoverSegmentCount * 2;
     let uploadBytes = 0;
-    if (changed && this.hoverSegmentCount > 0 && this.hoverSegmentCount <= MAX_BATCH_SEGMENTS) {
-      uploadBytes = this.upload(0, sourceIndices.length);
-      this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
+    if (changed) {
+      this.hoverSegmentCount = sourceIndices.length * this.axisSpan;
+      this.hoverVertexCount = this.hoverSegmentCount * 2;
+      if (this.hoverSegmentCount > 0 && this.hoverSegmentCount <= MAX_BATCH_SEGMENTS) {
+        uploadBytes = this.upload(0, sourceIndices.length);
+        this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
+      }
     }
     return {
       changed,

@@ -9,7 +9,9 @@ The [renderer-neutral entry](PLOTS.md) accepts compact columns with per-axis
 zoom, pan, undo, reset and overlapping paths within 3 CSS pixels. The fixed
 WebGL2 factory still consults the supplied hover index for expanded buffers
 at full extent. Compact inputs and resident `clientView` plots pick against
-the rendered axes. `aggregationBackend` selects the brush computation.
+the rendered axes. `aggregationBackend` selects the brush computation. The
+fixed WebGL2 entry keeps TypeScript unless explicitly opted into `auto` or
+`rust-wasm`. The neutral entry defaults to `auto`.
 
 For the compatible WebGPU/Wasm pairwise-density backend, see
 [PARALLEL_WEBGPU.md](PARALLEL_WEBGPU.md).
@@ -173,6 +175,12 @@ axis overlay DOM, sidebar controls, URL state, exports, and diagnostics. Those
 are not library responsibilities.
 
 ## Commands And Events
+
+`commands.resolveInspectionAtPoint(query)` accepts an optional
+`query.isCurrent()`. Return `false` to discard a stale lookup. The default
+bindings cancel pending hover work on pointer leave, Shift release and
+viewport changes. WebGL2 stops at the next scan yield. WebGPU can finish
+submitted work and skip decoding the discarded result.
 
 Most used commands:
 

@@ -170,21 +170,24 @@ export function viewportNormalizedValue(
   );
 }
 
-export type ParallelInspectionQuery = Omit<ParallelNearestRecordQuery, 'buffers'>;
+export type ParallelInspectionQuery = Omit<ParallelNearestRecordQuery, 'buffers'> & {
+  /** Return false to abandon a pending lookup after leaving or changing the view. */
+  readonly isCurrent?: () => boolean;
+};
 
 /** WebGL2 uses the same per-axis display coordinates for picking and drawing. */
 export function projectParallelDisplayColumn(
   buffers: ParallelBuffers,
   axis: string,
   viewport: ParallelAxisViewports[string],
+  result: Float32Array,
 ): Float32Array {
   const values = buffers.rawValuesByAxis[axis];
   const read = (values as ParallelCompactNumericView | undefined)?.__parallelCompactGetValue;
   const normalized = buffers.normalizedValuesDerivedFromRaw ? undefined : buffers.normalizedValuesByAxis[axis];
   const domain = viewport ?? buffers.domainsByAxis[axis];
   const span = domain ? domain.max - domain.min : Number.NaN;
-  const result = new Float32Array(buffers.recordCount);
-  for (let row = 0; row < result.length; row++) {
+  for (let row = 0; row < buffers.recordCount; row++) {
     const raw = read ? read(row) : values?.[row] ?? Number.NaN;
     const value = !viewport && normalized
       ? normalized[row]!
@@ -205,8 +208,10 @@ export async function inspectParallelColumns(
   query: ParallelInspectionQuery,
   viewports: ParallelAxisViewports,
   column: (axis: number) => Float32Array,
-  current: () => boolean,
+  sameGeometry: () => boolean,
 ): Promise<ParallelNearestRecordResult | null> {
+  const current = () => sameGeometry() && query.isCurrent?.() !== false;
+  if (!current()) return null;
   const { axisPosition, normalizedValue, plotWidthPx, plotHeightPx } = query;
   if (buffers.axisCount < 2 || plotWidthPx <= 0 || plotHeightPx <= 0 ||
       !Number.isFinite(axisPosition) || !Number.isFinite(normalizedValue)) return null;

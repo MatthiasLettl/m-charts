@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import { createParallelFastBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
+import { inspectParallelColumns } from '../../packages/m-charts/src/m-parallel/core/inspection.ts';
 import { createParallelInspectionScheduler } from '../../packages/m-charts/src/m-parallel/engine/inspectionScheduler.ts';
 
 const frames = new Map<number, FrameRequestCallback>();
@@ -58,4 +60,16 @@ scheduler.schedule(104);
 frame();
 assert.equal(started.at(-1), 102, 'disposal suppresses queued and future work');
 assert.deepEqual(applied, [2]);
+// The cancellation also reaches the CPU scan, before allocating columns.
+const buffers = createParallelFastBuffers({
+  axisOrder: ['a', 'b'], ids: ['one'],
+  valuesByAxis: { a: Float32Array.of(0.5), b: Float32Array.of(0.5) },
+});
+const cancelledQuery = {
+  axisPosition: 0.5, maxDistancePx: 3, normalizedValue: 0.5, plotWidthPx: 200, plotHeightPx: 100,
+  isCurrent: () => false,
+};
+assert.equal(await inspectParallelColumns(buffers, cancelledQuery, {}, () => {
+  throw new Error('Cancelled lookup projected a display column');
+}, () => true), null);
 console.log('parallel inspection scheduler tests passed');

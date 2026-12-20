@@ -831,6 +831,7 @@ function resolveInspection(
   const fallbackLimit = options?.smallDatasetFallbackRecordLimit ?? 20_000;
   const rendererLookup = plot.commands.resolveInspectionAtPoint({
     axisPosition,
+    isCurrent,
     maxDistancePx,
     normalizedValue,
     plotHeightPx: height,

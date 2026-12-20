@@ -53,8 +53,8 @@ export interface ParallelFastTheme {
 const VERTEX_SHADER_SOURCE = `#version 300 es
 layout(location = 0) in vec2 a_position;
 layout(location = 1) in uint a_sourceIndex;
-layout(location = 2) in float a_left;
-layout(location = 3) in float a_right;
+uniform highp sampler2D u_left;
+uniform highp sampler2D u_right;
 
 uniform float u_axisSpan;
 uniform int u_pair;
@@ -70,7 +70,7 @@ out vec4 v_color;
 void main() {
   // A negative pair draws a caller's existing expanded WebGL segment buffer.
   bool expanded = u_pair < 0;
-  int row = expanded ? int(a_sourceIndex) : gl_InstanceID;
+  int row = expanded ? int(a_sourceIndex) : gl_VertexID >> 1;
   ivec2 pixel = ivec2(row % u_width, row / u_width);
   vec4 style = texelFetch(u_style, pixel, 0);
   bool visible = u_overlay ? texelFetch(u_mask, pixel, 0).r > 0.5 : style.a > 0.0;
@@ -80,11 +80,14 @@ void main() {
     return;
   }
   v_color = u_overlay ? u_color : vec4(u_useStyle ? style.rgb : u_color.rgb, u_color.a * style.a);
-  float x = expanded ? a_position.x : float(u_pair + gl_VertexID);
-  float y = gl_VertexID == 0 ? a_left : a_right;
+  int side = gl_VertexID & 1;
+  float x = expanded ? a_position.x : float(u_pair + side);
+  float y;
   if (expanded) {
     y = a_position.y < 0.0 ? ${PARALLEL_MISSING_AXIS_DISPLAY_VALUE.toFixed(8)} :
       mix(${PARALLEL_AXIS_MIN_DISPLAY_VALUE.toFixed(8)}, ${PARALLEL_AXIS_MAX_DISPLAY_VALUE.toFixed(8)}, a_position.y);
+  } else {
+    y = side == 0 ? texelFetch(u_left, pixel, 0).r : texelFetch(u_right, pixel, 0).r;
   }
   gl_Position = vec4(2.0 * x / max(1.0, u_axisSpan) - 1.0, y * 2.0 - 1.0, 0.0, 1.0);
 }
@@ -119,7 +122,7 @@ export class ParallelWebgl2SegmentRenderer {
   private readonly gl: WebGL2RenderingContext;
   private readonly program: WebGLProgram;
   private readonly vao: WebGLVertexArrayObject;
-  private readonly uniforms: Record<'axisSpan' | 'pair' | 'width' | 'style' | 'useStyle' | 'mask' | 'overlay' | 'color', WebGLUniformLocation>;
+  private readonly uniforms: Record<'axisSpan' | 'pair' | 'width' | 'left' | 'right' | 'style' | 'useStyle' | 'mask' | 'overlay' | 'color', WebGLUniformLocation>;
   private readonly width: number;
   private readonly height: number;
   private readonly mask: Uint8Array;
@@ -127,7 +130,7 @@ export class ParallelWebgl2SegmentRenderer {
   private readonly preselected: WebGLTexture;
   private readonly style: WebGLTexture;
   private readonly expanded: WebGLBuffer[] = [];
-  private readonly columns: { data: Float32Array; buffer?: WebGLBuffer }[] = [];
+  private readonly columns: { data: Float32Array; texture?: WebGLTexture }[] = [];
   private viewports: ParallelAxisViewports = {};
   private version = 0;
   private selectedCount = 0;
@@ -163,18 +166,19 @@ export class ParallelWebgl2SegmentRenderer {
     };
     this.uniforms = {
       axisSpan: uniform('axisSpan'), pair: uniform('pair'), width: uniform('width'), color: uniform('color'),
+      left: uniform('left'), right: uniform('right'),
       style: uniform('style'), mask: uniform('mask'), useStyle: uniform('useStyle'), overlay: uniform('overlay'),
     };
     const vao = gl.createVertexArray();
     if (!vao) throw new Error('WebGL2 could not allocate a parallel vertex array.');
     this.vao = vao;
-    this.selected = this.createTexture(false);
-    this.preselected = this.createTexture(false);
-    this.style = this.createTexture(true);
+    this.selected = this.createTexture(gl.R8);
+    this.preselected = this.createTexture(gl.R8);
+    this.style = this.createTexture(gl.RGBA8);
     this.uploadStyle();
 
     // Preserve prebuilt input and its original segment routing. Compact inputs
-    // use one attribute per endpoint, shared between adjacent pairs.
+    // share a single float texture per axis across adjacent pairs.
     const segments = buffers.activeMask ? undefined : buffers.webglSegmentBuffers;
     gl.bindVertexArray(vao);
     if (segments?.segmentCount) {
@@ -183,14 +187,9 @@ export class ParallelWebgl2SegmentRenderer {
       this.expanded.push(this.uploadBuffer(segments.sourceIndicesByVertex ??
         expandSegmentSourceIndicesByVertex(segments.sourceIndices)));
       gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
-    } else {
-      // WebGL requires an enabled, non-instanced attribute on every draw,
-      // including after zooming a dataset with no original line segments.
-      this.expanded.push(this.uploadBuffer(new Float32Array([0, 0, 1, 0])));
-      gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-      if (!segments) this.uploadColumns();
+    } else if (!segments) {
+      this.uploadColumns();
     }
-    gl.enableVertexAttribArray(0);
     gl.bindVertexArray(null);
     const segmentCount = segments?.segmentCount ?? buffers.recordCount * Math.max(0, buffers.axisCount - 1);
     this.setupMetrics = {
@@ -201,20 +200,20 @@ export class ParallelWebgl2SegmentRenderer {
     };
   }
 
-  private createTexture(style: boolean): WebGLTexture {
+  private createTexture(format: number): WebGLTexture {
     const gl = this.gl;
     const texture = gl.createTexture();
     if (!texture) throw new Error('WebGL2 could not allocate a parallel texture.');
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    gl.texStorage2D(gl.TEXTURE_2D, 1, style ? gl.RGBA8 : gl.R8, this.width, this.height);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, this.width, this.height);
     return texture;
   }
 
-  private uploadBuffer(data: Float32Array | Uint32Array, previous?: WebGLBuffer): WebGLBuffer {
+  private uploadBuffer(data: Float32Array | Uint32Array): WebGLBuffer {
     const gl = this.gl;
-    const buffer = previous ?? gl.createBuffer();
+    const buffer = gl.createBuffer();
     if (!buffer) throw new Error('WebGL2 could not allocate a parallel buffer.');
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
@@ -223,19 +222,23 @@ export class ParallelWebgl2SegmentRenderer {
 
   private displayColumn = (i: number) => {
     const axis = this.buffers.axisOrder[i]!;
-    this.columns[i] ??= { data: projectParallelDisplayColumn(this.buffers, axis, this.viewports[axis]) };
+    this.columns[i] ??= { data: projectParallelDisplayColumn(this.buffers, axis, this.viewports[axis], new Float32Array(this.mask.length)) };
     return this.columns[i]!.data;
   };
 
   private uploadColumns(previous?: ParallelAxisViewports) {
+    const gl = this.gl;
     for (let i = 0; i < this.buffers.axisCount; i++) {
       const axis = this.buffers.axisOrder[i]!;
       const column = this.columns[i];
       const before = previous?.[axis];
       const after = this.viewports[axis];
-      if (column?.buffer && previous && before?.min === after?.min && before?.max === after?.max) continue;
-      const data = projectParallelDisplayColumn(this.buffers, axis, after);
-      this.columns[i] = { data, buffer: this.uploadBuffer(data, column?.buffer) };
+      if (column?.texture && previous && before?.min === after?.min && before?.max === after?.max) continue;
+      const data = projectParallelDisplayColumn(this.buffers, axis, after, column?.data ?? new Float32Array(this.mask.length));
+      const texture = column?.texture ?? this.createTexture(gl.R32F);
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.width, this.height, gl.RED, gl.FLOAT, data);
+      this.columns[i] = { data, texture };
     }
   }
 
@@ -304,7 +307,7 @@ export class ParallelWebgl2SegmentRenderer {
     this.version++;
     const gl = this.gl;
     for (const buffer of this.expanded) gl.deleteBuffer(buffer);
-    for (const column of this.columns) if (column?.buffer) gl.deleteBuffer(column.buffer);
+    for (const column of this.columns) if (column?.texture) gl.deleteTexture(column.texture);
     this.columns.length = 0;
     gl.deleteTexture(this.preselected);
     gl.deleteTexture(this.selected);
@@ -383,16 +386,16 @@ export class ParallelWebgl2SegmentRenderer {
       gl.bindVertexArray(null);
       return { drawCallCount: 0, redrawMs: performance.now() - started };
     }
-    if (expanded) gl.enableVertexAttribArray(1);
-    else gl.disableVertexAttribArray(1);
-    for (const index of [2, 3]) {
-      if (expanded) gl.disableVertexAttribArray(index);
-      else {
-        gl.enableVertexAttribArray(index);
-        gl.vertexAttribDivisor(index, 1);
-      }
+    gl.uniform1i(u.left, expanded ? 1 : 2);
+    gl.uniform1i(u.right, expanded ? 1 : 3);
+    if (expanded) {
+      gl.enableVertexAttribArray(0);
+      gl.enableVertexAttribArray(1);
+    } else {
+      gl.disableVertexAttribArray(0);
+      gl.disableVertexAttribArray(1);
+      gl.vertexAttribI4ui(1, 0, 0, 0, 0);
     }
-    if (!expanded) gl.vertexAttribI4ui(1, 0, 0, 0, 0);
     let drawCallCount = 0;
     const drawLayer = (mask: WebGLTexture | null, color: readonly number[], alpha: number) => {
       gl.bindTexture(gl.TEXTURE_2D, mask ?? this.selected);
@@ -405,13 +408,15 @@ export class ParallelWebgl2SegmentRenderer {
       } else {
         for (let pair = 0; pair < this.buffers.axisCount - 1; pair++) {
           gl.uniform1i(u.pair, pair);
-          for (let i = 0; i < 2; i++) {
-            gl.bindBuffer(gl.ARRAY_BUFFER, this.columns[pair + i]!.buffer!);
-            gl.vertexAttribPointer(i + 2, 1, gl.FLOAT, false, 0, 0);
-          }
-          gl.drawArraysInstanced(gl.LINES, 0, 2, this.buffers.recordCount);
+          // Avoid one two-vertex instance per row on software WebGL2.
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D, this.columns[pair]!.texture!);
+          gl.activeTexture(gl.TEXTURE3);
+          gl.bindTexture(gl.TEXTURE_2D, this.columns[pair + 1]!.texture!);
+          gl.drawArrays(gl.LINES, 0, this.buffers.recordCount * 2);
           drawCallCount++;
         }
+        gl.activeTexture(gl.TEXTURE0);
       }
     };
     drawLayer(null, this.theme.lineColor, clamp(this.setupMetrics.lineAlpha * this.lineOpacityScale *
