@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import { createClientDataViewWorkerEvaluator, type ClientDataAsyncEvaluator, type ClientDataView, type ClientDataField } from '@matthiaslettl/m-charts/client-data-view';
+import { createClientDataViewWorkerEvaluator, type ClientDataAsyncEvaluator, type ClientDataViewInstance, type ClientDataField } from '@matthiaslettl/m-charts';
 
 export function demoClientFields(count: number, sourceIndices?: Uint32Array): Record<string, ClientDataField> {
   const rows = sourceIndices ?? new Uint32Array(count);
@@ -16,7 +16,7 @@ export function demoClientFields(count: number, sourceIndices?: Uint32Array): Re
     isReferenceMember: { kind: 'boolean', values: reference },
   };
 }
-export function useClientViewState(view: ClientDataView | undefined) {
+export function useClientViewState(view: ClientDataViewInstance | undefined) {
   const subscribe = useCallback((callback: () => void) => view?.on('change', callback) ?? (() => {}), [view]);
   const snapshot = useCallback(() => view?.getState() ?? null, [view]);
   return useSyncExternalStore(subscribe, snapshot, snapshot);
@@ -34,8 +34,8 @@ export function createDemoAsyncEvaluator(): ClientDataAsyncEvaluator {
     dispose() { evaluator?.dispose?.(); evaluator = undefined; },
   };
 }
-const owners = new WeakMap<ClientDataView, number>();
-export function useDisposeClientView(view: ClientDataView | null | undefined) {
+const owners = new WeakMap<ClientDataViewInstance, number>();
+export function useDisposeClientView(view: ClientDataViewInstance | null | undefined) {
   useEffect(() => {
     if (!view) return;
     owners.set(view, (owners.get(view) ?? 0) + 1);

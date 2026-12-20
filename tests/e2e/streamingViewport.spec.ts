@@ -11,7 +11,6 @@ for (const renderer of ['WebGL2', 'WebGPU']) {
 }
 
 function registerViewportTests(renderer: string) {
-  const suffix = renderer === 'WebGPU' ? '-webgpu' : '';
   const stream = hardware ? 'stream-local' : 'stream-function';
 
   test('scatter follows unknown bounds, preserves zoom, and resumes after fit once', async ({ page }) => {

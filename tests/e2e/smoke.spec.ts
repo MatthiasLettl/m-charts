@@ -1514,12 +1514,8 @@ test('the server-function sample is a capped chunked response used by all WebGPU
   expect(stream.count).toBe(5_000);
   expect(stream.chunkCount).toBeGreaterThan(3);
 
-  for (const route of [
-    '/m-scatter-webgpu',
-    '/m-histogram-webgpu',
-    '/m-parallel-webgpu',
-  ]) {
-    await page.goto(`${route}?webgpuData=stream-function`);
+  for (const route of ['/m-scatter', '/m-histogram', '/m-parallel']) {
+    await page.goto(`${route}?renderer=webgpu&webgpuData=stream-function`);
     await expect(page.getByText(/hard-capped at 5,000|capped live response/u)).toBeVisible();
     await expect(page.getByRole('button', { name: 'Server function' })).toHaveClass(
       /is-active/u,
@@ -2177,12 +2173,8 @@ test('m-parallel WebGPU matches shared dataset controls and reload behavior', as
 test('WebGPU local streaming retains the selected multiple-table dataset', async ({
   page,
 }) => {
-  for (const route of [
-    '/m-scatter-webgpu',
-    '/m-histogram-webgpu',
-    '/m-parallel-webgpu',
-  ]) {
-    await page.goto(`${route}?points=1000000&tables=multi`);
+  for (const route of ['/m-scatter', '/m-histogram', '/m-parallel']) {
+    await page.goto(`${route}?renderer=webgpu&points=1000000&tables=multi`);
     await page.getByRole('button', { name: 'Streaming', exact: true }).click();
     await expect.poll(() => {
       const url = new URL(page.url());

@@ -20,11 +20,15 @@ const compilers = { '5': '', '6': 'typescript@6', '7': 'typescript@7' };
 const specifier = (key: string) => name + key.slice(1);
 
 // gzip budgets in KiB for the documented root imports, with about 5% headroom.
+// Each chart is measured with its default bindings and axes, as documented.
+const chart = (kind: string) =>
+  `create${kind}Plot, createDefault${kind}Bindings, createDefault${kind}Axes`;
 const budgets: Record<string, [string, number]> = {
-  scatter: [`export { createScatterPlot } from '${name}';`, 140],
-  histogram: [`export { createHistogramPlot } from '${name}';`, 101],
-  parallel: [`export { createParallelPlot } from '${name}';`, 110],
-  'all plots': [`export * from '${name}/plots';`, 251],
+  scatter: [`export { ${chart('Scatter')} } from '${name}';`, 140],
+  histogram: [`export { ${chart('Histogram')} } from '${name}';`, 101],
+  parallel: [`export { ${chart('Parallel')} } from '${name}';`, 110],
+  'all plots': [`export { ${['Scatter', 'Histogram', 'Parallel'].map(chart).join(', ')} } from '${name}';`, 251],
+  everything: [`export * from '${name}';`, 400],
 };
 
 const run = (command: string, args: string[], cwd: string) => {

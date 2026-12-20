@@ -177,7 +177,7 @@ import {
   type ScatterPlotInstance,
   type ScatterRenderState,
   type ScatterStreamingPlotInstance,
-  type ClientDataView as ClientDataViewModule,
+  type ClientDataViewInstance as ClientDataView,
   type ClientDataViewState,
   type FastScatterClientViewBinding,
   type FastScatterWebgpuDiagnostics,
@@ -188,9 +188,6 @@ import {
   type ScatterWebgpuPlotOptions,
 } from '@matthiaslettl/m-charts';
 import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
-
-// The root entry exports the ClientDataView namespace under the type's name.
-type ClientDataView = ClientDataViewModule.ClientDataView;
 
 declare global {
   interface Window {

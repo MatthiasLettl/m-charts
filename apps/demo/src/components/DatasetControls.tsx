@@ -1,4 +1,4 @@
-import type { ResolvedPlotRenderer } from '@matthiaslettl/m-charts/plots';
+import type { ResolvedPlotRenderer } from '@matthiaslettl/m-charts';
 import {
   FAST_ROUTE_TABLES_PARAM,
   formatFastRouteTableMode,

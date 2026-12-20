@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import type { ClientDataView, ClientDataViewState, ClientDataViewEvaluation } from '@matthiaslettl/m-charts/client-data-view';
+import type { ClientDataViewInstance, ClientDataViewState, ClientDataViewEvaluation } from '@matthiaslettl/m-charts';
 
 export function ClientPipelinePanel({ state, visibleRows, pending, error, onReset, filters, transformations, styles, diagnostics, fieldControl, testId = 'client-view-panel' }: {
   state: ClientDataViewState;
@@ -66,7 +66,7 @@ export function ClientViewItemList({ items, onToggle, onMove, onRemove }: {
 }
 
 export function ClientPipelineState({ view, state, metrics, filename, onImport, uploads }: {
-  view: ClientDataView;
+  view: ClientDataViewInstance;
   state: ClientDataViewState;
   metrics: ClientDataViewEvaluation['metrics'];
   filename: string;

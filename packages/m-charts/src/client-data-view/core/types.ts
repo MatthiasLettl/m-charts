@@ -242,6 +242,12 @@ export interface ClientDataView {
   updateTransformation(id: string, transformation: ClientDataTransformation): void;
 }
 
+/**
+ * Same type as `ClientDataView`. The package root also exports a
+ * `ClientDataView` namespace, which hides the interface there.
+ */
+export type ClientDataViewInstance = ClientDataView;
+
 export interface CreateClientDataViewOptions {
   readonly asyncEvaluator?: ClientDataAsyncEvaluator;
   /** Receives subscriber errors after commit; other subscribers still run. Defaults to console.error. */

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from './ClientPipelinePanel';
-import type { ClientDataView, ClientDataViewState, ClientStyleRule, ClientDataExpression } from '@matthiaslettl/m-charts/client-data-view';
+import type { ClientDataViewInstance, ClientDataViewState, ClientStyleRule, ClientDataExpression } from '@matthiaslettl/m-charts';
 import { useClientViewState } from '../state/demoClientView';
 
 export type ClientPipelineAction = 'filter' | 'selection' | 'transformation' | 'style' | 'reset' | 'import';
 
 export function ClientViewControls({ view, selectedSourceIndices, selectedCount, resolveSelectedSourceIndices, onApplied, chart, uploads, sourceDomains, transformedDomains }: {
-  view: ClientDataView;
+  view: ClientDataViewInstance;
   selectedSourceIndices: ArrayLike<number>;
   selectedCount?: number;
   resolveSelectedSourceIndices?: () => ArrayLike<number>;

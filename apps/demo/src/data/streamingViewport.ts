@@ -1,4 +1,4 @@
-import type { StreamingViewportController } from '@matthiaslettl/m-charts/plot-engine';
+import type { StreamingViewportController } from '@matthiaslettl/m-charts';
 
 export function getStreamingViewport(plot: object | null): StreamingViewportController<unknown> | null {
   return plot !== null && 'streaming' in plot
