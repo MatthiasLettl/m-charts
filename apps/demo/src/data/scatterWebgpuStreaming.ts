@@ -4,19 +4,19 @@ import type {
   FastScatterPlotSpec,
   FastScatterPointColumns,
   FastScatterTypedNumericArray,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 import {
   adaptMixedTablesForFastScatter,
   createPaddedFastScatterDomainRange,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 import type {
   FastScatterWebgpuStreamBatch,
   FastScatterWebgpuStreamSource,
-} from 'm-charts/m-scatter-webgpu';
+} from '@matthiaslettl/m-charts/m-scatter-webgpu';
 import {
   createFastScatterJsonRecordBatchSource,
   createFastScatterWebgpuStreamSourceFromRecordBatches,
-} from 'm-charts/m-scatter-webgpu';
+} from '@matthiaslettl/m-charts/m-scatter-webgpu';
 
 import {
   SCATTER_WEBGPU_DEFAULT_SEED,

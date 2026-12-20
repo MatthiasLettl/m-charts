@@ -1,9 +1,9 @@
 # Source-Copy Integration Guide
 
-`m-charts` is currently adopted by copying source into a host application.
-`m-charts` is not published to npm yet, and `npm install m-charts` is explicitly
-unsupported for consumers. npm publication may come later, but this guide
-documents the current public path.
+Most applications should install the package with
+`npm install @matthiaslettl/m-charts` and import from
+`@matthiaslettl/m-charts/plots`. This guide covers the alternative: copying the
+source into a host application, for example to patch it locally.
 
 For copy-ready snippets, see [docs/examples](examples/README.md).
 
@@ -16,7 +16,7 @@ To copy the complete React-free entry, keep these folders under one
 - `core` and `engine` from each of `m-scatter`, `m-histogram` and `m-parallel`
 - `core`, `engine` and `adapters` from each corresponding `m-*-webgpu` folder
 
-Include `@webgpu/types` if the host DOM types lack WebGPU. The embedded Rust
+Install `@webgpu/types` as a dev dependency; the WebGPU modules reference it. The embedded Rust
 module ships inside `plot-engine/core`. No separate WASM fetch is needed.
 
 ```ts
@@ -121,7 +121,7 @@ For application code, replace workspace package imports with local copied paths:
 
 ```ts
 // Before, inside this monorepo:
-import { createHistogramPlot } from 'm-charts/m-histogram';
+import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram';
 
 // After, inside a source-copy host:
 import { createHistogramPlot } from './vendor/m-charts/m-histogram/engine/index.js';
@@ -176,8 +176,8 @@ For a local workspace package import, keep the factory name and change the entry
 point:
 
 ```diff
-- import { createScatterPlot } from 'm-charts/m-scatter';
-+ import { createScatterPlot } from 'm-charts/m-scatter-webgpu';
+- import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
++ import { createScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
 ```
 
 For the supported source-copy path, keep utility/data-contract imports from the
@@ -325,8 +325,8 @@ For a workspace package consumer, retain the factory name and change only the
 entry point:
 
 ```diff
-- import { createHistogramPlot } from 'm-charts/m-histogram';
-+ import { createHistogramPlot } from 'm-charts/m-histogram-webgpu';
+- import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram';
++ import { createHistogramPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
 ```
 
 For source-copy integration, keep utility and data-contract imports from
@@ -406,8 +406,8 @@ For a workspace package consumer, retain the factory name and change only the
 entry point:
 
 ```diff
-- import { createParallelPlot } from 'm-charts/m-parallel';
-+ import { createParallelPlot } from 'm-charts/m-parallel-webgpu';
+- import { createParallelPlot } from '@matthiaslettl/m-charts/m-parallel';
++ import { createParallelPlot } from '@matthiaslettl/m-charts/m-parallel-webgpu';
 ```
 
 For source-copy integration, keep utility/data-contract imports from

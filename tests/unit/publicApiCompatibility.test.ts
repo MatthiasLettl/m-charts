@@ -20,7 +20,7 @@ const checker = program.getTypeChecker();
 const names = (lines: string[]) => lines.flatMap((line) => line.split(' '));
 
 for (const [key, surface] of Object.entries(baseline)) {
-  const subpath = 'm-charts' + key.slice(1);
+  const subpath = '@matthiaslettl/m-charts' + key.slice(1);
   const api = await import(subpath);
   const file = program.getSourceFile(entry(key))!;
   const exports = new Map(checker.getExportsOfModule(checker.getSymbolAtLocation(file)!).map((s) => [s.name, s]));

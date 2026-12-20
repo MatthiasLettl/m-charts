@@ -1,4 +1,4 @@
-import type { FastScatterDatasetSchema } from 'm-charts/m-scatter';
+import type { FastScatterDatasetSchema } from '@matthiaslettl/m-charts/m-scatter';
 
 export const WEBGPU_SERVER_STREAM_ENDPOINT = '/api/webgpu-stream';
 export const WEBGPU_SERVER_STREAM_PROTOCOL = 'm-charts-webgpu-record-stream-v1';

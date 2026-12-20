@@ -1,4 +1,4 @@
-import { createScatterStreamingPlot, createScatterPlot as mountScatterPlot, type ScatterStreamingPlotInstance } from 'm-charts/plots';
+import { createScatterStreamingPlot, createScatterPlot as mountScatterPlot, type ScatterStreamingPlotInstance } from '@matthiaslettl/m-charts/plots';
 import { fetchDemoSample } from '../data/fetchDemoSample.ts';
 import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
@@ -96,7 +96,7 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import type { AggregationBackend } from 'm-charts/plots';
+import type { AggregationBackend } from '@matthiaslettl/m-charts/plots';
 import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
 import { assertWebglDatasetFits } from '../data/webglDatasetLimit.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
@@ -104,8 +104,8 @@ import { describePendingDataset, describeRouteVariant, usesPagedDataset } from '
 import {
   adaptMixedTablesForFastScatter,
   adaptScatterDatasetForFastScatter,
-} from 'm-charts/m-scatter';
-import { diagnoseWebgpuSupport } from 'm-charts/plot-engine-webgpu';
+} from '@matthiaslettl/m-charts/m-scatter';
+import { diagnoseWebgpuSupport } from '@matthiaslettl/m-charts/plot-engine-webgpu';
 import {
   axisToPixel,
   calculateFastScatterDomain,
@@ -168,7 +168,7 @@ import {
   type FastScatterViewportChangeReason,
   type FastScatterViewportChangePhase,
   type FastScatterVisualizationMode,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 import {
   createDefaultScatterBindings,
   createScatterPlot,
@@ -176,7 +176,7 @@ import {
   type ScatterPlotInstance,
   type ScatterPlotOptions,
   type ScatterRenderState,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 import {
   createFastScatterClientDataView,
   evaluateFastScatterClientView,
@@ -190,8 +190,8 @@ import {
   type FastScatterWebgpuStreamSource,
   type ScatterWebgpuPlotInstance,
   type ScatterWebgpuPlotOptions,
-} from 'm-charts/m-scatter-webgpu';
-import { FastScatterOverlay } from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter-webgpu';
+import { FastScatterOverlay } from '@matthiaslettl/m-charts/m-scatter/react';
 import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
 
 declare global {

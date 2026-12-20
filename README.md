@@ -11,24 +11,28 @@ the surrounding UI. The selected renderer creates and manages its WebGL2 or
 WebGPU canvas resources; your app owns data loading, layout, side panels, URL
 state, overlays, exports, persistence, and product policy.
 
-## Public Usage Status
+## Installation
 
-`m-charts` is not published to npm yet, and `npm install m-charts` is not a
-supported consumer path. The current public integration path is source-copy:
-copy the relevant chart source from `packages/m-charts/src` into the host
-application, then rewrite imports to the copied local module paths.
+```sh
+npm install @matthiaslettl/m-charts
+```
 
-Start with [docs/source-copy-integration.md](docs/source-copy-integration.md)
-when integrating into another application.
+The package is ESM-only, has no runtime dependencies and works with any bundler
+or in plain HTML/JavaScript pages. Import what you use from
+`@matthiaslettl/m-charts/plots`; bundlers drop the plots you do not import. See
+the [package README](packages/m-charts/README.md#installation) for entry points
+and bundle sizes, and [RELEASING.md](RELEASING.md) for the release process.
+Copying the source remains possible; see
+[docs/source-copy-integration.md](docs/source-copy-integration.md).
 
 ## Choose a renderer
 
-The framework-free `m-charts/plots` entry selects WebGPU by default and
+The framework-free `@matthiaslettl/m-charts/plots` entry selects WebGPU by default and
 retries with WebGL2 if WebGPU startup fails. Use `renderer: 'webgpu'` or
 `renderer: 'webgl2'` to require a specific backend.
 
 ```ts
-import { createScatterPlot, createDefaultScatterBindings } from 'm-charts/plots';
+import { createScatterPlot, createDefaultScatterBindings } from '@matthiaslettl/m-charts/plots';
 
 const plot = await createScatterPlot(host, { ...options, renderer: 'auto' });
 plot.use(createDefaultScatterBindings());
@@ -224,7 +228,7 @@ packages.
 The WebGPU entry point re-exports the WebGL2 scatter contract and keeps the same
 factory aliases, shared option shape, bindings, overlays, commands, events,
 callback payloads, and shared CSS hooks. Existing integrations can switch the
-import from `m-charts/m-scatter` to `m-charts/m-scatter-webgpu`; WebGPU startup
+import from `@matthiaslettl/m-charts/m-scatter` to `@matthiaslettl/m-charts/m-scatter-webgpu`; WebGPU startup
 and device recovery then report through the shared lifecycle events. Its
 creation-only renderer options, asynchronous startup gates, and representative
 high-density point rendering are the documented backend-specific additions.
@@ -235,7 +239,7 @@ Both support the creation-only aggregation backend selector.
 Parallel follows the same compatibility model: `m-parallel` retains WebGL2,
 while `m-parallel-webgpu` injects asynchronous pairwise density, exact
 selection finalization, rendered-line hover, and axis viewport rendering.
-Parallel Shift-hover through `m-charts/plots` highlights every active record within 3 CSS pixels
+Parallel Shift-hover through `@matthiaslettl/m-charts/plots` highlights every active record within 3 CSS pixels
 of the pointer (or a caller's tighter tolerance), including overlapping paths
 that diverge on other axes. The demo shows the full match count and reserves
 individual axis labels for a single match. Inspection adds optional
@@ -746,7 +750,7 @@ port, for example `M_CHARTS_E2E_PORT=5177 pnpm test:e2e:gpu:ui --ui-port=5188`.
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
 without copying source coordinate columns. Histogram client views reuse
-unchanged sorted indexes across filter and style edits with `m-charts/plots`
+unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts/plots`
 and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
 enable reuse. Scatter theme changes retain GPU source buffers.
 Difference overflow becomes a missing value. All three demos support

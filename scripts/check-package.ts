@@ -1,0 +1,100 @@
+// Packs the library and installs the tarball into a throwaway consumer without
+// React. Checks what an npm user gets: the published files, runtime and type
+// resolution of every entry, React-free bundles and the plot bundle budgets.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { build } from 'esbuild';
+
+const root = resolve(import.meta.dirname, '..');
+const packageDir = join(root, 'packages/m-charts');
+const manifest = JSON.parse(readFileSync(join(packageDir, 'package.json'), 'utf8'));
+const name: string = manifest.name;
+const reactEntries = new Set(['./m-scatter/react']);
+const skipped = new Set(['./package.json', './client-data-view/worker', ...reactEntries]);
+const entries = Object.keys(manifest.exports).filter((key) => !skipped.has(key));
+const specifier = (key: string) => name + key.slice(1);
+
+// gzip budgets in KiB for the documented /plots imports, with about 5% headroom.
+const budgets: Record<string, [string, number]> = {
+  scatter: [`export { createScatterPlot } from '${name}/plots';`, 140],
+  histogram: [`export { createHistogramPlot } from '${name}/plots';`, 101],
+  parallel: [`export { createParallelPlot } from '${name}/plots';`, 110],
+  'all plots': [`export * from '${name}/plots';`, 251],
+};
+
+const run = (command: string, args: string[], cwd: string) => {
+  try {
+    return execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  } catch (error) {
+    process.stderr.write((error as { stdout?: string }).stdout ?? '');
+    throw error;
+  }
+};
+
+const work = mkdtempSync(join(tmpdir(), 'm-charts-package-'));
+try {
+  run('pnpm', ['pack', '--pack-destination', work], packageDir);
+  const tarball = join(work, readdirSync(work).find((file) => file.endsWith('.tgz'))!);
+  const files = run('tar', ['-tzf', tarball], work).trim().split('\n');
+  for (const required of ['package/package.json', 'package/README.md', 'package/LICENSE',
+    'package/THIRD_PARTY_NOTICES.md', 'package/llms.md', 'package/dist/plots/index.js']) {
+    if (!files.includes(required)) throw new Error(`Tarball is missing ${required}.`);
+  }
+  const unexpected = files.filter((file) => file.endsWith('.map') || file.startsWith('package/src/'));
+  if (unexpected.length) throw new Error(`Tarball contains source files or maps: ${unexpected.slice(0, 5).join(', ')}`);
+  console.log(`Tarball: ${files.length} files, ${(readFileSync(tarball).length / 1024).toFixed(0)} KiB`);
+
+  const consumer = join(work, 'consumer');
+  run('mkdir', [consumer], work);
+  writeFileSync(join(consumer, 'package.json'), JSON.stringify({ name: 'consumer', private: true, type: 'module' }));
+  run('npm', ['install', '--no-audit', '--no-fund', '--no-package-lock', '--loglevel=error', tarball], consumer);
+  if (existsSync(join(consumer, 'node_modules/react'))) throw new Error('Installing the package pulled in React.');
+
+  // Runtime: every entry resolves through the exports map and evaluates.
+  writeFileSync(join(consumer, 'runtime.mjs'),
+    entries.map((key) => `await import('${specifier(key)}');`).join('\n'));
+  run(process.execPath, ['runtime.mjs'], consumer);
+  console.log(`Runtime imports: ${entries.length} entries`);
+
+  // Types: strict consumer without skipLibCheck, ambient types or React.
+  writeFileSync(join(consumer, 'types.ts'), [
+    ...entries.map((key, index) => `import * as entry${index} from '${specifier(key)}';`),
+    `import type { PlotRenderer } from '${name}/plots';`,
+    `export const renderer: PlotRenderer = 'auto';`,
+    `export const entries = [${entries.map((_, index) => `entry${index}`).join(', ')}];`,
+  ].join('\n'));
+  for (const [module, moduleResolution] of [['ESNext', 'Bundler'], ['NodeNext', 'NodeNext']]) {
+    writeFileSync(join(consumer, 'tsconfig.json'), JSON.stringify({
+      compilerOptions: {
+        strict: true, skipLibCheck: false, noEmit: true, types: [], target: 'ES2022',
+        lib: ['ES2022', 'DOM', 'DOM.Iterable'], module, moduleResolution,
+      },
+      files: ['types.ts'],
+    }));
+    run(join(root, 'node_modules/.bin/tsc'), ['-p', 'tsconfig.json'], consumer);
+    console.log(`Types: ${moduleResolution} resolution passes without skipLibCheck`);
+  }
+
+  // Bundles: no entry may need React, and the plot imports stay in budget.
+  const bundle = async (contents: string) => {
+    const result = await build({
+      stdin: { contents, resolveDir: consumer, loader: 'js' }, absWorkingDir: consumer,
+      bundle: true, minify: true, format: 'esm', platform: 'browser', write: false, logLevel: 'silent',
+    });
+    return gzipSync(result.outputFiles[0]!.contents).length / 1024;
+  };
+  for (const key of entries) await bundle(`export * from '${specifier(key)}';`);
+  console.log(`Bundles: ${entries.length} entries bundle without React`);
+  const failures: string[] = [];
+  for (const [label, [contents, budget]] of Object.entries(budgets)) {
+    const size = await bundle(contents);
+    console.log(`Size: ${label} ${size.toFixed(1)} KiB gzip (budget ${budget} KiB)`);
+    if (size > budget) failures.push(`${label} ${size.toFixed(1)} KiB > ${budget} KiB`);
+  }
+  if (failures.length) throw new Error(`Bundle budget exceeded: ${failures.join('; ')}`);
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}

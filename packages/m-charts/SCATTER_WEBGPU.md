@@ -32,9 +32,9 @@ aggregation, upload point buffers, or schedule a WebGPU draw.
 
 ## Import And Lifecycle
 
-The package import below is the local workspace/future package boundary.
-`m-charts` is not published to npm yet; external consumers currently use the
-source-copy path described below.
+The package import below uses the fixed WebGPU entry. Most applications should
+start with `@matthiaslettl/m-charts/plots`; the source-copy path described
+below remains available.
 
 ```ts
 import {
@@ -42,7 +42,7 @@ import {
   createDefaultScatterBindings,
   createDefaultScatterViewport,
   createFastScatterPlot,
-} from 'm-charts/m-scatter-webgpu';
+} from '@matthiaslettl/m-charts/m-scatter-webgpu';
 
 const plot = createFastScatterPlot(host, {
   aggregationBackend: 'auto',
@@ -117,8 +117,8 @@ factory name, option object, bindings, overlay helpers, commands, events, and
 callback payload types:
 
 ```diff
-- import { createFastScatterPlot } from 'm-charts/m-scatter';
-+ import { createFastScatterPlot } from 'm-charts/m-scatter-webgpu';
+- import { createFastScatterPlot } from '@matthiaslettl/m-charts/m-scatter';
++ import { createFastScatterPlot } from '@matthiaslettl/m-charts/m-scatter-webgpu';
 ```
 
 Existing source-copy consumers keep `m-scatter/core` and the shared scatter

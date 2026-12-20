@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
-import { createClientDataViewWorkerEvaluator, type ClientDataAsyncEvaluator, type ClientDataView, type ClientDataField } from 'm-charts/client-data-view';
+import { createClientDataViewWorkerEvaluator, type ClientDataAsyncEvaluator, type ClientDataView, type ClientDataField } from '@matthiaslettl/m-charts/client-data-view';
 
 export function demoClientFields(count: number, sourceIndices?: Uint32Array): Record<string, ClientDataField> {
   const rows = sourceIndices ?? new Uint32Array(count);

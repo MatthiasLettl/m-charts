@@ -4,17 +4,17 @@ import type {
   FastScatterDisplayColumns,
   FastScatterPlotSpec,
   FastScatterViewport,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 import {
   createDefaultScatterBindings,
   createScatterPlot,
   type ScatterPlotInstance,
   type ScatterPlotOptions,
   type ScatterRenderState,
-} from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-scatter';
 import {
   createScatterWebgpuPlot,
-} from 'm-charts/m-scatter-webgpu';
+} from '@matthiaslettl/m-charts/m-scatter-webgpu';
 
 export function MScatterPackageFixture({
   rendererBackend = 'webgl2',

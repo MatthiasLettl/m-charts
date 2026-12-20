@@ -3,7 +3,7 @@
 Client data views are an additive, serializable pipeline for filtering,
 transforming, and styling data that is already resident in the browser. The
 WebGL2 and WebGPU scatter, parallel-coordinate and raw histogram plots support
-the same chart-independent `m-charts/client-data-view` controller.
+the same chart-independent `@matthiaslettl/m-charts/client-data-view` controller.
 
 If `clientView` is omitted, all existing chart contracts remain available. Existing
 columns and embedded styles, selection callbacks, commands, streaming,
@@ -45,7 +45,7 @@ edits have no cost:
 | Raw histogram edits | Reuse resident CPU/WASM columns, reaggregate affected bins/stacks, and upload the resulting bar geometry. Raw rows are not a GPU point buffer. |
 
 Filter and style edits reuse unchanged sorted histogram indexes with
-`m-charts/plots` and fixed WebGPU. On fixed WebGL2, set `aggregationBackend`
+`@matthiaslettl/m-charts/plots` and fixed WebGPU. On fixed WebGL2, set `aggregationBackend`
 explicitly to enable reuse. Otherwise the original TypeScript helper sorts
 the rows again on each edit.
 
@@ -105,7 +105,7 @@ row counts; measure representative pipelines on deployment devices.
 ### Optional worker evaluation
 
 ```ts
-import { createClientDataViewWorkerEvaluator } from 'm-charts/client-data-view';
+import { createClientDataViewWorkerEvaluator } from '@matthiaslettl/m-charts/client-data-view';
 
 // workerUrl points to the bundled m-charts/client-data-view/worker entry.
 // Resolve/bundle it with your application's module-worker tooling.
@@ -148,7 +148,7 @@ release subscriptions and the worker. See the demo's worker URL setup for Vite.
 import {
   createFastScatterClientDataView,
   createScatterPlot,
-} from 'm-charts/m-scatter-webgpu';
+} from '@matthiaslettl/m-charts/m-scatter-webgpu';
 
 const view = createFastScatterClientDataView({
   columns,
@@ -517,7 +517,7 @@ no rendering effect; a controller can still be shared with a scatter chart.
 import {
   createParallelClientDataView,
   createParallelWebgpuPlot,
-} from 'm-charts/m-parallel-webgpu';
+} from '@matthiaslettl/m-charts/m-parallel-webgpu';
 
 // Finish loading every CPU column before creating a resident view. Lazy
 // decoder columns that are still being filled are not an immutable dataset.
@@ -568,7 +568,7 @@ request. `getWebgpuDiagnostics().clientView` reports evaluation metrics,
 import {
   createHistogramClientDataView,
   createHistogramWebgpuPlot,
-} from 'm-charts/m-histogram-webgpu';
+} from '@matthiaslettl/m-charts/m-histogram-webgpu';
 
 const view = createHistogramClientDataView({ columns, datasetKey: 'measurements' });
 const plot = createHistogramWebgpuPlot(host, {

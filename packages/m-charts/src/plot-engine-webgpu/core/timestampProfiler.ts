@@ -1,3 +1,4 @@
+/// <reference types="@webgpu/types" preserve="true" />
 export interface WebgpuTimestampFrame {
   readonly timestampWrites: GPURenderPassTimestampWrites;
   resolve(encoder: GPUCommandEncoder): void;

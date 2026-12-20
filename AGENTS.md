@@ -45,7 +45,11 @@ pnpm lint
 pnpm test:unit
 pnpm test:e2e
 pnpm build
+pnpm check:package
 ```
+
+`pnpm check:package` installs the packed npm tarball into a temporary consumer
+and enforces the bundle budgets. Releases follow `RELEASING.md`.
 
 Update `README.md`, `packages/m-charts/llms.md`, package notes, and
 `CHANGELOG.md` when public API, interactions, commands, events, validation

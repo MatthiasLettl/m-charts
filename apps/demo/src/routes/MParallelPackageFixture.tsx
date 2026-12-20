@@ -22,17 +22,17 @@ import {
   type ParallelFastColumns,
   type ParallelFastRendererMetricsEvent,
   type ParallelParameter,
-} from 'm-charts/m-parallel';
+} from '@matthiaslettl/m-charts/m-parallel';
 import {
   createDefaultParallelBindings,
   createParallelDomBrushHitTest,
   createParallelPlot,
   type ParallelPlotInstance,
   type ParallelRenderState,
-} from 'm-charts/m-parallel';
+} from '@matthiaslettl/m-charts/m-parallel';
 import {
   createParallelWebgpuPlot,
-} from 'm-charts/m-parallel-webgpu';
+} from '@matthiaslettl/m-charts/m-parallel-webgpu';
 
 export function MParallelPackageFixture({
   rendererBackend = 'webgl2',

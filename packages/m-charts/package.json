@@ -1,6 +1,5 @@
 {
-  "name": "m-charts",
-  "private": true,
+  "name": "@matthiaslettl/m-charts",
   "version": "0.1.0",
   "description": "WebGL2 and WebGPU charting library for large datasets, with high-performance scatter, histogram, and parallel-coordinate interactions.",
   "type": "module",
@@ -14,6 +13,10 @@
     "url": "https://github.com/MatthiasLettl/m-charts/issues"
   },
   "homepage": "https://github.com/MatthiasLettl/m-charts/tree/main/packages/m-charts#readme",
+  "files": [
+    "dist",
+    "*.md"
+  ],
   "keywords": [
     "webgl2",
     "webgpu",
@@ -54,6 +57,10 @@
       "types": "./dist/m-scatter/index.d.ts",
       "import": "./dist/m-scatter/index.js"
     },
+    "./m-scatter/react": {
+      "types": "./dist/m-scatter/react/index.d.ts",
+      "import": "./dist/m-scatter/react/index.js"
+    },
     "./m-scatter-webgpu": {
       "types": "./dist/m-scatter-webgpu/index.d.ts",
       "import": "./dist/m-scatter-webgpu/index.js"
@@ -92,8 +99,10 @@
     }
   },
   "scripts": {
+    "clean": "node -e \"for (const p of ['dist', '../../node_modules/.tmp/tsconfig.m-charts.tsbuildinfo']) require('node:fs').rmSync(p, { recursive: true, force: true })\"",
     "build": "tsc -p tsconfig.json",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepack": "pnpm run clean && pnpm run build"
   },
   "peerDependencies": {
     "react": ">=18"
@@ -102,5 +111,11 @@
     "react": {
       "optional": true
     }
+  },
+  "dependencies": {
+    "@webgpu/types": "^0.1.71"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

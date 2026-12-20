@@ -3,8 +3,8 @@
 For automatic WebGPU startup with a WebGL2 fallback, see
 [Choosing a renderer](PLOTS.md). The fixed entry below always selects WebGPU.
 
-`m-charts/m-parallel-webgpu` is an export and type superset of
-`m-charts/m-parallel`. Existing integrations keep their buffers, options,
+`@matthiaslettl/m-charts/m-parallel-webgpu` is an export and type superset of
+`@matthiaslettl/m-charts/m-parallel`. Existing integrations keep their buffers, options,
 bindings, commands, events, overlays, themes, and selection payloads and switch
 the constructor import:
 
@@ -12,7 +12,7 @@ the constructor import:
 import {
   createParallelPlot,
   type ParallelWebgpuPlotInstance,
-} from 'm-charts/m-parallel-webgpu';
+} from '@matthiaslettl/m-charts/m-parallel-webgpu';
 
 const plot = createParallelPlot(host, { buffers });
 await plot.interactive;
@@ -36,7 +36,7 @@ Static `buffers` remain supported. To create the plot as soon as the first
 typed batch arrives, switch only the constructor and data option:
 
 ```ts
-import { createParallelWebgpuStreamingPlot } from 'm-charts/m-parallel-webgpu';
+import { createParallelWebgpuStreamingPlot } from '@matthiaslettl/m-charts/m-parallel-webgpu';
 
 const plot = await createParallelWebgpuStreamingPlot(host, {
   dataSource: {

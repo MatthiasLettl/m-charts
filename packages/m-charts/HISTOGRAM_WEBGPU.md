@@ -3,8 +3,8 @@
 For automatic WebGPU startup with a WebGL2 fallback, see
 [Choosing a renderer](PLOTS.md). The fixed entry below always selects WebGPU.
 
-`m-charts/m-histogram-webgpu` is an export and type superset of
-`m-charts/m-histogram`. To migrate an existing integration, keep the options,
+`@matthiaslettl/m-charts/m-histogram-webgpu` is an export and type superset of
+`@matthiaslettl/m-charts/m-histogram`. To migrate an existing integration, keep the options,
 bindings, commands, event subscriptions, callbacks, overlays, and update calls,
 and change the constructor import:
 
@@ -12,7 +12,7 @@ and change the constructor import:
 import {
   createHistogramPlot,
   type HistogramWebgpuPlotInstance,
-} from 'm-charts/m-histogram-webgpu';
+} from '@matthiaslettl/m-charts/m-histogram-webgpu';
 ```
 
 The existing `m-histogram` entry point remains the WebGL2 implementation and
@@ -39,7 +39,7 @@ Static `columns` and pre-aggregated bars remain unchanged. Raw typed columns
 can instead be delivered incrementally:
 
 ```ts
-import { createHistogramWebgpuStreamingPlot } from 'm-charts/m-histogram-webgpu';
+import { createHistogramWebgpuStreamingPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
 
 const plot = await createHistogramWebgpuStreamingPlot(host, {
   aggregationBackend: 'auto',

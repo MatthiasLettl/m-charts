@@ -3,13 +3,13 @@ import type {
   HistogramDatasetAdapterMetadata,
   HistogramParameterSpec,
   HistogramPlotSpec,
-} from 'm-charts/m-histogram';
-import { adaptMixedTablesForHistogram } from 'm-charts/m-histogram';
+} from '@matthiaslettl/m-charts/m-histogram';
+import { adaptMixedTablesForHistogram } from '@matthiaslettl/m-charts/m-histogram';
 import type {
   HistogramWebgpuStreamBatch,
   HistogramWebgpuStreamSource,
-} from 'm-charts/m-histogram-webgpu';
-import type { FastScatterDataDomain } from 'm-charts/m-scatter';
+} from '@matthiaslettl/m-charts/m-histogram-webgpu';
+import type { FastScatterDataDomain } from '@matthiaslettl/m-charts/m-scatter';
 import {
   createParallelWebgpuBuffers,
   type ParallelAxisDomains,
@@ -17,7 +17,7 @@ import {
   type ParallelFastValueArray,
   type ParallelWebgpuPackedPage,
   type ParallelWebgpuStreamBatch,
-} from 'm-charts/m-parallel-webgpu';
+} from '@matthiaslettl/m-charts/m-parallel-webgpu';
 
 import { getHistogramWebgpuRecordColor } from './histogramWebgpuDatasetAdapter.ts';
 import {

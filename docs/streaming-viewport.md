@@ -1,6 +1,6 @@
 # Streaming viewport control
 
-All three streaming factories in `m-charts/plots` and the fixed WebGPU
+All three streaming factories in `@matthiaslettl/m-charts/plots` and the fixed WebGPU
 streaming factories expose the same viewport controls on
 `plot.streaming`. WASM/TypeScript aggregation choice does not change this policy.
 
@@ -61,7 +61,7 @@ not silently resume; the application chooses when to call
 Set `pauseViewportFollowingOnInteraction: false` to disable this binding and
 own the policy using plot events and the controller commands. The reusable
 `bindStreamingViewportInteractions` helper and controller types are exported
-from `m-charts/plot-engine`; no React/application logic enters the engine.
+from `@matthiaslettl/m-charts/plot-engine`; no React/application logic enters the engine.
 
 Viewport events use `reason: 'stream'` for automatic fits and `reason: 'fit'`
 for fit-once/resume. They are committed viewport changes and do not pause the
