@@ -1245,6 +1245,92 @@ export async function mountTriangle(renderer: ResolvedPlotRenderer) {
   };
 }
 
+/**
+ * One red circle of size 24 at the plot center. `fillers` blue points with
+ * other distinct sizes come first, so ten distinct sizes exceed the WebGPU
+ * size codes and the 24 px point needs an exact per-point size.
+ */
+export async function mountSizedPoint(
+  renderer: ResolvedPlotRenderer,
+  source: 'columns' | 8 | 12,
+  { fillers = 0, pointSizeScale, selected = false }: {
+    fillers?: number; pointSizeScale?: number; selected?: boolean;
+  } = {},
+) {
+  const count = fillers + 1;
+  const sizes = Float32Array.from({ length: count }, (_, i) => (i < fillers ? 1.5 + i : 24));
+  const colors = Uint32Array.from({ length: count }, (_, i) => (i < fillers ? 0x0000ffff : 0xff0000ff));
+  const x = Float32Array.from({ length: count }, (_, i) => (i < fillers ? 0.1 : 0.5));
+  const y = Float32Array.from({ length: count }, (_, i) => (i < fillers ? 0.1 : 0.5));
+  const ids = Array.from({ length: count }, (_, i) => `p${i}`);
+  const base = { ids, x, y: { y } };
+  let options;
+  if (source === 'columns') {
+    options = { columns: { ...base, size: sizes, shape: new Uint8Array(count), color: colors, colorFormat: 'rgba32' as const } };
+  } else {
+    const words = source / 4;
+    const data = new Uint32Array(count * words);
+    const floats = new Float32Array(data.buffer);
+    for (let i = 0; i < count; i++) {
+      // Little-endian RGBA bytes, full opacity, circle, zero rotation.
+      const rgba = colors[i]!;
+      data[i * words] = ((rgba >>> 24) | (((rgba >>> 16) & 0xff) << 8) | (((rgba >>> 8) & 0xff) << 16) | ((rgba & 0xff) << 24)) >>> 0;
+      data[i * words + 1] = source === 8
+        ? (255 | (512 << 11) | (Math.round(sizes[i]! * 4) << 21)) >>> 0
+        : (255 | (32768 << 16)) >>> 0;
+      if (source === 12) floats[i * words + 2] = sizes[i]!;
+    }
+    options = { columns: base, packedStyles: { data, maxPointSize: 24, styleStrideBytes: source } };
+  }
+  const plot = await createScatterPlot(host, {
+    ...scatter, ...options, renderer, preserveDrawingBuffer: true, pointSizeScale,
+  });
+  if (selected) {
+    plot.commands.selectRectangle({
+      bounds: { x: { min: 0.4, max: 0.6 }, y: { min: 0.4, max: 0.6 }, yKey: 'y' }, plotId: 'y',
+    });
+  }
+  for (let i = 0; i < 6; i++) await frame();
+  const rect = plot.commands.getPlotRectAtPoint(400, 200)!;
+  const box = plot.canvas.getBoundingClientRect();
+  return {
+    center: { x: box.left + rect.xCssPx + rect.widthCssPx / 2, y: box.top + rect.yCssPx + rect.heightCssPx / 2 },
+    dispose: () => plot.dispose(),
+  };
+}
+
+/** Bounding box (in screenshot pixels) of red and of selected-overlay orange pixels. */
+export async function measureGlyphs(pngBase64: string) {
+  const blob = await (await fetch(`data:image/png;base64,${pngBase64}`)).blob();
+  const bitmap = await createImageBitmap(blob);
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  const { data, width, height } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+  const bounds = () => ({ minX: Infinity, maxX: -Infinity, minY: Infinity, maxY: -Infinity, count: 0 });
+  const red = bounds();
+  const selected = bounds();
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const offset = (y * width + x) * 4;
+      const [r, g, b] = [data[offset]!, data[offset + 1]!, data[offset + 2]!];
+      const target = r > 160 && g < 110 && b < 110 ? red : r > 200 && g > 130 && g < 230 && b < 110 ? selected : null;
+      if (target === null) continue;
+      target.count++;
+      target.minX = Math.min(target.minX, x);
+      target.maxX = Math.max(target.maxX, x);
+      target.minY = Math.min(target.minY, y);
+      target.maxY = Math.max(target.maxY, y);
+    }
+  }
+  const size = (box: ReturnType<typeof bounds>) => ({
+    count: box.count,
+    width: box.count === 0 ? 0 : box.maxX - box.minX + 1,
+    height: box.count === 0 ? 0 : box.maxY - box.minY + 1,
+  });
+  return { red: size(red), selected: size(selected) };
+}
+
 /** Counts strongly red pixels in the upper and lower half of a screenshot. */
 export async function countRedHalves(pngBase64: string) {
   const blob = await (await fetch(`data:image/png;base64,${pngBase64}`)).blob();

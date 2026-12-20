@@ -8,6 +8,10 @@ struct RenderUniforms {
   selectedColor: vec4f,
   flags: vec4u,
   subplotColor: vec4f,
+  // Point size of each 3-bit size code, per dataset.
+  pointSizes: array<vec4f, 2>,
+  // x = 1: binding 6 holds an exact size per point, or a negative value to use the code.
+  pointSizeSource: vec4u,
 };
 
 struct PackedStyle {
@@ -41,8 +45,14 @@ fn decodeRotationVector(packedMeta: u32) -> vec2f {
   return rotationVectors[(rotation * 1023u) / 63u];
 }
 
-fn decodePointSize(packedMeta: u32) -> f32 {
-  return 1.0 + f32((packedMeta >> 29u) & 0x7u);
+fn decodePointSize(packedMeta: u32, styleIndex: u32) -> f32 {
+  let code = (packedMeta >> 29u) & 0x7u;
+  let codeSize = uniforms.pointSizes[code >> 2u][code & 3u];
+  if (uniforms.pointSizeSource.x == 0u) {
+    return codeSize;
+  }
+  let exactSize = bitcast<f32>(stylesHigh[styleIndex].packed);
+  return select(codeSize, exactSize, exactSize >= 0.0);
 }
 
 fn decodeRgb565(packedMeta: u32) -> vec4f {
@@ -125,7 +135,7 @@ fn pointVertex(
   var opacity = f32((style.packed >> 16u) & 0xfu) / 15.0;
   var shape = (style.packed >> 20u) & 0x7u;
   var rotationVector = decodeRotationVector(style.packed);
-  var pointSize = decodePointSize(style.packed);
+  var pointSize = decodePointSize(style.packed, styleIndex);
   if (indexedStyle) {
     rawColor = vec4f(
       f32(35u + (pointIndex * 17u) % 190u) / 255.0,
@@ -150,7 +160,7 @@ fn pointVertex(
     }
     if ((assigned & 0x00700000u) != 0u) { shape = (style.packed >> 20u) & 0x7u; }
     if ((assigned & 0x1f800000u) != 0u) { rotationVector = decodeRotationVector(style.packed); }
-    if ((assigned & 0xe0000000u) != 0u) { pointSize = decodePointSize(style.packed); }
+    if ((assigned & 0xe0000000u) != 0u) { pointSize = decodePointSize(style.packed, styleIndex); }
   }
 
   let xRange = uniforms.ranges.xy;

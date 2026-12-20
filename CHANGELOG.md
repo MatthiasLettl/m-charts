@@ -20,6 +20,8 @@ should remain unchanged.
   `renderMode`, `densityVisible` and `binCount`. WebGL2 plots add
   `getDensityDiagnostics()`, which also names why density fell back to direct
   drawing, for example without float-blend support.
+- WebGPU scatter draws size columns and 8/12-byte packed styles at their exact
+  size, as WebGL2 does, instead of capping points at 8 px.
 
 ## 0.1.2
 

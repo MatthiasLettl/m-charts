@@ -197,9 +197,15 @@ the active `aggregationBackend` to detect fallback.
 - Bubble and heat-map buffers use a local origin for large axis values.
   Interaction and event payloads retain the original coordinate system.
 - Each point's color, opacity, shape, signed rotation, and size are packed into
-  one 32-bit GPU record using RGB565, 4-bit opacity, 6-bit rotation, and 3-bit
-  size quantization. Every point remains independently styled. Existing 8-byte
+  one 32-bit GPU record using RGB565, 4-bit opacity, 6-bit rotation, and a
+  3-bit size code. Every point remains independently styled. Existing 8-byte
   and legacy 12-byte packed inputs are converted during bounded upload.
+- The size code indexes a per-dataset table of eight sizes. In 4-byte records
+  it means `code + 1` px, as before. Size columns and 8/12-byte records keep
+  their exact sizes, as in WebGL2: up to eight distinct sizes use the table
+  alone; a dataset with more adds one exact 4-byte size per point, bound in
+  place of the second style window. Styles split across two storage bindings
+  have no room for it and draw those points at the nearest table size.
 - Packed styles larger than one storage-binding limit use two physical GPU
   buffers, avoiding oversized single allocations while preserving source order.
 - Callers with an already packed `Uint32Array` can pass `packedStyles`; the
