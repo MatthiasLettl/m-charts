@@ -54,3 +54,10 @@ and enforces the bundle budgets. Releases follow `RELEASING.md`.
 Update `README.md`, `packages/m-charts/llms.md`, package notes, and
 `CHANGELOG.md` when public API, interactions, commands, events, validation
 commands, routes, or migration behavior change.
+
+`packages/m-charts/README.md` is the npm page. Sections between
+`<!-- shared:name -->` markers repeat `README.md` word for word; edit them in
+`README.md` and copy the block into the package README. `pnpm check:package`
+fails when they differ and type-checks every `ts` example in the package
+README against the packed package. Keep repository-only topics (source copy,
+demo setup, validation, benchmarks) out of the package README.

@@ -8,6 +8,12 @@ should remain unchanged.
 
 - Leave the internal test helpers (`*/testing/*`) out of the npm package. No
   entry point exported or imported them.
+- Rewrite the npm README for package users: live demo link, quick start
+  with root imports, features, renderer selection, data views, architecture,
+  lifecycle, streaming and docs links. Source-copy setup and repository checks
+  moved to the root README and `docs/`. The shared sections of both READMEs
+  must stay identical, and `pnpm check:package` type-checks the package
+  README examples.
 - Stage releases on npm instead of publishing them directly: a `v*` tag stages
   the version through Trusted Publishing, and a maintainer approves it with
   two-factor authentication. See `RELEASING.md`.
