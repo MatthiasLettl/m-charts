@@ -6,6 +6,16 @@ rectangle and lasso selection, hover inspection, measurements, point markers,
 application-owned X reference lines,
 navigator range control, and typed event handoff to the host application.
 
+Pass `clientView: { view }` to filter, transform and style resident data.
+Plots sharing immutable client-view buffers reuse their X and source-row
+indexes. After the last bound plot is disposed, a new mount checks the arrays
+again. The [record adapter](SCATTER_WEBGPU.md#streaming-sources) keeps category
+codes, datetime origins and generated IDs consistent across batches.
+The fixed WebGL2 factory keeps its owned TypeScript bubble and heat-map
+results by default. Set `aggregationBackend: 'auto'` to use the shared
+WASM/TypeScript builders and the bounded bubble display budget. For automatic
+renderer selection or typed streams use [the asynchronous factories](PLOTS.md).
+
 For the WebGPU renderer that reuses this data, engine, command, event, binding,
 and overlay contract, see [SCATTER_WEBGPU.md](SCATTER_WEBGPU.md). Existing
 WebGL2 integrations can add the WebGPU source folders and switch only the
@@ -94,7 +104,10 @@ provenance in events.
 Required data:
 
 - `ids`: stable row IDs.
-- `x`: `Float32Array` or `Float64Array`.
+- `x`: `Float32Array` or `Float64Array`. For absolute milliseconds use
+  `Float64Array`. Both renderers can shift large coordinates before upload
+  to retain small differences. For nanoseconds keep using the schema's
+  explicit time origin and encoded offsets.
 - `y`: record of Y arrays keyed by plotted parameter.
 - `spec.xLabel` and `spec.plots[]` with `id`, `label`, and `yKey`.
 
@@ -103,11 +116,24 @@ Optional style data for point mode:
 - `color` plus `colorFormat: 'rgba8' | 'rgba32'`.
 - `opacity` in `0..1`.
 - `size` in CSS px before `pointSizeScale`.
-- `rotation`, `rotationDegrees`, or `rotationRadians`.
+- `rotation` in radians. Buffer helpers also expose `rotationRadians` and
+  `rotationDegrees` for the host. For hand-built columns, set `rotation`.
 - `shape` using `FAST_SCATTER_SHAPE_CODES`.
 
 Keep records sorted by nondecreasing X where possible. Hover, selection,
-visible summaries, and aggregation can use that ordering.
+visible summaries, and aggregation reuse a shared index on unordered X.
+For new coordinates or source mappings, pass a new columns object to
+`plot.update({ columns })`. A replacement refreshes the X and source indexes
+even when it reuses typed arrays. The same applies after disposing and
+recreating a plot. Refresh any explicit `xOrder` and `hoverIndex` as well.
+The library leaves your row order intact.
+
+For resident columns, `activeMask` is an optional `Uint32Array` with one bit
+per row. A set bit makes that row visible. Pass a new columns object after
+changing a mask or refilling its coordinate arrays. When using a `clientView`,
+keep the source immutable and change visibility through the view instead.
+For sparse external source IDs, event samples and exports use the ID at
+the displayed row when there is no entry at the external index.
 
 ## Required Options And Updates
 

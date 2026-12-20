@@ -1,10 +1,13 @@
 # Scatter WebGPU
 
+For automatic WebGPU startup with a WebGL2 fallback, see
+[Choosing a renderer](PLOTS.md). The fixed entry below always selects WebGPU.
+
 `m-scatter-webgpu` is an alternative renderer over the same public scatter
 contract, designed for larger resident datasets and bounded GPU work rather
 than a different interaction model. It preserves the `m-scatter` columns,
 viewport, styling, commands, events, bindings, overlays, and interaction
-semantics while leaving the WebGL2 renderer and its routes unchanged.
+semantics across both demo routes.
 
 Settled point views render every visible point through one million points per
 subplot. Denser views render a deterministic sample capped at one million
@@ -136,7 +139,7 @@ and its [copy-ready example](../../docs/examples/scatter-webgpu-migration.md).
 The WebGL2 creation-only fields `forceWebglUnavailable`,
 `preserveDrawingBuffer`, and `rendererFactory` are accepted and ignored by the
 WebGPU factory so a shared option object does not require conditional cleanup.
-WebGPU adds five creation-only fields: `aggregationBackend`, `clientView`,
+The creation-only fields include `aggregationBackend`, `clientView`,
 `indexedStyle`, `packedStyles`, and `requestTimestampQuery`. Recreate the plot
 to change the attached view controller; mutate its typed state to update the
 resident projection. The attached view and source `columns` form one immutable
@@ -172,9 +175,8 @@ Add `@webgpu/types` to TypeScript builds whose DOM declarations do not yet
 include WebGPU globals. This affects type checking only and does not enable
 WebGPU at runtime.
 
-`aggregationBackend` is a WebGPU-only creation option passed to
-`createFastScatterPlot(...)` or `createScatterPlot(...)`; it is not an option on
-the WebGL2 `m-scatter` factory and it does not affect point mode. It accepts
+`aggregationBackend` is a creation option on both fixed factories.
+It applies to bubble and heat-map modes. WebGPU accepts
 `auto` (the default), `rust-wasm`, or `typescript`. Both `auto` and `rust-wasm`
 prefer the resident Rust/WebAssembly builder for supported sorted-X bubble and
 heat-map inputs. `rust-wasm` is a preference rather than a strict requirement:
@@ -192,6 +194,8 @@ the active `aggregationBackend` to detect fallback.
   per-axis offset and scale. Existing `Float32Array` values upload directly,
   while byte-valued axes remain byte-packed. This avoids redundant 10M-row
   conversion passes without changing the public CPU columns.
+- Bubble and heat-map buffers use a local origin for large axis values.
+  Interaction and event payloads retain the original coordinate system.
 - Each point's color, opacity, shape, signed rotation, and size are packed into
   one 32-bit GPU record using RGB565, 4-bit opacity, 6-bit rotation, and 3-bit
   size quantization. Every point remains independently styled. Existing 8-byte
@@ -445,8 +449,16 @@ Batch numeric/style storage types must remain consistent. Batches arrive in
 display order (`xOrder` is unsupported), and supplied `sourceIndex` values must
 be contiguous global indices. Use `signal`, `plot.streaming.abort()`, or
 `plot.dispose()` for cancellation. Without a prepared domain or explicit
-viewport, the default `viewportPolicy: 'expand'` follows the growing domain;
-it stops following as soon as the user changes the viewport, so an in-progress
+viewport, the default `viewportPolicy: 'expand'` follows the growing domain.
+Batches without finite coordinates leave that axis unchanged. The first
+observed values replace the temporary range and establish the GPU encoding.
+A lone timestamp becomes a local origin so nearby values remain distinct
+on append. The stream adds margins after combining batch extrema. For
+absolute millisecond timestamps, use `Float64Array` or `numericStorage: 'float64'`
+on the record adapter.
+If you provide a viewport with `expand`, a batch that extends X leaves any
+still-empty Y axes at their supplied bounds, and vice versa.
+Tracking stops as soon as the user changes the viewport, so an in-progress
 pan or zoom is not reset by the next batch. Use `preserve` to keep the initial
 viewport fixed even before the first interaction. Abort and transport failures
 reject `plot.streaming.done`; if the plot remains mounted, its loaded prefix
@@ -477,6 +489,22 @@ const plot = await createFastScatterWebgpuStreamingPlot(host, {
   dataSource: createFastScatterWebgpuStreamSourceFromRecordBatches(records),
 });
 ```
+
+The record adapter and the known-count loader share one encoding per
+stream. Category codes follow the schema order, then first appearance
+across batches. Each `datetime-ns` axis uses its first valid timestamp
+as the origin, even after batches of missing values. A missing value has
+a `NaN` coordinate and an empty string in `epochNsValues`. Use
+`numericStorage: 'float64'` for fine time offsets on Y. Without an explicit
+ID or `idAt`, the ID is the global zero-based row index as a string.
+
+Pass an `AbortSignal` as `signal` to cancel startup or a known-count load.
+For a mounted live plot, `plot.streaming.abort()` keeps the loaded prefix
+and `plot.dispose()` removes the chart. All three paths cancel the built-in
+JSON reader and release its lock even when a read is stalled. Direct
+iterator calls to `return()` and `throw()` also interrupt the read.
+Neither a completed array nor a parse error waits for transport cleanup.
+For custom iterators, implement `return()` to interrupt pending transport work.
 
 `count` is optional on the live JSON/record bridge. Supply it when known to
 preallocate storage and validate the final record total; omit it for an
@@ -569,7 +597,7 @@ indexes; scatter/parallel masks retain GPU source coordinates.
 
 ## Shared demo pipeline panel
 
-The resident WebGPU demos use the same panel header, summary, rule lists,
+The resident WebGL2 and WebGPU demos use the same panel header, summary, rule lists,
 diagnostics, and state download/import controls. Reset all clears rules and
 selection, restores dataset styles, and resets the viewport. Keep-inside/outside
 buttons and Alt+I / Alt+O capture source identities and clear the selection.

@@ -175,20 +175,46 @@ const DEFAULT_POINT_SIZE = 4;
 const DEFAULT_ROTATION_DEGREES = 0;
 const DEFAULT_SHAPE_CODE = FAST_SCATTER_SHAPE_CODES.circle;
 
+interface SchemaBatchState {
+  categories: Map<string, ReturnType<typeof createCategoryDictionary>>;
+  origins: Map<string, bigint>;
+  offset: number;
+}
+
+/** @internal Keep the same encoding and fallback IDs as one resident dataset. */
+export function createScatterSchemaBatchEncoder(schema: FastScatterDatasetSchema) {
+  const state: SchemaBatchState = { categories: new Map(), origins: new Map(), offset: 0 };
+  return (rows: readonly RawRecord[]): FastScatterEncodeSchemaResult => {
+    const encoded = encodeSchemaRows(rows, schema, state);
+    state.offset += rows.length;
+    return encoded;
+  };
+}
+
 export function encodeFastScatterSchemaRows(
   rows: readonly RawRecord[],
   schema: FastScatterDatasetSchema,
+): FastScatterEncodeSchemaResult {
+  return encodeSchemaRows(rows, schema);
+}
+
+function encodeSchemaRows(
+  rows: readonly RawRecord[],
+  schema: FastScatterDatasetSchema,
+  state?: SchemaBatchState,
 ): FastScatterEncodeSchemaResult {
   const columnByKey = createSchemaColumnMap(schema.columns);
   const xColumn = requireSchemaColumn(columnByKey, schema.x.column);
   const yColumns = schema.plots.map((plot) => requireSchemaColumn(columnByKey, plot.y.column));
   const recordCount = rows.length;
+  const offset = state?.offset ?? 0;
   const idColumn = [...columnByKey.values()].find((column) => column.role === 'id');
   const ids = new Array<string>(recordCount);
   const sourceIndex = new Uint32Array(recordCount);
   const axisDescriptors = createSchemaAxisDescriptors(
     [xColumn, ...yColumns],
     recordCount,
+    state,
   );
   const axisDescriptorByKey = new Map(
     axisDescriptors.map((descriptor) => [descriptor.column.key, descriptor]),
@@ -199,8 +225,9 @@ export function encodeFastScatterSchemaRows(
 
   for (let index = 0; index < recordCount; index += 1) {
     const row = rows[index];
-    ids[index] = readSchemaId(row, idColumn, index);
-    sourceIndex[index] = index;
+    const sourceRow = offset + index;
+    ids[index] = readSchemaId(row, idColumn, sourceRow);
+    sourceIndex[index] = sourceRow;
 
     for (const descriptor of axisDescriptors) {
       encodeSchemaAxisDescriptorValue(descriptor, row, index);
@@ -210,7 +237,15 @@ export function encodeFastScatterSchemaRows(
   }
 
   for (const descriptor of axisDescriptors) {
-    axisByColumn[descriptor.column.key] = finalizeSchemaAxisDescriptor(descriptor);
+    const key = descriptor.column.key;
+    if (state && descriptor.axisType === 'datetime-ns' && descriptor.origin !== null) {
+      state.origins.set(key, descriptor.origin);
+    }
+    if (state && (descriptor.axisType === 'categorical' || descriptor.axisType === 'boolean')) {
+      descriptor.dictionary.shared = true;
+      state.categories.set(key, descriptor.dictionary);
+    }
+    axisByColumn[key] = finalizeSchemaAxisDescriptor(descriptor);
   }
 
   for (let plotIndex = 0; plotIndex < schema.plots.length; plotIndex += 1) {
@@ -395,6 +430,7 @@ function readOptionalShapeCode(
 function createSchemaAxisDescriptors(
   columns: readonly FastScatterSchemaColumn[],
   recordCount: number,
+  state?: SchemaBatchState,
 ): FastScatterSchemaAxisDescriptor[] {
   const descriptors: FastScatterSchemaAxisDescriptor[] = [];
   const seen = new Set<string>();
@@ -404,7 +440,7 @@ function createSchemaAxisDescriptors(
       continue;
     }
     seen.add(column.key);
-    descriptors.push(createSchemaAxisDescriptor(column, recordCount));
+    descriptors.push(createSchemaAxisDescriptor(column, recordCount, state));
   }
 
   return descriptors;
@@ -413,25 +449,19 @@ function createSchemaAxisDescriptors(
 function createSchemaAxisDescriptor(
   column: FastScatterSchemaColumn,
   recordCount: number,
+  state?: SchemaBatchState,
 ): FastScatterSchemaAxisDescriptor {
   const axisType = column.axisType ?? 'numeric';
 
   switch (axisType) {
-    case 'boolean': {
-      return {
-        axisType: 'boolean',
-        booleanAxis: true,
-        column,
-        dictionary: createCategoryDictionary(column, true),
-        values: new Float64Array(recordCount),
-      };
-    }
+    case 'boolean':
     case 'categorical': {
+      const booleanAxis = axisType === 'boolean';
       return {
-        axisType: 'categorical',
-        booleanAxis: false,
+        axisType,
+        booleanAxis,
         column,
-        dictionary: createCategoryDictionary(column, false),
+        dictionary: state?.categories.get(column.key) ?? createCategoryDictionary(column, booleanAxis),
         values: new Float64Array(recordCount),
       };
     }
@@ -442,7 +472,7 @@ function createSchemaAxisDescriptor(
         epochNsValues: new Array<string>(recordCount),
         max: Number.NEGATIVE_INFINITY,
         min: Number.POSITIVE_INFINITY,
-        origin: null,
+        origin: state?.origins.get(column.key) ?? null,
         values: new Float64Array(recordCount),
       };
     case 'numeric':
@@ -518,6 +548,11 @@ function encodeCategoricalDescriptorValue(
   let encoded = descriptor.dictionary.valueToEncoded.get(key);
 
   if (encoded === undefined) {
+    // Previous batches keep their original category lists. Copy only on growth.
+    if (descriptor.dictionary.shared) {
+      descriptor.dictionary.categories = descriptor.dictionary.categories.slice();
+      descriptor.dictionary.shared = false;
+    }
     encoded = descriptor.dictionary.categories.length;
     descriptor.dictionary.valueToEncoded.set(key, encoded);
     descriptor.dictionary.categories.push({
@@ -696,6 +731,7 @@ function createCategoryDictionary(
     value: string;
   }[];
   valueToEncoded: Map<string, number>;
+  shared?: boolean;
 } {
   const schemaCategories =
     column.categories ?? (booleanAxis ? [{ value: false }, { value: true }] : []);

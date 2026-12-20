@@ -11,6 +11,7 @@ export default defineConfig({
   plugins: [react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin()],
   resolve: {
     alias: {
+      'm-charts/plots': new URL('../../packages/m-charts/src/plots/index.ts', import.meta.url).pathname,
       'm-charts/client-data-view': new URL('../../packages/m-charts/src/client-data-view/index.ts', import.meta.url).pathname,
       'm-charts/plot-engine': new URL('../../packages/m-charts/src/plot-engine/index.ts', import.meta.url).pathname,
       'm-charts/plot-engine-webgpu': new URL('../../packages/m-charts/src/plot-engine-webgpu/index.ts', import.meta.url).pathname,

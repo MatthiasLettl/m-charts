@@ -2402,8 +2402,15 @@ assert.equal(contextLost.defaultPrevented, true);
 assert.equal(renderers[0]!.disposed, true);
 assert.equal(hoverRenderers[0]!.disposed, true);
 
+// A stream (or a client view) can replace buffers before WebGL2 returns.
+plot.update({ buffers: createBuffers(), axisViewports: { b: { min: 1.25, max: 2.5 } } });
+assert.equal(renderers.length, 1);
+assert.equal(hoverRenderers.length, 1);
+assert.equal(plot.commands.getRenderSnapshot().renderState, 'rendering');
+
 plot.commands.getCanvas().dispatchEvent(new Event('webglcontextrestored'));
 assert.equal(renderers.length, 2);
+assert.deepEqual(renderers[1]!.axisViewports.b, { min: 1.25, max: 2.5 });
 assert.equal(hoverRenderers.length, 2);
 const restoredRendererDrawCount = renderers[1]!.draws.length;
 

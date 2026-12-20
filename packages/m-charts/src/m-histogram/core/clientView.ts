@@ -5,6 +5,7 @@ import {
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
 import { composeClientRowColors, uniformClientColor } from '../../client-data-view/core/chartProjection.js';
+import { registerHistogramProjection } from './aggregationPlanner.js';
 import type { HistogramColumns, HistogramValueColumn } from './types.js';
 
 export interface HistogramClientViewBinding {
@@ -98,6 +99,7 @@ export function evaluateHistogramClientView(
   }) : rgba;
   const columns: HistogramColumns = { ...source, activeMask: evaluation.activeMask, parameters, valuesByParameter, color,
     colorFormat: hasStyles || sourceStyleMode === 'ignore' ? 'rgba32' : source.colorFormat };
+  registerHistogramProjection(columns);
   const result = { ...evaluation, columns, sourceStyleMode };
   caches.set(binding, { source, fields: evaluation.fields, mapping, result, fallback });
   return result;

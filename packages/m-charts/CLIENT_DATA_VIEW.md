@@ -2,7 +2,7 @@
 
 Client data views are an additive, serializable pipeline for filtering,
 transforming, and styling data that is already resident in the browser. The
-WebGPU scatter, parallel-coordinate, and raw histogram plots all support
+WebGL2 and WebGPU scatter, parallel-coordinate and raw histogram plots support
 the same chart-independent `m-charts/client-data-view` controller.
 
 If `clientView` is omitted, all existing chart contracts remain available. Existing
@@ -13,6 +13,11 @@ With a view attached, the source dataset is creation-bound: recreate both the
 view and plot to replace `columns`. Other mutable scatter options continue to
 use `plot.update(...)`; repeatedly passing the same source-column object is a
 no-op for the resident data.
+
+Both renderers take a view at creation. With [the asynchronous factories](PLOTS.md),
+pass `clientView` together with `renderer`. Automatic startup reuses the same
+view and removes subscriptions from any failed mount. Raw histogram columns
+are required for row-level filtering. A stream owns its source until completion.
 
 ## When To Use It
 
@@ -37,11 +42,16 @@ edits have no cost:
 | Scatter/parallel filtering | Reuse immutable GPU source coordinates; update visibility and active/representative data. If transforms depend on filtered rows, recompute affected derived coordinates too. |
 | Coordinate transformations | Evaluate derived fields and upload changed chart coordinates; preserve source rows and their identities. |
 | Styling | Reuse unchanged coordinates; evaluate and upload changed style data, composing over source styles by default. |
-| Raw histogram edits | Reuse resident CPU/WASM columns and unchanged sorted indexes, reaggregate affected bins/stacks, and upload the resulting bar geometry. Raw rows are not a GPU point buffer. |
+| Raw histogram edits | Reuse resident CPU/WASM columns, reaggregate affected bins/stacks, and upload the resulting bar geometry. Raw rows are not a GPU point buffer. |
+
+Filter and style edits reuse unchanged sorted histogram indexes with
+`m-charts/plots` and fixed WebGPU. On fixed WebGL2, set `aggregationBackend`
+explicitly to enable reuse. Otherwise the original TypeScript helper sorts
+the rows again on each edit.
 
 The shared evaluator runs in TypeScript, synchronously by default or in an
-optional module worker. WebGPU handles rendering/culling and parallel density;
-WASM handles eligible aggregation/selection work. Masks, derived arrays, worker
+optional module worker. WebGL2 and WebGPU handle rendering. WebGPU can also
+compute parallel density. WASM handles eligible aggregation/selection work. Masks, derived arrays, worker
 copies, and GPU projections still consume memory and time. Measure evaluation
 and settled-frame latency separately; zero source-upload bytes does not mean
 zero derived uploads or zero aggregation work.
@@ -66,6 +76,8 @@ The immutable source dataset and mutable view state are separate:
    and any derived coordinate or style buffers. It never removes filtered rows
    from source buffers. The active list receives the renderer's full LOD budget,
    so sparse filters remain representative above one million resident rows.
+   WebGL2 scatter shares a texture for visibility and selection and reuses
+   unchanged coordinates.
 
 This matches a server flow that first queries a reduced dataset and then
 calculates deltas and styles over that result. Difference transforms require a
@@ -73,8 +85,8 @@ direction and may specify `orderBy`, `partitionBy`, and missing-neighbor
 behavior; source array order is the stable fallback without `orderBy`.
 
 The generic evaluator currently reports `metrics.backend === 'typescript'`.
-Visibility culling and drawing occur in WebGPU, source buffers stay resident,
-and diagnostics report zero source-upload bytes for view changes. Derived
+Both renderers keep the source resident. WebGPU diagnostics report zero
+source-upload bytes for view changes. Derived
 columns/styles upload only when those stages change. Unchanged filter masks,
 transformed fields, and styles are reused between revisions; style-only edits
 also reuse coordinate arrays and GPU coordinates. Scatter interaction consumers
@@ -407,7 +419,7 @@ or synchronization interface.
 
 ## Demo And Diagnostics
 
-The `/m-scatter-webgpu` route adds a compact “Client data pipeline” panel for
+Both `/m-scatter` and `/m-scatter-webgpu` offer a “Client data pipeline” panel for
 non-streaming datasets. Numeric, category, and boolean presets combine with
 selection filters. Right-drag a rectangle (or Space + right-drag a lasso) to
 open selection actions: **Keep inside / remove outside** or **Keep outside /
@@ -570,21 +582,26 @@ view.addStyle({ id: 'blue', channels: {
 } });
 ```
 
-Histogram passes an active-row mask to binning and membership lookup. Filter-only
-edits retain the original columns and sorted indexes in both TypeScript and
-Rust/WASM; only the visibility mask is copied into an existing WASM session.
+Histogram passes an active-row mask to binning and membership lookup.
+In this WebGPU example, filter and style edits retain the original columns
+and unchanged sorted indexes in both TypeScript and Rust/WASM. On fixed
+WebGL2, set `aggregationBackend` explicitly to reuse the index. When a filter
+changes only row visibility, an existing WASM session receives just the
+updated mask.
 Domains and invalid-value statistics of a cached continuous index describe the
 resident source column; bin counts and membership describe visible rows. Computed colors use packed RGBA32 stacks; encoded categorical filters
 retain the WASM-compatible unsigned representation. Numeric transformations
 recalculate parameter domains rather than excluding values using old domains.
 The existing viewport and requested bin sizes remain under host control.
-A pipeline edit redraws automatically. Data/filter changes clear histogram hover
-and selection so stale bin descriptors cannot refer to a previous distribution;
-style-only edits retain them. Source-index membership still identifies original
+A pipeline edit redraws automatically. Data and filter changes silently clear
+histogram hover and selection. Read `plot.commands.getStateSnapshot().hover`
+after the edit to refresh a custom tooltip immediately. The next miss or
+`clearHover()` dismisses the old tooltip once. Style-only edits preserve
+hover and selection. Source-index membership still identifies original
 records, including a supplied `columns.sourceIndex` mapping.
 
-WASM remains an aggregation/selection backend; the shared view evaluator is
-TypeScript. Histogram style-only changes reuse sorted coordinate indexes.
+WASM handles aggregation and selection. The shared view evaluator runs in
+TypeScript.
 Existing WASM eligibility rules and exact TypeScript fallback still apply
 (for example, raw string categories or external selection indices outside the
 row range). Histogram diagnostics include `clientView` evaluation metrics and
@@ -595,11 +612,11 @@ view and chart. Parallel rejects replacement `buffers`; histogram rejects
 replacement `columns` and aggregation overrides. Histogram `spec` updates may
 relabel/reorder subplots and configure resident raw parameters in histogram mode. Passing the original
 source object again is harmless. Without a binding, existing data replacement,
-streaming, bar mode, and WebGL2 behavior remain supported. Pre-aggregated
+streaming and bar mode remain supported. Pre-aggregated
 histogram bars have no raw-row pipeline and reject `clientView`; streaming
 factories do not accept this creation-bound option.
 
-The resident `/m-parallel-webgpu` and `/m-histogram-webgpu` demos include range,
+The resident parallel and histogram demos on both renderers include range,
 category, boolean, text and exact-selection filters; source/transformed filter
 stages; configurable linear/difference and generic calculation transformations; color/opacity styles; source-style base toggles; enable/remove/
 reorder controls; reset; and JSON state export/import with dataset validation.
@@ -698,7 +715,7 @@ so packed coordinate scales do not flatten size, rotation, or color gradients.
 
 ## Demo pipeline controls
 
-The resident WebGPU scatter, histogram, and parallel demos share the pipeline
+The resident WebGL2 and WebGPU demos share the pipeline
 panel, row/rule summary, rule controls, diagnostics, and state download/import.
 Range/category/boolean/text presets and affine/difference transforms update their
 existing rule; calculations and style presets append rules. Histogram and

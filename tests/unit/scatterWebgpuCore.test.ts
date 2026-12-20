@@ -405,7 +405,7 @@ const rendererSource = readFileSync(
   resolve(sourceRoot, 'core/renderer.ts'),
   'utf8',
 );
-assert.match(rendererSource, /for await \(const page of packedStyles\.createPages\(\)\)/u);
+assert.match(rendererSource, /for await \(const page of iterateWithAbort\(packedStyles\.createPages\(\), signal\)\)/u);
 assert.doesNotMatch(rendererSource, /await device\.queue\.onSubmittedWorkDone\(\)/u);
 assert.match(rendererSource, /mappedAtCreation: true/u);
 assert.match(rendererSource, /mapStyleBuffers/u);

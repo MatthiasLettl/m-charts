@@ -1,0 +1,74 @@
+import { createScatterGlWithStyles } from '../m-scatter/engine/createScatterPlot.js';
+import { readStylePages } from './scatterStyles.js';
+import type { ScatterPlotInstance as ScatterInstance } from '../m-scatter/engine/index.js';
+import { createHistogramPlot as createHistogramGl, type HistogramPlotInstance as HistogramInstance } from '../m-histogram/engine/index.js';
+import { createParallelGl } from '../m-parallel/engine/createParallelPlot.js';
+import type { ParallelPlotInstance as ParallelInstance } from '../m-parallel/engine/index.js';
+import { createScatterWebgpuPlot, resolveScatterStyleColumns } from '../m-scatter-webgpu/engine/createScatterWebgpuPlot.js';
+import { createHistogramWebgpuPlot } from '../m-histogram-webgpu/engine/createHistogramWebgpuPlot.js';
+import { createParallelWebgpuPlot } from '../m-parallel-webgpu/engine/createParallelWebgpuPlot.js';
+import type { ScatterWebgpuPlotOptions } from '../m-scatter-webgpu/engine/types.js';
+import type { HistogramWebgpuPlotOptions } from '../m-histogram-webgpu/engine/types.js';
+import type { ParallelWebgpuPlotOptions } from '../m-parallel-webgpu/engine/types.js';
+import { mountPlot, type RendererInfo, type RendererOptions } from './renderer.js';
+
+// Custom renderer factories belong to the fixed-backend engines. The neutral
+// entry accepts data and tuning options that can survive a startup retry.
+export type PlotOptions<T> = RendererOptions & Omit<T,
+  'rendererFactory' | 'hoverRendererFactory' | 'skipWebglContextLifecycle' |
+  'deferSelectionUntilRenderer' | 'rendererKind' | 'baseCanvasRenderer' | 'hoverVisualMode'
+>;
+
+export type ScatterPlotOptions = PlotOptions<ScatterWebgpuPlotOptions>;
+export type HistogramPlotOptions = PlotOptions<HistogramWebgpuPlotOptions>;
+export type ParallelPlotOptions = PlotOptions<ParallelWebgpuPlotOptions>;
+
+export type ScatterPlotInstance = ScatterInstance & RendererInfo;
+export type HistogramPlotInstance = HistogramInstance & RendererInfo;
+export type ParallelPlotInstance = ParallelInstance & RendererInfo;
+
+export async function createScatterPlot(host: HTMLElement, options: ScatterPlotOptions): Promise<ScatterPlotInstance> {
+  const { renderer, signal, ...rest } = options;
+  const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
+  return mountPlot<ScatterInstance>({ renderer, signal },
+    () => createScatterWebgpuPlot(host, settings),
+    () => {
+      const { columns, packedStyles, indexedStyle } = settings;
+      if (packedStyles && 'createPages' in packedStyles) {
+        return readStylePages(columns, packedStyles, signal).then((styled) => {
+          signal?.throwIfAborted();
+          return createScatterGlWithStyles(host, settings, styled);
+        });
+      }
+      return createScatterGlWithStyles(host, settings, resolveScatterStyleColumns(columns, packedStyles, indexedStyle));
+    },
+  );
+}
+
+export async function createHistogramPlot(host: HTMLElement, options: HistogramPlotOptions): Promise<HistogramPlotInstance> {
+  const { renderer, signal, ...rest } = options;
+  const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
+  const plot = await mountPlot<HistogramInstance>({ renderer, signal },
+    () => createHistogramWebgpuPlot(host, settings),
+    () => createHistogramGl(host, settings),
+  );
+  // A plot can switch between raw columns and supplied bars on update.
+  // The provider's last computation then describes the previous dataset.
+  const getDiagnostics = plot.getDiagnostics;
+  plot.getDiagnostics = () => {
+    const diagnostics = getDiagnostics();
+    return plot.commands.getRenderSnapshot().aggregation.mode === 'bar'
+      ? { ...diagnostics, aggregationBackend: 'external' }
+      : diagnostics;
+  };
+  return plot;
+}
+
+export async function createParallelPlot(host: HTMLElement, options: ParallelPlotOptions): Promise<ParallelPlotInstance> {
+  const { renderer, signal, ...rest } = options;
+  const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
+  return mountPlot<ParallelInstance>({ renderer, signal },
+    () => createParallelWebgpuPlot(host, settings),
+    () => createParallelGl(host, settings, 'overlap'),
+  );
+}

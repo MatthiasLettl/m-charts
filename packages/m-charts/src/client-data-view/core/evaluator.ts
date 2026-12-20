@@ -1,4 +1,5 @@
 import { compileDataExpression, datetimeBigInt, validFieldValue } from './expressions.js';
+import { createSourceSelection } from './sourceSelection.js';
 import type {
   ClientComputedStyles,
   ClientDataField,
@@ -466,10 +467,18 @@ function compilePredicate(
   if (predicate.op === 'in' || predicate.op === 'notIn') {
     // Normalize once so large selection membership filters remain linear in
     // rows + selected values, while retaining boolean/datetime coercion.
+    if (field.kind === 'numeric') {
+      // Numeric operands are validated before compilation. A selection can
+      // include more source rows than a JavaScript Set can hold.
+      const members = createSourceSelection(predicate.values as readonly number[], values.length);
+      return (row) => {
+        const value = toFiniteNumber(values[row]);
+        return value !== null && members.has(value) === (predicate.op === 'in');
+      };
+    }
     const key = (value: ClientDataValue) => {
       if (field.kind === 'boolean') return toBoolean(value) ?? canonicalValue(value);
       if (field.kind === 'datetime-ns') return toBigInt(value) ?? canonicalValue(value);
-      if (field.kind === 'numeric') return toFiniteNumber(value) ?? canonicalValue(value);
       return canonicalValue(value);
     };
     const members = new Set(predicate.values.map(key));

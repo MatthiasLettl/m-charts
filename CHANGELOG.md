@@ -4,6 +4,74 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Renderer selection and WebGL2 parity
+
+- Add the React-free `m-charts/plots` entry. Its async resident and streaming
+  factories prefer WebGPU and retry startup with WebGL2. Explicit renderer
+  choices are strict. Existing fixed imports and aliases keep their signatures.
+- Support resident client views on WebGL2, compact parallel buffers, axis
+  viewports and overlapping paths. Keep the legacy expanded-buffer hover
+  behavior and all three fixed WebGL2 TypeScript defaults. Keep the hover
+  overlay aligned with the visible segments at missing endpoints.
+- Export `normalizeHistogramBarSeries` from `m-charts/plots` and report
+  supplied bars as `external` in the neutral diagnostics.
+- Share Rust/WASM computation and TypeScript fallback across renderers.
+  Preserve selection for sparse scatter source IDs and retain parallel
+  zoom history and selection across streaming batches on both renderers.
+  Fix React-free parallel WebGPU source copies, decimal bin boundaries
+  and scatter picking on unordered coordinates. Preserve spacing at large
+  time coordinates when uploading scatter points, bubbles and heat maps.
+  Keep sparse IDs consistent across hover modes and refresh indexes when
+  replacing columns or remounting with reused arrays. Respect explicit
+  scatter visibility masks on both renderers. Resolve large histogram
+  selections and numeric row filters without running into JavaScript
+  argument or Set size limits. Keep pending histogram selections tied to
+  the rows brushed before zoom, rebinning or a stream append. Resolve
+  programmatic raw bins immediately and return samples from the combined
+  selection. Highlight exactly the brushed rows when a clipped bin grows
+  or changes width. Keep drag previews separate from committed binning
+  when the host updates other plot options. Refit count axes for inherited
+  widths, preserve named overrides, and report the current request even
+  when WASM reuses the same bins. Resolve sparse sample IDs for histogram
+  selection and hover. Preserve deferred rows with custom aggregation
+  providers and support an optional `binSizeScope` hint on those providers.
+  Refit count axes even without provider resolution metadata and use the
+  current subplot width for wheel and command events. Clear stale histogram
+  hover counts and samples on data replacement, stream growth or horizontal
+  zoom. After client filters or transforms reset a hover, the next miss or
+  `clearHover()` dismisses the previous tooltip once. Preserve that dismissal
+  when a host resets `hoverSourceIndex` together with a new X range, bin
+  width or bar series.
+  Restore all matching parallel rows when a visibility mask is removed.
+- A new raw histogram `columns` object rebuilds the index on both renderers
+  to account for refilled arrays. This includes color-only replacements on
+  WebGPU. Client views can reuse the sorted index across filter and style
+  edits. On fixed WebGL2, set `aggregationBackend` explicitly to enable reuse.
+- Append streamed WebGL2 scatter rows into reusable buffers and refresh
+  previews during steady input, even when initial coordinates are missing.
+  Derive stream bounds from unpadded extrema, including single timestamps.
+  Keep category codes and fallback IDs stable across record batches.
+  Release stalled JSON readers on cancellation or disposal, including
+  before the first live batch and in the known-count loader. Return completed
+  JSON results and parse errors even if transport cleanup stalls.
+  Establish each nanosecond axis at its first nonmissing timestamp.
+  Expand supplied viewports only on axes with observed coordinates.
+  Cancel stale parallel inspection work and skip empty WebGPU density
+  lines so they do not delay hover after zoom. Keep histogram axes aligned
+  on resize and distinguish histogram counts and numeric parallel ticks
+  at high zoom.
+  Restore the latest parallel data and zoom after a WebGL2 context loss.
+  Release pending WebGL2 timing queries when a plot is disposed.
+- Expose the same pipeline, stream and scatter reference-line controls on
+  both demo variants. Preserve existing links and sample datasets. Avoid
+  expanding million-row buffers and hover results in React development
+  timings and keep the reference-line editor above the mobile keyboard.
+  Keep histogram hover and measurement labels within the chart on narrow screens
+  and show the category pair once when comparing bars.
+- Check the built public surface, source copies, startup failures and
+  interactions on both backends. Include `pnpm benchmark:renderers` in
+  `pnpm test:release`.
+
 ## Headless GPU tests
 
 - Run macOS GPU tests in full Chromium's headless mode by default.

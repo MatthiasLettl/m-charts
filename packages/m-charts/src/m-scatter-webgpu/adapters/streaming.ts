@@ -1,3 +1,8 @@
+import { closeIterator, iterateWithAbort, nextWithAbort } from '../../plot-engine/core/streamSource.js';
+import { allocateStyleColumns, decodeStyleWords } from '../core/decodeStyles.js';
+import { createScatterSchemaBatchEncoder } from '../../m-scatter/core/axisSchema.js';
+import { encodedScatterRange, observedScatterRange } from '../../m-scatter/core/transforms.js';
+import type { FastScatterPlotInstance } from '../../m-scatter/engine/types.js';
 import {
   bindStreamingViewportInteractions,
   createStreamingViewportController,
@@ -6,6 +11,7 @@ import {
 import {
   calculateFastScatterDomain,
   createDefaultFastScatterViewport,
+  createPaddedFastScatterDomainRange,
   encodeFastScatterSchemaRows,
   type FastScatterDatasetSchema,
   type FastScatterDataDomain,
@@ -13,6 +19,7 @@ import {
   type FastScatterEncodedSchemaColumns,
   type FastScatterPlotSpec,
   type FastScatterPointColumns,
+  type FastScatterRange,
   type FastScatterRecordIdentity,
   type FastScatterTypedNumericArray,
   type FastScatterViewport,
@@ -151,7 +158,7 @@ export function createFastScatterWebgpuStreamSourceFromRecordBatches(
   }
   const empty = encodeFastScatterSchemaRows([], source.schema);
   return {
-    batches: encodeLiveRecordBatches(source),
+    batches: interruptibleBatches((signal) => encodeLiveRecordBatches(source, signal)),
     ...(source.count === undefined || source.count === 0
       ? {}
       : { expectedCount: source.count }),
@@ -188,6 +195,19 @@ export async function createFastScatterWebgpuStreamingPlot(
   hostElement: HTMLElement,
   options: FastScatterWebgpuStreamingPlotOptions,
 ): Promise<FastScatterWebgpuStreamingPlotInstance> {
+  return mountScatterStream(hostElement, options, createFastScatterWebgpuPlot);
+}
+
+/** @internal Acquire the source exactly once, including on an automatic renderer retry. */
+export async function mountScatterStream<T extends FastScatterPlotInstance & { readonly interactive: Promise<void> }>(
+  hostElement: HTMLElement,
+  options: FastScatterWebgpuStreamingPlotOptions,
+  mount: (
+    host: HTMLElement,
+    settings: FastScatterWebgpuPlotOptions,
+    webglColumns: () => FastScatterPointColumns,
+  ) => T | Promise<T>,
+): Promise<Omit<T, 'update'> & Pick<FastScatterWebgpuStreamingPlotInstance, 'streaming' | 'update'>> {
   const {
     dataSource,
     onStreamProgress,
@@ -205,43 +225,56 @@ export async function createFastScatterWebgpuStreamingPlot(
 
   const abortController = new AbortController();
   const abortFromCaller = () => abortController.abort(signal?.reason);
-  signal?.addEventListener('abort', abortFromCaller, { once: true });
   const iterator = dataSource.batches[Symbol.asyncIterator]();
+  signal?.addEventListener('abort', abortFromCaller, { once: true });
+  let iteratorClosed = false;
+  const close = () => {
+    if (iteratorClosed) return;
+    iteratorClosed = true;
+    closeIterator(iterator);
+  };
   let first: FastScatterWebgpuStreamBatch | null;
   try {
     first = await readNextNonEmptyBatch(iterator, abortController.signal);
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
-    closeStreamIterator(iterator);
+    close();
     throw error;
   }
   if (first === null) {
     signal?.removeEventListener('abort', abortFromCaller);
-    closeStreamIterator(iterator);
+    close();
     throw new Error('A streamed scatter source ended before supplying a non-empty batch.');
   }
-  const firstCount = validateStreamBatch(first, dataSource.spec, 0);
-  const storageCapacity = normalizeStreamCapacity(
-    dataSource.expectedCount ?? dataSource.initialCapacity,
-    firstCount,
-  );
-  let pointCapacity = normalizeStreamCapacity(
-    dataSource.initialCapacity ?? dataSource.expectedCount,
-    firstCount,
-  );
-  const storage = createStreamColumnStorage(
-    first.columns,
-    storageCapacity,
-    dataSource.idAt,
-    first.packedStyles,
-  );
-  appendStreamColumns(storage, first, 0);
-  let loadedCount = firstCount;
-  let dataDomain = dataSource.domain ?? calculateFastScatterDomain(
-    createVisibleStreamColumns(storage, loadedCount),
-    dataSource.spec,
-  );
-  updateStreamAxisDomains(storage, dataDomain, dataSource.spec);
+  let loadedCount: number;
+  let pointCapacity: number;
+  let storage: StreamColumnStorage;
+  let dataDomain: FastScatterDataDomain;
+  const { extendDomain, expandRange } = createStreamDomainTracker(dataSource.spec);
+  try {
+    loadedCount = validateStreamBatch(first, dataSource.spec, 0);
+    const storageCapacity = normalizeStreamCapacity(
+      dataSource.expectedCount ?? dataSource.initialCapacity,
+      loadedCount,
+    );
+    pointCapacity = normalizeStreamCapacity(
+      dataSource.initialCapacity ?? dataSource.expectedCount,
+      loadedCount,
+    );
+    storage = createStreamColumnStorage(
+      first.columns,
+      storageCapacity,
+      dataSource.idAt,
+      first.packedStyles,
+    );
+    appendStreamColumns(storage, first, 0);
+    dataDomain = dataSource.domain ?? extendDomain(createVisibleStreamColumns(storage, loadedCount));
+    updateStreamAxisDomains(storage, dataDomain, dataSource.spec);
+  } catch (error) {
+    signal?.removeEventListener('abort', abortFromCaller);
+    close();
+    throw error;
+  }
   let progress: FastScatterWebgpuLiveStreamProgress = {
     capacity: pointCapacity,
     complete: false,
@@ -250,10 +283,10 @@ export async function createFastScatterWebgpuStreamingPlot(
       : { expectedCount: dataSource.expectedCount }),
     loadedCount,
   };
-  let plot: FastScatterWebgpuPlotInstance;
+  let plot: T;
   try {
     onStreamProgress?.(progress);
-    plot = createFastScatterWebgpuPlot(hostElement, {
+    const mounting = mount(hostElement, {
       ...plotOptions,
       columns: createVisibleStreamColumns(storage, loadedCount),
       dataDomain,
@@ -273,15 +306,27 @@ export async function createFastScatterWebgpuStreamingPlot(
           }),
       spec: dataSource.spec,
       viewport: requestedViewport ?? createDefaultFastScatterViewport(dataDomain),
+    }, () => {
+      // Only a WebGL2 mount expands the styles. Keep the existing source and
+      // coordinate storage even when the automatic WebGPU attempt failed.
+      const packed = first.packedStyles;
+      if (packed) {
+        const styles = allocateStyleColumns(storage.capacity);
+        decodeStyleWords({ data: packed, styleStrideBytes: 4, maxPointSize: 8 }, loadedCount, styles);
+        Object.assign(storage, styles, { decodePacked: true });
+      }
+      return createVisibleStreamColumns(storage, loadedCount);
     });
+    plot = mounting instanceof Promise ? await mounting : mounting;
   } catch (error) {
     signal?.removeEventListener('abort', abortFromCaller);
     if (!abortController.signal.aborted) abortController.abort(error);
-    closeStreamIterator(iterator);
+    close();
     throw error;
   }
   let disposed = false;
   const originalUpdate = plot.update.bind(plot);
+  let previousBounds = requestedViewport === undefined ? dataDomain : undefined;
   const viewportTracking = createStreamingViewportController({
     bounds: dataDomain,
     following: viewportPolicy === 'expand',
@@ -289,10 +334,14 @@ export async function createFastScatterWebgpuStreamingPlot(
     apply: (bounds, reason) => {
       const fitted = createDefaultFastScatterViewport(bounds);
       const current = plot.commands.getStateSnapshot().viewport;
-      plot.commands.setViewport(reason === 'fit' ? fitted : {
-        x: mergeStreamRange(current.x, fitted.x),
+      // A fitted placeholder must give way to the first observed domain.
+      // Keep any wider viewport the host supplied while following.
+      const fit = reason === 'fit' || (previousBounds !== undefined && equalScatterBounds(current, previousBounds));
+      previousBounds = fit ? bounds : undefined;
+      plot.commands.setViewport(fit ? fitted : {
+        x: expandRange(null, current.x, fitted.x),
         yByPlot: Object.fromEntries(Object.entries(fitted.yByPlot).map(([id, range]) => [
-          id, mergeStreamRange(current.yByPlot[id] ?? range, range),
+          id, expandRange(id, current.yByPlot[id] ?? range, range),
         ])),
       }, reason);
     },
@@ -312,7 +361,7 @@ export async function createFastScatterWebgpuStreamingPlot(
       await plot.interactive;
       while (!abortController.signal.aborted) {
         throwIfAborted(signal);
-        const result = await readStreamIteratorNext(iterator, abortController.signal);
+        const result = await nextWithAbort(iterator, abortController.signal);
         if (result.done) break;
         const batch = result.value;
         const batchCount = validateStreamBatch(batch, dataSource.spec, loadedCount);
@@ -327,10 +376,7 @@ export async function createFastScatterWebgpuStreamingPlot(
           dataSource.expectedCount,
         );
         if (dataSource.domain === undefined) {
-          dataDomain = mergeStreamDomains(
-            dataDomain,
-            calculateFastScatterDomain(batch.columns, dataSource.spec),
-          );
+          dataDomain = extendDomain(batch.columns);
         }
         updateStreamAxisDomains(storage, dataDomain, dataSource.spec);
         const columns = createVisibleStreamColumns(storage, loadedCount);
@@ -382,7 +428,7 @@ export async function createFastScatterWebgpuStreamingPlot(
         }
       }
       signal?.removeEventListener('abort', abortFromCaller);
-      if (!disposed) closeStreamIterator(iterator);
+      close();
     }
   })();
   void done.catch(() => undefined);
@@ -392,13 +438,13 @@ export async function createFastScatterWebgpuStreamingPlot(
     ...viewportTracking.controller,
     abort(reason = new DOMException('Scatter stream loading was aborted.', 'AbortError')) {
       if (!abortController.signal.aborted) abortController.abort(reason);
-      closeStreamIterator(iterator);
+      close();
     },
     done,
     getColumns: () => createVisibleStreamColumns(storage, loadedCount),
     getProgress: () => progress,
   };
-  Object.assign(plot, {
+  return Object.assign(plot, {
     dispose() {
       if (disposed) return;
       disposed = true;
@@ -425,27 +471,49 @@ export async function createFastScatterWebgpuStreamingPlot(
       originalUpdate(updateOptions);
     },
   });
-  return plot as FastScatterWebgpuStreamingPlotInstance;
 }
 
 export const createScatterWebgpuStreamingPlot = createFastScatterWebgpuStreamingPlot;
 
+// Async generators queue return() and throw() behind an outstanding next().
+// Interrupt the read first so the encoder and decoder can run their cleanup.
+function interruptibleBatches<T>(create: (signal: AbortSignal) => AsyncGenerator<T>): AsyncGenerator<T> {
+  const controller = new AbortController();
+  const batches = create(controller.signal);
+  const finish = batches.return.bind(batches);
+  const fail = batches.throw.bind(batches);
+  batches.return = (value) => {
+    controller.abort();
+    return finish(value);
+  };
+  batches.throw = (error) => {
+    controller.abort(error);
+    return fail(error);
+  };
+  return batches;
+}
+
+function recordBatches({ batches }: FastScatterRecordBatchSource, signal?: AbortSignal) {
+  // Keep the original for-await behavior for JavaScript hosts passing arrays.
+  return signal && typeof batches[Symbol.asyncIterator] === 'function'
+    ? iterateWithAbort(batches, signal)
+    : batches;
+}
+
 async function* encodeLiveRecordBatches(
   source: FastScatterRecordBatchSource,
+  signal: AbortSignal,
 ): AsyncGenerator<FastScatterWebgpuStreamBatch> {
-  let axisByColumn: FastScatterEncodedSchemaColumns['axisByColumn'] | undefined;
+  const encode = createScatterSchemaBatchEncoder(source.schema);
   let loadedCount = 0;
-  for await (const records of source.batches) {
+  for await (const records of recordBatches(source, signal)) {
     if (records.length === 0) continue;
     if (source.count !== undefined && loadedCount + records.length > source.count) {
       throw new Error(
         `Stream supplied more records than its declared count ${source.count}.`,
       );
     }
-    const encoded = encodeFastScatterSchemaRows(records, source.schema);
-    const encodedColumns = encoded.columns as FastScatterEncodedSchemaColumns;
-    axisByColumn ??= encodedColumns.axisByColumn;
-    normalizeLiveBatchAxes(encodedColumns, axisByColumn);
+    const { columns: encodedColumns } = encode(records);
     const y = Object.fromEntries(
       Object.entries(encodedColumns.y).map(([key, values]) => [
         key,
@@ -457,50 +525,23 @@ async function* encodeLiveRecordBatches(
     );
     const columns: LiveEncodedColumns = {
       ...encodedColumns,
-      axisByColumn,
       ids: source.idAt === undefined
         ? encodedColumns.ids
         : Array.from(
             { length: records.length },
             (_, index) => source.idAt!(loadedCount + index),
           ),
-      sourceIndex: Uint32Array.from(
-        { length: records.length },
-        (_, index) => loadedCount + index,
-      ),
       y,
     };
     loadedCount += records.length;
-    yield { columns };
+    // Record the actual extrema after conversion to the requested storage.
+    yield { columns: finalizeAxes(columns) };
     await yieldToBrowser();
   }
   if (source.count !== undefined && loadedCount !== source.count) {
     throw new Error(
       `Stream ended after ${loadedCount} records; expected ${source.count}.`,
     );
-  }
-}
-
-function normalizeLiveBatchAxes(
-  columns: LiveEncodedColumns,
-  referenceAxes: FastScatterEncodedSchemaColumns['axisByColumn'],
-): void {
-  const valuesByKey: Record<string, FastScatterTypedNumericArray | undefined> = {
-    ...columns.y,
-    ...(columns.xKey === undefined ? {} : { [columns.xKey]: columns.x }),
-  };
-  for (const [key, values] of Object.entries(valuesByKey)) {
-    if (values === undefined) continue;
-    const reference = referenceAxes[key];
-    const batchAxis = columns.axisByColumn[key];
-    if (reference?.kind !== 'datetime-ns' || batchAxis?.kind !== 'datetime-ns') continue;
-    const deltaMs = Number(
-      batchAxis.datetimeOriginNsBigInt - reference.datetimeOriginNsBigInt,
-    ) / 1_000_000;
-    if (deltaMs === 0) continue;
-    for (let index = 0; index < values.length; index += 1) {
-      values[index] = (values[index] ?? Number.NaN) + deltaMs;
-    }
   }
 }
 
@@ -513,11 +554,12 @@ export async function loadFastScatterRecordBatchSource(
     throw new Error('A streamed scatter source requires a non-negative, known record count.');
   }
   throwIfAborted(options.signal);
-  const empty = encodeFastScatterSchemaRows([], source.schema);
+  const encode = createScatterSchemaBatchEncoder(source.schema);
+  const empty = encode([]);
   let output: MutableColumns | null = null;
   let loadedCount = 0;
 
-  for await (const records of source.batches) {
+  for await (const records of recordBatches(source, options.signal)) {
     throwIfAborted(options.signal);
     if (records.length === 0) continue;
     if (loadedCount + records.length > count) {
@@ -525,7 +567,7 @@ export async function loadFastScatterRecordBatchSource(
         `Stream supplied more records than its declared count ${count}.`,
       );
     }
-    const encoded = encodeFastScatterSchemaRows(records, source.schema);
+    const encoded = encode(records);
     output ??= allocateColumns(encoded.columns, count, source);
     copyColumns(output, encoded.columns, loadedCount);
     loadedCount += records.length;
@@ -565,12 +607,22 @@ export function createFastScatterJsonRecordBatchSource(
   };
 }
 
-export async function* streamFastScatterJsonRecordBatches(
+export function streamFastScatterJsonRecordBatches(
   stream: ReadableStream<Uint8Array>,
   requestedBatchSize = 16_384,
 ): AsyncGenerator<readonly Readonly<Record<string, unknown>>[]> {
+  return interruptibleBatches((signal) => readJsonRecordBatches(stream, requestedBatchSize, signal));
+}
+
+async function* readJsonRecordBatches(
+  stream: ReadableStream<Uint8Array>,
+  requestedBatchSize: number,
+  signal: AbortSignal,
+): AsyncGenerator<readonly Readonly<Record<string, unknown>>[]> {
   const batchSize = Math.max(1, Math.floor(requestedBatchSize));
   const reader = stream.getReader();
+  const cancel = () => { void reader.cancel(signal.reason).catch(() => undefined); };
+  signal.addEventListener('abort', cancel, { once: true });
   const decoder = new TextDecoder();
   let buffer = '';
   let recordsStarted = false;
@@ -585,6 +637,7 @@ export async function* streamFastScatterJsonRecordBatches(
   try {
     while (!finishedRecords) {
       const result = await reader.read();
+      if (signal.aborted) return;
       buffer += decoder.decode(result.value, { stream: !result.done });
       if (!recordsStarted) {
         const recordsArrayStart = findTopLevelRecordsArrayStart(buffer);
@@ -654,11 +707,9 @@ export async function* streamFastScatterJsonRecordBatches(
     }
     if (batch.length > 0) yield batch;
   } finally {
-    try {
-      await reader.cancel();
-    } catch {
-      // The source may already be closed or errored.
-    }
+    signal.removeEventListener('abort', cancel);
+    // Transport cleanup may reject or stall. Release our lock immediately.
+    if (!signal.aborted) cancel();
     reader.releaseLock();
   }
 }
@@ -751,14 +802,12 @@ function allocateColumns(
 
 function copyColumns(
   output: MutableColumns,
-  page: FastScatterPointColumns,
+  page: FastScatterEncodedSchemaColumns,
   offset: number,
 ): void {
-  copyAxisValues(output, page, page.xKey ?? output.xKey, output.x, page.x, offset);
-  for (const [key, values] of Object.entries(page.y)) {
-    const target = output.y[key];
-    if (target !== undefined) copyAxisValues(output, page, key, target, values, offset);
-  }
+  output.axisByColumn = page.axisByColumn;
+  output.x.set(page.x, offset);
+  for (const [key, values] of Object.entries(page.y)) output.y[key]?.set(values, offset);
   if (Array.isArray(output.ids)) {
     for (let index = 0; index < page.ids.length; index += 1) {
       output.ids[offset + index] = page.ids[index]!;
@@ -782,40 +831,16 @@ function createLazyStringArray(
   return createReadonlyArrayView(length, getValue);
 }
 
-function copyAxisValues(
-  output: MutableColumns,
-  page: FastScatterPointColumns,
-  key: string | undefined,
-  target: FastScatterTypedNumericArray,
-  values: FastScatterTypedNumericArray,
-  offset: number,
-): void {
-  const outputAxis = key === undefined ? undefined : output.axisByColumn?.[key];
-  const pageAxis = key === undefined || !('axisByColumn' in page)
-    ? undefined
-    : (page as FastScatterEncodedSchemaColumns).axisByColumn[key];
-  if (outputAxis?.kind !== 'datetime-ns' || pageAxis?.kind !== 'datetime-ns') {
-    target.set(values, offset);
-    return;
-  }
-  const originDeltaMs = Number(
-    pageAxis.datetimeOriginNsBigInt - outputAxis.datetimeOriginNsBigInt,
-  ) / 1_000_000;
-  for (let index = 0; index < values.length; index += 1) {
-    target[offset + index] = (values[index] ?? Number.NaN) + originDeltaMs;
-  }
-}
-
 function finalizeAxes(columns: MutableColumns): MutableColumns {
   if (columns.axisByColumn === undefined) return columns;
   const next: Record<string, FastScatterEncodedAxis> = {};
   for (const [key, axis] of Object.entries(columns.axisByColumn)) {
     const values = key === columns.xKey ? columns.x : columns.y[key];
-    if (values === undefined) {
+    if (values === undefined || axis.kind === 'categorical' || axis.kind === 'boolean') {
       next[key] = axis;
       continue;
     }
-    const domain = finiteDomain(values);
+    const domain = observedScatterRange(values) ?? { min: 0, max: 0 };
     next[key] = axis.kind === 'datetime-ns'
       ? {
           ...axis,
@@ -832,35 +857,16 @@ function finalizeAxes(columns: MutableColumns): MutableColumns {
   return columns;
 }
 
-function finiteDomain(values: FastScatterTypedNumericArray): { min: number; max: number } {
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  for (const value of values) {
-    if (!Number.isFinite(value)) continue;
-    min = Math.min(min, value);
-    max = Math.max(max, value);
-  }
-  return { min: Number.isFinite(min) ? min : 0, max: Number.isFinite(max) ? max : 0 };
-}
-
 function createLazyEpochNsValues(
   originNs: bigint,
   values: FastScatterTypedNumericArray,
   encodedScaleMs = 1,
 ): readonly string[] {
-  return new Proxy({ length: values.length }, {
-    get(target, property) {
-      if (property === 'length') return target.length;
-      if (typeof property === 'string' && /^(0|[1-9]\d*)$/u.test(property)) {
-        const index = Number(property);
-        if (index >= target.length) return undefined;
-        return (
-          originNs + BigInt(Math.round((values[index] ?? 0) * encodedScaleMs * 1_000_000))
-        ).toString();
-      }
-      return undefined;
-    },
-  }) as unknown as readonly string[];
+  return createReadonlyArrayView(values.length, (index) => {
+    const value = values[index]!;
+    if (!Number.isFinite(value)) return '';
+    return (originNs + BigInt(Math.round(value * encodedScaleMs * 1_000_000))).toString();
+  });
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -882,6 +888,7 @@ interface StreamColumnStorage {
   idAt?: (sourceIndex: number) => string;
   opacity?: Float32Array;
   hasPackedStyles: boolean;
+  decodePacked?: boolean;
   recordIdentityBySourceIndex?: FastScatterRecordIdentity[];
   rotation?: Float32Array;
   shape?: Uint8Array;
@@ -899,39 +906,9 @@ async function readNextNonEmptyBatch(
 ): Promise<FastScatterWebgpuStreamBatch | null> {
   while (true) {
     throwIfAborted(signal);
-    const result = await readStreamIteratorNext(iterator, signal);
+    const result = await nextWithAbort(iterator, signal);
     if (result.done) return null;
     if (result.value.columns.x.length > 0) return result.value;
-  }
-}
-
-function readStreamIteratorNext(
-  iterator: AsyncIterator<FastScatterWebgpuStreamBatch>,
-  signal: AbortSignal,
-): Promise<IteratorResult<FastScatterWebgpuStreamBatch>> {
-  if (signal.aborted) {
-    return Promise.reject(signal.reason ??
-      new DOMException('Scatter stream loading was aborted.', 'AbortError'));
-  }
-  return new Promise((resolve, reject) => {
-    const handleAbort = () => {
-      reject(signal.reason ??
-        new DOMException('Scatter stream loading was aborted.', 'AbortError'));
-    };
-    signal.addEventListener('abort', handleAbort, { once: true });
-    void iterator.next().then(resolve, reject).finally(() => {
-      signal.removeEventListener('abort', handleAbort);
-    });
-  });
-}
-
-function closeStreamIterator(
-  iterator: AsyncIterator<FastScatterWebgpuStreamBatch>,
-): void {
-  try {
-    void Promise.resolve(iterator.return?.()).catch(() => undefined);
-  } catch {
-    // Iterator cleanup must not replace the stream or abort result.
   }
 }
 
@@ -1023,7 +1000,6 @@ function createStreamColumnStorage(
   idAt: ((sourceIndex: number) => string) | undefined,
   packedStyles: Uint32Array | undefined,
 ): StreamColumnStorage {
-  const encoded = template as FastScatterEncodedSchemaColumns;
   const rotation = template.rotation === undefined && template.rotationRadians === undefined
     ? undefined
     : new Float32Array(capacity);
@@ -1039,9 +1015,6 @@ function createStreamColumnStorage(
         allocateNumericLike(values, capacity),
       ]),
     ),
-    ...(encoded.axisByColumn === undefined
-      ? {}
-      : { axisByColumn: { ...encoded.axisByColumn } }),
     ...(template.xKey === undefined ? {} : { xKey: template.xKey }),
     ...(template.color instanceof Uint8Array
       ? { color: new Uint8Array(capacity * 4), colorFormat: 'rgba8' as const }
@@ -1117,22 +1090,31 @@ function appendStreamColumns(
       storage.ids[offset + index] = batch.ids[index]!;
     }
   }
-  if (storage.color instanceof Uint8Array && batch.color instanceof Uint8Array) {
-    storage.color.set(batch.color, offset * 4);
-  } else if (storage.color instanceof Uint32Array && batch.color instanceof Uint32Array) {
-    storage.color.set(batch.color, offset);
-  } else if (storage.color !== undefined || batch.color !== undefined) {
-    throw new Error('Streamed scatter color storage changed between batches.');
+  if (packedStyles && storage.decodePacked) {
+    if (!(storage.color instanceof Uint32Array) || !storage.opacity || !storage.rotation ||
+        !storage.shape || !storage.size) throw new Error('Missing stream style columns.');
+    decodeStyleWords({ data: packedStyles, styleStrideBytes: 4, maxPointSize: 8 }, batch.x.length, {
+      color: storage.color, colorFormat: 'rgba32', opacity: storage.opacity,
+      rotation: storage.rotation, shape: storage.shape, size: storage.size,
+    }, offset);
+  } else {
+    if (storage.color instanceof Uint8Array && batch.color instanceof Uint8Array) {
+      storage.color.set(batch.color, offset * 4);
+    } else if (storage.color instanceof Uint32Array && batch.color instanceof Uint32Array) {
+      storage.color.set(batch.color, offset);
+    } else if (storage.color !== undefined || batch.color !== undefined) {
+      throw new Error('Streamed scatter color storage changed between batches.');
+    }
+    copyOptionalStreamColumn(storage.opacity, batch.opacity, offset, 'opacity');
+    copyOptionalStreamColumn(
+      storage.rotation,
+      batch.rotation ?? batch.rotationRadians,
+      offset,
+      'rotation',
+    );
+    copyOptionalStreamColumn(storage.shape, batch.shape, offset, 'shape');
+    copyOptionalStreamColumn(storage.size, batch.size, offset, 'size');
   }
-  copyOptionalStreamColumn(storage.opacity, batch.opacity, offset, 'opacity');
-  copyOptionalStreamColumn(
-    storage.rotation,
-    batch.rotation ?? batch.rotationRadians,
-    offset,
-    'rotation',
-  );
-  copyOptionalStreamColumn(storage.shape, batch.shape, offset, 'shape');
-  copyOptionalStreamColumn(storage.size, batch.size, offset, 'size');
   copyOptionalStreamColumn(storage.sourceIndex, batch.sourceIndex, offset, 'sourceIndex');
   copyOptionalStringValues(storage.tableBySourceIndex, batch.tableBySourceIndex, offset, 'table');
   copyOptionalRecordIdentities(
@@ -1140,6 +1122,10 @@ function appendStreamColumns(
     batch.recordIdentityBySourceIndex,
     offset,
   );
+  // The record encoder can discover more categories or the first timestamp
+  // on a later page. Publish that metadata along with the appended values.
+  const axes = (batch as Partial<FastScatterEncodedSchemaColumns>).axisByColumn;
+  if (axes) storage.axisByColumn = axes;
 }
 
 function createVisibleStreamColumns(
@@ -1334,28 +1320,49 @@ function createReadonlyArrayView<T>(
   }) as unknown as readonly T[];
 }
 
-function mergeStreamDomains(
-  current: FastScatterDataDomain,
-  next: FastScatterDataDomain,
-): FastScatterDataDomain {
-  return {
-    x: mergeStreamRange(current.x, next.x),
-    yByPlot: Object.fromEntries(
-      Object.entries(current.yByPlot).map(([plotId, range]) => [
-        plotId,
-        mergeStreamRange(range, next.yByPlot[plotId] ?? range),
-      ]),
-    ),
-  };
+// Merge raw extrema before padding. A single timestamp can have a large
+// temporary display range, which must not become part of the observed data.
+function createStreamDomainTracker(spec: FastScatterPlotSpec) {
+  const ranges = new Map<string | null, FastScatterRange>();
+  function extend(id: string | null, values: FastScatterTypedNumericArray, axis?: FastScatterEncodedAxis) {
+    const encoded = encodedScatterRange(axis);
+    const next = encoded
+      ? (values.some(Number.isFinite) ? encoded : undefined)
+      : observedScatterRange(values);
+    let extent = ranges.get(id);
+    if (next) {
+      extent = extent ? mergeStreamRange(extent, next) : next;
+      ranges.set(id, extent);
+    }
+    if (extent && extent.min === extent.max) {
+      // A stream may stay at one timestamp. Use a local display range until
+      // the first distinct value arrives, as the schema encoder does.
+      const unit = Math.max(1, Math.abs(extent.min) * Number.EPSILON);
+      return createPaddedFastScatterDomainRange({ min: extent.min - unit, max: extent.max + unit }, axis);
+    }
+    return createPaddedFastScatterDomainRange(extent ?? encoded ?? { min: 0, max: 1 }, axis);
+  }
+  function extendDomain(columns: FastScatterPointColumns): FastScatterDataDomain {
+    const axes = (columns as Partial<FastScatterEncodedSchemaColumns>).axisByColumn;
+    return {
+      x: extend(null, columns.x, columns.xKey === undefined ? undefined : axes?.[columns.xKey]),
+      yByPlot: Object.fromEntries(spec.plots.map(({ id, yKey }) => [
+        id, extend(id, columns.y[yKey]!, axes?.[yKey]),
+      ])),
+    };
+  }
+  function expandRange(id: string | null, current: FastScatterRange, fitted: FastScatterRange) {
+    const extent = ranges.get(id);
+    if (!extent) return current;
+    // Don't expand a supplied viewport to include provisional singleton padding.
+    return mergeStreamRange(current, extent.min === extent.max ? extent : fitted);
+  }
+  return { extendDomain, expandRange };
 }
 
-function mergeStreamRange(
-  current: { min: number; max: number },
-  next: { min: number; max: number },
-): { min: number; max: number } {
+function mergeStreamRange(current: FastScatterRange, next: FastScatterRange): FastScatterRange {
   return { min: Math.min(current.min, next.min), max: Math.max(current.max, next.max) };
 }
-
 
 function equalScatterBounds(a: FastScatterViewport, b: FastScatterViewport): boolean {
   return a.x.min === b.x.min && a.x.max === b.x.max &&

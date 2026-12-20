@@ -5,6 +5,17 @@ Histogram is the WebGL2 histogram and bar-aggregation engine under
 pre-aggregated bar mode, stacked subplots, rectangle/lasso bin selection, hover,
 measurement, bin-size requests, and typed event handoff to the host.
 
+Both renderers support `clientView: { view }` on raw columns and
+`aggregationBackend: 'auto' | 'rust-wasm' | 'typescript'` at creation.
+The neutral entry defaults to `auto` and prefers Rust/WASM with a TypeScript
+fallback. Both scope named bin sizes to their subplot. Omitting the option on
+the fixed WebGL2 entry keeps the original TypeScript helper, including its
+parameter-wide default for other subplots using the same parameter.
+The neutral entry also exports `normalizeHistogramBarSeries`. Pre-aggregated
+bars bypass raw binning and report `'external'` in
+`plot.getDiagnostics().aggregationBackend`. See [Choosing a renderer](PLOTS.md)
+for the streaming and automatic factories.
+
 This document is the human-facing API guide. Keep
 [llms.md](llms.md#histogram-reference) as the detailed reference for full
 command signatures, event payload types, provenance, and bin-size planning
@@ -141,6 +152,50 @@ aggregation, viewport, selected source indices, hover source, theme, and
 renderer options. Use `plot.commands.*` for user intents. Commands emit typed
 events when observers need to react.
 
+For a raw histogram without a client view, replace data with a fresh
+`columns` object. After refilling existing arrays, call
+`plot.update({ columns: { ...columns } })` to refresh values, row IDs,
+colors and the visibility mask. Finish any pending row lookup with
+`plot.commands.materializeSelectionSourceIndices()` before overwriting the
+old buffers. With a client view attached, keep the source immutable and
+apply filters and styles through the view. On fixed WebGL2, set
+`aggregationBackend` explicitly at creation to reuse unchanged sorted
+indexes across these edits. Omitting it keeps the original TypeScript
+helper, which sorts again on each edit. Setting `aggregationBackend` to
+`'typescript'` enables index reuse and scopes named bin sizes to their subplot.
+
+The same bin can contain different rows after a filter, transformation,
+stream append or horizontal zoom. The plot clears the old hover and marker
+silently when it displays new rows, commits a new X range for the hovered
+subplot or receives new columns, bars or bin sizes through `plot.update`.
+Style-only client view edits keep the hover and refresh its color stack.
+
+Read `plot.commands.getStateSnapshot().hover` after an edit to refresh a
+custom tooltip immediately. The next `hoverAtPoint` reports current counts
+and available samples even in the same bin. If the pointer misses or the
+host calls `clearHover()` before another hit, listeners receive one
+`hoverchange` event with a `null` payload. This also applies when the same
+update resets `hoverSourceIndex` and changes the hovered bin. Updating
+`hoverSourceIndex` alone stays silent.
+
+Set `subplotId: ''` in a continuous bin-size entry to share a width across
+subplots of that parameter. A named setting overrides the default.
+If a setting occurs more than once for the same subplot and parameter,
+the last continuous entry controls both binning and adjustment requests.
+`setBinSizes` and `update({ binSizes })` preserve X zoom and refit the Y
+axis only where the requested width changes. An explicit `viewport` wins
+in the same update. A wheel request for a shared width identifies the
+specific subplot under the pointer. The host can adjust just that subplot
+or update the shared default.
+
+Custom `HistogramAggregationProvider` implementations can omit `binSizeScope`.
+The engine then preserves the original rows before any visible width change.
+If the provider omits `continuousBinResolution`, the engine uses the
+requested widths to decide which count axes to refit.
+Providers matching the built-in rules can specify `'subplot'` for independent
+named widths or `'parameter'` for the legacy inheritance rule. This lets
+unaffected selections stay lazy.
+
 Lifecycle:
 
 1. Create a sized host DOM element.
@@ -238,8 +293,32 @@ integration style; it is not the package API.
 Keep raw values in typed arrays where possible. Debounce continuous bin-size
 changes and avoid materializing source indices on every wheel event. Large
 rectangle/lasso selections can report `sourceIndicesStatus: 'pending'`; call
-`plot.commands.materializeSelectionSourceIndices()` only for export or detail
-panels. Use `materializeVisibleMembership()` after settled raw bin-size changes
+`plot.commands.materializeSelectionSourceIndices()` for selection filters,
+export or detail panels. The result uses sorted, unique source indices even
+when several selected bins contain the same rows. A deferred gesture keeps
+its original viewport and bin sizes. Drag previews and offscreen selections
+stay lazy. When a committed zoom or bin change affects a visible selection,
+the engine can cache the original row indices to draw the exact highlight.
+This emits no extra selection event. New rows streamed into the same bins
+stay unselected.
+
+For raw columns, `selectBins` returns the matching rows immediately, even
+after a wheel zoom. Appending bins or explicit indices resolves a pending
+gesture before combining the rows. Listeners receive one change with sample
+IDs from the union. Selection and hover look up `ids[sourceIndex]` first.
+For sparse external indices without an ID at that position, they use the
+ID of the corresponding local row in `columns.sourceIndex`.
+For supplied bars without membership, the result stays
+`unavailable`. If you brush count-only bars and then append explicit row
+indices, treat `selectedSourceCount` as an upper bound. An appended row may
+already belong to a selected bar. Only `sourceIndicesAvailable: true`
+guarantees a unique row count.
+
+The `render` metric `selectedSourceCount` sums highlights across visible
+bars. A selected row can appear once in each subplot. Use the materialized
+selection event for the number of unique rows.
+
+Use `materializeVisibleMembership()` after settled raw bin-size changes
 when the host needs source membership for visible bins.
 
 Histogram currently has no dedicated worker source requirement. If a host moves

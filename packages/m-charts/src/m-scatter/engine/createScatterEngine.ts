@@ -1,3 +1,5 @@
+import { boundScatterColumns, resetScatterIndexes } from '../core/columnCache.js';
+import { findScatterRow, normalizeHoverSourceIndex } from '../core/sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import {
   DisposableStack,
@@ -130,7 +132,7 @@ export function createFastScatterEngine(
   let overlays: readonly FastScatterOverlayDescriptor[] = [];
   let activeHover = normalizeHoverSourceIndex(
     options.hoverSourceIndex ?? null,
-    options.columns.x.length,
+    options.columns,
   );
   let activeHoverEvent: ReturnType<FastScatterPlotCommands['hoverAtPoint']> = null;
   let activeHoverSource: string | null = activeHover === null ? null : 'programmatic';
@@ -140,7 +142,6 @@ export function createFastScatterEngine(
   let referenceLines = initialReferenceLines;
   let activeReferenceLineHover: FastScatterReferenceLineHoverEvent | null = null;
   let activeReferenceLineDraggingId: string | null = null;
-  let pointIndexBySourceIndex: ReadonlyMap<number, number> | null = null;
   let viewportGeneration = 0;
   let dataDomain = options.dataDomain ?? calculateFastScatterDomain(options.columns, options.spec);
 
@@ -624,7 +625,7 @@ export function createFastScatterEngine(
       if (disposed) {
         return;
       }
-      const normalized = normalizeHoverSourceIndex(sourceIndex, optionsState.columns.x.length);
+      const normalized = normalizeHoverSourceIndex(sourceIndex, optionsState.columns);
       if (normalized === null) {
         commitHover(null, undefined, undefined, 'programmatic');
         return;
@@ -1025,7 +1026,7 @@ export function createFastScatterEngine(
       if (
         disposed ||
         (optionsState.visualizationMode ?? 'points') !== 'points' ||
-        !isValidSourceIndex(request.sourceIndex, optionsState.columns.x.length)
+        resolvePointIndexForSourceIndex(request.sourceIndex) === null
       ) {
         return false;
       }
@@ -1442,8 +1443,8 @@ export function createFastScatterEngine(
   }
 
   function createProgrammaticHoverEvent(sourceIndex: number): FastScatterHoverEvent | null {
-    const normalized = normalizeHoverSourceIndex(sourceIndex, optionsState.columns.x.length);
-    if (normalized === null || !clientRowIsActive(optionsState.columns.activeMask, normalized)) {
+    const pointIndex = resolvePointIndexForSourceIndex(sourceIndex);
+    if (pointIndex === null || !clientRowIsActive(optionsState.columns.activeMask, pointIndex)) {
       return null;
     }
 
@@ -1455,8 +1456,8 @@ export function createFastScatterEngine(
       return null;
     }
 
-    const x = optionsState.columns.x[normalized];
-    const y = optionsState.columns.y[plot.yKey]?.[normalized];
+    const x = optionsState.columns.x[pointIndex];
+    const y = optionsState.columns.y[plot.yKey]?.[pointIndex];
     if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
       return null;
     }
@@ -1489,13 +1490,14 @@ export function createFastScatterEngine(
       point: createFastScatterPointRef({
         columns: optionsState.columns,
         plotId: plot.id,
-        sourceIndex: normalized,
+        sourceIndex,
+        fallbackId: optionsState.columns.ids[pointIndex],
         x,
         y,
         yKey: plot.yKey,
       }),
       source: 'programmatic',
-      sourcePointIndex: normalized,
+      sourcePointIndex: pointIndex,
     };
   }
 
@@ -1668,6 +1670,10 @@ export function createFastScatterEngine(
       if (disposed) {
         return;
       }
+      const next = partialOptions.columns;
+      if (next && next !== optionsState.columns && !boundScatterColumns.has(next)) {
+        resetScatterIndexes(next);
+      }
       const previousSelectedSourceIndices = optionsState.selectedSourceIndices;
       const nextReferenceLines = partialOptions.referenceLines === undefined
         ? undefined
@@ -1696,7 +1702,7 @@ export function createFastScatterEngine(
       if (partialOptions.hoverSourceIndex !== undefined) {
         const normalized = normalizeHoverSourceIndex(
           partialOptions.hoverSourceIndex,
-          optionsState.columns.x.length,
+          optionsState.columns,
         );
 	        if (normalized === null) {
 	          activeHover = null;
@@ -1718,9 +1724,6 @@ export function createFastScatterEngine(
         partialOptions.spec !== undefined
       ) {
         const previousReferenceLineHover = activeReferenceLineHover;
-        if (partialOptions.columns !== undefined) {
-          pointIndexBySourceIndex = null;
-        }
         if (nextReferenceLines === undefined) reconcileReferenceLineHoverState();
         refreshNavigatorOverlay();
         refreshPointMarkerOverlays();
@@ -1762,7 +1765,6 @@ export function createFastScatterEngine(
     const domainChanged = !areFastScatterDataDomainsEqual(dataDomain, nextDomain);
     optionsState = { ...optionsState, columns, dataDomain: nextDomain };
     dataDomain = nextDomain;
-    pointIndexBySourceIndex = null;
     if (domainChanged) refreshNavigatorOverlay();
     if (pointMarkerSourceIndices.length > 0) refreshPointMarkerOverlays();
     if (referenceLines.length > 0) refreshReferenceLineOverlays();
@@ -2038,31 +2040,13 @@ export function createFastScatterEngine(
   }
 
   function resolvePointIndexForSourceIndex(sourceIndex: number): number | null {
-    if (!isValidSourceIndex(sourceIndex, optionsState.columns.x.length)) {
+    if (!Number.isInteger(sourceIndex) || normalizeHoverSourceIndex(sourceIndex, optionsState.columns) === null) {
       return null;
     }
-
-    const sourceIndexColumn = optionsState.columns.sourceIndex;
-    if (sourceIndexColumn === undefined) {
-      return sourceIndex;
-    }
-
-    if (sourceIndexColumn[sourceIndex] === sourceIndex) {
-      return sourceIndex;
-    }
-
-    if (pointIndexBySourceIndex === null) {
-      const nextMap = new Map<number, number>();
-      for (let pointIndex = 0; pointIndex < sourceIndexColumn.length; pointIndex += 1) {
-        const mappedSourceIndex = sourceIndexColumn[pointIndex];
-        if (mappedSourceIndex !== undefined && !nextMap.has(mappedSourceIndex)) {
-          nextMap.set(mappedSourceIndex, pointIndex);
-        }
-      }
-      pointIndexBySourceIndex = nextMap;
-    }
-
-    return pointIndexBySourceIndex.get(sourceIndex) ?? null;
+    const source = optionsState.columns.sourceIndex;
+    if (!source) return sourceIndex;
+    const row = findScatterRow(source, sourceIndex);
+    return row < 0 ? null : row;
   }
 
   function getPointVisualCenterOffsetCssPx(pointIndex: number): {
@@ -2112,7 +2096,7 @@ export function createFastScatterEngine(
     }
     const nextHoverSourceIndex = normalizeHoverSourceIndex(
       hover?.point.sourceIndex ?? null,
-      optionsState.columns.x.length,
+      optionsState.columns,
     );
     const nextHoverSource = hover?.source ?? null;
 	    const changed =
@@ -2232,17 +2216,6 @@ export function createFastScatterEngine(
       ],
     );
   }
-}
-
-function normalizeHoverSourceIndex(sourceIndex: number | null, pointCount: number): number | null {
-  if (sourceIndex === null) {
-    return null;
-  }
-
-  const normalized = Math.floor(sourceIndex);
-  return Number.isSafeInteger(normalized) && normalized >= 0 && normalized < pointCount
-    ? normalized
-    : null;
 }
 
 type ScatterHoverEventSnapshot = ReturnType<FastScatterPlotCommands['hoverAtPoint']>;
@@ -2404,17 +2377,6 @@ function areSourceIndexArraysEqual(
     if (first[index] !== second[index]) {
       return false;
     }
-  }
-  return true;
-}
-
-function isValidSourceIndex(sourceIndex: number, pointCount: number): boolean {
-  if (
-    !Number.isSafeInteger(sourceIndex) ||
-    sourceIndex < 0 ||
-    sourceIndex >= pointCount
-  ) {
-    return false;
   }
   return true;
 }

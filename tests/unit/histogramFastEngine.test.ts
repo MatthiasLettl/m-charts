@@ -10,6 +10,7 @@ import type {
 } from '../../packages/m-charts/src/m-histogram/engine/index.ts';
 import {
   buildHistogramAggregation,
+  buildHistogramRendererBuffers,
   histogramAxisToPixel,
   normalizeHistogramBarSeries,
   prepareHistogramAggregationState,
@@ -369,12 +370,9 @@ assert.deepEqual(plot.commands.getStateSnapshot().viewport, silentViewport);
 const aggregationBeforeThemeUpdate = plot.commands.getStateSnapshot().aggregation;
 plot.update({
   theme: {
-    axisColor: [0.1, 0.2, 0.3, 1],
     backgroundColor: [1, 1, 1, 1],
-    gridColor: [0.8, 0.8, 0.8, 1],
-    labelColor: [0.2, 0.2, 0.2, 1],
-    measurementColor: [0.9, 0.2, 0.2, 1],
-    selectionColor: [0.2, 0.4, 0.9, 1],
+    gridLineColor: [0.8, 0.8, 0.8, 1],
+    selectedOverlayColor: [0.2, 0.4, 0.9, 1],
   },
 });
 assert.equal(plot.commands.getStateSnapshot().aggregation, aggregationBeforeThemeUpdate);
@@ -457,7 +455,7 @@ assert.deepEqual(booleanSelection?.filters[0]?.dimensions[0]?.values, [
 ]);
 plot.commands.clearSelection();
 
-const rectangleSelection = plot.commands.selectRectangle({
+const rectangle = {
   bounds: {
     maxX: pointer.x + 24,
     maxY: pointer.y + 18,
@@ -465,7 +463,8 @@ const rectangleSelection = plot.commands.selectRectangle({
     minY: pointer.y - 18,
   },
   subplotId: 'temperature',
-});
+};
+const rectangleSelection = plot.commands.selectRectangle(rectangle);
 assert.equal(rectangleSelection?.sourceIndicesAvailable, false);
 assert.equal(rectangleSelection?.sourceIndicesStatus, 'pending');
 assert.equal(rectangleSelection?.filters.length, 1);
@@ -480,6 +479,63 @@ assert.deepEqual(
   Array.from(materializedRectangleSelection?.sourceIndices ?? []),
   [0, 1],
 );
+plot.commands.clearSelection();
+
+// Appending across deferred gestures and explicit row IDs must keep both sets.
+// Resolving an earlier rectangle internally must not emit a second change.
+plot.commands.selectRectangle(rectangle);
+const beforeAppend = selectionEvents.length;
+const union = plot.commands.selectBins({ kind: 'append', sourceIndices: [1, 3] });
+assert.deepEqual(Array.from(union!.sourceIndices), [0, 1, 3]);
+assert.equal(selectionEvents.length, beforeAppend + 1);
+assert.equal(union?.sourceIndicesStatus, 'available');
+assert.equal(union?.selectedSourceCount, 3);
+assert.deepEqual(union?.sampleIds, ['row-0', 'row-1', 'row-3']);
+plot.commands.selectBins({ sourceIndices: [3] });
+plot.commands.selectRectangle({ ...rectangle, kind: 'append' });
+assert.deepEqual(Array.from(plot.commands.materializeSelectionSourceIndices()!.sourceIndices), [0, 1, 3]);
+plot.commands.clearSelection();
+
+// A deferred selection belongs to its original bins, even when the new
+// viewport contains none of those rows or just clips the same bin.
+const away = { subplotById: {
+  ...nextViewport.subplotById,
+  temperature: { x: { min: 6, max: 10 }, y: { min: 0, max: 3 } },
+} };
+const widerBins = [{ ...binSizes[0]!, binSize: 4 }];
+for (const change of [
+  () => plot.commands.setViewport(away, 'wheel'),
+  () => plot.commands.setViewport(previewViewport, 'drag', 'preview'),
+  () => plot.commands.setBinSizes({ binSizes: widerBins, materializeMembership: false }),
+  () => plot.update({ binSizes: widerBins }),
+  () => plot.update({ viewport: away }),
+  () => plot.update({ viewport: { subplotById: {
+    ...away.subplotById, temperature: { x: { min: 1.25, max: 8 }, y: { min: 0, max: 3 } },
+  } } }),
+]) {
+  plot.update({ viewport: nextViewport, binSizes });
+  assert.equal(plot.commands.selectRectangle(rectangle)?.selectedSourceCount, 2);
+  const events = selectionEvents.length;
+  change();
+  const after = plot.commands.getStateSnapshot().viewport;
+  const combined = plot.commands.selectBins({ kind: 'append', sourceIndices: [3] })!;
+  assert.deepEqual([...combined.sourceIndices], [0, 1, 3]);
+  assert.deepEqual(combined.sampleIds, ['row-0', 'row-1', 'row-3']);
+  assert.equal(combined.sourceIndicesStatus, 'available');
+  assert.equal(selectionEvents.length, events + 1);
+  assert.deepEqual(plot.commands.getStateSnapshot().viewport, after);
+  plot.commands.clearSelection();
+}
+plot.update({ viewport: nextViewport, binSizes });
+plot.commands.selectRectangle(rectangle);
+plot.commands.setViewport(away, 'wheel');
+assert.deepEqual([...plot.commands.materializeSelectionSourceIndices()!.sourceIndices], [0, 1]);
+assert.deepEqual(plot.commands.getStateSnapshot().viewport, away);
+plot.commands.clearSelection();
+plot.commands.setViewport(nextViewport, 'wheel');
+const queried = plot.commands.selectBins({ subplotId: 'temperature', binIndices: [0] })!;
+assert.deepEqual([...queried.sourceIndices], [0, 1]);
+assert.equal(queried.sourceIndicesStatus, 'available');
 plot.commands.clearSelection();
 
 const appendSelection = plot.commands.selectBins({
@@ -692,6 +748,66 @@ const positionedPlot = createHistogramPlot(
 positionedPlot.dispose();
 assert.equal(positionedHost.style.position, 'absolute');
 
+// Replacing rows can change the samples even when the bin and its count are unchanged.
+{
+  const hoverHost = new FakeElement(document);
+  hoverHost.setRect(420, 260);
+  const samples: (string | null)[] = [];
+  const instance = createHistogramPlot(hoverHost as unknown as HTMLElement, {
+    ...createOptions((options) => new MockRenderer(options)),
+    onHoverChange: (event) => samples.push(event?.bin.sampleIds?.[0] ?? null),
+  });
+  const point = pointInTemperatureBin(instance);
+  const inspect = () => instance.commands.hoverAtPoint({
+    pointerCssX: point.x, pointerCssY: point.y, source: 'shift-hover',
+  });
+  assert.equal(inspect()?.candidateCount, 2);
+  instance.update({ axisMode: 'y', binSizes: [...binSizes], selectedSourceIndices: [] });
+  inspect();
+  instance.update({ columns: { ...columns, ids: ['new', 'b', 'c', 'd'] } });
+  assert.equal(instance.commands.getStateSnapshot().hover, null);
+  assert.equal(instance.commands.getRenderSnapshot().hoverBin, null);
+  assert.deepEqual(samples, ['row-0']);
+  assert.equal(inspect()?.candidateCount, 2);
+  inspect();
+  assert.deepEqual(instance.commands.getStateSnapshot().hover?.bin.sampleIds, ['new', 'b']);
+  instance.update({ columns });
+  instance.commands.clearHover();
+  instance.commands.clearHover();
+  assert.deepEqual(samples, ['row-0', 'new', null]);
+  instance.dispose();
+}
+
+// Clipping the same bin to a different pair of rows must refresh its samples.
+{
+  const instance = createHistogramPlot(host as unknown as HTMLElement, {
+    ...createOptions(rendererFactory),
+    columns: { ...columns, valuesByParameter: { ...columns.valuesByParameter, temperature: [0.25, 0.75, 1.5, 9] } },
+  });
+  const { commands } = instance;
+  const viewport = (min: number, max: number) => ({
+    subplotById: { ...previewViewport.subplotById, temperature: { x: { min, max }, y: { min: 0, max: 3 } } },
+  });
+  const samples: (readonly string[] | null)[] = [];
+  instance.on('hoverchange', (event) => samples.push(event?.bin.sampleIds ?? null));
+  const inspect = () => {
+    const point = pointInTemperatureBin(instance);
+    commands.hoverAtPoint({ pointerCssX: point.x, pointerCssY: point.y, source: 'shift-hover' });
+  };
+  instance.update({ viewport: viewport(0, 1.25) });
+  inspect();
+  const shifted = viewport(0.5, 1.75);
+  commands.setViewport(shifted, 'programmatic', 'preview');
+  commands.setViewport(shifted);
+  assert.equal(commands.getStateSnapshot().hover, null);
+  assert.equal(renderers.at(-1)?.updates.at(-1)?.hoverBin, null);
+  inspect();
+  instance.update({ viewport: shifted });
+  inspect();
+  assert.deepEqual(samples, [['row-0', 'row-1'], ['row-1', 'row-2']]);
+  instance.dispose();
+}
+
 const barHost = new FakeElement(document);
 barHost.setRect(420, 260);
 const barAggregation = normalizeHistogramBarSeries({
@@ -702,6 +818,29 @@ const barAggregation = normalizeHistogramBarSeries({
   parameterKey: 'temperature',
   subplotId: 'temperature',
 });
+// A source-only reset is silent. If the bins also change, the next clear
+// must dismiss the old pointer tooltip exactly once.
+for (const change of ['source', 'width', 'bars']) {
+  const instance = createHistogramPlot(barHost as unknown as HTMLElement, change === 'bars'
+    ? { aggregation: barAggregation, rendererFactory, spec: { ...spec, mode: 'bar' } }
+    : createOptions(rendererFactory));
+  const events: (number | null)[] = [];
+  instance.on('hoverchange', (event) => events.push(event?.candidateCount ?? null));
+  const { x, y } = pointInTemperatureBin(instance);
+  instance.commands.hoverAtPoint({ pointerCssX: x, pointerCssY: y, source: 'shift-hover' });
+  instance.update({
+    hoverSourceIndex: null,
+    ...(change === 'width' ? { binSizes: [{ ...binSizes[0]!, binSize: 1.25 }] } : {}),
+    ...(change === 'bars' ? { aggregation: { ...barAggregation } } : {}),
+  });
+  assert.deepEqual(events, [2]);
+  assert.equal(instance.commands.getStateSnapshot().hover, null);
+  instance.commands.clearHover();
+  instance.commands.clearHover();
+  assert.deepEqual(events, change === 'source' ? [2] : [2, null], change);
+  instance.dispose();
+}
+
 const barCommandPlot = createHistogramPlot(barHost as unknown as HTMLElement, {
   aggregation: barAggregation,
   rendererFactory: (rendererOptions) => new MockRenderer(rendererOptions),
@@ -725,6 +864,25 @@ assert.deepEqual(
     [10, 20],
   ],
 );
+const incomplete = barCommandPlot.commands.selectBins({ kind: 'append', sourceIndices: [99] });
+assert.equal(incomplete?.sourceIndicesAvailable, false);
+assert.equal(incomplete?.sourceIndicesStatus, 'unavailable');
+// A bar can have a count but no row IDs. Appending explicit rows must
+// preserve that known count and still flag the incomplete membership.
+const barRect = barCommandPlot.commands.getRenderSnapshot().layout.plotRects[0]!;
+const barSelection = barCommandPlot.commands.selectRectangle({
+  subplotId: 'temperature',
+  bounds: {
+    minX: barRect.xCssPx, maxX: barRect.xCssPx + barRect.widthCssPx,
+    minY: barRect.yCssPx, maxY: barRect.yCssPx + barRect.heightCssPx,
+  },
+});
+assert.equal(barSelection?.selectedSourceCount, 5);
+const partialBar = barCommandPlot.commands.selectBins({ kind: 'append', sourceIndices: [99] });
+assert.equal(partialBar?.sourceIndicesStatus, 'unavailable');
+assert.equal(partialBar?.selectedSourceCount, 6);
+assert.equal(barCommandPlot.commands.materializeSelectionSourceIndices()?.selectedSourceCount, 6);
+
 const explicitSourceSelection = barCommandPlot.commands.selectBins({
   binIndices: [1],
   sourceIndices: [99],
@@ -737,6 +895,7 @@ barCommandPlot.dispose();
 const countingHost = new FakeElement(document);
 countingHost.setRect(420, 260);
 let aggregationBuildCount = 0;
+let omitResolution = false;
 const countingPlot = createHistogramEngine(
   countingHost as unknown as HTMLElement,
   createOptions((rendererOptions) => new MockRenderer(rendererOptions)),
@@ -744,7 +903,12 @@ const countingPlot = createHistogramEngine(
     aggregationProvider: {
       build(currentColumns, request) {
         aggregationBuildCount += 1;
-        return buildHistogramAggregation(currentColumns, request);
+        const result = buildHistogramAggregation(currentColumns, request);
+        if (!omitResolution) return result;
+        return {
+          ...result,
+          subplots: result.subplots.map((subplot) => ({ ...subplot, continuousBinResolution: undefined })),
+        };
       },
       dispose() {},
       prepare: prepareHistogramAggregationState,
@@ -774,9 +938,142 @@ assert.equal(
   2,
   'A bin-size update should aggregate once when viewport normalization only changes Y.',
 );
+// Wrapping a provider must not lose the inherited width of a sibling subplot.
+const siblingWidth = (binSize: number) => [{ ...binSizes[0]!, subplotId: 'sibling', binSize }];
+countingPlot.update({
+  binSizes: siblingWidth(2),
+  spec: { ...spec, subplots: [spec.subplots[0], { ...spec.subplots[0], id: 'sibling' }] },
+});
+const brushPoint = pointInTemperatureBin(countingPlot);
+const originalRows = countingPlot.commands.selectRectangle({
+  subplotId: 'temperature',
+  bounds: {
+    minX: brushPoint.x - 1, maxX: brushPoint.x + 1,
+    minY: brushPoint.y - 1, maxY: brushPoint.y + 1,
+  },
+});
+assert.equal(originalRows?.sourceIndicesStatus, 'pending');
+countingPlot.commands.setBinSizes({ binSizes: siblingWidth(4), materializeMembership: false });
+assert.deepEqual([...countingPlot.commands.materializeSelectionSourceIndices()!.sourceIndices], [0, 1]);
+// A custom provider may omit continuousBinResolution on any build.
+omitResolution = true;
+const customWidths = (binSize: number) => [...siblingWidth(2), { ...binSizes[0]!, binSize }];
+const customZoom = { x: { min: 0.5, max: 8 }, y: { min: 0, max: 1.1 } };
+const siblingZoom = { ...customZoom, y: { min: 1, max: 9 } };
+countingPlot.update({
+  columns: { ids: columns.ids, valuesByParameter: { temperature: Float64Array.of(1, 3, 5, 7) } },
+  binSizes: customWidths(2), selectedSourceIndices: [],
+  viewport: { subplotById: { temperature: customZoom, sibling: siblingZoom } },
+});
+const customAxes = () => countingPlot.commands.getStateSnapshot().viewport.subplotById;
+countingPlot.commands.setBinSizes({ binSizes: customWidths(10) });
+assert.deepEqual(customAxes().temperature, { x: customZoom.x, y: { min: 0, max: 4.4 } });
+assert.deepEqual(customAxes().sibling, siblingZoom);
+// The same grid can be inherited from a sibling instead of an explicit default.
+const shared = { ...binSizes[0]!, subplotId: '', binSize: 2 };
+countingPlot.update({ binSizes: [shared], viewport: { subplotById: { temperature: siblingZoom, sibling: customZoom } } });
+countingPlot.update({ binSizes: siblingWidth(2) });
+assert.deepEqual(customAxes().temperature, siblingZoom);
+countingPlot.update({ binSizes: siblingWidth(10) });
+assert.deepEqual(customAxes().temperature, { x: customZoom.x, y: { min: 0, max: 4.4 } });
+omitResolution = false;
+countingPlot.update({ binSizes: customWidths(2) });
+assert.deepEqual(customAxes(), { temperature: customZoom, sibling: customZoom });
 countingPlot.dispose();
 
-console.log('histogram-fast engine tests passed');
+// External numeric indices need not be positions in the local ID column.
+const sparseHost = new FakeElement(document);
+sparseHost.setRect(420, 260);
+const externalIndices = Uint32Array.of(13, 10, 12, 11);
+const sparse = createHistogramPlot(sparseHost as unknown as HTMLElement, {
+  ...createOptions(rendererFactory),
+  columns: { ...columns, sourceIndex: externalIndices },
+  binSizes: [{ ...binSizes[0]!, binSize: 10 }],
+});
+const sparsePoint = pointInTemperatureBin(sparse);
+const sparseSelection = sparse.commands.selectBins({ subplotId: 'temperature', binIndices: [0] })!;
+assert.deepEqual([...sparseSelection.sourceIndices], [10, 11, 12, 13]);
+assert.deepEqual(sparseSelection.sampleIds, ['row-1', 'row-3', 'row-2', 'row-0']);
+assert.deepEqual(
+  sparse.commands.getBinAtPoint(sparsePoint.x, sparsePoint.y)?.binRef.sampleIds,
+  columns.ids,
+);
+sparse.commands.selectRectangle({
+  bounds: { minX: sparsePoint.x - 1, maxX: sparsePoint.x + 1, minY: sparsePoint.y - 1, maxY: sparsePoint.y + 1 },
+  subplotId: 'temperature',
+});
+assert.deepEqual(sparse.commands.materializeSelectionSourceIndices()?.sampleIds, sparseSelection.sampleIds);
+sparse.commands.selectBins({ sourceIndices: [10] });
+assert.deepEqual(sparse.commands.selectBins({ kind: 'append', sourceIndices: [13] })?.sampleIds, ['row-1', 'row-0']);
+externalIndices.set([11, 12, 13, 10]);
+sparse.update({ columns: { ...columns, sourceIndex: externalIndices } });
+assert.deepEqual(sparse.commands.selectBins({ sourceIndices: [10, 13] })?.sampleIds, ['row-3', 'row-2']);
+sparse.dispose();
+
+// Subplots can inherit the same width or override it independently. Changing
+// the default should refit only the affected Y axes and leave X zoom intact.
+for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {
+  const target = new FakeElement(document);
+  target.setRect(640, 600);
+  const sizes = (width: number, override = 2) => [
+    { ...binSizes[0]!, subplotId: '', binSize: width },
+    { ...binSizes[0]!, subplotId: 'fixed', binSize: override },
+  ];
+  const provider = new HistogramWebgpuAggregationProvider(aggregationBackend);
+  const instance = createHistogramEngine(target as unknown as HTMLElement, {
+    binSizes: sizes(2),
+    columns: { ids: columns.ids, valuesByParameter: { temperature: Float64Array.of(1, 3, 5, 7) } },
+    spec: {
+      mode: 'histogram', parameters: [spec.parameters[0]],
+      subplots: [spec.subplots[0], { ...spec.subplots[0], id: 'fixed' }],
+    },
+  }, {
+    aggregationProvider: provider,
+    canvasClassName: 'chart', canvasLabel: 'Histogram', canvasRenderer: 'test',
+    hostClassName: 'test', setupErrorMessage: 'Histogram setup failed.',
+    createRenderer: (options) => new MockRenderer(options as HistogramWebglRendererOptions),
+    deferMembership: true,
+  });
+  const c = instance.commands;
+  const x = { min: 0.5, max: 8 };
+  const viewport = { subplotById: {
+    temperature: { x, y: { min: 0, max: 1.1 } },
+    fixed: { x, y: { min: 1, max: 9 } },
+  } };
+  for (const apply of [
+    (width: number) => instance.update({ binSizes: sizes(width) }),
+    (width: number) => c.setBinSizes({ binSizes: sizes(width), materializeMembership: false }),
+  ]) {
+    instance.update({ binSizes: sizes(2), viewport });
+    apply(10);
+    const snapshot = c.getStateSnapshot();
+    assert.equal(snapshot.aggregation.subplots[0]!.bins[0]!.totalCount, 4);
+    assert.deepEqual(snapshot.viewport.subplotById.temperature, { x, y: { min: 0, max: 4.4 } });
+    assert.deepEqual(snapshot.viewport.subplotById.fixed, viewport.subplotById.fixed);
+    apply(2);
+    assert.deepEqual(c.getStateSnapshot().viewport, viewport);
+  }
+  // Neither changing a different subplot nor replacing the selection needs
+  // a membership build for the old gesture.
+  const builds = () => provider.getDiagnostics().buildCount;
+  const startBrush = () => {
+    const { x, y } = pointInTemperatureBin(instance);
+    const bounds = { minX: x - 1, maxX: x + 1, minY: y - 1, maxY: y + 1 };
+    assert.equal(c.selectRectangle({ bounds, subplotId: 'temperature' })?.sourceIndicesStatus, 'pending');
+    return builds();
+  };
+  const first = startBrush();
+  c.setBinSizes({ binSizes: sizes(2, 4), materializeMembership: false });
+  assert.equal(builds(), first + 1);
+  assert.deepEqual([...c.materializeSelectionSourceIndices()!.sourceIndices], [0]);
+  const second = startBrush();
+  instance.update({ binSizes: sizes(10), selectedSourceIndices: [3] });
+  assert.equal(builds(), second + 1);
+  assert.deepEqual([...c.getStateSnapshot().selectedSourceIndices], [3]);
+  assert.equal(c.materializeSelectionSourceIndices(), null);
+  assert.equal(provider.getDiagnostics().backend, aggregationBackend);
+  instance.dispose();
+}
 
 // Full-data fitting must work while the displayed bins are restricted by zoom,
 // for both aggregation implementations used by streamed WebGPU histograms.
@@ -784,6 +1081,7 @@ for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {
   const fitHost = new FakeElement(document);
   fitHost.setRect(420, 260);
   const provider = new HistogramWebgpuAggregationProvider(aggregationBackend);
+  let renderer!: MockRenderer;
   const fitPlot = createHistogramEngine(
     fitHost as unknown as HTMLElement,
     {
@@ -796,7 +1094,10 @@ for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {
       canvasClassName: 'histogram-test-canvas',
       canvasLabel: 'Histogram test canvas',
       canvasRenderer: 'histogram-test',
-      createRenderer: (options) => new MockRenderer(options as HistogramWebglRendererOptions),
+      createRenderer(options) {
+        renderer = new MockRenderer(options as HistogramWebglRendererOptions);
+        return renderer;
+      },
       hostClassName: 'histogram-test-host',
       setupErrorMessage: 'Histogram test setup failed.',
     },
@@ -822,5 +1123,76 @@ for (const aggregationBackend of ['typescript', 'rust-wasm'] as const) {
   fitPlot.commands.setViewport(fitPlot.commands.getDataViewport(), 'fit');
   assert.ok(fitPlot.commands.getStateSnapshot().viewport.subplotById.temperature.x.max >= 50);
   assert.equal(provider.getDiagnostics().backend, aggregationBackend);
+
+  // The clipped first bin contains only 1.5. After zooming out, 1 becomes
+  // visible in the same bin. Changing bin size also changes its key.
+  const c = fitPlot.commands;
+  const windowAt = (min: number) => ({
+    subplotById: { temperature: { x: { min, max: 8 }, y: { min: 0, max: 4 } } },
+  });
+  const marked = () => {
+    const snapshot = c.getStateSnapshot();
+    return buildHistogramRendererBuffers({
+      aggregation: snapshot.aggregation,
+      layout: snapshot.render.layout,
+      selectedBinKeys: renderer.updates.at(-1)?.selectedBinKeys,
+      viewport: snapshot.viewport,
+    }).metrics.selectedSourceCount;
+  };
+  let changes = 0;
+  fitPlot.on('selectionchange', () => { changes++; });
+  for (const change of [
+    () => c.setViewport(windowAt(0), 'wheel'),
+    () => c.setBinSizes({ binSizes: widerBins, materializeMembership: false }),
+    () => fitPlot.update({ binSizes: widerBins }),
+    () => fitPlot.update({ binSizes: [{ ...widerBins[0]!, subplotId: '' }] }),
+    () => fitPlot.update({ viewport: windowAt(0), selectedSourceIndices: [] }),
+    () => fitPlot.update({ viewport: { subplotById: {
+      temperature: { x: { min: 8, max: 0 }, y: { min: 0, max: 4 } },
+    } } }),
+    () => {
+      c.setViewport(windowAt(0), 'drag', 'preview');
+      fitPlot.update({ selectedSourceIndices: [] });
+      c.setViewport(windowAt(0), 'drag', 'commit');
+    },
+    () => {
+      c.setViewport(windowAt(0), 'drag', 'preview');
+      fitPlot.update({ mode: 'select' });
+      c.setViewport(windowAt(0), 'drag', 'commit');
+      assert.equal(c.getStateSnapshot().aggregation.subplots[0]!.bins[0]!.totalCount, 2);
+    },
+    () => {
+      c.setViewport(windowAt(6), 'drag');
+      assert.equal(marked(), 0);
+      c.setViewport(windowAt(0), 'drag', 'preview');
+      fitPlot.update({ viewport: windowAt(0) });
+    },
+  ]) {
+    fitPlot.update({ binSizes, viewport: windowAt(1.25) });
+    const rect = c.getStateSnapshot().render.layout.plotRects[0]!;
+    const px = rect.xCssPx + rect.widthCssPx * (1.5 - 1.25) / (8 - 1.25);
+    const py = rect.yCssPx + rect.heightCssPx * 0.875;
+    const brush = c.selectRectangle({
+      subplotId: 'temperature', bounds: { minX: px - 2, maxX: px + 2, minY: py - 2, maxY: py + 2 },
+    })!;
+    assert.equal(brush.sourceIndicesStatus, 'pending');
+    assert.equal(brush.selectedSourceCount, 1);
+    assert.equal(marked(), 1);
+    const before = changes;
+    change();
+    assert.equal(marked(), 1, `${aggregationBackend}: keep only the original row highlighted`);
+    // Controlled hosts can echo the deferred event back before export.
+    fitPlot.update({ selectedSourceIndices: brush.sourceIndices, viewport: c.getStateSnapshot().viewport });
+    assert.equal(marked(), 1);
+    assert.equal(c.getStateSnapshot().selectedSourceIndices.length, 0);
+    assert.equal(changes, before);
+    assert.deepEqual([...c.materializeSelectionSourceIndices()!.sourceIndices], [1]);
+    assert.equal(marked(), 1);
+    assert.equal(changes, before + 1);
+    c.clearSelection();
+    assert.equal(marked(), 0);
+  }
   fitPlot.dispose();
 }
+
+console.log('histogram-fast engine tests passed');

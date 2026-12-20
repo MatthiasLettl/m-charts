@@ -1,3 +1,4 @@
+import type { ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
 import { ParallelGpuHoverOverlay } from './gpuHoverOverlay.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import {
@@ -14,7 +15,7 @@ import {
   type ParallelWebgl2RendererDrawMetrics,
   type ParallelWebgl2RendererSetupMetrics,
   type ParallelWebgl2SelectedUpdateMetrics,
-} from '../../m-parallel/index.js';
+} from '../../m-parallel/core/index.js';
 import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
 import {
   createWebgpuContext,
@@ -121,14 +122,6 @@ interface ParallelGpuResources {
 interface ParallelPairRange {
   count: number;
   start: number;
-}
-
-interface ParallelHoverQuery {
-  axisPosition: number;
-  maxDistancePx: number;
-  normalizedValue: number;
-  plotHeightPx: number;
-  plotWidthPx: number;
 }
 
 interface ParallelHoverCandidate {
@@ -806,9 +799,9 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   async resolveInspection(
-    query: ParallelHoverQuery,
+    query: ParallelInspectionQuery,
   ): Promise<ParallelNearestRecordResult | null> {
-    if (this.requestedClientBuffers !== null) return null;
+    if (this.requestedClientBuffers !== null || query.isCurrent?.() === false) return null;
     const startedAt = performance.now();
     const buffers = this.buffers;
     const viewportVersion = this.axisViewportVersion;
@@ -829,7 +822,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   private async resolveInspectionOnGpu(
-    query: ParallelHoverQuery,
+    query: ParallelInspectionQuery,
   ): Promise<ParallelNearestRecordResult | null> {
     this.diagnostics = {
       ...this.diagnostics,
@@ -870,7 +863,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   private createInspectionFromHoverCandidate(
-    query: ParallelHoverQuery,
+    query: ParallelInspectionQuery,
     pairRange: ParallelPairRange,
     candidate: ParallelHoverCandidate | null,
   ): ParallelNearestRecordResult | null {
@@ -900,7 +893,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   private async resolveHoverCandidateOnGpu(
-    query: ParallelHoverQuery,
+    query: ParallelInspectionQuery,
     pairRange: ParallelPairRange,
     hoverPages: ParallelGpuPage[],
   ): Promise<ParallelHoverCandidate | null> {
@@ -1016,6 +1009,9 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       encoder.copyBufferToBuffer(resultBuffer, 0, readBuffer, 0, resultBytes);
       context.device.queue.submit([encoder.finish()]);
       await readBuffer.mapAsync(GPUMapMode.READ);
+      // Submitted work cannot be revoked. Skip expanding the overlap bitset
+      // when the pointer or the viewport has invalidated this lookup.
+      if (query.isCurrent?.() === false) return null;
       const result = new Uint32Array(readBuffer.getMappedRange(0, resultBytes));
       const distancePx = Math.sqrt(
         new Float32Array(new Uint32Array([result[0]!]).buffer)[0]!,
@@ -1034,15 +1030,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       // Count is reduced with the nearest hit on the GPU; no CPU popcount scan.
       const matchCount = result[2]!;
       const matches = new Uint32Array(matchCount);
-      let matchIndex = 0;
-      for (let word = 4; word < result.length; word += 1) {
-        let bits = result[word]!;
-        while (bits !== 0) {
-          const bit = 31 - Math.clz32(bits & -bits);
-          matches[matchIndex++] = (word - 4) * 32 + bit;
-          bits = (bits & (bits - 1)) >>> 0;
-        }
-      }
+      expandHoverMask(result, matches);
       this.hoverMembership.set(matches, { buffers: this.buffers, viewport: this.axisViewportVersion, gpu, preparedVersion: prepared?.version });
       return { distancePx, sourceIndex, sourceIndices: matches };
     } finally {
@@ -2007,6 +1995,20 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     if (gpu === null) return;
     destroyParallelGpuResources(gpu);
     this.gpu = null;
+  }
+}
+
+// Keep the hot bit scan separate from the async GPU readback. The first
+// four words are the result header, then one bit per source row in order.
+function expandHoverMask(result: Uint32Array, matches: Uint32Array): void {
+  let matchIndex = 0;
+  for (let word = 4; word < result.length; word += 1) {
+    let bits = result[word]!;
+    while (bits !== 0) {
+      const bit = 31 - Math.clz32(bits & -bits);
+      matches[matchIndex++] = (word - 4) * 32 + bit;
+      bits = (bits & (bits - 1)) >>> 0;
+    }
   }
 }
 

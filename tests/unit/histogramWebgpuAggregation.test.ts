@@ -126,6 +126,19 @@ assert.deepEqual(
 assert.equal(provider.getDiagnostics().lastReusedSubplotCount, 0);
 assert.ok(provider.getDiagnostics().lastVisitedRowCount > 0);
 
+// Requests on either side of the bin limit can share the exact same bins.
+const zoomedWidth = (binSize: number) => provider.build(columns, {
+  ...zoomedRequest,
+  binSizes: [{ binSize, mode: 'continuous', parameterKey: 'value', subplotId: '' }],
+}).subplots[0]!;
+const clamped = zoomedWidth(0.005);
+const atLimit = zoomedWidth(10 / 512);
+assert.equal(atLimit.bins, clamped.bins);
+assert.equal(provider.getDiagnostics().lastVisitedRowCount, 0);
+assert.equal(clamped.continuousBinResolution?.status, 'clamped');
+assert.equal(atLimit.continuousBinResolution?.requestedBinSize, 10 / 512);
+assert.equal(atLimit.continuousBinResolution?.status, 'warned');
+
 const multiSubplotProvider = new HistogramWebgpuAggregationProvider('rust-wasm');
 const multiSubplotSpec: HistogramPlotSpec = {
   ...spec,
@@ -255,11 +268,79 @@ assert.match(
 );
 assert.equal(
   customSourceIndexAggregation.subplots[0]?.bins.reduce(
-    (sum, bin) => sum + bin.selectedCount,
+    (sum, bin) => {
+      assert.ok(bin.selectedCount !== undefined);
+      return sum + bin.selectedCount;
+    },
     0,
   ),
   1,
 );
+
+// A raw replacement may reuse every array. Only immutable view projections
+// can carry the prepared index across distinct column objects.
+for (const backend of ['typescript', 'rust-wasm'] as const) {
+  const raw = {
+    ids: ['a', 'b', 'c', 'd'], sourceIndex: Uint32Array.of(13, 10, 12, 11),
+    valuesByParameter: { value: Float64Array.of(10, 30, 50, 70) },
+  };
+  const current = new HistogramWebgpuAggregationProvider(backend);
+  const readFirst = (input: HistogramColumns) => {
+    const preparedState = current.prepare(input, spec);
+    const { subplots } = current.build(input, {
+      preparedState, plotSpec: spec, includeMembership: true,
+      binSizes: [{ mode: 'continuous', parameterKey: 'value', subplotId: 'value', binSize: 20 }],
+    });
+    assert.equal(current.getDiagnostics().backend, backend);
+    return subplots[0]!.sourceIndices![0];
+  };
+  assert.equal(readFirst(raw), 13);
+  raw.sourceIndex.set([11, 12, 13, 10]);
+  assert.equal(readFirst({ ...raw }), 11);
+  raw.valuesByParameter.value.reverse();
+  assert.equal(readFirst({ ...raw }), 10);
+  current.dispose();
+}
+
+// A sparse selection switches to TypeScript. It must not move a decimal
+// boundary value or propagate a bin size to a different subplot.
+const decimalColumns = {
+  ids: ['external'], sourceIndex: Uint32Array.of(90),
+  valuesByParameter: { value: Float64Array.of(1.2) },
+};
+const decimalSpec: HistogramPlotSpec = {
+  ...spec,
+  parameters: [{ ...spec.parameters[0]!, domain: { min: 0, max: 2 } }],
+  subplots: [...spec.subplots, { id: 'full', label: 'Full range', parameterKey: 'value' }],
+};
+const decimalRequest: HistogramAggregationRequest = {
+  plotSpec: decimalSpec,
+  binSizes: [{ mode: 'continuous', parameterKey: 'value', subplotId: 'value', binSize: 0.2 }],
+  viewport: { subplotById: { value: { x: { min: 0.2, max: 1.6 }, y: { min: 0, max: 1 } } } },
+};
+assert.deepEqual(
+  buildHistogramAggregation(decimalColumns, decimalRequest).subplots.map((p) => p.binCount),
+  [7, 10],
+  'The fixed WebGL2 helper still inherits sizes across subplots of the same parameter',
+);
+const decimalProvider = new HistogramWebgpuAggregationProvider();
+const decimalState = decimalProvider.prepare(decimalColumns, decimalSpec);
+for (const selected of [false, true, false]) {
+  const result = decimalProvider.build(decimalColumns, {
+    ...decimalRequest,
+    preparedState: decimalState,
+    selectedSourceIndices: selected ? Uint32Array.of(90) : undefined,
+  });
+  assert.equal(decimalProvider.getDiagnostics().backend, selected ? 'typescript' : 'rust-wasm');
+  assert.deepEqual(result.subplots.map((p) => p.binCount), [7, 64]);
+  for (const subplot of result.subplots) {
+    const occupied = subplot.bins.find((bin) => bin.totalCount === 1)!;
+    assert.equal(occupied.descriptor.index, subplot.subplotId === 'value' ? 5 : 38);
+    assert.equal(occupied.selectedCount, Number(selected));
+    assert.deepEqual(subplot.sourceIndices, Uint32Array.of(90));
+  }
+}
+decimalProvider.dispose();
 
 const fractionalCategoryProvider = new HistogramWebgpuAggregationProvider('rust-wasm');
 const fractionalCategoryColumns: HistogramColumns = {

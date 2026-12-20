@@ -8,6 +8,18 @@ import type {
   HistogramViewport,
 } from './types.js';
 
+// Only projections of an immutable client view can share a sorted index
+// across column objects. A fresh raw object may wrap refilled buffers.
+const projectionKeys = new WeakMap<HistogramColumns, HistogramColumns['valuesByParameter']>();
+
+export function registerHistogramProjection(columns: HistogramColumns): void {
+  projectionKeys.set(columns, columns.valuesByParameter);
+}
+
+export function histogramIndexKey(columns: HistogramColumns): object {
+  return projectionKeys.get(columns) ?? columns;
+}
+
 export interface HistogramCalculatedDomain {
   readonly excludedValueCount: number;
   readonly invalidValueCount: number;

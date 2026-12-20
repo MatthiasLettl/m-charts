@@ -280,6 +280,10 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     name: 'Multiple tables (Scatter, WebGL2)',
     style: 'solid',
   });
+  for (const label of ['Streaming', 'Server stream']) {
+    await page.keyboard.press('Tab');
+    expect(await focusedOutline()).toEqual({ name: `${label} (Scatter, WebGL2)`, style: 'solid' });
+  }
   await page.keyboard.press('Tab');
   expect(await focusedOutline()).toEqual({ name: 'Open scatter (WebGL2)', style: 'solid' });
   await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgl2');
@@ -1112,15 +1116,15 @@ test('m-scatter WebGPU configurable styles and transforms feed WASM aggregation'
   expect(errors).toEqual([]);
 });
 
-test('m-scatter WebGPU reference lines create, rename, inspect, drag, and delete', async ({
+for (const renderer of ['WebGL2', 'WebGPU']) test(`m-scatter ${renderer} reference lines create, rename, inspect, drag, and delete`, async ({
   page,
 }) => {
-  await page.goto('/m-scatter-webgpu?points=1000&webgpuData=http');
+  await page.goto(`/m-scatter${renderer === 'WebGPU' ? '-webgpu' : ''}?points=1000&webgpuData=http`);
   const chart = page.getByTestId('scatter-fast-chart-shell');
   await expect(chart).toBeVisible();
   const hitRegion = page.getByTestId('scatter-fast-hit-region').first();
   const box = await hitRegion.boundingBox();
-  if (box === null) throw new Error('WebGPU scatter hit region is unavailable.');
+  if (box === null) throw new Error('Scatter hit region is unavailable.');
 
   await page.keyboard.down('Alt');
   await page.mouse.dblclick(box.x + box.width * 0.4, box.y + box.height * 0.5);
@@ -1141,7 +1145,11 @@ test('m-scatter WebGPU reference lines create, rename, inspect, drag, and delete
   if (overlayBox === null) throw new Error('Reference-line overlay is unavailable.');
   await page.keyboard.down('Shift');
   await page.mouse.move(overlayBox.x + originalX, box.y + box.height * 0.55);
-  await expect(page.getByTestId('scatter-reference-line-tooltip')).toContainText('Video cue');
+  const tooltip = page.getByTestId('scatter-reference-line-tooltip');
+  await expect(tooltip).toContainText('Video cue');
+  const label = await controls.locator('.scatter-reference-line-list li span').first().innerText();
+  await expect(tooltip.locator('dd')).toHaveText(label);
+  expect(label).not.toMatch(/^\d{4}-\d{2}-\d{2}T/u);
   await page.keyboard.up('Shift');
   await expect(page.getByTestId('scatter-reference-line-tooltip')).toHaveCount(0);
 
@@ -1193,6 +1201,61 @@ test('m-scatter WebGPU reference lines create, rename, inspect, drag, and delete
   await page.getByTestId('scatter-reference-line-clear-all').click();
   await expect(controls).toHaveAttribute('data-reference-line-count', '0');
   await expect(page.getByTestId('scatter-reference-line-layer')).toHaveCount(0);
+});
+
+test.describe('mobile scatter reference lines', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+
+  test('rename stays above the keyboard and Escape preserves the name', async ({ page }) => {
+    await page.addInitScript(() => {
+      sessionStorage.setItem('m-charts:scatter-webgpu:reference-lines', JSON.stringify([{
+        id: 'demo-reference-1', label: 'Threshold', axis: 'x',
+        coordinate: { kind: 'datetime-ns', epochNs: '1700000000000000000', referenceSpaceId: 'demo-time' },
+      }]));
+    });
+    await page.goto('/m-scatter?points=1000&webgpuData=http&theme=dark');
+    await expect(page.locator('.scatter-reference-line-list li')).toHaveCSS('border-left-color', 'rgb(217, 72, 95)');
+    const rename = page.getByRole('button', { name: 'Rename Threshold' });
+    await rename.tap();
+    const dialog = page.getByTestId('scatter-reference-line-dialog');
+    const input = dialog.getByRole('textbox');
+    await expect(input).toBeFocused();
+    // Smaller input text triggers Safari's page zoom. Reserve the lower half
+    // of the visual viewport for the keyboard and its suggestion bar.
+    expect(await input.evaluate((el) => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
+    expect(await dialog.evaluate((el) => el.getBoundingClientRect().bottom)).toBeLessThan(844 / 2);
+    await input.fill('New name');
+    await input.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(rename).toBeFocused();
+  });
+});
+
+test('m-scatter WebGL2 streams a large dataset and preserves interactive zoom', async ({ page }) => {
+  const count = Number(process.env.M_CHARTS_STREAM_E2E_POINTS ?? 0);
+  test.skip(count < 10_000_000 || process.env.M_CHARTS_STREAM_E2E_FULL !== '1',
+    'Set M_CHARTS_STREAM_E2E_POINTS and M_CHARTS_STREAM_E2E_FULL=1 for the large stream.');
+  test.setTimeout(180_000);
+  await page.goto(`/m-scatter?webgpuData=stream-local&points=${count}&__e2eScatterFastRouteStateHook=1`);
+  const shell = page.getByTestId('scatter-fast-chart-shell');
+  const progress = page.getByTestId('scatter-webgpu-stream-progress');
+  await expect(shell).toHaveAttribute('data-render-state', 'ready', { timeout: 30_000 });
+  await expect.poll(async () => Number(await progress.getAttribute('data-loaded-count')),
+    { timeout: 30_000 }).toBeGreaterThanOrEqual(1_000_000);
+  const initialSpan = await getScatterFastViewportXSpan(page);
+  await page.getByTestId('scatter-fast-hit-region').last().hover();
+  await page.keyboard.down('Alt');
+  await page.mouse.wheel(0, -400);
+  await page.keyboard.up('Alt');
+  await expect.poll(() => getScatterFastViewportXSpan(page)).toBeLessThan(initialSpan);
+  await expect(page.getByTestId('scatter-fast-route-diagnostics'))
+    .toHaveAttribute('data-webgpu-stream-status', 'complete', { timeout: 120_000 });
+  await expect(shell).toHaveAttribute('data-record-count', String(count));
+  expect(await getScatterFastViewportXSpan(page)).toBeLessThan(initialSpan);
+  await expect(page.getByTestId('streaming-viewport-controls')).toHaveAttribute('data-following', 'false');
+  const error = await shell.locator('canvas').first().evaluate((canvas: HTMLCanvasElement) =>
+    canvas.getContext('webgl2')?.getError());
+  expect(error).toBe(0);
 });
 
 test('m-scatter WebGPU streaming is integrated and preserves its viewport', async ({
@@ -1300,7 +1363,8 @@ test('m-scatter WebGPU streaming is integrated and preserves its viewport', asyn
       await page.keyboard.up('Alt');
       await expect.poll(() => getScatterFastViewportXSpan(page), { timeout: 2_000 })
         .toBeLessThan(streamingXSpan);
-      await page.getByRole('button', { name: 'Reset viewport' }).click();
+      await page.getByTestId('scatter-fast-reset-viewport').click();
+      await expect(page.getByTestId('streaming-viewport-controls')).toHaveAttribute('data-following', 'true');
       await expect.poll(async () => Number(
         await page.getByTestId('scatter-webgpu-stream-progress').getAttribute('data-loaded-count'),
       ), { timeout: 120_000 }).toBeGreaterThanOrEqual(2_000_000);
@@ -1606,7 +1670,7 @@ test('m-scatter WebGPU opt-in renders and preserves pan and selection interactio
   })).toBe('bitset');
   const hitRegion = page.getByTestId('scatter-fast-hit-region').first();
   const box = await hitRegion.boundingBox();
-  if (box === null) throw new Error('WebGPU scatter hit region is unavailable.');
+  if (box === null) throw new Error('Scatter hit region is unavailable.');
   await page.mouse.move(box.x + box.width * 0.45, box.y + box.height * 0.5);
   await page.mouse.down({ button: 'middle' });
   await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.55, { steps: 5 });
@@ -1781,6 +1845,104 @@ test('m-scatter aggregate modes render sparse alternate x-axis values', async ({
       .toBeGreaterThan(0);
     await assertCanvasHasNonBackgroundPixels(page, '.scatter-fast-webgl-canvas');
   }
+});
+
+test('WebGL2 rejects oversized point textures before preparing large datasets', async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = WebGL2RenderingContext.prototype.getParameter;
+    WebGL2RenderingContext.prototype.getParameter = function (key) {
+      return key === this.MAX_TEXTURE_SIZE ? 4096 : original.call(this, key);
+    };
+  });
+  for (const chart of ['scatter', 'parallel']) {
+    await page.goto(`/m-${chart}?points=25000000`);
+    await expect(page.getByRole('alert')).toContainText('16,777,216 rows per WebGL2 texture');
+    await expect(page.getByTestId(`${chart}-webgpu-generate-dataset`)).toHaveCount(0);
+    const sizes = page.getByTestId(`${chart}-webgpu-${chart === 'scatter' ? 'dataset-size' : 'point-count'}`);
+    await sizes.getByRole('button', { name: '10M' }).click();
+    await expect(page.getByTestId(`${chart}-webgpu-generate-dataset`)).toBeVisible();
+  }
+});
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} keeps zoomed histogram counts distinct`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');
+    const suffix = renderer === 'webgpu' ? '-webgpu' : '';
+    await page.setViewportSize({ width: 390, height: 844 });
+    const search = new URLSearchParams({ points: '1000000' });
+    const axes = { signalValue: 1_000, phase: 10_000, accepted: 110_000 };
+    for (const [id, min] of Object.entries(axes)) {
+      search.set(`histViewport.${id}.yMin`, String(min));
+      search.set(`histViewport.${id}.yMax`, String(min + 100));
+    }
+    await page.goto(`/m-histogram${suffix}?${search}`);
+    for (const [id, min] of Object.entries(axes)) {
+      const labels = page.locator(`[data-plot-id="${id}"].histogram-fast-overlay-plot-frame`)
+        .locator('..').locator('.histogram-fast-overlay-y-label');
+      await expect(labels).toHaveText([0, 25, 50, 75, 100].map((delta) => (min + delta).toLocaleString('en-US')));
+    }
+    search.set('histViewport.accepted.yMax', '110010');
+    await page.goto(`/m-histogram${suffix}?${search}`);
+    const labels = page.locator('[data-plot-id="accepted"].histogram-fast-overlay-plot-frame')
+      .locator('..').locator('.histogram-fast-overlay-y-label');
+    await expect(labels).toHaveText(['110000', '110002.5', '110005', '110007.5', '110010']);
+    const scales = await labels.evaluateAll((items) => items.map((item) => (item as SVGTextElement).getCTM()?.a));
+    expect(new Set(scales).size).toBe(1);
+  });
+}
+
+test('histogram axis labels fit the plotting area on narrow and wide screens', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto(createHistogramUrl({}));
+  const chart = page.getByTestId('histogram-fast-route-host');
+  await expect(chart).toHaveAttribute('data-render-state', 'ready');
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [320, 390, 800, 1440]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect.poll(() => page.locator('.histogram-fast-overlay').evaluate((host) => {
+      const area = host.getBoundingClientRect();
+      if (!(host instanceof SVGSVGElement) || Math.abs(host.viewBox.baseVal.width - area.width) > 1) return false;
+      const labels = Array.from(host.querySelectorAll('.histogram-fast-overlay-x-label'),
+        (label) => label.getBoundingClientRect());
+      return labels.length > 0 && labels.every((box, i) => {
+        const previous = labels[i - 1];
+        return box.left >= area.left && box.right <= area.right &&
+          (!previous || previous.y !== box.y || box.left > previous.right);
+      });
+    }), `histogram at ${width}px`).toBe(true);
+  }
+});
+
+test('mobile parallel axis labels and zoom controls fit the chart', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await page.goto('/m-parallel?points=10000&webgpuData=http&pf.signalValue.min=55&pf.signalValue.max=75');
+  const chart = page.locator('.parallel-fast-chart-shell');
+  await expect(chart.getByTestId('parallel-axis-restore-max')).toBeVisible();
+  for (const kind of ['categorical', 'boolean']) {
+    const axis = chart.locator(`.parallel-fast-axis-guide[data-axis-kind="${kind}"]`).first();
+    await expect(axis.locator('.parallel-fast-axis-tick-label').first()).toBeVisible();
+    await expect(axis.locator('.parallel-fast-axis-value')).toHaveCount(0);
+  }
+  await page.evaluate(() => document.fonts.ready);
+  const bounds = await chart.evaluate((host) => {
+    const right = host.getBoundingClientRect().right;
+    const labels = Array.from(host.querySelectorAll('.parallel-fast-axis-label'), (el) => el.getBoundingClientRect());
+    const resets = Array.from(host.querySelectorAll('.parallel-fast-axis-range-reset'), (el) => el.getBoundingClientRect());
+    return {
+      inset: Math.min(...resets.map((box) => right - box.right)),
+      gap: Math.min(...labels.slice(1).map((box, i) => box.left - labels[i]!.right)),
+    };
+  });
+  expect(bounds.inset).toBeGreaterThan(0);
+  expect(bounds.gap).toBeGreaterThan(0);
+
+  await page.goto('/m-parallel?points=10000&webgpuData=http&pf.signalValue.min=67.5&pf.signalValue.max=67.5001');
+  const signal = chart.locator('.parallel-fast-axis-guide[data-axis="signalValue"]');
+  await expect(signal.getByTestId('parallel-fast-axis-value-max')).toHaveText('67.5001 a.u.');
+  await page.evaluate(() => document.fonts.ready);
+  const ticks = signal.locator('.parallel-fast-axis-tick-label');
+  await expect(ticks).toHaveText(['67.50002', '67.50004', '67.50006', '67.50008'], { useInnerText: true });
+  expect(await ticks.evaluateAll((items) => items.every((el) => el.scrollWidth <= el.clientWidth))).toBe(true);
 });
 
 test('m-parallel routes render one table multi table and package fixture', async ({ page }) => {
@@ -2267,7 +2429,20 @@ test('m-parallel WebGPU loads a stored 10M dataset without a tab crash', async (
       return { resolveMs: diagnostics.lastHoverResolveMs };
     }, pointCount, { timeout: 10_000 });
     expect((await overflowHover.jsonValue()).resolveMs).toBeLessThan(250);
+    const hitCount = Number(await chart.getAttribute('data-hover-highlight-count'));
+    expect(hitCount).toBeGreaterThan(1);
+    await expect.poll(() => page.evaluate(() => (
+      window as typeof window & {
+        __parallelFastPrototypeTestHooks?: {
+          getInspection: () => { sourceIndices?: Uint32Array } | null;
+        };
+      }
+    ).__parallelFastPrototypeTestHooks?.getInspection()?.sourceIndices?.length)).toBe(hitCount);
+    const hitLabel = page.getByTestId('parallel-fast-inspection-count');
+    await expect(hitLabel).toContainText(`${hitCount.toLocaleString('en-US')} records here`);
     await page.keyboard.up('Shift');
+    await expect(hitLabel).toBeHidden();
+    await expect(chart).toHaveAttribute('data-hover-highlight-count', '0');
     const hoverPoint = {
       x: bounds.x + bounds.width * 0.84,
       y: bounds.y + bounds.height * 0.5,

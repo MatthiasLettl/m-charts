@@ -1,3 +1,6 @@
+import { ParallelWasmSelectionSession } from '../core/wasmSelection.js';
+import { selectParallelRecordIdsByBrushes, type ParallelBuffers } from '../core/buffers.js';
+import { prepareParallelBinding } from './clientBinding.js';
 import {
   createWebGlContextLifecycle,
 } from '../../plot-engine/core/index.js';
@@ -18,10 +21,30 @@ export function createParallelFastPlot(
   hostElement: HTMLElement,
   options: ParallelFastPlotOptions,
 ): ParallelFastPlotInstance {
-  return createParallelEngine(
+  return createParallelGl(hostElement, options, 'legacy');
+}
+
+/** @internal Expanded legacy buffers use the original nearest-record bindings until zoomed. */
+export function createParallelGl(
+  hostElement: HTMLElement,
+  options: ParallelFastPlotOptions,
+  inspection: 'legacy' | 'overlap',
+): ParallelFastPlotInstance {
+  const binding = prepareParallelBinding(options);
+  // Keep the base and hover canvases on the same routing convention. The
+  // neutral entry uses adjacent axes even when given legacy expanded buffers.
+  const drawable = (buffers: ParallelBuffers) => inspection === 'overlap' && buffers.webglSegmentBuffers
+    ? { ...buffers, webglSegmentBuffers: undefined }
+    : buffers;
+  // Keep the legacy synchronous brush event contract. Sessions are lazy
+  // and a filter/style revision reuses the already indexed source columns.
+  let indexed: ParallelBuffers | undefined;
+  let session: ParallelWasmSelectionSession | null = null;
+  const plot = createParallelEngine(
     hostElement,
     {
       ...options,
+      buffers: binding?.initial ?? options.buffers,
       baseCanvasClassName:
         options.baseCanvasClassName ??
         'parallel-fast-webgl-canvas parallel-fast-webgl-canvas-base',
@@ -37,6 +60,26 @@ export function createParallelFastPlot(
       rendererKind: options.rendererKind ?? 'webgl2-segments',
     },
     {
+      useLegacyInspection: inspection === 'legacy' && !binding && !options.rendererFactory,
+      selectByBrushes(buffers, intervals) {
+        if (options.aggregationBackend && options.aggregationBackend !== 'typescript') {
+          if (indexed?.rawValuesByAxis !== buffers.rawValuesByAxis ||
+              indexed.axisOrder !== buffers.axisOrder || indexed.recordCount !== buffers.recordCount) {
+            // A session defaults to its initial mask when select receives
+            // undefined. Keep the reusable index independent of visibility.
+            indexed = { ...buffers, activeMask: undefined };
+            session = ParallelWasmSelectionSession.create(indexed);
+          }
+          if (session) {
+            try {
+              return session.select(intervals, buffers.activeMask);
+            } catch {
+              session = null;
+            }
+          }
+        }
+        return selectParallelRecordIdsByBrushes(buffers, intervals);
+      },
       attachContextLifecycle(canvas, callbacks) {
         return createWebGlContextLifecycle(canvas, {
           onLost: callbacks.onLost,
@@ -45,24 +88,21 @@ export function createParallelFastPlot(
         });
       },
       hoverRendererFactory(canvas, buffers, rendererOptions) {
-        return new ParallelWebgl2HoverOverlayRenderer(
-          canvas,
-          buffers,
-          rendererOptions,
-        );
+        return new ParallelWebgl2HoverOverlayRenderer(canvas, drawable(buffers), rendererOptions);
       },
       rendererFactory(canvas, buffers, rendererOptions) {
         if (options.forceWebglUnavailable) {
           throw new Error(WEBGL_UNAVAILABLE_MESSAGE);
         }
-        return new ParallelWebgl2SegmentRenderer(
-          canvas,
-          buffers,
-          rendererOptions,
-        );
+        return new ParallelWebgl2SegmentRenderer(canvas, drawable(buffers), rendererOptions);
       },
     },
   );
+  binding?.attach(plot);
+  plot.use(() => () => { session = null; indexed = undefined; });
+  return Object.assign(plot, {
+    getAggregationDiagnostics: () => ({ backend: session ? 'rust-wasm' as const : 'typescript' as const }),
+  });
 }
 
 export const createParallelPlot = createParallelFastPlot;

@@ -1,3 +1,4 @@
+import { prepareScatterBinding } from './clientBinding.js';
 import { createWebGlContextLifecycle } from '../../plot-engine/core/index.js';
 import { FastScatterWebglRenderer } from '../core/index.js';
 import { createFastScatterEngine } from './createScatterEngine.js';
@@ -14,7 +15,20 @@ export function createFastScatterPlot(
   hostElement: HTMLElement,
   options: FastScatterPlotOptions,
 ): FastScatterPlotInstance {
-  return createFastScatterEngine(hostElement, options, {
+  return createScatterGlWithStyles(hostElement, options, options.columns);
+}
+
+/** @internal Keep the original column identity when styles arrive separately. */
+export function createScatterGlWithStyles(
+  hostElement: HTMLElement,
+  options: FastScatterPlotOptions,
+  styledColumns: FastScatterPlotOptions['columns'],
+): FastScatterPlotInstance {
+  const binding = prepareScatterBinding(options, styledColumns);
+  let renderer: FastScatterWebglRenderer | undefined;
+  const plot = createFastScatterEngine(hostElement, binding ? {
+    ...options, columns: binding.initial.interactionColumns, hoverIndex: binding.hoverIndex,
+  } : { ...options, columns: styledColumns }, {
     assertAvailable(currentOptions) {
       if ((currentOptions as FastScatterPlotOptions).forceWebglUnavailable) {
         throw new Error(WEBGL_UNAVAILABLE_MESSAGE);
@@ -36,13 +50,21 @@ export function createFastScatterPlot(
       const webglOptions = currentOptions as FastScatterPlotOptions;
       const rendererFactory =
         webglOptions.rendererFactory ??
-        ((factoryOptions) => new FastScatterWebglRenderer(factoryOptions));
+        ((factoryOptions) => renderer = new FastScatterWebglRenderer(factoryOptions));
       return rendererFactory({
         ...rendererOptions,
+        aggregationBackend: options.aggregationBackend,
         preserveDrawingBuffer: webglOptions.preserveDrawingBuffer,
       });
     },
     hostClassName: 'scatter-fast-engine-host',
     setupErrorMessage: 'Unknown scatter-fast WebGL2 renderer setup error.',
   });
+  binding?.attach(plot);
+  if (!binding && styledColumns !== options.columns) {
+    const update = plot.update.bind(plot);
+    plot.update = (next) => update(next.columns === options.columns ? { ...next, columns: styledColumns } : next);
+  }
+  plot.use(() => () => { renderer = undefined; });
+  return Object.assign(plot, { getAggregationDiagnostics: () => renderer?.getAggregationDiagnostics() });
 }

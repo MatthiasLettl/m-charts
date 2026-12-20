@@ -4,6 +4,15 @@ Parallel coordinates is the WebGL2 line-segment engine under
 `packages/m-charts/src/m-parallel`. It supports numeric, categorical, boolean,
 and datetime axes; axis brush intervals; selected and preselected overlays;
 hover inspection; per-record color/opacity; and typed event handoff to the host.
+
+The [renderer-neutral entry](PLOTS.md) accepts compact columns with per-axis
+zoom, pan, undo, reset and overlapping paths within 3 CSS pixels. The fixed
+WebGL2 factory still consults the supplied hover index for expanded buffers
+at full extent. Compact inputs and resident `clientView` plots pick against
+the rendered axes. `aggregationBackend` selects the brush computation. The
+fixed WebGL2 entry keeps TypeScript unless explicitly opted into `auto` or
+`rust-wasm`. The neutral entry defaults to `auto`.
+
 For the compatible WebGPU/Wasm pairwise-density backend, see
 [PARALLEL_WEBGPU.md](PARALLEL_WEBGPU.md).
 
@@ -167,6 +176,12 @@ are not library responsibilities.
 
 ## Commands And Events
 
+`commands.resolveInspectionAtPoint(query)` accepts an optional
+`query.isCurrent()`. Return `false` to discard a stale lookup. The default
+bindings cancel pending hover work on pointer leave, Shift release and
+viewport changes. WebGL2 stops at the next scan yield. WebGPU can finish
+submitted work and skip decoding the discarded result.
+
 Most used commands:
 
 - Lifecycle: `render`, `resize`, `getCanvas`, `getHoverCanvas`,
@@ -231,6 +246,9 @@ index, the default binding only uses a small-dataset fallback up to
 Use `previewBrushIntervals(...)` during drags and commit once on pointer up.
 Keep selected source indices as typed arrays and materialize row objects only
 for panels or export.
+Without a client view, `plot.update({ buffers })` with the original unmasked
+buffers restores every row matching the current brush, including when
+WASM reuses its index.
 
 Parallel currently has no dedicated worker source requirement. If a host moves
 buffer building or selection into its own worker, keep the same command/event
@@ -241,6 +259,10 @@ The default binding also reserves left drag for axis box zoom and middle drag
 for axis pan. Middle click invokes viewport undo. Programmatic hosts can use
 `setAxisViewports`, `undoAxisViewport`, and `resetAxisViewports`; viewport
 ranges do not change brush selection semantics.
+
+For numeric axes, `createParallelFastAxisTicks` increases decimal precision
+when neighboring ticks would have identical labels. The demo keeps the unit
+on the endpoints and hides repeated units on phones up to 480 CSS pixels wide.
 
 The shared WebGL2/WebGPU demo overlay shows ↑ Reset / ↓ Reset pills connected to overflow
 rails only where a range is clipped. Each restores just that axis's full

@@ -30,6 +30,45 @@ The demo routes in `apps/demo` are integration examples, not the library API.
 Routes own React state, URL state, side panels, exports, popovers, diagnostics,
 generated data loading, and host-specific product policy.
 
+## Automatic renderer selection
+
+Import `createScatterPlot`, `createHistogramPlot` or `createParallelPlot`
+from `m-charts/plots` and await creation. The same entry exports
+`createScatterStreamingPlot`, `createHistogramStreamingPlot` and
+`createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
+The default `auto` retries failed WebGPU startup on WebGL2 before consuming
+more batches. Explicit renderer choices are strict. Read `plot.renderer`,
+`plot.fallbackReason` and `plot.getDiagnostics()` on the returned instance.
+For histogram bar mode, pass `aggregation: normalizeHistogramBarSeries(series)`.
+The neutral diagnostics report `aggregationBackend: 'external'` for supplied bars.
+
+Both backends support resident `clientView` bindings, scatter reference lines,
+compact parallel buffers, axis zoom and overlap inspection. Aggregation is
+an independent creation option. The neutral entry defaults to `auto`.
+Omit `aggregationBackend` on fixed WebGL2 imports to keep TypeScript and
+the original bin-size inheritance for repeated histogram parameters.
+Existing fixed imports and `Fast` aliases stay synchronous for resident plots. See [Choosing a renderer](PLOTS.md)
+for the React-free entry, fallback boundaries and fixed WebGL2 defaults.
+
+WebGL2 scatter fills the reserved stream buffers incrementally. On both
+renderers, scatter hover, selection and aggregation share the X ordering
+without reordering source rows. Use `Float64Array` for absolute millisecond
+timestamps. GPU uploads can shift the origin before conversion to `f32`,
+but cannot recover precision already lost in a `Float32Array`. See the
+[standalone examples](PLOTS.md#mount-a-plot) for all three plot types.
+For ordinary resident scatter plots, pass a new columns object and refresh
+any caller-provided indexes when replacing data. The plot rebuilds its
+derived indexes even if the new object reuses the typed arrays or includes
+an `activeMask` bitset. Keep source data immutable while a client view is
+attached. Unknown-domain streams merge actual batch extrema before padding
+and retain millisecond spacing after a single initial timestamp.
+The scatter record adapter shares category codes across batches, starts
+each datetime axis at its first valid timestamp and uses global row
+indices for missing IDs. Missing timestamps have `NaN` coordinates and
+empty `epochNsValues` entries.
+Parallel inspection accepts an optional
+`query.isCurrent()` predicate to discard cancelled lookups.
+
 ## Client Data View Integration Checklist
 
 Use the optional client API for repeated filtering, transformations, and styling
@@ -45,7 +84,7 @@ and [Client Data Views reference](CLIENT_DATA_VIEW.md).
    `m-charts/client-data-view/worker` entry.
 2. Use `createFastScatterClientDataView({ columns })`,
    `createParallelClientDataView({ buffers })`, or
-   `createHistogramClientDataView({ columns })` from the chart's WebGPU entry.
+   `createHistogramClientDataView({ columns })` from either fixed chart entry.
    Attach `clientView: { view }` at creation; mutate the view to redraw. Avoid
    rebuilding filtered source arrays or calling `plot.update({ columns })` on
    every rule edit. Omitting the binding preserves existing chart workflows.
@@ -74,8 +113,8 @@ and [Client Data Views reference](CLIENT_DATA_VIEW.md).
 7. Keep row identities/order immutable. For new data, dispose/recreate both plot
    and view. Use `updateFields` only for same-row fields. Give persisted state a
    content/order-aware `datasetVersion` or opt into `fingerprint: true`.
-   `clientView` is unavailable for WebGL2 rendering, streaming append, and
-   pre-aggregated histogram bars. Do not pass it through a WebGL2 fallback.
+   Both renderers accept the same resident `clientView`. Streaming append
+   and pre-aggregated histogram bars require a different data lifecycle.
 8. Subscribe to `view.on('change', ...)` for all commits, including batch/import
    events; stage-specific events only cover individual-stage mutations. Host
    apps own persistence/transports and selection-to-filter actions. After
@@ -141,7 +180,7 @@ entry point:
 
 For the supported external source-copy path:
 
-1. Keep `plot-engine`, `m-scatter/core`, and `m-scatter/engine`.
+1. Keep `plot-engine`, `client-data-view`, `m-scatter/core`, and `m-scatter/engine`.
 2. Add `plot-engine-webgpu`, `m-scatter-webgpu/core`, and
   `m-scatter-webgpu/engine`; add `m-scatter-webgpu/adapters` for known-count
   record streams or unknown-count live typed-batch streams.
@@ -158,7 +197,7 @@ For the supported external source-copy path:
 
 The WebGL2-only creation fields `forceWebglUnavailable`,
 `preserveDrawingBuffer`, and `rendererFactory` are accepted and ignored by the
-WebGPU factory. WebGPU adds the creation-only `aggregationBackend`, `clientView`,
+WebGPU factory. The creation-only settings include `aggregationBackend`, `clientView`,
 `indexedStyle`, `packedStyles`, and `requestTimestampQuery` options; recreate
 the plot to change them. The command surface is retained, including
 renderer-owned `playEasterEgg()` playback on both backends. The full human guide
@@ -182,7 +221,7 @@ For a workspace package consumer:
 
 For source-copy integrations:
 
-1. Keep `plot-engine`, `m-histogram/core`, and `m-histogram/engine`.
+1. Keep `plot-engine`, `client-data-view`, `m-histogram/core`, and `m-histogram/engine`.
 2. Add `plot-engine-webgpu`, `m-histogram-webgpu/core`, and
    `m-histogram-webgpu/engine`.
 3. Keep utility/data imports from `m-histogram/core` and change the factory
@@ -225,20 +264,20 @@ themes, inspection payloads, and controlled updates. Change the factory entry:
 + import { createParallelPlot } from 'm-charts/m-parallel-webgpu';
 ```
 
-For source-copy integrations, retain `plot-engine`, `m-parallel/core`, and
+For source-copy integrations, retain `plot-engine`, `client-data-view`, `m-parallel/core`, and
 `m-parallel/engine`; add `plot-engine-webgpu`, `m-parallel-webgpu/core`, and
 `m-parallel-webgpu/engine`. Await `plot.interactive` or `plot.ready`, handle
 rejection, and dispose before creating a WebGL2 fallback.
-Use regular parallel buffers for a dual-backend fallback; compact
-`createParallelWebgpuBuffers` output intentionally omits WebGL line/segment
-expansion. The copy-ready example is
+Compact `createParallelWebgpuBuffers` output works on both backends.
+WebGL2 stores one float texture per axis and draws each adjacent axis pair in
+one call per layer. The copy-ready example is
 `docs/examples/parallel-webgpu-migration.md`.
 
 The WebGPU entry is an export/type superset. Its creation-only options are
 `aggregationBackend`, `binResolution`, `directSegmentLimit`, `renderMode`,
 `representativeRecordLimit`, and `requestTimestampQuery`.
 `createParallelWebgpuBuffers` omits line-series/WebGL expansion for large
-WebGPU-only data, reuses compact raw/style views, and derives normalized CPU
+datasets, reuses compact raw/style views, and derives normalized CPU
 values on demand. Its optional second argument accepts exact prepared domains,
 missing counts, trusted encoded typed columns, and an asynchronous packed-page
 source. Demo page decoding uses that source to fuse and stream work from a
@@ -301,7 +340,7 @@ Custom hover renderers can implement `setHoverSourceIndices`; legacy
 renderers continue receiving `setHoverSourceIndex` for the nearest member.
 Scratch buffers use exclusive leases. Bindings serialize pointer lookups and
 coalesce movement; leave, Shift release, viewport changes and disposal invalidate
-pending results. WebGL2 keeps its existing single-record inspection.
+pending results. Fixed WebGL2 plots with expanded buffers retain their single-record lookup at full extent.
 Hybrid zoom and pan preserve the representative source indices, exact styles,
 and population across every axis, including missing and out-of-range values.
 Only segments adjacent to adjusted axes change geometry; untouched pairs keep
@@ -318,6 +357,9 @@ the lightweight overlay and commit the viewport once on release, avoiding live
 line/density recomputation. A commit recomputes only density pairs adjacent to
 axes whose viewport changed. Programmatic previews can still emit
 `axisviewportpreview`; committed gestures emit `axisviewportchange`.
+`createParallelFastAxisTicks` uses the numeric step to distinguish adjacent
+labels that round to the same value. Standalone `formatParallelFastAxisValue`
+retains its original rounding.
 Out-of-viewport values route to fixed above/below rails, distinct from the
 neutral missing-value rail. Hosts can use
 `ParallelBuffers.missingValueCountByAxis` to show missing-value affordances
@@ -400,7 +442,7 @@ base sample preserves distribution texture. `settledExact`,
 `m-charts/m-scatter`: an existing integration can retain
 `createFastScatterPlot` or `createScatterPlot` and change only the import path.
 The same option object is accepted, including ignored WebGL2 creation fields.
-The WebGPU-only `aggregationBackend`, `indexedStyle`, `packedStyles`, and
+The `aggregationBackend`, `indexedStyle`, `packedStyles`, and
 `requestTimestampQuery` fields are creation-only and are intentionally excluded
 from the WebGPU instance's `update` type. Shared host/canvas CSS classes remain
 present alongside WebGPU-specific classes. WebGPU initialization, device loss,
@@ -425,7 +467,11 @@ viewport interaction. Completion settles the full loaded population; abort or
 transport failure rejects `streaming.done` and also settles the retained prefix.
 `createFastScatterWebgpuStreamSourceFromRecordBatches`
 bridges existing incremental JSON/application record sources; the older
-known-count materializing loader remains compatible.
+known-count materializing loader remains compatible. Cancelling either
+loader releases the built-in JSON reader even during a stalled read.
+Direct `return()` and `throw()` interrupt a pending JSON read. Completion
+and parse errors settle independently of the transport's cleanup promise.
+Custom sources should stop their transport in the iterator's `return()`.
 The demo's `?webgpuData=stream-function` path exercises the same bridge against
 the real `/api/webgpu-stream` Vercel Function. The response is fixed at 5,000
 records, uses protocol/count headers and `no-store`, and is mapped to scatter,
@@ -627,6 +673,10 @@ materialized records for export or panel state.
 
 Use a host `div` ref, create the engine in an effect, subscribe to events, attach
 bindings, push state back through `update`, and dispose on unmount.
+For large datasets, mount the chart when the columns are ready and keep
+typed arrays out of changing sidebar props. In development the React profiler
+can enumerate every element while comparing props. Pass counts and formatted
+labels to status panels, or render them directly from the parent.
 The concrete example below uses the WebGL2 scatter entry point.
 
 ```tsx
@@ -1252,7 +1302,7 @@ const columns: ScatterDisplayColumns = {
   colorFormat: 'rgba8',
   opacity: new Float32Array([1, 0.75]),
   size: new Float32Array([4, 6]),
-  rotationDegrees: new Float32Array([0, 45]),
+  rotation: new Float32Array([0, Math.PI / 4]),
   shape: new Uint8Array([0, 2]),
   sourceIndex: new Uint32Array([0, 1]),
 };
@@ -1368,7 +1418,7 @@ interface FastScatterWebgpuPlotInstance extends FastScatterPlotInstance {
 }
 ```
 
-All four WebGPU-only options are creation-only and excluded from the WebGPU
+All four options are creation-only and excluded from the WebGPU
 instance's `update` type. `interactive` resolves after the first displayed
 frame; `ready` resolves after the first complete settled frame. Both reject on
 WebGPU startup failure. `getWebgpuDiagnostics()` reports readiness, active and
@@ -2323,12 +2373,45 @@ Events:
 - `viewportundorequest`
 - `contextlost`, `contextrestored`
 
+In continuous `binSizes`, `subplotId: ''` is the parameter default. A named
+width overrides it. A width change refits only the affected Y axes unless
+the host supplies a viewport. Wheel requests identify the target subplot.
+Both wheel and command requests use the last continuous setting for the
+target subplot and parameter, then the parameter default.
+Custom aggregation providers need no changes. Their optional `binSizeScope`
+can declare `'subplot'` or legacy `'parameter'` inheritance to avoid a row
+lookup when unrelated widths change. If `continuousBinResolution` is absent,
+the engine compares requested settings to refit count axes.
+Histogram sample IDs use source order first, then the local row mapped by
+`columns.sourceIndex` for sparse external indices.
+For raw plots without a client view, materialize pending rows before
+refilling arrays and pass a fresh `columns` object to `plot.update` afterwards.
+This refreshes indexes, source IDs, colors and masks on both compute backends.
+Even color-only replacements rebuild raw indexes. Use a client view for
+frequent recoloring and keep its source immutable. On fixed WebGL2, pass
+`aggregationBackend` explicitly to reuse the index, even for `'typescript'`.
+Omitting it keeps the original bin-size inheritance and sorts again on each
+edit. Replacement or stream growth silently clears the cached hover. The
+next `hoverAtPoint` reports current counts and samples, even in the same bin.
+The same applies when a filter, transform or committed X range changes
+the hovered bin's rows. A subsequent miss or `clearHover()` dismisses the
+previous tooltip once, even if the same update also resets `hoverSourceIndex`.
+A source-only reset stays silent. Style edits alone preserve hover.
+
 Histogram `selectionchange` emits selected bin descriptors, `sourceIndices`,
 `sourceIndicesAvailable`, `sourceIndicesStatus`, `selectedBinCount`,
 `selectedSourceCount`, and query-ready `filters`. Source indices may be
 `pending` after large rectangle/lasso selection; call
-`plot.commands.materializeSelectionSourceIndices()` only for export or panel
-materialization.
+`plot.commands.materializeSelectionSourceIndices()` for export or panel
+materialization. The original rows and their visible highlights survive zoom,
+changed bin sizes and stream growth. An internal lookup for rendering
+does not emit another event. `selectBins` resolves raw bin indices and descriptors
+immediately. An append includes previous gestures and explicit row indices,
+with one event and samples from the union. Check `sourceIndicesAvailable`
+for pre-aggregated bars. When explicit rows are appended to a brush over
+count-only bars, `selectedSourceCount` is an upper bound because those
+rows may overlap. The separate `render` metric counts highlights across
+visible bars, so a row can contribute once per subplot.
 
 Histogram default binding option shape:
 
@@ -3003,7 +3086,7 @@ Boundary tests protect reusable `core` and `engine` layers from imports of React
 routes, route state, app data modules, and demo-only fixtures.
 
 
-## Optional WebGPU parallel and histogram client views
+## Optional parallel and histogram client views
 
 - Import `createParallelClientDataView({ buffers, fields?, datasetKey?, datasetVersion?, state?, onListenerError? })`
   from `m-charts/m-parallel-webgpu`, or `createHistogramClientDataView({ columns, ... })`
@@ -3022,10 +3105,13 @@ routes, route state, app data modules, and demo-only fixtures.
   brush selection without remapping source identities. It reuses the GPU device,
   coordinates and styles across unchanged stages and coalesces rapid revisions.
   Its `clientView.pending` diagnostic indicates outstanding GPU projection work.
+  Without a client view, updating the plot with unmasked parallel buffers
+  restores all brush matches on both TypeScript and WASM.
 - Histogram excludes filtered rows before binning/membership, recalculates
   transformed numeric domains, retains viewport/bin-size controls, and clears
-  obsolete selection after data/filter edits. Style-only edits preserve selection
-  and reuse sorted coordinate indexes. Eligible typed columns retain WASM aggregation; existing
+  obsolete selection after data/filter edits. Style-only edits preserve selection.
+  On fixed WebGL2, pass an explicit `aggregationBackend` to reuse sorted
+  indexes. Eligible typed columns retain WASM aggregation and the existing
   exact TypeScript fallback rules still apply.
 - A client binding is creation-bound: source buffers/columns cannot be replaced;
   histogram aggregation overrides are also creation-bound. Histogram specs may
@@ -3057,13 +3143,16 @@ routes, route state, app data modules, and demo-only fixtures.
 
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
-without copying source coordinate columns. Histogram retains sorted indexes across
-filter/style edits; scatter theme changes retain GPU source buffers. Difference
-overflow becomes a missing value. All three demos support pipeline import/export,
-rule enable/reorder, and style presets over the selected base.
+without copying source coordinate columns. Histogram client views reuse
+unchanged sorted indexes across filter and style edits with `m-charts/plots`
+and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
+enable reuse. Scatter theme changes retain GPU source buffers.
+Difference overflow becomes a missing value. All three demos support
+pipeline import/export, rule enable/reorder, and style presets over the selected base.
 
 Before release run `pnpm test:release` on a WebGPU-capable machine. It includes
-actual-GPU regression tests and `pnpm benchmark:client-view` at 1M/10M/25M rows.
+actual-GPU regression tests, `pnpm benchmark:renderers` and
+`pnpm benchmark:client-view` at 1M/10M/25M rows.
 The same browser fixtures can be opened in the in-app browser; see
 [CLIENT_DATA_VIEW.md](CLIENT_DATA_VIEW.md#residency-and-release-validation) for URLs, metrics, budgets and limitations.
 GPU plots expose `waitForGpuIdle()` for submitted-work fencing. Scatter/parallel
@@ -3071,7 +3160,7 @@ client diagnostics include `totalSourceUploadBytes` and `sourceBufferBuildCount`
 
 ## Demo pipeline controls
 
-The resident WebGPU scatter, histogram, and parallel demos share the pipeline
+The resident WebGL2 and WebGPU demos share the pipeline
 panel, row/rule summary, rule controls, diagnostics, and state download/import.
 Range/category/boolean/text presets and affine/difference transforms update their
 existing rule; calculations and style presets append rules. Histogram and
@@ -3097,7 +3186,10 @@ Use `pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts` to check hardware WebGL2
 and WebGPU before `pnpm test:e2e:gpu`. See [browser tests](../../README.md#browser-tests)
 for Chromium setup and optional worker limits. GPU tests run headless by
 default and require full Chromium on macOS. Use `--headed` only when a
-visible browser is requested.
+visible browser is requested. For the larger single-worker run, set
+`M_CHARTS_ENABLE_PARALLEL_10M_E2E=1` for the parallel memory test and both
+`M_CHARTS_STREAM_E2E_POINTS=10000000` and `M_CHARTS_STREAM_E2E_FULL=1` to
+exercise WebGL2 and WebGPU scatter through the last batch.
 Run `pnpm test:e2e:gpu:ui` to control GPU tests at `http://127.0.0.1:5187/`
 from an in-app browser. Playwright's Chromium performs the rendering.
 
@@ -3108,6 +3200,8 @@ Streaming plots expose `streaming.getBounds()`, `getViewportFollowing()`,
 'followingchange', handler)`. Automatic growth pauses on viewport interaction;
 fit-once stays paused and explicit resume fits the latest bounds immediately.
 Use `pauseViewportFollowingOnInteraction: false` for application-owned policy.
+For scatter streams with `viewportPolicy: 'expand'`, each axis keeps its
+supplied bounds until finite values on that axis extend the range.
 Viewport events identify automatic updates with `reason: 'stream'` and explicit
 fitting with `reason: 'fit'`. Prepared full-stream domains stay stable; parallel
 continues to require them. Histogram `commands.getDataViewport()` calculates

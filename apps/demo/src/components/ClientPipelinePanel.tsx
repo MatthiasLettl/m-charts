@@ -31,7 +31,9 @@ export function ClientPipelinePanel({ state, visibleRows, pending, error, onRese
         </div>
         <div className="scatter-client-view-summary" aria-label="Client pipeline summary">
           <span>{visibleRows.toLocaleString('en-US')} visible</span>
-          <span>{state.filters.length} filters</span><span>{state.transformations.length} transforms</span><span>{state.styles.length} styles</span>
+          <span>{state.filters.length} {state.filters.length === 1 ? 'filter' : 'filters'}</span>
+          <span>{state.transformations.length} {state.transformations.length === 1 ? 'transform' : 'transforms'}</span>
+          <span>{state.styles.length} {state.styles.length === 1 ? 'style' : 'styles'}</span>
           <span data-testid="client-view-style-source">{state.sourceStyleMode === 'ignore' ? 'Theme base' : 'Dataset base'}</span>
         </div>
         {fieldControl}

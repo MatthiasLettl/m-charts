@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createWebglGpuTimer } from '../../packages/m-charts/src/plot-engine/core/webglTimer.js';
 
 import { createFastScatterGpuTimer } from '../../packages/m-charts/src/m-scatter/core/index.ts';
 
@@ -43,3 +44,24 @@ assert.deepEqual(supportedTimer.poll(), {
   durationMs: 2.5,
 });
 assert.equal(queryDeleted, true);
+
+// A disjoint sample can remain unavailable. Drop it and allow the next query.
+const calls: string[] = [];
+const timer = createWebglGpuTimer({
+  getExtension: () => ({ GPU_DISJOINT_EXT: 1, TIME_ELAPSED_EXT: 2 }),
+  isContextLost: () => false,
+  createQuery: () => ({}),
+  beginQuery: () => calls.push('begin'),
+  endQuery: () => calls.push('end'),
+  deleteQuery: () => calls.push('delete'),
+  getQueryParameter: () => false,
+  getParameter: () => true,
+} as unknown as WebGL2RenderingContext);
+timer.begin();
+timer.end();
+assert.deepEqual(timer.poll(), { disjoint: true, durationMs: 0 });
+timer.begin();
+timer.dispose();
+timer.dispose();
+timer.begin();
+assert.deepEqual(calls, ['begin', 'end', 'delete', 'begin', 'end', 'delete']);

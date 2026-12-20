@@ -463,6 +463,11 @@ fn vertexMain(
       f32(bins[instance].alpha) / (127.0 * divisor),
     );
   }
+  // Clip both vertices of empty bins before rasterization. Otherwise even an
+  // empty selection layer draws full-length lines ahead of the next GPU pick.
+  if (count == 0u) {
+    return VertexOutput(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec4<f32>(0.0));
+  }
   let baseAlpha = select(
     0.10,
     select(0.24, select(0.78, 0.92, mode == 5u), selectedMode),

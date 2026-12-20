@@ -1,1 +1,25 @@
-export * from './streaming.js';
+export type {
+  FastScatterRecordBatchSource,
+  FastScatterKnownCountRecordBatchSource,
+  FastScatterStreamProgress,
+  FastScatterWebgpuStreamBatch,
+  FastScatterWebgpuStreamSource,
+  FastScatterWebgpuLiveStreamProgress,
+  FastScatterWebgpuStreamingController,
+  FastScatterWebgpuStreamingPlotInstance,
+  FastScatterWebgpuStreamingPlotOptions,
+  LoadFastScatterRecordBatchSourceOptions,
+  LoadedFastScatterRecordBatchSource,
+  FastScatterJsonRecordBatchSourceOptions,
+  FastScatterKnownCountJsonRecordBatchSourceOptions,
+  FastScatterWebgpuDataSourcePlotOptions,
+} from './streaming.js';
+export {
+  createFastScatterWebgpuStreamSourceFromRecordBatches,
+  createFastScatterWebgpuPlotFromDataSource,
+  createFastScatterWebgpuStreamingPlot,
+  createScatterWebgpuStreamingPlot,
+  loadFastScatterRecordBatchSource,
+  createFastScatterJsonRecordBatchSource,
+  streamFastScatterJsonRecordBatches,
+} from './streaming.js';

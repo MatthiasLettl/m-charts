@@ -1,3 +1,5 @@
+import { resolveScatterId } from './sourceSelection.js';
+import { getPointIndexAtXOrder, getXScanRange, withScatterXOrder } from './xOrder.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import {
   materializeFastScatterBubbleSourceIndices,
@@ -84,6 +86,7 @@ export function selectFastScatterSourceIndicesInBounds(
 
   const xRange = normalizeRange(bounds.x);
   const yRange = normalizeRange(bounds.y);
+  columns = withScatterXOrder(columns);
   const scanRange = getXScanRange(columns, xRange);
   const identitySourceOrder = columns.sourceIndex === undefined && columns.xOrder === undefined;
   const identitySelection = identitySourceOrder
@@ -98,7 +101,7 @@ export function selectFastScatterSourceIndicesInBounds(
     sortedIndex += 1
   ) {
     const pointIndex = getPointIndexAtXOrder(columns, sortedIndex);
-      if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
+    if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
     const yValue = y[pointIndex];
 
     if (Number.isFinite(yValue) && yValue >= yRange.min && yValue <= yRange.max) {
@@ -128,7 +131,7 @@ export function estimateFastScatterSelectionCandidateCount(
   }
 
   const xRange = normalizeRange(bounds.x);
-  const { endIndex, startIndex } = getXScanRange(columns, xRange);
+  const { endIndex, startIndex } = getXScanRange(withScatterXOrder(columns), xRange);
 
   return Math.max(0, endIndex - startIndex);
 }
@@ -150,6 +153,7 @@ export function selectFastScatterSourceIndicesInPolygon(
     };
   }
 
+  columns = withScatterXOrder(columns);
   const scanRange = getXScanRange(columns, bounds.x);
   const identitySourceOrder = columns.sourceIndex === undefined && columns.xOrder === undefined;
   const identitySelection = identitySourceOrder
@@ -164,7 +168,7 @@ export function selectFastScatterSourceIndicesInPolygon(
     sortedIndex += 1
   ) {
     const pointIndex = getPointIndexAtXOrder(columns, sortedIndex);
-      if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
+    if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
     const point = {
       x: columns.x[pointIndex],
       y: y[pointIndex],
@@ -277,7 +281,7 @@ export function isFastScatterPointInPolygon(
 }
 
 export function createFastScatterSelectionState(
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   sourceIndices: Uint32Array | readonly number[] | undefined,
   options: CreateFastScatterSelectionStateOptions = {},
 ): FastScatterSelectionState {
@@ -372,7 +376,7 @@ export function applyFastScatterAggregateSelection(
 }
 
 export function selectFastScatterBubbleAggregateSourceIndices(
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   aggregation: FastScatterBubbleSubplotAggregation,
   aggregateIndex: number,
   options: ResolveFastScatterAggregateSelectionOptions = {},
@@ -393,7 +397,7 @@ export function selectFastScatterBubbleAggregateSourceIndices(
 }
 
 export function selectFastScatterHeatmapCellSourceIndices(
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   aggregation: FastScatterHeatmapSubplotAggregation,
   cellIndex: number,
   options: ResolveFastScatterAggregateSelectionOptions = {},
@@ -434,7 +438,7 @@ export function normalizeSelectionSourceIndices(
 }
 
 export function materializeFastScatterSelectedIdSample(
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   sourceIndices: Uint32Array,
   sampleSize = DEFAULT_SELECTION_SAMPLE_SIZE,
 ): string[] {
@@ -453,7 +457,7 @@ export function materializeFastScatterSelectedIdSample(
 }
 
 export function materializeFastScatterSelectedIds(
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   sourceIndices: Uint32Array,
 ): string[] {
   const selectedIds = new Array<string>(sourceIndices.length);
@@ -466,14 +470,14 @@ export function materializeFastScatterSelectedIds(
 }
 
 export function serializeFastScatterSelectedIdsForExport(
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   sourceIndices: Uint32Array,
 ): string {
   return `${materializeFastScatterSelectedIds(columns, sourceIndices).join('\n')}\n`;
 }
 
 export function materializeFastScatterSelectedRecords(
-  columns: Pick<FastScatterPointColumns, 'ids'> & {
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'> & {
     recordIdentityBySourceIndex?: readonly FastScatterSelectedRecord[];
     tableBySourceIndex?: readonly string[];
   },
@@ -497,7 +501,7 @@ export function materializeFastScatterSelectedRecords(
 }
 
 export function serializeFastScatterSelectedRecordsForExport(
-  columns: Pick<FastScatterPointColumns, 'ids'> & {
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'> & {
     recordIdentityBySourceIndex?: readonly FastScatterSelectedRecord[];
     tableBySourceIndex?: readonly string[];
   },
@@ -511,10 +515,10 @@ export function serializeFastScatterSelectedRecordsForExport(
 }
 
 function materializeIdAtSourceIndex(
-  columns: Pick<FastScatterPointColumns, 'ids'>,
+  columns: Pick<FastScatterPointColumns, 'ids' | 'sourceIndex'>,
   sourceIndex: number,
 ): string {
-  const id = columns.ids[sourceIndex];
+  const id = resolveScatterId(columns, sourceIndex);
 
   if (id === undefined) {
     throw new Error(
@@ -540,108 +544,6 @@ function normalizeRange(range: { readonly min: number; readonly max: number }): 
   return range.min <= range.max
     ? { max: range.max, min: range.min }
     : { max: range.min, min: range.max };
-}
-
-function lowerBound(values: ArrayLike<number>, target: number): number {
-  let low = 0;
-  let high = values.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    if (values[mid] < target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
-}
-
-function upperBound(values: ArrayLike<number>, target: number): number {
-  let low = 0;
-  let high = values.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    if (values[mid] <= target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
-}
-
-function getPointIndexAtXOrder(
-  columns: Pick<FastScatterPointColumns, 'xOrder'>,
-  sortedIndex: number,
-): number {
-  return columns.xOrder?.[sortedIndex] ?? sortedIndex;
-}
-
-function getXValueAtOrder(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  sortedIndex: number,
-): number {
-  return columns.x[getPointIndexAtXOrder(columns, sortedIndex)] ?? Number.NaN;
-}
-
-function getXScanRange(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  range: { readonly min: number; readonly max: number },
-): { endIndex: number; startIndex: number } {
-  return {
-    endIndex: upperBoundByX(columns, range.max),
-    startIndex: lowerBoundByX(columns, range.min),
-  };
-}
-
-function lowerBoundByX(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  target: number,
-): number {
-  if (columns.xOrder === undefined) {
-    return lowerBound(columns.x, target);
-  }
-
-  let low = 0;
-  let high = columns.xOrder.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    if (getXValueAtOrder(columns, mid) < target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
-}
-
-function upperBoundByX(
-  columns: Pick<FastScatterPointColumns, 'x' | 'xOrder'>,
-  target: number,
-): number {
-  if (columns.xOrder === undefined) {
-    return upperBound(columns.x, target);
-  }
-
-  let low = 0;
-  let high = columns.xOrder.length;
-
-  while (low < high) {
-    const mid = low + Math.floor((high - low) / 2);
-    if (getXValueAtOrder(columns, mid) <= target) {
-      low = mid + 1;
-    } else {
-      high = mid;
-    }
-  }
-
-  return low;
 }
 
 function isPointOnSegment(

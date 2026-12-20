@@ -16,15 +16,28 @@ export function StreamingViewportControls({ controller }: {
   }), [controller]);
   const snapshot = JSON.parse(useSyncExternalStore(subscribe, read)) as { following: boolean; bounds?: unknown };
   if (controller === null) return null;
-  return <div data-testid="streaming-viewport-controls" data-following={snapshot.following}
-    data-bounds={JSON.stringify(snapshot.bounds)}>
-    <p role="status">{snapshot.following ? 'Following data' : 'Viewport paused'}</p>
-    <div className="route-focus-controls">
-      <button className="secondary-link" type="button" onClick={() => controller.fitViewport()}>Fit once</button>
-      <button className="secondary-link" type="button"
-        onClick={() => controller.setViewportFollowing(!controller.getViewportFollowing())}>
-        {snapshot.following ? 'Pause following' : 'Resume following'}
-      </button>
-    </div>
-  </div>;
+  return (
+    <section
+      className="control-section streaming-viewport-controls"
+      data-bounds={JSON.stringify(snapshot.bounds)}
+      data-following={snapshot.following}
+      data-testid="streaming-viewport-controls"
+    >
+      <div className="control-section-heading-row">
+        <h2>Live viewport</h2>
+        <span className="route-viewport-group-label" role="status">
+          {snapshot.following ? 'Following data' : 'Viewport paused'}
+        </span>
+      </div>
+      <div className="route-focus-controls">
+        <button type="button" onClick={() => controller.fitViewport()}>Fit once</button>
+        <button
+          type="button"
+          onClick={() => controller.setViewportFollowing(!controller.getViewportFollowing())}
+        >
+          {snapshot.following ? 'Pause following' : 'Resume following'}
+        </button>
+      </div>
+    </section>
+  );
 }

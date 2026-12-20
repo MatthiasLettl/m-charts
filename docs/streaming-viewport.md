@@ -1,6 +1,7 @@
 # Streaming viewport control
 
-All three WebGPU streaming factories expose the same viewport controls on
+All three streaming factories in `m-charts/plots` and the fixed WebGPU
+streaming factories expose the same viewport controls on
 `plot.streaming`. WASM/TypeScript aggregation choice does not change this policy.
 
 ```ts
@@ -34,7 +35,17 @@ on a surviving partial plot; disposal removes subscriptions and makes commands i
 provided viewport, scatter/histogram default to `expand`; a provided viewport
 defaults to `preserve`. Parallel follows by default unless non-null axis viewport overrides are
 provided. These defaults can be overridden explicitly. Automatic updates expand
-without shrinking the current viewport; explicit fitting/resuming may shrink it.
+without shrinking an observed range. For scatter, an axis containing only
+missing coordinates has a temporary display range. A lone value also gets a
+temporary margin. The next distinct value sets the true span. Neither temporary
+range contributes to the accumulated bounds. With a supplied viewport and
+`expand`, only axes with observed coordinates expand. Later empty batches
+leave the range unchanged. The scatter record adapter waits for the first
+valid datetime on each axis before choosing its time origin. Category
+codes and fallback row IDs remain stable across batches. A histogram
+gesture selects only the rows loaded when it was made, even when later
+batches add to the same visible bins.
+Explicit fitting or resuming may shrink the viewport.
 An initial viewport with explicit `expand` remains in place until bounds change
 or the application explicitly fits/resumes.
 
@@ -62,9 +73,12 @@ reason values, and preserves active preview viewports during stream appends.
 ## Bounds by chart
 
 - Scatter: `FastScatterDataDomain` (`x`, `yByPlot`). Without a supplied
-  `dataSource.domain`, batch domains are merged. Encoded axis metadata can
-  provide domains too. Prepared full-stream domains are authoritative and stay
-  stable; the source must cover the stream's values.
+  `dataSource.domain`, the tracker merges raw batch extrema or supplied
+  encoded axis domains, then pads the full range once. For example, timestamps
+  `[T]` followed by `[T + 1, T + 2]` span about 2.2 ms including padding.
+  The record adapter keeps the original datetime origin while updating each
+  batch's extrema. A prepared full-stream domain stays fixed and must cover
+  the stream's values.
 - Histogram: `HistogramViewport` (`subplotById`). Bounds are computed across
   the full resident data at current bin sizes, independently of zoomed bins.
   Explicit parameter domains/category dictionaries remain authoritative; this

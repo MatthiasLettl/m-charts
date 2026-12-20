@@ -1,6 +1,14 @@
+import { webglMaskDimensions } from '../../plot-engine/core/webglMask.js';
+import { createSourceSelection, normalizeHoverSourceIndex } from './sourceSelection.js';
+import { boundScatterColumns } from './columnCache.js';
+import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
+import { ScatterAggregationProvider } from './aggregationProvider.js';
 import {
   createFastScatterLayout,
   rectToDevicePixels,
+  scatterPlotOrigin,
+  scatterColumnOrigin,
   type FastScatterPlotRect,
 } from './transforms.js';
 import {
@@ -40,14 +48,22 @@ import {
   type FastScatterHeatmapProgram,
   type FastScatterPointProgram,
 } from './webgl/programs.js';
-import { createFastScatterGpuTimer, type FastScatterGpuTimer } from './webgl/timing.js';
+import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 
 export interface FastScatterWebglRendererOptions
   extends FastScatterRendererOptions {
   preserveDrawingBuffer?: boolean;
+  aggregationBackend?: AggregationBackend;
+}
+
+interface StreamWrite {
+  capacity: number;
+  start: number;
+  uploadBytes: number;
 }
 
 interface PlotBuffers {
+  yOrigin: number | undefined;
   buffer: WebGLBuffer;
   plotId: string;
   vao: WebGLVertexArrayObject;
@@ -55,6 +71,7 @@ interface PlotBuffers {
 }
 
 interface BubbleAggregateBuffers {
+  origin: ReturnType<typeof scatterPlotOrigin>;
   colorBuffer: WebGLBuffer;
   hoveredBuffer: WebGLBuffer;
   instanceCount: number;
@@ -69,6 +86,7 @@ interface BubbleAggregateBuffers {
 }
 
 interface HeatmapAggregateBuffers {
+  origin: ReturnType<typeof scatterPlotOrigin>;
   centerXBuffer: WebGLBuffer;
   centerYBuffer: WebGLBuffer;
   cellHeightPx: number;
@@ -230,7 +248,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private readonly bubbleProgram: FastScatterBubbleProgram;
   private readonly heatmapProgram: FastScatterHeatmapProgram;
   private readonly gl: WebGL2RenderingContext;
-  private readonly gpuTimer: FastScatterGpuTimer;
+  private readonly textureLimit: number;
+  private readonly gpuTimer: WebglGpuTimer;
   private readonly pointProgram: FastScatterPointProgram;
   private readonly colorBuffer: WebGLBuffer;
   private readonly opacityBuffer: WebGLBuffer;
@@ -240,7 +259,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private readonly selectedMaskTexture: WebGLTexture;
   private readonly unitQuadBuffer: WebGLBuffer;
   private readonly xBuffer: WebGLBuffer;
+  private xOrigin?: number;
   private aggregateBuffersDirty = true;
+  private readonly aggregationPreference?: AggregationBackend;
+  private aggregationBackend: 'rust-wasm' | 'typescript' | 'external' = 'typescript';
+  private readonly aggregationProvider = new ScatterAggregationProvider();
   private bubbleBuffers: BubbleAggregateBuffers[] = [];
   private heatmapBuffers: HeatmapAggregateBuffers[] = [];
   private lastAggregation: FastScatterAggregationSet | null = null;
@@ -263,14 +286,19 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private selectedMaskWidth = 1;
   private selectedPointCount = 0;
   private selectedSourceIndices?: Uint32Array;
+  private streamCapacity = 0;
+  private previewTimer?: number;
+  private nextPreviewCount = 0;
   private widthCssPx = 0;
 
   constructor({
     canvas,
     preserveDrawingBuffer = false,
+    aggregationBackend,
     ...options
   }: FastScatterWebglRendererOptions) {
     this.canvas = canvas;
+    this.aggregationPreference = aggregationBackend;
     this.options = options;
 
     const gl = canvas.getContext('webgl2', {
@@ -285,11 +313,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
 
     this.gl = gl;
+    this.textureLimit = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    // Reject unsupported datasets before allocating the large point buffers.
+    webglMaskDimensions(options.columns.x.length, this.textureLimit);
     const setupStartedAt = performance.now();
     this.pointProgram = createFastScatterPointProgram(gl);
     this.bubbleProgram = createFastScatterBubbleProgram(gl);
     this.heatmapProgram = createFastScatterHeatmapProgram(gl);
-    this.gpuTimer = createFastScatterGpuTimer(gl);
+    this.gpuTimer = createWebglGpuTimer(gl);
     this.emitMetrics({
       durationMs: performance.now() - setupStartedAt,
       gpuTimerSupported: this.gpuTimer.supported,
@@ -352,7 +383,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.unitQuadBuffer = unitQuadBuffer;
     this.hoverSourceIndex = normalizeHoverSourceIndex(
       options.hoverSourceIndex,
-      options.columns.x.length,
+      options.columns,
     );
     this.selectedSourceIndices = options.selectedSourceIndices;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.unitQuadBuffer);
@@ -406,17 +437,26 @@ export class FastScatterWebglRenderer implements FastScatterController {
         normalizeFastScatterOpacityScale(this.options.opacityScale);
     const themeChanged =
       options.theme !== undefined && options.theme !== this.options.theme;
-    const nextColumns = options.columns ?? this.options.columns;
+    const previous = this.options.columns;
+    const nextColumns = options.columns ?? previous;
+    if (columnsChanged) webglMaskDimensions(nextColumns.x.length, this.textureLimit);
     const hoverChanged =
       options.hoverSourceIndex !== undefined &&
-      normalizeHoverSourceIndex(options.hoverSourceIndex, nextColumns.x.length) !==
+      normalizeHoverSourceIndex(options.hoverSourceIndex, nextColumns) !==
         this.hoverSourceIndex;
     this.options = {
       ...this.options,
       ...options,
     };
 
-    if (columnsChanged || specChanged) {
+    // A view keeps its source identities. Edits to style or visibility can
+    // reuse VAOs and coordinates. Ordinary data replacements still re-upload.
+    const reuseCoordinates = !specChanged && boundScatterColumns.has(nextColumns) &&
+      boundScatterColumns.has(previous) && nextColumns.x === previous.x &&
+      nextColumns.xOrder === previous.xOrder && nextColumns.sourceIndex === previous.sourceIndex &&
+      this.options.spec.plots.every(({ yKey }) => previous.y[yKey] === nextColumns.y[yKey]);
+    if ((columnsChanged || specChanged) && !reuseCoordinates) {
+      this.aggregationProvider.reset();
       this.deletePlotBuffers();
       this.deleteAggregateBuffers();
       this.uploadColumnsWithMetrics(this.options.columns, this.options.spec);
@@ -424,9 +464,21 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.updateSelectedMask(this.selectedSourceIndices ?? new Uint32Array(0));
       this.hoverSourceIndex = normalizeHoverSourceIndex(
         this.options.hoverSourceIndex,
-        this.options.columns.x.length,
+        this.options.columns,
       );
       this.aggregateBuffersDirty = true;
+    }
+
+    if (reuseCoordinates && (columnsChanged || themeChanged)) {
+      if (previous.activeMask !== nextColumns.activeMask) {
+        this.aggregationProvider.updateActiveMask(nextColumns.activeMask);
+        if (!selectionChanged) this.updateSelectedMask(this.selectedSourceIndices ?? new Uint32Array(0));
+      }
+      if (themeChanged || previous.color !== nextColumns.color || previous.shape !== nextColumns.shape ||
+          previous.opacity !== nextColumns.opacity || previous.rotation !== nextColumns.rotation ||
+          previous.size !== nextColumns.size) {
+        this.uploadStyles(nextColumns);
+      }
     }
 
     if (selectionChanged) {
@@ -478,6 +530,72 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
+  /** @internal Stream columns are contiguous, and packed styles are already decoded. */
+  appendData({ capacity, columns, startPoint }: {
+    capacity: number;
+    columns: FastScatterPointColumns;
+    startPoint: number;
+  }): void {
+    if (this.disposed) return;
+    const count = columns.x.length;
+    if (startPoint !== this.options.columns.x.length || count < startPoint) {
+      throw new Error(`Streamed scatter append starts at ${startPoint}; expected ${this.options.columns.x.length}.`);
+    }
+    const startedAt = performance.now();
+    const grow = count > this.streamCapacity;
+    if (grow) {
+      const next = Math.max(count, Math.min(capacity, this.textureLimit ** 2));
+      this.resizeSelectedMask(next);
+      this.streamCapacity = next;
+    }
+    // A growth reuses the VAOs and repopulates each buffer once. All
+    // intervening writes convert and transfer only the appended range.
+    const write = { capacity: this.streamCapacity, start: grow ? 0 : startPoint, uploadBytes: 0 };
+    const x = columns.x.subarray(write.start);
+    this.xOrigin ??= scatterColumnOrigin(x);
+    this.writePointBuffer(this.xBuffer, toFloat32Array(x, this.xOrigin), write);
+    this.uploadStyles(columns, write);
+    for (const plot of this.plotBuffers) {
+      const y = columns.y[plot.yKey]!.subarray(write.start);
+      plot.yOrigin ??= scatterColumnOrigin(y);
+      this.writePointBuffer(plot.buffer, toFloat32Array(y, plot.yOrigin), write);
+    }
+    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
+    this.options = { ...this.options, columns };
+    if (this.selectedSourceIndices?.length) {
+      if (grow) {
+        this.updateSelectedMask(this.selectedSourceIndices);
+      } else {
+        for (let row = startPoint; row < count; row++) {
+          if (this.selectedMask[row] === 255) this.selectedPointCount++;
+        }
+      }
+    }
+    this.aggregationProvider.reset();
+    this.aggregateBuffersDirty = true;
+    this.emitMetrics({
+      phase: 'buffer-upload',
+      pointCount: count,
+      durationMs: performance.now() - startedAt,
+      uploadBytes: write.uploadBytes,
+      detail: JSON.stringify({ backend: 'webgl2', operation: 'stream-append', startPoint, ...write }),
+    });
+    // Show early progress geometrically and keep slow or stalled streams
+    // current. User gestures can always request an immediate draw.
+    if (count >= this.nextPreviewCount) {
+      this.nextPreviewCount = count * 2;
+      this.scheduleDraw();
+    } else if (this.animationFrame === 0 && this.previewTimer === undefined) {
+      // A steady producer must not postpone an already scheduled preview.
+      this.previewTimer = window.setTimeout(() => this.scheduleDraw(), 150);
+    }
+  }
+
+  /** @internal Flush the final prefix on success, abort or transport failure. */
+  finishDataAppend(): void {
+    if (!this.disposed) this.scheduleDraw();
+  }
+
   resize(
     widthCssPx: number,
     heightCssPx: number,
@@ -515,6 +633,23 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.draw();
   }
 
+  getAggregationDiagnostics() {
+    return { backend: this.aggregationBackend, wasm: this.aggregationProvider.getWasmDiagnostics() };
+  }
+
+  private buildAggregation(request: FastScatterAggregationRequest): FastScatterAggregationSet {
+    const { columns, spec } = this.options;
+    // The original fixed WebGL2 factory returns complete, owned memberships
+    // and representative colors. Keep that contract until callers opt in.
+    if (this.aggregationPreference === undefined) {
+      this.aggregationBackend = 'typescript';
+      return buildFastScatterAggregation(columns, request);
+    }
+    const result = this.aggregationProvider.build(columns, spec, request, this.aggregationPreference);
+    this.aggregationBackend = this.aggregationProvider.backend;
+    return result;
+  }
+
   getAggregation(): FastScatterAggregationSet | null {
     return this.lastAggregation;
   }
@@ -535,12 +670,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
 
     this.disposed = true;
+    window.clearTimeout(this.previewTimer);
     if (this.animationFrame !== 0) {
       window.cancelAnimationFrame(this.animationFrame);
       this.animationFrame = 0;
     }
 
     const gl = this.gl;
+    this.gpuTimer.dispose();
     this.deletePlotBuffers();
     this.deleteAggregateBuffers();
     this.deleteEasterEggBuffers();
@@ -550,6 +687,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     gl.deleteBuffer(this.rotationBuffer);
     gl.deleteBuffer(this.shapeBuffer);
     gl.deleteBuffer(this.sizeBuffer);
+    this.aggregationProvider.reset();
     gl.deleteTexture(this.selectedMaskTexture);
     gl.deleteBuffer(this.unitQuadBuffer);
     gl.deleteProgram(this.pointProgram.program);
@@ -563,6 +701,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     spec: FastScatterPlotSpec,
   ): void {
     const startedAt = performance.now();
+    this.streamCapacity = 0;
     this.uploadColumns(columns, spec);
     this.emitMetrics({
       durationMs: performance.now() - startedAt,
@@ -593,46 +732,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
     spec: FastScatterPlotSpec,
   ): void {
     const gl = this.gl;
-    const pointCount = columns.x.length;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.xBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, toFloat32Array(columns.x), gl.STATIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      toRgba8Array(
-        columns.color,
-        columns.colorFormat,
-        pointCount,
-        this.options.theme?.defaultPointColor,
-      ),
-      gl.STATIC_DRAW,
-    );
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.opacityBuffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      toFloat32Array(columns.opacity ?? createDefaultFloat32(pointCount, DEFAULT_OPACITY)),
-      gl.STATIC_DRAW,
-    );
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.rotationBuffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      toFloat32Array(
-        columns.rotation ?? createDefaultFloat32(pointCount, DEFAULT_ROTATION_RADIANS),
-      ),
-      gl.STATIC_DRAW,
-    );
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.shapeBuffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      columns.shape ?? createDefaultShapeCodes(pointCount),
-      gl.STATIC_DRAW,
-    );
-    gl.bindBuffer(gl.ARRAY_BUFFER, this.sizeBuffer);
-    gl.bufferData(
-      gl.ARRAY_BUFFER,
-      toFloat32Array(columns.size ?? createDefaultFloat32(pointCount, DEFAULT_POINT_SIZE_PX)),
-      gl.STATIC_DRAW,
-    );
+    this.xOrigin = scatterColumnOrigin(columns.x);
+    gl.bufferData(gl.ARRAY_BUFFER, toFloat32Array(columns.x, this.xOrigin), gl.STATIC_DRAW);
+    this.uploadStyles(columns);
 
     this.plotBuffers = spec.plots.map((plot) => {
       const buffer = gl.createBuffer();
@@ -647,17 +750,57 @@ export class FastScatterWebglRenderer implements FastScatterController {
       }
 
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.bufferData(gl.ARRAY_BUFFER, toFloat32Array(column), gl.STATIC_DRAW);
+      const yOrigin = scatterColumnOrigin(column);
+      gl.bufferData(gl.ARRAY_BUFFER, toFloat32Array(column, yOrigin), gl.STATIC_DRAW);
 
       return {
         buffer,
         plotId: plot.id,
         vao: this.createPlotVertexArray(buffer),
+        yOrigin,
         yKey: plot.yKey,
       };
     });
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  }
+
+  private writePointBuffer(
+    buffer: WebGLBuffer,
+    data: Float32Array | Uint8Array,
+    write?: StreamWrite,
+    stride = data.BYTES_PER_ELEMENT,
+  ): void {
+    const gl = this.gl;
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    if (!write) {
+      gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      return;
+    }
+    if (write.start === 0) gl.bufferData(gl.ARRAY_BUFFER, write.capacity * stride, gl.DYNAMIC_DRAW);
+    gl.bufferSubData(gl.ARRAY_BUFFER, write.start * stride, data);
+    write.uploadBytes += data.byteLength;
+  }
+
+  private uploadStyles(columns: FastScatterPointColumns, write?: StreamWrite): void {
+    const start = write?.start ?? 0;
+    const count = columns.x.length - start;
+    const color = columns.color;
+    this.writePointBuffer(this.colorBuffer, toRgba8Array(
+      color?.subarray(color instanceof Uint8Array ? start * 4 : start),
+      columns.colorFormat,
+      count,
+      this.options.theme?.defaultPointColor,
+    ), write, 4);
+    this.writePointBuffer(this.opacityBuffer,
+      columns.opacity?.subarray(start) ?? createDefaultFloat32(count, DEFAULT_OPACITY), write);
+    this.writePointBuffer(this.rotationBuffer,
+      columns.rotation?.subarray(start) ?? createDefaultFloat32(count, DEFAULT_ROTATION_RADIANS), write);
+    this.writePointBuffer(this.shapeBuffer,
+      columns.shape?.subarray(start) ?? createDefaultShapeCodes(count), write);
+    this.writePointBuffer(this.sizeBuffer,
+      columns.size?.subarray(start) ?? createDefaultFloat32(count, DEFAULT_POINT_SIZE_PX), write);
+    this.gl.bindBuffer(this.gl.ARRAY_BUFFER, null);
   }
 
   private createPlotVertexArray(yBuffer: WebGLBuffer): WebGLVertexArrayObject {
@@ -762,6 +905,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 
   private scheduleDraw(): void {
+    if (this.previewTimer !== undefined) {
+      window.clearTimeout(this.previewTimer);
+      this.previewTimer = undefined;
+    }
     if (this.animationFrame !== 0) {
       return;
     }
@@ -940,6 +1087,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
             : !aggregateReady
               ? undefined
               : {
+                backend: this.aggregationBackend,
                 aggregateBuildMs: this.lastAggregateUploadMetrics?.aggregateBuildMs ?? 0,
                 aggregateDrawCalls,
                 displayMode: aggregateMode,
@@ -1039,12 +1187,13 @@ export class FastScatterWebglRenderer implements FastScatterController {
     gl.useProgram(this.pointProgram.program);
     gl.uniform2f(
       this.pointProgram.uniforms.xRange,
-      this.options.viewport.x.min,
-      this.options.viewport.x.max,
+      this.options.viewport.x.min - (this.xOrigin ?? 0),
+      this.options.viewport.x.max - (this.xOrigin ?? 0),
     );
     gl.uniform1f(this.pointProgram.uniforms.devicePixelRatio, pixelRatio);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.selectedMaskTexture);
+    gl.uniform1i(this.pointProgram.uniforms.filterEnabled, this.options.columns.activeMask ? 1 : 0);
     gl.uniform1i(this.pointProgram.uniforms.selectedMask, 0);
     gl.uniform1i(this.pointProgram.uniforms.selectedMaskWidth, this.selectedMaskWidth);
     gl.uniform4f(
@@ -1090,8 +1239,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       }
       gl.uniform2f(
         this.pointProgram.uniforms.yRange,
-        item.yRange.min,
-        item.yRange.max,
+        item.yRange.min - (plotBuffer.yOrigin ?? 0),
+        item.yRange.max - (plotBuffer.yOrigin ?? 0),
       );
       gl.uniform2f(
         this.pointProgram.uniforms.viewportSizePx,
@@ -1119,8 +1268,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
         applyDeviceViewport(this.gl, this.canvas.height, item.deviceRect);
         gl.uniform2f(
           this.pointProgram.uniforms.yRange,
-          item.yRange.min,
-          item.yRange.max,
+          item.yRange.min - (plotBuffer.yOrigin ?? 0),
+          item.yRange.max - (plotBuffer.yOrigin ?? 0),
         );
         gl.uniform2f(
           this.pointProgram.uniforms.viewportSizePx,
@@ -1198,6 +1347,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     );
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.selectedMaskTexture);
+    gl.uniform1i(this.pointProgram.uniforms.filterEnabled, 0);
     gl.uniform1i(this.pointProgram.uniforms.selectedMask, 0);
     gl.uniform1i(this.pointProgram.uniforms.selectedMaskWidth, this.selectedMaskWidth);
     gl.uniform4f(
@@ -1259,8 +1409,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const externalAggregation = this.options.aggregation;
     const aggregation =
       externalAggregation === undefined
-        ? buildFastScatterAggregation(
-            this.options.columns,
+        ? this.buildAggregation(
             createFastScatterAggregationRequest({
               displayMode,
               heatmapBinSizePx: this.options.heatmapBinSizePx,
@@ -1273,6 +1422,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         : externalAggregation?.kind === displayMode
           ? externalAggregation
           : null;
+    if (externalAggregation !== undefined) this.aggregationBackend = 'external';
     this.lastAggregation = aggregation;
 
     if (aggregation === null) {
@@ -1353,11 +1503,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
     let drawCalls = 0;
 
     gl.useProgram(this.bubbleProgram.program);
-    gl.uniform2f(
-      this.bubbleProgram.uniforms.xRange,
-      this.options.viewport.x.min,
-      this.options.viewport.x.max,
-    );
     gl.uniform1f(this.bubbleProgram.uniforms.devicePixelRatio, pixelRatio);
     gl.uniform4f(this.bubbleProgram.uniforms.hoverOverlayColor, ...hoverOverlayColor);
     gl.uniform1f(this.bubbleProgram.uniforms.opacityScale, userOpacityScale);
@@ -1396,9 +1541,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
         gl.clear(gl.COLOR_BUFFER_BIT);
       }
       gl.uniform2f(
+        this.bubbleProgram.uniforms.xRange,
+        this.options.viewport.x.min - buffers.origin.x,
+        this.options.viewport.x.max - buffers.origin.x,
+      );
+      gl.uniform2f(
         this.bubbleProgram.uniforms.yRange,
-        item.yRange.min,
-        item.yRange.max,
+        item.yRange.min - buffers.origin.y,
+        item.yRange.max - buffers.origin.y,
       );
       gl.uniform2f(
         this.bubbleProgram.uniforms.viewportSizePx,
@@ -1442,11 +1592,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
     let drawCalls = 0;
 
     gl.useProgram(this.heatmapProgram.program);
-    gl.uniform2f(
-      this.heatmapProgram.uniforms.xRange,
-      this.options.viewport.x.min,
-      this.options.viewport.x.max,
-    );
     gl.uniform4f(this.heatmapProgram.uniforms.hoverOverlayColor, ...hoverOverlayColor);
     gl.uniform1f(this.heatmapProgram.uniforms.opacityScale, userOpacityScale);
     gl.uniform4f(
@@ -1467,9 +1612,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
       gl.clearColor(...theme.subplotBackgroundColor);
       gl.clear(gl.COLOR_BUFFER_BIT);
       gl.uniform2f(
+        this.heatmapProgram.uniforms.xRange,
+        this.options.viewport.x.min - buffers.origin.x,
+        this.options.viewport.x.max - buffers.origin.x,
+      );
+      gl.uniform2f(
         this.heatmapProgram.uniforms.yRange,
-        item.yRange.min,
-        item.yRange.max,
+        item.yRange.min - buffers.origin.y,
+        item.yRange.max - buffers.origin.y,
       );
       gl.uniform1f(this.heatmapProgram.uniforms.borderAlpha, buffers.subtleBorderAlpha);
       gl.uniform4f(this.heatmapProgram.uniforms.borderColor, ...borderColor);
@@ -1505,6 +1655,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     pointSizeScale: number,
     maxCount: number,
   ): BubbleAggregateBuffers {
+    const origin = scatterPlotOrigin(this.options.viewport, aggregation.plotId);
     const gl = this.gl;
     const xBuffer = createRequiredBuffer(gl, `bubble x buffer for ${aggregation.plotId}`);
     const yBuffer = createRequiredBuffer(gl, `bubble y buffer for ${aggregation.plotId}`);
@@ -1543,9 +1694,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     );
 
     gl.bindBuffer(gl.ARRAY_BUFFER, xBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, Float32Array.from(aggregation.centerX), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, toFloat32Array(aggregation.centerX, origin.x), gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, yBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, Float32Array.from(aggregation.centerY), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, toFloat32Array(aggregation.centerY, origin.y), gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, colorBuffer);
     gl.bufferData(gl.ARRAY_BUFFER, colors, gl.STATIC_DRAW);
     gl.bindBuffer(gl.ARRAY_BUFFER, radiusBuffer);
@@ -1559,6 +1710,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       colorBuffer,
       hoveredBuffer,
       instanceCount: aggregation.aggregateCount,
+      origin,
       plotId: aggregation.plotId,
       radiusBuffer,
       selectedFractionBuffer,
@@ -1586,6 +1738,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     theme: FastScatterTheme,
     palette: FastScatterHeatmapPalette,
   ): HeatmapAggregateBuffers {
+    const origin = scatterPlotOrigin(this.options.viewport, aggregation.plotId);
     const populatedCellIndices = collectPopulatedHeatmapCellIndices(aggregation);
     const gl = this.gl;
     const centerXBuffer = createRequiredBuffer(
@@ -1627,8 +1780,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       const cellIndex = populatedCellIndices[index] ?? 0;
       const xBin = cellIndex % aggregation.xBinCount;
       const yBin = Math.floor(cellIndex / aggregation.xBinCount);
-      centerX[index] = aggregation.xRange.min + (xBin + 0.5) * aggregation.xBinSize;
-      centerY[index] = aggregation.yRange.min + (yBin + 0.5) * aggregation.yBinSize;
+      centerX[index] = (aggregation.xRange.min - origin.x) + (xBin + 0.5) * aggregation.xBinSize;
+      centerY[index] = (aggregation.yRange.min - origin.y) + (yBin + 0.5) * aggregation.yBinSize;
       halfWidthAxis[index] = aggregation.xBinSize * 0.5;
       halfHeightAxis[index] = aggregation.yBinSize * 0.5;
       selectedFractions[index] =
@@ -1680,6 +1833,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       halfWidthAxisBuffer,
       hoveredBuffer,
       instanceCount: populatedCellIndices.length,
+      origin,
       plotId: aggregation.plotId,
       selectedFractionBuffer,
       subtleBorderAlpha: resolveFastScatterHeatmapBorderAlpha(
@@ -2137,12 +2291,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   private resizeSelectedMask(pointCount: number): void {
     const gl = this.gl;
-    const maxTextureSize = Math.max(
-      1,
-      Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)),
-    );
-    this.selectedMaskWidth = Math.max(1, Math.min(maxTextureSize, 4096));
-    this.selectedMaskHeight = Math.max(1, Math.ceil(pointCount / this.selectedMaskWidth));
+    const mask = webglMaskDimensions(pointCount, this.textureLimit);
+    this.selectedMaskWidth = mask.width;
+    this.selectedMaskHeight = mask.height;
     this.selectedMask = new Uint8Array(this.selectedMaskWidth * this.selectedMaskHeight);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.bindTexture(gl.TEXTURE_2D, this.selectedMaskTexture);
@@ -2167,11 +2318,36 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private updateSelectedMask(selectedSourceIndices: Uint32Array): void {
     const pointCount = this.options.columns.x.length;
     const maskBuildStartedAt = performance.now();
-    const { selectedPointCount } = buildFastScatterSelectedMask(
-      this.selectedMask,
-      selectedSourceIndices,
-      pointCount,
-    );
+    const { activeMask, sourceIndex } = this.options.columns;
+    let selectedPointCount = 0;
+    if (this.streamCapacity > 0) {
+      // The adapter enforces contiguous IDs. Stage future selections once
+      // and count them as the corresponding rows arrive.
+      this.selectedMask.fill(0);
+      for (const row of selectedSourceIndices) {
+        if (row >= this.streamCapacity || this.selectedMask[row] === 255) continue;
+        this.selectedMask[row] = 255;
+        if (row < pointCount) selectedPointCount++;
+      }
+    } else if (sourceIndex !== undefined && selectedSourceIndices.length > 0) {
+      const selected = createSourceSelection(selectedSourceIndices, pointCount);
+      this.selectedMask.fill(0);
+      for (let row = 0; row < pointCount; row++) {
+        if (selected.has(sourceIndex[row]!)) {
+          this.selectedMask[row] = 255;
+          selectedPointCount++;
+        }
+      }
+    } else {
+      selectedPointCount = buildFastScatterSelectedMask(this.selectedMask, selectedSourceIndices, pointCount).selectedPointCount;
+    }
+    if (activeMask !== undefined) {
+      for (let row = 0; row < pointCount; row++) {
+        if (clientRowIsActive(activeMask, row)) continue;
+        if (this.selectedMask[row] === 255) selectedPointCount--;
+        this.selectedMask[row] = 64;
+      }
+    }
 
     const maskBuildMs = performance.now() - maskBuildStartedAt;
     const uploadStartedAt = performance.now();
@@ -2212,7 +2388,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const startedAt = performance.now();
     this.hoverSourceIndex = normalizeHoverSourceIndex(
       hoverSourceIndex,
-      this.options.columns.x.length,
+      this.options.columns,
     );
     this.emitMetrics({
       drawCalls: this.lastRenderDrawCalls,
@@ -2510,22 +2686,6 @@ function interpolateHeatmapPalette(
   ];
 }
 
-function normalizeHoverSourceIndex(
-  hoverSourceIndex: number | null | undefined,
-  pointCount: number,
-): number | null {
-  if (hoverSourceIndex === null || hoverSourceIndex === undefined) {
-    return null;
-  }
-
-  const normalized = Math.floor(hoverSourceIndex);
-  if (!Number.isSafeInteger(normalized) || normalized < 0 || normalized >= pointCount) {
-    return null;
-  }
-
-  return normalized;
-}
-
 export function buildFastScatterSelectedMask(
   mask: Uint8Array,
   selectedSourceIndices: Uint32Array,
@@ -2723,12 +2883,11 @@ function sumUploadBytes(
   return buffers.reduce((total, buffer) => total + buffer.uploadBytes, 0);
 }
 
-function toFloat32Array(values: ArrayLike<number>): Float32Array {
-  if (values instanceof Float32Array) {
-    return values;
-  }
-
-  return Float32Array.from(values);
+function toFloat32Array(values: ArrayLike<number>, origin = 0): Float32Array {
+  if (origin === 0) return values instanceof Float32Array ? values : Float32Array.from(values);
+  const local = new Float32Array(values.length);
+  for (let i = 0; i < local.length; i++) local[i] = values[i]! - origin;
+  return local;
 }
 
 function createDefaultShapeCodes(pointCount: number): Uint8Array {

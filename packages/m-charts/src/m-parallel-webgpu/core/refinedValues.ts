@@ -2,7 +2,7 @@ import type {
   ParallelAxisViewports,
   ParallelBuffers,
   ParallelRawValuesByAxis,
-} from '../../m-parallel/index.js';
+} from '../../m-parallel/core/index.js';
 
 export function filterParallelWebgpuRefinedSourceIndices(
   buffers: Pick<ParallelBuffers, 'axisOrder' | 'rawValuesByAxis'>,

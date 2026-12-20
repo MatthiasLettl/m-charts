@@ -5,8 +5,7 @@ repository. WebGL2 powers scatter, parallel-coordinate, and histogram engines;
 the isolated WebGPU scatter backend supports point, bubble, and heat-map modes,
 the isolated WebGPU histogram backend renders exact aggregated bars, and the
 isolated WebGPU parallel backend renders pairwise density plus exact-style LOD.
-All
-reuse their existing public contracts and interaction engines.
+All three plots reuse their public contracts and interaction engines.
 
 The chart engines are framework-neutral rendering islands. A host application
 creates a plot in a DOM element, pushes controlled state through
@@ -26,24 +25,45 @@ The package metadata and exports support local workspace and demo builds. This
 package is private and has no npm publishing or package-release workflow. The
 supported external integration path is source-copy.
 
+## Automatic renderer selection
+
+Import `createScatterPlot`, `createHistogramPlot` or `createParallelPlot`
+from `m-charts/plots` and await creation. The same entry exports
+`createScatterStreamingPlot`, `createHistogramStreamingPlot` and
+`createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
+The default `auto` retries failed WebGPU startup on WebGL2 before consuming
+more batches. Explicit renderer choices are strict. Read `plot.renderer`,
+`plot.fallbackReason` and `plot.getDiagnostics()` on the returned instance.
+For histogram bar mode, pass `aggregation: normalizeHistogramBarSeries(series)`.
+The neutral diagnostics report `aggregationBackend: 'external'` for supplied bars.
+The [standalone examples](PLOTS.md#mount-a-plot) show how to fit a scatter
+viewport, filter a histogram and brush parallel axes without React.
+
+Both backends support resident `clientView` bindings, scatter reference lines,
+compact parallel buffers, axis zoom and overlap inspection. Aggregation is
+an independent creation option. Existing fixed imports and `Fast` aliases
+stay synchronous for resident plots. See [Choosing a renderer](PLOTS.md)
+for the React-free entry, fallback boundaries and fixed WebGL2 defaults.
+
 ## Optional Client-Side Data Views
 
-Attach `clientView: { view }` at WebGPU plot creation to filter, transform, and
+Attach `clientView: { view }` when creating a resident plot to filter, transform, and
 style a fully loaded dataset without refetching or replacing its source buffers.
 This is useful for low-latency exploration of large resident datasets. Omitting
 the option preserves existing data replacement and streaming workflows.
 
 Create the shared controller with `createFastScatterClientDataView({ columns })`,
 `createParallelClientDataView({ buffers })`, or
-`createHistogramClientDataView({ columns })` from the corresponding WebGPU entry.
+`createHistogramClientDataView({ columns })` from the corresponding chart entry.
 Edit it with `addFilter`, `addTransformation`, and `addStyle`; charts subscribe
 and redraw automatically. The pipeline applies source filters, ordered
 transformations, post-transform filters, then styles. Export/import versioned
 JSON state for application-owned persistence and synchronization.
 
-Scatter and parallel reuse GPU source coordinates; edits update visibility and
-changed derived buffers. Raw histograms reuse CPU/WASM columns and indexes,
-reaggregate affected bins, and upload bar geometry. Rule evaluation is TypeScript
+Scatter and parallel reuse GPU source coordinates and update visibility and
+changed derived buffers. Raw histograms reuse CPU/WASM columns, reaggregate
+affected bins, and upload bar geometry. On fixed WebGL2, pass an explicit
+`aggregationBackend` to reuse sorted indexes. Rule evaluation is TypeScript
 with an optional module worker, so residency reduces source-transfer costs but
 does not remove evaluation, allocation, or derived-upload costs. Source styling
 is the default base; scatter renders all five style channels, parallel and
@@ -163,7 +183,7 @@ columns remain segmented rather than being recopied for every prefix. Streams
 without packed pages retain a geometrically growing replacement fallback.
 
 The repository also includes a complete, cost-bounded server example: a capped
-Vercel Function returns one chunked JSON response, and all three WebGPU demos
+Vercel Function returns one chunked JSON response, and both renderers in the three demos
 adapt `response.body` without materializing it first. See
 [docs/server-function-streaming.md](../../docs/server-function-streaming.md).
 
@@ -358,7 +378,7 @@ theme, and wheel interaction contracts.
 Sorted-X bubble and heat-map aggregation use a Rust/WASM resident-memory
 session by default: columns copy once when aggregate mode is first entered,
 while subsequent builds and their exact membership results remain zero-copy.
-Set the WebGPU-only `aggregationBackend` option to `auto`, `rust-wasm`, or
+Set the shared `aggregationBackend` option to `auto`, `rust-wasm`, or
 `typescript` to select the implementation explicitly for profiling.
 `getWebgpuDiagnostics()` exposes both the requested and active aggregation
 backend plus WASM setup/build/memory metrics. Rust/WASM requests still use the
@@ -377,7 +397,7 @@ Rust/WASM aggregation binary, while unsupported column/category/color shapes
 use the exact TypeScript builder. Continuous parameters receive persistent
 sorted row-order indexes, so viewport/bin-size rebuilds visit visible candidates
 and reuse unchanged subplot results. Exact source membership remains on the
-Rust/WASM path. Pre-aggregated bar mode bypasses raw aggregation. The WebGPU-only
+Rust/WASM path. Pre-aggregated bar mode bypasses raw aggregation. The shared
 `aggregationBackend` option selects `auto`, `rust-wasm`, or `typescript`, and
 `getWebgpuDiagnostics()` reports the requested and active backend, fallback
 reason, setup/build timing, upload bytes, render timing, and device limits.
@@ -468,13 +488,16 @@ pnpm --filter m-charts typecheck
 
 Client filters remain a generic AST; application query parsing stays outside the
 library. Scatter interaction filtering and histogram aggregation consume row masks
-without copying source coordinate columns. Histogram retains sorted indexes across
-filter/style edits; scatter theme changes retain GPU source buffers. Difference
-overflow becomes a missing value. All three demos support pipeline import/export,
-rule enable/reorder, and style presets over the selected base.
+without copying source coordinate columns. Histogram client views reuse
+unchanged sorted indexes across filter and style edits with `m-charts/plots`
+and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
+enable reuse. Scatter theme changes retain GPU source buffers.
+Difference overflow becomes a missing value. All three demos support
+pipeline import/export, rule enable/reorder, and style presets over the selected base.
 
 Before release run `pnpm test:release` on a WebGPU-capable machine. It includes
-actual-GPU regression tests and `pnpm benchmark:client-view` at 1M/10M/25M rows.
+actual-GPU regression tests, `pnpm benchmark:renderers` and
+`pnpm benchmark:client-view` at 1M/10M/25M rows.
 In a fresh worktree, run `pnpm run setup` from the workspace root.
 Use `pnpm test:e2e:gpu` for browser validation or `pnpm test:e2e:gpu:ui` to control Playwright's
 Chromium from [a local browser](http://127.0.0.1:5187/). Opening the browser

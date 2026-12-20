@@ -1,3 +1,5 @@
+import type { FastScatterClientViewBinding } from '../core/clientView.js';
+import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import type { Disposable, Unsubscribe } from '../../plot-engine/core/index.js';
 import type {
   FastScatterDataDomain,
@@ -109,6 +111,10 @@ export interface FastScatterEngineBackend {
 }
 
 export interface FastScatterPlotOptions extends FastScatterEngineOptions {
+  /** Creation-only. Omit on the legacy WebGL2 factory for complete, owned aggregate memberships. */
+  aggregationBackend?: AggregationBackend;
+  /** Creation-only pipeline over resident source rows. */
+  clientView?: FastScatterClientViewBinding;
   forceWebglUnavailable?: boolean;
   preserveDrawingBuffer?: boolean;
   rendererFactory?: FastScatterRendererFactory;
@@ -121,6 +127,8 @@ export type FastScatterBinding =
     };
 
 export interface FastScatterPlotInstance extends Disposable {
+  /** Computation used by the built-in WebGL2 renderer. */
+  getAggregationDiagnostics?(): ReturnType<import('../core/renderer.js').FastScatterWebglRenderer['getAggregationDiagnostics']> | undefined;
   readonly canvas: HTMLCanvasElement;
   readonly commands: FastScatterPlotCommands;
   readonly hostElement: HTMLElement;
@@ -130,6 +138,6 @@ export interface FastScatterPlotInstance extends Disposable {
     event: K,
     handler: (payload: FastScatterEngineEvents[K]) => void,
   ): Unsubscribe;
-  update(options: Partial<FastScatterPlotOptions>): void;
+  update(options: Partial<Omit<FastScatterPlotOptions, 'aggregationBackend' | 'clientView'>>): void;
   use(binding: FastScatterBinding): Disposable;
 }

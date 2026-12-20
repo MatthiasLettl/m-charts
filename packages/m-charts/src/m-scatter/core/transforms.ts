@@ -7,6 +7,37 @@ import type {
 } from './types.js';
 import type { FastScatterEncodedAxis } from './axisSchema.js';
 
+// Upload local coordinates before rounding to f32. Without this subtraction,
+// adjacent epoch timestamps can collapse to the same GPU position. Keep the
+// origin with the buffer so subsequent viewport changes use the same space.
+function scatterRangeOrigin(range?: FastScatterRange): number {
+  return range && Math.abs(range.min) > Math.abs(range.max - range.min) ? range.min : 0;
+}
+
+// Raw buffers survive pan, zoom and append. Choose their origin from the
+// column, independently of the first viewport. Narrow types upload directly.
+export function scatterColumnOrigin(values: FastScatterPointColumns['x']): number | undefined {
+  if (!(values instanceof Float64Array || values instanceof Uint32Array)) return 0;
+  let min = Infinity;
+  let max = -Infinity;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i]!;
+    if (!Number.isFinite(value)) continue;
+    min = Math.min(min, value);
+    max = Math.max(max, value);
+    // Once the data crosses zero, or spans at least its distance to zero,
+    // shifting the origin cannot improve precision for the full column.
+    if (Math.min(Math.abs(min), Math.abs(max)) <= max - min) return 0;
+  }
+  // The first stream batch can consist entirely of missing values.
+  // Leave the origin unset until the first finite coordinates arrive.
+  return Number.isFinite(min) ? min : undefined;
+}
+
+export function scatterPlotOrigin(viewport: FastScatterViewport, plotId: string) {
+  return { x: scatterRangeOrigin(viewport.x), y: scatterRangeOrigin(viewport.yByPlot[plotId]) };
+}
+
 export interface FastScatterDataDomain {
   x: FastScatterRange;
   yByPlot: Readonly<Record<string, FastScatterRange>>;
@@ -276,21 +307,22 @@ function createPaddedRangeForColumn(
   axis: FastScatterEncodedAxis | undefined,
   activeMask?: Uint32Array,
 ): FastScatterRange {
-  const encodedDomain = axis?.domain;
-  const range =
-    encodedDomain !== undefined &&
-    Number.isFinite(encodedDomain.min) &&
-    Number.isFinite(encodedDomain.max) &&
-    encodedDomain.max >= encodedDomain.min
-      ? encodedDomain
-      : rangeForColumn(column, activeMask);
+  const range = encodedScatterRange(axis) ?? observedScatterRange(column, activeMask) ?? { min: 0, max: 1 };
   return createPaddedFastScatterDomainRange(range, axis);
 }
 
-function rangeForColumn(column: ArrayLike<number> | undefined, activeMask?: Uint32Array): FastScatterRange {
-  if (column === undefined || column.length === 0) {
-    return { min: 0, max: 1 };
-  }
+export function encodedScatterRange(axis: FastScatterEncodedAxis | undefined): FastScatterRange | undefined {
+  const range = axis?.domain;
+  return range && Number.isFinite(range.min) && Number.isFinite(range.max) && range.max >= range.min
+    ? range : undefined;
+}
+
+/** Raw extrema, without a display range for an empty or constant column. */
+export function observedScatterRange(
+  column: ArrayLike<number> | undefined,
+  activeMask?: Uint32Array,
+): FastScatterRange | undefined {
+  if (column === undefined || column.length === 0) return undefined;
 
   let min = Number.POSITIVE_INFINITY;
   let max = Number.NEGATIVE_INFINITY;
@@ -304,11 +336,7 @@ function rangeForColumn(column: ArrayLike<number> | undefined, activeMask?: Uint
     max = Math.max(max, value);
   }
 
-  if (!Number.isFinite(min) || !Number.isFinite(max)) {
-    return { min: 0, max: 1 };
-  }
-
-  return normalizeRange({ min, max }, { min: 0, max: 1 });
+  return Number.isFinite(min) ? { min, max } : undefined;
 }
 
 function rangeForEncodedCategories(axis: FastScatterEncodedAxis): FastScatterRange {

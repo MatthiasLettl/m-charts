@@ -1,5 +1,8 @@
 # WebGPU Histogram
 
+For automatic WebGPU startup with a WebGL2 fallback, see
+[Choosing a renderer](PLOTS.md). The fixed entry below always selects WebGPU.
+
 `m-charts/m-histogram-webgpu` is an export and type superset of
 `m-charts/m-histogram`. To migrate an existing integration, keep the options,
 bindings, commands, event subscriptions, callbacks, overlays, and update calls,
@@ -26,7 +29,7 @@ The WebGPU plot adds:
 
 The WebGL2-only `forceWebglUnavailable`, `preserveDrawingBuffer`, and
 `rendererFactory` options remain accepted so applications can share an option
-object between factories; the WebGPU factory ignores them. The two WebGPU-only
+object between factories; the WebGPU factory ignores them. Both creation-only
 options are excluded from `plot.update(...)`. Recreate the plot to change
 either one.
 
@@ -199,13 +202,27 @@ selected counts, hover state, and exact source-index membership. Unsupported
 input falls back as a whole to the TypeScript provider. In particular, strings,
 inferred domains, non-sequential categories, rgba8 colors, and out-of-row-range
 custom selected source indices do not produce an approximate WASM result.
+When different requested widths produce the same grid at the visible bin
+limit, WASM reuses the bins and reports the current request and status.
+Both backends refit only the count axes affected by a shared width change.
+For raw data without a client view, pass a new `columns` object after
+refilling arrays. The plot rebuilds the index and refreshes row IDs, masks
+and colors. Even a color-only replacement rebuilds the raw index. Use a
+client view for frequent style changes. See [histogram updates](HISTOGRAM.md#required-options-and-updates)
+for hover behavior when the data changes.
 
 WebGPU defers raw source membership during normal viewport and bin-size
-rebuilds. Selection still reports the exact sum of selected bin counts and
-query-ready bin filters immediately, with an empty source-index array marked
-pending. `materializeSelectionSourceIndices()` or
-`materializeVisibleMembership()` asks the Rust/WASM session to produce exact
-visible record IDs. Cached membership for unchanged subplots is retained.
+rebuilds. Rectangle and lasso gestures report bin counts and query-ready
+filters immediately. A `pending` selection keeps its original window and
+bin sizes. If the visible bins change, the renderer can use cached row
+indices to keep the highlights exact without emitting a selection event.
+Use `materializeSelectionSourceIndices()` for those rows and
+`materializeVisibleMembership()` for the currently visible bins. Programmatic
+`selectBins` requests resolve raw rows immediately and include earlier
+gestures when appending. Rows that arrive after a gesture stay unselected.
+The `render` metrics include `selectedBinCount` and `selectedSourceCount`
+for the visible bars, as on WebGL2. The latter counts each appearance
+across subplots. Use the materialized selection for a unique row count.
 
 The renderer consumes the shared normalized histogram buffers. It uses one
 instanced draw when visible instances exist, and renders background, grid,
@@ -312,7 +329,7 @@ indexes; scatter/parallel masks retain GPU source coordinates.
 
 ## Shared demo pipeline panel
 
-The resident WebGPU demos use the same panel header, summary, rule lists,
+The resident WebGL2 and WebGPU demos use the same panel header, summary, rule lists,
 diagnostics, and state download/import controls. Reset all clears rules and
 selection, restores dataset styles, and resets the viewport. Keep-inside/outside
 buttons and Alt+I / Alt+O capture source identities and clear the selection.

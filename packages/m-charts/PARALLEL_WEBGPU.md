@@ -1,5 +1,8 @@
 # WebGPU Parallel Coordinates
 
+For automatic WebGPU startup with a WebGL2 fallback, see
+[Choosing a renderer](PLOTS.md). The fixed entry below always selects WebGPU.
+
 `m-charts/m-parallel-webgpu` is an export and type superset of
 `m-charts/m-parallel`. Existing integrations keep their buffers, options,
 bindings, commands, events, overlays, themes, and selection payloads and switch
@@ -189,8 +192,9 @@ nearest record. Mask readback is bounded by population size, not match count.
 Scratch buffers use exclusive leases for concurrent queries. Default bindings
 allow one pointer lookup in flight, retain only the latest pending pointer, and
 publish completions during movement. Shift release, pointer leave, viewport
-changes and disposal invalidate pending results. WebGL2 retains single-record
-inspection and its existing tolerance.
+changes and disposal invalidate pending results. Fixed WebGL2 plots with expanded buffers
+retain single-record inspection at full extent. The neutral entry uses overlap
+inspection on both backends.
 
 ## Axis viewports
 
@@ -408,7 +412,7 @@ indexes; scatter/parallel masks retain GPU source coordinates.
 
 ## Shared demo pipeline panel
 
-The resident WebGPU demos use the same panel header, summary, rule lists,
+The resident WebGL2 and WebGPU demos use the same panel header, summary, rule lists,
 diagnostics, and state download/import controls. Reset all clears rules and
 selection, restores dataset styles, and resets the viewport. Keep-inside/outside
 buttons and Alt+I / Alt+O capture source identities and clear the selection.
