@@ -56,6 +56,7 @@ import type { HistogramPlotCommands } from './histogramCommands.js';
 import type {
   HistogramBrushEvent,
   HistogramEngineEvents,
+  HistogramLayoutChangeEvent,
 } from './histogramEvents.js';
 import type { HistogramOverlayDescriptor, HistogramOverlayKind } from './histogramOverlays.js';
 import type {
@@ -307,15 +308,21 @@ export function createHistogramEngine(
     );
   }
 
+  function emitLayoutChange(reason: HistogramLayoutChangeEvent['reason']): void {
+    if (disposed) return;
+    emitter.emit('layoutchange', { layout: getCurrentLayout(), reason });
+  }
+
   disposables.add(
     createResizeLifecycle(hostElement, (event) => {
-      if (disposed || renderer === null) {
+      if (disposed) {
         return;
       }
-      renderer.update({
+      renderer?.update({
         devicePixelRatio: event.devicePixelRatio,
         layout: getCurrentLayout(),
       });
+      emitLayoutChange('resize');
     }),
   );
 
@@ -405,6 +412,12 @@ export function createHistogramEngine(
         renderState,
         renderStateMessage,
       };
+    },
+    getLayout() {
+      return getCurrentLayout();
+    },
+    getSpec() {
+      return state.options.spec;
     },
     getDataViewport() {
       const aggregation = state.options.columns === undefined
@@ -601,6 +614,7 @@ export function createHistogramEngine(
     },
     resize() {
       resizeRenderer();
+      emitLayoutChange('resize');
     },
     selectBins(request) {
       if (disposed) {
@@ -696,6 +710,7 @@ export function createHistogramEngine(
         theme: state.options.theme,
         viewport: state.viewport,
       });
+      emitLayoutChange('binsizes');
       return state.aggregation;
     },
     setActivePlot(plotId, reason = 'command') {
@@ -925,6 +940,7 @@ export function createHistogramEngine(
         theme: state.options.theme,
         viewport: state.viewport,
       });
+      emitLayoutChange('update');
     },
     use(binding: HistogramBinding) {
       if (disposed) {

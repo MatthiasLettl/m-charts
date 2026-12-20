@@ -19,14 +19,21 @@ should remain unchanged.
   draw only data, as before, so hosts can keep their own axes. The parallel
   axes render the guide and brush DOM that `createParallelDomBrushHitTest()`
   reads, so default brushing works without host axis code.
-- Add `commands.getLayout()` and a `layoutchange` event to all three engines.
+- Add `commands.getLayout()` and a `layoutchange` event to all three engines,
+  and `commands.getSpec()` to the histogram. Export the histogram helpers
+  `createHistogramCountTicks`, `formatHistogramAxisTitle` and
+  `formatHistogramCountAxisTitle`.
+- The neutral `createHistogramPlot` now also sets `getAggregationDiagnostics()`
+  on WebGPU.
 - Breaking: remove the React `FastScatterOverlay` component and the
   `@matthiaslettl/m-charts/m-scatter/react` entry before the first npm release.
   Use `createDefaultScatterAxes()` instead. The package no longer declares a
   React peer dependency and contains no React code.
 - Demo: each chart has one route with an Auto/WebGPU/WebGL2 switch in the top
   bar (`?renderer=auto|webgpu|webgl2`, default Auto). The old `-webgpu` routes
-  redirect with `renderer=webgpu` and keep their default 1M dataset. All demo
+  redirect with `renderer=webgpu` and keep their default 1M dataset. Bare
+  routes open the sample dataset on either renderer; `points` or `webgpuData`
+  select the large dataset. All demo
   charts use the default axes and import only from the root entry.
 
 ## npm package preparation

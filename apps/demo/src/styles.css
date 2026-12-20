@@ -2094,7 +2094,9 @@ kbd {
   z-index: 1;
 }
 
-.histogram-fast-overlay {
+/* Package default axes (inside the engine overlay) and the demo's interaction layer above them. */
+.histogram-fast-overlay,
+.histogram-fast-interaction-overlay {
   position: absolute;
   inset: 0;
   z-index: 2;

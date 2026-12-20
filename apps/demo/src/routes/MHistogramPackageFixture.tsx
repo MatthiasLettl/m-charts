@@ -7,28 +7,25 @@ import {
 } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import {
-  type HistogramBinSizeState,
-  type HistogramColumns,
-  type HistogramPlotSpec,
-  type HistogramPlotOptions,
-  type HistogramRendererTheme,
-  type HistogramSelectionEvent,
-  type HistogramViewport,
-} from '@matthiaslettl/m-charts/m-histogram';
-import {
+  createDefaultHistogramAxes,
   createDefaultHistogramBindings,
   createHistogramPlot,
+  type HistogramBinSizeState,
+  type HistogramColumns,
   type HistogramOverlayDescriptor,
   type HistogramPlotInstance,
+  type HistogramPlotOptions,
+  type HistogramPlotSpec,
+  type HistogramRendererTheme,
   type HistogramRenderState,
-} from '@matthiaslettl/m-charts/m-histogram';
-import { createHistogramWebgpuPlot } from '@matthiaslettl/m-charts/m-histogram-webgpu';
+  type HistogramSelectionEvent,
+  type HistogramViewport,
+} from '@matthiaslettl/m-charts';
+import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 
-export function MHistogramPackageFixture({
-  rendererBackend = 'webgl2',
-}: {
-  rendererBackend?: 'webgl2' | 'webgpu';
-} = {}) {
+export function MHistogramPackageFixture() {
+  const [requestedRenderer] = useDemoRenderer();
+  const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const plotRef = useRef<HistogramPlotInstance | null>(null);
   const { themeMode } = useThemeMode();
@@ -57,11 +54,11 @@ export function MHistogramPackageFixture({
       return;
     }
 
+    const creation = new AbortController();
+    let plot: HistogramPlotInstance | null = null;
+    let subscriptions: Array<() => void> = [];
     const plotOptions: HistogramPlotOptions = {
       binSizes,
-      canvasClassName: rendererBackend === 'webgpu'
-        ? undefined
-        : 'histogram-fast-webgl-canvas',
       columns,
       onSelectionChange(event: HistogramSelectionEvent) {
         setSelectedSourceIndices(event.sourceIndices);
@@ -72,44 +69,64 @@ export function MHistogramPackageFixture({
       overlayClassName: 'histogram-fast-engine-overlay',
       preserveDrawingBuffer,
       selectedSourceIndices: initialSelectedSourceIndices,
+      renderer: requestedRenderer,
+      signal: creation.signal,
       spec,
       theme: histogramTheme,
     };
-    const plot = rendererBackend === 'webgpu'
-      ? createHistogramWebgpuPlot(host, plotOptions)
-      : createHistogramPlot(host, plotOptions);
-    plotRef.current = plot;
-    plot.canvas.dataset.testid = rendererBackend === 'webgpu'
-      ? 'histogram-fast-webgpu-fixture-canvas'
-      : 'histogram-fast-fixture-canvas';
-    plot.overlayElement.dataset.testid = 'histogram-fast-fixture-engine-overlay';
-    plot.use(createDefaultHistogramBindings({ suppressContextMenu: true }));
+    void createHistogramPlot(host, plotOptions).then((created) => {
+      if (creation.signal.aborted) {
+        created.dispose();
+        return;
+      }
+      plot = created;
+      mount(created);
+    }, (error: unknown) => {
+      if (creation.signal.aborted) return;
+      setRenderState('error');
+      console.error(error);
+    });
 
-    const subscriptions = [
-      plot.on('renderstatechange', (event) => {
-        setRenderState(event.state);
-      }),
-      plot.on('overlaychange', (event) => {
-        setOverlays(event.overlays);
-      }),
-      plot.on('selectionchange', (event) => {
-        setSelectedSourceIndices(event.sourceIndices);
-      }),
-      plot.on('viewportchange', (event) => {
-        setViewport(event.viewport);
-      }),
-    ];
-    const snapshot = plot.commands.getStateSnapshot();
-    setRenderState(snapshot.render.renderState);
-    setViewport(snapshot.viewport);
-    plot.commands.render();
+    function mount(plot: HistogramPlotInstance) {
+      plotRef.current = plot;
+      setResolvedRenderer(plot.renderer);
+      if (plot.renderer === 'webgl2') plot.canvas.classList.add('histogram-fast-webgl-canvas');
+      plot.canvas.dataset.testid = plot.renderer === 'webgpu'
+        ? 'histogram-fast-webgpu-fixture-canvas'
+        : 'histogram-fast-fixture-canvas';
+      plot.overlayElement.dataset.testid = 'histogram-fast-fixture-engine-overlay';
+      plot.use(createDefaultHistogramBindings({ suppressContextMenu: true }));
+      // The package's framework-free axes; the fixture adds no React overlay.
+      plot.use(createDefaultHistogramAxes());
+
+      subscriptions = [
+        plot.on('renderstatechange', (event) => {
+          setRenderState(event.state);
+        }),
+        plot.on('overlaychange', (event) => {
+          setOverlays(event.overlays);
+        }),
+        plot.on('selectionchange', (event) => {
+          setSelectedSourceIndices(event.sourceIndices);
+        }),
+        plot.on('viewportchange', (event) => {
+          setViewport(event.viewport);
+        }),
+      ];
+      const snapshot = plot.commands.getStateSnapshot();
+      setRenderState(snapshot.render.renderState);
+      setViewport(snapshot.viewport);
+      plot.commands.render();
+    }
 
     return () => {
+      creation.abort();
       for (const unsubscribe of subscriptions) {
         unsubscribe();
       }
       plotRef.current = null;
-      plot.dispose();
+      setResolvedRenderer(null);
+      plot?.dispose();
     };
   }, [
     binSizes,
@@ -117,7 +134,7 @@ export function MHistogramPackageFixture({
     histogramTheme,
     initialSelectedSourceIndices,
     preserveDrawingBuffer,
-    rendererBackend,
+    requestedRenderer,
     spec,
   ]);
 
@@ -142,7 +159,7 @@ export function MHistogramPackageFixture({
             data-overlay-count={overlays.length}
             data-record-count={columns.ids.length}
             data-render-state={renderState}
-            data-renderer={`${rendererBackend}-histogram`}
+            data-renderer={resolvedRenderer === null ? undefined : `${resolvedRenderer}-histogram`}
             data-selected-count={selectedSourceIndices.length}
             data-testid="histogram-fast-fixture-host"
             style={{ height: '24rem' }}

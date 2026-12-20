@@ -19,8 +19,10 @@ export type {
   FastScatterClientViewBinding as ScatterClientViewBinding,
 } from '../m-scatter/core/index.js';
 
-export { createDefaultHistogramBindings } from '../m-histogram/engine/index.js';
-export type { DefaultHistogramBindingsOptions, HistogramPlotCommands } from '../m-histogram/engine/index.js';
+export { createDefaultHistogramAxes, createDefaultHistogramBindings } from '../m-histogram/engine/index.js';
+export type {
+  DefaultHistogramAxes, DefaultHistogramAxesOptions, DefaultHistogramBindingsOptions, HistogramPlotCommands,
+} from '../m-histogram/engine/index.js';
 export {
   createDefaultHistogramViewport, createHistogramClientDataSet, createHistogramClientDataView, normalizeHistogramBarSeries,
 } from '../m-histogram/core/index.js';

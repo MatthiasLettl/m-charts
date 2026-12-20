@@ -5,6 +5,7 @@ import type {
 } from '../../plot-engine/core/index.js';
 import type {
   HistogramBinDescriptor,
+  HistogramLayout,
   HistogramBinSizeState,
   HistogramHoverEvent,
   HistogramMeasurementEvent,
@@ -26,6 +27,12 @@ export interface HistogramViewportChangeEvent {
   readonly phase: HistogramViewportChangePhase;
   readonly reason: HistogramViewportChangeReason;
   readonly viewport: HistogramViewport;
+}
+
+/** Emitted after a resize, an `update()` or a bin size change, which can move plot rects or ranges. */
+export interface HistogramLayoutChangeEvent {
+  readonly layout: HistogramLayout;
+  readonly reason: 'binsizes' | 'resize' | 'update';
 }
 
 export interface HistogramActivePlotChangeEvent {
@@ -94,6 +101,7 @@ export interface HistogramEngineEvents {
   contextrestored: HistogramContextEvent;
   cursorchange: HistogramCursorChangeEvent;
   hoverchange: HistogramHoverEvent | null;
+  layoutchange: HistogramLayoutChangeEvent;
   measurementchange: HistogramMeasurementEvent | null;
   metrics: HistogramMetricsEvent;
   overlaychange: HistogramOverlayChangeEvent;

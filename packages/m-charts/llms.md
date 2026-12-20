@@ -2512,6 +2512,20 @@ Continuous histograms should preserve the user-requested bin size in app/URL
 state and read `continuousBinResolution` from aggregation output to understand
 effective bin size, visible bin count, warning, and clamping status.
 
+### Histogram default axes
+
+`plot.use(createDefaultHistogramAxes(options?))` draws subplot frames, grid
+lines, x and count tick labels and the `# <label> (<unit>)` count title as a
+framework-free SVG inside `plot.overlayElement`. It works on both renderers;
+dispose the returned object, or the plot, to remove it. Options: `xTickCount`,
+`yTickCount`, `formatTick`, `title` (string, `false` or function) and
+`className`. CSS hooks: `histogram-fast-overlay` (root `<svg>`),
+`-plot-frame` (`<rect data-plot-id>`), `-grid-line`, `-x-label`, `-y-label`
+and `-axis-title`, each prefixed with `histogram-fast-overlay`. Defaults use
+`currentColor`. The axes follow `viewportchange` and the new `layoutchange`
+event; custom axes can use `plot.commands.getLayout()`, `getSpec()` and
+`createHistogramCountTicks()`. Pick these axes or your own, not both.
+
 ## Parallel Coordinates Reference
 
 Entry points:

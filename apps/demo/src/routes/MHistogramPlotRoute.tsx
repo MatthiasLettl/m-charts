@@ -1,8 +1,47 @@
-import { createHistogramStreamingPlot } from '@matthiaslettl/m-charts/plots';
+import {
+  adaptHistogramBarDemoPayload,
+  adaptMixedTablesForHistogram,
+  adaptScatterFastBenchmarkSourceForHistogram,
+  compareHistogramMeasurementReferences,
+  createDefaultHistogramAxes,
+  createDefaultHistogramBindings,
+  createDefaultHistogramViewport,
+  createHistogramClientDataView,
+  createHistogramPlot,
+  createHistogramStreamingPlot,
+  formatHistogramAxisTitle,
+  formatHistogramAxisValue,
+  formatHistogramBinRange,
+  type AggregationBackend,
+  type HistogramAggregationDiagnostics,
+  type HistogramAggregationSet,
+  type HistogramBarDemoPayload,
+  type HistogramBinSizeState,
+  type HistogramClientViewBinding,
+  type HistogramColumns,
+  type HistogramContinuousBinResolution,
+  type HistogramDatasetAdapterMetadata,
+  type HistogramHoverEvent,
+  type HistogramMeasurementEvent,
+  type HistogramMetricsEvent,
+  type HistogramOverlayDescriptor,
+  type HistogramPlotInstance,
+  type HistogramPlotRect,
+  type HistogramPlotSpec,
+  type HistogramRange,
+  type HistogramRendererTheme,
+  type HistogramRenderState,
+  type HistogramSelectionEvent,
+  type HistogramStateSnapshot,
+  type HistogramStreamProgress,
+  type HistogramStreamSource,
+  type HistogramSubplotId,
+  type HistogramViewport,
+  type HistogramViewportChangeReason,
+} from '@matthiaslettl/m-charts';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
-import { createHistogramClientDataView, type HistogramClientViewBinding } from '@matthiaslettl/m-charts/m-histogram-webgpu';
 import { ClientViewControls } from '../components/ClientViewControls';
 import { demoClientFields } from '../state/demoClientView';
 import {
@@ -46,57 +85,10 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import type { AggregationBackend } from '@matthiaslettl/m-charts/plots';
 import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
-import {
-  compareHistogramMeasurementReferences,
-  createDefaultHistogramViewport,
-  createHistogramAxisTicks,
-  formatHistogramAxisValue,
-  formatHistogramBinRange,
-  histogramAxisToPixel,
-  type HistogramAggregationSet,
-  type HistogramBinSizeState,
-  type HistogramContinuousBinResolution,
-  type HistogramColumns,
-  type HistogramHoverEvent,
-  type HistogramMeasurementEvent,
-  type HistogramMetricsEvent,
-  type HistogramPlotRect,
-  type HistogramPlotSpec,
-  type HistogramRange,
-  type HistogramRendererTheme,
-  type HistogramSelectionEvent,
-  type HistogramSubplotId,
-  type HistogramViewport,
-  type HistogramViewportChangeReason,
-} from '@matthiaslettl/m-charts/m-histogram';
-import {
-  adaptHistogramBarDemoPayload,
-  adaptMixedTablesForHistogram,
-  adaptScatterFastBenchmarkSourceForHistogram,
-  type HistogramBarDemoPayload,
-  type HistogramDatasetAdapterMetadata,
-} from '@matthiaslettl/m-charts/m-histogram';
-import {
-  createDefaultHistogramBindings,
-  createHistogramPlot,
-  type HistogramPlotInstance,
-} from '@matthiaslettl/m-charts/m-histogram';
-import type { HistogramOverlayDescriptor } from '@matthiaslettl/m-charts/m-histogram';
-import type {
-  HistogramRenderState,
-  HistogramStateSnapshot,
-} from '@matthiaslettl/m-charts/m-histogram';
-import {
-  createHistogramWebgpuPlot,
-  type HistogramWebgpuPlotDiagnostics,
-  type HistogramWebgpuPlotInstance,
-  type HistogramWebgpuStreamProgress,
-  type HistogramWebgpuStreamSource,
-} from '@matthiaslettl/m-charts/m-histogram-webgpu';
+import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 
 const HISTOGRAM_MODE_PARAM = 'histMode';
 const HISTOGRAM_WEBGPU_POINT_COUNT_PARAM = 'points';
@@ -113,8 +105,6 @@ const BIN_SIZE_FINALIZE_DEBOUNCE_MS = VIEWPORT_WRITE_DEBOUNCE_MS;
 const DEFAULT_BIN_COUNT = 64;
 const EXPORT_SAMPLE_LIMIT = 5000;
 const MIDDLE_CLICK_MAX_MOVE_CSS_PX = 3;
-const HISTOGRAM_Y_AXIS_TITLE_X_OFFSET = 72;
-const HISTOGRAM_Y_AXIS_TITLE_VERTICAL_PADDING_CSS_PX = 18;
 const HISTOGRAM_SHORTCUT_GROUPS = [
   {
     items: [
@@ -184,7 +174,7 @@ type HistogramDatasetState =
       sourceFormat: string;
       spec: HistogramPlotSpec;
       status: 'loaded';
-      streamingSource?: HistogramWebgpuStreamSource;
+      streamingSource?: HistogramStreamSource;
     };
 
 type RendererState = {
@@ -293,15 +283,15 @@ declare global {
   }
 }
 
-export function MHistogramPlotRoute({
-  rendererBackend = 'webgl2',
-}: {
-  rendererBackend?: 'webgl2' | 'webgpu';
-}) {
+export function MHistogramPlotRoute() {
   const [routerSearchParams, setRouterSearchParams] = useSearchParams();
   const [searchParams, setRouteSearchParams] = useState(
     () => new URLSearchParams(routerSearchParams),
   );
+  const [requestedRenderer] = useDemoRenderer();
+  const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
+  // Bumped after each async plot mount so URL-driven effects reach the new plot.
+  const [plotVersion, setPlotVersion] = useState(0);
   const { themeMode } = useThemeMode();
   const histMode = useMemo(() => parseHistogramRouteMode(searchParams), [searchParams]);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
@@ -392,9 +382,12 @@ export function MHistogramPlotRoute({
   const [rendererState, setRendererState] = useState<RendererState>({ status: 'idle' });
   const [metrics, setMetrics] = useState<HistogramMetricsEvent | null>(null);
   const [aggregationDiagnostics, setAggregationDiagnostics] =
-    useState<HistogramWebgpuPlotDiagnostics['aggregation'] | null>(null);
+    useState<HistogramAggregationDiagnostics | null>(null);
+  const [plotDiagnostics, setPlotDiagnostics] =
+    useState<ReturnType<HistogramPlotInstance['getDiagnostics']> | null>(null);
+  const aggregationBackendActive = plotDiagnostics?.aggregationBackend;
   const [streamProgress, setStreamProgress] =
-    useState<HistogramWebgpuStreamProgress | null>(null);
+    useState<HistogramStreamProgress | null>(null);
   const streamedColumnsRef = useRef<HistogramColumns | null>(null);
   const [selection, setSelection] = useState<HistogramSelectionEvent | null>(null);
   const [measurement, setMeasurement] = useState<HistogramMeasurementEvent | null>(
@@ -458,6 +451,18 @@ export function MHistogramPlotRoute({
   useEffect(() => {
     setRouterSearchParamsRef.current = setRouterSearchParams;
   }, [setRouterSearchParams]);
+
+  // The renderer switch writes the router URL directly. Mirror it into the
+  // route's copy so later viewport writes keep the chosen renderer.
+  const routerRendererParam = routerSearchParams.get('renderer');
+  useEffect(() => {
+    if (searchParamsRef.current.get('renderer') === routerRendererParam) return;
+    const next = new URLSearchParams(searchParamsRef.current);
+    if (routerRendererParam === null) next.delete('renderer');
+    else next.set('renderer', routerRendererParam);
+    searchParamsRef.current = next;
+    setRouteSearchParams(next);
+  }, [routerRendererParam]);
 
   const cancelPendingViewportWrite = useCallback(() => {
     if (pendingViewportWriteRef.current !== 0) {
@@ -793,7 +798,8 @@ export function MHistogramPlotRoute({
       subplotId?: HistogramSubplotId,
       requestedAt?: number,
     ): void => {
-      if (rendererBackend === 'webgpu') {
+      // WebGPU defers membership itself. WebGL2 materializes it after a pause.
+      if (targetPlot.renderer === 'webgpu') {
         if (subplotId !== undefined) clearPendingBinSizeState(subplotId);
         return;
       }
@@ -851,7 +857,6 @@ export function MHistogramPlotRoute({
     [
       clearPendingBinSizeState,
       recordLastBinSizeCycle,
-      rendererBackend,
       updatePendingBinSizeState,
     ],
   );
@@ -983,8 +988,6 @@ export function MHistogramPlotRoute({
       aggregation: datasetState.aggregation,
       axisMode: interactionAxis,
       binSizes,
-      canvasClassName:
-        rendererBackend === 'webgpu' ? undefined : 'histogram-fast-webgl-canvas',
       columns: datasetState.columns,
       mode: selectionMode,
       overlayClassName: 'histogram-fast-engine-overlay',
@@ -1001,13 +1004,14 @@ export function MHistogramPlotRoute({
       ReturnType<typeof createHistogramStreamingPlot>
     > | null = null;
     let binding: { dispose(): void } | null = null;
+    let axes: { dispose(): void } | null = null;
     let subscriptions: Array<() => void> = [];
 
     const createAndAttachPlot = async () => {
       const plot: HistogramPlotInstance =
         datasetState.streamingSource !== undefined
           ? await createHistogramStreamingPlot(host, {
-              renderer: rendererBackend, signal: creation.signal,
+              renderer: requestedRenderer, signal: creation.signal,
               aggregationBackend: webgpuAggregationBackend,
               axisMode: commonOptions.axisMode,
               binSizes: commonOptions.binSizes,
@@ -1036,15 +1040,14 @@ export function MHistogramPlotRoute({
               setStreamProgress(createdPlot.streaming.getProgress());
               return createdPlot;
             })
-          : rendererBackend === 'webgpu'
-            ? createHistogramWebgpuPlot(host, {
-                clientView: clientViewBinding,
-                ...commonOptions,
-                aggregationBackend: webgpuAggregationBackend,
-              })
-            : createHistogramPlot(host, {
-                ...commonOptions, clientView: clientViewBinding, aggregationBackend: webgpuAggregationBackend,
-              });
+          : await createHistogramPlot(host, {
+              ...commonOptions,
+              aggregationBackend: webgpuAggregationBackend,
+              clientView: clientViewBinding,
+              focusedSubplotId,
+              renderer: requestedRenderer,
+              signal: creation.signal,
+            });
       if (disposed) {
         plot.dispose();
         return;
@@ -1056,22 +1059,26 @@ export function MHistogramPlotRoute({
           searchParamsRef.current, plot.commands.getDataViewport(),
         ) });
       }
+      // Keep the demo's WebGL2 canvas styling; WebGPU keeps its own class.
+      if (plot.renderer === 'webgl2') plot.canvas.classList.add('histogram-fast-webgl-canvas');
       mountedPlot = plot;
     plotRef.current = plot;
+    setResolvedRenderer(plot.renderer);
     setStreamingViewport(getStreamingViewport(plot));
     binding = plot.use(
       createDefaultHistogramBindings({
         suppressContextMenu: true,
       }),
     );
+    axes = plot.use(createDefaultHistogramAxes());
     subscriptions = [
       plot.on('renderstatechange', (event) => {
         setRendererState({ message: event.message, status: event.state });
-        setAggregationDiagnostics(readAggregationDiagnostics(plot));
+        readAggregationDiagnostics(plot);
       }),
       plot.on('metrics', (event) => {
         handleMetrics(event);
-        setAggregationDiagnostics(readAggregationDiagnostics(plot));
+        readAggregationDiagnostics(plot);
       }),
       plot.on('hoverchange', () => setSnapshot(plot.commands.getStateSnapshot())),
       plot.on('measurementchange', (event) => {
@@ -1183,7 +1190,7 @@ export function MHistogramPlotRoute({
       viewportCommitSeq: 0,
     });
     setSnapshot(mountedSnapshot);
-    setAggregationDiagnostics(readAggregationDiagnostics(plot));
+    readAggregationDiagnostics(plot);
     setRendererState({
       message: mountedSnapshot.render.renderStateMessage,
       status: mountedSnapshot.render.renderState,
@@ -1202,6 +1209,7 @@ export function MHistogramPlotRoute({
       });
     }
     plot.commands.render();
+    setPlotVersion((version) => version + 1);
       if ('streaming' in plot) {
         const streamingPlot = plot as Awaited<
           ReturnType<typeof createHistogramStreamingPlot>
@@ -1228,6 +1236,11 @@ export function MHistogramPlotRoute({
         status: 'error',
       });
     });
+
+    function readAggregationDiagnostics(plot: HistogramPlotInstance): void {
+      setAggregationDiagnostics(plot.getAggregationDiagnostics?.() ?? null);
+      setPlotDiagnostics(plot.getDiagnostics());
+    }
 
     function writeViewportToUrl(
       viewport: HistogramViewport,
@@ -1269,13 +1282,16 @@ export function MHistogramPlotRoute({
         pendingMembershipMaterializeRef.current = 0;
       }
       clearPendingBinSizeState();
+      axes?.dispose();
       binding?.dispose();
       for (const unsubscribe of subscriptions) {
         unsubscribe();
       }
       mountedPlot?.dispose();
       setAggregationDiagnostics(null);
+      setPlotDiagnostics(null);
       if (plotRef.current === mountedPlot) {
+        setResolvedRenderer(null);
         plotRef.current = null;
         setStreamingViewport(null);
         resetViewportSeedRef.current = null;
@@ -1292,7 +1308,7 @@ export function MHistogramPlotRoute({
     handleMetrics,
     initialSelectedSourceIndices,
     preserveDrawingBuffer,
-    rendererBackend,
+    requestedRenderer,
     scheduleMembershipMaterialization,
     setSearchParams,
     clearPendingBinSizeState,
@@ -1304,11 +1320,17 @@ export function MHistogramPlotRoute({
     webgpuAggregationBackend,
   ]);
 
+  const updatedPlotVersionRef = useRef(0);
   useEffect(() => {
     const plot = plotRef.current;
     if (plot === null || datasetState.status !== 'loaded') {
       return;
     }
+    // A new streaming plot already starts from these options. Re-sending the
+    // viewport here would pin it before the stream has grown.
+    const newPlot = updatedPlotVersionRef.current !== plotVersion;
+    updatedPlotVersionRef.current = plotVersion;
+    if (newPlot && datasetState.streamingSource !== undefined) return;
     const currentSnapshot = plot.commands.getStateSnapshot();
     const preserveViewport = areHistogramBinSizeStatesEqual(
       currentSnapshot.binSizes,
@@ -1338,6 +1360,7 @@ export function MHistogramPlotRoute({
     focusedSubplotId,
     histMode,
     histogramTheme,
+    plotVersion,
   ]);
 
   useEffect(() => {
@@ -1350,13 +1373,20 @@ export function MHistogramPlotRoute({
       mode: selectionMode,
     });
     setSnapshot(plot.commands.getStateSnapshot());
-  }, [datasetState.status, interactionAxis, selectionMode]);
+  }, [datasetState.status, interactionAxis, plotVersion, selectionMode]);
 
+  const syncedPlotVersionRef = useRef(0);
+  const streamingDataset =
+    datasetState.status === 'loaded' && datasetState.streamingSource !== undefined;
   useEffect(() => {
     const plot = plotRef.current;
     if (plot === null || datasetState.status !== 'loaded') {
       return;
     }
+    // Plot creation applies a streaming URL viewport itself.
+    const newPlot = syncedPlotVersionRef.current !== plotVersion;
+    syncedPlotVersionRef.current = plotVersion;
+    if (newPlot && streamingDataset) return;
     const routeViewport =
       initialViewport ??
       (
@@ -1409,6 +1439,8 @@ export function MHistogramPlotRoute({
     datasetState.status,
     histMode,
     initialViewport,
+    plotVersion,
+    streamingDataset,
     viewportSearchKey,
   ]);
 
@@ -1433,6 +1465,7 @@ export function MHistogramPlotRoute({
         tableMode,
         viewportSyncDiagnostics,
         aggregationDiagnostics,
+        plotDiagnostics,
       }),
     [
       activeContinuousBinResolution,
@@ -1453,6 +1486,7 @@ export function MHistogramPlotRoute({
       tableMode,
       viewportSyncDiagnostics,
       aggregationDiagnostics,
+      plotDiagnostics,
     ],
   );
   const selectionCallbackPreview = useMemo(
@@ -1788,7 +1822,7 @@ export function MHistogramPlotRoute({
     <main className="prototype-shell histogram-fast-prototype-shell">
       <DemoTopBar
         overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
-        renderer={rendererBackend}
+        renderer={resolvedRenderer}
         title="m-histogram"
         variant={describeRouteVariant({
           barMode: histMode === 'bar',
@@ -1811,9 +1845,7 @@ export function MHistogramPlotRoute({
                 }
                 data-render-state={rendererState.status}
                 data-renderer={
-                  rendererBackend === 'webgpu'
-                    ? 'webgpu-histogram'
-                    : 'webgl2-histogram'
+                  resolvedRenderer === null ? undefined : `${resolvedRenderer}-histogram`
                 }
                 data-testid="histogram-fast-route-host"
                 onPointerDownCapture={(event) => {
@@ -1881,7 +1913,7 @@ export function MHistogramPlotRoute({
                   disabled={histMode === 'bar'}
                   onPointCount={selectWebgpuPointCount}
                   pointCount={histMode === 'bar' ? null : webgpuPointCount}
-                  renderer={rendererBackend}
+                  renderer={resolvedRenderer ?? (requestedRenderer === 'webgl2' ? 'webgl2' : 'webgpu')}
                   streamKind={webgpuStreamingKind}
                   tableMode={tableMode}
                 />
@@ -1988,15 +2020,15 @@ export function MHistogramPlotRoute({
                 <div
                   aria-live="polite"
                   className="scatter-fast-aggregation-backend-indicator"
-                  data-backend={aggregationDiagnostics?.backend ?? 'pending'}
+                  data-backend={aggregationBackendActive ?? 'pending'}
                   data-testid="histogram-webgpu-aggregation-backend-active"
                   role="status"
                 >
                   {histMode === 'bar'
                     ? 'pre-aggregated (bypassed)'
-                    : aggregationDiagnostics?.backend === 'rust-wasm'
+                    : aggregationBackendActive === 'rust-wasm'
                       ? 'Running now: Rust/WASM'
-                      : aggregationDiagnostics?.backend === 'typescript'
+                      : aggregationBackendActive === 'typescript'
                         ? 'Running now: TypeScript'
                         : 'Starting aggregation…'}
                   {aggregationDiagnostics?.fallbackReason === undefined
@@ -2221,19 +2253,12 @@ function HistogramRouteOverlays(props: {
 
   return (
     <>
+      {/* The package default axes draw frames, grid and labels underneath. */}
       <svg
         aria-hidden="true"
-        className="histogram-fast-overlay"
+        className="histogram-fast-interaction-overlay"
         viewBox={viewBox}
       >
-        {layout.plotRects.map((rect) => (
-          <HistogramSubplotOverlay
-            key={rect.id}
-            rect={rect}
-            spec={spec}
-            snapshot={snapshot}
-          />
-        ))}
         {overlays
           .filter((overlay) => overlay.kind !== 'committed-selection')
           .map((overlay) => renderDescriptorOverlay(overlay))}
@@ -2350,117 +2375,6 @@ function HistogramRouteOverlays(props: {
         </div>
       ) : null}
     </>
-  );
-}
-
-function HistogramSubplotOverlay(props: {
-  rect: HistogramPlotRect;
-  spec: HistogramPlotSpec | null;
-  snapshot: HistogramStateSnapshot;
-}) {
-  const { rect, snapshot, spec } = props;
-  const subplotViewport = snapshot.viewport.subplotById[rect.id];
-  const subplotSpec = snapshot.render.aggregation.subplots.find(
-    (subplot) => subplot.subplotId === rect.id,
-  );
-  const parameterSpec =
-    spec === null ? undefined : resolveHistogramParameterForSubplot(spec, rect.id);
-  if (subplotViewport === undefined || subplotSpec === undefined) {
-    return null;
-  }
-  const continuous = parameterSpec?.kind !== 'categorical' && parameterSpec?.kind !== 'boolean';
-  const tickSpacing = parameterSpec?.kind === 'datetime-ns' ? 140 : 84;
-  const tickCount = Math.max(2, Math.min(5, 1 + Math.floor(rect.widthCssPx / tickSpacing)));
-  const xTicks = createHistogramAxisTicks(parameterSpec, subplotViewport.x, tickCount).map((tick) => ({
-    ...tick,
-    x: histogramAxisToPixel(tick.value, subplotViewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx),
-  }));
-  const yTicks = createCountTicks(subplotViewport.y);
-  const yLabelScale = Math.min(1, 8 / Math.max(...yTicks.map(({ label }) => label.length)));
-  const yAxisTitle = formatHistogramCountAxisTitle(
-    parameterSpec,
-    subplotSpec.parameterKey,
-  );
-
-  return (
-    <g>
-      <rect
-        className="histogram-fast-overlay-plot-frame"
-        data-plot-id={rect.id}
-        height={rect.heightCssPx}
-        width={rect.widthCssPx}
-        x={rect.xCssPx}
-        y={rect.yCssPx}
-      />
-      {xTicks.map((tick, index) => {
-        const { x } = tick;
-        const previous = xTicks[index - 1];
-        const next = xTicks[index + 1];
-        const anchor = continuous && !previous ? 'start' : continuous && !next ? 'end' : 'middle';
-        // Let long category labels use the margin beside the outside bars.
-        const left = previous ? (previous.x + x) / 2 + 2 : rect.xCssPx;
-        const right = next ? (next.x + x) / 2 - 2 : rect.xCssPx + rect.widthCssPx;
-        const halfWidth = Math.min(tick.label.length * 3.25, (right - left) / 2);
-        const labelX = continuous ? x : Math.max(left + halfWidth, Math.min(right - halfWidth, x));
-        return (
-          <g key={`x-${tick.value}`}>
-            <line
-              className="histogram-fast-overlay-grid-line"
-              x1={x}
-              x2={x}
-              y1={rect.yCssPx}
-              y2={rect.yCssPx + rect.heightCssPx}
-            />
-            <text
-              className="histogram-fast-overlay-x-label"
-              textAnchor={anchor}
-              x={labelX}
-              y={rect.yCssPx + rect.heightCssPx + 16}
-            >
-              {tick.label}
-            </text>
-          </g>
-        );
-      })}
-      {yTicks.map(({ value: tick, label }) => {
-        const y = histogramAxisToPixel(
-          tick,
-          subplotViewport.y,
-          rect.yCssPx + rect.heightCssPx,
-          rect.yCssPx,
-        );
-        return (
-          <g key={`y-${tick}`}>
-            <line
-              className="histogram-fast-overlay-grid-line"
-              x1={rect.xCssPx}
-              x2={rect.xCssPx + rect.widthCssPx}
-              y1={y}
-              y2={y}
-            />
-            <text
-              className="histogram-fast-overlay-y-label"
-              textAnchor="end"
-              transform={`translate(${rect.xCssPx - 8} ${y + 4}) scale(${yLabelScale} 1)`}
-            >
-              {label}
-            </text>
-          </g>
-        );
-      })}
-      <text
-        className="histogram-fast-overlay-axis-title"
-        dominantBaseline="middle"
-        lengthAdjust="spacingAndGlyphs"
-        textAnchor="middle"
-        textLength={getHistogramYAxisTitleTextLength(yAxisTitle, rect)}
-        transform={`rotate(-90 ${rect.xCssPx - HISTOGRAM_Y_AXIS_TITLE_X_OFFSET} ${rect.yCssPx + rect.heightCssPx / 2})`}
-        x={rect.xCssPx - HISTOGRAM_Y_AXIS_TITLE_X_OFFSET}
-        y={rect.yCssPx + rect.heightCssPx / 2}
-      >
-        {yAxisTitle}
-      </text>
-    </g>
   );
 }
 
@@ -2592,16 +2506,6 @@ function parseHistogramWebgpuPointCount(params: URLSearchParams): number {
     : HISTOGRAM_WEBGPU_POINT_COUNTS[0];
 }
 
-function readAggregationDiagnostics(plot: HistogramPlotInstance) {
-  return isHistogramWebgpuPlot(plot) ? plot.getWebgpuDiagnostics().aggregation : plot.getAggregationDiagnostics?.() ?? null;
-}
-
-function isHistogramWebgpuPlot(
-  plot: HistogramPlotInstance,
-): plot is HistogramWebgpuPlotInstance {
-  return typeof (plot as Partial<HistogramWebgpuPlotInstance>).getWebgpuDiagnostics ===
-    'function';
-}
 
 async function loadHistogramMixedTableDataset(
   startedAt: number,
@@ -3004,7 +2908,8 @@ function createDiagnostics(input: {
     lastViewportWriteSeq: number | null;
     viewportCommitSeq: number;
   };
-  aggregationDiagnostics: HistogramWebgpuPlotDiagnostics['aggregation'] | null;
+  aggregationDiagnostics: HistogramAggregationDiagnostics | null;
+  plotDiagnostics: ReturnType<HistogramPlotInstance['getDiagnostics']> | null;
 }): {
   items: readonly (readonly [string, string])[];
   routeState: HistogramRouteHookState | null;
@@ -3156,6 +3061,14 @@ function createDiagnostics(input: {
         input.aggregationDiagnostics === null
           ? 'n/a'
           : input.aggregationDiagnostics.lastReusedSubplotCount.toLocaleString('en-US'),
+      ],
+      [
+        'Renderer',
+        input.plotDiagnostics === null
+          ? 'starting'
+          : input.plotDiagnostics.fallbackReason === undefined
+            ? input.plotDiagnostics.renderer
+            : `${input.plotDiagnostics.renderer} (fallback: ${input.plotDiagnostics.fallbackReason})`,
       ],
       ['Render ms', input.metrics?.phase === 'render' ? formatOptionalMs(input.metrics.durationMs) : 'n/a'],
       ['Selected', selectedCount.toLocaleString('en-US')],
@@ -3473,27 +3386,6 @@ function stringifyRecordValue(value: unknown): unknown {
   return typeof value === 'bigint' ? value.toString() : value;
 }
 
-function createCountTicks(range: { max: number; min: number }) {
-  const span = range.max - range.min;
-  const values = Number.isFinite(span) && span > 0
-    ? [0, 0.25, 0.5, 0.75, 1].map((t) => range.min + span * t)
-    : [range.min];
-  const ticks = values.map((value) => ({ value, label: formatCompactNumber(value, 1_000) }));
-  if (new Set(ticks.map(({ label }) => label)).size === ticks.length) return ticks;
-
-  // At high zoom, adjacent counts can round to the same compact label.
-  // Choose one precision for the entire axis and stay within the margin.
-  const formatter = new Intl.NumberFormat('en-US', {
-    maximumFractionDigits: Math.min(20, Math.max(1, 1 - Math.floor(Math.log10(span / 4)))),
-    useGrouping: Math.max(Math.abs(range.min), Math.abs(range.max)) < 1_000_000,
-  });
-  const precise = values.map((value) => ({ value, label: formatter.format(value) }));
-  if (precise.some(({ label }) => label.length > 8)) {
-    for (const tick of precise) tick.label = tick.label.replaceAll(',', '');
-  }
-  return precise;
-}
-
 function parseFiniteParam(params: URLSearchParams, key: string): number | null {
   const value = Number(params.get(key));
   return Number.isFinite(value) ? value : null;
@@ -3555,38 +3447,6 @@ function resolveHistogramSubplotLabel(
   return (
     spec.subplots.find((candidate) => candidate.id === subplotId)?.label ?? subplotId
   );
-}
-
-function formatHistogramAxisTitle(
-  parameter: HistogramPlotSpec['parameters'][number] | undefined,
-  fallback: string,
-): string {
-  if (parameter === undefined) {
-    return fallback;
-  }
-  return appendUnitIfMissing(parameter.label, parameter.unit);
-}
-
-function formatHistogramCountAxisTitle(
-  parameter: HistogramPlotSpec['parameters'][number] | undefined,
-  fallback: string,
-): string {
-  return `# ${formatHistogramAxisTitle(parameter, fallback)}`;
-}
-
-function appendUnitIfMissing(label: string, unit: string | undefined): string {
-  if (unit === undefined || unit === '') {
-    return label;
-  }
-  const normalizedLabel = label.trim().toLowerCase();
-  const normalizedUnit = unit.trim().toLowerCase();
-  if (
-    normalizedLabel.endsWith(`(${normalizedUnit})`) ||
-    normalizedLabel.endsWith(` ${normalizedUnit}`)
-  ) {
-    return label;
-  }
-  return `${label} (${unit})`;
 }
 
 function formatPendingBinSizeLabel(
@@ -3686,19 +3546,6 @@ function formatHistogramDeltaValue(
       : `${formatCompactNumber(value)} ${parameter.unit}`;
   }
   return formatHistogramAxisValue(parameter, value);
-}
-
-function getHistogramYAxisTitleTextLength(
-  title: string,
-  rect: HistogramPlotRect,
-): number | undefined {
-  const availableLength =
-    rect.heightCssPx - HISTOGRAM_Y_AXIS_TITLE_VERTICAL_PADDING_CSS_PX * 2;
-  if (availableLength < 24) {
-    return undefined;
-  }
-
-  return Math.min(availableLength, Math.max(24, title.length * 6.6));
 }
 
 function resolveHistogramContinuousBinResolutionForSubplot(

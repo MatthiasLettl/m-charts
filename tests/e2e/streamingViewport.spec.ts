@@ -44,7 +44,7 @@ function registerViewportTests(renderer: string) {
   });
 
   test('histogram dismisses a stale tooltip when a stream grows under a stationary pointer', async ({ page }) => {
-    await page.goto(`/m-histogram${suffix}?points=1000000&webgpuData=stream-local&__e2eStreamDelayMs=1500`);
+    await page.goto(`/m-histogram?renderer=${renderer === 'WebGPU' ? 'webgpu' : 'webgl2'}&points=1000000&webgpuData=stream-local&__e2eStreamDelayMs=1500`);
     const frame = page.locator('.histogram-fast-overlay-plot-frame[data-plot-id="signalValue"]');
     const tooltip = page.locator('.histogram-fast-cursor-tooltip');
     const progress = page.getByTestId('histogram-webgpu-stream-progress');
@@ -68,7 +68,7 @@ function registerViewportTests(renderer: string) {
 
   test('histogram keeps hover and measurement labels inside a narrow viewport', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.goto(`/m-histogram${suffix}?points=1000000&webgpuData=stream-local&histViewport.signalValue.yMin=0&histViewport.signalValue.yMax=120000`);
+    await page.goto(`/m-histogram?renderer=${renderer === 'WebGPU' ? 'webgpu' : 'webgl2'}&points=1000000&webgpuData=stream-local&histViewport.signalValue.yMin=0&histViewport.signalValue.yMax=120000`);
     const host = page.getByTestId('histogram-fast-route-host');
     await expect(host).toHaveAttribute('data-render-state', 'ready');
     await expect(page.getByTestId('histogram-webgpu-stream-progress')).toHaveAttribute('data-loaded-count', '1000000');
@@ -111,7 +111,7 @@ function registerViewportTests(renderer: string) {
 
   for (const backend of ['rust-wasm', 'typescript']) {
     test(`histogram preserves a live zoom and fits latest full data (${backend})`, async ({ page }) => {
-      await page.goto(`/m-histogram${suffix}?points=1000000&webgpuData=stream-local&aggregationBackend=${backend}&__e2eStreamDelayMs=2000`);
+      await page.goto(`/m-histogram?renderer=${renderer === 'WebGPU' ? 'webgpu' : 'webgl2'}&points=1000000&webgpuData=stream-local&aggregationBackend=${backend}&__e2eStreamDelayMs=2000`);
       const controls = page.getByTestId('streaming-viewport-controls');
       await expect(controls).toHaveAttribute('data-following', 'true');
       const frame = page.locator('.histogram-fast-overlay-plot-frame').last();

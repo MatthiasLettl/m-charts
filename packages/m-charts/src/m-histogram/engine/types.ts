@@ -126,7 +126,7 @@ export type HistogramBinding =
     };
 
 export interface HistogramPlotInstance extends Disposable {
-  /** Computation used by the built-in WebGL2 renderer. */
+  /** Aggregation counters of the built-in providers. The neutral `createHistogramPlot` sets it on both renderers. */
   getAggregationDiagnostics?(): import('./aggregationProvider.js').HistogramAggregationDiagnostics;
   readonly canvas: HTMLCanvasElement;
   readonly commands: HistogramPlotCommands;

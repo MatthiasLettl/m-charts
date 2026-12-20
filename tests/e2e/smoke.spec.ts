@@ -202,12 +202,12 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     [
       'histogram',
       'Histogram',
-      '/m-histogram-webgpu?points=1000000&theme=dark',
+      '/m-histogram?renderer=webgpu&points=1000000&theme=dark',
       [
-        ['Multiple tables', '/m-histogram-webgpu?points=1000000&tables=multi&theme=dark'],
-        ['Streaming', '/m-histogram-webgpu?points=1000000&webgpuData=stream-local&theme=dark'],
-        ['Server stream', '/m-histogram-webgpu?webgpuData=stream-function&theme=dark'],
-        ['Pre-aggregated bars', '/m-histogram-webgpu?histMode=bar&theme=dark'],
+        ['Multiple tables', '/m-histogram?renderer=webgpu&points=1000000&tables=multi&theme=dark'],
+        ['Streaming', '/m-histogram?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
+        ['Server stream', '/m-histogram?renderer=webgpu&webgpuData=stream-function&theme=dark'],
+        ['Pre-aggregated bars', '/m-histogram?renderer=webgpu&histMode=bar&theme=dark'],
       ],
     ],
     [
@@ -243,7 +243,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgpu');
   await expect(
     variants('histogram', 'Histogram', 'WebGL2').getByRole('link', { name: 'Multiple tables' }),
-  ).toHaveAttribute('href', '/m-histogram?tables=multi&theme=dark');
+  ).toHaveAttribute('href', '/m-histogram?renderer=webgl2&tables=multi&theme=dark');
 
   await card('scatter').getByRole('radio', { name: 'WebGPU' }).click();
   await expect(heroLink).toHaveAttribute(
@@ -301,7 +301,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   await variants('histogram', 'Histogram', 'WebGL2')
     .getByRole('link', { name: 'Pre-aggregated bars' })
     .click();
-  await expect(page).toHaveURL('/m-histogram?histMode=bar&theme=dark');
+  await expect(page).toHaveURL('/m-histogram?renderer=webgl2&histMode=bar&theme=dark');
 });
 
 test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }) => {
@@ -315,7 +315,7 @@ test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }
   );
   for (const [chart, openName, href] of [
     ['scatter', 'Open scatter (WebGL2)', '/m-scatter?theme=dark'],
-    ['histogram', 'Open histogram (WebGL2)', '/m-histogram?theme=dark'],
+    ['histogram', 'Open histogram (WebGL2)', '/m-histogram?renderer=webgl2&theme=dark'],
     ['parallel', 'Open parallel coordinates (WebGL2)', '/m-parallel?renderer=webgl2&theme=dark'],
   ] as const) {
     const card = page.locator(`.prototype-card[data-chart="${chart}"]`);
@@ -534,14 +534,19 @@ test('generate=auto never starts larger WebGPU datasets', async ({ page }) => {
 test('m-histogram WebGPU route preserves the histogram surface and reports availability', async ({
   page,
 }) => {
-  await page.goto('/m-histogram-webgpu?histMode=bar&theme=dark');
+  await page.goto('/m-histogram?renderer=webgpu&histMode=bar&theme=dark');
   await expect(page.getByTestId('histogram-fast-route-host')).toBeVisible();
-  await expect(
-    page.locator('.histogram-fast-engine-host.histogram-fast-webgpu-host'),
-  ).toHaveCount(1);
-  await expect(
-    page.locator('canvas.histogram-fast-engine-canvas.histogram-fast-webgpu-canvas'),
-  ).toHaveCount(1);
+  if (process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1') {
+    await expect(
+      page.locator('.histogram-fast-engine-host.histogram-fast-webgpu-host'),
+    ).toHaveCount(1);
+    await expect(
+      page.locator('canvas.histogram-fast-engine-canvas.histogram-fast-webgpu-canvas'),
+    ).toHaveCount(1);
+  } else {
+    // An explicit WebGPU choice is strict: report it instead of a blank surface.
+    await expect(page.locator('.histogram-fast-render-error')).toContainText('WebGPU');
+  }
   await expect(
     page.getByTestId('histogram-webgpu-input-mode').getByRole('radio', {
       name: 'Pre-aggregated bars',
@@ -557,13 +562,16 @@ test('m-histogram WebGPU route preserves the histogram surface and reports avail
   for (let index = 0; index < 3; index += 1) {
     await expect(backendRadios.nth(index)).toBeDisabled();
   }
-  await expect.poll(async () => {
-    const state = await readHistogramState(page) as {
-      binCount?: number;
-      stackSegmentCount?: number;
-    } | null;
-    return (state?.stackSegmentCount ?? 0) > (state?.binCount ?? 0);
-  }).toBe(true);
+  // Without WebGPU no plot mounts, so only the controls above apply.
+  if (process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1') {
+    await expect.poll(async () => {
+      const state = await readHistogramState(page) as {
+        binCount?: number;
+        stackSegmentCount?: number;
+      } | null;
+      return (state?.stackSegmentCount ?? 0) > (state?.binCount ?? 0);
+    }).toBe(true);
+  }
   await expect
     .poll(() => page.getByTestId('histogram-fast-route-host').getAttribute('data-render-state'))
     .toMatch(/^(ready|error)$/u);
@@ -588,7 +596,7 @@ test('m-histogram WebGPU opt-in renders the exact million-row WASM aggregation',
   });
   page.on('pageerror', (error) => gpuErrors.push(error.message));
   await page.goto(
-    '/m-histogram-webgpu?points=1000000&aggregationBackend=rust-wasm',
+    '/m-histogram?renderer=webgpu&points=1000000&aggregationBackend=rust-wasm',
     { waitUntil: 'domcontentloaded' },
   );
   const host = page.getByTestId('histogram-fast-route-host');
@@ -670,7 +678,7 @@ test('m-histogram WebGPU streaming keeps stable colors and a live zoom preview',
     'Set M_CHARTS_ENABLE_WEBGPU_E2E=1 on a WebGPU-capable machine.',
   );
   await page.goto(
-    '/m-histogram-webgpu?points=10000000&webgpuData=stream-local',
+    '/m-histogram?renderer=webgpu&points=10000000&webgpuData=stream-local',
     { waitUntil: 'domcontentloaded' },
   );
   const host = page.getByTestId('histogram-fast-route-host');
@@ -1867,22 +1875,21 @@ test('WebGL2 rejects oversized point textures before preparing large datasets', 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
   test(`${renderer} keeps zoomed histogram counts distinct`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');
-    const suffix = renderer === 'webgpu' ? '-webgpu' : '';
     await page.setViewportSize({ width: 390, height: 844 });
-    const search = new URLSearchParams({ points: '1000000' });
+    const search = new URLSearchParams({ renderer, points: '1000000' });
     const axes = { signalValue: 1_000, phase: 10_000, accepted: 110_000 };
     for (const [id, min] of Object.entries(axes)) {
       search.set(`histViewport.${id}.yMin`, String(min));
       search.set(`histViewport.${id}.yMax`, String(min + 100));
     }
-    await page.goto(`/m-histogram${suffix}?${search}`);
+    await page.goto(`/m-histogram?${search}`);
     for (const [id, min] of Object.entries(axes)) {
       const labels = page.locator(`[data-plot-id="${id}"].histogram-fast-overlay-plot-frame`)
         .locator('..').locator('.histogram-fast-overlay-y-label');
       await expect(labels).toHaveText([0, 25, 50, 75, 100].map((delta) => (min + delta).toLocaleString('en-US')));
     }
     search.set('histViewport.accepted.yMax', '110010');
-    await page.goto(`/m-histogram${suffix}?${search}`);
+    await page.goto(`/m-histogram?${search}`);
     const labels = page.locator('[data-plot-id="accepted"].histogram-fast-overlay-plot-frame')
       .locator('..').locator('.histogram-fast-overlay-y-label');
     await expect(labels).toHaveText(['110000', '110002.5', '110005', '110007.5', '110010']);
@@ -2790,12 +2797,84 @@ test('m-histogram routes render raw multi table bar mode and package fixture', a
     return (state?.stackSegmentCount ?? 0) > (state?.binCount ?? 0);
   }).toBe(true);
 
-  await page.goto('/m-histogram-fixture?theme=dark&__e2ePreserveDrawingBuffer=1');
+  await page.goto('/m-histogram-fixture?renderer=webgl2&theme=dark&__e2ePreserveDrawingBuffer=1');
   await expect(page.getByTestId('histogram-fast-fixture')).toBeVisible();
   await expect(page.getByTestId('histogram-fast-fixture-host')).toHaveAttribute(
     'data-renderer',
     'webgl2-histogram',
   );
+});
+
+test('m-histogram renderer switch recreates the plot with the same data', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a WebGPU adapter.');
+  await page.goto(createHistogramUrl({ renderer: 'webgpu' }));
+  const host = page.getByTestId('histogram-fast-route-host');
+  const yLabels = page.locator('.histogram-fast-overlay-y-label');
+  await expect(host).toHaveAttribute('data-renderer', 'webgpu-histogram');
+  await expect(host).toHaveAttribute('data-render-state', 'ready');
+  await expect(page.locator('canvas.histogram-fast-webgpu-canvas')).toHaveCount(1);
+  await expect(yLabels.first()).toBeVisible();
+  const readData = async () => {
+    const state = await readHistogramState(page) as {
+      binCount: number;
+      populatedBinCount: number;
+      recordCount: number;
+    } | null;
+    return state && { bins: state.binCount, populated: state.populatedBinCount, records: state.recordCount };
+  };
+  const before = await readData();
+  const labelsBefore = await yLabels.allTextContents();
+  expect(before?.records).toBeGreaterThan(0);
+  await page.evaluate(() => {
+    (globalThis as { __histogramSwitchMarker?: string }).__histogramSwitchMarker = 'kept';
+  });
+
+  const rendererSwitch = page.getByTestId('renderer-switch');
+  await rendererSwitch.getByRole('radio', { name: 'WebGL2' }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('renderer')).toBe('webgl2');
+  await expect(host).toHaveAttribute('data-renderer', 'webgl2-histogram');
+  await expect(host).toHaveAttribute('data-render-state', 'ready');
+  await expect(rendererSwitch).toHaveAttribute('data-resolved-renderer', 'webgl2');
+  await expect(page.locator('canvas.histogram-fast-webgpu-canvas')).toHaveCount(0);
+  await assertCanvasNonBlank(page, 'canvas.histogram-fast-webgl-canvas');
+  // One set of default axes, redrawn for the same bins and counts.
+  await expect(page.getByTestId('histogram-default-axes')).toHaveCount(1);
+  await expect.poll(readData).toEqual(before);
+  await expect(yLabels).toHaveText(labelsBefore);
+  // No full page reload.
+  expect(await page.evaluate(() =>
+    (globalThis as { __histogramSwitchMarker?: string }).__histogramSwitchMarker)).toBe('kept');
+
+  await rendererSwitch.getByRole('radio', { name: /^Auto/u }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.has('renderer')).toBe(false);
+  await expect(host).toHaveAttribute('data-renderer', 'webgpu-histogram');
+  await expect(host).toHaveAttribute('data-render-state', 'ready');
+  await expect.poll(readData).toEqual(before);
+});
+
+test('old m-histogram WebGPU URLs redirect to the shared route', async ({ page }) => {
+  const gpu = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+  await page.goto('/m-histogram-webgpu?theme=dark');
+  await expect.poll(() => {
+    const url = new URL(page.url());
+    return `${url.pathname}?${[...url.searchParams].map(([key, value]) => `${key}=${value}`).sort().join('&')}`;
+  }).toBe('/m-histogram?points=1000000&renderer=webgpu&theme=dark');
+  const host = page.getByTestId('histogram-fast-route-host');
+  await expect(host).toBeVisible();
+  if (gpu) {
+    // The old overview link had no generate=auto; the dataset still loads.
+    await expect(host).toHaveAttribute('data-renderer', 'webgpu-histogram', { timeout: 60_000 });
+    await expect(host).toHaveAttribute('data-render-state', 'ready', { timeout: 60_000 });
+    await expect(page.locator('.histogram-fast-overlay-plot-frame')).not.toHaveCount(0);
+  }
+
+  await page.goto('/m-histogram-webgpu-fixture?theme=dark');
+  await expect(page).toHaveURL(/\/m-histogram-fixture\?/u);
+  expect(new URL(page.url()).searchParams.get('renderer')).toBe('webgpu');
+  if (gpu) {
+    await expect(page.getByTestId('histogram-fast-fixture-host'))
+      .toHaveAttribute('data-renderer', 'webgpu-histogram');
+  }
 });
 
 test('m-histogram reset viewport restores the full range in one action', async ({ page }) => {
@@ -3053,9 +3132,12 @@ function ensureData(fileName: string, args: readonly string[]): void {
 function createHistogramUrl(options: {
   histMode?: 'bar';
   mode?: string;
+  // These checks read the WebGL2 canvas. Auto would pick WebGPU on GPU runs.
+  renderer?: 'auto' | 'webgl2' | 'webgpu';
   tables?: 'multi';
 }): string {
   const params = new URLSearchParams({
+    ...(options.renderer === 'auto' ? {} : { renderer: options.renderer ?? 'webgl2' }),
     __e2ePreserveDrawingBuffer: '1',
     __e2eScatterFastSchemaDataUrl: '/data/scatter-fast-e2e.json',
     __e2eScatterFastSchemaUrl: '/data/scatter-fast-e2e-schema.json',

@@ -2,7 +2,15 @@ export { createHistogramPlot } from './createHistogramPlot.js';
 export { createHistogramEngine } from './createHistogramEngine.js';
 export { createDefaultHistogramBindings } from './defaultHistogramBindings.js';
 export type { DefaultHistogramBindingsOptions } from './defaultHistogramBindings.js';
+export { createDefaultHistogramAxes } from './defaultHistogramAxes.js';
+export type {
+  DefaultHistogramAxes,
+  DefaultHistogramAxesOptions,
+  DefaultHistogramAxisSubplot,
+  DefaultHistogramAxisTickContext,
+} from './defaultHistogramAxes.js';
 export type { HistogramPlotCommands } from './histogramCommands.js';
+export type { HistogramAggregationDiagnostics } from './aggregationProvider.js';
 export type {
   HistogramActivePlotChangeEvent,
   HistogramBrushEvent,
@@ -11,6 +19,7 @@ export type {
   HistogramCursorChangeEvent,
   HistogramEngineEventName,
   HistogramEngineEvents,
+  HistogramLayoutChangeEvent,
   HistogramOverlayChangeEvent,
   HistogramRenderStateEvent,
   HistogramViewportChangeEvent,
