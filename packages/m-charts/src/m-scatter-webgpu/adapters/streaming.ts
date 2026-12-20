@@ -1,5 +1,6 @@
 import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
 import { allocateStyleColumns, decodeStyleWords } from '../core/decodeStyles.js';
+import { encodedScatterRange, observedScatterRange } from '../../m-scatter/core/transforms.js';
 import type { FastScatterPlotInstance } from '../../m-scatter/engine/types.js';
 import {
   bindStreamingViewportInteractions,
@@ -9,6 +10,7 @@ import {
 import {
   calculateFastScatterDomain,
   createDefaultFastScatterViewport,
+  createPaddedFastScatterDomainRange,
   encodeFastScatterSchemaRows,
   type FastScatterDatasetSchema,
   type FastScatterDataDomain,
@@ -336,9 +338,9 @@ export async function mountScatterStream<T extends FastScatterPlotInstance & { r
       const fit = reason === 'fit' || (previousBounds !== undefined && equalScatterBounds(current, previousBounds));
       previousBounds = fit ? bounds : undefined;
       plot.commands.setViewport(fit ? fitted : {
-        x: expandRange(null, current.x),
+        x: expandRange(null, current.x, fitted.x),
         yByPlot: Object.fromEntries(Object.entries(fitted.yByPlot).map(([id, range]) => [
-          id, expandRange(id, current.yByPlot[id] ?? range),
+          id, expandRange(id, current.yByPlot[id] ?? range, range),
         ])),
       }, reason);
     },
@@ -513,7 +515,9 @@ async function* encodeLiveRecordBatches(
       y,
     };
     loadedCount += records.length;
-    yield { columns };
+    // Keep the first batch's datetime origin, but describe this batch's
+    // coordinates after conversion, including a one-value range.
+    yield { columns: finalizeAxes(columns) };
     await yieldToBrowser();
   }
   if (source.count !== undefined && loadedCount !== source.count) {
@@ -857,7 +861,7 @@ function finalizeAxes(columns: MutableColumns): MutableColumns {
       next[key] = axis;
       continue;
     }
-    const domain = finiteDomain(values);
+    const domain = observedScatterRange(values) ?? { min: 0, max: 0 };
     next[key] = axis.kind === 'datetime-ns'
       ? {
           ...axis,
@@ -872,17 +876,6 @@ function finalizeAxes(columns: MutableColumns): MutableColumns {
   }
   columns.axisByColumn = next;
   return columns;
-}
-
-function finiteDomain(values: FastScatterTypedNumericArray): { min: number; max: number } {
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  for (const value of values) {
-    if (!Number.isFinite(value)) continue;
-    min = Math.min(min, value);
-    max = Math.max(max, value);
-  }
-  return { min: Number.isFinite(min) ? min : 0, max: Number.isFinite(max) ? max : 0 };
 }
 
 function createLazyEpochNsValues(
@@ -1356,40 +1349,49 @@ function createReadonlyArrayView<T>(
   }) as unknown as readonly T[];
 }
 
-// Empty axes still need a drawable viewport, but their default 0..1 range
-// is not data. Accumulate only observed ranges, independently for each axis.
+// Merge raw extrema before padding. A single timestamp can have a large
+// temporary display range, which must not become part of the observed data.
 function createStreamDomainTracker(spec: FastScatterPlotSpec) {
   const ranges = new Map<string | null, FastScatterRange>();
-  function extend(id: string | null, next: FastScatterRange, values: FastScatterTypedNumericArray) {
-    const previous = ranges.get(id);
-    if (!values.some(Number.isFinite)) return previous ?? next;
-    const merged = previous ? mergeStreamRange(previous, next) : next;
-    ranges.set(id, merged);
-    return merged;
+  function extend(id: string | null, values: FastScatterTypedNumericArray, axis?: FastScatterEncodedAxis) {
+    const encoded = encodedScatterRange(axis);
+    const next = encoded
+      ? (values.some(Number.isFinite) ? encoded : undefined)
+      : observedScatterRange(values);
+    let extent = ranges.get(id);
+    if (next) {
+      extent = extent ? mergeStreamRange(extent, next) : next;
+      ranges.set(id, extent);
+    }
+    if (extent && extent.min === extent.max) {
+      // A stream may stay at one timestamp. Use a local display range until
+      // the first distinct value arrives, as the schema encoder does.
+      const unit = Math.max(1, Math.abs(extent.min) * Number.EPSILON);
+      return createPaddedFastScatterDomainRange({ min: extent.min - unit, max: extent.max + unit }, axis);
+    }
+    return createPaddedFastScatterDomainRange(extent ?? encoded ?? { min: 0, max: 1 }, axis);
   }
   function extendDomain(columns: FastScatterPointColumns): FastScatterDataDomain {
-    const next = calculateFastScatterDomain(columns, spec);
+    const axes = (columns as Partial<FastScatterEncodedSchemaColumns>).axisByColumn;
     return {
-      x: extend(null, next.x, columns.x),
+      x: extend(null, columns.x, columns.xKey === undefined ? undefined : axes?.[columns.xKey]),
       yByPlot: Object.fromEntries(spec.plots.map(({ id, yKey }) => [
-        id, extend(id, next.yByPlot[id]!, columns.y[yKey]!),
+        id, extend(id, columns.y[yKey]!, axes?.[yKey]),
       ])),
     };
   }
-  function expandRange(id: string | null, current: FastScatterRange): FastScatterRange {
-    const observed = ranges.get(id);
-    return observed ? mergeStreamRange(current, observed) : current;
+  function expandRange(id: string | null, current: FastScatterRange, fitted: FastScatterRange) {
+    const extent = ranges.get(id);
+    if (!extent) return current;
+    // Don't expand a supplied viewport to include provisional singleton padding.
+    return mergeStreamRange(current, extent.min === extent.max ? extent : fitted);
   }
   return { extendDomain, expandRange };
 }
 
-function mergeStreamRange(
-  current: { min: number; max: number },
-  next: { min: number; max: number },
-): { min: number; max: number } {
+function mergeStreamRange(current: FastScatterRange, next: FastScatterRange): FastScatterRange {
   return { min: Math.min(current.min, next.min), max: Math.max(current.max, next.max) };
 }
-
 
 function equalScatterBounds(a: FastScatterViewport, b: FastScatterViewport): boolean {
   return a.x.min === b.x.min && a.x.max === b.x.max &&

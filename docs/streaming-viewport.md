@@ -36,9 +36,11 @@ provided viewport, scatter/histogram default to `expand`; a provided viewport
 defaults to `preserve`. Parallel follows by default unless non-null axis viewport overrides are
 provided. These defaults can be overridden explicitly. Automatic updates expand
 without shrinking an observed range. For scatter, an axis containing only
-missing coordinates has a temporary display range. Its first finite values
-replace that placeholder. With an explicit viewport and `expand`, only axes
-with observed coordinates expand. Later empty batches leave the range unchanged.
+missing coordinates has a temporary display range. A lone value also gets a
+temporary margin. The next distinct value sets the true span. Neither temporary
+range contributes to the accumulated bounds. With a supplied viewport and
+`expand`, only axes with observed coordinates expand. Later empty batches
+leave the range unchanged.
 Explicit fitting or resuming may shrink the viewport.
 An initial viewport with explicit `expand` remains in place until bounds change
 or the application explicitly fits/resumes.
@@ -67,9 +69,12 @@ reason values, and preserves active preview viewports during stream appends.
 ## Bounds by chart
 
 - Scatter: `FastScatterDataDomain` (`x`, `yByPlot`). Without a supplied
-  `dataSource.domain`, batch domains are merged. Encoded axis metadata can
-  provide domains too. Prepared full-stream domains are authoritative and stay
-  stable; the source must cover the stream's values.
+  `dataSource.domain`, the tracker merges raw batch extrema or supplied
+  encoded axis domains, then pads the full range once. For example, timestamps
+  `[T]` followed by `[T + 1, T + 2]` span about 2.2 ms including padding.
+  The record adapter keeps the original datetime origin while updating each
+  batch's extrema. A prepared full-stream domain stays fixed and must cover
+  the stream's values.
 - Histogram: `HistogramViewport` (`subplotById`). Bounds are computed across
   the full resident data at current bin sizes, independently of zoomed bins.
   Explicit parameter domains/category dictionaries remain authoritative; this

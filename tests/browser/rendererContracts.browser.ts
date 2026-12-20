@@ -9,6 +9,7 @@ import {
   createScatterClientDataView,
   createScatterPlot,
   createScatterStreamingPlot,
+  createScatterStreamSourceFromRecordBatches,
   normalizeHistogramBarSeries,
   type AggregationBackend,
   type PlotRenderer,
@@ -152,9 +153,8 @@ export async function filterLargeBin(renderer: ResolvedPlotRenderer, aggregation
     const rect = commands.getPlotRectAtPoint(400, 200)!;
     const x = rect.xCssPx + rect.widthCssPx * 0.75;
     const y = rect.yCssPx + rect.heightCssPx / 2;
-    const pending = commands.selectRectangle({
-      subplotId: 'active', bounds: { minX: x - 10, maxX: x + 10, minY: y - 10, maxY: y + 10 },
-    });
+    const rectangle = { subplotId: 'active', bounds: { minX: x - 10, maxX: x + 10, minY: y - 10, maxY: y + 10 } };
+    const pending = commands.selectRectangle(rectangle);
     const ids = commands.materializeSelectionSourceIndices()!.sourceIndices;
     const kept = [];
     for (const op of ['in', 'notIn'] as const) {
@@ -164,7 +164,13 @@ export async function filterLargeBin(renderer: ResolvedPlotRenderer, aggregation
     }
     const selected = commands.selectBins({ subplotId: 'active', binIndices: [1] });
     const all = commands.selectBins({ kind: 'append', subplotId: 'active', binIndices: [0, 1] });
+    // Append the complementary bin while the original rectangle is still deferred.
+    commands.selectRectangle(rectangle);
+    const appended = commands.selectBins({ kind: 'append', subplotId: 'active', binIndices: [0] })!;
+    const union = commands.materializeSelectionSourceIndices()!.sourceIndices;
     return {
+      appended: [appended.selectedBinCount, appended.selectedSourceCount, appended.sourceIndicesStatus],
+      union: [union.length, union[0], union.at(-1), union.every((id, i) => id === i)],
       status: pending?.sourceIndicesStatus, ids: [ids.length, ids[0], ids.at(-1)], kept,
       selected: selected?.selectedSourceCount, all: all?.selectedSourceCount,
     };
@@ -334,21 +340,46 @@ export async function mountMappedScatter(renderer: ResolvedPlotRenderer, sparse:
   };
 }
 
-export async function inspectReusedColumns(renderer: ResolvedPlotRenderer) {
+export async function mountMaskedScatter(renderer: ResolvedPlotRenderer) {
+  const columns = {
+    x: Float64Array.of(0.2, 0.5, 0.8), y: { y: Float32Array.of(0.5, 0.5, 0.5) },
+    ids: ['one', 'two', 'three'], size: Float32Array.of(16, 16, 16), activeMask: Uint32Array.of(1),
+  };
+  const mount = () => createScatterPlot(host, { ...scatter, columns, renderer });
+  let plot = await mount();
+  return {
+    move() {
+      columns.x[0] = 0.4;
+      plot.update({ columns: { ...columns } });
+    },
+    async remount(showAll: boolean) {
+      plot.dispose();
+      if (showAll) columns.activeMask[0] = 7;
+      plot = await mount();
+    },
+    dispose: () => plot.dispose(),
+  };
+}
+
+export async function inspectReusedColumns(renderer: ResolvedPlotRenderer, mode: 'plain' | 'mask' | 'remount') {
   const columns = {
     x: Float64Array.of(0, 0.5, 1), y: { y: Float32Array.of(0.5, 0.5, 0.5) },
     ids: ['first', 'second', 'last'], sourceIndex: Uint32Array.of(10, 11, 12),
+    activeMask: mode === 'mask' ? Uint32Array.of(7) : undefined,
   };
-  const plot = await createScatterPlot(host, { ...scatter, columns, renderer });
+  const mount = () => createScatterPlot(host, { ...scatter, columns, renderer });
+  let plot = await mount();
   const select = () => plot.commands.selectRectangle({
     plotId: 'y', bounds: { x: { min: 0.99, max: 1 }, y: unit, yKey: 'y' },
   });
   try {
     const initial = select();
     // A caller can reuse backing storage while replacing the columns object.
+    if (mode === 'remount') plot.dispose();
     columns.x.set([1, 0, 0.5]);
     columns.sourceIndex.set([12, 10, 11]);
-    plot.update({ columns: { ...columns } });
+    if (mode === 'remount') plot = await mount();
+    else plot.update({ columns: { ...columns } });
     const updated = select();
     columns.x.set([0.5, 1, 0]);
     plot.update({ columns: { ...columns } });
@@ -401,7 +432,7 @@ export async function expandStaggeredAxes(renderer: ResolvedPlotRenderer) {
   const plot = await createScatterStreamingPlot(host, {
     renderer, mode: scatter.mode, axisMode: scatter.axisMode,
     dataSource: { spec: scatterSpec, batches: batches() },
-    viewport: { x: { min: 95, max: 125 }, yByPlot: { y: { min: -600, max: -400 } } },
+    viewport: { x: { min: 90, max: 125 }, yByPlot: { y: { min: -600, max: -400 } } },
     viewportPolicy: 'expand',
   });
   try {
@@ -410,13 +441,43 @@ export async function expandStaggeredAxes(renderer: ResolvedPlotRenderer) {
   } finally { plot.dispose(); }
 }
 
+export async function streamSingletonRecords(renderer: ResolvedPlotRenderer, explicit: boolean, constant = false) {
+  const start = 1_700_000_000_000;
+  const dataSource = createScatterStreamSourceFromRecordBatches({
+    batches: (async function* () {
+      for (let i = 0; i < 3; i++) {
+        const offset = constant ? 0 : i;
+        yield [{ id: String(i), x: start + offset, y: start - offset }];
+      }
+    })(),
+    schema: {
+      version: 1,
+      columns: [{ key: 'id', role: 'id' }, { key: 'x', role: 'x' }, { key: 'y', role: 'y' }],
+      x: { column: 'x' }, plots: [{ id: 'y', y: { column: 'y' } }],
+    },
+    numericStorage: 'float64',
+  });
+  const range = { min: start - 5, max: start + 5 };
+  const plot = await createScatterStreamingPlot(host, {
+    renderer, mode: scatter.mode, axisMode: scatter.axisMode, dataSource, viewportPolicy: 'expand',
+    viewport: explicit ? { x: range, yByPlot: { y: range } } : undefined,
+  });
+  try {
+    await plot.streaming.done;
+    return { bounds: plot.streaming.getBounds(), viewport: plot.commands.getStateSnapshot().viewport };
+  } finally { plot.dispose(); }
+}
+
 export async function lateCoordinates(
-  renderer: ResolvedPlotRenderer, grow: boolean, start: number, known: boolean,
+  renderer: ResolvedPlotRenderer, grow: boolean, start: number, known: boolean, singleton = false,
 ) {
   const range = { min: start - 0.5, max: start + 10.5 };
   async function* batches() {
     // Missing batches can also arrive after the first finite coordinates.
-    for (const values of [[NaN], [NaN], [0, 3, 5, 7, 10], [NaN]]) {
+    const batches = singleton
+      ? [[0], [3, 5, 7, 10], [NaN, NaN, NaN]]
+      : [[NaN], [NaN], [0, 3, 5, 7, 10], [NaN]];
+    for (const values of batches) {
       const coordinates = Float64Array.from(values, (value) => start + value);
       yield { columns: { ids: values.map(String), x: coordinates, y: { y: coordinates } } };
     }

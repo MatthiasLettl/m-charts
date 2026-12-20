@@ -149,7 +149,9 @@ row occupies a texel in the selection mask. The maximum row count is
   WebGL2 scatter appends new rows into reserved buffers and repopulates
   earlier rows only on growth. Live previews continue during steady input.
   Both renderers wait for finite coordinates before treating a scatter
-  axis as observed. A delayed or stopped stream still displays its last
+  axis as observed. Single-record batches contribute their coordinates
+  without adding their temporary display margins to the accumulated bounds.
+  A delayed or stopped stream still displays its last
   available points. Parallel preserves selection and per-axis zoom
   history across batches.
   [Viewport following](../../docs/streaming-viewport.md) works on both backends.

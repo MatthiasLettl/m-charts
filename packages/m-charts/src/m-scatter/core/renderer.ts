@@ -1,5 +1,6 @@
 import { webglMaskDimensions } from '../../plot-engine/core/webglMask.js';
 import { createSourceSelection, normalizeHoverSourceIndex } from './sourceSelection.js';
+import { boundScatterColumns } from './columnCache.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
@@ -450,8 +451,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
     // A view keeps its source identities. Edits to style or visibility can
     // reuse VAOs and coordinates. Ordinary data replacements still re-upload.
-    const reuseCoordinates = !specChanged && nextColumns.activeMask !== undefined &&
-      previous.activeMask !== undefined && nextColumns.x === previous.x &&
+    const reuseCoordinates = !specChanged && boundScatterColumns.has(nextColumns) &&
+      boundScatterColumns.has(previous) && nextColumns.x === previous.x &&
       nextColumns.xOrder === previous.xOrder && nextColumns.sourceIndex === previous.sourceIndex &&
       this.options.spec.plots.every(({ yKey }) => previous.y[yKey] === nextColumns.y[yKey]);
     if ((columnsChanged || specChanged) && !reuseCoordinates) {

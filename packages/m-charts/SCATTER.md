@@ -120,8 +120,14 @@ Keep records sorted by nondecreasing X where possible. Hover, selection,
 visible summaries, and aggregation reuse a shared index on unordered X.
 For new coordinates or source mappings, pass a new columns object to
 `plot.update({ columns })`. A replacement refreshes the X and source indexes
-even when it reuses typed arrays. Refresh any explicit `xOrder` and
-`hoverIndex` as well. The library leaves your row order intact.
+even when it reuses typed arrays. The same applies after disposing and
+recreating a plot. Refresh any explicit `xOrder` and `hoverIndex` as well.
+The library leaves your row order intact.
+
+For resident columns, `activeMask` is an optional `Uint32Array` with one bit
+per row. A set bit makes that row visible. Pass a new columns object after
+changing a mask or refilling its coordinate arrays. When using a `clientView`,
+keep the source immutable and change visibility through the view instead.
 For sparse external source IDs, event samples and exports use the ID at
 the displayed row when there is no entry at the external index.
 

@@ -1,3 +1,4 @@
+import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import { scatterColumnOrigin, scatterPlotOrigin } from '../../m-scatter/core/transforms.js';
 import {
   createFastScatterBubbleRadiusPx,
@@ -705,11 +706,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points') {
       return false;
     }
-    if (this.clientViewEvaluation !== null) {
-      return ((this.clientViewEvaluation.activeMask[pointIndex >>> 5] ?? 0) &
-        (1 << (pointIndex & 31))) !== 0;
-    }
-    if (!this.sampleReady) return true;
+    if (!clientRowIsActive(this.options.columns.activeMask, pointIndex)) return false;
+    if (this.clientViewEvaluation !== null || !this.sampleReady) return true;
     if (this.lastLodPointCount === 0) return false;
     if (
       isFastScatterWebgpuLodPoint(
@@ -2751,7 +2749,9 @@ async function createGpuResources(
     size: visibleWordCount * Uint32Array.BYTES_PER_ELEMENT,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
   });
-  new Uint32Array(visibleBuffer.getMappedRange()).fill(0xffff_ffff, 0, visibleMaskWords);
+  const visible = new Uint32Array(visibleBuffer.getMappedRange(), 0, visibleMaskWords);
+  if (columns.activeMask) visible.set(columns.activeMask.subarray(0, visibleMaskWords));
+  else visible.fill(0xffff_ffff);
   visibleBuffer.unmap();
   const bindGroupLayout = device.createBindGroupLayout({
     entries: [
@@ -3148,7 +3148,9 @@ async function createEncodedColumn(
   }
   const requestedMin = requestedEncodingRange?.min;
   const requestedMax = requestedEncodingRange?.max;
-  const useRequestedRange = Number.isFinite(requestedMin) && Number.isFinite(requestedMax);
+  // The initial display range of a singleton may span years around an
+  // epoch timestamp. Anchor at the value so later milliseconds stay distinct.
+  const useRequestedRange = max > min && Number.isFinite(requestedMin) && Number.isFinite(requestedMax);
   const offset = compactInteger || directFloat32
     ? 0
     : useRequestedRange

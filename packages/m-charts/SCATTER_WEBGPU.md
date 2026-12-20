@@ -452,6 +452,10 @@ be contiguous global indices. Use `signal`, `plot.streaming.abort()`, or
 viewport, the default `viewportPolicy: 'expand'` follows the growing domain.
 Batches without finite coordinates leave that axis unchanged. The first
 observed values replace the temporary range and establish the GPU encoding.
+A lone timestamp becomes a local origin so nearby values remain distinct
+on append. The stream adds margins after combining batch extrema. For
+absolute millisecond timestamps, use `Float64Array` or `numericStorage: 'float64'`
+on the record adapter.
 If you provide a viewport with `expand`, a batch that extends X leaves any
 still-empty Y axes at their supplied bounds, and vice versa.
 Tracking stops as soon as the user changes the viewport, so an in-progress

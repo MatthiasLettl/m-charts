@@ -307,21 +307,22 @@ function createPaddedRangeForColumn(
   axis: FastScatterEncodedAxis | undefined,
   activeMask?: Uint32Array,
 ): FastScatterRange {
-  const encodedDomain = axis?.domain;
-  const range =
-    encodedDomain !== undefined &&
-    Number.isFinite(encodedDomain.min) &&
-    Number.isFinite(encodedDomain.max) &&
-    encodedDomain.max >= encodedDomain.min
-      ? encodedDomain
-      : rangeForColumn(column, activeMask);
+  const range = encodedScatterRange(axis) ?? observedScatterRange(column, activeMask) ?? { min: 0, max: 1 };
   return createPaddedFastScatterDomainRange(range, axis);
 }
 
-function rangeForColumn(column: ArrayLike<number> | undefined, activeMask?: Uint32Array): FastScatterRange {
-  if (column === undefined || column.length === 0) {
-    return { min: 0, max: 1 };
-  }
+export function encodedScatterRange(axis: FastScatterEncodedAxis | undefined): FastScatterRange | undefined {
+  const range = axis?.domain;
+  return range && Number.isFinite(range.min) && Number.isFinite(range.max) && range.max >= range.min
+    ? range : undefined;
+}
+
+/** Raw extrema, without a display range for an empty or constant column. */
+export function observedScatterRange(
+  column: ArrayLike<number> | undefined,
+  activeMask?: Uint32Array,
+): FastScatterRange | undefined {
+  if (column === undefined || column.length === 0) return undefined;
 
   let min = Number.POSITIVE_INFINITY;
   let max = Number.NEGATIVE_INFINITY;
@@ -335,11 +336,7 @@ function rangeForColumn(column: ArrayLike<number> | undefined, activeMask?: Uint
     max = Math.max(max, value);
   }
 
-  if (!Number.isFinite(min) || !Number.isFinite(max)) {
-    return { min: 0, max: 1 };
-  }
-
-  return normalizeRange({ min, max }, { min: 0, max: 1 });
+  return Number.isFinite(min) ? { min, max } : undefined;
 }
 
 function rangeForEncodedCategories(axis: FastScatterEncodedAxis): FastScatterRange {

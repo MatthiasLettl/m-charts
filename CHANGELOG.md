@@ -22,12 +22,17 @@ should remain unchanged.
   and scatter picking on unordered coordinates. Preserve spacing at large
   time coordinates when uploading scatter points, bubbles and heat maps.
   Keep sparse IDs consistent across hover modes and refresh indexes when
-  replacing columns. Resolve large histogram selections and numeric row
-  filters without running into JavaScript argument or Set size limits.
+  replacing columns or remounting with reused arrays. Respect explicit
+  scatter visibility masks on both renderers. Resolve large histogram
+  selections and numeric row filters without running into JavaScript
+  argument or Set size limits. Retain pending histogram selections when
+  appending bins or explicit source indices.
 - Append streamed WebGL2 scatter rows into reusable buffers and refresh
   previews during steady input, even when initial coordinates are missing.
+  Derive stream bounds from unpadded extrema, including single timestamps.
   Expand supplied viewports only on axes with observed coordinates.
-  Cancel stale parallel inspection work and keep histogram axes aligned on resize.
+  Cancel stale parallel inspection work. Keep histogram axes aligned on
+  resize and count labels distinct at high zoom.
   Restore the latest parallel data and zoom after a WebGL2 context loss.
   Release pending WebGL2 timing queries when a plot is disposed.
 - Expose the same pipeline, stream and scatter reference-line controls on

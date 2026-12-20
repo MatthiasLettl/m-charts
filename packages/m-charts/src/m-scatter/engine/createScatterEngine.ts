@@ -1,5 +1,5 @@
-import { invalidateScatterXOrder } from '../core/xOrder.js';
-import { findScatterRow, invalidateScatterRows, normalizeHoverSourceIndex } from '../core/sourceSelection.js';
+import { boundScatterColumns, resetScatterIndexes } from '../core/columnCache.js';
+import { findScatterRow, normalizeHoverSourceIndex } from '../core/sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import {
   DisposableStack,
@@ -1670,13 +1670,9 @@ export function createFastScatterEngine(
       if (disposed) {
         return;
       }
-      // A new columns object signals a replacement even if the application
-      // has refilled the previous typed arrays. View projections keep their
-      // immutable source and update visibility through a separate mask.
       const next = partialOptions.columns;
-      if (next && next !== optionsState.columns && !next.activeMask) {
-        invalidateScatterXOrder(next.x);
-        if (next.sourceIndex) invalidateScatterRows(next.sourceIndex);
+      if (next && next !== optionsState.columns && !boundScatterColumns.has(next)) {
+        resetScatterIndexes(next);
       }
       const previousSelectedSourceIndices = optionsState.selectedSourceIndices;
       const nextReferenceLines = partialOptions.referenceLines === undefined

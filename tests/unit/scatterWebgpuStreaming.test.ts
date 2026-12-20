@@ -6,6 +6,7 @@ import {
   loadFastScatterRecordBatchSource,
   streamFastScatterJsonRecordBatches,
   type FastScatterDatasetSchema,
+  type FastScatterEncodedSchemaColumns,
   type FastScatterWebgpuStreamSource,
 } from '../../packages/m-charts/src/m-scatter-webgpu/index.ts';
 
@@ -114,6 +115,11 @@ assert.deepEqual(liveBatches.flatMap((columns) => [...columns.ids]), [
 ]);
 assert.deepEqual(Array.from(liveBatches[1]!.sourceIndex ?? []), [1, 2]);
 assert.equal(liveBatches[0]!.y.value instanceof Float32Array, true);
+// A live record batch shares the encoding, but its bounds must describe its
+// own data. A singleton's display padding is not an observed range.
+const liveAxes = liveBatches.map((batch) => (batch as FastScatterEncodedSchemaColumns).axisByColumn);
+assert.deepEqual(liveAxes.map((axes) => axes.x!.domain), [{ min: 1, max: 1 }, { min: 2, max: 3 }]);
+assert.deepEqual(liveAxes.map((axes) => axes.value!.domain), [{ min: 4, max: 4 }, { min: 5, max: 6 }]);
 
 const unknownCountSource: FastScatterWebgpuStreamSource = {
   batches: (async function* () {
@@ -181,6 +187,10 @@ for await (const batch of liveDatetimeSource.batches) {
 }
 assert.deepEqual(Array.from(liveDatetimeBatches[0]!.x), [0, 1000]);
 assert.deepEqual(Array.from(liveDatetimeBatches[1]!.x), [2000]);
+const lastAxis = (liveDatetimeBatches[1] as FastScatterEncodedSchemaColumns).axisByColumn.timestampNs!;
+assert.deepEqual(lastAxis.domain, { min: 2000, max: 2000 });
+assert.ok(lastAxis.kind === 'datetime-ns');
+assert.equal(lastAxis.epochNsValues[0], datetimeRecords[2]!.timestampNs);
 
 await assert.rejects(
   loadFastScatterRecordBatchSource(

@@ -82,6 +82,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(result).toEqual({
         status: 'pending', ids: [200_000, 1, 249_999], kept: [[0, 200_000], [50_000, 0]],
         selected: 200_000, all: 250_000,
+        appended: [2, 250_000, 'available'], union: [250_000, 0, 249_999, true],
       });
     });
 
@@ -104,17 +105,63 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       await import(fixture)
     ).expandStaggeredAxes(renderer), { fixture, renderer });
     expect(result).toEqual({
-      bounds: { x: { min: 99, max: 221 }, yByPlot: { y: { min: -501, max: -479 } } },
-      viewport: { x: { min: 95, max: 221 }, yByPlot: { y: { min: -600, max: -400 } } },
+      bounds: { x: { min: 94, max: 226 }, yByPlot: { y: { min: -501, max: -479 } } },
+      viewport: { x: { min: 90, max: 226 }, yByPlot: { y: { min: -600, max: -400 } } },
     });
+  });
+
+  test(`${renderer} fits single-record batches independently of timestamp magnitude`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const start = 1_700_000_000_000;
+    const bounds = {
+      x: { min: start - 0.1, max: start + 2.1 },
+      yByPlot: { y: { min: start - 2.1, max: start + 0.1 } },
+    };
+    const range = { min: start - 5, max: start + 5 };
+    for (const explicit of [false, true]) {
+      const result = await page.evaluate(async ({ fixture, renderer, explicit }) => (
+        await import(fixture)
+      ).streamSingletonRecords(renderer, explicit), { fixture, renderer, explicit });
+      expect(result).toEqual({ bounds, viewport: explicit ? { x: range, yByPlot: { y: range } } : bounds });
+    }
+    const constant = await page.evaluate(async ({ fixture, renderer }) => (
+      await import(fixture)
+    ).streamSingletonRecords(renderer, false, true), { fixture, renderer });
+    const single = { min: start - 1.1, max: start + 1.1 };
+    const temporary = { x: single, yByPlot: { y: single } };
+    expect(constant).toEqual({ bounds: temporary, viewport: temporary });
   });
 
   test(`${renderer} recalculates X order when new columns reuse the same arrays`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
-    const result = await page.evaluate(async ({ fixture, renderer }) => (
+    for (const mode of ['plain', 'mask', 'remount'] as const) {
+      const result = await page.evaluate(async ({ fixture, renderer, mode }) => (
+        await import(fixture)
+      ).inspectReusedColumns(renderer, mode), { fixture, renderer, mode });
+      expect.soft(result, mode).toEqual([[12, 'last'], [12, 'first'], [10, 'second']]);
+    }
+  });
+
+  test(`${renderer} renders visibility masks and uploads refilled scatter coordinates`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const plot = await page.evaluateHandle(async ({ fixture, renderer }) => (
       await import(fixture)
-    ).inspectReusedColumns(renderer), { fixture, renderer });
-    expect(result).toEqual([[12, 'last'], [12, 'first'], [10, 'second']]);
+    ).mountMaskedScatter(renderer), { fixture, renderer });
+    const capture = () => page.locator('#host canvas').screenshot();
+    try {
+      const initial = await capture();
+      await plot.evaluate((p) => p.move());
+      // An update may rebuild the GPU buffers asynchronously.
+      await expect.poll(async () => (await capture()).equals(initial)).toBe(false);
+      const updated = await capture();
+      await plot.evaluate((p) => p.remount(false));
+      expect((await capture()).equals(updated)).toBe(true);
+      await plot.evaluate((p) => p.remount(true));
+      expect((await capture()).equals(updated)).toBe(false);
+    } finally {
+      await plot.evaluate((p) => p.dispose());
+      await plot.dispose();
+    }
   });
 
   test(`${renderer} distinguishes external histogram bars from computed bins`, async ({ page }) => {
@@ -213,10 +260,10 @@ for (const grow of [false, true]) {
   for (const renderer of ['webgl2', 'webgpu'] as const) {
     test(`${renderer} sets coordinate origins on first finite batch (grow=${grow})`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);
-      const capture = async (start: number, known: boolean) => {
-        const plot = await page.evaluateHandle(async ({ fixture, renderer, grow, start, known }) => (
+      const capture = async (start: number, known: boolean, singleton = false) => {
+        const plot = await page.evaluateHandle(async ({ fixture, renderer, grow, start, known, singleton }) => (
           await import(fixture)
-        ).lateCoordinates(renderer, grow, start, known), { fixture, renderer, grow, start, known });
+        ).lateCoordinates(renderer, grow, start, known, singleton), { fixture, renderer, grow, start, known, singleton });
         try {
           const range = { min: start - 0.5, max: start + 10.5 };
           const expected = { x: range, yByPlot: { y: range } };
@@ -231,6 +278,7 @@ for (const grow of [false, true]) {
       const reference = await capture(0, true);
       expect((await capture(1_700_000_000_000, true)).equals(reference)).toBe(true);
       expect((await capture(1_700_000_000_000, false)).equals(reference)).toBe(true);
+      expect((await capture(1_700_000_000_000, false, true)).equals(reference)).toBe(true);
     });
   }
 

@@ -58,8 +58,11 @@ but cannot recover precision already lost in a `Float32Array`. See the
 [standalone examples](PLOTS.md#mount-a-plot) for all three plot types.
 For ordinary resident scatter plots, pass a new columns object and refresh
 any caller-provided indexes when replacing data. The plot rebuilds its
-derived indexes even if the new object reuses the typed arrays. Keep source
-data immutable while a client view is attached. Parallel inspection accepts an optional
+derived indexes even if the new object reuses the typed arrays or includes
+an `activeMask` bitset. Keep source data immutable while a client view is
+attached. Unknown-domain streams merge actual batch extrema before padding
+and retain millisecond spacing after a single initial timestamp.
+Parallel inspection accepts an optional
 `query.isCurrent()` predicate to discard cancelled lookups.
 
 ## Client Data View Integration Checklist
@@ -2363,8 +2366,9 @@ Histogram `selectionchange` emits selected bin descriptors, `sourceIndices`,
 `sourceIndicesAvailable`, `sourceIndicesStatus`, `selectedBinCount`,
 `selectedSourceCount`, and query-ready `filters`. Source indices may be
 `pending` after large rectangle/lasso selection; call
-`plot.commands.materializeSelectionSourceIndices()` only for export or panel
-materialization.
+`plot.commands.materializeSelectionSourceIndices()` for export or panel
+materialization. A `selectBins` append resolves pending bins and preserves
+explicit row indices. Check `sourceIndicesAvailable` for pre-aggregated bars.
 
 Histogram default binding option shape:
 
