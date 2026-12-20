@@ -50,6 +50,7 @@ import {
   type HistogramRendererOptions,
 } from '../core/index.js';
 import { createBinSizeLookup, getRequestedBinSize } from '../core/aggregation.js';
+import { histogramIndexKey } from '../core/aggregationPlanner.js';
 import { collectSourceIndices, sortUniqueSourceIndices } from '../core/sourceIndices.js';
 import type { HistogramPlotCommands } from './histogramCommands.js';
 import type {
@@ -902,17 +903,14 @@ export function createHistogramEngine(
       const next = reconcileState(preview ? { ...state, viewport: committed } : state, partialOptions, {
         dataChanged, selectedSourceIndices, selectionChanged,
       });
-      const binsReplaced = activeHover !== null && next.aggregation !== state.aggregation &&
-        (next.aggregation === partialOptions.aggregation || binSizesChanged(state.binSizes, next.binSizes));
-      state = preview ? { ...next, viewport: normalizeHistogramViewport(state.viewport, next.viewport) } : next;
-      if (dataChanged || binsReplaced || partialOptions.hoverSourceIndex !== undefined) {
-        // A controlled update is silent. The next pointer miss or clear must
-        // still dismiss a tooltip opened before the data changed.
-        hoverClearPending = partialOptions.hoverSourceIndex === undefined &&
-          (hoverClearPending || activeHover !== null);
+      if (partialOptions.hoverSourceIndex !== undefined) {
+        hoverClearPending = false;
         activeHover = null;
         activeHoverBin = null;
+      } else if (dataChanged || next.aggregation !== state.aggregation) {
+        reconcileHover(next, partialOptions);
       }
+      state = preview ? { ...next, viewport: normalizeHistogramViewport(state.viewport, next.viewport) } : next;
       renderer?.update({
         aggregation: state.aggregation,
         devicePixelRatio: globalThis.devicePixelRatio || 1,
@@ -942,6 +940,31 @@ export function createHistogramEngine(
   }
 
   return instance;
+
+  function reconcileHover(next: HistogramEngineState, update: Partial<HistogramPlotOptions>): void {
+    if (!activeHover || !activeHoverBin) return;
+    const before = state.options.columns;
+    const after = next.options.columns;
+    const sameBins = state.options.spec === next.options.spec &&
+      next.aggregation !== update.aggregation && !binSizesChanged(state.binSizes, next.binSizes);
+    if (sameBins && before === after) return;
+    // A style-only projection retains row membership, but has a new color stack.
+    if (sameBins && before && after && before.activeMask === after.activeMask &&
+      histogramIndexKey(before) === histogramIndexKey(after)) {
+      const { subplotId, binIndex } = activeHoverBin;
+      const bin = next.aggregation.subplots.find((s) => s.subplotId === subplotId)?.bins[binIndex];
+      if (bin && bin.totalCount === activeHover.candidateCount &&
+        createBinDescriptorKey(bin.descriptor) === createBinDescriptorKey(activeHover.bin.bin)) {
+        activeHover = { ...activeHover, bin: { ...activeHover.bin, stack: bin.stack } };
+        return;
+      }
+    }
+    // A controlled update is silent. The next miss or clear must still
+    // dismiss a tooltip opened before the data changed.
+    hoverClearPending = true;
+    activeHover = null;
+    activeHoverBin = null;
+  }
 
   function commitHover(
     hover: HistogramHoverEvent | null,

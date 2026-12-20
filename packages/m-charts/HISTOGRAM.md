@@ -165,7 +165,8 @@ Replacing columns, supplying new bars or changing bin sizes through
 append also clears it when the new rows are displayed. These updates are
 silent. The next `hoverAtPoint` reports current counts and available
 samples even in the same bin. A miss or `clearHover()` dismisses the
-previous tooltip once.
+previous tooltip once. Style-only client view edits keep the hovered
+bin and refresh its color stack.
 
 Set `subplotId: ''` in a continuous bin-size entry to share a width across
 subplots of that parameter. A named setting overrides the default.

@@ -311,7 +311,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
         if (chart === 'scatter') expect(result).toEqual({
           backend, changes: [0.75], value: 0.75, changed: true, selection: [1, 2], total: 2,
         });
-        if (chart === 'histogram') expect(result).toEqual({ backend, initial: 4, filtered: 2, color: 0xff0000ff, restored: 4 });
+        if (chart === 'histogram') expect(result).toEqual({
+          backend, initial: 4, filtered: 2, color: 0xff0000ff, hoverColor: 0xff0000ff, restored: 4, hover: null,
+        });
         if (chart === 'parallel') expect(result).toEqual({
           backend, initial: [1, 2], moved: true, stale: null, overlap: [1, 2], selection: [1, 2],
           remaining: [], empty: null, cleared: true, restored: true, dimmedWithoutRedraw: true,

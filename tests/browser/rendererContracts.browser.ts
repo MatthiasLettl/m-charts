@@ -446,14 +446,24 @@ export async function exerciseHistogram(renderer: ResolvedPlotRenderer, aggregat
     const totals = () => plot.commands.getStateSnapshot().aggregation.subplots[0]!.bins.reduce((n, bin) => n + bin.totalCount, 0);
     const initial = totals();
     view.addFilter({ id: 'middle', predicate: { field: 'x', op: 'eq', value: 0.25 } });
+    const rect = plot.commands.getPlotRectAtPoint(400, 200)!;
+    const center = plot.commands.getStateSnapshot().aggregation.subplots[0]!.bins.find((bin) => bin.totalCount > 0)!.descriptor.center;
+    plot.commands.hoverAtPoint({
+      source: 'shift-hover', pointerCssX: rect.xCssPx + rect.widthCssPx * center,
+      pointerCssY: rect.yCssPx + rect.heightCssPx * 0.9,
+    });
     view.addStyle({ id: 'red', channels: { color: { op: 'constant', value: '#ff0000' } } });
     plot.commands.render();
     const filtered = totals();
     const color = plot.commands.getStateSnapshot().aggregation.subplots[0]!.bins.flatMap((bin) => bin.stack)[0]?.color;
+    const hoverColor = plot.commands.getStateSnapshot().hover?.bin.stack[0]?.color;
     view.replaceState({ ...view.exportState(), filters: [], styles: [] });
     plot.commands.render();
     checkGL(renderer);
-    return { initial, filtered, color, restored: totals(), backend: plot.getDiagnostics().aggregationBackend };
+    return {
+      initial, filtered, color, hoverColor, restored: totals(), hover: plot.commands.getStateSnapshot().hover,
+      backend: plot.getDiagnostics().aggregationBackend,
+    };
   } finally { plot.dispose(); }
 }
 
