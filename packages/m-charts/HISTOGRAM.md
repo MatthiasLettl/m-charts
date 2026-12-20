@@ -290,8 +290,10 @@ that returns a histogram instance:
 import { createDefaultHistogramAxes, createHistogramPlot } from '@matthiaslettl/m-charts';
 
 const plot = await createHistogramPlot(host, { columns, spec, binSizes });
-const axes = plot.use(createDefaultHistogramAxes({ title: false }));
-// Later: axes.dispose() removes the SVG. plot.dispose() also removes it.
+const axes = createDefaultHistogramAxes({ title: false });
+const attached = plot.use(axes);
+axes.update({ yTickCount: 3 }); // merges options and redraws every attached plot
+// Later: attached.dispose() removes the SVG. plot.dispose() also removes it.
 ```
 
 Use either these axes or your own axis UI, not both. The axes redraw on
@@ -308,12 +310,18 @@ Options, all optional:
 | `title` | `# <label> (<unit>)` | A string for every subplot, `false` to hide, or a function of the subplot. |
 | `className` | none | Extra class on the root `<svg>`. |
 
-The binding returns a `DefaultHistogramAxes` object (`plot.use()` types it as
-`Disposable`) with `element`, `redraw()`, `update(options)` and `dispose()`.
+`createDefaultHistogramAxes()` returns a `DefaultHistogramAxes` binding with
+`attach(plot)`, `update(options)` and `redraw()`. One binding can serve several
+plots: `update()` merges the options and redraws each attached plot, and
+`redraw()` forces a redraw, such as after a host CSS change. `plot.use(axes)`
+returns the Disposable for that plot.
 
 The SVG is appended to `plot.overlayElement` with `pointer-events: none`.
-Elements carry presentation attributes in `currentColor`, so they render without
-CSS. CSS rules on these classes override them:
+Elements carry presentation attributes based on `currentColor`, so they render
+without CSS. Frames and grid lines use a translucent
+`color-mix(in srgb, currentColor N%, transparent)` stroke rather than
+`stroke-opacity`, so a CSS `stroke` replaces the default alpha instead of
+multiplying with it. CSS rules on these classes override them:
 
 | Class | Element |
 | --- | --- |
