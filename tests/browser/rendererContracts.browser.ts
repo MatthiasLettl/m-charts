@@ -1462,7 +1462,7 @@ export async function mountDensityParallel(
   const getExtension = WebGL2RenderingContext.prototype.getExtension;
   if (options.withoutFloatBlend) {
     WebGL2RenderingContext.prototype.getExtension = function (this: WebGL2RenderingContext, name: string) {
-      return name === 'EXT_float_blend' ? null : getExtension.call(this, name);
+      return name === 'EXT_float_blend' ? null : Reflect.apply(getExtension, this, [name]);
     } as typeof getExtension;
   }
   let plot: DensityParallelPlot;

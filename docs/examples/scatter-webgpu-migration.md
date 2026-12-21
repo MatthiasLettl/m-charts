@@ -18,8 +18,7 @@ startup fallback, see [automatic renderer selection](../source-copy-integration.
 
 Copy `m-scatter-webgpu/adapters` for unknown- or known-count live typed batches,
 streamed JSON record encoding, or the legacy preloading adapter. Add
-`@webgpu/types` to the host TypeScript configuration when its DOM declarations
-do not include WebGPU.
+`@webgpu/types` to the host TypeScript configuration before TypeScript 7.1.
 
 For a WebGPU-only switch, keep scatter data/core imports and change the factory
 import:

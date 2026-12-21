@@ -171,8 +171,8 @@ create the original WebGL2 scatter in the same host. Products that require
 WebGPU can instead surface the rejection as an initialization error. Fallback is
 host policy; the library does not silently change renderers.
 
-Add `@webgpu/types` to TypeScript builds whose DOM declarations do not yet
-include WebGPU globals. This affects type checking only and does not enable
+When you copy the source, add `@webgpu/types` before TypeScript 7.1; the npm
+package loads the declarations it needs by itself. This affects type checking only and does not enable
 WebGPU at runtime.
 
 `aggregationBackend` is a creation option on both fixed factories.

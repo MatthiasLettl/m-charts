@@ -19,8 +19,8 @@ Enabling the pipeline remains optional; see the
 startup fallback, see [automatic renderer selection](../source-copy-integration.md#automatic-renderer-selection).
 
 The shared `plot-engine` copy includes the embedded aggregation WASM
-binary. Add `@webgpu/types` to the host TypeScript configuration when its DOM
-declarations do not include WebGPU.
+binary. Add `@webgpu/types` to the host TypeScript configuration before
+TypeScript 7.1.
 
 For a WebGPU-only switch, keep histogram data/core imports and change the
 factory import:

@@ -16,7 +16,7 @@ const name: string = manifest.name;
 const skipped = new Set(['./package.json', './webgpu-types', './client-data-view/worker']);
 const entries = Object.keys(manifest.exports).filter((key) => !skipped.has(key));
 // TypeScript 6 and later declare WebGPU in lib.dom; 5 needs @webgpu/types.
-const compilers = { '5': '', '6': 'typescript@6', '7': 'typescript@7' };
+const compilers = { '5': 'typescript@5', '6': '', '7': 'typescript@7' };
 const specifier = (key: string) => name + key.slice(1);
 
 // gzip budgets in KiB for the documented root imports, with about 5% headroom.
