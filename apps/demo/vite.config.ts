@@ -4,11 +4,12 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 
 import { createWebgpuServerStreamResponse } from '../../api/webgpu-stream.ts';
+import { createStaticPages } from './staticPages.ts';
 import { WEBGPU_SERVER_STREAM_ENDPOINT } from './src/data/webgpuServerStreamProtocol.ts';
 
 export default defineConfig({
   build: { copyPublicDir: process.env.VITE_BROWSER_FIXTURES !== '1' },
-  plugins: [react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin()],
+  plugins: [react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin(), staticPagesPlugin()],
   resolve: {
     alias: {
       '@matthiaslettl/m-charts/plots': new URL('../../packages/m-charts/src/plots/index.ts', import.meta.url).pathname,
@@ -28,6 +29,23 @@ export default defineConfig({
     },
   },
 });
+
+function staticPagesPlugin(): Plugin {
+  return {
+    name: 'm-charts-static-pages',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_options, bundle) {
+      const index = bundle['index.html'];
+      if (index?.type !== 'asset') throw new Error('The build has no index.html.');
+      const { 'index.html': indexHtml, ...files } = createStaticPages(String(index.source));
+      index.source = indexHtml!;
+      for (const [fileName, source] of Object.entries(files)) {
+        this.emitFile({ fileName, source, type: 'asset' });
+      }
+    },
+  };
+}
 
 function webgpuServerStreamDevelopmentPlugin(): Plugin {
   return {

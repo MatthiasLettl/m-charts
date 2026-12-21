@@ -11,6 +11,12 @@
   "installCommand": "pnpm install --frozen-lockfile",
   "outputDirectory": "apps/demo/dist",
   "rewrites": [
-    { "source": "/(.*)", "destination": "/index.html" }
+    { "source": "/m-scatter-webgpu", "destination": "/m-scatter/index.html" },
+    { "source": "/m-scatter-webgpu-streaming", "destination": "/m-scatter/index.html" },
+    { "source": "/m-histogram-webgpu", "destination": "/m-histogram/index.html" },
+    { "source": "/m-parallel-webgpu", "destination": "/m-parallel/index.html" },
+    { "source": "/m-scatter-webgpu-fixture", "destination": "/m-scatter-fixture/index.html" },
+    { "source": "/m-histogram-webgpu-fixture", "destination": "/m-histogram-fixture/index.html" },
+    { "source": "/m-parallel-webgpu-fixture", "destination": "/m-parallel-fixture/index.html" }
   ]
 }

@@ -681,6 +681,10 @@ large built-in samples on first use and caches them in IndexedDB when available.
 The first open takes extra CPU time and the cache uses browser storage. Clearing
 site data removes the samples. Small schema, histogram, secondary-table and
 HTTP streaming files ship with the demo. Custom dataset URLs still use HTTP.
+The build also writes one HTML file per page with its title, description and
+canonical link from `apps/demo/src/pageMeta.ts`, plus `sitemap.xml`,
+`robots.txt` and `404.html`. A new demo route needs an entry there, and unknown
+URLs return status 404.
 
 The demo routes are:
 

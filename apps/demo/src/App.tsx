@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
+import { NOT_FOUND_TITLE, PAGES, SITE_URL } from './pageMeta.ts';
+import { NotFoundPage } from './routes/NotFoundPage.tsx';
 import { OverviewPage } from './routes/OverviewPage.tsx';
 import { MParallelPlotRoute } from './routes/MParallelPlotRoute.tsx';
 import { MParallelPackageFixture } from './routes/MParallelPackageFixture.tsx';
@@ -22,26 +24,16 @@ function ScrollToTopOnPageChange() {
   return null;
 }
 
-const SITE_URL = 'https://m-charts.matthiaslettl.com';
-const SITE_TITLE = 'm-charts — WebGL2 & WebGPU charts';
-const PAGE_TITLES: Readonly<Record<string, string>> = {
-  '/m-histogram': 'Histogram',
-  '/m-histogram-fixture': 'Histogram fixture',
-  '/m-parallel': 'Parallel coordinates',
-  '/m-parallel-fixture': 'Parallel coordinates fixture',
-  '/m-scatter': 'Scatter plot',
-  '/m-scatter-fixture': 'Scatter plot fixture',
-};
-
 // Names each chart page in the tab and history and points the canonical link
-// at the page without its query. Link previews use the static tags in index.html.
+// at the page without its query. The build writes the same tags into each page's
+// HTML (staticPages.ts); this keeps them right during client-side navigation.
 function DocumentMeta() {
   const { pathname } = useLocation();
   useEffect(() => {
     // Routes match case-insensitively and with a trailing slash.
-    const path = pathname.toLowerCase().replace(/\/+$/u, '');
-    const page = PAGE_TITLES[path];
-    document.title = page === undefined ? SITE_TITLE : `${page} — m-charts`;
+    const path = pathname.toLowerCase().replace(/\/+$/u, '') || '/';
+    const page = PAGES[path];
+    document.title = page?.title ?? NOT_FOUND_TITLE;
     document.querySelector('link[rel="canonical"]')
       ?.setAttribute('href', `${SITE_URL}${page === undefined ? '/' : path}`);
   }, [pathname]);
@@ -102,6 +94,7 @@ export default function App() {
         <Route path="/m-scatter-webgpu-fixture" element={<LegacyRendererRedirect to="/m-scatter-fixture" />} />
         <Route path="/m-parallel-webgpu-fixture" element={<LegacyRendererRedirect to="/m-parallel-fixture" />} />
         <Route path="/m-histogram-webgpu-fixture" element={<LegacyRendererRedirect to="/m-histogram-fixture" />} />
+        <Route path="*" element={<NotFoundPage />} />
       </Routes>
     </>
   );
