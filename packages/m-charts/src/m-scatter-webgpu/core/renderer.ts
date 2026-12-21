@@ -54,6 +54,7 @@ import {
   encodeFastScatterWebgpuValue,
   packFastScatterWebgpuStyle,
 } from './packing.js';
+import { FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE } from './decodeStyles.js';
 import {
   FAST_SCATTER_WEBGPU_SIZE_FROM_CODE,
   FastScatterWebgpuSizeTable,
@@ -4303,6 +4304,13 @@ function createRotationLookupBuffer(device: GPUDevice): GPUBuffer {
     values[index * 2] = Math.cos(angle);
     values[index * 2 + 1] = Math.sin(angle);
   }
+  // The shader reads 6-bit code c at floor(c * 1023 / 63). Without this entry
+  // unrotated glyphs lean by 2.9 degrees, which shows at larger point sizes.
+  const upright = Math.floor(
+    (FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE * (ROTATION_LUT_SIZE - 1)) / 63,
+  );
+  values[upright * 2] = 1;
+  values[upright * 2 + 1] = 0;
   const buffer = device.createBuffer({
     label: 'm-scatter-webgpu/rotation-lut',
     size: values.byteLength,

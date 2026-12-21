@@ -21,7 +21,8 @@ should remain unchanged.
   `getDensityDiagnostics()`, which also names why density fell back to direct
   drawing, for example without float-blend support.
 - WebGPU scatter draws size columns and 8/12-byte packed styles at their exact
-  size, as WebGL2 does, instead of capping points at 8 px.
+  size, as WebGL2 does, instead of capping points at 8 px. Unrotated glyphs
+  stand exactly upright; the 6-bit rotation tilted them by 2.9 degrees.
 
 ## 0.1.2
 

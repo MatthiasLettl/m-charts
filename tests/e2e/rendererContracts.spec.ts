@@ -654,7 +654,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       (window as unknown as { triangle: typeof mounted }).triangle = mounted;
       return { center: mounted.center };
     }, { fixture, renderer });
-    const shot = await page.screenshot({ clip: { x: center.x - 30, y: center.y - 30, width: 60, height: 60 } });
+    const shot = await page.screenshot({ clip: { x: center.x - 45, y: center.y - 45, width: 90, height: 90 } });
     const halves = await page.evaluate(async ({ fixture, png }) => {
       (window as unknown as { triangle: { dispose(): void } }).triangle.dispose();
       return (await import(fixture)).countRedHalves(png);
@@ -662,6 +662,8 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     // An up-pointing triangle has its tip on top and its wide base below.
     expect(halves.top + halves.bottom).toBeGreaterThan(20);
     expect(halves.bottom).toBeGreaterThan(halves.top * 1.5);
+    // An unrotated glyph stands upright: its base is level.
+    expect(halves.tilt).toBeLessThanOrEqual(1);
   });
 
   for (const deviceScaleFactor of [1, 2]) {

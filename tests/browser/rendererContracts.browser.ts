@@ -1341,16 +1341,19 @@ export async function countRedHalves(pngBase64: string) {
   const { data, width, height } = context.getImageData(0, 0, bitmap.width, bitmap.height);
   let top = 0;
   let bottom = 0;
+  const lowest = new Int32Array(width).fill(-1);
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const offset = (y * width + x) * 4;
       if (data[offset]! > 160 && data[offset + 1]! < 110 && data[offset + 2]! < 110) {
+        lowest[x] = y;
         if (y < height / 2) top++;
         else bottom++;
       }
     }
   }
-  return { top, bottom };
+  // Height difference of the bottom edge 30 px left and right of the center.
+  return { top, bottom, tilt: Math.abs(lowest[width / 2 - 30]! - lowest[width / 2 + 30]!) };
 }
 
 /** Mounts a histogram without a color column and never calls `render()`. */
