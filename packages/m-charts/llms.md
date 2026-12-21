@@ -235,8 +235,8 @@ For the supported external source-copy path:
 3. Keep data/core imports from `m-scatter/core` and change the factory import
    from `m-scatter/engine/index.js` to
    `m-scatter-webgpu/engine/index.js`.
-4. Add `@webgpu/types` before TypeScript 7.1; 6.0 and 7.0 lack constants such
-   as `GPUBufferUsage`.
+4. Add `@webgpu/types` and `skipLibCheck: true` before TypeScript 7.1; 6.0 and
+   7.0 lack constants such as `GPUBufferUsage`.
 5. Await `plot.interactive` for the first displayed frame or `plot.ready` for
    the first complete settled frame, and handle rejection.
 6. If WebGL2 fallback is product policy, call `diagnoseWebgpuSupport()`, attempt
@@ -275,8 +275,8 @@ For source-copy integrations:
    `m-histogram-webgpu/engine`.
 3. Keep utility/data imports from `m-histogram/core` and change the factory
    import to `m-histogram-webgpu/engine/index.js`.
-4. Add `@webgpu/types` before TypeScript 7.1; 6.0 and 7.0 lack constants such
-   as `GPUBufferUsage`.
+4. Add `@webgpu/types` and `skipLibCheck: true` before TypeScript 7.1; 6.0 and
+   7.0 lack constants such as `GPUBufferUsage`.
 5. Await `plot.ready`, handle rejection, and dispose failed instances.
 6. If WebGL2 fallback is product policy, diagnose WebGPU, attempt startup, then
    create the original WebGL2 histogram only after failed WebGPU cleanup.

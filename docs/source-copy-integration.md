@@ -100,10 +100,13 @@ histogram always renders every resulting bin/stack segment. Both promises
 reject on initialization failure. The host
 must run in a secure context supported by WebGPU.
 
+### WebGPU types
+
 The copied WebGPU source needs `@webgpu/types` before TypeScript 7.1.
 TypeScript 6.0 and 7.0 already declare the WebGPU interfaces, but not constants
-such as `GPUBufferUsage`. Add the package to the applicable `tsconfig.json`, and
-keep `skipLibCheck` on in 6.0 and 7.0, where both declare the interfaces:
+such as `GPUBufferUsage`. Add the package to the applicable `tsconfig.json`.
+From 6.0 on, `skipLibCheck` must stay on while the package is loaded, because
+both declare the interfaces:
 
 ```json
 {
@@ -115,6 +118,7 @@ keep `skipLibCheck` on in 6.0 and 7.0, where both declare the interfaces:
 ```
 
 Merge this entry with existing `types`; do not replace unrelated host typings.
+From 7.1 on, you can remove the package.
 
 ## Rewrite Imports
 

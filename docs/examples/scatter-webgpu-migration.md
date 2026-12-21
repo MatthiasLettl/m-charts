@@ -17,8 +17,9 @@ Enabling the pipeline remains optional; see the
 startup fallback, see [automatic renderer selection](../source-copy-integration.md#automatic-renderer-selection).
 
 Copy `m-scatter-webgpu/adapters` for unknown- or known-count live typed batches,
-streamed JSON record encoding, or the legacy preloading adapter. Add
-`@webgpu/types` to the host TypeScript configuration before TypeScript 7.1.
+streamed JSON record encoding, or the legacy preloading adapter. Before
+TypeScript 7.1, [add `@webgpu/types`](../source-copy-integration.md#webgpu-types)
+and `skipLibCheck` to the host configuration.
 
 For a WebGPU-only switch, keep scatter data/core imports and change the factory
 import:
