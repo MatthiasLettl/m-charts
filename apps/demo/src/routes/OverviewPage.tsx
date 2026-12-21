@@ -156,7 +156,7 @@ export function OverviewPage() {
           ],
         },
         webgl2: {
-          note: 'Start with 1M rows as density; smaller datasets draw individual lines. Larger datasets depend on graphics memory and texture limits.',
+          note: 'Start with 1M rows, drawn as density. Larger datasets depend on graphics memory and texture limits.',
           open: target('/m-parallel', 'webgl2'),
           variants: [
             { label: 'Multiple tables', to: target('/m-parallel', 'webgl2', { tables: 'multi' }) },
