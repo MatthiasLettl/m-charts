@@ -63,8 +63,9 @@ npm, so the first version is published by hand.
 
 ## Later releases
 
-1. Open a pull request that bumps the version and moves the release notes into
-   `CHANGELOG.md`:
+1. Open a pull request that bumps the version and renames the `Unreleased`
+   section in `CHANGELOG.md` to the version. That section becomes the release
+   notes, so name changed behavior and breaking changes in it:
 
    ```sh
    cd packages/m-charts
@@ -106,6 +107,18 @@ npm, so the first version is published by hand.
    - Run `npm logout` afterwards.
 6. Check the result on npmjs.com (provenance badge) or with
    `npm view @matthiaslettl/m-charts dist-tags`.
+7. Publish the changelog section as a
+   [GitHub release](https://github.com/MatthiasLettl/m-charts/releases). npm has
+   no release notes of its own; the package README links there. `perl` joins
+   wrapped lines, which GitHub would otherwise show as line breaks. Add
+   `--prerelease` for versions with a prerelease suffix.
+
+   ```sh
+   cd "$(git rev-parse --show-toplevel)"
+   awk '$0 == "## 0.2.0" { p = 1; next } /^## / { p = 0 } p' CHANGELOG.md |
+     perl -0pe 's/(?<=\S)\n *(?=[^\s-])/ /g' |
+     gh release create v0.2.0 --verify-tag --title v0.2.0 --notes-file -
+   ```
 
 ## When something goes wrong
 

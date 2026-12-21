@@ -7,6 +7,7 @@ scatter plots, histograms, and parallel-coordinate plots.
 
 **[Live demo](https://m-charts.matthiaslettl.com)** · [GitHub](https://github.com/MatthiasLettl/m-charts) ·
 [npm](https://www.npmjs.com/package/@matthiaslettl/m-charts) ·
+[Release notes](https://github.com/MatthiasLettl/m-charts/releases) ·
 [Changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md)
 
 The project is useful when the chart needs to stay fast under dense typed-array
@@ -43,8 +44,8 @@ WebGPU in their DOM types; on TypeScript 5 the declarations load
 `@webgpu/types`. No other `tsconfig` change is needed.
 
 Measured with esbuild (minified, gzip), each chart with its factory, default
-bindings and default axes: scatter about 141 KiB, histogram about 103 KiB,
-parallel about 115 KiB, all three about 224 KiB.
+bindings and default axes: scatter about 143 KiB, histogram about 103 KiB,
+parallel about 120 KiB, all three about 230 KiB.
 
 The root exports the renderer-neutral factories, default bindings and axes,
 data helpers, client data views and all public types. Where two modules use the

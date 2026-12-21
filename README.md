@@ -7,6 +7,7 @@ scatter plots, histograms, and parallel-coordinate plots.
 
 **[Live demo](https://m-charts.matthiaslettl.com)** · [GitHub](https://github.com/MatthiasLettl/m-charts) ·
 [npm](https://www.npmjs.com/package/@matthiaslettl/m-charts) ·
+[Release notes](https://github.com/MatthiasLettl/m-charts/releases) ·
 [Changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md)
 
 The project is useful when the chart needs to stay fast under dense typed-array
