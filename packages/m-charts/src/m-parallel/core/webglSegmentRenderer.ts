@@ -429,6 +429,8 @@ export class ParallelWebgl2SegmentRenderer {
   }
 
   setHoverFocusActive(active: boolean): boolean {
+    // Bins ignore hover focus; the engine dims the whole canvas instead.
+    if (this.density) return false;
     const changed = this.hoverFocusActive !== active;
     this.hoverFocusActive = active;
     return changed;

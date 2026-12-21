@@ -1854,7 +1854,7 @@ export function MParallelPlotRoute() {
                       label="Renderer setup"
                       value={formatNullableDuration(diagnostics.rendererSetupMs)}
                     />
-                    <MetricTerm label="Renderer" value={formatRendererKind(resolvedRenderer)} />
+                    <MetricTerm label="Renderer" value={formatRendererKind(resolvedRenderer, diagnostics.densityMode)} />
                     <MetricTerm label="Density mode" value={diagnostics.densityMode} />
                     <MetricTerm label="Blend mode" value={diagnostics.densityBlendMode} />
                     <MetricTerm
@@ -2437,14 +2437,13 @@ function MParallelEngineChart({
             ? 'Parallel renderer'
             : resolvedRenderer === 'webgpu'
               ? 'WebGPU density parallel renderer'
-              : 'WebGL2 segment parallel renderer'
+              : 'WebGL2 parallel renderer'
         }
         className="parallel-fast-chart-host"
         data-axis-count={buffers.axisCount}
         data-axis-viewport-count={Object.keys(axisViewports).length}
         data-axis-labels={buffers.axisOrder.join('|')}
         data-density-blend-mode="src-alpha-one-minus-src-alpha"
-        data-density-mode="adaptive-alpha-source-over"
         data-gap-count={buffers.lineSeriesBuffers.gapCount}
         data-hover-highlight-count={inspection === null ? 0 : inspection.sourceIndices?.length ?? 1}
         data-hover-visual-mode={
@@ -3013,9 +3012,10 @@ function MetricTerm({ label, value }: { label: string; value: number | string })
   );
 }
 
-function formatRendererKind(renderer: ResolvedDemoRenderer | null): string {
+function formatRendererKind(renderer: ResolvedDemoRenderer | null, densityMode: string): string {
   if (renderer === null) return 'starting';
-  return renderer === 'webgpu' ? 'WebGPU density' : 'WebGL2 segments';
+  if (renderer === 'webgpu') return 'WebGPU density';
+  return densityMode.startsWith('webgl2-pairwise') ? 'WebGL2 density' : 'WebGL2 segments';
 }
 
 function formatNullableAlpha(value: number | null): string {
