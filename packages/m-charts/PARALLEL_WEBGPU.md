@@ -193,7 +193,7 @@ Scratch buffers use exclusive leases for concurrent queries. Default bindings
 allow one pointer lookup in flight, retain only the latest pending pointer, and
 publish completions during movement. Shift release, pointer leave, viewport
 changes and disposal invalidate pending results. Fixed WebGL2 plots with expanded buffers
-retain single-record inspection at full extent. The neutral entry uses overlap
+retain single-record inspection at full extent in direct mode. The neutral entry uses overlap
 inspection on both backends.
 
 ## Axis viewports
