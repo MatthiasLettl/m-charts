@@ -1,7 +1,7 @@
 /** Framework-free plots. Existing backend-specific entry points remain synchronous. */
 export { createHistogramPlot, createParallelPlot, createScatterPlot } from './factories.js';
 export type {
-  HistogramPlotInstance, HistogramPlotOptions, ParallelPlotInstance, ParallelPlotOptions,
+  HistogramPlotInstance, HistogramPlotOptions, ParallelPlotDiagnostics, ParallelPlotInstance, ParallelPlotOptions,
   ScatterPlotInstance, ScatterPlotOptions,
 } from './factories.js';
 export type { PlotRenderer, RendererInfo, RendererOptions, ResolvedPlotRenderer } from './renderer.js';

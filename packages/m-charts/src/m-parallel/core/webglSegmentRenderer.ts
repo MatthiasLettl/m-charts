@@ -2,12 +2,31 @@ import { webglMaskDimensions } from '../../plot-engine/core/webglMask.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import { inspectParallelColumns, projectParallelDisplayColumn, type ParallelInspectionQuery } from './inspection.js';
 import {
+  normalizeParallelBrushIntervals,
   PARALLEL_AXIS_MIN_DISPLAY_VALUE,
   PARALLEL_AXIS_MAX_DISPLAY_VALUE,
   PARALLEL_MISSING_AXIS_DISPLAY_VALUE,
   type ParallelAxisViewports,
+  type ParallelBrushIntervals,
   type ParallelBuffers,
 } from './buffers.js';
+import {
+  normalizeParallelDensityBinResolution,
+  PARALLEL_DENSITY_BASE_ALPHA,
+  PARALLEL_DENSITY_REPRESENTATIVE_ALPHA,
+  PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA,
+  PARALLEL_DENSITY_SELECTED_ALPHA,
+  PARALLEL_DENSITY_SPECIAL_BIN_COUNT,
+  quantizeParallelDensityColor,
+  resolveParallelDirectRecordCount,
+  resolveParallelRenderMode,
+  resolveParallelRepresentativeRecordCount,
+  type ParallelDensityDiagnostics,
+  type ParallelRenderMode,
+  type ParallelResolvedRenderMode,
+} from './density.js';
+import { resolveParallelRepresentativeSourceIndices } from './representativeSampling.js';
+import { ParallelWebgl2DensityLayer } from './webglDensityLayer.js';
 
 export interface ParallelWebgl2RendererSetupMetrics {
   blendMode: string;
@@ -38,9 +57,25 @@ export interface ParallelWebgl2SelectedUpdateMetrics {
 }
 
 export interface ParallelWebgl2SegmentRendererOptions {
+  /** Pairwise screen-bin resolution of the density modes. */
+  binResolution?: number;
+  /** Adjacent-axis segments drawn directly before `auto` switches to hybrid. */
+  directSegmentLimit?: number;
   lineOpacityScale?: number;
   preserveDrawingBuffer?: boolean;
+  /** `auto` (default) draws directly up to `directSegmentLimit`, hybrid above it. */
+  renderMode?: ParallelRenderMode;
+  /** Exact records drawn over the density in hybrid mode. */
+  representativeRecordLimit?: number;
   theme?: ParallelFastTheme;
+}
+
+export interface ParallelWebgl2DensityDiagnostics extends ParallelDensityDiagnostics {
+  backend: 'webgl2';
+  /** Why a requested density mode drew directly instead, such as a missing float-blend extension. */
+  densityFallbackReason?: string;
+  lastAggregationMs: number;
+  lastAggregationPairCount: number;
 }
 
 export interface ParallelFastTheme {
@@ -61,6 +96,7 @@ uniform int u_pair;
 uniform int u_width;
 uniform bool u_useStyle;
 uniform bool u_overlay;
+uniform bool u_indexed;
 uniform vec4 u_color;
 uniform sampler2D u_style;
 uniform sampler2D u_mask;
@@ -70,7 +106,8 @@ out vec4 v_color;
 void main() {
   // A negative pair draws a caller's existing expanded WebGL segment buffer.
   bool expanded = u_pair < 0;
-  int row = expanded ? int(a_sourceIndex) : gl_VertexID >> 1;
+  // Indexed draws read the row from a list, such as hybrid representatives.
+  int row = expanded || u_indexed ? int(a_sourceIndex) : gl_VertexID >> 1;
   ivec2 pixel = ivec2(row % u_width, row / u_width);
   vec4 style = texelFetch(u_style, pixel, 0);
   bool visible = u_overlay ? texelFetch(u_mask, pixel, 0).r > 0.5 : style.a > 0.0;
@@ -101,6 +138,7 @@ void main() { outColor = v_color; }
 `;
 
 const DENSITY_MODE = 'adaptive-alpha-source-over';
+const BIN_DENSITY_MODE = 'webgl2-pairwise-screen-bin-continuous-color';
 const BLEND_MODE = 'src-alpha-one-minus-src-alpha';
 const BACKGROUND_LINE_ALPHA_BUDGET = 6_000;
 const SELECTED_LINE_ALPHA_BUDGET = 38_000;
@@ -122,7 +160,7 @@ export class ParallelWebgl2SegmentRenderer {
   private readonly gl: WebGL2RenderingContext;
   private readonly program: WebGLProgram;
   private readonly vao: WebGLVertexArrayObject;
-  private readonly uniforms: Record<'axisSpan' | 'pair' | 'width' | 'left' | 'right' | 'style' | 'useStyle' | 'mask' | 'overlay' | 'color', WebGLUniformLocation>;
+  private readonly uniforms: Record<'axisSpan' | 'pair' | 'width' | 'left' | 'right' | 'style' | 'useStyle' | 'mask' | 'overlay' | 'indexed' | 'color', WebGLUniformLocation>;
   private readonly width: number;
   private readonly height: number;
   private readonly mask: Uint8Array;
@@ -139,6 +177,16 @@ export class ParallelWebgl2SegmentRenderer {
   private hoverFocusActive = false;
   private lineOpacityScale: number;
   private theme: ParallelFastTheme;
+  readonly renderMode: ParallelResolvedRenderMode;
+  private readonly density: ParallelWebgl2DensityLayer | null = null;
+  private readonly densityFallbackReason?: string;
+  private readonly binResolution: number;
+  private readonly representativeLimit: number;
+  private readonly directSegmentLimit?: number;
+  private representatives: { buffer: WebGLBuffer; vao: WebGLVertexArrayObject; count: number } | null = null;
+  private representativeVersion = 0;
+  private brushActive = false;
+  private disposed = false;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -168,6 +216,7 @@ export class ParallelWebgl2SegmentRenderer {
       axisSpan: uniform('axisSpan'), pair: uniform('pair'), width: uniform('width'), color: uniform('color'),
       left: uniform('left'), right: uniform('right'),
       style: uniform('style'), mask: uniform('mask'), useStyle: uniform('useStyle'), overlay: uniform('overlay'),
+      indexed: uniform('indexed'),
     };
     const vao = gl.createVertexArray();
     if (!vao) throw new Error('WebGL2 could not allocate a parallel vertex array.');
@@ -177,9 +226,27 @@ export class ParallelWebgl2SegmentRenderer {
     this.style = this.createTexture(gl.RGBA8);
     this.uploadStyle();
 
+    const pairCount = Math.max(0, buffers.axisCount - 1);
+    this.binResolution = normalizeParallelDensityBinResolution(options.binResolution);
+    this.directSegmentLimit = options.directSegmentLimit;
+    this.representativeLimit = resolveParallelRepresentativeRecordCount(buffers.recordCount, options.representativeRecordLimit);
+    const requestedMode = resolveParallelRenderMode(buffers.recordCount, buffers.axisCount, options);
+    if (requestedMode !== 'direct' && pairCount > 0) {
+      const density = ParallelWebgl2DensityLayer.create(gl, {
+        pairCount, recordTextureWidth: this.width, resolution: this.binResolution,
+      });
+      if (typeof density === 'string') this.densityFallbackReason = density;
+      else {
+        this.density = density;
+        this.selectedLineAlpha = PARALLEL_DENSITY_SELECTED_ALPHA;
+      }
+    }
+    this.renderMode = this.density ? requestedMode : 'direct';
+
     // Preserve prebuilt input and its original segment routing. Compact inputs
-    // share a single float texture per axis across adjacent pairs.
-    const segments = buffers.activeMask ? undefined : buffers.webglSegmentBuffers;
+    // share a single float texture per axis across adjacent pairs. Density
+    // bins and representatives read those per-axis textures too.
+    const segments = buffers.activeMask || this.density ? undefined : buffers.webglSegmentBuffers;
     gl.bindVertexArray(vao);
     if (segments?.segmentCount) {
       this.expanded.push(this.uploadBuffer(segments.positions));
@@ -193,11 +260,59 @@ export class ParallelWebgl2SegmentRenderer {
     gl.bindVertexArray(null);
     const segmentCount = segments?.segmentCount ?? buffers.recordCount * Math.max(0, buffers.axisCount - 1);
     this.setupMetrics = {
-      blendMode: BLEND_MODE, densityMode: DENSITY_MODE,
-      lineAlpha: resolveAdaptiveAlpha(buffers.recordCount, MIN_BACKGROUND_LINE_ALPHA, MAX_BACKGROUND_LINE_ALPHA, BACKGROUND_LINE_ALPHA_BUDGET),
+      blendMode: BLEND_MODE, densityMode: this.density ? BIN_DENSITY_MODE : DENSITY_MODE,
+      lineAlpha: this.density ? PARALLEL_DENSITY_BASE_ALPHA : resolveAdaptiveAlpha(
+        buffers.recordCount, MIN_BACKGROUND_LINE_ALPHA, MAX_BACKGROUND_LINE_ALPHA, BACKGROUND_LINE_ALPHA_BUDGET),
       lineOpacityScale: this.lineOpacityScale, selectedLineAlpha: this.selectedLineAlpha,
       segmentCount, vertexCount: segmentCount * 2, uploadMs: performance.now() - uploadStartedAt,
     };
+    if (this.renderMode === 'hybrid') this.sampleRepresentatives();
+  }
+
+  getDensityDiagnostics(): ParallelWebgl2DensityDiagnostics {
+    const { buffers } = this;
+    const pairCount = Math.max(0, buffers.axisCount - 1);
+    return {
+      backend: 'webgl2',
+      binCount: pairCount * (this.binResolution + PARALLEL_DENSITY_SPECIAL_BIN_COUNT) ** 2,
+      binResolution: this.binResolution,
+      ...(this.densityFallbackReason === undefined ? {} : { densityFallbackReason: this.densityFallbackReason }),
+      densityVisible: this.density?.aggregated === true,
+      directRecordCount: resolveParallelDirectRecordCount(buffers.recordCount, buffers.axisCount, this.directSegmentLimit),
+      lastAggregationMs: this.density?.lastAggregationMs ?? 0,
+      lastAggregationPairCount: this.density?.lastAggregationPairCount ?? 0,
+      renderMode: this.renderMode,
+      representativeRecordCount: this.representativeLimit,
+    };
+  }
+
+  /** Samples exact-style lines for hybrid mode off the critical path, then redraws. */
+  private sampleRepresentatives() {
+    const version = ++this.representativeVersion;
+    const buffers = this.buffers;
+    void resolveParallelRepresentativeSourceIndices(buffers, this.representativeLimit).then((indices) => {
+      if (this.disposed || version !== this.representativeVersion) return;
+      const gl = this.gl;
+      const rows = new Uint32Array(indices.length * 2);
+      for (let i = 0; i < indices.length; i++) rows[i * 2] = rows[i * 2 + 1] = indices[i]!;
+      let representatives = this.representatives;
+      if (!representatives) {
+        const vao = gl.createVertexArray();
+        const buffer = gl.createBuffer();
+        if (!vao || !buffer) return;
+        representatives = { buffer, vao, count: 0 };
+        this.representatives = representatives;
+      }
+      gl.bindVertexArray(representatives.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, representatives.buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, rows, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(1);
+      gl.vertexAttribIPointer(1, 1, gl.UNSIGNED_INT, 0, 0);
+      gl.bindVertexArray(null);
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      representatives.count = indices.length;
+      this.draw();
+    }, () => undefined);
   }
 
   private createTexture(format: number): WebGLTexture {
@@ -273,7 +388,19 @@ export class ParallelWebgl2SegmentRenderer {
         previous[axis]?.max === next[axis]?.max)) return;
     this.version++;
     this.viewports = next;
+    if (this.density) {
+      // Only the pairs next to a zoomed axis change their bins.
+      const pairs: number[] = [];
+      this.buffers.axisOrder.forEach((axis, index) => {
+        if (previous[axis]?.min !== next[axis]?.min || previous[axis]?.max !== next[axis]?.max) pairs.push(index - 1, index);
+      });
+      this.density.invalidate(pairs);
+    }
     this.uploadColumns(previous);
+  }
+
+  updateBrushIntervals(brushIntervals: ParallelBrushIntervals) {
+    this.brushActive = normalizeParallelBrushIntervals(brushIntervals, this.buffers.axisOrder).length > 0;
   }
 
   async updateClientViewBuffers(next: ParallelBuffers) {
@@ -282,6 +409,14 @@ export class ParallelWebgl2SegmentRenderer {
     this.buffers = next;
     if (previous.rawValuesByAxis !== next.rawValuesByAxis) this.uploadColumns();
     if (previous.styleBuffers !== next.styleBuffers || previous.activeMask !== next.activeMask) this.uploadStyle();
+    if (this.density && (previous.rawValuesByAxis !== next.rawValuesByAxis ||
+        previous.styleBuffers !== next.styleBuffers || previous.activeMask !== next.activeMask)) {
+      this.density.invalidate();
+    }
+    if (this.renderMode === 'hybrid' && (previous.activeMask !== next.activeMask ||
+        previous.rawValuesByAxis !== next.rawValuesByAxis)) {
+      this.sampleRepresentatives();
+    }
   }
 
   resolveInspection(query: ParallelInspectionQuery) {
@@ -298,6 +433,8 @@ export class ParallelWebgl2SegmentRenderer {
   }
 
   setHoverFocusActive(active: boolean): boolean {
+    // Bins ignore hover focus; the engine dims the whole canvas instead.
+    if (this.density) return false;
     const changed = this.hoverFocusActive !== active;
     this.hoverFocusActive = active;
     return changed;
@@ -305,7 +442,14 @@ export class ParallelWebgl2SegmentRenderer {
 
   dispose() {
     this.version++;
+    this.disposed = true;
     const gl = this.gl;
+    this.density?.dispose();
+    if (this.representatives) {
+      gl.deleteBuffer(this.representatives.buffer);
+      gl.deleteVertexArray(this.representatives.vao);
+      this.representatives = null;
+    }
     for (const buffer of this.expanded) gl.deleteBuffer(buffer);
     for (const column of this.columns) if (column?.texture) gl.deleteTexture(column.texture);
     this.columns.length = 0;
@@ -336,14 +480,17 @@ export class ParallelWebgl2SegmentRenderer {
 
   updatePreselectedSourceIndices(buffers: ParallelBuffers, indices: Uint32Array) {
     this.preselectedCount = this.updateMask(buffers, indices, this.preselected).count;
+    this.density?.invalidate(undefined, { base: false, marked: true });
   }
 
   updateSelectedSourceIndices(buffers: ParallelBuffers, indices: Uint32Array): ParallelWebgl2SelectedUpdateMetrics {
     const start = performance.now();
     const { count, maskBuildMs, maskGpuUploadMs } = this.updateMask(buffers, indices, this.selected);
     this.selectedCount = count;
+    this.density?.invalidate(undefined, { base: false, marked: true });
     const segments = count * Math.max(0, buffers.axisCount - 1);
-    this.selectedLineAlpha = resolveAdaptiveAlpha(count, MIN_SELECTED_LINE_ALPHA, MAX_SELECTED_LINE_ALPHA, SELECTED_LINE_ALPHA_BUDGET);
+    this.selectedLineAlpha = this.density ? PARALLEL_DENSITY_SELECTED_ALPHA
+      : resolveAdaptiveAlpha(count, MIN_SELECTED_LINE_ALPHA, MAX_SELECTED_LINE_ALPHA, SELECTED_LINE_ALPHA_BUDGET);
     return {
       bufferCreationMs: 0, gpuUploadMs: 0, maskBuildMs, maskGpuUploadMs,
       selectedLineAlpha: this.selectedLineAlpha, selectedRecordCount: count, selectedSegmentCount: segments,
@@ -362,6 +509,7 @@ export class ParallelWebgl2SegmentRenderer {
       this.canvas.width = width;
       this.canvas.height = height;
     }
+    if (this.density) return this.drawDensity(width, height, started);
     const gl = this.gl;
     const u = this.uniforms;
     gl.viewport(0, 0, width, height);
@@ -374,6 +522,7 @@ export class ParallelWebgl2SegmentRenderer {
     gl.uniform1f(u.axisSpan, Math.max(1, this.buffers.axisCount - 1));
     gl.uniform1i(u.width, this.width);
     gl.uniform1i(u.useStyle, this.buffers.styleBuffers ? 1 : 0);
+    gl.uniform1i(u.indexed, 0);
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, this.style);
     gl.uniform1i(u.style, 1);
@@ -425,6 +574,78 @@ export class ParallelWebgl2SegmentRenderer {
     if (this.selectedCount) drawLayer(this.selected, this.theme.selectedColor, this.selectedLineAlpha);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    gl.flush();
+    return { drawCallCount, redrawMs: performance.now() - started };
+  }
+
+  /** Background bins, then hybrid representatives, then preselected and selected bins. */
+  private drawDensity(width: number, height: number, started: number): ParallelWebgl2RendererDrawMetrics {
+    const gl = this.gl;
+    const density = this.density!;
+    const pairCount = this.buffers.axisCount - 1;
+    // A client view can add or drop record colors; its update invalidates all pairs.
+    const styled = this.buffers.styleBuffers !== undefined;
+    density.aggregate({
+      columns: (axis) => this.columns[axis]!.texture!,
+      preselected: this.preselected,
+      recordCount: this.buffers.recordCount,
+      selected: this.selected,
+      selectionVisible: this.selectedCount > 0 || this.preselectedCount > 0,
+      style: this.style,
+      styled,
+    });
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(...this.theme.backgroundColor);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    const selectionActive = this.brushActive || this.selectedCount > 0;
+    const bins = {
+      axisSpan: Math.max(1, pairCount), opacityScale: this.lineOpacityScale, selectionActive, styled,
+    };
+    let drawCallCount = density.draw({
+      ...bins, mode: 0,
+      color: styled ? this.theme.lineColor : quantizeParallelDensityColor(this.theme.lineColor),
+    });
+    const representatives = this.representatives;
+    if (this.renderMode === 'hybrid' && representatives && representatives.count > 0) {
+      const u = this.uniforms;
+      const [red, green, blue, alpha] = this.theme.lineColor;
+      gl.useProgram(this.program);
+      gl.bindVertexArray(representatives.vao);
+      gl.uniform1f(u.axisSpan, Math.max(1, pairCount));
+      gl.uniform1i(u.width, this.width);
+      gl.uniform1i(u.useStyle, styled ? 1 : 0);
+      gl.uniform1i(u.indexed, 1);
+      gl.uniform1i(u.overlay, 0);
+      gl.uniform4f(u.color, red, green, blue, PARALLEL_DENSITY_REPRESENTATIVE_ALPHA * this.lineOpacityScale *
+        (selectionActive ? PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA : 1) * (styled ? 1 : alpha));
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.selected);
+      gl.uniform1i(u.mask, 0);
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, this.style);
+      gl.uniform1i(u.style, 1);
+      gl.uniform1i(u.left, 2);
+      gl.uniform1i(u.right, 3);
+      for (let pair = 0; pair < pairCount; pair++) {
+        gl.uniform1i(u.pair, pair);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, this.columns[pair]!.texture!);
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, this.columns[pair + 1]!.texture!);
+        gl.drawArrays(gl.LINES, 0, representatives.count * 2);
+        drawCallCount++;
+      }
+      gl.activeTexture(gl.TEXTURE0);
+    }
+    if (this.preselectedCount) {
+      drawCallCount += density.draw({ ...bins, mode: 1, color: this.theme.preselectedColor });
+    }
+    if (this.selectedCount) {
+      drawCallCount += density.draw({ ...bins, mode: 2, color: this.theme.selectedColor });
+    }
+    gl.bindVertexArray(null);
     gl.flush();
     return { drawCallCount, redrawMs: performance.now() - started };
   }

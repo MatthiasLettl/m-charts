@@ -142,9 +142,10 @@ host.
 Both renderers can use `createParallelBuffers` or the compact
 `createParallelWebgpuBuffers`. Compact buffers avoid expanded WebGL geometry.
 
-WebGPU accepts the creation-only settings `aggregationBackend`, `binResolution`,
-`directSegmentLimit`, `renderMode`, `representativeRecordLimit`, and
-`requestTimestampQuery`. Recreate the WebGPU plot to change any of them;
+Both renderers accept the creation-only settings `aggregationBackend`,
+`binResolution`, `directSegmentLimit`, `renderMode`, and
+`representativeRecordLimit`; WebGPU also accepts `requestTimestampQuery`.
+Recreate the plot to change any of them;
 continue using `plot.update(...)` for shared mutable parallel options. The
 WebGL2-only `forceWebglUnavailable` and `rendererFactory` fields are accepted
 and ignored so one shared option object can be passed to either factory. A

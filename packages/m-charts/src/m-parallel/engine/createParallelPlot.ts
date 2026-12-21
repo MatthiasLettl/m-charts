@@ -7,6 +7,7 @@ import {
 import {
   ParallelWebgl2HoverOverlayRenderer,
   ParallelWebgl2SegmentRenderer,
+  type ParallelWebgl2DensityDiagnostics,
 } from '../core/index.js';
 import { createParallelEngine } from './createParallelEngine.js';
 import type {
@@ -33,13 +34,17 @@ export function createParallelGl(
   const binding = prepareParallelBinding(options);
   // Keep the base and hover canvases on the same routing convention. The
   // neutral entry uses adjacent axes even when given legacy expanded buffers.
-  const drawable = (buffers: ParallelBuffers) => inspection === 'overlap' && buffers.webglSegmentBuffers
+  // Density counts adjacent axes on either entry.
+  const drawsDensity = () => renderer !== null && renderer.renderMode !== 'direct';
+  const drawable = (buffers: ParallelBuffers, adjacent = inspection === 'overlap') => adjacent && buffers.webglSegmentBuffers
     ? { ...buffers, webglSegmentBuffers: undefined }
     : buffers;
   // Keep the legacy synchronous brush event contract. Sessions are lazy
   // and a filter/style revision reuses the already indexed source columns.
   let indexed: ParallelBuffers | undefined;
   let session: ParallelWasmSelectionSession | null = null;
+  let renderer: ParallelWebgl2SegmentRenderer | null = null;
+  const { binResolution, directSegmentLimit, renderMode, representativeRecordLimit } = options;
   const plot = createParallelEngine(
     hostElement,
     {
@@ -60,7 +65,7 @@ export function createParallelGl(
       rendererKind: options.rendererKind ?? 'webgl2-segments',
     },
     {
-      useLegacyInspection: inspection === 'legacy' && !binding && !options.rendererFactory,
+      useLegacyInspection: () => inspection === 'legacy' && !binding && !options.rendererFactory && !drawsDensity(),
       selectByBrushes(buffers, intervals) {
         if (options.aggregationBackend && options.aggregationBackend !== 'typescript') {
           if (indexed?.rawValuesByAxis !== buffers.rawValuesByAxis ||
@@ -82,26 +87,38 @@ export function createParallelGl(
       },
       attachContextLifecycle(canvas, callbacks) {
         return createWebGlContextLifecycle(canvas, {
-          onLost: callbacks.onLost,
+          onLost(event) {
+            renderer = null;
+            callbacks.onLost(event);
+          },
           onRestored: callbacks.onRestored,
           preventDefaultOnLost: true,
         });
       },
       hoverRendererFactory(canvas, buffers, rendererOptions) {
-        return new ParallelWebgl2HoverOverlayRenderer(canvas, drawable(buffers), rendererOptions);
+        return new ParallelWebgl2HoverOverlayRenderer(
+          canvas, drawable(buffers, inspection === 'overlap' || drawsDensity()), rendererOptions);
       },
       rendererFactory(canvas, buffers, rendererOptions) {
         if (options.forceWebglUnavailable) {
           throw new Error(WEBGL_UNAVAILABLE_MESSAGE);
         }
-        return new ParallelWebgl2SegmentRenderer(canvas, drawable(buffers), rendererOptions);
+        renderer = new ParallelWebgl2SegmentRenderer(canvas, drawable(buffers), {
+          ...rendererOptions, binResolution, directSegmentLimit, renderMode, representativeRecordLimit,
+        });
+        return renderer;
       },
     },
   );
   binding?.attach(plot);
-  plot.use(() => () => { session = null; indexed = undefined; });
+  plot.use(() => () => { session = null; indexed = undefined; renderer = null; });
   return Object.assign(plot, {
     getAggregationDiagnostics: () => ({ backend: session ? 'rust-wasm' as const : 'typescript' as const }),
+    getDensityDiagnostics: (): ParallelWebgl2DensityDiagnostics => renderer?.getDensityDiagnostics() ?? {
+      // No renderer, for example while the context is lost.
+      backend: 'webgl2', binCount: 0, binResolution: 0, densityVisible: false, directRecordCount: 0,
+      lastAggregationMs: 0, lastAggregationPairCount: 0, renderMode: 'direct', representativeRecordCount: 0,
+    },
   });
 }
 

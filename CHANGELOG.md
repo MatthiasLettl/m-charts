@@ -4,6 +4,33 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- Parallel coordinates: the WebGL2 renderer now switches to the same pairwise
+  density as WebGPU for large datasets, so a renderer switch keeps the picture.
+  Above `directSegmentLimit` (default 2,000,000 adjacent-axis segments),
+  `renderMode: 'auto'` draws density over every record plus exact-style
+  representatives. Smaller datasets keep the previous line drawing unchanged.
+- Parallel coordinates: the WebGL2 factories accept the creation-only options
+  `renderMode`, `binResolution`, `directSegmentLimit` and
+  `representativeRecordLimit` with the WebGPU meaning. Root
+  `createParallelPlot` applies them on either renderer. Set
+  `renderMode: 'direct'` to keep drawing every line.
+- Parallel coordinates: `getDiagnostics()` on root parallel plots reports
+  `renderMode`, `densityVisible` and `binCount`. WebGL2 plots add
+  `getDensityDiagnostics()`, which also names why density fell back to direct
+  drawing, for example without float-blend support.
+- WebGPU parallel density keeps nearly transparent records (below about 7%
+  opacity) visible at its lowest opacity step instead of dropping them, and
+  leaves fully transparent records out of the bin colors. Values equal to an
+  axis viewport bound, such as the last visible category, no longer fall into
+  the out-of-range lane, and constant axes draw at the axis center.
+- WebGPU scatter draws size columns and 8/12-byte packed styles at their exact
+  size, as WebGL2 does, instead of capping points at 8 px. Only datasets whose
+  styles need two storage bindings and use more than eight distinct sizes
+  round to the nearest of eight table sizes. Unrotated glyphs
+  stand exactly upright; the 6-bit rotation tilted them by 2.9 degrees.
+
 ## 0.1.2
 
 - Point the package `homepage` at the live demo,

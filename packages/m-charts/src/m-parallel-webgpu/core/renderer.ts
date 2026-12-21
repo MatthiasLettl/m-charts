@@ -29,7 +29,10 @@ import {
   PARALLEL_WEBGPU_SELECTION_SHADER,
 } from './shaders.js';
 import { selectParallelRecordsFromCandidateMask } from './selectionCandidates.js';
-import { createParallelRepresentativeSourceIndices } from './representativeSampling.js';
+import {
+  createParallelRepresentativeSourceIndices,
+  resolveParallelRepresentativeSourceIndices,
+} from '../../m-parallel/core/representativeSampling.js';
 import {
   packParallelWebgpuRefinedViewportValues,
 } from './refinedValues.js';
@@ -44,6 +47,18 @@ import type {
   ParallelWebgpuRendererOptions,
 } from './types.js';
 import { ParallelWebgpuWasmSelectionSession } from './wasmSelection.js';
+import {
+  normalizeParallelDensityBinResolution,
+  PARALLEL_DENSITY_DEFAULT_REPRESENTATIVE_RECORD_LIMIT,
+  PARALLEL_DENSITY_REPRESENTATIVE_ALPHA,
+  PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA,
+  PARALLEL_DENSITY_SPECIAL_BIN_COUNT,
+  packParallelDensityStyle,
+  quantizeParallelDensityColor,
+  resolveParallelDirectRecordCount,
+  resolveParallelRenderMode,
+  resolveParallelRepresentativeRecordCount,
+} from '../../m-parallel/core/density.js';
 
 const BIN_WORDS = 8;
 const BIN_BYTES = BIN_WORDS * Uint32Array.BYTES_PER_ELEMENT;
@@ -54,10 +69,8 @@ const DIRECT_UNIFORM_BYTES = 48;
 const HOVER_UNIFORM_BYTES = 64;
 const EMPTY_BUFFER_BYTES = 16;
 const MAX_BRUSH_INTERVALS_PER_AXIS = 4;
-const DEFAULT_BIN_RESOLUTION = 256;
-const DEFAULT_DIRECT_SEGMENT_LIMIT = 2_000_000;
-const DEFAULT_REPRESENTATIVE_RECORD_LIMIT = 120_000;
-const SPECIAL_AXIS_BIN_COUNT = 3;
+const DEFAULT_REPRESENTATIVE_RECORD_LIMIT = PARALLEL_DENSITY_DEFAULT_REPRESENTATIVE_RECORD_LIMIT;
+const SPECIAL_AXIS_BIN_COUNT = PARALLEL_DENSITY_SPECIAL_BIN_COUNT;
 const DEFAULT_THEME: ParallelFastTheme = {
   backgroundColor: [1, 1, 1, 1],
   lineColor: [25 / 255, 95 / 255, 170 / 255, 1],
@@ -1486,15 +1499,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
           directBindGroupLayout,
           device,
           theme: this.theme,
-          limit: this.diagnostics.representativeRecordCount,
-          ...(packedData?.representativeSourceIndices !== undefined &&
-              packedData.representativeRecordLimit ===
-                this.diagnostics.representativeRecordCount
-            ? {
-                sourceIndices: (await packedData.representativeSourceIndices).filter(
-                  (row) => clientRowIsActive(this.buffers.activeMask, row)),
-              }
-            : {}),
+          sourceIndices: await resolveParallelRepresentativeSourceIndices(
+            this.buffers, this.diagnostics.representativeRecordCount),
         })
       : null;
     const staticDirectPages = usesRepresentativePage
@@ -1849,8 +1855,9 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       const domain = this.buffers.domainsByAxis[axis]!;
       const viewport = this.axisViewports[axis] ?? domain;
       const floatOffset = (axisIndex * AXIS_CONFIG_BYTES) / 4;
-      floats[floatOffset] = normalizeRaw(viewport.min, domain);
-      floats[floatOffset + 1] = normalizeRaw(viewport.max, domain);
+      // Rows of a constant axis are stored as 0.5; the full range centers them.
+      floats[floatOffset] = domain.span > 0 ? normalizeRaw(viewport.min, domain) : 0;
+      floats[floatOffset + 1] = domain.span > 0 ? normalizeRaw(viewport.max, domain) : 1;
       floats[floatOffset + 2] = 0;
       floats[floatOffset + 3] = 1;
       const brushes = normalizedBrushes[axis] ?? [];
@@ -1934,8 +1941,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       uints[2] = Math.max(0, this.buffers.axisCount - 1);
       uints[3] = 1;
       uints[4] = page.count;
-      floats[5] = 0.12 * this.lineOpacityScale;
-      floats[6] = this.hasActiveSelection() ? 0.42 : 1;
+      floats[5] = PARALLEL_DENSITY_REPRESENTATIVE_ALPHA * this.lineOpacityScale;
+      floats[6] = this.hasActiveSelection() ? PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA : 1;
       uints[7] = page.valueEncoding;
       uints[8] = this.buffers.styleBuffers === undefined ? 1 : 0;
       uints[9] = packRgba8(this.theme.lineColor);
@@ -2220,12 +2227,10 @@ async function createRepresentativeGpuPage(options: {
   capacity?: number;
   device: GPUDevice;
   directBindGroupLayout: GPUBindGroupLayout;
-  limit: number;
-  sourceIndices?: Uint32Array;
+  sourceIndices: Uint32Array;
   theme: ParallelFastTheme;
 }): Promise<ParallelGpuPage> {
-  const sourceIndices = options.sourceIndices ??
-    await createParallelRepresentativeSourceIndices(options.buffers, options.limit);
+  const { sourceIndices } = options;
   const count = sourceIndices.length;
   const capacity = Math.max(count, options.capacity ?? count);
   const packedValues = packParallelWebgpuRefinedViewportValues(
@@ -2413,11 +2418,7 @@ function packDensityStyles(
     const alpha = rgba === undefined
       ? colors?.[colorOffset + 3] ?? Math.round(fallback[3] * 255)
       : rgba >>> 24;
-    const packed =
-      ((red * 15 / 255) & 15) |
-      (((green * 15 / 255) & 15) << 4) |
-      (((blue * 15 / 255) & 15) << 8) |
-      (((alpha * 15 / 255) & 15) << 12);
+    const packed = packParallelDensityStyle(red, green, blue, alpha);
     const pairIndex = offset >>> 1;
     result[pairIndex] = offset % 2 === 0
       ? packed
@@ -2627,14 +2628,8 @@ function writeColor(
 function quantizedUniformDensityColor(
   color: readonly [number, number, number, number],
 ): [number, number, number, number] {
-  const nibble = (value: number) =>
-    (Math.round(Math.max(0, Math.min(1, value)) * 255) * 15 / 255) & 15;
-  const red = nibble(color[0]);
-  const green = nibble(color[1]);
-  const blue = nibble(color[2]);
-  const alpha = nibble(color[3]);
-  const densityAlpha = Math.floor((alpha * 127) / 15) / 127;
-  return [red / 15, green / 15, blue / 15, -densityAlpha - 1];
+  const [red, green, blue, alpha] = quantizeParallelDensityColor(color);
+  return [red, green, blue, -alpha - 1];
 }
 
 function packRgba8(
@@ -2659,53 +2654,31 @@ function normalizeRaw(
 
 function resolveDirectRecordCount(
   buffers: ParallelBuffers,
-  limit = DEFAULT_DIRECT_SEGMENT_LIMIT,
+  limit?: number,
 ): number {
-  const pairCount = Math.max(1, buffers.axisCount - 1);
-  return Math.min(buffers.recordCount, Math.floor(Math.max(0, limit) / pairCount));
+  return resolveParallelDirectRecordCount(buffers.recordCount, buffers.axisCount, limit);
+}
+
+function effectiveRecordCount(buffers: ParallelBuffers): number {
+  return Math.max(buffers.recordCount, buffers.webgpuPackedData?.streamingCapacity ?? 0);
 }
 
 function resolveRepresentativeRecordCount(
   buffers: ParallelBuffers,
-  limit = DEFAULT_REPRESENTATIVE_RECORD_LIMIT,
+  limit?: number,
 ): number {
-  const normalizedLimit = Number.isFinite(limit)
-    ? Math.max(0, Math.floor(limit))
-    : DEFAULT_REPRESENTATIVE_RECORD_LIMIT;
-  return Math.min(
-    Math.max(
-      buffers.recordCount,
-      buffers.webgpuPackedData?.streamingCapacity ?? 0,
-    ),
-    normalizedLimit,
-  );
+  return resolveParallelRepresentativeRecordCount(effectiveRecordCount(buffers), limit);
 }
 
 function resolveRenderMode(
   buffers: ParallelBuffers,
   options: ParallelWebgpuRendererOptions,
 ): ParallelWebgpuDiagnostics['renderMode'] {
-  if (options.renderMode === 'density') return 'density';
-  if (options.renderMode === 'direct') return 'direct';
-  const effectiveRecordCount = Math.max(
-    buffers.recordCount,
-    buffers.webgpuPackedData?.streamingCapacity ?? 0,
-  );
-  const pairCount = Math.max(1, buffers.axisCount - 1);
-  const directRecordLimit = Math.floor(
-    Math.max(0, options.directSegmentLimit ?? DEFAULT_DIRECT_SEGMENT_LIMIT) /
-    pairCount,
-  );
-  return effectiveRecordCount <= directRecordLimit
-    ? 'direct'
-    : 'hybrid';
+  return resolveParallelRenderMode(effectiveRecordCount(buffers), buffers.axisCount, options);
 }
 
 function normalizeResolution(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) {
-    return DEFAULT_BIN_RESOLUTION;
-  }
-  return Math.max(32, Math.min(1024, Math.round(value)));
+  return normalizeParallelDensityBinResolution(value);
 }
 
 function normalizeOpacityScale(value: number | undefined): number {

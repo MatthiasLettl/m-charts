@@ -1,9 +1,9 @@
 import type { ParallelFastPlotOptions } from '../../m-parallel/engine/index.js';
-import type { ParallelFastTheme } from '../../m-parallel/core/index.js';
+import type { ParallelFastTheme, ParallelRenderMode } from '../../m-parallel/core/index.js';
 import type { WebgpuDeviceLimitsSnapshot } from '../../plot-engine-webgpu/index.js';
 
 export type ParallelWebgpuAggregationBackend = 'auto' | 'rust-wasm' | 'typescript';
-export type ParallelWebgpuRenderMode = 'auto' | 'density' | 'direct';
+export type ParallelWebgpuRenderMode = ParallelRenderMode;
 
 export interface ParallelWebgpuDiagnostics {
   aggregationBackend: 'rust-wasm' | 'typescript';

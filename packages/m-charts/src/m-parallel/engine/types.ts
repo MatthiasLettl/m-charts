@@ -16,7 +16,8 @@ import type {
   ParallelWebgl2SegmentRendererOptions,
   ParallelWebgl2SelectedUpdateMetrics,
 } from '../core/index.js';
-import type { ParallelFastTheme } from '../core/webglSegmentRenderer.js';
+import type { ParallelFastTheme, ParallelWebgl2DensityDiagnostics } from '../core/webglSegmentRenderer.js';
+import type { ParallelRenderMode } from '../core/density.js';
 import type {
   ParallelFastEngineEventName,
   ParallelFastEngineEvents,
@@ -114,7 +115,11 @@ export interface ParallelFastPlotOptions {
   baseCanvasClassName?: string;
   baseCanvasLabel?: string;
   baseCanvasRenderer?: string;
+  /** Pairwise screen-bin resolution of the density modes. Creation-only. */
+  binResolution?: number;
   buffers: ParallelBuffers;
+  /** Maximum directly rendered adjacent-axis segments before `auto` switches to hybrid. Creation-only. */
+  directSegmentLimit?: number;
   forceWebglUnavailable?: boolean;
   hostClassName?: string;
   hoverCanvasClassName?: string;
@@ -129,6 +134,10 @@ export interface ParallelFastPlotOptions {
   preselectedSourceIndices?: Uint32Array;
   rendererFactory?: ParallelFastRendererFactory;
   rendererKind?: ParallelFastRendererKind;
+  /** Controls automatic direct/density selection. Creation-only. */
+  renderMode?: ParallelRenderMode;
+  /** Maximum exact-style records overlaid in hybrid mode. Creation-only. */
+  representativeRecordLimit?: number;
   selectedSourceIndices?: Uint32Array;
   selectedVisualUpdateDelayMs?: number;
   skipWebglContextLifecycle?: boolean;
@@ -136,6 +145,14 @@ export interface ParallelFastPlotOptions {
   deferSelectionUntilRenderer?: boolean;
   theme?: ParallelFastTheme;
 }
+
+type ParallelFastCreationOnlyOption =
+  | 'aggregationBackend'
+  | 'binResolution'
+  | 'clientView'
+  | 'directSegmentLimit'
+  | 'renderMode'
+  | 'representativeRecordLimit';
 
 export type ParallelFastBinding =
   | ((plot: ParallelFastPlotInstance) => Disposable | (() => void) | void)
@@ -146,6 +163,8 @@ export type ParallelFastBinding =
 export interface ParallelFastPlotInstance extends Disposable {
   /** Computation used by the built-in WebGL2 renderer. */
   getAggregationDiagnostics?(): { backend: 'rust-wasm' | 'typescript' };
+  /** Render mode and density state of the built-in WebGL2 renderer. */
+  getDensityDiagnostics?(): ParallelWebgl2DensityDiagnostics;
   readonly commands: ParallelFastPlotCommands;
   readonly hostElement: HTMLElement;
   dispose(): void;
@@ -153,7 +172,7 @@ export interface ParallelFastPlotInstance extends Disposable {
     event: K,
     handler: (payload: ParallelFastEngineEvents[K]) => void,
   ): Unsubscribe;
-  update(options: Partial<Omit<ParallelFastPlotOptions, 'aggregationBackend' | 'clientView'>>): void;
+  update(options: Partial<Omit<ParallelFastPlotOptions, ParallelFastCreationOnlyOption>>): void;
   use(binding: ParallelFastBinding): Disposable;
 }
 

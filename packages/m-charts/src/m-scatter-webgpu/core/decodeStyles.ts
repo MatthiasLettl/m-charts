@@ -9,6 +9,9 @@ interface StyleColumns {
   size: Float32Array;
 }
 
+/** 6-bit rotation code that encoders write for 0 radians; it draws exactly upright. */
+export const FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE = 32;
+
 export function allocateStyleColumns(count: number): StyleColumns {
   return {
     color: new Uint32Array(count),
@@ -55,7 +58,10 @@ export function decodeStyleWords(
       color[index] = ((red << 24) | (green << 16) | (blue << 8) | 0xff) >>> 0;
       opacity[index] = ((packed >>> 16) & 0xf) / 15;
       shape[index] = (packed >>> 20) & 0x7;
-      rotation[index] = (((packed >>> 23) & 0x3f) / 63) * Math.PI * 2 - Math.PI;
+      const rotationCode = (packed >>> 23) & 0x3f;
+      rotation[index] = rotationCode === FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE
+        ? 0
+        : (rotationCode / 63) * Math.PI * 2 - Math.PI;
       size[index] = 1 + ((packed >>> 29) & 0x7);
       continue;
     }

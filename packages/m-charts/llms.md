@@ -318,12 +318,14 @@ For source-copy integrations, retain `plot-engine`, `client-data-view`, `m-paral
 rejection, and dispose before creating a WebGL2 fallback.
 Compact `createParallelWebgpuBuffers` output works on both backends.
 WebGL2 stores one float texture per axis and draws each adjacent axis pair in
-one call per layer. The copy-ready example is
+one call per layer; above `directSegmentLimit` it counts records into the same
+pairwise density bins as WebGPU, in float textures with additive blending. The copy-ready example is
 `docs/examples/parallel-webgpu-migration.md`.
 
 The WebGPU entry is an export/type superset. Its creation-only options are
 `aggregationBackend`, `binResolution`, `directSegmentLimit`, `renderMode`,
-`representativeRecordLimit`, and `requestTimestampQuery`.
+`representativeRecordLimit`, and `requestTimestampQuery`. The WebGL2 entry
+accepts all of them except `requestTimestampQuery`, with the same meaning.
 `createParallelWebgpuBuffers` omits line-series/WebGL expansion for large
 datasets, reuses compact raw/style views, and derives normalized CPU
 values on demand. Its optional second argument accepts exact prepared domains,
@@ -388,7 +390,7 @@ Custom hover renderers can implement `setHoverSourceIndices`; legacy
 renderers continue receiving `setHoverSourceIndex` for the nearest member.
 Scratch buffers use exclusive leases. Bindings serialize pointer lookups and
 coalesce movement; leave, Shift release, viewport changes and disposal invalidate
-pending results. Fixed WebGL2 plots with expanded buffers retain their single-record lookup at full extent.
+pending results. Fixed WebGL2 plots with expanded buffers retain their single-record lookup at full extent in direct mode.
 Hybrid zoom and pan preserve the representative source indices, exact styles,
 and population across every axis, including missing and out-of-range values.
 Only segments adjacent to adjusted axes change geometry; untouched pairs keep
@@ -454,7 +456,11 @@ point indices when style columns are absent, without per-point style storage;
 GPU resources and lifecycle live under
 `plot-engine-webgpu` and `m-scatter-webgpu`.
 `packedStyles` accepts 4-byte style records directly. Existing 8-byte and legacy
-12-byte pages declare their stride for bounded conversion. The paged demo uses
+12-byte pages declare their stride for bounded conversion. 4-byte records draw
+sizes 1 to 8 px; size columns and 8/12-byte records draw their exact sizes on
+both renderers (WebGPU adds a 4-byte per-point size buffer only for datasets
+with more than eight distinct sizes; styles split over two storage bindings
+round those to the nearest of eight table sizes). The paged demo uses
 this path with byte-sized categorical/boolean Y columns, scaled 16-bit signals,
 and generated X storage. Its 1M/10M/25M pages are generated in a Web Worker and
 persisted in versioned IndexedDB storage by default in development and
@@ -2598,7 +2604,8 @@ Fixed-renderer paths: `@matthiaslettl/m-charts/m-parallel` (WebGL2, synchronous
 
 Core capabilities:
 
-- WebGL2 segment rendering for parallel-coordinate records.
+- WebGL2 segment rendering for parallel-coordinate records, and pairwise
+  density with exact-style representatives for large datasets.
 - Numeric, categorical, boolean, and datetime-ns axes.
 - Per-record line color and opacity.
 - Selected and preselected overlays.
@@ -2607,6 +2614,28 @@ Core capabilities:
 - Hover/inspection through an optional hover index.
 - Missing-axis routing below the normal plot band for multi-table data.
 - Host-rendered axis brush and inspection overlays.
+
+Density rendering (same on both renderers; all options are creation-only):
+
+- `renderMode: 'auto' | 'direct' | 'density'` (default `'auto'`). `auto` draws
+  every line while records × adjacent axis pairs fit `directSegmentLimit`
+  (default 2,000,000), and uses hybrid above it: density over every record
+  plus up to `representativeRecordLimit` (default 120,000) exact-style records.
+- `binResolution` (default 256, clamped to 32–1024) value bins per axis, plus
+  missing, below-viewport and above-viewport bins. Every bin pair draws one
+  line with the mean record color and opacity `1 - (1 - alpha)^count`.
+- `plot.getDiagnostics()` on the root factory reports `renderMode`
+  (`'direct' | 'density' | 'hybrid'`), `densityVisible` and `binCount` for both
+  renderers. The fixed WebGL2 plot reports the same fields plus
+  `binResolution`, `directRecordCount`, `representativeRecordCount`,
+  `lastAggregationMs`, `lastAggregationPairCount` and an optional
+  `densityFallbackReason` through `plot.getDensityDiagnostics()`.
+- WebGL2 needs `EXT_color_buffer_float` and `EXT_float_blend`; without them it
+  draws directly and sets `densityFallbackReason`. Zoom re-aggregates only the
+  pairs next to a changed axis; a selection re-aggregates only selected and
+  preselected counts. WebGL2 metrics report
+  `densityMode: 'webgl2-pairwise-screen-bin-continuous-color'` in density
+  modes and keep `'adaptive-alpha-source-over'` for direct drawing.
 
 Data shape:
 
@@ -2700,6 +2729,8 @@ Important `createParallelPlot` options:
   `hoverCanvasClassName`, `hostClassName`, `preserveDrawingBuffer`,
   `rendererFactory`, `hoverRendererFactory`, `forceWebglUnavailable`.
 - Behavior: `selectedVisualUpdateDelayMs`.
+- Density (creation-only): `renderMode`, `binResolution`,
+  `directSegmentLimit`, `representativeRecordLimit`.
 - Callback: `onMetrics`.
 
 Full option shape:
@@ -2724,6 +2755,11 @@ interface ParallelFastPlotOptions {
   hoverRendererFactory?: ParallelFastHoverRendererFactory;
   preserveDrawingBuffer?: boolean;
   rendererFactory?: ParallelFastRendererFactory;
+  // Creation-only; plot.update(...) does not accept them.
+  renderMode?: 'auto' | 'density' | 'direct';
+  binResolution?: number;
+  directSegmentLimit?: number;
+  representativeRecordLimit?: number;
 }
 ```
 

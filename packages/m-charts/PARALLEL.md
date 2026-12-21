@@ -8,16 +8,36 @@ hover inspection; per-record color/opacity; and typed event handoff to the host.
 The [renderer-neutral entry](PLOTS.md) accepts compact columns with per-axis
 zoom, pan, undo, reset and overlapping paths within 3 CSS pixels. The fixed
 WebGL2 factory still consults the supplied hover index for expanded buffers
-at full extent. Compact inputs and resident `clientView` plots pick against
+at full extent while it draws every line directly. Compact inputs and resident `clientView` plots pick against
 the rendered axes. `aggregationBackend` selects the brush computation. The
 fixed WebGL2 entry keeps TypeScript unless explicitly opted into `auto` or
 `rust-wasm`. The neutral entry defaults to `auto`.
 
-WebGL2 always draws every line, with an opacity that adapts to the line count.
-WebGPU switches to a pairwise density view for large datasets. The two renderers
-therefore look different from about 1M rows on; commands, events, selection and
-brushing behave the same. For the compatible WebGPU/Wasm pairwise-density
-backend, see [PARALLEL_WEBGPU.md](PARALLEL_WEBGPU.md).
+Both renderers draw every line while the adjacent-axis segments fit
+`directSegmentLimit` (default 2,000,000, about 500,000 rows with five axes).
+Above it, `renderMode: 'auto'` switches to hybrid: pairwise density over every
+record plus up to `representativeRecordLimit` (default 120,000) exact-style
+records. Each adjacent axis pair counts its records in `binResolution` (default
+256, 32–1024) screen bins per axis plus missing, below- and above-viewport
+bins, and draws one line per bin whose color is the mean record color and whose
+opacity grows with the count. Bins use 4 bits per color channel and at least
+one opacity step per visible record; fully transparent records are not
+counted. `renderMode: 'density'` skips the exact records
+and `'direct'` always draws every line. These four options are creation-only
+and match the WebGPU entry; commands, events, selection and brushing behave
+the same in every mode and on both renderers.
+
+WebGL2 counts bins with additive float blending. A context without
+`EXT_color_buffer_float` or `EXT_float_blend`, or whose texture limit cannot
+hold the bins, draws directly instead; `plot.getDensityDiagnostics()` reports
+the reason as `densityFallbackReason` along with `renderMode`,
+`densityVisible`, `binCount` and the last aggregation. An axis zoom or pan
+recounts only the pairs next to the changed axis, and a selection recounts
+only the selected and preselected layers. The first hybrid frame shows the
+density; exact records follow as soon as they are sampled. Direct mode on
+WebGL2 keeps its line opacity that adapts to the line count. For the
+compatible WebGPU/Wasm backend, see
+[PARALLEL_WEBGPU.md](PARALLEL_WEBGPU.md).
 
 This document is the human-facing API guide. Keep
 [llms.md](llms.md#parallel-coordinates-reference) as the detailed reference for

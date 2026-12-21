@@ -426,9 +426,9 @@ try {
 }
 ```
 
-WebGPU accepts the creation-only `aggregationBackend`, `binResolution`,
-`directSegmentLimit`, `renderMode`, `representativeRecordLimit`, and
-`requestTimestampQuery` options. The WebGL2-only `forceWebglUnavailable` and
+Both renderers accept the creation-only `aggregationBackend`, `binResolution`,
+`directSegmentLimit`, `renderMode`, and `representativeRecordLimit` options;
+WebGPU also accepts `requestTimestampQuery`. The WebGL2-only `forceWebglUnavailable` and
 `rendererFactory` fields are accepted and ignored. A custom
 `hoverRendererFactory` remains active, and `preserveDrawingBuffer` is forwarded
 to it without configuring the WebGPU surface. Recreate the plot to change

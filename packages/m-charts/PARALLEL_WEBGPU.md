@@ -108,7 +108,8 @@ with one pseudo-randomized record per source-order bucket. If mandatory
 coverage exceeds the limit, extrema take priority and categories are admitted
 round-robin across axes. Set
 `renderMode: 'direct' | 'density' | 'auto'` to override this creation-time
-choice. `binResolution` defaults to 256 and is bounded to 32–1024.
+choice. `binResolution` defaults to 256 and is bounded to 32–1024. The WebGL2
+renderer follows the same choice, options and colors.
 
 Axis zoom and pan change scales, not the record population. Hybrid mode keeps
 its deterministic representative source rows and exact styles across every
@@ -192,7 +193,7 @@ Scratch buffers use exclusive leases for concurrent queries. Default bindings
 allow one pointer lookup in flight, retain only the latest pending pointer, and
 publish completions during movement. Shift release, pointer leave, viewport
 changes and disposal invalidate pending results. Fixed WebGL2 plots with expanded buffers
-retain single-record inspection at full extent. The neutral entry uses overlap
+retain single-record inspection at full extent in direct mode. The neutral entry uses overlap
 inspection on both backends.
 
 ## Axis viewports
