@@ -4,7 +4,11 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 0.2.0
+
+No API was removed or renamed. Parallel coordinates on both renderers and
+scatter plots on WebGPU can look different without code changes, most visibly
+large parallel datasets on WebGL2 and scatter points above 8 px on WebGPU.
 
 - Parallel coordinates: the WebGL2 renderer now switches to the same pairwise
   density as WebGPU for large datasets, so a renderer switch keeps the picture.
@@ -29,7 +33,7 @@ should remain unchanged.
   size, as WebGL2 does, instead of capping points at 8 px. Only datasets whose
   styles need two storage bindings and use more than eight distinct sizes
   round to the nearest of eight table sizes. Unrotated glyphs
-  stand exactly upright; the 6-bit rotation tilted them by 2.9 degrees.
+  stand exactly upright; the 6-bit rotation tilted them by about 3 degrees.
 
 ## 0.1.2
 
