@@ -16,7 +16,7 @@ To copy the complete entry, keep these folders under one
 - `core` and `engine` from each of `m-scatter`, `m-histogram` and `m-parallel`
 - `core`, `engine` and `adapters` from each corresponding `m-*-webgpu` folder
 
-Include `@webgpu/types` if the host DOM types lack WebGPU. The embedded Rust
+Include `@webgpu/types` before TypeScript 7.1. The embedded Rust
 module ships inside `plot-engine/core`. No separate WASM fetch is needed.
 
 ```ts
@@ -50,11 +50,11 @@ as the default required source. Add `adapters`, scatter `workers`, or chart
 | Chart | Required source | Optional source |
 | --- | --- | --- |
 | Scatter | `packages/m-charts/src/m-scatter/core`, `packages/m-charts/src/m-scatter/engine` | Add `workers` for worker-backed aggregation/selection, `adapters` for dataset helpers, and `react` for the framework-free color-rule helpers. |
-| Scatter WebGPU | The WebGL2 scatter `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-scatter-webgpu/core`, and `packages/m-charts/src/m-scatter-webgpu/engine` | Supports point, bubble, and heat-map modes. Add `m-scatter-webgpu/adapters` for live typed batches or streamed JSON records, and `@webgpu/types` when the TypeScript DOM library does not declare WebGPU. |
+| Scatter WebGPU | The WebGL2 scatter `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-scatter-webgpu/core`, and `packages/m-charts/src/m-scatter-webgpu/engine` | Supports point, bubble, and heat-map modes. Add `m-scatter-webgpu/adapters` for live typed batches or streamed JSON records, and `@webgpu/types` before TypeScript 7.1. |
 | Histogram | `packages/m-charts/src/m-histogram/core`, `packages/m-charts/src/m-histogram/engine` | Add `adapters` for dataset helpers and `react` for the framework-free color-rule helpers. |
-| Histogram WebGPU | The histogram `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-histogram-webgpu/core`, and `packages/m-charts/src/m-histogram-webgpu/engine` | Add `m-histogram-webgpu/adapters` for live typed batches and `@webgpu/types` when the host TypeScript DOM library does not declare WebGPU. The shared `plot-engine` folder contains the embedded Rust aggregation binary. |
+| Histogram WebGPU | The histogram `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-histogram-webgpu/core`, and `packages/m-charts/src/m-histogram-webgpu/engine` | Add `m-histogram-webgpu/adapters` for live typed batches and `@webgpu/types` before TypeScript 7.1. The shared `plot-engine` folder contains the embedded Rust aggregation binary. |
 | Parallel | `packages/m-charts/src/m-parallel/core`, `packages/m-charts/src/m-parallel/engine` | Add `adapters` for dataset helpers and `react` for the framework-free color-rule helpers. |
-| Parallel WebGPU | The parallel `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-parallel-webgpu/core`, and `packages/m-charts/src/m-parallel-webgpu/engine` | Add `m-parallel-webgpu/adapters` for live typed batches and `@webgpu/types` when the host TypeScript DOM library does not declare WebGPU. Both renderers support `createParallelWebgpuBuffers`. |
+| Parallel WebGPU | The parallel `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-parallel-webgpu/core`, and `packages/m-charts/src/m-parallel-webgpu/engine` | Add `m-parallel-webgpu/adapters` for live typed batches and `@webgpu/types` before TypeScript 7.1. Both renderers support `createParallelWebgpuBuffers`. |
 
 All copied folders are framework-neutral. Despite their name, the `react`
 folders hold only color-rule helpers and need neither React nor JSX. Do not copy demo
@@ -100,18 +100,25 @@ histogram always renders every resulting bin/stack segment. Both promises
 reject on initialization failure. The host
 must run in a secure context supported by WebGPU.
 
-If the host TypeScript configuration does not yet declare WebGPU globals, add
-`@webgpu/types` and include it in the applicable `tsconfig.json`:
+### WebGPU types
+
+The copied WebGPU source needs `@webgpu/types` before TypeScript 7.1.
+TypeScript 6.0 and 7.0 already declare the WebGPU interfaces, but not constants
+such as `GPUBufferUsage`. Add the package to the applicable `tsconfig.json`.
+From 6.0 on, `skipLibCheck` must stay on while the package is loaded, because
+both declare the interfaces:
 
 ```json
 {
   "compilerOptions": {
+    "skipLibCheck": true,
     "types": ["@webgpu/types"]
   }
 }
 ```
 
 Merge this entry with existing `types`; do not replace unrelated host typings.
+From 7.1 on, you can remove the package.
 
 ## Rewrite Imports
 

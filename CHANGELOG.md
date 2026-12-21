@@ -4,6 +4,14 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- Build and check the repository with TypeScript 6.0. The compiled files are
+  unchanged, and the package is still tested with TypeScript 5.9, 6.0 and 7.1.
+- Docs: copied WebGPU source needs `@webgpu/types` before TypeScript 7.1.
+  TypeScript 6.0 and 7.0 declare the WebGPU interfaces, but not constants such
+  as `GPUBufferUsage`.
+
 ## 0.2.0
 
 No API was removed or renamed. Parallel coordinates on both renderers and

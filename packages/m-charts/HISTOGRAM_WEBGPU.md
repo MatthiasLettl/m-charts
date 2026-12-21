@@ -150,8 +150,8 @@ packages/m-charts/src/m-histogram-webgpu/adapters # live streams only
 
 The shared WebGPU folder contains adapter/device helpers, timestamp profiling,
 and the generated aggregation binary used by scatter and histogram. Keep its
-relative relationship to both chart folders. Add `@webgpu/types` when the
-host's DOM declarations do not include WebGPU.
+relative relationship to both chart folders. Add `@webgpu/types` and
+`skipLibCheck` before TypeScript 7.1.
 
 Then change only the constructor import:
 
