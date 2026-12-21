@@ -36,10 +36,12 @@ export class FastScatterWebgpuSizeTable {
     return true;
   }
 
-  /** Reserves every lattice code for 4-byte words that are uploaded unchanged. */
-  reserveIdentityCodes(): void {
+  /** Reserves the lattice codes of 4-byte words that are uploaded unchanged. */
+  reserveIdentityCodes(words: Uint32Array): void {
     if (!this.identity) throw new Error('Packed 4-byte sizes need the identity size table.');
-    this.usedCodes = ALL_CODES;
+    for (let index = 0; index < words.length && this.usedCodes !== ALL_CODES; index += 1) {
+      this.usedCodes |= 1 << (words[index]! >>> 29);
+    }
   }
 
   /** Returns the exact code for `size`, assigning a free code if needed, or -1. */

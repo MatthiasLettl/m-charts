@@ -10,11 +10,11 @@ import {
   PARALLEL_DENSITY_BACKGROUND_FOCUS_ALPHA,
   PARALLEL_DENSITY_BACKGROUND_FOCUS_DESATURATION,
   PARALLEL_DENSITY_BASE_ALPHA,
-  PARALLEL_DENSITY_BIN_EPSILON,
   PARALLEL_DENSITY_MISSING_BIN_DISPLAY_LIMIT,
   PARALLEL_DENSITY_PRESELECTED_ALPHA,
   PARALLEL_DENSITY_PRESELECTED_FOCUS_ALPHA,
   PARALLEL_DENSITY_SELECTED_ALPHA,
+  PARALLEL_DENSITY_VALUE_STEPS,
   type ParallelDensityBinLayout,
 } from './density.js';
 
@@ -41,7 +41,17 @@ int axisBin(float y) {
   if (y > ${glsl(PARALLEL_AXIS_MAX_DISPLAY_VALUE)}) return u_resolution + 2;
   float projected = (y - ${glsl(PARALLEL_AXIS_MIN_DISPLAY_VALUE)}) /
     ${glsl(PARALLEL_AXIS_MAX_DISPLAY_VALUE - PARALLEL_AXIS_MIN_DISPLAY_VALUE)};
-  return 2 + clamp(int(floor(projected * float(u_resolution) + ${glsl(PARALLEL_DENSITY_BIN_EPSILON)})), 0, u_resolution - 1);
+  // Round to the 16-bit steps WebGPU stores, so values on a bin boundary, such
+  // as evenly spaced categories, land in the same bin. The slack above 0.5
+  // absorbs the float32 display round trip.
+  projected = floor(projected * ${glsl(PARALLEL_DENSITY_VALUE_STEPS)} + 0.51) / ${glsl(PARALLEL_DENSITY_VALUE_STEPS)};
+  return 2 + clamp(int(floor(projected * float(u_resolution))), 0, u_resolution - 1);
+}
+
+// 4 bits per channel like packParallelDensityStyle, alpha in 1/127 steps.
+vec4 densityStyle(vec4 style) {
+  uvec4 nibbles = uvec4(style * 255.0 + 0.5) * 15u / 255u;
+  return vec4(vec3(nibbles.rgb) / 15.0, float(max(nibbles.a, 1u) * 127u / 15u) / 127.0);
 }
 
 void main() {
@@ -65,7 +75,7 @@ void main() {
   ivec2 bin = u_tile + ivec2(axisBin(texelFetch(u_left, pixel, 0).r), axisBin(texelFetch(u_right, pixel, 0).r));
   gl_Position = vec4((vec2(bin) + 0.5) / u_target * 2.0 - 1.0, 0.0, 1.0);
   v_value = u_selection ? vec4(selected, preselected, 0.0, 0.0) : vec4(1.0, 0.0, 0.0, 0.0);
-  v_style = style;
+  v_style = densityStyle(style);
 }
 `;
 
@@ -168,6 +178,8 @@ export interface ParallelWebgl2DensityInputs {
   /** Whether any selected or preselected row needs counting. */
   selectionVisible: boolean;
   style: WebGLTexture;
+  /** Whether records carry their own colors; otherwise only counts are kept. */
+  styled: boolean;
 }
 
 export interface ParallelWebgl2DensityDrawOptions {
@@ -176,6 +188,8 @@ export interface ParallelWebgl2DensityDrawOptions {
   mode: 0 | 1 | 2;
   opacityScale: number;
   selectionActive: boolean;
+  /** Same value as in the aggregation the bins hold. */
+  styled: boolean;
 }
 
 /**
@@ -195,7 +209,8 @@ export class ParallelWebgl2DensityLayer {
   private readonly framebuffers: WebGLFramebuffer[] = [];
   private readonly programs: WebGLProgram[] = [];
   private readonly counts: WebGLTexture;
-  private readonly styleSums: WebGLTexture | null;
+  /** Created with the first styled aggregation, so unstyled plots pay no extra memory. */
+  private styled: { styleSums: WebGLTexture; framebuffer: WebGLFramebuffer } | null = null;
   private readonly marked: WebGLTexture;
   private readonly baseFramebuffer: WebGLFramebuffer;
   private readonly markedFramebuffer: WebGLFramebuffer;
@@ -208,7 +223,7 @@ export class ParallelWebgl2DensityLayer {
   /** Returns a reason instead of a layer when this context cannot aggregate density. */
   static create(
     gl: WebGL2RenderingContext,
-    options: { pairCount: number; recordTextureWidth: number; resolution: number; styled: boolean },
+    options: { pairCount: number; recordTextureWidth: number; resolution: number },
   ): ParallelWebgl2DensityLayer | string {
     if (gl.getExtension('EXT_color_buffer_float') === null) return 'EXT_color_buffer_float is unavailable.';
     if (gl.getExtension('EXT_float_blend') === null) return 'EXT_float_blend is unavailable.';
@@ -226,14 +241,13 @@ export class ParallelWebgl2DensityLayer {
   private constructor(
     private readonly gl: WebGL2RenderingContext,
     layout: ParallelDensityBinLayout,
-    private readonly options: { pairCount: number; recordTextureWidth: number; resolution: number; styled: boolean },
+    private readonly options: { pairCount: number; recordTextureWidth: number; resolution: number },
   ) {
     this.layout = layout;
     try {
       this.counts = this.createTexture(gl.R32F);
-      this.styleSums = options.styled ? this.createTexture(gl.RGBA32F) : null;
       this.marked = this.createTexture(gl.RG32F);
-      this.baseFramebuffer = this.createFramebuffer(this.styleSums ? [this.counts, this.styleSums] : [this.counts]);
+      this.baseFramebuffer = this.createFramebuffer([this.counts]);
       this.markedFramebuffer = this.createFramebuffer([this.marked]);
       this.aggregateProgram = this.createProgram(AGGREGATE_VERTEX_SHADER, AGGREGATE_FRAGMENT_SHADER);
       this.binProgram = this.createProgram(BIN_VERTEX_SHADER, BIN_FRAGMENT_SHADER);
@@ -266,6 +280,14 @@ export class ParallelWebgl2DensityLayer {
     };
     gl.useProgram(null);
     this.invalidate();
+  }
+
+  private ensureStyled() {
+    if (this.styled === null) {
+      const styleSums = this.createTexture(this.gl.RGBA32F);
+      this.styled = { styleSums, framebuffer: this.createFramebuffer([this.counts, styleSums]) };
+    }
+    return this.styled;
   }
 
   private createTexture(format: number): WebGLTexture {
@@ -339,6 +361,7 @@ export class ParallelWebgl2DensityLayer {
     const started = performance.now();
     const { logicalResolution: size, tileColumns, width, height } = this.layout;
     const u = this.aggregateUniforms;
+    const baseFramebuffer = inputs.styled ? this.ensureStyled().framebuffer : this.baseFramebuffer;
     gl.useProgram(this.aggregateProgram);
     gl.bindVertexArray(this.vao);
     gl.uniform1i(u.width, this.options.recordTextureWidth);
@@ -359,7 +382,7 @@ export class ParallelWebgl2DensityLayer {
     gl.clearColor(0, 0, 0, 0);
     const pairs = new Set([...this.baseDirty, ...this.markedDirty]);
     for (const [framebuffer, dirty, selection] of [
-      [this.baseFramebuffer, this.baseDirty, false],
+      [baseFramebuffer, this.baseDirty, false],
       [this.markedFramebuffer, this.markedDirty, true],
     ] as const) {
       if (dirty.size === 0) continue;
@@ -398,7 +421,7 @@ export class ParallelWebgl2DensityLayer {
     gl.activeTexture(gl.TEXTURE0 + UNIT.counts);
     gl.bindTexture(gl.TEXTURE_2D, this.counts);
     gl.activeTexture(gl.TEXTURE0 + UNIT.styleSums);
-    gl.bindTexture(gl.TEXTURE_2D, this.styleSums ?? this.counts);
+    gl.bindTexture(gl.TEXTURE_2D, this.styled?.styleSums ?? this.counts);
     gl.activeTexture(gl.TEXTURE0 + UNIT.marked);
     gl.bindTexture(gl.TEXTURE_2D, this.marked);
     gl.activeTexture(gl.TEXTURE0);
@@ -406,7 +429,7 @@ export class ParallelWebgl2DensityLayer {
     gl.uniform1i(u.tileColumns, this.layout.tileColumns);
     gl.uniform1i(u.mode, options.mode);
     gl.uniform1f(u.axisSpan, options.axisSpan);
-    gl.uniform1i(u.styled, this.styleSums ? 1 : 0);
+    gl.uniform1i(u.styled, options.styled ? 1 : 0);
     gl.uniform1i(u.selectionActive, options.selectionActive ? 1 : 0);
     gl.uniform1f(u.opacityScale, options.opacityScale);
     gl.uniform4f(u.color, options.color[0]!, options.color[1]!, options.color[2]!, options.color[3]!);

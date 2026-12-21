@@ -50,6 +50,7 @@ import {
   PARALLEL_DENSITY_REPRESENTATIVE_ALPHA,
   PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA,
   PARALLEL_DENSITY_SPECIAL_BIN_COUNT,
+  packParallelDensityStyle,
   quantizeParallelDensityColor,
   resolveParallelDirectRecordCount,
   resolveParallelRenderMode,
@@ -2422,11 +2423,7 @@ function packDensityStyles(
     const alpha = rgba === undefined
       ? colors?.[colorOffset + 3] ?? Math.round(fallback[3] * 255)
       : rgba >>> 24;
-    const packed =
-      ((red * 15 / 255) & 15) |
-      (((green * 15 / 255) & 15) << 4) |
-      (((blue * 15 / 255) & 15) << 8) |
-      (((alpha * 15 / 255) & 15) << 12);
+    const packed = packParallelDensityStyle(red, green, blue, alpha);
     const pairIndex = offset >>> 1;
     result[pairIndex] = offset % 2 === 0
       ? packed

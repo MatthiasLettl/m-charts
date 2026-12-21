@@ -34,7 +34,9 @@ export function createParallelGl(
   const binding = prepareParallelBinding(options);
   // Keep the base and hover canvases on the same routing convention. The
   // neutral entry uses adjacent axes even when given legacy expanded buffers.
-  const drawable = (buffers: ParallelBuffers) => inspection === 'overlap' && buffers.webglSegmentBuffers
+  // Density counts adjacent axes on either entry.
+  const drawsDensity = () => renderer !== null && renderer.renderMode !== 'direct';
+  const drawable = (buffers: ParallelBuffers, adjacent = inspection === 'overlap') => adjacent && buffers.webglSegmentBuffers
     ? { ...buffers, webglSegmentBuffers: undefined }
     : buffers;
   // Keep the legacy synchronous brush event contract. Sessions are lazy
@@ -63,7 +65,7 @@ export function createParallelGl(
       rendererKind: options.rendererKind ?? 'webgl2-segments',
     },
     {
-      useLegacyInspection: inspection === 'legacy' && !binding && !options.rendererFactory,
+      useLegacyInspection: () => inspection === 'legacy' && !binding && !options.rendererFactory && !drawsDensity(),
       selectByBrushes(buffers, intervals) {
         if (options.aggregationBackend && options.aggregationBackend !== 'typescript') {
           if (indexed?.rawValuesByAxis !== buffers.rawValuesByAxis ||
@@ -85,13 +87,17 @@ export function createParallelGl(
       },
       attachContextLifecycle(canvas, callbacks) {
         return createWebGlContextLifecycle(canvas, {
-          onLost: callbacks.onLost,
+          onLost(event) {
+            renderer = null;
+            callbacks.onLost(event);
+          },
           onRestored: callbacks.onRestored,
           preventDefaultOnLost: true,
         });
       },
       hoverRendererFactory(canvas, buffers, rendererOptions) {
-        return new ParallelWebgl2HoverOverlayRenderer(canvas, drawable(buffers), rendererOptions);
+        return new ParallelWebgl2HoverOverlayRenderer(
+          canvas, drawable(buffers, inspection === 'overlap' || drawsDensity()), rendererOptions);
       },
       rendererFactory(canvas, buffers, rendererOptions) {
         if (options.forceWebglUnavailable) {
@@ -109,7 +115,7 @@ export function createParallelGl(
   return Object.assign(plot, {
     getAggregationDiagnostics: () => ({ backend: session ? 'rust-wasm' as const : 'typescript' as const }),
     getDensityDiagnostics: (): ParallelWebgl2DensityDiagnostics => renderer?.getDensityDiagnostics() ?? {
-      // No renderer yet, for example after a lost context.
+      // No renderer, for example while the context is lost.
       backend: 'webgl2', binCount: 0, binResolution: 0, densityVisible: false, directRecordCount: 0,
       lastAggregationMs: 0, lastAggregationPairCount: 0, renderMode: 'direct', representativeRecordCount: 0,
     },

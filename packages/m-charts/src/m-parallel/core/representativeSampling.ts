@@ -1,5 +1,5 @@
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
-import type { ParallelBuffers } from './buffers.js';
+import type { ParallelBuffers, ParallelCompactNumericView } from './buffers.js';
 import type { ParallelFastAxisMetadata } from './types.js';
 
 const REPRESENTATIVE_BLOCK_SIZE = 4_096;
@@ -223,13 +223,17 @@ export async function createParallelRepresentativeSourceIndices(
     recordCount,
     limit,
   );
+  const readers = buffers.axisOrder.map((axis) => {
+    const values = buffers.rawValuesByAxis[axis];
+    // Compact columns are proxies; their getter avoids a trap per value.
+    return (values as ParallelCompactNumericView | undefined)?.__parallelCompactGetValue ??
+      ((index: number) => values?.[index] ?? Number.NaN);
+  });
   const row = new Array<number>(buffers.axisOrder.length);
   for (let rowIndex = 0; rowIndex < recordCount; rowIndex += 1) {
     const sourceIndex = activeIndices?.[rowIndex] ?? rowIndex;
     for (let axisIndex = 0; axisIndex < buffers.axisOrder.length; axisIndex += 1) {
-      row[axisIndex] = buffers.rawValuesByAxis[buffers.axisOrder[axisIndex]!]?.[
-        sourceIndex
-      ] ?? Number.NaN;
+      row[axisIndex] = readers[axisIndex]!(sourceIndex);
     }
     accumulator.add(rowIndex, row);
     if (rowIndex > 0 && rowIndex % (REPRESENTATIVE_BLOCK_SIZE * 64) === 0) {
@@ -250,8 +254,9 @@ export async function resolveParallelRepresentativeSourceIndices(
 ): Promise<Uint32Array> {
   const packed = buffers.webgpuPackedData;
   if (packed?.representativeSourceIndices !== undefined && packed.representativeRecordLimit === limit) {
-    return (await packed.representativeSourceIndices).filter((row) =>
-      row < buffers.recordCount && clientRowIsActive(buffers.activeMask, row));
+    const sample = (await packed.representativeSourceIndices).filter((row) => row < buffers.recordCount);
+    // A filter that hides sampled rows needs a new sample of the remaining ones.
+    if (sample.every((row) => clientRowIsActive(buffers.activeMask, row))) return sample;
   }
   return createParallelRepresentativeSourceIndices(buffers, limit);
 }

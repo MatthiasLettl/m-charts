@@ -593,7 +593,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           gpu.maxPointSize = Math.max(gpu.maxPointSize, maxPointSize);
         }
         if (sizeTable.identity) {
-          sizeTable.reserveIdentityCodes();
+          sizeTable.reserveIdentityCodes(packedStyles);
           packed = packedStyles;
         } else {
           // The 4-byte lattice code means `code + 1` px; map it into this table.
@@ -3638,8 +3638,6 @@ async function createStyleBuffer(
     const byteLength = Math.max(STYLE_STRIDE_BYTES, pointCapacity * STYLE_STRIDE_BYTES);
     const buffers = createStyleGpuBuffers(device, byteLength, true);
     const mapped = mapStyleBuffers(buffers);
-    // 4-byte words already carry a lattice size code and upload unchanged.
-    if (inputStrideBytes === STYLE_STRIDE_BYTES) sizeTable.reserveIdentityCodes();
     const sizes = new PointSizeWriter(device, pointCapacity, buffers.splitBytes === 0);
     if ('data' in packedStyles) {
       const chunkWords = UPLOAD_CHUNK_POINTS * inputWordsPerPoint;
@@ -4122,6 +4120,8 @@ function toInternalPackedStyleWords(
   collect?: (pointIndex: number, size: number) => void,
 ): Uint32Array {
   if (inputStrideBytes === STYLE_STRIDE_BYTES) {
+    // 4-byte words already carry a lattice size code and upload unchanged.
+    sizeTable.reserveIdentityCodes(source);
     if (collect !== undefined) {
       for (let pointIndex = 0; pointIndex < source.length; pointIndex += 1) {
         collect(startPoint + pointIndex, ((source[pointIndex] ?? 0) >>> 29) + 1);

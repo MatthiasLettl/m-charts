@@ -29,11 +29,8 @@ export const PARALLEL_DENSITY_BACKGROUND_FOCUS_DESATURATION = 0.22;
 export const PARALLEL_DENSITY_REPRESENTATIVE_ALPHA = 0.12;
 export const PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA = 0.42;
 
-/**
- * Keeps values on a bin boundary, such as evenly spaced categories, in the
- * upper bin after the display round trip, like the WebGPU 16-bit binning.
- */
-export const PARALLEL_DENSITY_BIN_EPSILON = 0.001;
+/** Largest 16-bit normalized value; WebGPU stores axis values in these steps before binning. */
+export const PARALLEL_DENSITY_VALUE_STEPS = 65_534;
 
 /** Display coordinates below this value fall into the missing-value bin. */
 export const PARALLEL_DENSITY_MISSING_BIN_DISPLAY_LIMIT =
@@ -135,14 +132,24 @@ export function createParallelDensityBinLayout(
 }
 
 /**
- * The uniform line color, quantized like the WebGPU renderer's packed
- * per-record density styles: 4 bits per channel, alpha in 1/127 steps.
+ * One record's density style: 4 bits per 8-bit channel, truncated. Any visible
+ * record keeps at least one alpha step, so faint lines stay in the density.
+ */
+export function packParallelDensityStyle(red: number, green: number, blue: number, alpha: number): number {
+  const nibble = (value: number) => (value * 15 / 255) & 15;
+  return nibble(red) | (nibble(green) << 4) | (nibble(blue) << 8) |
+    ((alpha > 0 ? Math.max(1, nibble(alpha)) : 0) << 12);
+}
+
+/**
+ * The uniform line color, quantized like the packed per-record density
+ * styles, with alpha in the 1/127 steps the bins sum up.
  */
 export function quantizeParallelDensityColor(
   color: readonly [number, number, number, number],
 ): [number, number, number, number] {
-  const nibble = (value: number) =>
-    (Math.round(Math.max(0, Math.min(1, value)) * 255) * 15 / 255) & 15;
-  const alpha = Math.floor((nibble(color[3]) * 127) / 15) / 127;
-  return [nibble(color[0]) / 15, nibble(color[1]) / 15, nibble(color[2]) / 15, alpha];
+  const byte = (value: number) => Math.round(Math.max(0, Math.min(1, value)) * 255);
+  const packed = packParallelDensityStyle(byte(color[0]), byte(color[1]), byte(color[2]), byte(color[3]));
+  const alpha = Math.floor(((packed >>> 12) * 127) / 15) / 127;
+  return [(packed & 15) / 15, ((packed >>> 4) & 15) / 15, ((packed >>> 8) & 15) / 15, alpha];
 }

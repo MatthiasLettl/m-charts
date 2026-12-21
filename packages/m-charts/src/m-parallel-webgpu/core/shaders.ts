@@ -168,9 +168,11 @@ fn aggregate(
     stylePair >> 16u,
     (localIndex & 1u) != 0u,
   );
-  let red = packed & 15u;
-  let green = (packed >> 4u) & 15u;
-  let blue = (packed >> 8u) & 15u;
+  // Fully transparent records draw nothing, so they must not weigh in either.
+  let visible = select(0u, 1u, uniforms.uniformStyle != 0u || packed > 4095u);
+  let red = (packed & 15u) * visible;
+  let green = ((packed >> 4u) & 15u) * visible;
+  let blue = ((packed >> 8u) & 15u) * visible;
   let alpha = ((packed >> 12u) & 15u) * 127u / 15u;
   let logicalResolution = uniforms.resolution + 3u;
   let binsPerPair = logicalResolution * logicalResolution;
@@ -204,7 +206,7 @@ fn aggregate(
         loop {
           let claimed = atomicCompareExchangeWeak(&localKeys[slot], EMPTY_BIN, binIndex);
           if (claimed.exchanged || claimed.old_value == binIndex) {
-            atomicAdd(&localCount[slot], 1u);
+            atomicAdd(&localCount[slot], visible);
             if (uniforms.uniformStyle == 0u) {
               atomicAdd(&localRed[slot], red);
               atomicAdd(&localGreen[slot], green);
@@ -239,7 +241,7 @@ fn aggregate(
       }
       workgroupBarrier();
     } else if (recordActive) {
-      atomicAdd(&bins[binIndex].count, 1u);
+      atomicAdd(&bins[binIndex].count, visible);
       if (uniforms.uniformStyle == 0u) {
         atomicAdd(&bins[binIndex].red, red);
         atomicAdd(&bins[binIndex].green, green);

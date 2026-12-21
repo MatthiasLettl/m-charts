@@ -91,7 +91,7 @@ export interface ParallelEngineDependencies {
   hoverRendererFactory?: NonNullable<
     ParallelFastPlotOptions['hoverRendererFactory']
   >;
-  useLegacyInspection?: boolean;
+  useLegacyInspection?: () => boolean;
   selectByBrushes?: typeof selectParallelRecordIdsByBrushes;
   rendererFactory?: NonNullable<ParallelFastPlotOptions['rendererFactory']>;
 }
@@ -1159,7 +1159,7 @@ export function createParallelEngine(
     resolveInspectionAtPoint(query) {
       // Preserve the supplied hover index and the synchronous tie-break of
       // existing WebGL2 plots. It cannot answer queries in zoomed coordinates.
-      if (dependencies.useLegacyInspection && optionsState.buffers.webglSegmentBuffers &&
+      if (dependencies.useLegacyInspection?.() && optionsState.buffers.webglSegmentBuffers &&
           Object.values(axisViewports).every((viewport) => viewport == null)) return null;
       return renderer?.resolveInspection?.(query) ?? null;
     },

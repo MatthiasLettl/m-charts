@@ -608,6 +608,24 @@ test('WebGL2 parallel switches to hybrid density above the direct limit and keep
   const hit = await page.evaluate(() => (window as unknown as { densityParallel: Plot }).densityParallel.commands
     .resolveInspectionAtPoint({ axisPosition: 0.5, normalizedValue: 0.5, maxDistancePx: 3, plotWidthPx: 800, plotHeightPx: 400 }));
   expect(hit?.recordIndex).toEqual(expect.any(Number));
+  // A lost context has no density to report until it is restored.
+  const lost = await page.evaluate(async () => {
+    const plot = (window as unknown as { densityParallel: Plot & { commands: { getCanvas(): HTMLCanvasElement } } }).densityParallel;
+    const extension = plot.commands.getCanvas().getContext('webgl2')!.getExtension('WEBGL_lose_context')!;
+    const next = (type: string) => new Promise((done) => plot.commands.getCanvas().addEventListener(type, done, { once: true }));
+    const frames = async () => { for (let i = 0; i < 4; i++) await new Promise((done) => requestAnimationFrame(done)); };
+    const lose = next('webglcontextlost');
+    extension.loseContext();
+    await lose;
+    await frames();
+    const during = plot.getDensityDiagnostics().densityVisible;
+    const restore = next('webglcontextrestored');
+    extension.restoreContext();
+    await restore;
+    await frames();
+    return { during, after: plot.getDensityDiagnostics().densityVisible };
+  });
+  expect(lost).toEqual({ during: false, after: true });
   await dispose();
 });
 
@@ -636,6 +654,34 @@ test('WebGL2 parallel density matches the WebGPU density', async ({ page }) => {
     const difference = await page.evaluate(async ({ fixture, first, second }) => (await import(fixture)).comparePngs(first, second),
       { fixture, first: first.toString('base64'), second: second.toString('base64') });
     expect(difference.painted).toBeGreaterThan(0.1);
+    expect(difference.mean).toBeLessThan(0.5);
+    expect(difference.strong).toBeLessThan(0.001);
+  }
+});
+
+test('parallel density follows record colors that a client view adds and removes', async ({ page }) => {
+  const shots: Record<string, Buffer[]> = {};
+  for (const renderer of hardware ? ['webgl2', 'webgpu'] as const : ['webgl2'] as const) {
+    const { box } = await page.evaluate(async ({ fixture, renderer }) =>
+      (await import(fixture)).mountDensityParallel(renderer, { rows: 60_000, renderMode: 'density', clientView: true }), { fixture, renderer });
+    const plain = await page.screenshot({ clip: box });
+    await page.evaluate(async (fixture) => (await import(fixture)).styleDensityParallel(true), fixture);
+    const styled = await page.screenshot({ clip: box });
+    await page.evaluate(async (fixture) => (await import(fixture)).styleDensityParallel(false), fixture);
+    const cleared = await page.screenshot({ clip: box });
+    await page.evaluate(() => (window as unknown as { densityParallel: { dispose(): void } }).densityParallel.dispose());
+    expect(cleared.equals(plain), `${renderer} returns to the theme color`).toBe(true);
+    const colors = await page.evaluate(async ({ fixture, png }) => (await import(fixture)).countDensityColors(png),
+      { fixture, png: styled.toString('base64') });
+    expect(colors.blue).toBeGreaterThan(0.05);
+    expect(colors.orange, `${renderer} keeps 4% opaque records visible`).toBeGreaterThan(0.02);
+    expect(colors.green, `${renderer} ignores fully transparent records`).toBe(0);
+    shots[renderer] = [plain, styled];
+  }
+  if (!hardware) return;
+  for (let index = 0; index < 2; index++) {
+    const difference = await page.evaluate(async ({ fixture, first, second }) => (await import(fixture)).comparePngs(first, second),
+      { fixture, first: shots.webgl2![index]!.toString('base64'), second: shots.webgpu![index]!.toString('base64') });
     expect(difference.mean).toBeLessThan(0.5);
     expect(difference.strong).toBeLessThan(0.001);
   }

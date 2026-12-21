@@ -52,14 +52,21 @@ const lattice = Array.from({ length: FAST_SCATTER_WEBGPU_SIZE_CODES }, (_, code)
 }
 
 {
-  // 4-byte words reserve the whole lattice; other sizes then need exact storage.
+  // 4-byte words reserve the lattice codes they use; the others stay free.
+  const word = (code: number) => (code << 29) >>> 0;
   const table = new FastScatterWebgpuSizeTable();
-  table.reserveIdentityCodes();
+  table.reserveIdentityCodes(Uint32Array.of(word(2), word(7)));
   assert.equal(table.encode(3), 2);
-  assert.equal(table.encode(2.5), -1);
+  const free = table.encode(24);
+  assert.ok(free >= 0 && free !== 2 && free !== 7);
+  assert.equal(table.sizes[2], 3);
+  assert.equal(table.sizes[7], 8);
+  const full = new FastScatterWebgpuSizeTable();
+  full.reserveIdentityCodes(Uint32Array.from({ length: 8 }, (_, code) => word(code)));
+  assert.equal(full.encode(2.5), -1);
   const custom = new FastScatterWebgpuSizeTable();
   custom.encode(24);
-  assert.throws(() => custom.reserveIdentityCodes(), /identity/);
+  assert.throws(() => custom.reserveIdentityCodes(new Uint32Array(1)), /identity/);
 }
 
 // Both renderers draw float32 sizes; invalid sizes draw like size 0 (the 1 px minimum).

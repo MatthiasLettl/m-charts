@@ -1433,13 +1433,14 @@ type DensityParallelPlot = Awaited<ReturnType<typeof createParallelPlot>>;
 
 /**
  * Mounts five axes of deterministic rows with a small direct limit, so `auto`
- * selects hybrid density. Axis `c` holds seven clusters, `e` five evenly
+ * selects hybrid density. Axis `c` holds seven clusters, `e` nine evenly
  * spaced categories on bin boundaries, and every 97th `d` value is missing.
- * The plot stays on `window.densityParallel`.
+ * The plot stays on `window.densityParallel`, its client view on
+ * `window.densityView`.
  */
 export async function mountDensityParallel(
   renderer: ResolvedPlotRenderer,
-  options: { rows: number; renderMode?: 'density' | 'direct'; directSegmentLimit?: number; withoutFloatBlend?: boolean },
+  options: { rows: number; renderMode?: 'density' | 'direct'; directSegmentLimit?: number; withoutFloatBlend?: boolean; clientView?: boolean },
 ) {
   const axes = ['a', 'b', 'c', 'd', 'e'];
   let seed = 3;
@@ -1449,7 +1450,7 @@ export async function mountDensityParallel(
     const values = new Float32Array(options.rows);
     for (let row = 0; row < options.rows; row++) {
       values[row] = axis === 'c' ? (row % 7) * 10 + random() * 4
-        : axis === 'e' ? row % 5
+        : axis === 'e' ? row % 9
         : (random() + random() + random()) * 33;
     }
     valuesByAxis[axis] = values;
@@ -1457,6 +1458,7 @@ export async function mountDensityParallel(
   for (let row = 0; row < options.rows; row += 97) valuesByAxis.d![row] = Number.NaN;
   densityInput = { axisOrder: axes, valuesByAxis, ids: Array.from({ length: options.rows }, (_, row) => String(row)) };
   const buffers = createParallelPlotBuffers(densityInput);
+  const view = createParallelClientDataView({ buffers });
   const getExtension = WebGL2RenderingContext.prototype.getExtension;
   if (options.withoutFloatBlend) {
     WebGL2RenderingContext.prototype.getExtension = function (this: WebGL2RenderingContext, name: string) {
@@ -1467,11 +1469,12 @@ export async function mountDensityParallel(
   try {
     plot = await createParallelPlot(host, {
       renderer, buffers, renderMode: options.renderMode, directSegmentLimit: options.directSegmentLimit,
+      clientView: options.clientView ? { view } : undefined,
     });
   } finally {
     WebGL2RenderingContext.prototype.getExtension = getExtension;
   }
-  (window as unknown as { densityParallel: DensityParallelPlot }).densityParallel = plot;
+  Object.assign(window, { densityParallel: plot, densityView: view });
   await settleDensityParallel();
   const box = host.querySelector('canvas')!.getBoundingClientRect();
   return {
@@ -1490,6 +1493,23 @@ export async function settleDensityParallel() {
   for (let i = 0; i < 2; i++) await frame();
 }
 
+/**
+ * Adds per-record colors to an uncolored density plot, or drops them again.
+ * Orange rows are 4% opaque, blue rows opaque and green rows fully transparent.
+ */
+export async function styleDensityParallel(styled: boolean) {
+  const { densityView } = window as unknown as { densityView: ReturnType<typeof createParallelClientDataView> };
+  const constant = (value: string | number) => ({ op: 'constant', value }) as const;
+  if (styled) {
+    densityView.addStyle({ id: 'faint', channels: { color: constant('#ff8800'), opacity: constant(0.04) } });
+    densityView.addStyle({ id: 'opaque', when: { op: 'lt', field: 'a', value: 45 }, channels: { color: constant('#0044ff'), opacity: constant(1) } });
+    densityView.addStyle({ id: 'hidden', when: { op: 'gt', field: 'a', value: 60 }, channels: { color: constant('#00cc00'), opacity: constant(0) } });
+  } else {
+    for (const id of ['hidden', 'opaque', 'faint']) densityView.removeStyle(id);
+  }
+  await settleDensityParallel();
+}
+
 /** Reverses the axis order and preselects every fifth row, with the brush cleared. */
 export async function reorderDensityParallel() {
   const plot = (window as unknown as { densityParallel: DensityParallelPlot }).densityParallel;
@@ -1505,16 +1525,31 @@ export async function reorderDensityParallel() {
   return plot.getDiagnostics();
 }
 
+async function readPng(pngBase64: string) {
+  const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${pngBase64}`)).blob());
+  const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+  const context = canvas.getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  return context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+}
+
+/** Share of clearly orange, blue and green pixels on a light background. */
+export async function countDensityColors(pngBase64: string) {
+  const data = await readPng(pngBase64);
+  const counts = { orange: 0, blue: 0, green: 0 };
+  for (let offset = 0; offset < data.length; offset += 4) {
+    const [red, green, blue] = [data[offset]!, data[offset + 1]!, data[offset + 2]!];
+    if (red > blue + 60 && red > green + 20) counts.orange++;
+    if (blue > red + 60) counts.blue++;
+    if (green > red + 20 && green > blue + 20) counts.green++;
+  }
+  const pixels = data.length / 4;
+  return { orange: counts.orange / pixels, blue: counts.blue / pixels, green: counts.green / pixels };
+}
+
 /** Mean absolute channel difference and share of pixels that differ by more than 64 in a channel. */
 export async function comparePngs(firstBase64: string, secondBase64: string) {
-  const read = async (png: string) => {
-    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-    const context = canvas.getContext('2d')!;
-    context.drawImage(bitmap, 0, 0);
-    return context.getImageData(0, 0, bitmap.width, bitmap.height).data;
-  };
-  const [first, second] = await Promise.all([read(firstBase64), read(secondBase64)]);
+  const [first, second] = await Promise.all([readPng(firstBase64), readPng(secondBase64)]);
   let total = 0;
   let strong = 0;
   let painted = 0;

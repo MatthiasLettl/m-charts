@@ -20,7 +20,9 @@ record plus up to `representativeRecordLimit` (default 120,000) exact-style
 records. Each adjacent axis pair counts its records in `binResolution` (default
 256, 32–1024) screen bins per axis plus missing, below- and above-viewport
 bins, and draws one line per bin whose color is the mean record color and whose
-opacity grows with the count. `renderMode: 'density'` skips the exact records
+opacity grows with the count. Bins use 4 bits per color channel and at least
+one opacity step per visible record; fully transparent records are not
+counted. `renderMode: 'density'` skips the exact records
 and `'direct'` always draws every line. These four options are creation-only
 and match the WebGPU entry; commands, events, selection and brushing behave
 the same in every mode and on both renderers.

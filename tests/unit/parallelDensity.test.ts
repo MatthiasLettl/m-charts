@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   createParallelDensityBinLayout,
   normalizeParallelDensityBinResolution,
+  packParallelDensityStyle,
   quantizeParallelDensityColor,
   resolveParallelDirectRecordCount,
   resolveParallelRenderMode,
@@ -50,6 +51,12 @@ assert.deepEqual(
 );
 assert.deepEqual(quantizeParallelDensityColor([0, 0, 0, 0.5]), [0, 0, 0, 59 / 127]);
 
+// Faint records keep one alpha step; only fully transparent ones have none.
+assert.equal(packParallelDensityStyle(255, 128, 0, 255), 0xf07f);
+assert.equal(packParallelDensityStyle(0, 0, 0, 1), 0x1000);
+assert.equal(packParallelDensityStyle(0, 0, 0, 34), 0x2000);
+assert.equal(packParallelDensityStyle(255, 255, 255, 0), 0x0fff);
+
 // WebGL2 hybrid reuses a decoder-prepared sample of the current rows, else it scans.
 const sampled = { axisOrder: ['a'], rawValuesByAxis: { a: Float64Array.from({ length: 50 }, (_, row) => row) }, recordCount: 50 };
 const packed = {
@@ -57,6 +64,11 @@ const packed = {
 };
 assert.deepEqual([...await resolveParallelRepresentativeSourceIndices(packed, 3)], [7, 9]);
 assert.equal((await resolveParallelRepresentativeSourceIndices(packed, 4)).length, 4);
+// A filter that hides sampled rows resamples the visible ones.
+const withoutRow7 = Uint32Array.of(~(1 << 7), 0xffff_ffff);
+const refiltered = await resolveParallelRepresentativeSourceIndices({ ...packed, activeMask: withoutRow7 }, 3);
+assert.equal(refiltered.length, 3);
+assert.ok(!refiltered.includes(7));
 assert.equal((await resolveParallelRepresentativeSourceIndices(sampled, 60)).length, 50);
 
 console.log('parallel density tests passed');

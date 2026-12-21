@@ -12,6 +12,7 @@ import {
 } from './buffers.js';
 import {
   normalizeParallelDensityBinResolution,
+  PARALLEL_DENSITY_BASE_ALPHA,
   PARALLEL_DENSITY_REPRESENTATIVE_ALPHA,
   PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA,
   PARALLEL_DENSITY_SELECTED_ALPHA,
@@ -176,7 +177,7 @@ export class ParallelWebgl2SegmentRenderer {
   private hoverFocusActive = false;
   private lineOpacityScale: number;
   private theme: ParallelFastTheme;
-  private readonly renderMode: ParallelResolvedRenderMode;
+  readonly renderMode: ParallelResolvedRenderMode;
   private readonly density: ParallelWebgl2DensityLayer | null = null;
   private readonly densityFallbackReason?: string;
   private readonly binResolution: number;
@@ -233,10 +234,12 @@ export class ParallelWebgl2SegmentRenderer {
     if (requestedMode !== 'direct' && pairCount > 0) {
       const density = ParallelWebgl2DensityLayer.create(gl, {
         pairCount, recordTextureWidth: this.width, resolution: this.binResolution,
-        styled: buffers.styleBuffers !== undefined,
       });
       if (typeof density === 'string') this.densityFallbackReason = density;
-      else this.density = density;
+      else {
+        this.density = density;
+        this.selectedLineAlpha = PARALLEL_DENSITY_SELECTED_ALPHA;
+      }
     }
     this.renderMode = this.density ? requestedMode : 'direct';
 
@@ -258,7 +261,8 @@ export class ParallelWebgl2SegmentRenderer {
     const segmentCount = segments?.segmentCount ?? buffers.recordCount * Math.max(0, buffers.axisCount - 1);
     this.setupMetrics = {
       blendMode: BLEND_MODE, densityMode: this.density ? BIN_DENSITY_MODE : DENSITY_MODE,
-      lineAlpha: resolveAdaptiveAlpha(buffers.recordCount, MIN_BACKGROUND_LINE_ALPHA, MAX_BACKGROUND_LINE_ALPHA, BACKGROUND_LINE_ALPHA_BUDGET),
+      lineAlpha: this.density ? PARALLEL_DENSITY_BASE_ALPHA : resolveAdaptiveAlpha(
+        buffers.recordCount, MIN_BACKGROUND_LINE_ALPHA, MAX_BACKGROUND_LINE_ALPHA, BACKGROUND_LINE_ALPHA_BUDGET),
       lineOpacityScale: this.lineOpacityScale, selectedLineAlpha: this.selectedLineAlpha,
       segmentCount, vertexCount: segmentCount * 2, uploadMs: performance.now() - uploadStartedAt,
     };
@@ -579,6 +583,8 @@ export class ParallelWebgl2SegmentRenderer {
     const gl = this.gl;
     const density = this.density!;
     const pairCount = this.buffers.axisCount - 1;
+    // A client view can add or drop record colors; its update invalidates all pairs.
+    const styled = this.buffers.styleBuffers !== undefined;
     density.aggregate({
       columns: (axis) => this.columns[axis]!.texture!,
       preselected: this.preselected,
@@ -586,6 +592,7 @@ export class ParallelWebgl2SegmentRenderer {
       selected: this.selected,
       selectionVisible: this.selectedCount > 0 || this.preselectedCount > 0,
       style: this.style,
+      styled,
     });
     gl.viewport(0, 0, width, height);
     gl.clearColor(...this.theme.backgroundColor);
@@ -594,16 +601,15 @@ export class ParallelWebgl2SegmentRenderer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const selectionActive = this.brushActive || this.selectedCount > 0;
     const bins = {
-      axisSpan: Math.max(1, pairCount), opacityScale: this.lineOpacityScale, selectionActive,
+      axisSpan: Math.max(1, pairCount), opacityScale: this.lineOpacityScale, selectionActive, styled,
     };
     let drawCallCount = density.draw({
       ...bins, mode: 0,
-      color: this.buffers.styleBuffers ? this.theme.lineColor : quantizeParallelDensityColor(this.theme.lineColor),
+      color: styled ? this.theme.lineColor : quantizeParallelDensityColor(this.theme.lineColor),
     });
     const representatives = this.representatives;
     if (this.renderMode === 'hybrid' && representatives && representatives.count > 0) {
       const u = this.uniforms;
-      const styled = this.buffers.styleBuffers !== undefined;
       const [red, green, blue, alpha] = this.theme.lineColor;
       gl.useProgram(this.program);
       gl.bindVertexArray(representatives.vao);

@@ -459,7 +459,8 @@ GPU resources and lifecycle live under
 12-byte pages declare their stride for bounded conversion. 4-byte records draw
 sizes 1 to 8 px; size columns and 8/12-byte records draw their exact sizes on
 both renderers (WebGPU adds a 4-byte per-point size buffer only for datasets
-with more than eight distinct sizes). The paged demo uses
+with more than eight distinct sizes; styles split over two storage bindings
+round those to the nearest of eight table sizes). The paged demo uses
 this path with byte-sized categorical/boolean Y columns, scaled 16-bit signals,
 and generated X storage. Its 1M/10M/25M pages are generated in a Web Worker and
 persisted in versioned IndexedDB storage by default in development and

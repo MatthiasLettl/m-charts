@@ -20,8 +20,13 @@ should remain unchanged.
   `renderMode`, `densityVisible` and `binCount`. WebGL2 plots add
   `getDensityDiagnostics()`, which also names why density fell back to direct
   drawing, for example without float-blend support.
+- WebGPU parallel density keeps nearly transparent records (below about 7%
+  opacity) visible at its lowest opacity step instead of dropping them, and
+  leaves fully transparent records out of the bin colors.
 - WebGPU scatter draws size columns and 8/12-byte packed styles at their exact
-  size, as WebGL2 does, instead of capping points at 8 px. Unrotated glyphs
+  size, as WebGL2 does, instead of capping points at 8 px. Only datasets whose
+  styles need two storage bindings and use more than eight distinct sizes
+  round to the nearest of eight table sizes. Unrotated glyphs
   stand exactly upright; the 6-bit rotation tilted them by 2.9 degrees.
 
 ## 0.1.2
