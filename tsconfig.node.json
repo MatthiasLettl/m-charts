@@ -37,11 +37,13 @@
   "include": [
     "eslint.config.js",
     "api/**/*.ts",
+    "apps/demo/staticPages.ts",
     "playwright.config.ts",
     "scripts/**/*.ts",
     "tests/unit/compatibilitySmoke.test.ts",
     "tests/unit/run-tests.ts",
     "tests/unit/sourceCopy.test.ts",
+    "tests/unit/staticPages.test.ts",
     "tests/unit/publicApiCompatibility.test.ts",
     "tests/unit/histogramFastEngine.test.ts",
     "tests/unit/histogramFastEngineBindings.test.ts",

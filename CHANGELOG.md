@@ -11,6 +11,10 @@ should remain unchanged.
 - Docs: copied WebGPU source needs `@webgpu/types` before TypeScript 7.1.
   TypeScript 6.0 and 7.0 declare the WebGPU interfaces, but not constants such
   as `GPUBufferUsage`.
+- Demo: every chart page ships its own title, description, canonical link and
+  link preview in its HTML instead of the overview's. The hosted demo adds
+  `robots.txt` and `sitemap.xml`, answers unknown URLs with a 404 page and
+  keeps the fixture pages out of search results.
 
 ## 0.2.0
 

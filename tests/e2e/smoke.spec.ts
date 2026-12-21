@@ -173,7 +173,7 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
     ['/M-Parallel/', 'Parallel coordinates', '/m-parallel'],
   ]) {
     await page.goto(`${path}?renderer=webgl2&theme=dark`);
-    await expect(page).toHaveTitle(`${title} — m-charts`);
+    await expect(page).toHaveTitle(`${title} (WebGL2 & WebGPU) — m-charts`);
     await expect(canonical).toHaveAttribute('href', `${site}${canonicalPath}`);
     await expect(meta('name="theme-color"')).toHaveAttribute('content', '#09090b');
   }
@@ -183,6 +183,11 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
   await expect(page).toHaveURL(/\/\?/);
   await expect(page).toHaveTitle('m-charts — WebGL2 & WebGPU charts');
   await expect(canonical).toHaveAttribute('href', `${site}/`);
+
+  await page.goto('/unknown-page?theme=dark');
+  await expect(page).toHaveTitle('Page not found — m-charts');
+  await page.getByRole('link', { name: 'Go to the overview' }).click();
+  await expect(page).toHaveURL(/\/\?theme=dark$/);
 });
 
 test('overview links only custom plot routes and preserves theme', async ({ page }) => {
