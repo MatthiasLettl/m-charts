@@ -8,7 +8,7 @@ hover inspection; per-record color/opacity; and typed event handoff to the host.
 The [renderer-neutral entry](PLOTS.md) accepts compact columns with per-axis
 zoom, pan, undo, reset and overlapping paths within 3 CSS pixels. The fixed
 WebGL2 factory still consults the supplied hover index for expanded buffers
-at full extent. Compact inputs and resident `clientView` plots pick against
+at full extent while it draws every line directly. Compact inputs and resident `clientView` plots pick against
 the rendered axes. `aggregationBackend` selects the brush computation. The
 fixed WebGL2 entry keeps TypeScript unless explicitly opted into `auto` or
 `rust-wasm`. The neutral entry defaults to `auto`.

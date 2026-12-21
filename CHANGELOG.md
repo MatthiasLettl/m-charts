@@ -22,7 +22,9 @@ should remain unchanged.
   drawing, for example without float-blend support.
 - WebGPU parallel density keeps nearly transparent records (below about 7%
   opacity) visible at its lowest opacity step instead of dropping them, and
-  leaves fully transparent records out of the bin colors.
+  leaves fully transparent records out of the bin colors. Values equal to an
+  axis viewport bound, such as the last visible category, no longer fall into
+  the out-of-range lane, and constant axes draw at the axis center.
 - WebGPU scatter draws size columns and 8/12-byte packed styles at their exact
   size, as WebGL2 does, instead of capping points at 8 px. Only datasets whose
   styles need two storage bindings and use more than eight distinct sizes

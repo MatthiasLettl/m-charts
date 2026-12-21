@@ -137,7 +137,7 @@ queries are WebGPU only. A parallel plot's `getDiagnostics()` also reports
 Visual sampling and antialiasing can differ. The shared interaction contract
 covers brush payloads, per-axis viewports, undo, reset and hover matches within
 3 CSS pixels. A fixed WebGL2 plot with original expanded buffers keeps the
-single-record lookup at full extent. Scatter reference lines and their
+single-record lookup at full extent in direct mode. Scatter reference lines and their
 callbacks work on both renderers. For WebGL2 scatter and parallel, each
 row occupies a texel in the selection mask. The maximum row count is
 `MAX_TEXTURE_SIZE ** 2`, subject to available memory.

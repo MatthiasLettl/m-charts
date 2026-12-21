@@ -634,7 +634,14 @@ test('WebGL2 parallel density matches the WebGPU density', async ({ page }) => {
   const shots: Buffer[] = [];
   for (const renderer of ['webgl2', 'webgpu'] as const) {
     const { box } = await page.evaluate(async ({ fixture, renderer }) =>
-      (await import(fixture)).mountDensityParallel(renderer, { rows: 60_000, renderMode: 'density' }), { fixture, renderer });
+      (await import(fixture)).mountDensityParallel(renderer, { rows: 60_000, renderMode: 'density', constantAxis: true }), { fixture, renderer });
+    shots.push(await page.screenshot({ clip: box }));
+    // Category 2 lies exactly on the upper bound of the zoomed axis.
+    await page.evaluate(async (fixture) => {
+      const { commands } = (window as unknown as { densityParallel: { commands: { setAxisViewports(viewports: object): void } } }).densityParallel;
+      commands.setAxisViewports({ a: { min: 30, max: 70 }, e: { min: 0, max: 2 } });
+      await (await import(fixture)).settleDensityParallel();
+    }, fixture);
     shots.push(await page.screenshot({ clip: box }));
     await page.evaluate(async (fixture) => {
       (window as unknown as { densityParallel: { commands: { commitBrushIntervals(intervals: object): void } } })
@@ -648,9 +655,9 @@ test('WebGL2 parallel density matches the WebGPU density', async ({ page }) => {
     shots.push(await page.screenshot({ clip: box }));
     await page.evaluate(() => (window as unknown as { densityParallel: { dispose(): void } }).densityParallel.dispose());
   }
-  expect(shots[2]!.equals(shots[0]!)).toBe(false);
-  for (let index = 0; index < 3; index++) {
-    const [first, second] = [shots[index]!, shots[index + 3]!];
+  expect(shots[3]!.equals(shots[0]!)).toBe(false);
+  for (let index = 0; index < 4; index++) {
+    const [first, second] = [shots[index]!, shots[index + 4]!];
     const difference = await page.evaluate(async ({ fixture, first, second }) => (await import(fixture)).comparePngs(first, second),
       { fixture, first: first.toString('base64'), second: second.toString('base64') });
     expect(difference.painted).toBeGreaterThan(0.1);

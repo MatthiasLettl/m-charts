@@ -29,7 +29,10 @@ import {
   PARALLEL_WEBGPU_SELECTION_SHADER,
 } from './shaders.js';
 import { selectParallelRecordsFromCandidateMask } from './selectionCandidates.js';
-import { createParallelRepresentativeSourceIndices } from '../../m-parallel/core/representativeSampling.js';
+import {
+  createParallelRepresentativeSourceIndices,
+  resolveParallelRepresentativeSourceIndices,
+} from '../../m-parallel/core/representativeSampling.js';
 import {
   packParallelWebgpuRefinedViewportValues,
 } from './refinedValues.js';
@@ -1496,15 +1499,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
           directBindGroupLayout,
           device,
           theme: this.theme,
-          limit: this.diagnostics.representativeRecordCount,
-          ...(packedData?.representativeSourceIndices !== undefined &&
-              packedData.representativeRecordLimit ===
-                this.diagnostics.representativeRecordCount
-            ? {
-                sourceIndices: (await packedData.representativeSourceIndices).filter(
-                  (row) => clientRowIsActive(this.buffers.activeMask, row)),
-              }
-            : {}),
+          sourceIndices: await resolveParallelRepresentativeSourceIndices(
+            this.buffers, this.diagnostics.representativeRecordCount),
         })
       : null;
     const staticDirectPages = usesRepresentativePage
@@ -1859,8 +1855,9 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       const domain = this.buffers.domainsByAxis[axis]!;
       const viewport = this.axisViewports[axis] ?? domain;
       const floatOffset = (axisIndex * AXIS_CONFIG_BYTES) / 4;
-      floats[floatOffset] = normalizeRaw(viewport.min, domain);
-      floats[floatOffset + 1] = normalizeRaw(viewport.max, domain);
+      // Rows of a constant axis are stored as 0.5; the full range centers them.
+      floats[floatOffset] = domain.span > 0 ? normalizeRaw(viewport.min, domain) : 0;
+      floats[floatOffset + 1] = domain.span > 0 ? normalizeRaw(viewport.max, domain) : 1;
       floats[floatOffset + 2] = 0;
       floats[floatOffset + 3] = 1;
       const brushes = normalizedBrushes[axis] ?? [];
@@ -2230,12 +2227,10 @@ async function createRepresentativeGpuPage(options: {
   capacity?: number;
   device: GPUDevice;
   directBindGroupLayout: GPUBindGroupLayout;
-  limit: number;
-  sourceIndices?: Uint32Array;
+  sourceIndices: Uint32Array;
   theme: ParallelFastTheme;
 }): Promise<ParallelGpuPage> {
-  const sourceIndices = options.sourceIndices ??
-    await createParallelRepresentativeSourceIndices(options.buffers, options.limit);
+  const { sourceIndices } = options;
   const count = sourceIndices.length;
   const capacity = Math.max(count, options.capacity ?? count);
   const packedValues = packParallelWebgpuRefinedViewportValues(

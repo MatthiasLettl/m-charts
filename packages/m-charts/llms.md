@@ -390,7 +390,7 @@ Custom hover renderers can implement `setHoverSourceIndices`; legacy
 renderers continue receiving `setHoverSourceIndex` for the nearest member.
 Scratch buffers use exclusive leases. Bindings serialize pointer lookups and
 coalesce movement; leave, Shift release, viewport changes and disposal invalidate
-pending results. Fixed WebGL2 plots with expanded buffers retain their single-record lookup at full extent.
+pending results. Fixed WebGL2 plots with expanded buffers retain their single-record lookup at full extent in direct mode.
 Hybrid zoom and pan preserve the representative source indices, exact styles,
 and population across every axis, including missing and out-of-range values.
 Only segments adjacent to adjusted axes change geometry; untouched pairs keep

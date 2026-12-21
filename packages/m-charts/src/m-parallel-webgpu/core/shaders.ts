@@ -14,8 +14,12 @@ import {
   PARALLEL_DENSITY_PRESELECTED_ALPHA,
   PARALLEL_DENSITY_PRESELECTED_FOCUS_ALPHA,
   PARALLEL_DENSITY_SELECTED_ALPHA,
+  PARALLEL_DENSITY_VALUE_STEPS,
 } from '../../m-parallel/core/density.js';
 
+// Stored values round to 1/65534 steps. Half a step of slack keeps a value that
+// equals a viewport bound, such as the last visible category, inside it.
+const WGSL_VIEW_SLACK = (0.51 / PARALLEL_DENSITY_VALUE_STEPS).toFixed(10);
 const WGSL_MISSING_DISPLAY = PARALLEL_MISSING_AXIS_DISPLAY_VALUE.toFixed(8);
 const WGSL_BELOW_DISPLAY = PARALLEL_BELOW_VIEWPORT_DISPLAY_VALUE.toFixed(8);
 const WGSL_AXIS_MIN_DISPLAY = PARALLEL_AXIS_MIN_DISPLAY_VALUE.toFixed(8);
@@ -116,8 +120,8 @@ fn matchesAxisBrush(value: f32, axis: AxisConfig) -> bool {
 
 fn axisBin(value: f32, axis: AxisConfig) -> u32 {
   if (!isFiniteValue(value) || value < 0.0) { return 0u; }
-  if (value < axis.view.x) { return 1u; }
-  if (value > axis.view.y) { return uniforms.resolution + 2u; }
+  if (value < axis.view.x - ${WGSL_VIEW_SLACK}) { return 1u; }
+  if (value > axis.view.y + ${WGSL_VIEW_SLACK}) { return uniforms.resolution + 2u; }
   let span = max(0.0000001, axis.view.y - axis.view.x);
   let projected = clamp((value - axis.view.x) / span, 0.0, 0.99999994);
   return 2u + min(uniforms.resolution - 1u, u32(projected * f32(uniforms.resolution)));
@@ -337,8 +341,8 @@ fn matchesAxisBrush(value: f32, axis: AxisConfig) -> bool {
 
 fn axisBin(value: f32, axis: AxisConfig) -> u32 {
   if (!isFiniteValue(value) || value < 0.0) { return 0u; }
-  if (value < axis.view.x) { return 1u; }
-  if (value > axis.view.y) { return uniforms.resolution + 2u; }
+  if (value < axis.view.x - ${WGSL_VIEW_SLACK}) { return 1u; }
+  if (value > axis.view.y + ${WGSL_VIEW_SLACK}) { return uniforms.resolution + 2u; }
   let span = max(0.0000001, axis.view.y - axis.view.x);
   let projected = clamp((value - axis.view.x) / span, 0.0, 0.99999994);
   return 2u + min(uniforms.resolution - 1u, u32(projected * f32(uniforms.resolution)));
@@ -577,8 +581,8 @@ fn displayY(value: f32, axis: AxisConfig) -> f32 {
     return ${WGSL_AXIS_MIN_DISPLAY} + value * (${WGSL_AXIS_MAX_DISPLAY} - ${WGSL_AXIS_MIN_DISPLAY});
   }
   if (value < 0.0) { return ${WGSL_MISSING_DISPLAY}; }
-  if (value < axis.view.x) { return ${WGSL_BELOW_DISPLAY}; }
-  if (value > axis.view.y) { return ${WGSL_ABOVE_DISPLAY}; }
+  if (value < axis.view.x - ${WGSL_VIEW_SLACK}) { return ${WGSL_BELOW_DISPLAY}; }
+  if (value > axis.view.y + ${WGSL_VIEW_SLACK}) { return ${WGSL_ABOVE_DISPLAY}; }
   let projected = clamp((value - axis.view.x) / max(0.0000001, axis.view.y - axis.view.x), 0.0, 1.0);
   return ${WGSL_AXIS_MIN_DISPLAY} + projected * (${WGSL_AXIS_MAX_DISPLAY} - ${WGSL_AXIS_MIN_DISPLAY});
 }
@@ -720,8 +724,8 @@ fn displayValue(value: f32, axis: AxisConfig) -> f32 {
     return ${WGSL_AXIS_MIN_DISPLAY} + value * (${WGSL_AXIS_MAX_DISPLAY} - ${WGSL_AXIS_MIN_DISPLAY});
   }
   if (value < 0.0) { return ${WGSL_MISSING_DISPLAY}; }
-  if (value < axis.view.x) { return ${WGSL_BELOW_DISPLAY}; }
-  if (value > axis.view.y) { return ${WGSL_ABOVE_DISPLAY}; }
+  if (value < axis.view.x - ${WGSL_VIEW_SLACK}) { return ${WGSL_BELOW_DISPLAY}; }
+  if (value > axis.view.y + ${WGSL_VIEW_SLACK}) { return ${WGSL_ABOVE_DISPLAY}; }
   let projected = clamp(
     (value - axis.view.x) / max(0.0000001, axis.view.y - axis.view.x),
     0.0,

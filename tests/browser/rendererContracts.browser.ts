@@ -1440,9 +1440,9 @@ type DensityParallelPlot = Awaited<ReturnType<typeof createParallelPlot>>;
  */
 export async function mountDensityParallel(
   renderer: ResolvedPlotRenderer,
-  options: { rows: number; renderMode?: 'density' | 'direct'; directSegmentLimit?: number; withoutFloatBlend?: boolean; clientView?: boolean },
+  options: { rows: number; renderMode?: 'density' | 'direct'; directSegmentLimit?: number; withoutFloatBlend?: boolean; clientView?: boolean; constantAxis?: boolean },
 ) {
-  const axes = ['a', 'b', 'c', 'd', 'e'];
+  const axes = ['a', 'b', 'c', 'd', 'e', ...options.constantAxis ? ['f'] : []];
   let seed = 3;
   const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
   const valuesByAxis: Record<string, Float32Array> = {};
@@ -1450,7 +1450,7 @@ export async function mountDensityParallel(
     const values = new Float32Array(options.rows);
     for (let row = 0; row < options.rows; row++) {
       values[row] = axis === 'c' ? (row % 7) * 10 + random() * 4
-        : axis === 'e' ? row % 9
+        : axis === 'e' ? row % 9 : axis === 'f' ? 7
         : (random() + random() + random()) * 33;
     }
     valuesByAxis[axis] = values;
