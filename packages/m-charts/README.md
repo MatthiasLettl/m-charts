@@ -172,7 +172,10 @@ independent creation option.
 ## Features
 
 <!-- shared:features -->
-- WebGL2 scatter, histogram, and parallel-coordinate engines.
+- WebGL2 scatter, histogram, and parallel-coordinate engines. Above
+  `directSegmentLimit`, WebGL2 parallel coordinates switch to the same
+  pairwise density and exact-style representatives as WebGPU, so a renderer
+  switch keeps the picture of large datasets.
 - An isolated WebGPU point, bubble, and heat-map scatter renderer over the same
   public scatter contract, designed for million- to twenty-five-million-point
   workloads. Settled point views render every visible point through one million
@@ -555,9 +558,11 @@ compatible after switching the factory import. See
 [HISTOGRAM_WEBGPU.md](HISTOGRAM_WEBGPU.md) for migration, fallback,
 aggregation, diagnostics, demo, and validation details.
 
-The WebGPU parallel renderer computes pairwise adjacent-axis density over every
-record, aggregates arbitrary colors, and draws separate selected/preselected
-density. Small populations render exact lines; large populations add an
+Both parallel renderers compute pairwise adjacent-axis density over every
+record, aggregate arbitrary colors, and draw separate selected/preselected
+density. WebGL2 aggregates in float textures and draws lines directly when the
+context lacks float blending; see [PARALLEL.md](PARALLEL.md). The rest of this
+section describes the WebGPU renderer. Small populations render exact lines; large populations add an
 exact-style representative overlay. For large hybrid plots, `interactive`
 resolves for that overlay and `ready` resolves when the exact full-population
 density is complete. Worker-produced packed pages can stream through the

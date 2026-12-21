@@ -124,7 +124,13 @@ export {
   writeOneRecordSegmentPositions,
 } from './webglHoverOverlayRenderer.js';
 export type {
+  ParallelDensityDiagnostics,
+  ParallelRenderMode,
+  ParallelResolvedRenderMode,
+} from './density.js';
+export type {
   ParallelFastTheme,
+  ParallelWebgl2DensityDiagnostics,
   ParallelWebgl2RendererDrawMetrics,
   ParallelWebgl2RendererSetupMetrics,
   ParallelWebgl2SegmentRendererOptions,

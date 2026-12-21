@@ -9,7 +9,8 @@ import { createHistogramWebgpuPlot } from '../m-histogram-webgpu/engine/createHi
 import { createParallelWebgpuPlot } from '../m-parallel-webgpu/engine/createParallelWebgpuPlot.js';
 import type { ScatterWebgpuPlotOptions } from '../m-scatter-webgpu/engine/types.js';
 import type { HistogramWebgpuPlotOptions } from '../m-histogram-webgpu/engine/types.js';
-import type { ParallelWebgpuPlotOptions } from '../m-parallel-webgpu/engine/types.js';
+import type { ParallelWebgpuPlotInstance, ParallelWebgpuPlotOptions } from '../m-parallel-webgpu/engine/types.js';
+import type { ParallelDensityDiagnostics } from '../m-parallel/core/density.js';
 import { mountPlot, type RendererInfo, type RendererOptions } from './renderer.js';
 
 // Custom renderer factories belong to the fixed-backend engines. The neutral
@@ -25,7 +26,12 @@ export type ParallelPlotOptions = PlotOptions<ParallelWebgpuPlotOptions>;
 
 export type ScatterPlotInstance = ScatterInstance & RendererInfo;
 export type HistogramPlotInstance = HistogramInstance & RendererInfo;
-export type ParallelPlotInstance = ParallelInstance & RendererInfo;
+/** Both renderers report the same parallel render-mode fields. */
+export type ParallelPlotDiagnostics = ReturnType<RendererInfo['getDiagnostics']> &
+  Pick<ParallelDensityDiagnostics, 'binCount' | 'densityVisible' | 'renderMode'>;
+export type ParallelPlotInstance = ParallelInstance & Omit<RendererInfo, 'getDiagnostics'> & {
+  getDiagnostics(): ParallelPlotDiagnostics;
+};
 
 export async function createScatterPlot(host: HTMLElement, options: ScatterPlotOptions): Promise<ScatterPlotInstance> {
   const { renderer, signal, ...rest } = options;
@@ -71,8 +77,17 @@ export async function createHistogramPlot(host: HTMLElement, options: HistogramP
 export async function createParallelPlot(host: HTMLElement, options: ParallelPlotOptions): Promise<ParallelPlotInstance> {
   const { renderer, signal, ...rest } = options;
   const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
-  return mountPlot<ParallelInstance>({ renderer, signal },
+  const plot = await mountPlot<ParallelInstance>({ renderer, signal },
     () => createParallelWebgpuPlot(host, settings),
     () => createParallelGl(host, settings, 'overlap'),
   );
+  const getDiagnostics = plot.getDiagnostics;
+  return Object.assign(plot, {
+    getDiagnostics: (): ParallelPlotDiagnostics => {
+      const { binCount, densityVisible, renderMode } = plot.renderer === 'webgpu'
+        ? (plot as unknown as ParallelWebgpuPlotInstance).getWebgpuDiagnostics()
+        : plot.getDensityDiagnostics!();
+      return { ...getDiagnostics(), binCount, densityVisible, renderMode };
+    },
+  });
 }

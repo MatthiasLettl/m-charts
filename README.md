@@ -176,7 +176,10 @@ its reader even while the next record is still pending.
 ## Features
 
 <!-- shared:features -->
-- WebGL2 scatter, histogram, and parallel-coordinate engines.
+- WebGL2 scatter, histogram, and parallel-coordinate engines. Above
+  `directSegmentLimit`, WebGL2 parallel coordinates switch to the same
+  pairwise density and exact-style representatives as WebGPU, so a renderer
+  switch keeps the picture of large datasets.
 - An isolated WebGPU point, bubble, and heat-map scatter renderer over the same
   public scatter contract, designed for million- to twenty-five-million-point
   workloads. Settled point views render every visible point through one million
@@ -356,9 +359,11 @@ The histogram engine follows the same separation: `m-histogram` remains the
 unchanged WebGL2-compatible entry point, while `m-histogram-webgpu` is its
 export/type superset and swaps in the asynchronous WebGPU renderer.
 Both support the creation-only aggregation backend selector.
-Parallel follows the same compatibility model: `m-parallel` retains WebGL2,
-while `m-parallel-webgpu` injects asynchronous pairwise density, exact
-selection finalization, rendered-line hover, and axis viewport rendering.
+Parallel follows the same compatibility model: `m-parallel` retains WebGL2
+with pairwise density aggregated in float textures, while `m-parallel-webgpu`
+injects asynchronous compute-shader density, exact selection finalization,
+rendered-line hover, and axis viewport rendering. Both share the density bins,
+colors, automatic mode choice and creation options.
 Parallel Shift-hover through `@matthiaslettl/m-charts` highlights every active record within 3 CSS pixels
 of the pointer (or a caller's tighter tolerance), including overlapping paths
 that diverge on other axes. The demo shows the full match count and reserves

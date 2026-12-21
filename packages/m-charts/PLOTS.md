@@ -129,9 +129,11 @@ WebGPU readiness, GPU fences or detailed device diagnostics.
 | Histogram | `createHistogramPlot` | `columns` and `spec`, or pre-aggregated bars | `createHistogramStreamingPlot` |
 | Parallel | `createParallelPlot` | `buffers: createParallelPlotBuffers(columns)` | `createParallelStreamingPlot` |
 
-Both renderers accept the same compact parallel buffers. WebGL2 draws each
-adjacent axis pair in a single call per layer. WebGPU can also aggregate density
-on the GPU. Density, timestamp and representative-sampling settings tune WebGPU.
+Both renderers accept the same compact parallel buffers and switch to the same
+pairwise density for large inputs. `renderMode`, `binResolution`,
+`directSegmentLimit` and `representativeRecordLimit` tune both; timestamp
+queries are WebGPU only. A parallel plot's `getDiagnostics()` also reports
+`renderMode`, `densityVisible` and `binCount`.
 Visual sampling and antialiasing can differ. The shared interaction contract
 covers brush payloads, per-axis viewports, undo, reset and hover matches within
 3 CSS pixels. A fixed WebGL2 plot with original expanded buffers keeps the

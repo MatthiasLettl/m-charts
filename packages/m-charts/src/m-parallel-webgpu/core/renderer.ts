@@ -29,7 +29,7 @@ import {
   PARALLEL_WEBGPU_SELECTION_SHADER,
 } from './shaders.js';
 import { selectParallelRecordsFromCandidateMask } from './selectionCandidates.js';
-import { createParallelRepresentativeSourceIndices } from './representativeSampling.js';
+import { createParallelRepresentativeSourceIndices } from '../../m-parallel/core/representativeSampling.js';
 import {
   packParallelWebgpuRefinedViewportValues,
 } from './refinedValues.js';
@@ -44,6 +44,17 @@ import type {
   ParallelWebgpuRendererOptions,
 } from './types.js';
 import { ParallelWebgpuWasmSelectionSession } from './wasmSelection.js';
+import {
+  normalizeParallelDensityBinResolution,
+  PARALLEL_DENSITY_DEFAULT_REPRESENTATIVE_RECORD_LIMIT,
+  PARALLEL_DENSITY_REPRESENTATIVE_ALPHA,
+  PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA,
+  PARALLEL_DENSITY_SPECIAL_BIN_COUNT,
+  quantizeParallelDensityColor,
+  resolveParallelDirectRecordCount,
+  resolveParallelRenderMode,
+  resolveParallelRepresentativeRecordCount,
+} from '../../m-parallel/core/density.js';
 
 const BIN_WORDS = 8;
 const BIN_BYTES = BIN_WORDS * Uint32Array.BYTES_PER_ELEMENT;
@@ -54,10 +65,8 @@ const DIRECT_UNIFORM_BYTES = 48;
 const HOVER_UNIFORM_BYTES = 64;
 const EMPTY_BUFFER_BYTES = 16;
 const MAX_BRUSH_INTERVALS_PER_AXIS = 4;
-const DEFAULT_BIN_RESOLUTION = 256;
-const DEFAULT_DIRECT_SEGMENT_LIMIT = 2_000_000;
-const DEFAULT_REPRESENTATIVE_RECORD_LIMIT = 120_000;
-const SPECIAL_AXIS_BIN_COUNT = 3;
+const DEFAULT_REPRESENTATIVE_RECORD_LIMIT = PARALLEL_DENSITY_DEFAULT_REPRESENTATIVE_RECORD_LIMIT;
+const SPECIAL_AXIS_BIN_COUNT = PARALLEL_DENSITY_SPECIAL_BIN_COUNT;
 const DEFAULT_THEME: ParallelFastTheme = {
   backgroundColor: [1, 1, 1, 1],
   lineColor: [25 / 255, 95 / 255, 170 / 255, 1],
@@ -1934,8 +1943,8 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       uints[2] = Math.max(0, this.buffers.axisCount - 1);
       uints[3] = 1;
       uints[4] = page.count;
-      floats[5] = 0.12 * this.lineOpacityScale;
-      floats[6] = this.hasActiveSelection() ? 0.42 : 1;
+      floats[5] = PARALLEL_DENSITY_REPRESENTATIVE_ALPHA * this.lineOpacityScale;
+      floats[6] = this.hasActiveSelection() ? PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA : 1;
       uints[7] = page.valueEncoding;
       uints[8] = this.buffers.styleBuffers === undefined ? 1 : 0;
       uints[9] = packRgba8(this.theme.lineColor);
@@ -2627,14 +2636,8 @@ function writeColor(
 function quantizedUniformDensityColor(
   color: readonly [number, number, number, number],
 ): [number, number, number, number] {
-  const nibble = (value: number) =>
-    (Math.round(Math.max(0, Math.min(1, value)) * 255) * 15 / 255) & 15;
-  const red = nibble(color[0]);
-  const green = nibble(color[1]);
-  const blue = nibble(color[2]);
-  const alpha = nibble(color[3]);
-  const densityAlpha = Math.floor((alpha * 127) / 15) / 127;
-  return [red / 15, green / 15, blue / 15, -densityAlpha - 1];
+  const [red, green, blue, alpha] = quantizeParallelDensityColor(color);
+  return [red, green, blue, -alpha - 1];
 }
 
 function packRgba8(
@@ -2659,53 +2662,31 @@ function normalizeRaw(
 
 function resolveDirectRecordCount(
   buffers: ParallelBuffers,
-  limit = DEFAULT_DIRECT_SEGMENT_LIMIT,
+  limit?: number,
 ): number {
-  const pairCount = Math.max(1, buffers.axisCount - 1);
-  return Math.min(buffers.recordCount, Math.floor(Math.max(0, limit) / pairCount));
+  return resolveParallelDirectRecordCount(buffers.recordCount, buffers.axisCount, limit);
+}
+
+function effectiveRecordCount(buffers: ParallelBuffers): number {
+  return Math.max(buffers.recordCount, buffers.webgpuPackedData?.streamingCapacity ?? 0);
 }
 
 function resolveRepresentativeRecordCount(
   buffers: ParallelBuffers,
-  limit = DEFAULT_REPRESENTATIVE_RECORD_LIMIT,
+  limit?: number,
 ): number {
-  const normalizedLimit = Number.isFinite(limit)
-    ? Math.max(0, Math.floor(limit))
-    : DEFAULT_REPRESENTATIVE_RECORD_LIMIT;
-  return Math.min(
-    Math.max(
-      buffers.recordCount,
-      buffers.webgpuPackedData?.streamingCapacity ?? 0,
-    ),
-    normalizedLimit,
-  );
+  return resolveParallelRepresentativeRecordCount(effectiveRecordCount(buffers), limit);
 }
 
 function resolveRenderMode(
   buffers: ParallelBuffers,
   options: ParallelWebgpuRendererOptions,
 ): ParallelWebgpuDiagnostics['renderMode'] {
-  if (options.renderMode === 'density') return 'density';
-  if (options.renderMode === 'direct') return 'direct';
-  const effectiveRecordCount = Math.max(
-    buffers.recordCount,
-    buffers.webgpuPackedData?.streamingCapacity ?? 0,
-  );
-  const pairCount = Math.max(1, buffers.axisCount - 1);
-  const directRecordLimit = Math.floor(
-    Math.max(0, options.directSegmentLimit ?? DEFAULT_DIRECT_SEGMENT_LIMIT) /
-    pairCount,
-  );
-  return effectiveRecordCount <= directRecordLimit
-    ? 'direct'
-    : 'hybrid';
+  return resolveParallelRenderMode(effectiveRecordCount(buffers), buffers.axisCount, options);
 }
 
 function normalizeResolution(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) {
-    return DEFAULT_BIN_RESOLUTION;
-  }
-  return Math.max(32, Math.min(1024, Math.round(value)));
+  return normalizeParallelDensityBinResolution(value);
 }
 
 function normalizeOpacityScale(value: number | undefined): number {

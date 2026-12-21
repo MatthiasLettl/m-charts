@@ -339,6 +339,14 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   }
 }
 
+test('parallel webgl2 density applies resident filters and interactions', async ({ page }) => {
+  const result = await page.evaluate(async (fixture) => (await import(fixture)).exerciseParallel('webgl2', 'typescript', 'density'), fixture);
+  expect(result).toEqual({
+    backend: 'typescript', initial: [1, 2], moved: true, stale: null, overlap: [1, 2], selection: [1, 2],
+    remaining: [], empty: null, cleared: true, restored: true, dimmedWithoutRedraw: true,
+  });
+});
+
 test('WebGL2 shows previews throughout steady fixed-domain streams', async ({ page }) => {
   const result = await page.evaluate(async (url) => (await import(url)).liveWebglPreviews(), fixture);
   expect(result.previews.length).toBeGreaterThan(0);
@@ -549,6 +557,90 @@ test('neutral WebGL2 draws the same missing-value segments it picks with legacy 
   expect(result).toEqual({ expanded: 0, drawn: 2, visible: true, sources: [0] });
 });
 
+test('WebGL2 parallel switches to hybrid density above the direct limit and keeps zoom, brushing and hover', async ({ page }) => {
+  type Plot = {
+    commands: {
+      commitBrushIntervals(intervals: object): void;
+      getStateSnapshot(): { selectedSourceIndices: Uint32Array };
+      resolveInspectionAtPoint(query: object): Promise<{ recordIndex: number } | null> | null;
+      setAxisViewports(viewports: object): void;
+    };
+    getDensityDiagnostics(): { densityVisible: boolean; lastAggregationPairCount: number; renderMode: string };
+  };
+  const mount = (options: { rows: number; directSegmentLimit?: number; withoutFloatBlend?: boolean }) => page.evaluate(
+    async ({ fixture, options }) => (await import(fixture)).mountDensityParallel('webgl2', options), { fixture, options });
+  const dispose = () => page.evaluate(() => (window as unknown as { densityParallel: { dispose(): void } }).densityParallel.dispose());
+  // 4 adjacent pairs: a 40,000-segment limit draws up to 10,000 rows directly.
+  const below = await mount({ rows: 10_000, directSegmentLimit: 40_000 });
+  expect(below.diagnostics).toMatchObject({ renderer: 'webgl2', renderMode: 'direct', densityVisible: false });
+  await dispose();
+  // A context without float blending never fails to render: it draws directly.
+  const fallback = await mount({ rows: 12_000, directSegmentLimit: 40_000, withoutFloatBlend: true });
+  expect(fallback.density).toMatchObject({ renderMode: 'direct', densityFallbackReason: expect.stringMatching(/EXT_float_blend/) });
+  await dispose();
+
+  const { box, diagnostics, density } = await mount({ rows: 12_000, directSegmentLimit: 40_000 });
+  expect(diagnostics).toMatchObject({ renderer: 'webgl2', renderMode: 'hybrid', densityVisible: true, binCount: 4 * 259 ** 2 });
+  expect(density).toMatchObject({ binResolution: 256, directRecordCount: 10_000, representativeRecordCount: 12_000 });
+  const before = await page.screenshot({ clip: box });
+  // Zooming the first axis re-aggregates only the pair next to it.
+  await page.evaluate(async (fixture) => {
+    (window as unknown as { densityParallel: Plot }).densityParallel.commands.setAxisViewports({ a: { min: 30, max: 70 } });
+    await (await import(fixture)).settleDensityParallel();
+  }, fixture);
+  expect(await page.evaluate(() => (window as unknown as { densityParallel: Plot }).densityParallel.getDensityDiagnostics()))
+    .toMatchObject({ densityVisible: true, lastAggregationPairCount: 1 });
+  expect((await page.screenshot({ clip: box })).equals(before)).toBe(false);
+  // Brushing selects exact rows: every seventh row lies in the c = 20 cluster.
+  await page.evaluate(async (fixture) => {
+    (window as unknown as { densityParallel: Plot }).densityParallel.commands.commitBrushIntervals({ c: { min: 19, max: 25 } });
+    await (await import(fixture)).settleDensityParallel();
+  }, fixture);
+  const selected = await page.evaluate(() => Array.from(
+    (window as unknown as { densityParallel: Plot }).densityParallel.commands.getStateSnapshot().selectedSourceIndices));
+  expect(selected).toHaveLength(1714);
+  expect(selected.every((row) => row % 7 === 2)).toBe(true);
+  const brushed = await page.screenshot({ clip: { x: box.x + box.width * 0.45, y: box.y, width: box.width * 0.1, height: box.height } });
+  const pixels = await page.evaluate(async ({ fixture, png }) => (await import(fixture)).countDarkBlendPixels(png),
+    { fixture, png: brushed.toString('base64') });
+  expect(pixels.orange).toBeGreaterThan(50);
+  // Hover still resolves exact records over the density.
+  const hit = await page.evaluate(() => (window as unknown as { densityParallel: Plot }).densityParallel.commands
+    .resolveInspectionAtPoint({ axisPosition: 0.5, normalizedValue: 0.5, maxDistancePx: 3, plotWidthPx: 800, plotHeightPx: 400 }));
+  expect(hit?.recordIndex).toEqual(expect.any(Number));
+  await dispose();
+});
+
+test('WebGL2 parallel density matches the WebGPU density', async ({ page }) => {
+  test.skip(!hardware);
+  const shots: Buffer[] = [];
+  for (const renderer of ['webgl2', 'webgpu'] as const) {
+    const { box } = await page.evaluate(async ({ fixture, renderer }) =>
+      (await import(fixture)).mountDensityParallel(renderer, { rows: 60_000, renderMode: 'density' }), { fixture, renderer });
+    shots.push(await page.screenshot({ clip: box }));
+    await page.evaluate(async (fixture) => {
+      (window as unknown as { densityParallel: { commands: { commitBrushIntervals(intervals: object): void } } })
+        .densityParallel.commands.commitBrushIntervals({ c: { min: 19, max: 25 } });
+      await (await import(fixture)).settleDensityParallel();
+    }, fixture);
+    shots.push(await page.screenshot({ clip: box }));
+    // New buffers with reversed axes and a preselection rebuild every pair.
+    expect(await page.evaluate(async (fixture) => (await import(fixture)).reorderDensityParallel(), fixture))
+      .toMatchObject({ densityVisible: true, renderMode: 'density' });
+    shots.push(await page.screenshot({ clip: box }));
+    await page.evaluate(() => (window as unknown as { densityParallel: { dispose(): void } }).densityParallel.dispose());
+  }
+  expect(shots[2]!.equals(shots[0]!)).toBe(false);
+  for (let index = 0; index < 3; index++) {
+    const [first, second] = [shots[index]!, shots[index + 3]!];
+    const difference = await page.evaluate(async ({ fixture, first, second }) => (await import(fixture)).comparePngs(first, second),
+      { fixture, first: first.toString('base64'), second: second.toString('base64') });
+    expect(difference.painted).toBeGreaterThan(0.1);
+    expect(difference.mean).toBeLessThan(0.5);
+    expect(difference.strong).toBeLessThan(0.001);
+  }
+});
+
 test('WebGL2 preserves parallel lines across texture rows and uploads only the zoomed axis', async ({ page }) => {
   const result = await page.evaluate(async (url) => (await import(url)).checkParallelTextureBoundary(), fixture);
   expect(result).toEqual({ identical: true, moved: true, highlighted: true, columnsUploaded: 1, draws: [2, 4] });
@@ -637,8 +729,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
 
   test(`${renderer} parallel draws brushed lines above unselected ones without dark hatching`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
-    const modes = renderer === 'webgpu' ? ['direct', 'density', 'hybrid'] as const : [undefined];
-    for (const renderMode of modes) {
+    for (const renderMode of ['direct', 'density', 'hybrid'] as const) {
       const { band, resolvedMode } = await page.evaluate(async ({ fixture, renderer, renderMode }) => {
         const mounted = await (await import(fixture)).mountBrushedParallel(renderer, renderMode);
         (window as unknown as { brushed: typeof mounted }).brushed = mounted;

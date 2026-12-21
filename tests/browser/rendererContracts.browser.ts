@@ -73,12 +73,15 @@ export async function startup(chart: keyof typeof plots, renderer?: PlotRenderer
   }
 }
 
-export async function exerciseParallel(renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend) {
+export async function exerciseParallel(
+  renderer: ResolvedPlotRenderer, aggregationBackend: AggregationBackend, renderMode?: 'density',
+) {
   const view = createParallelClientDataView(parallel);
   const plot = await createParallelPlot(host, {
     ...parallel, clientView: { view }, renderer, aggregationBackend, preserveDrawingBuffer: true,
-    selectedVisualUpdateDelayMs: 0,
+    selectedVisualUpdateDelayMs: 0, renderMode,
   });
+  if (renderMode && plot.getDiagnostics().renderMode !== renderMode) throw new Error('Density mode did not start.');
   const commands = plot.commands;
   const inspect = (normalizedValue: number, isCurrent?: () => boolean) => commands.resolveInspectionAtPoint({
     isCurrent, axisPosition: 0.5, normalizedValue, maxDistancePx: 20, plotHeightPx: 400, plotWidthPx: 800,
@@ -1331,9 +1334,113 @@ export async function mountBrushedParallel(renderer: ResolvedPlotRenderer, rende
     box: { x: box.left, y: box.top, width: box.width, height: box.height },
     // The middle of the a-to-b segments, where selected and unselected rows cross densely.
     band: { x: box.left + box.width * 0.15, y: box.top + box.height * 0.25, width: box.width * 0.2, height: box.height * 0.5 },
-    renderMode: (plot as { getWebgpuDiagnostics?(): { renderMode: string } }).getWebgpuDiagnostics?.().renderMode,
+    renderMode: plot.getDiagnostics().renderMode,
     dispose: () => plot.dispose(),
   };
+}
+
+let densityInput: Parameters<typeof createParallelPlotBuffers>[0];
+type DensityParallelPlot = Awaited<ReturnType<typeof createParallelPlot>>;
+
+/**
+ * Mounts five axes of deterministic rows with a small direct limit, so `auto`
+ * selects hybrid density. Axis `c` holds seven clusters, `e` five evenly
+ * spaced categories on bin boundaries, and every 97th `d` value is missing.
+ * The plot stays on `window.densityParallel`.
+ */
+export async function mountDensityParallel(
+  renderer: ResolvedPlotRenderer,
+  options: { rows: number; renderMode?: 'density' | 'direct'; directSegmentLimit?: number; withoutFloatBlend?: boolean },
+) {
+  const axes = ['a', 'b', 'c', 'd', 'e'];
+  let seed = 3;
+  const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  const valuesByAxis: Record<string, Float32Array> = {};
+  for (const axis of axes) {
+    const values = new Float32Array(options.rows);
+    for (let row = 0; row < options.rows; row++) {
+      values[row] = axis === 'c' ? (row % 7) * 10 + random() * 4
+        : axis === 'e' ? row % 5
+        : (random() + random() + random()) * 33;
+    }
+    valuesByAxis[axis] = values;
+  }
+  for (let row = 0; row < options.rows; row += 97) valuesByAxis.d![row] = Number.NaN;
+  densityInput = { axisOrder: axes, valuesByAxis, ids: Array.from({ length: options.rows }, (_, row) => String(row)) };
+  const buffers = createParallelPlotBuffers(densityInput);
+  const getExtension = WebGL2RenderingContext.prototype.getExtension;
+  if (options.withoutFloatBlend) {
+    WebGL2RenderingContext.prototype.getExtension = function (this: WebGL2RenderingContext, name: string) {
+      return name === 'EXT_float_blend' ? null : getExtension.call(this, name);
+    } as typeof getExtension;
+  }
+  let plot: DensityParallelPlot;
+  try {
+    plot = await createParallelPlot(host, {
+      renderer, buffers, renderMode: options.renderMode, directSegmentLimit: options.directSegmentLimit,
+    });
+  } finally {
+    WebGL2RenderingContext.prototype.getExtension = getExtension;
+  }
+  (window as unknown as { densityParallel: DensityParallelPlot }).densityParallel = plot;
+  await settleDensityParallel();
+  const box = host.querySelector('canvas')!.getBoundingClientRect();
+  return {
+    box: { x: box.left, y: box.top, width: box.width, height: box.height },
+    diagnostics: plot.getDiagnostics(),
+    density: plot.getDensityDiagnostics?.(),
+  };
+}
+
+export async function settleDensityParallel() {
+  const plot = (window as unknown as { densityParallel: DensityParallelPlot }).densityParallel;
+  for (let i = 0; i < 6; i++) await frame();
+  if (plot.renderer === 'webgpu') await (plot as unknown as { waitForGpuIdle(): Promise<void> }).waitForGpuIdle();
+  // Hybrid representatives arrive asynchronously and redraw on their own.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  for (let i = 0; i < 2; i++) await frame();
+}
+
+/** Reverses the axis order and preselects every fifth row, with the brush cleared. */
+export async function reorderDensityParallel() {
+  const plot = (window as unknown as { densityParallel: DensityParallelPlot }).densityParallel;
+  plot.commands.commitBrushIntervals({});
+  plot.update({
+    buffers: createParallelPlotBuffers({ ...densityInput, axisOrder: [...densityInput.axisOrder].reverse() }),
+    brushIntervals: {},
+    preselectedOverlayEnabled: true,
+    preselectedSourceIndices: Uint32Array.from({ length: Math.ceil(densityInput.ids!.length / 5) }, (_, index) => index * 5),
+    selectedSourceIndices: new Uint32Array(),
+  });
+  await settleDensityParallel();
+  return plot.getDiagnostics();
+}
+
+/** Mean absolute channel difference and share of pixels that differ by more than 64 in a channel. */
+export async function comparePngs(firstBase64: string, secondBase64: string) {
+  const read = async (png: string) => {
+    const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+    const context = canvas.getContext('2d')!;
+    context.drawImage(bitmap, 0, 0);
+    return context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+  };
+  const [first, second] = await Promise.all([read(firstBase64), read(secondBase64)]);
+  let total = 0;
+  let strong = 0;
+  let painted = 0;
+  for (let offset = 0; offset < first.length; offset += 4) {
+    let largest = 0;
+    for (let channel = 0; channel < 3; channel++) {
+      const difference = Math.abs(first[offset + channel]! - second[offset + channel]!);
+      total += difference;
+      largest = Math.max(largest, difference);
+    }
+    if (largest > 64) strong++;
+    if (first[offset]! < 200) painted++;
+  }
+  const pixels = first.length / 4;
+  return { mean: total / (pixels * 3), strong: strong / pixels, painted: painted / pixels };
 }
 
 /** Counts dark pixels, such as stacked selection outlines, and selected-orange pixels. */

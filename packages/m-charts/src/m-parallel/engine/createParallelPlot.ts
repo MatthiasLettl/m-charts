@@ -7,6 +7,7 @@ import {
 import {
   ParallelWebgl2HoverOverlayRenderer,
   ParallelWebgl2SegmentRenderer,
+  type ParallelWebgl2DensityDiagnostics,
 } from '../core/index.js';
 import { createParallelEngine } from './createParallelEngine.js';
 import type {
@@ -40,6 +41,8 @@ export function createParallelGl(
   // and a filter/style revision reuses the already indexed source columns.
   let indexed: ParallelBuffers | undefined;
   let session: ParallelWasmSelectionSession | null = null;
+  let renderer: ParallelWebgl2SegmentRenderer | null = null;
+  const { binResolution, directSegmentLimit, renderMode, representativeRecordLimit } = options;
   const plot = createParallelEngine(
     hostElement,
     {
@@ -94,14 +97,22 @@ export function createParallelGl(
         if (options.forceWebglUnavailable) {
           throw new Error(WEBGL_UNAVAILABLE_MESSAGE);
         }
-        return new ParallelWebgl2SegmentRenderer(canvas, drawable(buffers), rendererOptions);
+        renderer = new ParallelWebgl2SegmentRenderer(canvas, drawable(buffers), {
+          ...rendererOptions, binResolution, directSegmentLimit, renderMode, representativeRecordLimit,
+        });
+        return renderer;
       },
     },
   );
   binding?.attach(plot);
-  plot.use(() => () => { session = null; indexed = undefined; });
+  plot.use(() => () => { session = null; indexed = undefined; renderer = null; });
   return Object.assign(plot, {
     getAggregationDiagnostics: () => ({ backend: session ? 'rust-wasm' as const : 'typescript' as const }),
+    getDensityDiagnostics: (): ParallelWebgl2DensityDiagnostics => renderer?.getDensityDiagnostics() ?? {
+      // No renderer yet, for example after a lost context.
+      backend: 'webgl2', binCount: 0, binResolution: 0, densityVisible: false, directRecordCount: 0,
+      lastAggregationMs: 0, lastAggregationPairCount: 0, renderMode: 'direct', representativeRecordCount: 0,
+    },
   });
 }
 

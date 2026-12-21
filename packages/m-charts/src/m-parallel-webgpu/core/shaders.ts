@@ -7,6 +7,14 @@ import {
   PARALLEL_MISSING_AXIS_DISPLAY_VALUE,
   PARALLEL_MISSING_AXIS_ROUTE_NORMALIZED_Y,
 } from '../../m-parallel/core/index.js';
+import {
+  PARALLEL_DENSITY_BACKGROUND_FOCUS_ALPHA,
+  PARALLEL_DENSITY_BACKGROUND_FOCUS_DESATURATION,
+  PARALLEL_DENSITY_BASE_ALPHA,
+  PARALLEL_DENSITY_PRESELECTED_ALPHA,
+  PARALLEL_DENSITY_PRESELECTED_FOCUS_ALPHA,
+  PARALLEL_DENSITY_SELECTED_ALPHA,
+} from '../../m-parallel/core/density.js';
 
 const WGSL_MISSING_DISPLAY = PARALLEL_MISSING_AXIS_DISPLAY_VALUE.toFixed(8);
 const WGSL_BELOW_DISPLAY = PARALLEL_BELOW_VIEWPORT_DISPLAY_VALUE.toFixed(8);
@@ -464,8 +472,8 @@ fn vertexMain(
     return VertexOutput(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec4<f32>(0.0));
   }
   let baseAlpha = select(
-    0.10,
-    select(0.24, 0.92, selectedMode),
+    ${PARALLEL_DENSITY_BASE_ALPHA.toFixed(8)},
+    select(${PARALLEL_DENSITY_PRESELECTED_ALPHA.toFixed(8)}, ${PARALLEL_DENSITY_SELECTED_ALPHA.toFixed(8)}, selectedMode),
     mode > 0u,
   );
   var aggregateAlpha = select(
@@ -477,11 +485,11 @@ fn vertexMain(
     count > 0u,
   );
   if (uniforms.selectionActive != 0u && !selectedMode) {
-    let focusAlpha = select(0.62, 0.48, mode == 1u);
+    let focusAlpha = select(${PARALLEL_DENSITY_BACKGROUND_FOCUS_ALPHA.toFixed(8)}, ${PARALLEL_DENSITY_PRESELECTED_FOCUS_ALPHA.toFixed(8)}, mode == 1u);
     aggregateAlpha *= focusAlpha;
     if (mode == 0u) {
       let luminance = dot(color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
-      color = vec4<f32>(mix(color.rgb, vec3<f32>(luminance), 0.22), color.a);
+      color = vec4<f32>(mix(color.rgb, vec3<f32>(luminance), ${PARALLEL_DENSITY_BACKGROUND_FOCUS_DESATURATION.toFixed(8)}), color.a);
     }
   }
   let axis = pair + min(vertexIndex, 1u);
