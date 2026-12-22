@@ -19,6 +19,7 @@ import type {
   FastScatterVisualizationMode,
   FastScatterWheelZoomResult,
 } from '../core/index.js';
+import type { PlotGestureEvent } from '../../plot-engine/core/index.js';
 import type { FastScatterOverlayDescriptor, FastScatterOverlayKind } from './scatterOverlays.js';
 import type { FastScatterBrushEvent, FastScatterLayoutSnapshot } from './scatterEvents.js';
 import type {
@@ -83,6 +84,8 @@ export interface FastScatterPlotCommands {
   getRenderSnapshot(): FastScatterRenderSnapshot;
   getStateSnapshot(): FastScatterStateSnapshot;
   emitBrushEvent(event: FastScatterBrushEvent): void;
+  /** Emits `gesture`. Default bindings call it for gestures mapped to `'event'`. */
+  emitGesture(event: PlotGestureEvent): void;
   playEasterEgg(options?: FastScatterEasterEggPlaybackOptions): boolean;
   render(): void;
   requestHeatmapBinSizeAdjust(request: {

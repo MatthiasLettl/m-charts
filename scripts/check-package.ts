@@ -24,11 +24,11 @@ const specifier = (key: string) => name + key.slice(1);
 const chart = (kind: string) =>
   `create${kind}Plot, createDefault${kind}Bindings, createDefault${kind}Axes`;
 const budgets: Record<string, [string, number]> = {
-  scatter: [`export { ${chart('Scatter')} } from '${name}';`, 162],
-  histogram: [`export { ${chart('Histogram')} } from '${name}';`, 108],
-  parallel: [`export { ${chart('Parallel')} } from '${name}';`, 128],
-  'all plots': [`export { ${['Scatter', 'Histogram', 'Parallel'].map(chart).join(', ')} } from '${name}';`, 258],
-  everything: [`export * from '${name}';`, 317],
+  scatter: [`export { ${chart('Scatter')} } from '${name}';`, 171],
+  histogram: [`export { ${chart('Histogram')} } from '${name}';`, 117],
+  parallel: [`export { ${chart('Parallel')} } from '${name}';`, 134],
+  'all plots': [`export { ${['Scatter', 'Histogram', 'Parallel'].map(chart).join(', ')} } from '${name}';`, 271],
+  everything: [`export * from '${name}';`, 330],
 };
 
 const run = (command: string, args: string[], cwd: string) => {

@@ -229,6 +229,14 @@ binding listens on `inputElement`, or the host parent/host if omitted.
 | Middle click | Emit `viewportundorequest` with source `pointer`. |
 | `Q` | Emit `viewportundorequest` with source `keyboard`. |
 | `Escape` | Clear committed selection overlays and selection. |
+| One finger drag | Rectangle zoom; axis mode follows drag direction. |
+| Two fingers | Zoom and pan X/Y. |
+| Tap | Inspect the bin. |
+| Hold, then drag | Rectangle bin selection, or lasso with `mode: 'lasso'`. |
+| Double tap | Emit `viewportundorequest` with source `pointer`. |
+
+Every gesture can run another action, only report a `gesture` event, or be off.
+See [GESTURES.md](GESTURES.md), also for scrolling the page over a plot.
 
 `Space` lasso mode ignores editable targets (`input`, `select`, `textarea`, or
 `contenteditable`). `Q` and `Escape` are not ignored by default; gate bindings

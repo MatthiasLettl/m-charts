@@ -2,6 +2,7 @@ import type {
   BrushDefaultAction,
   BrushEventBase,
   BrushNumericRange,
+  PlotGestureEvent,
 } from '../../plot-engine/core/index.js';
 import type {
   HistogramBinDescriptor,
@@ -100,6 +101,8 @@ export interface HistogramEngineEvents {
   contextlost: HistogramContextEvent;
   contextrestored: HistogramContextEvent;
   cursorchange: HistogramCursorChangeEvent;
+  /** Gestures that the default bindings map to `'event'`. */
+  gesture: PlotGestureEvent;
   hoverchange: HistogramHoverEvent | null;
   layoutchange: HistogramLayoutChangeEvent;
   measurementchange: HistogramMeasurementEvent | null;

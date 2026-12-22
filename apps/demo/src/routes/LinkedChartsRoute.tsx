@@ -139,7 +139,7 @@ export function LinkedChartsRoute() {
             </p>
             <p className="m-0 mt-0.5 text-sm text-muted-foreground">
               <span className="pointer-coarse:hidden">
-                Drag with the right mouse button in any chart. The others follow, and only rides that match all selections stay.
+                Drag with the right mouse button in any chart, or hold a finger and drag. The others follow, and only rides that match all selections stay.
               </span>
               <span className="hidden pointer-coarse:inline">Filter all charts at once. To select inside a chart, use a mouse.</span>
             </p>
@@ -339,7 +339,9 @@ async function createLinkedCharts(
   const [scatter, parallel, ...histograms] = results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as
     [ScatterPlotInstance, ParallelPlotInstance, ...HistogramPlotInstance[]];
 
-  scatter.use(createDefaultScatterBindings({ asyncSelection: true }));
+  // On a phone the charts fill the page, which must still scroll.
+  const pageScroll = true;
+  scatter.use(createDefaultScatterBindings({ asyncSelection: true, pageScroll }));
   scatter.use(createDefaultScatterAxes({
     formatTick({ axis, value }) {
       const { x, yByPlot } = scatter.commands.getStateSnapshot().viewport;
@@ -351,7 +353,7 @@ async function createLinkedCharts(
     // The last bin can end after the axis, which would give it odd ticks.
     const { domain } = AXES.find((axis) => axis.key === key)!;
     histogram.commands.setViewport({ subplotById: { [key]: { x: domain, y: fitBars(histogram, key) } } });
-    histogram.use(createDefaultHistogramBindings());
+    histogram.use(createDefaultHistogramBindings({ pageScroll }));
     histogram.use(createDefaultHistogramAxes({
       formatTick({ axis, label, subplotId, value }) {
         return axis === 'x'
@@ -362,7 +364,7 @@ async function createLinkedCharts(
       title: false,
     }));
   }
-  parallel.use(createDefaultParallelBindings({ brushHitTest: createParallelDomBrushHitTest() }));
+  parallel.use(createDefaultParallelBindings({ brushHitTest: createParallelDomBrushHitTest(), pageScroll }));
   parallel.use(createDefaultParallelAxes({
     // The demo has its own styles for these axes.
     defaultStyles: false,

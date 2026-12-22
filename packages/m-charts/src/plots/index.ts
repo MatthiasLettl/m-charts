@@ -5,11 +5,12 @@ export type {
   ScatterPlotInstance, ScatterPlotOptions,
 } from './factories.js';
 export type { PlotRenderer, RendererInfo, RendererOptions, ResolvedPlotRenderer } from './renderer.js';
+export type { PlotGestureEvent } from '../plot-engine/core/gestures.js';
 export type { AggregationBackend, ResolvedAggregationBackend } from '../plot-engine/core/aggregationWasm.js';
 
 export { createDefaultScatterAxes, createDefaultScatterBindings } from '../m-scatter/engine/index.js';
 export type {
-  DefaultScatterAxes, DefaultScatterAxesOptions, DefaultScatterAxesTickContext, DefaultScatterBindingsOptions,
+  DefaultScatterAxes, DefaultScatterAxesOptions, DefaultScatterAxesTickContext, DefaultScatterBindingsOptions, ScatterGestureMap,
   ScatterLayoutChangeEvent, ScatterLayoutSnapshot, ScatterPlotCommands, ScatterReferenceLine,
 } from '../m-scatter/engine/index.js';
 export {
@@ -25,7 +26,7 @@ export type {
 export { createDefaultHistogramAxes, createDefaultHistogramBindings } from '../m-histogram/engine/index.js';
 export type {
   DefaultHistogramAxes, DefaultHistogramAxesOptions, DefaultHistogramAxisSubplot, DefaultHistogramAxisTickContext,
-  DefaultHistogramBindingsOptions, HistogramLayoutChangeEvent, HistogramPlotCommands,
+  DefaultHistogramBindingsOptions, HistogramGestureMap, HistogramLayoutChangeEvent, HistogramPlotCommands,
 } from '../m-histogram/engine/index.js';
 export {
   createDefaultHistogramViewport, createHistogramClientDataSet, createHistogramClientDataView, normalizeHistogramBarSeries,
@@ -37,7 +38,7 @@ export type {
 export { createDefaultParallelAxes, createDefaultParallelBindings, createParallelDomBrushHitTest } from '../m-parallel/engine/index.js';
 export type {
   DefaultParallelAxes, DefaultParallelAxesOptions, DefaultParallelBindingsOptions, ParallelLayout, ParallelLayoutChangeEvent,
-  ParallelPlotCommands,
+  ParallelGestureMap, ParallelPlotCommands,
 } from '../m-parallel/engine/index.js';
 export {
   createParallelClientDataSet, createParallelClientDataView, createParallelWebgpuBuffers as createParallelPlotBuffers,

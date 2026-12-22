@@ -372,6 +372,16 @@ const SCATTER_SHORTCUT_GROUPS = [
     ],
     label: 'Markers',
   },
+  {
+    items: [
+      { keys: ['One finger'], action: 'Zoom into an area' },
+      { keys: ['Two fingers'], action: 'Zoom and pan' },
+      { keys: ['Tap'], action: 'Inspect point or aggregate' },
+      { keys: ['Hold', 'Drag'], action: 'Select points or aggregates' },
+      { keys: ['Double tap'], action: 'Undo last viewport change' },
+    ],
+    label: 'Touch',
+  },
 ] as const;
 
 const SCATTER_REFERENCE_LINE_SHORTCUT_GROUP = {

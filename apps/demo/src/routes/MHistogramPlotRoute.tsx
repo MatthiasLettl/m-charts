@@ -129,6 +129,16 @@ const HISTOGRAM_SHORTCUT_GROUPS = [
     ],
     label: 'Explore',
   },
+  {
+    items: [
+      { keys: ['One finger'], action: 'Zoom into an area' },
+      { keys: ['Two fingers'], action: 'Zoom and pan' },
+      { keys: ['Tap'], action: 'Inspect a bin' },
+      { keys: ['Hold', 'Drag'], action: 'Select bins' },
+      { keys: ['Double tap'], action: 'Undo last viewport change' },
+    ],
+    label: 'Touch',
+  },
 ] as const;
 
 const HISTOGRAM_TRY_THIS_ITEMS = [

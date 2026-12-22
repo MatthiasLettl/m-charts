@@ -326,6 +326,16 @@ const PARALLEL_SHORTCUT_GROUPS = [
     ],
     label: 'Brushes',
   },
+  {
+    items: [
+      { keys: ['One finger'], action: 'Zoom the nearest axis' },
+      { keys: ['Two fingers'], action: 'Zoom and pan the nearest axis' },
+      { keys: ['Tap'], action: 'Inspect records' },
+      { keys: ['Hold', 'Drag'], action: 'Brush the nearest axis' },
+      { keys: ['Double tap'], action: 'Undo last viewport change' },
+    ],
+    label: 'Touch',
+  },
 ] as const;
 
 const PARALLEL_TRY_THIS_ITEMS = [

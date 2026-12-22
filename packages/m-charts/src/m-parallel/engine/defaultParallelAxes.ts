@@ -621,7 +621,7 @@ function kebab(name: string): string {
 // so that no default property mixes with their own rules.
 const DEFAULT_STYLES = `
 :where(.parallel-fast-axis-defaults){position:absolute;inset:0;z-index:2;pointer-events:none;font:12px/1.2 system-ui,sans-serif}
-:where(.parallel-fast-axis-defaults .parallel-fast-axis-guide){position:absolute;top:0;bottom:0;width:clamp(2.5rem,10vw,4.25rem);transform:translateX(-50%);cursor:crosshair;pointer-events:auto;touch-action:none}
+:where(.parallel-fast-axis-defaults .parallel-fast-axis-guide){position:absolute;top:0;bottom:0;width:clamp(2.5rem,10vw,4.25rem);transform:translateX(-50%);cursor:crosshair;pointer-events:auto;touch-action:var(--m-charts-touch-action,none)}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-line){position:absolute;top:var(--parallel-fast-normal-axis-top,4%);bottom:var(--parallel-fast-normal-axis-bottom,8%);left:50%;width:1px;background:currentColor;opacity:.55;pointer-events:none;transform:translateX(-50%)}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-ticks){position:absolute;inset:0;pointer-events:none}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-tick){position:absolute;left:50%;max-width:var(--parallel-fast-axis-tick-max-width,5.5rem);transform:translate(-50%,-50%);pointer-events:none}
@@ -648,11 +648,16 @@ const DEFAULT_STYLES = `
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-brush){position:absolute;left:50%;width:3rem;min-height:.5rem;transform:translateX(-50%)}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-guide-first .parallel-fast-axis-brush){transform:none}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-guide-last .parallel-fast-axis-brush){transform:translateX(-100%)}
-:where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-band){position:absolute;inset:0;display:grid;width:100%;padding:0;place-items:center;overflow:hidden;border:1px solid rgba(202,138,4,.9);border-radius:3px;background:rgba(250,204,21,.25);color:inherit;font-size:.55rem;cursor:grab;touch-action:none}
+:where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-band){position:absolute;inset:0;display:grid;width:100%;padding:0;place-items:center;overflow:hidden;border:1px solid rgba(202,138,4,.9);border-radius:3px;background:rgba(250,204,21,.25);color:inherit;font-size:.55rem;cursor:grab;touch-action:var(--m-charts-touch-action,none)}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-band span){max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-:where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-handle){position:absolute;left:50%;z-index:1;width:1rem;height:.5rem;padding:0;border:1px solid rgba(202,138,4,.9);border-radius:3px;background:#facc15;cursor:ns-resize;transform:translate(-50%,-50%);touch-action:none}
+:where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-handle){position:absolute;left:50%;z-index:1;width:1rem;height:.5rem;padding:0;border:1px solid rgba(202,138,4,.9);border-radius:3px;background:#facc15;cursor:ns-resize;transform:translate(-50%,-50%);touch-action:var(--m-charts-touch-action,none)}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-handle-max){top:0}
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-handle-min){top:100%}
+@media (pointer:coarse){
+:where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-handle)::after{content:"";position:absolute;inset:-.25rem -1rem -1.25rem}
+:where(.parallel-fast-axis-defaults .parallel-fast-axis-brush-handle-max)::after{inset:-1.25rem -1rem -.25rem}
+:where(.parallel-fast-axis-defaults .parallel-fast-axis-range-reset)::after{content:"";position:absolute;inset:-.75rem -.5rem}
+}
 `;
 
 const installedStyles = new WeakMap<Node, { count: number; remove: () => void }>();

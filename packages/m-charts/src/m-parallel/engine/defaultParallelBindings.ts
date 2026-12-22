@@ -11,7 +11,24 @@ import {
   type InputModifiers,
   type NormalizedKeyEvent,
   type NormalizedPointerEvent,
+  type NormalizedWheelEvent,
 } from '../../plot-engine/core/index.js';
+import {
+  capturePointer,
+  createGestureEvent,
+  createGestureResolver,
+  eventStartedInsideInputTarget,
+  isInteractivePointerTarget,
+  isTouchEvent,
+  modifiersMatch,
+  MOUSE_CLICKS,
+  MOUSE_DRAGS,
+  moveAxisRange,
+  type GestureMap,
+  type GestureResolver,
+  type ResolvedGestureAction,
+} from '../../plot-engine/core/gestures.js';
+import { createTouchGestures } from '../../plot-engine/core/touch.js';
 import {
   findNearestParallelRecordByIndexedPoint,
   findNearestParallelRecordByPoint,
@@ -65,13 +82,62 @@ export interface DefaultParallelBindingsOptions {
   brushHitTest?: ParallelFastBrushHitTest | null;
   axisBrushGestures?: readonly ParallelFastAxisBrushGesture[];
   coordinateTarget?: HTMLElement;
+  /**
+   * What each mouse, keyboard and touch gesture does, on top of the defaults.
+   * `'event'` only emits the `gesture` event, `false` turns a gesture off.
+   */
+  gestures?: ParallelGestureMap;
   ignoreKeyboardTarget?: (target: EventTarget | null) => boolean;
   inputAdapter?: DomInputAdapter;
   inputElement?: HTMLElement;
   inspection?: ParallelFastInspectionOptions;
   keyboardTarget?: EventTarget;
+  /**
+   * Vertical swipes over the plot scroll the page. One finger then drags after
+   * a hold. Default false: the plot takes every swipe.
+   */
+  pageScroll?: boolean;
   shortcutGate?: () => boolean;
 }
+
+/**
+ * `zoom` and `pan` change the nearest axis. `select` and `brush` draw a range
+ * on an axis, a finger also next to it. `brush` only reports the range.
+ */
+export type ParallelDragAction =
+  | 'brush' | 'pan' | 'select' | 'zoom'
+  | { readonly action: 'select'; readonly kind?: 'append' | 'replace' };
+export type ParallelPressAction = 'clear' | 'inspect' | 'undo';
+/** `adjust` changes the line opacity. `zoom` and `pan` change the nearest axis. */
+export type ParallelWheelAction = 'adjust' | 'pan' | 'zoom';
+/** Both change the nearest axis. `zoom` also pans with the fingers, `pan` keeps the scale. */
+export type ParallelPinchAction = 'pan' | 'zoom';
+/** `increase`, `decrease` and `reset` change the line opacity. */
+export type ParallelKeyAction = 'clear' | 'decrease' | 'increase' | 'reset' | 'undo';
+/** Keys only react to held Alt, Ctrl and Meta keys that their entry names. */
+export type ParallelGestureMap = GestureMap<
+  ParallelDragAction, ParallelPressAction, ParallelWheelAction, ParallelPinchAction, ParallelKeyAction
+>;
+
+const DEFAULT_GESTURES: ParallelGestureMap & Readonly<Record<string, unknown>> = {
+  'ctrl+right-drag': { action: 'select', kind: 'append' },
+  drag: 'zoom',
+  'key:+': 'increase',
+  'key:,': 'decrease',
+  'key:-': 'decrease',
+  'key:.': 'increase',
+  'key:0': 'reset',
+  'key:escape': 'clear',
+  'middle-click': 'undo',
+  'middle-drag': 'pan',
+  'right-drag': 'select',
+  'shift+move': 'inspect',
+  'touch-double-tap': 'undo',
+  'touch-drag': 'zoom',
+  'touch-hold-drag': 'select',
+  'touch-pinch': 'zoom',
+  'touch-tap': 'inspect',
+};
 
 export interface ParallelFastAxisBrushGesture {
   button: 0 | 2;
@@ -110,14 +176,30 @@ interface ParallelFastBrushClickState {
 interface ParallelFastViewportDragState {
   axisIndex: number;
   currentY: number;
-  kind: 'pan' | 'zoom';
+  gesture: string;
+  /** `event` reports the drag to the application, `press` can only become a click. */
+  kind: 'event' | 'pan' | 'press' | 'zoom';
   pointerId: number;
   startViewports: import('../core/index.js').ParallelAxisViewports;
+  startX: number;
   startY: number;
+}
+
+interface ParallelPress {
+  action: ResolvedGestureAction;
+  gesture: string;
+  pointerId: number;
+  x: number;
+  y: number;
 }
 
 const DOUBLE_CLICK_MAX_DELAY_MS = 500;
 const VIEWPORT_DRAG_MIN_CSS_PX = 4;
+const TOUCH_TAP_MAX_CSS_PX = 8;
+const WHEEL_COMMIT_DELAY_MS = 80;
+const WHEEL_LINE_CSS_PX = 16;
+const WHEEL_ZOOM_SENSITIVITY = 0.0015;
+const NO_MODIFIERS: InputModifiers = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
 
 export function createDefaultParallelBindings(
   options: DefaultParallelBindingsOptions = {},
@@ -142,6 +224,13 @@ export function createDefaultParallelBindings(
     let latestBrushUpdate: PendingParallelBrushUpdate | null = null;
     let latestInspectionActive = plot.commands.getStateSnapshot().inspection !== null;
     let lastBrushClick: ParallelFastBrushClickState | null = null;
+    const gestures = createGestureResolver(DEFAULT_GESTURES, options.gestures);
+    let press: ParallelPress | null = null;
+    let pressedByTouch = false;
+    let touchStartY = 0;
+    // A click that shows a line keeps it until the next press.
+    let keepInspection = false;
+    let handledKey: Event | null = null;
     const viewportOverlay = coordinateTarget.ownerDocument.createElement('div');
     viewportOverlay.className = 'parallel-fast-axis-viewport-box';
     Object.assign(viewportOverlay.style, {
@@ -230,8 +319,41 @@ export function createDefaultParallelBindings(
       latestBrushUpdate = update;
       pendingBrush.schedule(update);
     };
+    const takeClick = (event: NormalizedPointerEvent, kind?: string): ParallelPress | null => {
+      const pressed = press;
+      press = null;
+      return pressed !== null && event.type === 'pointerup' && pressed.pointerId === event.pointerId &&
+        Math.abs(event.host.y - pressed.y) < VIEWPORT_DRAG_MIN_CSS_PX &&
+        // Axes only pan vertically, so a sideways move still clicks.
+        (kind === 'pan' || Math.abs(event.host.x - pressed.x) < VIEWPORT_DRAG_MIN_CSS_PX)
+        ? pressed
+        : null;
+    };
+    const runPressAction = (gesture: string, action: ResolvedGestureAction | null, event: NormalizedPointerEvent) => {
+      switch (action?.action) {
+        case 'clear':
+          plot.commands.clearBrushes({ source: 'pointer' });
+          return;
+        case 'event':
+          plot.commands.emitGesture(createGestureEvent(gesture, 'commit', nearestAxis(plot, event.host.x), event));
+          return;
+        case 'inspect':
+          keepInspection = event.pointerType !== 'touch';
+          pendingInspection.schedule(event);
+          return;
+        case 'undo':
+          plot.commands.undoAxisViewport({ source: 'pointer' });
+      }
+    };
     const finishBrushDrag = (event?: NormalizedPointerEvent) => {
       if (dragState === null) {
+        return;
+      }
+      const click = event === undefined ? null : takeClick(event);
+      if (event !== undefined && click !== null) {
+        // The press did not move, so its drag never happened.
+        finishBrushDrag({ ...event, type: 'pointercancel' });
+        runPressAction(click.gesture, click.action, event);
         return;
       }
       if (event?.type === 'pointercancel') {
@@ -270,6 +392,16 @@ export function createDefaultParallelBindings(
       dragState = null;
       latestBrushUpdate = null;
     };
+    const emitDrag = (
+      phase: 'cancel' | 'commit' | 'preview' | 'start',
+      drag: ParallelFastViewportDragState,
+      event: NormalizedPointerEvent,
+    ) => {
+      plot.commands.emitGesture(createGestureEvent(
+        drag.gesture, phase, plot.commands.getStateSnapshot().buffers.axisOrder[drag.axisIndex] ?? null, event,
+        { startPoint: { xCssPx: drag.startX, yCssPx: drag.startY } },
+      ));
+    };
     const moveViewportDrag = (event: NormalizedPointerEvent) => {
       if (
         viewportDragState === null ||
@@ -279,7 +411,8 @@ export function createDefaultParallelBindings(
       }
       event.originalEvent.preventDefault();
       viewportDragState.currentY = event.host.y;
-      updateViewportOverlay(plot, viewportOverlay, viewportDragState);
+      if (viewportDragState.kind === 'event') emitDrag('preview', viewportDragState, event);
+      else updateViewportOverlay(plot, viewportOverlay, viewportDragState);
     };
     const finishViewportDrag = (event: NormalizedPointerEvent) => {
       if (
@@ -291,16 +424,19 @@ export function createDefaultParallelBindings(
       const completed = viewportDragState;
       viewportDragState = null;
       viewportOverlay.style.display = 'none';
-      if (event.type === 'pointercancel') {
+      const click = takeClick(event, completed.kind);
+      if (completed.kind === 'event') {
+        emitDrag(click === null && event.type === 'pointerup' ? 'commit' : 'cancel', completed, event);
+      }
+      if (click !== null) {
+        runPressAction(click.gesture, click.action, event);
+        return;
+      }
+      if (event.type === 'pointercancel' || (completed.kind !== 'pan' && completed.kind !== 'zoom')) {
         return;
       }
       completed.currentY = event.host.y;
-      const moved = Math.abs(completed.currentY - completed.startY);
-      if (completed.kind === 'pan' && moved < VIEWPORT_DRAG_MIN_CSS_PX) {
-        plot.commands.undoAxisViewport({ source: 'pointer' });
-        return;
-      }
-      if (completed.kind === 'zoom' && moved < VIEWPORT_DRAG_MIN_CSS_PX) {
+      if (Math.abs(completed.currentY - completed.startY) < VIEWPORT_DRAG_MIN_CSS_PX) {
         return;
       }
       plot.commands.setAxisViewports(
@@ -312,128 +448,134 @@ export function createDefaultParallelBindings(
         },
       );
     };
+    const startTransientBrush = (hit: ParallelFastBrushHit, event: NormalizedPointerEvent) => {
+      event.originalEvent.preventDefault();
+      capturePointer(event.originalEvent, event.pointerId);
+      startBrushDrag(plot, { ...hit, axisRangeIndex: undefined, kind: 'create' }, event, 'none', false, (next) => {
+        dragState = next;
+        emitTransientParallelBrushEvent(plot, next, 'preview', event);
+      });
+    };
+    const startSelection = (hit: ParallelFastBrushHit, event: NormalizedPointerEvent, append: boolean) => {
+      event.originalEvent.preventDefault();
+      const isExistingBrushHit =
+        hit.axisRangeIndex !== undefined && hit.axisRangeIndex >= 0;
+      if (
+        isExistingBrushHit &&
+        lastBrushClick !== null &&
+        lastBrushClick.axis === hit.axis &&
+        lastBrushClick.axisRangeIndex === hit.axisRangeIndex &&
+        event.timeStamp - lastBrushClick.timeStamp <= DOUBLE_CLICK_MAX_DELAY_MS
+      ) {
+        plot.commands.removeBrushInterval(hit.axis, hit.axisRangeIndex, {
+          reason: 'remove',
+          source: 'pointer',
+        });
+        lastBrushClick = null;
+        return;
+      }
+      lastBrushClick = isExistingBrushHit
+        ? {
+            axis: hit.axis,
+            axisRangeIndex: hit.axisRangeIndex ?? -1,
+            timeStamp: event.timeStamp,
+          }
+        : null;
+      capturePointer(event.originalEvent, event.pointerId);
+      currentBrushIntervals =
+        hit.kind === 'create' && !append
+          ? clearAxisBrushIntervals(
+              plot.commands.getStateSnapshot().brush.brushIntervals,
+              hit.axis,
+            )
+          : plot.commands.getStateSnapshot().brush.brushIntervals;
+      startBrushDrag(
+        plot,
+        hit,
+        event,
+        'select',
+        append,
+        (nextDragState, initialRange) => {
+          dragState = nextDragState;
+          currentBrushIntervals = updateAxisBrushInterval(
+            currentBrushIntervals,
+            nextDragState.axis,
+            nextDragState.axisRangeIndex,
+            initialRange,
+          );
+          plot.commands.previewBrushIntervals(currentBrushIntervals, {
+            modifiers: event.modifiers,
+            reason: brushReasonForDragKind(nextDragState.kind),
+            source: 'pointer',
+          });
+        },
+      );
+    };
+    /** Whether `action` started with this press. `hit` is the axis or brush to draw on. */
+    const startDrag = (
+      event: NormalizedPointerEvent,
+      gesture: string,
+      action: ResolvedGestureAction | null,
+      hit: ParallelFastBrushHit | null,
+    ): boolean => {
+      if (action === null) return false;
+      if (action.action === 'brush' || action.action === 'select') {
+        if (hit === null) return false;
+        if (action.action === 'brush') startTransientBrush(hit, event);
+        else startSelection(hit, event, action.kind === 'append');
+        return true;
+      }
+      if (isInteractivePointerTarget(event.originalEvent.target)) return false;
+      event.originalEvent.preventDefault();
+      capturePointer(event.originalEvent, event.pointerId);
+      const state = plot.commands.getStateSnapshot();
+      const axisIndex = nearestAxisIndex(plot, event.host.x);
+      viewportDragState = {
+        axisIndex,
+        currentY: event.host.y,
+        gesture,
+        kind: action.action as ParallelFastViewportDragState['kind'],
+        pointerId: event.pointerId,
+        startViewports: {
+          ...state.axisViewports,
+        },
+        startX: event.host.x,
+        startY: event.host.y,
+      };
+      if (viewportDragState.kind === 'event') {
+        emitDrag('start', viewportDragState, event);
+        return true;
+      }
+      viewportOverlay.dataset.axis =
+        state.buffers.axisOrder[axisIndex] ?? '';
+      viewportOverlay.dataset.interaction = viewportDragState.kind;
+      updateViewportOverlay(plot, viewportOverlay, viewportDragState);
+      return true;
+    };
     disposables.push(pendingBrush, pendingInspection);
     disposables.push(
       toDisposable(inputAdapter.on('pointer', (event) => {
+        if (event.type === 'pointerdown') pressedByTouch = event.pointerType === 'touch';
+        if (event.pointerType === 'touch') return;
         if (event.type === 'pointerdown') {
           pendingInspection.cancel();
+          keepInspection = false;
           const hit = brushHitTest?.(event, plot) ?? null;
-          const axisBrushGesture = resolveAxisBrushGesture(
-            event,
-            options.axisBrushGestures,
-          );
-          if (hit !== null && axisBrushGesture !== null) {
-            event.originalEvent.preventDefault();
-            const transientHit: ParallelFastBrushHit = {
-              ...hit,
-              axisRangeIndex: undefined,
-              kind: 'create',
-            };
-            capturePointer(event.originalEvent, event.pointerId);
-            startBrushDrag(
-              plot,
-              transientHit,
-              event,
-              axisBrushGesture.defaultAction,
-              (nextDragState) => {
-                dragState = nextDragState;
-                emitTransientParallelBrushEvent(
-                  plot,
-                  nextDragState,
-                  'preview',
-                  event,
-                );
-              },
+          const dragGesture = MOUSE_DRAGS[event.button];
+          if (dragGesture !== undefined) {
+            // Brushes of the application come before the gestures.
+            const brush = hit !== null && hasAxisBrushGesture(event, options.axisBrushGestures);
+            const started = startDrag(
+              event, dragGesture, brush ? { action: 'brush' } : gestures(dragGesture, event.modifiers), hit,
             );
-            return;
-          }
-          if (event.button === 2 && hit !== null) {
-            event.originalEvent.preventDefault();
-            const isExistingBrushHit =
-              hit.axisRangeIndex !== undefined && hit.axisRangeIndex >= 0;
-            if (
-              isExistingBrushHit &&
-              lastBrushClick !== null &&
-              lastBrushClick.axis === hit.axis &&
-              lastBrushClick.axisRangeIndex === hit.axisRangeIndex &&
-              event.timeStamp - lastBrushClick.timeStamp <= DOUBLE_CLICK_MAX_DELAY_MS
-            ) {
-              plot.commands.removeBrushInterval(hit.axis, hit.axisRangeIndex, {
-                reason: 'remove',
-                source: 'pointer',
-              });
-              lastBrushClick = null;
-              return;
+            if (started) press = null;
+            const gesture = MOUSE_CLICKS[event.button]!;
+            const action = gestures(gesture, event.modifiers);
+            if (action !== null && (started || startDrag(event, gesture, { action: 'press' }, null))) {
+              press = { action, gesture, pointerId: event.pointerId, x: event.host.x, y: event.host.y };
             }
-            lastBrushClick = isExistingBrushHit
-              ? {
-                  axis: hit.axis,
-                  axisRangeIndex: hit.axisRangeIndex ?? -1,
-                  timeStamp: event.timeStamp,
-                }
-              : null;
-            capturePointer(event.originalEvent, event.pointerId);
-            currentBrushIntervals =
-              hit.kind === 'create' && !event.modifiers.ctrlKey
-                ? clearAxisBrushIntervals(
-                    plot.commands.getStateSnapshot().brush.brushIntervals,
-                    hit.axis,
-                  )
-                : plot.commands.getStateSnapshot().brush.brushIntervals;
-            startBrushDrag(
-              plot,
-              hit,
-              event,
-              'select',
-              (nextDragState, initialRange) => {
-                dragState = nextDragState;
-                currentBrushIntervals = updateAxisBrushInterval(
-                  currentBrushIntervals,
-                  nextDragState.axis,
-                  nextDragState.axisRangeIndex,
-                  initialRange,
-                );
-                plot.commands.previewBrushIntervals(currentBrushIntervals, {
-                  modifiers: event.modifiers,
-                  reason: brushReasonForDragKind(nextDragState.kind),
-                  source: 'pointer',
-                });
-              },
-            );
-            return;
           }
-          if (
-            (event.button === 0 || event.button === 1) &&
-            !isInteractivePointerTarget(event.originalEvent.target)
-          ) {
-            event.originalEvent.preventDefault();
-            capturePointer(event.originalEvent, event.pointerId);
-            const state = plot.commands.getStateSnapshot();
-            const width = Math.max(
-              1,
-              plot.commands.getHostElement().getBoundingClientRect().width,
-            );
-            const axisIndex = closestParallelAxisIndex(
-              event.host.x,
-              width,
-              state.buffers.axisCount,
-            );
-            viewportDragState = {
-              axisIndex,
-              currentY: event.host.y,
-              kind: event.button === 0 ? 'zoom' : 'pan',
-              pointerId: event.pointerId,
-              startViewports: {
-                ...state.axisViewports,
-              },
-              startY: event.host.y,
-            };
-            viewportOverlay.dataset.axis =
-              state.buffers.axisOrder[axisIndex] ?? '';
-            viewportOverlay.dataset.interaction = viewportDragState.kind;
-            updateViewportOverlay(plot, viewportOverlay, viewportDragState);
-            return;
-          }
+          if (dragState !== null || viewportDragState !== null) return;
         }
 
         if (
@@ -473,12 +615,16 @@ export function createDefaultParallelBindings(
         }
 
         if (event.type === 'pointermove') {
+          const move = gestures('move', event.modifiers);
+          if (move?.action === 'event') {
+            plot.commands.emitGesture(createGestureEvent('move', 'commit', nearestAxis(plot, event.host.x), event));
+          }
           if (
-            event.modifiers.shiftKey ||
+            move?.action === 'inspect' ||
             options.inspection?.explicitHoverModeActive?.() === true
           ) {
             pendingInspection.schedule(event);
-          } else {
+          } else if (!keepInspection) {
             pendingInspection.cancel();
             if (latestInspectionActive) clearInspection(plot);
             latestInspectionActive = false;
@@ -486,6 +632,89 @@ export function createDefaultParallelBindings(
         }
       })),
     );
+    const pinchAxis = createAxisPinch(plot);
+    const isBrushAction = (gesture: string) => {
+      const action = gestures(gesture, NO_MODIFIERS)?.action;
+      return action === 'brush' || action === 'select';
+    };
+    disposables.push(createTouchGestures(inputElement, {
+      begin(event) {
+        pendingInspection.cancel();
+        const hit = brushHitTest?.(event, plot) ?? null;
+        if (hit?.axisRangeIndex !== undefined && hit.axisRangeIndex >= 0) return 'object';
+        return isInteractivePointerTarget(event.originalEvent.target) ? null : 'plot';
+      },
+      drag(event) {
+        if (viewportDragState !== null) {
+          if (event.type === 'pointermove') moveViewportDrag(event);
+          else finishViewportDrag(event);
+        } else if (event.type === 'pointermove') {
+          // Two quick drags of a brush are not a double tap.
+          if (Math.abs(event.host.y - touchStartY) > TOUCH_TAP_MAX_CSS_PX) lastBrushClick = null;
+          scheduleBrushDragMove(event);
+        } else finishBrushDrag(event);
+      },
+      dragStart(gesture, event) {
+        pendingInspection.cancel();
+        press = null;
+        touchStartY = event.host.y;
+        const hit = brushHitTest?.(event, plot) ?? null;
+        if (gesture === 'object') {
+          if (hit !== null) startSelection(hit, event, false);
+          return;
+        }
+        // A brush on the plain left button also belongs to one finger.
+        const brush = gesture === 'touch-drag' && options.gestures?.[gesture] === undefined &&
+          hit !== null && hasAxisBrushGesture(event, options.axisBrushGestures);
+        startDrag(
+          event, gesture, brush ? { action: 'brush' } : gestures(gesture, event.modifiers),
+          brushHitTest === null ? null : hit ?? nearestAxisHit(plot, event),
+        );
+      },
+      pinch(phase, pinch, event) {
+        pinchAxis(phase, pinch.startCenter, pinch.center, pinch.scale, event, gestures('touch-pinch', event.modifiers));
+      },
+      tap(gesture, event) {
+        runPressAction(gesture, gestures(gesture, event.modifiers), event);
+      },
+    }, {
+      coordinateTarget,
+      // Drags along an axis are vertical, like the swipes that scroll the page.
+      isOn: (gesture) => gestures(gesture, NO_MODIFIERS) !== null &&
+        (gesture !== 'touch-drag' || options.pageScroll !== true) &&
+        (brushHitTest !== null || !isBrushAction(gesture)),
+      pageScroll: options.pageScroll === true,
+    }));
+
+    let wheelTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+    disposables.push(toDisposable(() => globalThis.clearTimeout(wheelTimer)));
+    disposables.push(toDisposable(inputAdapter.on('wheel', (event) => {
+      const action = gestures('wheel', event.modifiers);
+      if (action === null) return;
+      if (action.action === 'event') {
+        plot.commands.emitGesture(createGestureEvent('wheel', 'commit', nearestAxis(plot, event.host.x), event, {
+          delta: { mode: event.deltaMode, x: event.deltaX, y: event.deltaY },
+        }));
+        return;
+      }
+      if (event.deltaY === 0) return;
+      event.originalEvent.preventDefault();
+      if (action.action === 'adjust') {
+        plot.commands.requestLineOpacityAdjustment(event.deltaY < 0 ? 'increase' : 'decrease', { source: 'pointer' });
+        return;
+      }
+      const reason = action.action === 'pan' ? 'pan' : 'zoom';
+      const next = moveAxisWithWheel(plot, event, reason);
+      if (next === null) return;
+      plot.commands.setAxisViewports(next, { phase: 'preview', reason, source: 'pointer' });
+      // One undo step for the whole scroll movement.
+      globalThis.clearTimeout(wheelTimer);
+      wheelTimer = globalThis.setTimeout(() => {
+        plot.commands.setAxisViewports(
+          plot.commands.getStateSnapshot().axisViewports, { phase: 'commit', reason, source: 'pointer' },
+        );
+      }, WHEEL_COMMIT_DELAY_MS);
+    })));
     disposables.push(
       toDisposable(inputAdapter.on('key', (event) => {
         if (event.type === 'keyup' && event.key === 'Shift') {
@@ -499,11 +728,21 @@ export function createDefaultParallelBindings(
           }
           return;
         }
-        handleKey(plot, event, options);
+        if (event.type === 'keydown') handledKey = event.originalEvent;
+        handleKey(plot, event, gestures, options);
       })),
     );
     disposables.push(
       addEventListenerDisposable(inputElement, 'dblclick', (event) => {
+        // Browsers add a double click to a double tap.
+        if (pressedByTouch) return;
+        const action = event.button === 0 && !isInteractivePointerTarget(event.target)
+          ? gestures('double-click', event)
+          : null;
+        if (action !== null) {
+          event.preventDefault();
+          runPressAction('double-click', action, normalizePointerEvent(coordinateTarget, event, 'pointermove'));
+        }
         if (brushHitTest === null) {
           return;
         }
@@ -531,7 +770,9 @@ export function createDefaultParallelBindings(
       }),
     );
     disposables.push(
-      addEventListenerDisposable(inputElement, 'pointerleave', () => {
+      addEventListenerDisposable(inputElement, 'pointerleave', (event) => {
+        // A finger that is lifted leaves too. The line it shows stays.
+        if (isTouchEvent(event)) return;
         pendingInspection.cancel();
         if (latestInspectionActive) {
           clearInspection(plot);
@@ -558,7 +799,7 @@ export function createDefaultParallelBindings(
       );
       disposables.push(
         addEventListenerDisposable(inputWindow, 'pointermove', (event) => {
-          if (dragState === null && viewportDragState === null) {
+          if ((dragState === null && viewportDragState === null) || isTouchEvent(event)) {
             return;
           }
           if (eventStartedInsideInputTarget(event, inputElement)) {
@@ -577,7 +818,7 @@ export function createDefaultParallelBindings(
         }),
       );
       const handleWindowPointerEnd = (event: PointerEvent | MouseEvent) => {
-        if (dragState === null && viewportDragState === null) {
+        if ((dragState === null && viewportDragState === null) || isTouchEvent(event)) {
           return;
         }
         const normalized = normalizePointerEvent(
@@ -623,7 +864,8 @@ export function createDefaultParallelBindings(
     if (options.keyboardTarget !== undefined) {
       disposables.push(
         addEventListenerDisposable(options.keyboardTarget, 'keydown', (event) => {
-          handleKey(plot, normalizeExternalKeyEvent(event), options);
+          // Keys pressed inside the plot were handled there.
+          if (event !== handledKey) handleKey(plot, normalizeExternalKeyEvent(event), gestures, options);
         }),
       );
     }
@@ -641,6 +883,7 @@ function updateViewportOverlay(
   overlay: HTMLDivElement,
   drag: ParallelFastViewportDragState,
 ): void {
+  if (drag.kind !== 'pan' && drag.kind !== 'zoom') return;
   const state = plot.commands.getStateSnapshot();
   const rect = plot.commands.getHostElement().getBoundingClientRect();
   const width = Math.max(1, rect.width);
@@ -691,8 +934,12 @@ function createDraggedAxisViewports(
     return next;
   }
   const delta = ((drag.currentY - drag.startY) / normalAxis.height) * span;
-  let min = initial.min + delta;
-  let max = initial.max + delta;
+  next[axis] = shiftIntoDomain({ max: initial.max + delta, min: initial.min + delta }, domain);
+  return next;
+}
+
+/** Moves a range back into the domain and keeps its span if it fits. */
+function shiftIntoDomain({ max, min }: NumericRange, domain: { max: number; min: number }): NumericRange {
   if (min < domain.min) {
     max += domain.min - min;
     min = domain.min;
@@ -701,8 +948,90 @@ function createDraggedAxisViewports(
     min -= max - domain.max;
     max = domain.max;
   }
-  next[axis] = { max, min };
+  return { max, min };
+}
+
+function nearestAxisIndex(plot: ParallelFastPlotInstance, hostX: number): number {
+  const width = Math.max(1, plot.commands.getHostElement().getBoundingClientRect().width);
+  return closestParallelAxisIndex(hostX, width, plot.commands.getStateSnapshot().buffers.axisCount);
+}
+
+function nearestAxis(plot: ParallelFastPlotInstance, hostX: number): ParallelParameter | null {
+  return plot.commands.getStateSnapshot().buffers.axisOrder[nearestAxisIndex(plot, hostX)] ?? null;
+}
+
+/** Fingers can start a brush next to an axis. */
+function nearestAxisHit(
+  plot: ParallelFastPlotInstance,
+  event: NormalizedPointerEvent,
+): ParallelFastBrushHit | null {
+  const axis = nearestAxis(plot, event.host.x);
+  const { height, top } = plot.commands.getHostElement().getBoundingClientRect();
+  return axis === null ? null : { axis, axisBounds: { height, top }, kind: 'create' };
+}
+
+/** The viewports with one axis zoomed and moved from `start` to `current`. Null when nothing can move. */
+function moveAxis(
+  plot: ParallelFastPlotInstance,
+  axis: ParallelParameter,
+  viewports: import('../core/index.js').ParallelAxisViewports,
+  { current, scale, start }: { current: number; scale: number; start: number },
+): import('../core/index.js').ParallelAxisViewports | null {
+  const domain = plot.commands.getStateSnapshot().buffers.domainsByAxis[axis];
+  if (domain === undefined || domain.span <= 0) return null;
+  const { bottom, top } = getParallelNormalAxisGeometry(
+    plot.commands.getHostElement().getBoundingClientRect().height,
+  );
+  const moved = moveAxisRange(viewports[axis] ?? domain, { current, from: bottom, scale, start, to: top });
+  const next = { ...viewports };
+  if (moved.max - moved.min >= domain.max - domain.min) delete next[axis];
+  else next[axis] = shiftIntoDomain(moved, domain);
   return next;
+}
+
+function moveAxisWithWheel(
+  plot: ParallelFastPlotInstance,
+  event: NormalizedWheelEvent,
+  action: 'pan' | 'zoom',
+): import('../core/index.js').ParallelAxisViewports | null {
+  const axis = nearestAxis(plot, event.host.x);
+  if (axis === null) return null;
+  const pixels = event.deltaY * (event.deltaMode === 0 ? 1 : event.deltaMode === 1
+    ? WHEEL_LINE_CSS_PX
+    : plot.commands.getHostElement().getBoundingClientRect().height);
+  return moveAxis(plot, axis, plot.commands.getStateSnapshot().axisViewports, action === 'pan'
+    ? { current: -pixels, scale: 1, start: 0 }
+    : { current: event.host.y, scale: Math.exp(-pixels * WHEEL_ZOOM_SENSITIVITY), start: event.host.y });
+}
+
+function createAxisPinch(plot: ParallelFastPlotInstance) {
+  let origin: { axis: ParallelParameter; viewports: import('../core/index.js').ParallelAxisViewports } | null = null;
+  return (
+    phase: 'start' | 'preview' | 'commit',
+    start: NormalizedPointerEvent['host'],
+    center: NormalizedPointerEvent['host'],
+    scale: number,
+    event: NormalizedPointerEvent,
+    action: ResolvedGestureAction | null,
+  ): void => {
+    if (phase === 'start') {
+      const axis = nearestAxis(plot, start.x);
+      origin = axis === null ? null : { axis, viewports: { ...plot.commands.getStateSnapshot().axisViewports } };
+    }
+    if (origin === null || action === null) return;
+    if (action.action === 'event') {
+      plot.commands.emitGesture(createGestureEvent('touch-pinch', phase, origin.axis, { ...event, host: center }, {
+        scale, startPoint: { xCssPx: start.x, yCssPx: start.y },
+      }));
+      return;
+    }
+    if (phase === 'start') return;
+    const reason = action.action === 'pan' ? 'pan' : 'zoom';
+    const next = moveAxis(plot, origin.axis, origin.viewports, {
+      current: center.y, scale: reason === 'zoom' ? scale : 1, start: start.y,
+    });
+    if (next !== null) plot.commands.setAxisViewports(next, { phase, reason, source: 'pointer' });
+  };
 }
 
 function getParallelNormalAxisGeometry(plotHeight: number): {
@@ -741,20 +1070,6 @@ function closestParallelAxisIndex(
   );
 }
 
-function isInteractivePointerTarget(target: EventTarget | null): boolean {
-  if (
-    target === null ||
-    typeof (target as { closest?: unknown }).closest !== 'function'
-  ) {
-    return false;
-  }
-  return (
-    (target as Element).closest(
-      'a,button,input,select,textarea,[contenteditable="true"],[role="button"]',
-    ) !== null
-  );
-}
-
 function clamp01(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
@@ -764,6 +1079,7 @@ function startBrushDrag(
   hit: ParallelFastBrushHit,
   event: NormalizedPointerEvent,
   defaultAction: ParallelFastBrushDefaultAction,
+  append: boolean,
   setDragState: (
     dragState: ParallelFastBrushDragState,
     initialRange: NumericRange,
@@ -771,14 +1087,14 @@ function startBrushDrag(
 ): void {
   const fullState = plot.commands.getStateSnapshot();
   const currentRanges =
-    hit.kind === 'create' && !event.modifiers.ctrlKey
+    hit.kind === 'create' && !append
       ? []
       : getBrushRangesForAxis(fullState.brush.brushIntervals, hit.axis);
   const effectiveAxisRangeIndex =
     defaultAction === 'none'
       ? 0
       : hit.kind === 'create'
-        ? event.modifiers.ctrlKey
+        ? append
           ? currentRanges.length
           : 0
         : hit.axisRangeIndex ?? -1;
@@ -917,6 +1233,7 @@ function clearInspection(plot: ParallelFastPlotInstance): void {
 function handleKey(
   plot: ParallelFastPlotInstance,
   event: NormalizedKeyEvent,
+  gestures: GestureResolver,
   options: Pick<
     DefaultParallelBindingsOptions,
     'ignoreKeyboardTarget' | 'shortcutGate'
@@ -934,32 +1251,29 @@ function handleKey(
   if (options.ignoreKeyboardTarget?.(event.originalEvent.target) === true) {
     return;
   }
-  if (event.modifiers.altKey || event.modifiers.ctrlKey || event.modifiers.metaKey) {
-    return;
-  }
-  if (event.key === 'Escape') {
-    if (event.repeat || plot.commands.getStateSnapshot().brush.activeBrushes.length === 0) {
+  const pressed = gestures.key(event, true);
+  const action = pressed?.action.action;
+  switch (action) {
+    case 'clear':
+      if (event.repeat || plot.commands.getStateSnapshot().brush.activeBrushes.length === 0) {
+        return;
+      }
+      event.originalEvent.preventDefault();
+      plot.commands.clearBrushes({ source: 'keyboard' });
       return;
-    }
-    event.originalEvent.preventDefault();
-    plot.commands.clearBrushes({ source: 'keyboard' });
-    return;
-  }
-  const key = event.key.toLowerCase();
-  const code = event.code.toLowerCase();
-  if (key === '0' || code === 'digit0' || code === 'numpad0') {
-    event.originalEvent.preventDefault();
-    plot.commands.requestLineOpacityAdjustment('reset', { source: 'keyboard' });
-    return;
-  }
-  if (key === ',' || key === '-' || code === 'comma' || code === 'minus') {
-    event.originalEvent.preventDefault();
-    plot.commands.requestLineOpacityAdjustment('decrease', { source: 'keyboard' });
-    return;
-  }
-  if (key === '.' || key === '+' || code === 'period' || code === 'equal') {
-    event.originalEvent.preventDefault();
-    plot.commands.requestLineOpacityAdjustment('increase', { source: 'keyboard' });
+    case 'event':
+      if (!event.repeat) plot.commands.emitGesture(createGestureEvent(pressed!.gesture, 'commit', null, event));
+      return;
+    case 'undo':
+      if (event.repeat) return;
+      event.originalEvent.preventDefault();
+      plot.commands.undoAxisViewport({ source: 'keyboard' });
+      return;
+    case 'decrease':
+    case 'increase':
+    case 'reset':
+      event.originalEvent.preventDefault();
+      plot.commands.requestLineOpacityAdjustment(action, { source: 'keyboard' });
   }
 }
 
@@ -1043,33 +1357,13 @@ function emitTransientParallelBrushEvent(
   plot.commands.emitBrushEvent(brushEvent);
 }
 
-function resolveAxisBrushGesture(
+function hasAxisBrushGesture(
   event: NormalizedPointerEvent,
   gestures: readonly ParallelFastAxisBrushGesture[] | undefined,
-): ParallelFastAxisBrushGesture | null {
-  if (event.type !== 'pointerdown' || gestures === undefined) {
-    return null;
-  }
-  return (
-    gestures.find(
-      (gesture) =>
-        gesture.button === event.button &&
-        modifiersMatch(event.modifiers, gesture.modifiers),
-    ) ?? null
-  );
-}
-
-function modifiersMatch(
-  actual: InputModifiers,
-  expected: Partial<InputModifiers> | undefined,
 ): boolean {
-  const normalizedExpected = expected ?? {};
-  return (
-    actual.altKey === (normalizedExpected.altKey ?? false) &&
-    actual.ctrlKey === (normalizedExpected.ctrlKey ?? false) &&
-    actual.metaKey === (normalizedExpected.metaKey ?? false) &&
-    actual.shiftKey === (normalizedExpected.shiftKey ?? false)
-  );
+  return gestures?.some(
+    ({ button, modifiers }) => button === event.button && modifiersMatch(event.modifiers, modifiers),
+  ) === true;
 }
 
 export interface ParallelDomBrushHitTestOptions {
@@ -1263,31 +1557,4 @@ function rawValueFromClientY(
 
 function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
-}
-
-function capturePointer(event: Event | undefined, pointerId: number): void {
-  const target = event?.currentTarget;
-  if (
-    target !== null &&
-    target !== undefined &&
-    'setPointerCapture' in target &&
-    typeof target.setPointerCapture === 'function'
-  ) {
-    try {
-      target.setPointerCapture(pointerId);
-    } catch {
-      // Some DOM targets reject capture for synthetic or already-ended pointers.
-    }
-  }
-}
-
-function eventStartedInsideInputTarget(event: Event, inputTarget: HTMLElement): boolean {
-  const target = event.target;
-  const NodeCtor = inputTarget.ownerDocument.defaultView?.Node ?? globalThis.Node;
-  return (
-    target !== null &&
-    typeof NodeCtor !== 'undefined' &&
-    target instanceof NodeCtor &&
-    inputTarget.contains(target)
-  );
 }

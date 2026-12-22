@@ -5,6 +5,7 @@ import type {
   BrushPhase,
   BrushInteractionSource,
   InputModifiers,
+  PlotGestureEvent,
 } from '../../plot-engine/core/index.js';
 import type {
   ParallelActiveBrushInterval,
@@ -237,6 +238,8 @@ export interface ParallelFastEngineEvents {
   brushcommit: ParallelFastBrushEvent & { phase: 'commit' };
   brushpreview: ParallelFastBrushEvent;
   hovervisualchange: ParallelFastHoverVisualChangeEvent;
+  /** Gestures that the default bindings map to `'event'`. */
+  gesture: PlotGestureEvent;
   inspectionchange: ParallelFastInspectionChangeEvent;
   layoutchange: ParallelFastLayoutChangeEvent;
   lineopacityadjustrequest: ParallelFastLineOpacityAdjustRequestEvent;

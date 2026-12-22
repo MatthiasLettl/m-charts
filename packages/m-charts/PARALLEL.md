@@ -188,6 +188,17 @@ modified events, `shortcutGate() === false`, and targets rejected by
 | `,` or `-` | Emit line opacity decrease request. |
 | `.` or `+` | Emit line opacity increase request. |
 | `0` | Emit line opacity reset request. |
+| Left drag, or one finger drag | Zoom the nearest axis. |
+| Middle drag | Pan the nearest axis. |
+| Middle click, or double tap | Undo the last axis range. |
+| Two fingers | Zoom and pan the nearest axis. |
+| Tap | Inspect nearest line path. |
+| Hold, then drag | Create or replace a brush interval on the nearest axis. |
+| Finger drag on a brush or its ends | Move or resize the brush interval. |
+| Double tap on a brush | Remove the brush interval. |
+
+Every gesture can run another action, only report a `gesture` event, or be off.
+See [GESTURES.md](GESTURES.md), also for scrolling the page over a plot.
 
 Pointer brushing requires `brushHitTest` because axis guides and brush handles
 are host-rendered. Without a hit test, inspection and keyboard opacity

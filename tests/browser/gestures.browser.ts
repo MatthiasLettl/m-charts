@@ -1,0 +1,93 @@
+import {
+  createDefaultHistogramBindings, createDefaultParallelAxes, createDefaultParallelBindings, createDefaultScatterBindings,
+  createHistogramPlot, createParallelClientDataView, createParallelDomBrushHitTest, createParallelPlot,
+  createParallelPlotBuffers, createScatterPlot,
+  type HistogramGestureMap, type ParallelGestureMap, type PlotGestureEvent, type ScatterGestureMap,
+} from '@matthiaslettl/m-charts/plots';
+
+const host = document.getElementById('host')!;
+const count = 441;
+const grid = Array.from({ length: count }, (_, index) => ({ x: (index % 21) / 20, y: Math.floor(index / 21) / 20 }));
+const ids = grid.map((_, index) => `p${index}`);
+const x = Float32Array.from(grid, (point) => point.x);
+const y = Float32Array.from(grid, (point) => point.y);
+const domain = { max: 1, min: 0 };
+
+export type Kind = 'histogram' | 'parallel' | 'scatter';
+interface Options {
+  gestures?: HistogramGestureMap & ParallelGestureMap & ScatterGestureMap;
+  pageScroll?: boolean;
+}
+let log: string[] = [];
+let view: () => Record<'x' | 'y', { max: number; min: number }>;
+let dispose = () => {};
+const report = ({ delta, gesture, phase, plotId, scale }: PlotGestureEvent) => {
+  log.push([gesture, phase, plotId, scale && scale.toFixed(1), delta && delta.y].filter((part) => part != null).join(' '));
+};
+
+export async function open(kind: Kind, options: Options = {}): Promise<void> {
+  log = [];
+  const renderer = 'webgl2';
+  if (kind === 'scatter') {
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', columns: { ids, x, xKey: 'x', y: { y } }, mode: 'zoom', renderer,
+      spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: domain, yByPlot: { y: domain } },
+    });
+    plot.use(createDefaultScatterBindings(options));
+    plot.on('gesture', report);
+    plot.on('hoverchange', (hover) => log.push(hover === null ? 'hide' : 'show'));
+    plot.on('selectionchange', ({ selectedCount }) => log.push(`select ${selectedCount > 0}`));
+    plot.on('viewportundorequest', () => log.push('undo'));
+    plot.on('viewportchange', ({ phase }) => log.push(`view ${phase}`));
+    plot.on('brushcancel', () => log.push('cancel'));
+    view = () => {
+      const { viewport } = plot.commands.getStateSnapshot();
+      return { x: viewport.x, y: viewport.yByPlot.y! };
+    };
+    dispose = () => plot.dispose();
+  } else if (kind === 'histogram') {
+    const plot = await createHistogramPlot(host, {
+      binSizes: [], columns: { ids, sourceIndex: Uint32Array.from(ids.keys()), valuesByParameter: { x } }, renderer,
+      spec: { mode: 'histogram', parameters: [{ domain, key: 'x', kind: 'numeric', label: 'X' }], subplots: [{ id: 'x', label: 'X', parameterKey: 'x' }] },
+    });
+    plot.use(createDefaultHistogramBindings(options));
+    plot.on('gesture', report);
+    plot.on('hoverchange', (hover) => log.push(hover === null ? 'hide' : 'show'));
+    plot.on('selectionchange', ({ selectedBinCount }) => log.push(`select ${selectedBinCount > 0}`));
+    plot.on('viewportundorequest', () => log.push('undo'));
+    plot.on('viewportchange', ({ phase }) => log.push(`view ${phase}`));
+    plot.on('brushcancel', () => log.push('cancel'));
+    view = () => plot.commands.getStateSnapshot().viewport.subplotById.x!;
+    dispose = () => plot.dispose();
+  } else {
+    const buffers = createParallelPlotBuffers({ axisOrder: ['x', 'y'], ids, valuesByAxis: { x, y } });
+    const plot = await createParallelPlot(host, {
+      buffers, clientView: { view: createParallelClientDataView({ buffers }) }, renderer, selectedVisualUpdateDelayMs: 0,
+    });
+    plot.use(createDefaultParallelAxes());
+    plot.use(createDefaultParallelBindings({ ...options, brushHitTest: createParallelDomBrushHitTest() }));
+    plot.on('gesture', report);
+    plot.on('inspectionchange', ({ inspection }) => log.push(inspection === null ? 'hide' : 'show'));
+    plot.on('brushcommit', ({ activeBrushes }) => log.push(`select ${activeBrushes.length}`));
+    plot.on('brushcancel', () => log.push('cancel'));
+    plot.on('axisviewportpreview', () => log.push('view preview'));
+    plot.on('axisviewportchange', ({ reason }) => log.push(reason === 'undo' ? 'undo' : 'view commit'));
+    view = () => {
+      const { axisViewports } = plot.commands.getStateSnapshot();
+      return { x: axisViewports.x ?? domain, y: axisViewports.y ?? domain };
+    };
+    dispose = () => plot.dispose();
+  }
+}
+
+/** Events since the last call, without repeated previews, and the visible ranges. */
+export async function read() {
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const events = log.filter((entry, index) => entry !== log[index - 1]);
+  log = [];
+  return { events, view: view() };
+}
+
+export function close(): void {
+  dispose();
+}
