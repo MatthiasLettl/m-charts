@@ -7,10 +7,16 @@ export { createDefaultScatterAxes } from './defaultScatterAxes.js';
 export type { DefaultScatterAxes, DefaultScatterAxesOptions, DefaultScatterAxesTickContext } from './defaultScatterAxes.js';
 export type {
   DefaultScatterBindingsOptions,
+  ScatterDragAction,
   ScatterEasterEggBindingOptions,
+  ScatterGestureMap,
+  ScatterKeyAction,
+  ScatterPinchAction,
+  ScatterPressAction,
   ScatterReferenceLineGestures,
   ScatterReferenceLineHoverGesture,
   ScatterReferenceLinePointerGesture,
+  ScatterWheelAction,
 } from './defaultScatterBindings.js';
 export type {
   FastScatterLassoSelectionRequest,

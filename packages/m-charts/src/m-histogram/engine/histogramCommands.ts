@@ -23,6 +23,7 @@ import type {
   HistogramViewportChangeReason,
   HistogramWheelZoomResult,
 } from '../core/index.js';
+import type { PlotGestureEvent } from '../../plot-engine/core/index.js';
 import type { HistogramOverlayDescriptor, HistogramOverlayKind } from './histogramOverlays.js';
 import type {
   HistogramBrushEvent,
@@ -50,6 +51,8 @@ export interface HistogramPlotCommands {
   getSpec(): HistogramPlotSpec;
   getStateSnapshot(): HistogramStateSnapshot;
   emitBrushEvent(event: HistogramBrushEvent): void;
+  /** Emits `gesture`. Default bindings call it for gestures mapped to `'event'`. */
+  emitGesture(event: PlotGestureEvent): void;
   hoverAtPoint(request: {
     pinned?: boolean;
     pointerCssX: number;

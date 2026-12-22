@@ -187,6 +187,12 @@ row occupies a texel in the selection mask. The maximum row count is
   Packed scatter style pages supplied separately from resident columns must
   be reproducible by `createPages()` for a retry.
 
+## Mouse, keyboard and touch
+
+The default bindings work with a mouse, a keyboard and fingers. `gestures`
+assigns every gesture to an action, to an event for your application, or to
+nothing, in the same way for all plots. See [GESTURES.md](GESTURES.md).
+
 ## Several plots
 
 Pass one `sharedGpu: createSharedGpu()` to several plots to use one GPU device,

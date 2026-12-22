@@ -1179,6 +1179,9 @@ export function createParallelEngine(
         emitter.emit('brushchange', event);
       }
     },
+    emitGesture(event) {
+      if (!disposed) emitter.emit('gesture', event);
+    },
     previewBrushIntervals(nextBrushIntervals, options) {
       setBrushState(nextBrushIntervals, 'preview', options);
     },

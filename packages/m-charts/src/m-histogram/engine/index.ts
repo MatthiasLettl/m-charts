@@ -1,7 +1,15 @@
 export { createHistogramPlot } from './createHistogramPlot.js';
 export { createHistogramEngine } from './createHistogramEngine.js';
 export { createDefaultHistogramBindings } from './defaultHistogramBindings.js';
-export type { DefaultHistogramBindingsOptions } from './defaultHistogramBindings.js';
+export type {
+  DefaultHistogramBindingsOptions,
+  HistogramDragAction,
+  HistogramGestureMap,
+  HistogramKeyAction,
+  HistogramPinchAction,
+  HistogramPressAction,
+  HistogramWheelAction,
+} from './defaultHistogramBindings.js';
 export { createDefaultHistogramAxes } from './defaultHistogramAxes.js';
 export type {
   DefaultHistogramAxes,

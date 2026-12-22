@@ -1,5 +1,5 @@
 import type { ParallelInspectionQuery } from '../core/inspection.js';
-import type { InputModifiers } from '../../plot-engine/core/index.js';
+import type { InputModifiers, PlotGestureEvent } from '../../plot-engine/core/index.js';
 import type {
   ParallelBrushIntervals,
   ParallelAxisViewports,
@@ -74,6 +74,8 @@ export interface ParallelFastPlotCommands {
   ): void;
   drawHover(): ParallelWebgl2HoverDrawMetrics | null;
   emitBrushEvent(event: ParallelFastBrushEvent | ParallelFastBrushCancelEvent): void;
+  /** Emits `gesture`. Default bindings call it for gestures mapped to `'event'`. */
+  emitGesture(event: PlotGestureEvent): void;
   /** Drop a brush preview and show the committed brushes again. The selection does not change. */
   cancelBrushPreview(options?: ParallelFastBrushCommandOptions): void;
   previewBrushIntervals(

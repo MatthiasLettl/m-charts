@@ -14,6 +14,30 @@ import {
   type NormalizedWheelEvent,
 } from '../../plot-engine/core/index.js';
 import {
+  capturePointer,
+  changesPlot,
+  consumeNativeInteraction,
+  createClickTracker,
+  createGestureEvent,
+  createGestureResolver,
+  eventStartedInsideInputTarget,
+  isInteractivePointerTarget,
+  isTouchEvent,
+  modifiersMatch,
+  MOUSE_CLICKS,
+  MOUSE_DRAGS,
+  moveAxisRange,
+  reportsClick,
+  shouldIgnoreSpaceShortcutTarget,
+  withHeldShiftModifier,
+  XY_GESTURES,
+  type GestureMap,
+  type GestureResolver,
+  type PlotGestureEvent,
+  type ResolvedGestureAction,
+} from '../../plot-engine/core/gestures.js';
+import { createTouchGestures, type TouchPinch } from '../../plot-engine/core/touch.js';
+import {
   createHistogramMeasurementReference,
   createHistogramRectangleZoomFeedback,
   histogramPixelToAxis,
@@ -33,10 +57,41 @@ import type {
 } from './histogramEvents.js';
 
 export interface DefaultHistogramBindingsOptions {
+  /**
+   * What each mouse, keyboard and touch gesture does, on top of the defaults.
+   * `'event'` only emits the `gesture` event, `false` turns a gesture off.
+   */
+  gestures?: HistogramGestureMap;
   inputElement?: HTMLElement;
+  /**
+   * Vertical swipes over the plot scroll the page. One finger then drags
+   * sideways or after a hold. Default false: the plot takes every swipe.
+   */
+  pageScroll?: boolean;
   rectangleBrushGestures?: readonly HistogramRectangleBrushGesture[];
   suppressContextMenu?: boolean;
 }
+
+/** `zoom` picks the axis from the direction of the drag unless `axisMode` is set. */
+export type HistogramDragAction =
+  | 'brush' | 'measure' | 'pan' | 'select' | 'zoom'
+  /** `brush` only reports the rectangle with the brush events. */
+  | { readonly action: 'brush' | 'zoom'; readonly axisMode?: HistogramAxisMode | 'auto' }
+  | { readonly action: 'pan'; readonly axisMode?: HistogramAxisMode }
+  /** The shape follows the mode of the plot and the lasso key by default. */
+  | { readonly action: 'select'; readonly kind?: HistogramSelectionKind; readonly shape?: 'auto' | 'lasso' | 'rectangle' };
+export type HistogramPressAction = 'clear' | 'inspect' | 'undo';
+/** `adjust` changes the size of the bins. */
+export type HistogramWheelAction =
+  | 'adjust' | 'pan' | 'zoom'
+  | { readonly action: 'pan' | 'zoom'; readonly axisMode?: HistogramAxisMode };
+/** `zoom` also pans with the fingers, `pan` keeps the scale. */
+export type HistogramPinchAction = 'pan' | 'zoom' | { readonly action: 'pan' | 'zoom'; readonly axisMode?: HistogramAxisMode };
+/** `lasso` selects with a lasso while the key is held. */
+export type HistogramKeyAction = 'clear' | 'lasso' | 'undo';
+export type HistogramGestureMap = GestureMap<
+  HistogramDragAction, HistogramPressAction, HistogramWheelAction, HistogramPinchAction, HistogramKeyAction
+>;
 
 export interface HistogramRectangleBrushGesture {
   axisMode?: HistogramAxisMode | 'auto';
@@ -46,14 +101,27 @@ export interface HistogramRectangleBrushGesture {
 }
 
 type HistogramPointerDrag =
-  | MiddleDrag
+  | EventDrag
+  | PanDrag
+  /** A press that can only become a click. */
+  | { kind: 'press'; pointerId: number }
   | RectangleZoomDrag
   | RectangleSelectionDrag
   | LassoSelectionDrag
   | MeasurementDrag;
 
-interface MiddleDrag {
-  kind: 'middle';
+/** Reported to the application step by step. */
+interface EventDrag {
+  gesture: string;
+  kind: 'event';
+  plotId: string;
+  pointerId: number;
+  startPoint: NonNullable<PlotGestureEvent['startPoint']>;
+}
+
+interface PanDrag {
+  axisMode: HistogramAxisMode;
+  kind: 'pan';
   pointerId: number;
   startViewport: HistogramViewport;
   subplotId: string;
@@ -100,7 +168,9 @@ interface MeasurementDrag {
   reference: NonNullable<ReturnType<HistogramPlotInstance['commands']['getBinAtPoint']>>;
 }
 
-const MIDDLE_CLICK_MAX_MOVE_CSS_PX = 3;
+const PAN_MIN_MOVE_CSS_PX = 3;
+const WHEEL_LINE_CSS_PX = 16;
+const NO_MODIFIERS: InputModifiers = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
 
 export function createDefaultHistogramBindings(
   options: DefaultHistogramBindingsOptions = {},
@@ -115,12 +185,16 @@ export function createDefaultHistogramBindings(
       });
       disposables.add(input);
 
+      const gestures = createGestureResolver(XY_GESTURES, options.gestures);
+      const clicks = createClickTracker();
       let pointerDrag: HistogramPointerDrag | null = null;
+      let pressedByTouch = false;
+      let handledKeyDown: Event | null = null;
       let lastPointerEvent: NormalizedPointerEvent | null = null;
-      let spaceHeld = false;
+      let lassoHeld = false;
       let shiftHeld = false;
       const hoverScheduler = createLatestRafScheduler<NormalizedPointerEvent>((event) => {
-        if (!event.modifiers.shiftKey || pointerDrag !== null) {
+        if (gestures('move', event.modifiers)?.action !== 'inspect' || pointerDrag !== null) {
           return;
         }
         const hover = plot.commands.hoverAtPoint({
@@ -135,37 +209,132 @@ export function createDefaultHistogramBindings(
       disposables.add(hoverScheduler);
 
       input.on('wheel', (event) => {
-        handleWheel(plot, event);
+        const action = gestures('wheel', event.modifiers);
+        if (changesPlot(action)) pointerOptions.releaseHover();
+        handleWheel(plot, event, action);
       });
+      const hideDetails = () => {
+        pointerOptions.keepHover = false;
+        clearHover(plot, hoverScheduler);
+      };
+      const pointerOptions = {
+        ...options,
+        gestureOf: gestures,
+        // A click or tap that shows a bin keeps it until a gesture does something else.
+        keepHover: false,
+        releaseHover() {
+          if (pointerOptions.keepHover) hideDetails();
+        },
+      };
+      const dispatchPointer = (event: NormalizedPointerEvent) => {
+        const click = clicks.take(event);
+        if (click !== null) {
+          // The press did not move, so its drag never happened.
+          if (pointerDrag !== null) {
+            updatePointerDrag(plot, { ...event, type: 'pointercancel' }, pointerDrag);
+            pointerDrag = null;
+          }
+          consumeNativeInteraction(event.originalEvent);
+          if (changesPlot(click.action)) pointerOptions.releaseHover();
+          runPressAction(plot, click.gesture, click.action, event);
+          if (click.action.action === 'inspect') pointerOptions.keepHover = true;
+          return;
+        }
+        if (pointerDrag !== null && pointerDrag.kind !== 'event' && pointerDrag.kind !== 'press' && !clicks.isPending()) {
+          pointerOptions.releaseHover();
+        }
+        pointerDrag = handlePointer(plot, event, pointerDrag, lassoHeld, hoverScheduler, pointerOptions);
+        if (event.type !== 'pointerdown') return;
+        const gesture = MOUSE_CLICKS[event.button];
+        const action = gesture === undefined ? null : gestures(gesture, event.modifiers);
+        if (action === null || plot.commands.getPlotRectAtPoint(event.host.x, event.host.y) === null) return;
+        clicks.press(event, gesture!, action);
+        if (pointerDrag === null) {
+          consumeNativeInteraction(event.originalEvent);
+          capturePointer(event.originalEvent, event.pointerId);
+          pointerDrag = { kind: 'press', pointerId: event.pointerId };
+        }
+      };
+      disposables.add(
+        addEventListenerDisposable(inputTarget, 'dblclick', (event) => {
+          // Browsers add a double click to a double tap.
+          const action = gestures('double-click', event);
+          if (event.button !== 0 || pointerDrag !== null || pressedByTouch || action === null) return;
+          consumeNativeInteraction(event);
+          if (changesPlot(action)) pointerOptions.releaseHover();
+          runPressAction(plot, 'double-click', action, normalizePointerEvent(plot.hostElement, event, 'pointermove'));
+          if (action.action === 'inspect') pointerOptions.keepHover = true;
+        }),
+      );
+      const zoomPinch = createPinch(plot);
+      disposables.add(createTouchGestures(inputTarget, {
+        begin: (event) => isInteractivePointerTarget(event.originalEvent.target) ||
+          plot.commands.getPlotRectAtPoint(event.host.x, event.host.y) === null ? null : 'plot',
+        drag(event) {
+          if (pointerDrag !== null) dispatchPointer(event);
+        },
+        dragStart(gesture, event) {
+          // A brush on the plain left button also belongs to one finger.
+          const brush = gesture === 'touch-drag' && options.gestures?.[gesture] === undefined
+            ? resolveBrushAction(event, options.rectangleBrushGestures)
+            : null;
+          const action = brush ?? gestures(gesture, event.modifiers);
+          if (changesPlot(action)) hideDetails();
+          pointerDrag = startDrag(plot, event, gesture, action, lassoHeld);
+        },
+        pinch(phase, pinch, event) {
+          const action = gestures('touch-pinch', event.modifiers);
+          if (phase === 'start' && changesPlot(action)) hideDetails();
+          zoomPinch(phase, pinch, event, action);
+        },
+        tap(gesture, event) {
+          const action = gestures(gesture, event.modifiers);
+          if (changesPlot(action) && action.action !== 'inspect') hideDetails();
+          runPressAction(plot, gesture, action, event);
+          if (action?.action === 'inspect') pointerOptions.keepHover = true;
+        },
+      }, {
+        coordinateTarget: plot.hostElement,
+        isOn: (gesture) => gestures(gesture, NO_MODIFIERS) !== null,
+        pageScroll: options.pageScroll === true,
+      }));
+      let lassoKeyCode: string | null = null;
+      // The key ends the lasso, also when its modifiers were released before.
+      const isLassoKey = (event: NormalizedKeyEvent) => {
+        if (event.type === 'keyup') return event.code === lassoKeyCode;
+        if (gestures.key(event)?.action.action !== 'lasso') return false;
+        lassoKeyCode = event.code;
+        return true;
+      };
       input.on('pointer', (event) => {
+        if (event.type === 'pointerdown') pressedByTouch = event.pointerType === 'touch';
+        if (event.pointerType === 'touch') return;
         const normalizedEvent = withHeldShiftModifier(event, shiftHeld);
         if (normalizedEvent.type === 'pointermove') {
           lastPointerEvent = normalizedEvent;
+          if (pointerDrag === null && gestures('move', normalizedEvent.modifiers)?.action === 'event') {
+            const plotId = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y)?.id ?? null;
+            plot.commands.emitGesture(createGestureEvent('move', 'commit', plotId, normalizedEvent));
+          }
         }
-        pointerDrag = handlePointer(
-          plot,
-          normalizedEvent,
-          pointerDrag,
-          spaceHeld,
-          hoverScheduler,
-          options,
-        );
+        dispatchPointer(normalizedEvent);
       });
       input.on('key', (event) => {
-        if (isSpaceKey(event)) {
-          spaceHeld =
+        if (isLassoKey(event)) {
+          lassoHeld =
             event.type === 'keydown' &&
             !shouldIgnoreSpaceShortcutTarget(event.originalEvent.target);
         }
-        handleKey(plot, event, hoverScheduler);
+        if (event.type === 'keydown') handledKeyDown = event.originalEvent;
+        handleKey(plot, event, gestures, hoverScheduler, pointerOptions.keepHover);
       });
       input.on('blur', () => {
-        clearTransientInspection(plot, hoverScheduler);
+        clearTransientInspection(plot, hoverScheduler, pointerOptions.keepHover);
       });
 
       if (typeof globalThis.window !== 'undefined') {
         const handleWindowPointerEnd = (event: PointerEvent | MouseEvent) => {
-          if (pointerDrag === null) {
+          if (pointerDrag === null || isTouchEvent(event)) {
             return;
           }
           const normalized = normalizePointerEvent(
@@ -173,21 +342,10 @@ export function createDefaultHistogramBindings(
             event,
             event.type === 'pointercancel' ? 'pointercancel' : 'pointerup',
           );
-          pointerDrag = handlePointer(
-            plot,
-            {
-              ...normalized,
-              pointerId: pointerDrag.pointerId,
-              modifiers: {
-                ...normalized.modifiers,
-                shiftKey: normalized.modifiers.shiftKey || shiftHeld,
-              },
-            },
-            pointerDrag,
-            spaceHeld,
-            hoverScheduler,
-            options,
-          );
+          dispatchPointer({
+            ...withHeldShiftModifier(normalized, shiftHeld),
+            pointerId: pointerDrag.pointerId,
+          });
         };
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'pointerup', handleWindowPointerEnd),
@@ -200,25 +358,13 @@ export function createDefaultHistogramBindings(
         );
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'pointermove', (event) => {
+            if (isTouchEvent(event)) return;
             if (pointerDrag !== null) {
               if (eventStartedInsideInputTarget(event, inputTarget)) {
                 return;
               }
               const normalized = normalizePointerEvent(plot.hostElement, event, 'pointermove');
-              pointerDrag = handlePointer(
-                plot,
-                {
-                  ...normalized,
-                  modifiers: {
-                    ...normalized.modifiers,
-                    shiftKey: normalized.modifiers.shiftKey || shiftHeld,
-                  },
-                },
-                pointerDrag,
-                spaceHeld,
-                hoverScheduler,
-                options,
-              );
+              dispatchPointer(withHeldShiftModifier(normalized, shiftHeld));
               return;
             }
             if (!event.shiftKey && !shiftHeld) {
@@ -232,31 +378,26 @@ export function createDefaultHistogramBindings(
                 shiftKey: true,
               },
             };
-            pointerDrag = handlePointer(
-              plot,
-              lastPointerEvent,
-              pointerDrag,
-              spaceHeld,
-              hoverScheduler,
-              options,
-            );
+            dispatchPointer(lastPointerEvent);
           }),
         );
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'keyup', (event) => {
-            if (isKeyboardSpaceKey(event)) {
-              spaceHeld = false;
+            const normalized = normalizeWindowKeyEvent(event);
+            if (isLassoKey(normalized)) {
+              lassoHeld = false;
             }
             if (event.key === 'Shift') {
               shiftHeld = false;
             }
-            handleKey(plot, normalizeWindowKeyEvent(event), hoverScheduler);
+            handleKey(plot, normalized, gestures, hoverScheduler, pointerOptions.keepHover);
           }),
         );
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'keydown', (event) => {
-            if (isKeyboardSpaceKey(event) && !shouldIgnoreSpaceShortcutTarget(event.target)) {
-              spaceHeld = true;
+            const normalized = normalizeWindowKeyEvent(event);
+            if (isLassoKey(normalized) && !shouldIgnoreSpaceShortcutTarget(event.target)) {
+              lassoHeld = true;
               if (isPointerOverPlot(plot, lastPointerEvent)) {
                 event.preventDefault();
               }
@@ -270,12 +411,14 @@ export function createDefaultHistogramBindings(
                   shiftedEvent.host.y,
                 );
                 plot.commands.setCursorState('default', 'pointer');
-                if (plotRect !== null) {
+                if (plotRect !== null && gestures('move', shiftedEvent.modifiers)?.action === 'inspect') {
+                  pointerOptions.keepHover = false;
                   hoverScheduler.schedule(shiftedEvent);
                 }
               }
             }
-            handleKey(plot, normalizeWindowKeyEvent(event), hoverScheduler);
+            // Keys pressed inside the plot were handled there.
+            if (event !== handledKeyDown) handleKey(plot, normalized, gestures, hoverScheduler, pointerOptions.keepHover);
           }),
         );
       }
@@ -285,14 +428,40 @@ export function createDefaultHistogramBindings(
   };
 }
 
-function handleWheel(plot: HistogramPlotInstance, event: NormalizedWheelEvent): void {
+function handleWheel(
+  plot: HistogramPlotInstance,
+  event: NormalizedWheelEvent,
+  action: ResolvedGestureAction | null,
+): void {
   const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-  if (plotRect === null) {
+  if (plotRect === null || action === null) {
+    return;
+  }
+  if (action.action === 'event') {
+    plot.commands.emitGesture(createGestureEvent('wheel', 'commit', plotRect.id, event, {
+      delta: { mode: event.deltaMode, x: event.deltaX, y: event.deltaY },
+    }));
     return;
   }
 
   plot.commands.setActivePlot(plotRect.id, 'pointer');
-  const axisMode = resolveWheelZoomAxisMode(event);
+  const axisMode = action.action === 'adjust' ? null : (action.axisMode as HistogramAxisMode | undefined) ?? 'xy';
+  if (action.action === 'pan') {
+    consumeNativeInteraction(event.originalEvent);
+    const factor = event.deltaMode === 0 ? 1 : event.deltaMode === 1 ? WHEEL_LINE_CSS_PX : plotRect.heightCssPx;
+    plot.commands.panFromDrag({
+      axisMode: axisMode!,
+      currentPointerCssX: -event.deltaX * factor,
+      currentPointerCssY: -event.deltaY * factor,
+      startPointerCssX: 0,
+      startPointerCssY: 0,
+      startViewport: plot.commands.getStateSnapshot().viewport,
+      subplotId: plotRect.id,
+      updateCount: 1,
+    });
+    plot.commands.setViewport(plot.commands.getStateSnapshot().viewport, 'drag', 'commit');
+    return;
+  }
   const deltaY = resolveWheelZoomDeltaY(event, axisMode);
   if (deltaY === null) {
     return;
@@ -331,195 +500,50 @@ function handlePointer(
   event: NormalizedPointerEvent,
   pointerDrag: HistogramPointerDrag | null,
   lassoHeld: boolean,
-  hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
-  options: Pick<DefaultHistogramBindingsOptions, 'rectangleBrushGestures'> = {},
+  hoverScheduler: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+  options: Pick<DefaultHistogramBindingsOptions, 'rectangleBrushGestures'> & { gestureOf: GestureResolver; keepHover: boolean; releaseHover(): void },
 ): HistogramPointerDrag | null {
-  const rectangleBrushGesture = resolveRectangleBrushGesture(
-    event,
-    options.rectangleBrushGestures,
-  );
-  // Shift with the right button measures unless the app assigned it to a brush.
-  if (event.type === 'pointerdown' && event.button === 2 && event.modifiers.shiftKey && rectangleBrushGesture === null) {
-    const hit = plot.commands.getBinAtPoint(event.host.x, event.host.y);
-    if (hit === null) {
-      return null;
-    }
-    const reference = createHistogramMeasurementReference(hit);
-    if (reference === null) {
-      return null;
-    }
-    consumeNativeInteraction(event.originalEvent);
-    capturePointer(event.originalEvent, event.pointerId);
-    plot.commands.setMeasurement({ current: reference, reference });
-    plot.commands.setCursorState('default', 'pointer');
-    return {
-      kind: 'measurement',
-      pointerId: event.pointerId,
-      reference: hit,
-    };
-  }
-
-  if (rectangleBrushGesture !== null) {
-    const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-    if (plotRect === null) {
-      return null;
-    }
-    consumeNativeInteraction(event.originalEvent);
-    capturePointer(event.originalEvent, event.pointerId);
-    plot.commands.setActivePlot(plotRect.id, 'pointer');
-
-    plot.commands.setCursorState('crosshair', 'pointer');
-    const axisMode = resolveRectangleBrushGestureAxisMode(rectangleBrushGesture);
-    const drag: RectangleZoomDrag = {
-      axisMode: axisMode.axisMode,
-      axisModeStrategy: axisMode.axisModeStrategy,
-      defaultAction: rectangleBrushGesture.defaultAction,
-      kind: 'rectangle-zoom',
-      modifiers: event.modifiers,
-      plotRect,
-      pointerId: event.pointerId,
-      startedAt: performance.now(),
-      x: event.host.x,
-      y: event.host.y,
-    };
-    updateRectangleZoomOverlay(plot, drag, event.host.x, event.host.y);
-    emitHistogramBrushEvent(plot, drag, 'start', event, rectangleBrushGesture.defaultAction);
-    return drag;
-  }
-
-  if (event.type === 'pointerdown' && event.button === 0 && !event.modifiers.shiftKey) {
-    const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-    if (plotRect === null) {
-      return null;
-    }
-    consumeNativeInteraction(event.originalEvent);
-    capturePointer(event.originalEvent, event.pointerId);
-    plot.commands.setActivePlot(plotRect.id, 'pointer');
-
-    plot.commands.setCursorState('crosshair', 'pointer');
-    const drag: RectangleZoomDrag = {
-      axisMode: 'xy',
-      axisModeStrategy: 'auto',
-      defaultAction: 'zoom',
-      kind: 'rectangle-zoom',
-      modifiers: event.modifiers,
-      plotRect,
-      pointerId: event.pointerId,
-      startedAt: performance.now(),
-      x: event.host.x,
-      y: event.host.y,
-    };
-    updateRectangleZoomOverlay(plot, drag, event.host.x, event.host.y);
-    emitHistogramBrushEvent(plot, drag, 'start', event, 'zoom');
-    return drag;
-  }
-
-  if (event.type === 'pointerdown' && isForcedXYRectangleZoomGesture(event)) {
-    const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-    if (plotRect === null) {
-      return null;
-    }
-    consumeNativeInteraction(event.originalEvent);
-    capturePointer(event.originalEvent, event.pointerId);
-    plot.commands.setActivePlot(plotRect.id, 'pointer');
-
-    plot.commands.setCursorState('crosshair', 'pointer');
-    const drag: RectangleZoomDrag = {
-      axisMode: 'xy',
-      axisModeStrategy: 'fixed',
-      defaultAction: 'zoom',
-      kind: 'rectangle-zoom',
-      modifiers: event.modifiers,
-      plotRect,
-      pointerId: event.pointerId,
-      startedAt: performance.now(),
-      x: event.host.x,
-      y: event.host.y,
-    };
-    updateRectangleZoomOverlay(plot, drag, event.host.x, event.host.y);
-    emitHistogramBrushEvent(plot, drag, 'start', event, 'zoom');
-    return drag;
-  }
-
-  if (event.type === 'pointerdown' && event.button === 2 && !event.modifiers.shiftKey) {
-    const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-    if (plotRect === null) {
-      return null;
-    }
-    consumeNativeInteraction(event.originalEvent);
-    capturePointer(event.originalEvent, event.pointerId);
-    plot.commands.setActivePlot(plotRect.id, 'pointer');
-    plot.commands.setCursorState('crosshair', 'pointer');
-    const selectionKind: HistogramSelectionKind = event.modifiers.ctrlKey ? 'append' : 'replace';
-    if (lassoHeld || shouldUseLasso(plot)) {
-      const drag: LassoSelectionDrag = {
-        kind: 'lasso',
-        modifiers: event.modifiers,
-        pixelPoints: [{ x: event.host.x, y: event.host.y }],
-        plotRect,
-        pointerId: event.pointerId,
-        selectionKind,
-      };
-      updateLassoOverlay(plot, drag);
-      emitHistogramBrushEvent(plot, drag, 'start', event, 'select');
-      return drag;
-    }
-    const drag: RectangleSelectionDrag = {
-      kind: 'rectangle-selection',
-      modifiers: event.modifiers,
-      plotRect,
-      pointerId: event.pointerId,
-      selectionKind,
-      x: event.host.x,
-      y: event.host.y,
-    };
-    updateRectangleSelectionOverlay(plot, drag, event.host.x, event.host.y);
-    emitHistogramBrushEvent(plot, drag, 'start', event, 'select');
-    return drag;
-  }
-
-  if (event.type === 'pointerdown' && event.button === 1 && !event.modifiers.shiftKey) {
-    const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-    if (plotRect === null) {
-      return null;
-    }
-    consumeNativeInteraction(event.originalEvent);
-    capturePointer(event.originalEvent, event.pointerId);
-    plot.commands.setActivePlot(plotRect.id, 'pointer');
-    plot.commands.setCursorState('default', 'pointer');
-    return {
-      kind: 'middle',
-      pointerId: event.pointerId,
-      startViewport: plot.commands.getStateSnapshot().viewport,
-      subplotId: plotRect.id,
-      updateCount: 0,
-      x: event.host.x,
-      y: event.host.y,
-    };
+  const dragGesture = MOUSE_DRAGS[event.button];
+  if (event.type === 'pointerdown' && dragGesture !== undefined) {
+    // Brushes of the application come before the gestures.
+    const action = resolveBrushAction(event, options.rectangleBrushGestures) ??
+      options.gestureOf(dragGesture, event.modifiers);
+    if (changesPlot(action) && !reportsClick(options.gestureOf, event)) options.releaseHover();
+    if (action !== null) return startDrag(plot, event, dragGesture, action, lassoHeld);
   }
 
   if (pointerDrag !== null && event.pointerId === pointerDrag.pointerId) {
-    return updatePointerDrag(plot, event, pointerDrag);
+    const next = updatePointerDrag(plot, event, pointerDrag);
+    if (
+      pointerDrag.kind === 'measurement' && event.type === 'pointerup' &&
+      event.pointerType !== 'touch' && options.gestureOf('move', event.modifiers)?.action === 'inspect'
+    ) {
+      plot.commands.hoverAtPoint({
+        pointerCssX: event.host.x,
+        pointerCssY: event.host.y,
+        source: 'shift-hover',
+      });
+    }
+    return next;
   }
 
   if (event.type !== 'pointermove') {
     return pointerDrag;
   }
 
-  if (event.modifiers.shiftKey) {
+  const moveAction = options.gestureOf('move', event.modifiers);
+  if (moveAction?.action === 'inspect') {
+    options.keepHover = false;
     plot.commands.setCursorState('default', 'pointer');
-    hoverScheduler?.schedule({
-      ...event,
-      modifiers: {
-        ...event.modifiers,
-        shiftKey: true,
-      },
-    });
+    hoverScheduler.schedule(event);
     return pointerDrag;
   }
 
-  hoverScheduler?.cancel();
-  plot.commands.clearHover('pointer');
+  if (moveAction?.action === 'event') return pointerDrag;
+  if (!options.keepHover) {
+    hoverScheduler.cancel();
+    plot.commands.clearHover('pointer');
+  }
   const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
   if (plotRect === null) {
     plot.commands.setCursorState('default', 'pointer');
@@ -530,11 +554,190 @@ function handlePointer(
   return pointerDrag;
 }
 
+/** Starts what `action` does with a drag. Null when nothing can be dragged here. */
+function startDrag(
+  plot: HistogramPlotInstance,
+  event: NormalizedPointerEvent,
+  gesture: string,
+  action: ResolvedGestureAction | null,
+  lassoHeld: boolean,
+): HistogramPointerDrag | null {
+  const { host: { x, y }, modifiers, pointerId } = event;
+  if (action?.action === 'measure') {
+    const hit = plot.commands.getBinAtPoint(x, y);
+    const reference = hit === null ? null : createHistogramMeasurementReference(hit);
+    if (hit === null || reference === null) {
+      return null;
+    }
+    consumeNativeInteraction(event.originalEvent);
+    capturePointer(event.originalEvent, pointerId);
+    plot.commands.setMeasurement({ current: reference, reference });
+    plot.commands.setCursorState('default', 'pointer');
+    return { kind: 'measurement', pointerId, reference: hit };
+  }
+
+  const plotRect = plot.commands.getPlotRectAtPoint(x, y);
+  if (plotRect === null || action === null) {
+    return null;
+  }
+  consumeNativeInteraction(event.originalEvent);
+  capturePointer(event.originalEvent, pointerId);
+  if (changesPlot(action)) plot.commands.setActivePlot(plotRect.id, 'pointer');
+
+  if (action.action === 'zoom' || action.action === 'brush') {
+    const axisMode = action.axisMode as HistogramAxisMode | 'auto' | undefined;
+    const drag: RectangleZoomDrag = {
+      axisMode: axisMode === undefined || axisMode === 'auto' ? 'xy' : axisMode,
+      axisModeStrategy: axisMode === undefined || axisMode === 'auto' ? 'auto' : 'fixed',
+      defaultAction: action.action === 'brush' ? 'none' : 'zoom',
+      kind: 'rectangle-zoom',
+      modifiers,
+      plotRect,
+      pointerId,
+      startedAt: performance.now(),
+      x,
+      y,
+    };
+    plot.commands.setCursorState('crosshair', 'pointer');
+    updateRectangleZoomOverlay(plot, drag, x, y);
+    emitHistogramBrushEvent(plot, drag, 'start', event, drag.defaultAction);
+    return drag;
+  }
+
+  if (action.action === 'select') {
+    plot.commands.setCursorState('crosshair', 'pointer');
+    const selectionKind = (action.kind as HistogramSelectionKind | undefined) ?? 'replace';
+    const shape = action.shape ?? 'auto';
+    if (shape === 'lasso' || (shape === 'auto' && (lassoHeld || shouldUseLasso(plot)))) {
+      const drag: LassoSelectionDrag = {
+        kind: 'lasso', modifiers, pixelPoints: [{ x, y }], plotRect, pointerId, selectionKind,
+      };
+      updateLassoOverlay(plot, drag);
+      emitHistogramBrushEvent(plot, drag, 'start', event, 'select');
+      return drag;
+    }
+    const drag: RectangleSelectionDrag = {
+      kind: 'rectangle-selection', modifiers, plotRect, pointerId, selectionKind, x, y,
+    };
+    updateRectangleSelectionOverlay(plot, drag, x, y);
+    emitHistogramBrushEvent(plot, drag, 'start', event, 'select');
+    return drag;
+  }
+
+  plot.commands.setCursorState('default', 'pointer');
+  if (action.action === 'pan') {
+    return {
+      axisMode: (action.axisMode as HistogramAxisMode | undefined) ?? 'xy',
+      kind: 'pan',
+      pointerId,
+      startViewport: plot.commands.getStateSnapshot().viewport,
+      subplotId: plotRect.id,
+      updateCount: 0,
+      x,
+      y,
+    };
+  }
+  const startPoint = { xCssPx: x, yCssPx: y };
+  plot.commands.emitGesture(createGestureEvent(gesture, 'start', plotRect.id, event, { startPoint }));
+  return { gesture, kind: 'event', plotId: plotRect.id, pointerId, startPoint };
+}
+
+function createPinch(plot: HistogramPlotInstance) {
+  let origin: { plotRect: HistogramPlotRect; viewport: HistogramViewport } | null = null;
+  return (
+    phase: 'start' | 'preview' | 'commit',
+    { center, moved, scale, startCenter }: TouchPinch,
+    event: NormalizedPointerEvent,
+    action: ResolvedGestureAction | null,
+  ): void => {
+    if (phase === 'start') {
+      const plotRect = plot.commands.getPlotRectAtPoint(startCenter.x, startCenter.y);
+      origin = plotRect && { plotRect, viewport: plot.commands.getStateSnapshot().viewport };
+      if (plotRect !== null && changesPlot(action)) plot.commands.setActivePlot(plotRect.id, 'pointer');
+    }
+    if (origin === null || action === null) return;
+    const { plotRect, viewport } = origin;
+    if (action.action === 'event') {
+      plot.commands.emitGesture(createGestureEvent('touch-pinch', phase, plotRect.id, { ...event, host: center }, {
+        scale, startPoint: { xCssPx: startCenter.x, yCssPx: startCenter.y },
+      }));
+      return;
+    }
+    const range = viewport.subplotById[plotRect.id];
+    if (phase === 'start' || !moved || range === undefined) return;
+    const zoom = action.action === 'zoom' ? scale : 1;
+    const axisMode = action.axisMode ?? 'xy';
+    plot.commands.setViewport({
+      ...viewport,
+      subplotById: {
+        ...viewport.subplotById,
+        [plotRect.id]: {
+          ...range,
+          x: axisMode === 'y' ? range.x : moveAxisRange(range.x, {
+            current: center.x, from: plotRect.xCssPx, scale: zoom, start: startCenter.x,
+            to: plotRect.xCssPx + plotRect.widthCssPx,
+          }),
+          y: axisMode === 'x' ? range.y : moveAxisRange(range.y, {
+            current: center.y, from: plotRect.yCssPx + plotRect.heightCssPx, scale: zoom, start: startCenter.y,
+            to: plotRect.yCssPx,
+          }),
+        },
+      },
+    }, 'drag', phase);
+  };
+}
+
+function runPressAction(
+  plot: HistogramPlotInstance,
+  gesture: string,
+  action: ResolvedGestureAction | null,
+  event: NormalizedPointerEvent,
+): void {
+  const { x: pointerCssX, y: pointerCssY } = event.host;
+  switch (action?.action) {
+    case 'clear':
+      clearSelection(plot);
+      return;
+    case 'event':
+      plot.commands.emitGesture(createGestureEvent(
+        gesture, 'commit', plot.commands.getPlotRectAtPoint(pointerCssX, pointerCssY)?.id ?? null, event,
+      ));
+      return;
+    case 'inspect':
+      plot.commands.hoverAtPoint({ pointerCssX, pointerCssY, source: 'shift-hover' });
+      return;
+    case 'undo':
+      plot.commands.requestViewportUndo('pointer');
+  }
+}
+
+function clearHover(
+  plot: HistogramPlotInstance,
+  hoverScheduler: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+): void {
+  hoverScheduler.cancel();
+  plot.commands.clearHover('pointer');
+}
+
+function clearSelection(plot: HistogramPlotInstance): void {
+  plot.commands.clearOverlays('committed-selection');
+  plot.commands.clearSelection();
+}
+
 function updatePointerDrag(
   plot: HistogramPlotInstance,
   event: NormalizedPointerEvent,
   drag: HistogramPointerDrag,
 ): HistogramPointerDrag | null {
+  if (drag.kind === 'press') {
+    return event.type === 'pointermove' ? drag : null;
+  }
+  if (drag.kind === 'event') {
+    consumeNativeInteraction(event.originalEvent);
+    const phase = event.type === 'pointermove' ? 'preview' : event.type === 'pointerup' ? 'commit' : 'cancel';
+    plot.commands.emitGesture(createGestureEvent(drag.gesture, phase, drag.plotId, event, { startPoint: drag.startPoint }));
+    return phase === 'preview' ? drag : null;
+  }
   if (drag.kind === 'rectangle-zoom') {
     if (event.type === 'pointermove') {
       consumeNativeInteraction(event.originalEvent);
@@ -671,19 +874,12 @@ function updatePointerDrag(
       return drag;
     }
     plot.commands.setMeasurement(null);
-    if (event.type !== 'pointercancel' && event.modifiers.shiftKey) {
-      plot.commands.hoverAtPoint({
-        pointerCssX: event.host.x,
-        pointerCssY: event.host.y,
-        source: 'shift-hover',
-      });
-    }
     plot.commands.setCursorState('default', 'pointer');
     return null;
   }
 
   const moved =
-    Math.hypot(event.host.x - drag.x, event.host.y - drag.y) > MIDDLE_CLICK_MAX_MOVE_CSS_PX;
+    Math.hypot(event.host.x - drag.x, event.host.y - drag.y) > PAN_MIN_MOVE_CSS_PX;
   if (event.type === 'pointermove') {
     plot.commands.setCursorState('default', 'pointer');
     if (!moved) {
@@ -691,7 +887,7 @@ function updatePointerDrag(
     }
     consumeNativeInteraction(event.originalEvent);
     const result = plot.commands.panFromDrag({
-      axisMode: 'xy',
+      axisMode: drag.axisMode,
       currentPointerCssX: event.host.x,
       currentPointerCssY: event.host.y,
       startPointerCssX: drag.x,
@@ -705,11 +901,10 @@ function updatePointerDrag(
     }
     return drag;
   }
-  if (event.type === 'pointerup') {
+  // A second finger or the browser ends a pan where it is, like a pinch.
+  if (event.type === 'pointerup' || event.pointerType === 'touch') {
     consumeNativeInteraction(event.originalEvent);
-    if (!moved && drag.updateCount === 0) {
-      plot.commands.requestViewportUndo('pointer');
-    } else if (drag.updateCount > 0) {
+    if (drag.updateCount > 0) {
       plot.commands.setViewport(plot.commands.getStateSnapshot().viewport, 'drag', 'commit');
     }
     plot.commands.setCursorState('default', 'pointer');
@@ -1055,33 +1250,30 @@ function shouldUseLasso(plot: HistogramPlotInstance): boolean {
 function handleKey(
   plot: HistogramPlotInstance,
   event: NormalizedKeyEvent,
+  gestures: GestureResolver,
   hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+  keepHover = false,
 ): void {
   if (event.type === 'keyup' && event.key === 'Shift') {
-    clearTransientInspection(plot, hoverScheduler);
+    clearTransientInspection(plot, hoverScheduler, keepHover);
     return;
   }
   if (event.type !== 'keydown' || event.repeat || event.defaultPrevented) {
     return;
   }
-  if (event.key.toLowerCase() === 'q' || event.code === 'KeyQ') {
-    consumeNativeInteraction(event.originalEvent);
-    plot.commands.requestViewportUndo('keyboard');
-    return;
+  const pressed = gestures.key(event);
+  switch (pressed?.action.action) {
+    case 'clear':
+      consumeNativeInteraction(event.originalEvent);
+      clearSelection(plot);
+      return;
+    case 'event':
+      plot.commands.emitGesture(createGestureEvent(pressed!.gesture, 'commit', null, event));
+      return;
+    case 'undo':
+      consumeNativeInteraction(event.originalEvent);
+      plot.commands.requestViewportUndo('keyboard');
   }
-  if (event.key === 'Escape' || event.code === 'Escape') {
-    consumeNativeInteraction(event.originalEvent);
-    plot.commands.clearOverlays('committed-selection');
-    plot.commands.clearSelection();
-  }
-}
-
-function isSpaceKey(event: NormalizedKeyEvent): boolean {
-  return event.key === ' ' || event.key === 'Spacebar' || event.code === 'Space';
-}
-
-function isKeyboardSpaceKey(event: KeyboardEvent): boolean {
-  return event.key === ' ' || event.key === 'Spacebar' || event.code === 'Space';
 }
 
 function isPointerOverPlot(
@@ -1091,61 +1283,15 @@ function isPointerOverPlot(
   return event !== null && plot.commands.getPlotRectAtPoint(event.host.x, event.host.y) !== null;
 }
 
-function shouldIgnoreSpaceShortcutTarget(target: EventTarget | null): boolean {
-  let current: unknown = target;
-  while (current !== null && typeof current === 'object') {
-    const element = current as {
-      readonly isContentEditable?: boolean;
-      readonly parentElement?: unknown;
-      readonly tagName?: string;
-    };
-    const tagName = element.tagName?.toLowerCase();
-    if (
-      element.isContentEditable === true ||
-      tagName === 'input' ||
-      tagName === 'select' ||
-      tagName === 'textarea'
-    ) {
-      return true;
-    }
-    current = element.parentElement ?? null;
-  }
-  return false;
-}
-
 function clearTransientInspection(
   plot: HistogramPlotInstance,
   hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+  keepHover = false,
 ): void {
   hoverScheduler?.cancel();
-  plot.commands.clearHover('binding');
+  if (!keepHover) plot.commands.clearHover('binding');
   plot.commands.setMeasurement(null);
   plot.commands.setCursorState('default', 'binding');
-}
-
-function resolveWheelZoomAxisMode(
-  event: Pick<NormalizedWheelEvent, 'modifiers'>,
-): HistogramAxisMode | null {
-  if (event.modifiers.ctrlKey) {
-    return 'xy';
-  }
-  if (event.modifiers.shiftKey) {
-    return 'y';
-  }
-  if (event.modifiers.altKey) {
-    return 'x';
-  }
-  return null;
-}
-
-function isForcedXYRectangleZoomGesture(event: NormalizedPointerEvent): boolean {
-  return (
-    event.button === 0 &&
-    event.modifiers.altKey &&
-    event.modifiers.shiftKey &&
-    !event.modifiers.ctrlKey &&
-    !event.modifiers.metaKey
-  );
 }
 
 function resolveWheelZoomDeltaY(
@@ -1166,32 +1312,17 @@ function resolveWheelZoomDeltaY(
   return null;
 }
 
-function resolveRectangleBrushGesture(
+function resolveBrushAction(
   event: NormalizedPointerEvent,
   gestures: readonly HistogramRectangleBrushGesture[] | undefined,
-): HistogramRectangleBrushGesture | null {
-  if (event.type !== 'pointerdown' || gestures === undefined) {
-    return null;
-  }
-  return (
-    gestures.find(
-      (gesture) =>
-        gesture.button === event.button &&
-        modifiersMatch(event.modifiers, gesture.modifiers),
-    ) ?? null
+): ResolvedGestureAction | null {
+  const gesture = gestures?.find(
+    ({ button, modifiers }) => button === event.button && modifiersMatch(event.modifiers, modifiers),
   );
-}
-
-function resolveRectangleBrushGestureAxisMode(
-  gesture: HistogramRectangleBrushGesture,
-): {
-  axisMode: HistogramAxisMode;
-  axisModeStrategy: HistogramRectangleZoomAxisModeStrategy;
-} {
-  if (gesture.axisMode === undefined || gesture.axisMode === 'auto') {
-    return { axisMode: 'xy', axisModeStrategy: 'auto' };
-  }
-  return { axisMode: gesture.axisMode, axisModeStrategy: 'fixed' };
+  return gesture === undefined ? null : {
+    action: gesture.defaultAction === 'none' ? 'brush' : 'zoom',
+    axisMode: gesture.axisMode,
+  };
 }
 
 function createRectangleBrushRect(
@@ -1210,35 +1341,6 @@ function createRectangleBrushRect(
   });
 }
 
-function modifiersMatch(
-  actual: InputModifiers,
-  expected: Partial<InputModifiers> | undefined,
-): boolean {
-  const normalizedExpected = expected ?? {};
-  return (
-    actual.altKey === (normalizedExpected.altKey ?? false) &&
-    actual.ctrlKey === (normalizedExpected.ctrlKey ?? false) &&
-    actual.metaKey === (normalizedExpected.metaKey ?? false) &&
-    actual.shiftKey === (normalizedExpected.shiftKey ?? false)
-  );
-}
-
-function withHeldShiftModifier(
-  event: NormalizedPointerEvent,
-  shiftHeld: boolean,
-): NormalizedPointerEvent {
-  if (!shiftHeld || event.modifiers.shiftKey) {
-    return event;
-  }
-  return {
-    ...event,
-    modifiers: {
-      ...event.modifiers,
-      shiftKey: true,
-    },
-  };
-}
-
 function normalizeWindowKeyEvent(event: KeyboardEvent): NormalizedKeyEvent {
   return {
     code: event.code,
@@ -1255,37 +1357,4 @@ function normalizeWindowKeyEvent(event: KeyboardEvent): NormalizedKeyEvent {
     timeStamp: event.timeStamp,
     type: event.type === 'keyup' ? 'keyup' : 'keydown',
   };
-}
-
-function consumeNativeInteraction(event: Event | undefined): void {
-  event?.preventDefault();
-  event?.stopPropagation();
-  event?.stopImmediatePropagation();
-}
-
-function capturePointer(event: Event | undefined, pointerId: number): void {
-  const target = event?.currentTarget;
-  if (
-    target !== null &&
-    target !== undefined &&
-    'setPointerCapture' in target &&
-    typeof target.setPointerCapture === 'function'
-  ) {
-    try {
-      target.setPointerCapture(pointerId);
-    } catch {
-      // Some browser targets reject capture for synthetic or already-ended pointers.
-    }
-  }
-}
-
-function eventStartedInsideInputTarget(event: Event, inputTarget: HTMLElement): boolean {
-  const target = event.target;
-  const NodeCtor = inputTarget.ownerDocument.defaultView?.Node ?? globalThis.Node;
-  return (
-    target !== null &&
-    typeof NodeCtor !== 'undefined' &&
-    target instanceof NodeCtor &&
-    inputTarget.contains(target)
-  );
 }

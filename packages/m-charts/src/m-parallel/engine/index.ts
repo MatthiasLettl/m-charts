@@ -12,12 +12,18 @@ export {
 } from './defaultParallelBindings.js';
 export type {
   DefaultParallelBindingsOptions,
+  ParallelDragAction,
   ParallelDomBrushHitTestOptions,
   ParallelFastAxisBounds,
   ParallelFastBrushDragKind,
   ParallelFastBrushHit,
   ParallelFastBrushHitTest,
   ParallelFastInspectionOptions,
+  ParallelGestureMap,
+  ParallelKeyAction,
+  ParallelPinchAction,
+  ParallelPressAction,
+  ParallelWheelAction,
 } from './defaultParallelBindings.js';
 export type {
   ParallelFastAxisViewportCommandOptions,

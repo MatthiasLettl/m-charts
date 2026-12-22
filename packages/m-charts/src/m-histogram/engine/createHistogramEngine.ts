@@ -459,6 +459,9 @@ export function createHistogramEngine(
       }
       emitter.emit(brushEventNameForPhase(event.phase), event as never);
     },
+    emitGesture(event) {
+      if (!disposed) emitter.emit('gesture', event);
+    },
     hoverAtPoint(request) {
       if (disposed) {
         return null;

@@ -2,6 +2,7 @@ import type {
   BrushDefaultAction,
   BrushEventBase,
   BrushNumericRange,
+  PlotGestureEvent,
 } from '../../plot-engine/core/index.js';
 import type {
   FastScatterEncodedAxis,
@@ -141,6 +142,8 @@ export interface FastScatterEngineEvents {
   contextlost: FastScatterContextEvent;
   contextrestored: FastScatterContextEvent;
   cursorchange: FastScatterCursorChangeEvent;
+  /** Gestures that the default bindings map to `'event'`. */
+  gesture: PlotGestureEvent;
   heatmapbinsizeadjustrequest: FastScatterHeatmapBinSizeAdjustRequestEvent;
   hoverchange: FastScatterHoverEvent | null;
   layoutchange: FastScatterLayoutChangeEvent;

@@ -123,7 +123,10 @@ export async function exerciseLink(renderer: ResolvedPlotRenderer) {
     parallel.commands.commitBrushIntervals({ x: [{ max: 0.75, min: 0.25 }] });
     await settle();
     const all = read();
-    const highlighted = parallel.commands.getStateSnapshot().selectedSourceIndices.length;
+    // The highlight follows later, at its own time on a busy machine.
+    const readHighlighted = () => parallel.commands.getStateSnapshot().selectedSourceIndices.length;
+    for (let wait = 0; wait < 20 && readHighlighted() === 0; wait += 1) await settle();
+    const highlighted = readHighlighted();
     // A cancelled brush changes neither the selections nor the visible rows.
     parallel.commands.previewBrushIntervals({ x: [{ max: 0.3, min: 0.25 }] });
     await settle();

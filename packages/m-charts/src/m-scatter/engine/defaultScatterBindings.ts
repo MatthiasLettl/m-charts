@@ -15,6 +15,30 @@ import {
   type NormalizedWheelEvent,
 } from '../../plot-engine/core/index.js';
 import {
+  capturePointer,
+  changesPlot,
+  consumeNativeInteraction,
+  createClickTracker,
+  createGestureEvent,
+  createGestureResolver,
+  eventStartedInsideInputTarget,
+  isInteractivePointerTarget,
+  isTouchEvent,
+  modifiersMatch,
+  MOUSE_CLICKS,
+  MOUSE_DRAGS,
+  moveAxisRange,
+  reportsClick,
+  shouldIgnoreSpaceShortcutTarget,
+  withHeldShiftModifier,
+  XY_GESTURES,
+  type GestureMap,
+  type GestureResolver,
+  type PlotGestureEvent,
+  type ResolvedGestureAction,
+} from '../../plot-engine/core/gestures.js';
+import { createTouchGestures, type TouchPinch } from '../../plot-engine/core/touch.js';
+import {
   createFastScatterRectangleZoomFeedback,
   createFastScatterMeasurementReferenceFromHover,
   pixelToAxis,
@@ -42,11 +66,42 @@ export interface DefaultScatterBindingsOptions {
    */
   asyncSelection?: boolean;
   easterEgg?: false | ScatterEasterEggBindingOptions;
+  /**
+   * What each mouse, keyboard and touch gesture does, on top of the defaults.
+   * `'event'` only emits the `gesture` event, `false` turns a gesture off.
+   */
+  gestures?: ScatterGestureMap;
   inputElement?: HTMLElement;
+  /**
+   * Vertical swipes over the plot scroll the page. One finger then drags
+   * sideways or after a hold. Default false: the plot takes every swipe.
+   */
+  pageScroll?: boolean;
   rectangleBrushGestures?: readonly ScatterRectangleBrushGesture[];
   referenceLineGestures?: false | ScatterReferenceLineGestures;
   suppressContextMenu?: boolean;
 }
+
+/** `zoom` picks the axis from the direction of the drag unless `axisMode` is set. */
+export type ScatterDragAction =
+  | 'brush' | 'measure' | 'pan' | 'select' | 'zoom'
+  /** `brush` only reports the rectangle with the brush events. */
+  | { readonly action: 'brush' | 'zoom'; readonly axisMode?: FastScatterAxisMode | 'auto' }
+  | { readonly action: 'pan'; readonly axisMode?: FastScatterAxisMode }
+  /** The shape follows the mode of the plot and the lasso key by default. */
+  | { readonly action: 'select'; readonly kind?: FastScatterSelectionKind; readonly shape?: 'auto' | 'lasso' | 'rectangle' };
+export type ScatterPressAction = 'clear' | 'inspect' | 'marker' | 'undo';
+/** `adjust` changes the point size, or the size of heat map cells. */
+export type ScatterWheelAction =
+  | 'adjust' | 'pan' | 'zoom'
+  | { readonly action: 'pan' | 'zoom'; readonly axisMode?: FastScatterAxisMode };
+/** `zoom` also pans with the fingers, `pan` keeps the scale. */
+export type ScatterPinchAction = 'pan' | 'zoom' | { readonly action: 'pan' | 'zoom'; readonly axisMode?: FastScatterAxisMode };
+/** `lasso` selects with a lasso while the key is held. */
+export type ScatterKeyAction = 'clear' | 'lasso' | 'undo';
+export type ScatterGestureMap = GestureMap<
+  ScatterDragAction, ScatterPressAction, ScatterWheelAction, ScatterPinchAction, ScatterKeyAction
+>;
 
 export interface ScatterReferenceLinePointerGesture {
   button: 0 | 1 | 2;
@@ -91,16 +146,19 @@ export function createDefaultScatterBindings(
         suppressContextMenu: options.suppressContextMenu,
       });
       disposables.add(input);
+      const gestures = createGestureResolver({ ...XY_GESTURES, 'double-click': 'marker' }, options.gestures);
+      const clicks = createClickTracker();
       const easterEggHandledKeyEvents = new WeakSet<KeyboardEvent>();
       let pointerDrag: ScatterPointerDrag | null = null;
       let lastPointerEvent: NormalizedPointerEvent | null = null;
       let easterEggKeyBuffer = '';
-      let spaceHeld = false;
+      let lassoHeld = false;
+      let pressedByTouch = false;
       let shiftHeld = false;
       let wheelCommitTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
       let pendingWheel: NormalizedWheelEvent | null = null;
       const hoverScheduler = createLatestRafScheduler<NormalizedPointerEvent>((event) => {
-        if (!event.modifiers.shiftKey || pointerDrag !== null) {
+        if (gestures('move', event.modifiers)?.action !== 'inspect' || pointerDrag !== null) {
           return;
         }
         const hover = plot.commands.hoverAtPoint({
@@ -115,7 +173,7 @@ export function createDefaultScatterBindings(
       disposables.add(hoverScheduler);
       const wheelScheduler = createLatestRafScheduler<NormalizedWheelEvent>((event) => {
         pendingWheel = null;
-        handleWheel(plot, event, 'preview');
+        handleWheel(plot, event, gestures('wheel', event.modifiers), 'preview');
       });
       disposables.add(wheelScheduler);
       const referenceLinePreviewScheduler = createLatestRafScheduler<{
@@ -134,8 +192,10 @@ export function createDefaultScatterBindings(
       disposables.add(referenceLinePreviewScheduler);
 
       input.on('wheel', (event) => {
-        if (resolveWheelZoomAxisMode(event) === null) {
-          handleWheel(plot, event);
+        const action = gestures('wheel', event.modifiers);
+        if (changesPlot(action)) pointerOptions.releaseHover();
+        if (action?.action !== 'zoom' && action?.action !== 'pan') {
+          handleWheel(plot, event, action);
           return;
         }
         if (plot.commands.getPlotRectAtPoint(event.host.x, event.host.y) === null) return;
@@ -156,11 +216,11 @@ export function createDefaultScatterBindings(
             const latest = pendingWheel;
             pendingWheel = null;
             wheelScheduler.cancel();
-            handleWheel(plot, latest, 'preview');
+            handleWheel(plot, latest, gestures('wheel', latest.modifiers), 'preview');
           }
           plot.commands.setViewport(
             plot.commands.getStateSnapshot().viewport,
-            'wheel',
+            action.action === 'pan' ? 'drag' : 'wheel',
             'commit',
           );
         }, 80);
@@ -170,43 +230,163 @@ export function createDefaultScatterBindings(
       });
       disposables.add(
         addEventListenerDisposable(inputTarget, 'dblclick', (event) => {
-          if (pointerDrag !== null) {
+          // Browsers add a double click to a double tap.
+          if (pointerDrag !== null || pressedByTouch) {
             return;
           }
-          handleDoubleClick(plot, event, options);
+          const action = gestures('double-click', event);
+          if (changesPlot(action)) pointerOptions.releaseHover();
+          handleDoubleClick(plot, event, options, action);
+          if (action?.action === 'inspect') {
+            pointerOptions.keepHover = true;
+            plot.commands.setReferenceLineHover(null);
+          }
         }),
       );
       disposables.add(
-        addEventListenerDisposable(inputTarget, 'pointerleave', () => {
-          if (pointerDrag !== null) return;
-          plot.commands.setReferenceLineHover(null);
+        addEventListenerDisposable(inputTarget, 'pointerleave', (event) => {
+          if (pointerDrag !== null || isTouchEvent(event)) return;
+          if (!pointerOptions.keepHover) plot.commands.setReferenceLineHover(null);
           plot.commands.setCursorState('default', 'pointer');
         }),
       );
       const lifetime = new AbortController();
       disposables.defer(() => lifetime.abort());
+      const hideDetails = () => {
+        pointerOptions.keepHover = false;
+        clearHover(plot, hoverScheduler);
+        plot.commands.setReferenceLineHover(null);
+      };
       const pointerOptions = {
         ...options,
+        gestureOf: gestures,
+        // A click or tap that shows a point or line keeps it until a gesture does something else.
+        keepHover: false,
+        releaseHover() {
+          if (pointerOptions.keepHover) hideDetails();
+        },
         selectionSignal: options.asyncSelection === true ? lifetime.signal : undefined,
       };
-      input.on('pointer', (event) => {
-        const normalizedEvent = withHeldShiftModifier(event, shiftHeld);
-        if (normalizedEvent.type === 'pointermove') {
-          lastPointerEvent = normalizedEvent;
+      const dispatchPointer = (event: NormalizedPointerEvent) => {
+        const click = clicks.take(event);
+        if (click !== null) {
+          // The press did not move, so its drag never happened.
+          if (pointerDrag !== null) {
+            updatePointerDrag(plot, { ...event, type: 'pointercancel' }, pointerDrag);
+            pointerDrag = null;
+          }
+          consumeNativeInteraction(event.originalEvent);
+          if (changesPlot(click.action)) pointerOptions.releaseHover();
+          runPressAction(plot, click.gesture, click.action, event);
+          if (click.action.action === 'inspect') {
+            pointerOptions.keepHover = true;
+            plot.commands.setReferenceLineHover(null);
+          }
+          return;
+        }
+        if (pointerDrag !== null && pointerDrag.kind !== 'event' && pointerDrag.kind !== 'press' && !clicks.isPending()) {
+          pointerOptions.releaseHover();
+        }
+        if (pointerDrag?.kind === 'press' && pointerDrag.startDrag && event.type === 'pointermove' && !clicks.isPending()) {
+          pointerOptions.releaseHover();
+          pointerDrag = pointerDrag.startDrag();
         }
         pointerDrag = handlePointer(
           plot,
-          normalizedEvent,
+          event,
           pointerDrag,
-          spaceHeld,
+          lassoHeld,
           hoverScheduler,
           referenceLinePreviewScheduler,
           pointerOptions,
         );
+        if (event.type !== 'pointerdown' || pointerDrag?.kind === 'navigator' || pointerDrag?.kind === 'reference-line') return;
+        const gesture = MOUSE_CLICKS[event.button];
+        const action = gesture === undefined ? null : gestures(gesture, event.modifiers);
+        if (action === null || plot.commands.getPlotRectAtPoint(event.host.x, event.host.y) === null) return;
+        clicks.press(event, gesture!, action);
+        if (pointerDrag === null) {
+          consumeNativeInteraction(event.originalEvent);
+          capturePointer(event.originalEvent, event.pointerId);
+          pointerDrag = { kind: 'press', pointerId: event.pointerId };
+        }
+      };
+      input.on('pointer', (event) => {
+        if (event.type === 'pointerdown') pressedByTouch = event.pointerType === 'touch';
+        if (event.pointerType === 'touch') return;
+        const normalizedEvent = withHeldShiftModifier(event, shiftHeld);
+        if (normalizedEvent.type === 'pointermove') {
+          lastPointerEvent = normalizedEvent;
+          if (pointerDrag === null && gestures('move', normalizedEvent.modifiers)?.action === 'event') {
+            const plotId = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y)?.id ?? null;
+            plot.commands.emitGesture(createGestureEvent('move', 'commit', plotId, normalizedEvent));
+          }
+        }
+        dispatchPointer(normalizedEvent);
       });
+      const zoomPinch = createPinch(plot);
+      disposables.add(createTouchGestures(inputTarget, {
+        begin(event) {
+          if (isInteractivePointerTarget(event.originalEvent.target)) return null;
+          const { x, y } = event.host;
+          if (startNavigatorDrag(plot, event) !== null || (
+            options.referenceLineGestures && options.referenceLineGestures.drag !== false &&
+            plot.commands.getReferenceLineAtPoint({
+              draggableOnly: true, hitToleranceCssPx: TOUCH_HIT_TOLERANCE_CSS_PX, pointerCssX: x, pointerCssY: y,
+            }) !== null
+          )) return 'object';
+          return plot.commands.getPlotRectAtPoint(x, y) === null ? null : 'plot';
+        },
+        drag(event) {
+          if (pointerDrag !== null) dispatchPointer(event);
+        },
+        dragStart(gesture, event) {
+          if (gesture === 'object') {
+            hideDetails();
+            dispatchPointer(event);
+            return;
+          }
+          // A brush on the plain left button also belongs to one finger.
+          const brush = gesture === 'touch-drag' && options.gestures?.[gesture] === undefined
+            ? resolveBrushAction(event, options.rectangleBrushGestures)
+            : null;
+          const action = brush ?? gestures(gesture, event.modifiers);
+          if (changesPlot(action)) hideDetails();
+          pointerDrag = startDrag(plot, event, gesture, action, lassoHeld);
+        },
+        pinch(phase, pinch, event) {
+          const action = gestures('touch-pinch', event.modifiers);
+          if (phase === 'start' && changesPlot(action)) hideDetails();
+          zoomPinch(phase, pinch, event, action);
+        },
+        tap(gesture, event) {
+          if (gesture === 'touch-double-tap' && requestReferenceLine(plot, event, options)) return;
+          // Creating lines may be the only use of the double tap.
+          const name = gestures(gesture, event.modifiers) === null ? 'touch-tap' : gesture;
+          const action = gestures(name, event.modifiers);
+          const line = action?.action === 'inspect'
+            ? getReferenceLineHoverHit(plot, event, options.referenceLineGestures, TOUCH_HIT_TOLERANCE_CSS_PX)
+            : null;
+          if (line !== null || (changesPlot(action) && action.action !== 'inspect')) hideDetails();
+          if (line === null) {
+            if (changesPlot(action)) plot.commands.setReferenceLineHover(null);
+            runPressAction(plot, name, action, event);
+          } else {
+            plot.commands.setReferenceLineHover({
+              detailsVisible: true, hit: line.hit, pointerCssX: event.host.x, pointerCssY: event.host.y,
+            });
+          }
+          if (action?.action === 'inspect') pointerOptions.keepHover = true;
+        },
+      }, {
+        coordinateTarget: plot.hostElement,
+        isOn: (gesture) => gestures(gesture, NO_MODIFIERS) !== null ||
+          (gesture === 'touch-double-tap' && Boolean(options.referenceLineGestures && options.referenceLineGestures.create)),
+        pageScroll: options.pageScroll === true,
+      }));
       if (typeof globalThis.window !== 'undefined') {
         const handleWindowPointerEnd = (event: PointerEvent | MouseEvent) => {
-          if (pointerDrag === null) {
+          if (pointerDrag === null || isTouchEvent(event)) {
             return;
           }
           const normalized = normalizePointerEvent(
@@ -214,22 +394,14 @@ export function createDefaultScatterBindings(
             event,
             event.type === 'pointercancel' ? 'pointercancel' : 'pointerup',
           );
-          pointerDrag = handlePointer(
-            plot,
-            {
-	              ...normalized,
-	              pointerId: pointerDrag.pointerId,
-	              modifiers: {
-	                ...normalized.modifiers,
-	                shiftKey: normalized.modifiers.shiftKey || shiftHeld,
-	              },
+          dispatchPointer({
+            ...normalized,
+            pointerId: pointerDrag.pointerId,
+            modifiers: {
+              ...normalized.modifiers,
+              shiftKey: normalized.modifiers.shiftKey || shiftHeld,
             },
-            pointerDrag,
-            spaceHeld,
-            hoverScheduler,
-            referenceLinePreviewScheduler,
-            pointerOptions,
-          );
+          });
         };
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'pointerup', handleWindowPointerEnd),
@@ -246,6 +418,7 @@ export function createDefaultScatterBindings(
         );
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'pointermove', (event) => {
+            if (isTouchEvent(event)) return;
             if (pointerDrag !== null) {
               if (eventStartedInsideInputTarget(event, inputTarget)) {
                 return;
@@ -255,21 +428,13 @@ export function createDefaultScatterBindings(
                 event,
                 'pointermove',
               );
-              pointerDrag = handlePointer(
-                plot,
-                {
-                  ...normalized,
-                  modifiers: {
-                    ...normalized.modifiers,
-                    shiftKey: normalized.modifiers.shiftKey || shiftHeld,
-                  },
+              dispatchPointer({
+                ...normalized,
+                modifiers: {
+                  ...normalized.modifiers,
+                  shiftKey: normalized.modifiers.shiftKey || shiftHeld,
                 },
-                pointerDrag,
-                spaceHeld,
-                hoverScheduler,
-                referenceLinePreviewScheduler,
-                pointerOptions,
-              );
+              });
               return;
             }
             if (!event.shiftKey && !shiftHeld) {
@@ -283,21 +448,21 @@ export function createDefaultScatterBindings(
                 shiftKey: true,
               },
             };
-            pointerDrag = handlePointer(
-              plot,
-              lastPointerEvent,
-              pointerDrag,
-              spaceHeld,
-              hoverScheduler,
-              referenceLinePreviewScheduler,
-              pointerOptions,
-            );
+            dispatchPointer(lastPointerEvent);
           }),
         );
       }
+      let lassoKeyCode: string | null = null;
+      // The key ends the lasso, also when its modifiers were released before.
+      const isLassoKey = (event: NormalizedKeyEvent) => {
+        if (event.type === 'keyup') return event.code === lassoKeyCode;
+        if (gestures.key(event)?.action.action !== 'lasso') return false;
+        lassoKeyCode = event.code;
+        return true;
+      };
       input.on('key', (event) => {
-        if (isSpaceKey(event)) {
-          spaceHeld =
+        if (isLassoKey(event)) {
+          lassoHeld =
             event.type === 'keydown' &&
             !shouldIgnoreSpaceShortcutTarget(event.originalEvent.target);
         }
@@ -309,7 +474,7 @@ export function createDefaultScatterBindings(
             options.easterEgg,
           );
         }
-        handleKey(plot, event, hoverScheduler);
+        handleKey(plot, event, gestures, hoverScheduler, pointerOptions.keepHover);
       });
       if (typeof globalThis.window !== 'undefined') {
         disposables.add(
@@ -330,34 +495,21 @@ export function createDefaultScatterBindings(
         );
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'keyup', (event) => {
-            if (isKeyboardSpaceKey(event)) {
-              spaceHeld = false;
+            const normalized = normalizeKeyEvent(event);
+            if (isLassoKey(normalized)) {
+              lassoHeld = false;
             }
             if (event.key === 'Shift') {
               shiftHeld = false;
-              plot.commands.setReferenceLineHover(null);
+              if (!pointerOptions.keepHover) plot.commands.setReferenceLineHover(null);
             }
-            handleKey(plot, {
-              code: event.code,
-              defaultPrevented: event.defaultPrevented,
-              key: event.key,
-              modifiers: {
-                altKey: event.altKey,
-                ctrlKey: event.ctrlKey,
-                metaKey: event.metaKey,
-                shiftKey: event.shiftKey,
-              },
-              originalEvent: event,
-              repeat: event.repeat,
-              timeStamp: event.timeStamp,
-              type: 'keyup',
-            }, hoverScheduler);
+            handleKey(plot, normalized, gestures, hoverScheduler, pointerOptions.keepHover);
           }),
         );
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'keydown', (event) => {
-            if (isKeyboardSpaceKey(event) && !shouldIgnoreSpaceShortcutTarget(event.target)) {
-              spaceHeld = true;
+            if (isLassoKey(normalizeKeyEvent(event)) && !shouldIgnoreSpaceShortcutTarget(event.target)) {
+              lassoHeld = true;
               if (isPointerOverPlot(plot, lastPointerEvent)) {
                 event.preventDefault();
               }
@@ -366,15 +518,7 @@ export function createDefaultScatterBindings(
               shiftHeld = true;
               if (lastPointerEvent !== null && pointerDrag === null) {
                 const shiftedEvent = withHeldShiftModifier(lastPointerEvent, true);
-                pointerDrag = handlePointer(
-                  plot,
-                  shiftedEvent,
-                  pointerDrag,
-                  spaceHeld,
-                  hoverScheduler,
-                  referenceLinePreviewScheduler,
-                  pointerOptions,
-                );
+                dispatchPointer(shiftedEvent);
               }
             }
             if (!easterEggHandledKeyEvents.has(event)) {
@@ -389,8 +533,8 @@ export function createDefaultScatterBindings(
         );
       }
       input.on('blur', () => {
-        clearTransientInspection(plot, hoverScheduler);
-        plot.commands.setReferenceLineHover(null);
+        clearTransientInspection(plot, hoverScheduler, pointerOptions.keepHover);
+        if (!pointerOptions.keepHover) plot.commands.setReferenceLineHover(null);
       });
 
       return disposables;
@@ -398,25 +542,11 @@ export function createDefaultScatterBindings(
   };
 }
 
-function withHeldShiftModifier(
-  event: NormalizedPointerEvent,
-  shiftHeld: boolean,
-): NormalizedPointerEvent {
-  if (!shiftHeld || event.modifiers.shiftKey) {
-    return event;
-  }
-
-  return {
-    ...event,
-    modifiers: {
-      ...event.modifiers,
-      shiftKey: true,
-    },
-  };
-}
-
 type ScatterPointerDrag =
-  | PendingMiddleDrag
+  | EventDrag
+  | PanDrag
+  /** A press that is a click so far. `startDrag` follows once it moves. */
+  | { kind: 'press'; pointerId: number; startDrag?: () => ScatterPointerDrag | null }
   | RectangleZoomDrag
   | RectangleSelectionDrag
   | LassoSelectionDrag
@@ -426,6 +556,8 @@ type ScatterPointerDrag =
 
 interface ReferenceLineDrag {
   currentValue: number;
+  /** Distance of a finger from the line, so that the line does not jump to it. */
+  grabOffsetCssPx: number;
   id: string;
   kind: 'reference-line';
   plotRect: FastScatterPlotRect;
@@ -433,8 +565,18 @@ interface ReferenceLineDrag {
   startValue: number;
 }
 
-interface PendingMiddleDrag {
-  kind: 'middle';
+/** Reported to the application step by step. */
+interface EventDrag {
+  gesture: string;
+  kind: 'event';
+  plotId: string;
+  pointerId: number;
+  startPoint: NonNullable<PlotGestureEvent['startPoint']>;
+}
+
+interface PanDrag {
+  axisMode: FastScatterAxisMode;
+  kind: 'pan';
   plotId: string;
   pointerId: number;
   startViewport: FastScatterViewport;
@@ -495,21 +637,48 @@ interface NavigatorDrag {
   xCssPx: number;
 }
 
-const MIDDLE_CLICK_MAX_MOVE_CSS_PX = 3;
+const PAN_MIN_MOVE_CSS_PX = 3;
+/** Fingers cover more than a pointer. */
+const TOUCH_HIT_TOLERANCE_CSS_PX = 18;
+const WHEEL_LINE_CSS_PX = 16;
+const NO_MODIFIERS: InputModifiers = { altKey: false, ctrlKey: false, metaKey: false, shiftKey: false };
 
 function handleWheel(
   plot: FastScatterPlotInstance,
   event: NormalizedWheelEvent,
+  action: ResolvedGestureAction | null,
   phase: 'preview' | 'commit' = 'commit',
 ): void {
   const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-  if (plotRect === null) {
+  if (plotRect === null || action === null) {
+    return;
+  }
+  if (action.action === 'event') {
+    plot.commands.emitGesture(createGestureEvent('wheel', 'commit', plotRect.id, event, {
+      delta: { mode: event.deltaMode, x: event.deltaX, y: event.deltaY },
+    }));
     return;
   }
 
   plot.commands.setActivePlot(plotRect.id, 'pointer');
-  const axisMode = resolveWheelZoomAxisMode(event);
+  const axisMode = action.action === 'adjust' ? null : (action.axisMode as FastScatterAxisMode | undefined) ?? 'xy';
   const deltaY = resolveWheelZoomDeltaY(event, axisMode);
+
+  if (action.action === 'pan') {
+    consumeNativeInteraction(event.originalEvent);
+    const factor = event.deltaMode === 0 ? 1 : event.deltaMode === 1 ? WHEEL_LINE_CSS_PX : plotRect.heightCssPx;
+    plot.commands.panFromDrag({
+      axisMode: axisMode!,
+      currentPointerCssX: -event.deltaX * factor,
+      currentPointerCssY: -event.deltaY * factor,
+      plotId: plotRect.id,
+      startPointerCssX: 0,
+      startPointerCssY: 0,
+      startViewport: plot.commands.getStateSnapshot().viewport,
+      updateCount: 1,
+    });
+    return;
+  }
 
   if (axisMode === null) {
     if (deltaY === null) {
@@ -553,27 +722,26 @@ function handlePointer(
   event: NormalizedPointerEvent,
   pointerDrag: ScatterPointerDrag | null,
   lassoHeld: boolean,
-  hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
-  referenceLinePreviewScheduler?: ReturnType<typeof createLatestRafScheduler<{
+  hoverScheduler: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+  referenceLinePreviewScheduler: ReturnType<typeof createLatestRafScheduler<{
     drag: ReferenceLineDrag;
     value: number;
   }>>,
   options: Pick<
     DefaultScatterBindingsOptions,
     'rectangleBrushGestures' | 'referenceLineGestures'
-  > & { selectionSignal?: AbortSignal } = {},
+  > & { gestureOf: GestureResolver; keepHover: boolean; releaseHover(): void; selectionSignal?: AbortSignal },
 ): ScatterPointerDrag | null {
-  const rectangleBrushGesture = resolveRectangleBrushGesture(
-    event,
-    options.rectangleBrushGestures,
-  );
-  // Shift with the right button measures unless the app assigned it to a brush.
-  const startsMeasurement = event.type === 'pointerdown' && event.button === 2 &&
-    event.modifiers.shiftKey && rectangleBrushGesture === null;
-  if (event.type === 'pointerdown' && !startsMeasurement) {
-    hoverScheduler?.cancel();
-    if (plot.commands.getStateSnapshot().hoverSourceIndex !== null) {
-      plot.commands.clearHover('pointer');
+  const dragGesture = MOUSE_DRAGS[event.button];
+  // Brushes of the application come before the gestures.
+  const dragAction = event.type !== 'pointerdown' || dragGesture === undefined
+    ? null
+    : resolveBrushAction(event, options.rectangleBrushGestures) ??
+      options.gestureOf(dragGesture, event.modifiers);
+  if (event.type === 'pointerdown') {
+    if (changesPlot(dragAction) && !reportsClick(options.gestureOf, event)) options.releaseHover();
+    if (!options.keepHover && dragAction?.action !== 'measure' && dragAction?.action !== 'event') {
+      clearHover(plot, hoverScheduler);
     }
   }
 
@@ -589,7 +757,159 @@ function handlePointer(
     );
   }
 
-  if (startsMeasurement) {
+  // The left button belongs to the navigator and the reference lines first.
+  const start = () => startDrag(plot, event, dragGesture!, dragAction, lassoHeld);
+  // Measuring shows the point below the press. Pinned details stay if it turns out to be a click.
+  const startMeasurement = (): ScatterPointerDrag | null => {
+    if (!options.keepHover) return start();
+    if (plot.commands.getPlotRectAtPoint(event.host.x, event.host.y) === null) return null;
+    consumeNativeInteraction(event.originalEvent);
+    capturePointer(event.originalEvent, event.pointerId);
+    return { kind: 'press', pointerId: event.pointerId, startDrag: start };
+  };
+  if (dragAction?.action === 'measure' && event.button !== 0) return startMeasurement();
+
+  if (event.type === 'pointerdown' && event.button === 0) {
+    const navigatorDrag = startNavigatorDrag(plot, event);
+    if (navigatorDrag !== null) {
+      options.releaseHover();
+      consumeNativeInteraction(event.originalEvent);
+      capturePointer(event.originalEvent, event.pointerId);
+      plot.commands.setCursorState('default', 'pointer');
+      return navigatorDrag;
+    }
+  }
+
+  if (event.type === 'pointerdown') {
+    const lineGesture = resolveReferenceLineDragGesture(options.referenceLineGestures);
+    if (
+      lineGesture !== null &&
+      (event.pointerType === 'touch' || (
+        event.button === lineGesture.button &&
+        modifiersMatch(event.modifiers, lineGesture.modifiers)
+      ))
+    ) {
+      const hit = plot.commands.getReferenceLineAtPoint({
+        draggableOnly: true,
+        hitToleranceCssPx: event.pointerType === 'touch' ? TOUCH_HIT_TOLERANCE_CSS_PX : lineGesture.hitToleranceCssPx,
+        pointerCssX: event.host.x,
+        pointerCssY: event.host.y,
+      });
+      const plotRect = hit === null
+        ? null
+        : plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
+      if (hit !== null && plotRect !== null) {
+        options.releaseHover();
+        consumeNativeInteraction(event.originalEvent);
+        capturePointer(event.originalEvent, event.pointerId);
+        if (plot.commands.getStateSnapshot().hoverSourceIndex !== null) {
+          plot.commands.clearHover('pointer');
+        }
+        plot.commands.setReferenceLineHover(null);
+        plot.commands.setActivePlot(hit.plotId, 'pointer');
+        plot.commands.setCursorState('col-resize', 'pointer');
+        plot.commands.setReferenceLineValue({
+          emit: true,
+          id: hit.id,
+          phase: 'start',
+          previousValue: hit.value,
+          source: 'pointer',
+          value: hit.value,
+        });
+        return {
+          currentValue: hit.value,
+          grabOffsetCssPx: event.pointerType === 'touch' ? event.host.x - hit.xCssPx : 0,
+          id: hit.id,
+          kind: 'reference-line',
+          plotRect,
+          pointerId: event.pointerId,
+          startValue: hit.value,
+        };
+      }
+    }
+  }
+
+  if (dragAction !== null) return dragAction.action === 'measure' ? startMeasurement() : start();
+
+  if (pointerDrag !== null && event.pointerId === pointerDrag.pointerId) {
+    const next = updatePointerDrag(plot, event, pointerDrag, options.selectionSignal);
+    if (
+      pointerDrag.kind === 'measurement' && event.type === 'pointerup' &&
+      event.pointerType !== 'touch' && options.gestureOf('move', event.modifiers)?.action === 'inspect'
+    ) {
+      plot.commands.hoverAtPoint({
+        pointerCssX: event.host.x,
+        pointerCssY: event.host.y,
+        source: 'shift-hover',
+      });
+    }
+    return next;
+  }
+
+  if (event.type !== 'pointermove') {
+    return pointerDrag;
+  }
+
+  const referenceLineHit = getReferenceLineHoverHit(
+    plot,
+    event,
+    options.referenceLineGestures,
+  );
+  if (referenceLineHit !== null) {
+    options.keepHover = false;
+    clearHover(plot, hoverScheduler);
+    plot.commands.setReferenceLineHover({
+      detailsVisible: referenceLineHit.detailsVisible,
+      hit: referenceLineHit.hit,
+      pointerCssX: event.host.x,
+      pointerCssY: event.host.y,
+    });
+    plot.commands.setActivePlot(referenceLineHit.hit.plotId, 'pointer');
+    plot.commands.setCursorState(
+      referenceLineHit.hit.line.draggable === true ? 'col-resize' : 'default',
+      'pointer',
+    );
+    return pointerDrag;
+  }
+  if (!options.keepHover) plot.commands.setReferenceLineHover(null);
+
+  const moveAction = options.gestureOf('move', event.modifiers);
+  if (moveAction?.action === 'inspect') {
+    if (options.keepHover) plot.commands.setReferenceLineHover(null);
+    options.keepHover = false;
+    plot.commands.setCursorState('default', 'pointer');
+    hoverScheduler.schedule(event);
+    return pointerDrag;
+  }
+  if (moveAction?.action === 'event') {
+    // The cursor of a reference line ends with it.
+    if (plot.commands.getStateSnapshot().cursor === 'col-resize') plot.commands.setCursorState('default', 'pointer');
+    return pointerDrag;
+  }
+  if (!options.keepHover) {
+    hoverScheduler.cancel();
+    plot.commands.clearHover('pointer');
+  }
+  const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
+  if (plotRect === null) {
+    plot.commands.setCursorState('default', 'pointer');
+    return pointerDrag;
+  }
+
+  plot.commands.setActivePlot(plotRect.id, 'pointer');
+  plot.commands.setCursorState('default', 'pointer');
+  return pointerDrag;
+}
+
+/** Starts what `action` does with a drag. Null when nothing can be dragged here. */
+function startDrag(
+  plot: FastScatterPlotInstance,
+  event: NormalizedPointerEvent,
+  gesture: string,
+  action: ResolvedGestureAction | null,
+  lassoHeld: boolean,
+): ScatterPointerDrag | null {
+  if (action?.action === 'measure') {
     const hover = plot.commands.hoverAtPoint({
       pointerCssX: event.host.x,
       pointerCssY: event.host.y,
@@ -614,164 +934,53 @@ function handlePointer(
     };
   }
 
-  if (event.type === 'pointerdown' && event.button === 0) {
-    const navigatorDrag = startNavigatorDrag(plot, event);
-    if (navigatorDrag !== null) {
-      consumeNativeInteraction(event.originalEvent);
-      capturePointer(event.originalEvent, event.pointerId);
-      plot.commands.setCursorState('default', 'pointer');
-      return navigatorDrag;
-    }
+  const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
+  if (plotRect === null || action === null) {
+    return null;
   }
+  const { host: { x, y }, modifiers, pointerId } = event;
+  consumeNativeInteraction(event.originalEvent);
+  capturePointer(event.originalEvent, pointerId);
+  if (changesPlot(action)) plot.commands.setActivePlot(plotRect.id, 'pointer');
 
-  if (event.type === 'pointerdown') {
-    const dragGesture = resolveReferenceLineDragGesture(options.referenceLineGestures);
-    if (
-      dragGesture !== null &&
-      event.button === dragGesture.button &&
-      modifiersMatch(event.modifiers, dragGesture.modifiers)
-    ) {
-      const hit = plot.commands.getReferenceLineAtPoint({
-        draggableOnly: true,
-        hitToleranceCssPx: dragGesture.hitToleranceCssPx,
-        pointerCssX: event.host.x,
-        pointerCssY: event.host.y,
-      });
-      const plotRect = hit === null
-        ? null
-        : plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-      if (hit !== null && plotRect !== null) {
-        consumeNativeInteraction(event.originalEvent);
-        capturePointer(event.originalEvent, event.pointerId);
-        if (plot.commands.getStateSnapshot().hoverSourceIndex !== null) {
-          plot.commands.clearHover('pointer');
-        }
-        plot.commands.setReferenceLineHover(null);
-        plot.commands.setActivePlot(hit.plotId, 'pointer');
-        plot.commands.setCursorState('col-resize', 'pointer');
-        plot.commands.setReferenceLineValue({
-          emit: true,
-          id: hit.id,
-          phase: 'start',
-          previousValue: hit.value,
-          source: 'pointer',
-          value: hit.value,
-        });
-        return {
-          currentValue: hit.value,
-          id: hit.id,
-          kind: 'reference-line',
-          plotRect,
-          pointerId: event.pointerId,
-          startValue: hit.value,
-        };
-      }
-    }
-  }
-
-  if (rectangleBrushGesture !== null) {
-    const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-    if (plotRect === null) {
-      return null;
-    }
-    const axisMode = resolveRectangleBrushGestureAxisMode(rectangleBrushGesture);
+  if (action.action === 'zoom' || action.action === 'brush') {
+    const axisMode = action.axisMode as FastScatterAxisMode | 'auto' | undefined;
     const drag: RectangleZoomDrag = {
-      axisMode: axisMode.axisMode,
-      axisModeStrategy: axisMode.axisModeStrategy,
-      defaultAction: rectangleBrushGesture.defaultAction,
+      axisMode: axisMode === undefined || axisMode === 'auto' ? 'xy' : axisMode,
+      axisModeStrategy: axisMode === undefined || axisMode === 'auto' ? 'auto' : 'fixed',
+      defaultAction: action.action === 'brush' ? 'none' : 'zoom',
       kind: 'rectangle-zoom',
-      modifiers: event.modifiers,
+      modifiers,
       plotRect,
-      pointerId: event.pointerId,
+      pointerId,
       startedAt: performance.now(),
-      x: event.host.x,
-      y: event.host.y,
+      x,
+      y,
     };
-    consumeNativeInteraction(event.originalEvent);
-    capturePointer(event.originalEvent, event.pointerId);
-    plot.commands.setActivePlot(plotRect.id, 'pointer');
     plot.commands.setCursorState('crosshair', 'pointer');
-    updateRectangleZoomOverlay(plot, drag, event.host.x, event.host.y);
-    emitScatterBrushEvent(plot, drag, 'start', event, rectangleBrushGesture.defaultAction);
+    updateRectangleZoomOverlay(plot, drag, x, y);
+    emitScatterBrushEvent(plot, drag, 'start', event, drag.defaultAction);
     return drag;
   }
 
-  if (event.type === 'pointerdown' && event.button === 0 && !event.modifiers.shiftKey) {
-    const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-    if (plotRect === null) {
-      return null;
-    }
-    const drag: RectangleZoomDrag = {
-      axisMode: 'xy',
-      axisModeStrategy: 'auto',
-      defaultAction: 'zoom',
-      kind: 'rectangle-zoom',
-      modifiers: event.modifiers,
-      plotRect,
-      pointerId: event.pointerId,
-      startedAt: performance.now(),
-      x: event.host.x,
-      y: event.host.y,
-    };
-    consumeNativeInteraction(event.originalEvent);
-    capturePointer(event.originalEvent, event.pointerId);
-    plot.commands.setActivePlot(plotRect.id, 'pointer');
+  if (action.action === 'select') {
     plot.commands.setCursorState('crosshair', 'pointer');
-    updateRectangleZoomOverlay(plot, drag, event.host.x, event.host.y);
-    emitScatterBrushEvent(plot, drag, 'start', event, 'zoom');
-    return drag;
-  }
-
-  if (event.type === 'pointerdown' && isForcedXYRectangleZoomGesture(event)) {
-    const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-    if (plotRect === null) {
-      return null;
-    }
-    const drag: RectangleZoomDrag = {
-      axisMode: 'xy',
-      axisModeStrategy: 'fixed',
-      defaultAction: 'zoom',
-      kind: 'rectangle-zoom',
-      modifiers: event.modifiers,
-      plotRect,
-      pointerId: event.pointerId,
-      startedAt: performance.now(),
-      x: event.host.x,
-      y: event.host.y,
-    };
-    consumeNativeInteraction(event.originalEvent);
-    capturePointer(event.originalEvent, event.pointerId);
-    plot.commands.setActivePlot(plotRect.id, 'pointer');
-    plot.commands.setCursorState('crosshair', 'pointer');
-    updateRectangleZoomOverlay(plot, drag, event.host.x, event.host.y);
-    emitScatterBrushEvent(plot, drag, 'start', event, 'zoom');
-    return drag;
-  }
-
-  if (event.type === 'pointerdown' && event.button === 2 && !event.modifiers.shiftKey) {
-    const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-    if (plotRect === null) {
-      return null;
-    }
-    consumeNativeInteraction(event.originalEvent);
-    capturePointer(event.originalEvent, event.pointerId);
-    plot.commands.setActivePlot(plotRect.id, 'pointer');
-    plot.commands.setCursorState('crosshair', 'pointer');
-    const selectionKind: FastScatterSelectionKind = event.modifiers.ctrlKey
-      ? 'append'
-      : 'replace';
-    if (lassoHeld || plot.commands.getStateSnapshot().mode === 'lasso') {
-      const axisPoint = pointCssToAxis(plot, plotRect, event.host.x, event.host.y);
+    const selectionKind = (action.kind as FastScatterSelectionKind | undefined) ?? 'replace';
+    const shape = action.shape ?? 'auto';
+    if (shape === 'lasso' || (
+      shape === 'auto' && (lassoHeld || plot.commands.getStateSnapshot().mode === 'lasso')
+    )) {
+      const axisPoint = pointCssToAxis(plot, plotRect, x, y);
       if (axisPoint === null) {
         return null;
       }
       const drag: LassoSelectionDrag = {
         axisPoints: [axisPoint],
         kind: 'lasso',
-        modifiers: event.modifiers,
-        pixelPoints: [{ xCssPx: event.host.x, yCssPx: event.host.y }],
+        modifiers,
+        pixelPoints: [{ xCssPx: x, yCssPx: y }],
         plotRect,
-        pointerId: event.pointerId,
+        pointerId,
         selectionKind,
         yKey: plot.commands.getPlotYKey(plotRect.id) ?? plotRect.id,
       };
@@ -781,139 +990,153 @@ function handlePointer(
     }
     const drag: RectangleSelectionDrag = {
       kind: 'rectangle-selection',
-      modifiers: event.modifiers,
+      modifiers,
       plotRect,
-      pointerId: event.pointerId,
+      pointerId,
       selectionKind,
-      x: event.host.x,
-      y: event.host.y,
+      x,
+      y,
     };
-    updateRectangleSelectionOverlay(plot, drag, event.host.x, event.host.y);
+    updateRectangleSelectionOverlay(plot, drag, x, y);
     emitScatterBrushEvent(plot, drag, 'start', event, 'select');
     return drag;
   }
 
-  if (event.type === 'pointerdown' && event.button === 1 && !event.modifiers.shiftKey) {
-    const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-    if (plotRect !== null) {
-      consumeNativeInteraction(event.originalEvent);
-      capturePointer(event.originalEvent, event.pointerId);
-      plot.commands.setActivePlot(plotRect.id, 'pointer');
-      plot.commands.setCursorState('default', 'pointer');
-      return {
-        kind: 'middle',
-        plotId: plotRect.id,
-        pointerId: event.pointerId,
-        startViewport: plot.commands.getStateSnapshot().viewport,
-        updateCount: 0,
-        x: event.host.x,
-        y: event.host.y,
-      };
-    }
-    return null;
-  }
-
-  if (pointerDrag !== null && event.pointerId === pointerDrag.pointerId) {
-    return updatePointerDrag(plot, event, pointerDrag, options.selectionSignal);
-  }
-
-  if (event.type !== 'pointermove') {
-    return pointerDrag;
-  }
-
-
-  const referenceLineHit = getReferenceLineHoverHit(
-    plot,
-    event,
-    options.referenceLineGestures,
-  );
-  if (referenceLineHit !== null) {
-    hoverScheduler?.cancel();
-    if (plot.commands.getStateSnapshot().hoverSourceIndex !== null) {
-      plot.commands.clearHover('pointer');
-    }
-    plot.commands.setReferenceLineHover({
-      detailsVisible: referenceLineHit.detailsVisible,
-      hit: referenceLineHit.hit,
-      pointerCssX: event.host.x,
-      pointerCssY: event.host.y,
-    });
-    plot.commands.setActivePlot(referenceLineHit.hit.plotId, 'pointer');
-    plot.commands.setCursorState(
-      referenceLineHit.hit.line.draggable === true ? 'col-resize' : 'default',
-      'pointer',
-    );
-    return pointerDrag;
-  }
-  plot.commands.setReferenceLineHover(null);
-
-  if (event.modifiers.shiftKey) {
-    plot.commands.setCursorState('default', 'pointer');
-    hoverScheduler?.schedule(event);
-    return pointerDrag;
-  }
-  hoverScheduler?.cancel();
-  plot.commands.clearHover('pointer');
-
-  const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-  if (plotRect === null) {
-    plot.commands.setCursorState('default', 'pointer');
-    return pointerDrag;
-  }
-
-  plot.commands.setActivePlot(plotRect.id, 'pointer');
   plot.commands.setCursorState('default', 'pointer');
-  return pointerDrag;
+  if (action.action === 'pan') {
+    return {
+      axisMode: (action.axisMode as FastScatterAxisMode | undefined) ?? 'xy',
+      kind: 'pan',
+      plotId: plotRect.id,
+      pointerId,
+      startViewport: plot.commands.getStateSnapshot().viewport,
+      updateCount: 0,
+      x,
+      y,
+    };
+  }
+  const startPoint = { xCssPx: x, yCssPx: y };
+  plot.commands.emitGesture(createGestureEvent(gesture, 'start', plotRect.id, event, { startPoint }));
+  return { gesture, kind: 'event', plotId: plotRect.id, pointerId, startPoint };
+}
+
+function createPinch(plot: FastScatterPlotInstance) {
+  let origin: { plotRect: FastScatterPlotRect; viewport: FastScatterViewport } | null = null;
+  return (
+    phase: 'start' | 'preview' | 'commit',
+    { center, moved, scale, startCenter }: TouchPinch,
+    event: NormalizedPointerEvent,
+    action: ResolvedGestureAction | null,
+  ): void => {
+    if (phase === 'start') {
+      const plotRect = plot.commands.getPlotRectAtPoint(startCenter.x, startCenter.y);
+      origin = plotRect && { plotRect, viewport: plot.commands.getStateSnapshot().viewport };
+      if (plotRect !== null && changesPlot(action)) plot.commands.setActivePlot(plotRect.id, 'pointer');
+    }
+    if (origin === null || action === null) return;
+    const { plotRect, viewport } = origin;
+    if (action.action === 'event') {
+      plot.commands.emitGesture(createGestureEvent('touch-pinch', phase, plotRect.id, { ...event, host: center }, {
+        scale, startPoint: { xCssPx: startCenter.x, yCssPx: startCenter.y },
+      }));
+      return;
+    }
+    if (phase === 'start' || !moved) return;
+    const zoom = action.action === 'zoom' ? scale : 1;
+    const axisMode = action.axisMode ?? 'xy';
+    const yRange = viewport.yByPlot[plotRect.id];
+    plot.commands.setViewport({
+      x: axisMode === 'y' ? viewport.x : moveAxisRange(viewport.x, {
+        current: center.x, from: plotRect.xCssPx, scale: zoom, start: startCenter.x,
+        to: plotRect.xCssPx + plotRect.widthCssPx,
+      }),
+      yByPlot: axisMode === 'x' || yRange === undefined ? viewport.yByPlot : {
+        ...viewport.yByPlot,
+        [plotRect.id]: moveAxisRange(yRange, {
+          current: center.y, from: plotRect.yCssPx + plotRect.heightCssPx, scale: zoom, start: startCenter.y,
+          to: plotRect.yCssPx,
+        }),
+      },
+    }, 'drag', phase);
+  };
+}
+
+function requestReferenceLine(
+  plot: FastScatterPlotInstance,
+  event: NormalizedPointerEvent,
+  { referenceLineGestures }: Pick<DefaultScatterBindingsOptions, 'referenceLineGestures'>,
+): boolean {
+  if (!referenceLineGestures || !referenceLineGestures.create) return false;
+  const { button, modifiers } = referenceLineGestures.create;
+  if (event.button !== button || !modifiersMatch(event.modifiers, modifiers)) return false;
+  const request = plot.commands.requestReferenceLineCreate({
+    pointerCssX: event.host.x,
+    pointerCssY: event.host.y,
+    source: 'pointer',
+  });
+  if (request !== null) consumeNativeInteraction(event.originalEvent);
+  return true;
 }
 
 function handleDoubleClick(
   plot: FastScatterPlotInstance,
   event: MouseEvent,
   options: Pick<DefaultScatterBindingsOptions, 'referenceLineGestures'>,
+  action: ResolvedGestureAction | null,
 ): void {
   const normalized = normalizePointerEvent(plot.hostElement, event, 'pointermove');
-  const createGesture = options.referenceLineGestures === false
-    ? false
-    : options.referenceLineGestures?.create;
-  if (
-    createGesture !== undefined &&
-    createGesture !== false &&
-    event.button === createGesture.button &&
-    modifiersMatch(normalized.modifiers, createGesture.modifiers)
-  ) {
-    const request = plot.commands.requestReferenceLineCreate({
-      pointerCssX: normalized.host.x,
-      pointerCssY: normalized.host.y,
-      source: 'pointer',
-    });
-    if (request !== null) consumeNativeInteraction(event);
-    return;
+  if (requestReferenceLine(plot, normalized, options) || event.button !== 0) return;
+  if (action !== null && action.action !== 'marker') consumeNativeInteraction(event);
+  runPressAction(plot, 'double-click', action, normalized);
+}
+
+function runPressAction(
+  plot: FastScatterPlotInstance,
+  gesture: string,
+  action: ResolvedGestureAction | null,
+  event: NormalizedPointerEvent,
+): void {
+  const { x: pointerCssX, y: pointerCssY } = event.host;
+  const plotRect = plot.commands.getPlotRectAtPoint(pointerCssX, pointerCssY);
+  switch (action?.action) {
+    case 'clear':
+      plot.commands.clearSelection();
+      plot.commands.clearPointMarkers();
+      return;
+    case 'event':
+      plot.commands.emitGesture(createGestureEvent(gesture, 'commit', plotRect?.id ?? null, event));
+      return;
+    case 'inspect':
+      plot.commands.hoverAtPoint({ pointerCssX, pointerCssY, source: 'shift-hover' });
+      return;
+    case 'undo':
+      plot.commands.requestViewportUndo('pointer');
+      return;
+    case 'marker':
   }
   if (
-    event.button !== 0 ||
+    action?.action !== 'marker' || plotRect === null ||
     (plot.commands.getStateSnapshot().visualizationMode ?? 'points') !== 'points'
-  ) {
-    return;
-  }
-
-  const plotRect = plot.commands.getPlotRectAtPoint(normalized.host.x, normalized.host.y);
-  if (plotRect === null) {
-    return;
-  }
-
-  const hover = plot.commands.hoverAtPoint({
-    pointerCssX: normalized.host.x,
-    pointerCssY: normalized.host.y,
-    source: 'shift-hover',
-  });
+  ) return;
+  const hover = plot.commands.hoverAtPoint({ pointerCssX, pointerCssY, source: 'shift-hover' });
   if (hover === null || hover.aggregate !== undefined) {
     plot.commands.clearHover('binding');
     return;
   }
 
-  consumeNativeInteraction(event);
+  consumeNativeInteraction(event.originalEvent);
   plot.commands.togglePointMarker({ sourceIndex: hover.point.sourceIndex });
   plot.commands.clearHover('binding');
+}
+
+function clearHover(
+  plot: FastScatterPlotInstance,
+  hoverScheduler: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+): void {
+  hoverScheduler.cancel();
+  if (plot.commands.getStateSnapshot().hoverSourceIndex !== null) {
+    plot.commands.clearHover('pointer');
+  }
 }
 
 function updateReferenceLineDrag(
@@ -925,7 +1148,7 @@ function updateReferenceLineDrag(
     value: number;
   }>>,
 ): ReferenceLineDrag | null {
-  const value = referenceLineValueAtPointer(drag.plotRect, plot, event.host.x);
+  const value = referenceLineValueAtPointer(drag.plotRect, plot, event.host.x - drag.grabOffsetCssPx);
   if (event.type === 'pointermove') {
     consumeNativeInteraction(event.originalEvent);
     drag.currentValue = value;
@@ -996,6 +1219,15 @@ function updatePointerDrag(
   if (drag.kind === 'reference-line') {
     return updateReferenceLineDrag(plot, event, drag);
   }
+  if (drag.kind === 'press') {
+    return event.type === 'pointermove' ? drag : null;
+  }
+  if (drag.kind === 'event') {
+    consumeNativeInteraction(event.originalEvent);
+    const phase = event.type === 'pointermove' ? 'preview' : event.type === 'pointerup' ? 'commit' : 'cancel';
+    plot.commands.emitGesture(createGestureEvent(drag.gesture, phase, drag.plotId, event, { startPoint: drag.startPoint }));
+    return phase === 'preview' ? drag : null;
+  }
   if (drag.kind === 'rectangle-zoom') {
     if (event.type === 'pointermove') {
       consumeNativeInteraction(event.originalEvent);
@@ -1065,7 +1297,7 @@ function updatePointerDrag(
       plot.commands.setCursorState('default', 'pointer');
       return drag;
     }
-    if (event.type === 'pointerup' && drag.updateCount > 0) {
+    if ((event.type === 'pointerup' || event.pointerType === 'touch') && drag.updateCount > 0) {
       consumeNativeInteraction(event.originalEvent);
       plot.commands.setViewport(plot.commands.getStateSnapshot().viewport, 'navigator', 'commit');
     }
@@ -1167,20 +1399,13 @@ function updatePointerDrag(
       return drag;
     }
     plot.commands.setMeasurement(null);
-    if (event.type !== 'pointercancel' && event.modifiers.shiftKey) {
-      plot.commands.hoverAtPoint({
-        pointerCssX: event.host.x,
-        pointerCssY: event.host.y,
-        source: 'shift-hover',
-      });
-    }
     plot.commands.setCursorState('default', 'pointer');
     return null;
   }
 
   const moved =
     Math.hypot(event.host.x - drag.x, event.host.y - drag.y) >
-    MIDDLE_CLICK_MAX_MOVE_CSS_PX;
+    PAN_MIN_MOVE_CSS_PX;
 
   if (event.type === 'pointermove') {
     plot.commands.setCursorState('default', 'pointer');
@@ -1189,7 +1414,7 @@ function updatePointerDrag(
     }
     consumeNativeInteraction(event.originalEvent);
     const result = plot.commands.panFromDrag({
-      axisMode: 'xy',
+      axisMode: drag.axisMode,
       currentPointerCssX: event.host.x,
       currentPointerCssY: event.host.y,
       plotId: drag.plotId,
@@ -1204,11 +1429,10 @@ function updatePointerDrag(
     return drag;
   }
 
-  if (event.type === 'pointerup') {
+  // A second finger or the browser ends a pan where it is, like a pinch.
+  if (event.type === 'pointerup' || event.pointerType === 'touch') {
     consumeNativeInteraction(event.originalEvent);
-    if (!moved && drag.updateCount === 0) {
-      plot.commands.requestViewportUndo('pointer');
-    } else if (drag.updateCount > 0) {
+    if (drag.updateCount > 0) {
       plot.commands.setViewport(plot.commands.getStateSnapshot().viewport, 'drag', 'commit');
     }
     plot.commands.setCursorState('default', 'pointer');
@@ -1242,7 +1466,7 @@ function startNavigatorDrag(
   const windowPixels = plot.commands.getNavigatorWindowPixels(navigatorRect.widthCssPx);
   const windowLeft = windowPixels.leftCssPx;
   const windowRight = windowLeft + windowPixels.widthCssPx;
-  const edgeHitSize = Math.max(8, Math.min(18, windowPixels.widthCssPx * 0.2));
+  const edgeHitSize = Math.max(8, Math.min(event.pointerType === 'touch' ? 28 : 18, windowPixels.widthCssPx * 0.2));
   const leftDistance = Math.abs(pointerCssX - windowLeft);
   const rightDistance = Math.abs(pointerCssX - windowRight);
   const edge =
@@ -1605,10 +1829,12 @@ function updateRectangleZoomOverlay(
 function handleKey(
   plot: FastScatterPlotInstance,
   event: NormalizedKeyEvent,
+  gestures: GestureResolver,
   hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+  keepHover = false,
 ): void {
   if (event.type === 'keyup' && event.key === 'Shift') {
-    clearTransientInspection(plot, hoverScheduler);
+    clearTransientInspection(plot, hoverScheduler, keepHover);
     return;
   }
 
@@ -1616,16 +1842,19 @@ function handleKey(
     return;
   }
 
-  if (event.key.toLowerCase() === 'q' || event.code === 'KeyQ') {
-    consumeNativeInteraction(event.originalEvent);
-    plot.commands.requestViewportUndo('keyboard');
-    return;
-  }
-
-  if (event.key === 'Escape' || event.code === 'Escape') {
-    consumeNativeInteraction(event.originalEvent);
-    plot.commands.clearSelection();
-    plot.commands.clearPointMarkers();
+  const pressed = gestures.key(event);
+  switch (pressed?.action.action) {
+    case 'clear':
+      consumeNativeInteraction(event.originalEvent);
+      plot.commands.clearSelection();
+      plot.commands.clearPointMarkers();
+      return;
+    case 'event':
+      plot.commands.emitGesture(createGestureEvent(pressed!.gesture, 'commit', null, event));
+      return;
+    case 'undo':
+      consumeNativeInteraction(event.originalEvent);
+      plot.commands.requestViewportUndo('keyboard');
   }
 }
 
@@ -1703,14 +1932,6 @@ function hasShortcutModifier(event: NormalizedKeyEvent): boolean {
   return event.modifiers.altKey || event.modifiers.ctrlKey || event.modifiers.metaKey;
 }
 
-function isSpaceKey(event: NormalizedKeyEvent): boolean {
-  return event.key === ' ' || event.key === 'Spacebar' || event.code === 'Space';
-}
-
-function isKeyboardSpaceKey(event: KeyboardEvent): boolean {
-  return event.key === ' ' || event.key === 'Spacebar' || event.code === 'Space';
-}
-
 function isPointerOverPlot(
   plot: FastScatterPlotInstance,
   event: NormalizedPointerEvent | null,
@@ -1718,64 +1939,15 @@ function isPointerOverPlot(
   return event !== null && plot.commands.getPlotRectAtPoint(event.host.x, event.host.y) !== null;
 }
 
-function shouldIgnoreSpaceShortcutTarget(target: EventTarget | null): boolean {
-  let current: unknown = target;
-  while (current !== null && typeof current === 'object') {
-    const element = current as {
-      readonly isContentEditable?: boolean;
-      readonly parentElement?: unknown;
-      readonly tagName?: string;
-    };
-    const tagName = element.tagName?.toLowerCase();
-    if (
-      element.isContentEditable === true ||
-      tagName === 'input' ||
-      tagName === 'select' ||
-      tagName === 'textarea'
-    ) {
-      return true;
-    }
-    current = element.parentElement ?? null;
-  }
-  return false;
-}
-
 function clearTransientInspection(
   plot: FastScatterPlotInstance,
   hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+  keepHover = false,
 ): void {
   hoverScheduler?.cancel();
-  plot.commands.clearHover('binding');
+  if (!keepHover) plot.commands.clearHover('binding');
   plot.commands.setMeasurement(null);
   plot.commands.setCursorState('default', 'binding');
-}
-
-function resolveWheelZoomAxisMode(
-  event: Pick<NormalizedWheelEvent, 'modifiers'>,
-): FastScatterAxisMode | null {
-  if (event.modifiers.ctrlKey) {
-    return 'xy';
-  }
-
-  if (event.modifiers.shiftKey) {
-    return 'y';
-  }
-
-  if (event.modifiers.altKey) {
-    return 'x';
-  }
-
-  return null;
-}
-
-function isForcedXYRectangleZoomGesture(event: NormalizedPointerEvent): boolean {
-  return (
-    event.button === 0 &&
-    event.modifiers.altKey &&
-    event.modifiers.shiftKey &&
-    !event.modifiers.ctrlKey &&
-    !event.modifiers.metaKey
-  );
 }
 
 function resolveWheelZoomDeltaY(
@@ -1798,20 +1970,17 @@ function resolveWheelZoomDeltaY(
   return null;
 }
 
-function resolveRectangleBrushGesture(
+function resolveBrushAction(
   event: NormalizedPointerEvent,
   gestures: readonly ScatterRectangleBrushGesture[] | undefined,
-): ScatterRectangleBrushGesture | null {
-  if (event.type !== 'pointerdown' || gestures === undefined) {
-    return null;
-  }
-  return (
-    gestures.find(
-      (gesture) =>
-        gesture.button === event.button &&
-        modifiersMatch(event.modifiers, gesture.modifiers),
-    ) ?? null
+): ResolvedGestureAction | null {
+  const gesture = gestures?.find(
+    ({ button, modifiers }) => button === event.button && modifiersMatch(event.modifiers, modifiers),
   );
+  return gesture === undefined ? null : {
+    action: gesture.defaultAction === 'none' ? 'brush' : 'zoom',
+    axisMode: gesture.axisMode,
+  };
 }
 
 function resolveReferenceLineDragGesture(
@@ -1828,6 +1997,7 @@ function getReferenceLineHoverHit(
   plot: FastScatterPlotInstance,
   event: NormalizedPointerEvent,
   gestures: DefaultScatterBindingsOptions['referenceLineGestures'],
+  hitToleranceCssPx?: number,
 ): {
   detailsVisible: boolean;
   hit: NonNullable<ReturnType<FastScatterPlotInstance['commands']['getReferenceLineAtPoint']>>;
@@ -1835,7 +2005,7 @@ function getReferenceLineHoverHit(
   if (gestures === false || gestures === undefined || gestures.hover === false) return null;
   const hoverGesture = gestures.hover ?? {};
   const hit = plot.commands.getReferenceLineAtPoint({
-    hitToleranceCssPx: hoverGesture.hitToleranceCssPx ?? 6,
+    hitToleranceCssPx: hitToleranceCssPx ?? hoverGesture.hitToleranceCssPx ?? 6,
     pointerCssX: event.host.x,
     pointerCssY: event.host.y,
   });
@@ -1845,18 +2015,6 @@ function getReferenceLineHoverHit(
         detailsVisible: modifiersMatch(event.modifiers, hoverGesture.modifiers),
         hit,
       };
-}
-
-function resolveRectangleBrushGestureAxisMode(
-  gesture: ScatterRectangleBrushGesture,
-): {
-  axisMode: FastScatterAxisMode;
-  axisModeStrategy: FastScatterRectangleZoomAxisModeStrategy;
-} {
-  if (gesture.axisMode === undefined || gesture.axisMode === 'auto') {
-    return { axisMode: 'xy', axisModeStrategy: 'auto' };
-  }
-  return { axisMode: gesture.axisMode, axisModeStrategy: 'fixed' };
 }
 
 function createRectangleBrushRect(
@@ -1873,50 +2031,4 @@ function createRectangleBrushRect(
     startPointerCssX: drag.x,
     startPointerCssY: drag.y,
   });
-}
-
-function modifiersMatch(
-  actual: InputModifiers,
-  expected: Partial<InputModifiers> | undefined,
-): boolean {
-  const normalizedExpected = expected ?? {};
-  return (
-    actual.altKey === (normalizedExpected.altKey ?? false) &&
-    actual.ctrlKey === (normalizedExpected.ctrlKey ?? false) &&
-    actual.metaKey === (normalizedExpected.metaKey ?? false) &&
-    actual.shiftKey === (normalizedExpected.shiftKey ?? false)
-  );
-}
-
-function consumeNativeInteraction(event: Event | undefined): void {
-  event?.preventDefault();
-  event?.stopPropagation();
-  event?.stopImmediatePropagation();
-}
-
-function capturePointer(event: Event | undefined, pointerId: number): void {
-  const target = event?.currentTarget;
-  if (
-    target !== null &&
-    target !== undefined &&
-    'setPointerCapture' in target &&
-    typeof target.setPointerCapture === 'function'
-  ) {
-    try {
-      target.setPointerCapture(pointerId);
-    } catch {
-      // Some browser targets reject capture for synthetic or already-ended pointers.
-    }
-  }
-}
-
-function eventStartedInsideInputTarget(event: Event, inputTarget: HTMLElement): boolean {
-  const target = event.target;
-  const NodeCtor = inputTarget.ownerDocument.defaultView?.Node ?? globalThis.Node;
-  return (
-    target !== null &&
-    typeof NodeCtor !== 'undefined' &&
-    target instanceof NodeCtor &&
-    inputTarget.contains(target)
-  );
 }

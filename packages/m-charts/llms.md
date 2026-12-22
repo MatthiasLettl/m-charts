@@ -882,6 +882,13 @@ Binding scope:
   can also listen on a separate `keyboardTarget`; use `ignoreKeyboardTarget`
   and `shortcutGate` to keep shortcuts out of text inputs, popovers, or inactive
   route panels.
+- Touch, in every plot: one finger drag zooms, two fingers zoom and pan, a tap
+  inspects, hold and drag selects, a double tap undoes. Handles of the
+  navigator, reference lines and parallel brushes react at once.
+- `gestures` assigns every mouse, keyboard and touch gesture to an action, to
+  `'event'` (emits `gesture` only) or to `false`. The lists below are its
+  defaults. Read [GESTURES.md](GESTURES.md) for names, actions and
+  `pageScroll`.
 - `Space` lasso mode in scatter/histogram is ignored for editable targets
   (`input`, `select`, `textarea`, or `contenteditable`). `Q`, `Escape`, and the
   parallel opacity keys are not ignored by the binding itself, so host apps that
@@ -1027,6 +1034,18 @@ pieces around the engine:
   removal cannot work even though inspection and keyboard shortcuts still can.
 
 ## Breaking Out Of Defaults
+
+Change single gestures first. This works the same in all three plots:
+
+```ts
+plot.use(createDefaultScatterBindings({
+  gestures: { drag: 'pan', wheel: { action: 'zoom' }, click: 'event', 'key:q': false },
+  pageScroll: true, // vertical swipes scroll the page
+}));
+plot.on('gesture', ({ gesture, phase, plotId, point, modifiers }) => {
+  // Only gestures mapped to 'event'. The application decides what they do.
+});
+```
 
 You can skip default bindings entirely and call commands from your own input
 system:
@@ -1918,7 +1937,9 @@ Scatter default binding option shape:
 ```ts
 interface DefaultScatterBindingsOptions {
   easterEgg?: false | (FastScatterEasterEggPlaybackOptions & { sequence?: string });
+  gestures?: ScatterGestureMap;
   inputElement?: HTMLElement;
+  pageScroll?: boolean;
   rectangleBrushGestures?: readonly {
     axisMode?: 'x' | 'y' | 'xy' | 'auto';
     button: 0 | 2;

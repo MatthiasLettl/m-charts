@@ -45,8 +45,8 @@ WebGPU in their DOM types; on TypeScript 5 the declarations load
 `@webgpu/types`. No other `tsconfig` change is needed.
 
 Measured with esbuild (minified, gzip), each chart with its factory, default
-bindings and default axes: scatter about 154 KiB, histogram about 106 KiB,
-parallel about 122 KiB, all three about 246 KiB.
+bindings and default axes: scatter about 163 KiB, histogram about 111 KiB,
+parallel about 127 KiB, all three about 258 KiB.
 
 The root exports the renderer-neutral factories, default bindings and axes,
 data helpers, client data views and all public types. Where two modules use the
@@ -225,6 +225,9 @@ independent creation option.
   over resident datasets, avoiding repeated source loads/uploads during exploration.
 - [Linked plots](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINKED_PLOTS.md): selections in one plot filter the
   others, with live previews, background selection and one shared GPU device.
+- Mouse, keyboard and touch gestures in every plot. Each one can run another
+  action, only report an event, or be off:
+  [gestures](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/GESTURES.md).
 - Scatter overviews can show the density of every point instead of glyphs
   (`overviewMode: 'density'`), on both renderers.
 - Typed-array data contracts for high-volume rendering and selection flows.
@@ -633,6 +636,8 @@ Scatter has optional worker controllers for aggregation and selection; see
   hover, and zoom contracts.
 - [CLIENT_DATA_VIEW.md](CLIENT_DATA_VIEW.md): resident filtering,
   transformations, styling, worker evaluation, and state persistence.
+- [GESTURES.md](GESTURES.md): mouse, keyboard and touch gestures, and how to
+  assign them.
 - [LINKED_PLOTS.md](LINKED_PLOTS.md): linked selections and filters, background
   selection and one GPU device for several plots.
 - [llms.md](llms.md): detailed integration reference for commands, events,

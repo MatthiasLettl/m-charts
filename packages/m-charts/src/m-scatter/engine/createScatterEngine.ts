@@ -633,6 +633,9 @@ export function createFastScatterEngine(
       }
       emitter.emit(brushEventNameForPhase(event.phase), event as never);
     },
+    emitGesture(event) {
+      if (!disposed) emitter.emit('gesture', event);
+    },
     playEasterEgg(request) {
       if (disposed) {
         return false;

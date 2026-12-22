@@ -355,6 +355,10 @@ const PARALLEL_TRY_THIS_ITEMS = [
     label: 'Clear brushes',
     detail: 'Press Escape or use Clear selection to remove all active brushes.',
   },
+  {
+    label: 'Touch',
+    detail: 'Drag one finger to zoom the nearest axis, or use two to zoom and pan it. Tap to inspect. Hold and drag to brush. Double tap to undo a zoom.',
+  },
 ] as const;
 
 const PARALLEL_WEBGPU_POINT_COUNTS = SCATTER_WEBGPU_DEMO_POINT_COUNTS;

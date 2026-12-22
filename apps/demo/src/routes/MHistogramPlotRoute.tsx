@@ -152,6 +152,10 @@ const HISTOGRAM_TRY_THIS_ITEMS = [
     label: 'Pan',
     detail: 'Middle-drag a subplot to move through the current viewport.',
   },
+  {
+    label: 'Touch',
+    detail: 'Drag one finger to zoom into an area, or use two to zoom and pan. Tap a bin to inspect. Hold and drag to select. Double tap to undo a zoom.',
+  },
 ] as const;
 
 type HistogramRouteMode = 'histogram' | 'bar';

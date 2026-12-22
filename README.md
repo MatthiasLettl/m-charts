@@ -229,6 +229,9 @@ its reader even while the next record is still pending.
   over resident datasets, avoiding repeated source loads/uploads during exploration.
 - [Linked plots](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINKED_PLOTS.md): selections in one plot filter the
   others, with live previews, background selection and one shared GPU device.
+- Mouse, keyboard and touch gestures in every plot. Each one can run another
+  action, only report an event, or be off:
+  [gestures](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/GESTURES.md).
 - Scatter overviews can show the density of every point instead of glyphs
   (`overviewMode: 'density'`), on both renderers.
 - Typed-array data contracts for high-volume rendering and selection flows.
@@ -799,6 +802,7 @@ Package notes:
 - [packages/m-charts/PARALLEL_WEBGPU.md](packages/m-charts/PARALLEL_WEBGPU.md)
 - [packages/m-charts/CLIENT_DATA_VIEW.md](packages/m-charts/CLIENT_DATA_VIEW.md)
 - [packages/m-charts/LINKED_PLOTS.md](packages/m-charts/LINKED_PLOTS.md)
+- [packages/m-charts/GESTURES.md](packages/m-charts/GESTURES.md)
 - [packages/m-charts/llms.md](packages/m-charts/llms.md)
 - [docs/adding-visualization-type.md](docs/adding-visualization-type.md)
 

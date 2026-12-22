@@ -7,8 +7,18 @@ should remain unchanged.
 ## Unreleased
 
 No API was removed or renamed. TypeScript code that implements or
-mocks `ClientDataView` or the scatter or parallel commands needs the new members.
+mocks `ClientDataView` or the plot commands needs the new members.
 
+- All plots work with fingers: one finger zooms into an area, two fingers zoom
+  and pan, a tap shows the details, and holding before the drag selects. Before,
+  a finger acted like the left mouse button. With `pageScroll: true` vertical
+  swipes scroll the page.
+- The new option `gestures` of the default bindings assigns every mouse,
+  keyboard and touch gesture to an action, to the new `gesture` event, or to
+  nothing. The defaults for mouse and keyboard stay as they were. See
+  `GESTURES.md`.
+- Parallel coordinates: on keyboard layouts where `.` shares a key with `;`,
+  `.` now raises the line opacity as documented. It lowered it before.
 - WebGL2 scatter plots with more than a million points, or on a slow GPU, now
   move a finished image while dragging and zooming, as WebGPU does. The next
   image is drawn meanwhile, with at most a million rows per subplot and frame.
@@ -45,7 +55,7 @@ mocks `ClientDataView` or the scatter or parallel commands needs the new members
   `commands.cancelBrushPreview()` does the same for bindings of your own.
 - Brush events can carry `selectionKind`, and scatter lasso ranges their
   `points`.
-- Bundles grow by 2 to 11 KiB per chart (minified, gzip).
+- Bundles grow by 5 to 15 KiB per chart (minified, gzip).
 - WebGPU devices also request `float32-blendable` where the adapter has it.
 - The public API is stable from now on, also below 1.0: releases add to it, and
   do not remove or rename.
