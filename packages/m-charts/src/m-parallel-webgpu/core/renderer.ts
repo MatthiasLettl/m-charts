@@ -21,6 +21,8 @@ import {
   createWebgpuContext,
   type WebgpuContext,
 } from '../../plot-engine-webgpu/index.js';
+import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { promptGpuSignal, waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import {
   PARALLEL_WEBGPU_COMPUTE_SHADER,
   PARALLEL_WEBGPU_DIRECT_SHADER,
@@ -265,7 +267,9 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   getDiagnostics(): ParallelWebgpuDiagnostics {
-    return { ...this.diagnostics, densityVisible: this.densityVisible };
+    return {
+      ...this.diagnostics, densityVisible: this.densityVisible, ...readWebgpuGpuInfo(this.context?.adapter),
+    };
   }
 
   /** @internal Adds one decoder-prepared page without rebuilding resident GPU state. */
@@ -490,7 +494,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
         this.writeMask('selected', this.selectedSourceIndices);
         this.writeMask('preselected', this.preselectedSourceIndices);
         await this.aggregate(this.selectionFromBrushes);
-        await context.device.queue.onSubmittedWorkDone();
+        await waitForGpuWork(context.device.queue);
         this.clientViewUploadBytes = uploadBytes;
         this.diagnostics = { ...this.diagnostics,
           aggregationBackend: this.wasmSelection === null ? 'typescript' : 'rust-wasm',
@@ -510,7 +514,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   /** Wait for work already submitted to this plot's GPU queue. */
   async waitForGpuIdle(): Promise<void> {
     await this.ready;
-    await this.context?.device.queue.onSubmittedWorkDone();
+    if (this.context !== null) await waitForGpuWork(this.context.device.queue);
   }
 
   dispose(): void {
@@ -1022,7 +1026,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       pass.end();
       encoder.copyBufferToBuffer(resultBuffer, 0, readBuffer, 0, resultBytes);
       context.device.queue.submit([encoder.finish()]);
-      await readBuffer.mapAsync(GPUMapMode.READ);
+      await promptGpuSignal(context.device.queue, readBuffer.mapAsync(GPUMapMode.READ));
       // Submitted work cannot be revoked. Skip expanding the overlap bitset
       // when the pointer or the viewport has invalidated this lookup.
       if (query.isCurrent?.() === false) return null;
@@ -1122,12 +1126,12 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       gpu.directPages.some((page) => page.count > 0)
     ) {
       this.draw();
-      await context.device.queue.onSubmittedWorkDone();
+      await waitForGpuWork(context.device.queue);
       if (this.disposed || this.context !== context || this.gpu !== gpu) return;
       this.resolveInteractive();
     }
     await this.aggregate(false);
-    await context.device.queue.onSubmittedWorkDone();
+    await waitForGpuWork(context.device.queue);
     if (this.disposed || this.context !== context || this.gpu !== gpu) return;
     this.diagnostics = {
       ...this.diagnostics,
@@ -1575,7 +1579,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     if (this.diagnostics.renderMode === 'direct') {
       this.densityVisible = false;
       this.draw();
-      await context.device.queue.onSubmittedWorkDone();
+      await waitForGpuWork(context.device.queue);
       return;
     }
     const startedAt = performance.now();
@@ -1603,7 +1607,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     pass.dispatchWorkgroups(Math.ceil(page.count / 256));
     pass.end();
     context.device.queue.submit([encoder.finish()]);
-    await context.device.queue.onSubmittedWorkDone();
+    await waitForGpuWork(context.device.queue);
     this.densityVisible = true;
     this.diagnostics = {
       ...this.diagnostics,
@@ -1732,12 +1736,12 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     this.draw();
     let candidateMask: Uint32Array | null = null;
     if (readBuffer !== null) {
-      await readBuffer.mapAsync(GPUMapMode.READ);
+      await promptGpuSignal(context.device.queue, readBuffer.mapAsync(GPUMapMode.READ));
       candidateMask = new Uint32Array(readBuffer.getMappedRange().slice(0));
       readBuffer.unmap();
       readBuffer.destroy();
     } else {
-      await context.device.queue.onSubmittedWorkDone();
+      await waitForGpuWork(context.device.queue);
     }
     this.diagnostics = {
       ...this.diagnostics,
@@ -1810,7 +1814,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     }
     pass.end();
     context.device.queue.submit([encoder.finish()]);
-    await context.device.queue.onSubmittedWorkDone();
+    await waitForGpuWork(context.device.queue);
     if (
       axisViewportVersion === this.axisViewportVersion &&
       !this.aggregationRequested

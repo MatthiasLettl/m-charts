@@ -1,3 +1,4 @@
+import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { webglMaskDimensions } from '../../plot-engine/core/webglMask.js';
 import { createSourceSelection, normalizeHoverSourceIndex } from './sourceSelection.js';
 import { boundScatterColumns } from './columnCache.js';
@@ -645,6 +646,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
 
     this.draw();
+  }
+
+  /** GPU behind this renderer, as the browser reports it. */
+  getGpuInfo(): GpuInfo {
+    return readWebglGpuInfo(this.gl);
   }
 
   getAggregationDiagnostics() {

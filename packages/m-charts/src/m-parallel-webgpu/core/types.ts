@@ -1,3 +1,4 @@
+import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import type { SharedGpu } from '../../plot-engine-webgpu/core/index.js';
 import type { ParallelFastPlotOptions } from '../../m-parallel/engine/index.js';
 import type { ParallelFastTheme, ParallelRenderMode } from '../../m-parallel/core/index.js';
@@ -6,7 +7,7 @@ import type { WebgpuDeviceLimitsSnapshot } from '../../plot-engine-webgpu/index.
 export type ParallelWebgpuAggregationBackend = 'auto' | 'rust-wasm' | 'typescript';
 export type ParallelWebgpuRenderMode = ParallelRenderMode;
 
-export interface ParallelWebgpuDiagnostics {
+export interface ParallelWebgpuDiagnostics extends GpuInfo {
   aggregationBackend: 'rust-wasm' | 'typescript';
   aggregationBackendPreference: ParallelWebgpuAggregationBackend;
   backend: 'webgpu';

@@ -1,3 +1,4 @@
+import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { webglMaskDimensions } from '../../plot-engine/core/webglMask.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import { inspectParallelColumns, projectParallelDisplayColumn, type ParallelInspectionQuery } from './inspection.js';
@@ -267,6 +268,11 @@ export class ParallelWebgl2SegmentRenderer {
       segmentCount, vertexCount: segmentCount * 2, uploadMs: performance.now() - uploadStartedAt,
     };
     if (this.renderMode === 'hybrid') this.sampleRepresentatives();
+  }
+
+  /** GPU behind this renderer, as the browser reports it. */
+  getGpuInfo(): GpuInfo {
+    return readWebglGpuInfo(this.gl);
   }
 
   getDensityDiagnostics(): ParallelWebgl2DensityDiagnostics {

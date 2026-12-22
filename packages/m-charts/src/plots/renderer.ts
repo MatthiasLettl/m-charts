@@ -1,4 +1,6 @@
 import type { ResolvedAggregationBackend } from '../plot-engine/core/aggregationWasm.js';
+import { hasHardwareWebgl2, readWebgpuGpuInfo, type GpuInfo } from '../plot-engine/core/gpuInfo.js';
+import { WEBGPU_UNAVAILABLE_MESSAGE } from '../plot-engine-webgpu/core/context.js';
 
 type Computation = ResolvedAggregationBackend | 'external';
 
@@ -6,7 +8,10 @@ export type PlotRenderer = 'auto' | 'webgpu' | 'webgl2';
 export type ResolvedPlotRenderer = Exclude<PlotRenderer, 'auto'>;
 
 export interface RendererOptions {
-  /** Defaults to WebGPU with a WebGL2 startup fallback. Explicit choices are strict. */
+  /**
+   * Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only
+   * WebGL2 runs on a GPU. Explicit choices are strict.
+   */
   renderer?: PlotRenderer;
   /** Cancels pending creation. Streaming plots continue to observe it while loading. */
   signal?: AbortSignal;
@@ -17,8 +22,13 @@ export interface RendererInfo {
   readonly fallbackReason?: string;
   readonly interactive: Promise<void>;
   readonly ready: Promise<void>;
-  /** Read after a computation, since the backend may depend on the input. */
-  getDiagnostics(): { renderer: ResolvedPlotRenderer; aggregationBackend?: Computation; fallbackReason?: string };
+  /**
+   * Read after a computation, since the backend may depend on the input. `gpu`
+   * names the GPU and `software` tells whether the CPU draws instead.
+   */
+  getDiagnostics(): {
+    renderer: ResolvedPlotRenderer; aggregationBackend?: Computation; fallbackReason?: string;
+  } & GpuInfo;
 }
 
 interface Plot {
@@ -27,11 +37,12 @@ interface Plot {
     render(): unknown;
   };
   getAggregationDiagnostics?(): { backend: Computation } | undefined;
+  getGpuInfo?(): GpuInfo;
   dispose(): void;
 }
 
 interface Ready extends Pick<RendererInfo, 'interactive' | 'ready'> {
-  getWebgpuDiagnostics(): { aggregationBackend?: Computation };
+  getWebgpuDiagnostics(): { aggregationBackend?: Computation } & GpuInfo;
 }
 
 export function validateRenderer(renderer: PlotRenderer = 'auto') {
@@ -65,6 +76,16 @@ function checkStartup(plot: Plot) {
   if (renderState === 'error') throw new Error(renderStateMessage ?? 'Chart renderer startup failed.');
 }
 
+/** Why `auto` should skip WebGPU, before anything mounts. */
+async function findWebgpuObstacle(gpu: GPU): Promise<Error | undefined> {
+  const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
+  if (adapter === null) return new Error(`${WEBGPU_UNAVAILABLE_MESSAGE} No GPU adapter was returned.`);
+  if (readWebgpuGpuInfo(adapter).software && hasHardwareWebgl2()) {
+    return new Error('WebGPU runs in software in this browser, while WebGL2 uses the GPU.');
+  }
+  return undefined;
+}
+
 /** Decide once, before the caller can attach bindings or append a second batch. */
 export async function mountPlot<T extends Plot>(
   { renderer = 'auto', signal }: RendererOptions,
@@ -81,6 +102,11 @@ export async function mountPlot<T extends Plot>(
     } else {
       let plot: (T & Ready) | undefined;
       try {
+        if (renderer === 'auto') {
+          const obstacle = await findWebgpuObstacle(navigator.gpu);
+          signal?.throwIfAborted();
+          if (obstacle) throw obstacle;
+        }
         plot = webgpu();
         await waitForStartup(plot, signal);
         signal?.throwIfAborted();
@@ -88,7 +114,10 @@ export async function mountPlot<T extends Plot>(
         const gpu = plot;
         return Object.assign(gpu, {
           renderer: 'webgpu' as const,
-          getDiagnostics: () => ({ renderer: 'webgpu' as const, aggregationBackend: gpu.getWebgpuDiagnostics().aggregationBackend }),
+          getDiagnostics: () => {
+            const { aggregationBackend, gpu: name, software } = gpu.getWebgpuDiagnostics();
+            return { renderer: 'webgpu' as const, aggregationBackend, gpu: name, software };
+          },
         });
       } catch (error) {
         plot?.dispose();
@@ -111,7 +140,10 @@ export async function mountPlot<T extends Plot>(
     return Object.assign(gl, {
       renderer: 'webgl2' as const, interactive: ready, ready,
       ...fallback,
-      getDiagnostics: () => ({ renderer: 'webgl2' as const, aggregationBackend: gl.getAggregationDiagnostics?.()?.backend, ...fallback }),
+      getDiagnostics: () => ({
+        renderer: 'webgl2' as const, aggregationBackend: gl.getAggregationDiagnostics?.()?.backend,
+        ...gl.getGpuInfo?.(), ...fallback,
+      }),
     });
   } catch (error) {
     plot?.dispose();

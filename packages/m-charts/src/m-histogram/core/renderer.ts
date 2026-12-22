@@ -1,3 +1,4 @@
+import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { histogramAxisToPixel } from './transforms.js';
 import type {
@@ -256,6 +257,11 @@ export class HistogramWebglRenderer {
       }),
     });
     this.emitAggregationMetrics(options.aggregation);
+  }
+
+  /** GPU behind this renderer, as the browser reports it. */
+  getGpuInfo(): GpuInfo {
+    return readWebglGpuInfo(this.gl);
   }
 
   update(update: HistogramRendererUpdate): void {

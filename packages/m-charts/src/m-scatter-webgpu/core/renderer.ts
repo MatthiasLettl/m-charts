@@ -43,6 +43,8 @@ import {
   WebgpuTimestampProfiler,
   type WebgpuContext,
 } from '../../plot-engine-webgpu/index.js';
+import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import {
   FAST_SCATTER_WEBGPU_AGGREGATE_SHADER,
   FAST_SCATTER_WEBGPU_COMPOSITE_SHADER,
@@ -684,7 +686,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       // the producer applies backpressure instead of forcing a synchronous
       // driver-side allocation on a later batch.
       this.streamingQueuedUploadBytes = 0;
-      await context.device.queue.onSubmittedWorkDone();
+      await waitForGpuWork(context.device.queue);
     }
   }
 
@@ -702,7 +704,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       // Do not overlap retained writeBuffer staging and preview work with the
       // largest settled draw at the stream's peak resident size.
       this.streamingQueuedUploadBytes = 0;
-      await context.device.queue.onSubmittedWorkDone();
+      await waitForGpuWork(context.device.queue);
       if (this.disposed || this.context !== context || this.gpu !== gpu) return;
     }
     this.exactRequested = true;
@@ -862,6 +864,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         device: this.context.adapter.info.device,
         vendor: this.context.adapter.info.vendor,
       },
+      ...readWebgpuGpuInfo(this.context?.adapter),
       aggregationBackend: this.aggregationBackend,
       aggregationBackendPreference: this.aggregationBackendPreference,
       aggregationWasm: wasmDiagnostics,
@@ -941,7 +944,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   /** Wait for work already submitted to this plot's GPU queue. */
   async waitForGpuIdle(): Promise<void> {
     await this.ready;
-    await this.context?.device.queue.onSubmittedWorkDone();
+    if (this.context !== null) await waitForGpuWork(this.context.device.queue);
   }
 
   dispose(): void {
@@ -1044,7 +1047,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     assertPackedStylesCanRebuild(this.rendererOptions.packedStyles, columns.x.length);
 
     if (this.gpu !== null) {
-      await context.device.queue.onSubmittedWorkDone();
+      await waitForGpuWork(context.device.queue);
       if (this.disposed || version !== this.rebuildVersion) return;
       this.destroyResources();
     }
@@ -2402,7 +2405,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.options.onViewportRender?.(this.options.viewport);
     if (frameKind === 'exact') this.inFlightExactFrameCount += 1;
     else this.inFlightCachedFrameCount += 1;
-    void context.device.queue.onSubmittedWorkDone().catch(() => undefined).then(() => {
+    void waitForGpuWork(context.device.queue).catch(() => undefined).then(() => {
       if (this.disposed) return;
       if (frameKind === 'exact') {
         this.inFlightExactFrameCount = Math.max(0, this.inFlightExactFrameCount - 1);

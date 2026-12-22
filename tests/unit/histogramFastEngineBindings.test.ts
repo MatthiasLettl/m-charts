@@ -1043,6 +1043,29 @@ assert.deepEqual(colorBrushEvents, [
 ]);
 colorBrushPlot.plot.dispose();
 
+// The right button brushes when the app assigned it. Shift with it then no longer measures.
+for (const shiftKey of [false, true]) {
+  const right = createBoundPlot(spec, {}, {
+    rectangleBrushGestures: [{ axisMode: 'x', button: 2, defaultAction: 'none', modifiers: { shiftKey } }],
+  });
+  const point = pointInTemperatureBin(right.plot);
+  const before = right.plot.commands.getStateSnapshot().viewport;
+  const commits: string[] = [];
+  let measurements = 0;
+  right.plot.on('brushcommit', (brush) => { commits.push(`${brush.defaultAction}:${brush.target.parameterKey}`); });
+  right.plot.on('measurementchange', () => { measurements += 1; });
+  for (const [type, offset] of [['pointerdown', 0], ['pointermove', 80], ['pointerup', 80]] as const) {
+    right.input.dispatchEvent(event(type, {
+      button: type === 'pointermove' ? -1 : 2, buttons: type === 'pointerup' ? 0 : 2,
+      clientX: point.clientX + offset, clientY: point.clientY, pointerId: 40, shiftKey,
+    }));
+  }
+  assert.deepEqual(commits, ['none:temperature']);
+  assert.equal(measurements, 0);
+  assert.deepEqual(right.plot.commands.getStateSnapshot().viewport, before, 'the right button must not pan');
+  right.plot.dispose();
+}
+
 const xyColorBrushPlot = createBoundPlot(
   spec,
   {},

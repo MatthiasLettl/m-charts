@@ -334,7 +334,12 @@ function handlePointer(
   hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
   options: Pick<DefaultHistogramBindingsOptions, 'rectangleBrushGestures'> = {},
 ): HistogramPointerDrag | null {
-  if (event.type === 'pointerdown' && event.button === 2 && event.modifiers.shiftKey) {
+  const rectangleBrushGesture = resolveRectangleBrushGesture(
+    event,
+    options.rectangleBrushGestures,
+  );
+  // Shift with the right button measures unless the app assigned it to a brush.
+  if (event.type === 'pointerdown' && event.button === 2 && event.modifiers.shiftKey && rectangleBrushGesture === null) {
     const hit = plot.commands.getBinAtPoint(event.host.x, event.host.y);
     if (hit === null) {
       return null;
@@ -354,11 +359,7 @@ function handlePointer(
     };
   }
 
-  const rectangleBrushGesture = resolveRectangleBrushGesture(
-    event,
-    options.rectangleBrushGestures,
-  );
-  if (event.type === 'pointerdown' && event.button === 0 && rectangleBrushGesture !== null) {
+  if (rectangleBrushGesture !== null) {
     const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
     if (plotRect === null) {
       return null;

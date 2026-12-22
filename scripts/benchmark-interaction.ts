@@ -1,0 +1,68 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { build } from 'esbuild';
+import { chromium, firefox, webkit, type BrowserType } from '@playwright/test';
+import type { InteractionRequest } from '../tests/browser/interactionPerformance.browser.js';
+
+/**
+ * Frames per second while a view moves, in each browser of Playwright.
+ *
+ *   pnpm benchmark:interaction --browsers firefox --charts scatter --rows 1000000,5000000
+ */
+const list = (name: string, fallback: string) => {
+  const index = process.argv.indexOf(`--${name}`);
+  return (index < 0 ? fallback : process.argv[index + 1] ?? fallback).split(',');
+};
+
+const browsers: Record<string, () => ReturnType<BrowserType['launch']>> = {
+  chromium: () => chromium.launch({
+    args: ['--enable-unsafe-webgpu', ...(process.platform === 'linux' ? ['--enable-features=Vulkan', '--use-angle=vulkan'] : [])],
+    channel: 'chromium',
+  }),
+  firefox: () => firefox.launch({
+    firefoxUserPrefs: { 'dom.webgpu.enabled': true },
+    // Headless Firefox on Linux has no GPU. Run it on a display instead.
+    headless: process.platform !== 'linux',
+  }),
+  webkit: () => webkit.launch(),
+};
+
+const { outputFiles } = await build({
+  bundle: true, entryPoints: ['tests/browser/interactionPerformance.browser.ts'],
+  format: 'iife', globalName: 'benchmark', write: false,
+});
+const page = `<!doctype html><style>body{margin:0}#host{height:800px;width:1200px}</style><div id="host"></div><script>${
+  outputFiles[0]!.text.replaceAll('</script', '<\\/script')}</script>`;
+const server = createServer((_, response) => {
+  response.setHeader('content-type', 'text/html; charset=utf-8');
+  response.end(page);
+}).listen(0, '127.0.0.1');
+await new Promise((resolve) => server.once('listening', resolve));
+const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+
+try {
+  for (const name of list('browsers', 'chromium,firefox,webkit')) {
+    const browser = await browsers[name]!();
+    try {
+      for (const chart of list('charts', 'scatter')) {
+        for (const renderer of list('renderers', 'webgl2,webgpu')) {
+          for (const rows of list('rows', '1000000,5000000')) {
+            const tab = await browser.newPage({ deviceScaleFactor: 1, viewport: { height: 800, width: 1200 } });
+            await tab.goto(url);
+            const request = { chart, renderer, rows: Number(rows) } as InteractionRequest;
+            const result = await tab.evaluate((options) =>
+              (globalThis as unknown as { benchmark: typeof import('../tests/browser/interactionPerformance.browser.js') })
+                .benchmark.measureInteraction(options), request)
+              .catch((error: Error) => ({ ...request, error: error.message.split('\n')[0] }));
+            console.log(JSON.stringify({ browser: `${name} ${browser.version()}`, ...result }));
+            await tab.close();
+          }
+        }
+      }
+    } finally {
+      await browser.close();
+    }
+  }
+} finally {
+  server.close();
+}
