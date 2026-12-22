@@ -71,7 +71,7 @@ export function ExplorerHeader({ gpu, homeTo, overviewTo, renderer, showSentence
             aria-label="Menu"
             content={(
               <div className="flex flex-col gap-3">
-                <nav aria-label="Site" className="flex flex-col items-stretch [&>*]:justify-start">{links}</nav>
+                <nav aria-label="Site" className="flex flex-col items-stretch [&>*]:justify-start [&>*]:px-0">{links}</nav>
                 <div className="border-t border-border pt-3">{drawnBy}</div>
                 <div className="flex items-center justify-between border-t border-border pt-2 text-xs text-muted-foreground">
                   Light or dark
