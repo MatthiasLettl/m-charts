@@ -186,6 +186,14 @@ function fitIntegers(column: TableColumn) {
   return { binSize: step / bars, domain: { max: end - origin, min: start - origin }, max, ticks };
 }
 
+/** Cuts the end, or the middle where the names would look the same. */
+function shortenName(name: string, all: readonly { readonly label: string }[], length: number): string {
+  const cut = (text: string) => (text.length > length ? `${text.slice(0, length - 1)}…` : text);
+  if (name.length <= length || all.filter(({ label }) => cut(label) === cut(name)).length === 1) return cut(name);
+  const end = Math.floor((length - 1) / 2);
+  return `${name.slice(0, length - 1 - end)}…${name.slice(-end)}`;
+}
+
 export async function createHistogram(host: HTMLElement, setup: PlotSetup, column: TableColumn): Promise<ExplorerPlot> {
   const { ids, onDetails, onZoom, themeMode } = setup;
   const integers = column.integer === true ? fitIntegers(column) : null;
@@ -225,12 +233,16 @@ export async function createHistogram(host: HTMLElement, setup: PlotSetup, colum
       const range = plot.commands.getStateSnapshot().viewport.subplotById.x?.x ?? domain;
       if (categories === undefined) return formatTick(column, value, range);
       // Bars can be narrower than their names. Names can be cut a bit, then only some bars get one.
+      const bar = rect.widthCssPx / (range.max - range.min);
+      const getLetters = (width: number) => Math.floor((width - 8) / 6.6);
       const longest = Math.max(...categories.map((category) => category.label.length));
-      const fitting = Math.floor((rect.widthCssPx / (range.max - range.min) - 8) / 6.6);
-      const length = integers === null ? Math.min(longest, Math.max(6, Math.min(14, fitting))) : longest;
-      const every = Math.ceil((length * 6.6 + 8) * (range.max - range.min) / rect.widthCssPx);
+      const least = integers === null ? Math.min(longest, 6) : longest;
+      const every = Math.ceil((least * 6.6 + 8) / bar);
       const index = Math.round(value - domain.min - 0.5);
-      return index % every !== Math.floor((every - 1) / 2) ? '' : label.length > length ? `${label.slice(0, length - 1)}…` : label;
+      if (index % every !== Math.floor((every - 1) / 2)) return '';
+      const text = shortenName(label, categories, Math.max(least, Math.min(14, getLetters(bar * every))));
+      // The panel ends soon after the plot.
+      return (range.max - value) * bar < text.length * 3.3 - 4 ? '' : text;
     },
     ...fitTicks(),
     // The panel names each plot. A title along the axis would be squeezed.

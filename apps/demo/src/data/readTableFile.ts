@@ -248,9 +248,9 @@ class ColumnBuilder {
     if (styles.has(first.style) !== styles.has(second.style)) return styles.has(second.style);
     this.isAmbiguous = true;
     if (second.style !== 'comma') return false;
-    // Files with 1,5 for one and a half separate their cells with semicolons. Only the other mark is in doubt.
+    // Files with 1,5 for one and a half separate their cells with semicolons. In others a point is a point.
     const hasComma = this.example.includes(',');
-    this.isAmbiguous = hasComma !== this.usesSemicolons;
+    this.isAmbiguous = hasComma || this.usesSemicolons;
     return hasComma && this.usesSemicolons;
   }
 
@@ -326,8 +326,7 @@ const coverSingle = (domain: Range, min: number, max: number): Range =>
 function countDecimals(values: Float64Array): number | null {
   let [decimals, scale] = [0, 1];
   for (const value of values) {
-    // Only as much as the product can be off.
-    while (Math.abs(value * scale - Math.round(value * scale)) > Math.abs(value * scale) * 2 ** -51) {
+    while (!Number.isNaN(value) && Math.round(value * scale) / scale !== value) {
       decimals += 1;
       scale *= 10;
       if (decimals > MAX_DECIMALS) return null;
@@ -437,12 +436,17 @@ export function findLayout(text: string, isWhole: boolean): CsvLayout {
     return { delimiter, evenness: count / table.length, rank: splits ? oddRows : Infinity, table, width };
   });
   // With 1,5 for one and a half a comma can split the rows as well as the delimiter does, so it comes last.
-  const { delimiter, table, width } = layouts.reduce((best, next) => (next.rank < best.rank || (next.rank === best.rank &&
+  const best = layouts.reduce((best, next) => (next.rank < best.rank || (next.rank === best.rank &&
     next.delimiter !== ',' && (next.evenness > best.evenness || (next.evenness === best.evenness && next.width > best.width))) ? next : best));
+  // Names without a comma tell most, as titles and short rows are odd, too.
+  const { delimiter, table, width } = (best.delimiter === ',' ? layouts.find(({ delimiter: other, rank, table: rows }) => {
+    const names = other === ',' || rank === Infinity ? undefined : rows.find((cells) => cells.filter(isFilled).length > 1);
+    return names !== undefined && isHeader(names) && !names.some((name) => name.includes(','));
+  }) : undefined) ?? best;
   const above = named === undefined ? 0 : 1;
   // Spreadsheets fill up the line of a title with empty cells.
   const first = Math.max(0, table.findIndex((cells) => cells.length >= width &&
-    (width === 1 || cells.filter((cell) => cell.trim() !== '').length > 1)));
+    (width === 1 || cells.filter(isFilled).length > 1 || (width === 2 && !isFilled(cells[0]!)))));
   const layout = { delimiter, unnamedFirst: false };
   const top = table[first];
   if (top !== undefined && isHeader(top)) {
@@ -452,7 +456,7 @@ export function findLayout(text: string, isWhole: boolean): CsvLayout {
   if (short?.length === width - 1 && short.length > 0 && isHeader(short)) {
     // Some programs give no name to the first column when it names the rows. Otherwise the longer rows are wrong.
     const rows = table.slice(first);
-    const hasRowNames = rows.length > 2 && rows.every((cells) => cells.length === width) &&
+    const hasRowNames = rows.length > 2 && rows.every((cells) => cells.length === width) && rows.some((cells) => isFilled(cells.at(-1)!)) &&
       (rows.every(([cell]) => isName(cell!)) || rows.every(([cell], index) => cell === String(index + 1)));
     return {
       delimiter, header: hasRowNames ? ['', ...short] : short, skippedLines: first - 1, start: above + first,
@@ -521,6 +525,7 @@ export class CsvRows {
   }
 }
 
+const isFilled = (cell: string) => cell.trim() !== '';
 /** Neither a number nor a date. */
 const isName = (cell: string) => {
   const text = cell.trim();

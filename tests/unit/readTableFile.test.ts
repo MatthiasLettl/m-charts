@@ -118,6 +118,13 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
   const short = Array.from({ length: 30 }, (_, row) => `City ${row % 2};0,${row}${row === 0 || row === 7 ? '' : `;${row}`}`);
   assert.deepEqual((await table(`Stadt;Quote;Menge\n${short.join('\n')}`)).labels, ['Stadt', 'Quote', 'Menge']);
   assert.deepEqual((await table('Umsatz, Mai\nStadt;Quote\nUlm;1,5\nBonn;2,5\nUlm;3,5')).labels, ['Stadt', 'Quote']);
+  assert.deepEqual((await table(`City;Amount;Count\nUlm;1,5\nLeipzig;2,5\n${'Berlin;3,5;12\n'.repeat(12)}`)).labels, ['City', 'Amount', 'Count']);
+  assert.deepEqual((await table('Station Berlin, Mitte\nJanuar, Februar\nTag;Temperatur\n1.1.2024;0,5\n2.1.2024;1,5\n3.1.2024;2,5')).labels,
+    ['Tag', 'Temperatur']);
+  // A delimiter after every row but the header names no rows, and the index of a table has no name.
+  assert.deepEqual(await table('city,qty\nRome,1,\nOslo,2,\nParis,3,'), { ...plain, labels: ['city', 'qty'], rowCount: 3 });
+  assert.deepEqual(await table(',amount\n0,5\n1,7'), { ...plain, labels: ['Column 1', 'amount'], rowCount: 2 });
+  assert.deepEqual(await table(',0\n0,5\n1,7'), { ...plain, labels: ['Column 1', '0'], rowCount: 2 });
   assert.deepEqual((await table('id,place\n5,1.2;3.4\n6,1.3;3.5')).labels, ['id', 'place']);
 }
 // Marks with two meanings follow the rest of the file. Without a hint the page tells how it read them.
@@ -129,7 +136,7 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
   assert.deepEqual(await amounts('a;n;q\nx;1.500;0,5\ny;987;1,5'), [[1500, 987], []]);
   assert.deepEqual(await amounts('a;n;q\nx;1.500;0.5\ny;2.250;1.5'), [[1.5, 2.25], []]);
   assert.deepEqual(await amounts('a;n\nx;1.500\ny;2.250'), [[1.5, 2.25], [{ label: 'n', text: '1.500', value: 1.5 }]]);
-  assert.deepEqual(await amounts('a;n\nx;1,500\ny;2,250'), [[1.5, 2.25], []]);
+  assert.deepEqual(await amounts('a;n\nx;1,500\ny;2,250'), [[1.5, 2.25], [{ label: 'n', text: '1,500', value: 1.5 }]]);
   assert.deepEqual(await amounts('a,n\nx,1.500\ny,2.250'), [[1.5, 2.25], []]);
   assert.deepEqual(await amounts('a,n\nx,"1,500"\ny,"2,250"'), [[1500, 2250], [{ label: 'n', text: '1,500', value: 1500 }]]);
   assert.deepEqual(await amounts('a,n\nx,"0,125"\ny,"0,250"'), [[0.125, 0.25], []]);
@@ -182,6 +189,8 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
   assert.deepEqual(columns[0]!.domain, { max: 2, min: 0 });
   const cents = (await read('v\n1234567890123.01\n1234567890123.00')).columns[0]!;
   assert.deepEqual([...cents.values].map((value) => formatValue(cents, value)), ['1,234,567,890,123.01', '1,234,567,890,123']);
+  const large = (await read('v\n30000000000000.01\n30000000000000.00')).columns[0]!;
+  assert.deepEqual([...large.values].map((value) => formatValue(large, value)), ['30,000,000,000,000.01', '30,000,000,000,000']);
 }
 
 // Files without names, and with years as names.
