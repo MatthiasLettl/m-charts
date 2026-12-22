@@ -6,6 +6,7 @@ import {
   toDisposable,
   type Disposable,
 } from '../../plot-engine/core/index.js';
+import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
 import {
   createDefaultHistogramViewport,
   createHistogramLayout,
@@ -159,6 +160,7 @@ export function createHistogramEngine(
     bindingDisposables.dispose();
     backend.aggregationProvider.dispose();
     destroyRenderer();
+    releaseCanvasContext(canvas);
     canvas.remove();
     overlayElement.remove();
     hostElement.className = previousHostClassName;

@@ -8,6 +8,7 @@ import {
   type Disposable,
   type InputModifiers,
 } from '../../plot-engine/core/index.js';
+import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
 import {
   normalizeParallelBrushIntervals,
   selectParallelRecordIdsByBrushes,
@@ -202,6 +203,8 @@ export function createParallelEngine(
     cancelScheduledRender();
     cancelScheduledSelectedVisualUpdate();
     destroyRenderers();
+    releaseCanvasContext(canvas);
+    releaseCanvasContext(hoverCanvas);
     canvas.remove();
     hoverCanvas.remove();
     hostElement.className = previousHostClassName;

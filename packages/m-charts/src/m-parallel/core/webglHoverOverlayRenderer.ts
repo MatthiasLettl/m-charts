@@ -1,3 +1,4 @@
+import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import { viewportNormalizedValue } from './inspection.js';
 import {
@@ -98,7 +99,7 @@ export class ParallelWebgl2HoverOverlayRenderer {
     this.theme = options.theme ?? DEFAULT_THEME;
     this.positionsScratch = new Float32Array(Math.max(0, buffers.axisCount - 1) * 4);
 
-    const gl = canvas.getContext('webgl2', {
+    const gl = acquireWebgl2(canvas, {
       alpha: true,
       antialias: false,
       powerPreference: 'high-performance',

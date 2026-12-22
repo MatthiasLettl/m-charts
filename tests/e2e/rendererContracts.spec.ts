@@ -449,6 +449,9 @@ test('disposing WebGL2 plots releases outstanding GPU timer queries', async ({ p
       const plot = await plots[chart]({ renderer: 'webgl2' });
       const gl = document.querySelector<HTMLCanvasElement>('#host canvas')!.getContext('webgl2')!;
       supported ||= !!gl.getExtension('EXT_disjoint_timer_query_webgl2');
+      // Keep the context, so that getError still reports invalid cleanup.
+      const getExtension = gl.getExtension.bind(gl) as (name: string) => unknown;
+      Object.assign(gl, { getExtension: (name: string) => name === 'WEBGL_lose_context' ? null : getExtension(name) });
       plot.commands.render();
       pending += queries.size;
       plot.dispose();
@@ -459,6 +462,32 @@ test('disposing WebGL2 plots releases outstanding GPU timer queries', async ({ p
   }, fixture);
   if (result.supported) expect(result.pending).toBeGreaterThan(0);
   expect(result.remaining).toBe(0);
+});
+
+test('disposed WebGL2 plots free their contexts, so that visible plots keep theirs', async ({ page }) => {
+  // Browsers drop the oldest context beyond 16, or 8 on Android.
+  const result = await page.evaluate(async ({ fixture, charts }) => {
+    const { plots } = await import(fixture);
+    const visible = await plots.scatter({ renderer: 'webgl2' });
+    let contextEvents = 0;
+    visible.on('contextlost', () => { contextEvents++; });
+    const kept: boolean[] = [];
+    for (const chart of charts) {
+      for (let index = 0; index < 20; index++) {
+        const plot = await plots[chart]({ renderer: 'webgl2' });
+        plot.on('contextlost', () => { contextEvents++; });
+        const contexts = [...plot.commands.getCanvas().parentElement!.querySelectorAll('canvas')]
+          .filter((canvas) => canvas !== visible.commands.getCanvas()).map((canvas) => canvas.getContext('webgl2')!);
+        plot.dispose();
+        kept.push(...contexts.map((gl) => !gl.isContextLost()));
+      }
+    }
+    await new Promise((done) => setTimeout(done, 50));
+    const visibleLost = visible.commands.getCanvas().getContext('webgl2')!.isContextLost();
+    visible.dispose();
+    return { contextEvents, freed: kept.length, kept: kept.filter(Boolean).length, visibleLost };
+  }, { fixture, charts });
+  expect(result).toEqual({ contextEvents: 0, freed: 80, kept: 0, visibleLost: false });
 });
 
 test('legacy scatter retains its complete bubble colors and owned memberships across redraws', async ({ page }) => {

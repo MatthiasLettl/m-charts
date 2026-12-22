@@ -1,4 +1,5 @@
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { histogramAxisToPixel } from './transforms.js';
 import type {
@@ -210,7 +211,7 @@ export class HistogramWebglRenderer {
     this.devicePixelRatio = normalizeDevicePixelRatio(devicePixelRatio);
     this.onMetrics = onMetrics;
 
-    const gl = canvas.getContext('webgl2', {
+    const gl = acquireWebgl2(canvas, {
       alpha: false,
       antialias: false,
       powerPreference: 'high-performance',

@@ -23,6 +23,9 @@ mocks `ClientDataView` or the plot commands needs the new members.
   move a finished image while dragging and zooming, as WebGPU does. The next
   image is drawn meanwhile, with at most a million rows per subplot and frame.
   At rest every point is drawn as before.
+- `dispose()` frees the WebGL2 context of a plot at once. Before, replacing plots
+  a few times could blank the ones still visible, first on Android, where Chrome
+  keeps only 8 contexts.
 - WebGPU plots no longer drop to 10 frames per second in Firefox, which reports
   finished GPU work only every 100 ms (Mozilla bug 1870699).
 - `renderer: 'auto'` takes WebGL2 when WebGPU only runs in software while WebGL2

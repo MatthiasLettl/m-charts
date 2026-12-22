@@ -9,6 +9,7 @@ import {
   toDisposable,
   type Disposable,
 } from '../../plot-engine/core/index.js';
+import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
 import {
   FAST_SCATTER_SHAPE_CODES,
   axisToPixel,
@@ -224,6 +225,7 @@ export function createFastScatterEngine(
     bindingDisposables.dispose();
     renderer?.dispose();
     renderer = null;
+    releaseCanvasContext(canvas);
     canvas.remove();
     overlayElement.remove();
     hostElement.className = previousHostClassName;

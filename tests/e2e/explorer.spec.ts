@@ -116,6 +116,20 @@ async function center(page: Page, name: string): Promise<[number, number]> {
   return [box.x + box.width * 0.45, box.y + box.height * 0.45];
 }
 
+test('charts survive many changes of the color', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { lostContexts: 0 });
+    // Only charts that are still on the page reach the window.
+    window.addEventListener('webglcontextlost', () => { (window as unknown as { lostContexts: number }).lostContexts += 1; }, true);
+  });
+  await open(page);
+  for (let index = 0; index < 18; index += 1) {
+    await page.getByLabel('Color', { exact: true }).selectOption(['tip', 'fare', 'zone'][index % 3]!);
+    await ready(page);
+  }
+  expect(await page.evaluate(() => (window as unknown as { lostContexts: number }).lostContexts)).toBe(0);
+});
+
 test('another number of rides starts with its own count', async ({ page }) => {
   await open(page, '/linked?renderer=webgl2&points=5000');
   await page.evaluate(() => {

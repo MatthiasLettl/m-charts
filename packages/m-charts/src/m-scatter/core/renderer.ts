@@ -1,4 +1,5 @@
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { webglMaskDimensions } from '../../plot-engine/core/webglMask.js';
 import { createSourceSelection, normalizeHoverSourceIndex } from './sourceSelection.js';
 import { boundScatterColumns } from './columnCache.js';
@@ -349,7 +350,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.aggregationPreference = aggregationBackend;
     this.options = options;
 
-    const gl = canvas.getContext('webgl2', {
+    const gl = acquireWebgl2(canvas, {
       alpha: false,
       antialias: false,
       powerPreference: 'high-performance',

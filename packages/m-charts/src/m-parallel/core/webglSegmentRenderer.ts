@@ -1,4 +1,5 @@
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { webglMaskDimensions } from '../../plot-engine/core/webglMask.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import { inspectParallelColumns, projectParallelDisplayColumn, type ParallelInspectionQuery } from './inspection.js';
@@ -196,7 +197,7 @@ export class ParallelWebgl2SegmentRenderer {
   ) {
     this.theme = options.theme ?? DEFAULT_THEME;
     this.lineOpacityScale = normalizeLineOpacityScale(options.lineOpacityScale);
-    const gl = canvas.getContext('webgl2', {
+    const gl = acquireWebgl2(canvas, {
       alpha: false, antialias: false, powerPreference: 'high-performance',
       preserveDrawingBuffer: options.preserveDrawingBuffer === true,
     });
