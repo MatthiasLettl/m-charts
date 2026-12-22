@@ -229,7 +229,7 @@ export function createDefaultParallelBindings(
     let pressedByTouch = false;
     /** Distance from a finger to the brush end that it holds. */
     let grabOffsetY = 0;
-    // A click that shows a line keeps it until the next press.
+    // A click or tap that shows a line keeps it until a gesture does something else.
     let keepInspection = false;
     let handledKey: Event | null = null;
     const viewportOverlay = coordinateTarget.ownerDocument.createElement('div');
@@ -331,7 +331,17 @@ export function createDefaultParallelBindings(
         ? pressed
         : null;
     };
+    const hideInspection = () => {
+      keepInspection = false;
+      pendingInspection.cancel();
+      if (latestInspectionActive) clearInspection(plot);
+      latestInspectionActive = false;
+    };
+    const releaseInspection = () => {
+      if (keepInspection) hideInspection();
+    };
     const runPressAction = (gesture: string, action: ResolvedGestureAction | null, event: NormalizedPointerEvent) => {
+      if (changesPlot(action) && action.action !== 'inspect') releaseInspection();
       switch (action?.action) {
         case 'clear':
           plot.commands.clearBrushes({ source: 'pointer' });
@@ -340,7 +350,7 @@ export function createDefaultParallelBindings(
           plot.commands.emitGesture(createGestureEvent(gesture, 'commit', nearestAxis(plot, event.host.x), event));
           return;
         case 'inspect':
-          keepInspection = event.pointerType !== 'touch';
+          keepInspection = true;
           pendingInspection.schedule(event);
           return;
         case 'undo':
@@ -567,7 +577,7 @@ export function createDefaultParallelBindings(
             // Brushes of the application come before the gestures.
             const brush = hit !== null && hasAxisBrushGesture(event, options.axisBrushGestures);
             const dragAction = brush ? { action: 'brush' } : gestures(dragGesture, event.modifiers);
-            if (changesPlot(dragAction)) keepInspection = false;
+            if (changesPlot(dragAction)) releaseInspection();
             const started = startDrag(event, dragGesture, dragAction, hit);
             if (started) press = null;
             const gesture = MOUSE_CLICKS[event.button]!;
@@ -631,6 +641,7 @@ export function createDefaultParallelBindings(
             move?.action === 'inspect' ||
             options.inspection?.explicitHoverModeActive?.() === true
           ) {
+            keepInspection = false;
             pendingInspection.schedule(event);
           } else if (!keepInspection && move?.action !== 'event') {
             pendingInspection.cancel();
@@ -641,11 +652,6 @@ export function createDefaultParallelBindings(
       })),
     );
     const pinchAxis = createAxisPinch(plot);
-    const hideInspection = () => {
-      pendingInspection.cancel();
-      if (latestInspectionActive) clearInspection(plot);
-      latestInspectionActive = false;
-    };
     const isBrushAction = (gesture: string) => {
       const action = gestures(gesture, NO_MODIFIERS)?.action;
       return action === 'brush' || action === 'select';
@@ -701,9 +707,7 @@ export function createDefaultParallelBindings(
         }
         // Removing brushes may be the only use of the double tap.
         const name = gestures(gesture, event.modifiers) === null ? 'touch-tap' : gesture;
-        const action = gestures(name, event.modifiers);
-        if (changesPlot(action) && action.action !== 'inspect') hideInspection();
-        runPressAction(name, action, event);
+        runPressAction(name, gestures(name, event.modifiers), event);
       },
     }, {
       coordinateTarget,
@@ -728,7 +732,7 @@ export function createDefaultParallelBindings(
         return;
       }
       if (event.deltaY === 0) return;
-      keepInspection = false;
+      releaseInspection();
       event.originalEvent.preventDefault();
       if (action.action === 'adjust') {
         plot.commands.requestLineOpacityAdjustment(event.deltaY < 0 ? 'increase' : 'decrease', { source: 'pointer' });
@@ -802,7 +806,6 @@ export function createDefaultParallelBindings(
     );
     disposables.push(
       addEventListenerDisposable(inputElement, 'pointerleave', (event) => {
-        // A finger that is lifted leaves too. The line that a tap or click shows stays.
         if (isTouchEvent(event) || keepInspection) return;
         pendingInspection.cancel();
         if (latestInspectionActive) {

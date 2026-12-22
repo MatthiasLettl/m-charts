@@ -192,7 +192,7 @@ export function createDefaultScatterBindings(
 
       input.on('wheel', (event) => {
         const action = gestures('wheel', event.modifiers);
-        if (changesPlot(action)) pointerOptions.keepHover = false;
+        if (changesPlot(action)) pointerOptions.releaseHover();
         if (action?.action !== 'zoom' && action?.action !== 'pan') {
           handleWheel(plot, event, action);
           return;
@@ -234,24 +234,33 @@ export function createDefaultScatterBindings(
             return;
           }
           const action = gestures('double-click', event);
+          if (changesPlot(action)) pointerOptions.releaseHover();
           handleDoubleClick(plot, event, options, action);
-          if (changesPlot(action)) pointerOptions.keepHover = action.action === 'inspect';
+          if (action?.action === 'inspect') pointerOptions.keepHover = true;
         }),
       );
       disposables.add(
         addEventListenerDisposable(inputTarget, 'pointerleave', (event) => {
           if (pointerDrag !== null || isTouchEvent(event)) return;
-          plot.commands.setReferenceLineHover(null);
+          if (!pointerOptions.keepHover) plot.commands.setReferenceLineHover(null);
           plot.commands.setCursorState('default', 'pointer');
         }),
       );
       const lifetime = new AbortController();
       disposables.defer(() => lifetime.abort());
+      const hideDetails = () => {
+        pointerOptions.keepHover = false;
+        clearHover(plot, hoverScheduler);
+        plot.commands.setReferenceLineHover(null);
+      };
       const pointerOptions = {
         ...options,
         gestureOf: gestures,
-        // A click that shows a point keeps it until the next press.
+        // A click or tap that shows a point or line keeps it until a gesture does something else.
         keepHover: false,
+        releaseHover() {
+          if (pointerOptions.keepHover) hideDetails();
+        },
         selectionSignal: options.asyncSelection === true ? lifetime.signal : undefined,
       };
       const dispatchPointer = (event: NormalizedPointerEvent) => {
@@ -263,8 +272,9 @@ export function createDefaultScatterBindings(
             pointerDrag = null;
           }
           consumeNativeInteraction(event.originalEvent);
+          if (changesPlot(click.action)) pointerOptions.releaseHover();
           runPressAction(plot, click.gesture, click.action, event);
-          if (changesPlot(click.action)) pointerOptions.keepHover = click.action.action === 'inspect';
+          if (click.action.action === 'inspect') pointerOptions.keepHover = true;
           return;
         }
         pointerDrag = handlePointer(
@@ -301,10 +311,6 @@ export function createDefaultScatterBindings(
         dispatchPointer(normalizedEvent);
       });
       const zoomPinch = createPinch(plot);
-      const hideDetails = () => {
-        clearHover(plot, hoverScheduler);
-        plot.commands.setReferenceLineHover(null);
-      };
       disposables.add(createTouchGestures(inputTarget, {
         begin(event) {
           if (isInteractivePointerTarget(event.originalEvent.target)) return null;
@@ -356,6 +362,7 @@ export function createDefaultScatterBindings(
               detailsVisible: true, hit: line.hit, pointerCssX: event.host.x, pointerCssY: event.host.y,
             });
           }
+          if (action?.action === 'inspect') pointerOptions.keepHover = true;
         },
       }, {
         coordinateTarget: plot.hostElement,
@@ -709,7 +716,7 @@ function handlePointer(
   options: Pick<
     DefaultScatterBindingsOptions,
     'rectangleBrushGestures' | 'referenceLineGestures'
-  > & { gestureOf: GestureResolver; keepHover: boolean; selectionSignal?: AbortSignal },
+  > & { gestureOf: GestureResolver; keepHover: boolean; releaseHover(): void; selectionSignal?: AbortSignal },
 ): ScatterPointerDrag | null {
   const dragGesture = MOUSE_DRAGS[event.button];
   // Brushes of the application come before the gestures.
@@ -718,7 +725,7 @@ function handlePointer(
     : resolveBrushAction(event, options.rectangleBrushGestures) ??
       options.gestureOf(dragGesture, event.modifiers);
   if (event.type === 'pointerdown') {
-    if (changesPlot(dragAction)) options.keepHover = false;
+    if (changesPlot(dragAction)) options.releaseHover();
     if (!options.keepHover && dragAction?.action !== 'measure' && dragAction?.action !== 'event') {
       clearHover(plot, hoverScheduler);
     }
@@ -828,6 +835,7 @@ function handlePointer(
     options.referenceLineGestures,
   );
   if (referenceLineHit !== null) {
+    options.keepHover = false;
     clearHover(plot, hoverScheduler);
     plot.commands.setReferenceLineHover({
       detailsVisible: referenceLineHit.detailsVisible,
@@ -842,15 +850,20 @@ function handlePointer(
     );
     return pointerDrag;
   }
-  plot.commands.setReferenceLineHover(null);
+  if (!options.keepHover) plot.commands.setReferenceLineHover(null);
 
   const moveAction = options.gestureOf('move', event.modifiers);
   if (moveAction?.action === 'inspect') {
+    options.keepHover = false;
     plot.commands.setCursorState('default', 'pointer');
     hoverScheduler.schedule(event);
     return pointerDrag;
   }
-  if (moveAction?.action === 'event') return pointerDrag;
+  if (moveAction?.action === 'event') {
+    // The cursor of a reference line ends with it.
+    if (plot.commands.getStateSnapshot().cursor === 'col-resize') plot.commands.setCursorState('default', 'pointer');
+    return pointerDrag;
+  }
   if (!options.keepHover) {
     hoverScheduler.cancel();
     plot.commands.clearHover('pointer');

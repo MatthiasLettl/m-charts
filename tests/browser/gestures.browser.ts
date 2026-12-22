@@ -50,6 +50,9 @@ export async function open(kind: Kind, options: Options = {}): Promise<void> {
     plot.on('brushcancel', () => log.push('cancel'));
     plot.on('referencelinechange', ({ phase, value }) => log.push(`line ${phase} ${value.toFixed(2)}`));
     plot.on('referencelinehoverchange', (hover) => log.push(hover?.detailsVisible ? 'line details' : 'line hide'));
+    if (options.referenceLine !== undefined) {
+      plot.on('cursorchange', ({ cursor }) => cursor === 'default' && log.push('cursor default'));
+    }
     view = () => {
       const { viewport } = plot.commands.getStateSnapshot();
       return { x: viewport.x, y: viewport.yByPlot.y! };

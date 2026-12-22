@@ -204,7 +204,7 @@ test('a tap beside a reference line shows it, and only a drag moves it', async (
   const { events } = await read(page);
   expect(events.slice(0, 2)).toEqual(['line hide', 'line start 0.52']);
   // The line keeps its distance to the finger.
-  expect(events.at(-1)).toBe('line commit 0.62');
+  expect(events).toContain('line commit 0.62');
   await tap([104 + 0.62 * 684, 200]);
   expect((await read(page)).events).toEqual(['line details']);
   await swipe([200, 100], [300, 260]);
@@ -218,6 +218,18 @@ test('a tap beside a reference line shows it, and only a drag moves it', async (
   const moved = await read(page);
   expect(moved.events.at(-1)).toBe('view commit');
   expect(moved.view.x.min).toBeGreaterThan(zoomed.view.x.min);
+});
+
+test('the mouse leaves a reference line, but not the one of a tap', async ({ page }) => {
+  await open(page, 'scatter', { gestures: { move: 'event' }, referenceLine: 0.52 });
+  const x = 104 + 0.52 * 684;
+  await page.mouse.move(x, 200);
+  expect((await read(page)).events).toContain('line details');
+  await page.mouse.move(x + 60, 200);
+  expect((await read(page)).events).toEqual(['move commit y', 'line hide', 'cursor default']);
+  await tap([x + 14, 200]);
+  await page.mouse.move(x + 70, 200);
+  expect((await read(page)).events).toEqual(['line details', 'move commit y']);
 });
 
 test('the navigator comes before a measurement on the left button', async ({ page }) => {
@@ -295,6 +307,21 @@ for (const kind of kinds) {
     const after = (await read(page)).events;
     expect(after).toContain('hide');
     expect(after).not.toContain('show');
+  });
+
+  test(`${kind} keeps what a tap shows until something else happens`, async ({ page }) => {
+    await open(page, kind, {
+      gestures: { drag: false, move: 'event', 'right-click': 'event', 'right-drag': false, wheel: 'zoom' },
+    });
+    const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'scatter' ? 200 : 340];
+    await tap([x, y]);
+    await expect.poll(async () => (await read(page)).events).toEqual(['show']);
+    await page.mouse.move(x - 20, y);
+    await page.mouse.click(x - 20, y, { button: 'right' });
+    await page.mouse.click(x - 30, y);
+    expect((await read(page)).events).not.toContain('hide');
+    await page.mouse.wheel(0, -100);
+    await expect.poll(async () => (await read(page)).events).toContain('hide');
   });
 
   test(`${kind} reports each move once`, async ({ page }) => {

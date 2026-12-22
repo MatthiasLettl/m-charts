@@ -209,11 +209,22 @@ export function createDefaultHistogramBindings(
 
       input.on('wheel', (event) => {
         const action = gestures('wheel', event.modifiers);
-        if (changesPlot(action)) pointerOptions.keepHover = false;
+        if (changesPlot(action)) pointerOptions.releaseHover();
         handleWheel(plot, event, action);
       });
-      // A click that shows a bin keeps it until the next press.
-      const pointerOptions = { ...options, gestureOf: gestures, keepHover: false };
+      const hideDetails = () => {
+        pointerOptions.keepHover = false;
+        clearHover(plot, hoverScheduler);
+      };
+      const pointerOptions = {
+        ...options,
+        gestureOf: gestures,
+        // A click or tap that shows a bin keeps it until a gesture does something else.
+        keepHover: false,
+        releaseHover() {
+          if (pointerOptions.keepHover) hideDetails();
+        },
+      };
       const dispatchPointer = (event: NormalizedPointerEvent) => {
         const click = clicks.take(event);
         if (click !== null) {
@@ -223,8 +234,9 @@ export function createDefaultHistogramBindings(
             pointerDrag = null;
           }
           consumeNativeInteraction(event.originalEvent);
+          if (changesPlot(click.action)) pointerOptions.releaseHover();
           runPressAction(plot, click.gesture, click.action, event);
-          if (changesPlot(click.action)) pointerOptions.keepHover = click.action.action === 'inspect';
+          if (click.action.action === 'inspect') pointerOptions.keepHover = true;
           return;
         }
         pointerDrag = handlePointer(plot, event, pointerDrag, lassoHeld, hoverScheduler, pointerOptions);
@@ -245,8 +257,9 @@ export function createDefaultHistogramBindings(
           const action = gestures('double-click', event);
           if (event.button !== 0 || pointerDrag !== null || pressedByTouch || action === null) return;
           consumeNativeInteraction(event);
+          if (changesPlot(action)) pointerOptions.releaseHover();
           runPressAction(plot, 'double-click', action, normalizePointerEvent(plot.hostElement, event, 'pointermove'));
-          if (changesPlot(action)) pointerOptions.keepHover = action.action === 'inspect';
+          if (action.action === 'inspect') pointerOptions.keepHover = true;
         }),
       );
       const zoomPinch = createPinch(plot);
@@ -262,18 +275,19 @@ export function createDefaultHistogramBindings(
             ? resolveBrushAction(event, options.rectangleBrushGestures)
             : null;
           const action = brush ?? gestures(gesture, event.modifiers);
-          if (changesPlot(action)) clearHover(plot, hoverScheduler);
+          if (changesPlot(action)) hideDetails();
           pointerDrag = startDrag(plot, event, gesture, action, lassoHeld);
         },
         pinch(phase, pinch, event) {
           const action = gestures('touch-pinch', event.modifiers);
-          if (phase === 'start' && changesPlot(action)) clearHover(plot, hoverScheduler);
+          if (phase === 'start' && changesPlot(action)) hideDetails();
           zoomPinch(phase, pinch, event, action);
         },
         tap(gesture, event) {
           const action = gestures(gesture, event.modifiers);
-          if (changesPlot(action) && action.action !== 'inspect') clearHover(plot, hoverScheduler);
+          if (changesPlot(action) && action.action !== 'inspect') hideDetails();
           runPressAction(plot, gesture, action, event);
+          if (action?.action === 'inspect') pointerOptions.keepHover = true;
         },
       }, {
         coordinateTarget: plot.hostElement,
@@ -482,14 +496,14 @@ function handlePointer(
   pointerDrag: HistogramPointerDrag | null,
   lassoHeld: boolean,
   hoverScheduler: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
-  options: Pick<DefaultHistogramBindingsOptions, 'rectangleBrushGestures'> & { gestureOf: GestureResolver; keepHover: boolean },
+  options: Pick<DefaultHistogramBindingsOptions, 'rectangleBrushGestures'> & { gestureOf: GestureResolver; keepHover: boolean; releaseHover(): void },
 ): HistogramPointerDrag | null {
   const dragGesture = MOUSE_DRAGS[event.button];
   if (event.type === 'pointerdown' && dragGesture !== undefined) {
     // Brushes of the application come before the gestures.
     const action = resolveBrushAction(event, options.rectangleBrushGestures) ??
       options.gestureOf(dragGesture, event.modifiers);
-    if (changesPlot(action)) options.keepHover = false;
+    if (changesPlot(action)) options.releaseHover();
     if (action !== null) return startDrag(plot, event, dragGesture, action, lassoHeld);
   }
 
@@ -514,6 +528,7 @@ function handlePointer(
 
   const moveAction = options.gestureOf('move', event.modifiers);
   if (moveAction?.action === 'inspect') {
+    options.keepHover = false;
     plot.commands.setCursorState('default', 'pointer');
     hoverScheduler.schedule(event);
     return pointerDrag;

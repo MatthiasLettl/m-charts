@@ -117,8 +117,8 @@ Pass the name, or an object to set more: `{ action: 'zoom', axisMode: 'x' }`.
 - `adjust` requests another point size, bin size or line opacity.
 - `undo` emits `viewportundorequest` in scatter plots and histograms, where your
   application keeps the history. Parallel coordinates undo the last axis range.
-- `inspect` with a click or tap keeps the details until the next press, touch or
-  wheel gesture that is neither off nor only reported. In
+- `inspect` with a click or tap keeps the details until the next mouse, wheel or
+  touch gesture that is neither off nor only reported. In
   histograms and scatter plots listen to `hoverchange`, in parallel coordinates
   to `inspectionchange`.
 
