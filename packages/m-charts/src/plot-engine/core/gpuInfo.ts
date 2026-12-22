@@ -12,10 +12,12 @@ const SOFTWARE_NAME = /swiftshader|llvmpipe|lavapipe|softpipe|swrast|software|ba
 export function readWebglGpuInfo(gl: WebGL2RenderingContext): GpuInfo {
   // A lost context answers every query with null.
   if (gl.isContextLost()) return {};
-  const extension = gl.getExtension('WEBGL_debug_renderer_info');
-  const name = String(
-    (extension && gl.getParameter(extension.UNMASKED_RENDERER_WEBGL)) || gl.getParameter(gl.RENDERER) || '',
-  );
+  let name = String(gl.getParameter(gl.RENDERER) ?? '');
+  // Firefox names the GPU here and warns about the extension that others need.
+  if (/^(webkit webgl|mozilla)?$/iu.test(name)) {
+    const extension = gl.getExtension('WEBGL_debug_renderer_info');
+    name = String((extension && gl.getParameter(extension.UNMASKED_RENDERER_WEBGL)) ?? '');
+  }
   return { ...(name && { gpu: name }), software: SOFTWARE_NAME.test(name) };
 }
 

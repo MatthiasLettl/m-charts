@@ -1,9 +1,10 @@
-import { LayoutGrid } from 'lucide-react';
+import { Cpu, LayoutGrid } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/button.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
 import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
 import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
+import { shortenGpuName, type DemoGpu } from '../state/demoGpu.ts';
 import {
   DEMO_RENDERERS,
   useDemoRenderer,
@@ -14,6 +15,8 @@ import { useWebgpuSupport } from '../state/webgpuSupport.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 
 interface DemoTopBarProps {
+  /** GPU of the mounted plot, or null while it starts. */
+  gpu: DemoGpu | null;
   overviewTo: string;
   /** Renderer the mounted plot uses, or null while it starts. */
   renderer: ResolvedDemoRenderer | null;
@@ -35,51 +38,90 @@ interface InteractionCheatSheetProps {
   }[];
 }
 
-export function DemoTopBar({ overviewTo, renderer, title, variant }: DemoTopBarProps) {
+export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTopBarProps) {
   return (
-    <header className="app-topbar sticky top-0 z-30 flex h-13 min-w-0 items-center justify-between gap-3 border-b border-border bg-card px-[clamp(0.6rem,1.2vw,1rem)]">
-      <div className="flex min-w-0 items-center gap-2">
-        <BrandLink compact to={overviewTo} />
-        <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[700px]:hidden">
-          /
-        </span>
-        <h1 className="app-topbar-title m-0 min-w-0 truncate max-[380px]:sr-only max-[520px]:text-[0.8125rem] text-[0.9375rem] font-semibold tracking-tight text-foreground">
-          <span className="max-[520px]:hidden">{title}</span>
-          {/* Narrow bars drop the "m-" prefix so the chart name fits next to the switch. */}
-          <span className="hidden max-[520px]:inline">{title.replace(/^m-/, '')}</span>
-        </h1>
-        <RendererSwitch resolved={renderer} />
-        {variant === undefined ? null : (
-          <>
-            <span aria-hidden="true" className="mx-1 h-5 w-px bg-border max-[860px]:hidden" />
-            <span className="app-topbar-variant truncate text-[0.8125rem] text-muted-foreground max-[860px]:hidden">
-              {variant}
-            </span>
-          </>
-        )}
+    <header className="app-topbar sticky top-0 z-30 min-w-0 border-b border-border bg-card">
+      <div className="flex h-13 min-w-0 items-center justify-between gap-3 px-[clamp(0.6rem,1.2vw,1rem)]">
+        <div className="flex min-w-0 items-center gap-2">
+          <BrandLink compact to={overviewTo} />
+          <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[700px]:hidden">
+            /
+          </span>
+          <h1 className="app-topbar-title m-0 min-w-0 truncate max-[380px]:sr-only max-[520px]:text-[0.8125rem] text-[0.9375rem] font-semibold tracking-tight text-foreground">
+            <span className="max-[520px]:hidden">{title}</span>
+            {/* Narrow bars drop the "m-" prefix so the chart name fits next to the switch. */}
+            <span className="hidden max-[520px]:inline">{title.replace(/^m-/, '')}</span>
+          </h1>
+          <RendererSwitch resolved={renderer} />
+          <GpuBadge info={gpu} />
+          {variant === undefined ? null : (
+            <>
+              <span aria-hidden="true" className="mx-1 h-5 w-px bg-border max-[860px]:hidden" />
+              <span className="app-topbar-variant truncate text-[0.8125rem] text-muted-foreground max-[860px]:hidden">
+                {variant}
+              </span>
+            </>
+          )}
+        </div>
+        <nav aria-label="Plot navigation" className="flex shrink-0 items-center gap-1">
+          {/* Below 520 px the brand logo links to the overview, freeing room for the chart title. */}
+          <Button asChild className="max-[520px]:hidden" size="sm" variant="ghost">
+            <Link to={overviewTo}>
+              <LayoutGrid aria-hidden="true" />
+              <span className="max-[860px]:sr-only">Overview</span>
+            </Link>
+          </Button>
+          <Button asChild className="max-[520px]:hidden" size="icon" variant="ghost">
+            <a
+              aria-label="m-charts on GitHub"
+              href={REPOSITORY_URL}
+              rel="noreferrer"
+              target="_blank"
+              title="m-charts on GitHub"
+            >
+              <GithubMark />
+            </a>
+          </Button>
+          <ThemeModeSwitch />
+        </nav>
       </div>
-      <nav aria-label="Plot navigation" className="flex shrink-0 items-center gap-1">
-        {/* Below 520 px the brand logo links to the overview, freeing room for the chart title. */}
-        <Button asChild className="max-[520px]:hidden" size="sm" variant="ghost">
-          <Link to={overviewTo}>
-            <LayoutGrid aria-hidden="true" />
-            <span className="max-[860px]:sr-only">Overview</span>
-          </Link>
-        </Button>
-        <Button asChild className="max-[520px]:hidden" size="icon" variant="ghost">
-          <a
-            aria-label="m-charts on GitHub"
-            href={REPOSITORY_URL}
-            rel="noreferrer"
-            target="_blank"
-            title="m-charts on GitHub"
-          >
-            <GithubMark />
-          </a>
-        </Button>
-        <ThemeModeSwitch />
-      </nav>
+      {gpu?.software === true ? (
+        <p className="m-0 flex items-center gap-1.5 bg-amber-500/15 px-[clamp(0.6rem,1.2vw,1rem)] py-1 text-xs text-amber-800 min-[701px]:hidden dark:text-amber-200">
+          <Cpu aria-hidden="true" className="size-3.5 shrink-0" />
+          Software rendering, slower than with a GPU
+        </p>
+      ) : null}
     </header>
+  );
+}
+
+/** Names the GPU where there is room. Narrow screens get the warning about software below the bar. */
+function GpuBadge({ info }: { info: DemoGpu | null }) {
+  if (info?.software === undefined) return null;
+  const name = shortenGpuName(info.gpu);
+  if (info.software) {
+    return (
+      <span
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 max-[700px]:hidden bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-200"
+        data-software="true"
+        data-testid="gpu-badge"
+        title={`This browser draws on the CPU${name === null ? '' : ` (${name})`}. Charts are slower than with a GPU.`}
+      >
+        <Cpu aria-hidden="true" className="size-3.5" />
+        Software rendering
+      </span>
+    );
+  }
+  if (name === null) return null;
+  return (
+    <span
+      className="min-w-0 truncate text-xs text-muted-foreground max-[1000px]:hidden"
+      data-software="false"
+      data-testid="gpu-badge"
+      title={`GPU: ${info.gpu}`}
+    >
+      GPU: {name}
+    </span>
   );
 }
 

@@ -9,6 +9,20 @@ should remain unchanged.
 No API was removed or renamed. TypeScript code that implements or
 mocks `ClientDataView` or the scatter or parallel commands needs the new members.
 
+- WebGL2 scatter plots with more than a million points, or on a slow GPU, now
+  move a finished image while dragging and zooming, as WebGPU does. The next
+  image is drawn meanwhile, with at most a million rows per subplot and frame.
+  At rest every point is drawn as before.
+- WebGPU plots no longer drop to 10 frames per second in Firefox, which reports
+  finished GPU work only every 100 ms (Mozilla bug 1870699).
+- `renderer: 'auto'` takes WebGL2 when WebGPU only runs in software while WebGL2
+  uses a GPU. An explicit renderer still applies.
+- `getDiagnostics()` names the GPU (`gpu`) and tells whether the CPU draws
+  instead (`software`). The demo shows both.
+- Scatter and histogram: `rectangleBrushGestures` with `button: 2` now work as
+  documented. With `shiftKey` they replace the measurement.
+- `pnpm benchmark:interaction` measures frames per second in Chromium, Firefox
+  and WebKit.
 - Linked plots: `createPlotLink` lets selections in scatter plots, histograms
   and parallel coordinates filter each other (`crossfilter`, `intersect`,
   `union` or `single`), with live previews. Applications add their own

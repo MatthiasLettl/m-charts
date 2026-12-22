@@ -100,6 +100,7 @@ import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/agg
 import { assertWebglDatasetFits } from '../data/webglDatasetLimit.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, usesPagedDataset } from '../state/demoRouteMeta.ts';
+import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type DemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import {
   adaptMixedTablesForFastScatter,
@@ -567,11 +568,13 @@ export function MScatterPlotRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [requestedRenderer] = useDemoRenderer();
   const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
+  const [gpu, setGpu] = useState<DemoGpu | null>(null);
   // Auto can fall back to WebGL2 at runtime. Remember where it landed so
   // capacity checks follow the renderer that actually draws.
   const [autoResolvedRenderer, setAutoResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
-  const handleRendererResolved = useCallback((renderer: ResolvedDemoRenderer | null) => {
+  const handleRendererResolved = useCallback((renderer: ResolvedDemoRenderer | null, info: DemoGpu | null) => {
     setResolvedRenderer(renderer);
+    setGpu(info);
     if (renderer !== null && requestedRenderer === 'auto') setAutoResolvedRenderer(renderer);
   }, [requestedRenderer]);
   // Before the plot resolves, size checks and labels assume the likely backend.
@@ -2585,6 +2588,7 @@ export function MScatterPlotRoute() {
   return (
     <main className="prototype-shell scatter-fast-prototype-shell">
       <DemoTopBar
+        gpu={gpu}
         overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
         renderer={resolvedRenderer}
         title="m-scatter"
@@ -3767,6 +3771,10 @@ export function MScatterPlotRoute() {
                 <div>
                   <dt>Renderer</dt>
                   <dd>{rendererBackend === 'webgpu' ? 'WebGPU points' : 'WebGL2 points'}</dd>
+                </div>
+                <div>
+                  <dt>GPU</dt>
+                  <dd>{describeGpu(gpu)}</dd>
                 </div>
                 <div>
                   <dt>Render mode</dt>
@@ -7153,7 +7161,7 @@ function PlaceholderChartShell({
   /** Resolved renderer, or the expected one while the plot mounts. */
   rendererBackend: ResolvedDemoRenderer;
   requestedRenderer: DemoRenderer;
-  onRendererResolved: (renderer: ResolvedDemoRenderer | null) => void;
+  onRendererResolved: (renderer: ResolvedDemoRenderer | null, gpu: DemoGpu | null) => void;
   getChartData: () => {
     datasetState: Exclude<DatasetLoadState, { status: 'error' }>;
     plottedDataset: LoadedFastScatterDataset | null;
@@ -7514,7 +7522,7 @@ function PlaceholderChartShell({
       }
       plotRef.current = plot;
       const webgpu = plot.renderer === 'webgpu';
-      onRendererResolved(plot.renderer);
+      onRendererResolved(plot.renderer, plot.getDiagnostics());
       onStreamingViewportReady(getStreamingViewport(plot));
       // Engine defaults add the WebGPU classes. Keep the WebGL2 test hooks.
       if (!webgpu) plot.canvas.classList.add('scatter-fast-webgl-canvas');
@@ -7696,7 +7704,7 @@ function PlaceholderChartShell({
         if (plotRef.current === plot) {
           plotRef.current = null;
         }
-        onRendererResolved(null);
+        onRendererResolved(null, null);
         plot.dispose();
       };
     };

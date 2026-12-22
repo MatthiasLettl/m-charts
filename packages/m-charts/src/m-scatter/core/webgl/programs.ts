@@ -15,6 +15,7 @@ export interface FastScatterPointProgram {
     alphaScale: WebGLUniformLocation;
     devicePixelRatio: WebGLUniformLocation;
     filterEnabled: WebGLUniformLocation;
+    firstRow: WebGLUniformLocation;
     selectedMask: WebGLUniformLocation;
     selectedMaskWidth: WebGLUniformLocation;
     selectedOverlayColor: WebGLUniformLocation;
@@ -105,6 +106,7 @@ uniform vec2 u_yRange;
 uniform float u_alphaScale;
 uniform float u_devicePixelRatio;
 uniform bool u_filterEnabled;
+uniform int u_firstRow;
 uniform sampler2D u_selectedMask;
 uniform int u_selectedMaskWidth;
 uniform vec4 u_selectedOverlayColor;
@@ -121,7 +123,7 @@ flat out int v_shape;
 out vec2 v_local;
 
 void main() {
-  int sourceIndex = gl_InstanceID;
+  int sourceIndex = u_firstRow + gl_InstanceID;
   float selectedMaskValue = 0.0;
   if (u_selectedOverlayEnabled || u_filterEnabled) {
     selectedMaskValue = texelFetch(
@@ -484,6 +486,7 @@ export function createFastScatterPointProgram(
   const alphaScaleLocation = gl.getUniformLocation(program, 'u_alphaScale');
   const devicePixelRatioLocation = gl.getUniformLocation(program, 'u_devicePixelRatio');
   const filterEnabledLocation = gl.getUniformLocation(program, 'u_filterEnabled');
+  const firstRowLocation = gl.getUniformLocation(program, 'u_firstRow');
   const selectedMaskLocation = gl.getUniformLocation(program, 'u_selectedMask');
   const selectedMaskWidthLocation = gl.getUniformLocation(program, 'u_selectedMaskWidth');
   const selectedOverlayColorLocation = gl.getUniformLocation(program, 'u_selectedOverlayColor');
@@ -509,6 +512,7 @@ export function createFastScatterPointProgram(
     alphaScaleLocation === null ||
     devicePixelRatioLocation === null ||
     filterEnabledLocation === null ||
+    firstRowLocation === null ||
     selectedMaskLocation === null ||
     selectedMaskWidthLocation === null ||
     selectedOverlayColorLocation === null ||
@@ -541,6 +545,7 @@ export function createFastScatterPointProgram(
       alphaScale: alphaScaleLocation,
       devicePixelRatio: devicePixelRatioLocation,
       filterEnabled: filterEnabledLocation,
+      firstRow: firstRowLocation,
       selectedMask: selectedMaskLocation,
       selectedMaskWidth: selectedMaskWidthLocation,
       selectedOverlayColor: selectedOverlayColorLocation,

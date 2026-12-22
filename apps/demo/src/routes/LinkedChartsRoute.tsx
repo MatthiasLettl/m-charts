@@ -12,6 +12,7 @@ import {
 import { Button } from '../components/ui/button.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
 import { createTaxiRides, TAXI_ZONES, type TaxiRides } from '../data/taxiRides.ts';
+import type { DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type DemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
 import {
@@ -38,6 +39,7 @@ const QUICK_FILTERS: readonly { id: string; label: string; test: (rides: TaxiRid
 
 interface LinkedCharts {
   dispose(): void;
+  readonly gpu: DemoGpu;
   readonly link: PlotLink;
   readonly renderer: ResolvedDemoRenderer;
   readonly rides: TaxiRides;
@@ -123,6 +125,7 @@ export function LinkedChartsRoute() {
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground lg:h-dvh lg:min-h-[44rem]">
       <DemoTopBar
+        gpu={charts?.gpu ?? null}
         overviewTo={createThemeAwareTo('/', search, themeMode)}
         renderer={charts?.renderer ?? null}
         title="Linked"
@@ -385,6 +388,7 @@ async function createLinkedCharts(
       for (const plot of [scatter, parallel, ...histograms]) plot.dispose();
     },
     link,
+    gpu: scatter.getDiagnostics(),
     renderer: scatter.renderer,
     rides,
     setTheme(mode) {

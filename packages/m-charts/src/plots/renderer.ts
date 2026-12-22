@@ -51,10 +51,9 @@ export function validateRenderer(renderer: PlotRenderer = 'auto') {
   }
 }
 
-async function waitForStartup(plot: Ready, signal?: AbortSignal) {
-  // Both readiness promises can reject on the same device error.
-  const started = Promise.all([plot.interactive, plot.ready]);
-  if (!signal) return started;
+/** Settles like `work`, or rejects as soon as creation is cancelled. */
+async function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
   let abort!: () => void;
   const cancelled = new Promise<never>((_, reject) => {
     abort = () => reject(signal.reason);
@@ -62,7 +61,7 @@ async function waitForStartup(plot: Ready, signal?: AbortSignal) {
     else signal.addEventListener('abort', abort, { once: true });
   });
   try {
-    return await Promise.race([started, cancelled]);
+    return await Promise.race([work, cancelled]);
   } finally {
     signal.removeEventListener('abort', abort);
   }
@@ -103,12 +102,12 @@ export async function mountPlot<T extends Plot>(
       let plot: (T & Ready) | undefined;
       try {
         if (renderer === 'auto') {
-          const obstacle = await findWebgpuObstacle(navigator.gpu);
-          signal?.throwIfAborted();
+          const obstacle = await untilAborted(findWebgpuObstacle(navigator.gpu), signal);
           if (obstacle) throw obstacle;
         }
         plot = webgpu();
-        await waitForStartup(plot, signal);
+        // Both readiness promises can reject on the same device error.
+        await untilAborted(Promise.all([plot.interactive, plot.ready]), signal);
         signal?.throwIfAborted();
         checkStartup(plot);
         const gpu = plot;

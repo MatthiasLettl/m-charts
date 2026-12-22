@@ -103,6 +103,22 @@ interface DensityPlot {
   readonly yRange: FastScatterRange;
 }
 
+/** One sum per CSS pixel. */
+function sumSize(rect: FastScatterPlotRect, pixelRatio: number): [number, number] {
+  return [
+    Math.max(1, Math.round(rect.widthCssPx / pixelRatio)),
+    Math.max(1, Math.round(rect.heightCssPx / pixelRatio)),
+  ];
+}
+
+interface DensityOptions {
+  readonly mask: WebGLTexture;
+  readonly maskWidth: number;
+  readonly opacity: number;
+  readonly pixelRatio: number;
+  readonly theme: FastScatterTheme;
+}
+
 /** Adds up every point per CSS pixel, then colors the pixels by their sums. */
 export class ScatterWebglDensityLayer {
   private readonly accumulateProgram: WebGLProgram;
@@ -149,28 +165,25 @@ export class ScatterWebglDensityLayer {
     return vertexArray;
   }
 
-  /** Draws one plot to the canvas. Leaves the canvas viewport and blending as `drawPoints` needs them. */
-  draw(plot: DensityPlot, options: {
-    applyViewport(): void;
-    mask: WebGLTexture;
-    maskWidth: number;
-    opacity: number;
-    pixelRatio: number;
-    pointCount: number;
-    theme: FastScatterTheme;
-  }): void {
+  /** Adds rows of one plot to the sums. The first row starts new sums. */
+  accumulate(
+    { deviceRect, vertexArray, xRange, yRange }: DensityPlot,
+    { mask, maskWidth, pixelRatio, theme }: DensityOptions,
+    firstRow: number,
+    rowCount: number,
+  ): void {
     const { gl } = this;
-    const { deviceRect, fullCount, vertexArray, xRange, yRange } = plot;
-    const { applyViewport, mask, maskWidth, opacity, pixelRatio, pointCount, theme } = options;
-    const width = Math.max(1, Math.round(deviceRect.widthCssPx / pixelRatio));
-    const height = Math.max(1, Math.round(deviceRect.heightCssPx / pixelRatio));
+    const [width, height] = sumSize(deviceRect, pixelRatio);
     this.ensureSize(width, height);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
     gl.viewport(0, 0, width, height);
     gl.scissor(0, 0, width, height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (firstRow === 0) {
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE);
     const accumulate = (name: string) => this.uniform(this.accumulateProgram, name);
     gl.useProgram(this.accumulateProgram);
@@ -185,10 +198,13 @@ export class ScatterWebglDensityLayer {
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, mask);
     gl.bindVertexArray(vertexArray);
-    gl.drawArrays(gl.POINTS, 0, pointCount);
+    gl.drawArrays(gl.POINTS, firstRow, rowCount);
+  }
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    applyViewport();
+  /** Colors one plot by its sums. The caller binds the target. Leaves blending as `drawPoints` needs it. */
+  tone({ deviceRect, fullCount }: DensityPlot, { opacity, pixelRatio, theme }: DensityOptions): void {
+    const { gl } = this;
+    const [width, height] = sumSize(deviceRect, pixelRatio);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const tone = (name: string) => this.uniform(this.toneProgram, name);
     gl.useProgram(this.toneProgram);

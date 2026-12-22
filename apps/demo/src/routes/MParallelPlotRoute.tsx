@@ -87,6 +87,7 @@ import {
   type ParallelWebgpuStreamProgress,
   type ParallelWebgpuStreamSource,
 } from '@matthiaslettl/m-charts';
+import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import {
   useDemoRenderer,
   type DemoRenderer,
@@ -373,6 +374,11 @@ export function MParallelPlotRoute() {
   const [renderer] = useDemoRenderer();
   // The plot resolves Auto when it starts. Null while no plot is mounted.
   const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
+  const [gpu, setGpu] = useState<DemoGpu | null>(null);
+  const handleRendererResolved = useCallback((renderer: ResolvedDemoRenderer | null, info: DemoGpu | null) => {
+    setResolvedRenderer(renderer);
+    setGpu(info);
+  }, []);
   // An explicit request wins: after a switch the old plot still reports its
   // renderer until it unmounts. Auto uses the plot's resolved renderer, and
   // before that the renderer it will most likely use.
@@ -1379,6 +1385,7 @@ export function MParallelPlotRoute() {
       className="prototype-shell parallel-prototype-shell parallel-fast-prototype-shell"
     >
       <DemoTopBar
+        gpu={gpu}
         overviewTo={createThemeAwareTo('/', location.search, themeMode)}
         renderer={resolvedRenderer}
         title="m-parallel"
@@ -1463,7 +1470,7 @@ export function MParallelPlotRoute() {
                     <MParallelEngineChart
                       clientView={clientViewBinding}
                       renderer={renderer}
-                      onRendererResolved={setResolvedRenderer}
+                      onRendererResolved={handleRendererResolved}
                       axisViewports={axisViewports}
                       onAxisViewportsChange={handleAxisViewportsChange}
                       onHandleChange={handleParallelFastHandleChange}
@@ -1859,6 +1866,7 @@ export function MParallelPlotRoute() {
                       value={formatNullableDuration(diagnostics.rendererSetupMs)}
                     />
                     <MetricTerm label="Renderer" value={formatRendererKind(resolvedRenderer, diagnostics.densityMode)} />
+                    <MetricTerm label="GPU" value={describeGpu(gpu)} />
                     <MetricTerm label="Density mode" value={diagnostics.densityMode} />
                     <MetricTerm label="Blend mode" value={diagnostics.densityBlendMode} />
                     <MetricTerm
@@ -2011,7 +2019,7 @@ function MParallelEngineChart({
 }: {
   clientView?: ParallelClientViewBinding;
   renderer: DemoRenderer;
-  onRendererResolved: (renderer: ResolvedDemoRenderer | null) => void;
+  onRendererResolved: (renderer: ResolvedDemoRenderer | null, gpu: DemoGpu | null) => void;
   axisViewports: ParallelAxisViewports;
   onAxisViewportsChange: (
     axisViewports: ParallelAxisViewports,
@@ -2223,7 +2231,7 @@ function MParallelEngineChart({
         .map((key) => [key, latestOptions[key]])) as Parameters<ParallelPlotInstance['update']>[0];
       if (Object.keys(changedOptions).length > 0) plot.update(changedOptions);
       setResolvedRenderer(plot.renderer);
-      onRendererResolved(plot.renderer);
+      onRendererResolved(plot.renderer, plot.getDiagnostics());
       onStreamingViewportReady(getStreamingViewport(plot));
       setRenderState({
         message: plot.commands.getRenderSnapshot().renderStateMessage,
@@ -2382,7 +2390,7 @@ function MParallelEngineChart({
       creation.abort();
       cleanupAttachedPlot();
       setResolvedRenderer(null);
-      onRendererResolved(null);
+      onRendererResolved(null, null);
       onStreamingViewportReady(null);
     };
   }, [

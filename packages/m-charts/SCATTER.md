@@ -415,6 +415,23 @@ coalesce pointer-preview work through the default bindings or equivalent RAF
 scheduling. Rebuild bubble/heatmap aggregation when viewport, subplot pixel
 size, selection, hover source, heat bin size, or plotted columns change.
 
+### Dragging and zooming large plots
+
+Above a million points, the WebGL2 renderer moves and scales a finished image
+while the viewport changes with phase `'preview'`, as drags and the wheel do. It
+draws the next image meanwhile, with at most a million rows per subplot and
+frame. Plots with fewer points do the same once complete frames take the GPU too
+long. During a fast gesture, points can look slightly blurred and an edge can
+stay empty for a moment.
+
+At rest every point is drawn as before: after `'commit'`, or when the viewport
+has not changed for 200 ms. `commands.setViewport` without a phase commits, so
+animations of your own should pass `'preview'` until their last step. Bubbles and
+heat maps also move their last image and count again about ten times a second.
+
+The two images take up to 18 bytes per canvas pixel of GPU memory. The renderer
+creates them only for the plots described here.
+
 ### Density overview
 
 `overviewMode: 'density'` counts every visible point per CSS pixel once more
