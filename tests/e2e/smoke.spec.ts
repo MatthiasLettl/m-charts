@@ -170,6 +170,7 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
   for (const [path, title, canonicalPath = path] of [
     ['/m-scatter', 'Scatter plot'],
     ['/m-histogram', 'Histogram'],
+    ['/linked', 'Linked charts'],
     ['/M-Parallel/', 'Parallel coordinates', '/m-parallel'],
   ]) {
     await page.goto(`${path}?renderer=webgl2&theme=dark`);

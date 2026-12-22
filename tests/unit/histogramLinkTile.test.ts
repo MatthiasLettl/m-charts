@@ -1,0 +1,95 @@
+import assert from 'node:assert/strict';
+
+import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
+import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.js';
+import { createHistogramRowBins, createHistogramTile } from '../../packages/m-charts/src/m-histogram/core/linkTile.js';
+import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.js';
+import type {
+  HistogramAggregationSet, HistogramColumns, HistogramParameterSpec, HistogramViewport,
+} from '../../packages/m-charts/src/m-histogram/core/index.js';
+
+const rowCount = 5000;
+let seed = 7;
+const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const rows = Array.from({ length: rowCount }, (_, row) => row);
+// Tenths fall on bin edges, where rounding decides about the bin.
+const value = Float64Array.from(rows, (row) => row % 97 === 0 ? NaN : Math.round(random() * 110 - 5) / 10);
+const kind = Uint8Array.from(rows, () => random() * 3);
+const color = Uint32Array.from(rows, () => [0xff0000ff, 0x00ff00ff, 0x0000ffff][Math.floor(random() * 3)]!);
+const parameters: HistogramParameterSpec[] = [
+  { domain: { max: 10, min: 0 }, key: 'value', kind: 'numeric', label: 'Value' },
+  {
+    categories: ['a', 'b', 'c'].map((label, encoded) => ({ encoded, label, value: label })),
+    domain: { max: 2, min: 0 }, key: 'kind', kind: 'categorical', label: 'Kind',
+  },
+];
+const plotSpec = {
+  parameters, subplots: parameters.map(({ key, label }) => ({ id: key, label, parameterKey: key })),
+};
+const columns: HistogramColumns = {
+  color, colorFormat: 'rgba32', ids: rows.map(String), parameters, valuesByParameter: { kind, value },
+};
+const viewport: HistogramViewport = {
+  subplotById: { kind: { x: { max: 2.5, min: -0.5 }, y: { max: 1, min: 0 } }, value: { x: { max: 7.33, min: 1.27 }, y: { max: 1, min: 0 } } },
+};
+const steps = Int16Array.from(rows, (row) => row % 50 === 0 ? -1 : Math.floor(random() * 32));
+const selectedRows = rows.filter((row) => row % 3 === 0);
+
+const summarize = (aggregation: HistogramAggregationSet) => aggregation.subplots.map((subplot) =>
+  subplot.bins.map((bin) => ({
+    count: bin.totalCount,
+    selected: bin.selectedCount,
+    stack: bin.stack.map((segment) => [segment.color, segment.count]).sort((a, b) => a[0]! - b[0]!),
+    top: bin.stack.at(-1)?.endCount ?? 0,
+  })));
+
+for (const colored of [true, false]) {
+  for (const view of [undefined, viewport]) {
+    const source = colored ? columns : { ...columns, color: undefined };
+    const provider = new AutoHistogramAggregationProvider('auto');
+    const build = (active: number[] | undefined, builder: 'provider' | 'typescript') => {
+      const request = {
+        binSizes: [{ binSize: 0.1, mode: 'continuous' as const, parameterKey: 'value', subplotId: 'value' }],
+        plotSpec, selectedSourceIndices: Uint32Array.from(selectedRows), viewport: view,
+      };
+      const masked = active === undefined ? source : { ...source, activeMask: createRowMask(active, rowCount) };
+      return builder === 'provider' ? provider.build(masked, request) : buildHistogramAggregation(masked, request);
+    };
+    const aggregation = build(undefined, 'typescript');
+    const base = rows.filter((row) => row % 7 !== 0);
+    const always = rows.filter((row) => row % 11 === 0);
+    let shown: HistogramAggregationSet | undefined;
+    const tile = createHistogramTile({
+      aggregation, columns: source, parameters, selected: createRowMask(selectedRows, rowCount),
+      show(next) { shown = next; },
+    }, {
+      always: createRowMask(always, rowCount), base: createRowMask(base, rowCount),
+      dimension: { createSteps: () => steps, key: 'steps', stepCount: 32 }, maxCellCount: 1e6,
+    })!;
+    for (const ranges of [[[0, 32]], [[3, 9], [20, 21]], []] as [number, number][][]) {
+      tile.show(ranges);
+      const active = rows.filter((row) => row % 11 === 0 ||
+        (row % 7 !== 0 && ranges.some(([start, end]) => steps[row]! >= start && steps[row]! < end)));
+      for (const builder of ['provider', 'typescript'] as const) {
+        assert.deepEqual(summarize(shown!), summarize(build(active, builder)), `${builder} ${JSON.stringify(ranges)}`);
+      }
+    }
+    assert.equal(provider.getDiagnostics().backend, 'rust-wasm');
+    // The rows of a bin match the rows the aggregation assigned to it.
+    aggregation.subplots.forEach((subplot, index) => {
+      const bins = createHistogramRowBins(source, parameters[index]!, subplot);
+      subplot.bins.forEach((bin, binIndex) => assert.deepEqual(
+        [...subplot.sourceIndices!.subarray(bin.membership!.offset, bin.membership!.offset + bin.membership!.count)]
+          .sort((a, b) => a - b),
+        rows.filter((row) => bins[row] === binIndex),
+      ));
+    });
+    assert.equal(createHistogramTile({
+      aggregation, columns: source, parameters, selected: null, show() {},
+    }, {
+      always: null, base: null, dimension: { createSteps: () => steps, key: 'steps', stepCount: 32 }, maxCellCount: 100,
+    }), null, 'too large');
+  }
+}
+
+console.log('histogram link tile tests passed');

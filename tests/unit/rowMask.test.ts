@@ -1,0 +1,69 @@
+import assert from 'node:assert/strict';
+
+import { createClientDataView, type ClientDataAsyncEvaluator } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { evaluateClientDataView } from '../../packages/m-charts/src/client-data-view/core/evaluator.ts';
+import { getClientViewFilterMask } from '../../packages/m-charts/src/client-data-view/core/controller.ts';
+import {
+  assertRowMask, combineRowMasks, countRowMask, createFullRowMask, createRowMask, rowMaskToIndices,
+} from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+
+for (const rowCount of [0, 1, 31, 32, 33, 100]) {
+  const full = createFullRowMask(rowCount);
+  assertRowMask(full, rowCount);
+  assert.equal(countRowMask(full), rowCount);
+  assert.deepEqual([...rowMaskToIndices(full)], Array.from({ length: rowCount }, (_, i) => i));
+}
+const left = createRowMask([0, 31, 32, 99], 100);
+const right = createRowMask([31, 99, 50], 100);
+assert.deepEqual([...rowMaskToIndices(combineRowMasks(left, right, 'intersect'))], [31, 99]);
+assert.deepEqual([...rowMaskToIndices(combineRowMasks(left, right, 'union'))], [0, 31, 32, 50, 99]);
+assert.deepEqual([...rowMaskToIndices(combineRowMasks(left, right, 'subtract'))], [0, 32]);
+assert.throws(() => createRowMask([100], 100), TypeError);
+assert.throws(() => createRowMask([1.5], 100), TypeError);
+assert.throws(() => assertRowMask(new Uint32Array(3), 100), TypeError);
+assert.throws(() => assertRowMask(new Uint32Array(4).fill(0xffff_ffff), 100), TypeError);
+
+const dataset = { fields: { v: { kind: 'numeric' as const, values: Float64Array.of(1, 2, 3, 4, 5) } }, rowCount: 5 };
+const difference = { id: 'd', op: 'difference' as const, input: 'v', output: 'd', direction: 'backward' as const };
+const view = createClientDataView({ dataset });
+view.addFilter({ id: 'min', predicate: { op: 'gte', field: 'v', value: 2 } });
+view.addTransformation(difference);
+const before = view.evaluate();
+const events: string[] = [];
+view.on('change', (event) => events.push(`${event.target}:${event.operation}:${event.targetId}`));
+view.setRowMask(createRowMask([0, 1, 3], 5));
+assert.deepEqual([...view.evaluate().activeSourceIndices], [1, 3]);
+assert.equal(view.evaluate().metrics.activeRowCount, 2);
+// Differences still use the previous filtered row, not the previous linked row.
+assert.equal(view.evaluate().fields, before.fields);
+assert.equal(view.evaluate().styles, before.styles);
+assert.deepEqual([...rowMaskToIndices(getClientViewFilterMask(view)!)], [1, 2, 3, 4]);
+assert.deepEqual(events, ['filter:replace:undefined']);
+assert.equal(JSON.stringify(view.exportState()).includes('mask'), false);
+view.removeFilter('min');
+assert.deepEqual([...view.evaluate().activeSourceIndices], [0, 1, 3]);
+assert.throws(() => view.setRowMask(new Uint32Array(2)), TypeError);
+assert.deepEqual([...view.evaluate().activeSourceIndices], [0, 1, 3]);
+view.setRowMask(null);
+assert.equal(view.evaluate().metrics.activeRowCount, 5);
+
+// A rejected mask leaves the previous result and filter mask in place.
+const stop = view.validateWith((evaluation) => { if (evaluation.metrics.activeRowCount === 0) throw new Error('empty'); });
+assert.throws(() => view.setRowMask(new Uint32Array(1)), /empty/);
+assert.equal(view.evaluate().metrics.activeRowCount, 5);
+stop();
+
+// A mask set during a worker evaluation neither cancels it nor gets lost.
+let finish!: () => void;
+const asyncEvaluator: ClientDataAsyncEvaluator = {
+  evaluate: (data, state) => new Promise((resolve) => { finish = () => resolve(evaluateClientDataView(data, state)); }),
+};
+const asyncView = createClientDataView({ asyncEvaluator, dataset });
+const pending = asyncView.batchAsync(() => asyncView.addFilter({ id: 'max', predicate: { op: 'lte', field: 'v', value: 4 } }));
+asyncView.setRowMask(createRowMask([3, 4], 5));
+const revision = asyncView.getState().revision;
+finish();
+assert.equal(await pending, true);
+assert.deepEqual([...asyncView.evaluate().activeSourceIndices], [3]);
+assert.equal(asyncView.getState().revision, revision + 1);
+assert.equal(asyncView.evaluate().revision, revision + 1);

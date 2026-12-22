@@ -35,7 +35,7 @@ function checkCopy(label: string, folders: string[], entries: string[], gpu: boo
 }
 
 const shared = ['plot-engine', 'client-data-view'];
-const plots = [...shared, 'plot-engine-webgpu', 'plots'];
+const plots = [...shared, 'plot-engine-webgpu', 'plot-link', 'plots'];
 for (const name of ['scatter', 'parallel', 'histogram']) {
   const common = [`m-${name}/core`, `m-${name}/engine`];
   const gpu = [`m-${name}-webgpu/core`, `m-${name}-webgpu/engine`, `m-${name}-webgpu/adapters`];

@@ -1,0 +1,186 @@
+import assert from 'node:assert/strict';
+
+import {
+  createClientDataView, rowMaskToIndices, type ClientDataView, type RowMask,
+} from '../../packages/m-charts/src/client-data-view/index.js';
+import { createPlotLink, type PlotLinkResolution } from '../../packages/m-charts/src/plot-link/index.js';
+import {
+  registerLinkAdapter, type LinkGesture, type LinkListener, type LinkTileRequest,
+} from '../../packages/m-charts/src/client-data-view/core/linkAdapter.js';
+import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
+
+const rowCount = 40;
+let frames: FrameRequestCallback[] = [];
+const originalFrames = {
+  cancelAnimationFrame: globalThis.cancelAnimationFrame,
+  requestAnimationFrame: globalThis.requestAnimationFrame,
+};
+Object.assign(globalThis, {
+  cancelAnimationFrame: () => { frames = []; },
+  requestAnimationFrame: (callback: FrameRequestCallback) => frames.push(callback),
+});
+const nextFrame = () => { for (const frame of frames.splice(0)) frame(0); };
+
+function createFakePlot(view = createClientDataView({ dataset: { fields: {}, rowCount } })) {
+  let listener: LinkListener | undefined;
+  const calls = { cleared: 0, highlight: null as RowMask | null, shown: [] as number[][], tiles: [] as LinkTileRequest[] };
+  const tileShows: unknown[] = [];
+  let previews = 0;
+  const plot = { dispose() { listener?.dispose(); }, hostElement: null as unknown as HTMLElement };
+  registerLinkAdapter(plot, {
+    clear() { calls.cleared += 1; listener?.commit(gesture([])); },
+    getSelection: () => null,
+    observe(next) { listener = next; return { dispose() { listener = undefined; } }; },
+    rowCount,
+    setHighlight(rows) { calls.highlight = rows; },
+    showSelection(rows) { calls.shown.push([...rows]); },
+    tiles: {
+      clearPreview() { previews = 0; },
+      createTile(request) {
+        calls.tiles.push(request);
+        return { cellCount: 1, show(steps) { previews += 1; tileShows.push(steps); } };
+      },
+      getLayoutKey: () => 'bins',
+    },
+    view,
+  });
+  return {
+    calls, plot, tileShows, view,
+    get listener() { return listener!; },
+    get previews() { return previews; },
+    get rows() { return visible(view); },
+  };
+}
+
+function gesture(rows: number[], kind: LinkGesture['kind'] = 'replace'): LinkGesture {
+  return { kind, rows: () => createRowMask(rows, rowCount) };
+}
+const visible = (view: ClientDataView) => [...view.evaluate().activeSourceIndices];
+const all = Array.from({ length: rowCount }, (_, row) => row);
+
+function connect(resolve?: PlotLinkResolution, previewRowLimit?: number) {
+  const link = createPlotLink({ previewRowLimit, resolve, rowCount });
+  const plots = [createFakePlot(), createFakePlot(), createFakePlot()] as const;
+  plots.forEach((plot, index) => link.connect('abc'[index]!, plot.plot));
+  return { link, plots };
+}
+
+// A crossfilter leaves out the plot's own selection.
+{
+  const { link, plots: [a, b, c] } = connect();
+  const changes: (string | null)[] = [];
+  link.on('change', ({ id }) => changes.push(id));
+  a.listener.commit(gesture([1, 2, 3, 39]));
+  b.listener.commit(gesture([2, 3, 4]));
+  assert.deepEqual([a.rows, b.rows, c.rows], [[2, 3, 4], [1, 2, 3, 39], [2, 3]]);
+  assert.deepEqual([...link.getSelection('a')!], [1, 2, 3, 39], 'a hidden row stays selected');
+  assert.deepEqual([link.getCount('a'), link.getCount('b'), link.getCount()], [3, 4, 2]);
+  b.listener.commit(gesture([39], 'append'));
+  assert.deepEqual(c.rows, [2, 3, 39]);
+  // An empty gesture removes the selection.
+  b.listener.commit(gesture([]));
+  assert.equal(link.getSelection('b'), null);
+  assert.deepEqual([a.rows, c.rows], [all, [1, 2, 3, 39]]);
+  assert.deepEqual(changes, ['a', 'b', 'b', 'b']);
+  link.clear();
+  assert.equal(a.calls.cleared, 1, 'clearing resets the marks of the plot');
+  assert.deepEqual([a.rows, b.rows, c.rows], [all, all, all]);
+}
+
+for (const [resolve, expected] of [
+  ['intersect', [2, 3]], ['union', [1, 2, 3, 4]], ['single', [2, 3, 4]],
+] as const) {
+  const { link, plots } = connect(resolve);
+  plots[0].listener.commit(gesture([1, 2, 3]));
+  plots[1].listener.commit(gesture([2, 3, 4]));
+  for (const plot of plots) assert.deepEqual(plot.rows, expected, resolve);
+  assert.equal(plots[0].calls.cleared, resolve === 'single' ? 1 : 0);
+  assert.equal(link.getSelection('a') === null, resolve === 'single');
+}
+
+// Application code uses the same selections, without any pointer event.
+{
+  const { link, plots: [a, b] } = connect();
+  link.setSelection('table', [5, 6, 7]);
+  link.setSelection('table', new Uint32Array([6]), { kind: 'subtract' });
+  assert.deepEqual(a.rows, [5, 7]);
+  link.setSelection('table', { mask: createRowMask([7, 8], rowCount) }, { kind: 'intersect' });
+  assert.deepEqual(b.rows, [7]);
+  link.setSelection('a', [7, 9]);
+  assert.deepEqual(a.calls.shown, [[7, 9]]);
+  assert.deepEqual([...rowMaskToIndices(a.calls.highlight!)], [7, 9]);
+  link.setSelection('table', null);
+  assert.deepEqual(b.rows, [7, 9]);
+  assert.throws(() => link.setSelection('table', [rowCount]), TypeError);
+}
+
+// A cancelled gesture leaves every selection as it was.
+{
+  const { link, plots: [a, b, c] } = connect();
+  a.listener.commit(gesture([1, 2, 3]));
+  b.listener.preview(gesture([3]));
+  b.listener.preview(gesture([2]));
+  assert.deepEqual(c.rows, [1, 2, 3], 'previews wait for the next frame');
+  nextFrame();
+  assert.deepEqual([a.rows, b.rows, c.rows], [[2], [1, 2, 3], [2]]);
+  b.listener.cancel();
+  assert.deepEqual([a.rows, b.rows, c.rows], [all, [1, 2, 3], [1, 2, 3]]);
+  assert.equal(link.getSelection('b'), null);
+  // A frame that was still pending must not arrive after the cancel.
+  link.preview('table', [1]);
+  link.cancelPreview();
+  nextFrame();
+  assert.deepEqual(c.rows, [1, 2, 3]);
+}
+
+// Ranges use counts prepared once, at any row count.
+{
+  const { link, plots: [a, b, c] } = connect('crossfilter', 0);
+  const range = (steps: [number, number][]): LinkGesture => ({
+    ...gesture([1, 2, 3]),
+    range: { dimension: { createSteps: () => new Int16Array(rowCount), key: 'axis', stepCount: 4 }, steps },
+  });
+  c.listener.commit(gesture([2, 3, 4]));
+  a.listener.preview(range([[0, 1]]));
+  nextFrame();
+  a.listener.preview(range([[0, 2]]));
+  nextFrame();
+  assert.equal(b.calls.tiles.length, 1);
+  assert.deepEqual([...rowMaskToIndices(b.calls.tiles[0]!.base!)], [2, 3, 4], 'other selections apply');
+  assert.deepEqual([...rowMaskToIndices(c.calls.tiles[0]!.base!)], all, 'without the own one of the target');
+  assert.deepEqual(b.tileShows, [[[0, 1]], [[0, 2]]]);
+  a.listener.cancel();
+  assert.equal(b.previews, 0);
+  a.listener.commit(range([[0, 2]]));
+  assert.deepEqual(b.rows, [2, 3], 'the commit is exact');
+  // Without prepared counts, a plot above the limit waits for the end.
+  a.listener.preview(gesture([4]));
+  nextFrame();
+  assert.deepEqual(b.rows, [2, 3]);
+  link.dispose();
+  assert.deepEqual([a.rows, b.rows, c.rows], [all, all, all]);
+}
+
+// Linking and unlinking.
+{
+  const { link, plots: [a, b, c] } = connect();
+  assert.throws(() => link.connect('a', createFakePlot().plot), /already linked/);
+  assert.throws(() => link.connect('d', a.plot), /already uses this client view/);
+  assert.throws(() => link.connect('d', { dispose() {}, hostElement: null as unknown as HTMLElement }), /clientView/);
+  a.listener.commit(gesture([1]));
+  b.listener.commit(gesture([1, 2]));
+  a.plot.dispose();
+  assert.deepEqual([b.rows, c.rows], [all, [1, 2]], 'a removed plot no longer filters');
+  await Promise.resolve();
+  assert.deepEqual(a.rows, all);
+  const again = createFakePlot(a.view);
+  const connection = link.connect('a', again.plot);
+  assert.deepEqual(again.rows, [1, 2]);
+  connection.dispose();
+  assert.deepEqual(again.rows, all);
+}
+
+console.log('plot link tests passed');
+
+// All unit files share one process.
+Object.assign(globalThis, originalFrames);
