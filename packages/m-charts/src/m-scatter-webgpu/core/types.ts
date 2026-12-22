@@ -1,3 +1,4 @@
+import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import type { SharedGpu } from '../../plot-engine-webgpu/core/index.js';
 import type {
   FastScatterClientViewEvaluation,
@@ -54,7 +55,7 @@ export type FastScatterWebgpuPackedStyles = {
   readonly styleStrideBytes?: 4 | 8 | 12;
 };
 
-export interface FastScatterWebgpuDiagnostics {
+export interface FastScatterWebgpuDiagnostics extends GpuInfo {
   adapterInfo?: {
     architecture: string;
     description: string;

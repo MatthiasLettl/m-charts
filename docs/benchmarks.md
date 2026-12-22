@@ -1,4 +1,6 @@
-# Data core benchmarks
+# Benchmarks
+
+## Data core
 
 Times of [linked plots](../packages/m-charts/LINKED_PLOTS.md), background
 selection and the density overview. Run them yourself on a computer with
@@ -17,7 +19,7 @@ count. Set the sizes with `M_CHARTS_DATA_CORE_ROWS`:
 M_CHARTS_DATA_CORE_ROWS=25000000 pnpm test:e2e:gpu tests/e2e/dataCorePerformance.spec.ts --workers=1
 ```
 
-## Results
+### Results
 
 Apple M4 Pro with 24 GB, macOS 26, headless Chromium of Playwright, December
 2026. All times are in milliseconds, and medians of 5 to 10 runs except for
@@ -37,7 +39,7 @@ the first preview step, which runs once.
 Four WebGPU scatter plots of the same columns use 80 MB of column data at 10M
 rows with `sharedGpu`, and 320 MB without.
 
-## How to read them
+### How to read them
 
 - The lasso has 200 corners and selects about three quarters of the points.
   Linked plots are a scatter plot, a histogram and parallel coordinates, all of
@@ -54,3 +56,39 @@ rows with `sharedGpu`, and 320 MB without.
   one million visible points.
 - Results depend on the device, the browser and other load. Compare runs on the
   same computer only.
+
+## Dragging and zooming
+
+Frames per second while a view moves for three seconds, in every browser of
+Playwright:
+
+```sh
+pnpm exec playwright install chromium firefox webkit
+pnpm benchmark:interaction --charts scatter,histogram --rows 1000000,5000000
+```
+
+`--browsers`, `--charts`, `--renderers` and `--rows` take lists. The command
+prints one JSON line per combination. `gapP95Ms` is the 95th percentile of the
+time between two frames, `drainMs` the work the GPU still had to do at the end,
+and `browserFramesPerSecond` the limit the browser set by itself.
+
+"Before" is version 0.2.0 with the data core, December 2026. The browsers cap
+the rate at 120 frames per second on the Mac, 60 in WebKit and about 40 in
+Firefox on the Linux computer.
+
+| Scatter, frames per second | Before | After |
+| --- | ---: | ---: |
+| M4 Pro, Chromium, WebGL2, 5M | 51 | 120 |
+| M4 Pro, Firefox, WebGL2, 5M | 45 | 119 |
+| M4 Pro, WebKit, WebGL2, 5M | 48 | 59 |
+| M4 Pro, all three, WebGL2, 1M | at the cap | at the cap |
+| M4 Pro, Chromium, WebGPU, 5M | 120 | 120 |
+| Intel HD 520, Firefox, WebGL2, 1M | 28 | 32 |
+| Intel HD 520, Firefox, WebGL2, 3M | 11 | 38 |
+| Intel HD 520, Firefox, WebGPU, 1M | 10 | 39 |
+| Intel HD 520, Firefox, WebGPU, 3M | 10 | 38 |
+
+Histograms with 1M rows and parallel coordinates with 100,000 records run as
+before. Playwright's Firefox offers no WebGPU on macOS, and its WebKit offers
+none at all, so these combinations are not measured. Headless Firefox on Linux
+has no GPU, so pass `--headed` there and run it with a display.

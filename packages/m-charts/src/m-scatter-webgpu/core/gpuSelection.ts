@@ -1,6 +1,7 @@
 import type {
   ScatterGpuSelectionRequest, ScatterGpuSelectionResult,
 } from '../../m-scatter/core/asyncSelection.js';
+import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
 
 /** A point column as the renderer stores it: `(value - offset) / scale`, or a compact integer. */
 export interface ScatterGpuSelectionColumn {
@@ -234,7 +235,9 @@ export async function selectScatterRowsWithGpu(
     errors.catch(() => undefined);
   }
   try {
-    const [failures] = await Promise.all([errors, readback.mapAsync(GPUMapMode.READ)]);
+    const [failures] = await Promise.all([
+      errors, promptGpuSignal(device.queue, readback.mapAsync(GPUMapMode.READ)),
+    ]);
     if (failures.some((failure) => failure !== null)) return null;
     const mapped = new Uint32Array(readback.getMappedRange());
     return { inside: mapped.slice(0, maskWords), uncertain: mapped.slice(maskWords) };

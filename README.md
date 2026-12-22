@@ -147,9 +147,11 @@ plot.commands.commitBrushIntervals({ speed: { min: 14, max: 20 } });
 
 <!-- shared:choose-renderer -->
 The factories select WebGPU by default and retry with WebGL2 if WebGPU startup
-fails. Pass `renderer: 'webgpu'` or `renderer: 'webgl2'` to require a specific
+fails. They also take WebGL2 if WebGPU only runs in software while WebGL2 uses
+the GPU. Pass `renderer: 'webgpu'` or `renderer: 'webgl2'` to require a specific
 backend; explicit choices do not fall back. Read `plot.renderer`,
-`plot.fallbackReason` and `plot.getDiagnostics()` on the returned plot.
+`plot.fallbackReason` and `plot.getDiagnostics()` on the returned plot. The
+diagnostics name the GPU (`gpu`) and tell whether the CPU draws (`software`).
 `createScatterStreamingPlot`, `createHistogramStreamingPlot` and
 `createParallelStreamingPlot` take the same option for live data. For
 pre-aggregated histogram bars, pass
@@ -813,11 +815,16 @@ pnpm benchmark:parallel:custom
 pnpm benchmark:parallel:webgpu
 pnpm benchmark:renderers
 pnpm benchmark:data-core
+pnpm benchmark:interaction
 ```
 
 `pnpm benchmark:data-core` measures linked plots, background selection and the
 density overview at 1M and 10M rows. [docs/benchmarks.md](docs/benchmarks.md)
 has results and explains them.
+
+`pnpm benchmark:interaction` measures frames per second while a view moves, in
+Chromium, Firefox and WebKit. [docs/benchmarks.md](docs/benchmarks.md) covers
+its options and results as well.
 
 `pnpm benchmark:renderers` runs one Chromium worker on a real GPU, with
 100,000 rows per renderer and chart, at normal speed and with 4× CPU

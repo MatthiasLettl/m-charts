@@ -563,7 +563,14 @@ function handlePointer(
     'rectangleBrushGestures' | 'referenceLineGestures'
   > & { selectionSignal?: AbortSignal } = {},
 ): ScatterPointerDrag | null {
-  if (event.type === 'pointerdown' && !(event.button === 2 && event.modifiers.shiftKey)) {
+  const rectangleBrushGesture = resolveRectangleBrushGesture(
+    event,
+    options.rectangleBrushGestures,
+  );
+  // Shift with the right button measures unless the app assigned it to a brush.
+  const startsMeasurement = event.type === 'pointerdown' && event.button === 2 &&
+    event.modifiers.shiftKey && rectangleBrushGesture === null;
+  if (event.type === 'pointerdown' && !startsMeasurement) {
     hoverScheduler?.cancel();
     if (plot.commands.getStateSnapshot().hoverSourceIndex !== null) {
       plot.commands.clearHover('pointer');
@@ -582,7 +589,7 @@ function handlePointer(
     );
   }
 
-  if (event.type === 'pointerdown' && event.button === 2 && event.modifiers.shiftKey) {
+  if (startsMeasurement) {
     const hover = plot.commands.hoverAtPoint({
       pointerCssX: event.host.x,
       pointerCssY: event.host.y,
@@ -662,11 +669,7 @@ function handlePointer(
     }
   }
 
-  const rectangleBrushGesture = resolveRectangleBrushGesture(
-    event,
-    options.rectangleBrushGestures,
-  );
-  if (event.type === 'pointerdown' && event.button === 0 && rectangleBrushGesture !== null) {
+  if (rectangleBrushGesture !== null) {
     const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
     if (plotRect === null) {
       return null;

@@ -66,5 +66,8 @@ export function createScatterGlWithStyles(
     plot.update = (next) => update(next.columns === options.columns ? { ...next, columns: styledColumns } : next);
   }
   plot.use(() => () => { renderer = undefined; });
-  return Object.assign(plot, { getAggregationDiagnostics: () => renderer?.getAggregationDiagnostics() });
+  return Object.assign(plot, {
+    getAggregationDiagnostics: () => renderer?.getAggregationDiagnostics(),
+    getGpuInfo: () => renderer?.getGpuInfo() ?? {},
+  });
 }

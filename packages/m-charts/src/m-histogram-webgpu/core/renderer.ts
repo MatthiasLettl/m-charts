@@ -14,6 +14,8 @@ import {
   WebgpuTimestampProfiler,
   type WebgpuContext,
 } from '../../plot-engine-webgpu/index.js';
+import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { HISTOGRAM_WEBGPU_SHADER } from './shaders.js';
 import type {
   HistogramWebgpuDiagnostics,
@@ -94,7 +96,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
   private readonly canvas: HTMLCanvasElement;
 
   getDiagnostics(): HistogramWebgpuDiagnostics {
-    return { ...this.diagnostics };
+    return { ...this.diagnostics, ...readWebgpuGpuInfo(this.context?.adapter) };
   }
 
   update(update: HistogramRendererUpdate): void {
@@ -198,7 +200,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
   /** Wait for work already submitted to this plot's GPU queue. */
   async waitForGpuIdle(): Promise<void> {
     await this.ready;
-    await this.context?.device.queue.onSubmittedWorkDone();
+    if (this.context !== null) await waitForGpuWork(this.context.device.queue);
   }
 
   dispose(): void {
@@ -255,7 +257,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
       subplotCount: this.options.aggregation.subplots.length,
     });
     this.render();
-    await context.device.queue.onSubmittedWorkDone();
+    await waitForGpuWork(context.device.queue);
     if (!this.disposed) this.resolveInteractive();
   }
 

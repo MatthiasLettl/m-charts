@@ -109,7 +109,7 @@ plot.commands.commitBrushIntervals({ speed: { min: 14, max: 20 } });
 
 | Creation option | Startup behavior |
 | --- | --- |
-| `renderer: 'auto'` or omitted | Prefer WebGPU. If unavailable or initialization fails, dispose the partial plot before trying WebGL2 in the same host. |
+| `renderer: 'auto'` or omitted | Prefer WebGPU. If unavailable or initialization fails, dispose the partial plot before trying WebGL2 in the same host. If WebGPU only runs in software while WebGL2 uses a GPU, start with WebGL2. |
 | `renderer: 'webgpu'` | Require WebGPU and propagate startup failure. |
 | `renderer: 'webgl2'` | Create WebGL2 directly without requesting a WebGPU adapter. |
 
@@ -122,6 +122,18 @@ An optional `signal` cancels pending startup. After startup, device or context
 loss follows the selected engine's lifecycle. A plot never changes renderer
 during interaction. Use a fixed entry for custom renderer factories, early
 WebGPU readiness, GPU fences or detailed device diagnostics.
+
+`plot.getDiagnostics()` tells what draws the plot:
+
+- `gpu` is the name the browser reports. Browsers shorten or generalize it, and
+  Firefox reports none for WebGPU. Use it for support and diagnostics, not to
+  decide what a plot does.
+- `software` is `true` when the CPU draws, for example in a virtual machine,
+  over remote desktop or with a blocked driver. Large datasets are slow then,
+  so an application can tell its users or show fewer rows.
+
+Both are missing while a plot has no working GPU context, and with a renderer
+factory of your own.
 
 | Plot | Resident factory | Input | Streaming factory |
 | --- | --- | --- | --- |

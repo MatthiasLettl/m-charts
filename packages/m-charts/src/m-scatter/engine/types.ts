@@ -1,3 +1,4 @@
+import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import type { FastScatterClientViewBinding } from '../core/clientView.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import type { SelectScatterRowsOnGpu } from '../core/asyncSelection.js';
@@ -130,6 +131,8 @@ export type FastScatterBinding =
     };
 
 export interface FastScatterPlotInstance extends Disposable {
+  /** GPU behind the built-in WebGL2 renderer. */
+  getGpuInfo?(): GpuInfo;
   /** Computation used by the built-in WebGL2 renderer. */
   getAggregationDiagnostics?(): ReturnType<import('../core/renderer.js').FastScatterWebglRenderer['getAggregationDiagnostics']> | undefined;
   readonly canvas: HTMLCanvasElement;

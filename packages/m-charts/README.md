@@ -156,9 +156,11 @@ plot.commands.commitBrushIntervals({ speed: { min: 14, max: 20 } });
 
 <!-- shared:choose-renderer -->
 The factories select WebGPU by default and retry with WebGL2 if WebGPU startup
-fails. Pass `renderer: 'webgpu'` or `renderer: 'webgl2'` to require a specific
+fails. They also take WebGL2 if WebGPU only runs in software while WebGL2 uses
+the GPU. Pass `renderer: 'webgpu'` or `renderer: 'webgl2'` to require a specific
 backend; explicit choices do not fall back. Read `plot.renderer`,
-`plot.fallbackReason` and `plot.getDiagnostics()` on the returned plot.
+`plot.fallbackReason` and `plot.getDiagnostics()` on the returned plot. The
+diagnostics name the GPU (`gpu`) and tell whether the CPU draws (`software`).
 `createScatterStreamingPlot`, `createHistogramStreamingPlot` and
 `createParallelStreamingPlot` take the same option for live data. For
 pre-aggregated histogram bars, pass

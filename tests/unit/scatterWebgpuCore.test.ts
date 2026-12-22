@@ -409,7 +409,7 @@ const rendererSource = readFileSync(
   'utf8',
 );
 assert.match(rendererSource, /for await \(const page of iterateWithAbort\(packedStyles\.createPages\(\), signal\)\)/u);
-assert.doesNotMatch(rendererSource, /await device\.queue\.onSubmittedWorkDone\(\)/u);
+assert.doesNotMatch(rendererSource, /onSubmittedWorkDone/u, 'GPU waits go through waitForGpuWork');
 assert.match(rendererSource, /mappedAtCreation: true/u);
 assert.match(rendererSource, /mapStyleBuffers/u);
 assert.match(rendererSource, /FAST_SCATTER_WEBGPU_MAX_RENDERED_POINTS_PER_SUBPLOT/u);
@@ -435,7 +435,7 @@ const applyClientViewSource = rendererSource.slice(
   rendererSource.indexOf('private async applyClientViewResources('),
   rendererSource.indexOf('\n  private updateSelectedIndices(', rendererSource.indexOf('private async applyClientViewResources(')),
 );
-assert.doesNotMatch(applyClientViewSource, /onSubmittedWorkDone/u);
+assert.doesNotMatch(applyClientViewSource, /waitForGpuWork/u);
 const appendDataSource = rendererSource.slice(
   rendererSource.indexOf('async appendData('),
   rendererSource.indexOf('\n  updateViewport(', rendererSource.indexOf('async appendData(')),
@@ -448,7 +448,7 @@ assert.doesNotMatch(appendDataSource, /changed an indexed x layout/u);
 assert.match(rendererSource, /STREAMING_PREVIEW_POINTS_PER_SUBPLOT = 25_000/u);
 assert.match(rendererSource, /STREAMING_PREVIEW_INTERVAL_MS = 100/u);
 assert.match(rendererSource, /async finishDataAppend\(\): Promise<void>/u);
-assert.match(rendererSource, /await context\.device\.queue\.onSubmittedWorkDone\(\)/u);
+assert.match(rendererSource, /await waitForGpuWork\(context\.device\.queue\)/u);
 assert.match(rendererSource, /if \(!this\.streamingAppendPending\) this\.pendingDraw = true/u);
 assert.match(rendererSource, /streamingQueuedUploadBytes >= MAX_UPLOAD_STAGING_BYTES/u);
 assert.match(rendererSource, /this\.rendererOptions\.dataDomain/u);

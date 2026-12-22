@@ -83,6 +83,7 @@ import {
 import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
+import { describeGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
 
 const HISTOGRAM_MODE_PARAM = 'histMode';
@@ -1907,6 +1908,7 @@ export function MHistogramPlotRoute() {
   return (
     <main className="prototype-shell histogram-fast-prototype-shell">
       <DemoTopBar
+        gpu={resolvedRenderer === null ? null : plotDiagnostics}
         overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
         renderer={resolvedRenderer}
         title="m-histogram"
@@ -3146,6 +3148,7 @@ function createDiagnostics(input: {
             ? input.plotDiagnostics.renderer
             : `${input.plotDiagnostics.renderer} (fallback: ${input.plotDiagnostics.fallbackReason})`,
       ],
+      ['GPU', describeGpu(input.plotDiagnostics)],
       ['Render ms', input.metrics?.phase === 'render' ? formatOptionalMs(input.metrics.durationMs) : 'n/a'],
       ['Selected', selectedCount.toLocaleString('en-US')],
       ['Hover', input.hover === null ? 'none' : input.hover.bin.bin.subplotId],

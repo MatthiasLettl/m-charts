@@ -20,6 +20,7 @@ export function createHistogramPlot(
   const aggregationProvider = options.aggregationBackend === undefined
     ? undefined
     : new AutoHistogramAggregationProvider(options.aggregationBackend);
+  let renderer: HistogramWebglRenderer | undefined;
   const plot = createHistogramEngine(hostElement, { ...options, ...binding?.initial }, {
     aggregationProvider: aggregationProvider ?? {
       binSizeScope: 'parameter',
@@ -47,7 +48,7 @@ export function createHistogramPlot(
     createRenderer(rendererOptions, currentOptions) {
       const rendererFactory =
         currentOptions.rendererFactory ??
-        ((factoryOptions) => new HistogramWebglRenderer(factoryOptions));
+        ((factoryOptions) => renderer = new HistogramWebglRenderer(factoryOptions));
       return rendererFactory({
         ...rendererOptions,
         preserveDrawingBuffer: currentOptions.preserveDrawingBuffer,
@@ -57,6 +58,9 @@ export function createHistogramPlot(
     setupErrorMessage: 'Unknown histogram WebGL2 renderer setup error.',
   });
   binding?.attach(plot);
-  if (!aggregationProvider) return plot;
-  return Object.assign(plot, { getAggregationDiagnostics: () => aggregationProvider.getDiagnostics() });
+  plot.use(() => () => { renderer = undefined; });
+  return Object.assign(plot, {
+    getGpuInfo: () => renderer?.getGpuInfo() ?? {},
+    ...(aggregationProvider && { getAggregationDiagnostics: () => aggregationProvider.getDiagnostics() }),
+  });
 }

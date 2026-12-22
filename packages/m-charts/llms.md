@@ -58,8 +58,13 @@ from `@matthiaslettl/m-charts` and await creation. The same entry exports
 `createScatterStreamingPlot`, `createHistogramStreamingPlot` and
 `createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
-more batches. Explicit renderer choices are strict. Read `plot.renderer`,
+more batches. It also skips a software WebGPU adapter when WebGL2 runs on a GPU.
+Explicit renderer choices are strict. Read `plot.renderer`,
 `plot.fallbackReason` and `plot.getDiagnostics()` on the returned instance.
+The diagnostics also hold `gpu?: string` (the name the browser reports) and
+`software?: boolean` (`true` when the CPU draws instead of a GPU). Fixed WebGL2
+plots offer the same two fields through `plot.getGpuInfo?.()`, fixed WebGPU
+plots in `plot.getWebgpuDiagnostics()`.
 For histogram bar mode, pass `aggregation: normalizeHistogramBarSeries(series)`.
 The neutral diagnostics report `aggregationBackend: 'external'` for supplied bars.
 
@@ -1073,6 +1078,10 @@ Gesture override modifier matching is exact. Omitted modifier keys are treated
 as `false`, so `{ modifiers: { ctrlKey: true } }` matches Ctrl-only and not
 Ctrl+Shift, Ctrl+Alt, or Meta-modified drags. Add separate override entries for
 every supported modifier combination.
+
+An override wins over the default of the same input: `button: 2` brushes with
+the right button instead of its default action, and with `{ shiftKey: true }`
+instead of measuring.
 
 For scatter and histogram rectangle gestures, `axisMode: 'auto'` or an omitted
 `axisMode` keeps the default direction-inferred rectangle projection. Internally

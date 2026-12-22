@@ -2293,6 +2293,34 @@ xColorBrushHost.dispatchEvent(
 assert.deepEqual(xColorBrushCommits, ['x:x-metric:x-metric:true:true:true:true']);
 xColorBrushPlot.dispose();
 
+// The right button brushes when the app assigned it. Shift with it then no longer measures.
+for (const shiftKey of [false, true]) {
+  const rightHost = new FakeElement(document);
+  rightHost.setRect(420, 280);
+  const rightPlot = createFastScatterPlot(
+    rightHost as unknown as HTMLElement,
+    createOptions((rendererOptions) => new MockRenderer(rendererOptions.onMetrics ?? (() => {}))),
+  );
+  rightPlot.use(createDefaultScatterBindings({
+    rectangleBrushGestures: [{ axisMode: 'xy', button: 2, defaultAction: 'none', modifiers: { shiftKey } }],
+  }));
+  const before = rightPlot.commands.getStateSnapshot().viewport;
+  const commits: string[] = [];
+  let measurements = 0;
+  rightPlot.on('brushcommit', (brush) => { commits.push(`${brush.defaultAction}:${brush.target.axisMode}`); });
+  rightPlot.on('measurementchange', () => { measurements += 1; });
+  for (const [type, offset, button] of [['pointerdown', 0, 2], ['pointermove', 80, -1], ['pointerup', 80, 2]] as const) {
+    rightHost.dispatchEvent(makeEvent(type, {
+      altKey: false, button, buttons: type === 'pointerup' ? 0 : 2, clientX: pointer.x + offset,
+      clientY: pointer.y + offset / 2, ctrlKey: false, metaKey: false, pointerId: 40, pointerType: 'mouse', shiftKey,
+    }));
+  }
+  assert.deepEqual(commits, ['none:xy']);
+  assert.equal(measurements, 0);
+  assert.deepEqual(rightPlot.commands.getStateSnapshot().viewport, before, 'the right button must not pan');
+  rightPlot.dispose();
+}
+
 for (const mode of ['points', 'bubble', 'heatmap'] as const) {
   const modeHost = new FakeElement(document);
   modeHost.setRect(420, 280);

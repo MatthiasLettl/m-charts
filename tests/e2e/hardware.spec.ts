@@ -1,0 +1,69 @@
+import { resolve } from 'node:path';
+import { expect, test } from '@playwright/test';
+
+const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+const images = `/@fs${resolve('tests/browser/scatterInteractionImages.browser.ts')}`;
+const contracts = `/@fs${resolve('tests/browser/rendererContracts.browser.ts')}`;
+const same = { largest: 0, share: 0 };
+
+test.beforeEach(async ({ page }) => {
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+});
+
+for (const [mode, rows] of [['points', 1_200_000], ['density', 5_000_000], ['selection', 1_200_000], ['bubble', 1_200_000], ['heatmap', 1_200_000]] as const) {
+  test(`WebGL2 ${mode} moves finished images during a drag and shows every point at rest`, async ({ page }) => {
+    test.skip(!hardware, 'Millions of points need a GPU.');
+    const result = await page.evaluate(async ({ images, mode, rows }) =>
+      (await import(images)).dragScatter(mode, rows), { images, mode, rows });
+    // At rest, after work outside the canvas and after a commit, no pixel differs.
+    expect(result).toMatchObject({ committed: same, error: 0, idle: same, lastShownMatches: true, settled: same });
+    expect(result.cached).toBeGreaterThan(0);
+    if (mode === 'bubble' || mode === 'heatmap') return;
+    expect(result.cached).toBeGreaterThan(30);
+    expect(result.complete).toEqual([]);
+    // Two plots in two frames, with at most a million rows each.
+    expect(result.mostRowsPerStep).toBeLessThanOrEqual(4_000_000);
+    expect(result.densityFrames > 0).toBe(mode === 'density');
+    // The moved image may lie half a pixel off and shows the counts of its own window.
+    expect(result.moving.share).toBeLessThan(0.05);
+    expect(result.zoomed.share).toBeLessThan(0.05);
+  });
+}
+
+for (const [mode, rows] of [['points', 1_200_000], ['selection', 900_000], ['bubble', 200_000], ['heatmap', 200_000]] as const) {
+  test(`WebGL2 ${mode} keeps up with small steps and jumps after a zoom`, async ({ page }) => {
+    test.skip(!hardware);
+    const { most, shares } = await page.evaluate(async ({ images, mode, rows }) =>
+      (await import(images)).jumpScatter(mode, rows), { images, mode, rows });
+    expect(most).toBeLessThanOrEqual(1_000_000);
+    // Small glyphs change at their edges when an image lies half a pixel off.
+    expect(Math.max(...shares)).toBeLessThan(0.1);
+  });
+}
+
+for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
+  test(`${chart} reports its GPU and prefers WebGL2 on a GPU to WebGPU in software`, async ({ page }) => {
+    test.skip(!hardware);
+    const result = await page.evaluate(async ({ contracts, chart }) => {
+      const { plots } = await import(contracts);
+      const inspect = async (renderer: string) => {
+        const plot = await plots[chart]({ renderer });
+        const { fallbackReason, gpu, renderer: resolved, software } = plot.getDiagnostics();
+        plot.dispose();
+        return { fallbackReason, named: typeof gpu === 'string' && gpu.length > 0, resolved, software };
+      };
+      const [webgpu, webgl2] = [await inspect('webgpu'), await inspect('webgl2')];
+      // Only the information changes, so that the adapter still works.
+      Object.defineProperty(GPUAdapter.prototype, 'info', {
+        value: { architecture: '', description: '', device: '', isFallbackAdapter: true, vendor: '' },
+      });
+      return { auto: await inspect('auto'), forced: await inspect('webgpu'), webgl2, webgpu };
+    }, { chart, contracts });
+    expect(result.webgpu).toEqual({ fallbackReason: undefined, named: true, resolved: 'webgpu', software: false });
+    expect(result.webgl2).toEqual({ fallbackReason: undefined, named: true, resolved: 'webgl2', software: false });
+    expect(result.auto).toEqual({
+      fallbackReason: expect.stringMatching(/software/u), named: true, resolved: 'webgl2', software: false,
+    });
+    expect(result.forced).toMatchObject({ resolved: 'webgpu', software: true });
+  });
+}

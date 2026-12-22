@@ -114,6 +114,7 @@ export function createParallelGl(
   plot.use(() => () => { session = null; indexed = undefined; renderer = null; });
   return Object.assign(plot, {
     getAggregationDiagnostics: () => ({ backend: session ? 'rust-wasm' as const : 'typescript' as const }),
+    getGpuInfo: () => renderer?.getGpuInfo() ?? {},
     getDensityDiagnostics: (): ParallelWebgl2DensityDiagnostics => renderer?.getDensityDiagnostics() ?? {
       // No renderer, for example while the context is lost.
       backend: 'webgl2', binCount: 0, binResolution: 0, densityVisible: false, directRecordCount: 0,

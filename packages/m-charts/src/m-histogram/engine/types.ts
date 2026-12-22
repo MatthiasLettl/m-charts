@@ -1,3 +1,4 @@
+import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import type { HistogramClientViewBinding } from '../core/clientView.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import type { Disposable, Unsubscribe } from '../../plot-engine/core/index.js';
@@ -126,6 +127,8 @@ export type HistogramBinding =
     };
 
 export interface HistogramPlotInstance extends Disposable {
+  /** GPU behind the built-in WebGL2 renderer. */
+  getGpuInfo?(): GpuInfo;
   /** Aggregation counters of the built-in providers. The neutral `createHistogramPlot` sets it on both renderers. */
   getAggregationDiagnostics?(): import('./aggregationProvider.js').HistogramAggregationDiagnostics;
   readonly canvas: HTMLCanvasElement;

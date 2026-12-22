@@ -1,3 +1,4 @@
+import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import type { SharedGpu } from '../../plot-engine-webgpu/core/index.js';
 import type {
   HistogramRendererOptions,
@@ -6,7 +7,7 @@ import type {
 export type HistogramWebgpuAggregationBackend = 'auto' | 'rust-wasm' | 'typescript';
 export type HistogramWebgpuResolvedAggregationBackend = 'rust-wasm' | 'typescript';
 
-export interface HistogramWebgpuDiagnostics {
+export interface HistogramWebgpuDiagnostics extends GpuInfo {
   aggregationBackend: HistogramWebgpuResolvedAggregationBackend;
   aggregationBackendPreference: HistogramWebgpuAggregationBackend;
   aggregationBuildCount: number;
