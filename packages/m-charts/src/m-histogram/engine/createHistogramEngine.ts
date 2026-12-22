@@ -916,7 +916,8 @@ export function createHistogramEngine(
         state = {
           ...state,
           lastSelection: {
-            ...state.lastSelection, selectedSourceCount: sourceIndices.length, sourceIndices,
+            ...state.lastSelection, sampleIds: materializeSampleIds(sourceIndices, state.options.columns),
+            selectedSourceCount: sourceIndices.length, sourceIndices,
             sourceIndicesAvailable: true, sourceIndicesStatus: 'available',
           },
           pendingSelection: undefined,

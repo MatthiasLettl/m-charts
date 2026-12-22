@@ -18,11 +18,24 @@ const MAX_COLOR_COUNT = 64;
 
 type RowBins = Int16Array | Int32Array;
 
+/** What assigns rows to bins, without the rows and counts in them. */
+export interface HistogramBinLayout
+  extends Pick<HistogramSubplotBins, 'continuousBinResolution' | 'parameterKey' | 'subplotId'> {
+  readonly bins: readonly Pick<HistogramBin, 'descriptor'>[];
+}
+
+/** A copy that does not keep the rows of the bins in memory. */
+export function createHistogramBinLayout(
+  { bins, continuousBinResolution, parameterKey, subplotId }: HistogramSubplotBins,
+): HistogramBinLayout {
+  return { bins: bins.map(({ descriptor }) => ({ descriptor })), continuousBinResolution, parameterKey, subplotId };
+}
+
 /** The bin of every row, or -1 for a row outside the visible bins. Row masks do not matter. */
 export function createHistogramRowBins(
   columns: HistogramColumns,
   parameter: HistogramParameterSpec,
-  subplot: HistogramSubplotBins,
+  subplot: HistogramBinLayout,
 ): RowBins {
   const column = columns.valuesByParameter[parameter.key]!;
   const rowCount = columns.ids.length;
@@ -46,12 +59,13 @@ export function createHistogramRowBins(
 }
 
 /** Changes with everything that assigns rows to bins, but not with the counts. */
-export function createHistogramBinsKey(columns: HistogramColumns, subplot: HistogramSubplotBins): string {
+export function createHistogramBinsKey(columns: HistogramColumns, subplot: HistogramBinLayout): string {
   const first = subplot.bins[0]?.descriptor;
-  const visible = subplot.continuousBinResolution?.visibleRange;
   return JSON.stringify([
     subplot.subplotId, subplot.parameterKey, objectKey(columns.valuesByParameter), subplot.bins.length,
-    first?.index, first?.min, subplot.bins.at(-1)?.descriptor.max, visible?.min, visible?.max,
+    // The last bin can be cut off, so only the first one tells the width.
+    first?.index, first?.min, first?.max, subplot.bins.at(-1)?.descriptor.max, subplot.continuousBinResolution,
+    first?.category && subplot.bins.map(({ descriptor }) => descriptor.category),
   ]);
 }
 

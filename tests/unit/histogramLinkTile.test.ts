@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 
 import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
 import { buildHistogramAggregation } from '../../packages/m-charts/src/m-histogram/core/aggregation.js';
-import { createHistogramRowBins, createHistogramTile } from '../../packages/m-charts/src/m-histogram/core/linkTile.js';
+import {
+  createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile,
+} from '../../packages/m-charts/src/m-histogram/core/linkTile.js';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.js';
 import type {
   HistogramAggregationSet, HistogramColumns, HistogramParameterSpec, HistogramViewport,
@@ -90,6 +92,21 @@ for (const colored of [true, false]) {
       always: null, base: null, dimension: { createSteps: () => steps, key: 'steps', stepCount: 32 }, maxCellCount: 100,
     }), null, 'too large');
   }
+}
+
+// Prepared counts belong to one bin width, also when the number of bins and the range stay the same.
+{
+  const build = (binSize: number) => buildHistogramAggregation(columns, {
+    binSizes: [{ binSize, mode: 'continuous' as const, parameterKey: 'value', subplotId: 'value' }], plotSpec,
+  }).subplots[0]!;
+  const [wide, wider] = [build(2), build(2.4)];
+  assert.equal(wide.bins.length, wider.bins.length);
+  assert.notEqual(createHistogramBinsKey(columns, wide), createHistogramBinsKey(columns, wider));
+  assert.equal(createHistogramBinsKey(columns, wide), createHistogramBinsKey(columns, build(2)));
+  // What a plot remembers of its selection has no rows in it, but finds the same ones.
+  const layout = createHistogramBinLayout(wide);
+  assert.ok(!('sourceIndices' in layout) && layout.bins.every((bin) => Object.keys(bin).join() === 'descriptor'));
+  assert.deepEqual(createHistogramRowBins(columns, parameters[0]!, layout), createHistogramRowBins(columns, parameters[0]!, wide));
 }
 
 console.log('histogram link tile tests passed');

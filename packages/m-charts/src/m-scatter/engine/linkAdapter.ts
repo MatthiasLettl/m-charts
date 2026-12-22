@@ -19,6 +19,10 @@ interface Shape {
   readonly yKey: string;
 }
 
+type Grid = Pick<
+  FastScatterHeatmapSubplotAggregation, 'xBinCount' | 'xBinSize' | 'xRange' | 'yBinCount' | 'yBinSize' | 'yRange'
+>;
+
 /** @internal */
 export function registerScatterLink(plot: FastScatterPlotInstance, { getColumns, setHighlight, view }: {
   readonly view: ClientDataView;
@@ -36,7 +40,11 @@ export function registerScatterLink(plot: FastScatterPlotInstance, { getColumns,
     const aggregation = plot.commands.getAggregation();
     if (aggregation?.kind === 'heatmap') {
       const cells = aggregation.subplots.find(({ plotId }) => plotId === shape.plotId);
-      return () => cells === undefined ? createRowMask([], rowCount) : selectCells(cells, shape);
+      if (cells === undefined) return () => createRowMask([], rowCount);
+      // Without the counts of the cells, which would stay in memory.
+      const { xBinCount, xBinSize, xRange, yBinCount, yBinSize, yRange } = cells;
+      const grid = { xBinCount, xBinSize, xRange, yBinCount, yBinSize, yRange };
+      return () => selectCells(grid, shape);
     }
     return () => selectPoints(shape);
   }
@@ -49,7 +57,7 @@ export function registerScatterLink(plot: FastScatterPlotInstance, { getColumns,
   }
 
   /** A heat map selects the whole cells whose center is inside the shape. */
-  function selectCells(cells: FastScatterHeatmapSubplotAggregation, { points, x, y, yKey }: Shape): RowMask {
+  function selectCells(cells: Grid, { points, x, y, yKey }: Shape): RowMask {
     const { xBinCount, xBinSize, xRange, yBinCount, yBinSize, yRange } = cells;
     const selected = Uint8Array.from({ length: xBinCount * yBinCount }, (_, cell) => {
       const center = {

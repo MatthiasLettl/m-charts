@@ -4,10 +4,11 @@ import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
   createLinkHistory, hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind,
 } from '../../client-data-view/core/linkAdapter.js';
-import { createHistogramBinsKey, createHistogramRowBins, createHistogramTile } from '../core/linkTile.js';
+import {
+  createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile, type HistogramBinLayout,
+} from '../core/linkTile.js';
 import type {
   HistogramAggregationSet, HistogramBinDescriptor, HistogramColumns, HistogramParameterSpec, HistogramSelectionEvent,
-  HistogramSubplotBins,
 } from '../core/index.js';
 import type { HistogramBrushEvent } from './histogramEvents.js';
 import type { HistogramPlotInstance } from './types.js';
@@ -58,14 +59,14 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
   const { getParameters } = engine;
   const getAggregation = () => plot.commands.getStateSnapshot().aggregation;
 
-  function getBins(subplot: HistogramSubplotBins) {
+  function getBins(subplot: HistogramBinLayout) {
     const parameter = getParameters().find((candidate) => candidate.key === subplot.parameterKey);
     return parameter === undefined || options.getColumns().valuesByParameter[parameter.key] === undefined
       ? new Int16Array(rowCount).fill(-1)
       : createHistogramRowBins(options.getColumns(), parameter, subplot);
   }
 
-  function getRange(subplot: HistogramSubplotBins): LinkRange {
+  function getRange(subplot: HistogramBinLayout): LinkRange {
     return {
       dimension: {
         createSteps: () => getBins(subplot),
@@ -77,7 +78,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
 
   /** Marks of the selected bins by subplot. */
   function findBins(descriptors: readonly HistogramBinDescriptor[]) {
-    const result: { marks: Uint8Array; subplot: HistogramSubplotBins }[] = [];
+    const result: { marks: Uint8Array; subplot: HistogramBinLayout }[] = [];
     for (const subplot of getAggregation().subplots) {
       const marks = new Uint8Array(subplot.bins.length);
       const start = subplot.bins[0]?.descriptor.index ?? 0;
@@ -87,7 +88,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
         marks[index - start] = 1;
         found = true;
       }
-      if (found) result.push({ marks, subplot });
+      if (found) result.push({ marks, subplot: createHistogramBinLayout(subplot) });
     }
     return result;
   }

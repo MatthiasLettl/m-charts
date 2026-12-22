@@ -214,6 +214,17 @@ export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
     result.commandCleared = link.getSelection('parallel');
     link.clear();
 
+    // The plot only reports the rows that it shows, also after they change.
+    const reported = () => parallel.commands.getStateSnapshot().selectedSourceIndices.join();
+    link.setSelection('table', [0]);
+    link.setSelection('parallel', [0, 1]);
+    const shown = [reported()];
+    link.setSelection('table', [1]);
+    await settle();
+    shown.push(reported(), linked('parallel'));
+    result.parallelShown = shown;
+    link.clear();
+
     // A command counts, also with the rows that a brush or an option marks already.
     parallel.commands.commitBrushIntervals(brush);
     // WebGPU finds the rows in the background.
@@ -244,6 +255,12 @@ export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
     const third = rowsWhere((row) => z[row]! > 0.8 && z[row]! < 0.9).slice(0, 1);
     histogram.commands.selectBins({ kind: 'append', sourceIndices: third });
     result.appendedAfterResize = linked('histogram') === [...inBin, ...other, ...third].sort((a, b) => a - b).join();
+    link.clear();
+
+    // The ids of an event belong to its rows.
+    histogram.commands.selectBins({ sourceIndices: Uint32Array.of(3, 4) });
+    link.setSelection('table', [4]);
+    result.sampleIds = histogram.commands.materializeSelectionSourceIndices()?.sampleIds?.join();
     link.clear();
 
     // Rows of a command take the place of its bins, and marks of the application stay out of the link.
@@ -359,7 +376,14 @@ export async function exerciseConnect(renderer: ResolvedPlotRenderer) {
     scatter.commands.selectRectangle({ bounds: { x: { max: 3, min: 2 }, y: unit, yKey: 'y' }, plotId: 'y' });
     parallel.commands.setSelectedSourceIndices(Uint32Array.of(2));
     reconnect();
-    return { appended, commands, controlled, emptyBrush, hidden: reconnect(), replaced };
+    const hidden = reconnect();
+    // Rows of a command count, not the brush before them, and a preview does not count at all.
+    parallel.commands.commitBrushIntervals({ y: [{ max: 0.5, min: 0 }] });
+    parallel.commands.setSelectedSourceIndices(Uint32Array.of(1, 2));
+    const rowsAfterBrush = reconnect();
+    parallel.commands.previewBrushIntervals({ y: [{ max: 0.5, min: 0 }] });
+    const duringPreview = reconnect();
+    return { appended, commands, controlled, duringPreview, emptyBrush, hidden, replaced, rowsAfterBrush };
   } finally {
     plots.dispose();
   }

@@ -44,7 +44,7 @@ for (const renderer of renderers) {
       commandCleared: null, commandLikeBrush: [0, true], commandLikeOption: '1', commandOverBrush: [0, '4,9'],
       controlled: null, emptyBrush: [1, 0], explicitRows: true, filters: [1, 2], heatmap: true, linkOverBrush: [0, '7'],
       marks: [0, 1, null], selectRectangle: true, selectRectangleAsync: true,
-      pending: null, sameRows: true, searchAfterFilter: true,
+      parallelShown: ['0', '1', '0,1'], pending: null, sameRows: true, sampleIds: '4', searchAfterFilter: true,
     });
   });
 }
@@ -57,7 +57,8 @@ for (const renderer of renderers) {
     );
     expect(result).toEqual({
       appended: true, commands: [2, 3, 3000], controlled: [null, null, null], emptyBrush: [null, 0, null],
-      hidden: [null, null, null], replaced: [null, null, null],
+      duringPreview: [null, null, null], hidden: [null, null, null], replaced: [null, null, null],
+      rowsAfterBrush: [null, 2, null],
     });
   });
 

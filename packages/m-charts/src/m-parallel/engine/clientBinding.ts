@@ -1,5 +1,7 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { evaluateParallelClientView } from '../core/clientView.js';
+import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { registerParallelLink } from './linkAdapter.js';
 import type { ParallelFastPlotInstance, ParallelFastPlotOptions } from './types.js';
 
@@ -11,6 +13,8 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
     clientView, buffers, theme?.lineColor.map((v) => Math.round(v * 255)),
   );
   let evaluation = evaluate();
+  // Set by a plot link.
+  let highlight: RowMask | null = null;
   const fields = buffers.axisOrder.map((key) => clientView.fieldByAxis?.[key] ?? key);
   return {
     initial: evaluation.buffers,
@@ -26,7 +30,8 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         update({
           brushIntervals: snapshot.brush.brushIntervals,
           axisViewports: snapshot.axisViewports,
-          selectedSourceIndices: snapshot.selectedSourceIndices,
+          selectedSourceIndices: highlight === null
+            ? snapshot.selectedSourceIndices : getVisibleLinkedRows(highlight, evaluation.activeMask),
           inspection: null,
           ...mutable, buffers: evaluation.buffers,
         });
@@ -41,7 +46,11 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         } else update(mutable);
       };
       plot.use(() => clientView.view.on('change', () => apply()));
-      registerParallelLink(plot, { getBuffers: () => evaluation.buffers, view: clientView.view });
+      registerParallelLink(plot, {
+        getBuffers: () => evaluation.buffers,
+        setHighlight(rows) { highlight = rows; },
+        view: clientView.view,
+      });
     },
   };
 }

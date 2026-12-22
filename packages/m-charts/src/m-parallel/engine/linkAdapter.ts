@@ -1,7 +1,10 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
-import { equalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange } from '../../client-data-view/core/linkAdapter.js';
+import {
+  createLinkHistory, equalRows, getVisibleLinkedRows, isVisibleLinkedRows, objectKey, registerLinkAdapter,
+  type LinkGesture, type LinkRange,
+} from '../../client-data-view/core/linkAdapter.js';
 import {
   normalizeParallelBrushIntervals, type ParallelActiveBrushInterval, type ParallelBrushIntervals, type ParallelBuffers,
 } from '../core/index.js';
@@ -12,9 +15,10 @@ import type { ParallelFastPlotInstance } from './types.js';
 const AXIS_STEP_COUNT = 1024;
 
 /** @internal */
-export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffers, view }: {
+export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffers, setHighlight, view }: {
   readonly view: ClientDataView;
   getBuffers(): ParallelBuffers;
+  setHighlight(rows: RowMask | null): void;
 }): void {
   const rowCount = getBuffers().recordCount;
 
@@ -89,36 +93,66 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     };
   }
 
-  const getCommitted = () => plot.commands.getStateSnapshot().brush.brushIntervals;
+  const history = createLinkHistory();
+  // The state of the plot has the brushes of a preview as well.
+  let committed = plot.commands.getStateSnapshot().brush.brushIntervals;
+  const hasBrushes = () => normalize(committed).length > 0;
+  /** Rows of the latest command, unless brushes or an option selected others since. */
+  let commandRows: Uint32Array | undefined;
+  let replacing = false;
+  if (hasBrushes()) history.add(createGesture(committed, committed), false);
 
   /** Rows replace the brushes, as a plot has one selection. */
-  function showSelection(rows: Uint32Array): void {
-    if (normalize(getCommitted()).length > 0) plot.commands.clearBrushes();
-    plot.commands.setSelectedSourceIndices(rows);
+  function showRows(rows: Uint32Array): void {
+    replacing = true;
+    try {
+      if (hasBrushes()) plot.commands.clearBrushes();
+      plot.commands.setSelectedSourceIndices(rows);
+    } finally { replacing = false; }
   }
 
-  let commandRows: Uint32Array | undefined;
+  plot.on('brushcommit', (event) => {
+    if (event.defaultAction !== 'select') return;
+    // The plot repeats its brushes after a change of the visible rows.
+    const repeated = event.reason !== 'clear' &&
+      JSON.stringify(normalize(event.brushIntervals)) === JSON.stringify(normalize(committed));
+    committed = event.brushIntervals;
+    if (replacing) return;
+    if (repeated) {
+      history.cancel();
+      return;
+    }
+    commandRows = undefined;
+    history.add(createGesture(committed, committed), false);
+  });
   plot.on('selectionchange', (event) => {
-    if (isExplicitParallelSelection(event)) commandRows = event.sourceIndices;
+    if (replacing) return;
+    const { sourceIndices } = event;
+    if (isExplicitParallelSelection(event)) {
+      commandRows = sourceIndices;
+      history.add({ kind: 'replace', known: true, rows: () => createRowMask(sourceIndices, rowCount) }, false);
+    } else if (commandRows !== undefined && !isVisibleLinkedRows(sourceIndices) && !equalRows(sourceIndices, commandRows)) {
+      commandRows = undefined;
+      history.reset();
+      // The plot selected the rows of its brushes again.
+      if (hasBrushes()) history.add(createGesture(committed, committed), false);
+    }
   });
 
   registerLinkAdapter(plot, {
     clear() {
+      const own = history.get();
       const { brush, selectedSourceIndices } = plot.commands.getStateSnapshot();
-      if (selectedSourceIndices.length > 0 || normalize(brush.brushIntervals).length > 0) plot.commands.clearBrushes();
+      // Also brushes of a preview, and rows that other plots hide.
+      if (selectedSourceIndices.length > 0 || normalize(brush.brushIntervals).length > 0 || own?.keepEmpty ||
+        own?.rows().some((word) => word !== 0)) plot.commands.clearBrushes();
     },
     getRanges: (name) => getBuffers().axisOrder
       .filter((axis) => name === undefined || axis === name)
-      .map((axis) => getRange(axis, normalize(getCommitted()))),
-    getSelection() {
-      const brushes = normalize(getCommitted());
-      if (brushes.length > 0) return { keepEmpty: true, kind: 'replace', rows: () => selectBrushes(brushes) };
-      const rows = plot.commands.getStateSnapshot().selectedSourceIndices;
-      return rows.length === 0 || !equalRows(rows, commandRows) ? null : { kind: 'replace', rows: () => createRowMask(rows, rowCount) };
-    },
+      .map((axis) => getRange(axis, normalize(committed))),
+    getSelection: () => history.get(),
     observe(listener) {
-      let committed = getCommitted();
-      let replacing = false;
+      if (commandRows !== undefined && hasBrushes()) showRows(commandRows);
       const subscriptions = [
         plot.on('brushpreview', (event) => {
           if (event.defaultAction === 'select') listener.preview(createGesture(event.brushIntervals, committed));
@@ -126,33 +160,22 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
         plot.on('brushcancel', (event) => {
           if (event.defaultAction === 'select') listener.cancel();
         }),
-        plot.on('brushcommit', (event) => {
-          if (event.defaultAction !== 'select') return;
-          // The plot repeats its brushes after a change of the visible rows.
-          const repeated = event.reason !== 'clear' &&
-            JSON.stringify(normalize(event.brushIntervals)) === JSON.stringify(normalize(committed));
-          committed = event.brushIntervals;
-          if (replacing) return;
-          if (repeated) listener.cancel();
-          else listener.commit(createGesture(committed, committed));
-        }),
-        plot.on('selectionchange', (event) => {
-          if (replacing || !isExplicitParallelSelection(event)) return;
-          const { sourceIndices } = event;
-          if (event.activeBrushes.length > 0) {
-            replacing = true;
-            try { showSelection(sourceIndices); } finally { replacing = false; }
-          }
-          listener.commit({ kind: 'replace', rows: () => createRowMask(sourceIndices, rowCount) });
-        }),
+        // A command does not remove the brushes of a plot without a link.
+        history.listen({ ...listener, commit(gesture) {
+          if (commandRows !== undefined && hasBrushes()) showRows(commandRows);
+          listener.commit(gesture);
+        } }),
         plot.use(() => toDisposable(() => listener.dispose())),
       ];
       return toDisposable(() => disposeAll(subscriptions));
     },
     rowCount,
-    // The plot selects the visible rows inside its brushes by itself.
-    setHighlight() {},
-    showSelection: (rows) => showSelection(rowMaskToIndices(rows)),
+    setHighlight,
+    showSelection(rows) {
+      showRows(getVisibleLinkedRows(rows, view.evaluate().activeMask));
+      commandRows = undefined;
+      history.reset();
+    },
     view,
   });
 }
