@@ -13,9 +13,8 @@ import { BrandLink, GithubMark, RendererSwitch } from '../DemoRouteChrome.tsx';
 const DOCS_URL = `${REPOSITORY_URL}/tree/main/packages/m-charts#readme`;
 
 /** One slim line: the name, what it is, and where to read more. */
-export function ExplorerHeader({ gpu, homeTo, overviewTo, renderer, showSentence }: {
+export function ExplorerHeader({ gpu, overviewTo, renderer, showSentence }: {
   gpu: DemoGpu | null;
-  homeTo: string;
   overviewTo: string;
   /** What draws the charts, or null while they start. */
   renderer: ResolvedDemoRenderer | null;
@@ -44,7 +43,7 @@ export function ExplorerHeader({ gpu, homeTo, overviewTo, renderer, showSentence
   return (
     <header className="sticky top-0 z-30 border-b border-border bg-card">
       <div className="flex h-12 min-w-0 items-center gap-3 px-3 sm:px-4">
-        <BrandLink to={homeTo} />
+        <BrandLink to={overviewTo} />
         {showSentence ? (
           <p className="m-0 min-w-0 truncate text-[0.8125rem] text-muted-foreground" data-testid="explorer-sentence">
             <span className="min-[1120px]:hidden">Charts for millions of points</span>

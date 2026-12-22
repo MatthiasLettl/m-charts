@@ -25,7 +25,7 @@ assert.ok(!files['404.html']!.includes('rel="canonical"'));
 
 assert.deepEqual(
   [...files['sitemap.xml']!.matchAll(/<loc>(.*?)<\/loc>/gu)].map((match) => match[1]),
-  [`${site}/`, `${site}/linked`, `${site}/m-histogram`, `${site}/m-parallel`, `${site}/overview`, `${site}/m-scatter`],
+  [`${site}/`, `${site}/explorer`, `${site}/m-histogram`, `${site}/m-parallel`, `${site}/m-scatter`],
 );
 
 // Unknown URLs return 404, so every app route needs its own file or a rewrite to one.

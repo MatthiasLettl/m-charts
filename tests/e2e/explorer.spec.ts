@@ -4,7 +4,7 @@ const RENDERERS = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1' ? ['webgl2', 'w
 const PARQUET = new URL('../unit/fixtures/table.parquet', import.meta.url).pathname;
 
 const ready = (page: Page) => expect(page.locator('main[data-charts="ready"]')).toBeVisible({ timeout: 25_000 });
-const open = async (page: Page, path = '/?renderer=webgl2&points=5000') => {
+const open = async (page: Page, path = '/explorer?renderer=webgl2&points=5000') => {
   await page.goto(path);
   await ready(page);
 };
@@ -131,9 +131,9 @@ test('charts survive many changes of the color', async ({ page }) => {
 });
 
 test('another number of rides starts with its own count', async ({ page }) => {
-  await open(page, '/linked?renderer=webgl2&points=5000');
+  await open(page, '/explorer?renderer=webgl2&points=5000');
   await page.evaluate(() => {
-    history.pushState(null, '', '/linked?renderer=webgl2&points=2000');
+    history.pushState(null, '', '/explorer?renderer=webgl2&points=2000');
     dispatchEvent(new PopStateEvent('popstate'));
   });
   await expect(page.getByTestId('linked-count')).toHaveText('2,000 of 2,000 simulated rides');
@@ -146,7 +146,7 @@ for (const renderer of RENDERERS) {
     page.on('pageerror', ({ message }) => errors.push(message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
     await page.setViewportSize({ height: 900, width: 1280 });
-    await open(page, `/?renderer=${renderer}&points=5000`);
+    await open(page, `/explorer?renderer=${renderer}&points=5000`);
     await openFile(page, csvFile());
     await expect(page.getByTestId('explorer-file')).toHaveText(
       'heights.csv (18 KB) stays in this browser. Left out, because the charts need numbers, dates or a few repeated values: note.',
@@ -248,17 +248,17 @@ test.describe('on a phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } });
 
   test('the explorer starts with fewer rides, fits and has its links in the menu', async ({ page }) => {
-    await open(page, '/?renderer=webgl2&theme=dark');
+    await open(page, '/explorer?renderer=webgl2&theme=dark');
     expect(await matches(page)).toBe(200_000);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     await expect(page.getByRole('link', { name: 'Overview' })).toBeHidden();
     await page.getByRole('button', { name: 'Menu' }).tap();
     await expect(page.getByRole('radiogroup', { name: 'Renderer' })).toBeVisible();
     await page.getByRole('link', { name: 'Overview' }).tap();
-    await expect(page).toHaveURL('/overview?theme=dark');
+    await expect(page).toHaveURL('/?theme=dark');
     await expect(page.getByRole('heading', { name: 'What m-charts does' })).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     await page.getByRole('link', { name: 'Open the explorer' }).tap();
-    await expect(page).toHaveURL('/?theme=dark');
+    await expect(page).toHaveURL('/explorer?theme=dark');
   });
 });

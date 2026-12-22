@@ -2593,8 +2593,7 @@ export function MScatterPlotRoute() {
     <main className="prototype-shell scatter-fast-prototype-shell">
       <DemoTopBar
         gpu={gpu}
-        homeTo={createThemeAwareTo('/', searchParams, themeMode)}
-        overviewTo={createThemeAwareTo('/overview', searchParams, themeMode)}
+        overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
         renderer={resolvedRenderer}
         title="m-scatter"
         variant={describeRouteVariant({

@@ -1390,8 +1390,7 @@ export function MParallelPlotRoute() {
     >
       <DemoTopBar
         gpu={gpu}
-        homeTo={createThemeAwareTo('/', location.search, themeMode)}
-        overviewTo={createThemeAwareTo('/overview', location.search, themeMode)}
+        overviewTo={createThemeAwareTo('/', location.search, themeMode)}
         renderer={resolvedRenderer}
         title="m-parallel"
         variant={describeRouteVariant({

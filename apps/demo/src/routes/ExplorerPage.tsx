@@ -122,8 +122,7 @@ export function ExplorerPage() {
     <div className="flex min-h-dvh flex-col bg-background text-foreground lg:h-dvh lg:min-h-[46rem]">
       <ExplorerHeader
         gpu={drawn?.gpu ?? null}
-        homeTo={createThemeAwareTo('/', search, themeMode)}
-        overviewTo={createThemeAwareTo('/overview', search, themeMode)}
+        overviewTo={createThemeAwareTo('/', search, themeMode)}
         renderer={drawn?.renderer ?? null}
         showSentence={opened === null}
       />

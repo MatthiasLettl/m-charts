@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 test('WebGL2 and WebGPU use hardware rendering', async ({ page }) => {
   test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires a hardware GPU.');
-  await page.goto('/overview');
+  await page.goto('/');
   const graphics = await page.evaluate(async () => {
     const gl = document.createElement('canvas').getContext('webgl2');
     if (!gl) throw new Error('WebGL2 context creation failed.');

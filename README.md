@@ -14,9 +14,9 @@ The project is useful when the chart needs to stay fast under dense typed-array
 data, expose semantic commands and typed events, and let the host application own
 the surrounding UI. The selected renderer creates and manages its WebGL2 or
 WebGPU canvas resources; your app owns data loading, layout, side panels, URL
-state, overlays, exports, persistence, and product policy. The live demo opens
-with linked charts of a million rows, or of your own CSV and Parquet files, and
-shows each chart on both renderers with up to 25 million points.
+state, overlays, exports, persistence, and product policy. The live demo shows
+all three charts on both renderers with up to 25 million points, and links them
+in an explorer for a million rows or your own CSV and Parquet files.
 <!-- /shared:intro -->
 
 ## Installation
@@ -339,7 +339,7 @@ link.on('change', () => console.log(link.getCount()));
 The link combines selections and filters the plots. Loading data, tables,
 search fields, export and storage stay in your application. See
 [LINKED_PLOTS.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINKED_PLOTS.md) for previews, background selection and
-shared GPU data, and the [live demo](https://m-charts.matthiaslettl.com/linked).
+shared GPU data, and the [live demo](https://m-charts.matthiaslettl.com/explorer).
 <!-- /shared:linked-plots -->
 
 ## Architecture
@@ -723,20 +723,21 @@ URLs return status 404.
 
 The demo routes are:
 
-- `/` and `/linked`: the explorer, a scatter plot, histograms and parallel
+- `/`: what m-charts does and what it leaves to the application, a way
+  into the explorer, and one card per chart; each card switches between WebGPU
+  and WebGL2 and preselects WebGPU when the browser supports it. Its links to
+  the 1M WebGPU scatter and parallel views add `?generate=auto`, which
+  generates a missing 1M dataset right away (one-shot; removed from the URL
+  once used) instead of showing the Generate step
+- `/explorer`: a scatter plot, histograms and parallel
   coordinates of the same rows, linked with `createPlotLink`. It starts with a
   million made-up taxi rides, or 200,000 on phones and computers with up to four
   cores. `?points=` sets the number of rides, up to 5,000,000. "Open your file"
   or dropping a file reads CSV and Parquet in a worker, without uploading it.
   It shows the first 5 million rows and 50 million values of a file, or 1 and 10
   million on those smaller devices, and leaves out columns that are neither
-  numbers, dates nor a few repeated values. Every chart can show any column
-- `/overview`: what m-charts does and what it leaves to the application, and one
-  card per chart; each card switches between WebGPU
-  and WebGL2 and preselects WebGPU when the browser supports it. Its links to
-  the 1M WebGPU scatter and parallel views add `?generate=auto`, which
-  generates a missing 1M dataset right away (one-shot; removed from the URL
-  once used) instead of showing the Generate step
+  numbers, dates nor a few repeated values. Every chart can show any column.
+  Old `/linked` URLs redirect here
 - `/m-scatter`, `/m-histogram` and `/m-parallel`, one route per chart, plus
   `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
   `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top
@@ -769,7 +770,7 @@ The demo routes are:
 Each single-chart route shows the plot beside an inspector: dataset and viewport
 controls and a short "How to interact" guide come first. The client data
 pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
-bar holds the renderer switch and links back to the explorer, the overview, the
+bar holds the renderer switch and links back to the overview, the
 repository, and the light/dark switch.
 
 Generated demo data lives under `apps/demo/public/data/`, is ignored by git, and

@@ -17,7 +17,6 @@ import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 interface DemoTopBarProps {
   /** GPU of the mounted plot, or null while it starts. */
   gpu: DemoGpu | null;
-  homeTo: string;
   overviewTo: string;
   /** Renderer the mounted plot uses, or null while it starts. */
   renderer: ResolvedDemoRenderer | null;
@@ -39,12 +38,12 @@ interface InteractionCheatSheetProps {
   }[];
 }
 
-export function DemoTopBar({ gpu, homeTo, overviewTo, renderer, title, variant }: DemoTopBarProps) {
+export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTopBarProps) {
   return (
     <header className="app-topbar sticky top-0 z-30 min-w-0 border-b border-border bg-card">
       <div className="flex h-13 min-w-0 items-center justify-between gap-3 px-[clamp(0.6rem,1.2vw,1rem)]">
         <div className="flex min-w-0 items-center gap-2">
-          <BrandLink compact to={homeTo} />
+          <BrandLink compact to={overviewTo} />
           <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[700px]:hidden">
             /
           </span>
@@ -65,7 +64,7 @@ export function DemoTopBar({ gpu, homeTo, overviewTo, renderer, title, variant }
           )}
         </div>
         <nav aria-label="Plot navigation" className="flex shrink-0 items-center gap-1">
-          {/* Below 520 px the brand logo is the only link, freeing room for the chart title. */}
+          {/* Below 520 px the brand logo links to the overview, freeing room for the chart title. */}
           <Button asChild className="max-[520px]:hidden" size="sm" variant="ghost">
             <Link to={overviewTo}>
               <LayoutGrid aria-hidden="true" />

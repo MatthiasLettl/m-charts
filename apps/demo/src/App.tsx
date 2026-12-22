@@ -1,11 +1,11 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
 import { NOT_FOUND_TITLE, PAGES, SITE_URL } from './pageMeta.ts';
-import { ExplorerPage } from './routes/ExplorerPage.tsx';
+import { OverviewPage } from './routes/OverviewPage.tsx';
 
-// The start page draws charts right away, so it does not wait for the code of the other pages.
+// The start page does not wait for the code of the charts.
+const ExplorerPage = lazy(async () => ({ default: (await import('./routes/ExplorerPage.tsx')).ExplorerPage }));
 const NotFoundPage = lazy(async () => ({ default: (await import('./routes/NotFoundPage.tsx')).NotFoundPage }));
-const OverviewPage = lazy(async () => ({ default: (await import('./routes/OverviewPage.tsx')).OverviewPage }));
 const MParallelPlotRoute = lazy(async () => ({ default: (await import('./routes/MParallelPlotRoute.tsx')).MParallelPlotRoute }));
 const MParallelPackageFixture = lazy(async () => ({ default: (await import('./routes/MParallelPackageFixture.tsx')).MParallelPackageFixture }));
 const MScatterPackageFixture = lazy(async () => ({ default: (await import('./routes/MScatterPackageFixture.tsx')).MScatterPackageFixture }));
@@ -64,6 +64,11 @@ function LegacyRendererRedirect({
   return <Navigate replace to={{ hash, pathname: to, search: `?${next.toString()}` }} />;
 }
 
+function LinkedRedirect() {
+  const { hash, search } = useLocation();
+  return <Navigate replace to={{ hash, pathname: '/explorer', search }} />;
+}
+
 export default function App() {
   return (
     <>
@@ -71,16 +76,16 @@ export default function App() {
       <DocumentMeta />
       <Suspense>
         <Routes>
-          <Route path="/" element={<ExplorerPage />} />
-          <Route path="/linked" element={<ExplorerPage />} />
-          <Route path="/overview" element={<OverviewPage />} />
+          <Route path="/" element={<OverviewPage />} />
+          <Route path="/explorer" element={<ExplorerPage />} />
           <Route path="/m-scatter" element={<MScatterPlotRoute />} />
           <Route path="/m-scatter-fixture" element={<MScatterPackageFixture />} />
           <Route path="/m-parallel" element={<MParallelPlotRoute />} />
           <Route path="/m-parallel-fixture" element={<MParallelPackageFixture />} />
           <Route path="/m-histogram" element={<MHistogramPlotRoute />} />
           <Route path="/m-histogram-fixture" element={<MHistogramPackageFixture />} />
-          {/* Earlier releases had one route per renderer. Old links keep working. */}
+          {/* Old links keep working. Earlier releases had a page for linked charts and one route per renderer. */}
+          <Route path="/linked" element={<LinkedRedirect />} />
           <Route
             path="/m-scatter-webgpu"
             element={<LegacyRendererRedirect pagedDefault to="/m-scatter" />}

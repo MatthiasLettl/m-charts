@@ -21,7 +21,7 @@ declare global {
 const moduleUrl = `/@fs${resolve('packages/m-charts/src/m-scatter-webgpu/index.ts')}`;
 const engineUrl = `/@fs${resolve('packages/m-charts/src/m-scatter/engine/createScatterEngine.ts')}`;
 test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
-test.beforeEach(async ({ page }) => { await page.goto('/overview'); });
+test.beforeEach(async ({ page }) => { await page.goto('/'); });
 
 async function mount(page: Page, options: {
   x?: number[];

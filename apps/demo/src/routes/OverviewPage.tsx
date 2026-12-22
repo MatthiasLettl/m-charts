@@ -1,7 +1,12 @@
-import { ArrowRight, ChartColumnStacked, ChartScatter, ChartSpline, Sparkles, Table2 } from 'lucide-react';
+import { ArrowRight, ChartColumnStacked, ChartScatter, ChartSpline, Sparkles } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
+// Screenshots of /explorer with 1M rides. Phones get the scatter plot only.
+import explorerDark from '../assets/explorer-dark.webp';
+import explorerLight from '../assets/explorer-light.webp';
+import explorerPhoneDark from '../assets/explorer-phone-dark.webp';
+import explorerPhoneLight from '../assets/explorer-phone-light.webp';
 import { Button } from '../components/ui/button.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
 import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
@@ -80,7 +85,8 @@ export function OverviewPage() {
     themeMode,
     { preserveKeys: ['renderer', ...Object.keys(values)] },
   );
-  const explorerTo = createThemeAwareTo('/', location.search, themeMode);
+  const dark = themeMode === 'dark';
+  const explorerTo = createThemeAwareTo('/explorer', location.search, themeMode);
   const largeSample = { points: '1000000', ...AUTO_GENERATE };
   const streamVariants = (path: string, renderer: Renderer): ChartLink[] => [
     {
@@ -180,7 +186,7 @@ export function OverviewPage() {
     <div className="overview-shell flex min-h-screen flex-col bg-background text-foreground">
       <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <BrandLink to={explorerTo} />
+          <BrandLink to={createThemeAwareTo('/', location.search, themeMode)} />
           <nav aria-label="Site" className="flex items-center gap-1">
             <Button asChild size="sm" variant="ghost"><Link to={explorerTo}>Explorer</Link></Button>
             <Button asChild size="sm" variant="ghost">
@@ -209,11 +215,11 @@ export function OverviewPage() {
               className="m-0 text-3xl leading-[1.08] font-bold tracking-tight text-balance sm:text-4xl lg:text-[2.5rem]"
               id="overview-title"
             >
-              WebGL2 and WebGPU charts for fast, interactive exploration of large datasets.
+              Charts for millions of rows, in any framework
             </h1>
             <p className="m-0 max-w-[46rem] text-base leading-relaxed text-pretty text-muted-foreground">
-              Scatter plots, histograms, and parallel coordinates for up to 25 million records, explored
-              right in the browser. Open source under the MIT license:{' '}
+              m-charts draws and selects, your app decides the rest. Scatter plots, histograms, and parallel
+              coordinates, open source under the MIT license:{' '}
               <a
                 className={cn('font-medium text-foreground underline underline-offset-4', FOCUS_OUTLINE)}
                 href={REPOSITORY_URL}
@@ -226,16 +232,8 @@ export function OverviewPage() {
             </p>
             <div className="mt-1 grid w-full max-w-80 gap-2.5 sm:flex sm:w-auto sm:max-w-none">
               <Button asChild size="lg">
-                <Link
-                  to={
-                    // Follows the scatter card: WebGPU when available (its 1M
-                    // dataset is prepared automatically), otherwise WebGL2.
-                    webgpuSupport === 'available' && choices.scatter !== 'webgl2'
-                      ? target('/m-scatter', 'webgpu', largeSample)
-                      : target('/m-scatter', 'webgl2')
-                  }
-                >
-                  Explore a million points
+                <Link to={explorerTo}>
+                  Open the explorer
                   <ArrowRight aria-hidden="true" />
                 </Link>
               </Button>
@@ -244,6 +242,26 @@ export function OverviewPage() {
               </Button>
             </div>
           </div>
+          <figure className="m-0 mx-auto max-w-6xl px-4 pb-12 sm:px-6">
+            <Link
+              className={cn('block overflow-hidden rounded-xl border border-border bg-background shadow-lg transition-shadow hover:shadow-xl', FOCUS_OUTLINE)}
+              to={explorerTo}
+            >
+              <picture>
+                <source height={1070} media="(max-width: 639px)" srcSet={dark ? explorerPhoneDark : explorerPhoneLight} width={902} />
+                <img
+                  alt="The explorer: linked charts of a million rides"
+                  className="block h-auto w-full"
+                  height={1210}
+                  src={dark ? explorerDark : explorerLight}
+                  width={2208}
+                />
+              </picture>
+            </Link>
+            <figcaption className="mt-3 text-center text-sm text-muted-foreground">
+              The explorer: select in one chart and the others follow. It also opens your own CSV and Parquet files.
+            </figcaption>
+          </figure>
         </section>
 
         <section aria-labelledby="role-title" className="mx-auto max-w-6xl px-4 pb-10 sm:px-6">
@@ -301,31 +319,6 @@ export function OverviewPage() {
               />
             ))}
           </div>
-          <article
-            aria-labelledby="linked-title"
-            className="mt-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border border-border bg-card p-4 shadow-xs"
-          >
-            <div className="flex min-w-0 flex-[1_1_16rem] items-start gap-3">
-              <span
-                aria-hidden="true"
-                className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted text-muted-foreground"
-              >
-                <Table2 className="size-4" />
-              </span>
-              <div className="min-w-0">
-                <h3 className="m-0 text-base font-semibold" id="linked-title">Explorer</h3>
-                <p className="m-0 mt-0.5 text-sm leading-snug text-muted-foreground">
-                  All charts linked over up to 5M rows: select in one and the others follow. Opens your own CSV or Parquet files.
-                </p>
-              </div>
-            </div>
-            <Button asChild className="max-sm:w-full" size="sm" variant="outline">
-              <Link to={explorerTo}>
-                Open the explorer
-                <ArrowRight aria-hidden="true" />
-              </Link>
-            </Button>
-          </article>
         </section>
       </main>
 
