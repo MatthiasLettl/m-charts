@@ -120,8 +120,9 @@ export function createGestureResolver(
     (gesture: string, modifiers: InputModifiers) => find(gesture, modifiers)?.action ?? null,
     {
       key(event: NormalizedKeyEvent, strict = false) {
-        const pressed = event.key === ' ' || event.key === 'Spacebar' ? 'space' : event.key.toLowerCase();
-        for (const key of [pressed, KEY_CODES[event.code]]) {
+        // Browsers send key events without a key, for example when they fill in a form.
+        const label = (event.key as string | undefined)?.toLowerCase();
+        for (const key of [label === ' ' || label === 'spacebar' ? 'space' : label, KEY_CODES[event.code]]) {
           const entry = key === undefined ? undefined : find(`key:${key}`, event.modifiers, strict);
           if (entry !== undefined) return entry.action && { action: entry.action, gesture: `key:${key}` };
         }

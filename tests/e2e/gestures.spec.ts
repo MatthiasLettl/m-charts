@@ -66,7 +66,7 @@ for (const kind of kinds) {
     await page.waitForTimeout(350);
     await swipe([kind === 'parallel' ? 600 : 300, 100], [kind === 'parallel' ? 640 : 500, 260]);
     let result = await read(page);
-    expect(result.events).toContain('view commit');
+    expect(result.events).toEqual(expect.arrayContaining(['hide', 'view commit']));
     const zoomed = result.view[axis];
     expect(span(zoomed)).toBeLessThan(span(start[axis]) * 0.7);
 
@@ -126,7 +126,7 @@ for (const kind of kinds) {
     await page.waitForTimeout(350);
     await tap([300, 200]);
     await tap([300, 200]);
-    expect((await read(page)).events).toEqual([`touch-tap commit ${id}`]);
+    expect((await read(page)).events).toEqual([`touch-tap commit ${id}`, `touch-tap commit ${id}`]);
     // Without an action for the hold, a slow start still drags.
     for (const hold of [0, HOLD]) {
       await swipe([300, 200], [340, 260], hold);
@@ -189,6 +189,115 @@ test('text cannot be selected while a finger is on a plot', async ({ page }) => 
   await touch('touchEnd');
   expect(await selectable()).toBe('auto');
 });
+
+test('a tap beside a reference line shows it, and only a drag moves it', async ({ page }) => {
+  await open(page, 'scatter', { referenceLine: 0.52 });
+  const x = 104 + 0.52 * 684;
+  await tap([x + 14, 200]);
+  expect((await read(page)).events).toEqual(['line details']);
+  await swipe([x + 14, 200], [x + 14 + 68.4, 200]);
+  const { events } = await read(page);
+  expect(events[0]).toBe('line start 0.52');
+  // The line keeps its distance to the finger.
+  expect(events.at(-1)).toBe('line commit 0.62');
+});
+
+test('the navigator comes before a measurement on the left button', async ({ page }) => {
+  await open(page, 'scatter', { gestures: { drag: 'measure' } });
+  await page.mouse.move(400, 370);
+  await page.mouse.down();
+  await page.mouse.move(460, 370, { steps: 3 });
+  await page.mouse.up();
+  expect((await read(page)).events).toContain('view commit');
+});
+
+for (const kind of kinds) {
+  test(`${kind} keeps the finger that stays after a pinch, and ignores fingers that rest`, async ({ page }) => {
+    await page.evaluate(() => { document.body.style.height = '2000px'; });
+    await open(page, kind);
+    const { view } = await read(page);
+    const fingers: Point[] = [[300, 150], [300, 250]];
+    await touch('touchStart', fingers[0]!);
+    await touch('touchStart', ...fingers);
+    await touch('touchEnd');
+    expect(await read(page)).toEqual({ events: [], view });
+
+    await touch('touchStart', fingers[0]!);
+    await touch('touchStart', ...fingers);
+    await slide(fingers, [[300, 120], [300, 300]]);
+    await touch('touchEnd', [300, 120]);
+    await slide([[300, 120]], [[300, 20]]);
+    await touch('touchEnd');
+    expect((await read(page)).events.at(-1)).toBe('view commit');
+    expect(await page.evaluate(() => scrollY)).toBe(0);
+  });
+
+  test(`${kind} leaves what it shows alone while it only reports`, async ({ page }) => {
+    await open(page, kind, {
+      gestures: { 'middle-drag': 'pan', move: 'event', 'right-click': 'event', 'right-drag': 'event', 'touch-drag': 'event', 'touch-pinch': 'event' },
+    });
+    const target: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'scatter' ? 200 : 340];
+    await tap(target);
+    await expect.poll(async () => (await read(page)).events).toEqual(['show']);
+    await swipe([300, 200], [340, 260]);
+    await touch('touchStart', [300, 200]);
+    await touch('touchStart', [300, 200], [300, 260]);
+    await slide([[300, 200], [300, 260]], [[300, 180], [300, 300]]);
+    await touch('touchEnd');
+    expect((await read(page)).events).not.toContain('hide');
+    // A drag that comes back is no click.
+    await page.mouse.move(300, 200);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(360, 200, { steps: 3 });
+    await page.mouse.move(300, 200, { steps: 3 });
+    await page.mouse.up({ button: 'right' });
+    expect((await read(page)).events.filter((entry) => entry.startsWith('right-'))).toEqual([
+      expect.stringContaining('start'), expect.stringContaining('preview'), expect.stringContaining('commit'),
+    ]);
+  });
+
+  test(`${kind} reports each move once`, async ({ page }) => {
+    await open(page, kind, { gestures: { 'shift+move': 'event' } });
+    await page.mouse.move(300, 200);
+    await page.keyboard.down('Shift');
+    expect((await read(page)).events).toEqual([]);
+    await page.mouse.move(310, 200);
+    await page.mouse.move(310, 590);
+    await page.keyboard.up('Shift');
+    expect((await read(page)).events.filter((entry) => entry.startsWith('move'))).toHaveLength(1);
+  });
+
+  test(`${kind} ignores key events without a key`, async ({ page }) => {
+    await open(page, kind);
+    await page.evaluate(() => {
+      for (const type of ['keydown', 'keyup']) dispatchEvent(new Event(type));
+    });
+  });
+}
+
+for (const kind of ['scatter', 'histogram'] as const) {
+  test(`${kind} ends a finger pan where it is, and the lasso with its key`, async ({ page }) => {
+    await open(page, kind, { gestures: { 'shift+key:l': 'lasso', 'touch-drag': 'pan' } });
+    const { view } = await read(page);
+    await touch('touchStart', [300, 200]);
+    await slide([[300, 200]], [[360, 200]]);
+    await touch('touchStart', [360, 200], [460, 200]);
+    await touch('touchEnd');
+    const panned = await read(page);
+    expect(panned.events).toEqual(['view preview', 'view commit']);
+    expect(panned.view.x.min).toBeLessThan(view.x.min);
+
+    await page.keyboard.down('Shift');
+    await page.keyboard.down('L');
+    await page.keyboard.up('Shift');
+    await page.keyboard.up('L');
+    await page.mouse.move(300, 100);
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(400, 160, { steps: 3 });
+    await page.mouse.up({ button: 'right' });
+    expect((await read(page)).events).toContain('rectangle');
+  });
+}
 
 test('a finger moves a brush and its ends, and a double tap removes it', async ({ page }) => {
   await open(page, 'parallel');

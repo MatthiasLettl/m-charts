@@ -17,14 +17,16 @@ const MIN_FINGER_DISTANCE_CSS_PX = 24;
 
 export interface TouchPinch {
   readonly center: Point;
+  /** False until a finger moved. */
+  readonly moved: boolean;
   readonly scale: number;
   readonly startCenter: Point;
 }
 
 export interface TouchGestureHandlers {
   /**
-   * Called for the first finger. `object` drags something under it at once, like a
-   * handle. `plot` waits for the gesture. Null leaves the touch to the page.
+   * Called for the first finger. `object` is something under it that every drag
+   * moves, like a handle. Null leaves the touch to the page.
    */
   begin(event: NormalizedPointerEvent): 'object' | 'plot' | null;
   /** Moves, ends or cancels the drag that `dragStart` began. */
@@ -56,12 +58,15 @@ export function createTouchGestures(
     .find((candidate) => typeof candidate?.addEventListener === 'function') ?? target) as Window;
   const fingers = new Map<number, NormalizedPointerEvent>();
   // `idle` also covers fingers that belong to the page or to a gesture that ended.
-  let mode: 'drag' | 'held' | 'idle' | 'object' | 'pending' | 'pinch' = 'idle';
+  let mode: 'drag' | 'held' | 'idle' | 'pending' | 'pinch' = 'idle';
   let start: NormalizedPointerEvent | null = null;
+  let onObject = false;
   let pinchStart: { center: Point; distance: number } | null = null;
+  let pinched = false;
   let holdTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let lastTap: NormalizedPointerEvent | null = null;
-  let ownsTouchEnd = false;
+  // Keeps the rest of a touch from the page, also the finger that stays down after a pinch.
+  let ownsTouch = false;
   let allowSelection: (() => void) | null = null;
 
   const { style } = target;
@@ -85,7 +90,7 @@ export function createTouchGestures(
   const readPinch = (): TouchPinch => {
     const current = measure();
     return {
-      center: current.center, scale: current.distance / pinchStart!.distance, startCenter: pinchStart!.center,
+      center: current.center, moved: pinched, scale: current.distance / pinchStart!.distance, startCenter: pinchStart!.center,
     };
   };
   const pinchPreview = createLatestRafScheduler<NormalizedPointerEvent>((event) => {
@@ -97,7 +102,7 @@ export function createTouchGestures(
     mode = 'idle';
   };
   const cancelDrag = (event: NormalizedPointerEvent) => {
-    const dragging = mode === 'drag' || mode === 'held' || mode === 'object';
+    const dragging = mode === 'drag' || mode === 'held';
     stop();
     if (dragging) handlers.drag({ ...event, pointerId: start!.pointerId, type: 'pointercancel' });
   };
@@ -113,19 +118,15 @@ export function createTouchGestures(
       fingers.clear();
     }
     if (fingers.size === 0) {
-      ownsTouchEnd = false;
+      ownsTouch = false;
       fingers.set(event.pointerId, event);
       const kind = handlers.begin(event);
       if (kind === null) return;
       if (allowSelection === null) preventSelection();
       start = event;
-      if (kind === 'object') {
-        mode = 'object';
-        handlers.dragStart('object', event);
-        return;
-      }
+      onObject = kind === 'object';
       mode = 'pending';
-      if (isOn('touch-hold-drag')) {
+      if (!onObject && isOn('touch-hold-drag')) {
         holdTimer = globalThis.setTimeout(() => {
           mode = 'held';
           handlers.dragStart('touch-hold-drag', start!);
@@ -139,25 +140,27 @@ export function createTouchGestures(
     cancelDrag(event);
     if (!isOn('touch-pinch')) return;
     mode = 'pinch';
+    pinched = false;
     pinchStart = measure();
     handlers.pinch('start', readPinch(), event);
   };
 
   const move = (event: NormalizedPointerEvent) => {
     if (mode === 'pinch') {
+      pinched = true;
       pinchPreview.schedule(event);
     } else if (mode === 'pending' && moved(event)) {
       globalThis.clearTimeout(holdTimer);
       const { x, y } = event.client;
       const scrolls = pageScroll && Math.abs(y - start!.client.y) > Math.abs(x - start!.client.x);
-      if (scrolls || !isOn('touch-drag')) {
+      if (!onObject && (scrolls || !isOn('touch-drag'))) {
         mode = 'idle';
         return;
       }
       mode = 'drag';
-      handlers.dragStart('touch-drag', start!);
+      handlers.dragStart(onObject ? 'object' : 'touch-drag', start!);
       handlers.drag(event);
-    } else if (mode === 'drag' || mode === 'object' || (mode === 'held' && moved(event))) {
+    } else if (mode === 'drag' || (mode === 'held' && moved(event))) {
       if (mode === 'held') mode = 'drag';
       handlers.drag(event);
     }
@@ -169,7 +172,7 @@ export function createTouchGestures(
       // The view stays where the fingers left it, also when the browser takes over.
       const pinch = readPinch();
       stop();
-      ownsTouchEnd = true;
+      ownsTouch = true;
       handlers.pinch('commit', pinch, event);
       return;
     }
@@ -179,13 +182,13 @@ export function createTouchGestures(
     }
     if (ended === 'held') {
       // Nothing was dragged. The held finger must not count as a tap either.
-      ownsTouchEnd = true;
+      ownsTouch = true;
       cancelDrag(event);
       return;
     }
     stop();
-    if (ended === 'drag' || ended === 'object') {
-      ownsTouchEnd = true;
+    if (ended === 'drag') {
+      ownsTouch = true;
       handlers.drag(event);
     } else if (ended === 'pending') {
       const isDouble = lastTap !== null && isOn('touch-double-tap') &&
@@ -193,7 +196,7 @@ export function createTouchGestures(
         distance(event.client, lastTap.client) <= DOUBLE_TAP_MAX_CSS_PX;
       lastTap = isDouble ? null : event;
       // Otherwise the browser zooms the page and adds a double click.
-      ownsTouchEnd = isDouble;
+      ownsTouch = isDouble;
       handlers.tap(isDouble ? 'touch-double-tap' : 'touch-tap', event);
     }
   };
@@ -232,10 +235,10 @@ export function createTouchGestures(
     if (event.cancelable) event.preventDefault();
   };
   disposables.add(addEventListenerDisposable(target, 'touchmove', (event) => {
-    if (mode === 'pending' ? !pageScroll && isOn('touch-drag') : mode !== 'idle') keep(event);
+    if (mode === 'pending' ? onObject || (!pageScroll && isOn('touch-drag')) : mode !== 'idle' || ownsTouch) keep(event);
   }, { passive: false }));
   disposables.add(addEventListenerDisposable(target, 'touchend', (event) => {
-    if (ownsTouchEnd) keep(event);
+    if (ownsTouch) keep(event);
   }, { passive: false }));
   // A long press would select text or open a menu.
   for (const type of ['contextmenu', 'selectstart'] as const) {

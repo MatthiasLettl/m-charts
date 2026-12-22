@@ -255,16 +255,18 @@ export function createDefaultHistogramBindings(
           if (pointerDrag !== null) dispatchPointer(event);
         },
         dragStart(gesture, event) {
-          clearHover(plot, hoverScheduler);
           // A brush on the plain left button also belongs to one finger.
           const brush = gesture === 'touch-drag' && options.gestures?.[gesture] === undefined
             ? resolveBrushAction(event, options.rectangleBrushGestures)
             : null;
-          pointerDrag = startDrag(plot, event, gesture, brush ?? gestures(gesture, event.modifiers), lassoHeld);
+          const action = brush ?? gestures(gesture, event.modifiers);
+          if (action?.action !== 'event') clearHover(plot, hoverScheduler);
+          pointerDrag = startDrag(plot, event, gesture, action, lassoHeld);
         },
         pinch(phase, pinch, event) {
-          if (phase === 'start') clearHover(plot, hoverScheduler);
-          zoomPinch(phase, pinch, event, gestures('touch-pinch', event.modifiers));
+          const action = gestures('touch-pinch', event.modifiers);
+          if (phase === 'start' && action?.action !== 'event') clearHover(plot, hoverScheduler);
+          zoomPinch(phase, pinch, event, action);
         },
         tap(gesture, event) {
           runPressAction(plot, gesture, gestures(gesture, event.modifiers), event);
@@ -274,13 +276,24 @@ export function createDefaultHistogramBindings(
         isOn: (gesture) => gestures(gesture, NO_MODIFIERS) !== null,
         pageScroll: options.pageScroll === true,
       }));
-      const isLassoKey = (event: NormalizedKeyEvent) => gestures.key(event)?.action.action === 'lasso';
+      let lassoKeyCode: string | null = null;
+      // The key ends the lasso, also when its modifiers were released before.
+      const isLassoKey = (event: NormalizedKeyEvent) => {
+        if (event.type === 'keyup') return event.code === lassoKeyCode;
+        if (gestures.key(event)?.action.action !== 'lasso') return false;
+        lassoKeyCode = event.code;
+        return true;
+      };
       input.on('pointer', (event) => {
         if (event.type === 'pointerdown') pressedByTouch = event.pointerType === 'touch';
         if (event.pointerType === 'touch') return;
         const normalizedEvent = withHeldShiftModifier(event, shiftHeld);
         if (normalizedEvent.type === 'pointermove') {
           lastPointerEvent = normalizedEvent;
+          if (pointerDrag === null && gestures('move', normalizedEvent.modifiers)?.action === 'event') {
+            const plotId = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y)?.id ?? null;
+            plot.commands.emitGesture(createGestureEvent('move', 'commit', plotId, normalizedEvent));
+          }
         }
         dispatchPointer(normalizedEvent);
       });
@@ -506,9 +519,6 @@ function handlePointer(
     plot.commands.clearHover('pointer');
   }
   const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-  if (moveAction?.action === 'event') {
-    plot.commands.emitGesture(createGestureEvent('move', 'commit', plotRect?.id ?? null, event));
-  }
   if (plotRect === null) {
     plot.commands.setCursorState('default', 'pointer');
     return pointerDrag;
@@ -546,7 +556,7 @@ function startDrag(
   }
   consumeNativeInteraction(event.originalEvent);
   capturePointer(event.originalEvent, pointerId);
-  plot.commands.setActivePlot(plotRect.id, 'pointer');
+  if (action.action !== 'event') plot.commands.setActivePlot(plotRect.id, 'pointer');
 
   if (action.action === 'zoom' || action.action === 'brush') {
     const axisMode = action.axisMode as HistogramAxisMode | 'auto' | undefined;
@@ -610,14 +620,14 @@ function createPinch(plot: HistogramPlotInstance) {
   let origin: { plotRect: HistogramPlotRect; viewport: HistogramViewport } | null = null;
   return (
     phase: 'start' | 'preview' | 'commit',
-    { center, scale, startCenter }: TouchPinch,
+    { center, moved, scale, startCenter }: TouchPinch,
     event: NormalizedPointerEvent,
     action: ResolvedGestureAction | null,
   ): void => {
     if (phase === 'start') {
       const plotRect = plot.commands.getPlotRectAtPoint(startCenter.x, startCenter.y);
       origin = plotRect && { plotRect, viewport: plot.commands.getStateSnapshot().viewport };
-      if (plotRect !== null) plot.commands.setActivePlot(plotRect.id, 'pointer');
+      if (plotRect !== null && action?.action !== 'event') plot.commands.setActivePlot(plotRect.id, 'pointer');
     }
     if (origin === null || action === null) return;
     const { plotRect, viewport } = origin;
@@ -628,7 +638,7 @@ function createPinch(plot: HistogramPlotInstance) {
       return;
     }
     const range = viewport.subplotById[plotRect.id];
-    if (phase === 'start' || range === undefined) return;
+    if (phase === 'start' || !moved || range === undefined) return;
     const zoom = action.action === 'zoom' ? scale : 1;
     const axisMode = action.axisMode ?? 'xy';
     plot.commands.setViewport({
@@ -865,7 +875,8 @@ function updatePointerDrag(
     }
     return drag;
   }
-  if (event.type === 'pointerup') {
+  // A second finger or the browser ends a pan where it is, like a pinch.
+  if (event.type === 'pointerup' || event.pointerType === 'touch') {
     consumeNativeInteraction(event.originalEvent);
     if (drag.updateCount > 0) {
       plot.commands.setViewport(plot.commands.getStateSnapshot().viewport, 'drag', 'commit');

@@ -292,6 +292,10 @@ export function createDefaultScatterBindings(
         const normalizedEvent = withHeldShiftModifier(event, shiftHeld);
         if (normalizedEvent.type === 'pointermove') {
           lastPointerEvent = normalizedEvent;
+          if (pointerDrag === null && gestures('move', normalizedEvent.modifiers)?.action === 'event') {
+            const plotId = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y)?.id ?? null;
+            plot.commands.emitGesture(createGestureEvent('move', 'commit', plotId, normalizedEvent));
+          }
         }
         dispatchPointer(normalizedEvent);
       });
@@ -312,30 +316,39 @@ export function createDefaultScatterBindings(
           if (pointerDrag !== null) dispatchPointer(event);
         },
         dragStart(gesture, event) {
-          clearHover(plot, hoverScheduler);
-          if (gesture === 'object') dispatchPointer(event);
-          else {
-            // A brush on the plain left button also belongs to one finger.
-            const brush = gesture === 'touch-drag' && options.gestures?.[gesture] === undefined
-              ? resolveBrushAction(event, options.rectangleBrushGestures)
-              : null;
-            pointerDrag = startDrag(plot, event, gesture, brush ?? gestures(gesture, event.modifiers), lassoHeld);
+          if (gesture === 'object') {
+            dispatchPointer(event);
+            return;
           }
+          // A brush on the plain left button also belongs to one finger.
+          const brush = gesture === 'touch-drag' && options.gestures?.[gesture] === undefined
+            ? resolveBrushAction(event, options.rectangleBrushGestures)
+            : null;
+          const action = brush ?? gestures(gesture, event.modifiers);
+          if (action?.action !== 'event') clearHover(plot, hoverScheduler);
+          pointerDrag = startDrag(plot, event, gesture, action, lassoHeld);
         },
         pinch(phase, pinch, event) {
-          if (phase === 'start') clearHover(plot, hoverScheduler);
-          zoomPinch(phase, pinch, event, gestures('touch-pinch', event.modifiers));
+          const action = gestures('touch-pinch', event.modifiers);
+          if (phase === 'start' && action?.action !== 'event') clearHover(plot, hoverScheduler);
+          zoomPinch(phase, pinch, event, action);
         },
         tap(gesture, event) {
           if (gesture === 'touch-double-tap' && requestReferenceLine(plot, event, options)) return;
-          const action = gestures(gesture, event.modifiers);
+          // Creating lines may be the only use of the double tap.
+          const name = gestures(gesture, event.modifiers) === null ? 'touch-tap' : gesture;
+          const action = gestures(name, event.modifiers);
+          if (action?.action === 'event') {
+            runPressAction(plot, name, action, event);
+            return;
+          }
           const line = action?.action === 'inspect'
             ? getReferenceLineHoverHit(plot, event, options.referenceLineGestures, TOUCH_HIT_TOLERANCE_CSS_PX)
             : null;
           plot.commands.setReferenceLineHover(line === null ? null : {
             detailsVisible: true, hit: line.hit, pointerCssX: event.host.x, pointerCssY: event.host.y,
           });
-          if (line === null) runPressAction(plot, gesture, action, event);
+          if (line === null) runPressAction(plot, name, action, event);
           else clearHover(plot, hoverScheduler);
         },
       }, {
@@ -412,7 +425,14 @@ export function createDefaultScatterBindings(
           }),
         );
       }
-      const isLassoKey = (event: NormalizedKeyEvent) => gestures.key(event)?.action.action === 'lasso';
+      let lassoKeyCode: string | null = null;
+      // The key ends the lasso, also when its modifiers were released before.
+      const isLassoKey = (event: NormalizedKeyEvent) => {
+        if (event.type === 'keyup') return event.code === lassoKeyCode;
+        if (gestures.key(event)?.action.action !== 'lasso') return false;
+        lassoKeyCode = event.code;
+        return true;
+      };
       input.on('key', (event) => {
         if (isLassoKey(event)) {
           lassoHeld =
@@ -509,6 +529,8 @@ type ScatterPointerDrag =
 
 interface ReferenceLineDrag {
   currentValue: number;
+  /** Distance of a finger from the line, so that the line does not jump to it. */
+  grabOffsetCssPx: number;
   id: string;
   kind: 'reference-line';
   plotRect: FastScatterPlotRect;
@@ -689,7 +711,7 @@ function handlePointer(
     ? null
     : resolveBrushAction(event, options.rectangleBrushGestures) ??
       options.gestureOf(dragGesture, event.modifiers);
-  if (event.type === 'pointerdown' && dragAction?.action !== 'measure') {
+  if (event.type === 'pointerdown' && dragAction?.action !== 'measure' && dragAction?.action !== 'event') {
     clearHover(plot, hoverScheduler);
   }
 
@@ -705,7 +727,8 @@ function handlePointer(
     );
   }
 
-  if (dragAction?.action === 'measure') {
+  // The left button belongs to the navigator and the reference lines first.
+  if (dragAction?.action === 'measure' && event.button !== 0) {
     return startDrag(plot, event, dragGesture!, dragAction, lassoHeld);
   }
 
@@ -756,6 +779,7 @@ function handlePointer(
         });
         return {
           currentValue: hit.value,
+          grabOffsetCssPx: event.pointerType === 'touch' ? event.host.x - hit.xCssPx : 0,
           id: hit.id,
           kind: 'reference-line',
           plotRect,
@@ -822,9 +846,6 @@ function handlePointer(
     plot.commands.clearHover('pointer');
   }
   const plotRect = plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
-  if (moveAction?.action === 'event') {
-    plot.commands.emitGesture(createGestureEvent('move', 'commit', plotRect?.id ?? null, event));
-  }
   if (plotRect === null) {
     plot.commands.setCursorState('default', 'pointer');
     return pointerDrag;
@@ -875,7 +896,7 @@ function startDrag(
   const { host: { x, y }, modifiers, pointerId } = event;
   consumeNativeInteraction(event.originalEvent);
   capturePointer(event.originalEvent, pointerId);
-  plot.commands.setActivePlot(plotRect.id, 'pointer');
+  if (action.action !== 'event') plot.commands.setActivePlot(plotRect.id, 'pointer');
 
   if (action.action === 'zoom' || action.action === 'brush') {
     const axisMode = action.axisMode as FastScatterAxisMode | 'auto' | undefined;
@@ -958,14 +979,14 @@ function createPinch(plot: FastScatterPlotInstance) {
   let origin: { plotRect: FastScatterPlotRect; viewport: FastScatterViewport } | null = null;
   return (
     phase: 'start' | 'preview' | 'commit',
-    { center, scale, startCenter }: TouchPinch,
+    { center, moved, scale, startCenter }: TouchPinch,
     event: NormalizedPointerEvent,
     action: ResolvedGestureAction | null,
   ): void => {
     if (phase === 'start') {
       const plotRect = plot.commands.getPlotRectAtPoint(startCenter.x, startCenter.y);
       origin = plotRect && { plotRect, viewport: plot.commands.getStateSnapshot().viewport };
-      if (plotRect !== null) plot.commands.setActivePlot(plotRect.id, 'pointer');
+      if (plotRect !== null && action?.action !== 'event') plot.commands.setActivePlot(plotRect.id, 'pointer');
     }
     if (origin === null || action === null) return;
     const { plotRect, viewport } = origin;
@@ -975,7 +996,7 @@ function createPinch(plot: FastScatterPlotInstance) {
       }));
       return;
     }
-    if (phase === 'start') return;
+    if (phase === 'start' || !moved) return;
     const zoom = action.action === 'zoom' ? scale : 1;
     const axisMode = action.axisMode ?? 'xy';
     const yRange = viewport.yByPlot[plotRect.id];
@@ -1082,7 +1103,7 @@ function updateReferenceLineDrag(
     value: number;
   }>>,
 ): ReferenceLineDrag | null {
-  const value = referenceLineValueAtPointer(drag.plotRect, plot, event.host.x);
+  const value = referenceLineValueAtPointer(drag.plotRect, plot, event.host.x - drag.grabOffsetCssPx);
   if (event.type === 'pointermove') {
     consumeNativeInteraction(event.originalEvent);
     drag.currentValue = value;
@@ -1363,7 +1384,8 @@ function updatePointerDrag(
     return drag;
   }
 
-  if (event.type === 'pointerup') {
+  // A second finger or the browser ends a pan where it is, like a pinch.
+  if (event.type === 'pointerup' || event.pointerType === 'touch') {
     consumeNativeInteraction(event.originalEvent);
     if (drag.updateCount > 0) {
       plot.commands.setViewport(plot.commands.getStateSnapshot().viewport, 'drag', 'commit');

@@ -17,6 +17,7 @@ export type Kind = 'histogram' | 'parallel' | 'scatter';
 interface Options {
   gestures?: HistogramGestureMap & ParallelGestureMap & ScatterGestureMap;
   pageScroll?: boolean;
+  referenceLine?: number;
 }
 let log: string[] = [];
 let view: () => Record<'x' | 'y', { max: number; min: number }>;
@@ -31,15 +32,23 @@ export async function open(kind: Kind, options: Options = {}): Promise<void> {
   if (kind === 'scatter') {
     const plot = await createScatterPlot(host, {
       axisMode: 'xy', columns: { ids, x, xKey: 'x', y: { y } }, mode: 'zoom', renderer,
+      ...(options.referenceLine !== undefined && {
+        referenceLines: [{ axis: 'x', draggable: true, id: 'line', value: options.referenceLine }],
+      }),
       spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: domain, yByPlot: { y: domain } },
     });
-    plot.use(createDefaultScatterBindings(options));
+    plot.use(createDefaultScatterBindings({ ...options, referenceLineGestures: options.referenceLine !== undefined && {} }));
     plot.on('gesture', report);
     plot.on('hoverchange', (hover) => log.push(hover === null ? 'hide' : 'show'));
     plot.on('selectionchange', ({ selectedCount }) => log.push(`select ${selectedCount > 0}`));
     plot.on('viewportundorequest', () => log.push('undo'));
+    plot.on('brushcommit', ({ cssGeometry, defaultAction }) => {
+      if (defaultAction === 'select') log.push(String(cssGeometry?.shape));
+    });
     plot.on('viewportchange', ({ phase }) => log.push(`view ${phase}`));
     plot.on('brushcancel', () => log.push('cancel'));
+    plot.on('referencelinechange', ({ phase, value }) => log.push(`line ${phase} ${value.toFixed(2)}`));
+    plot.on('referencelinehoverchange', (hover) => hover?.detailsVisible && log.push('line details'));
     view = () => {
       const { viewport } = plot.commands.getStateSnapshot();
       return { x: viewport.x, y: viewport.yByPlot.y! };
@@ -55,6 +64,9 @@ export async function open(kind: Kind, options: Options = {}): Promise<void> {
     plot.on('hoverchange', (hover) => log.push(hover === null ? 'hide' : 'show'));
     plot.on('selectionchange', ({ selectedBinCount }) => log.push(`select ${selectedBinCount > 0}`));
     plot.on('viewportundorequest', () => log.push('undo'));
+    plot.on('brushcommit', ({ cssGeometry, defaultAction }) => {
+      if (defaultAction === 'select') log.push(String(cssGeometry?.shape));
+    });
     plot.on('viewportchange', ({ phase }) => log.push(`view ${phase}`));
     plot.on('brushcancel', () => log.push('cancel'));
     view = () => plot.commands.getStateSnapshot().viewport.subplotById.x!;
@@ -80,10 +92,10 @@ export async function open(kind: Kind, options: Options = {}): Promise<void> {
   }
 }
 
-/** Events since the last call, without repeated previews, and the visible ranges. */
+/** Events since the last call, previews only once in a row, and the visible ranges. */
 export async function read() {
   await new Promise((resolve) => setTimeout(resolve, 60));
-  const events = log.filter((entry, index) => entry !== log[index - 1]);
+  const events = log.filter((entry, index) => entry !== log[index - 1] || !entry.includes('preview'));
   log = [];
   return { events, view: view() };
 }
