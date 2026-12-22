@@ -234,6 +234,21 @@ export function createDefaultParallelBindings(
       if (dragState === null) {
         return;
       }
+      if (event?.type === 'pointercancel') {
+        pendingBrush.cancel();
+        if (dragState.defaultAction === 'none') {
+          plot.commands.clearOverlays('color-rule-brush');
+          plot.commands.emitBrushEvent({
+            ...createTransientParallelBrushEvent(dragState, 'preview', event),
+            phase: 'cancel',
+          });
+        } else {
+          plot.commands.cancelBrushPreview({ modifiers: event.modifiers, source: 'pointer' });
+        }
+        dragState = null;
+        latestBrushUpdate = null;
+        return;
+      }
       if (dragState.defaultAction === 'none') {
         if (event !== undefined) {
           dragState.modifiers = event.modifiers;

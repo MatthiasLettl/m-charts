@@ -829,6 +829,7 @@ function createHistogramBrushEvent(
       event.host.y,
       defaultAction,
     ),
+    ...(defaultAction === 'select' && 'selectionKind' in drag ? { selectionKind: drag.selectionKind } : {}),
     shape: drag.kind === 'lasso' ? 'lasso' : 'rectangle',
     source: 'pointer',
     target: {

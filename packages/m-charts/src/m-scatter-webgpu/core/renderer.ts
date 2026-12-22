@@ -61,9 +61,15 @@ import {
   normalizeFastScatterWebgpuPointSize,
 } from './sizeTable.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
+import type {
+  ScatterGpuSelectionRequest, ScatterGpuSelectionResult,
+} from '../../m-scatter/core/asyncSelection.js';
+import { resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
 import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
 import { createSourceSelection } from '../../m-scatter/core/sourceSelection.js';
 import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
+import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
+import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { createFastScatterWebgpuClientStyleMask } from './styleComposition.js';
 import {
   type FastScatterWebgpuWasmAggregationDiagnostics,
@@ -80,7 +86,12 @@ interface EncodedColumn {
   byteLength: number;
   encoding: ColumnEncoding;
   awaitingValues?: boolean;
+  /** Set while the buffer belongs to a shared device's column cache. */
+  release?: () => void;
+  reused?: boolean;
   storageMode: 0 | 1 | 2;
+  /** The array that the buffer holds, unset for generated values. */
+  values?: ArrayLike<number>;
 }
 
 interface ColumnEncoding {
@@ -122,6 +133,9 @@ interface GpuResources {
   compositeBindGroupLayout: GPUBindGroupLayout;
   compositePipeline: GPURenderPipeline;
   compositeSampler: GPUSampler;
+  /** Created with the first frame that shows counts. */
+  densityLayer: ScatterDensityLayer | null;
+  pointVertexConstants: Record<string, number>;
   identitySourceOrder: boolean;
   inverseSourceIndex?: Uint32Array;
   maxPointSize: number;
@@ -339,6 +353,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       packedStyles: _packedStyles,
       pointCapacity: _pointCapacity,
       requestTimestampQuery: _requestTimestampQuery,
+      sharedGpu: _sharedGpu,
       sourceColumns: _sourceColumns,
       ...options
     } = rendererOptions;
@@ -351,6 +366,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     void _packedStyles;
     this.pointCapacity = normalizePointCapacity(_pointCapacity, options.columns.x.length);
     void _requestTimestampQuery;
+    void _sharedGpu;
     this.sourceColumns = _sourceColumns ?? options.columns;
     this.options = _initialClientView === undefined
       ? options
@@ -394,6 +410,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       (options.opacityScale !== undefined && options.opacityScale !== previous.opacityScale) ||
       (options.pointSizeScale !== undefined && options.pointSizeScale !== previous.pointSizeScale) ||
       (options.renderingMode !== undefined && options.renderingMode !== previous.renderingMode) ||
+      (options.overviewMode !== undefined && options.overviewMode !== previous.overviewMode) ||
       (options.theme !== undefined && !areThemesEqual(options.theme, previous.theme)) ||
       (options.visualizationMode !== undefined && options.visualizationMode !== previous.visualizationMode);
     const drawChanged = viewportChanged || nonViewportDrawChanged;
@@ -500,12 +517,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         nextX.buffer.destroy();
         return;
       }
-      const previousX = gpu.x.buffer;
+      const previousX = gpu.x;
       gpu.x = nextX;
       gpu.sourceX = nextX;
       gpu.xIndexedMode = 0;
       recreatePlotBindGroups(context.device, gpu);
-      previousX.destroy();
+      releaseEncodedColumn(previousX);
       materializedIndexedX = true;
     }
     // Queue growth before publishing the larger logical count. Later writes and
@@ -785,6 +802,25 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     return plot !== undefined && sortedUint32ArrayIncludes(plot.overviewIndices, pointIndex);
   }
 
+  /** @internal */
+  async selectRows(request: ScatterGpuSelectionRequest): Promise<ScatterGpuSelectionResult | null> {
+    const { context, gpu } = this;
+    const y = gpu?.plots.find((plot) => plot.yKey === request.yKey)?.y;
+    if (context === null || gpu === null || y === undefined || gpu.xIndexedMode !== 0) return null;
+    const x = gpu.x;
+    // The buffers can lag behind the plot while a new view or new rows upload.
+    const isCurrent = () => !this.disposed && this.gpu === gpu && gpu.x === x &&
+      x.values === request.x && y.values === request.y &&
+      gpu.plots.some((plot) => plot.y === y);
+    if (!isCurrent()) return null;
+    try {
+      return await selectScatterRowsWithGpu(context.device, request, x, y, isCurrent);
+    } catch {
+      // Without the device, for example after it was lost, the CPU still answers.
+      return null;
+    }
+  }
+
   getDiagnostics(): FastScatterWebgpuDiagnostics {
     const wasmDiagnostics = this.aggregationProvider.getWasmDiagnostics();
     const wasmResidentBytes = wasmDiagnostics?.residentBytes ?? 0;
@@ -927,7 +963,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.gpuTimer?.dispose();
     this.gpuTimer = null;
     this.context?.canvasContext.unconfigure();
-    this.context?.device.destroy();
+    this.context?.release();
     this.context = null;
     this.emitMetrics({ phase: 'dispose' });
   }
@@ -952,9 +988,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         requestTimestampQuery: this.rendererOptions.requestTimestampQuery ?? true,
         requiredBufferSize: requirements.requiredBufferSize,
         requiredStorageBufferBindingSize: requirements.requiredStorageBufferBindingSize,
+        sharedGpu: this.rendererOptions.sharedGpu,
       });
       if (this.disposed) {
-        context.device.destroy();
+        context.release();
         return;
       }
       this.context = context;
@@ -1017,6 +1054,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.rendererOptions.dataDomain,
       this.clientViewEvaluation !== null,
       this.lifetime.signal,
+      // A growing source writes into its buffers, so only complete ones are shared.
+      this.rendererOptions.pointCapacity === undefined,
     );
     if (this.disposed || version !== this.rebuildVersion) {
       destroyGpuResources(next);
@@ -1420,9 +1459,18 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const unpaddedVisibleRange = clientViewDraw
       ? resolveIndexedVisibleRange(drawColumns.x, gpu.clientViewDrawIndices, renderViewport.x)
       : resolveVisibleRange(drawColumns, renderViewport.x, gpu.xSorted);
+    const overview = visualizationMode === 'points' && !this.streamingAppendPending
+      ? resolveScatterDensityOverview(
+          this.options.columns, this.options.viewport, this.options.overviewMode,
+          gpu.plots.map(({ plotId, yKey }, index) => {
+            const rect = layout.plotRects[index];
+            return { areaCssPx: rect === undefined ? 0 : rect.widthCssPx * rect.heightCssPx, plotId, yKey };
+          }),
+        )
+      : null;
     const alphaPolicy = resolveFastScatterAlphaPolicy({
       plotAreaPx: totalPlotArea,
-      pointCount: unpaddedVisibleRange.end - unpaddedVisibleRange.start,
+      pointCount: overview?.visibleCount ?? unpaddedVisibleRange.end - unpaddedVisibleRange.start,
       requestedRenderingMode: this.options.renderingMode,
     });
     const userPointSizeScale = normalizeFastScatterPointSizeScale(this.options.pointSizeScale);
@@ -1458,7 +1506,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       : FAST_SCATTER_WEBGPU_MAX_RENDERED_POINTS_PER_SUBPLOT;
     const lodPointBudget = visibleCount <= maximumRenderedPoints
       ? maximumRenderedPoints
-      : Math.max(
+      // The density overview shows every point, as counts or as glyphs.
+      : overview !== null ? visibleCount : Math.max(
           1,
           maximumRenderedPoints - maxVisibleOverviewCount,
         );
@@ -1526,6 +1575,30 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         }),
       });
     }) ?? null;
+    const densityPlots = overview?.active === true && lodPointCount > 0
+      ? gpu.plots.flatMap((plot, index): ScatterDensityPlot[] => {
+          const rect = renderPlan[index];
+          return rect === undefined || easterEggFrame?.plotId === plot.plotId ? [] : [{
+            bindGroup: clientViewDraw ? plot.overviewBindGroup : plot.bindGroup,
+            fullCount: overview.fullCounts[index]!,
+            id: plot.plotId,
+            rect: { height: rect.heightCssPx, width: rect.widthCssPx, x: rect.xCssPx, y: rect.yCssPx },
+          }];
+        })
+      : [];
+    if (densityPlots.length > 0) {
+      const layer = gpu.densityLayer ??= new ScatterDensityLayer(context.device, {
+        constants: gpu.pointVertexConstants,
+        format: context.format,
+        layout: context.device.createPipelineLayout({ bindGroupLayouts: [gpu.bindGroupLayout] }),
+        module: gpu.shaderModule,
+      });
+      layer.resize(gpu.cacheWidth, gpu.cacheHeight, this.devicePixelRatio);
+      layer.accumulate(encoder, densityPlots, lodPointCount, timingFrame === null ? undefined : {
+        beginningOfPassWriteIndex: timingFrame.timestampWrites.beginningOfPassWriteIndex,
+        querySet: timingFrame.timestampWrites.querySet,
+      });
+    }
     const view = this.cacheReady ? gpu.workView : gpu.cacheView;
     const pass = encoder.beginRenderPass({
       colorAttachments: [{
@@ -1535,10 +1608,15 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         view,
       }],
       label: 'm-scatter-webgpu/points-pass',
-      timestampWrites: timingFrame?.timestampWrites,
+      timestampWrites: densityPlots.length === 0 || timingFrame === null
+        ? timingFrame?.timestampWrites
+        : {
+            endOfPassWriteIndex: timingFrame.timestampWrites.endOfPassWriteIndex,
+            querySet: timingFrame.timestampWrites.querySet,
+          },
     });
 
-    let drawCalls = 0;
+    let drawCalls = densityPlots.length;
     for (const [plotIndex, plot] of gpu.plots.entries()) {
       const rect = renderPlan[plotIndex];
       const yRange = frameViewport.yByPlot[plot.plotId];
@@ -1568,7 +1646,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         alphaWeight: lodStride,
         indexedPass: clientViewDraw,
         selectedPass: false,
-        selectedIndexMode: 0,
+        selectedIndexMode: densityPlots.length > 0 && gpu.selectedCount > 0 ? 1 : 0,
         theme,
         xIndexOrigin: encodedX.origin,
         xRange: encodedX.range,
@@ -1658,6 +1736,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           pass.draw(4, aggregatePlot.instanceCount);
           drawCalls += 1;
         }
+      } else if (densityPlots.length > 0) {
+        const density = densityPlots.find(({ id }) => id === plot.plotId);
+        if (density === undefined) continue;
+        gpu.densityLayer!.draw(
+          pass, density, normalizeFastScatterOpacityScale(this.options.opacityScale), theme.selectedOverlayColor,
+        );
+        drawCalls += 1;
+        continue;
       } else if (lodPointCount > 0) {
         pass.setPipeline(gpu.pipelines[plot.y.storageMode]);
         pass.draw(4, lodPointCount);
@@ -1826,6 +1912,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         lodPointCount,
         lodPointBudget,
         lodStride,
+        overview: densityPlots.length > 0 ? 'density' : 'points',
         streamingPreview: this.streamingAppendPending,
         settledExact: lodStride === 1,
         settledPointCoverage: visibleCount === 0 ? 1 : lodPointCount / visibleCount,
@@ -2741,6 +2828,7 @@ export function fastScatterWebgpuUpdateRequiresDraw(
     options.heatmapPalette !== undefined ||
     options.opacityScale !== undefined ||
     options.pointSizeScale !== undefined ||
+    options.overviewMode !== undefined ||
     options.renderingMode !== undefined ||
     options.theme !== undefined ||
     options.visualizationMode !== undefined ||
@@ -2760,6 +2848,7 @@ async function createGpuResources(
   dataDomain?: FastScatterDataDomain,
   clientViewEnabled = false,
   signal?: AbortSignal,
+  shareColumns = false,
 ): Promise<GpuResources> {
   const { device } = context;
   const theme = requestedTheme ?? DEFAULT_THEME;
@@ -2775,33 +2864,42 @@ async function createGpuResources(
       : { min: Math.min(current.min, range.min), max: Math.max(current.max, range.max) });
   }
   const indexedXMode = clientViewEnabled ? 0 : await resolveIndexedXMode(columns.x);
-  const [x, styles, sourceMapping, encodedYColumns] = await Promise.all([
-    indexedXMode !== 0
-      ? createIdentityEncodedColumn(device, 'm-scatter-webgpu/x-identity')
-      : createEncodedColumn(
-          device,
-          columns.x,
-          'm-scatter-webgpu/x',
-          pointCapacity,
-          dataDomain?.x,
-        ),
-    createStyleBuffer(device, columns, theme, packedStyles, pointCapacity, clientViewEnabled, signal),
-    createSourceMapping(columns),
-    Promise.all(yKeys.map(async (yKey) => {
-      const values = columns.y[yKey];
-      if (values === undefined) throw new Error(`Fast scatter y column "${yKey}" is missing.`);
-      return [
-        yKey,
-        await createEncodedColumn(
-          device,
-          values,
-          `m-scatter-webgpu/y/${yKey}`,
-          pointCapacity,
-          yDomainByKey.get(yKey),
-        ),
-      ] as const;
-    })),
-  ]);
+  const columnTasks: Promise<EncodedColumn>[] = [];
+  const createColumn = (values: ArrayLike<number>, label: string, range?: FastScatterRange) => {
+    const create = () => createEncodedColumn(device, values, label, pointCapacity, range);
+    const { shareColumn } = context;
+    const task = shareColumn === undefined || !shareColumns || !ArrayBuffer.isView(values)
+      ? create()
+      // Float32 and compact integers are stored as they are. Others are stored
+      // relative to a range, which must match as well.
+      : shareColumn(values, isStoredRaw(values) ? '' : `${range?.min}:${range?.max}`, create)
+          .then(({ column, created, release }) => ({ ...column, release, reused: !created }));
+    columnTasks.push(task);
+    return task;
+  };
+  let created;
+  try {
+    created = await Promise.all([
+      indexedXMode !== 0
+        ? createIdentityEncodedColumn(device, 'm-scatter-webgpu/x-identity')
+        : createColumn(columns.x, 'm-scatter-webgpu/x', dataDomain?.x),
+      createStyleBuffer(device, columns, theme, packedStyles, pointCapacity, clientViewEnabled, signal),
+      createSourceMapping(columns),
+      Promise.all(yKeys.map(async (yKey) => {
+        const values = columns.y[yKey];
+        if (values === undefined) throw new Error(`Fast scatter y column "${yKey}" is missing.`);
+        return [
+          yKey,
+          await createColumn(values, `m-scatter-webgpu/y/${yKey}`, yDomainByKey.get(yKey)),
+        ] as const;
+      })),
+    ]);
+  } catch (error) {
+    // A shared device outlives this plot, so a cancelled start must clean up.
+    for (const task of columnTasks) void task.then(releaseEncodedColumn, () => undefined);
+    throw error;
+  }
+  const [x, styles, sourceMapping, encodedYColumns] = created;
   const yByKey = new Map<string, EncodedColumn>(encodedYColumns);
   const styleBuffer = styles.buffer;
   const styleBufferHigh = styles.bufferHigh;
@@ -2877,6 +2975,14 @@ async function createGpuResources(
     );
   }
   const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] });
+  const pointVertexConstants = {
+    STYLE_MODE: clientIndexedStyle ? 3 : styles.constant ? (indexedStyle ? 2 : 1) : 0,
+    CLIENT_MASK_OFFSET: visibleMaskWords,
+    STYLE_SPLIT_POINT: styleSplitBytes === 0
+      ? 0xffff_ffff
+      : styleSplitBytes / STYLE_STRIDE_BYTES,
+    X_STORAGE_MODE: indexedXMode,
+  };
   const pointPipeline = await device.createRenderPipelineAsync({
       fragment: {
         entryPoint: 'pointFragment',
@@ -2893,14 +2999,7 @@ async function createGpuResources(
       layout: pipelineLayout,
       primitive: { topology: 'triangle-strip' },
       vertex: {
-        constants: {
-          STYLE_MODE: clientIndexedStyle ? 3 : styles.constant ? (indexedStyle ? 2 : 1) : 0,
-          CLIENT_MASK_OFFSET: visibleMaskWords,
-          STYLE_SPLIT_POINT: styleSplitBytes === 0
-            ? 0xffff_ffff
-            : styleSplitBytes / STYLE_STRIDE_BYTES,
-          X_STORAGE_MODE: indexedXMode,
-        },
+        constants: pointVertexConstants,
         entryPoint: 'pointVertex',
         module: shaderModule,
       },
@@ -3119,7 +3218,8 @@ async function createGpuResources(
       yKey: plot.yKey,
     };
   });
-  const uniqueYBytes = [...yByKey.values()].reduce((total, value) => total + value.byteLength, 0);
+  const columnUploadBytes = [x, ...yByKey.values()]
+    .reduce((total, value) => total + (value.reused ? 0 : value.byteLength), 0);
   const overviewBytes = [...overviewByYKey.values()].reduce(
     (total, value) => total + value.count * Uint32Array.BYTES_PER_ELEMENT,
     0,
@@ -3137,6 +3237,8 @@ async function createGpuResources(
     compositeBindGroupLayout,
     compositePipeline,
     compositeSampler,
+    densityLayer: null,
+    pointVertexConstants,
     identitySourceOrder: sourceMapping.identity,
     inverseSourceIndex: sourceMapping.inverse,
     maxPointSize: clientIndexedStyle || indexedStyle && styles.constant ? 5 : styles.maxPointSize,
@@ -3169,7 +3271,7 @@ async function createGpuResources(
     sourceSizeTable: styles.sizeTable,
     styleComposeBindGroupLayout,
     styleComposePipeline,
-    uploadBytes: x.byteLength + uniqueYBytes + styles.byteLength +
+    uploadBytes: columnUploadBytes + styles.byteLength +
       (styles.sizeBuffer?.size ?? 0) + overviewBytes,
     workTexture,
     workView,
@@ -3187,6 +3289,15 @@ async function createGpuResources(
     visibleBuffer,
     visibleBufferBytes: visibleWordCount * Uint32Array.BYTES_PER_ELEMENT,
   };
+}
+
+function isStoredRaw(values: ArrayLike<number>): boolean {
+  return values instanceof Float32Array || values instanceof Uint8Array || values instanceof Uint16Array;
+}
+
+function releaseEncodedColumn(column: EncodedColumn): void {
+  if (column.release) column.release();
+  else column.buffer.destroy();
 }
 
 async function createEncodedColumn(
@@ -3272,6 +3383,7 @@ async function createEncodedColumn(
     encoding: { offset, scale },
     awaitingValues: !Number.isFinite(min),
     storageMode: compactUint8 ? 1 : compactUint16 ? 2 : 0,
+    values,
   };
 }
 
@@ -3286,7 +3398,7 @@ function growGpuPointResources(
   const encoder = device.createCommandEncoder({
     label: 'm-scatter-webgpu/stream-capacity-growth',
   });
-  const replacements = new Map<GPUBuffer, GPUBuffer>();
+  const replacements = new Map<EncodedColumn, GPUBuffer>();
   const replaceEncoded = (column: EncodedColumn, label: string) => {
     const size = encodedColumnAllocationBytes(column.storageMode, capacity);
     if (
@@ -3303,7 +3415,7 @@ function growGpuPointResources(
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,
     });
     encoder.copyBufferToBuffer(column.buffer, 0, next, 0, column.byteLength);
-    replacements.set(column.buffer, next);
+    replacements.set(column, next);
   };
 
   if (gpu.xIndexedMode === 0) replaceEncoded(gpu.x, 'm-scatter-webgpu/x-stream-grown');
@@ -3340,9 +3452,11 @@ function growGpuPointResources(
 
   device.queue.submit([encoder.finish()]);
 
-  const oldBuffers = [...replacements.keys()];
-  if (gpu.xIndexedMode === 0) gpu.x.buffer = replacements.get(gpu.x.buffer)!;
-  for (const column of uniqueY) column.buffer = replacements.get(column.buffer)!;
+  const oldColumns = [...replacements.keys()].map((column) => ({ ...column }));
+  for (const [column, buffer] of replacements) {
+    column.buffer = buffer;
+    column.release = undefined;
+  }
   if (nextStyles !== null) {
     const oldLow = gpu.styleBuffer;
     const oldHigh = gpu.styleBufferHigh;
@@ -3379,7 +3493,7 @@ function growGpuPointResources(
   }
   gpu.pointCapacity = capacity;
   recreatePlotBindGroups(device, gpu);
-  for (const buffer of oldBuffers) buffer.destroy();
+  for (const column of oldColumns) releaseEncodedColumn(column);
 }
 
 function encodedColumnAllocationBytes(storageMode: 0 | 1 | 2, capacity: number): number {
@@ -3400,6 +3514,7 @@ function uploadEncodedColumnRange(
   startPoint: number,
   endPoint: number,
 ): number {
+  column.values = values;
   if (endPoint <= startPoint) return 0;
   // A missing prefix only contains NaN, so its encoding can still change
   // without rewriting any uploaded rows. A placeholder domain near zero
@@ -4774,9 +4889,9 @@ function isIndexedXRangeCompatible(
 }
 
 function destroyGpuResources(gpu: GpuResources): void {
+  gpu.densityLayer?.destroy();
+  const columns = new Set([gpu.sourceX, gpu.x]);
   const dataBuffers = new Set<GPUBuffer>([
-    gpu.sourceX.buffer,
-    gpu.x.buffer,
     gpu.sourceStyleBuffer,
     gpu.sourceStyleBufferHigh,
     gpu.styleBuffer,
@@ -4787,11 +4902,12 @@ function destroyGpuResources(gpu: GpuResources): void {
   if (gpu.sourceSizeBuffer !== null) dataBuffers.add(gpu.sourceSizeBuffer);
   if (gpu.sizeBuffer !== null) dataBuffers.add(gpu.sizeBuffer);
   for (const plot of gpu.plots) {
-    dataBuffers.add(plot.sourceY.buffer);
-    dataBuffers.add(plot.y.buffer);
+    columns.add(plot.sourceY);
+    columns.add(plot.y);
     dataBuffers.add(plot.sourceOverviewBuffer);
     dataBuffers.add(plot.overviewBuffer);
   }
+  for (const column of columns) releaseEncodedColumn(column);
   for (const buffer of dataBuffers) buffer.destroy();
   gpu.rotationBuffer.destroy();
   gpu.selectedBuffer.destroy();
@@ -4838,6 +4954,7 @@ function calculateGpuResidentBytes(gpu: GpuResources): number {
     (gpu.sourceSizeBuffer?.size ?? 0) +
     gpu.visibleBufferBytes + overviewBytes +
     gpu.cacheWidth * gpu.cacheHeight * 8 +
+    (gpu.densityLayer?.byteLength ?? 0) +
     gpu.selectedCapacity * Uint32Array.BYTES_PER_ELEMENT + uniformBytes +
     ROTATION_LUT_BYTES;
 }

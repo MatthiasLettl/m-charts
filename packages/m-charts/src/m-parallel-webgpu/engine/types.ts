@@ -1,3 +1,4 @@
+import type { SharedGpu } from '../../plot-engine-webgpu/core/index.js';
 import type { ParallelClientViewBinding } from '../../m-parallel/core/index.js';
 import type { ClientDataViewEvaluation } from '../../client-data-view/index.js';
 import type {
@@ -25,6 +26,8 @@ export interface ParallelWebgpuPlotOptions extends ParallelFastPlotOptions {
   representativeRecordLimit?: number;
   /** Requests optional GPU timestamp-query support. Creation-only. */
   requestTimestampQuery?: boolean;
+  /** Share one GPU device and equal columns with other plots. Creation-only. */
+  sharedGpu?: SharedGpu;
 }
 
 export type ParallelWebgpuPlotUpdateOptions = Partial<Omit<
@@ -36,6 +39,7 @@ export type ParallelWebgpuPlotUpdateOptions = Partial<Omit<
   | 'renderMode'
   | 'representativeRecordLimit'
   | 'requestTimestampQuery'
+  | 'sharedGpu'
 >>;
 
 export interface ParallelWebgpuPlotInstance extends ParallelFastPlotInstance {

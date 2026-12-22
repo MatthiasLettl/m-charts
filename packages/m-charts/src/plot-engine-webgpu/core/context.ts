@@ -4,6 +4,7 @@ import type {
   WebgpuDeviceLimitsSnapshot,
   WebgpuSupportDiagnostic,
 } from './types.js';
+import { acquireSharedGpu } from './sharedGpu.js';
 
 export const WEBGPU_UNAVAILABLE_MESSAGE =
   'WebGPU is unavailable in this browser or device. Use a secure context and a browser with WebGPU enabled.';
@@ -16,44 +17,28 @@ export async function createWebgpuContext(
     throw new Error(WEBGPU_UNAVAILABLE_MESSAGE);
   }
 
-  const adapter = await gpu.requestAdapter({
-    powerPreference: options.powerPreference ?? 'high-performance',
-  });
+  const powerPreference = options.powerPreference ?? 'high-performance';
+  const lease = options.sharedGpu === undefined
+    ? undefined
+    : await acquireSharedGpu(options.sharedGpu, gpu, powerPreference);
+  const adapter = lease?.adapter ?? await gpu.requestAdapter({ powerPreference });
   if (adapter === null) {
     throw new Error(`${WEBGPU_UNAVAILABLE_MESSAGE} No GPU adapter was returned.`);
   }
-
-  const timestampQuerySupported =
-    options.requestTimestampQuery === true && adapter.features.has('timestamp-query');
-  const requiredFeatures: GPUFeatureName[] = timestampQuerySupported
-    ? ['timestamp-query']
-    : [];
-  const requestedStorageSize = options.requiredStorageBufferBindingSize;
-  const requestedBufferSize = options.requiredBufferSize;
-  if (requestedBufferSize !== undefined && requestedBufferSize > adapter.limits.maxBufferSize) {
-    throw new Error(
-      `The WebGPU dataset requires a ${requestedBufferSize}-byte buffer, but this adapter supports ${adapter.limits.maxBufferSize} bytes.`,
-    );
-  }
-  if (
-    requestedStorageSize !== undefined &&
-    requestedStorageSize > adapter.limits.maxStorageBufferBindingSize
-  ) {
-    throw new Error(
-      `The WebGPU dataset requires a ${requestedStorageSize}-byte storage binding, but this adapter supports ${adapter.limits.maxStorageBufferBindingSize} bytes.`,
-    );
-  }
-  const requiredLimits = requestedStorageSize === undefined && requestedBufferSize === undefined
-    ? undefined
-    : {
-        ...(requestedBufferSize === undefined ? {} : { maxBufferSize: requestedBufferSize }),
-        ...(requestedStorageSize === undefined
-          ? {}
-          : { maxStorageBufferBindingSize: requestedStorageSize }),
-      };
-  const device = await adapter.requestDevice({ requiredFeatures, requiredLimits });
+  let device = lease?.device;
+  let canvasContext: GPUCanvasContext | null = null;
+  const release = () => {
+    if (lease === undefined) {
+      device?.destroy();
+      return;
+    }
+    canvasContext?.unconfigure();
+    lease.release();
+  };
   try {
-    const canvasContext = options.canvas.getContext('webgpu');
+    assertBufferRequirements(adapter, options);
+    device ??= await requestDevice(adapter, options);
+    canvasContext = options.canvas.getContext('webgpu');
     if (canvasContext === null) {
       throw new Error('The canvas could not create a WebGPU context.');
     }
@@ -72,14 +57,56 @@ export async function createWebgpuContext(
       device,
       format,
       limits: snapshotWebgpuDeviceLimits(device.limits),
-      timestampQuerySupported,
+      release,
+      shareColumn: lease?.shareColumn,
+      timestampQuerySupported:
+        options.requestTimestampQuery === true && device.features.has('timestamp-query'),
     };
   } catch (error) {
     // Before ownership passes to the renderer, even a failed configure() must
     // release the device so a startup fallback does not strand GPU resources.
-    device.destroy();
+    release();
     throw error;
   }
+}
+
+function assertBufferRequirements(adapter: GPUAdapter, options: WebgpuContextOptions): void {
+  const requestedStorageSize = options.requiredStorageBufferBindingSize;
+  const requestedBufferSize = options.requiredBufferSize;
+  if (requestedBufferSize !== undefined && requestedBufferSize > adapter.limits.maxBufferSize) {
+    throw new Error(
+      `The WebGPU dataset requires a ${requestedBufferSize}-byte buffer, but this adapter supports ${adapter.limits.maxBufferSize} bytes.`,
+    );
+  }
+  if (
+    requestedStorageSize !== undefined &&
+    requestedStorageSize > adapter.limits.maxStorageBufferBindingSize
+  ) {
+    throw new Error(
+      `The WebGPU dataset requires a ${requestedStorageSize}-byte storage binding, but this adapter supports ${adapter.limits.maxStorageBufferBindingSize} bytes.`,
+    );
+  }
+}
+
+/** Optional features the renderers use when the adapter has them. */
+export function selectWebgpuFeatures(adapter: GPUAdapter, timestampQuery: boolean): GPUFeatureName[] {
+  const features: GPUFeatureName[] = timestampQuery
+    ? ['float32-blendable', 'timestamp-query']
+    : ['float32-blendable'];
+  return features.filter((feature) => adapter.features.has(feature));
+}
+
+function requestDevice(adapter: GPUAdapter, options: WebgpuContextOptions): Promise<GPUDevice> {
+  const { requiredBufferSize, requiredStorageBufferBindingSize } = options;
+  return adapter.requestDevice({
+    requiredFeatures: selectWebgpuFeatures(adapter, options.requestTimestampQuery === true),
+    requiredLimits: {
+      ...(requiredBufferSize === undefined ? {} : { maxBufferSize: requiredBufferSize }),
+      ...(requiredStorageBufferBindingSize === undefined
+        ? {}
+        : { maxStorageBufferBindingSize: requiredStorageBufferBindingSize }),
+    },
+  });
 }
 
 export async function diagnoseWebgpuSupport(): Promise<WebgpuSupportDiagnostic> {

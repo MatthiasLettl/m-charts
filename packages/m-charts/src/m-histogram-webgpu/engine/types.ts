@@ -1,3 +1,4 @@
+import type { SharedGpu } from '../../plot-engine-webgpu/core/index.js';
 import type { HistogramClientViewBinding } from '../../m-histogram/core/index.js';
 import type { ClientDataViewEvaluation } from '../../client-data-view/index.js';
 import type {
@@ -17,11 +18,13 @@ export interface HistogramWebgpuPlotOptions extends HistogramPlotOptions {
   aggregationBackend?: HistogramWebgpuAggregationBackend;
   /** Requests GPU timestamp-query support when the adapter exposes it. */
   requestTimestampQuery?: boolean;
+  /** Share one GPU device and equal columns with other plots. Creation-only. */
+  sharedGpu?: SharedGpu;
 }
 
 export type HistogramWebgpuPlotUpdateOptions = Partial<Omit<
   HistogramWebgpuPlotOptions,
-  'clientView' | 'aggregationBackend' | 'requestTimestampQuery'
+  'clientView' | 'aggregationBackend' | 'requestTimestampQuery' | 'sharedGpu'
 >>;
 
 export interface HistogramWebgpuPlotDiagnostics extends HistogramWebgpuDiagnostics {

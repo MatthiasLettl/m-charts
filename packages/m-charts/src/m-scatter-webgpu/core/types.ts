@@ -1,3 +1,4 @@
+import type { SharedGpu } from '../../plot-engine-webgpu/core/index.js';
 import type {
   FastScatterClientViewEvaluation,
   FastScatterControllerOptions,
@@ -23,6 +24,8 @@ export interface FastScatterWebgpuRendererOptions
   /** Optional initial allocation capacity for progressive append sources. */
   pointCapacity?: number;
   requestTimestampQuery?: boolean;
+  /** Share one GPU device and equal columns with other plots. */
+  sharedGpu?: SharedGpu;
   /** Internal initial client-view projection. */
   initialClientView?: FastScatterClientViewEvaluation;
   /** Internal immutable source columns retained while a client view is active. */

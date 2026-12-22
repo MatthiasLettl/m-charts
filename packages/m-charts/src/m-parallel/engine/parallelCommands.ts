@@ -16,6 +16,7 @@ import type {
 import type { ParallelFastRenderSnapshot, ParallelFastStateSnapshot } from './parallelState.js';
 import type {
   ParallelFastBrushChangeReason,
+  ParallelFastBrushCancelEvent,
   ParallelFastBrushEvent,
   ParallelFastInteractionSource,
   ParallelFastInspectionLookupSource,
@@ -72,7 +73,9 @@ export interface ParallelFastPlotCommands {
     options?: ParallelFastBrushCommandOptions,
   ): void;
   drawHover(): ParallelWebgl2HoverDrawMetrics | null;
-  emitBrushEvent(event: ParallelFastBrushEvent): void;
+  emitBrushEvent(event: ParallelFastBrushEvent | ParallelFastBrushCancelEvent): void;
+  /** Drop a brush preview and show the committed brushes again. The selection does not change. */
+  cancelBrushPreview(options?: ParallelFastBrushCommandOptions): void;
   previewBrushIntervals(
     brushIntervals: ParallelBrushIntervals,
     options?: ParallelFastBrushCommandOptions,

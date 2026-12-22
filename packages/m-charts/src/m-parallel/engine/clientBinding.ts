@@ -1,5 +1,6 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { evaluateParallelClientView } from '../core/clientView.js';
+import { registerParallelLink } from './linkAdapter.js';
 import type { ParallelFastPlotInstance, ParallelFastPlotOptions } from './types.js';
 
 export function prepareParallelBinding(options: ParallelFastPlotOptions) {
@@ -40,6 +41,7 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         } else update(mutable);
       };
       plot.use(() => clientView.view.on('change', () => apply()));
+      registerParallelLink(plot, { getBuffers: () => evaluation.buffers, view: clientView.view });
     },
   };
 }

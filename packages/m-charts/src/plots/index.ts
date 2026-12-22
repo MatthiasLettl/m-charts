@@ -48,3 +48,5 @@ export type {
 export { createClientDataView, type ClientDataView } from '../client-data-view/index.js';
 
 export * from './streaming.js';
+
+export * from '../plot-link/index.js';

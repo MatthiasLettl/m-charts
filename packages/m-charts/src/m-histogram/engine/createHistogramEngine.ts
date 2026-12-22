@@ -59,6 +59,7 @@ import type {
   HistogramLayoutChangeEvent,
 } from './histogramEvents.js';
 import type { HistogramOverlayDescriptor, HistogramOverlayKind } from './histogramOverlays.js';
+import { registerHistogramLinkAccess } from './linkAdapter.js';
 import type {
   HistogramBinding,
   HistogramEngineBackend,
@@ -959,6 +960,17 @@ export function createHistogramEngine(
       return disposable;
     },
   };
+
+  let previewsAggregation = false;
+  registerHistogramLinkAccess(instance, {
+    getParameters: () => state.options.spec.parameters,
+    previewAggregation(aggregation) {
+      if (disposed || (aggregation === null && !previewsAggregation)) return;
+      previewsAggregation = aggregation !== null;
+      renderer?.update({ aggregation: aggregation ?? state.aggregation });
+      renderer?.render();
+    },
+  });
 
   try {
     createRenderer();

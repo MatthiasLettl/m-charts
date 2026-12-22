@@ -1,6 +1,8 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
+import { combineRowMasks, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { evaluateHistogramClientView } from '../core/clientView.js';
 import { resolveHistogramRendererTheme } from '../core/renderer.js';
+import { registerHistogramLink } from './linkAdapter.js';
 import type { HistogramPlotInstance, HistogramPlotOptions } from './types.js';
 
 export function prepareHistogramBinding(options: HistogramPlotOptions) {
@@ -16,6 +18,8 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
     clientView, columns, resolveHistogramRendererTheme(theme).defaultBarColor.map((v) => Math.round(v * 255)),
   );
   let evaluation = evaluate();
+  // Set by a plot link. Other changes of the visible rows reset the selection.
+  let highlight: RowMask | null = null;
   const projectSpec = () => ({
     ...sourceSpec,
     parameters: sourceSpec.parameters.map((parameter) => {
@@ -62,10 +66,20 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
           previous.activeMask !== evaluation.activeMask;
         update({
           columns: evaluation.columns, spec,
-          ...(dataChanged ? { selectedSourceIndices: [], hoverSourceIndex: null } : {}),
+          ...(dataChanged ? {
+            hoverSourceIndex: null,
+            selectedSourceIndices: highlight === null
+              ? []
+              : rowMaskToIndices(combineRowMasks(highlight, evaluation.activeMask, 'intersect')),
+          } : {}),
         });
         plot.commands.render();
       }));
+      registerHistogramLink(plot, {
+        getColumns: () => evaluation.columns,
+        setHighlight(rows) { highlight = rows; },
+        view: clientView.view,
+      });
     },
   };
 }

@@ -35,6 +35,27 @@ import type {
   FastScatterStateSnapshot,
 } from './scatterState.js';
 
+export interface FastScatterLassoSelectionRequest {
+  /** `replace` by default. */
+  kind?: FastScatterSelectionKind;
+  pixelPoints?: readonly { xCssPx: number; yCssPx: number }[];
+  plotId: string;
+  /** Outline in data coordinates. */
+  points: readonly FastScatterSelectionPoint[];
+  yKey: string;
+}
+
+export interface FastScatterRectangleSelectionRequest {
+  bounds: {
+    x: { max: number; min: number };
+    y: { max: number; min: number };
+    yKey: string;
+  };
+  /** `replace` by default. */
+  kind?: FastScatterSelectionKind;
+  plotId: string;
+}
+
 export interface FastScatterPlotCommands {
   clearHover(reason?: 'binding' | 'command' | 'pointer' | 'programmatic'): void;
   clearPointMarkers(): void;
@@ -141,22 +162,23 @@ export interface FastScatterPlotCommands {
     widthCssPx: number;
   }): FastScatterRange | null;
   setMeasurement(measurement: FastScatterMeasurementEvent | null): void;
-  selectLasso(request: {
-    kind?: FastScatterSelectionKind;
-    pixelPoints?: readonly { xCssPx: number; yCssPx: number }[];
-    plotId: string;
-    points: readonly FastScatterSelectionPoint[];
-    yKey: string;
-  }): FastScatterSelectionEvent | null;
-  selectRectangle(request: {
-    bounds: {
-      x: { max: number; min: number };
-      y: { max: number; min: number };
-      yKey: string;
-    };
-    kind?: FastScatterSelectionKind;
-    plotId: string;
-  }): FastScatterSelectionEvent | null;
+  /** Selects before it returns. The page waits meanwhile, see `selectLassoAsync`. */
+  selectLasso(request: FastScatterLassoSelectionRequest): FastScatterSelectionEvent | null;
+  /**
+   * Selects the same rows as `selectLasso` without blocking the page, on the
+   * GPU with the WebGPU renderer. Resolves with null and leaves the current
+   * selection alone when `signal` aborts, or when the selection changes in
+   * another way or the plot is disposed before the rows are known.
+   */
+  selectLassoAsync(
+    request: FastScatterLassoSelectionRequest & { signal?: AbortSignal },
+  ): Promise<FastScatterSelectionEvent | null>;
+  /** Selects before it returns. The page waits meanwhile, see `selectRectangleAsync`. */
+  selectRectangle(request: FastScatterRectangleSelectionRequest): FastScatterSelectionEvent | null;
+  /** Like `selectLassoAsync`, for a rectangle in data coordinates. */
+  selectRectangleAsync(
+    request: FastScatterRectangleSelectionRequest & { signal?: AbortSignal },
+  ): Promise<FastScatterSelectionEvent | null>;
   zoomToRectangle(request: {
     axisMode: FastScatterAxisMode;
     axisModeStrategy?: FastScatterRectangleZoomAxisModeStrategy;

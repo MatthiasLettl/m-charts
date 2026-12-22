@@ -21,6 +21,7 @@ export function createHistogramWebgpuPlot(
     preserveDrawingBuffer: _preserveDrawingBuffer,
     rendererFactory: _rendererFactory,
     requestTimestampQuery,
+    sharedGpu,
     ...histogramOptions
   } = options;
   void _forceWebglUnavailable;
@@ -51,6 +52,7 @@ export function createHistogramWebgpuPlot(
           onError: lifecycle.onError,
         },
         requestTimestampQuery,
+        sharedGpu,
       });
       renderer = nextRenderer;
       // The renderer reports initialization failures through its lifecycle;

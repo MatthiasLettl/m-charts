@@ -1,0 +1,75 @@
+/** One bit per source row, least significant bit first. Bits past the row count stay zero. */
+export type RowMask = Uint32Array;
+
+export function rowMaskLength(rowCount: number): number {
+  return Math.ceil(rowCount / 32);
+}
+
+/** Bits of the last word that belong to rows. */
+function lastWordBits(rowCount: number): number {
+  return rowCount % 32 === 0 ? 0xffff_ffff : 0xffff_ffff >>> (32 - rowCount % 32);
+}
+
+export function createFullRowMask(rowCount: number): RowMask {
+  const mask = new Uint32Array(rowMaskLength(rowCount)).fill(0xffff_ffff);
+  if (mask.length > 0) mask[mask.length - 1] = lastWordBits(rowCount);
+  return mask;
+}
+
+export function createRowMask(rows: Uint32Array | readonly number[], rowCount: number): RowMask {
+  const mask = new Uint32Array(rowMaskLength(rowCount));
+  for (let index = 0; index < rows.length; index += 1) {
+    const row = rows[index]!;
+    if (!Number.isInteger(row) || row < 0 || row >= rowCount) {
+      throw new TypeError(`Row ${row} is outside the ${rowCount} rows.`);
+    }
+    mask[row >>> 5]! |= 1 << (row & 31);
+  }
+  return mask;
+}
+
+export function assertRowMask(mask: RowMask, rowCount: number): void {
+  if (!(mask instanceof Uint32Array) || mask.length !== rowMaskLength(rowCount)) {
+    throw new TypeError(`Expected a row mask of ${rowMaskLength(rowCount)} words for ${rowCount} rows.`);
+  }
+  if (mask.length > 0 && (mask[mask.length - 1]! & ~lastWordBits(rowCount)) !== 0) {
+    throw new TypeError(`The row mask marks rows past the last of ${rowCount} rows.`);
+  }
+}
+
+export function countRowMask(mask: RowMask): number {
+  let count = 0;
+  for (let index = 0; index < mask.length; index += 1) {
+    let word = mask[index]!;
+    word -= (word >>> 1) & 0x5555_5555;
+    word = (word & 0x3333_3333) + ((word >>> 2) & 0x3333_3333);
+    count += Math.imul((word + (word >>> 4)) & 0x0f0f_0f0f, 0x0101_0101) >>> 24;
+  }
+  return count;
+}
+
+/** Marked rows in ascending order. */
+export function rowMaskToIndices(mask: RowMask): Uint32Array {
+  const rows = new Uint32Array(countRowMask(mask));
+  let count = 0;
+  for (let index = 0; index < mask.length; index += 1) {
+    let word = mask[index]!;
+    while (word !== 0) {
+      const bit = word & -word;
+      rows[count++] = index * 32 + 31 - Math.clz32(bit);
+      word ^= bit;
+    }
+  }
+  return rows;
+}
+
+export type RowMaskOperation = 'intersect' | 'subtract' | 'union';
+
+/** Always returns a new mask. */
+export function combineRowMasks(left: RowMask, right: RowMask, operation: RowMaskOperation): RowMask {
+  const mask = left.slice();
+  if (operation === 'union') for (let i = 0; i < mask.length; i += 1) mask[i]! |= right[i]!;
+  else if (operation === 'subtract') for (let i = 0; i < mask.length; i += 1) mask[i]! &= ~right[i]!;
+  else for (let i = 0; i < mask.length; i += 1) mask[i]! &= right[i]!;
+  return mask;
+}

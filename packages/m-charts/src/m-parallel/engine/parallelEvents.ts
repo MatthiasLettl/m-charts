@@ -156,6 +156,11 @@ export interface ParallelFastBrushEvent
   source: ParallelFastInteractionSource;
 }
 
+/** A discarded brush gesture. The brushes are the ones that were committed before it. */
+export interface ParallelFastBrushCancelEvent extends Omit<ParallelFastBrushEvent, 'phase'> {
+  phase: 'cancel';
+}
+
 export interface ParallelFastSelectionChangeEvent {
   activeBrushes: readonly ParallelActiveBrushInterval[];
   brushIntervals: ParallelBrushIntervals;
@@ -227,6 +232,7 @@ export interface ParallelFastEngineEvents {
   contextlost: ParallelFastContextEvent;
   contextrestored: ParallelFastContextEvent;
   dispose: ParallelFastDisposeEvent;
+  brushcancel: ParallelFastBrushCancelEvent;
   brushchange: ParallelFastBrushEvent;
   brushcommit: ParallelFastBrushEvent & { phase: 'commit' };
   brushpreview: ParallelFastBrushEvent;

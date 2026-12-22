@@ -1,0 +1,406 @@
+import { getClientViewFilterMask } from '../client-data-view/core/controller.js';
+import {
+  assertRowMask, combineRowMasks, countRowMask, createRowMask, rowMaskToIndices, type RowMask,
+} from '../client-data-view/core/rowMask.js';
+import { toDisposable, type Disposable } from '../plot-engine/core/disposable.js';
+import { createEmitter, type Unsubscribe } from '../plot-engine/core/emitter.js';
+import { createLatestRafScheduler } from '../plot-engine/core/scheduler.js';
+import {
+  getLinkAdapter, objectKey, type LinkAdapter, type LinkGesture, type LinkRange, type LinkTile,
+} from '../client-data-view/core/linkAdapter.js';
+
+/**
+ * - `crossfilter`: every plot shows the rows that match the selections of all
+ *   other plots. A plot does not filter itself.
+ * - `intersect`: every plot shows the rows that match all selections.
+ * - `union`: every plot shows the rows that match at least one selection.
+ * - `single`: only the latest selection counts. It clears the ones before it.
+ */
+export type PlotLinkResolution = 'crossfilter' | 'intersect' | 'single' | 'union';
+
+export type PlotLinkSelectionKind = 'append' | 'intersect' | 'replace' | 'subtract';
+
+/** Row numbers, or one bit per row as in `RowMask`. */
+export type PlotLinkRows = Uint32Array | readonly number[] | { readonly mask: RowMask };
+
+export interface CreatePlotLinkOptions {
+  /** Defaults to `crossfilter`. */
+  readonly resolve?: PlotLinkResolution;
+  readonly rowCount: number;
+  /**
+   * While a gesture is running, plots that draw single rows follow it up to
+   * this many rows. Above it they change when the gesture ends. Histograms
+   * follow ranges on one column at any size. Defaults to 1,000,000.
+   */
+  readonly previewRowLimit?: number;
+}
+
+export interface PlotLinkChangeEvent {
+  /** The changed selection, or null when several changed at once. */
+  readonly id: string | null;
+}
+
+/** Any scatter, histogram or parallel plot that was created with a `clientView`. */
+export interface LinkablePlot {
+  readonly hostElement: HTMLElement;
+  dispose(): void;
+}
+
+export interface PlotLink {
+  /**
+   * Link a plot under an id. Its selections become the link's selections, and
+   * the link sets the row mask of its client view. Every plot needs its own
+   * view. Dispose the result to unlink the plot.
+   */
+  connect(id: string, plot: LinkablePlot): Disposable;
+  /** Remove one selection, or all of them. */
+  clear(id?: string): void;
+  /** Drop a running preview. Committed selections stay as they are. */
+  cancelPreview(): void;
+  dispose(): void;
+  /** Number of rows that match, see `getRowMask`. */
+  getCount(id?: string): number;
+  /** The rows of one selection, or null when there is none. */
+  getSelection(id: string): Uint32Array | null;
+  /**
+   * The rows a plot shows because of the link, or null without a restriction.
+   * Without an id this combines all selections.
+   */
+  getRowMask(id?: string): RowMask | null;
+  on(type: 'change', listener: (event: PlotLinkChangeEvent) => void): Unsubscribe;
+  /**
+   * Prepare instant previews before a gesture starts, for example when a view
+   * becomes visible. A gesture prepares them itself otherwise. `dimension` is a
+   * histogram subplot id or a parallel axis and defaults to all of the plot.
+   */
+  prepare(id: string, dimension?: string): void;
+  /** Show rows as if they were selected, until a selection or `cancelPreview()`. */
+  preview(id: string, rows: PlotLinkRows, options?: { readonly kind?: PlotLinkSelectionKind }): void;
+  /**
+   * Select rows from application code. The id can name a linked plot or any
+   * other source, such as a table or a form. An empty result removes the
+   * selection.
+   */
+  setSelection(
+    id: string,
+    rows: PlotLinkRows | null,
+    options?: { readonly kind?: PlotLinkSelectionKind },
+  ): void;
+}
+
+interface Connection {
+  readonly adapter: LinkAdapter;
+  /** The row mask that the view currently has from this link. */
+  applied: RowMask | null;
+  readonly id: string;
+  readonly subscription: Disposable;
+}
+
+interface PreviewGesture extends Omit<LinkGesture, 'kind'> {
+  readonly kind: PlotLinkSelectionKind;
+}
+
+const DEFAULT_PREVIEW_ROW_LIMIT = 1_000_000;
+/** Four bytes each. One tile may use half of it. */
+const MAX_TILE_CELLS = 16_000_000;
+
+export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
+  const { rowCount, resolve = 'crossfilter', previewRowLimit = DEFAULT_PREVIEW_ROW_LIMIT } = options;
+  if (!Number.isSafeInteger(rowCount) || rowCount < 0) throw new TypeError('rowCount must be a row count.');
+  if (!['crossfilter', 'intersect', 'single', 'union'].includes(resolve)) {
+    throw new TypeError('resolve must be crossfilter, intersect, single or union.');
+  }
+  const emitter = createEmitter<{ change: PlotLinkChangeEvent }>();
+  const connections = new Map<string, Connection>();
+  /** In selection order. The masks are never changed in place. */
+  const selections = new Map<string, RowMask>();
+  const tiles = new Map<string, LinkTile | null>();
+  const scheduler = createLatestRafScheduler<{ id: string; gesture: PreviewGesture }>(
+    ({ id, gesture }) => showPreview(id, gesture),
+  );
+  let previewing = false;
+  let revision = 0;
+  // Set while the link itself changes a plot's selection.
+  let syncing = false;
+  let disposed = false;
+
+  function assertActive(): void {
+    if (disposed) throw new Error('The plot link is disposed.');
+  }
+
+  function toMask(rows: PlotLinkRows): RowMask {
+    if (!('mask' in rows)) return createRowMask(rows, rowCount);
+    assertRowMask(rows.mask, rowCount);
+    return rows.mask;
+  }
+
+  function applyKind(id: string, rows: RowMask, kind: PlotLinkSelectionKind): RowMask {
+    const current = selections.get(id);
+    if (kind === 'replace') return rows;
+    if (current === undefined) return kind === 'append' ? rows : new Uint32Array(rows.length);
+    return combineRowMasks(current, rows, kind === 'append' ? 'union' : kind);
+  }
+
+  /** The rows a plot shows. `without` leaves out one selection. */
+  function resolveMask(
+    target: string | undefined,
+    source: ReadonlyMap<string, RowMask> = selections,
+    without?: string,
+  ): RowMask | null {
+    let result: RowMask | null = null;
+    for (const [id, rows] of source) {
+      if (id === without || (resolve === 'crossfilter' && id === target)) continue;
+      result = result === null
+        ? rows
+        : combineRowMasks(result, rows, resolve === 'union' ? 'union' : 'intersect');
+    }
+    return result;
+  }
+
+  function applyMask(connection: Connection, mask: RowMask | null): void {
+    const { applied } = connection;
+    if (mask === applied || (mask !== null && applied !== null && mask.every((word, i) => word === applied[i]))) return;
+    connection.adapter.view.setRowMask(mask);
+    connection.applied = mask;
+  }
+
+  function applyMasks(): void {
+    const errors: unknown[] = [];
+    for (const connection of connections.values()) {
+      // One failing view must not leave the other plots on old rows.
+      try { applyMask(connection, resolveMask(connection.id)); } catch (error) { errors.push(error); }
+      connection.adapter.tiles?.clearPreview();
+    }
+    if (errors.length > 0) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Several linked views failed.');
+  }
+
+  function withoutEcho(action: () => void): void {
+    const previous = syncing;
+    syncing = true;
+    try { action(); } finally { syncing = previous; }
+  }
+
+  /** Store a selection and update every plot. */
+  function commit(id: string, rows: RowMask | null): void {
+    endPreview();
+    revision += 1;
+    tiles.clear();
+    const next = rows === null || rows.every((word) => word === 0) ? null : rows;
+    selections.delete(id);
+    if (next !== null && resolve === 'single') {
+      for (const other of [...selections.keys()]) {
+        selections.delete(other);
+        const adapter = connections.get(other)?.adapter;
+        adapter?.setHighlight(null);
+        withoutEcho(() => adapter?.clear());
+      }
+    }
+    if (next !== null) selections.set(id, next);
+    connections.get(id)?.adapter.setHighlight(next);
+    try { applyMasks(); } finally { emitter.emit('change', { id }); }
+  }
+
+  function endPreview(): void {
+    scheduler.cancel();
+    previewing = false;
+  }
+
+  function cancelPreview(): void {
+    const active = previewing;
+    endPreview();
+    if (active) applyMasks();
+  }
+
+  function getTile(
+    target: Connection, sourceId: string, { dimension, required }: LinkRange, append = false,
+  ): LinkTile | null {
+    const { adapter } = target;
+    const own = append ? selections.get(sourceId) ?? null : null;
+    const filter = getClientViewFilterMask(adapter.view) ?? null;
+    const key = JSON.stringify([
+      target.id, sourceId, dimension.key, adapter.tiles!.getLayoutKey(), revision, objectKey(filter),
+      required?.key ?? '', own !== null,
+    ]);
+    const existing = tiles.get(key);
+    if (existing !== undefined) return existing;
+    const others = [filter, resolve === 'single' ? null : resolveMask(target.id, selections, sourceId)];
+    const intersect = (masks: readonly (RowMask | null | undefined)[]) => masks.reduce<RowMask | null>(
+      (left, right) => left === null ? right ?? null : right == null ? left : combineRowMasks(left, right, 'intersect'),
+      null,
+    );
+    const tile = adapter.tiles!.createTile({
+      always: own === null ? null : intersect([own, ...others]),
+      base: intersect([...others, required?.rows()]),
+      dimension,
+      maxCellCount: MAX_TILE_CELLS / 2,
+    });
+    let cells = tile?.cellCount ?? 0;
+    for (const cached of tiles.values()) cells += cached?.cellCount ?? 0;
+    for (const [oldKey, cached] of tiles) {
+      if (cells <= MAX_TILE_CELLS) break;
+      tiles.delete(oldKey);
+      cells -= cached?.cellCount ?? 0;
+    }
+    tiles.set(key, tile);
+    return tile;
+  }
+
+  function showPreview(id: string, gesture: PreviewGesture): void {
+    if (disposed) return;
+    previewing = true;
+    const { kind, range } = gesture;
+    let next: Map<string, RowMask> | undefined;
+    for (const target of connections.values()) {
+      if (target.id === id) continue;
+      const tile = range === undefined || resolve === 'union' || !target.adapter.tiles ||
+        (kind !== 'append' && kind !== 'replace')
+        ? null
+        : getTile(target, id, range, kind === 'append');
+      if (tile !== null) {
+        tile.show(range!.steps);
+        continue;
+      }
+      if (rowCount > previewRowLimit) continue;
+      if (next === undefined) {
+        next = resolve === 'single' ? new Map() : new Map(selections);
+        next.set(id, applyKind(id, gesture.rows(), kind));
+      }
+      applyMask(target, resolveMask(target.id, next));
+    }
+  }
+
+  function connect(id: string, plot: LinkablePlot): Disposable {
+    assertActive();
+    if (connections.has(id)) throw new TypeError(`A plot is already linked as "${id}".`);
+    const adapter = getLinkAdapter(plot);
+    if (adapter === undefined) {
+      throw new TypeError('Only plots created with a clientView, and with rows in source order, can be linked.');
+    }
+    if (adapter.rowCount !== rowCount) {
+      throw new TypeError(`The plot has ${adapter.rowCount} rows, but the link has ${rowCount}.`);
+    }
+    for (const other of connections.values()) {
+      if (other.adapter.view === adapter.view) {
+        throw new TypeError(`"${other.id}" already uses this client view. Create one view per linked plot.`);
+      }
+    }
+    const subscription = adapter.observe({
+      cancel: cancelPreview,
+      commit(gesture) {
+        if (!syncing) commit(id, applyKind(id, gesture.rows(), gesture.kind));
+      },
+      preview(gesture) {
+        if (!syncing) scheduler.schedule({ gesture, id });
+      },
+      dispose: () => disconnect(id, true),
+      start: (dimension) => prepare(id, dimension),
+    });
+    const connection: Connection = { adapter, applied: null, id, subscription };
+    connections.set(id, connection);
+    const existing = selections.has(id) ? null : adapter.getSelection();
+    if (existing !== null) commit(id, existing.rows());
+    adapter.setHighlight(selections.get(id) ?? null);
+    applyMask(connection, resolveMask(id));
+    return toDisposable(() => disconnect(id));
+  }
+
+  function disconnect(id: string, plotDisposed = false): void {
+    const connection = connections.get(id);
+    if (connection === undefined) return;
+    connections.delete(id);
+    if (plotDisposed) {
+      connection.subscription.dispose();
+      // The view may live on. Wait until the plot no longer listens to it, and
+      // leave the view alone if a new plot was linked with it meanwhile.
+      const { view } = connection.adapter;
+      queueMicrotask(() => {
+        if (![...connections.values()].some((other) => other.adapter.view === view)) view.setRowMask(null);
+      });
+    } else release(connection);
+    if (selections.has(id)) commit(id, null);
+    else cancelPreview();
+  }
+
+  function release({ adapter, subscription }: Connection): void {
+    subscription.dispose();
+    adapter.setHighlight(null);
+    adapter.tiles?.clearPreview();
+    adapter.view.setRowMask(null);
+  }
+
+  function prepare(id: string, name?: string): void {
+    assertActive();
+    if (resolve === 'union') return;
+    for (const range of connections.get(id)?.adapter.getRanges?.(name) ?? []) {
+      for (const target of connections.values()) {
+        if (target.id !== id && target.adapter.tiles) getTile(target, id, range);
+      }
+    }
+  }
+
+  return {
+    cancelPreview,
+    clear(id) {
+      assertActive();
+      const ids = id === undefined ? [...selections.keys()] : selections.has(id) ? [id] : [];
+      if (ids.length === 0) {
+        cancelPreview();
+        return;
+      }
+      for (const current of ids) {
+        const adapter = connections.get(current)?.adapter;
+        adapter?.setHighlight(null);
+        withoutEcho(() => adapter?.clear());
+      }
+      if (ids.length === 1) {
+        commit(ids[0]!, null);
+        return;
+      }
+      endPreview();
+      revision += 1;
+      tiles.clear();
+      selections.clear();
+      try { applyMasks(); } finally { emitter.emit('change', { id: null }); }
+    },
+    connect,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      endPreview();
+      const open = [...connections.values()];
+      connections.clear();
+      selections.clear();
+      tiles.clear();
+      emitter.clear();
+      for (const connection of open) release(connection);
+    },
+    getCount(id) {
+      const mask = resolveMask(id);
+      return mask === null ? rowCount : countRowMask(mask);
+    },
+    getRowMask: (id) => resolveMask(id)?.slice() ?? null,
+    getSelection(id) {
+      const rows = selections.get(id);
+      return rows === undefined ? null : rowMaskToIndices(rows);
+    },
+    on: (type, listener) => emitter.on(type, listener),
+    prepare,
+    preview(id, rows, { kind = 'replace' } = {}) {
+      assertActive();
+      const mask = toMask(rows);
+      scheduler.schedule({ gesture: { kind, rows: () => mask }, id });
+    },
+    setSelection(id, rows, { kind = 'replace' } = {}) {
+      assertActive();
+      const next = rows === null ? null : applyKind(id, toMask(rows).slice(), kind);
+      const adapter = connections.get(id)?.adapter;
+      if (adapter !== undefined) {
+        withoutEcho(() => {
+          if (next === null) adapter.clear();
+          else adapter.showSelection(rowMaskToIndices(next));
+        });
+      }
+      commit(id, next);
+    },
+  };
+}

@@ -1,0 +1,73 @@
+import type { FastScatterPointColumns, FastScatterRange, FastScatterViewport } from './types.js';
+
+/**
+ * How a scatter plot shows more than a million visible points. `points` draws
+ * glyphs, of which the WebGPU renderer then takes a sample. `density` counts
+ * every point per CSS pixel and colors by the average color and the count.
+ */
+export type FastScatterOverviewMode = 'density' | 'points';
+
+export const SCATTER_DENSITY_MIN_POINTS = 1_000_000;
+/** Opacity of a pixel with a single point. */
+export const SCATTER_DENSITY_MIN_ALPHA = 0.35;
+/** Selected points must stand out where they are few among many. */
+export const SCATTER_DENSITY_MIN_SELECTED_ALPHA = 0.6;
+
+const SAMPLE_ROWS = 65_536;
+const GOLDEN_RATIO = 0.618_033_988_749_895;
+/** A half float cannot add ones past 2048. */
+const MAX_FULL_COUNT = 2048;
+
+/** Estimates how many rows a plot shows. The same rows are tested every time. */
+export function estimateVisibleScatterPoints(
+  { activeMask, x, y }: Pick<FastScatterPointColumns, 'activeMask' | 'x' | 'y'>,
+  yKey: string,
+  xRange: FastScatterRange,
+  yRange: FastScatterRange,
+): number {
+  const values = y[yKey];
+  const rowCount = x.length;
+  if (values === undefined) return 0;
+  const samples = Math.min(rowCount, SAMPLE_ROWS);
+  let visible = 0;
+  for (let sample = 0; sample < samples; sample += 1) {
+    // Steps of the golden ratio spread evenly without a period that data could share.
+    const row = samples === rowCount ? sample : Math.floor((sample * GOLDEN_RATIO) % 1 * rowCount);
+    if (activeMask !== undefined && ((activeMask[row >>> 5] ?? 0) & (1 << (row & 31))) === 0) continue;
+    if (x[row]! >= xRange.min && x[row]! <= xRange.max && values[row]! >= yRange.min && values[row]! <= yRange.max) {
+      visible += 1;
+    }
+  }
+  return visible * rowCount / Math.max(1, samples);
+}
+
+export interface ScatterDensityOverview {
+  /** Whether the frame shows counts instead of glyphs. */
+  readonly active: boolean;
+  /** Per plot, the count per CSS pixel from which on a pixel is opaque. */
+  readonly fullCounts: readonly number[];
+  /** Estimated points of the fullest plot. */
+  readonly visibleCount: number;
+}
+
+/** The decision for one frame, equal on both renderers, or null without `density`. */
+export function resolveScatterDensityOverview(
+  columns: FastScatterPointColumns,
+  viewport: FastScatterViewport,
+  overviewMode: FastScatterOverviewMode | undefined,
+  plots: readonly { readonly areaCssPx: number; readonly plotId: string; readonly yKey: string }[],
+): ScatterDensityOverview | null {
+  if (overviewMode !== 'density') return null;
+  const counts = plots.map(({ plotId, yKey }) => {
+    const yRange = viewport.yByPlot[plotId];
+    return yRange === undefined ? 0 : estimateVisibleScatterPoints(columns, yKey, viewport.x, yRange);
+  });
+  const visibleCount = Math.max(0, ...counts);
+  return {
+    active: visibleCount > SCATTER_DENSITY_MIN_POINTS,
+    // Leave room above the average, as points gather in a part of the plot.
+    fullCounts: plots.map(({ areaCssPx }, index) =>
+      Math.min(MAX_FULL_COUNT, Math.max(16, 32 * counts[index]! / Math.max(1, areaCssPx)))),
+    visibleCount,
+  };
+}

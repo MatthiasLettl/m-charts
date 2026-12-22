@@ -237,6 +237,15 @@ export interface ClientDataView {
   updateFields(fields: Readonly<Record<string, ClientDataField>>, datasetVersion?: string): void;
   /** Releases the optional evaluator and all subscriptions. Dispose plots first. */
   dispose(): void;
+  /**
+   * Show only the marked rows, in addition to the view's own filters. One bit
+   * per source row, least significant bit first; `null` removes the mask. The
+   * view keeps the array, so pass a new one for each change. Transformations
+   * and styles keep the values they have without the mask, and `exportState()`
+   * does not contain it. Emits `change` and `filterchange` with the operation
+   * `replace` and no `targetId`.
+   */
+  setRowMask(mask: Uint32Array | null): void;
   updateFilter(id: string, filter: ClientDataFilter): void;
   updateStyle(id: string, style: ClientStyleRule): void;
   updateTransformation(id: string, transformation: ClientDataTransformation): void;

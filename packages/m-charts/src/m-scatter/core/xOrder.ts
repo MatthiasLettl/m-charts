@@ -44,6 +44,14 @@ export function withScatterXOrder<T extends XColumns>(columns: T, sorted?: boole
   return order ? { ...columns, xOrder: order } : columns;
 }
 
+/** Columns that can be searched by X without sorting first, or null. */
+export function getKnownScatterXOrder<T extends XColumns>(columns: T): T | null {
+  if (columns.xOrder !== undefined) return columns;
+  const order = projections.get(columns.x);
+  if (order) return { ...columns, xOrder: order };
+  return order === null || isScatterXSorted(columns.x) ? columns : null;
+}
+
 export function withProjectedXOrder(columns: FastScatterPointColumns): FastScatterPointColumns {
   // A transformed X column cannot reuse the source's explicit order.
   return withScatterXOrder({ ...columns, xOrder: undefined });

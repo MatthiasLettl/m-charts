@@ -1,3 +1,4 @@
+import type { FastScatterOverviewMode } from './densityOverview.js';
 import type { FastScatterRenderingMode } from './alphaPolicy.js';
 import type {
   FastScatterAggregateAxisRange,
@@ -461,6 +462,12 @@ export interface FastScatterControllerOptions {
   mode: FastScatterInteractionMode;
   axisMode: FastScatterAxisMode;
   renderingMode?: FastScatterRenderingMode;
+  /**
+   * What a plot shows while more than a million points are visible. `density`
+   * shows every point as a count per pixel, and glyphs again after zooming in.
+   * Defaults to `points`.
+   */
+  overviewMode?: FastScatterOverviewMode;
   opacityScale?: number;
   pointSizeScale?: number;
   theme?: FastScatterTheme;

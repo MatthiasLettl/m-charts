@@ -1,10 +1,12 @@
 import { createClientDataFingerprint } from './fingerprint.js';
 import { createCachedClientDataViewEvaluator } from './evaluator.js';
+import { assertRowMask, combineRowMasks, rowMaskToIndices, type RowMask } from './rowMask.js';
 import type {
   ClientDataView,
   ClientDataViewChangeEvent,
   ClientDataViewChangeOperation,
   ClientDataViewChangeTarget,
+  ClientDataViewEvaluation,
   ClientDataViewListener,
   ClientDataViewState,
   CreateClientDataViewOptions,
@@ -12,16 +14,46 @@ import type {
 
 type EventName = 'change' | 'filterchange' | 'stylechange' | 'transformationchange';
 
+const filterMasks = new WeakMap<ClientDataView, () => RowMask>();
+
+/** @internal Rows that pass the view's own filters, without its row mask. */
+export function getClientViewFilterMask(view: ClientDataView): RowMask | undefined {
+  return filterMasks.get(view)?.();
+}
+
 export function createClientDataView(options: CreateClientDataViewOptions): ClientDataView {
   let state = freezeState(createInitialState(options));
   let dataset = options.dataset;
-  let evaluate = createCachedClientDataViewEvaluator(dataset);
+  let evaluateState = createCachedClientDataViewEvaluator(dataset);
+  let rowMask: RowMask | null = null;
+  /** Masked evaluations and the results of the view's own state behind them. */
+  const unmasked = new WeakMap<ClientDataViewEvaluation, ClientDataViewEvaluation>();
   let mutationSequence = 0;
   let staging = false;
   let disposed = false;
   const validators = new Set<Parameters<ClientDataView['validateWith']>[0]>();
   const listeners = new Map<EventName, Set<ClientDataViewListener>>();
-  let cachedEvaluation: ReturnType<typeof evaluate> | null = null;
+  let cachedEvaluation: ClientDataViewEvaluation | null = null;
+
+  function evaluate(nextState: ClientDataViewState): ClientDataViewEvaluation {
+    return withRowMask(evaluateState(nextState));
+  }
+
+  // The mask comes last, so linked charts never change transformed values or
+  // styles, and a new mask costs no filter pass.
+  function withRowMask(evaluation: ClientDataViewEvaluation): ClientDataViewEvaluation {
+    if (rowMask === null) return evaluation;
+    const activeMask = combineRowMasks(evaluation.activeMask, rowMask, 'intersect');
+    const activeSourceIndices = rowMaskToIndices(activeMask);
+    const masked = {
+      ...evaluation,
+      activeMask,
+      activeSourceIndices,
+      metrics: { ...evaluation.metrics, activeRowCount: activeSourceIndices.length },
+    };
+    unmasked.set(masked, evaluation);
+    return masked;
+  }
 
   function commit(
     next: Omit<ClientDataViewState, 'revision'>,
@@ -64,13 +96,19 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       return true;
     }
     const token = ++mutationSequence;
-    const previousState = state;
-    const nextState = freezeState(cloneState({ ...next, revision: state.revision + 1 }));
+    let nextState = freezeState(cloneState({ ...next, revision: state.revision + 1 }));
     let nextEvaluation: Awaited<ReturnType<NonNullable<CreateClientDataViewOptions['asyncEvaluator']>['evaluate']>>;
     try { nextEvaluation = await options.asyncEvaluator.evaluate(dataset, nextState); }
     catch (error) { if (disposed || token !== mutationSequence) return false; throw error; }
     if (disposed || token !== mutationSequence) return false;
+    if (nextState.revision !== state.revision + 1) {
+      // Row masks changed meanwhile.
+      nextState = freezeState({ ...nextState, revision: state.revision + 1 });
+      nextEvaluation = { ...nextEvaluation, revision: nextState.revision };
+    }
+    nextEvaluation = withRowMask(nextEvaluation);
     for (const validator of validators) validator(nextEvaluation, nextState);
+    const previousState = state;
     state = nextState;
     cachedEvaluation = nextEvaluation;
     publish({ previousState, state, target: 'state', operation: 'replace', origin: 'import' });
@@ -151,20 +189,20 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     });
   }
 
-  return {
+  const view: ClientDataView = {
     get dataset() { return dataset; },
     dispose() { disposed = true; mutationSequence += 1; options.asyncEvaluator?.dispose?.(); listeners.clear(); validators.clear(); },
     updateFields(fields, datasetVersion) {
       if (staging) throw new Error('updateFields cannot run inside batchAsync.');
-      const oldDataset = dataset; const oldEvaluate = evaluate;
+      const oldDataset = dataset; const oldEvaluate = evaluateState;
       dataset = { ...dataset, fields: { ...dataset.fields, ...fields }, datasetVersion: datasetVersion ?? dataset.datasetVersion };
       if (datasetVersion === undefined && dataset.datasetVersion?.startsWith('content-v1-')) {
         const originalIdentity = dataset.datasetVersion.split(':fields-')[0]!;
         dataset = { ...dataset, datasetVersion: `${originalIdentity}:fields-${createClientDataFingerprint(dataset)}` };
       }
-      evaluate = createCachedClientDataViewEvaluator(dataset);
+      evaluateState = createCachedClientDataViewEvaluator(dataset);
       try { commit({ ...state, datasetVersion: dataset.datasetVersion }, 'state', 'replace'); }
-      catch (error) { dataset = oldDataset; evaluate = oldEvaluate; throw error; }
+      catch (error) { dataset = oldDataset; evaluateState = oldEvaluate; throw error; }
     },
     replaceStateAsync,
     async batchAsync(action) {
@@ -269,6 +307,18 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       void _revision;
       commit(replacement, 'state', 'replace', undefined, 'import');
     },
+    setRowMask(mask) {
+      if (staging) throw new Error('setRowMask cannot run inside batchAsync.');
+      if (mask === rowMask) return;
+      if (mask !== null) assertRowMask(mask, dataset.rowCount);
+      const previousMask = rowMask;
+      const pendingState = mutationSequence;
+      rowMask = mask;
+      try { commit(state, 'filter', 'replace'); }
+      catch (error) { rowMask = previousMask; throw error; }
+      // The state itself is unchanged, so a running replaceStateAsync stays valid.
+      mutationSequence = pendingState;
+    },
     updateFilter(id, filter) {
       commit(
         { ...state, filters: updateById(state.filters, id, filter, 'filter') },
@@ -302,6 +352,11 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       );
     },
   };
+  filterMasks.set(view, () => {
+    const evaluation = view.evaluate();
+    return (unmasked.get(evaluation) ?? evaluation).activeMask;
+  });
+  return view;
 }
 
 function createInitialState(options: CreateClientDataViewOptions): ClientDataViewState {

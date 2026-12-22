@@ -689,7 +689,7 @@ function createPopulatedRange(sortedValues: Float64Array): HistogramRange | unde
   return normalizeRange({ max, min });
 }
 
-function createCategoryBinPlan(parameter: HistogramParameterSpec): CategoryBinPlan {
+export function createCategoryBinPlan(parameter: HistogramParameterSpec): CategoryBinPlan {
   const categories =
     parameter.categories !== undefined
       ? [...parameter.categories].sort(compareCategories)
@@ -766,7 +766,7 @@ function createCategoryBinDescriptor(
   };
 }
 
-function getContinuousBinIndex(value: number, plan: ContinuousBinPlan): number {
+export function getContinuousBinIndex(value: number, plan: ContinuousBinPlan): number {
   if (value === plan.max) {
     return plan.binCount - 1;
   }
@@ -777,7 +777,7 @@ function getContinuousBinIndex(value: number, plan: ContinuousBinPlan): number {
   return binIndex >= 0 && binIndex < plan.binCount ? binIndex : -1;
 }
 
-function getCategoryBinIndex(
+export function getCategoryBinIndex(
   value: bigint | boolean | number | string | null | undefined,
   plan: CategoryBinPlan,
 ): number {
@@ -835,7 +835,7 @@ function incrementColorCount(
   colorCounts.set(color, (colorCounts.get(color) ?? 0) + 1);
 }
 
-function toFiniteNumber(
+export function toFiniteNumber(
   value: bigint | boolean | number | string,
 ): number | null {
   if (typeof value === 'number') {
@@ -857,7 +857,7 @@ function readRawValue(
   return column[rowIndex];
 }
 
-function readPackedColorAtRow(
+export function readPackedColorAtRow(
   color: HistogramColorArray | undefined,
   colorFormat: HistogramColorFormat | undefined,
   rowIndex: number,

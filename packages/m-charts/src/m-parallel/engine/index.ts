@@ -34,6 +34,7 @@ export type {
   ParallelFastAxisViewportChangeEvent,
   ParallelFastAxisViewportChangeEvent as ParallelAxisViewportChangeEvent,
   ParallelFastBrushChangeReason,
+  ParallelFastBrushCancelEvent,
   ParallelFastBrushEvent,
   ParallelFastBrushPhase,
   ParallelFastContextEvent,

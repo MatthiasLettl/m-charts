@@ -1,6 +1,8 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
+import { combineRowMasks, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { boundScatterColumns, resetScatterIndexes, retainScatterIndexes } from '../core/columnCache.js';
 import { evaluateFastScatterClientView, type FastScatterClientViewEvaluation } from '../core/clientView.js';
+import { registerScatterLink } from './linkAdapter.js';
 import type { FastScatterPlotInstance, FastScatterPlotOptions } from './types.js';
 
 export function prepareScatterBinding(options: FastScatterPlotOptions, source = options.columns) {
@@ -16,6 +18,8 @@ export function prepareScatterBinding(options: FastScatterPlotOptions, source = 
     return next;
   };
   let evaluation = evaluate();
+  // Set by a plot link.
+  let highlight: RowMask | null = null;
   const effectiveIndex = () => evaluation.transformedX || evaluation.transformedYKeys.size > 0 ? undefined : hoverIndex;
   const fields = Object.keys(columns.y).map((key) => clientView.yFieldByKey?.[key] ?? key);
   fields.push(clientView.xField ?? columns.xKey ?? 'x');
@@ -28,7 +32,14 @@ export function prepareScatterBinding(options: FastScatterPlotOptions, source = 
       const update = plot.update.bind(plot);
       const refresh = (mutable: Parameters<typeof update>[0] = {}) => {
         evaluation = evaluate();
-        update({ ...mutable, columns: evaluation.interactionColumns, hoverIndex: effectiveIndex() });
+        update({
+          ...(highlight === null ? {} : {
+            selectedSourceIndices: rowMaskToIndices(combineRowMasks(highlight, evaluation.activeMask, 'intersect')),
+          }),
+          ...mutable,
+          columns: evaluation.interactionColumns,
+          hoverIndex: effectiveIndex(),
+        });
         apply?.(evaluation);
       };
       plot.update = ({ columns: next, ...mutable }) => {
@@ -42,6 +53,11 @@ export function prepareScatterBinding(options: FastScatterPlotOptions, source = 
         } else update({ ...mutable, hoverIndex: effectiveIndex() });
       };
       plot.use(() => clientView.view.on('change', () => refresh()));
+      registerScatterLink(plot, {
+        getColumns: () => evaluation.interactionColumns,
+        setHighlight(rows) { highlight = rows; },
+        view: clientView.view,
+      });
     },
   };
 }

@@ -116,6 +116,8 @@ export interface FastScatterBrushTarget {
 
 export interface FastScatterBrushRange {
   parameter?: BrushNumericRange;
+  /** Lasso outline in data coordinates. */
+  points?: readonly { readonly x: number; readonly y: number }[];
   x?: BrushNumericRange;
   y?: BrushNumericRange;
 }

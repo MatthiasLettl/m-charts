@@ -708,7 +708,7 @@ export function createFastScatterHeatmapProgram(
   };
 }
 
-function createProgram(
+export function createProgram(
   gl: WebGL2RenderingContext,
   vertexSource: string,
   fragmentSource: string,
