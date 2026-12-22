@@ -101,11 +101,18 @@ const appendHandlers = new WeakMap<FastScatterPlotInstance, (
 ) => Promise<void>>();
 const finishAppendHandlers = new WeakMap<FastScatterPlotInstance, () => Promise<void>>();
 
-const selectionRows = new WeakMap<FastScatterSelectionEvent, RowMask>();
+interface ScatterSelectionInput {
+  /** All rows of the shape, also the ones that a client view hides, when they are already known. */
+  readonly rows?: RowMask;
+  /** Visible rows of this command, without the selection it appends to. */
+  readonly sourceIndices: Uint32Array;
+}
 
-/** @internal Rows of the last gesture without the client view, when they are already known. */
-export function getScatterSelectionRows(event: FastScatterSelectionEvent): RowMask | undefined {
-  return selectionRows.get(event);
+const selectionInputs = new WeakMap<FastScatterSelectionEvent, ScatterSelectionInput>();
+
+/** @internal What the command behind an event added. */
+export function getScatterSelectionInput(event: FastScatterSelectionEvent): ScatterSelectionInput | undefined {
+  return selectionInputs.get(event);
 }
 
 const linkedSelections = new WeakSet<object>();
@@ -1323,7 +1330,7 @@ export function createFastScatterEngine(
       tool,
       viewport: optionsState.viewport,
     };
-    if (rows !== undefined) selectionRows.set(event, rows);
+    selectionInputs.set(event, { rows, sourceIndices: rawSourceIndices });
     optionsState.onSelectionChange?.(event);
     emitter.emit('selectionchange', event);
     emitMetrics({

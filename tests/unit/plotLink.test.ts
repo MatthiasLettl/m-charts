@@ -147,6 +147,30 @@ for (const [resolve, expected] of [
   assert.deepEqual(c.rows, all);
 }
 
+// A selection from elsewhere, such as a late search, does not end a running preview.
+{
+  const { link, plots: [a, b, c] } = connect();
+  b.listener.preview(gesture([1, 2, 3]));
+  nextFrame();
+  a.listener.commit(gesture([2, 3, 4]));
+  nextFrame();
+  assert.deepEqual(c.rows, [2, 3]);
+  b.listener.cancel();
+  nextFrame();
+  assert.deepEqual([c.rows, link.getSelection('b')], [[2, 3, 4], null]);
+}
+
+// Rows selected for an id before its plot, and an empty selection, both reach the plot.
+{
+  const link = createPlotLink({ rowCount });
+  link.setSelection('a', [3, 5]);
+  const plot = createFakePlot();
+  link.connect('a', plot.plot);
+  assert.deepEqual(plot.calls.shown, [[3, 5]]);
+  link.setSelection('a', []);
+  assert.deepEqual([plot.calls.cleared, link.getSelection('a')], [1, null]);
+}
+
 // A brush without rows stays visible in its plot, so it filters until it is cleared.
 {
   const { link, plots: [a, b] } = connect();

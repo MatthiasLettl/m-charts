@@ -1,4 +1,5 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
+import { getClientViewFilterMask } from '../../client-data-view/core/controller.js';
 import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { evaluateHistogramClientView } from '../core/clientView.js';
@@ -19,8 +20,9 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
     clientView, columns, resolveHistogramRendererTheme(theme).defaultBarColor.map((v) => Math.round(v * 255)),
   );
   let evaluation = evaluate();
-  // Set by a plot link. Other changes of the visible rows reset the selection.
+  // Set by a plot link. Own filters of the view reset another selection, a row mask keeps it.
   let highlight: RowMask | null = null;
+  let filterMask = getClientViewFilterMask(clientView.view);
   const projectSpec = () => ({
     ...sourceSpec,
     parameters: sourceSpec.parameters.map((parameter) => {
@@ -61,18 +63,22 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
       };
       plot.use(() => clientView.view.on('change', () => {
         const previous = evaluation;
+        const previousFilterMask = filterMask;
+        filterMask = getClientViewFilterMask(clientView.view);
         evaluation = evaluate();
         if (previous.fields !== evaluation.fields) spec = projectSpec();
         const dataChanged = previous.columns.valuesByParameter !== evaluation.columns.valuesByParameter ||
           previous.activeMask !== evaluation.activeMask;
+        const maskOnly = previousFilterMask === filterMask &&
+          previous.columns.valuesByParameter === evaluation.columns.valuesByParameter;
         update({
           columns: evaluation.columns, spec,
           ...(dataChanged ? {
             hoverSourceIndex: null,
-            selectedSourceIndices: highlight === null
-              ? []
-              : getVisibleLinkedRows(highlight, evaluation.activeMask),
           } : {}),
+          ...(dataChanged && highlight !== null
+            ? { selectedSourceIndices: getVisibleLinkedRows(highlight, evaluation.activeMask) }
+            : dataChanged && !maskOnly ? { selectedSourceIndices: [] } : {}),
         });
         plot.commands.render();
       }));

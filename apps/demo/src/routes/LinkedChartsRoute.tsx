@@ -24,7 +24,7 @@ const ROW_COUNTS = [1_000_000, 5_000_000] as const;
 const AXES = [
   { domain: { max: 24, min: 0 }, key: 'hour', label: 'Hour', unit: 'h' },
   { domain: { max: 35, min: 0 }, key: 'distance', label: 'Distance', unit: 'km' },
-  { domain: { max: 90, min: 0 }, key: 'duration', label: 'Duration', unit: 'min' },
+  { domain: { max: 100, min: 0 }, key: 'duration', label: 'Duration', unit: 'min' },
   { domain: { max: 120, min: 0 }, key: 'fare', label: 'Fare', unit: '€' },
   { domain: { max: 40, min: 0 }, key: 'tip', label: 'Tip', unit: '%' },
 ] as const;
@@ -322,10 +322,18 @@ async function createLinkedCharts(
 
   scatter.use(createDefaultScatterBindings({ asyncSelection: true }));
   scatter.use(createDefaultScatterAxes());
-  for (const histogram of histograms) {
+  for (const [index, histogram] of histograms.entries()) {
+    const key = HISTOGRAMS[index]!;
+    const { y } = histogram.commands.getStateSnapshot().viewport.subplotById[key]!;
+    // The last bin can end after the axis, which would give it odd ticks.
+    histogram.commands.setViewport({ subplotById: { [key]: { x: AXES.find((axis) => axis.key === key)!.domain, y } } });
     histogram.use(createDefaultHistogramBindings());
     histogram.use(createDefaultHistogramAxes({
-      formatTick: ({ axis, label, value }) => axis === 'x' ? String(Math.max(0, Math.round(value))) : label,
+      formatTick({ axis, label, subplotId, value }) {
+        const x = histogram.commands.getStateSnapshot().viewport.subplotById[subplotId]?.x;
+        // Whole numbers are too coarse for a narrow range.
+        return axis === 'x' && x !== undefined && x.max - x.min > 8 ? String(Math.max(0, Math.round(value))) : label;
+      },
       // The panel names each plot. A title along the axis would be squeezed.
       title: false,
     }));

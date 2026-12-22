@@ -74,7 +74,7 @@ export interface PlotLink {
    * histogram subplot id or a parallel axis and defaults to all of the plot.
    */
   prepare(id: string, dimension?: string): void;
-  /** Show rows as if they were selected, until a selection or `cancelPreview()`. */
+  /** Show rows as if they were selected, until a selection with this id or `cancelPreview()`. */
   preview(id: string, rows: PlotLinkRows, options?: { readonly kind?: PlotLinkSelectionKind }): void;
   /**
    * Select rows from application code. The id can name a linked plot or any
@@ -119,8 +119,8 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     ({ id, gesture }) => showPreview(id, gesture),
   );
   let previewing = false;
-  /** Where the running preview comes from. */
-  let previewId: string | null = null;
+  /** The running preview. */
+  let current: { id: string; gesture: PreviewGesture } | null = null;
   let revision = 0;
   // Set while the link itself changes a plot's selection.
   let syncing = false;
@@ -184,6 +184,8 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
 
   /** Store a selection and update every plot. */
   function commit(id: string, rows: RowMask | null, keepEmpty = false): void {
+    // A gesture can still run in another plot.
+    const running = current?.id === id ? null : current;
     endPreview();
     revision += 1;
     tiles.clear();
@@ -199,18 +201,21 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     }
     if (next !== null) selections.set(id, next);
     connections.get(id)?.adapter.setHighlight(next);
-    try { applyMasks(); } finally { emitter.emit('change', { id }); }
+    try { applyMasks(); } finally {
+      if (running !== null) schedulePreview(running.id, running.gesture);
+      emitter.emit('change', { id });
+    }
   }
 
   function endPreview(): void {
     scheduler.cancel();
     previewing = false;
-    previewId = null;
+    current = null;
   }
 
   function schedulePreview(id: string, gesture: PreviewGesture): void {
-    previewId = id;
-    scheduler.schedule({ gesture, id });
+    current = { gesture, id };
+    scheduler.schedule(current);
   }
 
   function cancelPreview(): void {
@@ -305,7 +310,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     const subscription = adapter.observe({
       cancel() {
         // A search that ends late must not stop the drag in another plot.
-        if (previewId === id) cancelPreview();
+        if (current?.id === id) cancelPreview();
       },
       commit(gesture) {
         if (!syncing) commit(id, applyKind(id, gesture.rows(), gesture.kind), gesture.keepEmpty);
@@ -319,6 +324,8 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     const connection: Connection = { adapter, applied: null, id, subscription };
     connections.set(id, connection);
     if (existing !== null) commit(id, existing.rows(), existing.keepEmpty);
+    // The application selected rows for this id before.
+    else if (selections.has(id)) withoutEcho(() => adapter.showSelection(rowMaskToIndices(selections.get(id)!)));
     adapter.setHighlight(selections.get(id) ?? null);
     applyMask(connection, resolveMask(id));
     return toDisposable(() => disconnect(connection));
@@ -335,7 +342,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       queueMicrotask(() => releaseClientViewRowMask(connection.adapter.view, connection.applied));
     } else release(connection);
     if (selections.has(id)) commit(id, null);
-    else cancelPreview();
+    else if (current?.id === id) cancelPreview();
   }
 
   function release({ adapter, applied, subscription }: Connection): void {
@@ -410,7 +417,8 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     },
     setSelection(id, rows, { kind = 'replace' } = {}) {
       assertActive();
-      const next = rows === null ? null : applyKind(id, toMask(rows).slice(), kind);
+      const combined = rows === null ? null : applyKind(id, toMask(rows).slice(), kind);
+      const next = combined?.some((word) => word !== 0) ? combined : null;
       const adapter = connections.get(id)?.adapter;
       if (adapter !== undefined) {
         withoutEcho(() => {

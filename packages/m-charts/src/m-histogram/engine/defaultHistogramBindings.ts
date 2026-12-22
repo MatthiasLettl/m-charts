@@ -650,10 +650,8 @@ function updatePointerDrag(
       if ((selection === null || selection.selectedBinCount === 0) && drag.selectionKind === 'replace') {
         plot.commands.clearOverlays('committed-selection');
       }
-    } else if (event.type !== 'pointercancel' && drag.selectionKind === 'replace') {
-      plot.commands.clearSelection('replace');
-    }
-    if (event.type === 'pointercancel') {
+    } else {
+      if (event.type !== 'pointercancel' && drag.selectionKind === 'replace') plot.commands.clearSelection('replace');
       emitHistogramBrushEvent(plot, drag, 'cancel', event, 'select');
     }
     plot.commands.setCursorState('default', 'pointer');

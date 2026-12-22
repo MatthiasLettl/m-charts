@@ -216,7 +216,8 @@ export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
 
     // A command counts, also with the rows that a brush or an option marks already.
     parallel.commands.commitBrushIntervals(brush);
-    await settle();
+    // WebGPU finds the rows in the background.
+    while (parallel.commands.getStateSnapshot().selectedSourceIndices.length === 0) await frame();
     parallel.commands.setSelectedSourceIndices(parallel.commands.getStateSnapshot().selectedSourceIndices.slice());
     result.commandLikeBrush = [brushes(), linked('parallel') === inBrush];
     link.clear();
@@ -242,6 +243,41 @@ export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
     const third = rowsWhere((row) => z[row]! > 0.8 && z[row]! < 0.9).slice(0, 1);
     histogram.commands.selectBins({ kind: 'append', sourceIndices: third });
     result.appendedAfterResize = linked('histogram') === [...inBin, ...other, ...third].sort((a, b) => a - b).join();
+    link.clear();
+
+    // Rows of a command take the place of its bins, and marks of the application stay out of the link.
+    const [first] = inBin;
+    histogram.commands.selectBins({ binIndices: [0], sourceIndices: Uint32Array.of(first!), subplotId: 'z' });
+    result.explicitRows = linked('histogram') === String(first);
+    link.clear();
+    const [marked, below] = [rowsWhere((row) => x[row]! > 0.5).slice(0, 1), rowsWhere((row) => x[row]! <= 0.1).join()];
+    for (const select of ['selectRectangle', 'selectRectangleAsync'] as const) {
+      scatter.update({ selectedSourceIndices: marked });
+      await scatter.commands[select]({ ...rectangle(0.1), kind: 'append' });
+      result[select] = linked('scatter') === below;
+      link.clear();
+    }
+    // Rows that the histogram has not looked up yet go away with an empty selection.
+    const area = histogram.commands.getLayout().plotRects[0]!;
+    const drag = () => histogram.commands.selectRectangle({
+      bounds: { maxX: area.xCssPx + 60, maxY: area.yCssPx + area.heightCssPx, minX: area.xCssPx, minY: area.yCssPx },
+      subplotId: 'z',
+    });
+    drag();
+    link.setSelection('histogram', []);
+    histogram.commands.selectBins({ kind: 'append', sourceIndices: Uint32Array.of(3) });
+    result.afterEmpty = [linked('histogram'), histogram.commands.getStateSnapshot().selectedSourceIndices.join()];
+    link.clear();
+    // A preview of another plot keeps marks of the application.
+    histogram.update({ selectedSourceIndices: Uint32Array.of(0) });
+    link.preview('table', [1, 2]);
+    await settle();
+    const markedRows = () => histogram.commands.getStateSnapshot().aggregation.subplots[0]!.bins
+      .reduce((sum, bin) => sum + (bin.selectedCount ?? 0), 0);
+    const duringPreview = markedRows();
+    link.cancelPreview();
+    await settle();
+    result.marks = [duringPreview, markedRows(), link.getSelection('histogram')];
     link.clear();
 
     // `clear` also ends what the link does not know yet.

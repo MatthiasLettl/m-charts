@@ -7,7 +7,7 @@ import {
   isFastScatterPointInPolygon, selectFastScatterSourceIndicesInBounds, selectFastScatterSourceIndicesInPolygon,
   type FastScatterHeatmapSubplotAggregation, type FastScatterPointColumns, type FastScatterSelectionEvent,
 } from '../core/index.js';
-import { getScatterSelectionRows } from './createScatterEngine.js';
+import { getScatterSelectionInput } from './createScatterEngine.js';
 import type { FastScatterBrushEvent } from './scatterEvents.js';
 import type { FastScatterPlotInstance } from './types.js';
 
@@ -68,10 +68,10 @@ export function registerScatterLink(plot: FastScatterPlotInstance, { getColumns,
   }
 
   function readSelection(event: FastScatterSelectionEvent): LinkGesture {
-    const { filters, kind, sourceIndices } = event;
+    const { filters, kind } = event;
     const shape = filters.at(-1);
     const filtered = view.evaluate().metrics.activeRowCount < rowCount;
-    const rows = getScatterSelectionRows(event);
+    const { rows, sourceIndices = event.sourceIndices } = getScatterSelectionInput(event) ?? {};
     if (rows !== undefined) return { kind, rows: () => rows };
     return {
       kind,

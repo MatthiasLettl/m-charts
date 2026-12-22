@@ -60,7 +60,7 @@ import type {
   HistogramLayoutChangeEvent,
 } from './histogramEvents.js';
 import type { HistogramOverlayDescriptor, HistogramOverlayKind } from './histogramOverlays.js';
-import { registerHistogramLinkAccess } from './linkAdapter.js';
+import { registerHistogramLinkAccess, setHistogramSelectionInput } from './linkAdapter.js';
 import type {
   HistogramBinding,
   HistogramEngineBackend,
@@ -644,6 +644,7 @@ export function createHistogramEngine(
         kind: request.kind ?? 'replace',
         nextFilters: createProgrammaticHistogramSelectionFilters(result.binDescriptors),
         result,
+        rows: request.sourceIndices === undefined ? undefined : result.sourceIndices,
       });
     },
     selectLasso(request) {
@@ -1085,6 +1086,8 @@ export function createHistogramEngine(
     readonly kind: HistogramSelectionKind;
     readonly nextFilters?: readonly HistogramSelectionFilter[];
     readonly result: HistogramSelectionResult;
+    /** Rows that the application selected itself. */
+    readonly rows?: Uint32Array;
   }): HistogramSelectionEvent {
     const renderedRows = state.pendingSelection?.renderSourceIndices ?? state.selectedSourceIndices;
     // Deferred gestures can share one lookup while their window stays the same.
@@ -1164,6 +1167,7 @@ export function createHistogramEngine(
       selectedBinKeys: getRenderableSelectedBinKeys(state),
     });
     renderer?.render();
+    setHistogramSelectionInput(event, { bins: input.result.binDescriptors, rows: input.rows });
     state.options.onSelectionChange?.(event);
     emitter.emit('selectionchange', event);
     emitMetrics({
