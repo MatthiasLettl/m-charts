@@ -155,6 +155,10 @@ test('charts start again as they were when the browser drops their contexts', as
   await ready(page);
   // Same axes, zoom buttons and number of rides.
   await expect.poll(() => main.innerText()).toBe(before);
+  for (const [left, name] of [[2, 'Fare by Distance'], [1, 'Distributions'], [0, 'All values']] as const) {
+    await page.mouse.dblclick(...await center(page, name));
+    await expect(page.getByRole('button', { name: 'Reset zoom' }), name).toHaveCount(left);
+  }
 });
 
 test('another number of rides starts with its own count', async ({ page }) => {

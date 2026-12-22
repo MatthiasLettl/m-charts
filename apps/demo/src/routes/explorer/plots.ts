@@ -311,7 +311,7 @@ export async function createParallel(
     trustedEncodedTypedColumns: true,
   });
   const plot = await createParallelPlot(host, {
-    ...base(setup), axisViewports: view, buffers, clientView: { view: createParallelClientDataView({ buffers }) }, theme: getParallelFastTheme(themeMode),
+    ...base(setup), buffers, clientView: { view: createParallelClientDataView({ buffers }) }, theme: getParallelFastTheme(themeMode),
   });
   plot.use(createDefaultParallelBindings({ ...bindings, brushHitTest: createParallelDomBrushHitTest() }));
   plot.use(createDefaultParallelAxes({
@@ -334,6 +334,8 @@ export async function createParallel(
     return Object.keys(axisViewports).length > 0 ? axisViewports : undefined;
   };
   const reportZoom = () => onZoom(getView() !== undefined);
+  // Set afterwards, so that a double click can go back to everything.
+  if (view !== undefined) plot.commands.setAxisViewports(view);
   reportZoom();
   plot.on('axisviewportchange', reportZoom);
   return {
