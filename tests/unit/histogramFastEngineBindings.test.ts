@@ -825,6 +825,20 @@ assert.equal(
   'commit:lasso:select:temperature:true:true',
 );
 
+// An append without an area selects nothing, but its preview must end.
+const cancelledBrushes: boolean[] = [];
+appendPlot.plot.on('brushcancel', ({ selectionKind }) => cancelledBrushes.push(selectionKind === 'append'));
+const selectionCount = appendSelections.length;
+appendPlot.plot.update({ mode: 'lasso' });
+for (const [type, point] of [['pointerdown', 0], ['pointermove', 1], ['pointerup', 1]] as const) {
+  const { x, y } = lassoPoints[point]!;
+  appendPlot.input.dispatchEvent(event(type, {
+    button: 2, buttons: type === 'pointerup' ? 0 : 2, clientX: x, clientY: y, ctrlKey: true, pointerId: 16,
+  }));
+}
+appendPlot.plot.update({ mode: 'select' });
+assert.deepEqual([cancelledBrushes, appendSelections.length], [[true], selectionCount]);
+
 const inputSpaceKey = event('keydown', {
   code: 'Space',
   key: ' ',

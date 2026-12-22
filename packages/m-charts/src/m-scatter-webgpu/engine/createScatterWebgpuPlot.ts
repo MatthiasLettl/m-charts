@@ -24,6 +24,7 @@ export function createFastScatterWebgpuPlot(
     preserveDrawingBuffer: _preserveDrawingBuffer,
     requestTimestampQuery,
     rendererFactory: _rendererFactory,
+    sharedGpu,
     ...scatterOptions
   } = options;
   void _forceWebglUnavailable;
@@ -64,6 +65,7 @@ export function createFastScatterWebgpuPlot(
         packedStyles,
         pointCapacity,
         requestTimestampQuery,
+        sharedGpu,
         sourceColumns,
       });
       renderer = nextRenderer;

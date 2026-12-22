@@ -6,6 +6,40 @@ should remain unchanged.
 
 ## Unreleased
 
+No API was removed or renamed. TypeScript code that implements or
+mocks `ClientDataView` or the scatter or parallel commands needs the new members.
+
+- Linked plots: `createPlotLink` lets selections in scatter plots, histograms
+  and parallel coordinates filter each other (`crossfilter`, `intersect`,
+  `union` or `single`), with live previews. Applications add their own
+  selections with `setSelection`. See `LINKED_PLOTS.md`.
+- `createSharedGpu` and the creation option `sharedGpu` let several WebGPU
+  plots use one device. Scatter plots of the same typed arrays share the
+  uploaded columns.
+- Scatter: `selectLassoAsync` and `selectRectangleAsync` select without
+  blocking the page, on the GPU with WebGPU. The default bindings use them with
+  `asyncSelection: true`. Both take an `AbortSignal`.
+- Scatter: `overviewMode: 'density'` shows the density of every point above
+  about a million visible points, on both renderers. The default stays
+  `'points'`.
+- Scatter: blocking lasso selections with many corners are several times
+  faster.
+- Client data views: `setRowMask` filters by row next to the rules of the view.
+  `createRowMask`, `rowMaskToIndices` and `countRowMask` help with the masks.
+- Parallel coordinates: a cancelled pointer gesture (`pointercancel`) now drops
+  the brush preview and emits `brushcancel`. Before, it committed the preview.
+  `commands.cancelBrushPreview()` does the same for bindings of your own.
+- Brush events can carry `selectionKind`, and scatter lasso ranges their
+  `points`.
+- Bundles grow by 2 to 11 KiB per chart (minified, gzip).
+- WebGPU devices also request `float32-blendable` where the adapter has it.
+- The public API is stable from now on, also below 1.0: releases add to it, and
+  do not remove or rename.
+- WebGPU scatter plots now draw `Uint8Array` and `Uint16Array` columns on x
+  correctly. WebGL2 always did.
+- Demo: `/linked` links five charts of up to five million rows.
+- `pnpm benchmark:data-core` measures the new features, with results in
+  `docs/benchmarks.md`.
 - Build and check the repository with TypeScript 6.0. The compiled files are
   unchanged, and the package is still tested with TypeScript 5.9, 6.0 and 7.1.
 - Docs: copied WebGPU source needs `@webgpu/types` before TypeScript 7.1.

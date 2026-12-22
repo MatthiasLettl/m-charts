@@ -35,8 +35,9 @@ import { createScatterPlot, createDefaultScatterAxes } from '@matthiaslettl/m-ch
 ```
 
 The type declarations need TypeScript 5.7 or later and `moduleResolution` set to
-`bundler`, `node16` or `nodenext`. Releases below 1.0 may change public APIs in
-minor versions; read the [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md) before upgrading.
+`bundler`, `node16` or `nodenext`. The public API is stable: new releases add to
+it and do not remove or rename anything, also below 1.0. Rendering details and
+defaults can improve; the [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md) names them.
 <!-- /shared:installation -->
 
 See the [package README](packages/m-charts/README.md#installation) for entry
@@ -224,6 +225,10 @@ its reader even while the next record is still pending.
   bound, other axes, and brushes. The separate ∅ Missing rail stays inert.
 - Optional [client-side filtering, transformations, and styling](#optional-client-side-data-views)
   over resident datasets, avoiding repeated source loads/uploads during exploration.
+- [Linked plots](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINKED_PLOTS.md): selections in one plot filter the
+  others, with live previews, background selection and one shared GPU device.
+- Scatter overviews can show the density of every point instead of glyphs
+  (`overviewMode: 'density'`), on both renderers.
 - Typed-array data contracts for high-volume rendering and selection flows.
 - Framework-neutral `core` and `engine` modules, with optional default axes.
 - Imperative lifecycle: create a plot in a DOM host, call `update(...)`, invoke
@@ -306,6 +311,30 @@ field mappings, selection-to-filter actions, and diagnostics, or the
 The [live demo](https://m-charts.matthiaslettl.com) has editable pipelines with JSON import/export on every
 resident scatter, parallel and raw histogram view.
 <!-- /shared:client-data-views -->
+
+## Linked plots
+
+<!-- shared:linked-plots -->
+Link plots of the same rows, and a selection in one filters the others:
+
+```ts
+import { createPlotLink, type HistogramPlotInstance, type ScatterPlotInstance } from '@matthiaslettl/m-charts';
+
+declare const scatter: ScatterPlotInstance; // both created with their own `clientView`
+declare const histogram: HistogramPlotInstance;
+
+const link = createPlotLink({ rowCount: 1_000_000 }); // resolve: 'crossfilter' by default
+link.connect('scatter', scatter);
+link.connect('histogram', histogram);
+link.setSelection('search', [3, 5, 8]); // a selection of your application, without a plot
+link.on('change', () => console.log(link.getCount()));
+```
+
+The link combines selections and filters the plots. Loading data, tables,
+search fields, export and storage stay in your application. See
+[LINKED_PLOTS.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINKED_PLOTS.md) for previews, background selection and
+shared GPU data, and the [live demo](https://m-charts.matthiaslettl.com/linked).
+<!-- /shared:linked-plots -->
 
 ## Architecture
 
@@ -701,6 +730,9 @@ The demo routes are:
   axes bindings. Old `-webgpu`, `-webgpu-fixture` and
   `/m-scatter-webgpu-streaming` URLs redirect with `renderer=webgpu` and keep
   the 1M dataset those routes opened by default
+- `/linked`: a scatter plot, histograms and parallel coordinates of made-up taxi
+  rides, linked with `createPlotLink`. `?points=` sets the number of rides, up
+  to 5,000,000
 - Data parameters work the same on both renderers:
   - Without data parameters each route shows its sample dataset.
   - `?points=1000000|10000000|25000000` opens the generated dataset of that
@@ -722,7 +754,7 @@ The demo routes are:
   survive reload.
 - `?theme=light|dark` works on demo routes
 
-Each chart route shows the plot beside an inspector: dataset and viewport
+Each single-chart route shows the plot beside an inspector: dataset and viewport
 controls and a short "How to interact" guide come first. The client data
 pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
 bar holds the renderer switch and links back to the overview, the
@@ -736,6 +768,7 @@ is not part of the reusable package source.
 ```text
 packages/m-charts/src/plot-engine
 packages/m-charts/src/client-data-view
+packages/m-charts/src/plot-link
 packages/m-charts/src/plot-engine-webgpu
 packages/m-charts/src/m-scatter
 packages/m-charts/src/m-scatter-webgpu
@@ -763,6 +796,7 @@ Package notes:
 - [packages/m-charts/PARALLEL.md](packages/m-charts/PARALLEL.md)
 - [packages/m-charts/PARALLEL_WEBGPU.md](packages/m-charts/PARALLEL_WEBGPU.md)
 - [packages/m-charts/CLIENT_DATA_VIEW.md](packages/m-charts/CLIENT_DATA_VIEW.md)
+- [packages/m-charts/LINKED_PLOTS.md](packages/m-charts/LINKED_PLOTS.md)
 - [packages/m-charts/llms.md](packages/m-charts/llms.md)
 - [docs/adding-visualization-type.md](docs/adding-visualization-type.md)
 
@@ -778,7 +812,12 @@ pnpm benchmark:histogram:webgpu
 pnpm benchmark:parallel:custom
 pnpm benchmark:parallel:webgpu
 pnpm benchmark:renderers
+pnpm benchmark:data-core
 ```
+
+`pnpm benchmark:data-core` measures linked plots, background selection and the
+density overview at 1M and 10M rows. [docs/benchmarks.md](docs/benchmarks.md)
+has results and explains them.
 
 `pnpm benchmark:renderers` runs one Chromium worker on a real GPU, with
 100,000 rows per renderer and chart, at normal speed and with 4× CPU

@@ -224,7 +224,9 @@ Most used commands:
   spec, focused plot, viewport, `xKey` and `axisByColumn` that axes draw from.
 - Viewport: `setViewport`, `zoomAtPointer`, `zoomToRectangle`, `panFromDrag`,
   `dragNavigator`, `requestViewportUndo`.
-- Selection: `selectRectangle`, `selectLasso`, `clearSelection`.
+- Selection: `selectRectangle`, `selectLasso`, `clearSelection`, and
+  `selectRectangleAsync` and `selectLassoAsync`, which do not block the page.
+  See [LINKED_PLOTS.md](LINKED_PLOTS.md#select-without-blocking-the-page).
 - Hover/measurement/markers: `hoverAtPoint`, `clearHover`,
   `setHoverSourceIndex`, `setMeasurement`, `togglePointMarker`,
   `clearPointMarkers`.
@@ -412,6 +414,20 @@ Keep hot data in typed arrays, avoid recreating the plot for state changes, and
 coalesce pointer-preview work through the default bindings or equivalent RAF
 scheduling. Rebuild bubble/heatmap aggregation when viewport, subplot pixel
 size, selection, hover source, heat bin size, or plotted columns change.
+
+### Density overview
+
+`overviewMode: 'density'` counts every visible point per CSS pixel once more
+than about a million of them are visible. A pixel shows the average color of
+its points, and more points make it more opaque. Selected points keep the
+selection color where they are few. Glyphs return after zooming in. The default
+`'points'` always draws glyphs, of which the WebGPU renderer takes a sample of
+up to one million. `plot.update({ overviewMode })` switches between the two.
+
+Both renderers support it in point mode. WebGL2 needs float color buffers with
+blending and draws glyphs without them. Hover still finds single points.
+
+### Workers
 
 Scatter has optional worker controllers under `m-scatter/workers` for
 aggregation and selection. They are not required for the basic engine path. If

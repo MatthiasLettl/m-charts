@@ -33,17 +33,26 @@
   "./plot-engine-webgpu": {
     "values": [
       "WEBGPU_UNAVAILABLE_MESSAGE WebgpuTimestampProfiler createWebgpuContext diagnoseWebgpuSupport",
-      "snapshotWebgpuDeviceLimits"
+      "snapshotWebgpuDeviceLimits",
+      "createSharedGpu"
     ],
     "types": [
       "WebgpuContext WebgpuContextOptions WebgpuDeviceLimitsSnapshot WebgpuSupportDiagnostic",
-      "WebgpuTimestampFrame"
+      "WebgpuTimestampFrame",
+      "SharedGpu SharedGpuDiagnostics"
+    ],
+    "SharedGpu": [
+      "getDiagnostics"
+    ],
+    "WebgpuContextOptions": [
+      "sharedGpu"
     ]
   },
   "./client-data-view": {
     "values": [
       "createClientDataFingerprint createClientDataView createClientDataViewWorkerEvaluator",
-      "evaluateClientDataPredicate evaluateClientDataView"
+      "evaluateClientDataPredicate evaluateClientDataView",
+      "countRowMask createRowMask rowMaskToIndices"
     ],
     "types": [
       "ClientComputedStyleChannel ClientComputedStyles ClientDataAffineTransformation",
@@ -53,7 +62,11 @@
       "ClientDataViewChangeOperation ClientDataViewChangeTarget ClientDataViewEvaluation",
       "ClientDataViewEvaluationMetrics ClientDataViewListener ClientDataViewState",
       "ClientDataViewUnsubscribe ClientStyleChannel ClientStyleExpression ClientStyleRule",
-      "ClientStyleValue CreateClientDataViewOptions"
+      "ClientStyleValue CreateClientDataViewOptions",
+      "RowMask"
+    ],
+    "ClientDataView": [
+      "setRowMask"
     ]
   },
   "./m-scatter": {
@@ -217,10 +230,12 @@
       "ScatterReferenceLinePointerGesture ScatterReferenceLineStyle ScatterRenderSnapshot",
       "ScatterRenderState ScatterRenderStateEvent ScatterRendererFactory ScatterRendererLike",
       "ScatterStateSnapshot ScatterViewport ScatterViewportChangeEvent ScatterViewportChangePhase",
-      "ScatterViewportChangeReason ScatterViewportUndoRequestEvent ScatterWheelZoomResult"
+      "ScatterViewportChangeReason ScatterViewportUndoRequestEvent ScatterWheelZoomResult",
+      "FastScatterOverviewMode ScatterLassoSelectionRequest ScatterRectangleSelectionRequest"
     ],
     "DefaultScatterBindingsOptions": [
-      "easterEgg inputElement rectangleBrushGestures referenceLineGestures suppressContextMenu"
+      "easterEgg inputElement rectangleBrushGestures referenceLineGestures suppressContextMenu",
+      "asyncSelection"
     ],
     "ScatterPlotCommands": [
       "clearHover clearOverlays clearPointMarkers clearSelection dragNavigator emitBrushEvent",
@@ -230,7 +245,8 @@
       "render requestHeatmapBinSizeAdjust requestPointSizeAdjust requestReferenceLineCreate",
       "requestViewportUndo resize selectLasso selectRectangle setActivePlot setCursorState",
       "setHoverSourceIndex setMeasurement setOverlays setReferenceLineHover setReferenceLineValue",
-      "setReferenceLines setViewport togglePointMarker zoomAtPointer zoomToRectangle"
+      "setReferenceLines setViewport togglePointMarker zoomAtPointer zoomToRectangle",
+      "selectLassoAsync selectRectangleAsync"
     ],
     "ScatterEngineEvents": [
       "activeplotchange brushcancel brushcommit brushpreview brushstart contextlost contextrestored",
@@ -315,7 +331,8 @@
       "mode navigatorCssPx onHoverChange onMeasurementChange onMetrics onReferenceLineChange",
       "onReferenceLineCreateRequest onReferenceLineHoverChange onSelectionChange onViewportChange",
       "opacityScale overlayClassName pointSizeScale preserveDrawingBuffer referenceLines",
-      "rendererFactory renderingMode selectedSourceIndices spec theme viewport visualizationMode"
+      "rendererFactory renderingMode selectedSourceIndices spec theme viewport visualizationMode",
+      "overviewMode"
     ]
   },
   "./m-scatter-webgpu": {
@@ -365,7 +382,8 @@
       "onMetrics onReferenceLineChange onReferenceLineCreateRequest onReferenceLineHoverChange",
       "onSelectionChange onViewportChange opacityScale overlayClassName packedStyles pointCapacity",
       "pointSizeScale preserveDrawingBuffer referenceLines rendererFactory renderingMode",
-      "requestTimestampQuery selectedSourceIndices spec theme viewport visualizationMode"
+      "requestTimestampQuery selectedSourceIndices spec theme viewport visualizationMode",
+      "overviewMode sharedGpu"
     ],
     "ScatterWebgpuPlotInstance": [
       "canvas commands dispose getWebgpuDiagnostics hostElement interactive on overlayElement ready",
@@ -472,12 +490,14 @@
       "previewBrushIntervals removeBrushInterval render requestLineOpacityAdjustment resetAxisViewports",
       "resize resolveInspectionAtPoint setAxisViewports setHoverSourceIndex setHoverState setInspection",
       "setOverlays setPreselectedSourceIndices setSelectedSourceIndices undoAxisViewport",
-      "updateLineOpacityScale updateTheme"
+      "updateLineOpacityScale updateTheme",
+      "cancelBrushPreview"
     ],
     "ParallelFastEngineEvents": [
       "axisviewportchange axisviewportpreview brushchange brushcommit brushpreview contextlost",
       "contextrestored dispose hovervisualchange inspectionchange lineopacityadjustrequest metrics",
-      "overlaychange renderstate renderstatechange selectionchange"
+      "overlaychange renderstate renderstatechange selectionchange",
+      "brushcancel"
     ],
     "ParallelFastEngineEvents.axisviewportchange": [
       "axisViewports phase reason source"
@@ -573,7 +593,8 @@
       "inspection lineOpacityScale onMetrics preselectedOverlayEnabled preselectedSourceIndices",
       "preserveDrawingBuffer renderMode rendererFactory rendererKind representativeRecordLimit",
       "requestTimestampQuery selectedSourceIndices selectedVisualUpdateDelayMs",
-      "skipWebglContextLifecycle theme"
+      "skipWebglContextLifecycle theme",
+      "sharedGpu"
     ],
     "ParallelWebgpuPlotInstance": [
       "commands dispose getWebgpuDiagnostics hostElement interactive on ready update use waitForGpuIdle"
@@ -754,11 +775,27 @@
       "focusedSubplotId forceWebglUnavailable hostClassName hoverSourceIndex mode onHoverChange",
       "onMeasurementChange onMetrics onSelectionChange onViewportChange overlayClassName",
       "preserveDrawingBuffer rendererFactory requestTimestampQuery selectedSourceIndices spec theme",
-      "viewport"
+      "viewport",
+      "sharedGpu"
     ],
     "HistogramWebgpuPlotInstance": [
       "canvas commands dispose getWebgpuDiagnostics hostElement interactive on overlayElement ready",
       "update use waitForGpuIdle"
+    ]
+  },
+  "./plots": {
+    "values": [
+      "createPlotLink"
+    ],
+    "types": [
+      "CreatePlotLinkOptions LinkablePlot PlotLink PlotLinkChangeEvent PlotLinkResolution PlotLinkRows",
+      "PlotLinkSelectionKind"
+    ],
+    "CreatePlotLinkOptions": [
+      "previewRowLimit resolve rowCount"
+    ],
+    "PlotLink": [
+      "cancelPreview clear connect dispose getCount getRowMask getSelection on prepare preview setSelection"
     ]
   }
 }

@@ -517,7 +517,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     if (this.disposed) return;
     this.disposed = true;
     this.destroyGpuResources();
-    this.context?.device.destroy();
+    this.context?.release();
     this.context = null;
   }
 
@@ -1088,9 +1088,10 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       canvas: this.canvas,
       onDeviceLost: (info) => this.handleDeviceLost(info),
       requestTimestampQuery: this.options.requestTimestampQuery,
+      sharedGpu: this.options.sharedGpu,
     });
     if (this.disposed) {
-      context.device.destroy();
+      context.release();
       return;
     }
     this.context = context;

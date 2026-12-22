@@ -1,3 +1,4 @@
+import type { SharedGpu } from '../../plot-engine-webgpu/core/index.js';
 import type { ParallelFastPlotOptions } from '../../m-parallel/engine/index.js';
 import type { ParallelFastTheme, ParallelRenderMode } from '../../m-parallel/core/index.js';
 import type { WebgpuDeviceLimitsSnapshot } from '../../plot-engine-webgpu/index.js';
@@ -56,5 +57,7 @@ export interface ParallelWebgpuRendererOptions {
   renderMode?: ParallelWebgpuRenderMode;
   representativeRecordLimit?: number;
   requestTimestampQuery?: boolean;
+  /** Share one GPU device and equal columns with other plots. */
+  sharedGpu?: SharedGpu;
   theme?: ParallelFastTheme;
 }

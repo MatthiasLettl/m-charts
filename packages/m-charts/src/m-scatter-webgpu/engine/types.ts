@@ -1,3 +1,4 @@
+import type { SharedGpu } from '../../plot-engine-webgpu/core/index.js';
 import type {
   FastScatterPlotInstance,
   FastScatterPlotOptions,
@@ -21,6 +22,8 @@ export interface FastScatterWebgpuPlotOptions
   pointCapacity?: number;
   /** Requests optional GPU timestamp-query support. Creation-only. */
   requestTimestampQuery?: boolean;
+  /** Share one GPU device and equal columns with other plots. Creation-only. */
+  sharedGpu?: SharedGpu;
   /** Optional additive resident client-side data view. Creation-only. */
   clientView?: FastScatterClientViewBinding;
 }
@@ -28,7 +31,7 @@ export interface FastScatterWebgpuPlotOptions
 export type FastScatterWebgpuPlotUpdateOptions = Partial<Omit<
   FastScatterWebgpuPlotOptions,
   'aggregationBackend' | 'clientView' | 'indexedStyle' | 'packedStyles'
-  | 'requestTimestampQuery' | 'pointCapacity'
+  | 'requestTimestampQuery' | 'pointCapacity' | 'sharedGpu'
 >>;
 
 export interface FastScatterWebgpuPlotInstance extends FastScatterPlotInstance {

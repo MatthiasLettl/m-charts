@@ -1,6 +1,12 @@
 import { resolveScatterId } from './sourceSelection.js';
-import { getPointIndexAtXOrder, getXScanRange, withScatterXOrder } from './xOrder.js';
-import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import {
+  classifyPolygonCell,
+  createPolygonGrid,
+  POLYGON_CELL_EDGE,
+  POLYGON_CELL_INSIDE,
+  resolvePolygonGridSize,
+} from './polygonGrid.js';
+import { getKnownScatterXOrder, getXScanRange } from './xOrder.js';
 import {
   materializeFastScatterBubbleSourceIndices,
   materializeFastScatterHeatmapCellSourceIndices,
@@ -74,8 +80,10 @@ export interface FastScatterAggregateSelectionResult
 
 const DEFAULT_SELECTION_SAMPLE_SIZE = 5;
 
+export type SelectionColumns = Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>;
+
 export function selectFastScatterSourceIndicesInBounds(
-  columns: Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>,
+  columns: SelectionColumns,
   bounds: FastScatterSelectionBounds,
 ): Uint32Array {
   const y = columns.y[bounds.yKey];
@@ -84,42 +92,7 @@ export function selectFastScatterSourceIndicesInBounds(
     return new Uint32Array(0);
   }
 
-  const xRange = normalizeRange(bounds.x);
-  const yRange = normalizeRange(bounds.y);
-  columns = withScatterXOrder(columns);
-  const scanRange = getXScanRange(columns, xRange);
-  const identitySourceOrder = columns.sourceIndex === undefined && columns.xOrder === undefined;
-  const identitySelection = identitySourceOrder
-    ? new Uint32Array(scanRange.endIndex - scanRange.startIndex)
-    : null;
-  let identitySelectionCount = 0;
-  const selectedSourceIndices: number[] = [];
-
-  for (
-    let sortedIndex = scanRange.startIndex;
-    sortedIndex < scanRange.endIndex;
-    sortedIndex += 1
-  ) {
-    const pointIndex = getPointIndexAtXOrder(columns, sortedIndex);
-    if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
-    const yValue = y[pointIndex];
-
-    if (Number.isFinite(yValue) && yValue >= yRange.min && yValue <= yRange.max) {
-      if (identitySelection !== null) {
-        identitySelection[identitySelectionCount++] = pointIndex;
-      } else {
-        selectedSourceIndices.push(columns.sourceIndex?.[pointIndex] ?? pointIndex);
-      }
-    }
-  }
-
-  if (identitySelection !== null) {
-    return identitySelection.slice(0, identitySelectionCount);
-  }
-
-  selectedSourceIndices.sort((a, b) => a - b);
-
-  return normalizeSelectionSourceIndices(selectedSourceIndices);
+  return collectRows(columns, y, bounds).sourceIndices;
 }
 
 export function estimateFastScatterSelectionCandidateCount(
@@ -131,13 +104,21 @@ export function estimateFastScatterSelectionCandidateCount(
   }
 
   const xRange = normalizeRange(bounds.x);
-  const { endIndex, startIndex } = getXScanRange(withScatterXOrder(columns), xRange);
+  const ordered = getKnownScatterXOrder(columns);
+  if (ordered !== null) {
+    const { endIndex, startIndex } = getXScanRange(ordered, xRange);
+    return Math.max(0, endIndex - startIndex);
+  }
 
-  return Math.max(0, endIndex - startIndex);
+  let count = 0;
+  for (let row = 0; row < columns.x.length; row += 1) {
+    if (isWithin(columns.x[row]!, xRange)) count += 1;
+  }
+  return count;
 }
 
 export function selectFastScatterSourceIndicesInPolygon(
-  columns: Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>,
+  columns: SelectionColumns,
   polygon: FastScatterSelectionPolygon,
 ): FastScatterPolygonSelectionResult {
   const y = columns.y[polygon.yKey];
@@ -153,52 +134,113 @@ export function selectFastScatterSourceIndicesInPolygon(
     };
   }
 
-  columns = withScatterXOrder(columns);
-  const scanRange = getXScanRange(columns, bounds.x);
-  const identitySourceOrder = columns.sourceIndex === undefined && columns.xOrder === undefined;
-  const identitySelection = identitySourceOrder
-    ? new Uint32Array(scanRange.endIndex - scanRange.startIndex)
-    : null;
-  let identitySelectionCount = 0;
-  const selectedSourceIndices: number[] = [];
+  const { candidateCount, sourceIndices } = collectRows(
+    columns, y, { points: polygon.points, x: bounds.x, y: bounds.y },
+  );
+  return { diagnostics: { bounds, candidateCount }, sourceIndices };
+}
 
-  for (
-    let sortedIndex = scanRange.startIndex;
-    sortedIndex < scanRange.endIndex;
-    sortedIndex += 1
-  ) {
-    const pointIndex = getPointIndexAtXOrder(columns, sortedIndex);
-    if (!clientRowIsActive(columns.activeMask, pointIndex)) continue;
-    const point = {
-      x: columns.x[pointIndex],
-      y: y[pointIndex],
-    };
+/** Exact membership with one grid lookup for rows away from the polygon sides. */
+function createPolygonTest(
+  points: readonly FastScatterSelectionPoint[],
+  rowCount: number,
+): (x: number, y: number) => boolean {
+  const exact = (x: number, y: number) => isFastScatterPointInPolygon({ x, y }, points);
+  // Building the grid only pays off for more rows than a small plot has.
+  const grid = rowCount < 4096 ? null : createPolygonGrid(points, resolvePolygonGridSize(rowCount));
+  if (grid === null) return exact;
+  return (x, y) => {
+    const cell = classifyPolygonCell(grid, x, y);
+    return cell === POLYGON_CELL_EDGE ? exact(x, y) : cell === POLYGON_CELL_INSIDE;
+  };
+}
 
-    if (
-      Number.isFinite(point.y) &&
-      point.y >= bounds.y.min &&
-      point.y <= bounds.y.max &&
-      isFastScatterPointInPolygon(point, polygon.points)
-    ) {
-      if (identitySelection !== null) {
-        identitySelection[identitySelectionCount++] = pointIndex;
-      } else {
-        selectedSourceIndices.push(columns.sourceIndex?.[pointIndex] ?? pointIndex);
-      }
+interface SelectionShape {
+  readonly points?: readonly FastScatterSelectionPoint[];
+  readonly x: { readonly max: number; readonly min: number };
+  readonly y: { readonly max: number; readonly min: number };
+}
+
+interface RowTest {
+  /** Tested rows inside the X range. */
+  candidateCount: number;
+  readonly endIndex: number;
+  matches(row: number): boolean;
+  /** Rows in X order. Without it, indices are rows. */
+  readonly order?: Uint32Array;
+  readonly startIndex: number;
+}
+
+/**
+ * The exact row test and the range of indices that can match. `checkOrder`
+ * reads all X values once, unless their order is known, for a shorter range.
+ */
+export function createRowTest(
+  columns: SelectionColumns,
+  y: FastScatterPointColumns['x'],
+  shape: SelectionShape,
+  checkOrder = true,
+): RowTest {
+  const { activeMask, x } = columns;
+  const xRange = normalizeRange(shape.x);
+  const yRange = normalizeRange(shape.y);
+  const isInside = shape.points === undefined ? undefined : createPolygonTest(shape.points, x.length);
+  // A missing X order would need a full sort. One pass over the rows is
+  // cheaper and returns them in source order.
+  const ordered = getKnownScatterXOrder(columns, checkOrder);
+  const { endIndex, startIndex } = ordered === null
+    ? { endIndex: x.length, startIndex: 0 }
+    : getXScanRange(ordered, xRange);
+  const test: RowTest = {
+    candidateCount: 0,
+    endIndex,
+    matches(row) {
+      const value = x[row]!;
+      if (!isWithin(value, xRange)) return false;
+      test.candidateCount += 1;
+      if (activeMask !== undefined && ((activeMask[row >>> 5] ?? 0) & (1 << (row & 31))) === 0) return false;
+      return isWithin(y[row]!, yRange) && (isInside === undefined || isInside(value, y[row]!));
+    },
+    order: ordered?.xOrder,
+    startIndex,
+  };
+  return test;
+}
+
+function collectRows(
+  columns: SelectionColumns,
+  y: FastScatterPointColumns['x'],
+  shape: SelectionShape,
+): { candidateCount: number; sourceIndices: Uint32Array } {
+  const { sourceIndex } = columns;
+  const test = createRowTest(columns, y, shape);
+  const { endIndex, order, startIndex } = test;
+  let rows = new Uint32Array(Math.min(1024, Math.max(0, endIndex - startIndex)));
+  let count = 0;
+  let ascending = true;
+
+  for (let index = startIndex; index < endIndex; index += 1) {
+    const row = order === undefined ? index : order[index]!;
+    if (!test.matches(row)) continue;
+    if (count === rows.length) {
+      const grown = new Uint32Array(Math.min(endIndex - startIndex, rows.length * 2));
+      grown.set(rows);
+      rows = grown;
     }
+    const source = sourceIndex === undefined ? row : sourceIndex[row] ?? row;
+    if (count > 0 && source < rows[count - 1]!) ascending = false;
+    rows[count++] = source;
   }
 
-  selectedSourceIndices.sort((a, b) => a - b);
-
+  const sourceIndices = rows.slice(0, count);
   return {
-    diagnostics: {
-      bounds,
-      candidateCount: scanRange.endIndex - scanRange.startIndex,
-    },
-    sourceIndices: identitySelection === null
-      ? normalizeSelectionSourceIndices(selectedSourceIndices)
-      : identitySelection.slice(0, identitySelectionCount),
+    candidateCount: test.candidateCount,
+    sourceIndices: ascending ? sourceIndices : sourceIndices.sort(),
   };
+}
+
+function isWithin(value: number, range: { readonly max: number; readonly min: number }): boolean {
+  return value >= range.min && value <= range.max && Number.isFinite(value);
 }
 
 export function getFastScatterSelectionPolygonBounds(
@@ -313,41 +355,20 @@ export function mergeFastScatterSelectionSourceIndices(
     return normalizedCurrent;
   }
 
-  const merged: number[] = [];
+  const merged = new Uint32Array(normalizedCurrent.length + normalizedNext.length);
+  let count = 0;
   let currentIndex = 0;
   let nextIndex = 0;
 
-  while (
-    currentIndex < normalizedCurrent.length ||
-    nextIndex < normalizedNext.length
-  ) {
-    const currentValue =
-      currentIndex < normalizedCurrent.length
-        ? normalizedCurrent[currentIndex]!
-        : Number.POSITIVE_INFINITY;
-    const nextValue =
-      nextIndex < normalizedNext.length
-        ? normalizedNext[nextIndex]!
-        : Number.POSITIVE_INFINITY;
-
-    if (currentValue === nextValue) {
-      merged.push(currentValue);
-      currentIndex += 1;
-      nextIndex += 1;
-      continue;
-    }
-
-    if (currentValue < nextValue) {
-      merged.push(currentValue);
-      currentIndex += 1;
-      continue;
-    }
-
-    merged.push(nextValue);
-    nextIndex += 1;
+  while (currentIndex < normalizedCurrent.length || nextIndex < normalizedNext.length) {
+    const currentValue = normalizedCurrent[currentIndex] ?? Number.POSITIVE_INFINITY;
+    const nextValue = normalizedNext[nextIndex] ?? Number.POSITIVE_INFINITY;
+    merged[count++] = Math.min(currentValue, nextValue);
+    if (currentValue <= nextValue) currentIndex += 1;
+    if (nextValue <= currentValue) nextIndex += 1;
   }
 
-  return Uint32Array.from(merged);
+  return merged.slice(0, count);
 }
 
 export function applyFastScatterAggregateSelection(

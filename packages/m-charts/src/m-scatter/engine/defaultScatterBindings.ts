@@ -22,6 +22,7 @@ import {
   type FastScatterEasterEggPlaybackOptions,
   type FastScatterPlotRect,
   type FastScatterRectangleZoomAxisModeStrategy,
+  type FastScatterSelectionEvent,
   type FastScatterSelectionKind,
   type FastScatterSelectionPoint,
   type FastScatterViewport,
@@ -34,6 +35,12 @@ import type {
 } from './scatterEvents.js';
 
 export interface DefaultScatterBindingsOptions {
+  /**
+   * Select without blocking the page, see `selectLassoAsync`. The
+   * `selectionchange` event then arrives after the gesture has ended. If the
+   * selection is dropped before that, a `brushcancel` event follows.
+   */
+  asyncSelection?: boolean;
   easterEgg?: false | ScatterEasterEggBindingOptions;
   inputElement?: HTMLElement;
   rectangleBrushGestures?: readonly ScatterRectangleBrushGesture[];
@@ -176,6 +183,12 @@ export function createDefaultScatterBindings(
           plot.commands.setCursorState('default', 'pointer');
         }),
       );
+      const lifetime = new AbortController();
+      disposables.defer(() => lifetime.abort());
+      const pointerOptions = {
+        ...options,
+        selectionSignal: options.asyncSelection === true ? lifetime.signal : undefined,
+      };
       input.on('pointer', (event) => {
         const normalizedEvent = withHeldShiftModifier(event, shiftHeld);
         if (normalizedEvent.type === 'pointermove') {
@@ -188,7 +201,7 @@ export function createDefaultScatterBindings(
           spaceHeld,
           hoverScheduler,
           referenceLinePreviewScheduler,
-          options,
+          pointerOptions,
         );
       });
       if (typeof globalThis.window !== 'undefined') {
@@ -215,7 +228,7 @@ export function createDefaultScatterBindings(
             spaceHeld,
             hoverScheduler,
             referenceLinePreviewScheduler,
-            options,
+            pointerOptions,
           );
         };
         disposables.add(
@@ -255,7 +268,7 @@ export function createDefaultScatterBindings(
                 spaceHeld,
                 hoverScheduler,
                 referenceLinePreviewScheduler,
-                options,
+                pointerOptions,
               );
               return;
             }
@@ -277,7 +290,7 @@ export function createDefaultScatterBindings(
               spaceHeld,
               hoverScheduler,
               referenceLinePreviewScheduler,
-              options,
+              pointerOptions,
             );
           }),
         );
@@ -360,7 +373,7 @@ export function createDefaultScatterBindings(
                   spaceHeld,
                   hoverScheduler,
                   referenceLinePreviewScheduler,
-                  options,
+                  pointerOptions,
                 );
               }
             }
@@ -548,7 +561,7 @@ function handlePointer(
   options: Pick<
     DefaultScatterBindingsOptions,
     'rectangleBrushGestures' | 'referenceLineGestures'
-  > = {},
+  > & { selectionSignal?: AbortSignal } = {},
 ): ScatterPointerDrag | null {
   if (event.type === 'pointerdown' && !(event.button === 2 && event.modifiers.shiftKey)) {
     hoverScheduler?.cancel();
@@ -798,7 +811,7 @@ function handlePointer(
   }
 
   if (pointerDrag !== null && event.pointerId === pointerDrag.pointerId) {
-    return updatePointerDrag(plot, event, pointerDrag);
+    return updatePointerDrag(plot, event, pointerDrag, options.selectionSignal);
   }
 
   if (event.type !== 'pointermove') {
@@ -974,6 +987,8 @@ function updatePointerDrag(
   plot: FastScatterPlotInstance,
   event: NormalizedPointerEvent,
   drag: ScatterPointerDrag,
+  /** Set when selections run in the background. */
+  selectionSignal?: AbortSignal,
 ): ScatterPointerDrag | null {
   if (drag.kind === 'reference-line') {
     return updateReferenceLineDrag(plot, event, drag);
@@ -1074,13 +1089,12 @@ function updatePointerDrag(
         return null;
       }
       emitScatterBrushEvent(plot, drag, 'commit', event, 'select');
-      const selection = plot.commands.selectRectangle({
-        bounds,
-        kind: drag.selectionKind,
-        plotId: drag.plotRect.id,
-      });
-      if ((selection === null || selection.selectedCount === 0) && drag.selectionKind === 'replace') {
-        plot.commands.clearOverlays('committed-selection');
+      const request = { bounds, kind: drag.selectionKind, plotId: drag.plotRect.id };
+      if (selectionSignal === undefined) finishSelection(plot, drag, plot.commands.selectRectangle(request));
+      else {
+        finishAsyncSelection(
+          plot, drag, event, plot.commands.selectRectangleAsync({ ...request, signal: selectionSignal }),
+        );
       }
     } else {
       emitScatterBrushEvent(plot, drag, 'cancel', event, 'select');
@@ -1113,20 +1127,21 @@ function updatePointerDrag(
       consumeNativeInteraction(event.originalEvent);
       drag.modifiers = event.modifiers;
       emitScatterBrushEvent(plot, drag, 'commit', event, 'select');
-      const selection = plot.commands.selectLasso({
+      const request = {
         kind: drag.selectionKind,
         pixelPoints: drag.pixelPoints,
         plotId: drag.plotRect.id,
         points: drag.axisPoints,
         yKey: drag.yKey,
-      });
-      if ((selection === null || selection.selectedCount === 0) && drag.selectionKind === 'replace') {
-        plot.commands.clearOverlays('committed-selection');
+      };
+      if (selectionSignal === undefined) finishSelection(plot, drag, plot.commands.selectLasso(request));
+      else {
+        finishAsyncSelection(
+          plot, drag, event, plot.commands.selectLassoAsync({ ...request, signal: selectionSignal }),
+        );
       }
-    } else if (event.type !== 'pointercancel' && drag.selectionKind === 'replace') {
-      plot.commands.clearSelection('replace');
-    }
-    if (event.type === 'pointercancel') {
+    } else {
+      if (event.type !== 'pointercancel' && drag.selectionKind === 'replace') plot.commands.clearSelection('replace');
       emitScatterBrushEvent(plot, drag, 'cancel', event, 'select');
     }
     plot.commands.setCursorState('default', 'pointer');
@@ -1275,6 +1290,29 @@ function cssRectFromDrag(
   };
 }
 
+function finishSelection(
+  plot: FastScatterPlotInstance,
+  drag: RectangleSelectionDrag | LassoSelectionDrag,
+  selection: FastScatterSelectionEvent | null,
+): void {
+  if ((selection === null || selection.selectedCount === 0) && drag.selectionKind === 'replace') {
+    plot.commands.clearOverlays('committed-selection');
+  }
+}
+
+function finishAsyncSelection(
+  plot: FastScatterPlotInstance,
+  drag: RectangleSelectionDrag | LassoSelectionDrag,
+  event: NormalizedPointerEvent,
+  pending: Promise<FastScatterSelectionEvent | null>,
+): void {
+  void pending.then((selection) => {
+    if (selection !== null) finishSelection(plot, drag, selection);
+    // Nothing was selected, so a preview of the gesture must end as well.
+    else emitScatterBrushEvent(plot, drag, 'cancel', event, 'select');
+  });
+}
+
 function emitScatterBrushEvent(
   plot: FastScatterPlotInstance,
   drag: RectangleZoomDrag | RectangleSelectionDrag | LassoSelectionDrag,
@@ -1305,6 +1343,7 @@ function createScatterBrushEvent(
     modifiers: snapshotBrushModifiers(event.modifiers),
     phase,
     range,
+    ...(defaultAction === 'select' && 'selectionKind' in drag ? { selectionKind: drag.selectionKind } : {}),
     shape: drag.kind === 'lasso' ? 'lasso' : 'rectangle',
     source: 'pointer',
     target: {
@@ -1351,6 +1390,7 @@ function createScatterBrushRange(
     }
     return {
       parameter: normalizeBrushNumericRange(bounds.y),
+      points: [...drag.axisPoints],
       x: normalizeBrushNumericRange(bounds.x),
       y: normalizeBrushNumericRange(bounds.y),
     };

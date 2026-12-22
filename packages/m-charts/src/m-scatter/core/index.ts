@@ -18,6 +18,7 @@ export {
   FAST_SCATTER_RENDERING_MODES,
   resolveFastScatterAlphaPolicy,
 } from './alphaPolicy.js';
+export type { FastScatterOverviewMode } from './densityOverview.js';
 export {
   buildFastScatterAggregation,
   buildFastScatterBubbleAggregation,

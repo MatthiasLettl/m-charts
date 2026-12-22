@@ -1,3 +1,5 @@
+import type { HistogramRendererTheme } from '@matthiaslettl/m-charts';
+
 import type { ThemeMode } from '../state/themeMode.ts';
 
 export type RgbaTuple = readonly [number, number, number, number];
@@ -179,5 +181,21 @@ export function getParallelFastTheme(themeMode: ThemeMode): {
     lineColor: rgbaToUnitTuple(plotTheme.lineRgba),
     preselectedColor: rgbaToUnitTuple(plotTheme.preselectedRgba),
     selectedColor: getCommittedSelectionOverlayColor(themeMode),
+  };
+}
+
+export function createHistogramRendererTheme(themeMode: ThemeMode): HistogramRendererTheme {
+  const theme = getPlotTheme(themeMode);
+  return {
+    backgroundColor: rgbaToUnitTuple(theme.backgroundRgba),
+    defaultBarColor: rgbaToUnitTuple(theme.lineRgba),
+    gridLineColor: rgbaToUnitTuple(theme.gridMajorRgba),
+    hoverOverlayColor: rgbaToUnitTuple(theme.preselectedRgba),
+    outOfRangeMarkerColor:
+      themeMode === 'dark'
+        ? [0.769, 0.71, 0.992, 0.82]
+        : [0.545, 0.361, 0.965, 0.82],
+    selectedOverlayColor: getCommittedSelectionOverlayColor(themeMode),
+    subplotBackgroundColor: rgbaToUnitTuple(theme.subplotBackgroundRgba),
   };
 }

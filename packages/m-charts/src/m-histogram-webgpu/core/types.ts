@@ -1,3 +1,4 @@
+import type { SharedGpu } from '../../plot-engine-webgpu/core/index.js';
 import type {
   HistogramRendererOptions,
 } from '../../m-histogram/core/index.js';
@@ -31,4 +32,6 @@ export interface HistogramWebgpuRendererLifecycle {
 export interface HistogramWebgpuRendererOptions extends HistogramRendererOptions {
   readonly lifecycle?: HistogramWebgpuRendererLifecycle;
   readonly requestTimestampQuery?: boolean;
+  /** Share one GPU device and equal columns with other plots. */
+  readonly sharedGpu?: SharedGpu;
 }

@@ -28,7 +28,9 @@ import {
   type FastScatterPlotRect,
   type FastScatterPointAxisMetadata,
   type FastScatterRange,
+  type FastScatterSelectionEvent,
   type FastScatterSelectionFilter,
+  type FastScatterSelectionKind,
   type FastScatterSelectionDimension,
   type FastScatterSelectionPoint,
   type FastScatterRendererOptions,
@@ -50,6 +52,7 @@ import {
   lookupFastScatterAggregateHit,
   materializeFastScatterHeatmapCellSourceIndices,
   estimateFastScatterSelectionCandidateCount,
+  getFastScatterSelectionPolygonBounds,
   selectFastScatterSourceIndicesInBounds,
   selectFastScatterSourceIndicesInPolygon,
   isFastScatterPointInPolygon,
@@ -58,6 +61,11 @@ import {
   zoomFastScatterViewportAtPointer,
   zoomFastScatterViewportToRectangle,
 } from '../core/index.js';
+import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import {
+  rowsToSourceIndices, selectScatterRows, type ScatterSelectionShape, type SelectScatterRowsOnGpu,
+} from '../core/asyncSelection.js';
 import type {
   FastScatterBinding,
   FastScatterEngineBackend,
@@ -87,10 +95,42 @@ const DEFAULT_POINT_MARKER_SIZE_CSS_PX = 4;
 const MAX_POINT_MARKERS = 100;
 const PIN_GLYPH_VISUAL_CENTER_LOCAL_Y = 0.13153;
 const TRIANGLE_GLYPH_VISUAL_CENTER_LOCAL_Y = -1 / 3;
+const MAX_ASYNC_SELECTION_ATTEMPTS = 3;
 const appendHandlers = new WeakMap<FastScatterPlotInstance, (
   options: FastScatterRendererAppendOptions & { dataDomain: FastScatterDataDomain },
 ) => Promise<void>>();
 const finishAppendHandlers = new WeakMap<FastScatterPlotInstance, () => Promise<void>>();
+
+interface ScatterSelectionInput {
+  /** Whether a gesture or command made the selection before. */
+  readonly continues: boolean;
+  /** All rows of the shape, also the ones that a client view hides, when they are already known. */
+  readonly rows?: RowMask;
+  /** Visible rows of this command, without the selection it appends to. */
+  readonly sourceIndices: Uint32Array;
+}
+
+const selectionInputs = new WeakMap<FastScatterSelectionEvent, ScatterSelectionInput>();
+
+/** @internal What the command behind an event added. */
+export function getScatterSelectionInput(event: FastScatterSelectionEvent): ScatterSelectionInput | undefined {
+  return selectionInputs.get(event);
+}
+
+const ownSelections = new WeakSet<object>();
+
+/** @internal Whether a gesture or command made the plot's selection, and not an option. */
+export function hasScatterOwnSelection(plot: object): boolean {
+  return ownSelections.has(plot);
+}
+
+const linkedSelections = new WeakSet<object>();
+
+/** @internal A linked selection can be active while other plots hide all of its rows. */
+export function setScatterLinkedSelection(plot: object, active: boolean): void {
+  if (active) linkedSelections.add(plot);
+  else linkedSelections.delete(plot);
+}
 
 /** @internal Streaming adapter handoff; not part of the public plot contract. */
 export async function appendFastScatterEngineData(
@@ -140,6 +180,8 @@ export function createFastScatterEngine(
   let activeHoverEvent: ReturnType<FastScatterPlotCommands['hoverAtPoint']> = null;
   let activeHoverSource: string | null = activeHover === null ? null : 'programmatic';
   let activeMeasurement: FastScatterMeasurementEvent | null = null;
+  // Changes with every selection, so a slower asynchronous one can tell it is outdated.
+  let selectionVersion = 0;
   let activeSelectionFilters: readonly FastScatterSelectionFilter[] = [];
   let pointMarkerSourceIndices: readonly number[] = [];
   let referenceLines = initialReferenceLines;
@@ -431,10 +473,12 @@ export function createFastScatterEngine(
       if (disposed) {
         return null;
       }
+      selectionVersion += 1;
       activeSelectionFilters = [];
+      ownSelections.delete(instance);
       const emptySourceIndices = new Uint32Array(0);
       const currentSelection = optionsState.selectedSourceIndices;
-      if (currentSelection === undefined || currentSelection.length === 0) {
+      if ((currentSelection === undefined || currentSelection.length === 0) && !linkedSelections.has(instance)) {
         commands.clearOverlays('committed-selection');
         return {
           durationMs: 0,
@@ -1010,6 +1054,16 @@ export function createFastScatterEngine(
         tool: 'lasso',
       });
     },
+    selectLassoAsync(request) {
+      const bounds = getFastScatterSelectionPolygonBounds(request);
+      return selectAsync({
+        plotId: request.plotId,
+        select: () => commands.selectLasso(request),
+        selectionFilter: () => createLassoSelectionFilter(request),
+        shape: bounds && { points: request.points, x: bounds.x, y: bounds.y, yKey: request.yKey },
+        tool: 'lasso',
+      }, request.kind, request.signal);
+    },
     selectRectangle(request) {
       if (disposed) {
         return null;
@@ -1048,6 +1102,19 @@ export function createFastScatterEngine(
         selectionFilter: createRectangleSelectionFilter(request),
         tool: 'rectangle',
       });
+    },
+    selectRectangleAsync(request) {
+      return selectAsync({
+        plotId: request.plotId,
+        select: () => commands.selectRectangle(request),
+        selectionFilter: () => createRectangleSelectionFilter(request),
+        shape: {
+          x: normalizeScatterRange(request.bounds.x),
+          y: normalizeScatterRange(request.bounds.y),
+          yKey: request.bounds.yKey,
+        },
+        tool: 'rectangle',
+      }, request.kind, request.signal);
     },
     togglePointMarker(request) {
       if (
@@ -1170,6 +1237,54 @@ export function createFastScatterEngine(
     },
   };
 
+  async function selectAsync(
+    { plotId, select, selectionFilter, shape, tool }: {
+      plotId: string;
+      select(): FastScatterSelectionEvent | null;
+      selectionFilter(): FastScatterSelectionFilter;
+      /** Null for an outline without an area, which selects no rows. */
+      shape: ScatterSelectionShape | null;
+      tool: 'lasso' | 'rectangle';
+    },
+    kind: FastScatterSelectionKind = 'replace',
+    signal?: AbortSignal,
+  ): Promise<FastScatterSelectionEvent | null> {
+    if (disposed || signal?.aborted) return null;
+    const version = ++selectionVersion;
+    const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true;
+    const startedAt = performance.now();
+    const selectOnGpu: SelectScatterRowsOnGpu = async (request) =>
+      await renderer?.selectRows?.(request) ?? null;
+    // Data that changes meanwhile needs a new pass. The blocking command ends
+    // the race when a stream is faster than that.
+    for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
+      const { aggregation, columns } = optionsState;
+      if ((renderer?.getAggregation?.() ?? aggregation)?.kind === 'heatmap' || shape === null) break;
+      const result = await selectScatterRows(columns, shape, isCurrent, selectOnGpu);
+      if (result === null || !isCurrent()) return null;
+      const current = optionsState.columns;
+      // Only the columns of a client view keep their values. Applications can
+      // refill the same arrays and pass them in a new object.
+      if (current !== columns && !(
+        boundScatterColumns.has(columns) && boundScatterColumns.has(current) &&
+        current.x === columns.x && current.y[shape.yKey] === columns.y[shape.yKey]
+      )) continue;
+      const computeMs = performance.now() - startedAt;
+      return commitSelection({
+        durationMs: computeMs,
+        kind,
+        metricDetail: { backend: result.backend, computeMs, mode: 'asynchronous' },
+        operation: `${tool}-selection`,
+        plotId,
+        rawSourceIndices: rowsToSourceIndices(result.rows, current),
+        rows: result.rows,
+        selectionFilter: selectionFilter(),
+        tool,
+      });
+    }
+    return select();
+  }
+
   function commitSelection({
     durationMs,
     kind,
@@ -1177,6 +1292,7 @@ export function createFastScatterEngine(
     operation,
     plotId,
     rawSourceIndices,
+    rows,
     selectionFilter,
     tool,
   }: {
@@ -1186,9 +1302,12 @@ export function createFastScatterEngine(
     operation: string;
     plotId: string;
     rawSourceIndices: Uint32Array;
+    /** The rows of this gesture, also the ones that a client view hides. */
+    rows?: RowMask;
     selectionFilter?: FastScatterSelectionFilter;
     tool: 'lasso' | 'programmatic' | 'rectangle';
   }) {
+    selectionVersion += 1;
     const sourceIndices =
       kind === 'append'
         ? mergeFastScatterSelectionSourceIndices(
@@ -1221,6 +1340,10 @@ export function createFastScatterEngine(
       tool,
       viewport: optionsState.viewport,
     };
+    selectionInputs.set(event, {
+      continues: ownSelections.has(instance), rows, sourceIndices: rawSourceIndices,
+    });
+    ownSelections.add(instance);
     optionsState.onSelectionChange?.(event);
     emitter.emit('selectionchange', event);
     emitMetrics({
@@ -1708,6 +1831,13 @@ export function createFastScatterEngine(
         resetScatterIndexes(next);
       }
       const previousSelectedSourceIndices = optionsState.selectedSourceIndices;
+      const selectionRepeated = isVisibleLinkedRows(partialOptions.selectedSourceIndices);
+      if (
+        partialOptions.selectedSourceIndices !== undefined && !selectionRepeated &&
+        partialOptions.selectedSourceIndices !== previousSelectedSourceIndices
+      ) {
+        selectionVersion += 1;
+      }
       const nextReferenceLines = partialOptions.referenceLines === undefined
         ? undefined
         : normalizeReferenceLines(partialOptions.referenceLines);
@@ -1724,13 +1854,14 @@ export function createFastScatterEngine(
           calculateFastScatterDomain(optionsState.columns, optionsState.spec);
       }
       if (
-        partialOptions.selectedSourceIndices !== undefined &&
+        partialOptions.selectedSourceIndices !== undefined && !selectionRepeated &&
         !areSourceIndexArraysEqual(
           previousSelectedSourceIndices,
           partialOptions.selectedSourceIndices,
         )
       ) {
         activeSelectionFilters = [];
+        ownSelections.delete(instance);
       }
       if (partialOptions.hoverSourceIndex !== undefined) {
         const normalized = normalizeHoverSourceIndex(

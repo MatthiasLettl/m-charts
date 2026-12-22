@@ -62,6 +62,8 @@ export interface BrushEventBase<
   readonly phase: BrushPhase;
   readonly range?: TRange;
   readonly resolveSourceIndices?: () => Uint32Array | null;
+  /** What a `select` gesture does with the earlier selection. */
+  readonly selectionKind?: 'append' | 'replace';
   readonly shape: BrushShape;
   readonly source: BrushInteractionSource;
   readonly target: TTarget;

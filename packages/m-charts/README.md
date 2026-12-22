@@ -35,8 +35,9 @@ import { createScatterPlot, createDefaultScatterAxes } from '@matthiaslettl/m-ch
 ```
 
 The type declarations need TypeScript 5.7 or later and `moduleResolution` set to
-`bundler`, `node16` or `nodenext`. Releases below 1.0 may change public APIs in
-minor versions; read the [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md) before upgrading.
+`bundler`, `node16` or `nodenext`. The public API is stable: new releases add to
+it and do not remove or rename anything, also below 1.0. Rendering details and
+defaults can improve; the [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md) names them.
 <!-- /shared:installation -->
 
 TypeScript is tested with 5.9, 6.0 and 7.1. TypeScript 6 and later declare
@@ -44,8 +45,8 @@ WebGPU in their DOM types; on TypeScript 5 the declarations load
 `@webgpu/types`. No other `tsconfig` change is needed.
 
 Measured with esbuild (minified, gzip), each chart with its factory, default
-bindings and default axes: scatter about 143 KiB, histogram about 103 KiB,
-parallel about 120 KiB, all three about 230 KiB.
+bindings and default axes: scatter about 154 KiB, histogram about 106 KiB,
+parallel about 122 KiB, all three about 246 KiB.
 
 The root exports the renderer-neutral factories, default bindings and axes,
 data helpers, client data views and all public types. Where two modules use the
@@ -220,6 +221,10 @@ independent creation option.
   bound, other axes, and brushes. The separate ∅ Missing rail stays inert.
 - Optional [client-side filtering, transformations, and styling](#optional-client-side-data-views)
   over resident datasets, avoiding repeated source loads/uploads during exploration.
+- [Linked plots](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINKED_PLOTS.md): selections in one plot filter the
+  others, with live previews, background selection and one shared GPU device.
+- Scatter overviews can show the density of every point instead of glyphs
+  (`overviewMode: 'density'`), on both renderers.
 - Typed-array data contracts for high-volume rendering and selection flows.
 - Framework-neutral `core` and `engine` modules, with optional default axes.
 - Imperative lifecycle: create a plot in a DOM host, call `update(...)`, invoke
@@ -302,6 +307,30 @@ field mappings, selection-to-filter actions, and diagnostics, or the
 The [live demo](https://m-charts.matthiaslettl.com) has editable pipelines with JSON import/export on every
 resident scatter, parallel and raw histogram view.
 <!-- /shared:client-data-views -->
+
+## Linked plots
+
+<!-- shared:linked-plots -->
+Link plots of the same rows, and a selection in one filters the others:
+
+```ts
+import { createPlotLink, type HistogramPlotInstance, type ScatterPlotInstance } from '@matthiaslettl/m-charts';
+
+declare const scatter: ScatterPlotInstance; // both created with their own `clientView`
+declare const histogram: HistogramPlotInstance;
+
+const link = createPlotLink({ rowCount: 1_000_000 }); // resolve: 'crossfilter' by default
+link.connect('scatter', scatter);
+link.connect('histogram', histogram);
+link.setSelection('search', [3, 5, 8]); // a selection of your application, without a plot
+link.on('change', () => console.log(link.getCount()));
+```
+
+The link combines selections and filters the plots. Loading data, tables,
+search fields, export and storage stay in your application. See
+[LINKED_PLOTS.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINKED_PLOTS.md) for previews, background selection and
+shared GPU data, and the [live demo](https://m-charts.matthiaslettl.com/linked).
+<!-- /shared:linked-plots -->
 
 ## Architecture
 
@@ -602,6 +631,8 @@ Scatter has optional worker controllers for aggregation and selection; see
   hover, and zoom contracts.
 - [CLIENT_DATA_VIEW.md](CLIENT_DATA_VIEW.md): resident filtering,
   transformations, styling, worker evaluation, and state persistence.
+- [LINKED_PLOTS.md](LINKED_PLOTS.md): linked selections and filters, background
+  selection and one GPU device for several plots.
 - [llms.md](llms.md): detailed integration reference for commands, events,
   overlays, and performance notes.
 - [Source-copy guide](https://github.com/MatthiasLettl/m-charts/blob/main/docs/source-copy-integration.md): use the TypeScript

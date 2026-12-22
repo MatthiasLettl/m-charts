@@ -175,6 +175,12 @@ row occupies a texel in the selection mask. The maximum row count is
   Packed scatter style pages supplied separately from resident columns must
   be reproducible by `createPages()` for a retry.
 
+## Several plots
+
+Pass one `sharedGpu: createSharedGpu()` to several plots to use one GPU device,
+and `createPlotLink` to let their selections filter each other. See
+[LINKED_PLOTS.md](LINKED_PLOTS.md).
+
 ## Computation
 
 `aggregationBackend` is independent of the renderer and fixed at creation.

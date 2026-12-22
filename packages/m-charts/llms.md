@@ -165,6 +165,23 @@ and [Client Data Views reference](CLIENT_DATA_VIEW.md).
    transforms, prefer exact source-row membership over source-space geometry.
    Dispose attached plots before `view.dispose()` (which releases its worker).
 
+## Linked Plots Checklist
+
+- Read [LINKED_PLOTS.md](LINKED_PLOTS.md) for the full contract.
+- Use one `createPlotLink({ rowCount })` per table. Row `i` is the same record
+  in every plot. Create one client view per plot, never a shared one.
+- Do not rebuild filters from `selectionchange` events yourself. Connect the
+  plots and read `link.getCount()`, `getSelection(id)` and `getRowMask(id)`.
+- Feed tables, search fields and server results in with `setSelection(id, rows,
+  { kind })`. The id does not need a plot.
+- Pass one `createSharedGpu()` as `sharedGpu` to all WebGPU plots of a page. Do
+  not change shared typed arrays in place.
+- Use `asyncSelection: true` or `selectLassoAsync` from about a million rows on,
+  and `overviewMode: 'density'` when an overview must show every point.
+- New bindings pass `kind` explicitly, call `link.prepare(id)` at the start of a
+  gesture or earlier, and cancel with `cancelPreview()`, `cancelBrushPreview()`
+  or an `AbortSignal`. None of these APIs needs a mouse, hover or a modifier key.
+
 ## Source Layout
 
 Reusable package source lives under:
@@ -712,6 +729,7 @@ interface BrushEventBase<TTarget, TRange, TDefaultAction extends string> {
   phase: BrushPhase;
   range?: TRange;
   resolveSourceIndices?: () => Uint32Array | null;
+  selectionKind?: 'append' | 'replace';
   shape: BrushShape;
   source: BrushInteractionSource;
   target: TTarget;
@@ -1734,7 +1752,8 @@ Important commands:
   `getNavigatorRect`, `getNavigatorWindowPixels`.
 - Viewport: `setViewport`, `zoomAtPointer`, `zoomToRectangle`, `panFromDrag`,
   `dragNavigator`, `requestViewportUndo`.
-- Selection: `selectRectangle`, `selectLasso`, `clearSelection`.
+- Selection: `selectRectangle`, `selectLasso`, `clearSelection`, and the
+  non-blocking `selectRectangleAsync` and `selectLassoAsync`.
 - Hover/measurement/markers: `hoverAtPoint`, `clearHover`,
   `setHoverSourceIndex`, `setMeasurement`, `togglePointMarker`,
   `clearPointMarkers`.
@@ -1861,6 +1880,9 @@ interface FastScatterPlotCommands {
     kind?: 'replace' | 'append';
     plotId: string;
   }): FastScatterSelectionEvent | null;
+  // Like the two above plus `signal`. Null when aborted or replaced by a newer selection.
+  selectLassoAsync(request: FastScatterLassoSelectionRequest & { signal?: AbortSignal }): Promise<FastScatterSelectionEvent | null>;
+  selectRectangleAsync(request: FastScatterRectangleSelectionRequest & { signal?: AbortSignal }): Promise<FastScatterSelectionEvent | null>;
   zoomToRectangle(request: {
     axisMode: FastScatterAxisMode;
     axisModeStrategy?: FastScatterRectangleZoomAxisModeStrategy;
@@ -2769,7 +2791,7 @@ Important commands:
 
 - Lifecycle/snapshots: `render`, `resize`, `getCanvas`, `getHoverCanvas`,
   `getHostElement`, `getRenderSnapshot`, `getStateSnapshot`.
-- Brush/selection: `previewBrushIntervals`, `commitBrushIntervals`,
+- Brush/selection: `previewBrushIntervals`, `cancelBrushPreview`, `commitBrushIntervals`,
   `removeBrushInterval`, `clearBrushes`, `setSelectedSourceIndices`,
   `setPreselectedSourceIndices`.
 - Inspection/hover: `setInspection`, `clearInspection`, `setHoverSourceIndex`,
@@ -2845,7 +2867,7 @@ interface ParallelFastInspectionCommandOptions {
 Events:
 
 - `renderstate`, `renderstatechange`, `metrics`
-- `brushpreview`, `brushcommit`, `brushchange`
+- `brushpreview`, `brushcommit`, `brushcancel`, `brushchange`
 - `selectionchange`
 - `inspectionchange`, `hovervisualchange`
 - `overlaychange`

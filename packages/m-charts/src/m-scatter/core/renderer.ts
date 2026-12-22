@@ -48,6 +48,8 @@ import {
   type FastScatterHeatmapProgram,
   type FastScatterPointProgram,
 } from './webgl/programs.js';
+import { resolveScatterDensityOverview } from './densityOverview.js';
+import { ScatterWebglDensityLayer } from './webgl/densityLayer.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 
 export interface FastScatterWebglRendererOptions
@@ -65,6 +67,8 @@ interface StreamWrite {
 interface PlotBuffers {
   yOrigin: number | undefined;
   buffer: WebGLBuffer;
+  /** Created with the first frame that shows counts. */
+  densityVao?: WebGLVertexArrayObject;
   plotId: string;
   vao: WebGLVertexArrayObject;
   yKey: string;
@@ -271,6 +275,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private plotBuffers: PlotBuffers[] = [];
   private options: FastScatterControllerOptions;
   private animationFrame = 0;
+  /** Null when this browser cannot add up floats. */
+  private densityLayer?: ScatterWebglDensityLayer | null;
   private drawScheduledAt = 0;
   private disposed = false;
   private easterEggBuffers: EasterEggBuffers | null = null;
@@ -414,6 +420,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const renderingModeChanged =
       options.renderingMode !== undefined &&
       options.renderingMode !== this.options.renderingMode;
+    const overviewModeChanged =
+      options.overviewMode !== undefined &&
+      options.overviewMode !== this.options.overviewMode;
     const visualizationModeChanged =
       options.visualizationMode !== undefined &&
       normalizeFastScatterVisualizationMode(options.visualizationMode) !==
@@ -506,6 +515,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       selectionChanged ||
       viewportChanged ||
       renderingModeChanged ||
+      overviewModeChanged ||
       visualizationModeChanged ||
       heatmapBinSizeChanged ||
       heatmapPaletteChanged ||
@@ -694,6 +704,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.aggregationProvider.reset();
     gl.deleteTexture(this.selectedMaskTexture);
     gl.deleteBuffer(this.unitQuadBuffer);
+    this.densityLayer?.dispose();
     gl.deleteProgram(this.pointProgram.program);
     gl.deleteProgram(this.bubbleProgram.program);
     gl.deleteProgram(this.heatmapProgram.program);
@@ -974,11 +985,20 @@ export class FastScatterWebglRenderer implements FastScatterController {
     );
     const aggregateMode =
       visualizationMode === 'points' ? null : visualizationMode;
+    const overview = aggregateMode === null
+      ? resolveScatterDensityOverview(
+          this.options.columns, this.options.viewport, this.options.overviewMode,
+          renderPlan.items.map(({ cssRect, plotId, yKey }) =>
+            ({ areaCssPx: cssRect.widthCssPx * cssRect.heightCssPx, plotId, yKey })),
+        )
+      : null;
+    if (overview?.active === true) this.densityLayer ??= ScatterWebglDensityLayer.create(gl);
+    const fullCounts = overview?.active === true && this.densityLayer ? overview.fullCounts : null;
     const alphaPolicy =
       aggregateMode === null || aggregateMode === 'bubble'
         ? resolveFastScatterAlphaPolicy({
             plotAreaPx: renderPlan.plotAreaPx,
-            pointCount,
+            pointCount: overview?.visibleCount ?? pointCount,
             requestedRenderingMode: this.options.renderingMode,
           })
         : null;
@@ -1001,6 +1021,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       drawCalls = this.drawPoints({
         alphaPolicy: pointAlphaPolicy,
         clearBackground: true,
+        densityFullCounts: fullCounts,
         effectivePointSizeScale,
         pixelRatio,
         pointCount,
@@ -1113,6 +1134,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         gpuTimerDisjoint: previousGpuTiming?.disjoint ?? false,
         gpuTimerSupported: this.gpuTimer.supported,
         firstCanvasRenderScheduleMs: this.firstCanvasRenderScheduleMs,
+        overview: fullCounts === null ? 'points' : 'density',
         plotIds: renderPlan.items.map((item) => item.plotId),
         renderPolicy: {
           alphaScale: alphaPolicy?.alphaScale ?? 1,
@@ -1167,6 +1189,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private drawPoints({
     alphaPolicy,
     clearBackground,
+    densityFullCounts,
     effectivePointSizeScale,
     pixelRatio,
     pointCount,
@@ -1178,6 +1201,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }: {
     alphaPolicy: FastScatterAlphaPolicy;
     clearBackground: boolean;
+    /** Show counts instead of glyphs, see `resolveScatterDensityOverview`. */
+    densityFullCounts: readonly number[] | null;
     effectivePointSizeScale: number;
     pixelRatio: number;
     pointCount: number;
@@ -1189,6 +1214,41 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }): number {
     const gl = this.gl;
     let drawCalls = 0;
+
+    if (densityFullCounts !== null) {
+      renderPlan.items.forEach((item, index) => {
+        const plotBuffer = this.plotBuffers[item.bufferIndex];
+        if (plotBuffer === undefined) return;
+        const applyViewport = () => applyDeviceViewport(gl, this.canvas.height, item.deviceRect);
+        applyViewport();
+        gl.clearColor(...theme.subplotBackgroundColor);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        if (item.plotId === skipPlotId) return;
+        const layer = this.densityLayer!;
+        const xOrigin = this.xOrigin ?? 0;
+        const yOrigin = plotBuffer.yOrigin ?? 0;
+        const { x } = this.options.viewport;
+        layer.draw({
+          deviceRect: item.deviceRect,
+          fullCount: densityFullCounts[index]!,
+          vertexArray: plotBuffer.densityVao ??= layer.createVertexArray({
+            color: this.colorBuffer, opacity: this.opacityBuffer, x: this.xBuffer, y: plotBuffer.buffer,
+          }),
+          xRange: { max: x.max - xOrigin, min: x.min - xOrigin },
+          yRange: { max: item.yRange.max - yOrigin, min: item.yRange.min - yOrigin },
+        }, {
+          applyViewport,
+          mask: this.selectedMaskTexture,
+          maskWidth: this.selectedMaskWidth,
+          opacity: userOpacityScale,
+          pixelRatio,
+          pointCount,
+          theme,
+        });
+        drawCalls += 2;
+      });
+      return drawCalls;
+    }
 
     gl.useProgram(this.pointProgram.program);
     gl.uniform2f(
@@ -2290,6 +2350,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private deletePlotBuffers(): void {
     for (const plotBuffer of this.plotBuffers) {
       this.gl.deleteVertexArray(plotBuffer.vao);
+      this.gl.deleteVertexArray(plotBuffer.densityVao ?? null);
       this.gl.deleteBuffer(plotBuffer.buffer);
     }
     this.plotBuffers = [];

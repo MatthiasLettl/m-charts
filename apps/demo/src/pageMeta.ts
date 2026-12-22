@@ -16,6 +16,10 @@ export const PAGES: Readonly<Record<string, PageMeta>> = {
     description: 'Interactive demo of m-charts: WebGL2 and WebGPU scatter plots, histograms, and parallel coordinates for millions of records.',
     title: 'm-charts — WebGL2 & WebGPU charts',
   },
+  '/linked': {
+    description: 'Try linked charts on WebGL2 or WebGPU: select in a scatter plot, histogram, or parallel coordinates and the others follow, over millions of records.',
+    title: 'Linked charts (WebGL2 & WebGPU) — m-charts',
+  },
   '/m-histogram': {
     description: 'Try an interactive histogram on WebGL2 or WebGPU: zoom, brush, and select bins over millions of records in the browser.',
     title: 'Histogram (WebGL2 & WebGPU) — m-charts',

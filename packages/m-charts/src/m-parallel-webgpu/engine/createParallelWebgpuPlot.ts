@@ -65,6 +65,7 @@ export function createParallelWebgpuPlot(
     rendererFactory: _rendererFactory,
     representativeRecordLimit,
     requestTimestampQuery,
+    sharedGpu,
     ...parallelOptions
   } = options;
   void _rendererFactory;
@@ -112,6 +113,7 @@ export function createParallelWebgpuPlot(
         renderMode,
         representativeRecordLimit,
         requestTimestampQuery,
+        sharedGpu,
         theme: rendererOptions.theme,
       });
       renderer = nextRenderer;

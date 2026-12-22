@@ -13,6 +13,10 @@ export type {
   ScatterReferenceLinePointerGesture,
 } from './defaultScatterBindings.js';
 export type {
+  FastScatterLassoSelectionRequest,
+  FastScatterLassoSelectionRequest as ScatterLassoSelectionRequest,
+  FastScatterRectangleSelectionRequest,
+  FastScatterRectangleSelectionRequest as ScatterRectangleSelectionRequest,
   FastScatterPlotCommands,
   FastScatterPlotCommands as ScatterPlotCommands,
 } from './scatterCommands.js';

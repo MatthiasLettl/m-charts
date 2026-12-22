@@ -1,4 +1,4 @@
-import { ArrowRight, ChartColumnStacked, ChartScatter, ChartSpline, Sparkles } from 'lucide-react';
+import { ArrowRight, ChartColumnStacked, ChartScatter, ChartSpline, Link2, Sparkles } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
@@ -263,6 +263,31 @@ export function OverviewPage() {
               />
             ))}
           </div>
+          <article
+            aria-labelledby="linked-title"
+            className="mt-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border border-border bg-card p-4 shadow-xs"
+          >
+            <div className="flex min-w-0 flex-[1_1_16rem] items-start gap-3">
+              <span
+                aria-hidden="true"
+                className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted text-muted-foreground"
+              >
+                <Link2 className="size-4" />
+              </span>
+              <div className="min-w-0">
+                <h3 className="m-0 text-base font-semibold" id="linked-title">Linked charts</h3>
+                <p className="m-0 mt-0.5 text-sm leading-snug text-muted-foreground">
+                  Select in one chart and the others follow, over up to 5M rows in all charts.
+                </p>
+              </div>
+            </div>
+            <Button asChild className="max-sm:w-full" size="sm" variant="outline">
+              <Link to={createThemeAwareTo('/linked', location.search, themeMode)}>
+                Open linked charts
+                <ArrowRight aria-hidden="true" />
+              </Link>
+            </Button>
+          </article>
         </section>
       </main>
 

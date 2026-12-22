@@ -210,7 +210,7 @@ Most used commands:
 
 - Lifecycle: `render`, `resize`, `getCanvas`, `getHoverCanvas`,
   `getHostElement`, `getLayout`, `getRenderSnapshot`, `getStateSnapshot`.
-- Brush/selection: `previewBrushIntervals`, `commitBrushIntervals`,
+- Brush/selection: `previewBrushIntervals`, `cancelBrushPreview`, `commitBrushIntervals`,
   `removeBrushInterval`, `clearBrushes`, `setSelectedSourceIndices`,
   `setPreselectedSourceIndices`.
 - Inspection/hover: `setInspection`, `clearInspection`, `setHoverSourceIndex`,
@@ -224,6 +224,8 @@ Important events:
 
 - `brushpreview`, `brushcommit`, `brushchange`: active brushes, brush intervals,
   target axis/range index, reason, source, modifiers, phase, and default action.
+- `brushcancel`: a preview ended without a commit, through
+  `cancelBrushPreview` or `pointercancel`. The committed brushes are back.
 - `selectionchange`: selected source indices, selected count, active brushes,
   brush intervals, compute timings, reason, source, and query-ready filters.
 - `inspectionchange`: nearest record/segment, active axis, lookup source, and

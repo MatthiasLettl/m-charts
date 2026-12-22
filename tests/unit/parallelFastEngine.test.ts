@@ -2094,6 +2094,13 @@ unsubscribeCoalescedPreview();
 
 plot.commands.clearBrushes({ source: 'test-hook' });
 queuedRafCallbacks = [];
+plot.commands.commitBrushIntervals({ a: [{ max: 2, min: 1 }] });
+const committedBeforeCancel = plot.commands.getStateSnapshot().brush.brushIntervals;
+const selectionBeforeCancel = plot.commands.getStateSnapshot().selectedSourceIndices;
+const cancelEvents: unknown[] = [];
+const unsubscribeCancelEvent = plot.on('brushcancel', (event) => {
+  cancelEvents.push(event.brushIntervals);
+});
 const cancelAdapter = new ManualInputAdapter();
 const cancelCommits: Array<{ max: number | undefined; min: number | undefined }> =
   [];
@@ -2149,10 +2156,10 @@ cancelAdapter.emit(
     shiftKey: false,
   }),
 );
-assert.deepEqual(cancelCommits.at(-1), {
-  max: rawValueAtTestClientY(20),
-  min: rawValueAtTestClientY(80),
-});
+assert.equal(cancelCommits.length, 0, 'a cancelled gesture commits nothing');
+assert.deepEqual(cancelEvents, [committedBeforeCancel]);
+assert.deepEqual(plot.commands.getStateSnapshot().brush.brushIntervals, committedBeforeCancel);
+assert.equal(plot.commands.getStateSnapshot().selectedSourceIndices, selectionBeforeCancel);
 cancelAdapter.emit(
   'pointer',
   makePointerEvent('pointermove', {
@@ -2164,12 +2171,13 @@ cancelAdapter.emit(
     shiftKey: false,
   }),
 );
-assert.deepEqual(cancelCommits.at(-1), {
-  max: rawValueAtTestClientY(20),
-  min: rawValueAtTestClientY(80),
-});
+assert.equal(cancelCommits.length, 0);
+plot.commands.cancelBrushPreview();
+assert.equal(cancelEvents.length, 1, 'nothing is left to cancel');
 cancelBinding.dispose();
 unsubscribeCancelBrush();
+unsubscribeCancelEvent();
+plot.commands.clearBrushes({ source: 'test-hook' });
 
 Object.assign(globalThis, {
   requestAnimationFrame: (callback: FrameRequestCallback) => {

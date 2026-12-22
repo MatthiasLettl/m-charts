@@ -69,6 +69,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     lifecycle,
     onMetrics,
     requestTimestampQuery,
+    sharedGpu,
     ...options
   }: HistogramWebgpuRendererOptions) {
     this.canvas = canvas;
@@ -83,7 +84,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     });
     this.ready = this.interactive;
     this.emitAggregationMetrics(options.aggregation);
-    void this.initialize(requestTimestampQuery === true, lifecycle).catch((error: unknown) => {
+    void this.initialize(requestTimestampQuery === true, lifecycle, sharedGpu).catch((error: unknown) => {
       if (this.disposed) return;
       this.rejectInteractive(error);
       lifecycle?.onError?.(error);
@@ -206,7 +207,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     this.destroyGpuResources();
     this.gpuTimer?.dispose();
     this.gpuTimer = null;
-    this.context?.device.destroy();
+    this.context?.release();
     this.context = null;
     this.emitMetrics({ phase: 'dispose' });
   }
@@ -214,15 +215,17 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
   private async initialize(
     requestTimestampQuery: boolean,
     lifecycle: HistogramWebgpuRendererOptions['lifecycle'],
+    sharedGpu: HistogramWebgpuRendererOptions['sharedGpu'],
   ): Promise<void> {
     const startedAt = performance.now();
     const context = await createWebgpuContext({
       canvas: this.canvas,
-      onDeviceLost: (info) => this.handleDeviceLost(info, requestTimestampQuery, lifecycle),
+      onDeviceLost: (info) => this.handleDeviceLost(info, requestTimestampQuery, lifecycle, sharedGpu),
       requestTimestampQuery,
+      sharedGpu,
     });
     if (this.disposed) {
-      context.device.destroy();
+      context.release();
       return;
     }
     this.context = context;
@@ -260,6 +263,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     info: GPUDeviceLostInfo,
     requestTimestampQuery: boolean,
     lifecycle: HistogramWebgpuRendererOptions['lifecycle'],
+    sharedGpu: HistogramWebgpuRendererOptions['sharedGpu'],
   ): void {
     if (this.disposed) return;
     this.destroyGpuResources();
@@ -269,7 +273,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     this.buffersDirty = true;
     lifecycle?.onContextLost?.(info);
     if (info.reason === 'destroyed') return;
-    void this.initialize(requestTimestampQuery, lifecycle).then(
+    void this.initialize(requestTimestampQuery, lifecycle, sharedGpu).then(
       () => lifecycle?.onContextRestored?.(),
       (error: unknown) => lifecycle?.onError?.(error),
     );

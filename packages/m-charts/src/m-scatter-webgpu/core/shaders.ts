@@ -11,6 +11,7 @@ struct RenderUniforms {
   // Point size of each 3-bit size code, per dataset.
   pointSizes: array<vec4f, 2>,
   // x = 1: binding 6 holds an exact size per point, or a negative value to use the code.
+  // y = how to read x, see readX.
   pointSizeSource: vec4u,
 };
 
@@ -19,7 +20,7 @@ struct PackedStyle {
 };
 
 @group(0) @binding(0) var<uniform> uniforms: RenderUniforms;
-@group(0) @binding(1) var<storage, read> xValues: array<f32>;
+@group(0) @binding(1) var<storage, read> xValues: array<u32>;
 @group(0) @binding(2) var<storage, read> yValues: array<u32>;
 @group(0) @binding(3) var<storage, read> styles: array<PackedStyle>;
 @group(0) @binding(4) var<storage, read> selectedIndices: array<u32>;
@@ -30,7 +31,6 @@ struct PackedStyle {
 
 override STYLE_MODE: u32 = 0u;
 override CLIENT_MASK_OFFSET: u32 = 0u;
-override X_STORAGE_MODE: u32 = 0u;
 override STYLE_SPLIT_POINT: u32 = 0xffffffffu;
 
 struct VertexOutput {
@@ -78,21 +78,30 @@ fn readY(pointIndex: u32) -> f32 {
 }
 
 fn readX(pointIndex: u32) -> f32 {
-  if (X_STORAGE_MODE == 1u) {
+  let mode = uniforms.pointSizeSource.y;
+  if (mode == 0u) {
+    return bitcast<f32>(xValues[pointIndex]);
+  }
+  if (mode == 3u) {
+    let packed = xValues[pointIndex >> 2u];
+    return f32((packed >> ((pointIndex & 3u) * 8u)) & 0xffu);
+  }
+  if (mode == 4u) {
+    let packed = xValues[pointIndex >> 1u];
+    return f32((packed >> ((pointIndex & 1u) * 16u)) & 0xffffu);
+  }
+  if (mode == 1u) {
     return f32(i32(pointIndex) - i32(uniforms.flags.w));
   }
-  if (X_STORAGE_MODE == 2u) {
-    let blockStart = (pointIndex / 24u) * 24u;
-    let offset = pointIndex - blockStart;
-    if (offset >= 2u && offset < 5u) {
-      return f32(i32(blockStart + 2u) - i32(uniforms.flags.w));
-    }
-    if (offset >= 14u && offset < 16u) {
-      return f32(i32(blockStart + 14u) - i32(uniforms.flags.w));
-    }
-    return f32(i32(pointIndex) - i32(uniforms.flags.w));
+  let blockStart = (pointIndex / 24u) * 24u;
+  let offset = pointIndex - blockStart;
+  if (offset >= 2u && offset < 5u) {
+    return f32(i32(blockStart + 2u) - i32(uniforms.flags.w));
   }
-  return xValues[pointIndex];
+  if (offset >= 14u && offset < 16u) {
+    return f32(i32(blockStart + 14u) - i32(uniforms.flags.w));
+  }
+  return f32(i32(pointIndex) - i32(uniforms.flags.w));
 }
 
 fn lodBucketOffset(pointBase: u32, instanceIndex: u32, stride: u32) -> u32 {
@@ -106,23 +115,32 @@ fn lodBucketOffset(pointBase: u32, instanceIndex: u32, stride: u32) -> u32 {
   return value % stride;
 }
 
-@vertex
-fn pointVertex(
-  @builtin(vertex_index) vertexIndex: u32,
-  @builtin(instance_index) instanceIndex: u32,
-) -> VertexOutput {
+struct ResolvedPoint {
+  // Theme color with the alpha of the point's own style.
+  color: vec4f,
+  // Position inside the plot, from 0 to 1.
+  normalized: vec2f,
+  rotationVector: vec2f,
+  shape: u32,
+  size: f32,
+  index: u32,
+  selected: bool,
+  // False without a position, or when a client view hides the point.
+  visible: bool,
+};
+
+fn isMarked(word: u32, pointIndex: u32) -> bool {
+  return (word & (1u << (pointIndex & 31u))) != 0u;
+}
+
+fn resolvePoint(instanceIndex: u32, readSelection: bool) -> ResolvedPoint {
   let indexedPass = (uniforms.flags.z & 0x40000000u) != 0u;
-  let selectedPass = (uniforms.flags.z & 0x80000000u) != 0u;
   let pointStride = max(uniforms.flags.y, 1u);
   var pointIndex = uniforms.flags.x + instanceIndex * pointStride +
     lodBucketOffset(uniforms.flags.x, instanceIndex, pointStride);
   if (indexedPass) {
     pointIndex = selectedIndices[pointIndex];
   }
-  let selectedVisible = !selectedPass ||
-    (selectedMembership[pointIndex >> 5u] & (1u << (pointIndex & 31u))) != 0u;
-  let clientVisible =
-    (visibleMembership[pointIndex >> 5u] & (1u << (pointIndex & 31u))) != 0u;
   let indexedStyle = STYLE_MODE == 2u || STYLE_MODE == 3u;
   let styleIndex = select(pointIndex, 0u, STYLE_MODE == 1u || STYLE_MODE == 2u);
   var style: PackedStyle;
@@ -170,6 +188,34 @@ fn pointVertex(
   let rawX = readX(pointIndex);
   let normalizedX = (rawX - xRange.x) / xSpan;
   let normalizedY = (readY(pointIndex) - yRange.x) / ySpan;
+  let invalid =
+    normalizedX != normalizedX || normalizedY != normalizedY ||
+    abs(normalizedX) > 1e20 || abs(normalizedY) > 1e20;
+
+  var point: ResolvedPoint;
+  point.color = vec4f(
+    mix(rawColor.rgb, uniforms.mixColor.rgb, clamp(uniforms.alpha.w, 0.0, 1.0)),
+    rawColor.a * opacity,
+  );
+  point.normalized = vec2f(normalizedX, normalizedY);
+  point.rotationVector = rotationVector;
+  point.shape = shape;
+  point.size = pointSize;
+  point.index = pointIndex;
+  point.selected = readSelection && isMarked(selectedMembership[pointIndex >> 5u], pointIndex);
+  point.visible = !invalid && isMarked(visibleMembership[pointIndex >> 5u], pointIndex);
+  return point;
+}
+
+@vertex
+fn pointVertex(
+  @builtin(vertex_index) vertexIndex: u32,
+  @builtin(instance_index) instanceIndex: u32,
+) -> VertexOutput {
+  let selectedPass = (uniforms.flags.z & 0x80000000u) != 0u;
+  let point = resolvePoint(instanceIndex, selectedPass);
+  let normalizedX = point.normalized.x;
+  let normalizedY = point.normalized.y;
   let canvasSize = max(uniforms.canvasAndOrigin.xy, vec2f(1.0));
   let plotOrigin = uniforms.canvasAndOrigin.zw;
   let plotSize = uniforms.plotAndScales.xy;
@@ -178,7 +224,7 @@ fn pointVertex(
   let selectedSizeBoost = select(1.0, 1.65, selectedPass);
   let selectedOutlinePx = select(0.0, 3.0, selectedPass);
   let sizePx = max(
-    pointSize * userPointScale * selectedSizeBoost * devicePixelRatio + selectedOutlinePx,
+    point.size * userPointScale * selectedSizeBoost * devicePixelRatio + selectedOutlinePx,
     1.0,
   );
 
@@ -189,8 +235,8 @@ fn pointVertex(
     vec2f( 1.0,  1.0),
   );
   let corner = corners[vertexIndex];
-  let c = rotationVector.x;
-  let s = rotationVector.y;
+  let c = point.rotationVector.x;
+  let s = point.rotationVector.y;
   let rotatedCorner = vec2f(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
   let centerPx = vec2f(
     plotOrigin.x + normalizedX * plotSize.x,
@@ -202,21 +248,17 @@ fn pointVertex(
     positionPx.x / canvasSize.x * 2.0 - 1.0,
     1.0 - positionPx.y / canvasSize.y * 2.0,
   );
-  let invalid =
-    normalizedX != normalizedX || normalizedY != normalizedY ||
-    abs(normalizedX) > 1e20 || abs(normalizedY) > 1e20;
   let normalizedPadding = vec2f(
     sizePx / max(plotSize.x, 1.0),
     sizePx / max(plotSize.y, 1.0),
   );
   let culled =
-    invalid || !selectedVisible || !clientVisible ||
+    !point.visible || (selectedPass && !point.selected) ||
     normalizedX < -normalizedPadding.x || normalizedX > 1.0 + normalizedPadding.x ||
     normalizedY < -normalizedPadding.y || normalizedY > 1.0 + normalizedPadding.y;
 
-  let mixedColor = mix(rawColor.rgb, uniforms.mixColor.rgb, clamp(uniforms.alpha.w, 0.0, 1.0));
   let sourceAlpha = clamp(
-    rawColor.a * opacity * uniforms.alpha.x * uniforms.alpha.y * uniforms.alpha.z,
+    point.color.a * uniforms.alpha.x * uniforms.alpha.y * uniforms.alpha.z,
     0.0,
     1.0,
   );
@@ -225,12 +267,12 @@ fn pointVertex(
   var output: VertexOutput;
   output.position = select(vec4f(clip, 0.0, 1.0), vec4f(2.0, 2.0, 0.0, 1.0), culled);
   output.color = select(
-    vec4f(mixedColor, baseAlpha),
+    vec4f(point.color.rgb, baseAlpha),
     uniforms.selectedColor,
     selectedPass,
   );
   output.local = corner;
-  output.shape = shape;
+  output.shape = point.shape;
   return output;
 }
 
@@ -257,6 +299,41 @@ fn pointFragment(input: VertexOutput) -> @location(0) vec4f {
     discard;
   }
   return input.color;
+}
+
+struct DensityVertexOutput {
+  @builtin(position) position: vec4f,
+  @location(0) @interpolate(flat) color: vec4f,
+  @location(1) @interpolate(flat) selected: f32,
+};
+
+// One texel per point. The caller adds them up.
+@vertex
+fn densityVertex(@builtin(vertex_index) vertexIndex: u32) -> DensityVertexOutput {
+  let point = resolvePoint(vertexIndex, (uniforms.flags.z & 0x08000000u) != 0u);
+  let centerPx = uniforms.canvasAndOrigin.zw +
+    vec2f(point.normalized.x, 1.0 - point.normalized.y) * uniforms.plotAndScales.xy;
+  let clip = centerPx / max(uniforms.canvasAndOrigin.xy, vec2f(1.0)) * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
+  let inside = point.visible &&
+    all(point.normalized >= vec2f(0.0)) && all(point.normalized <= vec2f(1.0));
+  var output: DensityVertexOutput;
+  output.position = select(vec4f(2.0, 2.0, 0.0, 1.0), vec4f(clip, 0.0, 1.0), inside);
+  output.color = point.color;
+  output.selected = select(0.0, 1.0, point.selected);
+  return output;
+}
+
+struct DensityFragmentOutput {
+  @location(0) color: vec4f,
+  @location(1) selected: f32,
+};
+
+@fragment
+fn densityFragment(input: DensityVertexOutput) -> DensityFragmentOutput {
+  var output: DensityFragmentOutput;
+  output.color = vec4f(input.color.rgb * input.color.a, input.color.a);
+  output.selected = input.selected;
+  return output;
 }
 
 struct BackgroundOutput {

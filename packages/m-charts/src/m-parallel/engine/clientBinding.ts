@@ -1,5 +1,8 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { evaluateParallelClientView } from '../core/clientView.js';
+import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { registerParallelLink } from './linkAdapter.js';
 import type { ParallelFastPlotInstance, ParallelFastPlotOptions } from './types.js';
 
 export function prepareParallelBinding(options: ParallelFastPlotOptions) {
@@ -10,6 +13,10 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
     clientView, buffers, theme?.lineColor.map((v) => Math.round(v * 255)),
   );
   let evaluation = evaluate();
+  // Set by a plot link.
+  let highlight: RowMask | null = null;
+  // Set while the plot gets its own brushes again.
+  let repeatsBrushes = false;
   const fields = buffers.axisOrder.map((key) => clientView.fieldByAxis?.[key] ?? key);
   return {
     initial: evaluation.buffers,
@@ -20,15 +27,21 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
       plot.use(() => validateBinding(clientView.view, buffers.recordCount, fields));
       const update = plot.update.bind(plot);
       const apply = (mutable: Parameters<typeof update>[0] = {}) => {
+        const { rawValuesByAxis } = evaluation.buffers;
         evaluation = evaluate();
         const snapshot = plot.commands.getStateSnapshot();
-        update({
+        repeatsBrushes = true;
+        try { update({
           brushIntervals: snapshot.brush.brushIntervals,
           axisViewports: snapshot.axisViewports,
-          selectedSourceIndices: snapshot.selectedSourceIndices,
+          selectedSourceIndices: highlight === null
+            ? snapshot.selectedSourceIndices : getVisibleLinkedRows(highlight, evaluation.activeMask),
           inspection: null,
           ...mutable, buffers: evaluation.buffers,
-        });
+        }); } finally { repeatsBrushes = false; }
+        const next = evaluation.buffers.rawValuesByAxis;
+        // The brushes stay on the axes, so other values mean other rows.
+        if (buffers.axisOrder.some((axis) => rawValuesByAxis[axis] !== next[axis])) link.selectBrushesAgain();
       };
       plot.update = ({ buffers: next, ...mutable }) => {
         if (next !== undefined && next !== buffers) {
@@ -36,10 +49,19 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         }
         if (mutable.theme !== undefined && mutable.theme !== theme) {
           theme = mutable.theme;
-          apply(mutable);
+          const { brushIntervals, ...others } = mutable;
+          // New brushes are a commit of their own, also next to a new theme.
+          if (brushIntervals !== undefined) update({ brushIntervals });
+          apply(others);
         } else update(mutable);
       };
       plot.use(() => clientView.view.on('change', () => apply()));
+      const link = registerParallelLink(plot, {
+        getBuffers: () => evaluation.buffers,
+        repeatsBrushes: () => repeatsBrushes,
+        setHighlight(rows) { highlight = rows; },
+        view: clientView.view,
+      });
     },
   };
 }
