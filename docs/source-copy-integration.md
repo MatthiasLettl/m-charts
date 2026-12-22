@@ -12,7 +12,7 @@ For copy-ready snippets, see [docs/examples](examples/README.md).
 To copy the complete entry, keep these folders under one
 `src/vendor/m-charts` root, with their original relative layout.
 
-- `plots`, `client-data-view`, `plot-engine` and `plot-engine-webgpu`
+- `plots`, `plot-link`, `client-data-view`, `plot-engine` and `plot-engine-webgpu`
 - `core` and `engine` from each of `m-scatter`, `m-histogram` and `m-parallel`
 - `core`, `engine` and `adapters` from each corresponding `m-*-webgpu` folder
 
