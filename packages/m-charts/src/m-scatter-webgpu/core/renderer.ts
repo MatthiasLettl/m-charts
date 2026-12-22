@@ -854,15 +854,17 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       : this.aggregation?.kind === 'heatmap'
         ? this.aggregation.totalPopulatedCellCount
         : 0;
+    // Older browsers have no `info`.
+    const adapterInfo = this.context?.adapter.info as GPUAdapterInfo | undefined;
     const settledExact = visualizationMode === 'points'
       ? this.lastLodStride === 1
       : visualizationMode === 'heatmap' || aggregateRenderedCount === aggregateTotalCount;
     return {
-      adapterInfo: this.context === null ? undefined : {
-        architecture: this.context.adapter.info.architecture,
-        description: this.context.adapter.info.description,
-        device: this.context.adapter.info.device,
-        vendor: this.context.adapter.info.vendor,
+      adapterInfo: adapterInfo && {
+        architecture: adapterInfo.architecture,
+        description: adapterInfo.description,
+        device: adapterInfo.device,
+        vendor: adapterInfo.vendor,
       },
       ...readWebgpuGpuInfo(this.context?.adapter),
       aggregationBackend: this.aggregationBackend,

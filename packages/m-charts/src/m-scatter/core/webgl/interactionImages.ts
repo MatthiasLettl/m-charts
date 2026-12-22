@@ -111,6 +111,11 @@ export class ScatterInteractionImages {
     return this.build !== null;
   }
 
+  /** Whether a finished image of these subplots exists, wherever they moved since. */
+  matches(plots: readonly ScatterImagePlot[]): boolean {
+    return this.pairs(plots) !== null;
+  }
+
   /** Whether the finished image shows any part of every subplot. */
   overlaps(plots: readonly ScatterImagePlot[]): boolean {
     const touches = (a: FastScatterRange, b: FastScatterRange) => a.min < b.max && a.max > b.min;
@@ -119,11 +124,11 @@ export class ScatterInteractionImages {
   }
 
   /** Whether these subplots left the finished image, come close to its sides or changed their scale. */
-  isOutdated(plots: readonly ScatterImagePlot[]): boolean {
+  isOutdated(plots: readonly ScatterImagePlot[], maxScale = MAX_SCALE): boolean {
     const outdated = (range: FastScatterRange, size: number, image: FastScatterRange, imageSize: number) => {
       const scale = (span(image) / imageSize) / (span(range) / size);
       const margin = Math.min(range.min - image.min, image.max - range.max) / span(range);
-      return !(scale < MAX_SCALE && scale > 1 / MAX_SCALE && margin >= MIN_MARGIN);
+      return !(scale < maxScale && scale > 1 / maxScale && margin >= MIN_MARGIN);
     };
     return this.pairs(plots)?.some(([plot, image]) =>
       outdated(plot.sharedXRange, plot.deviceRect.widthCssPx, image.sharedXRange, image.deviceRect.widthCssPx) ||

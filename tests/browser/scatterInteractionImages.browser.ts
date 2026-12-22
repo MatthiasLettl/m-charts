@@ -148,3 +148,45 @@ export async function dragScatter(mode: Mode, rows: number) {
     settled: compare(settled, expected), zoomed: compare(zoomed, expectedZoom),
   };
 }
+
+/** Zooms in, then previews small steps and one jump past every image. Compares each frame with a plot at rest. */
+export async function jumpScatter(mode: Mode, rows: number) {
+  const columns = createColumns(rows, 0);
+  const viewportAt = (offset: number, size: number) => ({ x: range(offset, size), yByPlot: { a: range(offset, size) } });
+  const mount = (viewport: ReturnType<typeof viewportAt>) => createScatterPlot(host, {
+    axisMode: 'xy', columns, mode: 'pan', preserveDrawingBuffer: true, renderer: 'webgl2',
+    selectedSourceIndices: mode === 'selection' ? Uint32Array.of(1, 2) : undefined,
+    spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport,
+    visualizationMode: mode === 'bubble' || mode === 'heatmap' ? mode : 'points',
+  } as Parameters<typeof createScatterPlot>[1]);
+  const plot = await mount(viewportAt(0, 1));
+  await nextFrame();
+  await nextFrame();
+  const { draws, gl } = watchDraws(plot.canvas);
+  plot.commands.setViewport(viewportAt(0.1, 0.1), 'wheel', 'commit');
+  await wait(100);
+
+  let most = 0;
+  const offsets = [0.1002, 0.1004, 0.1006, 0.7, 0.7002];
+  const frames: Uint8Array[] = [];
+  for (const offset of offsets) {
+    plot.commands.setViewport(viewportAt(offset, 0.1), 'drag', 'preview');
+    // The plot draws once per frame, so this sees the work of one frame at a time.
+    for (let frame = 0; frame < 8; frame += 1) {
+      draws.length = 0;
+      await nextFrame();
+      most = Math.max(most, draws.reduce((sum, draw) => sum + draw.rows, 0));
+    }
+    frames.push(readPixels(gl));
+  }
+  plot.dispose();
+  const shares: number[] = [];
+  for (const [index, offset] of offsets.entries()) {
+    const still = await mount(viewportAt(offset, 0.1));
+    await nextFrame();
+    await nextFrame();
+    shares.push(compare(frames[index]!, readPixels(still.canvas.getContext('webgl2')!)).share);
+    still.dispose();
+  }
+  return { most, shares };
+}

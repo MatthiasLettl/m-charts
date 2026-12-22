@@ -47,7 +47,7 @@ export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTo
           <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[700px]:hidden">
             /
           </span>
-          <h1 className="app-topbar-title m-0 min-w-0 truncate max-[380px]:sr-only max-[520px]:text-[0.8125rem] text-[0.9375rem] font-semibold tracking-tight text-foreground">
+          <h1 className="app-topbar-title m-0 min-w-0 truncate min-[521px]:shrink-0 max-[380px]:sr-only max-[520px]:text-[0.8125rem] text-[0.9375rem] font-semibold tracking-tight text-foreground">
             <span className="max-[520px]:hidden">{title}</span>
             {/* Narrow bars drop the "m-" prefix so the chart name fits next to the switch. */}
             <span className="hidden max-[520px]:inline">{title.replace(/^m-/, '')}</span>
@@ -86,7 +86,7 @@ export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTo
         </nav>
       </div>
       {gpu?.software === true ? (
-        <p className="m-0 flex items-center gap-1.5 bg-amber-500/15 px-[clamp(0.6rem,1.2vw,1rem)] py-1 text-xs text-amber-800 min-[701px]:hidden dark:text-amber-200">
+        <p className="m-0 flex items-center gap-1.5 bg-amber-500/15 px-[clamp(0.6rem,1.2vw,1rem)] py-1 text-xs text-amber-800 min-[960px]:hidden dark:text-amber-200">
           <Cpu aria-hidden="true" className="size-3.5 shrink-0" />
           Software rendering, slower than with a GPU
         </p>
@@ -102,7 +102,7 @@ function GpuBadge({ info }: { info: DemoGpu | null }) {
   if (info.software) {
     return (
       <span
-        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 max-[700px]:hidden bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-200"
+        className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 max-[960px]:hidden bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-200"
         data-software="true"
         data-testid="gpu-badge"
         title={`This browser draws on the CPU${name === null ? '' : ` (${name})`}. Charts are slower than with a GPU.`}

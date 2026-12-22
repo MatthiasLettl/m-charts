@@ -17,8 +17,8 @@ for (const [mode, rows] of [['points', 1_200_000], ['density', 5_000_000], ['sel
       (await import(images)).dragScatter(mode, rows), { images, mode, rows });
     // At rest, after work outside the canvas and after a commit, no pixel differs.
     expect(result).toMatchObject({ committed: same, error: 0, idle: same, lastShownMatches: true, settled: same });
-    expect(result.cached).toBeGreaterThan(30);
     if (mode === 'bubble' || mode === 'heatmap') return;
+    expect(result.cached).toBeGreaterThan(30);
     expect(result.complete).toEqual([]);
     // Two plots in two frames, with at most a million rows each.
     expect(result.mostRowsPerStep).toBeLessThanOrEqual(4_000_000);
@@ -26,6 +26,17 @@ for (const [mode, rows] of [['points', 1_200_000], ['density', 5_000_000], ['sel
     // The moved image may lie half a pixel off and shows the counts of its own window.
     expect(result.moving.share).toBeLessThan(0.05);
     expect(result.zoomed.share).toBeLessThan(0.05);
+  });
+}
+
+for (const [mode, rows] of [['points', 1_200_000], ['selection', 900_000], ['bubble', 200_000], ['heatmap', 200_000]] as const) {
+  test(`WebGL2 ${mode} keeps up with small steps and jumps after a zoom`, async ({ page }) => {
+    test.skip(!hardware);
+    const { most, shares } = await page.evaluate(async ({ images, mode, rows }) =>
+      (await import(images)).jumpScatter(mode, rows), { images, mode, rows });
+    expect(most).toBeLessThanOrEqual(1_000_000);
+    // Small glyphs change at their edges when an image lies half a pixel off.
+    expect(Math.max(...shares)).toBeLessThan(0.1);
   });
 }
 

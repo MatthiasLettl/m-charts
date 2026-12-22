@@ -421,13 +421,14 @@ Above a million points, the WebGL2 renderer moves and scales a finished image
 while the viewport changes with phase `'preview'`, as drags and the wheel do. It
 draws the next image meanwhile, with at most a million rows per subplot and
 frame. Plots with fewer points do the same once complete frames take the GPU too
-long. During a fast gesture, points can look slightly blurred and an edge can
-stay empty for a moment.
+long. During a fast gesture, points can look slightly blurred, and what lies past
+the image stays empty for a moment.
 
 At rest every point is drawn as before: after `'commit'`, or when the viewport
 has not changed for 200 ms. `commands.setViewport` without a phase commits, so
 animations of your own should pass `'preview'` until their last step. Bubbles and
-heat maps also move their last image and count again about ten times a second.
+heat maps are counted again for every frame. Where that is slow, their last image
+moves too and they are counted about ten times a second.
 
 The two images take up to 18 bytes per canvas pixel of GPU memory. The renderer
 creates them only for the plots described here.

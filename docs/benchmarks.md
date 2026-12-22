@@ -59,7 +59,7 @@ rows with `sharedGpu`, and 320 MB without.
 
 ## Dragging and zooming
 
-Frames per second while a view moves for two seconds, in every browser of
+Frames per second while a view moves for three seconds, in every browser of
 Playwright:
 
 ```sh
@@ -91,4 +91,4 @@ Firefox on the Linux computer.
 Histograms with 1M rows and parallel coordinates with 100,000 records run as
 before. Playwright's Firefox offers no WebGPU on macOS, and its WebKit offers
 none at all, so these combinations are not measured. Headless Firefox on Linux
-has no GPU. The script opens a window there and needs a display.
+has no GPU, so pass `--headed` there and run it with a display.

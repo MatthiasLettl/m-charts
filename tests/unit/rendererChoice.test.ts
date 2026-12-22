@@ -22,7 +22,11 @@ const createPlot = () => ({
 async function choose(renderer: PlotRenderer, adapter: object | null, webgl: Webgl) {
   const calls: string[] = [];
   Object.defineProperty(globalThis, 'navigator', {
-    configurable: true, value: { gpu: { requestAdapter: async () => { calls.push('adapter'); return adapter; } } },
+    configurable: true, value: { gpu: { requestAdapter: async () => {
+      calls.push('adapter');
+      if (adapter instanceof Error) throw adapter;
+      return adapter;
+    } } },
   });
   let released = 0;
   Object.defineProperty(globalThis, 'document', { configurable: true, value: {
@@ -66,6 +70,8 @@ assert.deepEqual(gl.getDiagnostics(), {
   aggregationBackend: undefined, gpu: 'gl name', renderer: 'webgl2', software: true,
 });
 assert.deepEqual((await choose('auto', null, 'hardware')).calls, ['adapter', 'webgl2']);
+assert.deepEqual((await choose('auto', new TypeError('lost'), 'hardware')).calls, ['adapter', 'webgl2'],
+  'a failing adapter request falls back');
 
 assert.deepEqual(readWebgpuGpuInfo(undefined), {});
 assert.deepEqual(readWebgpuGpuInfo(hardware as unknown as GPUAdapter), { gpu: 'intel gen-9', software: false });

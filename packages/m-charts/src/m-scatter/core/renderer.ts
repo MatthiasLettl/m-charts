@@ -1107,8 +1107,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private drawImageFrame(renderPlan: FastScatterSubplotRenderPlan, startedAt: number): boolean {
     const { images } = this;
     const { items } = renderPlan;
-    if (!this.gestureActive || this.easterEggPlayback !== null || !images?.overlaps(items)) return false;
+    if (!this.gestureActive || this.easterEggPlayback !== null || !images?.matches(items)) return false;
     const displayMode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
+    // Past the image only the background shows, unless one frame may draw everything.
+    if (!images.overlaps(items) && !(displayMode === 'points' && this.exceedsFrameBudget)) return false;
     const { at, durationMs } = this.lastCompleteFrame;
     if (displayMode !== 'points' && startedAt - at > Math.max(AGGREGATE_GESTURE_INTERVAL_MS, 3 * durationMs)) {
       return false;
@@ -1146,6 +1148,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
       (items, target) => this.drawPointsInSteps(images, scene, items, target)));
   }
 
+  /** Whether a complete frame draws more rows per subplot than a gesture may. Selected points take a second pass. */
+  private get exceedsFrameBudget(): boolean {
+    return this.options.columns.x.length * (this.selectedPointCount > 0 ? 2 : 1) > SCATTER_IMAGE_MAX_ROWS_PER_STEP;
+  }
+
   /** Without memory for images every frame is complete, as with few points. */
   private withImages(action: (images: ScatterInteractionImages) => void): void {
     if (this.images === null) return;
@@ -1166,14 +1173,15 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.lastCompleteFrame = { at: performance.now(), durationMs };
     window.clearTimeout(this.nextImageTimer);
     if (this.easterEggPlayback !== null || !ScatterInteractionImages.fits(width, height, this.textureLimit)) return;
-    if (this.options.columns.x.length <= SCATTER_IMAGE_MAX_ROWS_PER_STEP &&
-        (points ? this.slowFrames < 2 : durationMs <= SLOW_FRAME_MS)) {
+    if (points ? !this.exceedsFrameBudget && this.slowFrames < 2 : durationMs <= SLOW_FRAME_MS) {
+      // An older image would show counts of another view.
+      this.images?.invalidate();
       if (points && this.gestureActive) this.startSlowFrameProbe();
       return;
     }
     this.images?.cancelBuild();
-    // An image with margins beats this frame as long as it still fits.
-    if (points && this.images?.isOutdated(items) === false) return;
+    // An image with margins beats this frame as long as it still fits and is sharp.
+    if (points && this.images?.isOutdated(items, 1.001) === false) return;
     this.withImages((images) => images.capture(items, width, height));
     // Only plots that someone moves need the margins.
     if (points && this.gestureEndTimer !== undefined) {

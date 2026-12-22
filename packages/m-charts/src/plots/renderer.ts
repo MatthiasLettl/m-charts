@@ -102,7 +102,8 @@ export async function mountPlot<T extends Plot>(
       let plot: (T & Ready) | undefined;
       try {
         if (renderer === 'auto') {
-          const obstacle = await untilAborted(findWebgpuObstacle(navigator.gpu), signal);
+          const obstacle = await untilAborted(findWebgpuObstacle(navigator.gpu)
+            .catch((error: unknown) => new Error(WEBGPU_UNAVAILABLE_MESSAGE, { cause: error })), signal);
           if (obstacle) throw obstacle;
         }
         plot = webgpu();

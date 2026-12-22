@@ -8,6 +8,8 @@ import type { InteractionRequest } from '../tests/browser/interactionPerformance
  * Frames per second while a view moves, in each browser of Playwright.
  *
  *   pnpm benchmark:interaction --browsers firefox --charts scatter --rows 1000000,5000000
+ *
+ * Headless Firefox on Linux has no GPU. Pass --headed there, with a display.
  */
 const list = (name: string, fallback: string) => {
   const index = process.argv.indexOf(`--${name}`);
@@ -21,8 +23,7 @@ const browsers: Record<string, () => ReturnType<BrowserType['launch']>> = {
   }),
   firefox: () => firefox.launch({
     firefoxUserPrefs: { 'dom.webgpu.enabled': true },
-    // Headless Firefox on Linux has no GPU. Run it on a display instead.
-    headless: process.platform !== 'linux',
+    headless: !process.argv.includes('--headed'),
   }),
   webkit: () => webkit.launch(),
 };
