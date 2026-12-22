@@ -201,6 +201,8 @@ for (const [min, max, from, to, steps] of [
   assert.equal(formatTick(column, 0.25, { max: 1, min: 0 }), '0.25');
   assert.equal(formatTick(column, 1_250_000, { max: 5e6, min: 0 }), '1.25M');
   assert.equal(formatTick(column, 1_250_001, { max: 1_250_004, min: 1_250_000 }), '1250001');
+  assert.equal(formatTick(column, 5e29, { max: 2e30, min: 0 }), '5e+29');
+  assert.equal(formatValue(column, 2 ** 100), '1.267651e+30');
   const time = { ...column, kind: 'time', origin: Date.UTC(2024, 4, 31) } as const;
   assert.equal(formatTick(time, 86_400_000, { max: 8 * 86_400_000, min: 0 }), '2024-06-01');
   assert.equal(formatTick(time, 3_600_000, { max: 4 * 3_600_000, min: 0 }), '01:00');

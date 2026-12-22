@@ -115,6 +115,7 @@ export function formatTick(column: TableColumn, position: number, { max, min }: 
   const value = origin + position;
   if (column.kind === 'time') return formatTime(value, step, max - min);
   const size = Math.max(Math.abs(origin + min), Math.abs(origin + max));
+  if (size >= 1e15) return String(Number(value.toPrecision(3)));
   if (size >= 1e5 && step >= size / 1000) {
     return new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, notation: 'compact' }).format(value);
   }
@@ -134,7 +135,7 @@ export function formatValue(column: TableColumn, position: number): string {
   // Single precision and the origin add digits that the value never had.
   const exact = column.decimals !== undefined ? Number(value.toFixed(column.decimals))
     : Number(value.toPrecision(column.values instanceof Float32Array ? 7 : 15));
-  const text = Math.abs(exact) >= 1e-4 || exact === 0
+  const text = (Math.abs(exact) >= 1e-4 && Math.abs(exact) < 1e15) || exact === 0
     ? exact.toLocaleString('en-US', { maximumFractionDigits: 12, useGrouping: Math.abs(exact) >= 10_000 })
     : String(exact);
   return column.unit === undefined ? text : `${text} ${column.unit}`;
