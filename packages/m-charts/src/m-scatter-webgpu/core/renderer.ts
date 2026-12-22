@@ -808,17 +808,20 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   async selectRows(request: ScatterGpuSelectionRequest): Promise<ScatterGpuSelectionResult | null> {
     const { context, gpu } = this;
     const y = gpu?.plots.find((plot) => plot.yKey === request.yKey)?.y;
-    if (context === null || gpu === null || y === undefined || gpu.xIndexedMode !== 0) return null;
-    const x = gpu.x;
+    if (context === null || gpu === null || y === undefined) return null;
+    const { x, xIndexedMode } = gpu;
     // The buffers can lag behind the plot while a new view or new rows upload.
     // Refilled arrays keep their identity, but need new buffers.
     const isCurrent = () => !this.disposed && this.builtVersion === this.rebuildVersion &&
       this.gpu === gpu && gpu.x === x &&
-      x.values === request.x && y.values === request.y &&
+      (xIndexedMode === 0 ? x.values : this.options.columns.x) === request.x && y.values === request.y &&
       gpu.plots.some((plot) => plot.y === y);
     if (!isCurrent()) return null;
     try {
-      return await selectScatterRowsWithGpu(context.device, request, x, y, isCurrent);
+      return await selectScatterRowsWithGpu(context.device, request, xIndexedMode === 0 ? x : {
+        // Some buffer has to be bound. Row numbers above 2^24 are as exact as other stored values.
+        buffer: y.buffer, encoding: { offset: 0, scale: 1 }, storageMode: xIndexedMode === 1 ? 3 : 4,
+      }, y, isCurrent);
     } catch {
       // Without the device, for example after it was lost, the CPU still answers.
       return null;

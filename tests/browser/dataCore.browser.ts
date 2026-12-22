@@ -336,7 +336,30 @@ export async function exerciseConnect(renderer: ResolvedPlotRenderer) {
     scatter.commands.selectRectangle({ bounds: { x: unit, y: unit, yKey: 'y' }, plotId: 'y' });
     const commands = reconnect();
     parallel.commands.commitBrushIntervals({ y: [{ max: 3, min: 2 }] });
-    return { commands, controlled, emptyBrush: reconnect() };
+    const emptyBrush = reconnect();
+
+    // Marks of an option that a command extends, and bins that get another width before the link.
+    const { columns: { x, z } } = plots;
+    const rowsOf = (values: Float32Array, max: number) => values.reduce((sum, value) => sum + (value <= max ? 1 : 0), 0);
+    const outside = Uint32Array.of(x.findIndex((value) => value > 0.5), x.findLastIndex((value) => value > 0.5));
+    scatter.update({ selectedSourceIndices: outside });
+    scatter.commands.selectRectangle({ bounds: { x: { max: 0.1, min: 0 }, y: unit, yKey: 'y' }, kind: 'append', plotId: 'y' });
+    histogram.update({ selectedSourceIndices: Uint32Array.of(z.findIndex((value) => value > 0.5)) });
+    const { max } = histogram.commands.getStateSnapshot().aggregation.subplots[0]!.bins[0]!.descriptor;
+    histogram.commands.selectBins({ binIndices: [0], kind: 'append', subplotId: 'z' });
+    histogram.update({ binSizes: [{ binSize: 0.3, mode: 'continuous', parameterKey: 'z', subplotId: 'z' }] });
+    histogram.commands.materializeSelectionSourceIndices();
+    const appended = reconnect().join() === [rowsOf(z, max), null, rowsOf(x, 0.1)].join();
+    // An option that replaces the selection also takes its commands out.
+    scatter.commands.selectRectangle({ bounds: { x: { max: 0.1, min: 0 }, y: unit, yKey: 'y' }, plotId: 'y' });
+    scatter.update({ selectedSourceIndices: outside });
+    const replaced = reconnect();
+    // Rows that another plot hides go away with the link's selections as well.
+    histogram.commands.selectBins({ sourceIndices: Uint32Array.of(1) });
+    scatter.commands.selectRectangle({ bounds: { x: { max: 3, min: 2 }, y: unit, yKey: 'y' }, plotId: 'y' });
+    parallel.commands.setSelectedSourceIndices(Uint32Array.of(2));
+    reconnect();
+    return { appended, commands, controlled, emptyBrush, hidden: reconnect(), replaced };
   } finally {
     plots.dispose();
   }
@@ -460,10 +483,17 @@ export async function exerciseAsyncSelection(renderer: ResolvedPlotRenderer) {
   const time = Float64Array.from({ length: rowCount }, () => start + random() * day);
   const bytes = Uint8Array.from({ length: rowCount }, () => random() * 256);
   const words = Uint16Array.from({ length: rowCount }, () => random() * 65536);
+  // The renderer computes both kinds of row numbers instead of storing them.
+  const overlap = Uint32Array.from({ length: rowCount }, (_, row) => {
+    const offset = row % 24;
+    return offset >= 2 && offset < 5 ? row - offset + 2 : offset >= 14 && offset < 16 ? row - offset + 14 : row;
+  });
   const ids = createIds(rowCount);
   const cases = {
     bytes: { x: float, xRange: [-500, 500], y: bytes, yRange: [0, 256] },
     floats: { x: float, xRange: [-500, 500], y: float64, yRange: [0, 10] },
+    index: { x: Uint32Array.from({ length: rowCount }, (_, row) => row), xRange: [0, rowCount], y: float64, yRange: [0, 10] },
+    repeatedIndex: { x: overlap, xRange: [0, rowCount], y: bytes, yRange: [0, 256] },
     time: { x: time, xRange: [start, start + day], y: words, yRange: [0, 65536] },
   } as const;
   const results: Record<string, { backends: string[]; equal: boolean; selected: number }> = {};

@@ -1,6 +1,6 @@
 import type { ClientDataView } from './types.js';
 import { combineRowMasks, rowMaskToIndices, type RowMask } from './rowMask.js';
-import type { Disposable } from '../../plot-engine/core/disposable.js';
+import { toDisposable, type Disposable } from '../../plot-engine/core/disposable.js';
 
 export type LinkSelectionKind = 'append' | 'replace';
 
@@ -14,6 +14,8 @@ export interface LinkDimension {
 }
 
 export interface LinkGesture {
+  /** `rows()` takes no pass over all rows. */
+  readonly known?: boolean;
   /** The plot still shows the selection when it has no rows, such as a brush between two values. */
   readonly keepEmpty?: boolean;
   readonly kind: LinkSelectionKind;
@@ -92,6 +94,44 @@ export function registerLinkAdapter(plot: object, adapter: LinkAdapter): void {
 /** @internal */
 export function getLinkAdapter(plot: object): LinkAdapter | undefined {
   return adapters.get(plot);
+}
+
+/**
+ * @internal The gestures and commands behind a plot's selection, as a plot can
+ * be linked after them. They keep what they selected when bins or hidden rows
+ * change later.
+ */
+export function createLinkHistory() {
+  let gestures: readonly LinkGesture[] = [];
+  const listeners = new Set<LinkListener>();
+  return {
+    /** `continues` is false when an option replaced the selection in between. */
+    add(gesture: LinkGesture, continues: boolean): void {
+      const before = continues && gesture.kind === 'append' ? gestures : [];
+      const known = gesture.known ? before.find((other) => other.known) : undefined;
+      if (known === undefined) gestures = [...before, gesture];
+      else {
+        // Lists of rows would pile up.
+        const rows = combineRowMasks(known.rows(), gesture.rows(), 'union');
+        gestures = [...before.filter((other) => other !== known), { kind: 'append', known: true, rows: () => rows }];
+      }
+      for (const listener of listeners) listener.commit(gesture);
+    },
+    get(): LinkGesture | null {
+      const all = gestures;
+      return all.length === 0 ? null : {
+        keepEmpty: all.some((gesture) => gesture.keepEmpty),
+        kind: 'replace',
+        rows: () => all.map((gesture) => gesture.rows())
+          .reduce((left, right) => combineRowMasks(left, right, 'union')),
+      };
+    },
+    /** Reports every later gesture as a commit. */
+    listen(listener: LinkListener): Disposable {
+      listeners.add(listener);
+      return toDisposable(() => { listeners.delete(listener); });
+    },
+  };
 }
 
 const visibleRows = new WeakSet<object>();

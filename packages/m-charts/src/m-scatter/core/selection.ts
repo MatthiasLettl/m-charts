@@ -171,11 +171,15 @@ interface RowTest {
   readonly startIndex: number;
 }
 
-/** The exact row test and the range of indices that can match. */
+/**
+ * The exact row test and the range of indices that can match. `checkOrder`
+ * reads all X values once, unless their order is known, for a shorter range.
+ */
 export function createRowTest(
   columns: SelectionColumns,
   y: FastScatterPointColumns['x'],
   shape: SelectionShape,
+  checkOrder = true,
 ): RowTest {
   const { activeMask, x } = columns;
   const xRange = normalizeRange(shape.x);
@@ -183,7 +187,7 @@ export function createRowTest(
   const isInside = shape.points === undefined ? undefined : createPolygonTest(shape.points, x.length);
   // A missing X order would need a full sort. One pass over the rows is
   // cheaper and returns them in source order.
-  const ordered = getKnownScatterXOrder(columns);
+  const ordered = getKnownScatterXOrder(columns, checkOrder);
   const { endIndex, startIndex } = ordered === null
     ? { endIndex: x.length, startIndex: 0 }
     : getXScanRange(ordered, xRange);

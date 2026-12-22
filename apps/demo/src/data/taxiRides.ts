@@ -35,8 +35,8 @@ export function createTaxiRides(count: number) {
     // Airport rides have a fixed price for most drivers.
     const metered = (3.9 + kilometers * 2.1 + minutes * 0.35) * (night ? 1.25 : 1) * (0.95 + random() * 0.1);
     hour[ride] = at;
-    distance[ride] = Math.min(35, kilometers);
-    duration[ride] = Math.min(90, minutes);
+    distance[ride] = Math.min(40, kilometers);
+    duration[ride] = Math.min(100, minutes);
     fare[ride] = Math.min(120, zone === 2 && random() < 0.7 ? 59 + normal() * 0.6 : metered);
     tip[ride] = random() < 0.24 ? 0 : Math.min(40, Math.max(0, (zone === 2 ? 17 : 12) + normal() * 4.5));
     color.set(TAXI_ZONES[zone].color, ride * 4);

@@ -110,7 +110,8 @@ end of the gesture above it.
 A gesture prepares the tables with its start, on parallel coordinates with its
 first move. To prepare them earlier, call `link.prepare(id)`, for example when
 a chart scrolls into view. No hover is needed. `link.preview(id, rows)` shows a preview from
-your own input. It ends with a selection for the same id or `link.cancelPreview()`.
+your own input. It ends with a selection for the same id, `link.clear()` or
+`link.cancelPreview()`. One preview runs at a time, so another one takes its place.
 
 A cancelled gesture changes nothing: `pointercancel`, `brushcancel` and
 `link.cancelPreview()` drop the preview, and committed selections stay as they

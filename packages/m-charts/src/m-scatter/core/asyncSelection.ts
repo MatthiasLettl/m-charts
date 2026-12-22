@@ -74,7 +74,7 @@ export async function selectScatterRows(
     const result = await selectOnGpu!(request);
     if (!isCurrent()) return null;
     if (result !== null) {
-      const test = createRowTest({ ...columns, activeMask: undefined }, y, shape);
+      const test = createRowTest({ ...columns, activeMask: undefined }, y, shape, false);
       const rows = result.inside;
       const uncertain = rowMaskToIndices(result.uncertain);
       const finished = await runInSlices(0, uncertain.length, isCurrent, (index) => {
@@ -86,7 +86,8 @@ export async function selectScatterRows(
     }
   }
 
-  const test = createRowTest({ ...columns, activeMask: undefined }, y, shape);
+  // Looking for a sorted X column would block the page like the search itself.
+  const test = createRowTest({ ...columns, activeMask: undefined }, y, shape, false);
   const rows = new Uint32Array(Math.ceil(rowCount / 32));
   const finished = await runInSlices(test.startIndex, test.endIndex, isCurrent, (index) => {
     const row = test.order === undefined ? index : test.order[index]!;

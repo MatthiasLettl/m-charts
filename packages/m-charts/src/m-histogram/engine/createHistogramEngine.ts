@@ -977,7 +977,11 @@ export function createHistogramEngine(
 
   let previewsAggregation = false;
   registerHistogramLinkAccess(instance, {
+    dropSelection() {
+      state = { ...state, lastSelection: null, pendingSelection: undefined, selectionFilters: [] };
+    },
     getParameters: () => state.options.spec.parameters,
+    hasSelection: () => state.lastSelection !== null,
     previewAggregation(aggregation) {
       if (disposed || (aggregation === null && !previewsAggregation)) return;
       previewsAggregation = aggregation !== null;
@@ -1167,7 +1171,9 @@ export function createHistogramEngine(
       selectedBinKeys: getRenderableSelectedBinKeys(state),
     });
     renderer?.render();
-    setHistogramSelectionInput(event, { bins: input.result.binDescriptors, rows: input.rows });
+    setHistogramSelectionInput(event, {
+      bins: input.result.binDescriptors, continues: previousState.lastSelection !== null, rows: input.rows,
+    });
     state.options.onSelectionChange?.(event);
     emitter.emit('selectionchange', event);
     emitMetrics({

@@ -38,6 +38,16 @@ try {
   let checks = 0;
   assert.equal(await selectScatterRows(columns, triangle, () => (checks += 1) < 3), null);
   assert.equal(checks, 3, 'the page got control between the slices');
+  // Not even to find out whether the X values are sorted.
+  let reads = 0;
+  const sorted = new Proxy(Float64Array.from({ length: rowCount }, (_, row) => row / rowCount), {
+    get(target, key) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) reads += 1;
+      return Reflect.get(target, key, target) as unknown;
+    },
+  });
+  assert.equal(await selectScatterRows({ x: sorted, y: { y } }, triangle, () => false), null);
+  assert.ok(reads > 0 && reads < 10_000, `${reads} values read in one go`);
 } finally {
   performance.now = now;
 }

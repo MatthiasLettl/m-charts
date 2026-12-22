@@ -1,13 +1,13 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
-import { hasPositionalRows, registerLinkAdapter, type LinkGesture } from '../../client-data-view/core/linkAdapter.js';
+import { createLinkHistory, hasPositionalRows, registerLinkAdapter, type LinkGesture } from '../../client-data-view/core/linkAdapter.js';
 import { getBinIndex } from '../core/aggregation.js';
 import {
   isFastScatterPointInPolygon, selectFastScatterSourceIndicesInBounds, selectFastScatterSourceIndicesInPolygon,
   type FastScatterHeatmapSubplotAggregation, type FastScatterPointColumns, type FastScatterSelectionEvent,
 } from '../core/index.js';
-import { getScatterSelectionInput } from './createScatterEngine.js';
+import { getScatterSelectionInput, hasScatterOwnSelection } from './createScatterEngine.js';
 import type { FastScatterBrushEvent } from './scatterEvents.js';
 import type { FastScatterPlotInstance } from './types.js';
 
@@ -28,14 +28,20 @@ export function registerScatterLink(plot: FastScatterPlotInstance, { getColumns,
   const rowCount = getColumns().x.length;
   if (!hasPositionalRows(getColumns().sourceIndex)) return;
 
-  /** Rows inside a shape, also the ones other plots hide at the moment. */
-  function selectShape(shape: Shape): RowMask {
+  /**
+   * Finds the rows inside a shape, also the ones other plots hide at the
+   * moment. A heat map can have other cells by the time they are needed.
+   */
+  function readShape(shape: Shape): () => RowMask {
     const aggregation = plot.commands.getAggregation();
     if (aggregation?.kind === 'heatmap') {
       const cells = aggregation.subplots.find(({ plotId }) => plotId === shape.plotId);
-      return cells === undefined ? createRowMask([], rowCount) : selectCells(cells, shape);
+      return () => cells === undefined ? createRowMask([], rowCount) : selectCells(cells, shape);
     }
-    const { points, x, y, yKey } = shape;
+    return () => selectPoints(shape);
+  }
+
+  function selectPoints({ points, x, y, yKey }: Shape): RowMask {
     const columns = { ...getColumns(), activeMask: undefined };
     return createRowMask(points === undefined
       ? selectFastScatterSourceIndicesInBounds(columns, { x, y, yKey })
@@ -72,28 +78,29 @@ export function registerScatterLink(plot: FastScatterPlotInstance, { getColumns,
     const shape = filters.at(-1);
     const filtered = view.evaluate().metrics.activeRowCount < rowCount;
     const { rows, sourceIndices = event.sourceIndices } = getScatterSelectionInput(event) ?? {};
-    if (rows !== undefined) return { kind, rows: () => rows };
-    return {
-      kind,
-      rows: () => filtered && shape !== undefined
-        ? selectShape({ plotId: shape.plotId, points: shape.points, x: shape.ranges.x, y: shape.ranges.y, yKey: shape.yKey })
-        : createRowMask(sourceIndices, rowCount),
-    };
+    if (rows !== undefined) return { kind, known: true, rows: () => rows };
+    if (!filtered || shape === undefined) {
+      return { kind, known: true, rows: () => createRowMask(sourceIndices, rowCount) };
+    }
+    const { plotId, points, ranges, yKey } = shape;
+    return { kind, rows: readShape({ plotId, points, x: ranges.x, y: ranges.y, yKey }) };
   }
 
   function readPreview(event: FastScatterBrushEvent): LinkGesture | null {
     const { range, selectionKind = 'replace', target: { plotId, yKey } } = event;
     if (range?.x === undefined || range.y === undefined) return null;
     const { points, x, y } = range;
-    return { kind: selectionKind, rows: () => selectShape({ plotId, points, x, y, yKey }) };
+    return { kind: selectionKind, rows: readShape({ plotId, points, x, y, yKey }) };
   }
+
+  const history = createLinkHistory();
+  plot.on('selectionchange', (event) => {
+    history.add(readSelection(event), getScatterSelectionInput(event)?.continues ?? false);
+  });
 
   registerLinkAdapter(plot, {
     clear: () => { plot.commands.clearSelection(); },
-    getSelection() {
-      const { selectedSourceIndices: rows, selectionFilters } = plot.commands.getStateSnapshot();
-      return rows.length === 0 || selectionFilters.length === 0 ? null : { kind: 'replace', rows: () => createRowMask(rows, rowCount) };
-    },
+    getSelection: () => hasScatterOwnSelection(plot) ? history.get() : null,
     observe(listener) {
       const subscriptions = [
         plot.on('brushpreview', (event) => {
@@ -103,7 +110,7 @@ export function registerScatterLink(plot: FastScatterPlotInstance, { getColumns,
         plot.on('brushcancel', (event) => {
           if (event.defaultAction === 'select') listener.cancel();
         }),
-        plot.on('selectionchange', (event) => listener.commit(readSelection(event))),
+        history.listen(listener),
         plot.use(() => toDisposable(() => listener.dispose())),
       ];
       return toDisposable(() => disposeAll(subscriptions));

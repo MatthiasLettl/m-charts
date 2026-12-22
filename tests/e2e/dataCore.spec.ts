@@ -55,7 +55,10 @@ for (const renderer of renderers) {
     const result = await page.evaluate(
       async ({ fixture, renderer }) => (await import(fixture)).exerciseConnect(renderer), { fixture, renderer },
     );
-    expect(result).toEqual({ commands: [2, 3, 3000], controlled: [null, null, null], emptyBrush: [null, 0, null] });
+    expect(result).toEqual({
+      appended: true, commands: [2, 3, 3000], controlled: [null, null, null], emptyBrush: [null, 0, null],
+      hidden: [null, null, null], replaced: [null, null, null],
+    });
   });
 
   test(`${renderer} draws compact x columns like floats`, async ({ page }) => {
@@ -74,7 +77,7 @@ for (const renderer of renderers) {
       async ({ fixture, renderer }) => (await import(fixture)).exerciseAsyncSelection(renderer), { fixture, renderer },
     );
     const backends = [renderer === 'webgpu' ? 'webgpu' : 'cpu'];
-    for (const name of ['bytes', 'floats', 'time']) {
+    for (const name of ['bytes', 'floats', 'index', 'repeatedIndex', 'time']) {
       expect(results[name], name).toMatchObject({ backends, equal: true });
       expect(results[name].selected, name).toBeGreaterThan(10_000);
     }

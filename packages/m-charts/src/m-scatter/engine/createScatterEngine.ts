@@ -102,6 +102,8 @@ const appendHandlers = new WeakMap<FastScatterPlotInstance, (
 const finishAppendHandlers = new WeakMap<FastScatterPlotInstance, () => Promise<void>>();
 
 interface ScatterSelectionInput {
+  /** Whether a gesture or command made the selection before. */
+  readonly continues: boolean;
   /** All rows of the shape, also the ones that a client view hides, when they are already known. */
   readonly rows?: RowMask;
   /** Visible rows of this command, without the selection it appends to. */
@@ -113,6 +115,13 @@ const selectionInputs = new WeakMap<FastScatterSelectionEvent, ScatterSelectionI
 /** @internal What the command behind an event added. */
 export function getScatterSelectionInput(event: FastScatterSelectionEvent): ScatterSelectionInput | undefined {
   return selectionInputs.get(event);
+}
+
+const ownSelections = new WeakSet<object>();
+
+/** @internal Whether a gesture or command made the plot's selection, and not an option. */
+export function hasScatterOwnSelection(plot: object): boolean {
+  return ownSelections.has(plot);
 }
 
 const linkedSelections = new WeakSet<object>();
@@ -466,6 +475,7 @@ export function createFastScatterEngine(
       }
       selectionVersion += 1;
       activeSelectionFilters = [];
+      ownSelections.delete(instance);
       const emptySourceIndices = new Uint32Array(0);
       const currentSelection = optionsState.selectedSourceIndices;
       if ((currentSelection === undefined || currentSelection.length === 0) && !linkedSelections.has(instance)) {
@@ -1330,7 +1340,10 @@ export function createFastScatterEngine(
       tool,
       viewport: optionsState.viewport,
     };
-    selectionInputs.set(event, { rows, sourceIndices: rawSourceIndices });
+    selectionInputs.set(event, {
+      continues: ownSelections.has(instance), rows, sourceIndices: rawSourceIndices,
+    });
+    ownSelections.add(instance);
     optionsState.onSelectionChange?.(event);
     emitter.emit('selectionchange', event);
     emitMetrics({
@@ -1848,6 +1861,7 @@ export function createFastScatterEngine(
         )
       ) {
         activeSelectionFilters = [];
+        ownSelections.delete(instance);
       }
       if (partialOptions.hoverSourceIndex !== undefined) {
         const normalized = normalizeHoverSourceIndex(

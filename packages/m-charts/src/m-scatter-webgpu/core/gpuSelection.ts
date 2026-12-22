@@ -6,8 +6,12 @@ import type {
 export interface ScatterGpuSelectionColumn {
   readonly buffer: GPUBuffer;
   readonly encoding: { readonly offset: number; readonly scale: number };
-  /** 0 = f32, 1 = u8, 2 = u16. */
-  readonly storageMode: 0 | 1 | 2;
+  /**
+   * 0 = f32, 1 = u8, 2 = u16. The renderer stores no values for 3 = the row
+   * number and 4 = the row number with the repeats of a generated index, so
+   * the buffer does not matter.
+   */
+  readonly storageMode: 0 | 1 | 2 | 3 | 4;
 }
 
 const WORKGROUP_SIZE = 64;
@@ -41,10 +45,18 @@ struct Params {
 @group(0) @binding(4) var<storage, read_write> rows: array<u32>;
 
 fn wordIndex(row: u32, mode: u32) -> u32 {
+  if (mode > 2u) { return 0u; }
   return select(select(row, row >> 2u, mode == 1u), row >> 1u, mode == 2u);
 }
 
 fn decode(word: u32, row: u32, mode: u32) -> f32 {
+  if (mode == 3u) { return f32(row); }
+  if (mode == 4u) {
+    let offset = row % 24u;
+    if (offset >= 2u && offset < 5u) { return f32(row - offset + 2u); }
+    if (offset >= 14u && offset < 16u) { return f32(row - offset + 14u); }
+    return f32(row);
+  }
   if (mode == 1u) { return f32((word >> ((row & 3u) * 8u)) & 0xffu); }
   if (mode == 2u) { return f32((word >> ((row & 1u) * 16u)) & 0xffffu); }
   return bitcast<f32>(word);

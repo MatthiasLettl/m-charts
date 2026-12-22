@@ -2,7 +2,7 @@ import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
-  equalRows, hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind,
+  createLinkHistory, hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind,
 } from '../../client-data-view/core/linkAdapter.js';
 import { createHistogramBinsKey, createHistogramRowBins, createHistogramTile } from '../core/linkTile.js';
 import type {
@@ -14,7 +14,11 @@ import type { HistogramPlotInstance } from './types.js';
 
 /** @internal What the link needs from the engine beyond its public commands. */
 export interface HistogramLinkAccess {
+  /** Forget the selected bins without an event, before an option replaces the selection. */
+  dropSelection(): void;
   getParameters(): readonly HistogramParameterSpec[];
+  /** Whether a gesture or command made the current selection. */
+  hasSelection(): boolean;
   /** Draw other counts without changing the plot's state. Null draws the state again. */
   previewAggregation(aggregation: HistogramAggregationSet | null): void;
 }
@@ -29,6 +33,8 @@ export function registerHistogramLinkAccess(plot: HistogramPlotInstance, value: 
 /** What one command or gesture added. Rows given by the application take the place of the bins. */
 interface HistogramSelectionInput {
   readonly bins: readonly HistogramBinDescriptor[];
+  /** Whether a gesture or command made the selection before. */
+  readonly continues: boolean;
   readonly rows?: Uint32Array;
 }
 
@@ -128,31 +134,32 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
   }
 
   function readSelection({ kind }: HistogramSelectionEvent, { bins, rows }: HistogramSelectionInput): LinkGesture {
-    return rows === undefined ? createGesture(bins, kind) : { kind, rows: () => createRowMask(rows, rowCount) };
+    return rows === undefined ? createGesture(bins, kind) : { kind, known: true, rows: () => createRowMask(rows, rowCount) };
   }
 
-  let latest: HistogramSelectionEvent | undefined;
-  plot.on('selectionchange', (event) => { latest = event; });
+  const history = createLinkHistory();
+  let seen: HistogramSelectionEvent | undefined;
+  plot.on('selectionchange', (event) => {
+    // The plot repeats an event, or a copy with its rows, when it looks them up.
+    const input = event === seen ? undefined : selectionInputs.get(event);
+    seen = event;
+    if (input !== undefined) history.add(readSelection(event, input), input.continues);
+  });
+
+  const getSelection = () => engine.hasSelection() ? history.get() : null;
 
   registerLinkAdapter(plot, {
     clear() {
       const { selectedSourceIndices, selectionFilters } = plot.commands.getStateSnapshot();
-      if (selectedSourceIndices.length > 0 || selectionFilters.length > 0) plot.commands.clearSelection();
+      const own = getSelection();
+      // Other plots can hide all of its rows.
+      if (selectedSourceIndices.length > 0 || selectionFilters.length > 0 || own?.keepEmpty ||
+        own?.rows().some((word) => word !== 0)) plot.commands.clearSelection();
     },
     getRanges: (name) => getAggregation().subplots
       .filter((subplot) => name === undefined || subplot.subplotId === name).map(getRange),
-    getSelection() {
-      // The plot looks up the rows of its bins on demand.
-      if (latest?.sourceIndicesAvailable === false) plot.commands.materializeSelectionSourceIndices();
-      if (latest?.sourceIndicesAvailable === false) return null;
-      const { selectedSourceIndices: rows, selectionFilters } = plot.commands.getStateSnapshot();
-      const hasBins = selectionFilters.length > 0;
-      return hasBins || (rows.length > 0 && equalRows(rows, latest?.sourceIndices))
-        ? { keepEmpty: hasBins, kind: 'replace', rows: () => createRowMask(rows, rowCount) }
-        : null;
-    },
+    getSelection,
     observe(listener) {
-      let seen: HistogramSelectionEvent | undefined;
       const subscriptions = [
         plot.on('brushstart', (event) => {
           if (event.defaultAction === 'select') listener.start(event.target.subplotId);
@@ -163,12 +170,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
         plot.on('brushcancel', (event) => {
           if (event.defaultAction === 'select') listener.cancel();
         }),
-        plot.on('selectionchange', (event) => {
-          // The plot repeats an event, or a copy with its rows, when it looks them up.
-          const input = event === seen ? undefined : selectionInputs.get(event);
-          seen = event;
-          if (input !== undefined) listener.commit(readSelection(event, input));
-        }),
+        history.listen(listener),
         plot.use(() => toDisposable(() => listener.dispose())),
       ];
       return toDisposable(() => disposeAll(subscriptions));
@@ -176,8 +178,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     rowCount,
     setHighlight: options.setHighlight,
     showSelection(rows) {
-      // Bins can still wait for their rows, which an update alone does not drop.
-      if (plot.commands.getStateSnapshot().selectionFilters.length > 0) plot.commands.clearSelection();
+      engine.dropSelection();
       const visible = combineRowMasks(rows, options.view.evaluate().activeMask, 'intersect');
       plot.update({ selectedSourceIndices: rowMaskToIndices(visible) });
     },

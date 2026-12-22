@@ -93,6 +93,8 @@ interface Connection {
   /** The row mask that the view currently has from this link. */
   applied: RowMask | null;
   readonly id: string;
+  /** Whether `applied` is a preview and not the committed rows. */
+  previewed: boolean;
   readonly subscription: Disposable;
 }
 
@@ -170,6 +172,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     const errors: unknown[] = [];
     for (const connection of connections.values()) {
       // One failing view must not leave the other plots on old rows.
+      connection.previewed = false;
       try { applyMask(connection, resolveMask(connection.id)); } catch (error) { errors.push(error); }
       connection.adapter.tiles?.clearPreview();
     }
@@ -275,20 +278,26 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     const { kind, range } = gesture;
     let next: Map<string, RowMask> | undefined;
     for (const target of connections.values()) {
-      if (target.id === id) continue;
-      const tile = range === undefined || !target.adapter.tiles ||
-        (kind !== 'append' && kind !== 'replace')
-        ? null
-        : getTile(target, id, range, kind === 'append');
+      const usesTile = target.id !== id && range !== undefined && target.adapter.tiles !== undefined &&
+        (kind === 'append' || kind === 'replace');
+      const usesMask = target.id !== id && rowCount <= previewRowLimit;
+      // The frame before can come from another plot or show single rows.
+      if (target.previewed && (usesTile || !usesMask)) {
+        target.previewed = false;
+        applyMask(target, resolveMask(target.id));
+      }
+      const tile = usesTile ? getTile(target, id, range, kind === 'append') : null;
       if (tile !== null) {
         tile.show(range!.steps);
         continue;
       }
-      if (rowCount > previewRowLimit) continue;
+      target.adapter.tiles?.clearPreview();
+      if (!usesMask) continue;
       if (next === undefined) {
         next = resolve === 'single' ? new Map() : new Map(selections);
         next.set(id, applyKind(id, gesture.rows(), kind));
       }
+      target.previewed = true;
       applyMask(target, resolveMask(target.id, next));
     }
   }
@@ -323,9 +332,10 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       dispose: () => disconnect(connection, true),
       start: (dimension) => prepare(id, dimension),
     });
-    const connection: Connection = { adapter, applied: null, id, subscription };
+    const connection: Connection = { adapter, applied: null, id, previewed: false, subscription };
     connections.set(id, connection);
-    if (existing !== null) commit(id, existing.rows(), existing.keepEmpty);
+    const rows = existing?.rows();
+    if (rows !== undefined && (existing!.keepEmpty || rows.some((word) => word !== 0))) commit(id, rows, true);
     // The application selected rows for this id before.
     else if (selections.has(id)) withoutEcho(() => adapter.showSelection(selections.get(id)!));
     adapter.setHighlight(selections.get(id) ?? null);
@@ -376,14 +386,15 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
         withoutEcho(() => adapter?.clear());
       }
       if (ids.length === 0) {
-        cancelPreview();
+        // Another plot can go on with its gesture.
+        if (id === undefined || current?.id === id) cancelPreview();
         return;
       }
+      if (id === undefined) endPreview();
       if (ids.length === 1) {
         commit(ids[0]!, null);
         return;
       }
-      endPreview();
       revision += 1;
       tiles.clear();
       selections.clear();

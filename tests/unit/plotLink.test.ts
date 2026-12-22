@@ -248,6 +248,46 @@ for (const [resolve, expected] of [
   assert.equal(b.calls.cleared, 2);
 }
 
+// Clearing another plot keeps a running preview, clearing all ends it.
+{
+  const { link, plots: [a, b, c] } = connect();
+  b.listener.preview(gesture([2, 3]));
+  nextFrame();
+  link.clear('a');
+  assert.deepEqual(c.rows, [2, 3]);
+  link.clear('b');
+  assert.deepEqual(c.rows, all);
+  a.listener.commit(gesture([1, 2]));
+  b.listener.preview(gesture([2, 3]));
+  nextFrame();
+  assert.deepEqual(c.rows, [2]);
+  link.clear();
+  nextFrame();
+  assert.deepEqual([a.rows, c.rows], [all, all]);
+}
+
+// A preview from another plot takes the place of the one before.
+{
+  const { link, plots: [a, b, c] } = connect();
+  c.listener.commit(gesture([1, 2, 3]));
+  a.listener.preview(gesture([1]));
+  nextFrame();
+  b.listener.preview(gesture([2]));
+  nextFrame();
+  assert.deepEqual([a.rows, b.rows, c.rows], [[2], [1, 2, 3], [2]]);
+  const range = {
+    dimension: { createSteps: () => new Int16Array(rowCount), key: 'axis', stepCount: 4 }, steps: [[0, 1]],
+  } as const;
+  b.listener.preview({ ...gesture([2]), range });
+  nextFrame();
+  assert.deepEqual([a.previews, a.rows, c.rows], [1, [1, 2, 3], all], 'counts apply to the committed rows');
+  c.listener.preview({ ...gesture([3]) });
+  nextFrame();
+  assert.deepEqual([a.previews, a.rows, b.rows, c.rows], [0, [3], [3], all]);
+  link.cancelPreview();
+  assert.deepEqual([a.rows, b.rows, c.rows], [[1, 2, 3], [1, 2, 3], all]);
+}
+
 // The link leaves views alone that it no longer owns.
 {
   const { link, plots: [a, b, c] } = connect();

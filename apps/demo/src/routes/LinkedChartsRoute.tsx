@@ -23,7 +23,7 @@ import { DemoTopBar } from './DemoRouteChrome.tsx';
 const ROW_COUNTS = [1_000_000, 5_000_000] as const;
 const AXES = [
   { domain: { max: 24, min: 0 }, key: 'hour', label: 'Hour', unit: 'h' },
-  { domain: { max: 35, min: 0 }, key: 'distance', label: 'Distance', unit: 'km' },
+  { domain: { max: 40, min: 0 }, key: 'distance', label: 'Distance', unit: 'km' },
   { domain: { max: 100, min: 0 }, key: 'duration', label: 'Duration', unit: 'min' },
   { domain: { max: 120, min: 0 }, key: 'fare', label: 'Fare', unit: '€' },
   { domain: { max: 40, min: 0 }, key: 'tip', label: 'Tip', unit: '%' },
@@ -259,6 +259,18 @@ const getHistogramTheme = (mode: ThemeMode) => ({
   ...createHistogramRendererTheme(mode), defaultBarColor: [0.47, 0.53, 0.62, 1] as const,
 });
 const formatCount = (count: number) => count.toLocaleString('en-US');
+/** Without trailing zeros, and with more digits for a narrow range. */
+const formatValue = (value: number, range?: { readonly max: number; readonly min: number }) =>
+  String(Number(value.toFixed(range === undefined || range.max - range.min > 8 ? 1 : 2)));
+
+/** The height for all bars, rounded up so that the four steps of the axis are round numbers. */
+function fitBars(histogram: HistogramPlotInstance, id: string) {
+  const { max } = createDefaultHistogramViewport(histogram.commands.getStateSnapshot().aggregation).subplotById[id]!.y;
+  const unit = 10 ** Math.floor(Math.log10(Math.max(4, max) / 4));
+  const step = [1, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].map((factor) => factor * unit)
+    .find((value) => Number.isInteger(value) && value * 4 >= max)!;
+  return { max: step * 4, min: 0 };
+}
 
 /** Five plots of the same rides. The link keeps their rows in step, the page only reads the count. */
 async function createLinkedCharts(
@@ -273,6 +285,11 @@ async function createLinkedCharts(
   const scatterColumns = { ...style, x: distance, y: { fare } };
   const buffers = createParallelPlotBuffers({
     ...style, axes: parameters, axisOrder: AXES.map(({ key }) => key), valuesByAxis: values,
+  }, {
+    // The axes reach over round ranges instead of the smallest and largest value.
+    preparedDomainsByAxis: Object.fromEntries(
+      AXES.map(({ domain, key }) => [key, { ...domain, span: domain.max - domain.min }]),
+    ),
   });
   const results = await Promise.allSettled([
     createScatterPlot(hosts.scatter, {
@@ -287,7 +304,7 @@ async function createLinkedCharts(
       pointSizeScale: 0.4,
       spec: { plots: [{ id: 'fare', label: 'Fare (€)', yKey: 'fare' }], xLabel: 'Distance (km)' },
       theme: getFastScatterTheme(themeMode),
-      viewport: { x: { max: 35, min: 0 }, yByPlot: { fare: { max: 120, min: 0 } } },
+      viewport: { x: { max: 40, min: 0 }, yByPlot: { fare: { max: 120, min: 0 } } },
     }),
     createParallelPlot(hosts.parallel, {
       ...common,
@@ -321,18 +338,23 @@ async function createLinkedCharts(
     [ScatterPlotInstance, ParallelPlotInstance, ...HistogramPlotInstance[]];
 
   scatter.use(createDefaultScatterBindings({ asyncSelection: true }));
-  scatter.use(createDefaultScatterAxes());
+  scatter.use(createDefaultScatterAxes({
+    formatTick({ axis, value }) {
+      const { x, yByPlot } = scatter.commands.getStateSnapshot().viewport;
+      return formatValue(value, axis === 'x' ? x : yByPlot.fare);
+    },
+  }));
   for (const [index, histogram] of histograms.entries()) {
     const key = HISTOGRAMS[index]!;
-    const { y } = histogram.commands.getStateSnapshot().viewport.subplotById[key]!;
     // The last bin can end after the axis, which would give it odd ticks.
-    histogram.commands.setViewport({ subplotById: { [key]: { x: AXES.find((axis) => axis.key === key)!.domain, y } } });
+    const { domain } = AXES.find((axis) => axis.key === key)!;
+    histogram.commands.setViewport({ subplotById: { [key]: { x: domain, y: fitBars(histogram, key) } } });
     histogram.use(createDefaultHistogramBindings());
     histogram.use(createDefaultHistogramAxes({
       formatTick({ axis, label, subplotId, value }) {
-        const x = histogram.commands.getStateSnapshot().viewport.subplotById[subplotId]?.x;
-        // Whole numbers are too coarse for a narrow range.
-        return axis === 'x' && x !== undefined && x.max - x.min > 8 ? String(Math.max(0, Math.round(value))) : label;
+        return axis === 'x'
+          ? formatValue(value, histogram.commands.getStateSnapshot().viewport.subplotById[subplotId]?.x)
+          : label;
       },
       // The panel names each plot. A title along the axis would be squeezed.
       title: false,
@@ -342,7 +364,7 @@ async function createLinkedCharts(
   parallel.use(createDefaultParallelAxes({
     // The demo has its own styles for these axes.
     defaultStyles: false,
-    tickCount: 4,
+    tickCount: 5,
     formatTick: (value, _, axis) => `${Math.round(value)} ${axis?.unit ?? ''}`.trim(),
   }));
 
@@ -352,12 +374,10 @@ async function createLinkedCharts(
   histograms.forEach((histogram, index) => link.connect(HISTOGRAMS[index]!, histogram));
   // Bars keep their scale during a drag. Afterwards the counts fill the height again.
   link.on('change', () => {
-    for (const histogram of histograms) {
-      const { aggregation, viewport } = histogram.commands.getStateSnapshot();
-      const fitted = createDefaultHistogramViewport(aggregation).subplotById;
-      histogram.commands.setViewport({
-        subplotById: Object.fromEntries(Object.entries(viewport.subplotById).map(([id, { x }]) => [id, { x, y: fitted[id]!.y }])),
-      });
+    for (const [index, histogram] of histograms.entries()) {
+      const key = HISTOGRAMS[index]!;
+      const { x } = histogram.commands.getStateSnapshot().viewport.subplotById[key]!;
+      histogram.commands.setViewport({ subplotById: { [key]: { x, y: fitBars(histogram, key) } } });
     }
   });
   return {
