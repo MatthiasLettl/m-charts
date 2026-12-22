@@ -65,7 +65,7 @@ export function roundDomain({ max, min }: Range): Range {
     const step = factor * unit;
     const start = clean(Math.floor(min / step + 1e-9) * step);
     const end = clean(start + 4 * step);
-    if (start <= min && end >= max) return { max: end, min: start };
+    if (start <= min && end >= max && Number.isFinite(end - start)) return { max: end, min: start };
   }
   return { max, min };
 }
@@ -115,7 +115,7 @@ export function formatTick(column: TableColumn, position: number, { max, min }: 
   const value = origin + position;
   if (column.kind === 'time') return formatTime(value, step, max - min);
   const size = Math.max(Math.abs(origin + min), Math.abs(origin + max));
-  if (size >= 1e15) return String(Number(value.toPrecision(3)));
+  if (size >= 1e15) return String(Math.abs(value) < step / 1000 ? 0 : Number(value.toPrecision(3)));
   if (size >= 1e5 && step >= size / 1000) {
     return new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, notation: 'compact' }).format(value);
   }

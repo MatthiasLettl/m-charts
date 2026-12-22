@@ -1,4 +1,4 @@
-import { categoryDomain, roundDomain, type TableColumn } from './explorerTable.ts';
+import { categoryDomain, roundDomain, type Range, type TableColumn } from './explorerTable.ts';
 
 export interface ReadLimits {
   readonly rows: number;
@@ -10,6 +10,8 @@ export interface ReadLimits {
 export interface ReadNotes {
   /** Labels of columns whose dates fit both day/month and month/day. Read as month/day. */
   readonly ambiguousDates: readonly string[];
+  /** Columns whose numbers fit both decimal points and decimal commas, with an example. */
+  readonly ambiguousNumbers: readonly { readonly label: string; readonly text: string; readonly value: number }[];
   /** Labels of columns that no plot can show, such as free text. */
   readonly leftOut: readonly string[];
   /** Rows with more cells than columns, which were left out, as nobody can tell where their values belong. */
@@ -18,7 +20,9 @@ export interface ReadNotes {
   readonly shortRows: number;
   /** Lines before the table, such as a title. */
   readonly skippedLines: number;
-  /** Values that do not fit their column, such as "tbd" among numbers. */
+  /** Whether the header has no name for the first column, so that its names count from the second one. */
+  readonly unnamedFirst: boolean;
+  /** Values that do not fit their column, such as "tbd" among numbers, or that no plot can draw. */
   readonly unreadable: number;
 }
 
@@ -38,25 +42,24 @@ const MAX_QUOTED_LENGTH = 1_000_000;
 const MAX_CATEGORIES = 24;
 const MAX_DISTINCT = 20_000;
 const MAX_COLUMNS = 100;
+/** Plots draw with single precision, which ends soon after. */
+const MAX_NUMBER = 1e37;
 const MISSING = new Set(['', '-', 'n/a', 'na', 'nan', 'none', 'null']);
 
 type Parse = (text: string) => number;
 
-/** Ids can have more digits than a number holds. Rounded they would be other ids. */
-const exact: Parse = (digits) => {
-  const value = Number(digits);
-  return Math.abs(value) > Number.MAX_SAFE_INTEGER && /^[+-]?\d+$/u.test(digits) ? NaN : value;
-};
 const plainNumber: Parse = (text) => {
-  const value = exact(text);
-  return Number.isFinite(value) && !/^[+-]?0[box]/iu.test(text) ? value : NaN;
+  const value = Number(text);
+  // Ids can have more digits than a number holds. Rounded they would be other ids.
+  if (Math.abs(value) > Number.MAX_SAFE_INTEGER && !/e/iu.test(text)) return NaN;
+  return /^[+-]?0[box]/iu.test(text) ? NaN : value;
 };
-/** 1,234.5 */
-const commaGroups: Parse = (text) =>
-  /^[+-]?\d{1,3}(,\d{3})+(\.\d+)?$/u.test(text) ? exact(text.replaceAll(',', '')) : plainNumber(text);
-/** 1.234,5 and 0,5 */
-const decimalComma: Parse = (text) =>
-  /^[+-]?(\d+|\d{1,3}(\.\d{3})+)(,\d+)?$/u.test(text) ? exact(text.replaceAll('.', '').replace(',', '.')) : NaN;
+/** 1234.5 and 1,234.5 */
+const pointNumber: Parse = (text) => (!text.includes(',') ? plainNumber(text)
+  : /^[+-]?[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/u.test(text) ? plainNumber(text.replaceAll(',', '')) : NaN);
+/** 1234,5 and 1.234,5 */
+const commaNumber: Parse = (text) => (!text.includes(',') && !text.includes('.') ? plainNumber(text)
+  : /^[+-]?(\d+|[1-9]\d{0,2}(\.\d{3})+)(,\d+)?$/u.test(text) ? plainNumber(text.replaceAll('.', '').replace(',', '.')) : NaN);
 
 const TIME = String.raw`(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2})(\.\d+)?)?\s*([AaPp][Mm])?)?\s*(Z|UTC|[+-]\d{2}(?::?\d{2})?)?$`;
 const ISO_DATE = new RegExp(String.raw`^(\d{4})-(\d{1,2})-(\d{1,2})${TIME}`, 'u');
@@ -70,7 +73,8 @@ const dateParser = (pattern: RegExp, [year, month, day]: readonly [number, numbe
   if (match === null) return NaN;
   const [y, m, d] = [Number(match[year]), Number(match[month]), Number(match[day])];
   const [clock, minutes, seconds] = [match[4], match[5], match[6]].map((part) => Number(part ?? 0)) as [number, number, number];
-  if (m < 1 || m > 12 || d < 1 || d > new Date(Date.UTC(y, m, 0)).getUTCDate()) return NaN;
+  // Some programs write the year 1 for no date.
+  if (y < 100 || m < 1 || m > 12 || d < 1 || d > new Date(Date.UTC(y, m, 0)).getUTCDate()) return NaN;
   const half = match[8]?.toLowerCase();
   if (minutes > 59 || seconds > 59 || (half === undefined ? clock > 23 : clock < 1 || clock > 12)) return NaN;
   const hours = half === undefined ? clock : clock % 12 + (half === 'pm' ? 12 : 0);
@@ -80,25 +84,38 @@ const dateParser = (pattern: RegExp, [year, month, day]: readonly [number, numbe
   const offset = (zoneHours * 60 + zoneMinutes) * (zone?.[1] === '-' ? -1 : 1);
   return Date.UTC(y, m - 1, d, hours, minutes - offset, seconds) + Number(match[7] ?? 0) * 1000;
 };
-const DATE_PARSERS = [
-  dateParser(ISO_DATE, [1, 2, 3]), dateParser(ISO_SLASHED, [1, 2, 3]), dateParser(DOTTED_DATE, [3, 2, 1]),
-  dateParser(SLASHED_DATE, [3, 1, 2]), dateParser(SLASHED_DATE, [3, 2, 1]),
+/** How a file writes what can be read in two ways. */
+type Style = 'comma' | 'day' | 'month' | 'point';
+interface Format { readonly parse: Parse; readonly style: Style | null }
+const DATE_FORMATS: readonly Format[] = [
+  { parse: dateParser(ISO_DATE, [1, 2, 3]), style: null },
+  { parse: dateParser(ISO_SLASHED, [1, 2, 3]), style: null },
+  { parse: dateParser(DOTTED_DATE, [3, 2, 1]), style: null },
+  { parse: dateParser(SLASHED_DATE, [3, 1, 2]), style: 'month' },
+  { parse: dateParser(SLASHED_DATE, [3, 2, 1]), style: 'day' },
 ];
+const NUMBER_FORMATS: readonly Format[] = [{ parse: pointNumber, style: 'point' }, { parse: commaNumber, style: 'comma' }];
 
 /** One way to understand the values of a column. */
 interface Reading {
   readonly parse: (value: unknown) => number;
+  readonly style: Style | null;
   unreadable: number;
-  values: Float64Array;
 }
 
 /** Collects one column. The first values decide what it holds. */
 class ColumnBuilder {
   length = 0;
   isAmbiguous = false;
+  /** The first value that two readings understand differently. */
+  example = '';
   private kind: 'category' | 'number' | 'text' | 'time' | null = null;
-  /** Usually one. Dates such as 1/2/2024 keep two until a later value decides. */
-  private readings: Reading[] = [];
+  private first: Reading | null = null;
+  /** Dates such as 1/2/2024 and numbers such as 1.234 keep two readings until the end. */
+  private second: Reading | null = null;
+  private values: Float64Array = new Float64Array(1024);
+  /** What the second reading understands, from the first difference on. */
+  private otherValues: Float64Array | null = null;
   private readonly sample: unknown[] = [];
   private known = 0;
   /** Null stands for an empty cell. */
@@ -107,7 +124,7 @@ class ColumnBuilder {
   constructor(readonly label: string, private readonly usesSemicolons: boolean) {}
 
   get unreadable(): number {
-    return this.kind === 'text' ? 0 : this.readings[0]?.unreadable ?? 0;
+    return this.kind === 'text' ? 0 : this.first?.unreadable ?? 0;
   }
 
   add(value: unknown): void {
@@ -121,17 +138,28 @@ class ColumnBuilder {
     if (this.known >= SAMPLE_SIZE || this.sample.length >= MAX_SAMPLE_SIZE) this.decide();
   }
 
-  private read(kind: 'category' | 'number' | 'time', ...parsers: readonly Reading['parse'][]): void {
+  /** What the values say about the style of the file, or null when they fit both. */
+  get style(): Style | null {
+    if (this.kind === null) this.decide();
+    const { first, second } = this;
+    if (first === null || second === null) return first?.style ?? null;
+    return first.unreadable === second.unreadable ? null : first.unreadable < second.unreadable ? first.style : second.style;
+  }
+
+  private read(kind: 'number' | 'time', [first, second]: readonly Omit<Reading, 'unreadable'>[]): void {
     this.kind = kind;
-    this.readings = parsers.map((parse) => ({ parse, unreadable: 0, values: new Float64Array(1024) }));
+    this.first = { ...first!, unreadable: 0 };
+    this.second = second === undefined ? null : { ...second, unreadable: 0 };
   }
 
   private decide(): void {
     const known = this.sample.filter((value) => !isMissing(value));
     const first = known[0];
     if (typeof first === 'number' || typeof first === 'bigint') {
-      this.read('number', (value) => (typeof value === 'bigint' && !Number.isSafeInteger(Number(value)) ? NaN : Number(value)));
-    } else if (first instanceof Date) this.read('time', (value) => (value instanceof Date ? value.getTime() : NaN));
+      this.read('number', [{
+        parse: (value) => (typeof value === 'bigint' && !Number.isSafeInteger(Number(value)) ? NaN : Number(value)), style: null,
+      }]);
+    } else if (first instanceof Date) this.read('time', [{ parse: (value) => (value instanceof Date ? value.getTime() : NaN), style: null }]);
     else if (first === undefined || typeof first === 'object') this.kind = 'text';
     else this.decideText(known.map((value) => String(value).trim()));
     for (const value of this.sample) this.store(value);
@@ -139,40 +167,53 @@ class ColumnBuilder {
   }
 
   private decideText(known: readonly string[]): void {
-    // The best ways to read the column, if they fit almost every value.
-    const best = (parsers: readonly Parse[]) => {
-      const hits = parsers.map((parse) => known.reduce((sum, text) => sum + (Number.isNaN(parse(text)) ? 0 : 1), 0));
-      const most = Math.max(...hits);
-      return { hits: most, parsers: parsers.filter((_, index) => hits[index] === most) };
+    // The ways to read the column that fit almost every value.
+    const find = (formats: readonly Format[]) => {
+      const hits = formats.map(({ parse }) => known.reduce((sum, text) => sum + (Number.isNaN(parse(text)) ? 0 : 1), 0));
+      return {
+        fitting: formats.filter((_, index) => hits[index]! >= known.length * 0.95)
+          .map(({ parse, style }) => ({ parse: (value: unknown) => parse(String(value).trim()), style })),
+        most: Math.max(...hits),
+      };
     };
-    // Files with 1,5 for one and a half separate their cells with semicolons.
-    const numbers = best(this.usesSemicolons && known.some((text) => text.includes(','))
-      ? [decimalComma, plainNumber, commaGroups] : [plainNumber, commaGroups, decimalComma]);
-    const dates = best(DATE_PARSERS);
-    if (Math.max(dates.hits, numbers.hits) < known.length * 0.95) this.read('category', () => NaN);
-    else if (dates.hits > numbers.hits) this.read('time', ...dates.parsers.map((parse) => (value: unknown) => parse(String(value).trim())));
-    else this.read('number', (value) => numbers.parsers[0]!(String(value).trim()));
+    const [dates, numbers] = [find(DATE_FORMATS), find(NUMBER_FORMATS)];
+    if (dates.fitting.length > 0 && dates.most > numbers.most) this.read('time', dates.fitting);
+    else if (numbers.fitting.length > 0) this.read('number', numbers.fitting);
+    else this.kind = 'category';
   }
 
   private store(value: unknown): void {
     const row = this.length;
     this.length += 1;
     if (this.kind === 'text') return;
-    for (const reading of this.readings) {
-      if (row < reading.values.length) continue;
-      const grown = new Float64Array(reading.values.length * 2);
-      grown.set(reading.values);
-      reading.values = grown;
+    if (row === this.values.length) {
+      this.values = grow(this.values);
+      if (this.otherValues !== null) this.otherValues = grow(this.otherValues);
     }
-    if (this.kind !== 'category') {
-      const missing = isMissing(value);
-      for (const reading of this.readings) {
-        const number = missing ? NaN : reading.parse(value);
-        reading.values[row] = Number.isFinite(number) ? number : NaN;
-        if (!missing && !Number.isFinite(number)) reading.unreadable += 1;
-      }
+    if (this.kind === 'category') this.storeCategory(row, value);
+    else this.storeNumber(row, value);
+  }
+
+  private storeNumber(row: number, value: unknown): void {
+    const { first, second, values } = this;
+    if (isMissing(value)) {
+      values[row] = NaN;
+      if (this.otherValues !== null) this.otherValues[row] = NaN;
       return;
     }
+    const number = parseDrawable(first!, value);
+    values[row] = number;
+    if (second === null) return;
+    const other = parseDrawable(second, value);
+    if (this.otherValues === null) {
+      if (Object.is(number, other)) return;
+      this.example = String(value).trim();
+      this.otherValues = values.slice();
+    }
+    this.otherValues[row] = other;
+  }
+
+  private storeCategory(row: number, value: unknown): void {
     // Among names "NA" or "None" can be an answer, so only empty cells are empty.
     const text = String(value ?? '').trim() || null;
     let code = this.codes.get(text);
@@ -181,25 +222,41 @@ class ColumnBuilder {
       this.codes.set(text, code);
       if (code >= MAX_DISTINCT) {
         this.kind = 'text';
-        this.readings = [];
         this.codes.clear();
         return;
       }
     }
-    this.readings[0]!.values[row] = code;
+    this.values[row] = code;
   }
 
-  /** The column, or null when it holds nothing that a plot can show. */
-  finish(key: string): TableColumn | null {
+  /** The column, or null when it holds nothing that a plot can show. `styles` are those that other columns prove. */
+  finish(key: string, styles: ReadonlySet<Style | null>): TableColumn | null {
     if (this.kind === null) this.decide();
-    const [first, second] = this.readings;
-    if (this.kind === 'text' || first === undefined || this.length === 0) return null;
-    if (second !== undefined) {
-      if (second.unreadable < first.unreadable) this.readings = [second];
-      this.isAmbiguous = second.unreadable === first.unreadable;
+    if (this.kind === 'text' || this.length === 0) return null;
+    if (this.kind === 'category') return this.finishCategories(key, this.values.subarray(0, this.length));
+    if (this.otherValues !== null && this.prefersSecond(styles)) {
+      this.first = this.second;
+      this.values = this.otherValues;
     }
-    const values = this.readings[0]!.values.subarray(0, this.length);
-    return this.kind === 'category' ? this.finishCategories(key, values) : this.finishNumbers(key, values, this.kind!);
+    this.otherValues = null;
+    return this.finishNumbers(key, this.values.subarray(0, this.length), this.kind!);
+  }
+
+  private prefersSecond(styles: ReadonlySet<Style | null>): boolean {
+    const [first, second] = [this.first!, this.second!];
+    if (first.unreadable !== second.unreadable) return second.unreadable < first.unreadable;
+    if (styles.has(first.style) !== styles.has(second.style)) return styles.has(second.style);
+    this.isAmbiguous = true;
+    if (second.style !== 'comma') return false;
+    // Files with 1,5 for one and a half separate their cells with semicolons. Only the other mark is in doubt.
+    const hasComma = this.example.includes(',');
+    this.isAmbiguous = hasComma !== this.usesSemicolons;
+    return hasComma && this.usesSemicolons;
+  }
+
+  /** The example as the column shows it. */
+  get exampleValue(): number {
+    return this.first!.parse(this.example);
   }
 
   private finishCategories(key: string, codes: Float64Array): TableColumn | null {
@@ -238,7 +295,7 @@ class ColumnBuilder {
     const base = { key, label: this.label };
     if (kind === 'time') {
       return {
-        ...base, domain: max > min ? { max: max - min, min: 0 } : { max: 1000, min: -1000 }, kind, origin: min,
+        ...base, domain: max > min ? coverSingle({ max: max - min, min: 0 }, 0, max - min) : { max: 1000, min: -1000 }, kind, origin: min,
         values: Float64Array.from(source, (value) => value - min),
       };
     }
@@ -249,11 +306,11 @@ class ColumnBuilder {
       ? source.every((value) => Number.isNaN(value) || Math.fround(value) === value) : size * 10 ** decimals <= 2 ** 23;
     const domain = roundDomain({ max, min });
     const column = { ...base, ...(decimals === null ? {} : { decimals }), integer, kind };
-    if (isSingle) return { ...column, domain, values: Float32Array.from(source) };
+    if (isSingle) return { ...column, domain: coverSingle(domain, min, max), values: Float32Array.from(source) };
     // Large values that are close together, such as times in seconds, count from the start of the axis.
     const origin = integer ? Math.floor(domain.min) : domain.min;
     return {
-      ...column, domain: { max: domain.max - origin, min: domain.min - origin }, origin,
+      ...column, domain: coverSingle({ max: domain.max - origin, min: domain.min - origin }, min - origin, max - origin), origin,
       values: Float64Array.from(source, (value) => value - origin),
     };
   }
@@ -261,17 +318,36 @@ class ColumnBuilder {
 
 const MAX_DECIMALS = 7;
 
+/** Single precision can move the smallest and largest value a bit out of a range that they end. */
+const coverSingle = (domain: Range, min: number, max: number): Range =>
+  ({ max: Math.max(domain.max, Math.fround(max)), min: Math.min(domain.min, Math.fround(min)) });
+
 /** Digits after the point that all values get by with, or null for more than a few. */
 function countDecimals(values: Float64Array): number | null {
   let [decimals, scale] = [0, 1];
   for (const value of values) {
-    while (Math.abs(value * scale - Math.round(value * scale)) > Math.abs(value * scale) * 1e-14) {
+    // Only as much as the product can be off.
+    while (Math.abs(value * scale - Math.round(value * scale)) > Math.abs(value * scale) * 2 ** -51) {
       decimals += 1;
       scale *= 10;
       if (decimals > MAX_DECIMALS) return null;
     }
   }
   return decimals;
+}
+
+function grow(values: Float64Array): Float64Array {
+  const grown = new Float64Array(values.length * 2);
+  grown.set(values);
+  return grown;
+}
+
+/** Counts what cannot be read or drawn. */
+function parseDrawable(reading: Reading, value: unknown): number {
+  const number = reading.parse(value);
+  if (Math.abs(number) <= MAX_NUMBER) return number;
+  reading.unreadable += 1;
+  return NaN;
 }
 
 function isMissing(value: unknown): boolean {
@@ -283,30 +359,37 @@ function isMissing(value: unknown): boolean {
 
 function finishTable(
   builders: readonly ColumnBuilder[], rowCount: number, totalRows: number | null, skipped: readonly string[],
-  notes: Pick<ReadNotes, 'longRows' | 'shortRows' | 'skippedLines'> = { longRows: 0, shortRows: 0, skippedLines: 0 },
+  notes: Pick<ReadNotes, 'longRows' | 'shortRows' | 'skippedLines' | 'unnamedFirst'> =
+  { longRows: 0, shortRows: 0, skippedLines: 0, unnamedFirst: false },
 ): TableFileData {
   const columns: TableColumn[] = [];
   const leftOut = [...skipped];
   const ambiguousDates: string[] = [];
+  const ambiguousNumbers: { label: string; text: string; value: number }[] = [];
+  const styles = new Set(builders.map(({ style }) => style));
   let unreadable = 0;
   for (const [index, builder] of builders.entries()) {
-    const column = builder.finish(`c${index}`);
+    const column = builder.finish(`c${index}`, styles);
     if (column === null) {
       leftOut.push(builder.label);
       continue;
     }
     columns.push(column);
     unreadable += builder.unreadable;
-    if (builder.isAmbiguous) ambiguousDates.push(builder.label);
+    if (!builder.isAmbiguous) continue;
+    if (column.kind === 'time') ambiguousDates.push(builder.label);
+    else ambiguousNumbers.push({ label: builder.label, text: builder.example, value: builder.exampleValue });
   }
-  if (rowCount === 0) throw new TableFileError('This file has no rows.');
+  if (rowCount === 0) {
+    throw new TableFileError(notes.longRows > 0 ? 'Every row of this file has more cells than its header.' : 'This file has no rows.');
+  };
   if (columns.length === 0) throw new TableFileError('This file has no columns with numbers, dates or a few repeated values.');
   // Lets the visitor see the order of the rows, and gives a file with one column a second axis.
   columns.push({
     domain: roundDomain({ max: rowCount, min: 1 }), integer: true, key: 'row', kind: 'number', label: 'Row number',
     values: Float32Array.from({ length: rowCount }, (_, row) => row + 1),
   });
-  return { ...notes, ambiguousDates, columns, leftOut, rowCount, totalRows, unreadable };
+  return { ...notes, ambiguousDates, ambiguousNumbers, columns, leftOut, rowCount, totalRows, unreadable };
 }
 
 function nameColumns(names: readonly string[]): string[] {
@@ -329,6 +412,7 @@ export interface CsvLayout {
   /** Rows before the first one with values. */
   readonly start: number;
   readonly skippedLines: number;
+  readonly unnamedFirst: boolean;
   readonly width: number;
 }
 
@@ -347,24 +431,35 @@ export function findLayout(text: string, isWhole: boolean): CsvLayout {
     // Most rows have one cell per column. A title above them has fewer.
     const [width, count] = [...uses].reduce((best, next) =>
       (next[1] > best[1] || (next[1] === best[1] && next[0] > best[0]) ? next : best), [1, 0]);
-    return { delimiter, evenness: width === 1 ? 0 : count / table.length, table, width };
+    // A wrong delimiter often splits the rows, but not the names above them.
+    const oddRows = table.slice(0, 5).filter(({ length }) => length !== width).length;
+    const splits = width > 1 && count >= table.length / 2;
+    return { delimiter, evenness: count / table.length, rank: splits ? oddRows : Infinity, table, width };
   });
-  // With 1,5 for one and a half a comma can split the rows evenly, too, so it comes last.
-  const { delimiter, table, width } = layouts.reduce((best, next) => (next.evenness > best.evenness ||
-    (next.evenness === best.evenness && next.width > best.width && next.delimiter !== ',') ? next : best));
+  // With 1,5 for one and a half a comma can split the rows as well as the delimiter does, so it comes last.
+  const { delimiter, table, width } = layouts.reduce((best, next) => (next.rank < best.rank || (next.rank === best.rank &&
+    next.delimiter !== ',' && (next.evenness > best.evenness || (next.evenness === best.evenness && next.width > best.width))) ? next : best));
   const above = named === undefined ? 0 : 1;
-  const first = Math.max(0, table.findIndex((cells) => cells.length >= width));
+  // Spreadsheets fill up the line of a title with empty cells.
+  const first = Math.max(0, table.findIndex((cells) => cells.length >= width &&
+    (width === 1 || cells.filter((cell) => cell.trim() !== '').length > 1)));
+  const layout = { delimiter, unnamedFirst: false };
   const top = table[first];
   if (top !== undefined && isHeader(top)) {
-    return { delimiter, header: top, skippedLines: first, start: above + first + 1, width: Math.max(width, top.length) };
+    return { ...layout, header: top, skippedLines: first, start: above + first + 1, width: Math.max(width, top.length) };
   }
-  // Some programs give the row names no header, or end every row but the header with a delimiter.
   const short = table[first - 1];
-  if (short?.length === width - 1 && isHeader(short)) {
-    const endsEmpty = table.slice(first).every((cells) => cells.at(-1) === '');
-    return { delimiter, header: endsEmpty ? [...short, ''] : ['', ...short], skippedLines: first - 1, start: above + first, width };
+  if (short?.length === width - 1 && short.length > 0 && isHeader(short)) {
+    // Some programs give no name to the first column when it names the rows. Otherwise the longer rows are wrong.
+    const rows = table.slice(first);
+    const hasRowNames = rows.length > 2 && rows.every((cells) => cells.length === width) &&
+      (rows.every(([cell]) => isName(cell!)) || rows.every(([cell], index) => cell === String(index + 1)));
+    return {
+      delimiter, header: hasRowNames ? ['', ...short] : short, skippedLines: first - 1, start: above + first,
+      unnamedFirst: hasRowNames, width: hasRowNames ? width : short.length,
+    };
   }
-  return { delimiter, header: null, skippedLines: first, start: above + first, width };
+  return { ...layout, header: null, skippedLines: first, start: above + first, width };
 }
 
 /** Splits CSV text that arrives in pieces into rows, with quoted cells as in RFC 4180. */
@@ -419,25 +514,29 @@ export class CsvRows {
         rowStart = end + 1;
         break;
       }
-      if (cells.length > 1 || cells[0] !== '') this.onRow(cells);
+      // Spreadsheets write empty rows, too.
+      if (cells.some((cell) => cell !== '')) this.onRow(cells);
     }
     return '';
   }
 }
 
-/** Names are neither numbers nor dates, except for years. */
-const isHeader = (cells: readonly string[]) => cells.every((cell) => {
+/** Neither a number nor a date. */
+const isName = (cell: string) => {
   const text = cell.trim();
-  return text === '' || /^(19|20)\d\d$/u.test(text) || (!/^\d+$/u.test(text) && Number.isNaN(plainNumber(text)) && Number.isNaN(decimalComma(text)) &&
-    DATE_PARSERS.every((parse) => Number.isNaN(parse(text))));
-});
+  return !/^\d+$/u.test(text) && [...NUMBER_FORMATS, ...DATE_FORMATS].every(({ parse }) => Number.isNaN(parse(text)));
+};
+/** Names of columns can also be years, or count from 0 next to an empty cell. */
+const isHeader = (cells: readonly string[]) =>
+  cells.every((cell) => cell.trim() === '' || /^(19|20)\d\d$/u.test(cell.trim()) || isName(cell)) ||
+  (cells.length > 1 && cells[0] === '' && cells.slice(1).every((cell, index) => cell === String(index)));
 
 async function readCsv(file: Blob, limits: ReadLimits, onProgress: (share: number) => void): Promise<TableFileData> {
   const head = new Uint8Array(await file.slice(0, 200_000).arrayBuffer());
   const encoding = findEncoding(head, head.length === file.size);
   const sample = new TextDecoder(encoding).decode(head);
   if (sample.includes('\0')) throw new TableFileError('This is not a CSV or Parquet file.');
-  const { delimiter, header, skippedLines, start, width } = findLayout(sample, head.length === file.size);
+  const { delimiter, header, skippedLines, start, unnamedFirst, width } = findLayout(sample, head.length === file.size);
   const labels = nameColumns(header ?? Array.from({ length: width }, () => ''));
   const builders = labels.slice(0, MAX_COLUMNS).map((label) => new ColumnBuilder(label, delimiter === ';'));
   const maxRows = Math.min(limits.rows, Math.floor(limits.values / builders.length));
@@ -472,7 +571,7 @@ async function readCsv(file: Blob, limits: ReadLimits, onProgress: (share: numbe
     rows.push(decoder.decode());
     rows.end();
   }
-  return finishTable(builders, rowCount, isFull ? null : rowCount, labels.slice(MAX_COLUMNS), { longRows, shortRows, skippedLines });
+  return finishTable(builders, rowCount, isFull ? null : rowCount, labels.slice(MAX_COLUMNS), { longRows, shortRows, skippedLines, unnamedFirst });
 }
 
 function findEncoding(head: Uint8Array, isWhole: boolean): string {

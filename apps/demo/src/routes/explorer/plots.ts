@@ -210,28 +210,41 @@ export async function createHistogram(host: HTMLElement, setup: PlotSetup, colum
   plot.on('viewportchange', (event) => zoom.change(event, event.viewport.subplotById.x!.x));
   plot.on('viewportundorequest', zoom.undo);
   plot.use(createDefaultHistogramBindings(bindings));
-  const countTicks = () => ((plot.commands.getLayout().plotRects[0]?.heightCssPx ?? 0) < 64 ? 3 : 5);
+  // As many labels as fit, between round steps.
+  const fitTicks = () => {
+    const { heightCssPx = 0, widthCssPx = 0 } = plot.commands.getLayout().plotRects[0] ?? {};
+    return {
+      // Dates are wide.
+      xTickCount: column.kind === 'time' ? 3 : integers?.ticks ?? (widthCssPx < 336 ? 3 : 5),
+      yTickCount: heightCssPx < 34 ? 2 : heightCssPx < 64 ? 3 : 5,
+    };
+  };
   const axes = createDefaultHistogramAxes({
-    formatTick({ axis, label, value }) {
-      return axis === 'y' || categories !== undefined ? label
-        : formatTick(column, value, plot.commands.getStateSnapshot().viewport.subplotById.x?.x ?? domain);
+    formatTick({ axis, label, rect, value }) {
+      if (axis === 'y') return label;
+      const range = plot.commands.getStateSnapshot().viewport.subplotById.x?.x ?? domain;
+      if (categories === undefined) return formatTick(column, value, range);
+      // Bars can be narrower than their names. Names can be cut a bit, then only some bars get one.
+      const longest = Math.max(...categories.map((category) => category.label.length));
+      const fitting = Math.floor((rect.widthCssPx / (range.max - range.min) - 8) / 6.6);
+      const length = integers === null ? Math.min(longest, Math.max(6, Math.min(14, fitting))) : longest;
+      const every = Math.ceil((length * 6.6 + 8) * (range.max - range.min) / rect.widthCssPx);
+      const index = Math.round(value - domain.min - 0.5);
+      return index % every !== Math.floor((every - 1) / 2) ? '' : label.length > length ? `${label.slice(0, length - 1)}…` : label;
     },
-    // Dates are wide. By default the axis would fit in more numbers.
-    ...(column.kind === 'time' ? { xTickCount: 3 } : integers?.ticks !== undefined ? { xTickCount: integers.ticks } : {}),
+    ...fitTicks(),
     // The panel names each plot. A title along the axis would be squeezed.
     title: false,
-    yTickCount: countTicks(),
   });
   plot.use(axes);
-  // Five labels do not fit into a low plot.
-  plot.on('layoutchange', () => axes.update({ yTickCount: countTicks() }));
+  plot.on('layoutchange', () => axes.update(fitTicks()));
   plot.on('hoverchange', (hover) => {
     if (hover === null) {
       onDetails(null);
       return;
     }
     const { bin, count } = hover.bin;
-    const [low, high] = integers === null ? [bin.min, bin.max] : [Math.ceil(bin.min), integers.max === bin.max ? bin.max : Math.ceil(bin.max) - 1];
+    const [low, high] = integers === null ? [bin.min, bin.max] : [Math.ceil(bin.min), bin.max === domain.max && integers.max === domain.max ? bin.max : Math.ceil(bin.max) - 1];
     const range = column.kind === 'category' ? formatValue(column, Math.round(bin.center))
       : integers !== null ? low === high ? formatValue(column, low) : `${formatValue(column, low)} to ${formatValue(column, high)}`
         : `${formatTick(column, low, bin)} to ${formatTick(column, high, bin)}${column.unit === undefined ? '' : ` ${column.unit}`}`;

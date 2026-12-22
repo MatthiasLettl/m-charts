@@ -178,6 +178,14 @@ test('whole numbers get round axes, large ones stay apart, and the columns fit o
   await expect(ticks(1)).toHaveText(['1', '2', '3', '4', '5']);
   await expect(ticks(2)).toHaveText(['1700000000', '1700000500']);
 
+  // The bar before the last one holds one hour, too.
+  const hours = (await panel(page, 'Distributions').locator('canvas').first().boundingBox())!;
+  const frame = (await panel(page, 'Distributions').locator('.histogram-fast-overlay-plot-frame').first().boundingBox())!;
+  await page.keyboard.down('Shift');
+  await page.mouse.move(frame.x + frame.width * 22.5 / 24, hours.y + hours.height * 0.4, { steps: 3 });
+  await expect(page.getByTestId('explorer-details')).toHaveText('2220 rows');
+  await page.keyboard.up('Shift');
+
   await page.getByRole('button', { name: 'Columns' }).click();
   await expect(page.getByRole('checkbox', { name: 'Row number' })).toBeInViewport({ ratio: 1 });
   await page.mouse.wheel(0, 200);

@@ -242,17 +242,23 @@ function Notice({ children, closeLabel, onClose, role }: {
 
 /** Says which file is open and what of it is missing in the charts. */
 function FileNotes({ table }: { table: FileTable }) {
-  const { ambiguousDates, fileSize, leftOut, longRows, name, rowCount, shortRows, skippedLines, totalRows, unreadable } = table;
+  const {
+    ambiguousDates, ambiguousNumbers, fileSize, leftOut, longRows, name, rowCount, shortRows, skippedLines, totalRows, unnamedFirst, unreadable,
+  } = table;
+  const number = ambiguousNumbers[0];
   const notes = [
     totalRows === rowCount ? null
       : `Shows the first ${formatCount(rowCount)}${totalRows === null ? '' : ` of ${formatCount(totalRows)}`} rows.`,
     leftOut.length === 0 ? null
       : `Left out, because the charts need numbers, dates or a few repeated values: ${listNames(leftOut)}.`,
     skippedLines === 0 ? null : `Skipped ${countOf(skippedLines, 'line')} above the table.`,
+    unnamedFirst ? 'The first column has no name in the file.' : null,
     longRows === 0 ? null : `Left out ${countOf(longRows, 'row')} with more cells than columns.`,
     shortRows === 0 ? null : `${countOf(shortRows, 'row')} with fewer cells than columns: the rest counts as missing.`,
     unreadable === 0 ? null : `${countOf(unreadable, 'value')} could not be read and ${unreadable === 1 ? 'counts' : 'count'} as missing.`,
     ambiguousDates.length === 0 ? null : `Dates such as 1/2/2024 were read as month/day in: ${listNames(ambiguousDates)}.`,
+    number === undefined ? null
+      : `Numbers such as ${number.text} were read as ${number.value} in: ${listNames(ambiguousNumbers.map(({ label }) => label))}.`,
   ].filter((note) => note !== null);
   return (
     <p className="m-0 text-sm text-muted-foreground" data-testid="explorer-file">

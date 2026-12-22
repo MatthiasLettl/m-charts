@@ -100,6 +100,46 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
   const german = (await read('1,5;2,5\n3,5;4,5')).columns;
   assert.deepEqual(german.slice(0, 2).map(numbers), [[1.5, 3.5], [2.5, 4.5]]);
 }
+// Titles that fill up their line with empty cells, empty rows, and names that count from 0.
+{
+  const table = async (text: string) => {
+    const { columns, longRows, rowCount, skippedLines, unnamedFirst } = await read(text);
+    return { labels: columns.slice(0, -1).map(({ label }) => label), longRows, rowCount, skippedLines, unnamedFirst };
+  };
+  const plain = { longRows: 0, skippedLines: 0, unnamedFirst: false };
+  assert.deepEqual(await table('Report 2024,,\n,,\nCity,Amount,Qty\nRome,1,2\nOslo,3,4\nRome,5,6\n,,'),
+    { ...plain, labels: ['City', 'Amount', 'Qty'], rowCount: 3, skippedLines: 1 });
+  assert.deepEqual(await table(',0,1\n0,5,6\n1,7,8'), { ...plain, labels: ['Column 1', '0', '1'], rowCount: 2 });
+  assert.deepEqual(await table('a,b\nx,1,2\ny,3,4\nx,5,6'), { ...plain, labels: ['Column 1', 'a', 'b'], rowCount: 3, unnamedFirst: true });
+  // Thousands without quotes, not names of rows.
+  assert.deepEqual(await table('price,qty\n1,234,5\n2,345,6\n42,7'), { ...plain, labels: ['price', 'qty'], longRows: 2, rowCount: 1 });
+  await assert.rejects(read('price,qty\n1,234,5\n2,345,6'), /more cells than its header/u);
+  // Decimal commas split the rows as well as the semicolons do.
+  const short = Array.from({ length: 30 }, (_, row) => `City ${row % 2};0,${row}${row === 0 || row === 7 ? '' : `;${row}`}`);
+  assert.deepEqual((await table(`Stadt;Quote;Menge\n${short.join('\n')}`)).labels, ['Stadt', 'Quote', 'Menge']);
+  assert.deepEqual((await table('Umsatz, Mai\nStadt;Quote\nUlm;1,5\nBonn;2,5\nUlm;3,5')).labels, ['Stadt', 'Quote']);
+  assert.deepEqual((await table('id,place\n5,1.2;3.4\n6,1.3;3.5')).labels, ['id', 'place']);
+}
+// Marks with two meanings follow the rest of the file. Without a hint the page tells how it read them.
+{
+  const amounts = async (text: string) => {
+    const { ambiguousNumbers, columns } = await read(text);
+    return [numbers(columns[1]).map((value) => value + (columns[1]!.origin ?? 0)), ambiguousNumbers] as const;
+  };
+  assert.deepEqual(await amounts('a;n;q\nx;1.500;0,5\ny;987;1,5'), [[1500, 987], []]);
+  assert.deepEqual(await amounts('a;n;q\nx;1.500;0.5\ny;2.250;1.5'), [[1.5, 2.25], []]);
+  assert.deepEqual(await amounts('a;n\nx;1.500\ny;2.250'), [[1.5, 2.25], [{ label: 'n', text: '1.500', value: 1.5 }]]);
+  assert.deepEqual(await amounts('a;n\nx;1,500\ny;2,250'), [[1.5, 2.25], []]);
+  assert.deepEqual(await amounts('a,n\nx,1.500\ny,2.250'), [[1.5, 2.25], []]);
+  assert.deepEqual(await amounts('a,n\nx,"1,500"\ny,"2,250"'), [[1500, 2250], [{ label: 'n', text: '1,500', value: 1500 }]]);
+  assert.deepEqual(await amounts('a,n\nx,"0,125"\ny,"0,250"'), [[0.125, 0.25], []]);
+  // The rest of the column decides, also after many values that fit both.
+  const late = [...Array.from({ length: 3000 }, () => 'x;1.500'), 'y;1.234,5'];
+  assert.equal((await amounts(`a;n\n${late.join('\n')}`))[0].at(-1), 1234.5);
+  const days = ['5/31/2024', ...Array.from({ length: 1999 }, () => '1/2/2024'), ...Array.from({ length: 100 }, () => '31/5/2024')];
+  const { ambiguousDates, unreadable } = await read(`d\n${days.join('\n')}`);
+  assert.deepEqual([ambiguousDates, unreadable], [[], 1]);
+}
 // Text after a closing quote stays.
 {
   const rows: string[][] = [];
@@ -129,6 +169,19 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
   assert.equal(formatTick(time, 1_700_000_001 - time.origin!, time.domain), '1700000001');
   // Rounded ids would be other ids.
   assert.equal((await read(`id\n${'9'.repeat(19)}\n${'1\n'.repeat(40)}`)).unreadable, 1);
+}
+
+// Axes hold what the plots draw, and numbers that no plot can draw are told.
+{
+  for (const text of ['0.1\n0.2\n0.3', '1700000000.1\n1700000000.2\n1700000000.3', '0.1234567891\n0.7']) {
+    const { domain, values } = (await read(`v\n${text}`)).columns[0]!;
+    for (const value of Float32Array.from(values)) assert.ok(value >= domain.min && value <= domain.max, text);
+  }
+  const { columns, unreadable } = await read(`v,big,d\n0,9007199254740993.0,0001-01-01\n1.7e308,1,2024-01-01\n${'2,3,2024-01-02\n'.repeat(60)}`);
+  assert.equal(unreadable, 3);
+  assert.deepEqual(columns[0]!.domain, { max: 2, min: 0 });
+  const cents = (await read('v\n1234567890123.01\n1234567890123.00')).columns[0]!;
+  assert.deepEqual([...cents.values].map((value) => formatValue(cents, value)), ['1,234,567,890,123.01', '1,234,567,890,123']);
 }
 
 // Files without names, and with years as names.
