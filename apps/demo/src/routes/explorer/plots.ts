@@ -30,12 +30,12 @@ export interface PlotSetup {
   readonly themeMode: ThemeMode;
 }
 
-export interface ExplorerPlot {
+export interface ExplorerPlot<View = unknown> {
   /** Links the plot with the others. */
   connect(id: string, link: PlotLink): void;
   dispose(): void;
   /** What the visitor zoomed to. */
-  getView?(): ScatterView | undefined;
+  getView(): View | undefined;
   readonly instance: HistogramPlotInstance | ParallelPlotInstance | ScatterPlotInstance;
   resetZoom(): void;
   setTheme(mode: ThemeMode): void;
@@ -88,11 +88,12 @@ function withMargin({ domain: { max, min }, kind }: TableColumn): Range {
 }
 
 export type ScatterView = Parameters<ScatterPlotInstance['commands']['setViewport']>[0];
+export type ParallelView = ReturnType<ParallelPlotInstance['commands']['getStateSnapshot']>['axisViewports'];
 
-/** `view` is what an earlier plot of the same columns showed. */
+/** `view` is what an earlier plot of the same columns showed, here and in the plots below. */
 export async function createScatter(
   host: HTMLElement, setup: PlotSetup, x: TableColumn, y: TableColumn, view?: ScatterView,
-): Promise<ExplorerPlot> {
+): Promise<ExplorerPlot<ScatterView>> {
   const { colors, ids, onDetails, onZoom, table, themeMode } = setup;
   const home: ScatterView = { x: withMargin(x), yByPlot: { y: withMargin(y) } };
   const columns = {
@@ -197,7 +198,9 @@ function createMeasure(host: HTMLElement): (text: string) => number {
   };
 }
 
-export async function createHistogram(host: HTMLElement, setup: PlotSetup, column: TableColumn): Promise<ExplorerPlot> {
+export async function createHistogram(
+  host: HTMLElement, setup: PlotSetup, column: TableColumn, view?: Range,
+): Promise<ExplorerPlot<Range>> {
   const { ids, onDetails, onZoom, themeMode } = setup;
   const integers = column.integer === true ? fitIntegers(column) : null;
   const domain = integers?.domain ?? column.domain;
@@ -216,8 +219,8 @@ export async function createHistogram(host: HTMLElement, setup: PlotSetup, colum
   });
   const show = (x: Range) => plot.commands.setViewport({ subplotById: { x: { x, y: fitBars(plot) } } }, 'programmatic');
   // The last bin can end after the axis, which would give it odd ticks.
-  show(domain);
-  const zoom = trackZoom<Range>(domain, domain, show, onZoom);
+  show(view ?? domain);
+  const zoom = trackZoom<Range>(domain, view ?? domain, show, onZoom);
   plot.on('viewportchange', (event) => zoom.change(event, event.viewport.subplotById.x!.x));
   plot.on('viewportundorequest', zoom.undo);
   plot.use(createDefaultHistogramBindings(bindings));
@@ -266,24 +269,30 @@ export async function createHistogram(host: HTMLElement, setup: PlotSetup, colum
         : `${formatTick(column, low, bin)} to ${formatTick(column, high, bin)}${column.unit === undefined ? '' : ` ${column.unit}`}`;
     onDetails({ column, count, range, type: 'bar' });
   });
+  const fitHeight = () => show(plot.commands.getStateSnapshot().viewport.subplotById.x!.x);
   let unlink = () => {};
   return {
     connect(id, link) {
       link.connect(id, plot);
+      // The other charts can have selections already.
+      fitHeight();
       // Bars keep their scale during a drag. Afterwards the counts fill the height again.
-      unlink = link.on('change', () => show(plot.commands.getStateSnapshot().viewport.subplotById.x!.x));
+      unlink = link.on('change', fitHeight);
     },
     dispose() {
       unlink();
       plot.dispose();
     },
+    getView: zoom.get,
     instance: plot,
     resetZoom: zoom.reset,
     setTheme: (mode) => plot.update({ theme: getHistogramTheme(mode) }),
   };
 }
 
-export async function createParallel(host: HTMLElement, setup: PlotSetup, axes: readonly TableColumn[]): Promise<ExplorerPlot> {
+export async function createParallel(
+  host: HTMLElement, setup: PlotSetup, axes: readonly TableColumn[], view?: ParallelView,
+): Promise<ExplorerPlot<ParallelView>> {
   const { colors, ids, onDetails, onZoom, themeMode } = setup;
   const byKey = new Map(axes.map((column) => [column.key, column]));
   const buffers = createParallelPlotBuffers({
@@ -302,7 +311,7 @@ export async function createParallel(host: HTMLElement, setup: PlotSetup, axes: 
     trustedEncodedTypedColumns: true,
   });
   const plot = await createParallelPlot(host, {
-    ...base(setup), buffers, clientView: { view: createParallelClientDataView({ buffers }) }, theme: getParallelFastTheme(themeMode),
+    ...base(setup), axisViewports: view, buffers, clientView: { view: createParallelClientDataView({ buffers }) }, theme: getParallelFastTheme(themeMode),
   });
   plot.use(createDefaultParallelBindings({ ...bindings, brushHitTest: createParallelDomBrushHitTest() }));
   plot.use(createDefaultParallelAxes({
@@ -320,10 +329,17 @@ export async function createParallel(host: HTMLElement, setup: PlotSetup, axes: 
       : { count: inspection.sourceIndices?.length ?? 1, row: inspection.recordIndex, type: 'rows' });
   });
   // This plot keeps its zoom steps itself.
-  plot.on('axisviewportchange', () => onZoom(Object.keys(plot.commands.getStateSnapshot().axisViewports).length > 0));
+  const getView = () => {
+    const { axisViewports } = plot.commands.getStateSnapshot();
+    return Object.keys(axisViewports).length > 0 ? axisViewports : undefined;
+  };
+  const reportZoom = () => onZoom(getView() !== undefined);
+  reportZoom();
+  plot.on('axisviewportchange', reportZoom);
   return {
     connect: (id, link) => link.connect(id, plot),
     dispose: () => plot.dispose(),
+    getView,
     instance: plot,
     resetZoom: () => plot.commands.setAxisViewports({}, { phase: 'commit', reason: 'set', source: 'pointer' }),
     setTheme: (mode) => plot.update({ theme: getParallelFastTheme(mode) }),

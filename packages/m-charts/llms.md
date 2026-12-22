@@ -1390,7 +1390,8 @@ All WebGL2 engines emit `contextlost`, then `contextrestored` when the browser
 gives the context back. Safari does not restore a context it dropped because the
 page used more than 16. It counts contexts of disposed plots until garbage
 collection. Create the plot again when `contextrestored` does not follow within
-about a second.
+about a second. Parallel plots report only their main canvas. Listen for the
+DOM event `webglcontextlost` on the host with `capture: true` to notice both.
 
 Minimal data shape:
 

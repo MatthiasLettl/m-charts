@@ -5,7 +5,7 @@ import { createPlotLink, createSharedGpu } from '@matthiaslettl/m-charts';
 import { Button } from '../../components/ui/button.tsx';
 import { Popover } from '../../components/ui/popover.tsx';
 import {
-  createLegend, createRowColors, formatCount, MAX_AXES, type ChartColumns, type ExplorerTable, type TableColumn,
+  createLegend, createRowColors, formatCount, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
 } from '../../data/explorerTable.ts';
 import { createLazyIndexedArray } from '../../data/identity.ts';
 import { cn } from '../../lib/utils.ts';
@@ -15,7 +15,7 @@ import { ColumnSelect } from './ColumnSelect.tsx';
 import { Details } from './Details.tsx';
 import { createDetailsStore } from './detailsStore.ts';
 import { PlotHost, type CreatePlot, type PlotGroup, type PlotState } from './PlotHost.tsx';
-import { createHistogram, createParallel, createScatter, type ExplorerPlot } from './plots.ts';
+import { createHistogram, createParallel, createScatter, type ExplorerPlot, type ParallelView, type ScatterView } from './plots.ts';
 
 /** A filter that belongs to the page. The link treats it like a selection in a chart. */
 export interface QuickFilter {
@@ -80,8 +80,8 @@ export function ExplorerCharts({ charts, controls, notice, onChartsChange, onDra
   const color = charts.color === null ? null : byKey.get(charts.color)!;
   const axes = useMemo(() => charts.axes.map((key) => byKey.get(key)!), [byKey, charts.axes]);
   const colors = useMemo(() => (color === null ? null : createRowColors(color, rowCount)), [color, rowCount]);
-  const createScatterPlot = useCallback<CreatePlot>((host, setup, view) => createScatter(host, setup, x, y, view), [x, y]);
-  const createParallelPlot = useCallback<CreatePlot>((host, setup) => createParallel(host, setup, axes), [axes]);
+  const createScatterPlot = useCallback<CreatePlot<ScatterView>>((host, setup, view) => createScatter(host, setup, x, y, view), [x, y]);
+  const createParallelPlot = useCallback<CreatePlot<ParallelView>>((host, setup, view) => createParallel(host, setup, axes, view), [axes]);
   const shown = [...new Set([y, x, ...(color === null ? [] : [color]), ...axes, ...charts.histograms.map((key) => byKey.get(key)!)])];
 
   const toggleQuickFilter = ({ column, id, test }: QuickFilter) => {
@@ -276,7 +276,7 @@ function Histogram({ column, columns, group, id, onChange }: {
   id: string;
   onChange: (key: string) => void;
 }) {
-  const create = useCallback<CreatePlot>((host, setup) => createHistogram(host, setup, column), [column]);
+  const create = useCallback<CreatePlot<Range>>((host, setup, view) => createHistogram(host, setup, column, view), [column]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="px-3">

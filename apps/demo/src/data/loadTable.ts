@@ -40,10 +40,12 @@ function drawsOnCpu(): boolean {
   const gl = document.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true });
   if (gl === null) return true;
   // Chrome also hands out its software renderer when it was started with it.
-  const names = gl.getExtension('WEBGL_debug_renderer_info');
-  const name = String(gl.getParameter(names?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER));
+  const name = String(gl.getParameter(gl.RENDERER));
+  // Firefox names the renderer here, and warns about the extension that others need.
+  const names = name === 'WebKit WebGL' ? gl.getExtension('WEBGL_debug_renderer_info') : null;
+  const unmasked = names === null ? name : String(gl.getParameter(names.UNMASKED_RENDERER_WEBGL));
   gl.getExtension('WEBGL_lose_context')?.loseContext();
-  return /swiftshader|llvmpipe|softpipe|software|basic render/iu.test(name);
+  return /swiftshader|llvmpipe|lavapipe|softpipe|swrast|software|basic render/iu.test(unmasked);
 }
 
 /** Reads a file of the visitor in this browser. Rejects with text for the page, or with null for unexpected errors. */

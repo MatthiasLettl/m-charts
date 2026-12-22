@@ -6,7 +6,7 @@ import { Button } from '../../components/ui/button.tsx';
 import { cn } from '../../lib/utils.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import type { DetailsStore } from './detailsStore.ts';
-import type { ExplorerPlot, PlotSetup, ScatterView } from './plots.ts';
+import type { ExplorerPlot, PlotSetup } from './plots.ts';
 
 export type PlotState = 'failed' | 'ready';
 
@@ -20,17 +20,17 @@ export interface PlotGroup {
   readonly setup: Omit<PlotSetup, 'colors' | 'onDetails' | 'onZoom' | 'signal' | 'themeMode'>;
 }
 
-export type CreatePlot = (host: HTMLElement, setup: PlotSetup, view?: ScatterView) => Promise<ExplorerPlot>;
+export type CreatePlot<View> = (host: HTMLElement, setup: PlotSetup, view?: View) => Promise<ExplorerPlot<View>>;
 
 /** Time for the browser to restore a WebGL2 context before the plot starts again. */
 const RESTORE_MS = 1000;
 
 /** One plot, created again whenever `create` or `colors` change, or when the browser drops it. */
-export function PlotHost({ colors, columnsKey, create, group, id, resetClassName }: {
+export function PlotHost<View>({ colors, columnsKey, create, group, id, resetClassName }: {
   colors: Uint8Array | null;
   /** Zoom and selection stay as long as this does. */
   columnsKey: string;
-  create: CreatePlot;
+  create: CreatePlot<View>;
   group: PlotGroup;
   id: string;
   /** Where the button to zoom out goes. */
@@ -39,7 +39,7 @@ export function PlotHost({ colors, columnsKey, create, group, id, resetClassName
   const { themeMode } = useThemeMode();
   const themeRef = useRef(themeMode);
   const hostRef = useRef<HTMLDivElement>(null);
-  const beforeRef = useRef<{ columnsKey: string; rows: Uint32Array | null; view: ScatterView | undefined } | null>(null);
+  const beforeRef = useRef<{ columnsKey: string; rows: Uint32Array | null; view: View | undefined } | null>(null);
   const [plot, setPlot] = useState<ExplorerPlot | null>(null);
   const [failed, setFailed] = useState(false);
   const [zoomed, setZoomed] = useState(false);
@@ -53,7 +53,7 @@ export function PlotHost({ colors, columnsKey, create, group, id, resetClassName
   useEffect(() => {
     const creation = new AbortController();
     const { details, link, queue, report, setup } = group;
-    let created: ExplorerPlot | null = null;
+    let created: ExplorerPlot<View> | null = null;
     // Safari drops the contexts that rested longest when a page has used more than 16, also those of
     // removed plots, and never restores them.
     let restoring = 0;
@@ -94,7 +94,7 @@ export function PlotHost({ colors, columnsKey, create, group, id, resetClassName
     return () => {
       creation.abort();
       clearTimeout(restoring);
-      if (created !== null) beforeRef.current = { columnsKey, rows: link.getSelection(id), view: created.getView?.() };
+      if (created !== null) beforeRef.current = { columnsKey, rows: link.getSelection(id), view: created.getView() };
       created?.dispose();
       details.show(id, null);
       report(id, null);

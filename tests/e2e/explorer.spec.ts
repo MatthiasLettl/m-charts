@@ -130,20 +130,31 @@ test('charts survive many changes of the color', async ({ page }) => {
   expect(await page.evaluate(() => (window as unknown as { lostContexts: number }).lostContexts)).toBe(0);
 });
 
-test('a chart starts again with its selection when the browser drops its context', async ({ page }) => {
+test('charts start again as they were when the browser drops their contexts', async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 1280 });
   await open(page);
-  await drag(page, 'Fare by Distance', [0.45, 0.1], [0.9, 0.7], 'right');
-  await expect.poll(() => matches(page)).toBeLessThan(5000);
-  const selected = await matches(page);
-  const canvas = panel(page, 'Fare by Distance').locator('canvas').first();
-  await canvas.evaluate((element: HTMLCanvasElement) => {
-    element.dataset.dropped = 'true';
-    element.getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext();
-  });
+  await drag(page, 'Fare by Distance', [0.3, 0.3], [0.6, 0.32], 'left');
+  await drag(page, 'Distributions', [0.3, 0.4], [0.6, 0.42], 'left');
+  await drag(page, 'All values', [0.2, 0.3], [0.2, 0.6], 'left');
+  await expect(page.getByRole('button', { name: 'Reset zoom' })).toHaveCount(3);
+  // Few rides, so that the bars need another height than without a selection.
+  await drag(page, 'Fare by Distance', [0.3, 0.2], [0.5, 0.8], 'right');
+  await expect.poll(() => matches(page)).toBeLessThan(1000);
+  expect(await matches(page)).toBeGreaterThan(0);
+  const main = page.locator('main');
+  const before = await main.innerText();
+
+  expect(await main.locator('canvas').evaluateAll((canvases) => canvases.filter((canvas) => {
+    const gl = (canvas as HTMLCanvasElement).getContext('webgl2');
+    if (gl === null) return false;
+    (canvas as HTMLCanvasElement).dataset.dropped = 'true';
+    gl.getExtension('WEBGL_lose_context')!.loseContext();
+    return true;
+  }).length)).toBeGreaterThanOrEqual(5);
   await expect(page.locator('canvas[data-dropped]')).toHaveCount(0);
   await ready(page);
-  await expect.poll(() => matches(page)).toBe(selected);
-  expect(await canvas.evaluate((element: HTMLCanvasElement) => element.getContext('webgl2')!.isContextLost())).toBe(false);
+  // Same axes, zoom buttons and number of rides.
+  await expect.poll(() => main.innerText()).toBe(before);
 });
 
 test('another number of rides starts with its own count', async ({ page }) => {
