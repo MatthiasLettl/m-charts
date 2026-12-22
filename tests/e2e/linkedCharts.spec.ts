@@ -48,11 +48,16 @@ test('the overview opens the linked charts, which follow selections and quick fi
 test('another number of rides starts with its own count', async ({ page }) => {
   await open(page);
   await page.evaluate(() => {
+    const count = document.querySelector('[data-testid="linked-count"]')!;
+    const texts = Object.assign(globalThis, { texts: [] as string[] }).texts;
+    new MutationObserver(() => texts.push(count.textContent ?? '')).observe(count, { characterData: true, childList: true, subtree: true });
     history.pushState(null, '', '/linked?renderer=webgl2&points=2000');
     dispatchEvent(new PopStateEvent('popstate'));
   });
   await expect(page.getByTestId('linked-count')).toHaveText('2,000 of 2,000 rides match');
   await expect(page.locator('main[data-charts="ready"]')).toBeVisible({ timeout: 25_000 });
+  const texts = await page.evaluate(() => (globalThis as unknown as { texts: string[] }).texts);
+  expect(new Set(texts)).toEqual(new Set(['2,000 of 2,000 rides match']));
 });
 
 test('the linked charts fit a phone', async ({ page }) => {

@@ -100,7 +100,6 @@ export function LinkedChartsRoute() {
       created?.dispose();
       setCharts(null);
       setFailed(false);
-      setMatches(rowCount);
       setActive(new Set());
     };
   }, [renderer, rowCount]);
@@ -132,7 +131,7 @@ export function LinkedChartsRoute() {
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
           <div className="min-w-0">
             <p aria-live="polite" className="m-0 text-lg font-semibold tracking-tight tabular-nums" data-testid="linked-count">
-              {formatCount(matches)}
+              {formatCount(charts?.rides.count === rowCount ? matches : rowCount)}
               <span className="font-normal text-muted-foreground"> of {formatCount(rowCount)} rides match</span>
             </p>
             <p className="m-0 mt-0.5 text-sm text-muted-foreground">

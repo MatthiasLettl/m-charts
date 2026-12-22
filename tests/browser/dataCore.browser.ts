@@ -251,6 +251,18 @@ export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
     parallel.commands.commitBrushIntervals({});
     (result.emptyCommit as unknown[]).push(link.getSelection('parallel'));
 
+    // Brushes count next to a new theme as well, and rows still replace them.
+    const theme = {
+      backgroundColor: [1, 1, 1, 1], lineColor: [0.1, 0.4, 0.7, 1],
+      preselectedColor: [0.5, 0.5, 0.5, 1], selectedColor: [0.9, 0.7, 0, 1],
+    } as const;
+    parallel.update({ brushIntervals: brush, theme });
+    const themed = [linked('parallel') === inBrush];
+    await settle();
+    parallel.update({ brushIntervals: {}, theme: { ...theme } });
+    await settle();
+    result.themed = [...themed, link.getSelection('parallel'), brushes()];
+
     // Brushes stay on the axis when its values change.
     parallel.commands.commitBrushIntervals(brush);
     parallelView.updateFields({ y: { kind: 'numeric', values: y.map((value) => 1 - value) } });

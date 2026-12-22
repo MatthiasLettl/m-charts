@@ -44,7 +44,7 @@ for (const renderer of renderers) {
       commandCleared: null, commandLikeBrush: [0, true], commandLikeOption: '1', commandOverBrush: [0, '4,9'],
       controlled: null, emptyBrush: [1, 0], emptyCommit: [null, null], explicitRows: true, filters: [1, 2], heatmap: true, linkOverBrush: [0, '7'],
       marks: [0, 1, null], newValues: true, previewMarks: [true, true], selectRectangle: true, selectRectangleAsync: true,
-      parallelShown: ['0', '1', '0,1'], pending: null, sameRows: true, sampleIds: '4', searchAfterFilter: true,
+      parallelShown: ['0', '1', '0,1'], pending: null, sameRows: true, sampleIds: '4', searchAfterFilter: true, themed: [true, null, 0],
     });
   });
 }

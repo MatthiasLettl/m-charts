@@ -302,6 +302,26 @@ for (const [resolve, expected] of [
   link.dispose();
 }
 
+// A plot that takes the view of a disposed one keeps its rows, with and without a mask.
+for (const selected of [true, false]) {
+  const { link, plots: [a, b] } = connect();
+  a.listener.commit(gesture([1, 2]));
+  b.plot.dispose();
+  if (!selected) link.clear();
+  const next = createFakePlot(b.view);
+  link.connect('b', next.plot);
+  await Promise.resolve();
+  assert.deepEqual(next.rows, selected ? [1, 2] : all);
+}
+
+// A listener of a view can change the link while it applies a selection.
+{
+  const { link, plots: [a] } = connect();
+  a.view.on('filterchange', () => { if (link.getSelection('table') !== null) link.clear('table'); });
+  link.setSelection('table', [3]);
+  assert.deepEqual([a.rows, link.getCount()], [all, rowCount]);
+}
+
 // Linking and unlinking.
 {
   const { link, plots: [a, b, c] } = connect();

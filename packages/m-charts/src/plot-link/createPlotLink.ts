@@ -164,8 +164,12 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   function applyMask(connection: Connection, mask: RowMask | null): void {
     const { applied } = connection;
     if (mask === applied || (mask !== null && applied !== null && mask.every((word, i) => word === applied[i]))) return;
-    connection.adapter.view.setRowMask(mask);
+    // Listeners of the view can change the link again before this returns.
     connection.applied = mask;
+    try { connection.adapter.view.setRowMask(mask); } catch (error) {
+      if (connection.applied === mask) connection.applied = applied;
+      throw error;
+    }
   }
 
   function applyMasks(): void {
@@ -348,10 +352,16 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     // Another plot can use the id by now.
     if (connections.get(id) !== connection) return;
     connections.delete(id);
+    // They keep the plot in memory.
+    tiles.clear();
     if (plotDisposed) {
       connection.subscription.dispose();
+      const { adapter: { view }, applied } = connection;
       // The view may live on. Wait until the plot no longer listens to it.
-      queueMicrotask(() => releaseClientViewRowMask(connection.adapter.view, connection.applied));
+      queueMicrotask(() => {
+        const next = [...connections.values()].find((other) => other.adapter.view === view);
+        if (next === undefined || next.applied !== applied) releaseClientViewRowMask(view, applied);
+      });
     } else release(connection);
     if (selections.has(id)) commit(id, null);
     else if (current?.id === id) cancelPreview();

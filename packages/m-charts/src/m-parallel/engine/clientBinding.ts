@@ -30,7 +30,7 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         const { rawValuesByAxis } = evaluation.buffers;
         evaluation = evaluate();
         const snapshot = plot.commands.getStateSnapshot();
-        repeatsBrushes = mutable.brushIntervals === undefined;
+        repeatsBrushes = true;
         try { update({
           brushIntervals: snapshot.brush.brushIntervals,
           axisViewports: snapshot.axisViewports,
@@ -49,7 +49,10 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         }
         if (mutable.theme !== undefined && mutable.theme !== theme) {
           theme = mutable.theme;
-          apply(mutable);
+          const { brushIntervals, ...others } = mutable;
+          // New brushes are a commit of their own, also next to a new theme.
+          if (brushIntervals !== undefined) update({ brushIntervals });
+          apply(others);
         } else update(mutable);
       };
       plot.use(() => clientView.view.on('change', () => apply()));
