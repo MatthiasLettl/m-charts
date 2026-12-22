@@ -61,6 +61,7 @@ import {
   zoomFastScatterViewportAtPointer,
   zoomFastScatterViewportToRectangle,
 } from '../core/index.js';
+import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import {
   rowsToSourceIndices, selectScatterRows, type ScatterSelectionShape, type SelectScatterRowsOnGpu,
@@ -105,6 +106,14 @@ const selectionRows = new WeakMap<FastScatterSelectionEvent, RowMask>();
 /** @internal Rows of the last gesture without the client view, when they are already known. */
 export function getScatterSelectionRows(event: FastScatterSelectionEvent): RowMask | undefined {
   return selectionRows.get(event);
+}
+
+const linkedSelections = new WeakSet<object>();
+
+/** @internal A linked selection can be active while other plots hide all of its rows. */
+export function setScatterLinkedSelection(plot: object, active: boolean): void {
+  if (active) linkedSelections.add(plot);
+  else linkedSelections.delete(plot);
 }
 
 /** @internal Streaming adapter handoff; not part of the public plot contract. */
@@ -452,7 +461,7 @@ export function createFastScatterEngine(
       activeSelectionFilters = [];
       const emptySourceIndices = new Uint32Array(0);
       const currentSelection = optionsState.selectedSourceIndices;
-      if (currentSelection === undefined || currentSelection.length === 0) {
+      if ((currentSelection === undefined || currentSelection.length === 0) && !linkedSelections.has(instance)) {
         commands.clearOverlays('committed-selection');
         return {
           durationMs: 0,
@@ -1797,8 +1806,9 @@ export function createFastScatterEngine(
         resetScatterIndexes(next);
       }
       const previousSelectedSourceIndices = optionsState.selectedSourceIndices;
+      const selectionRepeated = isVisibleLinkedRows(partialOptions.selectedSourceIndices);
       if (
-        partialOptions.selectedSourceIndices !== undefined &&
+        partialOptions.selectedSourceIndices !== undefined && !selectionRepeated &&
         partialOptions.selectedSourceIndices !== previousSelectedSourceIndices
       ) {
         selectionVersion += 1;
@@ -1819,7 +1829,7 @@ export function createFastScatterEngine(
           calculateFastScatterDomain(optionsState.columns, optionsState.spec);
       }
       if (
-        partialOptions.selectedSourceIndices !== undefined &&
+        partialOptions.selectedSourceIndices !== undefined && !selectionRepeated &&
         !areSourceIndexArraysEqual(
           previousSelectedSourceIndices,
           partialOptions.selectedSourceIndices,

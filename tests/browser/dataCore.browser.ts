@@ -164,6 +164,95 @@ export async function exerciseLink(renderer: ResolvedPlotRenderer) {
   }
 }
 
+/** Every way to change a selection keeps the plots and the link in step. */
+export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
+  const rowCount = 120_000;
+  const plots = await createLinkedPlots(renderer, rowCount);
+  const { columns: { x, y, z }, histogram, link, parallel, scatter } = plots;
+  const rowsWhere = (test: (row: number) => boolean) =>
+    Uint32Array.from({ length: rowCount }, (_, row) => row).filter(test);
+  const linked = (id: string) => [...link.getSelection(id) ?? []].join();
+  const rectangle = (max: number) => ({ bounds: { x: { max, min: 0 }, y: unit, yKey: 'y' }, plotId: 'y' });
+  const filters = () => [scatter, histogram].map((plot) => plot.commands.getStateSnapshot().selectionFilters.length);
+  const result: Record<string, unknown> = {};
+  try {
+    // A preview of another plot is temporary, so the filters stay.
+    scatter.commands.selectRectangle(rectangle(0.2));
+    histogram.commands.selectBins({ binIndices: [0, 1], subplotId: 'z' });
+    const rows = scatter.commands.getStateSnapshot().selectedSourceIndices.join();
+    link.preview('table', [1, 2, 3]);
+    await settle();
+    link.cancelPreview();
+    await settle();
+    result.filters = filters();
+    result.sameRows = scatter.commands.getStateSnapshot().selectedSourceIndices.join() === rows;
+    link.clear();
+
+    // Clearing a plot counts even when other plots hide all of its selected rows.
+    scatter.commands.selectRectangle(rectangle(0.2));
+    link.setSelection('table', rowsWhere((row) => x[row]! > 0.5).slice(0, 1));
+    await settle();
+    scatter.commands.clearSelection();
+    result.clearedWhileHidden = link.getSelection('scatter');
+    link.clear();
+
+    // Rows from the application replace a brush, whichever side they come from.
+    const brush = { y: [{ max: 0.5, min: 0 }] };
+    const inBrush = rowsWhere((row) => y[row]! <= 0.5).join();
+    const brushes = () => Object.values(parallel.commands.getStateSnapshot().brush.brushIntervals).flat().length;
+    parallel.commands.commitBrushIntervals(brush);
+    link.setSelection('parallel', [7]);
+    result.linkOverBrush = [brushes(), linked('parallel')];
+    parallel.commands.commitBrushIntervals(brush);
+    result.brushAgain = linked('parallel') === inBrush;
+    parallel.commands.setSelectedSourceIndices(new Uint32Array([4, 9]));
+    result.commandOverBrush = [brushes(), linked('parallel')];
+    link.setSelection('table', [9]);
+    await settle();
+    result.commandAfterFilter = linked('parallel');
+    parallel.commands.clearBrushes();
+    result.commandCleared = link.getSelection('parallel');
+    link.clear();
+
+    // Rows appended to bins.
+    histogram.commands.selectBins({ binIndices: [0], subplotId: 'z' });
+    const inBin = link.getSelection('histogram')!;
+    const other = rowsWhere((row) => z[row]! > 0.9).slice(0, 2);
+    histogram.commands.selectBins({ kind: 'append', sourceIndices: other });
+    result.appended = linked('histogram') === [...inBin, ...other].sort((a, b) => a - b).join();
+    link.clear();
+
+    // `clear` also ends what the link does not know yet.
+    const pending = scatter.commands.selectRectangleAsync(rectangle(0.5));
+    parallel.commands.commitBrushIntervals({ y: [{ max: 3, min: 2 }] });
+    link.clear();
+    result.pending = await pending;
+    result.afterClear = [brushes(), link.getSelection('scatter')];
+
+    // Another filter meanwhile does not end a running search.
+    scatter.commands.selectRectangle(rectangle(0.1));
+    const running = scatter.commands.selectRectangleAsync(rectangle(0.5));
+    link.setSelection('table', rowsWhere((row) => row % 2 === 0));
+    await running;
+    result.searchAfterFilter = linked('scatter') === rowsWhere((row) => x[row]! <= 0.5).join();
+    link.clear();
+
+    // A heat map selects whole cells, also the rows that are hidden.
+    scatter.update({ visualizationMode: 'heatmap' });
+    await settle();
+    scatter.commands.selectRectangle(rectangle(0.503));
+    const cells = linked('scatter');
+    link.clear();
+    link.setSelection('table', rowsWhere((row) => row % 2 === 0));
+    await settle();
+    scatter.commands.selectRectangle(rectangle(0.503));
+    result.heatmap = cells !== '' && linked('scatter') === cells;
+    return result;
+  } finally {
+    plots.dispose();
+  }
+}
+
 /** Two scatter plots of the same columns, a histogram and a parallel plot on one device. */
 export async function exerciseSharedGpu() {
   const sharedGpu = createSharedGpu();

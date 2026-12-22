@@ -27,11 +27,13 @@ export async function createWebgpuContext(
   }
   let device = lease?.device;
   let canvasContext: GPUCanvasContext | null = null;
+  let unwatch: (() => void) | undefined;
   const release = () => {
     if (lease === undefined) {
       device?.destroy();
       return;
     }
+    unwatch?.();
     canvasContext?.unconfigure();
     lease.release();
   };
@@ -49,7 +51,7 @@ export async function createWebgpuContext(
       device,
       format,
     });
-    void device.lost.then((info) => options.onDeviceLost?.(info));
+    unwatch = watchDeviceLoss(device, options.onDeviceLost);
 
     return {
       adapter,
@@ -68,6 +70,16 @@ export async function createWebgpuContext(
     release();
     throw error;
   }
+}
+
+/**
+ * A shared device can outlive many plots, and its promise keeps every callback.
+ * The result drops the listener, and with it the data of a disposed plot.
+ */
+function watchDeviceLoss(device: GPUDevice, onDeviceLost: WebgpuContextOptions['onDeviceLost']): () => void {
+  let listener = onDeviceLost;
+  void device.lost.then((info) => listener?.(info));
+  return () => { listener = undefined; };
 }
 
 function assertBufferRequirements(adapter: GPUAdapter, options: WebgpuContextOptions): void {

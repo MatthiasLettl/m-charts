@@ -34,6 +34,20 @@ for (const renderer of renderers) {
 }
 
 for (const renderer of renderers) {
+  test(`${renderer} keeps plots and link in step`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(
+      async ({ fixture, renderer }) => (await import(fixture)).exerciseLinkSync(renderer), { fixture, renderer },
+    );
+    expect(result).toEqual({
+      afterClear: [0, null], appended: true, brushAgain: true, clearedWhileHidden: null, commandAfterFilter: '4,9',
+      commandCleared: null, commandOverBrush: [0, '4,9'], filters: [1, 2], heatmap: true, linkOverBrush: [0, '7'],
+      pending: null, sameRows: true, searchAfterFilter: true,
+    });
+  });
+}
+
+for (const renderer of renderers) {
   test(`${renderer} selects in the background like the blocking commands`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const { actual, expected, results } = await page.evaluate(

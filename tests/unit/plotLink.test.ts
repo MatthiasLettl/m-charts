@@ -161,6 +161,49 @@ for (const [resolve, expected] of [
   assert.deepEqual([a.rows, b.rows, c.rows], [all, all, all]);
 }
 
+// In a union, the rows of other selections count for every range.
+{
+  const { link, plots: [a, b] } = connect('union', 0);
+  const range: LinkGesture = {
+    ...gesture([1]),
+    range: { dimension: { createSteps: () => new Int16Array(rowCount), key: 'axis', stepCount: 4 }, steps: [[0, 1]] },
+  };
+  link.setSelection('table', [2, 3]);
+  a.listener.preview(range);
+  nextFrame();
+  assert.equal(b.previews, 1);
+  assert.deepEqual([...rowMaskToIndices(b.calls.tiles[0]!.always!)], [2, 3]);
+  assert.deepEqual([...rowMaskToIndices(b.calls.tiles[0]!.base!)], all);
+  link.setSelection('a', [5]);
+  a.listener.preview({ ...range, kind: 'append' });
+  nextFrame();
+  assert.deepEqual([...rowMaskToIndices(b.calls.tiles.at(-1)!.always!)], [2, 3, 5]);
+}
+
+// A clear reaches plots without a stored selection, for example with a running search.
+{
+  const { link, plots: [a, b] } = connect();
+  a.listener.commit(gesture([1]));
+  link.clear();
+  assert.deepEqual([a.calls.cleared, b.calls.cleared], [1, 1]);
+  link.clear('b');
+  assert.equal(b.calls.cleared, 2);
+}
+
+// The link leaves views alone that it no longer owns.
+{
+  const { link, plots: [a, b, c] } = connect();
+  c.listener.commit(gesture([1, 2]));
+  a.plot.dispose();
+  a.view.dispose();
+  b.plot.dispose();
+  const mask = createRowMask([7], rowCount);
+  b.view.setRowMask(mask);
+  await Promise.resolve();
+  assert.deepEqual(b.rows, [7]);
+  link.dispose();
+}
+
 // Linking and unlinking.
 {
   const { link, plots: [a, b, c] } = connect();

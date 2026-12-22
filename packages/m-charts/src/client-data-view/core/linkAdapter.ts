@@ -1,5 +1,5 @@
 import type { ClientDataView } from './types.js';
-import type { RowMask } from './rowMask.js';
+import { combineRowMasks, rowMaskToIndices, type RowMask } from './rowMask.js';
 import type { Disposable } from '../../plot-engine/core/disposable.js';
 
 export type LinkSelectionKind = 'append' | 'replace';
@@ -90,6 +90,24 @@ export function registerLinkAdapter(plot: object, adapter: LinkAdapter): void {
 /** @internal */
 export function getLinkAdapter(plot: object): LinkAdapter | undefined {
   return adapters.get(plot);
+}
+
+const visibleRows = new WeakSet<object>();
+
+/**
+ * @internal The rows of a linked selection that a plot shows at the moment. A
+ * plot that receives them keeps the filters of the selection, as the
+ * selection itself did not change.
+ */
+export function getVisibleLinkedRows(selection: RowMask, activeMask: RowMask): Uint32Array {
+  const rows = rowMaskToIndices(combineRowMasks(selection, activeMask, 'intersect'));
+  visibleRows.add(rows);
+  return rows;
+}
+
+/** @internal */
+export function isVisibleLinkedRows(rows: Uint32Array | readonly number[] | undefined): rows is Uint32Array {
+  return rows !== undefined && visibleRows.has(rows);
 }
 
 const objectIds = new WeakMap<object, number>();

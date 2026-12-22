@@ -52,6 +52,7 @@ import {
 import { createBinSizeLookup, getRequestedBinSize } from '../core/aggregation.js';
 import { histogramIndexKey } from '../core/aggregationPlanner.js';
 import { collectSourceIndices, sortUniqueSourceIndices } from '../core/sourceIndices.js';
+import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import type { HistogramPlotCommands } from './histogramCommands.js';
 import type {
   HistogramBrushEvent,
@@ -908,10 +909,22 @@ export function createHistogramEngine(
       if (state.pendingSelection && partialOptions.selectedSourceIndices === undefined && dataChanged) {
         materializeSelectionFromState();
       }
+      const { selectedSourceIndices: sourceIndices } = partialOptions;
+      const selectionRepeated = isVisibleLinkedRows(sourceIndices);
+      if (selectionRepeated && state.lastSelection !== null) {
+        state = {
+          ...state,
+          lastSelection: {
+            ...state.lastSelection, selectedSourceCount: sourceIndices.length, sourceIndices,
+            sourceIndicesAvailable: true, sourceIndicesStatus: 'available',
+          },
+          pendingSelection: undefined,
+        };
+      }
       const selectedSourceIndices = partialOptions.selectedSourceIndices === undefined
         ? state.selectedSourceIndices
         : normalizeSourceIndices(partialOptions.selectedSourceIndices);
-      const selectionChanged = partialOptions.selectedSourceIndices !== undefined &&
+      const selectionChanged = partialOptions.selectedSourceIndices !== undefined && !selectionRepeated &&
         ((state.pendingSelection !== undefined && dataChanged) ||
           !areSourceIndexArraysEqual(state.selectedSourceIndices, selectedSourceIndices));
       const committed = state.options.viewport ?? state.viewport;

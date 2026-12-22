@@ -1,10 +1,11 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import { objectKey, registerLinkAdapter, type LinkGesture, type LinkRange } from '../../client-data-view/core/linkAdapter.js';
 import {
   normalizeParallelBrushIntervals, type ParallelActiveBrushInterval, type ParallelBrushIntervals, type ParallelBuffers,
 } from '../core/index.js';
+import { isExplicitParallelSelection } from './createParallelEngine.js';
 import type { ParallelFastPlotInstance } from './types.js';
 
 /** Previews snap to this many steps of the axis. The committed brush is exact. */
@@ -89,17 +90,29 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
 
   const getCommitted = () => plot.commands.getStateSnapshot().brush.brushIntervals;
 
+  /** Rows replace the brushes, as a plot has one selection. */
+  function showSelection(rows: Uint32Array): void {
+    if (normalize(getCommitted()).length > 0) plot.commands.clearBrushes();
+    plot.commands.setSelectedSourceIndices(rows);
+  }
+
   registerLinkAdapter(plot, {
-    clear: () => plot.commands.clearBrushes(),
+    clear() {
+      const { brush, selectedSourceIndices } = plot.commands.getStateSnapshot();
+      if (selectedSourceIndices.length > 0 || normalize(brush.brushIntervals).length > 0) plot.commands.clearBrushes();
+    },
     getRanges: (name) => getBuffers().axisOrder
       .filter((axis) => name === undefined || axis === name)
       .map((axis) => getRange(axis, normalize(getCommitted()))),
     getSelection() {
       const brushes = normalize(getCommitted());
-      return brushes.length === 0 ? null : { kind: 'replace', rows: () => selectBrushes(brushes) };
+      if (brushes.length > 0) return { kind: 'replace', rows: () => selectBrushes(brushes) };
+      const rows = plot.commands.getStateSnapshot().selectedSourceIndices;
+      return rows.length === 0 ? null : { kind: 'replace', rows: () => createRowMask(rows, rowCount) };
     },
     observe(listener) {
       let committed = getCommitted();
+      let replacing = false;
       const subscriptions = [
         plot.on('brushpreview', (event) => {
           if (event.defaultAction === 'select') listener.preview(createGesture(event.brushIntervals, committed));
@@ -110,10 +123,21 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
         plot.on('brushcommit', (event) => {
           if (event.defaultAction !== 'select') return;
           // The plot repeats its brushes after a change of the visible rows.
-          const repeated = JSON.stringify(normalize(event.brushIntervals)) === JSON.stringify(normalize(committed));
+          const repeated = event.reason !== 'clear' &&
+            JSON.stringify(normalize(event.brushIntervals)) === JSON.stringify(normalize(committed));
           committed = event.brushIntervals;
+          if (replacing) return;
           if (repeated) listener.cancel();
           else listener.commit(createGesture(committed, committed));
+        }),
+        plot.on('selectionchange', (event) => {
+          if (replacing || !isExplicitParallelSelection(event)) return;
+          const { sourceIndices } = event;
+          if (event.activeBrushes.length > 0) {
+            replacing = true;
+            try { showSelection(sourceIndices); } finally { replacing = false; }
+          }
+          listener.commit({ kind: 'replace', rows: () => createRowMask(sourceIndices, rowCount) });
         }),
         plot.use(() => toDisposable(() => listener.dispose())),
       ];
@@ -122,7 +146,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     rowCount,
     // The plot selects the visible rows inside its brushes by itself.
     setHighlight() {},
-    showSelection: (rows) => plot.commands.setSelectedSourceIndices(rows),
+    showSelection,
     view,
   });
 }

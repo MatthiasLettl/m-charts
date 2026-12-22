@@ -6,7 +6,8 @@ import { createRowTest, type SelectionColumns } from './selection.js';
 const MIN_GPU_ROWS = 100_000;
 /** Coarse on purpose: the GPU also runs the exact test near the sides. */
 const GPU_GRID_SIZE = 256;
-const ROWS_PER_CHECK = 32_768;
+/** An exact test against a long outline takes microseconds per row. */
+const ROWS_PER_CHECK = 1024;
 const SLICE_MS = 8;
 
 interface Point {
@@ -75,30 +76,40 @@ export async function selectScatterRows(
     if (result !== null) {
       const test = createRowTest({ ...columns, activeMask: undefined }, y, shape);
       const rows = result.inside;
-      for (const row of rowMaskToIndices(result.uncertain)) {
+      const uncertain = rowMaskToIndices(result.uncertain);
+      const finished = await runInSlices(0, uncertain.length, isCurrent, (index) => {
+        const row = uncertain[index]!;
         if (test.matches(row)) rows[row >>> 5]! |= 1 << (row & 31);
         else rows[row >>> 5]! &= ~(1 << (row & 31));
-      }
-      return { backend: 'webgpu', rows };
+      });
+      return finished ? { backend: 'webgpu', rows } : null;
     }
   }
 
   const test = createRowTest({ ...columns, activeMask: undefined }, y, shape);
   const rows = new Uint32Array(Math.ceil(rowCount / 32));
+  const finished = await runInSlices(test.startIndex, test.endIndex, isCurrent, (index) => {
+    const row = test.order === undefined ? index : test.order[index]!;
+    if (test.matches(row)) rows[row >>> 5]! |= 1 << (row & 31);
+  });
+  return finished ? { backend: 'cpu', rows } : null;
+}
+
+/** Visits every index and lets the page work in between. Stops with false once `isCurrent` is false. */
+async function runInSlices(
+  start: number, end: number, isCurrent: () => boolean, visit: (index: number) => void,
+): Promise<boolean> {
   let deadline = performance.now() + SLICE_MS;
-  for (let start = test.startIndex; start < test.endIndex; start += ROWS_PER_CHECK) {
-    const end = Math.min(test.endIndex, start + ROWS_PER_CHECK);
-    for (let index = start; index < end; index += 1) {
-      const row = test.order === undefined ? index : test.order[index]!;
-      if (test.matches(row)) rows[row >>> 5]! |= 1 << (row & 31);
-    }
-    if (end < test.endIndex && performance.now() >= deadline) {
+  for (let from = start; from < end; from += ROWS_PER_CHECK) {
+    const to = Math.min(end, from + ROWS_PER_CHECK);
+    for (let index = from; index < to; index += 1) visit(index);
+    if (to < end && performance.now() >= deadline) {
       await yieldToPage();
-      if (!isCurrent()) return null;
+      if (!isCurrent()) return false;
       deadline = performance.now() + SLICE_MS;
     }
   }
-  return { backend: 'cpu', rows };
+  return true;
 }
 
 /** Sorted source indices of the rows that are also active. */

@@ -64,6 +64,9 @@ decides which rows a plot shows:
 | `union` | The rows that match at least one selection. |
 | `single` | The rows of the latest selection. A new one clears the one before. |
 
+The subplots of one histogram share its selection. Use one histogram per
+column when they should filter each other.
+
 `getCount()` and `getRowMask()` without an id combine all selections. With an
 id they answer for that plot. `getSelection(id)` returns the rows of one
 selection.
@@ -83,6 +86,11 @@ link.setSelection('search', null); // removes one selection
 link.clear(); // removes all of them
 ```
 
+Select rows of a linked plot through the link, or with the commands of the plot
+such as `selectBins` or `setSelectedSourceIndices`. They replace a parallel
+brush. The controlled option `selectedSourceIndices` only marks rows and does
+not filter other plots.
+
 Rows are row numbers or `{ mask }` with one bit per row. `createRowMask` and
 `rowMaskToIndices` convert between the two.
 
@@ -94,9 +102,9 @@ step costs well under a millisecond at any size. Plots that draw single rows
 follow up to `previewRowLimit` rows, 1,000,000 by default, and change at the
 end of the gesture above it.
 
-The start of a gesture prepares the tables. To prepare them earlier, call
-`link.prepare(id)`, for example when a chart scrolls into view. No hover is
-needed. `link.preview(id, rows)` shows a preview from your own input.
+A gesture prepares the tables with its start, on parallel coordinates with its
+first move. To prepare them earlier, call `link.prepare(id)`, for example when
+a chart scrolls into view. No hover is needed. `link.preview(id, rows)` shows a preview from your own input.
 
 A cancelled gesture changes nothing: `pointercancel`, `brushcancel` and
 `link.cancelPreview()` drop the preview, and committed selections stay as they

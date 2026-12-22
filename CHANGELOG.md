@@ -6,7 +6,8 @@ should remain unchanged.
 
 ## Unreleased
 
-No API was removed or renamed.
+No API was removed or renamed. TypeScript code that implements or
+mocks `ClientDataView` or the scatter or parallel commands needs the new members.
 
 - Linked plots: `createPlotLink` lets selections in scatter plots, histograms
   and parallel coordinates filter each other (`crossfilter`, `intersect`,

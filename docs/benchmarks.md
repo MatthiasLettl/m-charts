@@ -39,9 +39,9 @@ rows with `sharedGpu`, and 320 MB without.
 
 ## How to read them
 
-- The lasso has 200 corners and selects about three quarters of the points. Linked plots are a
-  scatter plot, a histogram and parallel coordinates, all of which a brush on
-  one parallel axis filters.
+- The lasso has 200 corners and selects about three quarters of the points.
+  Linked plots are a scatter plot, a histogram and parallel coordinates, all of
+  which a brush on one parallel axis filters.
 - A linked preview step includes the wait for the next animation frame. At 1M
   rows all plots follow the brush. At 10M only the histogram does, which is why
   the steps are faster there, see `previewRowLimit`.

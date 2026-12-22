@@ -1,5 +1,6 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
-import { combineRowMasks, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { evaluateHistogramClientView } from '../core/clientView.js';
 import { resolveHistogramRendererTheme } from '../core/renderer.js';
 import { registerHistogramLink } from './linkAdapter.js';
@@ -70,7 +71,7 @@ export function prepareHistogramBinding(options: HistogramPlotOptions) {
             hoverSourceIndex: null,
             selectedSourceIndices: highlight === null
               ? []
-              : rowMaskToIndices(combineRowMasks(highlight, evaluation.activeMask, 'intersect')),
+              : getVisibleLinkedRows(highlight, evaluation.activeMask),
           } : {}),
         });
         plot.commands.render();

@@ -1,5 +1,5 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
   hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind,
@@ -118,13 +118,21 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     if (event.binDescriptors.length === 0) {
       return { kind, rows: () => createRowMask(event.sourceIndices, rowCount) };
     }
+    if (event.tool === 'programmatic') {
+      // A command can append single rows to bins that were selected before.
+      const bins = createGesture(event.binDescriptors, kind);
+      return { kind, rows: () => combineRowMasks(bins.rows(), createRowMask(event.sourceIndices, rowCount), 'union') };
+    }
     // Earlier bins are part of the link's selection already.
-    const last = kind === 'append' && event.tool !== 'programmatic' ? filters.at(-1) : undefined;
+    const last = kind === 'append' ? filters.at(-1) : undefined;
     return createGesture(last?.binDescriptors ?? event.binDescriptors, kind);
   }
 
   registerLinkAdapter(plot, {
-    clear: () => { plot.commands.clearSelection(); },
+    clear() {
+      const { selectedSourceIndices, selectionFilters } = plot.commands.getStateSnapshot();
+      if (selectedSourceIndices.length > 0 || selectionFilters.length > 0) plot.commands.clearSelection();
+    },
     getRanges: (name) => getAggregation().subplots
       .filter((subplot) => name === undefined || subplot.subplotId === name).map(getRange),
     getSelection() {
@@ -145,7 +153,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
         }),
         plot.on('selectionchange', (event) => {
           // A later event for the same bins only adds their rows.
-          if (event.binDescriptors.length > 0 && event.binDescriptors === lastBins) return;
+          if (event.tool !== 'programmatic' && event.binDescriptors.length > 0 && event.binDescriptors === lastBins) return;
           lastBins = event.binDescriptors;
           listener.commit(readSelection(event));
         }),

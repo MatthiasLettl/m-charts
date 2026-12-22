@@ -44,7 +44,9 @@ interface LinkedCharts {
   setTheme(mode: ThemeMode): void;
 }
 
-type Hosts = Record<'histogram' | 'parallel' | 'scatter', HTMLElement>;
+const HISTOGRAMS = ['hour', 'duration', 'tip'] as const;
+
+type Hosts = Record<'parallel' | 'scatter' | (typeof HISTOGRAMS)[number], HTMLElement>;
 
 export function LinkedChartsRoute() {
   const { search } = useLocation();
@@ -53,9 +55,7 @@ export function LinkedChartsRoute() {
   const [searchParams, setSearchParams] = useSearchParams();
   const points = Number(searchParams.get('points'));
   const rowCount = Number.isInteger(points) && points > 0 && points <= ROW_COUNTS[1] ? points : ROW_COUNTS[0];
-  const scatterRef = useRef<HTMLDivElement>(null);
-  const histogramRef = useRef<HTMLDivElement>(null);
-  const parallelRef = useRef<HTMLDivElement>(null);
+  const hostsRef = useRef({} as Hosts);
   const [charts, setCharts] = useState<LinkedCharts | null>(null);
   const [failed, setFailed] = useState(false);
   const [matches, setMatches] = useState<number>(rowCount);
@@ -74,13 +74,14 @@ export function LinkedChartsRoute() {
       // Shows the loading text before the rides are generated.
       await new Promise((done) => setTimeout(done, 30));
       if (creation.signal.aborted) return;
-      const hosts = { histogram: histogramRef.current!, parallel: parallelRef.current!, scatter: scatterRef.current! };
+      const hosts = hostsRef.current;
       created = await createLinkedCharts(hosts, createTaxiRides(rowCount), renderer, themeRef.current, creation.signal);
       if (creation.signal.aborted) {
         created.dispose();
         return;
       }
       const { link } = created;
+      setMatches(link.getCount());
       link.on('change', () => {
         setMatches(link.getCount());
         setActive(new Set([...QUICK_FILTERS, ...Object.keys(hosts).map((id) => ({ id }))]
@@ -179,7 +180,8 @@ export function LinkedChartsRoute() {
         </div>
         <div className="grid min-h-0 flex-1 gap-3 lg:grid-cols-[3fr_2fr] lg:grid-rows-[3fr_2fr]">
           <ChartPanel
-            hostRef={scatterRef}
+            hostIds={['scatter']}
+            hostsRef={hostsRef}
             legend={(
               <ul className="m-0 flex list-none gap-3 p-0 text-xs text-muted-foreground">
                 {TAXI_ZONES.map(({ color, label }) => (
@@ -193,17 +195,25 @@ export function LinkedChartsRoute() {
             status={status}
             title="Fare by distance"
           />
-          <ChartPanel hostRef={histogramRef} status={status} title="Hour, duration (min) and tip (%)" />
-          <ChartPanel className="lg:col-span-2" hostRef={parallelRef} plotClassName="px-5 pt-3 pb-10" status={status} title="All values of a ride" />
+          <ChartPanel hostIds={HISTOGRAMS} hostsRef={hostsRef} status={status} title="Hour, duration (min) and tip (%)" />
+          <ChartPanel
+            className="lg:col-span-2"
+            hostIds={['parallel']}
+            hostsRef={hostsRef}
+            plotClassName="px-5 pt-3 pb-6 [&_.parallel-fast-axis-label]:-bottom-3!"
+            status={status}
+            title="All values of a ride"
+          />
         </div>
       </main>
     </div>
   );
 }
 
-function ChartPanel({ className = '', hostRef, legend, plotClassName = 'pr-2 pb-2', status, title }: {
+function ChartPanel({ className = '', hostIds, hostsRef, legend, plotClassName = 'pr-2 pb-2', status, title }: {
   className?: string;
-  hostRef: RefObject<HTMLDivElement | null>;
+  hostIds: readonly (keyof Hosts)[];
+  hostsRef: RefObject<Hosts>;
   legend?: ReactNode;
   /** Room around the plot, such as for axis titles outside of it. */
   plotClassName?: string;
@@ -217,7 +227,13 @@ function ChartPanel({ className = '', hostRef, legend, plotClassName = 'pr-2 pb-
         {legend}
       </div>
       <div className={`relative min-h-0 flex-1 max-lg:h-96 max-lg:flex-none ${plotClassName}`}>
-        <div className="relative size-full" ref={hostRef} />
+        <div className="flex size-full flex-col">
+          {hostIds.map((id) => (
+            <div className="min-h-0 flex-1" key={id}>
+              <div className="relative size-full" ref={(host) => { if (host !== null) hostsRef.current[id] = host; }} />
+            </div>
+          ))}
+        </div>
         {status === null ? null : (
           <p className="absolute inset-0 m-0 grid place-items-center p-4 text-center text-sm text-muted-foreground">{status}</p>
         )}
@@ -243,9 +259,6 @@ async function createLinkedCharts(
   const common = { renderer, sharedGpu: renderer === 'webgl2' ? undefined : createSharedGpu(), signal };
 
   const scatterColumns = { ...style, x: distance, y: { fare } };
-  const histogramColumns = {
-    ids, parameters: parameters.filter(({ key }) => key !== 'distance' && key !== 'fare'), valuesByParameter: values,
-  };
   const buffers = createParallelPlotBuffers({
     ...style, axes: parameters, axisOrder: AXES.map(({ key }) => key), valuesByAxis: values,
   });
@@ -264,22 +277,27 @@ async function createLinkedCharts(
       theme: getFastScatterTheme(themeMode),
       viewport: { x: { max: 35, min: 0 }, yByPlot: { fare: { max: 120, min: 0 } } },
     }),
-    createHistogramPlot(hosts.histogram, {
-      ...common,
-      clientView: { view: createHistogramClientDataView({ columns: histogramColumns }) },
-      columns: histogramColumns,
-      spec: {
-        mode: 'histogram',
-        parameters: histogramColumns.parameters,
-        subplots: histogramColumns.parameters.map(({ key, label }) => ({ id: key, label, parameterKey: key })),
-      },
-      theme: getHistogramTheme(themeMode),
-    }),
     createParallelPlot(hosts.parallel, {
       ...common,
       buffers,
       clientView: { view: createParallelClientDataView({ buffers }) },
       theme: getParallelFastTheme(themeMode),
+    }),
+    // One plot per value, so that a selection in one also filters the other two.
+    ...HISTOGRAMS.map((key) => {
+      const parameter = parameters.find((candidate) => candidate.key === key)!;
+      const columns = { ids, parameters: [parameter], valuesByParameter: { [key]: values[key] } };
+      return createHistogramPlot(hosts[key], {
+        ...common,
+        clientView: { view: createHistogramClientDataView({ columns }) },
+        columns,
+        spec: {
+          mode: 'histogram',
+          parameters: columns.parameters,
+          subplots: [{ id: key, label: parameter.label, parameterKey: key }],
+        },
+        theme: getHistogramTheme(themeMode),
+      });
     }),
   ]);
   const failure = results.find((result) => result.status === 'rejected');
@@ -287,16 +305,18 @@ async function createLinkedCharts(
     for (const result of results) if (result.status === 'fulfilled') result.value.dispose();
     throw failure.reason;
   }
-  const [scatter, histogram, parallel] = results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as
-    [ScatterPlotInstance, HistogramPlotInstance, ParallelPlotInstance];
+  const [scatter, parallel, ...histograms] = results.map((result) => (result as PromiseFulfilledResult<unknown>).value) as
+    [ScatterPlotInstance, ParallelPlotInstance, ...HistogramPlotInstance[]];
 
   scatter.use(createDefaultScatterBindings({ asyncSelection: true }));
   scatter.use(createDefaultScatterAxes());
-  histogram.use(createDefaultHistogramBindings());
-  histogram.use(createDefaultHistogramAxes({
-    formatTick: ({ axis, label, value }) => axis === 'x' ? String(Math.max(0, Math.round(value))) : label,
-    title: 'Rides',
-  }));
+  for (const histogram of histograms) {
+    histogram.use(createDefaultHistogramBindings());
+    histogram.use(createDefaultHistogramAxes({
+      formatTick: ({ axis, label, value }) => axis === 'x' ? String(Math.max(0, Math.round(value))) : label,
+      title: 'Rides',
+    }));
+  }
   parallel.use(createDefaultParallelBindings({ brushHitTest: createParallelDomBrushHitTest() }));
   parallel.use(createDefaultParallelAxes({
     // The demo has its own styles for these axes.
@@ -307,27 +327,29 @@ async function createLinkedCharts(
 
   const link = createPlotLink({ rowCount: rides.count });
   link.connect('scatter', scatter);
-  link.connect('histogram', histogram);
   link.connect('parallel', parallel);
+  histograms.forEach((histogram, index) => link.connect(HISTOGRAMS[index]!, histogram));
   // Bars keep their scale during a drag. Afterwards the counts fill the height again.
   link.on('change', () => {
-    const { aggregation, viewport } = histogram.commands.getStateSnapshot();
-    const fitted = createDefaultHistogramViewport(aggregation).subplotById;
-    histogram.commands.setViewport({
-      subplotById: Object.fromEntries(Object.entries(viewport.subplotById).map(([id, { x }]) => [id, { x, y: fitted[id]!.y }])),
-    });
+    for (const histogram of histograms) {
+      const { aggregation, viewport } = histogram.commands.getStateSnapshot();
+      const fitted = createDefaultHistogramViewport(aggregation).subplotById;
+      histogram.commands.setViewport({
+        subplotById: Object.fromEntries(Object.entries(viewport.subplotById).map(([id, { x }]) => [id, { x, y: fitted[id]!.y }])),
+      });
+    }
   });
   return {
     dispose() {
       link.dispose();
-      for (const plot of [scatter, histogram, parallel]) plot.dispose();
+      for (const plot of [scatter, parallel, ...histograms]) plot.dispose();
     },
     link,
     renderer: scatter.renderer,
     rides,
     setTheme(mode) {
       scatter.update({ theme: getFastScatterTheme(mode) });
-      histogram.update({ theme: getHistogramTheme(mode) });
+      for (const histogram of histograms) histogram.update({ theme: getHistogramTheme(mode) });
       parallel.update({ theme: getParallelFastTheme(mode) });
     },
   };

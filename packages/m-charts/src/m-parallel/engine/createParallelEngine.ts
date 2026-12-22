@@ -36,6 +36,7 @@ import type {
   ParallelFastLayout,
   ParallelFastLineOpacityAdjustment,
   ParallelFastRendererMetricsEvent,
+  ParallelFastSelectionChangeEvent,
   ParallelFastSelectionFilter,
 } from './parallelEvents.js';
 import type {
@@ -67,6 +68,16 @@ const DEFAULT_SELECTED_VISUAL_UPDATE_DELAY_MS = 100;
 // A growing stream retains its axes, row identities, and command history.
 // Ordinary buffer replacements continue to start a new dataset.
 const growingStreams = new WeakSet<ParallelFastPlotInstance>();
+
+const explicitSelections = new WeakSet<object>();
+
+/**
+ * @internal The application selected these rows with a command. Other events
+ * report brushes, repeat them for new visible rows or echo a controlled option.
+ */
+export function isExplicitParallelSelection(event: object): boolean {
+  return explicitSelections.has(event);
+}
 
 /** @internal Called only by the adapter that owns all subsequent buffer updates. */
 export function registerParallelStream(plot: ParallelFastPlotInstance): void {
@@ -488,8 +499,9 @@ export function createParallelEngine(
   function emitProgrammaticSelectionChange(
     sourceIndices: Uint32Array,
     source: NonNullable<ParallelFastBrushCommandOptions['source']>,
+    explicit = false,
   ): void {
-    emitter.emit('selectionchange', {
+    const event: ParallelFastSelectionChangeEvent = {
       activeBrushes,
       brushIntervals,
       computeMs: 0,
@@ -499,7 +511,9 @@ export function createParallelEngine(
       source,
       sourceIndexCreationMs: null,
       sourceIndices,
-    });
+    };
+    if (explicit) explicitSelections.add(event);
+    emitter.emit('selectionchange', event);
   }
 
   function setInspectionState(
@@ -1251,8 +1265,11 @@ export function createParallelEngine(
         return;
       }
       cancelScheduledSelectedVisualUpdate();
+      const previous = optionsState.selectedSourceIndices;
+      const repeated = previous.length === sourceIndices.length &&
+        previous.every((row, index) => row === sourceIndices[index]);
       optionsState = { ...optionsState, selectedSourceIndices: sourceIndices };
-      emitProgrammaticSelectionChange(sourceIndices, options?.source ?? 'command');
+      emitProgrammaticSelectionChange(sourceIndices, options?.source ?? 'command', !repeated);
       scheduleSelectedVisualUpdate();
     },
     updateLineOpacityScale(lineOpacityScale) {

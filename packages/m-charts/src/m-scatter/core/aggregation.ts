@@ -977,7 +977,8 @@ function getHeatmapBinAxisRange(
   };
 }
 
-function getBinIndex(value: number, range: FastScatterRange, binCount: number): number {
+/** @internal */
+export function getBinIndex(value: number, range: FastScatterRange, binCount: number): number {
   if (binCount <= 1) {
     return 0;
   }

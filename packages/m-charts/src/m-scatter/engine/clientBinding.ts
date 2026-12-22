@@ -1,7 +1,9 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
-import { combineRowMasks, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { boundScatterColumns, resetScatterIndexes, retainScatterIndexes } from '../core/columnCache.js';
 import { evaluateFastScatterClientView, type FastScatterClientViewEvaluation } from '../core/clientView.js';
+import { setScatterLinkedSelection } from './createScatterEngine.js';
 import { registerScatterLink } from './linkAdapter.js';
 import type { FastScatterPlotInstance, FastScatterPlotOptions } from './types.js';
 
@@ -34,7 +36,7 @@ export function prepareScatterBinding(options: FastScatterPlotOptions, source = 
         evaluation = evaluate();
         update({
           ...(highlight === null ? {} : {
-            selectedSourceIndices: rowMaskToIndices(combineRowMasks(highlight, evaluation.activeMask, 'intersect')),
+            selectedSourceIndices: getVisibleLinkedRows(highlight, evaluation.activeMask),
           }),
           ...mutable,
           columns: evaluation.interactionColumns,
@@ -55,7 +57,10 @@ export function prepareScatterBinding(options: FastScatterPlotOptions, source = 
       plot.use(() => clientView.view.on('change', () => refresh()));
       registerScatterLink(plot, {
         getColumns: () => evaluation.interactionColumns,
-        setHighlight(rows) { highlight = rows; },
+        setHighlight(rows) {
+          highlight = rows;
+          setScatterLinkedSelection(plot, rows !== null);
+        },
         view: clientView.view,
       });
     },

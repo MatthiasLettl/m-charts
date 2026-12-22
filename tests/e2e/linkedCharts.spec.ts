@@ -28,10 +28,31 @@ test('the overview opens the linked charts, which follow selections and quick fi
   await page.mouse.up({ button: 'right' });
   await expect.poll(() => matches(page)).toBeLessThan(nightRides);
 
+  // The histograms filter each other, too.
+  const bars = page.getByRole('region', { name: 'Hour, duration' }).locator('canvas');
+  await expect(bars).toHaveCount(3);
+  const beforeHour = await matches(page);
+  const hour = (await bars.first().boundingBox())!;
+  await page.mouse.move(hour.x + hour.width * 0.25, hour.y + hour.height * 0.1);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(hour.x + hour.width * 0.4, hour.y + hour.height * 0.8, { steps: 5 });
+  await page.mouse.up({ button: 'right' });
+  await expect.poll(() => matches(page)).toBeLessThan(beforeHour);
+
   await night.click();
   await page.getByRole('button', { name: 'Clear all' }).click();
   await expect.poll(() => matches(page)).toBe(5000);
   await expect(page.getByRole('button', { name: 'Clear all' })).toBeDisabled();
+});
+
+test('another number of rides starts with its own count', async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    history.pushState(null, '', '/linked?renderer=webgl2&points=2000');
+    dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await expect(page.getByTestId('linked-count')).toHaveText('2,000 of 2,000 rides match');
+  await expect(page.locator('main[data-charts="ready"]')).toBeVisible({ timeout: 25_000 });
 });
 
 test('the linked charts fit a phone', async ({ page }) => {

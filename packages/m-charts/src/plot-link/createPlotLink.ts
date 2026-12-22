@@ -1,4 +1,4 @@
-import { getClientViewFilterMask } from '../client-data-view/core/controller.js';
+import { getClientViewFilterMask, releaseClientViewRowMask } from '../client-data-view/core/controller.js';
 import {
   assertRowMask, combineRowMasks, countRowMask, createRowMask, rowMaskToIndices, type RowMask,
 } from '../client-data-view/core/rowMask.js';
@@ -223,14 +223,23 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     ]);
     const existing = tiles.get(key);
     if (existing !== undefined) return existing;
-    const others = [filter, resolve === 'single' ? null : resolveMask(target.id, selections, sourceId)];
+    const others = resolve === 'single' ? null : resolveMask(target.id, selections, sourceId);
     const intersect = (masks: readonly (RowMask | null | undefined)[]) => masks.reduce<RowMask | null>(
       (left, right) => left === null ? right ?? null : right == null ? left : combineRowMasks(left, right, 'intersect'),
       null,
     );
+    let always: RowMask | null;
+    let base: RowMask | null;
+    if (resolve === 'union') {
+      always = own !== null && others !== null ? combineRowMasks(own, others, 'union') : own ?? others;
+      base = filter;
+    } else {
+      always = own && intersect([own, others]);
+      base = intersect([filter, others]);
+    }
     const tile = adapter.tiles!.createTile({
-      always: own === null ? null : intersect([own, ...others]),
-      base: intersect([...others, required?.rows()]),
+      always: always && intersect([always, filter]),
+      base: intersect([base, required?.rows()]),
       dimension,
       maxCellCount: MAX_TILE_CELLS / 2,
     });
@@ -252,7 +261,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     let next: Map<string, RowMask> | undefined;
     for (const target of connections.values()) {
       if (target.id === id) continue;
-      const tile = range === undefined || resolve === 'union' || !target.adapter.tiles ||
+      const tile = range === undefined || !target.adapter.tiles ||
         (kind !== 'append' && kind !== 'replace')
         ? null
         : getTile(target, id, range, kind === 'append');
@@ -310,27 +319,22 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     connections.delete(id);
     if (plotDisposed) {
       connection.subscription.dispose();
-      // The view may live on. Wait until the plot no longer listens to it, and
-      // leave the view alone if a new plot was linked with it meanwhile.
-      const { view } = connection.adapter;
-      queueMicrotask(() => {
-        if (![...connections.values()].some((other) => other.adapter.view === view)) view.setRowMask(null);
-      });
+      // The view may live on. Wait until the plot no longer listens to it.
+      queueMicrotask(() => releaseClientViewRowMask(connection.adapter.view, connection.applied));
     } else release(connection);
     if (selections.has(id)) commit(id, null);
     else cancelPreview();
   }
 
-  function release({ adapter, subscription }: Connection): void {
+  function release({ adapter, applied, subscription }: Connection): void {
     subscription.dispose();
     adapter.setHighlight(null);
     adapter.tiles?.clearPreview();
-    adapter.view.setRowMask(null);
+    releaseClientViewRowMask(adapter.view, applied);
   }
 
   function prepare(id: string, name?: string): void {
     assertActive();
-    if (resolve === 'union') return;
     for (const range of connections.get(id)?.adapter.getRanges?.(name) ?? []) {
       for (const target of connections.values()) {
         if (target.id !== id && target.adapter.tiles) getTile(target, id, range);
@@ -343,14 +347,16 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     clear(id) {
       assertActive();
       const ids = id === undefined ? [...selections.keys()] : selections.has(id) ? [id] : [];
-      if (ids.length === 0) {
-        cancelPreview();
-        return;
-      }
-      for (const current of ids) {
+      // Also plots without a selection in the link: they can have a brush
+      // without rows, or still search for the rows of a gesture.
+      for (const current of id === undefined ? connections.keys() : [id]) {
         const adapter = connections.get(current)?.adapter;
         adapter?.setHighlight(null);
         withoutEcho(() => adapter?.clear());
+      }
+      if (ids.length === 0) {
+        cancelPreview();
+        return;
       }
       if (ids.length === 1) {
         commit(ids[0]!, null);

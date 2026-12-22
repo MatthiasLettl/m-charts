@@ -14,11 +14,19 @@ import type {
 
 type EventName = 'change' | 'filterchange' | 'stylechange' | 'transformationchange';
 
-const filterMasks = new WeakMap<ClientDataView, () => RowMask>();
+const linkAccess = new WeakMap<ClientDataView, {
+  getFilterMask(): RowMask;
+  releaseRowMask(mask: RowMask | null): void;
+}>();
 
 /** @internal Rows that pass the view's own filters, without its row mask. */
 export function getClientViewFilterMask(view: ClientDataView): RowMask | undefined {
-  return filterMasks.get(view)?.();
+  return linkAccess.get(view)?.getFilterMask();
+}
+
+/** @internal Remove a row mask, unless the view is disposed or has another mask by now. */
+export function releaseClientViewRowMask(view: ClientDataView, mask: RowMask | null): void {
+  linkAccess.get(view)?.releaseRowMask(mask);
 }
 
 export function createClientDataView(options: CreateClientDataViewOptions): ClientDataView {
@@ -352,9 +360,14 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       );
     },
   };
-  filterMasks.set(view, () => {
-    const evaluation = view.evaluate();
-    return (unmasked.get(evaluation) ?? evaluation).activeMask;
+  linkAccess.set(view, {
+    getFilterMask() {
+      const evaluation = view.evaluate();
+      return (unmasked.get(evaluation) ?? evaluation).activeMask;
+    },
+    releaseRowMask(mask) {
+      if (!disposed && mask !== null && rowMask === mask) view.setRowMask(null);
+    },
   });
   return view;
 }
