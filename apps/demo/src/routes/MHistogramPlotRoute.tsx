@@ -129,16 +129,6 @@ const HISTOGRAM_SHORTCUT_GROUPS = [
     ],
     label: 'Explore',
   },
-  {
-    items: [
-      { keys: ['One finger'], action: 'Zoom into an area' },
-      { keys: ['Two fingers'], action: 'Zoom and pan' },
-      { keys: ['Tap'], action: 'Inspect a bin' },
-      { keys: ['Hold', 'Drag'], action: 'Select bins' },
-      { keys: ['Double tap'], action: 'Undo last viewport change' },
-    ],
-    label: 'Touch',
-  },
 ] as const;
 
 const HISTOGRAM_TRY_THIS_ITEMS = [
@@ -161,6 +151,10 @@ const HISTOGRAM_TRY_THIS_ITEMS = [
   {
     label: 'Pan',
     detail: 'Middle-drag a subplot to move through the current viewport.',
+  },
+  {
+    label: 'Touch',
+    detail: 'Drag one finger to zoom into an area, or use two to zoom and pan. Tap a bin to inspect. Hold and drag to select. Double tap to undo a zoom.',
   },
 ] as const;
 

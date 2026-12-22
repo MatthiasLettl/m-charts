@@ -480,6 +480,18 @@ kbd {
   font-weight: 600;
 }
 
+/* The last tip is about touch. The others need a mouse and stay in the list below. */
+@media (pointer: coarse) {
+  .try-this-list li:not(:last-child),
+  .try-this-list li::before {
+    display: none;
+  }
+
+  .try-this-list li {
+    padding-left: 0;
+  }
+}
+
 .shortcut-help {
   border: 1px solid var(--border);
   border-radius: calc(var(--radius) - 2px);

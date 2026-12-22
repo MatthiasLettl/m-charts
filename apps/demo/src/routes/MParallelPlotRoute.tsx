@@ -326,16 +326,6 @@ const PARALLEL_SHORTCUT_GROUPS = [
     ],
     label: 'Brushes',
   },
-  {
-    items: [
-      { keys: ['One finger'], action: 'Zoom the nearest axis' },
-      { keys: ['Two fingers'], action: 'Zoom and pan the nearest axis' },
-      { keys: ['Tap'], action: 'Inspect records' },
-      { keys: ['Hold', 'Drag'], action: 'Brush the nearest axis' },
-      { keys: ['Double tap'], action: 'Undo last viewport change' },
-    ],
-    label: 'Touch',
-  },
 ] as const;
 
 const PARALLEL_TRY_THIS_ITEMS = [
@@ -364,6 +354,10 @@ const PARALLEL_TRY_THIS_ITEMS = [
   {
     label: 'Clear brushes',
     detail: 'Press Escape or use Clear selection to remove all active brushes.',
+  },
+  {
+    label: 'Touch',
+    detail: 'Drag one finger to zoom the nearest axis, or use two to zoom and pan it. Tap to inspect. Hold and drag to brush. Double tap to undo a zoom.',
   },
 ] as const;
 

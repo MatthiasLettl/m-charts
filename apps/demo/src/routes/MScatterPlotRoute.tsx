@@ -372,16 +372,6 @@ const SCATTER_SHORTCUT_GROUPS = [
     ],
     label: 'Markers',
   },
-  {
-    items: [
-      { keys: ['One finger'], action: 'Zoom into an area' },
-      { keys: ['Two fingers'], action: 'Zoom and pan' },
-      { keys: ['Tap'], action: 'Inspect point or aggregate' },
-      { keys: ['Hold', 'Drag'], action: 'Select points or aggregates' },
-      { keys: ['Double tap'], action: 'Undo last viewport change' },
-    ],
-    label: 'Touch',
-  },
 ] as const;
 
 const SCATTER_REFERENCE_LINE_SHORTCUT_GROUP = {
@@ -414,6 +404,10 @@ const SCATTER_TRY_THIS_ITEMS = [
   {
     label: 'Pan',
     detail: 'Middle-drag the plot, or drag the navigator window below the chart.',
+  },
+  {
+    label: 'Touch',
+    detail: 'Drag one finger to zoom into an area, or use two to zoom and pan. Tap to inspect. Hold and drag to select. Double tap to undo a zoom.',
   },
 ] as const;
 const DEFAULT_FAST_SCATTER_X_MODE: FastScatterXMode = 'value';
@@ -3565,7 +3559,7 @@ export function MScatterPlotRoute() {
                 <p className="compact-note">Selection state is loading.</p>
               ) : selectedState.selectedCount === 0 ? (
                 <p className="compact-note">
-                  Right-drag over points to select records.
+                  Right-drag over points, or hold a finger and drag, to select records.
                 </p>
               ) : (
                 <div className="button-row">

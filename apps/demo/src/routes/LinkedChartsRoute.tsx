@@ -139,9 +139,9 @@ export function LinkedChartsRoute() {
             </p>
             <p className="m-0 mt-0.5 text-sm text-muted-foreground">
               <span className="pointer-coarse:hidden">
-                Drag with the right mouse button in any chart, or hold a finger and drag. The others follow, and only rides that match all selections stay.
+                Drag with the right mouse button in any chart. The others follow, and only rides that match all selections stay.
               </span>
-              <span className="hidden pointer-coarse:inline">Filter all charts at once. To select inside a chart, use a mouse.</span>
+              <span className="hidden pointer-coarse:inline">Hold a finger on any chart and drag to select. The others follow.</span>
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
