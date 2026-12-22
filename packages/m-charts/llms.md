@@ -1386,6 +1386,12 @@ Core capabilities:
   markers, point-size adjustment requests, heatmap bin-size requests, metrics,
   render-state events, and WebGL2 context or WebGPU device lifecycle events.
 
+All WebGL2 engines emit `contextlost`, then `contextrestored` when the browser
+gives the context back. Safari does not restore a context it dropped because the
+page used more than 16. It counts contexts of disposed plots until garbage
+collection. Create the plot again when `contextrestored` does not follow within
+about a second.
+
 Minimal data shape:
 
 ```ts

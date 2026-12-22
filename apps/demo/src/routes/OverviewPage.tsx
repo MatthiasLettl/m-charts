@@ -86,7 +86,7 @@ export function OverviewPage() {
     { preserveKeys: ['renderer', ...Object.keys(values)] },
   );
   const dark = themeMode === 'dark';
-  const explorerTo = createThemeAwareTo('/explorer', location.search, themeMode);
+  const explorerTo = createThemeAwareTo('/explorer', location.search, themeMode, { preserveKeys: ['renderer'] });
   const largeSample = { points: '1000000', ...AUTO_GENERATE };
   const streamVariants = (path: string, renderer: Renderer): ChartLink[] => [
     {
@@ -218,7 +218,7 @@ export function OverviewPage() {
               Charts for millions of rows, in any framework
             </h1>
             <p className="m-0 max-w-[46rem] text-base leading-relaxed text-pretty text-muted-foreground">
-              m-charts draws and selects, your app decides the rest. Scatter plots, histograms, and parallel
+              m-charts draws and selects. Your app decides the rest. Scatter plots, histograms, and parallel
               coordinates, open source under the MIT license:{' '}
               <a
                 className={cn('font-medium text-foreground underline underline-offset-4', FOCUS_OUTLINE)}

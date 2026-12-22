@@ -31,9 +31,19 @@ export function loadTaxiRides(count: number, signal: AbortSignal): Promise<Explo
   return ask(worker, count, signal, (table) => table as ExplorerTable);
 }
 
-/** Phones and computers with few cores start with fewer rows. */
+/** Phones and computers with few cores or without a GPU start with fewer rows. */
 export function isSmallDevice(): boolean {
-  return matchMedia('(pointer: coarse)').matches || navigator.hardwareConcurrency <= 4;
+  return matchMedia('(pointer: coarse)').matches || navigator.hardwareConcurrency <= 4 || drawsOnCpu();
+}
+
+function drawsOnCpu(): boolean {
+  const gl = document.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true });
+  if (gl === null) return true;
+  // Chrome also hands out its software renderer when it was started with it.
+  const names = gl.getExtension('WEBGL_debug_renderer_info');
+  const name = String(gl.getParameter(names?.UNMASKED_RENDERER_WEBGL ?? gl.RENDERER));
+  gl.getExtension('WEBGL_lose_context')?.loseContext();
+  return /swiftshader|llvmpipe|softpipe|software|basic render/iu.test(name);
 }
 
 /** Reads a file of the visitor in this browser. Rejects with text for the page, or with null for unexpected errors. */

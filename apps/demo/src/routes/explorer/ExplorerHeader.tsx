@@ -48,7 +48,7 @@ export function ExplorerHeader({ gpu, overviewTo, renderer, showSentence }: {
           <p className="m-0 min-w-0 truncate text-[0.8125rem] text-muted-foreground" data-testid="explorer-sentence">
             <span className="min-[1120px]:hidden">Charts for millions of points</span>
             <span className="hidden min-[1120px]:inline">
-              Charts for millions of points in the browser. m-charts draws and selects, your app decides the rest.
+              Charts for millions of points in the browser. m-charts draws and selects. Your app decides the rest.
             </span>
           </p>
         ) : null}

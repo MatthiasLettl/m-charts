@@ -130,6 +130,22 @@ test('charts survive many changes of the color', async ({ page }) => {
   expect(await page.evaluate(() => (window as unknown as { lostContexts: number }).lostContexts)).toBe(0);
 });
 
+test('a chart starts again with its selection when the browser drops its context', async ({ page }) => {
+  await open(page);
+  await drag(page, 'Fare by Distance', [0.45, 0.1], [0.9, 0.7], 'right');
+  await expect.poll(() => matches(page)).toBeLessThan(5000);
+  const selected = await matches(page);
+  const canvas = panel(page, 'Fare by Distance').locator('canvas').first();
+  await canvas.evaluate((element: HTMLCanvasElement) => {
+    element.dataset.dropped = 'true';
+    element.getContext('webgl2')!.getExtension('WEBGL_lose_context')!.loseContext();
+  });
+  await expect(page.locator('canvas[data-dropped]')).toHaveCount(0);
+  await ready(page);
+  await expect.poll(() => matches(page)).toBe(selected);
+  expect(await canvas.evaluate((element: HTMLCanvasElement) => element.getContext('webgl2')!.isContextLost())).toBe(false);
+});
+
 test('another number of rides starts with its own count', async ({ page }) => {
   await open(page, '/explorer?renderer=webgl2&points=5000');
   await page.evaluate(() => {

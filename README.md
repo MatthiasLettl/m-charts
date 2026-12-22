@@ -732,8 +732,9 @@ The demo routes are:
 - `/explorer`: a scatter plot, histograms and parallel
   coordinates of the same rows, linked with `createPlotLink`. It starts with a
   million made-up taxi rides, or 200,000 on phones and computers with up to four
-  cores. `?points=` sets the number of rides, up to 5,000,000. "Open your file"
-  or dropping a file reads CSV and Parquet in a worker, without uploading it.
+  cores or without a GPU. `?points=` sets the number of rides, up to 5,000,000.
+  "Open your file" or dropping a file reads CSV and Parquet in a worker, without
+  uploading it.
   It shows the first 5 million rows and 50 million values of a file, or 1 and 10
   million on those smaller devices, and leaves out columns that are neither
   numbers, dates nor a few repeated values. Every chart can show any column.

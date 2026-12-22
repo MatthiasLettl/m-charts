@@ -22,7 +22,10 @@ export interface PlotGroup {
 
 export type CreatePlot = (host: HTMLElement, setup: PlotSetup, view?: ScatterView) => Promise<ExplorerPlot>;
 
-/** One plot, created again whenever `create` or `colors` change. */
+/** Time for the browser to restore a WebGL2 context before the plot starts again. */
+const RESTORE_MS = 1000;
+
+/** One plot, created again whenever `create` or `colors` change, or when the browser drops it. */
 export function PlotHost({ colors, columnsKey, create, group, id, resetClassName }: {
   colors: Uint8Array | null;
   /** Zoom and selection stay as long as this does. */
@@ -40,6 +43,7 @@ export function PlotHost({ colors, columnsKey, create, group, id, resetClassName
   const [plot, setPlot] = useState<ExplorerPlot | null>(null);
   const [failed, setFailed] = useState(false);
   const [zoomed, setZoomed] = useState(false);
+  const [restarts, setRestarts] = useState(0);
 
   useEffect(() => {
     themeRef.current = themeMode;
@@ -50,6 +54,15 @@ export function PlotHost({ colors, columnsKey, create, group, id, resetClassName
     const creation = new AbortController();
     const { details, link, queue, report, setup } = group;
     let created: ExplorerPlot | null = null;
+    // Safari drops the contexts that rested longest when a page has used more than 16, also those of
+    // removed plots, and never restores them.
+    let restoring = 0;
+    const listener = { capture: true, signal: creation.signal };
+    hostRef.current!.addEventListener('webglcontextlost', () => {
+      clearTimeout(restoring);
+      restoring = window.setTimeout(() => setRestarts((count) => count + 1), RESTORE_MS);
+    }, listener);
+    hostRef.current!.addEventListener('webglcontextrestored', () => clearTimeout(restoring), listener);
     queue(async () => {
       if (creation.signal.aborted) return;
       const before = beforeRef.current?.columnsKey === columnsKey ? beforeRef.current : null;
@@ -80,6 +93,7 @@ export function PlotHost({ colors, columnsKey, create, group, id, resetClassName
     });
     return () => {
       creation.abort();
+      clearTimeout(restoring);
       if (created !== null) beforeRef.current = { columnsKey, rows: link.getSelection(id), view: created.getView?.() };
       created?.dispose();
       details.show(id, null);
@@ -88,7 +102,7 @@ export function PlotHost({ colors, columnsKey, create, group, id, resetClassName
       setFailed(false);
       setZoomed(false);
     };
-  }, [colors, columnsKey, create, group, id]);
+  }, [colors, columnsKey, create, group, id, restarts]);
 
   return (
     <div className="relative min-h-0 w-full flex-1">
