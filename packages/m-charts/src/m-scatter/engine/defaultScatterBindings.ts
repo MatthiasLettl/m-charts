@@ -762,6 +762,7 @@ function handlePointer(
   // Measuring shows the point below the press. Pinned details stay if it turns out to be a click.
   const startMeasurement = (): ScatterPointerDrag | null => {
     if (!options.keepHover) return start();
+    if (plot.commands.getPlotRectAtPoint(event.host.x, event.host.y) === null) return null;
     consumeNativeInteraction(event.originalEvent);
     capturePointer(event.originalEvent, event.pointerId);
     return { kind: 'press', pointerId: event.pointerId, startDrag: start };

@@ -243,9 +243,8 @@ test('Shift shows other details only while it is held, also after a click', asyn
     await expect.poll(async () => (await read(page)).events).toContain('show');
     await page.keyboard.up('Shift');
     expect((await read(page)).events).toContain('hide');
-    await page.evaluate(async (path) => (await import(path)).close(), fixture);
+    if (kind === 'scatter') await page.evaluate(async (path) => (await import(path)).close(), fixture);
   }
-  await open(page, 'scatter');
 });
 
 test('a click that only reports keeps details on a button that measures', async ({ page }) => {
