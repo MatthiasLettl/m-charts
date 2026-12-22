@@ -4,6 +4,7 @@ import { openAsBlob } from 'node:fs';
 import {
   createLegend, createRowColors, formatTick, formatValue, roundDomain, roundIntegerDomain, suggestCharts, type TableColumn,
 } from '../../apps/demo/src/data/explorerTable.ts';
+import { fitBarNames } from '../../apps/demo/src/routes/explorer/barNames.ts';
 import { CsvRows, readTableFile, TableFileError, type ReadLimits } from '../../apps/demo/src/data/readTableFile.ts';
 
 const LIMITS: ReadLimits = { rows: 1_000_000, values: 10_000_000 };
@@ -189,6 +190,8 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
   assert.deepEqual(columns[0]!.domain, { max: 2, min: 0 });
   const cents = (await read('v\n1234567890123.01\n1234567890123.00')).columns[0]!;
   assert.deepEqual([...cents.values].map((value) => formatValue(cents, value)), ['1,234,567,890,123.01', '1,234,567,890,123']);
+  const signed = (await read('v\n-30000000000000.01\n30000000000000.01')).columns[0]!;
+  assert.equal(formatValue(signed, signed.values[1]!), '30,000,000,000,000.01');
   const large = (await read('v\n30000000000000.01\n30000000000000.00')).columns[0]!;
   assert.deepEqual([...large.values].map((value) => formatValue(large, value)), ['30,000,000,000,000.01', '30,000,000,000,000']);
 }
@@ -284,6 +287,30 @@ for (const [min, max, from, to, steps] of [
   assert.notDeepEqual(colors.slice(0, 4), colors.slice(4, 8));
   assert.deepEqual(colors.slice(0, 4), colors.slice(8, 12));
   assert.deepEqual(createLegend(kind).map((item) => item.label), ['a', 'b']);
+}
+
+// Names below bars never overlap, stay apart from each other and end before the panel does.
+{
+  const measure = (text: string) => [...text].reduce((sum, letter) => sum + (letter > '\u2e80' ? 11 : 6), 0);
+  const fit = (names: readonly string[], barWidth: number, canCut = true) =>
+    fitBarNames(names, { barWidth, canCut, end: names.length * barWidth + 6, measure, start: 0 });
+  assert.deepEqual(fit(['Rome', 'Oslo'], 60), ['Rome', 'Oslo']);
+  assert.deepEqual(fit(['International Airport', 'Rome'], 200), ['International Airport', 'Rome']);
+  assert.deepEqual(fit(['2012', '2013', '2014', '2015'], 20, false), ['2012', '', '2014', '']);
+  const regions = Array.from({ length: 13 }, (_, index) => `Region${index}`);
+  const districts = ['千代田区丸の内一丁目', '中央区日本橋二丁目', '港区六本木三丁目', '新宿区西新宿二丁目', '文京区本郷七丁目', '台東区上野公園前'];
+  for (const names of [regions, districts, ['Self-employed worker', 'Student', 'Retired', 'Employed full time', 'Self-employed']]) {
+    for (const barWidth of [15, 24, 40, 60, 90]) {
+      const labels = fit(names, barWidth);
+      const shown = labels.flatMap((label, index) => (label === '' ? [] : [{ center: (index + 0.5) * barWidth, half: measure(label) / 2, label }]));
+      assert.ok(shown.length > 0);
+      assert.equal(new Set(shown.map(({ label }) => label)).size, shown.length, `${barWidth} ${labels.join()}`);
+      shown.forEach(({ center, half }, index) => {
+        const next = shown[index + 1];
+        assert.ok(next === undefined ? center + half <= names.length * barWidth + 6 : center + half < next.center - next.half, `${barWidth} ${labels.join()}`);
+      });
+    }
+  }
 }
 
 console.log('table file tests passed');

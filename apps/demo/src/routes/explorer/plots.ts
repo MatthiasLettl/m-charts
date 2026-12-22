@@ -10,6 +10,7 @@ import { categoryDomain, formatTick, formatValue, roundIntegerDomain, type Explo
 import type { DemoRenderer } from '../../state/demoRenderer.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { createHistogramRendererTheme, getFastScatterTheme, getParallelFastTheme } from '../../theme/plotTheme.ts';
+import { fitBarNames } from './barNames.ts';
 
 /** What the pointer shows: single rows, or one bar. */
 export type PlotDetails =
@@ -186,12 +187,14 @@ function fitIntegers(column: TableColumn) {
   return { binSize: step / bars, domain: { max: end - origin, min: start - origin }, max, ticks };
 }
 
-/** Cuts the end, or the middle where the names would look the same. */
-function shortenName(name: string, all: readonly { readonly label: string }[], length: number): string {
-  const cut = (text: string) => (text.length > length ? `${text.slice(0, length - 1)}…` : text);
-  if (name.length <= length || all.filter(({ label }) => cut(label) === cut(name)).length === 1) return cut(name);
-  const end = Math.floor((length - 1) / 2);
-  return `${name.slice(0, length - 1 - end)}…${name.slice(-end)}`;
+/** The width of a tick label below a histogram. */
+function createMeasure(host: HTMLElement): (text: string) => number {
+  const context = document.createElement('canvas').getContext('2d')!;
+  const { fontFamily } = getComputedStyle(host);
+  return (text) => {
+    context.font = `11px ${fontFamily}`;
+    return context.measureText(text).width;
+  };
 }
 
 export async function createHistogram(host: HTMLElement, setup: PlotSetup, column: TableColumn): Promise<ExplorerPlot> {
@@ -227,22 +230,23 @@ export async function createHistogram(host: HTMLElement, setup: PlotSetup, colum
       yTickCount: heightCssPx < 34 ? 2 : heightCssPx < 64 ? 3 : 5,
     };
   };
+  const measure = createMeasure(host);
+  let names: { labels: readonly string[]; place: string } = { labels: [], place: '' };
   const axes = createDefaultHistogramAxes({
     formatTick({ axis, label, rect, value }) {
       if (axis === 'y') return label;
       const range = plot.commands.getStateSnapshot().viewport.subplotById.x?.x ?? domain;
       if (categories === undefined) return formatTick(column, value, range);
-      // Bars can be narrower than their names. Names can be cut a bit, then only some bars get one.
-      const bar = rect.widthCssPx / (range.max - range.min);
-      const getLetters = (width: number) => Math.floor((width - 8) / 6.6);
-      const longest = Math.max(...categories.map((category) => category.label.length));
-      const least = integers === null ? Math.min(longest, 6) : longest;
-      const every = Math.ceil((least * 6.6 + 8) / bar);
-      const index = Math.round(value - domain.min - 0.5);
-      if (index % every !== Math.floor((every - 1) / 2)) return '';
-      const text = shortenName(label, categories, Math.max(least, Math.min(14, getLetters(bar * every))));
-      // The panel ends soon after the plot.
-      return (range.max - value) * bar < text.length * 3.3 - 4 ? '' : text;
+      const barWidth = rect.widthCssPx / (range.max - range.min);
+      const start = (domain.min - range.min) * barWidth;
+      const place = `${barWidth} ${start}`;
+      if (names.place !== place) {
+        const labels = categories.map((category) => category.label);
+        // The panel ends a bit after the plot.
+        const end = rect.widthCssPx + 6;
+        names = { labels: fitBarNames(labels, { barWidth, canCut: integers === null, end, measure, start }), place };
+      }
+      return names.labels[Math.round(value - domain.min - 0.5)] ?? '';
     },
     ...fitTicks(),
     // The panel names each plot. A title along the axis would be squeezed.

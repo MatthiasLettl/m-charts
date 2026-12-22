@@ -308,7 +308,7 @@ class ColumnBuilder {
     const column = { ...base, ...(decimals === null ? {} : { decimals }), integer, kind };
     if (isSingle) return { ...column, domain: coverSingle(domain, min, max), values: Float32Array.from(source) };
     // Large values that are close together, such as times in seconds, count from the start of the axis.
-    const origin = integer ? Math.floor(domain.min) : domain.min;
+    const origin = min < 0 && max > 0 ? 0 : integer ? Math.floor(domain.min) : domain.min;
     return {
       ...column, domain: coverSingle({ max: domain.max - origin, min: domain.min - origin }, min - origin, max - origin), origin,
       values: Float64Array.from(source, (value) => value - origin),
