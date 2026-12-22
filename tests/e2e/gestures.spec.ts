@@ -232,6 +232,35 @@ test('the mouse leaves a reference line, but not the one of a tap', async ({ pag
   expect((await read(page)).events).toEqual(['line details', 'move commit y']);
 });
 
+test('Shift shows other details only while it is held, also after a click', async ({ page }) => {
+  for (const kind of ['scatter', 'histogram'] as const) {
+    await open(page, kind, { gestures: { click: 'inspect' } });
+    const y = kind === 'scatter' ? 200 : 340;
+    await page.mouse.click(400, y);
+    await page.mouse.move(514, y);
+    await read(page);
+    await page.keyboard.down('Shift');
+    await expect.poll(async () => (await read(page)).events).toContain('show');
+    await page.keyboard.up('Shift');
+    expect((await read(page)).events).toContain('hide');
+    await page.evaluate(async (path) => (await import(path)).close(), fixture);
+  }
+  await open(page, 'scatter');
+});
+
+test('a click that only reports keeps details on a button that measures', async ({ page }) => {
+  await open(page, 'scatter', { gestures: { click: 'inspect', 'right-click': 'event', 'right-drag': 'measure' } });
+  await page.mouse.click(400, 200);
+  await read(page);
+  await page.mouse.click(514, 200, { button: 'right' });
+  expect((await read(page)).events).toEqual(['right-click commit y']);
+  await page.mouse.move(514, 200);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(580, 200, { steps: 3 });
+  expect((await read(page)).events).toContain('show');
+  await page.mouse.up({ button: 'right' });
+});
+
 test('the navigator hides what a click shows, and a click hides a line', async ({ page }) => {
   await open(page, 'scatter', {
     gestures: { click: 'inspect', drag: false, 'right-click': 'inspect' }, referenceLine: 0.52,

@@ -287,6 +287,10 @@ export function createDefaultScatterBindings(
         if (pointerDrag !== null && pointerDrag.kind !== 'event' && pointerDrag.kind !== 'press' && !clicks.isPending()) {
           pointerOptions.releaseHover();
         }
+        if (pointerDrag?.kind === 'press' && pointerDrag.startDrag && event.type === 'pointermove' && !clicks.isPending()) {
+          pointerOptions.releaseHover();
+          pointerDrag = pointerDrag.startDrag();
+        }
         pointerDrag = handlePointer(
           plot,
           event,
@@ -541,8 +545,8 @@ export function createDefaultScatterBindings(
 type ScatterPointerDrag =
   | EventDrag
   | PanDrag
-  /** A press that can only become a click. */
-  | { kind: 'press'; pointerId: number }
+  /** A press that is a click so far. `startDrag` follows once it moves. */
+  | { kind: 'press'; pointerId: number; startDrag?: () => ScatterPointerDrag | null }
   | RectangleZoomDrag
   | RectangleSelectionDrag
   | LassoSelectionDrag
@@ -754,9 +758,15 @@ function handlePointer(
   }
 
   // The left button belongs to the navigator and the reference lines first.
-  if (dragAction?.action === 'measure' && event.button !== 0) {
-    return startDrag(plot, event, dragGesture!, dragAction, lassoHeld);
-  }
+  const start = () => startDrag(plot, event, dragGesture!, dragAction, lassoHeld);
+  // Measuring shows the point below the press. Pinned details stay if it turns out to be a click.
+  const startMeasurement = (): ScatterPointerDrag | null => {
+    if (!options.keepHover) return start();
+    consumeNativeInteraction(event.originalEvent);
+    capturePointer(event.originalEvent, event.pointerId);
+    return { kind: 'press', pointerId: event.pointerId, startDrag: start };
+  };
+  if (dragAction?.action === 'measure' && event.button !== 0) return startMeasurement();
 
   if (event.type === 'pointerdown' && event.button === 0) {
     const navigatorDrag = startNavigatorDrag(plot, event);
@@ -818,9 +828,7 @@ function handlePointer(
     }
   }
 
-  if (dragAction !== null) {
-    return startDrag(plot, event, dragGesture!, dragAction, lassoHeld);
-  }
+  if (dragAction !== null) return dragAction.action === 'measure' ? startMeasurement() : start();
 
   if (pointerDrag !== null && event.pointerId === pointerDrag.pointerId) {
     const next = updatePointerDrag(plot, event, pointerDrag, options.selectionSignal);

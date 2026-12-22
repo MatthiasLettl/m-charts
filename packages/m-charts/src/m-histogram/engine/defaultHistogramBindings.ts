@@ -412,6 +412,7 @@ export function createDefaultHistogramBindings(
                 );
                 plot.commands.setCursorState('default', 'pointer');
                 if (plotRect !== null && gestures('move', shiftedEvent.modifiers)?.action === 'inspect') {
+                  pointerOptions.keepHover = false;
                   hoverScheduler.schedule(shiftedEvent);
                 }
               }
