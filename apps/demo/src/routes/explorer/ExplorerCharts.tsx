@@ -109,7 +109,7 @@ export function ExplorerCharts({ charts, controls, notice, onChartsChange, onDra
             {status !== null ? <span className="font-normal text-muted-foreground">{status}</span> : (
               <>
                 {formatCount(matches)}
-                <span className="font-normal text-muted-foreground"> of {formatCount(rowCount)} {rowsLabel} match</span>
+                <span className="font-normal text-muted-foreground"> of {formatCount(rowCount)} {rowsLabel}</span>
               </>
             )}
           </p>
@@ -306,7 +306,7 @@ function Legend({ column }: { column: TableColumn }) {
       {items.map(({ color, label }) => (
         <li className="flex items-center gap-1.5" key={label}>
           <span aria-hidden="true" className="size-2 rounded-full" style={{ background: color }} />
-          <span className="max-w-32 truncate">{label}</span>
+          <span className="max-w-32 truncate" title={label}>{label}</span>
         </li>
       ))}
     </ul>

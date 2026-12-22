@@ -6,7 +6,7 @@ import {
   createScatterClientDataView, createScatterPlot,
   type HistogramPlotInstance, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu,
 } from '@matthiaslettl/m-charts';
-import { formatTick, formatValue, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
+import { categoryDomain, formatTick, formatValue, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
 import type { DemoRenderer } from '../../state/demoRenderer.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { createHistogramRendererTheme, getFastScatterTheme, getParallelFastTheme } from '../../theme/plotTheme.ts';
@@ -158,22 +158,46 @@ function fitBars(plot: HistogramPlotInstance) {
 }
 
 const MAX_INTEGER_BARS = 60;
+const MAX_NAMED_INTEGERS = 13;
+
+/** Bars of whole numbers hold equally many of them. Uneven bars would look like a pattern in the data. */
+function fitIntegers(column: TableColumn) {
+  const { origin = 0, values } = column;
+  let [min, max] = [Infinity, -Infinity];
+  for (const value of values) {
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  // Each of a few numbers gets a label below its bar.
+  if (max - min < MAX_NAMED_INTEGERS) {
+    const { max: right, min: left } = categoryDomain(max - min + 1);
+    const categories = Array.from({ length: max - min + 1 }, (_, index) =>
+      ({ encoded: min + index, label: String(origin + min + index), value: min + index }));
+    return { binSize: 1, categories, domain: { max: min + right, min: min + left }, max };
+  }
+  const { max: end, min: start, steps } = roundIntegerDomain({ max: origin + max, min: origin + min });
+  // Every step starts with a new bar.
+  const step = (end - start) / steps;
+  let bars = Math.floor(MAX_INTEGER_BARS / steps);
+  while (step % bars !== 0) bars -= 1;
+  // Long numbers need more room.
+  const isLong = Math.max(...[start, end].map((value) => formatTick({ ...column, origin: 0 }, value, { max: end, min: start }).length)) > 7;
+  const ticks = !isLong ? steps + 1 : steps % 2 === 0 ? 3 : 2;
+  return { binSize: step / bars, domain: { max: end - origin, min: start - origin }, max, ticks };
+}
 
 export async function createHistogram(host: HTMLElement, setup: PlotSetup, column: TableColumn): Promise<ExplorerPlot> {
   const { ids, onDetails, onZoom, themeMode } = setup;
-  // Bars of whole numbers hold equally many of them. Uneven bars would look like a pattern in the data.
-  const isInteger = column.integer === true;
-  const span = column.domain.max - column.domain.min;
-  const binSize = Math.ceil((span + 1) / MAX_INTEGER_BARS);
-  // Bars of one number are centered on it.
-  const domain = isInteger && binSize === 1 ? { max: column.domain.max + 0.5, min: column.domain.min - 0.5 } : column.domain;
-  const parameters = [column.kind === 'category'
-    ? { categories: describeCategories('x', column).categories, domain, key: 'x', kind: 'categorical' as const, label: column.label }
+  const integers = column.integer === true ? fitIntegers(column) : null;
+  const domain = integers?.domain ?? column.domain;
+  const categories = column.kind === 'category' ? describeCategories('x', column).categories : integers?.categories;
+  const parameters = [categories !== undefined
+    ? { categories, domain, key: 'x', kind: 'categorical' as const, label: column.label }
     : { domain, key: 'x', kind: 'numeric' as const, label: column.label }];
   const columns = { ids, parameters, valuesByParameter: { x: column.values } };
   const plot = await createHistogramPlot(host, {
     ...base(setup),
-    ...(isInteger ? { binSizes: [{ binSize, mode: 'continuous' as const, parameterKey: 'x', subplotId: 'x' }] } : {}),
+    ...(integers?.ticks !== undefined ? { binSizes: [{ binSize: integers.binSize, mode: 'continuous' as const, parameterKey: 'x', subplotId: 'x' }] } : {}),
     clientView: { view: createHistogramClientDataView({ columns }) },
     columns,
     spec: { mode: 'histogram', parameters, subplots: [{ id: 'x', label: column.label, parameterKey: 'x' }] },
@@ -186,24 +210,30 @@ export async function createHistogram(host: HTMLElement, setup: PlotSetup, colum
   plot.on('viewportchange', (event) => zoom.change(event, event.viewport.subplotById.x!.x));
   plot.on('viewportundorequest', zoom.undo);
   plot.use(createDefaultHistogramBindings(bindings));
-  plot.use(createDefaultHistogramAxes({
+  const countTicks = () => ((plot.commands.getLayout().plotRects[0]?.heightCssPx ?? 0) < 64 ? 3 : 5);
+  const axes = createDefaultHistogramAxes({
     formatTick({ axis, label, value }) {
-      return axis === 'x' ? formatTick(column, value, plot.commands.getStateSnapshot().viewport.subplotById.x?.x ?? domain) : label;
+      return axis === 'y' || categories !== undefined ? label
+        : formatTick(column, value, plot.commands.getStateSnapshot().viewport.subplotById.x?.x ?? domain);
     },
     // Dates are wide. By default the axis would fit in more numbers.
-    ...(column.kind === 'time' ? { xTickCount: 3 } : {}),
+    ...(column.kind === 'time' ? { xTickCount: 3 } : integers?.ticks !== undefined ? { xTickCount: integers.ticks } : {}),
     // The panel names each plot. A title along the axis would be squeezed.
     title: false,
-  }));
+    yTickCount: countTicks(),
+  });
+  plot.use(axes);
+  // Five labels do not fit into a low plot.
+  plot.on('layoutchange', () => axes.update({ yTickCount: countTicks() }));
   plot.on('hoverchange', (hover) => {
     if (hover === null) {
       onDetails(null);
       return;
     }
     const { bin, count } = hover.bin;
-    const [low, high] = isInteger ? [Math.ceil(bin.min), bin.max < domain.max ? Math.ceil(bin.max) - 1 : Math.floor(domain.max)] : [bin.min, bin.max];
+    const [low, high] = integers === null ? [bin.min, bin.max] : [Math.ceil(bin.min), integers.max === bin.max ? bin.max : Math.ceil(bin.max) - 1];
     const range = column.kind === 'category' ? formatValue(column, Math.round(bin.center))
-      : isInteger && low === high ? formatValue(column, low)
+      : integers !== null ? low === high ? formatValue(column, low) : `${formatValue(column, low)} to ${formatValue(column, high)}`
         : `${formatTick(column, low, bin)} to ${formatTick(column, high, bin)}${column.unit === undefined ? '' : ` ${column.unit}`}`;
     onDetails({ column, count, range, type: 'bar' });
   });

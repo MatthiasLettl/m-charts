@@ -45,7 +45,7 @@ export function createTaxiRides(count: number): ExplorerTable {
     zones[ride] = zone;
   }
   const number = (key: string, label: string, unit: string, max: number, values: Float32Array): TableColumn =>
-    ({ domain: { max, min: 0 }, key, kind: 'number', label, unit, values });
+    ({ decimals: 2, domain: { max, min: 0 }, key, kind: 'number', label, unit, values });
   return {
     columns: [
       number('hour', 'Hour', 'h', 24, hour),
@@ -58,6 +58,6 @@ export function createTaxiRides(count: number): ExplorerTable {
         key: 'zone', kind: 'category', label: 'Zone', values: zones,
       },
     ],
-    name: 'Taxi rides', rowCount: count, rowsLabel: 'rides',
+    name: 'Taxi rides', rowCount: count, rowsLabel: 'simulated rides',
   };
 }

@@ -1,14 +1,12 @@
 import type { ExplorerTable } from './explorerTable.ts';
-import type { ReadLimits } from './readTableFile.ts';
+import type { ReadLimits, ReadNotes } from './readTableFile.ts';
 import type { TableFileReply } from './tableFile.worker.ts';
 
 /** A table from a file, and what the page tells about reading it. */
-export interface FileTable extends ExplorerTable {
+export interface FileTable extends ExplorerTable, ReadNotes {
   readonly fileSize: number;
-  readonly leftOut: readonly string[];
   /** Null when the file goes on after the rows shown. */
   readonly totalRows: number | null;
-  readonly unreadable: number;
 }
 
 /** Runs a worker for one answer. `read` returns undefined for messages before the answer. */

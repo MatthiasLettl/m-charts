@@ -5,14 +5,19 @@ export interface Range { readonly max: number; readonly min: number }
 export interface TableColumn {
   /** Names for `category` columns, whose values count from 0. */
   readonly categories?: readonly string[];
+  /** Digits after the point, where all values get by with a few. */
+  readonly decimals?: number;
   /** What the axes show at first. */
   readonly domain: Range;
-  /** Whole numbers only. */
+  /** Whole numbers only, also the origin. */
   readonly integer?: boolean;
   readonly key: string;
   readonly kind: ColumnKind;
   readonly label: string;
-  /** Epoch milliseconds that the values of a `time` column count from. */
+  /**
+   * What the values count from: epoch milliseconds for `time`, 0 by default for numbers. Plots draw with single
+   * precision, which cannot tell apart large values that are close together.
+   */
   readonly origin?: number;
   readonly unit?: string;
   /** One value per row. Missing numbers and times are NaN. */
@@ -56,21 +61,39 @@ export function roundDomain({ max, min }: Range): Range {
     return { max: min + pad, min: min - pad };
   }
   const unit = 10 ** Math.floor(Math.log10((max - min) / 4));
-  for (const factor of [1, 2, 2.5, 5, 10, 20, 25, 50]) {
+  for (const factor of [1, 1.5, 2, 2.5, 3, 4, 5, 6, 10, 20, 25, 50]) {
     const step = factor * unit;
-    const start = Math.floor(min / step + 1e-9) * step;
-    // Without the noise of floating-point multiples such as 0.30000000000000004.
-    if (start + 4 * step >= max - step * 1e-9) return { max: clean(start + 4 * step), min: clean(start) };
+    const start = clean(Math.floor(min / step + 1e-9) * step);
+    const end = clean(start + 4 * step);
+    if (start <= min && end >= max) return { max: end, min: start };
   }
   return { max, min };
 }
-const clean = (value: number) => Number(value.toPrecision(12));
+/** Without the noise of floating-point multiples such as 0.30000000000000004. */
+const clean = (value: number) => Number(value.toPrecision(14));
 
 export function categoryDomain(count: number): Range {
   return { max: count - 0.5, min: -0.5 };
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');
+
+/** A range that ends on whole numbers with round steps between them, for bars that start on them. */
+export function roundIntegerDomain({ max, min }: Range): Range & { readonly steps: number } {
+  // The end of the last bar. In wide bars one more number does not show.
+  const end = max - min >= 1000 ? max : max + 1;
+  let best: (Range & { readonly steps: number }) | null = null;
+  for (let unit = 10 ** Math.max(0, Math.floor(Math.log10((end - min) / 5))); best === null; unit *= 10) {
+    for (const factor of [1, 2, 2.5, 3, 4, 5, 6, 10]) {
+      const step = factor * unit;
+      if (!Number.isInteger(step)) continue;
+      const start = Math.floor(min / step) * step;
+      const steps = Math.max(3, Math.ceil((end - start) / step));
+      if (steps <= 5 && (best === null || steps * step < best.max - best.min)) best = { max: start + steps * step, min: start, steps };
+    }
+  }
+  return best;
+}
 
 function formatTime(epochMs: number, step: number, span: number): string {
   const date = new Date(epochMs);
@@ -85,11 +108,13 @@ function formatTime(epochMs: number, step: number, span: number): string {
 }
 
 /** A tick label with as many digits as the visible range needs. */
-export function formatTick(column: TableColumn, value: number, { max, min }: Range): string {
-  if (column.kind === 'category') return column.categories?.[Math.round(value)] ?? '';
+export function formatTick(column: TableColumn, position: number, { max, min }: Range): string {
+  if (column.kind === 'category') return column.categories?.[Math.round(position)] ?? '';
   const step = Math.max((max - min) / 4, Number.MIN_VALUE);
-  if (column.kind === 'time') return formatTime((column.origin ?? 0) + value, step, max - min);
-  const size = Math.max(Math.abs(min), Math.abs(max));
+  const origin = column.origin ?? 0;
+  const value = origin + position;
+  if (column.kind === 'time') return formatTime(value, step, max - min);
+  const size = Math.max(Math.abs(origin + min), Math.abs(origin + max));
   if (size >= 1e5 && step >= size / 1000) {
     return new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, notation: 'compact' }).format(value);
   }
@@ -99,17 +124,19 @@ export function formatTick(column: TableColumn, value: number, { max, min }: Ran
 }
 
 /** One value for a tooltip. */
-export function formatValue(column: TableColumn, value: number): string {
-  if (column.kind === 'category') return column.categories?.[value] ?? 'missing';
-  if (!Number.isFinite(value)) return 'missing';
+export function formatValue(column: TableColumn, position: number): string {
+  if (column.kind === 'category') return column.categories?.[position] ?? 'missing';
+  if (!Number.isFinite(position)) return 'missing';
+  const value = (column.origin ?? 0) + position;
   if (column.kind === 'time') {
-    return new Date((column.origin ?? 0) + value).toISOString().replace('T', ' ').replace(/(:00)?\.000Z$|Z$/u, '');
+    return new Date(value).toISOString().replace('T', ' ').replace(/(:00)?\.000Z$|Z$/u, '');
   }
-  const digits = column.values instanceof Float32Array ? 6 : 12;
-  const short = Number(value.toPrecision(digits));
-  const text = Math.abs(short) >= 1e-4 || short === 0
-    ? short.toLocaleString('en-US', { maximumFractionDigits: 6, useGrouping: Math.abs(short) >= 10_000 })
-    : short.toExponential(2);
+  // Single precision and the origin add digits that the value never had.
+  const exact = column.decimals !== undefined ? Number(value.toFixed(column.decimals))
+    : Number(value.toPrecision(column.values instanceof Float32Array ? 7 : 15));
+  const text = Math.abs(exact) >= 1e-4 || exact === 0
+    ? exact.toLocaleString('en-US', { maximumFractionDigits: 12, useGrouping: Math.abs(exact) >= 10_000 })
+    : String(exact);
   return column.unit === undefined ? text : `${text} ${column.unit}`;
 }
 

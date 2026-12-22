@@ -164,7 +164,7 @@ export function ExplorerPage() {
         onDrawn={setDrawn}
         quickFilters={opened === null ? RIDE_FILTERS : NO_FILTERS}
         renderer={renderer}
-        status={!waits ? null : ridesFailed ? 'The sample could not be prepared in this browser.' : `Preparing ${formatCount(rideCount)} rides…`}
+        status={!waits ? null : ridesFailed ? 'The sample could not be prepared in this browser.' : `Preparing ${formatCount(rideCount)} ${rides.rowsLabel}…`}
         table={table}
       />
       <input
@@ -242,13 +242,17 @@ function Notice({ children, closeLabel, onClose, role }: {
 
 /** Says which file is open and what of it is missing in the charts. */
 function FileNotes({ table }: { table: FileTable }) {
-  const { fileSize, leftOut, name, rowCount, totalRows, unreadable } = table;
+  const { ambiguousDates, fileSize, leftOut, longRows, name, rowCount, shortRows, skippedLines, totalRows, unreadable } = table;
   const notes = [
     totalRows === rowCount ? null
       : `Shows the first ${formatCount(rowCount)}${totalRows === null ? '' : ` of ${formatCount(totalRows)}`} rows.`,
     leftOut.length === 0 ? null
       : `Left out, because the charts need numbers, dates or a few repeated values: ${listNames(leftOut)}.`,
-    unreadable === 0 ? null : `${formatCount(unreadable)} ${unreadable === 1 ? 'value' : 'values'} could not be read and ${unreadable === 1 ? 'counts' : 'count'} as missing.`,
+    skippedLines === 0 ? null : `Skipped ${countOf(skippedLines, 'line')} above the table.`,
+    longRows === 0 ? null : `Left out ${countOf(longRows, 'row')} with more cells than columns.`,
+    shortRows === 0 ? null : `${countOf(shortRows, 'row')} with fewer cells than columns: the rest counts as missing.`,
+    unreadable === 0 ? null : `${countOf(unreadable, 'value')} could not be read and ${unreadable === 1 ? 'counts' : 'count'} as missing.`,
+    ambiguousDates.length === 0 ? null : `Dates such as 1/2/2024 were read as month/day in: ${listNames(ambiguousDates)}.`,
   ].filter((note) => note !== null);
   return (
     <p className="m-0 text-sm text-muted-foreground" data-testid="explorer-file">
@@ -257,6 +261,8 @@ function FileNotes({ table }: { table: FileTable }) {
     </p>
   );
 }
+
+const countOf = (count: number, noun: string) => `${formatCount(count)} ${noun}${count === 1 ? '' : 's'}`;
 
 function listNames(names: readonly string[]): string {
   return names.length <= 4 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;

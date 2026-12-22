@@ -5,7 +5,9 @@ import { Button } from './button.tsx';
 
 const GAP = 6;
 
-/** A button with a panel below it. The browser closes the panel on Escape and on a click outside. */
+const MIN_HEIGHT = 240;
+
+/** A button with a panel next to it. The browser closes the panel on Escape and on a click outside. */
 export function Popover({ children, content, contentClassName, ...button }: Omit<ComponentProps<typeof Button>, 'content'> & {
   content: ReactNode;
   contentClassName?: string;
@@ -14,9 +16,15 @@ export function Popover({ children, content, contentClassName, ...button }: Omit
   const place = ({ currentTarget, newState }: ToggleEvent<HTMLDivElement>) => {
     const anchor = document.querySelector(`[popovertarget="${CSS.escape(id)}"]`)?.getBoundingClientRect();
     if (newState !== 'open' || anchor === undefined) return;
-    currentTarget.style.top = `${anchor.bottom + GAP}px`;
-    currentTarget.style.right = `${Math.max(GAP, document.documentElement.clientWidth - anchor.right)}px`;
-    currentTarget.style.maxHeight = `${Math.max(160, window.innerHeight - anchor.bottom - 2 * GAP)}px`;
+    const { style } = currentTarget;
+    const [above, below] = [anchor.top, window.innerHeight - anchor.bottom].map((space) => space - 2 * GAP) as [number, number];
+    const isBelow = below >= MIN_HEIGHT || below >= above;
+    style.top = isBelow ? `${anchor.bottom + GAP}px` : 'auto';
+    style.bottom = isBelow ? 'auto' : `${window.innerHeight - anchor.top + GAP}px`;
+    style.right = `${Math.max(GAP, document.documentElement.clientWidth - anchor.right)}px`;
+    style.maxHeight = `${isBelow ? below : above}px`;
+    // The panel would stay behind when the page moves on.
+    window.addEventListener('scroll', () => { if (currentTarget.isConnected) currentTarget.hidePopover(); }, { once: true });
   };
   return (
     <>

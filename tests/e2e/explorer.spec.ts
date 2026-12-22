@@ -105,7 +105,7 @@ test('every chart shows the chosen columns, zooms back and tells details', async
   const bars = (await panel(page, 'Distributions').locator('canvas').first().boundingBox())!;
   await page.keyboard.down('Shift');
   await page.mouse.move(bars.x + bars.width * 0.45, bars.y + bars.height * 0.45, { steps: 3 });
-  await expect(details).toContainText(/ h\s*\d+ rides/u);
+  await expect(details).toContainText(/ h\s*\d+ simulated rides/u);
   await page.keyboard.up('Shift');
   await page.mouse.move(5, 5);
   await expect(details).toHaveCount(0);
@@ -122,7 +122,7 @@ test('another number of rides starts with its own count', async ({ page }) => {
     history.pushState(null, '', '/linked?renderer=webgl2&points=2000');
     dispatchEvent(new PopStateEvent('popstate'));
   });
-  await expect(page.getByTestId('linked-count')).toHaveText('2,000 of 2,000 rides match');
+  await expect(page.getByTestId('linked-count')).toHaveText('2,000 of 2,000 simulated rides');
   await ready(page);
 });
 
@@ -139,7 +139,7 @@ for (const renderer of RENDERERS) {
     );
     await ready(page);
     await expect(page.getByTestId('explorer-sentence')).toHaveCount(0);
-    await expect(page.getByTestId('linked-count')).toHaveText('400 of 400 rows match');
+    await expect(page.getByTestId('linked-count')).toHaveText('400 of 400 rows');
     await expect(panel(page, 'height by time')).toBeVisible();
     await expect(page.getByLabel('Color', { exact: true })).toHaveValue('c1');
 
@@ -156,23 +156,56 @@ for (const renderer of RENDERERS) {
     await expect.poll(() => matches(page)).toBe(200);
 
     await page.getByRole('button', { name: 'Back to the sample' }).click();
-    await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 rides match');
+    await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
     await expect(page.getByTestId('explorer-sentence')).toBeVisible();
     await ready(page);
     expect(errors).toEqual([]);
   });
 }
 
+test('whole numbers get round axes, large ones stay apart, and the columns fit on the screen', async ({ page }) => {
+  await page.setViewportSize({ height: 1180, width: 820 });
+  await open(page);
+  const lines = Array.from({ length: 480 }, (_, row) => `${1_700_000_000 + row},${row % 24},${1 + row % 5}`);
+  await openFile(page, { buffer: Buffer.from(['time,hour,stars', ...lines].join('\n')), mimeType: 'text/csv', name: 'numbers.csv' });
+  await expect(page.getByTestId('explorer-file')).toContainText('numbers.csv');
+  await page.getByLabel('Distribution 1').selectOption({ label: 'hour' });
+  await page.getByLabel('Distribution 2').selectOption({ label: 'stars' });
+  await page.getByLabel('Distribution 3').selectOption({ label: 'time' });
+  await ready(page);
+  const ticks = (index: number) => panel(page, 'Distributions').locator('svg.histogram-fast-overlay').nth(index).locator('.histogram-fast-overlay-x-label');
+  await expect(ticks(0)).toHaveText(['0', '6', '12', '18', '24']);
+  await expect(ticks(1)).toHaveText(['1', '2', '3', '4', '5']);
+  await expect(ticks(2)).toHaveText(['1700000000', '1700000500']);
+
+  await page.getByRole('button', { name: 'Columns' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Row number' })).toBeInViewport({ ratio: 1 });
+  await page.mouse.wheel(0, 200);
+  await expect(page.getByRole('checkbox', { name: 'Row number' })).toBeHidden();
+
+  // Some of the seconds. With single precision 128 of them would be one place.
+  const axis = panel(page, 'All values').locator('.parallel-fast-axis-label', { hasText: 'time' });
+  await axis.scrollIntoViewIfNeeded();
+  const [label, plot] = [(await axis.boundingBox())!, (await panel(page, 'All values').locator('canvas').first().boundingBox())!];
+  const x = label.x + 2;
+  await page.mouse.move(x, plot.y + plot.height * 0.5);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(x, plot.y + plot.height * 0.56, { steps: 5 });
+  await page.mouse.up({ button: 'right' });
+  await expect.poll(() => matches(page)).toBeLessThan(80);
+  expect(await matches(page)).toBeGreaterThan(10);
+});
+
 test('a dropped Parquet file opens, and other files explain the problem', async ({ page }) => {
   await open(page);
   await openFile(page, { buffer: Buffer.from('PK\u0003\u0004 zip'), mimeType: '', name: 'sheet.xlsx' });
   await expect(page.getByRole('alert')).toContainText('Save the spreadsheet as CSV first.');
-  await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 rides match');
+  await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
 
   await openFile(page, PARQUET);
   await expect(page.getByTestId('explorer-file')).toContainText('table.parquet');
   await expect(page.getByRole('alert')).toHaveCount(0);
-  await expect(page.getByTestId('linked-count')).toHaveText('4 of 4 rows match');
+  await expect(page.getByTestId('linked-count')).toHaveText('4 of 4 rows');
   await ready(page);
 
   const dropped = await page.evaluateHandle((text) => {
@@ -185,7 +218,7 @@ test('a dropped Parquet file opens, and other files explain the problem', async 
   await page.dispatchEvent('body', 'drop', { dataTransfer: dropped });
   await expect(page.getByText('Drop a CSV or Parquet file')).toHaveCount(0);
   await expect(page.getByTestId('explorer-file')).toContainText('dropped.csv');
-  await expect(page.getByTestId('linked-count')).toHaveText('400 of 400 rows match');
+  await expect(page.getByTestId('linked-count')).toHaveText('400 of 400 rows');
   await ready(page);
 });
 
