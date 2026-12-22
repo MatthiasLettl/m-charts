@@ -297,9 +297,18 @@ for (const [min, max, from, to, steps] of [
   assert.deepEqual(fit(['Rome', 'Oslo'], 60), ['Rome', 'Oslo']);
   assert.deepEqual(fit(['International Airport', 'Rome'], 200), ['International Airport', 'Rome']);
   assert.deepEqual(fit(['2012', '2013', '2014', '2015'], 20, false), ['2012', '', '2014', '']);
+  assert.deepEqual(fit(Array.from({ length: 9 }, (_, index) => `Region${index}`), 26).at(-1), 'Reg…n8');
+  // Pages of text take no longer than a few letters.
+  let measured = 0;
+  fitBarNames(['a', 'b'].map((letter) => letter.repeat(100_000)), {
+    barWidth: 80, canCut: true, end: 166, measure: (text) => { measured += text.length; return text.length * 6; }, start: 0,
+  });
+  assert.ok(measured < 50_000);
   const regions = Array.from({ length: 13 }, (_, index) => `Region${index}`);
   const districts = ['千代田区丸の内一丁目', '中央区日本橋二丁目', '港区六本木三丁目', '新宿区西新宿二丁目', '文京区本郷七丁目', '台東区上野公園前'];
-  for (const names of [regions, districts, ['Self-employed worker', 'Student', 'Retired', 'Employed full time', 'Self-employed']]) {
+  for (const names of [regions, districts, ['Self-employed worker', 'Student', 'Retired', 'Employed full time', 'Self-employed'],
+    ['United Arab Emirates', 'United Kingdom', 'United States', 'Uganda', 'Ukraine', 'Uruguay'],
+    ['Class A Airspace', 'Class B Airspace', 'Class C Airspace', 'Class D Airspace']]) {
     for (const barWidth of [15, 24, 40, 60, 90]) {
       const labels = fit(names, barWidth);
       const shown = labels.flatMap((label, index) => (label === '' ? [] : [{ center: (index + 0.5) * barWidth, half: measure(label) / 2, label }]));
