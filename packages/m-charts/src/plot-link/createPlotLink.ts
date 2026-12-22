@@ -119,6 +119,8 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     ({ id, gesture }) => showPreview(id, gesture),
   );
   let previewing = false;
+  /** Where the running preview comes from. */
+  let previewId: string | null = null;
   let revision = 0;
   // Set while the link itself changes a plot's selection.
   let syncing = false;
@@ -181,11 +183,11 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   }
 
   /** Store a selection and update every plot. */
-  function commit(id: string, rows: RowMask | null): void {
+  function commit(id: string, rows: RowMask | null, keepEmpty = false): void {
     endPreview();
     revision += 1;
     tiles.clear();
-    const next = rows === null || rows.every((word) => word === 0) ? null : rows;
+    const next = rows === null || (!keepEmpty && rows.every((word) => word === 0)) ? null : rows;
     selections.delete(id);
     if (next !== null && resolve === 'single') {
       for (const other of [...selections.keys()]) {
@@ -203,6 +205,12 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   function endPreview(): void {
     scheduler.cancel();
     previewing = false;
+    previewId = null;
+  }
+
+  function schedulePreview(id: string, gesture: PreviewGesture): void {
+    previewId = id;
+    scheduler.schedule({ gesture, id });
   }
 
   function cancelPreview(): void {
@@ -293,29 +301,33 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
         throw new TypeError(`"${other.id}" already uses this client view. Create one view per linked plot.`);
       }
     }
+    const existing = selections.has(id) ? null : adapter.getSelection();
     const subscription = adapter.observe({
-      cancel: cancelPreview,
+      cancel() {
+        // A search that ends late must not stop the drag in another plot.
+        if (previewId === id) cancelPreview();
+      },
       commit(gesture) {
-        if (!syncing) commit(id, applyKind(id, gesture.rows(), gesture.kind));
+        if (!syncing) commit(id, applyKind(id, gesture.rows(), gesture.kind), gesture.keepEmpty);
       },
       preview(gesture) {
-        if (!syncing) scheduler.schedule({ gesture, id });
+        if (!syncing) schedulePreview(id, gesture);
       },
-      dispose: () => disconnect(id, true),
+      dispose: () => disconnect(connection, true),
       start: (dimension) => prepare(id, dimension),
     });
     const connection: Connection = { adapter, applied: null, id, subscription };
     connections.set(id, connection);
-    const existing = selections.has(id) ? null : adapter.getSelection();
-    if (existing !== null) commit(id, existing.rows());
+    if (existing !== null) commit(id, existing.rows(), existing.keepEmpty);
     adapter.setHighlight(selections.get(id) ?? null);
     applyMask(connection, resolveMask(id));
-    return toDisposable(() => disconnect(id));
+    return toDisposable(() => disconnect(connection));
   }
 
-  function disconnect(id: string, plotDisposed = false): void {
-    const connection = connections.get(id);
-    if (connection === undefined) return;
+  function disconnect(connection: Connection, plotDisposed = false): void {
+    const { id } = connection;
+    // Another plot can use the id by now.
+    if (connections.get(id) !== connection) return;
     connections.delete(id);
     if (plotDisposed) {
       connection.subscription.dispose();
@@ -394,7 +406,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     preview(id, rows, { kind = 'replace' } = {}) {
       assertActive();
       const mask = toMask(rows);
-      scheduler.schedule({ gesture: { kind, rows: () => mask }, id });
+      schedulePreview(id, { kind, rows: () => mask });
     },
     setSelection(id, rows, { kind = 'replace' } = {}) {
       assertActive();

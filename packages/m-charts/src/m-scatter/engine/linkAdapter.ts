@@ -91,8 +91,8 @@ export function registerScatterLink(plot: FastScatterPlotInstance, { getColumns,
   registerLinkAdapter(plot, {
     clear: () => { plot.commands.clearSelection(); },
     getSelection() {
-      const rows = plot.commands.getStateSnapshot().selectedSourceIndices;
-      return rows.length === 0 ? null : { kind: 'replace', rows: () => createRowMask(rows, rowCount) };
+      const { selectedSourceIndices: rows, selectionFilters } = plot.commands.getStateSnapshot();
+      return rows.length === 0 || selectionFilters.length === 0 ? null : { kind: 'replace', rows: () => createRowMask(rows, rowCount) };
     },
     observe(listener) {
       const subscriptions = [

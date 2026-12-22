@@ -22,6 +22,16 @@ try {
   const [closed] = [await open('closed'), await open('open')];
   closed.release();
   assert.equal(sharedGpu.getDiagnostics().plotCount, 1);
+  // A plot that fails to start returns its columns with the device.
+  const failed = await open('failed');
+  let destroyed = 0;
+  await failed.shareColumn!(new Float32Array(4), '', async () => (
+    { buffer: { destroy: () => { destroyed += 1; }, size: 16 } as unknown as GPUBuffer }
+  ));
+  assert.equal(sharedGpu.getDiagnostics().columnCount, 1);
+  failed.release();
+  await Promise.resolve();
+  assert.deepEqual([sharedGpu.getDiagnostics().columnCount, destroyed], [0, 1]);
   lost.resolve({ message: '', reason: 'unknown' } as GPUDeviceLostInfo);
   await lost.promise;
   await Promise.resolve();

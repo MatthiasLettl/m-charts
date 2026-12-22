@@ -1265,11 +1265,8 @@ export function createParallelEngine(
         return;
       }
       cancelScheduledSelectedVisualUpdate();
-      const previous = optionsState.selectedSourceIndices;
-      const repeated = previous.length === sourceIndices.length &&
-        previous.every((row, index) => row === sourceIndices[index]);
       optionsState = { ...optionsState, selectedSourceIndices: sourceIndices };
-      emitProgrammaticSelectionChange(sourceIndices, options?.source ?? 'command', !repeated);
+      emitProgrammaticSelectionChange(sourceIndices, options?.source ?? 'command', true);
       scheduleSelectedVisualUpdate();
     },
     updateLineOpacityScale(lineOpacityScale) {

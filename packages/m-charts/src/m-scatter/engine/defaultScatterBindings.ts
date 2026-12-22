@@ -1140,10 +1140,8 @@ function updatePointerDrag(
           plot, drag, event, plot.commands.selectLassoAsync({ ...request, signal: selectionSignal }),
         );
       }
-    } else if (event.type !== 'pointercancel' && drag.selectionKind === 'replace') {
-      plot.commands.clearSelection('replace');
-    }
-    if (event.type === 'pointercancel') {
+    } else {
+      if (event.type !== 'pointercancel' && drag.selectionKind === 'replace') plot.commands.clearSelection('replace');
       emitScatterBrushEvent(plot, drag, 'cancel', event, 'select');
     }
     plot.commands.setCursorState('default', 'pointer');

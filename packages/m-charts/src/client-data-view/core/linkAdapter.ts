@@ -14,6 +14,8 @@ export interface LinkDimension {
 }
 
 export interface LinkGesture {
+  /** The plot still shows the selection when it has no rows, such as a brush between two values. */
+  readonly keepEmpty?: boolean;
   readonly kind: LinkSelectionKind;
   /** Every row the gesture selects, also rows that the plot currently hides. */
   rows(): RowMask;
@@ -71,7 +73,7 @@ export interface LinkAdapter {
   clear(): void;
   /** Ranges that a gesture on this plot can drag, by subplot id or axis. */
   getRanges?(name?: string): readonly LinkRange[];
-  /** The selection the plot already has. */
+  /** What a gesture or command selected before the link. Rows that an option only marks do not count. */
   getSelection(): LinkGesture | null;
   observe(listener: LinkListener): Disposable;
   /** Rows to mark whenever the visible rows change. */
@@ -119,6 +121,11 @@ export function objectKey(value: object | null | undefined): number {
   let id = objectIds.get(value);
   if (id === undefined) objectIds.set(value, id = nextObjectId++);
   return id;
+}
+
+/** @internal */
+export function equalRows(rows: Uint32Array, other: Uint32Array | undefined): boolean {
+  return rows === other || (rows.length === other?.length && rows.every((row, index) => row === other[index]));
 }
 
 /** @internal Plots identify rows by position, so the source index must be the position. */

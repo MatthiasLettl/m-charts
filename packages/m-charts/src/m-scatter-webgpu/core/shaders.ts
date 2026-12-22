@@ -11,6 +11,7 @@ struct RenderUniforms {
   // Point size of each 3-bit size code, per dataset.
   pointSizes: array<vec4f, 2>,
   // x = 1: binding 6 holds an exact size per point, or a negative value to use the code.
+  // y = how to read x, see readX.
   pointSizeSource: vec4u,
 };
 
@@ -19,7 +20,7 @@ struct PackedStyle {
 };
 
 @group(0) @binding(0) var<uniform> uniforms: RenderUniforms;
-@group(0) @binding(1) var<storage, read> xValues: array<f32>;
+@group(0) @binding(1) var<storage, read> xValues: array<u32>;
 @group(0) @binding(2) var<storage, read> yValues: array<u32>;
 @group(0) @binding(3) var<storage, read> styles: array<PackedStyle>;
 @group(0) @binding(4) var<storage, read> selectedIndices: array<u32>;
@@ -30,7 +31,6 @@ struct PackedStyle {
 
 override STYLE_MODE: u32 = 0u;
 override CLIENT_MASK_OFFSET: u32 = 0u;
-override X_STORAGE_MODE: u32 = 0u;
 override STYLE_SPLIT_POINT: u32 = 0xffffffffu;
 
 struct VertexOutput {
@@ -78,21 +78,30 @@ fn readY(pointIndex: u32) -> f32 {
 }
 
 fn readX(pointIndex: u32) -> f32 {
-  if (X_STORAGE_MODE == 1u) {
+  let mode = uniforms.pointSizeSource.y;
+  if (mode == 0u) {
+    return bitcast<f32>(xValues[pointIndex]);
+  }
+  if (mode == 3u) {
+    let packed = xValues[pointIndex >> 2u];
+    return f32((packed >> ((pointIndex & 3u) * 8u)) & 0xffu);
+  }
+  if (mode == 4u) {
+    let packed = xValues[pointIndex >> 1u];
+    return f32((packed >> ((pointIndex & 1u) * 16u)) & 0xffffu);
+  }
+  if (mode == 1u) {
     return f32(i32(pointIndex) - i32(uniforms.flags.w));
   }
-  if (X_STORAGE_MODE == 2u) {
-    let blockStart = (pointIndex / 24u) * 24u;
-    let offset = pointIndex - blockStart;
-    if (offset >= 2u && offset < 5u) {
-      return f32(i32(blockStart + 2u) - i32(uniforms.flags.w));
-    }
-    if (offset >= 14u && offset < 16u) {
-      return f32(i32(blockStart + 14u) - i32(uniforms.flags.w));
-    }
-    return f32(i32(pointIndex) - i32(uniforms.flags.w));
+  let blockStart = (pointIndex / 24u) * 24u;
+  let offset = pointIndex - blockStart;
+  if (offset >= 2u && offset < 5u) {
+    return f32(i32(blockStart + 2u) - i32(uniforms.flags.w));
   }
-  return xValues[pointIndex];
+  if (offset >= 14u && offset < 16u) {
+    return f32(i32(blockStart + 14u) - i32(uniforms.flags.w));
+  }
+  return f32(i32(pointIndex) - i32(uniforms.flags.w));
 }
 
 fn lodBucketOffset(pointBase: u32, instanceIndex: u32, stride: u32) -> u32 {

@@ -1143,8 +1143,8 @@ export function MParallelPlotRoute() {
     [readyBuffers],
   );
 
-  const previewBrushIntervals = useCallback(
-    (nextBrushIntervals: ParallelBrushIntervals) => {
+  const showBrushIntervals = useCallback(
+    (nextBrushIntervals: ParallelBrushIntervals, selectionFreshness: ParallelFastSelectionFreshness) => {
       if (!readyBuffers) {
         return;
       }
@@ -1158,11 +1158,11 @@ export function MParallelPlotRoute() {
         ...currentSelectionState,
         activeBrushes,
         brushIntervals: nextBrushIntervals,
-        selectionFreshness: 'stale',
+        selectionFreshness,
       }));
       setDiagnostics((currentDiagnostics) => ({
         ...currentDiagnostics,
-        selectionFreshness: 'stale',
+        selectionFreshness,
       }));
     },
     [readyBuffers],
@@ -1215,10 +1215,13 @@ export function MParallelPlotRoute() {
   }, [readyBuffers, selectionState.selectedCount]);
 
   const handleBrushIntervalsPreview = useCallback(
-    (nextBrushIntervals: ParallelBrushIntervals) => {
-      previewBrushIntervals(nextBrushIntervals);
-    },
-    [previewBrushIntervals],
+    (nextBrushIntervals: ParallelBrushIntervals) => showBrushIntervals(nextBrushIntervals, 'stale'),
+    [showBrushIntervals],
+  );
+  // A cancelled gesture leaves the committed selection, which is still exact.
+  const handleBrushIntervalsCancel = useCallback(
+    (committed: ParallelBrushIntervals) => showBrushIntervals(committed, 'exact'),
+    [showBrushIntervals],
   );
 
   useEffect(() => {
@@ -1478,6 +1481,7 @@ export function MParallelPlotRoute() {
                       onSelectionChange={(event, source) => {
                         handleParallelSelectionChange(event, source);
                       }}
+                      onBrushIntervalsCancel={handleBrushIntervalsCancel}
                       onBrushIntervalsPreview={handleBrushIntervalsPreview}
                       onInspectionChange={(inspection, resolveMs, lookupSource) => {
                         setInspectionState(inspection);
@@ -1986,6 +1990,7 @@ function MParallelEngineChart({
   buffers,
   getInspection,
   lineOpacityScale = 1,
+  onBrushIntervalsCancel,
   onBrushIntervalsPreview,
   onHandleChange,
   onInspectionChange,
@@ -2021,6 +2026,7 @@ function MParallelEngineChart({
     event: ParallelFastSelectionChangeEvent,
     source: string,
   ) => void;
+  onBrushIntervalsCancel: (brushIntervals: ParallelBrushIntervals) => void;
   onBrushIntervalsPreview: (brushIntervals: ParallelBrushIntervals) => void;
   onHandleChange: (handle: ParallelFastRoutePlotHandle | null) => void;
   onInspectionChange: (
@@ -2068,6 +2074,7 @@ function MParallelEngineChart({
   });
   const callbacksRef = useRef({
     onAxisViewportsChange,
+    onBrushIntervalsCancel,
     onBrushIntervalsPreview,
     onInspectionChange,
     onLineOpacityAdjustRequest,
@@ -2096,6 +2103,7 @@ function MParallelEngineChart({
   useEffect(() => {
     callbacksRef.current = {
       onAxisViewportsChange,
+      onBrushIntervalsCancel,
       onBrushIntervalsPreview,
       onInspectionChange,
       onLineOpacityAdjustRequest,
@@ -2106,6 +2114,7 @@ function MParallelEngineChart({
     };
   }, [
     onAxisViewportsChange,
+    onBrushIntervalsCancel,
     onBrushIntervalsPreview,
     onInspectionChange,
     onLineOpacityAdjustRequest,
@@ -2293,6 +2302,10 @@ function MParallelEngineChart({
         }
         callbacksRef.current.onBrushIntervalsPreview(event.brushIntervals);
       });
+      const unsubscribeBrushCancel = plot.on('brushcancel', (event) => {
+        if (event.defaultAction !== 'select') return;
+        callbacksRef.current.onBrushIntervalsCancel(plot.commands.getStateSnapshot().brush.brushIntervals);
+      });
       const unsubscribeOverlay = plot.on('overlaychange', (event) => {
         callbacksRef.current.onOverlaysChange(event.overlays);
       });
@@ -2348,6 +2361,7 @@ function MParallelEngineChart({
       unsubscribeSelection();
       unsubscribeOverlay();
       unsubscribeBrushPreview();
+      unsubscribeBrushCancel();
       unsubscribeRenderState();
       onHandleChange(null);
       onOverlaysChange([]);

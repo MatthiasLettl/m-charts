@@ -2382,6 +2382,18 @@ test('m-parallel keeps brushes and axis zoom across a renderer switch', async ({
   await expect(selection).toHaveAttribute('data-active-brush-count', '1');
   const selected = await selection.getAttribute('data-selected-count');
   expect(Number(selected)).toBeGreaterThan(0);
+
+  // A cancelled brush leaves the committed one, also in the panel.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.75);
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * 0.9, { steps: 4 });
+  await expect(selection).toHaveAttribute('data-selection-freshness', 'stale');
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointercancel', { pointerId: 1 })));
+  await expect(selection).toHaveAttribute('data-selection-freshness', 'exact');
+  await expect(selection).toHaveAttribute('data-active-brush-count', '1');
+  await expect(selection).toHaveAttribute('data-selected-count', selected!);
+  await page.mouse.up({ button: 'right' });
+
   const zoomedTicks = await page.locator('.parallel-fast-axis-guide[data-axis="memoryUsage"]')
     .getAttribute('data-tick-labels');
 

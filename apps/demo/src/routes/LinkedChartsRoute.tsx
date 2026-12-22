@@ -45,6 +45,7 @@ interface LinkedCharts {
 }
 
 const HISTOGRAMS = ['hour', 'duration', 'tip'] as const;
+const HISTOGRAM_CAPTIONS = Object.fromEntries(AXES.map(({ key, label, unit }) => [key, `${label} (${unit})`]));
 
 type Hosts = Record<'parallel' | 'scatter' | (typeof HISTOGRAMS)[number], HTMLElement>;
 
@@ -157,7 +158,13 @@ export function LinkedChartsRoute() {
                 </Button>
               ))}
             </div>
-            <Button disabled={active.size === 0} onClick={() => charts?.link.clear()} size="sm" variant="ghost">
+            <Button
+              className="text-foreground"
+              disabled={active.size === 0}
+              onClick={() => charts?.link.clear()}
+              size="sm"
+              variant="ghost"
+            >
               Clear all
             </Button>
             <SegmentedControl
@@ -195,12 +202,12 @@ export function LinkedChartsRoute() {
             status={status}
             title="Fare by distance"
           />
-          <ChartPanel hostIds={HISTOGRAMS} hostsRef={hostsRef} status={status} title="Hour, duration (min) and tip (%)" />
+          <ChartPanel captions={HISTOGRAM_CAPTIONS} hostIds={HISTOGRAMS} hostsRef={hostsRef} status={status} title="Hour, duration and tip" />
           <ChartPanel
             className="lg:col-span-2"
             hostIds={['parallel']}
             hostsRef={hostsRef}
-            plotClassName="px-5 pt-3 pb-6 [&_.parallel-fast-axis-label]:-bottom-3!"
+            plotClassName="px-5 pt-3 pb-6 [&_.parallel-fast-axis-label]:-bottom-3! [&_.parallel-fast-axis-value-min]:bottom-[calc(var(--parallel-fast-normal-axis-bottom,8%)+0.4rem)]!"
             status={status}
             title="All values of a ride"
           />
@@ -210,7 +217,9 @@ export function LinkedChartsRoute() {
   );
 }
 
-function ChartPanel({ className = '', hostIds, hostsRef, legend, plotClassName = 'pr-2 pb-2', status, title }: {
+function ChartPanel({ captions, className = '', hostIds, hostsRef, legend, plotClassName = 'pr-2 pb-2', status, title }: {
+  /** Names the hosts of a panel with several plots. */
+  captions?: Partial<Record<keyof Hosts, string>>;
   className?: string;
   hostIds: readonly (keyof Hosts)[];
   hostsRef: RefObject<Hosts>;
@@ -229,8 +238,11 @@ function ChartPanel({ className = '', hostIds, hostsRef, legend, plotClassName =
       <div className={`relative min-h-0 flex-1 max-lg:h-96 max-lg:flex-none ${plotClassName}`}>
         <div className="flex size-full flex-col">
           {hostIds.map((id) => (
-            <div className="min-h-0 flex-1" key={id}>
-              <div className="relative size-full" ref={(host) => { if (host !== null) hostsRef.current[id] = host; }} />
+            <div className="flex min-h-0 flex-1 flex-col" key={id}>
+              {captions?.[id] === undefined ? null : (
+                <p className="m-0 px-4 text-xs text-muted-foreground">{captions[id]}</p>
+              )}
+              <div className="relative min-h-0 w-full flex-1" ref={(host) => { if (host !== null) hostsRef.current[id] = host; }} />
             </div>
           ))}
         </div>
@@ -248,7 +260,7 @@ const getHistogramTheme = (mode: ThemeMode) => ({
 });
 const formatCount = (count: number) => count.toLocaleString('en-US');
 
-/** Three charts of the same rides. The link keeps their rows in step, the page only reads the count. */
+/** Five plots of the same rides. The link keeps their rows in step, the page only reads the count. */
 async function createLinkedCharts(
   hosts: Hosts, rides: TaxiRides, renderer: DemoRenderer, themeMode: ThemeMode, signal: AbortSignal,
 ): Promise<LinkedCharts> {
@@ -314,7 +326,8 @@ async function createLinkedCharts(
     histogram.use(createDefaultHistogramBindings());
     histogram.use(createDefaultHistogramAxes({
       formatTick: ({ axis, label, value }) => axis === 'x' ? String(Math.max(0, Math.round(value))) : label,
-      title: 'Rides',
+      // The panel names each plot. A title along the axis would be squeezed.
+      title: false,
     }));
   }
   parallel.use(createDefaultParallelBindings({ brushHitTest: createParallelDomBrushHitTest() }));

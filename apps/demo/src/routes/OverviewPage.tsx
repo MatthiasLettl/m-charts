@@ -277,7 +277,7 @@ export function OverviewPage() {
               <div className="min-w-0">
                 <h3 className="m-0 text-base font-semibold" id="linked-title">Linked charts</h3>
                 <p className="m-0 mt-0.5 text-sm leading-snug text-muted-foreground">
-                  Select in one chart and the others follow, over up to 5M rows in all three charts.
+                  Select in one chart and the others follow, over up to 5M rows in all charts.
                 </p>
               </div>
             </div>

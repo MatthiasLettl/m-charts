@@ -133,6 +133,30 @@ for (const [resolve, expected] of [
   assert.deepEqual(c.rows, [1, 2, 3]);
 }
 
+// A plot that ends its search late does not end the preview of another plot.
+{
+  const { plots: [a, b, c] } = connect();
+  a.listener.preview(gesture([1, 2]));
+  b.listener.preview(gesture([3]));
+  a.listener.cancel();
+  nextFrame();
+  assert.deepEqual(c.rows, [3]);
+  a.listener.cancel();
+  assert.deepEqual(c.rows, [3]);
+  b.listener.cancel();
+  assert.deepEqual(c.rows, all);
+}
+
+// A brush without rows stays visible in its plot, so it filters until it is cleared.
+{
+  const { link, plots: [a, b] } = connect();
+  a.listener.commit({ ...gesture([]), keepEmpty: true });
+  assert.deepEqual([a.rows, b.rows, link.getCount()], [all, [], 0]);
+  assert.deepEqual([...link.getSelection('a')!], []);
+  link.clear('a');
+  assert.deepEqual([b.rows, link.getSelection('a')], [all, null]);
+}
+
 // Ranges use counts prepared once, at any row count.
 {
   const { link, plots: [a, b, c] } = connect('crossfilter', 0);
@@ -210,6 +234,11 @@ for (const [resolve, expected] of [
   assert.throws(() => link.connect('a', createFakePlot().plot), /already linked/);
   assert.throws(() => link.connect('d', a.plot), /already uses this client view/);
   assert.throws(() => link.connect('d', { dispose() {}, hostElement: null as unknown as HTMLElement }), /clientView/);
+  link.setSelection('a', null);
+  const closed = createFakePlot();
+  const first = link.connect('d', closed.plot);
+  closed.plot.dispose();
+  link.connect('d', createFakePlot().plot);
   a.listener.commit(gesture([1]));
   b.listener.commit(gesture([1, 2]));
   a.plot.dispose();
@@ -218,6 +247,9 @@ for (const [resolve, expected] of [
   assert.deepEqual(a.rows, all);
   const again = createFakePlot(a.view);
   const connection = link.connect('a', again.plot);
+  assert.deepEqual(again.rows, [1, 2]);
+  // The handle of a removed plot does not reach the next one with its id.
+  first.dispose();
   assert.deepEqual(again.rows, [1, 2]);
   connection.dispose();
   assert.deepEqual(again.rows, all);

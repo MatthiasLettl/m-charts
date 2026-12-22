@@ -1,7 +1,7 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
-import { objectKey, registerLinkAdapter, type LinkGesture, type LinkRange } from '../../client-data-view/core/linkAdapter.js';
+import { equalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange } from '../../client-data-view/core/linkAdapter.js';
 import {
   normalizeParallelBrushIntervals, type ParallelActiveBrushInterval, type ParallelBrushIntervals, type ParallelBuffers,
 } from '../core/index.js';
@@ -80,6 +80,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     const axis = changed.length === 1 ? changed[0]! : undefined;
     const dragged = brushes.filter((brush) => brush.parameter === axis);
     return {
+      keepEmpty: brushes.length > 0,
       kind: 'replace',
       range: axis === undefined || dragged.length === 0
         ? undefined
@@ -96,6 +97,11 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     plot.commands.setSelectedSourceIndices(rows);
   }
 
+  let commandRows: Uint32Array | undefined;
+  plot.on('selectionchange', (event) => {
+    if (isExplicitParallelSelection(event)) commandRows = event.sourceIndices;
+  });
+
   registerLinkAdapter(plot, {
     clear() {
       const { brush, selectedSourceIndices } = plot.commands.getStateSnapshot();
@@ -106,9 +112,9 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
       .map((axis) => getRange(axis, normalize(getCommitted()))),
     getSelection() {
       const brushes = normalize(getCommitted());
-      if (brushes.length > 0) return { kind: 'replace', rows: () => selectBrushes(brushes) };
+      if (brushes.length > 0) return { keepEmpty: true, kind: 'replace', rows: () => selectBrushes(brushes) };
       const rows = plot.commands.getStateSnapshot().selectedSourceIndices;
-      return rows.length === 0 ? null : { kind: 'replace', rows: () => createRowMask(rows, rowCount) };
+      return rows.length === 0 || !equalRows(rows, commandRows) ? null : { kind: 'replace', rows: () => createRowMask(rows, rowCount) };
     },
     observe(listener) {
       let committed = getCommitted();

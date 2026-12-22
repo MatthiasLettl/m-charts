@@ -214,12 +214,34 @@ export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
     result.commandCleared = link.getSelection('parallel');
     link.clear();
 
+    // A command counts, also with the rows that a brush or an option marks already.
+    parallel.commands.commitBrushIntervals(brush);
+    await settle();
+    parallel.commands.setSelectedSourceIndices(parallel.commands.getStateSnapshot().selectedSourceIndices.slice());
+    result.commandLikeBrush = [brushes(), linked('parallel') === inBrush];
+    link.clear();
+    parallel.update({ selectedSourceIndices: Uint32Array.of(1) });
+    result.controlled = link.getSelection('parallel');
+    parallel.commands.setSelectedSourceIndices(Uint32Array.of(1));
+    result.commandLikeOption = linked('parallel');
+    link.clear();
+
+    // A brush without rows stays visible, and so does its effect.
+    parallel.commands.commitBrushIntervals({ y: [{ max: 3, min: 2 }] });
+    result.emptyBrush = [brushes(), link.getCount('scatter')];
+    link.clear();
+
     // Rows appended to bins.
     histogram.commands.selectBins({ binIndices: [0], subplotId: 'z' });
     const inBin = link.getSelection('histogram')!;
     const other = rowsWhere((row) => z[row]! > 0.9).slice(0, 2);
     histogram.commands.selectBins({ kind: 'append', sourceIndices: other });
     result.appended = linked('histogram') === [...inBin, ...other].sort((a, b) => a - b).join();
+    // The rows of a bin stay the same when the bins get another width.
+    histogram.update({ binSizes: [{ binSize: 0.3, mode: 'continuous', parameterKey: 'z', subplotId: 'z' }] });
+    const third = rowsWhere((row) => z[row]! > 0.8 && z[row]! < 0.9).slice(0, 1);
+    histogram.commands.selectBins({ kind: 'append', sourceIndices: third });
+    result.appendedAfterResize = linked('histogram') === [...inBin, ...other, ...third].sort((a, b) => a - b).join();
     link.clear();
 
     // `clear` also ends what the link does not know yet.
@@ -251,6 +273,70 @@ export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
   } finally {
     plots.dispose();
   }
+}
+
+/** A link takes over what gestures and commands selected before, but no marks of an option. */
+export async function exerciseConnect(renderer: ResolvedPlotRenderer) {
+  const plots = await createLinkedPlots(renderer, 3000);
+  const { histogram, parallel, scatter } = plots;
+  const entries = { histogram, parallel, scatter };
+  const reconnect = () => {
+    const link = createPlotLink({ rowCount: 3000 });
+    for (const [id, plot] of Object.entries(entries)) link.connect(id, plot);
+    const sizes = Object.keys(entries).map((id) => link.getSelection(id)?.length ?? null);
+    link.clear();
+    link.dispose();
+    return sizes;
+  };
+  try {
+    plots.link.dispose();
+    const marked = Uint32Array.of(0);
+    for (const plot of Object.values(entries)) plot.update({ selectedSourceIndices: marked });
+    const controlled = reconnect();
+    for (const plot of Object.values(entries)) plot.update({ selectedSourceIndices: new Uint32Array(0) });
+    histogram.commands.selectBins({ sourceIndices: Uint32Array.of(1, 2) });
+    parallel.commands.setSelectedSourceIndices(Uint32Array.of(1, 2, 3));
+    scatter.commands.selectRectangle({ bounds: { x: unit, y: unit, yKey: 'y' }, plotId: 'y' });
+    const commands = reconnect();
+    parallel.commands.commitBrushIntervals({ y: [{ max: 3, min: 2 }] });
+    return { commands, controlled, emptyBrush: reconnect() };
+  } finally {
+    plots.dispose();
+  }
+}
+
+/** Columns of small integers must look like the same values as floats. */
+export async function exerciseCompactX(renderer: ResolvedPlotRenderer) {
+  const difference: Record<string, number> = {};
+  // The density starts above a million visible points.
+  for (const [overviewMode, rowCount] of [['points', 5000], ['density', 1_200_000]] as const) {
+    const { x, y } = createColumns(rowCount);
+    for (const [ArrayType, max] of [[Uint8Array, 255], [Uint16Array, 65_535]] as const) {
+      const compact = new ArrayType(x.map((value) => value * max));
+      const images: Uint8ClampedArray[] = [];
+      for (const values of [compact, Float32Array.from(compact)]) {
+        const host = createHost();
+        const plot = await createScatterPlot(host, {
+          axisMode: 'xy', mode: 'select', columns: { ids: createIds(rowCount), x: values, y: { y } }, overviewMode, renderer,
+          spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
+          viewport: { x: { max, min: 0 }, yByPlot: { y: unit } },
+        });
+        await settle();
+        plot.commands.render();
+        if (renderer === 'webgpu') await frame();
+        const bitmap = await createImageBitmap(host.querySelector('canvas')!);
+        const copy = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+        copy.drawImage(bitmap, 0, 0);
+        images.push(copy.getImageData(0, 0, bitmap.width, bitmap.height).data);
+        plot.dispose();
+        host.remove();
+      }
+      const [left, right] = images as [Uint8ClampedArray, Uint8ClampedArray];
+      if (new Set(left).size < 4) throw new Error('The canvas was read without a frame.');
+      difference[`${overviewMode} ${ArrayType.name}`] = left.reduce((sum, value, i) => sum + (value === right[i] ? 0 : 1), 0);
+    }
+  }
+  return difference;
 }
 
 /** Two scatter plots of the same columns, a histogram and a parallel plot on one device. */
@@ -419,29 +505,41 @@ export async function exerciseAsyncSelection(renderer: ResolvedPlotRenderer) {
   const afterUpdate = [await replaced, selection()];
   const appended = (await plot.commands.selectRectangleAsync({ ...rectangle(0.1), kind: 'append' }))?.kind;
   const afterAppend = selection();
+  const movedCount = count((row) => z[row]! <= 0.5);
   // Rows that change meanwhile are selected as they are in the end.
   const moved = plot.commands.selectRectangleAsync(rectangle(0.5));
   plot.update({ columns: { ids, x: z, y: { y, z } } });
   await moved;
   const afterMove = selection();
+  // The same arrays with new content, as an application without a client view can pass them.
+  const refilled = plot.commands.selectRectangleAsync(rectangle(0.5));
+  z.set(x);
+  plot.update({ columns: { ids, x: z, y: { y, z } } });
+  await refilled;
+  const afterRefill = [selection()];
+  z.fill(2);
+  plot.update({ columns: { ids, x: z, y: { y, z } } });
+  await plot.commands.selectRectangleAsync(rectangle(0.5));
+  afterRefill.push(selection());
   const disposed = plot.commands.selectRectangleAsync(rectangle(0.9));
   const { hostElement } = plot;
   plot.dispose();
   hostElement.remove();
   return {
     actual: {
-      aborted, afterAbort, afterAppend, afterMove, afterSync, afterUpdate, appended, changes: changes.length,
+      aborted, afterAbort, afterAppend, afterMove, afterRefill, afterSync, afterUpdate, appended, changes: changes.length,
       disposed: await disposed, outdated: [outdated[0], outdated[1]?.selectedCount],
     },
     expected: {
       aborted: [null, null],
       afterAbort: count((row) => x[row]! <= 0.1),
       afterAppend: count((row) => x[row]! <= 0.1 || row === 1 || row === 2),
-      afterMove: count((row) => z[row]! <= 0.5),
+      afterMove: movedCount,
+      afterRefill: [count((row) => x[row]! <= 0.5), 0],
       afterSync: [null, count((row) => x[row]! <= 0.3)],
       afterUpdate: [null, 2],
       appended: 'append',
-      changes: 5,
+      changes: 7,
       disposed: null,
       outdated: [null, count((row) => x[row]! <= 0.2)],
     },

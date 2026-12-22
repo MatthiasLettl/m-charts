@@ -40,14 +40,33 @@ for (const renderer of renderers) {
       async ({ fixture, renderer }) => (await import(fixture)).exerciseLinkSync(renderer), { fixture, renderer },
     );
     expect(result).toEqual({
-      afterClear: [0, null], appended: true, brushAgain: true, clearedWhileHidden: null, commandAfterFilter: '4,9',
-      commandCleared: null, commandOverBrush: [0, '4,9'], filters: [1, 2], heatmap: true, linkOverBrush: [0, '7'],
+      afterClear: [0, null], appended: true, appendedAfterResize: true, brushAgain: true, clearedWhileHidden: null, commandAfterFilter: '4,9',
+      commandCleared: null, commandLikeBrush: [0, true], commandLikeOption: '1', commandOverBrush: [0, '4,9'],
+      controlled: null, emptyBrush: [1, 0], filters: [1, 2], heatmap: true, linkOverBrush: [0, '7'],
       pending: null, sameRows: true, searchAfterFilter: true,
     });
   });
 }
 
 for (const renderer of renderers) {
+  test(`${renderer} takes over earlier selections`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(
+      async ({ fixture, renderer }) => (await import(fixture)).exerciseConnect(renderer), { fixture, renderer },
+    );
+    expect(result).toEqual({ commands: [2, 3, 3000], controlled: [null, null, null], emptyBrush: [null, 0, null] });
+  });
+
+  test(`${renderer} draws compact x columns like floats`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const difference = await page.evaluate(
+      async ({ fixture, renderer }) => (await import(fixture)).exerciseCompactX(renderer), { fixture, renderer },
+    );
+    expect(difference).toEqual({
+      'density Uint16Array': 0, 'density Uint8Array': 0, 'points Uint16Array': 0, 'points Uint8Array': 0,
+    });
+  });
+
   test(`${renderer} selects in the background like the blocking commands`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const { actual, expected, results } = await page.evaluate(
@@ -118,6 +137,18 @@ for (const renderer of renderers) {
     expect(await read()).toEqual({ ...committed, events: ['brushcancel'] });
     await page.mouse.up({ button: 'right' });
     await page.keyboard.up('Space');
+
+    // An outline without an area selects nothing, so its preview ends as well.
+    await page.evaluate(() => (globalThis as unknown as { gesture: { link: { clear(): void } } }).gesture.link.clear());
+    await read();
+    await page.keyboard.down('Space');
+    await page.mouse.move(...at(0.2, 0.2));
+    await page.mouse.down({ button: 'right' });
+    await page.mouse.move(...at(0.6, 0.6));
+    expect((await read()).histogram).toBeLessThan(120_000);
+    await page.mouse.up({ button: 'right' });
+    await page.keyboard.up('Space');
+    expect(await read()).toEqual({ events: ['brushcancel'], histogram: 120_000, selection: 0 });
     await page.evaluate(() => (globalThis as unknown as { gesture: { dispose(): void } }).gesture.dispose());
   });
 }

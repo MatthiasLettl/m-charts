@@ -35,7 +35,9 @@ mocks `ClientDataView` or the scatter or parallel commands needs the new members
 - WebGPU devices also request `float32-blendable` where the adapter has it.
 - The public API is stable from now on, also below 1.0: releases add to it, and
   do not remove or rename.
-- Demo: `/linked` links three charts of up to five million rows.
+- WebGPU scatter plots now draw `Uint8Array` and `Uint16Array` columns on x
+  correctly. WebGL2 always did.
+- Demo: `/linked` links five charts of up to five million rows.
 - `pnpm benchmark:data-core` measures the new features, with results in
   `docs/benchmarks.md`.
 - Build and check the repository with TypeScript 6.0. The compiled files are

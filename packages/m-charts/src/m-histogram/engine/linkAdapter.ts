@@ -2,12 +2,12 @@ import type { ClientDataView } from '../../client-data-view/core/types.js';
 import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
-  hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind,
+  equalRows, hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind,
 } from '../../client-data-view/core/linkAdapter.js';
 import { createHistogramBinsKey, createHistogramRowBins, createHistogramTile } from '../core/linkTile.js';
 import type {
   HistogramAggregationSet, HistogramBinDescriptor, HistogramColumns, HistogramParameterSpec, HistogramSelectionEvent,
-  HistogramSubplotBins,
+  HistogramSelectionFilter, HistogramSubplotBins,
 } from '../core/index.js';
 import type { HistogramBrushEvent } from './histogramEvents.js';
 import type { HistogramPlotInstance } from './types.js';
@@ -77,6 +77,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     const found = findBins(descriptors);
     const only = found.length === 1 ? found[0] : undefined;
     return {
+      keepEmpty: descriptors.length > 0,
       kind,
       range: only && { ...getRange(only.subplot), steps: collectRuns(only.marks) },
       rows() {
@@ -113,20 +114,26 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     return createGesture(result?.binDescriptors ?? event.range?.bins ?? [], selectionKind);
   }
 
-  function readSelection(event: HistogramSelectionEvent): LinkGesture {
-    const { filters, kind } = event;
-    if (event.binDescriptors.length === 0) {
-      return { kind, rows: () => createRowMask(event.sourceIndices, rowCount) };
-    }
-    if (event.tool === 'programmatic') {
-      // A command can append single rows to bins that were selected before.
-      const bins = createGesture(event.binDescriptors, kind);
-      return { kind, rows: () => combineRowMasks(bins.rows(), createRowMask(event.sourceIndices, rowCount), 'union') };
-    }
-    // Earlier bins are part of the link's selection already.
-    const last = kind === 'append' ? filters.at(-1) : undefined;
-    return createGesture(last?.binDescriptors ?? event.binDescriptors, kind);
+  function readSelection(event: HistogramSelectionEvent, earlier: readonly HistogramSelectionFilter[]): LinkGesture {
+    const { filters, kind, tool } = event;
+    // The link has the earlier bins already. Their rows can no longer be read
+    // from the plot, as the bin width may be another one now.
+    const known = new Set(kind === 'append' ? earlier : []);
+    const bins = kind === 'append'
+      ? filters.flatMap((filter) => known.has(filter) ? [] : filter.binDescriptors)
+      : event.binDescriptors;
+    const gesture = createGesture(bins, kind);
+    if (tool !== 'programmatic' && bins.length > 0) return gesture;
+    // A command can also select single rows.
+    return {
+      ...gesture,
+      range: undefined,
+      rows: () => combineRowMasks(gesture.rows(), createRowMask(event.sourceIndices, rowCount), 'union'),
+    };
   }
+
+  let latest: HistogramSelectionEvent | undefined;
+  plot.on('selectionchange', (event) => { latest = event; });
 
   registerLinkAdapter(plot, {
     clear() {
@@ -136,11 +143,16 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     getRanges: (name) => getAggregation().subplots
       .filter((subplot) => name === undefined || subplot.subplotId === name).map(getRange),
     getSelection() {
-      const rows = plot.commands.getStateSnapshot().selectedSourceIndices;
-      return rows.length === 0 ? null : { kind: 'replace', rows: () => createRowMask(rows, rowCount) };
+      // The plot looks up the rows of its bins on demand.
+      if (latest?.sourceIndicesAvailable === false) plot.commands.materializeSelectionSourceIndices();
+      const { selectedSourceIndices: rows, selectionFilters } = plot.commands.getStateSnapshot();
+      const hasBins = selectionFilters.length > 0;
+      return hasBins || (rows.length > 0 && equalRows(rows, latest?.sourceIndices))
+        ? { keepEmpty: hasBins, kind: 'replace', rows: () => createRowMask(rows, rowCount) }
+        : null;
     },
     observe(listener) {
-      let lastBins: HistogramSelectionEvent['binDescriptors'] | undefined;
+      let earlier = plot.commands.getStateSnapshot().selectionFilters;
       const subscriptions = [
         plot.on('brushstart', (event) => {
           if (event.defaultAction === 'select') listener.start(event.target.subplotId);
@@ -152,10 +164,11 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
           if (event.defaultAction === 'select') listener.cancel();
         }),
         plot.on('selectionchange', (event) => {
-          // A later event for the same bins only adds their rows.
-          if (event.tool !== 'programmatic' && event.binDescriptors.length > 0 && event.binDescriptors === lastBins) return;
-          lastBins = event.binDescriptors;
-          listener.commit(readSelection(event));
+          // A later event for the same selection only adds its rows.
+          if (event.filters === earlier) return;
+          const gesture = readSelection(event, earlier);
+          earlier = event.filters;
+          listener.commit(gesture);
         }),
         plot.use(() => toDisposable(() => listener.dispose())),
       ];

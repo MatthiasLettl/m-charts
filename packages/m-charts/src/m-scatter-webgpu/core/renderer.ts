@@ -324,6 +324,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private pointCapacity: number;
   private sampleReady = false;
   private rebuildVersion = 0;
+  /** The rebuild that `gpu` comes from. */
+  private builtVersion = 0;
   private coalescedFrameCount = 0;
   private submittedFrameCount = 0;
   private settledFrameCount = 0;
@@ -809,7 +811,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (context === null || gpu === null || y === undefined || gpu.xIndexedMode !== 0) return null;
     const x = gpu.x;
     // The buffers can lag behind the plot while a new view or new rows upload.
-    const isCurrent = () => !this.disposed && this.gpu === gpu && gpu.x === x &&
+    // Refilled arrays keep their identity, but need new buffers.
+    const isCurrent = () => !this.disposed && this.builtVersion === this.rebuildVersion &&
+      this.gpu === gpu && gpu.x === x &&
       x.values === request.x && y.values === request.y &&
       gpu.plots.some((plot) => plot.y === y);
     if (!isCurrent()) return null;
@@ -1064,6 +1068,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.totalSourceUploadBytes += next.uploadBytes;
     this.sourceBufferBuildCount += 1;
     this.gpu = next;
+    this.builtVersion = version;
     if (this.clientViewEvaluation !== null) {
       await this.applyClientViewResources();
       if (this.disposed || version !== this.rebuildVersion) return;
@@ -1628,6 +1633,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         gpu.x.encoding,
         gpu.xIndexedMode,
       );
+      // The buffer can change with a client view or a stream.
+      const xReadMode = gpu.xIndexedMode || (gpu.x.storageMode && gpu.x.storageMode + 2);
       writePlotUniforms(context.device, plot, {
         alphaScale: alphaPolicy.alphaScale,
         canvasHeight: gpu.cacheHeight,
@@ -1649,6 +1656,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         selectedIndexMode: densityPlots.length > 0 && gpu.selectedCount > 0 ? 1 : 0,
         theme,
         xIndexOrigin: encodedX.origin,
+        xReadMode,
         xRange: encodedX.range,
         yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding),
         yStorageMode: plot.y.storageMode,
@@ -1775,6 +1783,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           selectedIndexMode: 0,
           theme,
           xIndexOrigin: encodedX.origin,
+          xReadMode,
           xRange: encodedX.range,
           yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding),
           yStorageMode: plot.y.storageMode,
@@ -1805,6 +1814,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           selectedIndexMode: 1,
           theme,
           xIndexOrigin: encodedX.origin,
+          xReadMode,
           xRange: encodedX.range,
           yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding),
           yStorageMode: plot.y.storageMode,
@@ -1839,6 +1849,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
             selectedIndexMode: 1,
             theme,
             xIndexOrigin: encodedX.origin,
+            xReadMode,
             xRange: encodedX.range,
             yRange: encodeFastScatterWebgpuRange(yRange, plot.y.encoding),
             yStorageMode: plot.y.storageMode,
@@ -2981,7 +2992,6 @@ async function createGpuResources(
     STYLE_SPLIT_POINT: styleSplitBytes === 0
       ? 0xffff_ffff
       : styleSplitBytes / STYLE_STRIDE_BYTES,
-    X_STORAGE_MODE: indexedXMode,
   };
   const pointPipeline = await device.createRenderPipelineAsync({
       fragment: {
@@ -4543,6 +4553,8 @@ interface PlotUniformInput {
   selectedPass: boolean;
   theme: FastScatterTheme;
   xIndexOrigin: number;
+  /** 0 = float, 1 and 2 = row number, 3 = Uint8, 4 = Uint16. */
+  xReadMode: number;
   xRange: FastScatterRange;
   yRange: FastScatterRange;
   yStorageMode: 0 | 1 | 2;
@@ -4587,6 +4599,7 @@ function writePlotUniforms(
   f32.set(input.theme.subplotBackgroundColor, 28);
   f32.set(input.pointSizes.sizeTable.sizes, 32);
   u32[40] = input.pointSizes.sizeBuffer === null ? 0 : 1;
+  u32[41] = input.xReadMode;
   const uniformBuffer = target === 'selected-overview'
     ? plot.selectedOverviewUniformBuffer
     : input.selectedPass

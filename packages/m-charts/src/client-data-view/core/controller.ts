@@ -69,6 +69,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     operation: ClientDataViewChangeOperation,
     targetId?: string,
     origin: 'import' | 'local' = 'local',
+    stateChanged = true,
   ): void {
     if (disposed) throw new Error('Client data view is disposed.');
     const previousState = state;
@@ -82,7 +83,8 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     if (staging) { state = nextState; return; }
     const nextEvaluation = evaluate(nextState);
     for (const validator of validators) validator(nextEvaluation, nextState);
-    mutationSequence += 1;
+    // A row mask leaves the state as it is, so a running replaceStateAsync stays valid.
+    if (stateChanged) mutationSequence += 1;
     state = nextState;
     cachedEvaluation = nextEvaluation;
     const event: ClientDataViewChangeEvent = {
@@ -320,12 +322,9 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       if (mask === rowMask) return;
       if (mask !== null) assertRowMask(mask, dataset.rowCount);
       const previousMask = rowMask;
-      const pendingState = mutationSequence;
       rowMask = mask;
-      try { commit(state, 'filter', 'replace'); }
+      try { commit(state, 'filter', 'replace', undefined, 'local', false); }
       catch (error) { rowMask = previousMask; throw error; }
-      // The state itself is unchanged, so a running replaceStateAsync stays valid.
-      mutationSequence = pendingState;
     },
     updateFilter(id, filter) {
       commit(

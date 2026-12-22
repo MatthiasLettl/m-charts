@@ -89,7 +89,12 @@ link.clear(); // removes all of them
 Select rows of a linked plot through the link, or with the commands of the plot
 such as `selectBins` or `setSelectedSourceIndices`. They replace a parallel
 brush. The controlled option `selectedSourceIndices` only marks rows and does
-not filter other plots.
+not filter other plots. `connect` takes over what gestures and commands selected
+before, unless the link already has a selection with this id.
+
+A parallel brush or histogram bins without any rows leave the other plots
+empty until you clear them, as the plot still shows the brush. An empty scatter
+selection or `setSelection` removes the selection.
 
 Rows are row numbers or `{ mask }` with one bit per row. `createRowMask` and
 `rowMaskToIndices` convert between the two.
@@ -167,4 +172,4 @@ If the device is lost, all of its plots are affected.
 
 Measured times are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
-The [live demo](https://m-charts.matthiaslettl.com/linked) links three charts.
+The [live demo](https://m-charts.matthiaslettl.com/linked) links five charts.

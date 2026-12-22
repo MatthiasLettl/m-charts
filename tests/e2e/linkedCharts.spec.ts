@@ -33,9 +33,9 @@ test('the overview opens the linked charts, which follow selections and quick fi
   await expect(bars).toHaveCount(3);
   const beforeHour = await matches(page);
   const hour = (await bars.first().boundingBox())!;
-  await page.mouse.move(hour.x + hour.width * 0.25, hour.y + hour.height * 0.1);
+  await page.mouse.move(hour.x + hour.width * 0.25, hour.y + hour.height * 0.25);
   await page.mouse.down({ button: 'right' });
-  await page.mouse.move(hour.x + hour.width * 0.4, hour.y + hour.height * 0.8, { steps: 5 });
+  await page.mouse.move(hour.x + hour.width * 0.4, hour.y + hour.height * 0.6, { steps: 5 });
   await page.mouse.up({ button: 'right' });
   await expect.poll(() => matches(page)).toBeLessThan(beforeHour);
 

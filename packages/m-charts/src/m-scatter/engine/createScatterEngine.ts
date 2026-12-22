@@ -1246,7 +1246,12 @@ export function createFastScatterEngine(
       const result = await selectScatterRows(columns, shape, isCurrent, selectOnGpu);
       if (result === null || !isCurrent()) return null;
       const current = optionsState.columns;
-      if (current.x !== columns.x || current.y[shape.yKey] !== columns.y[shape.yKey]) continue;
+      // Only the columns of a client view keep their values. Applications can
+      // refill the same arrays and pass them in a new object.
+      if (current !== columns && !(
+        boundScatterColumns.has(columns) && boundScatterColumns.has(current) &&
+        current.x === columns.x && current.y[shape.yKey] === columns.y[shape.yKey]
+      )) continue;
       const computeMs = performance.now() - startedAt;
       return commitSelection({
         durationMs: computeMs,

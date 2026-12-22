@@ -67,3 +67,14 @@ assert.equal(await pending, true);
 assert.deepEqual([...asyncView.evaluate().activeSourceIndices], [3]);
 assert.equal(asyncView.getState().revision, revision + 1);
 assert.equal(asyncView.evaluate().revision, revision + 1);
+
+// A listener of the mask that changes the state itself does cancel the evaluation.
+const outdated = asyncView.batchAsync(() => asyncView.removeFilter('max'));
+const stopListener = asyncView.on('filterchange', () => {
+  stopListener();
+  asyncView.addFilter({ id: 'min', predicate: { op: 'gte', field: 'v', value: 4 } });
+});
+asyncView.setRowMask(null);
+finish();
+assert.equal(await outdated, false);
+assert.deepEqual(asyncView.getState().filters.map(({ id }) => id), ['max', 'min']);

@@ -25,6 +25,7 @@ export interface SharedGpuLease {
     layout: string,
     create: () => Promise<T>,
   ): Promise<{ readonly column: T; readonly created: boolean; release(): void }>;
+  /** Also returns the columns that the plot still has. */
   release(): void;
 }
 
@@ -60,10 +61,13 @@ class SharedGpuDevice implements SharedGpu {
   async acquire(gpu: GPU, powerPreference: GPUPowerPreference): Promise<SharedGpuLease> {
     const entry = this.entry ??= this.open(gpu, powerPreference);
     entry.references += 1;
+    // A plot that fails to start cannot return its columns itself.
+    const columns = new Set<() => void>();
     let released = false;
     const release = () => {
       if (released) return;
       released = true;
+      for (const releaseColumn of columns) releaseColumn();
       entry.references -= 1;
       if (entry.references > 0) return;
       if (this.entry === entry) this.entry = null;
@@ -75,7 +79,7 @@ class SharedGpuDevice implements SharedGpu {
         adapter,
         device,
         release,
-        shareColumn: (source, layout, create) => shareColumn(entry, source, layout, create),
+        shareColumn: (source, layout, create) => shareColumn(entry, columns, source, layout, create),
       };
     } catch (error) {
       release();
@@ -110,6 +114,7 @@ class SharedGpuDevice implements SharedGpu {
 
 async function shareColumn<T extends SharedGpuColumn>(
   device: DeviceEntry,
+  leased: Set<() => void>,
   source: object,
   layout: string,
   create: () => Promise<T>,
@@ -124,12 +129,14 @@ async function shareColumn<T extends SharedGpuColumn>(
   const release = () => {
     if (released) return;
     released = true;
+    leased.delete(release);
     entry.references -= 1;
     if (entry.references > 0) return;
     layouts.delete(layout);
     if (layouts.size === 0 && device.columns.get(source) === layouts) device.columns.delete(source);
     void entry.column.then(({ buffer }) => buffer.destroy(), () => undefined);
   };
+  leased.add(release);
   try {
     const column = await entry.column as T;
     entry.bytes = column.buffer.size;
