@@ -74,7 +74,7 @@ export function isUsableRecordIndex(
   );
 }
 
-function createLazyIndexedArray<T>(
+export function createLazyIndexedArray<T>(
   length: number,
   getValue: (index: number) => T,
 ): readonly T[] {

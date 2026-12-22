@@ -16,6 +16,7 @@
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./components/ui";
 @source "./lib";
+@source "./routes/LinkedChartsRoute.tsx";
 @source "./routes/NotFoundPage.tsx";
 @source "./routes/OverviewPage.tsx";
 @source "./routes/DemoRouteChrome.tsx";

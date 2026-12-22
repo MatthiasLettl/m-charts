@@ -29,7 +29,6 @@ import {
   type HistogramPlotRect,
   type HistogramPlotSpec,
   type HistogramRange,
-  type HistogramRendererTheme,
   type HistogramRenderState,
   type HistogramSelectionEvent,
   type HistogramStateSnapshot,
@@ -75,11 +74,7 @@ import {
   type InteractionAxis,
 } from '../state/viewSearchParams.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
-import {
-  getCommittedSelectionOverlayColor,
-  getPlotTheme,
-  rgbaToUnitTuple,
-} from '../theme/plotTheme.ts';
+import { createHistogramRendererTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import {
   DemoTopBar,
@@ -2700,22 +2695,6 @@ function createRouteBinSizes(
       },
     ];
   });
-}
-
-function createHistogramRendererTheme(themeMode: 'light' | 'dark'): HistogramRendererTheme {
-  const theme = getPlotTheme(themeMode);
-  return {
-    backgroundColor: rgbaToUnitTuple(theme.backgroundRgba),
-    defaultBarColor: rgbaToUnitTuple(theme.lineRgba),
-    gridLineColor: rgbaToUnitTuple(theme.gridMajorRgba),
-    hoverOverlayColor: rgbaToUnitTuple(theme.preselectedRgba),
-    outOfRangeMarkerColor:
-      themeMode === 'dark'
-        ? [0.769, 0.71, 0.992, 0.82]
-        : [0.545, 0.361, 0.965, 0.82],
-    selectedOverlayColor: getCommittedSelectionOverlayColor(themeMode),
-    subplotBackgroundColor: rgbaToUnitTuple(theme.subplotBackgroundRgba),
-  };
 }
 
 function parseHistogramRouteMode(params: URLSearchParams): HistogramRouteMode {

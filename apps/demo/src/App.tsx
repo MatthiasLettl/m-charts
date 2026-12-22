@@ -3,6 +3,7 @@ import { Navigate, Route, Routes, useLocation, useNavigationType } from 'react-r
 import { NOT_FOUND_TITLE, PAGES, SITE_URL } from './pageMeta.ts';
 import { NotFoundPage } from './routes/NotFoundPage.tsx';
 import { OverviewPage } from './routes/OverviewPage.tsx';
+import { LinkedChartsRoute } from './routes/LinkedChartsRoute.tsx';
 import { MParallelPlotRoute } from './routes/MParallelPlotRoute.tsx';
 import { MParallelPackageFixture } from './routes/MParallelPackageFixture.tsx';
 import { MScatterPackageFixture } from './routes/MScatterPackageFixture.tsx';
@@ -68,6 +69,7 @@ export default function App() {
       <DocumentMeta />
       <Routes>
         <Route path="/" element={<OverviewPage />} />
+        <Route path="/linked" element={<LinkedChartsRoute />} />
         <Route path="/m-scatter" element={<MScatterPlotRoute />} />
         <Route path="/m-scatter-fixture" element={<MScatterPackageFixture />} />
         <Route path="/m-parallel" element={<MParallelPlotRoute />} />
