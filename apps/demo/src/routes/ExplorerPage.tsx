@@ -23,6 +23,8 @@ const RIDE_FILTERS: readonly QuickFilter[] = [
   { column: 'tip', id: 'no-tip', label: 'No tip', test: (tip) => tip === 0 },
 ];
 const NO_FILTERS: readonly QuickFilter[] = [];
+/** Without types Android asks for the camera. With them iPhones gray out Parquet files, a type they do not know. */
+const FILE_TYPES = /Android/u.test(navigator.userAgent) ? 'text/*,application/*' : undefined;
 /** Lays out the page while the first rides are on their way. */
 const NO_RIDES = createTaxiRides(0);
 
@@ -166,8 +168,8 @@ export function ExplorerPage() {
         table={table}
       />
       <input
+        accept={FILE_TYPES}
         aria-label="CSV or Parquet file"
-        className="sr-only"
         hidden
         onChange={({ target }) => {
           const file = target.files?.[0];

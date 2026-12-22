@@ -80,6 +80,12 @@ function trackZoom<View>(home: View, start: View, show: (view: View) => void, on
   };
 }
 
+/** Times reach from the first to the last one, whose points would be cut in half. */
+function withMargin({ domain: { max, min }, kind }: TableColumn): Range {
+  const margin = kind === 'time' ? (max - min) * 0.02 : 0;
+  return { max: max + margin, min: min - margin };
+}
+
 export type ScatterView = Parameters<ScatterPlotInstance['commands']['setViewport']>[0];
 
 /** `view` is what an earlier plot of the same columns showed. */
@@ -87,7 +93,7 @@ export async function createScatter(
   host: HTMLElement, setup: PlotSetup, x: TableColumn, y: TableColumn, view?: ScatterView,
 ): Promise<ExplorerPlot> {
   const { colors, ids, onDetails, onZoom, table, themeMode } = setup;
-  const home: ScatterView = { x: x.domain, yByPlot: { y: y.domain } };
+  const home: ScatterView = { x: withMargin(x), yByPlot: { y: withMargin(y) } };
   const columns = {
     ids, x: x.values, y: { y: y.values }, ...(colors === null ? {} : { color: colors, colorFormat: 'rgba8' as const }),
     // Categories get one tick each.
@@ -116,7 +122,7 @@ export async function createScatter(
   plot.use(createDefaultScatterAxes({
     formatTick({ axis, value }) {
       const { x: xRange, yByPlot } = plot.commands.getStateSnapshot().viewport;
-      return axis === 'x' ? formatTick(x, value, xRange) : formatTick(y, value, yByPlot.y ?? y.domain);
+      return axis === 'x' ? formatTick(x, value, xRange) : formatTick(y, value, yByPlot.y ?? home.yByPlot.y!);
     },
   }));
   plot.on('hoverchange', (hover) => {
@@ -159,9 +165,8 @@ export async function createHistogram(host: HTMLElement, setup: PlotSetup, colum
   const isInteger = column.integer === true;
   const span = column.domain.max - column.domain.min;
   const binSize = Math.ceil((span + 1) / MAX_INTEGER_BARS);
-  const domain = isInteger ? { max: column.domain.max + 0.5, min: column.domain.min - 0.5 } : column.domain;
-  // Bars of one number are centered on it. Wider ones leave round labels to the axis.
-  const visible = isInteger && binSize === 1 ? domain : column.domain;
+  // Bars of one number are centered on it.
+  const domain = isInteger && binSize === 1 ? { max: column.domain.max + 0.5, min: column.domain.min - 0.5 } : column.domain;
   const parameters = [column.kind === 'category'
     ? { categories: describeCategories('x', column).categories, domain, key: 'x', kind: 'categorical' as const, label: column.label }
     : { domain, key: 'x', kind: 'numeric' as const, label: column.label }];
@@ -176,14 +181,14 @@ export async function createHistogram(host: HTMLElement, setup: PlotSetup, colum
   });
   const show = (x: Range) => plot.commands.setViewport({ subplotById: { x: { x, y: fitBars(plot) } } }, 'programmatic');
   // The last bin can end after the axis, which would give it odd ticks.
-  show(visible);
-  const zoom = trackZoom<Range>(visible, visible, show, onZoom);
+  show(domain);
+  const zoom = trackZoom<Range>(domain, domain, show, onZoom);
   plot.on('viewportchange', (event) => zoom.change(event, event.viewport.subplotById.x!.x));
   plot.on('viewportundorequest', zoom.undo);
   plot.use(createDefaultHistogramBindings(bindings));
   plot.use(createDefaultHistogramAxes({
     formatTick({ axis, label, value }) {
-      return axis === 'x' ? formatTick(column, value, plot.commands.getStateSnapshot().viewport.subplotById.x?.x ?? visible) : label;
+      return axis === 'x' ? formatTick(column, value, plot.commands.getStateSnapshot().viewport.subplotById.x?.x ?? domain) : label;
     },
     // Dates are wide. By default the axis would fit in more numbers.
     ...(column.kind === 'time' ? { xTickCount: 3 } : {}),
@@ -196,7 +201,7 @@ export async function createHistogram(host: HTMLElement, setup: PlotSetup, colum
       return;
     }
     const { bin, count } = hover.bin;
-    const [low, high] = isInteger ? [Math.ceil(bin.min), Math.ceil(bin.max) - 1] : [bin.min, bin.max];
+    const [low, high] = isInteger ? [Math.ceil(bin.min), bin.max < domain.max ? Math.ceil(bin.max) - 1 : Math.floor(domain.max)] : [bin.min, bin.max];
     const range = column.kind === 'category' ? formatValue(column, Math.round(bin.center))
       : isInteger && low === high ? formatValue(column, low)
         : `${formatTick(column, low, bin)} to ${formatTick(column, high, bin)}${column.unit === undefined ? '' : ` ${column.unit}`}`;
