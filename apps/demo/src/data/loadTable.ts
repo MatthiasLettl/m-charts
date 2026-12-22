@@ -1,0 +1,61 @@
+import type { ExplorerTable } from './explorerTable.ts';
+import type { ReadLimits } from './readTableFile.ts';
+import type { TableFileReply } from './tableFile.worker.ts';
+
+/** A table from a file, and what the page tells about reading it. */
+export interface FileTable extends ExplorerTable {
+  readonly fileSize: number;
+  readonly leftOut: readonly string[];
+  /** Null when the file goes on after the rows shown. */
+  readonly totalRows: number | null;
+  readonly unreadable: number;
+}
+
+/** Runs a worker for one answer. `read` returns undefined for messages before the answer. */
+function ask<T>(worker: Worker, question: unknown, signal: AbortSignal, read: (message: unknown) => T | undefined): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener('abort', abort, { once: true });
+    worker.onmessage = ({ data }) => {
+      try {
+        const answer = read(data);
+        if (answer !== undefined) resolve(answer);
+      } catch (error) { reject(error); }
+    };
+    worker.onerror = (event) => reject(new Error(event.message || 'The worker did not start.'));
+    if (signal.aborted) abort();
+    else worker.postMessage(question);
+  }).finally(() => worker.terminate());
+}
+
+export function loadTaxiRides(count: number, signal: AbortSignal): Promise<ExplorerTable> {
+  const worker = new Worker(new URL('./taxiRides.worker.ts', import.meta.url), { type: 'module' });
+  return ask(worker, count, signal, (table) => table as ExplorerTable);
+}
+
+/** Phones and computers with few cores start with fewer rows. */
+export function isSmallDevice(): boolean {
+  return matchMedia('(pointer: coarse)').matches || navigator.hardwareConcurrency <= 4;
+}
+
+/** Reads a file of the visitor in this browser. Rejects with text for the page, or with null for unexpected errors. */
+export async function loadTableFile(file: File, signal: AbortSignal, onProgress: (share: number) => void): Promise<FileTable> {
+  const limits: ReadLimits = isSmallDevice() ? { rows: 1_000_000, values: 10_000_000 } : { rows: 5_000_000, values: 50_000_000 };
+  const worker = new Worker(new URL('./tableFile.worker.ts', import.meta.url), { type: 'module' });
+  const data = await ask(worker, { file, limits }, signal, (message) => {
+    const reply = message as TableFileReply;
+    if (reply.type === 'progress') {
+      onProgress(reply.share);
+      return undefined;
+    }
+    if (reply.type === 'error') throw new TableReadError(reply.message);
+    return reply.data;
+  });
+  return { ...data, fileSize: file.size, name: file.name, rowsLabel: 'rows' };
+}
+
+export class TableReadError extends Error {
+  constructor(message: string | null) {
+    super(message ?? 'This file could not be read. It may be damaged or use an unusual format.');
+  }
+}

@@ -93,6 +93,12 @@ importers:
       clsx:
         specifier: ^2.1.1
         version: 2.1.1
+      hyparquet:
+        specifier: 1.35.2
+        version: 1.35.2
+      hyparquet-compressors:
+        specifier: 1.1.4
+        version: 1.1.4
       lucide-react:
         specifier: ^1.94.0
         version: 1.94.0(@types/react@19.2.17)(react@19.2.7)
@@ -1102,6 +1108,9 @@ packages:
     engines: {node: ^8.16.0 || ^10.6.0 || >=11.0.0}
     os: [darwin]
 
+  fzstd@0.1.1:
+    resolution: {integrity: sha512-dkuVSOKKwh3eas5VkJy1AW1vFpet8TA/fGmVA5krThl8YcOVE/8ZIoEA1+U1vEn5ckxxhLirSdY837azmbaNHA==}
+
   gensync@1.0.0-beta.2:
     resolution: {integrity: sha512-3hN7NaskYvMDLQY55gnW3NQ+mesEAepTqlg+VEbj7zzqEMBVNhzcGYYeqFo/TlYz6eQiFcp1HcsCZO+nGgS8zg==}
     engines: {node: '>=6.9.0'}
@@ -1122,6 +1131,15 @@ packages:
 
   hermes-parser@0.25.1:
     resolution: {integrity: sha512-6pEjquH3rqaI6cYAXYPcz9MS4rY6R4ngRgrgfDshRptUZIc3lw0MCIJIGDj9++mfySOuPTHB4nrSW99BCvOPIA==}
+
+  hyparquet-compressors@1.1.4:
+    resolution: {integrity: sha512-o2MxfRQi7KUMOoaCk4vKsn45bki0Qnmt+qhQ5gwG6/2bOp86JttjulhQ7XFxu0qeMRdluqFGWjeuKDht0xuO9g==}
+
+  hyparquet@1.35.2:
+    resolution: {integrity: sha512-ujMaGyAjBYrwtncVc51/E28vpKoSiAi2Cy6XT6XGb1Ghm2Dn/AIr/za4NOrLz2zMyudS61r9sPHdIbhqzsNr1A==}
+
+  hysnappy@1.1.1:
+    resolution: {integrity: sha512-/V9XcN2NtRyWjR4LYMfvnvasVVF8jbT/ej0eofBQjZel91E3D813FQ3mQC6gDSMMTCq/FJh28XHeyqr3I/oBRw==}
 
   ignore@5.3.2:
     resolution: {integrity: sha512-hsBTNUqQTDwkWtcdYI2i06Y/nUBEsNEDJKjWdigLvegy8kDuJAS8uRlpkkcQpyEXL0Z/pjDy5HBmMjRCJ2gq+g==}
@@ -2412,6 +2430,8 @@ snapshots:
   fsevents@2.3.3:
     optional: true
 
+  fzstd@0.1.1: {}
+
   gensync@1.0.0-beta.2: {}
 
   glob-parent@6.0.2:
@@ -2427,6 +2447,15 @@ snapshots:
   hermes-parser@0.25.1:
     dependencies:
       hermes-estree: 0.25.1
+
+  hyparquet-compressors@1.1.4:
+    dependencies:
+      fzstd: 0.1.1
+      hysnappy: 1.1.1
+
+  hyparquet@1.35.2: {}
+
+  hysnappy@1.1.1: {}
 
   ignore@5.3.2: {}
 

@@ -9,7 +9,7 @@ const site = 'https://m-charts.matthiaslettl.com';
 const indexHtml = await read('apps/demo/index.html');
 const files = createStaticPages(indexHtml);
 
-// The overview's tags in index.html and pageMeta.ts agree.
+// The start page's tags in index.html and pageMeta.ts agree.
 assert.equal(files['index.html'], indexHtml);
 
 const scatter = files['m-scatter/index.html']!;
@@ -25,7 +25,7 @@ assert.ok(!files['404.html']!.includes('rel="canonical"'));
 
 assert.deepEqual(
   [...files['sitemap.xml']!.matchAll(/<loc>(.*?)<\/loc>/gu)].map((match) => match[1]),
-  [`${site}/`, `${site}/linked`, `${site}/m-histogram`, `${site}/m-parallel`, `${site}/m-scatter`],
+  [`${site}/`, `${site}/linked`, `${site}/m-histogram`, `${site}/m-parallel`, `${site}/overview`, `${site}/m-scatter`],
 );
 
 // Unknown URLs return 404, so every app route needs its own file or a rewrite to one.

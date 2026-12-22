@@ -1913,7 +1913,8 @@ export function MHistogramPlotRoute() {
     <main className="prototype-shell histogram-fast-prototype-shell">
       <DemoTopBar
         gpu={resolvedRenderer === null ? null : plotDiagnostics}
-        overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
+        homeTo={createThemeAwareTo('/', searchParams, themeMode)}
+        overviewTo={createThemeAwareTo('/overview', searchParams, themeMode)}
         renderer={resolvedRenderer}
         title="m-histogram"
         variant={describeRouteVariant({

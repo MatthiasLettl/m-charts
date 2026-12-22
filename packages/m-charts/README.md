@@ -14,8 +14,9 @@ The project is useful when the chart needs to stay fast under dense typed-array
 data, expose semantic commands and typed events, and let the host application own
 the surrounding UI. The selected renderer creates and manages its WebGL2 or
 WebGPU canvas resources; your app owns data loading, layout, side panels, URL
-state, overlays, exports, persistence, and product policy. The live demo shows
-all three charts on both renderers, with datasets of up to 25 million points.
+state, overlays, exports, persistence, and product policy. The live demo opens
+with linked charts of a million rows, or of your own CSV and Parquet files, and
+shows each chart on both renderers with up to 25 million points.
 <!-- /shared:intro -->
 
 ## Installation

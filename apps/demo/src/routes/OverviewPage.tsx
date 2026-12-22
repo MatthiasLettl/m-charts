@@ -1,4 +1,4 @@
-import { ArrowRight, ChartColumnStacked, ChartScatter, ChartSpline, Link2, Sparkles } from 'lucide-react';
+import { ArrowRight, ChartColumnStacked, ChartScatter, ChartSpline, Sparkles, Table2 } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
@@ -52,6 +52,13 @@ const WEBGPU_STATUS_LABEL: Readonly<Record<WebgpuSupport, string>> = {
 const AUTO_GENERATE = { [WEBGPU_AUTO_GENERATE_PARAM]: WEBGPU_AUTO_GENERATE_VALUE } as const;
 const RENDERER_LABEL: Readonly<Record<Renderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 
+const ROLES: readonly (readonly [string, string])[] = [
+  ['Draws every row with its own color, size and opacity, on WebGPU or WebGL2', 'Loads the data from files, queries or streams'],
+  ['Zooms, pans and selects with mouse, keyboard and touch', 'Can change any gesture or handle it itself'],
+  ['Reports selections and hovered rows, and links them across charts', 'Decides what follows: filter a table, save, start a query'],
+  ['Draws the axes and highlights', 'Adds its own details, legends, menus and undo'],
+];
+
 export function OverviewPage() {
   const location = useLocation();
   const { themeMode } = useThemeMode();
@@ -73,6 +80,7 @@ export function OverviewPage() {
     themeMode,
     { preserveKeys: ['renderer', ...Object.keys(values)] },
   );
+  const explorerTo = createThemeAwareTo('/', location.search, themeMode);
   const largeSample = { points: '1000000', ...AUTO_GENERATE };
   const streamVariants = (path: string, renderer: Renderer): ChartLink[] => [
     {
@@ -172,8 +180,9 @@ export function OverviewPage() {
     <div className="overview-shell flex min-h-screen flex-col bg-background text-foreground">
       <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <BrandLink to={createThemeAwareTo('/', location.search, themeMode)} />
+          <BrandLink to={explorerTo} />
           <nav aria-label="Site" className="flex items-center gap-1">
+            <Button asChild size="sm" variant="ghost"><Link to={explorerTo}>Explorer</Link></Button>
             <Button asChild size="sm" variant="ghost">
               <a aria-label="m-charts on GitHub" href={REPOSITORY_URL} rel="noreferrer" target="_blank">
                 <GithubMark />
@@ -237,6 +246,35 @@ export function OverviewPage() {
           </div>
         </section>
 
+        <section aria-labelledby="role-title" className="mx-auto max-w-6xl px-4 pb-10 sm:px-6">
+          <h2 className="m-0 text-xl font-semibold tracking-tight" id="role-title">What m-charts does, and what it leaves to you</h2>
+          <p className="m-0 mt-1.5 max-w-[46rem] text-sm leading-relaxed text-muted-foreground">
+            Showing millions of rows usually means a summary instead of the rows, or a finished tool with its own
+            rules. <span className="whitespace-nowrap">m-charts</span> sits in between: it draws every row with a style of its own and stays fast while people
+            zoom and select. It reports what they do, and your code decides what follows.
+          </p>
+          <table className="mt-4 w-full table-fixed border-separate border-spacing-0 overflow-hidden rounded-xl border border-border bg-card text-left text-sm shadow-xs">
+            <thead>
+              <tr>
+                <th className="border-b border-border bg-muted px-4 py-2.5 font-semibold" scope="col">m-charts</th>
+                <th className="border-b border-l border-border bg-muted px-4 py-2.5 font-semibold" scope="col">Your app</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ROLES.map(([library, app]) => (
+                <tr className="[&:last-child>td]:border-b-0" key={library}>
+                  <td className="border-b border-border px-4 py-2.5 align-top leading-snug">{library}</td>
+                  <td className="border-b border-l border-border px-4 py-2.5 align-top leading-snug">{app}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="m-0 mt-3 max-w-[46rem] text-sm leading-relaxed text-muted-foreground">
+            It works with every framework and without one. For a few hundred points, pie charts or a ready-made
+            dashboard, other libraries fit better.
+          </p>
+        </section>
+
         <section
           aria-labelledby="gallery-title"
           className="gallery mx-auto max-w-6xl scroll-mt-20 px-4 pb-14 sm:px-6"
@@ -272,18 +310,18 @@ export function OverviewPage() {
                 aria-hidden="true"
                 className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted text-muted-foreground"
               >
-                <Link2 className="size-4" />
+                <Table2 className="size-4" />
               </span>
               <div className="min-w-0">
-                <h3 className="m-0 text-base font-semibold" id="linked-title">Linked charts</h3>
+                <h3 className="m-0 text-base font-semibold" id="linked-title">Explorer</h3>
                 <p className="m-0 mt-0.5 text-sm leading-snug text-muted-foreground">
-                  Select in one chart and the others follow, over up to 5M rows in all charts.
+                  All charts linked over up to 5M rows: select in one and the others follow. Opens your own CSV or Parquet files.
                 </p>
               </div>
             </div>
             <Button asChild className="max-sm:w-full" size="sm" variant="outline">
-              <Link to={createThemeAwareTo('/linked', location.search, themeMode)}>
-                Open linked charts
+              <Link to={explorerTo}>
+                Open the explorer
                 <ArrowRight aria-hidden="true" />
               </Link>
             </Button>

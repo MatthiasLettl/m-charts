@@ -9,6 +9,8 @@ import { WEBGPU_SERVER_STREAM_ENDPOINT } from './src/data/webgpuServerStreamProt
 
 export default defineConfig({
   build: { copyPublicDir: process.env.VITE_BROWSER_FIXTURES !== '1' },
+  // They load with the first Parquet file. Finding them only then would reload the page in development.
+  optimizeDeps: { include: ['hyparquet', 'hyparquet-compressors'] },
   plugins: [react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin(), staticPagesPlugin()],
   resolve: {
     alias: {

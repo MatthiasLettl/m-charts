@@ -181,19 +181,19 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
 
   // Client-side navigation updates the title and canonical link too.
   await page.getByRole('link', { name: 'Overview' }).click();
-  await expect(page).toHaveURL(/\/\?/);
-  await expect(page).toHaveTitle('m-charts — WebGL2 & WebGPU charts');
-  await expect(canonical).toHaveAttribute('href', `${site}/`);
+  await expect(page).toHaveURL(/\/overview\?/);
+  await expect(page).toHaveTitle('Overview — m-charts');
+  await expect(canonical).toHaveAttribute('href', `${site}/overview`);
 
   await page.goto('/unknown-page?theme=dark');
   await expect(page).toHaveTitle('Page not found — m-charts');
-  await page.getByRole('link', { name: 'Go to the overview' }).click();
+  await page.getByRole('link', { name: 'Go to the start page' }).click();
   await expect(page).toHaveURL(/\/\?theme=dark$/);
 });
 
 test('overview links only custom plot routes and preserves theme', async ({ page }) => {
   await stubWebgpuSupport(page, 'adapter');
-  await page.goto('/?theme=dark&mode=hover&axis=x');
+  await page.goto('/overview?theme=dark&mode=hover&axis=x');
 
   await expect(
     page.getByRole('heading', {
@@ -339,7 +339,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   await expect(card('histogram')).toHaveAttribute('data-renderer', 'webgl2');
   await expect(card('parallel')).toHaveAttribute('data-renderer', 'webgpu');
 
-  await page.goto('/?theme=dark');
+  await page.goto('/overview?theme=dark');
   await card('histogram').getByRole('radio', { name: 'WebGL2' }).click();
   await variants('histogram', 'Histogram', 'WebGL2')
     .getByRole('link', { name: 'Pre-aggregated bars' })
@@ -349,7 +349,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
 
 test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }) => {
   await stubWebgpuSupport(page, 'missing');
-  await page.goto('/?theme=dark');
+  await page.goto('/overview?theme=dark');
 
   await expect(page.getByText('WebGPU is not available in this browser')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
@@ -378,7 +378,7 @@ test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }
 for (const stub of ['null-adapter', 'reject'] as const) {
   test(`overview keeps WebGL2 while the WebGPU check is pending (${stub})`, async ({ page }) => {
     await stubWebgpuSupport(page, stub, { deferred: true });
-    await page.goto('/?theme=dark');
+    await page.goto('/overview?theme=dark');
     const card = page.locator('.prototype-card[data-chart="scatter"]');
     const webgpu = card.getByRole('radio', { name: 'WebGPU' });
 
@@ -399,7 +399,7 @@ for (const stub of ['null-adapter', 'reject'] as const) {
 
 test('overview selects WebGPU once a delayed adapter check succeeds', async ({ page }) => {
   await stubWebgpuSupport(page, 'adapter', { deferred: true });
-  await page.goto('/?theme=dark');
+  await page.goto('/overview?theme=dark');
   const card = (chart: string) => page.locator(`.prototype-card[data-chart="${chart}"]`);
 
   await expect(card('scatter')).toContainText('checking');
@@ -442,7 +442,7 @@ test('overview links prepare the 1M WebGPU dataset and land on a chart', async (
   );
   await page.addInitScript(SAW_AUTO_SETUP_SCRIPT);
 
-  await page.goto('/?theme=dark');
+  await page.goto('/overview?theme=dark');
   const heroLink = page.getByRole('link', { name: 'Explore a million points' });
   await expect(heroLink).toHaveAttribute(
     'href',
@@ -465,7 +465,7 @@ test('overview links prepare the 1M WebGPU dataset and land on a chart', async (
   expect(await sawAutoSetup(page)).toBe(true);
 
   // The dataset is shared, so the parallel card opens its chart without generating again.
-  await page.goto('/?theme=dark');
+  await page.goto('/overview?theme=dark');
   await page
     .locator('.prototype-card[data-chart="parallel"]')
     .getByRole('link', { name: 'Open parallel coordinates (WebGPU)' })
@@ -492,7 +492,7 @@ test('the parallel card prepares the 1M WebGPU dataset on its own', async ({ pag
   );
   await page.addInitScript(SAW_AUTO_SETUP_SCRIPT);
 
-  await page.goto('/?theme=light');
+  await page.goto('/overview?theme=light');
   await page
     .locator('.prototype-card[data-chart="parallel"]')
     .getByRole('link', { name: 'Open parallel coordinates (WebGPU)' })
@@ -1673,7 +1673,7 @@ test('m-scatter WebGPU streaming is integrated and preserves its viewport', asyn
       expect(responsiveness.maxLongTaskMs).toBeLessThan(250);
       expect(responsiveness.maxFrameGapMs).toBeLessThan(500);
       if (validatePartialLargeStream) {
-        await page.goto('/');
+        await page.goto('/overview');
         return;
       }
     }
@@ -1708,7 +1708,7 @@ test('m-scatter WebGPU streaming is integrated and preserves its viewport', asyn
 test('the server-function sample is a capped chunked response used by all WebGPU routes', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/overview');
   const stream = await page.evaluate(async () => {
     const response = await fetch('/api/webgpu-stream?count=1000000000');
     const reader = response.body?.getReader();

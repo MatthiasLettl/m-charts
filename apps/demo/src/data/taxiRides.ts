@@ -1,15 +1,18 @@
-import { createLazyIndexedArray } from './identity.ts';
+import { categoryDomain, type ChartColumns, type ExplorerTable, type TableColumn } from './explorerTable.ts';
 
-export const TAXI_ZONES = [
-  { color: [37, 99, 235], label: 'City' },
-  { color: [5, 150, 105], label: 'Suburbs' },
-  { color: [234, 88, 12], label: 'Airport' },
-] as const;
+/** What the plots show at first. */
+export const TAXI_CHARTS: ChartColumns = {
+  axes: ['hour', 'distance', 'duration', 'fare', 'tip'],
+  color: 'zone',
+  histograms: ['hour', 'duration', 'tip'],
+  x: 'distance',
+  y: 'fare',
+};
 
-export type TaxiRides = ReturnType<typeof createTaxiRides>;
+const round = (value: number) => Math.round(value * 100) / 100;
 
 /** Made-up rides with patterns to discover. The same count always gives the same rides. */
-export function createTaxiRides(count: number) {
+export function createTaxiRides(count: number): ExplorerTable {
   let seed = 20_261;
   const random = () => (seed = seed * 48_271 % 2_147_483_647) / 2_147_483_647;
   const normal = () => Math.sqrt(-2 * Math.log(random())) * Math.cos(2 * Math.PI * random());
@@ -18,7 +21,7 @@ export function createTaxiRides(count: number) {
   const fare = new Float32Array(count);
   const hour = new Float32Array(count);
   const tip = new Float32Array(count);
-  const color = new Uint8Array(count * 4);
+  const zones = new Uint8Array(count);
   for (let ride = 0; ride < count; ride += 1) {
     const pick = random();
     const zone = pick < 0.68 ? 0 : pick < 0.86 ? 1 : 2;
@@ -34,14 +37,27 @@ export function createTaxiRides(count: number) {
     const minutes = 1.5 + kilometers / speed * 60;
     // Airport rides have a fixed price for most drivers.
     const metered = (3.9 + kilometers * 2.1 + minutes * 0.35) * (night ? 1.25 : 1) * (0.95 + random() * 0.1);
-    hour[ride] = at;
-    distance[ride] = Math.min(40, kilometers);
-    duration[ride] = Math.min(100, minutes);
-    fare[ride] = Math.min(120, zone === 2 && random() < 0.7 ? 59 + normal() * 0.6 : metered);
-    tip[ride] = random() < 0.24 ? 0 : Math.min(40, Math.max(0, (zone === 2 ? 17 : 12) + normal() * 4.5));
-    color.set(TAXI_ZONES[zone].color, ride * 4);
-    color[ride * 4 + 3] = 255;
+    hour[ride] = round(at);
+    distance[ride] = round(Math.min(40, kilometers));
+    duration[ride] = round(Math.min(100, minutes));
+    fare[ride] = round(Math.min(120, zone === 2 && random() < 0.7 ? 59 + normal() * 0.6 : metered));
+    tip[ride] = random() < 0.24 ? 0 : round(Math.min(40, Math.max(0, (zone === 2 ? 17 : 12) + normal() * 4.5)));
+    zones[ride] = zone;
   }
-  const ids = createLazyIndexedArray(count, (ride) => `ride-${ride + 1}`);
-  return { color, count, distance, duration, fare, hour, ids, tip };
+  const number = (key: string, label: string, unit: string, max: number, values: Float32Array): TableColumn =>
+    ({ domain: { max, min: 0 }, key, kind: 'number', label, unit, values });
+  return {
+    columns: [
+      number('hour', 'Hour', 'h', 24, hour),
+      number('distance', 'Distance', 'km', 40, distance),
+      number('duration', 'Duration', 'min', 100, duration),
+      number('fare', 'Fare', '€', 120, fare),
+      number('tip', 'Tip', '%', 40, tip),
+      {
+        categories: ['City', 'Suburbs', 'Airport'], domain: categoryDomain(3),
+        key: 'zone', kind: 'category', label: 'Zone', values: zones,
+      },
+    ],
+    name: 'Taxi rides', rowCount: count, rowsLabel: 'rides',
+  };
 }

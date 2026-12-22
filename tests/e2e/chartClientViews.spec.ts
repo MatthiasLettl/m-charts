@@ -22,7 +22,7 @@ test.beforeEach(async ({ page }) => {
   page.on('console', (message) => {
     if (message.type() === 'error' || (message.type() === 'warning' && /WebGPU|GPUValidation|WGSL|writeBuffer/u.test(message.text()))) errors.push(message.text());
   });
-  await page.goto('/');
+  await page.goto('/overview');
 });
 test.afterEach(async ({ page }) => { expect(browserErrors.get(page)).toEqual([]); });
 async function mountParallel(page: Page, view: boolean, mode: 'direct' | 'density' | 'auto' = 'direct', count = 3) {

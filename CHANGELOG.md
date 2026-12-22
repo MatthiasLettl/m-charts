@@ -61,7 +61,9 @@ mocks `ClientDataView` or the plot commands needs the new members.
   do not remove or rename.
 - WebGPU scatter plots now draw `Uint8Array` and `Uint16Array` columns on x
   correctly. WebGL2 always did.
-- Demo: `/linked` links five charts of up to five million rows.
+- Demo: the start page is now an explorer with linked charts of up to five
+  million rows, also at `/linked`. It opens your own CSV and Parquet files in the
+  browser. The overview moved to `/overview`.
 - `pnpm benchmark:data-core` measures the new features, with results in
   `docs/benchmarks.md`.
 - Build and check the repository with TypeScript 6.0. The compiled files are

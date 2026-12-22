@@ -13,7 +13,7 @@ const FIXTURE_DESCRIPTION = 'Internal m-charts test page that mounts a chart dir
 /** Every page by path. The build writes one HTML file per entry and a sitemap. */
 export const PAGES: Readonly<Record<string, PageMeta>> = {
   '/': {
-    description: 'Interactive demo of m-charts: WebGL2 and WebGPU scatter plots, histograms, and parallel coordinates for millions of records.',
+    description: 'Explore a million rows or your own CSV and Parquet files in the browser: m-charts draws linked scatter plots, histograms, and parallel coordinates on WebGL2 and WebGPU.',
     title: 'm-charts — WebGL2 & WebGPU charts',
   },
   '/linked': {
@@ -37,6 +37,10 @@ export const PAGES: Readonly<Record<string, PageMeta>> = {
     description: FIXTURE_DESCRIPTION,
     noindex: true,
     title: 'Parallel coordinates fixture — m-charts',
+  },
+  '/overview': {
+    description: 'What m-charts does and what it leaves to your app, with a gallery of its scatter plots, histograms, and parallel coordinates.',
+    title: 'Overview — m-charts',
   },
   '/m-scatter': {
     description: 'Try an interactive scatter plot on WebGL2 or WebGPU: zoom, hover, and select among millions of points in the browser.',

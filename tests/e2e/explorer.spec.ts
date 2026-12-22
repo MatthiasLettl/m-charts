@@ -1,0 +1,209 @@
+import { expect, test, type Page } from '@playwright/test';
+
+const RENDERERS = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1' ? ['webgl2', 'webgpu'] as const : ['webgl2'] as const;
+const PARQUET = new URL('../unit/fixtures/table.parquet', import.meta.url).pathname;
+
+const ready = (page: Page) => expect(page.locator('main[data-charts="ready"]')).toBeVisible({ timeout: 25_000 });
+const open = async (page: Page, path = '/?renderer=webgl2&points=5000') => {
+  await page.goto(path);
+  await ready(page);
+};
+const matches = async (page: Page) =>
+  Number((await page.getByTestId('linked-count').innerText()).split(' ')[0]!.replaceAll(',', ''));
+const panel = (page: Page, name: string) => page.getByRole('region', { name });
+
+/** Drags over parts of a plot, given as shares of its width and height. */
+async function drag(page: Page, name: string, from: readonly [number, number], to: readonly [number, number], button: 'left' | 'right', index = 0) {
+  const box = (await panel(page, name).locator('canvas').nth(index).boundingBox())!;
+  await page.mouse.move(box.x + box.width * from[0], box.y + box.height * from[1]);
+  await page.mouse.down({ button });
+  await page.mouse.move(box.x + box.width * to[0], box.y + box.height * to[1], { steps: 5 });
+  await page.mouse.up({ button });
+}
+
+/** 400 measurements with a time, a category, a number with gaps and a column of texts. */
+function createCsv(): string {
+  const lines = ['time;place;height;note'];
+  for (let row = 0; row < 400; row += 1) {
+    const time = new Date(Date.UTC(2026, 0, 1, row)).toISOString();
+    lines.push(`${time};${['North', 'South'][row % 2]};${row % 10 === 9 ? '' : `${row / 4}`.replace('.', ',')};text ${row}`);
+  }
+  return lines.join('\n');
+}
+const csvFile = () => ({ buffer: Buffer.from(createCsv()), mimeType: 'text/csv', name: 'heights.csv' });
+const openFile = (page: Page, file: Parameters<ReturnType<Page['locator']>['setInputFiles']>[0]) =>
+  page.locator('input[type="file"]').setInputFiles(file);
+
+test('charts, quick filters and selections follow each other', async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await open(page);
+  expect(await matches(page)).toBe(5000);
+  await expect(page.getByTestId('explorer-sentence')).toBeVisible();
+  const night = page.getByRole('button', { name: 'Night rides' });
+  await night.click();
+  await expect(night).toHaveAttribute('aria-pressed', 'true');
+  const nightRides = await matches(page);
+  expect(nightRides).toBeGreaterThan(100);
+  expect(nightRides).toBeLessThan(2500);
+
+  await drag(page, 'Fare by Distance', [0.45, 0.1], [0.9, 0.7], 'right');
+  await expect.poll(() => matches(page)).toBeLessThan(nightRides);
+
+  // The histograms filter each other, too.
+  await expect(panel(page, 'Distributions').locator('canvas')).toHaveCount(3);
+  const beforeHour = await matches(page);
+  await drag(page, 'Distributions', [0.25, 0.25], [0.4, 0.6], 'right');
+  await expect.poll(() => matches(page)).toBeLessThan(beforeHour);
+
+  // A selection belongs to the columns it was made on. Another color keeps it.
+  const selected = await matches(page);
+  await page.getByLabel('Color', { exact: true }).selectOption('tip');
+  await ready(page);
+  await expect.poll(() => matches(page)).toBe(selected);
+  await expect(page.getByRole('button', { name: 'Reset zoom' })).toHaveCount(0);
+  await page.getByLabel('Distribution 1').selectOption('fare');
+  await ready(page);
+  await expect.poll(() => matches(page)).toBe(beforeHour);
+
+  await night.click();
+  await page.getByRole('button', { name: 'Clear all' }).click();
+  await expect.poll(() => matches(page)).toBe(5000);
+  await expect(page.getByRole('button', { name: 'Clear all' })).toBeDisabled();
+});
+
+test('every chart shows the chosen columns, zooms back and tells details', async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await open(page);
+  await page.getByLabel('Vertical axis').selectOption('tip');
+  await expect(panel(page, 'Tip by Distance')).toBeVisible();
+  await ready(page);
+
+  await page.getByRole('button', { name: 'Columns' }).click();
+  await page.getByRole('checkbox', { name: 'Zone' }).check();
+  await page.keyboard.press('Escape');
+  await ready(page);
+  await expect(panel(page, 'All values').locator('.parallel-fast-axis-label')).toHaveText(['Hour', 'Distance', 'Duration', 'Fare', 'Tip', 'Zone']);
+
+  for (const [name, from, to] of [
+    ['Tip by Distance', [0.3, 0.3], [0.6, 0.32]],
+    ['Distributions', [0.3, 0.4], [0.6, 0.42]],
+    ['All values', [0.2, 0.3], [0.2, 0.6]],
+  ] as const) {
+    const reset = panel(page, name).getByRole('button', { name: 'Reset zoom' });
+    await expect(reset).toHaveCount(0);
+    await drag(page, name, from, to, 'left');
+    await expect(reset, name).toBeVisible();
+    // A double click goes back one step, the button all the way.
+    await page.mouse.dblclick(...await center(page, name));
+    await expect(reset, name).toHaveCount(0);
+    await drag(page, name, from, to, 'left');
+    await reset.click();
+    await expect(reset, name).toHaveCount(0);
+  }
+
+  const details = page.getByTestId('explorer-details');
+  const bars = (await panel(page, 'Distributions').locator('canvas').first().boundingBox())!;
+  await page.keyboard.down('Shift');
+  await page.mouse.move(bars.x + bars.width * 0.45, bars.y + bars.height * 0.45, { steps: 3 });
+  await expect(details).toContainText(/ h\s*\d+ rides/u);
+  await page.keyboard.up('Shift');
+  await page.mouse.move(5, 5);
+  await expect(details).toHaveCount(0);
+});
+
+async function center(page: Page, name: string): Promise<[number, number]> {
+  const box = (await panel(page, name).locator('canvas').first().boundingBox())!;
+  return [box.x + box.width * 0.45, box.y + box.height * 0.45];
+}
+
+test('another number of rides starts with its own count', async ({ page }) => {
+  await open(page, '/linked?renderer=webgl2&points=5000');
+  await page.evaluate(() => {
+    history.pushState(null, '', '/linked?renderer=webgl2&points=2000');
+    dispatchEvent(new PopStateEvent('popstate'));
+  });
+  await expect(page.getByTestId('linked-count')).toHaveText('2,000 of 2,000 rides match');
+  await ready(page);
+});
+
+for (const renderer of RENDERERS) {
+  test(`${renderer} draws times, categories and gaps of a CSV file`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', ({ message }) => errors.push(message));
+    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await open(page, `/?renderer=${renderer}&points=5000`);
+    await openFile(page, csvFile());
+    await expect(page.getByTestId('explorer-file')).toHaveText(
+      'heights.csv (18 KB) stays in this browser. Left out, because the charts need numbers, dates or a few repeated values: note.',
+    );
+    await ready(page);
+    await expect(page.getByTestId('explorer-sentence')).toHaveCount(0);
+    await expect(page.getByTestId('linked-count')).toHaveText('400 of 400 rows match');
+    await expect(panel(page, 'height by time')).toBeVisible();
+    await expect(page.getByLabel('Color', { exact: true })).toHaveValue('c1');
+
+    // The first half of the time. The other charts count its rows.
+    await drag(page, 'height by time', [0.15, 0.06], [0.57, 0.83], 'right');
+    await expect.poll(() => matches(page)).toBeLessThan(230);
+    expect(await matches(page)).toBeGreaterThan(130);
+
+    // Bars of a category.
+    await page.getByRole('button', { name: 'Clear all' }).click();
+    await page.getByLabel('Distribution 1').selectOption({ label: 'place' });
+    await ready(page);
+    await drag(page, 'Distributions', [0.22, 0.16], [0.5, 0.55], 'right');
+    await expect.poll(() => matches(page)).toBe(200);
+
+    await page.getByRole('button', { name: 'Back to the sample' }).click();
+    await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 rides match');
+    await expect(page.getByTestId('explorer-sentence')).toBeVisible();
+    await ready(page);
+    expect(errors).toEqual([]);
+  });
+}
+
+test('a dropped Parquet file opens, and other files explain the problem', async ({ page }) => {
+  await open(page);
+  await openFile(page, { buffer: Buffer.from('PK\u0003\u0004 zip'), mimeType: '', name: 'sheet.xlsx' });
+  await expect(page.getByRole('alert')).toContainText('Save the spreadsheet as CSV first.');
+  await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 rides match');
+
+  await openFile(page, PARQUET);
+  await expect(page.getByTestId('explorer-file')).toContainText('table.parquet');
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  await expect(page.getByTestId('linked-count')).toHaveText('4 of 4 rows match');
+  await ready(page);
+
+  const dropped = await page.evaluateHandle((text) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([text], 'dropped.csv'));
+    return transfer;
+  }, createCsv());
+  await page.dispatchEvent('body', 'dragover', { dataTransfer: dropped });
+  await expect(page.getByText('Drop a CSV or Parquet file')).toBeVisible();
+  await page.dispatchEvent('body', 'drop', { dataTransfer: dropped });
+  await expect(page.getByText('Drop a CSV or Parquet file')).toHaveCount(0);
+  await expect(page.getByTestId('explorer-file')).toContainText('dropped.csv');
+  await expect(page.getByTestId('linked-count')).toHaveText('400 of 400 rows match');
+  await ready(page);
+});
+
+test.describe('on a phone', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } });
+
+  test('the explorer starts with fewer rides, fits and has its links in the menu', async ({ page }) => {
+    await open(page, '/?renderer=webgl2&theme=dark');
+    expect(await matches(page)).toBe(200_000);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await expect(page.getByRole('link', { name: 'Overview' })).toBeHidden();
+    await page.getByRole('button', { name: 'Menu' }).tap();
+    await expect(page.getByRole('radiogroup', { name: 'Renderer' })).toBeVisible();
+    await page.getByRole('link', { name: 'Overview' }).tap();
+    await expect(page).toHaveURL('/overview?theme=dark');
+    await expect(page.getByRole('heading', { name: 'What m-charts does' })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    await page.getByRole('link', { name: 'Open the explorer' }).tap();
+    await expect(page).toHaveURL('/?theme=dark');
+  });
+});
