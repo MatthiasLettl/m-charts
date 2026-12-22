@@ -15,6 +15,8 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
   let evaluation = evaluate();
   // Set by a plot link.
   let highlight: RowMask | null = null;
+  // Set while the plot gets its own brushes again.
+  let repeatsBrushes = false;
   const fields = buffers.axisOrder.map((key) => clientView.fieldByAxis?.[key] ?? key);
   return {
     initial: evaluation.buffers,
@@ -25,16 +27,21 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
       plot.use(() => validateBinding(clientView.view, buffers.recordCount, fields));
       const update = plot.update.bind(plot);
       const apply = (mutable: Parameters<typeof update>[0] = {}) => {
+        const { rawValuesByAxis } = evaluation.buffers;
         evaluation = evaluate();
         const snapshot = plot.commands.getStateSnapshot();
-        update({
+        repeatsBrushes = mutable.brushIntervals === undefined;
+        try { update({
           brushIntervals: snapshot.brush.brushIntervals,
           axisViewports: snapshot.axisViewports,
           selectedSourceIndices: highlight === null
             ? snapshot.selectedSourceIndices : getVisibleLinkedRows(highlight, evaluation.activeMask),
           inspection: null,
           ...mutable, buffers: evaluation.buffers,
-        });
+        }); } finally { repeatsBrushes = false; }
+        const next = evaluation.buffers.rawValuesByAxis;
+        // The brushes stay on the axes, so other values mean other rows.
+        if (buffers.axisOrder.some((axis) => rawValuesByAxis[axis] !== next[axis])) link.selectBrushesAgain();
       };
       plot.update = ({ buffers: next, ...mutable }) => {
         if (next !== undefined && next !== buffers) {
@@ -46,8 +53,9 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         } else update(mutable);
       };
       plot.use(() => clientView.view.on('change', () => apply()));
-      registerParallelLink(plot, {
+      const link = registerParallelLink(plot, {
         getBuffers: () => evaluation.buffers,
+        repeatsBrushes: () => repeatsBrushes,
         setHighlight(rows) { highlight = rows; },
         view: clientView.view,
       });

@@ -117,10 +117,6 @@ export function createLinkHistory() {
       }
       for (const listener of listeners) listener.commit(gesture);
     },
-    /** A gesture ended without a change. */
-    cancel(): void {
-      for (const listener of listeners) listener.cancel();
-    },
     get(): LinkGesture | null {
       const all = gestures;
       return all.length === 0 ? null : {
@@ -129,6 +125,10 @@ export function createLinkHistory() {
         rows: () => all.map((gesture) => gesture.rows())
           .reduce((left, right) => combineRowMasks(left, right, 'union')),
       };
+    },
+    /** A gesture ended without a change. */
+    cancel(): void {
+      for (const listener of listeners) listener.cancel();
     },
     /** An option made the current selection. */
     reset(): void {

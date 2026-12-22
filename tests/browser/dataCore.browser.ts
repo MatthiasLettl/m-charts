@@ -168,7 +168,7 @@ export async function exerciseLink(renderer: ResolvedPlotRenderer) {
 export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
   const rowCount = 120_000;
   const plots = await createLinkedPlots(renderer, rowCount);
-  const { columns: { x, y, z }, histogram, link, parallel, scatter } = plots;
+  const { columns: { x, y, z }, histogram, link, parallel, parallelView, scatter } = plots;
   const rowsWhere = (test: (row: number) => boolean) =>
     Uint32Array.from({ length: rowCount }, (_, row) => row).filter(test);
   const linked = (id: string) => [...link.getSelection(id) ?? []].join();
@@ -242,6 +242,42 @@ export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
     parallel.commands.commitBrushIntervals({ y: [{ max: 3, min: 2 }] });
     result.emptyBrush = [brushes(), link.getCount('scatter')];
     link.clear();
+
+    // A commit without brushes removes rows from any source.
+    link.setSelection('parallel', [1]);
+    parallel.commands.commitBrushIntervals({});
+    result.emptyCommit = [link.getSelection('parallel')];
+    parallel.commands.setSelectedSourceIndices(Uint32Array.of(1));
+    parallel.commands.commitBrushIntervals({});
+    (result.emptyCommit as unknown[]).push(link.getSelection('parallel'));
+
+    // Brushes stay on the axis when its values change.
+    parallel.commands.commitBrushIntervals(brush);
+    parallelView.updateFields({ y: { kind: 'numeric', values: y.map((value) => 1 - value) } });
+    await settle();
+    result.newValues = linked('parallel') === rowsWhere((row) => Math.fround(1 - y[row]!) <= 0.5).join();
+    parallelView.updateFields({ y: { kind: 'numeric', values: y } });
+    link.clear();
+    await settle();
+
+    // A preview marks selected rows that were hidden before.
+    const previewBars = async (selected: Uint32Array) => {
+      histogram.commands.selectBins({ sourceIndices: selected });
+      parallel.commands.commitBrushIntervals({ x: [{ max: 0.5, min: 0 }] });
+      parallel.commands.previewBrushIntervals({ x: [{ max: 1, min: 0 }] });
+      await settle();
+      histogram.commands.render();
+      const bitmap = await createImageBitmap(histogram.hostElement.querySelector('canvas')!);
+      const copy = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+      copy.drawImage(bitmap, 0, 0);
+      parallel.commands.cancelBrushPreview();
+      link.clear();
+      await settle();
+      return copy.getImageData(0, 0, bitmap.width, bitmap.height).data;
+    };
+    const plain = await previewBars(new Uint32Array(0));
+    const marks = await previewBars(rowsWhere((row) => x[row]! > 0.8));
+    result.previewMarks = [new Set(plain).size > 3, plain.some((channel, index) => channel !== marks[index])];
 
     // Rows appended to bins.
     histogram.commands.selectBins({ binIndices: [0], subplotId: 'z' });

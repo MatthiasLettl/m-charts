@@ -15,18 +15,20 @@ import type { ParallelFastPlotInstance } from './types.js';
 const AXIS_STEP_COUNT = 1024;
 
 /** @internal */
-export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffers, setHighlight, view }: {
+export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffers, repeatsBrushes, setHighlight, view }: {
   readonly view: ClientDataView;
   getBuffers(): ParallelBuffers;
+  /** Whether a change of the visible rows sets the brushes that the plot has already. */
+  repeatsBrushes(): boolean;
   setHighlight(rows: RowMask | null): void;
-}): void {
+}): { selectBrushesAgain(): void } {
   const rowCount = getBuffers().recordCount;
 
   const normalize = (intervals: ParallelBrushIntervals) =>
     normalizeParallelBrushIntervals(intervals, getBuffers().axisOrder);
 
   /** Rows inside a brush on every brushed axis, also rows that are hidden at the moment. */
-  function selectBrushes(brushes: readonly ParallelActiveBrushInterval[]): RowMask {
+  function findRows(brushes: readonly ParallelActiveBrushInterval[]): RowMask {
     let result: RowMask | null = null;
     for (const axis of new Set(brushes.map((brush) => brush.parameter))) {
       const values = getBuffers().rawValuesByAxis[axis]!;
@@ -70,7 +72,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
         stepCount: AXIS_STEP_COUNT,
       },
       ...(others.length === 0 ? {} : {
-        required: { key: JSON.stringify(others), rows: () => selectBrushes(others) },
+        required: { key: JSON.stringify(others), rows: () => findRows(others) },
       }),
     };
   }
@@ -89,7 +91,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
       range: axis === undefined || dragged.length === 0
         ? undefined
         : { ...getRange(axis, brushes), steps: mergeSteps(dragged, getSteps(axis)) },
-      rows: () => selectBrushes(brushes),
+      rows: () => findRows(brushes),
     };
   }
 
@@ -102,6 +104,11 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
   let replacing = false;
   if (hasBrushes()) history.add(createGesture(committed, committed), false);
 
+  function selectBrushes(): void {
+    commandRows = undefined;
+    history.add(createGesture(committed, committed), false);
+  }
+
   /** Rows replace the brushes, as a plot has one selection. */
   function showRows(rows: Uint32Array): void {
     replacing = true;
@@ -113,17 +120,12 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
 
   plot.on('brushcommit', (event) => {
     if (event.defaultAction !== 'select') return;
-    // The plot repeats its brushes after a change of the visible rows.
-    const repeated = event.reason !== 'clear' &&
-      JSON.stringify(normalize(event.brushIntervals)) === JSON.stringify(normalize(committed));
+    const same = JSON.stringify(normalize(event.brushIntervals)) === JSON.stringify(normalize(committed));
     committed = event.brushIntervals;
-    if (replacing) return;
-    if (repeated) {
-      history.cancel();
-      return;
-    }
-    commandRows = undefined;
-    history.add(createGesture(committed, committed), false);
+    if (replacing || (same && repeatsBrushes())) return;
+    // No brushes can still remove the rows of a command or of the link.
+    if (same && commandRows === undefined && hasBrushes()) history.cancel();
+    else selectBrushes();
   });
   plot.on('selectionchange', (event) => {
     if (replacing) return;
@@ -135,7 +137,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
       commandRows = undefined;
       history.reset();
       // The plot selected the rows of its brushes again.
-      if (hasBrushes()) history.add(createGesture(committed, committed), false);
+      if (hasBrushes()) selectBrushes();
     }
   });
 
@@ -178,6 +180,11 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     },
     view,
   });
+  return {
+    selectBrushesAgain() {
+      if (commandRows === undefined && hasBrushes()) selectBrushes();
+    },
+  };
 }
 
 function mergeSteps(

@@ -139,6 +139,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
   }
 
   const history = createLinkHistory();
+  let highlight: RowMask | null = null;
   let seen: HistogramSelectionEvent | undefined;
   plot.on('selectionchange', (event) => {
     // The plot repeats an event, or a copy with its rows, when it looks them up.
@@ -177,7 +178,10 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
       return toDisposable(() => disposeAll(subscriptions));
     },
     rowCount,
-    setHighlight: options.setHighlight,
+    setHighlight(rows) {
+      highlight = rows;
+      options.setHighlight(rows);
+    },
     showSelection(rows) {
       engine.dropSelection();
       const visible = combineRowMasks(rows, options.view.evaluate().activeMask, 'intersect');
@@ -191,14 +195,15 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
           aggregation: getAggregation(),
           columns: options.getColumns(),
           parameters: getParameters(),
-          selected: selected.length === 0 ? null : createRowMask(selected, rowCount),
+          // A preview can also show selected rows that are hidden at the moment.
+          selected: highlight ?? (selected.length === 0 ? null : createRowMask(selected, rowCount)),
           show: (aggregation) => engine.previewAggregation(aggregation),
         }, request);
       },
       getLayoutKey: () => JSON.stringify([
         getAggregation().subplots.map((subplot) => createHistogramBinsKey(options.getColumns(), subplot)),
         objectKey(options.getColumns().color),
-        objectKey(plot.commands.getStateSnapshot().selectedSourceIndices),
+        objectKey(highlight ?? plot.commands.getStateSnapshot().selectedSourceIndices),
       ]),
     },
     view: options.view,
