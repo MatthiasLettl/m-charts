@@ -17,6 +17,7 @@ for (const [mode, rows] of [['points', 1_200_000], ['density', 5_000_000], ['sel
       (await import(images)).dragScatter(mode, rows), { images, mode, rows });
     // At rest, after work outside the canvas and after a commit, no pixel differs.
     expect(result).toMatchObject({ committed: same, error: 0, idle: same, lastShownMatches: true, settled: same });
+    expect(result.cached).toBeGreaterThan(0);
     if (mode === 'bubble' || mode === 'heatmap') return;
     expect(result.cached).toBeGreaterThan(30);
     expect(result.complete).toEqual([]);

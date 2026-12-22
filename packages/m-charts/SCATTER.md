@@ -417,10 +417,10 @@ size, selection, hover source, heat bin size, or plotted columns change.
 
 ### Dragging and zooming large plots
 
-Above a million points, the WebGL2 renderer moves and scales a finished image
-while the viewport changes with phase `'preview'`, as drags and the wheel do. It
-draws the next image meanwhile, with at most a million rows per subplot and
-frame. Plots with fewer points do the same once complete frames take the GPU too
+Above a million points, or half a million while points are selected, the WebGL2
+renderer moves and scales a finished image while the viewport changes with phase
+`'preview'`, as drags and the wheel do. It draws the next image meanwhile, with
+at most a million rows per subplot and frame. Plots with fewer points do the same once complete frames take the GPU too
 long. During a fast gesture, points can look slightly blurred, and what lies past
 the image stays empty for a moment.
 
