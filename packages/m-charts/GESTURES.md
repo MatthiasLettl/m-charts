@@ -117,8 +117,8 @@ Pass the name, or an object to set more: `{ action: 'zoom', axisMode: 'x' }`.
 - `adjust` requests another point size, bin size or line opacity.
 - `undo` emits `viewportundorequest` in scatter plots and histograms, where your
   application keeps the history. Parallel coordinates undo the last axis range.
-- `inspect` with a click or tap keeps the details until the next gesture that
-  does something other than `'event'`. In
+- `inspect` with a click or tap keeps the details until the next press, touch or
+  wheel gesture that is neither off nor only reported. In
   histograms and scatter plots listen to `hoverchange`, in parallel coordinates
   to `inspectionchange`.
 
@@ -154,8 +154,8 @@ Pass the name, or an object to set more: `{ action: 'zoom', axisMode: 'x' }`.
 One finger zooms into an area, two fingers zoom and pan, a tap shows the
 details, and holding for 0.4 seconds before the drag selects. Fingers use the
 same commands and events as the mouse, so an application needs no second path. A
-second finger turns a started drag into a pinch without a result. Only a pan
-stays where it is.
+second finger turns a started drag into a pinch without a result. Pans and
+the navigator stay where they are.
 
 Handles have larger targets for fingers and move with any drag: the navigator,
 draggable reference lines, and brushes of parallel coordinates with their ends.

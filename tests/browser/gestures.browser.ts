@@ -22,6 +22,7 @@ interface Options {
 let log: string[] = [];
 let view: () => Record<'x' | 'y', { max: number; min: number }>;
 let dispose = () => {};
+export let inspecting = () => false;
 const report = ({ delta, gesture, phase, plotId, scale }: PlotGestureEvent) => {
   log.push([gesture, phase, plotId, scale && scale.toFixed(1), delta && delta.y].filter((part) => part != null).join(' '));
 };
@@ -48,7 +49,7 @@ export async function open(kind: Kind, options: Options = {}): Promise<void> {
     plot.on('viewportchange', ({ phase }) => log.push(`view ${phase}`));
     plot.on('brushcancel', () => log.push('cancel'));
     plot.on('referencelinechange', ({ phase, value }) => log.push(`line ${phase} ${value.toFixed(2)}`));
-    plot.on('referencelinehoverchange', (hover) => hover?.detailsVisible && log.push('line details'));
+    plot.on('referencelinehoverchange', (hover) => log.push(hover?.detailsVisible ? 'line details' : 'line hide'));
     view = () => {
       const { viewport } = plot.commands.getStateSnapshot();
       return { x: viewport.x, y: viewport.yByPlot.y! };
@@ -88,6 +89,7 @@ export async function open(kind: Kind, options: Options = {}): Promise<void> {
       const { axisViewports } = plot.commands.getStateSnapshot();
       return { x: axisViewports.x ?? domain, y: axisViewports.y ?? domain };
     };
+    inspecting = () => plot.commands.getStateSnapshot().inspection !== null;
     dispose = () => plot.dispose();
   }
 }

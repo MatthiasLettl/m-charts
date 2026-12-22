@@ -15,6 +15,7 @@ import {
 } from '../../plot-engine/core/index.js';
 import {
   capturePointer,
+  changesPlot,
   consumeNativeInteraction,
   createClickTracker,
   createGestureEvent,
@@ -207,7 +208,9 @@ export function createDefaultHistogramBindings(
       disposables.add(hoverScheduler);
 
       input.on('wheel', (event) => {
-        handleWheel(plot, event, gestures('wheel', event.modifiers));
+        const action = gestures('wheel', event.modifiers);
+        if (changesPlot(action)) pointerOptions.keepHover = false;
+        handleWheel(plot, event, action);
       });
       // A click that shows a bin keeps it until the next press.
       const pointerOptions = { ...options, gestureOf: gestures, keepHover: false };
@@ -221,10 +224,9 @@ export function createDefaultHistogramBindings(
           }
           consumeNativeInteraction(event.originalEvent);
           runPressAction(plot, click.gesture, click.action, event);
-          pointerOptions.keepHover = click.action.action === 'inspect';
+          if (changesPlot(click.action)) pointerOptions.keepHover = click.action.action === 'inspect';
           return;
         }
-        if (event.type === 'pointerdown') pointerOptions.keepHover = false;
         pointerDrag = handlePointer(plot, event, pointerDrag, lassoHeld, hoverScheduler, pointerOptions);
         if (event.type !== 'pointerdown') return;
         const gesture = MOUSE_CLICKS[event.button];
@@ -244,7 +246,7 @@ export function createDefaultHistogramBindings(
           if (event.button !== 0 || pointerDrag !== null || pressedByTouch || action === null) return;
           consumeNativeInteraction(event);
           runPressAction(plot, 'double-click', action, normalizePointerEvent(plot.hostElement, event, 'pointermove'));
-          pointerOptions.keepHover = action.action === 'inspect';
+          if (changesPlot(action)) pointerOptions.keepHover = action.action === 'inspect';
         }),
       );
       const zoomPinch = createPinch(plot);
@@ -260,16 +262,18 @@ export function createDefaultHistogramBindings(
             ? resolveBrushAction(event, options.rectangleBrushGestures)
             : null;
           const action = brush ?? gestures(gesture, event.modifiers);
-          if (action?.action !== 'event') clearHover(plot, hoverScheduler);
+          if (changesPlot(action)) clearHover(plot, hoverScheduler);
           pointerDrag = startDrag(plot, event, gesture, action, lassoHeld);
         },
         pinch(phase, pinch, event) {
           const action = gestures('touch-pinch', event.modifiers);
-          if (phase === 'start' && action?.action !== 'event') clearHover(plot, hoverScheduler);
+          if (phase === 'start' && changesPlot(action)) clearHover(plot, hoverScheduler);
           zoomPinch(phase, pinch, event, action);
         },
         tap(gesture, event) {
-          runPressAction(plot, gesture, gestures(gesture, event.modifiers), event);
+          const action = gestures(gesture, event.modifiers);
+          if (changesPlot(action) && action.action !== 'inspect') clearHover(plot, hoverScheduler);
+          runPressAction(plot, gesture, action, event);
         },
       }, {
         coordinateTarget: plot.hostElement,
@@ -485,6 +489,7 @@ function handlePointer(
     // Brushes of the application come before the gestures.
     const action = resolveBrushAction(event, options.rectangleBrushGestures) ??
       options.gestureOf(dragGesture, event.modifiers);
+    if (changesPlot(action)) options.keepHover = false;
     if (action !== null) return startDrag(plot, event, dragGesture, action, lassoHeld);
   }
 
@@ -514,6 +519,7 @@ function handlePointer(
     return pointerDrag;
   }
 
+  if (moveAction?.action === 'event') return pointerDrag;
   if (!options.keepHover) {
     hoverScheduler.cancel();
     plot.commands.clearHover('pointer');
@@ -556,7 +562,7 @@ function startDrag(
   }
   consumeNativeInteraction(event.originalEvent);
   capturePointer(event.originalEvent, pointerId);
-  if (action.action !== 'event') plot.commands.setActivePlot(plotRect.id, 'pointer');
+  if (changesPlot(action)) plot.commands.setActivePlot(plotRect.id, 'pointer');
 
   if (action.action === 'zoom' || action.action === 'brush') {
     const axisMode = action.axisMode as HistogramAxisMode | 'auto' | undefined;
@@ -627,7 +633,7 @@ function createPinch(plot: HistogramPlotInstance) {
     if (phase === 'start') {
       const plotRect = plot.commands.getPlotRectAtPoint(startCenter.x, startCenter.y);
       origin = plotRect && { plotRect, viewport: plot.commands.getStateSnapshot().viewport };
-      if (plotRect !== null && action?.action !== 'event') plot.commands.setActivePlot(plotRect.id, 'pointer');
+      if (plotRect !== null && changesPlot(action)) plot.commands.setActivePlot(plotRect.id, 'pointer');
     }
     if (origin === null || action === null) return;
     const { plotRect, viewport } = origin;

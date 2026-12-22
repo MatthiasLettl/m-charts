@@ -61,7 +61,12 @@ for (const kind of kinds) {
     await page.waitForTimeout(350);
     await tap(target);
     await tap(target);
-    if (kind !== 'parallel') expect((await read(page)).events).toContain('undo');
+    const twice = (await read(page)).events;
+    // Parallel coordinates have nothing to undo yet.
+    expect(twice).toEqual(expect.arrayContaining(kind === 'parallel' ? ['hide'] : ['hide', 'undo']));
+    await page.waitForTimeout(350);
+    await tap(target);
+    await expect.poll(async () => (await read(page)).events).toContain('show');
 
     await page.waitForTimeout(350);
     await swipe([kind === 'parallel' ? 600 : 300, 100], [kind === 'parallel' ? 640 : 500, 260]);
@@ -197,9 +202,22 @@ test('a tap beside a reference line shows it, and only a drag moves it', async (
   expect((await read(page)).events).toEqual(['line details']);
   await swipe([x + 14, 200], [x + 14 + 68.4, 200]);
   const { events } = await read(page);
-  expect(events[0]).toBe('line start 0.52');
+  expect(events.slice(0, 2)).toEqual(['line hide', 'line start 0.52']);
   // The line keeps its distance to the finger.
   expect(events.at(-1)).toBe('line commit 0.62');
+  await tap([104 + 0.62 * 684, 200]);
+  expect((await read(page)).events).toEqual(['line details']);
+  await swipe([200, 100], [300, 260]);
+  const zoomed = await read(page);
+  expect(zoomed.events).toContain('line hide');
+  // The navigator stays where a second finger ends its drag.
+  await touch('touchStart', [250, 370]);
+  await slide([[250, 370]], [[330, 370]]);
+  await touch('touchStart', [330, 370], [430, 370]);
+  await touch('touchEnd');
+  const moved = await read(page);
+  expect(moved.events.at(-1)).toBe('view commit');
+  expect(moved.view.x.min).toBeGreaterThan(zoomed.view.x.min);
 });
 
 test('the navigator comes before a measurement on the left button', async ({ page }) => {
@@ -251,9 +269,32 @@ for (const kind of kinds) {
     await page.mouse.move(360, 200, { steps: 3 });
     await page.mouse.move(300, 200, { steps: 3 });
     await page.mouse.up({ button: 'right' });
-    expect((await read(page)).events.filter((entry) => entry.startsWith('right-'))).toEqual([
+    const { events } = await read(page);
+    expect(events.filter((entry) => entry.startsWith('right-'))).toEqual([
       expect.stringContaining('start'), expect.stringContaining('preview'), expect.stringContaining('commit'),
     ]);
+    expect(events).not.toContain('hide');
+  });
+
+  test(`${kind} keeps what a click shows until something else happens`, async ({ page }) => {
+    await open(page, kind, { gestures: { click: 'inspect', drag: 'pan', 'right-click': 'event', 'right-drag': false } });
+    const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'scatter' ? 200 : 340];
+    await page.mouse.click(x, y);
+    await expect.poll(async () => (await read(page)).events).toContain('show');
+    await page.mouse.click(x, y, { button: 'right' });
+    await page.mouse.move(x - 20, y - 5, { steps: 3 });
+    const { events } = await read(page);
+    expect(events).not.toContain('hide');
+    expect(events[0]).toContain('right-click commit');
+    // Away and back is a pan and no click.
+    await page.mouse.down();
+    await page.mouse.move(x - 120, y, { steps: 3 });
+    await page.mouse.move(x - 20, y - 5, { steps: 3 });
+    await page.mouse.up();
+    await page.mouse.move(x - 22, y - 5);
+    const after = (await read(page)).events;
+    expect(after).toContain('hide');
+    expect(after).not.toContain('show');
   });
 
   test(`${kind} reports each move once`, async ({ page }) => {
@@ -298,6 +339,16 @@ for (const kind of ['scatter', 'histogram'] as const) {
     expect((await read(page)).events).toContain('rectangle');
   });
 }
+
+test('a double tap hides the line of its first tap', async ({ page }) => {
+  await open(page, 'parallel');
+  await swipe([10, 100], [10, 260]);
+  await read(page);
+  await tap([790, 192]);
+  await tap([790, 192]);
+  await expect.poll(async () => (await read(page)).events.at(-1)).toBe('undo');
+  expect(await page.evaluate(async (path) => (await import(path)).inspecting(), fixture)).toBe(false);
+});
 
 test('a finger moves a brush and its ends, and a double tap removes it', async ({ page }) => {
   await open(page, 'parallel');

@@ -16,6 +16,7 @@ import {
 } from '../../plot-engine/core/index.js';
 import {
   capturePointer,
+  changesPlot,
   consumeNativeInteraction,
   createClickTracker,
   createGestureEvent,
@@ -191,6 +192,7 @@ export function createDefaultScatterBindings(
 
       input.on('wheel', (event) => {
         const action = gestures('wheel', event.modifiers);
+        if (changesPlot(action)) pointerOptions.keepHover = false;
         if (action?.action !== 'zoom' && action?.action !== 'pan') {
           handleWheel(plot, event, action);
           return;
@@ -233,7 +235,7 @@ export function createDefaultScatterBindings(
           }
           const action = gestures('double-click', event);
           handleDoubleClick(plot, event, options, action);
-          pointerOptions.keepHover = action?.action === 'inspect';
+          if (changesPlot(action)) pointerOptions.keepHover = action.action === 'inspect';
         }),
       );
       disposables.add(
@@ -262,10 +264,9 @@ export function createDefaultScatterBindings(
           }
           consumeNativeInteraction(event.originalEvent);
           runPressAction(plot, click.gesture, click.action, event);
-          pointerOptions.keepHover = click.action.action === 'inspect';
+          if (changesPlot(click.action)) pointerOptions.keepHover = click.action.action === 'inspect';
           return;
         }
-        if (event.type === 'pointerdown') pointerOptions.keepHover = false;
         pointerDrag = handlePointer(
           plot,
           event,
@@ -300,6 +301,10 @@ export function createDefaultScatterBindings(
         dispatchPointer(normalizedEvent);
       });
       const zoomPinch = createPinch(plot);
+      const hideDetails = () => {
+        clearHover(plot, hoverScheduler);
+        plot.commands.setReferenceLineHover(null);
+      };
       disposables.add(createTouchGestures(inputTarget, {
         begin(event) {
           if (isInteractivePointerTarget(event.originalEvent.target)) return null;
@@ -317,6 +322,7 @@ export function createDefaultScatterBindings(
         },
         dragStart(gesture, event) {
           if (gesture === 'object') {
+            hideDetails();
             dispatchPointer(event);
             return;
           }
@@ -325,12 +331,12 @@ export function createDefaultScatterBindings(
             ? resolveBrushAction(event, options.rectangleBrushGestures)
             : null;
           const action = brush ?? gestures(gesture, event.modifiers);
-          if (action?.action !== 'event') clearHover(plot, hoverScheduler);
+          if (changesPlot(action)) hideDetails();
           pointerDrag = startDrag(plot, event, gesture, action, lassoHeld);
         },
         pinch(phase, pinch, event) {
           const action = gestures('touch-pinch', event.modifiers);
-          if (phase === 'start' && action?.action !== 'event') clearHover(plot, hoverScheduler);
+          if (phase === 'start' && changesPlot(action)) hideDetails();
           zoomPinch(phase, pinch, event, action);
         },
         tap(gesture, event) {
@@ -338,18 +344,18 @@ export function createDefaultScatterBindings(
           // Creating lines may be the only use of the double tap.
           const name = gestures(gesture, event.modifiers) === null ? 'touch-tap' : gesture;
           const action = gestures(name, event.modifiers);
-          if (action?.action === 'event') {
-            runPressAction(plot, name, action, event);
-            return;
-          }
           const line = action?.action === 'inspect'
             ? getReferenceLineHoverHit(plot, event, options.referenceLineGestures, TOUCH_HIT_TOLERANCE_CSS_PX)
             : null;
-          plot.commands.setReferenceLineHover(line === null ? null : {
-            detailsVisible: true, hit: line.hit, pointerCssX: event.host.x, pointerCssY: event.host.y,
-          });
-          if (line === null) runPressAction(plot, name, action, event);
-          else clearHover(plot, hoverScheduler);
+          if (line !== null || (changesPlot(action) && action.action !== 'inspect')) hideDetails();
+          if (line === null) {
+            if (changesPlot(action)) plot.commands.setReferenceLineHover(null);
+            runPressAction(plot, name, action, event);
+          } else {
+            plot.commands.setReferenceLineHover({
+              detailsVisible: true, hit: line.hit, pointerCssX: event.host.x, pointerCssY: event.host.y,
+            });
+          }
         },
       }, {
         coordinateTarget: plot.hostElement,
@@ -711,8 +717,11 @@ function handlePointer(
     ? null
     : resolveBrushAction(event, options.rectangleBrushGestures) ??
       options.gestureOf(dragGesture, event.modifiers);
-  if (event.type === 'pointerdown' && dragAction?.action !== 'measure' && dragAction?.action !== 'event') {
-    clearHover(plot, hoverScheduler);
+  if (event.type === 'pointerdown') {
+    if (changesPlot(dragAction)) options.keepHover = false;
+    if (!options.keepHover && dragAction?.action !== 'measure' && dragAction?.action !== 'event') {
+      clearHover(plot, hoverScheduler);
+    }
   }
 
   if (
@@ -841,6 +850,7 @@ function handlePointer(
     hoverScheduler.schedule(event);
     return pointerDrag;
   }
+  if (moveAction?.action === 'event') return pointerDrag;
   if (!options.keepHover) {
     hoverScheduler.cancel();
     plot.commands.clearHover('pointer');
@@ -896,7 +906,7 @@ function startDrag(
   const { host: { x, y }, modifiers, pointerId } = event;
   consumeNativeInteraction(event.originalEvent);
   capturePointer(event.originalEvent, pointerId);
-  if (action.action !== 'event') plot.commands.setActivePlot(plotRect.id, 'pointer');
+  if (changesPlot(action)) plot.commands.setActivePlot(plotRect.id, 'pointer');
 
   if (action.action === 'zoom' || action.action === 'brush') {
     const axisMode = action.axisMode as FastScatterAxisMode | 'auto' | undefined;
@@ -986,7 +996,7 @@ function createPinch(plot: FastScatterPlotInstance) {
     if (phase === 'start') {
       const plotRect = plot.commands.getPlotRectAtPoint(startCenter.x, startCenter.y);
       origin = plotRect && { plotRect, viewport: plot.commands.getStateSnapshot().viewport };
-      if (plotRect !== null && action?.action !== 'event') plot.commands.setActivePlot(plotRect.id, 'pointer');
+      if (plotRect !== null && changesPlot(action)) plot.commands.setActivePlot(plotRect.id, 'pointer');
     }
     if (origin === null || action === null) return;
     const { plotRect, viewport } = origin;
@@ -1252,7 +1262,7 @@ function updatePointerDrag(
       plot.commands.setCursorState('default', 'pointer');
       return drag;
     }
-    if (event.type === 'pointerup' && drag.updateCount > 0) {
+    if ((event.type === 'pointerup' || event.pointerType === 'touch') && drag.updateCount > 0) {
       consumeNativeInteraction(event.originalEvent);
       plot.commands.setViewport(plot.commands.getStateSnapshot().viewport, 'navigator', 'commit');
     }

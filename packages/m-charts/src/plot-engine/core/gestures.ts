@@ -132,6 +132,11 @@ export function createGestureResolver(
   );
 }
 
+/** Whether the plot itself reacts. Gestures that are off or only reported leave it alone. */
+export function changesPlot(action: ResolvedGestureAction | null): action is ResolvedGestureAction {
+  return action !== null && action.action !== 'event';
+}
+
 /** Movement up to this distance still counts as a click. */
 const CLICK_MAX_MOVE_CSS_PX = 3;
 export const MOUSE_DRAGS = ['drag', 'middle-drag', 'right-drag'] as const;

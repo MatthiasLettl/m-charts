@@ -15,6 +15,7 @@ import {
 } from '../../plot-engine/core/index.js';
 import {
   capturePointer,
+  changesPlot,
   createGestureEvent,
   createGestureResolver,
   eventStartedInsideInputTarget,
@@ -321,11 +322,12 @@ export function createDefaultParallelBindings(
     };
     const takeClick = (event: NormalizedPointerEvent, kind?: string): ParallelPress | null => {
       const pressed = press;
+      // Undo with the middle button always accepted presses that pan sideways or come back.
+      const mayMove = kind === 'pan' && pressed?.gesture === 'middle-click';
       press = null;
       return pressed !== null && event.type === 'pointerup' && pressed.pointerId === event.pointerId &&
         Math.abs(event.host.y - pressed.y) < VIEWPORT_DRAG_MIN_CSS_PX &&
-        // Axes only pan vertically, so a sideways move still clicks.
-        (kind === 'pan' || Math.abs(event.host.x - pressed.x) < VIEWPORT_DRAG_MIN_CSS_PX)
+        (mayMove || Math.abs(event.host.x - pressed.x) < VIEWPORT_DRAG_MIN_CSS_PX)
         ? pressed
         : null;
     };
@@ -559,15 +561,14 @@ export function createDefaultParallelBindings(
         if (event.pointerType === 'touch') return;
         if (event.type === 'pointerdown') {
           pendingInspection.cancel();
-          keepInspection = false;
           const hit = brushHitTest?.(event, plot) ?? null;
           const dragGesture = MOUSE_DRAGS[event.button];
           if (dragGesture !== undefined) {
             // Brushes of the application come before the gestures.
             const brush = hit !== null && hasAxisBrushGesture(event, options.axisBrushGestures);
-            const started = startDrag(
-              event, dragGesture, brush ? { action: 'brush' } : gestures(dragGesture, event.modifiers), hit,
-            );
+            const dragAction = brush ? { action: 'brush' } : gestures(dragGesture, event.modifiers);
+            if (changesPlot(dragAction)) keepInspection = false;
+            const started = startDrag(event, dragGesture, dragAction, hit);
             if (started) press = null;
             const gesture = MOUSE_CLICKS[event.button]!;
             const action = gestures(gesture, event.modifiers);
@@ -578,9 +579,10 @@ export function createDefaultParallelBindings(
           if (dragState !== null || viewportDragState !== null) return;
         }
 
-        // A drag that returns to its start is no click. Only pans always allowed that.
+        // A drag that returns to its start is no click.
         if (
-          event.type === 'pointermove' && press !== null && viewportDragState?.kind !== 'pan' &&
+          event.type === 'pointermove' && press !== null &&
+          (viewportDragState?.kind !== 'pan' || press.gesture !== 'middle-click') &&
           Math.max(Math.abs(event.host.x - press.x), Math.abs(event.host.y - press.y)) >= VIEWPORT_DRAG_MIN_CSS_PX
         ) press = null;
 
@@ -630,7 +632,7 @@ export function createDefaultParallelBindings(
             options.inspection?.explicitHoverModeActive?.() === true
           ) {
             pendingInspection.schedule(event);
-          } else if (!keepInspection) {
+          } else if (!keepInspection && move?.action !== 'event') {
             pendingInspection.cancel();
             if (latestInspectionActive) clearInspection(plot);
             latestInspectionActive = false;
@@ -680,25 +682,28 @@ export function createDefaultParallelBindings(
         const brush = gesture === 'touch-drag' && options.gestures?.[gesture] === undefined &&
           hit !== null && hasAxisBrushGesture(event, options.axisBrushGestures);
         const action = brush ? { action: 'brush' } : gestures(gesture, event.modifiers);
-        if (action?.action !== 'event') hideInspection();
+        if (changesPlot(action)) hideInspection();
         startDrag(event, gesture, action, brushHitTest === null ? null : hit ?? nearestAxisHit(plot, event));
       },
       pinch(phase, pinch, event) {
         const action = gestures('touch-pinch', event.modifiers);
-        if (phase === 'start' && action?.action !== 'event') hideInspection();
+        if (phase === 'start' && changesPlot(action)) hideInspection();
         pinchAxis(phase, pinch, event, action);
       },
       tap(gesture, event) {
         if (gesture === 'touch-double-tap') {
           const hit = brushHitTest?.(event, plot) ?? null;
           if (hit?.axisRangeIndex !== undefined && hit.axisRangeIndex >= 0) {
+            hideInspection();
             plot.commands.removeBrushInterval(hit.axis, hit.axisRangeIndex, { reason: 'remove', source: 'pointer' });
             return;
           }
         }
         // Removing brushes may be the only use of the double tap.
         const name = gestures(gesture, event.modifiers) === null ? 'touch-tap' : gesture;
-        runPressAction(name, gestures(name, event.modifiers), event);
+        const action = gestures(name, event.modifiers);
+        if (changesPlot(action) && action.action !== 'inspect') hideInspection();
+        runPressAction(name, action, event);
       },
     }, {
       coordinateTarget,
@@ -723,6 +728,7 @@ export function createDefaultParallelBindings(
         return;
       }
       if (event.deltaY === 0) return;
+      keepInspection = false;
       event.originalEvent.preventDefault();
       if (action.action === 'adjust') {
         plot.commands.requestLineOpacityAdjustment(event.deltaY < 0 ? 'increase' : 'decrease', { source: 'pointer' });
@@ -796,8 +802,8 @@ export function createDefaultParallelBindings(
     );
     disposables.push(
       addEventListenerDisposable(inputElement, 'pointerleave', (event) => {
-        // A finger that is lifted leaves too. The line it shows stays.
-        if (isTouchEvent(event)) return;
+        // A finger that is lifted leaves too. The line that a tap or click shows stays.
+        if (isTouchEvent(event) || keepInspection) return;
         pendingInspection.cancel();
         if (latestInspectionActive) {
           clearInspection(plot);
