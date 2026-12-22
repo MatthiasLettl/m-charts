@@ -172,6 +172,12 @@ export const XY_GESTURES: Readonly<Record<string, unknown>> = {
   wheel: 'adjust',
 };
 
+/** Whether the button of a press only reports clicks. Details then stay until the press really drags. */
+export function reportsClick(gestures: GestureResolver, event: NormalizedPointerEvent): boolean {
+  const click = MOUSE_CLICKS[event.button];
+  return click !== undefined && gestures(click, event.modifiers)?.action === 'event';
+}
+
 interface Click {
   readonly action: ResolvedGestureAction;
   readonly event: NormalizedPointerEvent;
@@ -182,6 +188,8 @@ interface Click {
 export function createClickTracker() {
   let pressed: Click | null = null;
   return {
+    /** Whether the press can still become a click. */
+    isPending: () => pressed !== null,
     press(event: NormalizedPointerEvent, gesture: string, action: ResolvedGestureAction): void {
       pressed = { action, event, gesture };
     },

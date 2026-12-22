@@ -28,6 +28,7 @@ import {
   MOUSE_CLICKS,
   MOUSE_DRAGS,
   moveAxisRange,
+  reportsClick,
   shouldIgnoreSpaceShortcutTarget,
   withHeldShiftModifier,
   XY_GESTURES,
@@ -236,7 +237,10 @@ export function createDefaultScatterBindings(
           const action = gestures('double-click', event);
           if (changesPlot(action)) pointerOptions.releaseHover();
           handleDoubleClick(plot, event, options, action);
-          if (action?.action === 'inspect') pointerOptions.keepHover = true;
+          if (action?.action === 'inspect') {
+            pointerOptions.keepHover = true;
+            plot.commands.setReferenceLineHover(null);
+          }
         }),
       );
       disposables.add(
@@ -274,8 +278,14 @@ export function createDefaultScatterBindings(
           consumeNativeInteraction(event.originalEvent);
           if (changesPlot(click.action)) pointerOptions.releaseHover();
           runPressAction(plot, click.gesture, click.action, event);
-          if (click.action.action === 'inspect') pointerOptions.keepHover = true;
+          if (click.action.action === 'inspect') {
+            pointerOptions.keepHover = true;
+            plot.commands.setReferenceLineHover(null);
+          }
           return;
+        }
+        if (pointerDrag !== null && pointerDrag.kind !== 'event' && pointerDrag.kind !== 'press' && !clicks.isPending()) {
+          pointerOptions.releaseHover();
         }
         pointerDrag = handlePointer(
           plot,
@@ -460,7 +470,7 @@ export function createDefaultScatterBindings(
             options.easterEgg,
           );
         }
-        handleKey(plot, event, gestures, hoverScheduler);
+        handleKey(plot, event, gestures, hoverScheduler, pointerOptions.keepHover);
       });
       if (typeof globalThis.window !== 'undefined') {
         disposables.add(
@@ -487,9 +497,9 @@ export function createDefaultScatterBindings(
             }
             if (event.key === 'Shift') {
               shiftHeld = false;
-              plot.commands.setReferenceLineHover(null);
+              if (!pointerOptions.keepHover) plot.commands.setReferenceLineHover(null);
             }
-            handleKey(plot, normalized, gestures, hoverScheduler);
+            handleKey(plot, normalized, gestures, hoverScheduler, pointerOptions.keepHover);
           }),
         );
         disposables.add(
@@ -519,8 +529,8 @@ export function createDefaultScatterBindings(
         );
       }
       input.on('blur', () => {
-        clearTransientInspection(plot, hoverScheduler);
-        plot.commands.setReferenceLineHover(null);
+        clearTransientInspection(plot, hoverScheduler, pointerOptions.keepHover);
+        if (!pointerOptions.keepHover) plot.commands.setReferenceLineHover(null);
       });
 
       return disposables;
@@ -725,7 +735,7 @@ function handlePointer(
     : resolveBrushAction(event, options.rectangleBrushGestures) ??
       options.gestureOf(dragGesture, event.modifiers);
   if (event.type === 'pointerdown') {
-    if (changesPlot(dragAction)) options.releaseHover();
+    if (changesPlot(dragAction) && !reportsClick(options.gestureOf, event)) options.releaseHover();
     if (!options.keepHover && dragAction?.action !== 'measure' && dragAction?.action !== 'event') {
       clearHover(plot, hoverScheduler);
     }
@@ -751,6 +761,7 @@ function handlePointer(
   if (event.type === 'pointerdown' && event.button === 0) {
     const navigatorDrag = startNavigatorDrag(plot, event);
     if (navigatorDrag !== null) {
+      options.releaseHover();
       consumeNativeInteraction(event.originalEvent);
       capturePointer(event.originalEvent, event.pointerId);
       plot.commands.setCursorState('default', 'pointer');
@@ -777,6 +788,7 @@ function handlePointer(
         ? null
         : plot.commands.getPlotRectAtPoint(event.host.x, event.host.y);
       if (hit !== null && plotRect !== null) {
+        options.releaseHover();
         consumeNativeInteraction(event.originalEvent);
         capturePointer(event.originalEvent, event.pointerId);
         if (plot.commands.getStateSnapshot().hoverSourceIndex !== null) {
@@ -854,6 +866,7 @@ function handlePointer(
 
   const moveAction = options.gestureOf('move', event.modifiers);
   if (moveAction?.action === 'inspect') {
+    if (options.keepHover) plot.commands.setReferenceLineHover(null);
     options.keepHover = false;
     plot.commands.setCursorState('default', 'pointer');
     hoverScheduler.schedule(event);
@@ -1809,9 +1822,10 @@ function handleKey(
   event: NormalizedKeyEvent,
   gestures: GestureResolver,
   hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+  keepHover = false,
 ): void {
   if (event.type === 'keyup' && event.key === 'Shift') {
-    clearTransientInspection(plot, hoverScheduler);
+    clearTransientInspection(plot, hoverScheduler, keepHover);
     return;
   }
 
@@ -1919,9 +1933,10 @@ function isPointerOverPlot(
 function clearTransientInspection(
   plot: FastScatterPlotInstance,
   hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+  keepHover = false,
 ): void {
   hoverScheduler?.cancel();
-  plot.commands.clearHover('binding');
+  if (!keepHover) plot.commands.clearHover('binding');
   plot.commands.setMeasurement(null);
   plot.commands.setCursorState('default', 'binding');
 }

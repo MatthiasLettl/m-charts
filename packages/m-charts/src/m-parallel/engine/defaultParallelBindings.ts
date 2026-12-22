@@ -25,6 +25,7 @@ import {
   MOUSE_CLICKS,
   MOUSE_DRAGS,
   moveAxisRange,
+  reportsClick,
   type GestureMap,
   type GestureResolver,
   type ResolvedGestureAction,
@@ -323,7 +324,7 @@ export function createDefaultParallelBindings(
     const takeClick = (event: NormalizedPointerEvent, kind?: string): ParallelPress | null => {
       const pressed = press;
       // Undo with the middle button always accepted presses that pan sideways or come back.
-      const mayMove = kind === 'pan' && pressed?.gesture === 'middle-click';
+      const mayMove = kind === 'pan' && pressed?.gesture === 'middle-click' && pressed.action.action === 'undo';
       press = null;
       return pressed !== null && event.type === 'pointerup' && pressed.pointerId === event.pointerId &&
         Math.abs(event.host.y - pressed.y) < VIEWPORT_DRAG_MIN_CSS_PX &&
@@ -336,6 +337,9 @@ export function createDefaultParallelBindings(
       pendingInspection.cancel();
       if (latestInspectionActive) clearInspection(plot);
       latestInspectionActive = false;
+    };
+    const endHover = () => {
+      if (!keepInspection) hideInspection();
     };
     const releaseInspection = () => {
       if (keepInspection) hideInspection();
@@ -577,7 +581,7 @@ export function createDefaultParallelBindings(
             // Brushes of the application come before the gestures.
             const brush = hit !== null && hasAxisBrushGesture(event, options.axisBrushGestures);
             const dragAction = brush ? { action: 'brush' } : gestures(dragGesture, event.modifiers);
-            if (changesPlot(dragAction)) releaseInspection();
+            if (changesPlot(dragAction) && !reportsClick(gestures, event)) releaseInspection();
             const started = startDrag(event, dragGesture, dragAction, hit);
             if (started) press = null;
             const gesture = MOUSE_CLICKS[event.button]!;
@@ -592,9 +596,12 @@ export function createDefaultParallelBindings(
         // A drag that returns to its start is no click.
         if (
           event.type === 'pointermove' && press !== null &&
-          (viewportDragState?.kind !== 'pan' || press.gesture !== 'middle-click') &&
+          (viewportDragState?.kind !== 'pan' || press.gesture !== 'middle-click' || press.action.action !== 'undo') &&
           Math.max(Math.abs(event.host.x - press.x), Math.abs(event.host.y - press.y)) >= VIEWPORT_DRAG_MIN_CSS_PX
         ) press = null;
+        if (press === null && (dragState !== null || viewportDragState?.kind === 'pan' || viewportDragState?.kind === 'zoom')) {
+          releaseInspection();
+        }
 
         if (
           event.type === 'pointermove' &&
@@ -643,11 +650,7 @@ export function createDefaultParallelBindings(
           ) {
             keepInspection = false;
             pendingInspection.schedule(event);
-          } else if (!keepInspection && move?.action !== 'event') {
-            pendingInspection.cancel();
-            if (latestInspectionActive) clearInspection(plot);
-            latestInspectionActive = false;
-          }
+          } else if (move?.action !== 'event') endHover();
         }
       })),
     );
@@ -756,11 +759,7 @@ export function createDefaultParallelBindings(
           if (options.inspection?.explicitHoverModeActive?.() === true) {
             return;
           }
-          pendingInspection.cancel();
-          if (latestInspectionActive) {
-            clearInspection(plot);
-            latestInspectionActive = false;
-          }
+          endHover();
           return;
         }
         if (event.type === 'keydown') handledKey = event.originalEvent;
@@ -806,12 +805,7 @@ export function createDefaultParallelBindings(
     );
     disposables.push(
       addEventListenerDisposable(inputElement, 'pointerleave', (event) => {
-        if (isTouchEvent(event) || keepInspection) return;
-        pendingInspection.cancel();
-        if (latestInspectionActive) {
-          clearInspection(plot);
-          latestInspectionActive = false;
-        }
+        if (!isTouchEvent(event)) endHover();
       }),
     );
     const inputWindow = inputElement.ownerDocument.defaultView;
@@ -824,11 +818,7 @@ export function createDefaultParallelBindings(
           if (options.inspection?.explicitHoverModeActive?.() === true) {
             return;
           }
-          pendingInspection.cancel();
-          if (latestInspectionActive) {
-            clearInspection(plot);
-            latestInspectionActive = false;
-          }
+          endHover();
         }),
       );
       disposables.push(

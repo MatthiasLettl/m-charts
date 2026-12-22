@@ -232,6 +232,20 @@ test('the mouse leaves a reference line, but not the one of a tap', async ({ pag
   expect((await read(page)).events).toEqual(['line details', 'move commit y']);
 });
 
+test('the navigator hides what a click shows, and a click hides a line', async ({ page }) => {
+  await open(page, 'scatter', {
+    gestures: { click: 'inspect', drag: false, 'right-click': 'inspect' }, referenceLine: 0.52,
+  });
+  await page.mouse.click(104 + 0.52 * 684 + 3, 200, { button: 'right' });
+  await page.mouse.move(600, 260);
+  expect((await read(page)).events).toEqual(expect.arrayContaining(['line details', 'line hide', 'show']));
+  await page.mouse.move(500, 370);
+  await page.mouse.down();
+  await page.mouse.move(520, 370, { steps: 3 });
+  await page.mouse.up();
+  expect((await read(page)).events).toContain('hide');
+});
+
 test('the navigator comes before a measurement on the left button', async ({ page }) => {
   await open(page, 'scatter', { gestures: { drag: 'measure' } });
   await page.mouse.move(400, 370);
@@ -307,6 +321,25 @@ for (const kind of kinds) {
     const after = (await read(page)).events;
     expect(after).toContain('hide');
     expect(after).not.toContain('show');
+  });
+
+  test(`${kind} keeps what is shown while a click only reports and Shift is released`, async ({ page }) => {
+    await open(page, kind, { gestures: { click: 'event', move: 'event', 'shift+click': 'inspect', 'shift+move': 'event' } });
+    const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'scatter' ? 200 : 340];
+    await page.keyboard.down('Shift');
+    await page.mouse.click(x, y);
+    await expect.poll(async () => (await read(page)).events).toContain('show');
+    await page.keyboard.up('Shift');
+    await page.mouse.click(x, y);
+    await page.mouse.move(x - 5, y);
+    const { events } = await read(page);
+    expect(events).not.toContain('hide');
+    expect(events.some((entry) => entry.startsWith('click commit'))).toBe(true);
+    // Now the press drags.
+    await page.mouse.down();
+    await page.mouse.move(x - 60, y - 40, { steps: 3 });
+    expect((await read(page)).events).toContain('hide');
+    await page.mouse.up();
   });
 
   test(`${kind} keeps what a tap shows until something else happens`, async ({ page }) => {

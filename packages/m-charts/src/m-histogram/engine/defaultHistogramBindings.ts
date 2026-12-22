@@ -27,6 +27,7 @@ import {
   MOUSE_CLICKS,
   MOUSE_DRAGS,
   moveAxisRange,
+  reportsClick,
   shouldIgnoreSpaceShortcutTarget,
   withHeldShiftModifier,
   XY_GESTURES,
@@ -239,6 +240,9 @@ export function createDefaultHistogramBindings(
           if (click.action.action === 'inspect') pointerOptions.keepHover = true;
           return;
         }
+        if (pointerDrag !== null && pointerDrag.kind !== 'event' && pointerDrag.kind !== 'press' && !clicks.isPending()) {
+          pointerOptions.releaseHover();
+        }
         pointerDrag = handlePointer(plot, event, pointerDrag, lassoHeld, hoverScheduler, pointerOptions);
         if (event.type !== 'pointerdown') return;
         const gesture = MOUSE_CLICKS[event.button];
@@ -322,10 +326,10 @@ export function createDefaultHistogramBindings(
             !shouldIgnoreSpaceShortcutTarget(event.originalEvent.target);
         }
         if (event.type === 'keydown') handledKeyDown = event.originalEvent;
-        handleKey(plot, event, gestures, hoverScheduler);
+        handleKey(plot, event, gestures, hoverScheduler, pointerOptions.keepHover);
       });
       input.on('blur', () => {
-        clearTransientInspection(plot, hoverScheduler);
+        clearTransientInspection(plot, hoverScheduler, pointerOptions.keepHover);
       });
 
       if (typeof globalThis.window !== 'undefined') {
@@ -386,7 +390,7 @@ export function createDefaultHistogramBindings(
             if (event.key === 'Shift') {
               shiftHeld = false;
             }
-            handleKey(plot, normalized, gestures, hoverScheduler);
+            handleKey(plot, normalized, gestures, hoverScheduler, pointerOptions.keepHover);
           }),
         );
         disposables.add(
@@ -413,7 +417,7 @@ export function createDefaultHistogramBindings(
               }
             }
             // Keys pressed inside the plot were handled there.
-            if (event !== handledKeyDown) handleKey(plot, normalized, gestures, hoverScheduler);
+            if (event !== handledKeyDown) handleKey(plot, normalized, gestures, hoverScheduler, pointerOptions.keepHover);
           }),
         );
       }
@@ -503,7 +507,7 @@ function handlePointer(
     // Brushes of the application come before the gestures.
     const action = resolveBrushAction(event, options.rectangleBrushGestures) ??
       options.gestureOf(dragGesture, event.modifiers);
-    if (changesPlot(action)) options.releaseHover();
+    if (changesPlot(action) && !reportsClick(options.gestureOf, event)) options.releaseHover();
     if (action !== null) return startDrag(plot, event, dragGesture, action, lassoHeld);
   }
 
@@ -1247,9 +1251,10 @@ function handleKey(
   event: NormalizedKeyEvent,
   gestures: GestureResolver,
   hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+  keepHover = false,
 ): void {
   if (event.type === 'keyup' && event.key === 'Shift') {
-    clearTransientInspection(plot, hoverScheduler);
+    clearTransientInspection(plot, hoverScheduler, keepHover);
     return;
   }
   if (event.type !== 'keydown' || event.repeat || event.defaultPrevented) {
@@ -1280,9 +1285,10 @@ function isPointerOverPlot(
 function clearTransientInspection(
   plot: HistogramPlotInstance,
   hoverScheduler?: ReturnType<typeof createLatestRafScheduler<NormalizedPointerEvent>>,
+  keepHover = false,
 ): void {
   hoverScheduler?.cancel();
-  plot.commands.clearHover('binding');
+  if (!keepHover) plot.commands.clearHover('binding');
   plot.commands.setMeasurement(null);
   plot.commands.setCursorState('default', 'binding');
 }
