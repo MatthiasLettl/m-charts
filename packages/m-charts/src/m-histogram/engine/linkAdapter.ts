@@ -1,5 +1,5 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
   equalRows, hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind,
@@ -152,6 +152,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
         : null;
     },
     observe(listener) {
+      let seen: HistogramSelectionEvent | undefined;
       const subscriptions = [
         plot.on('brushstart', (event) => {
           if (event.defaultAction === 'select') listener.start(event.target.subplotId);
@@ -163,8 +164,9 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
           if (event.defaultAction === 'select') listener.cancel();
         }),
         plot.on('selectionchange', (event) => {
-          // A later event for the same selection only adds its rows.
-          const input = selectionInputs.get(event);
+          // The plot repeats an event, or a copy with its rows, when it looks them up.
+          const input = event === seen ? undefined : selectionInputs.get(event);
+          seen = event;
           if (input !== undefined) listener.commit(readSelection(event, input));
         }),
         plot.use(() => toDisposable(() => listener.dispose())),
@@ -176,7 +178,8 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     showSelection(rows) {
       // Bins can still wait for their rows, which an update alone does not drop.
       if (plot.commands.getStateSnapshot().selectionFilters.length > 0) plot.commands.clearSelection();
-      plot.update({ selectedSourceIndices: rows });
+      const visible = combineRowMasks(rows, options.view.evaluate().activeMask, 'intersect');
+      plot.update({ selectedSourceIndices: rowMaskToIndices(visible) });
     },
     tiles: {
       clearPreview: () => engine.previewAggregation(null),

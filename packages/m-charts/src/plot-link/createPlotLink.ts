@@ -185,7 +185,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   /** Store a selection and update every plot. */
   function commit(id: string, rows: RowMask | null, keepEmpty = false): void {
     // A gesture can still run in another plot.
-    const running = current?.id === id ? null : current;
+    let running = current?.id === id ? null : current;
     endPreview();
     revision += 1;
     tiles.clear();
@@ -194,6 +194,8 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     if (next !== null && resolve === 'single') {
       for (const other of [...selections.keys()]) {
         selections.delete(other);
+        // Clearing a plot also ends its gesture.
+        if (running?.id === other) running = null;
         const adapter = connections.get(other)?.adapter;
         adapter?.setHighlight(null);
         withoutEcho(() => adapter?.clear());
@@ -325,7 +327,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     connections.set(id, connection);
     if (existing !== null) commit(id, existing.rows(), existing.keepEmpty);
     // The application selected rows for this id before.
-    else if (selections.has(id)) withoutEcho(() => adapter.showSelection(rowMaskToIndices(selections.get(id)!)));
+    else if (selections.has(id)) withoutEcho(() => adapter.showSelection(selections.get(id)!));
     adapter.setHighlight(selections.get(id) ?? null);
     applyMask(connection, resolveMask(id));
     return toDisposable(() => disconnect(connection));
@@ -423,7 +425,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       if (adapter !== undefined) {
         withoutEcho(() => {
           if (next === null) adapter.clear();
-          else adapter.showSelection(rowMaskToIndices(next));
+          else adapter.showSelection(next);
         });
       }
       commit(id, next);

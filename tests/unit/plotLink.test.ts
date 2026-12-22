@@ -33,7 +33,7 @@ function createFakePlot(view = createClientDataView({ dataset: { fields: {}, row
     observe(next) { listener = next; return { dispose() { listener = undefined; } }; },
     rowCount,
     setHighlight(rows) { calls.highlight = rows; },
-    showSelection(rows) { calls.shown.push([...rows]); },
+    showSelection(rows) { calls.shown.push([...rowMaskToIndices(rows)]); },
     tiles: {
       clearPreview() { previews = 0; },
       createTile(request) {
@@ -158,6 +158,16 @@ for (const [resolve, expected] of [
   b.listener.cancel();
   nextFrame();
   assert.deepEqual([c.rows, link.getSelection('b')], [[2, 3, 4], null]);
+}
+
+// The latest selection clears the others, and with them a gesture in one of these plots.
+{
+  const { plots: [a, b, c] } = connect('single');
+  b.listener.commit(gesture([1, 2]));
+  b.listener.preview(gesture([1]));
+  a.listener.commit(gesture([2, 3]));
+  nextFrame();
+  assert.deepEqual([b.rows, c.rows], [[2, 3], [2, 3]]);
 }
 
 // Rows selected for an id before its plot, and an empty selection, both reach the plot.

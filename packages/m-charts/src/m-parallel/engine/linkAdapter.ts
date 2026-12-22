@@ -1,5 +1,5 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import { equalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange } from '../../client-data-view/core/linkAdapter.js';
 import {
@@ -152,7 +152,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     rowCount,
     // The plot selects the visible rows inside its brushes by itself.
     setHighlight() {},
-    showSelection,
+    showSelection: (rows) => showSelection(rowMaskToIndices(rows)),
     view,
   });
 }

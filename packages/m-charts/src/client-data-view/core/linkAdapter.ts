@@ -79,7 +79,7 @@ export interface LinkAdapter {
   /** Rows to mark whenever the visible rows change. */
   setHighlight(rows: RowMask | null): void;
   /** Mark rows that the application selected. */
-  showSelection(rows: Uint32Array): void;
+  showSelection(rows: RowMask): void;
 }
 
 const adapters = new WeakMap<object, LinkAdapter>();

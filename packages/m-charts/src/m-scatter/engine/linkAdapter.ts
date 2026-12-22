@@ -1,5 +1,5 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import { hasPositionalRows, registerLinkAdapter, type LinkGesture } from '../../client-data-view/core/linkAdapter.js';
 import { getBinIndex } from '../core/aggregation.js';
@@ -110,7 +110,10 @@ export function registerScatterLink(plot: FastScatterPlotInstance, { getColumns,
     },
     rowCount,
     setHighlight,
-    showSelection: (rows) => plot.update({ selectedSourceIndices: rows }),
+    showSelection(rows) {
+      const visible = combineRowMasks(rows, view.evaluate().activeMask, 'intersect');
+      plot.update({ selectedSourceIndices: rowMaskToIndices(visible) });
+    },
     view,
   });
 }

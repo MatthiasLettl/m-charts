@@ -240,6 +240,7 @@ export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
     result.appended = linked('histogram') === [...inBin, ...other].sort((a, b) => a - b).join();
     // The rows of a bin stay the same when the bins get another width.
     histogram.update({ binSizes: [{ binSize: 0.3, mode: 'continuous', parameterKey: 'z', subplotId: 'z' }] });
+    histogram.commands.materializeSelectionSourceIndices();
     const third = rowsWhere((row) => z[row]! > 0.8 && z[row]! < 0.9).slice(0, 1);
     histogram.commands.selectBins({ kind: 'append', sourceIndices: third });
     result.appendedAfterResize = linked('histogram') === [...inBin, ...other, ...third].sort((a, b) => a - b).join();
