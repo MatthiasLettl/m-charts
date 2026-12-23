@@ -175,7 +175,10 @@ export class LinePoints {
     this.write(x2, y2, color, 0, 0);
   }
 
-  /** First, smallest, largest and last value of a pixel column. */
+  /**
+   * First, smallest, largest and last value of a pixel column, the idea of M4:
+   * Jugel et al., PVLDB 7(10), 2014, https://doi.org/10.14778/2732951.2732953
+   */
   private addPeaks(from: number, to: number): void {
     const { levels } = this.run;
     const first = to - from === 1 ? (levels.isActive(from) ? from : NO_POSITION) : levels.first(from, to);

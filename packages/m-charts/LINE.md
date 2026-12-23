@@ -136,6 +136,10 @@ measure. Add a row with `NaN` to show one.
 A line can only be as detailed as the screen. Where many rows share a pixel
 column, the plot draws the first, lowest, highest and last of them. These are
 rows of your data, not averages, so every peak stays visible and hover finds it.
+The idea comes from
+[M4: A Visualization-Oriented Time Series Data Aggregation](https://doi.org/10.14778/2732951.2732953)
+by Jugel, Jerzak, Hackenbroich and Markl (2014). The implementation is our own.
+
 A pixel column with up to three gaps keeps them. With more of them it is filled
 from its lowest to its highest value.
 Nothing is prepared ahead per zoom level: a small index of minimums and maximums
