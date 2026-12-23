@@ -280,21 +280,21 @@ export function OverviewPage() {
                 />
               </picture>
             </Link>
-            <figcaption className="mt-3 text-center text-sm text-muted-foreground">
+            <figcaption className="mt-3 text-center text-sm text-balance text-muted-foreground">
               The explorer: select in one chart and the others follow. It also opens your own CSV and Parquet files.
             </figcaption>
           </figure>
         </section>
 
-        <section aria-labelledby="role-title" className="mx-auto max-w-6xl px-4 pb-10 sm:px-6">
-          <h2 className="m-0 text-xl font-semibold tracking-tight" id="role-title">What m-charts does, and what it leaves to you</h2>
-          <p className="m-0 mt-1.5 max-w-[46rem] text-sm leading-relaxed text-muted-foreground">
+        <section aria-labelledby="role-title" className="mx-auto max-w-6xl px-4 pt-2 pb-16 sm:px-6">
+          <h2 className="m-0 text-center text-2xl font-semibold tracking-tight text-balance" id="role-title">What m-charts does, and what it leaves to you</h2>
+          <p className="m-0 mx-auto mt-2 max-w-[46rem] text-center text-sm leading-relaxed text-balance text-muted-foreground">
             m-charts does the work that has to stay fast with millions of rows. The decisions that shape your product
             stay in your code. Default gestures and axes get you started, and you can replace them.
           </p>
           {/* Phones show the topic above both columns. The roles keep it a table there. */}
           <table
-            className="mt-4 w-full table-fixed border-separate border-spacing-0 overflow-hidden rounded-xl border border-border bg-card text-left text-sm shadow-xs max-sm:block"
+            className="mt-6 w-full table-fixed border-separate border-spacing-0 overflow-hidden rounded-xl border border-border bg-card text-left text-sm shadow-xs max-sm:block"
             role="table"
           >
             <thead className="max-sm:block" role="rowgroup">
@@ -318,7 +318,7 @@ export function OverviewPage() {
               ))}
             </tbody>
           </table>
-          <p className="m-0 mt-3 max-w-[46rem] text-sm leading-relaxed text-muted-foreground">
+          <p className="m-0 mx-auto mt-5 max-w-[46rem] text-center text-sm leading-relaxed text-balance text-muted-foreground">
             m-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest:
             the package includes{' '}
             <a
@@ -338,11 +338,11 @@ export function OverviewPage() {
           className="gallery mx-auto max-w-6xl scroll-mt-20 px-4 pb-14 sm:px-6"
           id="chart-gallery"
         >
-          <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-            <h2 className="m-0 text-xl font-semibold tracking-tight" id="gallery-title">
+          <div className="mb-6 text-center">
+            <h2 className="m-0 text-2xl font-semibold tracking-tight" id="gallery-title">
               Chart gallery
             </h2>
-            <p className="m-0 text-sm text-muted-foreground">
+            <p className="m-0 mt-2 text-sm leading-relaxed text-balance text-muted-foreground">
               {webgpuSupport === 'unavailable'
                 ? `${WEBGPU_UNAVAILABLE}, so the cards open the WebGL2 versions.`
                 : 'Every chart runs on WebGPU and WebGL2. Pick a renderer per card.'}

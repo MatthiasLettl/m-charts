@@ -9,6 +9,7 @@ should remain unchanged.
 - Demo: the theme follows the light or dark mode of the device by default. The
   theme menu offers System, Light and Dark. A chosen `?theme=light` or
   `?theme=dark` stays in the URL and wins over the device.
+- Demo: the headings and texts of the start page are centered like its hero.
 
 ## 1.0.0
 
