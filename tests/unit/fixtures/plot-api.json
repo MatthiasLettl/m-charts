@@ -27,7 +27,9 @@
       "PlotInputEventType PlotInputEvents PlotMetricEvent PlotMetricLevel PlotMetricsEvents Point",
       "RafCancel RafRequest Range Rect ResizeLifecycle ResizeLifecycleOptions Size",
       "StreamingViewportController StreamingViewportEvents TypedEmitter Unsubscribe",
-      "WebGlContextLifecycleOptions"
+      "WebGlContextLifecycleOptions",
+      "DragGesture GestureAction GestureMap GestureModifier GestureName GesturePoint KeyGesture PinchGesture",
+      "PlotGestureEvent PressGesture WithGestureModifiers"
     ]
   },
   "./plot-engine-webgpu": {
@@ -231,11 +233,13 @@
       "ScatterRenderState ScatterRenderStateEvent ScatterRendererFactory ScatterRendererLike",
       "ScatterStateSnapshot ScatterViewport ScatterViewportChangeEvent ScatterViewportChangePhase",
       "ScatterViewportChangeReason ScatterViewportUndoRequestEvent ScatterWheelZoomResult",
-      "FastScatterOverviewMode ScatterLassoSelectionRequest ScatterRectangleSelectionRequest"
+      "FastScatterOverviewMode ScatterLassoSelectionRequest ScatterRectangleSelectionRequest",
+      "ScatterGestureMap ScatterDragAction ScatterKeyAction ScatterPinchAction ScatterPressAction ScatterWheelAction"
     ],
     "DefaultScatterBindingsOptions": [
       "easterEgg inputElement rectangleBrushGestures referenceLineGestures suppressContextMenu",
-      "asyncSelection"
+      "asyncSelection",
+      "gestures pageScroll"
     ],
     "ScatterPlotCommands": [
       "clearHover clearOverlays clearPointMarkers clearSelection dragNavigator emitBrushEvent",
@@ -246,13 +250,15 @@
       "requestViewportUndo resize selectLasso selectRectangle setActivePlot setCursorState",
       "setHoverSourceIndex setMeasurement setOverlays setReferenceLineHover setReferenceLineValue",
       "setReferenceLines setViewport togglePointMarker zoomAtPointer zoomToRectangle",
-      "selectLassoAsync selectRectangleAsync"
+      "selectLassoAsync selectRectangleAsync",
+      "emitGesture"
     ],
     "ScatterEngineEvents": [
       "activeplotchange brushcancel brushcommit brushpreview brushstart contextlost contextrestored",
       "cursorchange heatmapbinsizeadjustrequest hoverchange measurementchange metrics overlaychange",
       "pointsizeadjustrequest referencelinechange referencelinecreaterequest referencelinehoverchange",
-      "renderstate renderstatechange selectionchange viewportchange viewportundorequest"
+      "renderstate renderstatechange selectionchange viewportchange viewportundorequest",
+      "gesture"
     ],
     "ScatterEngineEvents.activeplotchange": [
       "plotId previousPlotId reason"
@@ -333,6 +339,9 @@
       "opacityScale overlayClassName pointSizeScale preserveDrawingBuffer referenceLines",
       "rendererFactory renderingMode selectedSourceIndices spec theme viewport visualizationMode",
       "overviewMode"
+    ],
+    "ScatterEngineEvents.gesture": [
+      "delta gesture modifiers originalEvent phase plotId point scale startPoint"
     ]
   },
   "./m-scatter-webgpu": {
@@ -478,11 +487,13 @@
       "ParallelWebgl2RendererDrawMetrics ParallelWebgl2RendererSetupMetrics",
       "ParallelWebgl2SegmentRendererOptions ParallelWebgl2SelectedUpdateMetrics",
       "ParallelWebglSegmentBuffers ParallelWebgpuPackedData ParallelWebgpuPackedPage",
-      "ScatterBenchmarkParallelAdapterResult"
+      "ScatterBenchmarkParallelAdapterResult",
+      "ParallelGestureMap ParallelDragAction ParallelKeyAction ParallelPinchAction ParallelPressAction ParallelWheelAction"
     ],
     "DefaultParallelBindingsOptions": [
       "axisBrushGestures axisHitTest brushHitTest coordinateTarget ignoreKeyboardTarget inputAdapter",
-      "inputElement inspection keyboardTarget shortcutGate"
+      "inputElement inspection keyboardTarget shortcutGate",
+      "gestures pageScroll"
     ],
     "ParallelPlotCommands": [
       "clearBrushes clearInspection clearOverlays commitBrushIntervals drawHover emitBrushEvent",
@@ -491,13 +502,15 @@
       "resize resolveInspectionAtPoint setAxisViewports setHoverSourceIndex setHoverState setInspection",
       "setOverlays setPreselectedSourceIndices setSelectedSourceIndices undoAxisViewport",
       "updateLineOpacityScale updateTheme",
-      "cancelBrushPreview"
+      "cancelBrushPreview",
+      "emitGesture"
     ],
     "ParallelFastEngineEvents": [
       "axisviewportchange axisviewportpreview brushchange brushcommit brushpreview contextlost",
       "contextrestored dispose hovervisualchange inspectionchange lineopacityadjustrequest metrics",
       "overlaychange renderstate renderstatechange selectionchange",
-      "brushcancel"
+      "brushcancel",
+      "gesture"
     ],
     "ParallelFastEngineEvents.axisviewportchange": [
       "axisViewports phase reason source"
@@ -567,6 +580,9 @@
       "hoverRendererFactory hoverVisualMode inspection lineOpacityScale onMetrics",
       "preselectedOverlayEnabled preselectedSourceIndices preserveDrawingBuffer rendererFactory",
       "rendererKind selectedSourceIndices selectedVisualUpdateDelayMs skipWebglContextLifecycle theme"
+    ],
+    "ParallelFastEngineEvents.gesture": [
+      "delta gesture modifiers originalEvent phase plotId point scale startPoint"
     ]
   },
   "./m-parallel-webgpu": {
@@ -671,10 +687,12 @@
       "HistogramTableKey HistogramValueColumn HistogramViewport HistogramViewportChangeEvent",
       "HistogramViewportChangePhase HistogramViewportChangeReason HistogramViewportUndoRequestEvent",
       "HistogramWebglRendererOptions HistogramWheelZoomInput HistogramWheelZoomResult",
-      "LocateHistogramBinInput SelectHistogramBinsInBoundsInput SelectHistogramBinsInPolygonInput"
+      "LocateHistogramBinInput SelectHistogramBinsInBoundsInput SelectHistogramBinsInPolygonInput",
+      "HistogramGestureMap HistogramDragAction HistogramKeyAction HistogramPinchAction HistogramPressAction HistogramWheelAction"
     ],
     "DefaultHistogramBindingsOptions": [
-      "inputElement rectangleBrushGestures suppressContextMenu"
+      "inputElement rectangleBrushGestures suppressContextMenu",
+      "gestures pageScroll"
     ],
     "HistogramPlotCommands": [
       "clearHover clearOverlays clearSelection emitBrushEvent getBinAtPoint getCanvas getDataViewport",
@@ -682,12 +700,14 @@
       "getStateSnapshot hoverAtPoint materializeSelectionSourceIndices materializeVisibleMembership",
       "panFromDrag queryBinsInLasso queryBinsInRectangle render requestBinSizeAdjust",
       "requestViewportUndo resize selectBins selectLasso selectRectangle setActivePlot setBinSizes",
-      "setCursorState setMeasurement setOverlays setViewport zoomAtPointer zoomToRectangle"
+      "setCursorState setMeasurement setOverlays setViewport zoomAtPointer zoomToRectangle",
+      "emitGesture"
     ],
     "HistogramEngineEvents": [
       "activeplotchange binsizeadjustrequest brushcancel brushcommit brushpreview brushstart",
       "contextlost contextrestored cursorchange hoverchange measurementchange metrics overlaychange",
-      "renderstate renderstatechange selectionchange viewportchange viewportundorequest"
+      "renderstate renderstatechange selectionchange viewportchange viewportundorequest",
+      "gesture"
     ],
     "HistogramEngineEvents.activeplotchange": [
       "plotId previousPlotId reason"
@@ -754,6 +774,9 @@
       "forceWebglUnavailable hostClassName hoverSourceIndex mode onHoverChange onMeasurementChange",
       "onMetrics onSelectionChange onViewportChange overlayClassName preserveDrawingBuffer",
       "rendererFactory selectedSourceIndices spec theme viewport"
+    ],
+    "HistogramEngineEvents.gesture": [
+      "delta gesture modifiers originalEvent phase plotId point scale startPoint"
     ]
   },
   "./m-histogram-webgpu": {
@@ -789,7 +812,8 @@
     ],
     "types": [
       "CreatePlotLinkOptions LinkablePlot PlotLink PlotLinkChangeEvent PlotLinkResolution PlotLinkRows",
-      "PlotLinkSelectionKind"
+      "PlotLinkSelectionKind",
+      "PlotGestureEvent"
     ],
     "CreatePlotLinkOptions": [
       "previewRowLimit resolve rowCount"

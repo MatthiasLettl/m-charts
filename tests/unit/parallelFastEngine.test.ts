@@ -2446,7 +2446,21 @@ plot.commands.getCanvas().dispatchEvent(new Event('webglcontextrestored'));
 assert.equal(renderers.length, 2);
 assert.deepEqual(renderers[1]!.axisViewports.b, { min: 1.25, max: 2.5 });
 assert.equal(hoverRenderers.length, 2);
-const restoredRendererDrawCount = renderers[1]!.draws.length;
+
+// A new renderer neither commits a brush preview nor ends it.
+plot.commands.commitBrushIntervals({ a: [{ max: 2, min: 1 }] });
+const committedBrush = plot.commands.getStateSnapshot();
+const previewedBrush = { a: [{ max: 1, min: 0 }] };
+plot.commands.previewBrushIntervals(previewedBrush);
+plot.update({ preserveDrawingBuffer: true });
+assert.deepEqual(plot.commands.getStateSnapshot().brush.brushIntervals, previewedBrush);
+assert.deepEqual(plot.commands.getStateSnapshot().selectedSourceIndices, committedBrush.selectedSourceIndices);
+plot.commands.cancelBrushPreview();
+assert.deepEqual(plot.commands.getStateSnapshot().brush.brushIntervals, committedBrush.brush.brushIntervals);
+plot.update({ preserveDrawingBuffer: false });
+plot.commands.clearBrushes({ source: 'test-hook' });
+
+const restoredRendererDrawCount = renderers.at(-1)!.draws.length;
 
 let disposeEventCount = 0;
 plot.on('dispose', () => {
@@ -2455,7 +2469,7 @@ plot.on('dispose', () => {
 plot.dispose();
 assert.equal(disposeEventCount, 1);
 assert.equal(host.children.length, 0);
-assert.equal(renderers[1]!.disposed, true);
+assert.equal(renderers.at(-1)!.disposed, true);
 assert.equal(hoverRenderers[1]!.disposed, true);
 
 plot.commands.render();
@@ -2465,7 +2479,7 @@ plot.update({ lineOpacityScale: 2 });
 plot.use(() => {
   throw new Error('disposed plot should not attach bindings');
 });
-assert.equal(renderers[1]!.draws.length, restoredRendererDrawCount);
+assert.equal(renderers.at(-1)!.draws.length, restoredRendererDrawCount);
 assert.deepEqual(hoverEvents, [1, -1, 1, -1, 1, -1]);
 
 console.log('parallel-fast engine lifecycle tests passed');

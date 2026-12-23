@@ -162,11 +162,14 @@ for (const [resolve, expected] of [
 
 // The latest selection clears the others, and with them a gesture in one of these plots.
 {
-  const { plots: [a, b, c] } = connect('single');
+  const { link, plots: [a, b, c] } = connect('single');
+  const changes: (string | null)[] = [];
+  link.on('change', ({ id }) => changes.push(id));
   b.listener.commit(gesture([1, 2]));
   b.listener.preview(gesture([1]));
   a.listener.commit(gesture([2, 3]));
   nextFrame();
+  assert.deepEqual(changes, ['b', null], 'the second change also removed the selection of b');
   assert.deepEqual([b.rows, c.rows], [[2, 3], [2, 3]]);
 }
 
@@ -321,6 +324,35 @@ for (const selected of [true, false]) {
   link.setSelection('table', [3]);
   assert.deepEqual([a.rows, link.getCount()], [all, rowCount]);
 }
+
+// A preview without rows shows what its commit will show.
+for (const resolve of ['crossfilter', 'single'] as const) {
+  const { link, plots: [a, , c] } = connect(resolve);
+  a.listener.commit(gesture([1, 2]));
+  const [id, kind, rows] = resolve === 'single' ? ['b', 'replace', []] as const : ['a', 'subtract', [1, 2]] as const;
+  link.preview(id, rows, { kind });
+  nextFrame();
+  const previewed = c.rows;
+  link.setSelection(id, rows, { kind });
+  assert.deepEqual([previewed, c.rows], resolve === 'single' ? [[1, 2], [1, 2]] : [all, all]);
+}
+
+// A plot whose view refuses the rows is not linked, and can be linked later.
+{
+  const { link, plots: [a] } = connect();
+  a.listener.commit(gesture([1]));
+  const plot = createFakePlot();
+  const allow = plot.view.validateWith(({ activeSourceIndices }) => {
+    if (activeSourceIndices.length < 2) throw new Error('too few rows');
+  });
+  assert.throws(() => link.connect('d', plot.plot), /too few rows/);
+  assert.deepEqual([plot.rows, plot.calls.highlight, plot.listener], [all, null, undefined]);
+  allow();
+  link.connect('d', plot.plot);
+  assert.deepEqual(plot.rows, [1]);
+}
+
+assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);
 
 // Linking and unlinking.
 {

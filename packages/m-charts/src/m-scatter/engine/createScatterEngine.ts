@@ -1258,8 +1258,9 @@ export function createFastScatterEngine(
     const version = ++selectionVersion;
     const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true;
     const startedAt = performance.now();
+    // Internal to the built-in renderers, so it is not part of their public interface.
     const selectOnGpu: SelectScatterRowsOnGpu = async (request) =>
-      await renderer?.selectRows?.(request) ?? null;
+      await (renderer as { selectRows?: SelectScatterRowsOnGpu } | null)?.selectRows?.(request) ?? null;
     // Data that changes meanwhile needs a new pass. The blocking command ends
     // the race when a stream is faster than that.
     for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {

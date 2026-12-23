@@ -655,8 +655,8 @@ export function createDefaultParallelBindings(
       })),
     );
     const pinchAxis = createAxisPinch(plot);
-    const isBrushAction = (gesture: string) => {
-      const action = gestures(gesture, NO_MODIFIERS)?.action;
+    const isBrushAction = (gesture: string, modifiers: InputModifiers) => {
+      const action = gestures(gesture, modifiers)?.action;
       return action === 'brush' || action === 'select';
     };
     disposables.push(createTouchGestures(inputElement, {
@@ -715,10 +715,10 @@ export function createDefaultParallelBindings(
     }, {
       coordinateTarget,
       // Drags along an axis are vertical, like the swipes that scroll the page.
-      isOn: (gesture) => (gesture === 'touch-double-tap' && brushHitTest !== null) || (
-        gestures(gesture, NO_MODIFIERS) !== null &&
+      isOn: (gesture, modifiers = NO_MODIFIERS) => (gesture === 'touch-double-tap' && brushHitTest !== null) || (
+        gestures(gesture, modifiers) !== null &&
         (gesture !== 'touch-drag' || options.pageScroll !== true) &&
-        (brushHitTest !== null || !isBrushAction(gesture))
+        (brushHitTest !== null || !isBrushAction(gesture, modifiers))
       ),
       pageScroll: options.pageScroll === true,
     }));

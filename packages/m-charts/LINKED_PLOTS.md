@@ -48,7 +48,7 @@ link.on('change', () => console.log(`${link.getCount()} rows match`));
 ```
 
 `connect` returns a disposable that unlinks the plot. Disposing a plot unlinks
-it too. `connect` throws for plots without a client view, with another number
+it too. Both also remove its selection. `connect` throws for plots without a client view, with another number
 of rows, with a `sourceIndex` column that reorders the rows, for streaming
 plots and for pre-aggregated bars.
 

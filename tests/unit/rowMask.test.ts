@@ -20,6 +20,7 @@ assert.deepEqual([...rowMaskToIndices(combineRowMasks(left, right, 'union'))], [
 assert.deepEqual([...rowMaskToIndices(combineRowMasks(left, right, 'subtract'))], [0, 32]);
 assert.throws(() => createRowMask([100], 100), TypeError);
 assert.throws(() => createRowMask([1.5], 100), TypeError);
+for (const rowCount of [NaN, -1, 2 ** 32]) assert.throws(() => createRowMask([], rowCount), TypeError);
 assert.throws(() => assertRowMask(new Uint32Array(3), 100), TypeError);
 assert.throws(() => assertRowMask(new Uint32Array(4).fill(0xffff_ffff), 100), TypeError);
 
@@ -67,6 +68,18 @@ assert.equal(await pending, true);
 assert.deepEqual([...asyncView.evaluate().activeSourceIndices], [3]);
 assert.equal(asyncView.getState().revision, revision + 1);
 assert.equal(asyncView.evaluate().revision, revision + 1);
+
+// The next mask reuses what the worker calculated.
+await (async () => {
+  const worked = asyncView.batchAsync(() => asyncView.addTransformation(difference));
+  finish();
+  await worked;
+  const { fields, styles } = asyncView.evaluate();
+  asyncView.setRowMask(createRowMask([1, 3], 5));
+  assert.deepEqual([asyncView.evaluate().fields === fields, asyncView.evaluate().styles === styles], [true, true]);
+  assert.deepEqual([...asyncView.evaluate().activeSourceIndices], [1, 3]);
+  asyncView.removeTransformation('d');
+})();
 
 // A listener of the mask that changes the state itself does cancel the evaluation.
 const outdated = asyncView.batchAsync(() => asyncView.removeFilter('max'));

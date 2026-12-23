@@ -10,11 +10,10 @@ import {
 } from '../../m-histogram/core/index.js';
 import type { HistogramRendererLike } from '../../m-histogram/engine/index.js';
 import {
-  createWebgpuContext,
   WebgpuTimestampProfiler,
-  type WebgpuContext,
 } from '../../plot-engine-webgpu/index.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { HISTOGRAM_WEBGPU_SHADER } from './shaders.js';
 import type {
@@ -42,7 +41,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
   readonly interactive: Promise<void>;
   readonly ready: Promise<void>;
   private buffersDirty = true;
-  private context: WebgpuContext | null = null;
+  private context: LeasedWebgpuContext | null = null;
   private currentBuffers: HistogramRendererBuffers | null = null;
   private devicePixelRatio: number;
   private disposed = false;
@@ -220,7 +219,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     sharedGpu: HistogramWebgpuRendererOptions['sharedGpu'],
   ): Promise<void> {
     const startedAt = performance.now();
-    const context = await createWebgpuContext({
+    const context = await leaseWebgpuContext({
       canvas: this.canvas,
       onDeviceLost: (info) => this.handleDeviceLost(info, requestTimestampQuery, lifecycle, sharedGpu),
       requestTimestampQuery,
@@ -281,7 +280,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     );
   }
 
-  private createGpuResources(context: WebgpuContext, instanceCapacity: number): GpuResources {
+  private createGpuResources(context: LeasedWebgpuContext, instanceCapacity: number): GpuResources {
     const { device } = context;
     const shader = device.createShaderModule({
       code: HISTOGRAM_WEBGPU_SHADER,

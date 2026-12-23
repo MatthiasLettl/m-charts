@@ -18,10 +18,9 @@ import {
 } from '../../m-parallel/core/index.js';
 import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
 import {
-  createWebgpuContext,
-  type WebgpuContext,
 } from '../../plot-engine-webgpu/index.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { promptGpuSignal, waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import {
   PARALLEL_WEBGPU_COMPUTE_SHADER,
@@ -160,7 +159,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private pendingViewportPairRange: ParallelPairRange | null = null;
   private staleDensityPairs = new Map<number, number>();
   private brushIntervals: ParallelBrushIntervals = {};
-  private context: WebgpuContext | null = null;
+  private context: LeasedWebgpuContext | null = null;
   private disposed = false;
   private densityVisible = false;
   private gpu: ParallelGpuResources | null = null;
@@ -1087,7 +1086,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   private async initialize(): Promise<void> {
-    const context = await createWebgpuContext({
+    const context = await leaseWebgpuContext({
       alphaMode: 'opaque',
       canvas: this.canvas,
       onDeviceLost: (info) => this.handleDeviceLost(info),
@@ -1158,7 +1157,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   private async createGpuResources(
-    context: WebgpuContext,
+    context: LeasedWebgpuContext,
   ): Promise<ParallelGpuResources> {
     const { device } = context;
     const pairCount = Math.max(1, this.buffers.axisCount - 1);

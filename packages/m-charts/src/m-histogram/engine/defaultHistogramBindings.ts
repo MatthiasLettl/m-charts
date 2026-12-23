@@ -295,7 +295,7 @@ export function createDefaultHistogramBindings(
         },
       }, {
         coordinateTarget: plot.hostElement,
-        isOn: (gesture) => gestures(gesture, NO_MODIFIERS) !== null,
+        isOn: (gesture, modifiers = NO_MODIFIERS) => gestures(gesture, modifiers) !== null,
         pageScroll: options.pageScroll === true,
       }));
       let lassoKeyCode: string | null = null;

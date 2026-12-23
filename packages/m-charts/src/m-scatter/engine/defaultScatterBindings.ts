@@ -380,7 +380,7 @@ export function createDefaultScatterBindings(
         },
       }, {
         coordinateTarget: plot.hostElement,
-        isOn: (gesture) => gestures(gesture, NO_MODIFIERS) !== null ||
+        isOn: (gesture, modifiers = NO_MODIFIERS) => gestures(gesture, modifiers) !== null ||
           (gesture === 'touch-double-tap' && Boolean(options.referenceLineGestures && options.referenceLineGestures.create)),
         pageScroll: options.pageScroll === true,
       }));

@@ -81,7 +81,11 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     // change listener can then consume the same cached result without a second
     // full scan of a multi-million-row dataset.
     if (staging) { state = nextState; return; }
-    const nextEvaluation = evaluate(nextState);
+    // A row mask reuses the rows, transformations and styles of the state, also those of a worker.
+    const current = stateChanged ? null : cachedEvaluation;
+    const nextEvaluation = current === null
+      ? evaluate(nextState)
+      : withRowMask({ ...unmasked.get(current) ?? current, revision: nextState.revision });
     for (const validator of validators) validator(nextEvaluation, nextState);
     // A row mask leaves the state as it is, so a running replaceStateAsync stays valid.
     if (stateChanged) mutationSequence += 1;

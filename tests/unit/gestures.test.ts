@@ -33,6 +33,9 @@ assert.deepEqual(resolve.key(key('à', 'Digit0')), { action: { action: 'reset' }
 assert.deepEqual(resolve.key(key('ß', 'Minus')), { action: { action: 'undo' }, gesture: 'key:ß' });
 assert.deepEqual(resolve.key(key('K', 'KeyK', 'meta', 'shift'), true), { action: { action: 'clear' }, gesture: 'key:k' });
 assert.notEqual(resolve.key(key('0', 'Digit0', 'ctrl')), null);
+// Shortcuts of the browser stay with it, unless the application names the held keys.
+assert.equal(resolve.key(key('ß', 'Minus', 'ctrl')), null);
+assert.notEqual(resolve.key(key('ß', 'Minus', 'shift')), null);
 assert.equal(resolve.key(key('0', 'Digit0', 'ctrl'), true), null);
 
 assert.throws(() => createGestureResolver({ 'left-drag': 'zoom' }), /Unknown gesture "left-drag"/);

@@ -1,7 +1,6 @@
 import type { GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import type { FastScatterClientViewBinding } from '../core/clientView.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
-import type { SelectScatterRowsOnGpu } from '../core/asyncSelection.js';
 import type { Disposable, Unsubscribe } from '../../plot-engine/core/index.js';
 import type {
   FastScatterDataDomain,
@@ -35,8 +34,6 @@ export interface FastScatterRendererLike extends FastScatterController {
   getAggregation?(): FastScatterAggregationSet | null;
   isPointRendered?(pointIndex: number, plotId: string): boolean;
   playEasterEgg?(options?: FastScatterEasterEggPlaybackOptions): boolean;
-  /** @internal Find the rows inside a shape on the GPU. */
-  selectRows?: SelectScatterRowsOnGpu;
   updateViewport?(
     viewport: FastScatterViewport,
     context: FastScatterRendererViewportUpdateContext,

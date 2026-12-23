@@ -77,7 +77,10 @@ export type ResolvedGestureAction = { readonly action: string } & Readonly<Recor
 export interface GestureResolver {
   /** The action of a gesture with the held modifiers. Null when it is off. */
   (gesture: string, modifiers: InputModifiers): ResolvedGestureAction | null;
-  /** With `strict`, an entry only matches held Alt, Ctrl and Meta keys that it names. */
+  /**
+   * Keys of the application only match the held Alt, Ctrl and Meta keys that they
+   * name, so `'key:f'` leaves Ctrl+F to the browser. `strict` does the same for the defaults.
+   */
   key(event: NormalizedKeyEvent, strict?: boolean): { action: ResolvedGestureAction; gesture: string } | null;
 }
 
@@ -91,8 +94,8 @@ const countOf = (mask: number): number =>
 export function createGestureResolver(
   ...maps: readonly (Readonly<Record<string, unknown>> | undefined)[]
 ): GestureResolver {
-  const entries = new Map<string, { action: ResolvedGestureAction | null; mask: number }[]>();
-  for (const map of maps) {
+  const entries = new Map<string, { action: ResolvedGestureAction | null; mask: number; own: boolean }[]>();
+  for (const [index, map] of maps.entries()) {
     for (const [name, value] of Object.entries(map ?? {})) {
       if (value === undefined) continue;
       let gesture = name;
@@ -107,14 +110,14 @@ export function createGestureResolver(
         ? null
         : (typeof value === 'string' ? { action: value } : value) as ResolvedGestureAction;
       const others = (entries.get(gesture) ?? []).filter((entry) => entry.mask !== mask);
-      entries.set(gesture, [...others, { action, mask }]
+      entries.set(gesture, [...others, { action, mask, own: index > 0 }]
         .sort((left, right) => countOf(right.mask) - countOf(left.mask) || right.mask - left.mask));
     }
   }
   const find = (gesture: string, modifiers: InputModifiers, strict = false) => {
     const held = maskOf(modifiers);
-    return entries.get(gesture)?.find(({ mask }) =>
-      (mask & held) === mask && (!strict || (held & ~mask & ~MODIFIERS.shift) === 0));
+    return entries.get(gesture)?.find(({ mask, own }) =>
+      (mask & held) === mask && (!(strict || (own && gesture.startsWith('key:'))) || (held & ~mask & ~MODIFIERS.shift) === 0));
   };
   return Object.assign(
     (gesture: string, modifiers: InputModifiers) => find(gesture, modifiers)?.action ?? null,

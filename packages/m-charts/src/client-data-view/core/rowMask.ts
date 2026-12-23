@@ -1,6 +1,12 @@
 /** One bit per source row, least significant bit first. Bits past the row count stay zero. */
 export type RowMask = Uint32Array;
 
+export function assertRowCount(rowCount: number): void {
+  if (!Number.isSafeInteger(rowCount) || rowCount < 0 || rowCount > 0xffff_ffff) {
+    throw new TypeError('rowCount must be an unsigned 32-bit integer.');
+  }
+}
+
 export function rowMaskLength(rowCount: number): number {
   return Math.ceil(rowCount / 32);
 }
@@ -17,6 +23,7 @@ export function createFullRowMask(rowCount: number): RowMask {
 }
 
 export function createRowMask(rows: Uint32Array | readonly number[], rowCount: number): RowMask {
+  assertRowCount(rowCount);
   const mask = new Uint32Array(rowMaskLength(rowCount));
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index]!;

@@ -147,6 +147,20 @@ for (const kind of kinds) {
     expect(view).toEqual(before.view);
   });
 
+  test(`${kind} keeps finger gestures that need a held key`, async ({ page }) => {
+    await open(page, kind, { gestures: { 'shift+touch-drag': 'event', 'touch-drag': false, 'touch-hold-drag': false } });
+    const swipeWith = async (modifiers: number) => {
+      const send = (type: 'touchEnd' | 'touchMove' | 'touchStart', ...touchPoints: { x: number; y: number }[]) =>
+        cdp.send('Input.dispatchTouchEvent', { modifiers, touchPoints, type });
+      await send('touchStart', { x: 300, y: 200 });
+      for (let step = 1; step <= 4; step += 1) await send('touchMove', { x: 300 + step * 10, y: 200 });
+      await send('touchEnd');
+      return (await read(page)).events.filter((event) => event.startsWith('touch-drag')).length;
+    };
+    expect(await swipeWith(0)).toBe(0);
+    expect(await swipeWith(8)).toBeGreaterThan(1);
+  });
+
   test(`${kind} lets the page scroll when asked to`, async ({ page }) => {
     await page.evaluate(() => { document.body.style.height = '2000px'; });
     await open(page, kind);

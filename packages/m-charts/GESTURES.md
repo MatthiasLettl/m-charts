@@ -83,6 +83,9 @@ Put `alt+`, `ctrl+`, `meta+` or `shift+` in front: `'ctrl+wheel'`,
 covers `Alt` as long as nothing is set for `'alt+drag'`. To change a default with
 modifiers, name it with them: `'shift+move'`, not `move`.
 
+Keys that you assign only run with exactly the `Alt`, `Ctrl` and `Meta` keys that
+they name, so `'key:f'` leaves `Ctrl+F` to the browser.
+
 A click is a press that moves at most 3 pixels. When both a click and the drag
 of that button do something, the drag is cancelled as soon as the press turns
 out to be a click. A double click reports its two clicks as well. A double tap

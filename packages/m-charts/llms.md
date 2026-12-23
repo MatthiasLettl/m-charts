@@ -179,6 +179,10 @@ and [Client Data Views reference](CLIENT_DATA_VIEW.md).
   plots and read `link.getCount()`, `getSelection(id)` and `getRowMask(id)`.
 - Feed tables, search fields and server results in with `setSelection(id, rows,
   { kind })`. The id does not need a plot.
+- Do not call `view.setRowMask` on a linked view, since the link owns its mask.
+  Without a link it shows only the rows of `createRowMask(rows, rowCount)`.
+- With `resolve: 'single'` a selection that replaces another one emits `change`
+  with `id: null`.
 - Pass one `createSharedGpu()` as `sharedGpu` to all WebGPU plots of a page. Do
   not change shared typed arrays in place.
 - Use `asyncSelection: true` or `selectLassoAsync` from about a million rows on,
