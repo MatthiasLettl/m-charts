@@ -322,7 +322,7 @@ export function OverviewPage() {
             m-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest:
             the package includes{' '}
             <a
-              className={cn('font-medium text-foreground underline underline-offset-4', FOCUS_OUTLINE)}
+              className={cn('font-medium whitespace-nowrap text-foreground underline underline-offset-4', FOCUS_OUTLINE)}
               href={`${REPOSITORY_URL}/blob/main/packages/m-charts/llms.md`}
               rel="noreferrer"
               target="_blank"
