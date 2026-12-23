@@ -37,7 +37,7 @@ export function createFastScatterWebgpuPlot(
   const plot = createFastScatterEngine(hostElement, {
     ...scatterOptions,
     columns: binding?.initial.interactionColumns ?? sourceColumns,
-    hoverIndex: binding ? binding.hoverIndex : scatterOptions.hoverIndex,
+    ...binding?.initialOptions,
     visualizationMode: scatterOptions.visualizationMode ?? 'points',
   }, {
     asynchronousReady: true,

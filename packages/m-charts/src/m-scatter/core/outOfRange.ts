@@ -1,4 +1,5 @@
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import type { XyOutOfRangeMarker } from '../../xy-plot/core/types.js';
 import type {
   FastScatterPlotSpec,
   FastScatterPointColumns,
@@ -17,15 +18,7 @@ export interface FastScatterOutOfRangeInput {
   sampleStride?: number;
 }
 
-export interface FastScatterOutOfRangeMarker {
-  axis: 'x' | 'y';
-  count: number;
-  plotId: string;
-  side: 'left' | 'right' | 'top' | 'bottom';
-  sourceIndex: number;
-  xCssPx: number;
-  yCssPx: number;
-}
+export type FastScatterOutOfRangeMarker = XyOutOfRangeMarker;
 
 export interface FastScatterOutOfRangeResult {
   candidateCount: number;

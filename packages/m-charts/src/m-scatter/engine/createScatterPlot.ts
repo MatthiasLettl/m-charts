@@ -27,7 +27,7 @@ export function createScatterGlWithStyles(
   const binding = prepareScatterBinding(options, styledColumns);
   let renderer: FastScatterWebglRenderer | undefined;
   const plot = createFastScatterEngine(hostElement, binding ? {
-    ...options, columns: binding.initial.interactionColumns, hoverIndex: binding.hoverIndex,
+    ...options, columns: binding.initial.interactionColumns, ...binding.initialOptions,
   } : { ...options, columns: styledColumns }, {
     assertAvailable(currentOptions) {
       if ((currentOptions as FastScatterPlotOptions).forceWebglUnavailable) {

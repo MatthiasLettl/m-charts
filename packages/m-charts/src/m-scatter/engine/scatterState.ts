@@ -1,54 +1,19 @@
-import type {
-  FastScatterAggregationSet,
-  FastScatterInteractionMode,
-  FastScatterMeasurementEvent,
-  FastScatterSelectionFilter,
-  FastScatterViewport,
-  FastScatterVisualizationMode,
-} from '../core/index.js';
-import type { FastScatterOverlayDescriptor } from './scatterOverlays.js';
-import type {
-  FastScatterReferenceLine,
-  FastScatterReferenceLineHoverEvent,
-} from './scatterReferenceLines.js';
+import type { XyRenderSnapshot, XyStateSnapshot } from '../../xy-plot/engine/state.js';
+import type { FastScatterAggregationSet, FastScatterMeasurementEvent, FastScatterVisualizationMode } from '../core/index.js';
 
-export type FastScatterRenderState = 'idle' | 'rendering' | 'ready' | 'error';
-
-export type FastScatterCursorState =
-  | 'col-resize'
-  | 'crosshair'
-  | 'default'
-  | 'grabbing'
-  | 'help';
-
-export interface FastScatterRenderSnapshot {
+export interface FastScatterRenderSnapshot extends XyRenderSnapshot {
   aggregation: FastScatterAggregationSet | null;
-  canvas: {
-    cssHeight: number;
-    cssWidth: number;
-    devicePixelRatio: number;
-    height: number;
-    width: number;
-  };
-  renderState: FastScatterRenderState;
-  renderStateMessage?: string;
 }
 
-export interface FastScatterStateSnapshot {
-  activePlotId: string | null;
-  cursor: FastScatterCursorState;
+export interface FastScatterStateSnapshot extends XyStateSnapshot {
   heatmapBinSizePx?: number;
-  hoverSourceIndex: number | null;
   measurement: FastScatterMeasurementEvent | null;
-  mode: FastScatterInteractionMode;
-  overlays: readonly FastScatterOverlayDescriptor[];
-  pointMarkerSourceIndices: readonly number[];
   pointSizeScale?: number;
-  referenceLineHover: FastScatterReferenceLineHoverEvent | null;
-  referenceLines: readonly FastScatterReferenceLine[];
   render: FastScatterRenderSnapshot;
-  selectionFilters: readonly FastScatterSelectionFilter[];
-  selectedSourceIndices: Uint32Array;
-  viewport: FastScatterViewport;
   visualizationMode: FastScatterVisualizationMode;
 }
+
+export type {
+  XyRenderState as FastScatterRenderState,
+  XyCursorState as FastScatterCursorState,
+} from '../../xy-plot/engine/state.js';

@@ -3,8 +3,8 @@ import type {
   FastScatterRange,
   FastScatterSelectionSource,
   FastScatterShapeCode,
-  FastScatterTypedNumericArray,
 } from './types.js';
+import type { XyEncodedAxis as FastScatterEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
 import {
   FAST_SCATTER_SHAPE_CODES,
   normalizeRotationDegrees,
@@ -52,54 +52,6 @@ export interface FastScatterDatasetSchema {
     };
   }[];
 }
-
-export type FastScatterEncodedAxisKind =
-  | 'numeric'
-  | 'categorical'
-  | 'boolean'
-  | 'datetime-ns';
-
-export interface FastScatterEncodedAxisBase {
-  columnKey: string;
-  domain: FastScatterRange;
-  kind: FastScatterEncodedAxisKind;
-  parameterName: string;
-  source?: FastScatterSelectionSource;
-  title: string;
-  unit?: string;
-}
-
-export interface FastScatterNumericAxis extends FastScatterEncodedAxisBase {
-  encodedOffset?: number;
-  encodedScale?: number;
-  indexDisplay?: {
-    sourceAxis?: FastScatterEncodedAxis;
-    sourceValues: FastScatterTypedNumericArray;
-  };
-  kind: 'numeric';
-}
-
-export interface FastScatterCategoricalAxis extends FastScatterEncodedAxisBase {
-  categories: readonly {
-    encoded: number;
-    label: string;
-    value: string;
-  }[];
-  kind: 'categorical' | 'boolean';
-}
-
-export interface FastScatterDatetimeNsAxis extends FastScatterEncodedAxisBase {
-  datetimeOriginNs: string;
-  datetimeOriginNsBigInt: bigint;
-  encodedScaleMs?: number;
-  epochNsValues: readonly string[];
-  kind: 'datetime-ns';
-}
-
-export type FastScatterEncodedAxis =
-  | FastScatterNumericAxis
-  | FastScatterCategoricalAxis
-  | FastScatterDatetimeNsAxis;
 
 export interface FastScatterEncodedSchemaColumns extends FastScatterPointColumns {
   axisByColumn: Readonly<Record<string, FastScatterEncodedAxis>>;
@@ -794,3 +746,12 @@ function calculateCategoryDomain(categoryCount: number): FastScatterRange {
     min: 0,
   };
 }
+
+export type {
+  XyEncodedAxisKind as FastScatterEncodedAxisKind,
+  XyEncodedAxisBase as FastScatterEncodedAxisBase,
+  XyNumericAxis as FastScatterNumericAxis,
+  XyCategoricalAxis as FastScatterCategoricalAxis,
+  XyDatetimeNsAxis as FastScatterDatetimeNsAxis,
+  XyEncodedAxis as FastScatterEncodedAxis,
+} from '../../xy-plot/core/encodedAxis.js';
