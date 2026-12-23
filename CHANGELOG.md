@@ -58,7 +58,7 @@ different.
 - Parallel coordinates: a cancelled pointer gesture (`pointercancel`) now drops
   the brush preview and emits `brushcancel`. Before, it committed the preview.
 - WebGPU devices also request `float32-blendable` where the adapter has it.
-- Bundles grow by 5 to 15 KiB per chart (minified, gzip).
+- Bundles grow by 8 to 20 KiB per chart (minified, gzip), most for scatter plots.
 - Copied source: `plots` now also needs the folder `plot-link`.
 
 ### Fixed

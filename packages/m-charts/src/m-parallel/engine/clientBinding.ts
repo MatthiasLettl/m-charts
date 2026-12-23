@@ -15,6 +15,8 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
   let evaluation = evaluate();
   // Set by a plot link.
   let highlight: RowMask | null = null;
+  // The plot keeps a running preview by itself. Setting its brushes would commit them.
+  let previewsBrushes = false;
   // Set while the plot gets its own brushes again.
   let repeatsBrushes = false;
   const fields = buffers.axisOrder.map((key) => clientView.fieldByAxis?.[key] ?? key);
@@ -26,13 +28,16 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
     attach(plot: ParallelFastPlotInstance) {
       plot.use(() => validateBinding(clientView.view, buffers.recordCount, fields));
       const update = plot.update.bind(plot);
+      plot.on('brushpreview', () => { previewsBrushes = true; });
+      plot.on('brushcommit', () => { previewsBrushes = false; });
+      plot.on('brushcancel', () => { previewsBrushes = false; });
       const apply = (mutable: Parameters<typeof update>[0] = {}) => {
         const { rawValuesByAxis } = evaluation.buffers;
         evaluation = evaluate();
         const snapshot = plot.commands.getStateSnapshot();
         repeatsBrushes = true;
         try { update({
-          brushIntervals: snapshot.brush.brushIntervals,
+          ...(previewsBrushes ? {} : { brushIntervals: snapshot.brush.brushIntervals }),
           axisViewports: snapshot.axisViewports,
           selectedSourceIndices: highlight === null
             ? snapshot.selectedSourceIndices : getVisibleLinkedRows(highlight, evaluation.activeMask),

@@ -62,8 +62,9 @@ import {
   normalizeFastScatterWebgpuPointSize,
 } from './sizeTable.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
-import type {
-  ScatterGpuSelectionRequest, ScatterGpuSelectionResult,
+import {
+  scatterGpuSelections,
+  type ScatterGpuSelectionRequest, type ScatterGpuSelectionResult,
 } from '../../m-scatter/core/asyncSelection.js';
 import { resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
 import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
@@ -361,6 +362,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       ...options
     } = rendererOptions;
     void _canvas;
+    scatterGpuSelections.set(this, (request) => this.selectRows(request));
     this.aggregationBackendPreference = _aggregationBackend ?? 'auto';
     void _dataDomain;
     void _indexedStyle;
@@ -805,8 +807,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     return plot !== undefined && sortedUint32ArrayIncludes(plot.overviewIndices, pointIndex);
   }
 
-  /** @internal */
-  async selectRows(request: ScatterGpuSelectionRequest): Promise<ScatterGpuSelectionResult | null> {
+  private async selectRows(request: ScatterGpuSelectionRequest): Promise<ScatterGpuSelectionResult | null> {
     const { context, gpu } = this;
     const y = gpu?.plots.find((plot) => plot.yKey === request.yKey)?.y;
     if (context === null || gpu === null || y === undefined) return null;

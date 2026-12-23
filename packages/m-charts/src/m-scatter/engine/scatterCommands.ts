@@ -36,7 +36,8 @@ import type {
   FastScatterStateSnapshot,
 } from './scatterState.js';
 
-export interface FastScatterLassoSelectionRequest {
+// Types and not interfaces: they stay assignable to `Record<string, unknown>`.
+export type FastScatterLassoSelectionRequest = {
   /** `replace` by default. */
   kind?: FastScatterSelectionKind;
   pixelPoints?: readonly { xCssPx: number; yCssPx: number }[];
@@ -44,9 +45,9 @@ export interface FastScatterLassoSelectionRequest {
   /** Outline in data coordinates. */
   points: readonly FastScatterSelectionPoint[];
   yKey: string;
-}
+};
 
-export interface FastScatterRectangleSelectionRequest {
+export type FastScatterRectangleSelectionRequest = {
   bounds: {
     x: { max: number; min: number };
     y: { max: number; min: number };
@@ -55,7 +56,7 @@ export interface FastScatterRectangleSelectionRequest {
   /** `replace` by default. */
   kind?: FastScatterSelectionKind;
   plotId: string;
-}
+};
 
 export interface FastScatterPlotCommands {
   clearHover(reason?: 'binding' | 'command' | 'pointer' | 'programmatic'): void;

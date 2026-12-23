@@ -655,6 +655,8 @@ export function createDefaultParallelBindings(
       })),
     );
     const pinchAxis = createAxisPinch(plot);
+    // A pinch keeps its action when a held key is released.
+    let pinchAction: ResolvedGestureAction | null = null;
     const isBrushAction = (gesture: string, modifiers: InputModifiers) => {
       const action = gestures(gesture, modifiers)?.action;
       return action === 'brush' || action === 'select';
@@ -695,9 +697,11 @@ export function createDefaultParallelBindings(
         startDrag(event, gesture, action, brushHitTest === null ? null : hit ?? nearestAxisHit(plot, event));
       },
       pinch(phase, pinch, event) {
-        const action = gestures('touch-pinch', event.modifiers);
-        if (phase === 'start' && changesPlot(action)) hideInspection();
-        pinchAxis(phase, pinch, event, action);
+        if (phase === 'start') {
+          pinchAction = gestures('touch-pinch', event.modifiers);
+          if (changesPlot(pinchAction)) hideInspection();
+        }
+        pinchAxis(phase, pinch, event, pinchAction);
       },
       tap(gesture, event) {
         if (gesture === 'touch-double-tap') {

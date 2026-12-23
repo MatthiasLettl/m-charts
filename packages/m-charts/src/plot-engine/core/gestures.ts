@@ -74,6 +74,13 @@ const KEY_CODES: Readonly<Record<string, string>> = {
 /** Any action as an object. `'pan'` and `{ action: 'pan' }` mean the same. */
 export type ResolvedGestureAction = { readonly action: string } & Readonly<Record<string, unknown>>;
 
+interface PressedKey {
+  readonly action: ResolvedGestureAction;
+  readonly gesture: string;
+  /** The application assigned the key. */
+  readonly own: boolean;
+}
+
 export interface GestureResolver {
   /** The action of a gesture with the held modifiers. Null when it is off. */
   (gesture: string, modifiers: InputModifiers): ResolvedGestureAction | null;
@@ -81,7 +88,7 @@ export interface GestureResolver {
    * Keys of the application only match the held Alt, Ctrl and Meta keys that they
    * name, so `'key:f'` leaves Ctrl+F to the browser. `strict` does the same for the defaults.
    */
-  key(event: NormalizedKeyEvent, strict?: boolean): { action: ResolvedGestureAction; gesture: string } | null;
+  key(event: NormalizedKeyEvent, strict?: boolean): PressedKey | null;
 }
 
 const maskOf = (held: InputModifiers): number =>
@@ -127,7 +134,9 @@ export function createGestureResolver(
         const label = (event.key as string | undefined)?.toLowerCase();
         for (const key of [label === ' ' || label === 'spacebar' ? 'space' : label, KEY_CODES[event.code]]) {
           const entry = key === undefined ? undefined : find(`key:${key}`, event.modifiers, strict);
-          if (entry !== undefined) return entry.action && { action: entry.action, gesture: `key:${key}` };
+          if (entry !== undefined) {
+            return entry.action && { action: entry.action, gesture: `key:${key}`, own: entry.own };
+          }
         }
         return null;
       },

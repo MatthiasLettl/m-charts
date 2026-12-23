@@ -48,6 +48,9 @@ export type SelectScatterRowsOnGpu = (
   request: ScatterGpuSelectionRequest,
 ) => Promise<ScatterGpuSelectionResult | null>;
 
+/** Renderers that select on the GPU. Not a method, since custom renderers may have one of the same name. */
+export const scatterGpuSelections = new WeakMap<object, SelectScatterRowsOnGpu>();
+
 export interface ScatterRowSelection {
   readonly backend: 'cpu' | 'webgpu';
   /** Rows inside the shape, whether a client view shows them or not. */

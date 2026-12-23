@@ -17,8 +17,6 @@ import {
   type ParallelWebgl2SelectedUpdateMetrics,
 } from '../../m-parallel/core/index.js';
 import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
-import {
-} from '../../plot-engine-webgpu/index.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { promptGpuSignal, waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';

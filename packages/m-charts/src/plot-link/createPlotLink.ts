@@ -344,19 +344,29 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     });
     const connection: Connection = { adapter, applied: null, id, previewed: false, subscription };
     connections.set(id, connection);
+    const rows = existing?.rows();
+    const selects = rows !== undefined && (existing!.keepEmpty === true || rows.some((word) => word !== 0));
     try {
-      const rows = existing?.rows();
-      if (rows !== undefined && (existing!.keepEmpty || rows.some((word) => word !== 0))) commit(id, rows, true);
+      if (selects) {
+        // Views can refuse rows. Ask them before `single` clears other selections.
+        const next = new Map(resolve === 'single' ? [] : selections).set(id, rows);
+        adapter.setHighlight(rows);
+        for (const target of connections.values()) applyMask(target, resolveMask(target.id, next));
+        commit(id, rows, true);
+      }
       // The application selected rows for this id before.
       else if (selections.has(id)) withoutEcho(() => adapter.showSelection(selections.get(id)!));
       adapter.setHighlight(selections.get(id) ?? null);
       applyMask(connection, resolveMask(id));
     } catch (error) {
-      // The view can refuse the rows. The plot is then not linked, and a selection of the application stays.
+      // The plot is then not linked, and all selections stay.
       connections.delete(id);
       tiles.clear();
       release(connection);
-      if (existing !== null && selections.has(id)) commit(id, null);
+      if (selects) {
+        endPreview();
+        applyMasks();
+      }
       throw error;
     }
     return toDisposable(() => disconnect(connection));

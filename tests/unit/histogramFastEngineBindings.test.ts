@@ -1385,6 +1385,21 @@ keyPlot.input.dispatchEvent(event('keydown', { code: 'KeyQ', key: 'q' }));
 assert.deepEqual(keyEvents, ['selection:0', 'undo:keyboard']);
 keyPlot.plot.dispose();
 
+// Keys of the application need the focus in the plot. The defaults work on the whole page.
+const ownKeyPlot = createBoundPlot(spec, {}, { gestures: { 'key:f': 'clear' } });
+const selectedCount = () => ownKeyPlot.plot.commands.getStateSnapshot().selectedSourceIndices.length;
+ownKeyPlot.plot.commands.selectBins({ binIndices: [0], subplotId: 'temperature' });
+const typed = event('keydown', { code: 'KeyF', key: 'f' });
+ownKeyPlot.window.dispatchEvent(typed);
+assert.equal(typed.defaultPrevented, false);
+assert.ok(selectedCount() > 0);
+ownKeyPlot.input.dispatchEvent(event('keydown', { code: 'KeyF', key: 'f' }));
+assert.equal(selectedCount(), 0);
+ownKeyPlot.plot.commands.selectBins({ binIndices: [0], subplotId: 'temperature' });
+ownKeyPlot.window.dispatchEvent(event('keydown', { code: 'Escape', key: 'Escape' }));
+assert.equal(selectedCount(), 0);
+ownKeyPlot.plot.dispose();
+
 const middlePlot = createBoundPlot();
 const middleEvents: string[] = [];
 middlePlot.plot.on('viewportundorequest', (request) => {

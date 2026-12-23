@@ -31,7 +31,9 @@ import type {
   ParallelWebgl2RendererSetupMetrics,
   ParallelWebgl2SelectedUpdateMetrics,
 } from '../../packages/m-charts/src/m-parallel/core/index.ts';
+import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import {
+  createParallelClientDataView,
   PARALLEL_AXIS_MAX_DISPLAY_VALUE,
   PARALLEL_AXIS_MIN_DISPLAY_VALUE,
   parallelDisplayValueToRenderedNormalizedValue,
@@ -2459,6 +2461,26 @@ plot.commands.cancelBrushPreview();
 assert.deepEqual(plot.commands.getStateSnapshot().brush.brushIntervals, committedBrush.brush.brushIntervals);
 plot.update({ preserveDrawingBuffer: false });
 plot.commands.clearBrushes({ source: 'test-hook' });
+
+// Neither do new rows of a client view, also with a renderer that cannot take them.
+{
+  const buffers = createBuffers();
+  const view = createParallelClientDataView({ buffers });
+  const viewPlot = createParallelFastPlot(new FakeElement() as unknown as HTMLElement, {
+    buffers, clientView: { view }, hoverRendererFactory, rendererFactory, selectedVisualUpdateDelayMs: 0,
+  });
+  const commits: ParallelBrushIntervals[] = [];
+  viewPlot.on('brushcommit', (event) => commits.push(event.brushIntervals));
+  viewPlot.commands.previewBrushIntervals(previewedBrush);
+  view.setRowMask(createRowMask([0, 1], buffers.recordCount));
+  assert.deepEqual([commits, viewPlot.commands.getStateSnapshot().brush.brushIntervals], [[], previewedBrush]);
+  viewPlot.commands.cancelBrushPreview();
+  assert.deepEqual(viewPlot.commands.getStateSnapshot().brush.brushIntervals, {});
+  viewPlot.commands.commitBrushIntervals(previewedBrush);
+  view.setRowMask(null);
+  assert.deepEqual(viewPlot.commands.getStateSnapshot().brush.brushIntervals, previewedBrush);
+  viewPlot.dispose();
+}
 
 const restoredRendererDrawCount = renderers.at(-1)!.draws.length;
 

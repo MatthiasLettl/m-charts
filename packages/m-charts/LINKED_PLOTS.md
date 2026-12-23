@@ -96,8 +96,9 @@ A parallel brush or histogram bins without any rows leave the other plots
 empty until you clear them, as the plot still shows the brush. An empty scatter
 selection or `setSelection` removes the selection.
 
-Rows are row numbers or `{ mask }` with one bit per row. `createRowMask` and
-`rowMaskToIndices` convert between the two.
+Rows are row numbers or `{ mask }` with one bit per row. Wrap a mask, for example
+`{ mask: link.getRowMask() }`: on its own, its words would count as row numbers.
+`createRowMask` and `rowMaskToIndices` convert between the two.
 
 ## Previews
 

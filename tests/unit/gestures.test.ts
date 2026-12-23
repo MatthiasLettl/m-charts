@@ -29,9 +29,9 @@ assert.equal(resolve('touch-tap', held()), null);
 // Keys follow their label and then their position.
 assert.equal(resolve.key(key('q', 'KeyQ')), null);
 assert.equal(resolve.key(key('a', 'KeyQ')), null);
-assert.deepEqual(resolve.key(key('à', 'Digit0')), { action: { action: 'reset' }, gesture: 'key:0' });
-assert.deepEqual(resolve.key(key('ß', 'Minus')), { action: { action: 'undo' }, gesture: 'key:ß' });
-assert.deepEqual(resolve.key(key('K', 'KeyK', 'meta', 'shift'), true), { action: { action: 'clear' }, gesture: 'key:k' });
+assert.deepEqual(resolve.key(key('à', 'Digit0')), { action: { action: 'reset' }, gesture: 'key:0', own: false });
+assert.deepEqual(resolve.key(key('ß', 'Minus')), { action: { action: 'undo' }, gesture: 'key:ß', own: true });
+assert.deepEqual(resolve.key(key('K', 'KeyK', 'meta', 'shift'), true), { action: { action: 'clear' }, gesture: 'key:k', own: true });
 assert.notEqual(resolve.key(key('0', 'Digit0', 'ctrl')), null);
 // Shortcuts of the browser stay with it, unless the application names the held keys.
 assert.equal(resolve.key(key('ß', 'Minus', 'ctrl')), null);

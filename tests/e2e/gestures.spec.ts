@@ -161,6 +161,22 @@ for (const kind of kinds) {
     expect(await swipeWith(8)).toBeGreaterThan(1);
   });
 
+  test(`${kind} finishes a pinch after its held key was released`, async ({ page }) => {
+    await open(page, kind, { gestures: { 'shift+touch-pinch': 'event' } });
+    const { view } = await read(page);
+    const send = (type: 'touchEnd' | 'touchMove' | 'touchStart', modifiers: number, ...ys: number[]) =>
+      cdp.send('Input.dispatchTouchEvent', { modifiers, touchPoints: ys.map((y) => ({ x: 300, y })), type });
+    await send('touchStart', 8, 200);
+    await send('touchStart', 8, 200, 260);
+    await send('touchMove', 8, 190, 280);
+    await send('touchMove', 0, 180, 300);
+    await send('touchEnd', 0);
+    const result = await read(page);
+    expect(result.events[0]).toContain('touch-pinch start');
+    expect(result.events.at(-1)).toContain('touch-pinch commit');
+    expect(result.view).toEqual(view);
+  });
+
   test(`${kind} lets the page scroll when asked to`, async ({ page }) => {
     await page.evaluate(() => { document.body.style.height = '2000px'; });
     await open(page, kind);

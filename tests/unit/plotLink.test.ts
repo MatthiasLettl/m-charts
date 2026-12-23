@@ -21,7 +21,7 @@ Object.assign(globalThis, {
 });
 const nextFrame = () => { for (const frame of frames.splice(0)) frame(0); };
 
-function createFakePlot(view = createClientDataView({ dataset: { fields: {}, rowCount } })) {
+function createFakePlot(view = createClientDataView({ dataset: { fields: {}, rowCount } }), selected?: LinkGesture) {
   let listener: LinkListener | undefined;
   const calls = { cleared: 0, highlight: null as RowMask | null, shown: [] as number[][], tiles: [] as LinkTileRequest[] };
   const tileShows: unknown[] = [];
@@ -29,7 +29,7 @@ function createFakePlot(view = createClientDataView({ dataset: { fields: {}, row
   const plot = { dispose() { listener?.dispose(); }, hostElement: null as unknown as HTMLElement };
   registerLinkAdapter(plot, {
     clear() { calls.cleared += 1; listener?.commit(gesture([])); },
-    getSelection: () => null,
+    getSelection: () => selected ?? null,
     observe(next) { listener = next; return { dispose() { listener = undefined; } }; },
     rowCount,
     setHighlight(rows) { calls.highlight = rows; },
@@ -350,6 +350,26 @@ for (const resolve of ['crossfilter', 'single'] as const) {
   allow();
   link.connect('d', plot.plot);
   assert.deepEqual(plot.rows, [1]);
+}
+
+// Then no other selection is lost either, also with `single`.
+for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as const) {
+  const { link, plots: [a] } = connect(resolve);
+  link.setSelection('table', [0, 1]);
+  const changes: unknown[] = [];
+  link.on('change', (event) => changes.push(event));
+  const plot = createFakePlot(undefined, gesture([3]));
+  plot.view.validateWith(({ activeSourceIndices }) => {
+    if (activeSourceIndices.length < 4) throw new Error('too few rows');
+  });
+  assert.throws(() => link.connect('d', plot.plot), /too few rows/);
+  assert.deepEqual([a.rows, [...rowMaskToIndices(link.getRowMask()!)]], [[0, 1], [0, 1]], resolve);
+  assert.deepEqual([changes, plot.rows, plot.calls.highlight], [[], all, null]);
+  // The selection of a plot that fits is taken over as before.
+  const fits = createFakePlot(undefined, gesture([3]));
+  link.connect('d', fits.plot);
+  assert.deepEqual(changes, [{ id: resolve === 'single' ? null : 'd' }]);
+  assert.deepEqual([...fits.calls.highlight!], [...createRowMask([3], rowCount)]);
 }
 
 assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);
