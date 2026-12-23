@@ -39,11 +39,10 @@ import type {
 } from '../../m-scatter/engine/index.js';
 import type { FastScatterRendererAppendOptions } from '../../m-scatter/engine/types.js';
 import {
-  createWebgpuContext,
   WebgpuTimestampProfiler,
-  type WebgpuContext,
 } from '../../plot-engine-webgpu/index.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import {
   FAST_SCATTER_WEBGPU_AGGREGATE_SHADER,
@@ -63,8 +62,9 @@ import {
   normalizeFastScatterWebgpuPointSize,
 } from './sizeTable.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
-import type {
-  ScatterGpuSelectionRequest, ScatterGpuSelectionResult,
+import {
+  scatterGpuSelections,
+  type ScatterGpuSelectionRequest, type ScatterGpuSelectionResult,
 } from '../../m-scatter/core/asyncSelection.js';
 import { resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
 import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
@@ -298,7 +298,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private animationFrame = 0;
   private cacheReady = false;
   private cacheSnapshot: CachedFrameSnapshot | null = null;
-  private context: WebgpuContext | null = null;
+  private context: LeasedWebgpuContext | null = null;
   private devicePixelRatio = 1;
   private disposed = false;
   private readonly lifetime = new AbortController();
@@ -362,6 +362,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       ...options
     } = rendererOptions;
     void _canvas;
+    scatterGpuSelections.set(this, (request) => this.#selectRows(request));
     this.aggregationBackendPreference = _aggregationBackend ?? 'auto';
     void _dataDomain;
     void _indexedStyle;
@@ -806,8 +807,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     return plot !== undefined && sortedUint32ArrayIncludes(plot.overviewIndices, pointIndex);
   }
 
-  /** @internal */
-  async selectRows(request: ScatterGpuSelectionRequest): Promise<ScatterGpuSelectionResult | null> {
+  // Subclasses can have a method of the same name.
+  async #selectRows(request: ScatterGpuSelectionRequest): Promise<ScatterGpuSelectionResult | null> {
     const { context, gpu } = this;
     const y = gpu?.plots.find((plot) => plot.yKey === request.yKey)?.y;
     if (context === null || gpu === null || y === undefined) return null;
@@ -993,7 +994,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         hasPerPointStyles,
         this.pointCapacity,
       );
-      const context = await createWebgpuContext({
+      const context = await leaseWebgpuContext({
         canvas: this.rendererOptions.canvas,
         onDeviceLost: (info) => this.handleDeviceLost(info),
         powerPreference: 'high-performance',
@@ -2393,7 +2394,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   private submitFrame(
-    context: WebgpuContext,
+    context: LeasedWebgpuContext,
     encoder: GPUCommandEncoder,
     timingFrame: ReturnType<WebgpuTimestampProfiler['beginFrame']>,
     resolvesFirstFrame = true,
@@ -2856,7 +2857,7 @@ export function fastScatterWebgpuUpdateRequiresDraw(
 }
 
 async function createGpuResources(
-  context: WebgpuContext,
+  context: LeasedWebgpuContext,
   columns: FastScatterPointColumns,
   spec: FastScatterPlotSpec,
   requestedTheme: FastScatterTheme | undefined,
@@ -3951,7 +3952,7 @@ interface ComposedClientStyleBuffer extends StyleBufferResult {
 }
 
 async function createComposedClientStyleBuffer(
-  context: WebgpuContext,
+  context: LeasedWebgpuContext,
   gpu: GpuResources,
   evaluation: FastScatterClientViewEvaluation,
   theme: FastScatterTheme,
@@ -4069,7 +4070,7 @@ async function createComposedClientStyleBuffer(
 }
 
 function encodeClientStyleComposition(
-  context: WebgpuContext,
+  context: LeasedWebgpuContext,
   gpu: GpuResources,
   source: StyleGpuBuffers,
   composed: StyleGpuBuffers,

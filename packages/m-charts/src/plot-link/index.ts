@@ -7,4 +7,5 @@ export {
   type PlotLinkResolution,
   type PlotLinkRows,
   type PlotLinkSelectionKind,
+  type PlotLinkSelectionOptions,
 } from './createPlotLink.js';

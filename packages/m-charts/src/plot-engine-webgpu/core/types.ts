@@ -1,4 +1,4 @@
-import type { SharedGpu, SharedGpuLease } from './sharedGpu.js';
+import type { SharedGpu } from './sharedGpu.js';
 
 export interface WebgpuDeviceLimitsSnapshot {
   maxBufferSize: number;
@@ -27,10 +27,6 @@ export interface WebgpuContext {
   device: GPUDevice;
   format: GPUTextureFormat;
   limits: WebgpuDeviceLimitsSnapshot;
-  /** Give the device back. An own device is destroyed, a shared one stays for the other plots. */
-  release(): void;
-  /** @internal Present on a shared device. */
-  shareColumn?: SharedGpuLease['shareColumn'];
   timestampQuerySupported: boolean;
 }
 

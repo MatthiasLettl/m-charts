@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import ts from 'typescript';
 
@@ -50,3 +50,12 @@ for (const name of ['Scatter', 'Histogram', 'Parallel']) {
   assert.ok(examples.some((code) => code.includes(`await create${name}Plot(`)), `Missing ${name} example`);
 }
 checkCopy('renderer-neutral plots', plots, ['plots'], true, examples);
+
+// TypeScript 6 has the WebGPU types in its DOM library, TypeScript 5 does not.
+for (const folder of [...shared, 'm-scatter', 'm-parallel', 'm-histogram']) {
+  for (const file of readdirSync(resolve(src, folder), { encoding: 'utf8', recursive: true })) {
+    if (!file.endsWith('.ts')) continue;
+    const code = readFileSync(resolve(src, folder, file), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '');
+    assert.doesNotMatch(code, /\bGPU[A-Z]\w*|navigator\.gpu/u, `${folder}/${file} needs the WebGPU types.`);
+  }
+}

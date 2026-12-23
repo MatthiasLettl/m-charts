@@ -4,14 +4,29 @@ import type {
   WebgpuDeviceLimitsSnapshot,
   WebgpuSupportDiagnostic,
 } from './types.js';
-import { acquireSharedGpu } from './sharedGpu.js';
+import { acquireSharedGpu, type SharedGpuLease } from './sharedGpu.js';
 
 export const WEBGPU_UNAVAILABLE_MESSAGE =
   'WebGPU is unavailable in this browser or device. Use a secure context and a browser with WebGPU enabled.';
 
+/** The context that the renderers use. */
+export interface LeasedWebgpuContext extends WebgpuContext {
+  /** Give the device back. An own device is destroyed, a shared one stays for the other plots. */
+  release(): void;
+  /** Present on a shared device. */
+  shareColumn?: SharedGpuLease['shareColumn'];
+}
+
+/** Call `release()` in the end. It destroys the device, unless other plots share it. */
 export async function createWebgpuContext(
   options: WebgpuContextOptions,
-): Promise<WebgpuContext> {
+): Promise<WebgpuContext & { release(): void }> {
+  const { shareColumn: _internal, ...context } = await leaseWebgpuContext(options);
+  void _internal;
+  return context;
+}
+
+export async function leaseWebgpuContext(options: WebgpuContextOptions): Promise<LeasedWebgpuContext> {
   const gpu = globalThis.navigator?.gpu;
   if (gpu === undefined) {
     throw new Error(WEBGPU_UNAVAILABLE_MESSAGE);

@@ -1,6 +1,6 @@
 {
   "name": "@matthiaslettl/m-charts",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, histograms and parallel coordinates, with per-row styling, configurable gestures and typed events.",
   "type": "module",
   "license": "MIT",

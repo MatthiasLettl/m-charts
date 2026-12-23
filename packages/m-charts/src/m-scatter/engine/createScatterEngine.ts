@@ -65,7 +65,7 @@ import {
 import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import {
-  rowsToSourceIndices, selectScatterRows, type ScatterSelectionShape, type SelectScatterRowsOnGpu,
+  rowsToSourceIndices, scatterGpuSelections, selectScatterRows, type ScatterSelectionShape, type SelectScatterRowsOnGpu,
 } from '../core/asyncSelection.js';
 import type {
   FastScatterBinding,
@@ -1259,7 +1259,7 @@ export function createFastScatterEngine(
     const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true;
     const startedAt = performance.now();
     const selectOnGpu: SelectScatterRowsOnGpu = async (request) =>
-      await renderer?.selectRows?.(request) ?? null;
+      renderer === null ? null : await scatterGpuSelections.get(renderer)?.(request) ?? null;
     // Data that changes meanwhile needs a new pass. The blocking command ends
     // the race when a stream is faster than that.
     for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {

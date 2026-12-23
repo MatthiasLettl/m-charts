@@ -2,8 +2,9 @@
 
 Only `packages/m-charts` is published, as
 [`@matthiaslettl/m-charts`](https://www.npmjs.com/package/@matthiaslettl/m-charts).
-The demo app is never published. Versions follow semver; before 1.0, a minor
-version may change public APIs.
+The demo app is never published. Versions follow semver: new API is a minor
+version, fixes are a patch. The public API is only extended within 1.x, never
+removed or renamed.
 
 Commits to `main` do not release anything. A release is a version bump merged
 through a pull request, followed by a `v*` tag that starts
@@ -69,7 +70,7 @@ npm, so the first version is published by hand.
 
    ```sh
    cd packages/m-charts
-   npm version 0.2.0 --no-git-tag-version
+   npm version 1.1.0 --no-git-tag-version
    ```
 
 2. Merge it after CI passes.
@@ -77,14 +78,14 @@ npm, so the first version is published by hand.
 
    ```sh
    git switch main && git pull
-   git tag v0.2.0
-   git push origin v0.2.0
+   git tag v1.1.0
+   git push origin v1.1.0
    ```
 
 4. The release workflow runs the CI checks, verifies that the tag points to a
    commit on `main` and matches the package version, and runs
    `npm stage publish --provenance` through Trusted Publishing, without a
-   token. Versions with a prerelease suffix, such as `0.2.0-beta.1`, are staged
+   token. Versions with a prerelease suffix, such as `1.1.0-beta.1`, are staged
    under the `next` dist-tag instead of `latest`.
 5. Approve the staged version with two-factor authentication from a
    logged-in terminal (`npm login --auth-type=web` works with a passkey):
@@ -115,9 +116,9 @@ npm, so the first version is published by hand.
 
    ```sh
    cd "$(git rev-parse --show-toplevel)"
-   awk '$0 == "## 0.2.0" { p = 1; next } /^## / { p = 0 } p' CHANGELOG.md |
+   awk '$0 == "## 1.1.0" { p = 1; next } /^## / { p = 0 } p' CHANGELOG.md |
      perl -0pe 's/(?<=\S)\n *(?=[^\s-])/ /g' |
-     gh release create v0.2.0 --verify-tag --title v0.2.0 --notes-file -
+     gh release create v1.1.0 --verify-tag --title v1.1.0 --notes-file -
    ```
 
 ## When something goes wrong
@@ -126,8 +127,8 @@ npm, so the first version is published by hand.
   `npm stage reject <stage-id>`, fix the cause through a pull request, and tag
   again as below.
 - **The workflow fails before publishing:** fix the cause through a pull
-  request, delete the tag (`git push origin :refs/tags/v0.2.0`,
-  `git tag -d v0.2.0`), and tag again.
+  request, delete the tag (`git push origin :refs/tags/v1.1.0`,
+  `git tag -d v1.1.0`), and tag again.
 - **A broken version was published:** do not unpublish. Deprecate it with
-  `npm deprecate @matthiaslettl/m-charts@0.2.0 "<reason>"` and release a patch
+  `npm deprecate @matthiaslettl/m-charts@1.1.0 "<reason>"` and release a patch
   version.

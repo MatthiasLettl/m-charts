@@ -66,7 +66,7 @@ export interface PlotGestureEvent {
 const MODIFIERS = { alt: 2, ctrl: 8, meta: 1, shift: 4 } as const;
 const GESTURES =
   /^(?:(?:right-|middle-)?(?:click|drag)|double-click|move|wheel|touch-(?:drag|hold-drag|pinch|tap|double-tap)|key:.+)$/u;
-/** Legacy shortcuts also follow the position of the key on other keyboard layouts. */
+/** Default shortcuts also follow the position of the key on other keyboard layouts. */
 const KEY_CODES: Readonly<Record<string, string>> = {
   Comma: ',', Digit0: '0', Equal: '+', Escape: 'escape', KeyQ: 'q', Minus: '-', Numpad0: '0', Period: '.', Space: 'space',
 };
@@ -74,11 +74,21 @@ const KEY_CODES: Readonly<Record<string, string>> = {
 /** Any action as an object. `'pan'` and `{ action: 'pan' }` mean the same. */
 export type ResolvedGestureAction = { readonly action: string } & Readonly<Record<string, unknown>>;
 
+interface PressedKey {
+  readonly action: ResolvedGestureAction;
+  readonly gesture: string;
+  /** The application assigned the key. */
+  readonly own: boolean;
+}
+
 export interface GestureResolver {
   /** The action of a gesture with the held modifiers. Null when it is off. */
   (gesture: string, modifiers: InputModifiers): ResolvedGestureAction | null;
-  /** With `strict`, an entry only matches held Alt, Ctrl and Meta keys that it names. */
-  key(event: NormalizedKeyEvent, strict?: boolean): { action: ResolvedGestureAction; gesture: string } | null;
+  /**
+   * Keys of the application only match the held Alt, Ctrl and Meta keys that they
+   * name, so `'key:f'` leaves Ctrl+F to the browser. `strict` does the same for the defaults.
+   */
+  key(event: NormalizedKeyEvent, strict?: boolean): PressedKey | null;
 }
 
 const maskOf = (held: InputModifiers): number =>
@@ -91,8 +101,8 @@ const countOf = (mask: number): number =>
 export function createGestureResolver(
   ...maps: readonly (Readonly<Record<string, unknown>> | undefined)[]
 ): GestureResolver {
-  const entries = new Map<string, { action: ResolvedGestureAction | null; mask: number }[]>();
-  for (const map of maps) {
+  const entries = new Map<string, { action: ResolvedGestureAction | null; mask: number; own: boolean }[]>();
+  for (const [index, map] of maps.entries()) {
     for (const [name, value] of Object.entries(map ?? {})) {
       if (value === undefined) continue;
       let gesture = name;
@@ -107,14 +117,14 @@ export function createGestureResolver(
         ? null
         : (typeof value === 'string' ? { action: value } : value) as ResolvedGestureAction;
       const others = (entries.get(gesture) ?? []).filter((entry) => entry.mask !== mask);
-      entries.set(gesture, [...others, { action, mask }]
+      entries.set(gesture, [...others, { action, mask, own: index > 0 }]
         .sort((left, right) => countOf(right.mask) - countOf(left.mask) || right.mask - left.mask));
     }
   }
   const find = (gesture: string, modifiers: InputModifiers, strict = false) => {
     const held = maskOf(modifiers);
-    return entries.get(gesture)?.find(({ mask }) =>
-      (mask & held) === mask && (!strict || (held & ~mask & ~MODIFIERS.shift) === 0));
+    return entries.get(gesture)?.find(({ mask, own }) =>
+      (mask & held) === mask && (!(strict || (own && gesture.startsWith('key:'))) || (held & ~mask & ~MODIFIERS.shift) === 0));
   };
   return Object.assign(
     (gesture: string, modifiers: InputModifiers) => find(gesture, modifiers)?.action ?? null,
@@ -122,9 +132,15 @@ export function createGestureResolver(
       key(event: NormalizedKeyEvent, strict = false) {
         // Browsers send key events without a key, for example when they fill in a form.
         const label = (event.key as string | undefined)?.toLowerCase();
-        for (const key of [label === ' ' || label === 'spacebar' ? 'space' : label, KEY_CODES[event.code]]) {
+        const name = label === ' ' || label === 'spacebar' ? 'space' : label;
+        for (const key of [name, KEY_CODES[event.code]]) {
           const entry = key === undefined ? undefined : find(`key:${key}`, event.modifiers, strict);
-          if (entry !== undefined) return entry.action && { action: entry.action, gesture: `key:${key}` };
+          // Keys of the application go by their label alone.
+          if (entry !== undefined && (key === name || !entry.own)) {
+            // What users type into a field near the plot stays there.
+            if (entry.own && isEditableTarget(event.originalEvent?.target ?? null)) return null;
+            return entry.action && { action: entry.action, gesture: `key:${key}`, own: entry.own };
+          }
         }
         return null;
       },
@@ -313,8 +329,8 @@ export function withHeldShiftModifier(
   };
 }
 
-/** Space belongs to text fields, also as the lasso key. */
-export function shouldIgnoreSpaceShortcutTarget(target: EventTarget | null): boolean {
+/** Whether keys belong to a form field or editable text. */
+export function isEditableTarget(target: EventTarget | null): boolean {
   let current: unknown = target;
   while (current !== null && typeof current === 'object') {
     const element = current as {

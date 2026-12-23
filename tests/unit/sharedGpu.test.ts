@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { createWebgpuContext } from '../../packages/m-charts/src/plot-engine-webgpu/core/context.js';
+import { leaseWebgpuContext } from '../../packages/m-charts/src/plot-engine-webgpu/core/context.js';
 import { createSharedGpu } from '../../packages/m-charts/src/plot-engine-webgpu/core/sharedGpu.js';
 
 // A shared device outlives its plots and must not hold on to their callbacks.
@@ -18,7 +18,7 @@ Object.defineProperty(globalThis, 'navigator', {
 try {
   const sharedGpu = createSharedGpu();
   const calls: string[] = [];
-  const open = (name: string) => createWebgpuContext({ canvas, onDeviceLost: () => calls.push(name), sharedGpu });
+  const open = (name: string) => leaseWebgpuContext({ canvas, onDeviceLost: () => calls.push(name), sharedGpu });
   const [closed] = [await open('closed'), await open('open')];
   closed.release();
   assert.equal(sharedGpu.getDiagnostics().plotCount, 1);

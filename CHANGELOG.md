@@ -4,25 +4,65 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.0.0
 
-No API was removed or renamed. TypeScript code that implements or
-mocks `ClientDataView` or the plot commands needs the new members.
+First stable release. The public API follows semantic versioning: 1.x releases
+add to it, and do not remove or rename anything. Rendering details and defaults
+can still improve, and this changelog names them.
 
+Updating from 0.2.0 needs no code changes, since nothing was removed or renamed.
+Only TypeScript code that implements or mocks `ClientDataView` or the plot
+commands needs the new members, and classes that extend a renderer inherit new
+methods. "Changed behavior" lists what can look or feel different.
+
+### New
+
+- Linked plots: `createPlotLink` lets selections in scatter plots, histograms
+  and parallel coordinates filter each other (`crossfilter`, `intersect`,
+  `union` or `single`), with live previews. Applications add their own
+  selections with `setSelection`. See `LINKED_PLOTS.md`.
 - All plots work with fingers: one finger zooms into an area, two fingers zoom
-  and pan, a tap shows the details, and holding before the drag selects. Before,
-  a finger acted like the left mouse button. With `pageScroll: true` vertical
-  swipes scroll the page.
+  and pan, a tap shows the details, and holding before the drag selects. With
+  `pageScroll: true` vertical swipes scroll the page.
 - The new option `gestures` of the default bindings assigns every mouse,
   keyboard and touch gesture to an action, to the new `gesture` event, or to
   nothing. The defaults for mouse and keyboard stay as they were. See
   `GESTURES.md`.
-- Parallel coordinates: on keyboard layouts where `.` shares a key with `;`,
-  `.` now raises the line opacity as documented. It lowered it before.
+- Scatter: `overviewMode: 'density'` shows the density of every point above
+  about a million visible points, on both renderers. The default stays
+  `'points'`.
+- Scatter: `selectLassoAsync` and `selectRectangleAsync` select without
+  blocking the page, on the GPU with WebGPU. The default bindings use them with
+  `asyncSelection: true`. Both take an `AbortSignal`.
+- `createSharedGpu` and the creation option `sharedGpu` let several WebGPU
+  plots use one device. Scatter plots of the same typed arrays share the
+  uploaded columns.
+- Client data views: `setRowMask` filters by row next to the rules of the view.
+  `createRowMask`, `rowMaskToIndices` and `countRowMask` help with the masks.
+- `getDiagnostics()` names the GPU (`gpu`) and tells whether the CPU draws
+  instead (`software`).
+- Brush events can carry `selectionKind`, and scatter lasso ranges their
+  `points`.
+- Parallel coordinates: `commands.cancelBrushPreview()` and the event
+  `brushcancel` for bindings of your own.
+
+### Changed behavior
+
+- Touch: before, a finger acted like the left mouse button.
 - WebGL2 scatter plots with more than a million points, or on a slow GPU, now
   move a finished image while dragging and zooming, as WebGPU does. The next
   image is drawn meanwhile, with at most a million rows per subplot and frame.
   At rest every point is drawn as before.
+- `renderer: 'auto'` takes WebGL2 when WebGPU only runs in software while WebGL2
+  uses a GPU. An explicit renderer still applies.
+- Parallel coordinates: a cancelled pointer gesture (`pointercancel`) now drops
+  the brush preview and emits `brushcancel`. Before, it committed the preview.
+- WebGPU devices also request `float32-blendable` where the adapter has it.
+- Bundles grow by 8 to 20 KiB per chart (minified, gzip), most for scatter plots.
+- Copied source: `plots` now also needs the folder `plot-link`.
+
+### Fixed
+
 - `dispose()` frees the WebGL2 context of a plot at once. Before, replacing plots
   a few times could blank the ones still visible, first on Android, where Chrome
   keeps only 8 contexts. Safari still counts them until garbage collection and
@@ -30,57 +70,33 @@ mocks `ClientDataView` or the plot commands needs the new members.
   `contextrestored` does not follow `contextlost`.
 - WebGPU plots no longer drop to 10 frames per second in Firefox, which reports
   finished GPU work only every 100 ms (Mozilla bug 1870699).
-- `renderer: 'auto'` takes WebGL2 when WebGPU only runs in software while WebGL2
-  uses a GPU. An explicit renderer still applies.
-- `getDiagnostics()` names the GPU (`gpu`) and tells whether the CPU draws
-  instead (`software`). The demo shows both.
-- Scatter and histogram: `rectangleBrushGestures` with `button: 2` now work as
-  documented. With `shiftKey` they replace the measurement.
-- `pnpm benchmark:interaction` measures frames per second in Chromium, Firefox
-  and WebKit.
-- Linked plots: `createPlotLink` lets selections in scatter plots, histograms
-  and parallel coordinates filter each other (`crossfilter`, `intersect`,
-  `union` or `single`), with live previews. Applications add their own
-  selections with `setSelection`. See `LINKED_PLOTS.md`.
-- `createSharedGpu` and the creation option `sharedGpu` let several WebGPU
-  plots use one device. Scatter plots of the same typed arrays share the
-  uploaded columns.
-- Scatter: `selectLassoAsync` and `selectRectangleAsync` select without
-  blocking the page, on the GPU with WebGPU. The default bindings use them with
-  `asyncSelection: true`. Both take an `AbortSignal`.
-- Scatter: `overviewMode: 'density'` shows the density of every point above
-  about a million visible points, on both renderers. The default stays
-  `'points'`.
-- Scatter: blocking lasso selections with many corners are several times
-  faster.
-- Client data views: `setRowMask` filters by row next to the rules of the view.
-  `createRowMask`, `rowMaskToIndices` and `countRowMask` help with the masks.
-- Parallel coordinates: a cancelled pointer gesture (`pointercancel`) now drops
-  the brush preview and emits `brushcancel`. Before, it committed the preview.
-  `commands.cancelBrushPreview()` does the same for bindings of your own.
-- Brush events can carry `selectionKind`, and scatter lasso ranges their
-  `points`.
-- Bundles grow by 5 to 15 KiB per chart (minified, gzip).
-- WebGPU devices also request `float32-blendable` where the adapter has it.
-- The public API is stable from now on, also below 1.0: releases add to it, and
-  do not remove or rename.
 - WebGPU scatter plots now draw `Uint8Array` and `Uint16Array` columns on x
   correctly. WebGL2 always did.
+- Scatter: blocking lasso selections with many corners are several times
+  faster.
+- Scatter and histogram: `rectangleBrushGestures` with `button: 2` now work as
+  documented. With `shiftKey` they replace the measurement.
+- Parallel coordinates: on keyboard layouts where `.` shares a key with `;`,
+  `.` now raises the line opacity as documented. It lowered it before.
+
+### Demo and repository
+
 - Demo: `/explorer` links charts of up to five million rows and opens your own
   CSV and Parquet files in the browser. `/linked` redirects there. The start
   page leads there, and says what m-charts does and what it leaves to your
   application. The README and the package description say the same.
-- `pnpm benchmark:data-core` measures the new features, with results in
-  `docs/benchmarks.md`.
+- Demo: every chart page ships its own title, description, canonical link and
+  link preview in its HTML instead of the overview's. The hosted demo adds
+  `robots.txt` and `sitemap.xml`, answers unknown URLs with a 404 page and
+  keeps the fixture pages out of search results. The charts name the GPU.
+- `pnpm benchmark:data-core` and `pnpm benchmark:interaction` measure the new
+  features, and frames per second in Chromium, Firefox and WebKit. Results are
+  in `docs/benchmarks.md`.
 - Build and check the repository with TypeScript 6.0. The compiled files are
   unchanged, and the package is still tested with TypeScript 5.9, 6.0 and 7.1.
 - Docs: copied WebGPU source needs `@webgpu/types` before TypeScript 7.1.
   TypeScript 6.0 and 7.0 declare the WebGPU interfaces, but not constants such
   as `GPUBufferUsage`.
-- Demo: every chart page ships its own title, description, canonical link and
-  link preview in its HTML instead of the overview's. The hosted demo adds
-  `robots.txt` and `sitemap.xml`, answers unknown URLs with a 404 page and
-  keeps the fixture pages out of search results.
 
 ## 0.2.0
 

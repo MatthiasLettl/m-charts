@@ -18,7 +18,7 @@ export interface HistogramWebgpuPlotOptions extends HistogramPlotOptions {
   aggregationBackend?: HistogramWebgpuAggregationBackend;
   /** Requests GPU timestamp-query support when the adapter exposes it. */
   requestTimestampQuery?: boolean;
-  /** Share one GPU device and equal columns with other plots. Creation-only. */
+  /** Share one GPU device with other plots. Creation-only. */
   sharedGpu?: SharedGpu;
 }
 

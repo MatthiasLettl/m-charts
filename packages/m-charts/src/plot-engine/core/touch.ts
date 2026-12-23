@@ -1,5 +1,5 @@
 import { addEventListenerDisposable, DisposableStack, type Disposable } from './disposable.js';
-import type { NormalizedPointerEvent } from './events.js';
+import type { InputModifiers, NormalizedPointerEvent } from './events.js';
 import type { Point } from './geometry.js';
 import { normalizePointerEvent } from './input.js';
 import { createLatestRafScheduler } from './scheduler.js';
@@ -39,7 +39,10 @@ export interface TouchGestureHandlers {
 export interface TouchGestureOptions {
   readonly coordinateTarget: HTMLElement;
   /** Whether a gesture does anything. The page keeps the others, for example to scroll. */
-  isOn(gesture: 'touch-double-tap' | 'touch-drag' | 'touch-hold-drag' | 'touch-pinch'): boolean;
+  isOn(
+    gesture: 'touch-double-tap' | 'touch-drag' | 'touch-hold-drag' | 'touch-pinch',
+    modifiers?: InputModifiers,
+  ): boolean;
   /** Vertical swipes scroll the page. One finger then drags sideways or after a hold. */
   readonly pageScroll: boolean;
 }
@@ -126,7 +129,7 @@ export function createTouchGestures(
       start = event;
       onObject = kind === 'object';
       mode = 'pending';
-      if (!onObject && isOn('touch-hold-drag')) {
+      if (!onObject && isOn('touch-hold-drag', event.modifiers)) {
         holdTimer = globalThis.setTimeout(() => {
           mode = 'held';
           handlers.dragStart('touch-hold-drag', start!);
@@ -138,7 +141,7 @@ export function createTouchGestures(
     fingers.set(event.pointerId, event);
     if (!first) return;
     cancelDrag(event);
-    if (!isOn('touch-pinch')) return;
+    if (!isOn('touch-pinch', event.modifiers)) return;
     mode = 'pinch';
     pinched = false;
     pinchStart = measure();
@@ -153,7 +156,7 @@ export function createTouchGestures(
       globalThis.clearTimeout(holdTimer);
       const { x, y } = event.client;
       const scrolls = pageScroll && Math.abs(y - start!.client.y) > Math.abs(x - start!.client.x);
-      if (!onObject && (scrolls || !isOn('touch-drag'))) {
+      if (!onObject && (scrolls || !isOn('touch-drag', start!.modifiers))) {
         mode = 'idle';
         return;
       }
@@ -191,7 +194,7 @@ export function createTouchGestures(
       ownsTouch = true;
       handlers.drag(event);
     } else if (ended === 'pending') {
-      const isDouble = lastTap !== null && isOn('touch-double-tap') &&
+      const isDouble = lastTap !== null && isOn('touch-double-tap', event.modifiers) &&
         event.timeStamp - lastTap.timeStamp <= DOUBLE_TAP_MS &&
         distance(event.client, lastTap.client) <= DOUBLE_TAP_MAX_CSS_PX;
       lastTap = isDouble ? null : event;
@@ -235,7 +238,7 @@ export function createTouchGestures(
     if (event.cancelable) event.preventDefault();
   };
   disposables.add(addEventListenerDisposable(target, 'touchmove', (event) => {
-    if (mode === 'pending' ? onObject || (!pageScroll && isOn('touch-drag')) : mode !== 'idle' || ownsTouch) keep(event);
+    if (mode === 'pending' ? onObject || (!pageScroll && isOn('touch-drag', start!.modifiers)) : mode !== 'idle' || ownsTouch) keep(event);
   }, { passive: false }));
   disposables.add(addEventListenerDisposable(target, 'touchend', (event) => {
     if (ownsTouch) keep(event);

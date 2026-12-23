@@ -655,8 +655,10 @@ export function createDefaultParallelBindings(
       })),
     );
     const pinchAxis = createAxisPinch(plot);
-    const isBrushAction = (gesture: string) => {
-      const action = gestures(gesture, NO_MODIFIERS)?.action;
+    // A pinch keeps its action when a held key is released.
+    let pinchAction: ResolvedGestureAction | null = null;
+    const isBrushAction = (gesture: string, modifiers: InputModifiers) => {
+      const action = gestures(gesture, modifiers)?.action;
       return action === 'brush' || action === 'select';
     };
     disposables.push(createTouchGestures(inputElement, {
@@ -695,9 +697,11 @@ export function createDefaultParallelBindings(
         startDrag(event, gesture, action, brushHitTest === null ? null : hit ?? nearestAxisHit(plot, event));
       },
       pinch(phase, pinch, event) {
-        const action = gestures('touch-pinch', event.modifiers);
-        if (phase === 'start' && changesPlot(action)) hideInspection();
-        pinchAxis(phase, pinch, event, action);
+        if (phase === 'start') {
+          pinchAction = gestures('touch-pinch', event.modifiers);
+          if (changesPlot(pinchAction)) hideInspection();
+        }
+        pinchAxis(phase, pinch, event, pinchAction);
       },
       tap(gesture, event) {
         if (gesture === 'touch-double-tap') {
@@ -715,10 +719,10 @@ export function createDefaultParallelBindings(
     }, {
       coordinateTarget,
       // Drags along an axis are vertical, like the swipes that scroll the page.
-      isOn: (gesture) => (gesture === 'touch-double-tap' && brushHitTest !== null) || (
-        gestures(gesture, NO_MODIFIERS) !== null &&
+      isOn: (gesture, modifiers = NO_MODIFIERS) => (gesture === 'touch-double-tap' && brushHitTest !== null) || (
+        gestures(gesture, modifiers) !== null &&
         (gesture !== 'touch-drag' || options.pageScroll !== true) &&
-        (brushHitTest !== null || !isBrushAction(gesture))
+        (brushHitTest !== null || !isBrushAction(gesture, modifiers))
       ),
       pageScroll: options.pageScroll === true,
     }));
@@ -1297,7 +1301,8 @@ function handleKey(
   const action = pressed?.action.action;
   switch (action) {
     case 'clear':
-      if (event.repeat || plot.commands.getStateSnapshot().brush.activeBrushes.length === 0) {
+      // The default key only acts on brushes, a key of the application also on rows without them.
+      if (event.repeat || (!pressed!.own && plot.commands.getStateSnapshot().brush.activeBrushes.length === 0)) {
         return;
       }
       event.originalEvent.preventDefault();

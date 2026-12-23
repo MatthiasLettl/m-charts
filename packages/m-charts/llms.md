@@ -178,7 +178,12 @@ and [Client Data Views reference](CLIENT_DATA_VIEW.md).
 - Do not rebuild filters from `selectionchange` events yourself. Connect the
   plots and read `link.getCount()`, `getSelection(id)` and `getRowMask(id)`.
 - Feed tables, search fields and server results in with `setSelection(id, rows,
-  { kind })`. The id does not need a plot.
+  { kind })`. The id does not need a plot. Pass `keepEmpty: true` for searches and
+  filters, or a search without hits shows every row. `null` removes the selection.
+- Do not call `view.setRowMask` on a linked view, since the link owns its mask.
+  Without a link it shows only the rows of `createRowMask(rows, rowCount)`.
+- With `resolve: 'single'` a selection that replaces another one emits `change`
+  with `id: null`.
 - Pass one `createSharedGpu()` as `sharedGpu` to all WebGPU plots of a page. Do
   not change shared typed arrays in place.
 - Use `asyncSelection: true` or `selectLassoAsync` from about a million rows on,
@@ -1544,9 +1549,12 @@ interface FastScatterPlotOptions {
   focusedPlotId?: string | null;
   spec: FastScatterPlotSpec;
   viewport: FastScatterViewport;
+  clientView?: FastScatterClientViewBinding;
+  dataDomain?: FastScatterDataDomain;
   mode: FastScatterInteractionMode;
   axisMode: FastScatterAxisMode;
   renderingMode?: FastScatterRenderingMode;
+  overviewMode?: 'density' | 'points';
   opacityScale?: number;
   pointSizeScale?: number;
   theme?: FastScatterTheme;
@@ -1813,6 +1821,7 @@ interface FastScatterPlotCommands {
   getAggregation(): FastScatterAggregationSet | null;
   getCanvas(): HTMLCanvasElement;
   getHostElement(): HTMLElement;
+  getLayout(): FastScatterLayoutSnapshot;
   getOverlayElement(): HTMLDivElement;
   getOverlays(): readonly FastScatterOverlayDescriptor[];
   getReferenceLineAtPoint(request: {
@@ -1830,6 +1839,7 @@ interface FastScatterPlotCommands {
   getRenderSnapshot(): FastScatterRenderSnapshot;
   getStateSnapshot(): FastScatterStateSnapshot;
   emitBrushEvent(event: FastScatterBrushEvent): void;
+  emitGesture(event: PlotGestureEvent): void;
   playEasterEgg(options?: FastScatterEasterEggPlaybackOptions): boolean;
   render(): void;
   requestHeatmapBinSizeAdjust(request: {
@@ -1943,6 +1953,7 @@ Scatter default binding option shape:
 
 ```ts
 interface DefaultScatterBindingsOptions {
+  asyncSelection?: boolean; // select in the background, see selectLassoAsync
   easterEgg?: false | (FastScatterEasterEggPlaybackOptions & { sequence?: string });
   gestures?: ScatterGestureMap;
   inputElement?: HTMLElement;
@@ -2047,6 +2058,7 @@ Events:
 - `overlaychange`, `activeplotchange`, `cursorchange`
 - `pointsizeadjustrequest`, `heatmapbinsizeadjustrequest`
 - `viewportundorequest`
+- `gesture`
 - `contextlost`, `contextrestored`
 
 Scatter `selectionchange` emits `sourceIndices`, `selectedCount`, `sampleIds`,
@@ -2332,6 +2344,7 @@ Full option and callback shape:
 ```ts
 interface HistogramPlotOptions {
   spec: HistogramPlotSpec;
+  clientView?: HistogramClientViewBinding;
   columns?: HistogramColumns;
   aggregation?: HistogramAggregationSet;
   binSizes?: readonly HistogramBinSizeState[];
@@ -2387,12 +2400,16 @@ interface HistogramPlotCommands {
   getBinAtPoint(pointerCssX: number, pointerCssY: number): HistogramBinHit | null;
   getCanvas(): HTMLCanvasElement;
   getHostElement(): HTMLElement;
+  getDataViewport(): HistogramViewport;
+  getLayout(): HistogramLayout;
+  getSpec(): HistogramPlotSpec;
   getOverlayElement(): HTMLDivElement;
   getOverlays(): readonly HistogramOverlayDescriptor[];
   getPlotRectAtPoint(pointerCssX: number, pointerCssY: number): HistogramPlotRect | null;
   getRenderSnapshot(): HistogramRenderSnapshot;
   getStateSnapshot(): HistogramStateSnapshot;
   emitBrushEvent(event: HistogramBrushEvent): void;
+  emitGesture(event: PlotGestureEvent): void;
   hoverAtPoint(request: {
     pinned?: boolean;
     pointerCssX: number;
@@ -2488,6 +2505,7 @@ Events:
 - `overlaychange`, `activeplotchange`, `cursorchange`
 - `binsizeadjustrequest`
 - `viewportundorequest`
+- `gesture`
 - `contextlost`, `contextrestored`
 
 In continuous `binSizes`, `subplotId: ''` is the parameter default. A named
@@ -2535,6 +2553,8 @@ Histogram default binding option shape:
 ```ts
 interface DefaultHistogramBindingsOptions {
   inputElement?: HTMLElement;
+  gestures?: HistogramGestureMap;
+  pageScroll?: boolean;
   rectangleBrushGestures?: readonly {
     axisMode?: 'x' | 'y' | 'xy' | 'auto';
     button: 0 | 2;
@@ -2799,6 +2819,8 @@ Full option shape:
 ```ts
 interface ParallelFastPlotOptions {
   buffers: ParallelBuffers;
+  axisViewports?: ParallelAxisViewports;
+  clientView?: ParallelClientViewBinding;
   brushIntervals?: ParallelBrushIntervals;
   inspection?: ParallelFastInspectionState | null;
   selectedSourceIndices?: Uint32Array;
@@ -2836,7 +2858,7 @@ Important commands:
 - Style/theme: `requestLineOpacityAdjustment`, `updateLineOpacityScale`,
   `updateTheme`.
 - Overlays: `setOverlays`, `clearOverlays`, `getOverlays`.
-- Low-level: `emitBrushEvent`.
+- Low-level: `emitBrushEvent`, `emitGesture`.
 
 Parallel command signatures:
 
@@ -2845,9 +2867,11 @@ interface ParallelFastPlotCommands {
   getCanvas(): HTMLCanvasElement;
   getHoverCanvas(): HTMLCanvasElement;
   getHostElement(): HTMLElement;
+  getLayout(): ParallelFastLayout;
   getOverlays(): readonly ParallelFastOverlayDescriptor[];
   getRenderSnapshot(): ParallelFastRenderSnapshot;
   getStateSnapshot(): ParallelFastStateSnapshot;
+  cancelBrushPreview(options?: ParallelFastBrushCommandOptions): void;
   clearBrushes(options?: ParallelFastBrushCommandOptions): void;
   clearInspection(options?: ParallelFastInspectionCommandOptions): void;
   clearOverlays(kind?: ParallelFastOverlayKind): void;
@@ -2856,12 +2880,17 @@ interface ParallelFastPlotCommands {
     options?: ParallelFastBrushCommandOptions,
   ): void;
   drawHover(): ParallelWebgl2HoverDrawMetrics | null;
-  emitBrushEvent(event: ParallelFastBrushEvent): void;
+  emitBrushEvent(event: ParallelFastBrushEvent | ParallelFastBrushCancelEvent): void;
+  emitGesture(event: PlotGestureEvent): void;
   previewBrushIntervals(
     brushIntervals: ParallelBrushIntervals,
     options?: ParallelFastBrushCommandOptions,
   ): void;
   render(): void;
+  resetAxisViewports(options?: ParallelFastAxisViewportCommandOptions): void;
+  undoAxisViewport(options?: ParallelFastAxisViewportCommandOptions): void;
+  setAxisViewports(axisViewports: ParallelAxisViewports, options?: ParallelFastAxisViewportCommandOptions): void;
+  resolveInspectionAtPoint(query: ParallelInspectionQuery): Promise<ParallelNearestRecordResult | null> | null;
   requestLineOpacityAdjustment(
     adjustment: 'decrease' | 'increase' | 'reset',
     options?: { source?: BrushInteractionSource },
@@ -2909,6 +2938,7 @@ Events:
 - `inspectionchange`, `hovervisualchange`
 - `overlaychange`
 - `lineopacityadjustrequest`
+- `gesture`
 - `contextlost`, `contextrestored`, `dispose`
 
 Parallel default binding option shape:
@@ -2937,6 +2967,7 @@ interface DefaultParallelBindingsOptions {
     modifiers?: Partial<InputModifiers>;
   }[];
   coordinateTarget?: HTMLElement;
+  gestures?: ParallelGestureMap;
   ignoreKeyboardTarget?: (target: EventTarget | null) => boolean;
   inputAdapter?: DomInputAdapter;
   inputElement?: HTMLElement;
@@ -2947,6 +2978,7 @@ interface DefaultParallelBindingsOptions {
     smallDatasetFallbackRecordLimit?: number;
   };
   keyboardTarget?: EventTarget;
+  pageScroll?: boolean;
   shortcutGate?: () => boolean;
 }
 ```
@@ -2976,6 +3008,11 @@ interface ParallelFastBrushEvent extends BrushEventBase<
   reason: 'clear' | 'create' | 'move' | 'remove' | 'resize-max' | 'resize-min' | 'set';
   modifiers: InputModifiers;
   source: BrushInteractionSource;
+}
+
+// Payload of `brushcancel`.
+interface ParallelFastBrushCancelEvent extends Omit<ParallelFastBrushEvent, 'phase'> {
+  phase: 'cancel';
 }
 
 interface ParallelFastSelectionChangeEvent {

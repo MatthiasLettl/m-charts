@@ -1,8 +1,10 @@
-import { getClientViewFilterMask, releaseClientViewRowMask } from '../client-data-view/core/controller.js';
 import {
-  assertRowMask, combineRowMasks, countRowMask, createRowMask, rowMaskToIndices, type RowMask,
+  checkClientViewRowMask, getClientViewFilterMask, releaseClientViewRowMask,
+} from '../client-data-view/core/controller.js';
+import {
+  assertRowCount, assertRowMask, combineRowMasks, countRowMask, createRowMask, rowMaskToIndices, type RowMask,
 } from '../client-data-view/core/rowMask.js';
-import { toDisposable, type Disposable } from '../plot-engine/core/disposable.js';
+import { disposeAll, toDisposable, type Disposable } from '../plot-engine/core/disposable.js';
 import { createEmitter, type Unsubscribe } from '../plot-engine/core/emitter.js';
 import { createLatestRafScheduler } from '../plot-engine/core/scheduler.js';
 import {
@@ -36,7 +38,7 @@ export interface CreatePlotLinkOptions {
 }
 
 export interface PlotLinkChangeEvent {
-  /** The changed selection, or null when several changed at once. */
+  /** The changed selection, or null when several changed at once, for example with `single`. */
   readonly id: string | null;
 }
 
@@ -44,6 +46,16 @@ export interface PlotLinkChangeEvent {
 export interface LinkablePlot {
   readonly hostElement: HTMLElement;
   dispose(): void;
+}
+
+export interface PlotLinkSelectionOptions {
+  /**
+   * Whether a result without rows still counts and hides every row, for example
+   * for a search without hits. By default it removes the selection.
+   */
+  readonly keepEmpty?: boolean;
+  /** How the rows combine with the selection of the same id. `replace` by default. */
+  readonly kind?: PlotLinkSelectionKind;
 }
 
 export interface PlotLink {
@@ -75,16 +87,16 @@ export interface PlotLink {
    */
   prepare(id: string, dimension?: string): void;
   /** Show rows as if they were selected, until a selection with this id or `cancelPreview()`. */
-  preview(id: string, rows: PlotLinkRows, options?: { readonly kind?: PlotLinkSelectionKind }): void;
+  preview(id: string, rows: PlotLinkRows, options?: PlotLinkSelectionOptions): void;
   /**
    * Select rows from application code. The id can name a linked plot or any
    * other source, such as a table or a form. An empty result removes the
-   * selection.
+   * selection, unless `keepEmpty` is set.
    */
   setSelection(
     id: string,
     rows: PlotLinkRows | null,
-    options?: { readonly kind?: PlotLinkSelectionKind },
+    options?: PlotLinkSelectionOptions,
   ): void;
 }
 
@@ -108,7 +120,7 @@ const MAX_TILE_CELLS = 16_000_000;
 
 export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   const { rowCount, resolve = 'crossfilter', previewRowLimit = DEFAULT_PREVIEW_ROW_LIMIT } = options;
-  if (!Number.isSafeInteger(rowCount) || rowCount < 0) throw new TypeError('rowCount must be a row count.');
+  assertRowCount(rowCount);
   if (!['crossfilter', 'intersect', 'single', 'union'].includes(resolve)) {
     throw new TypeError('resolve must be crossfilter, intersect, single or union.');
   }
@@ -118,7 +130,12 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   const selections = new Map<string, RowMask>();
   const tiles = new Map<string, LinkTile | null>();
   const scheduler = createLatestRafScheduler<{ id: string; gesture: PreviewGesture }>(
-    ({ id, gesture }) => showPreview(id, gesture),
+    ({ id, gesture }) => {
+      try { showPreview(id, gesture); } catch (error) {
+        reportError(error, 'previewed');
+        try { cancelPreview(); } catch (cancelError) { reportError(cancelError, 'previewed'); }
+      }
+    },
   );
   let previewing = false;
   /** The running preview. */
@@ -127,6 +144,10 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   // Set while the link itself changes a plot's selection.
   let syncing = false;
   let disposed = false;
+
+  function reportError(error: unknown, action: 'connected' | 'disposed' | 'previewed'): void {
+    console.error(`A linked view or listener failed while a plot was ${action}.`, error);
+  }
 
   function assertActive(): void {
     if (disposed) throw new Error('The plot link is disposed.');
@@ -198,22 +219,27 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     tiles.clear();
     const next = rows === null || (!keepEmpty && rows.every((word) => word === 0)) ? null : rows;
     selections.delete(id);
+    let changed: string | null = id;
+    let failure: { readonly error: unknown } | undefined;
     if (next !== null && resolve === 'single') {
       for (const other of [...selections.keys()]) {
         selections.delete(other);
+        changed = null;
         // Clearing a plot also ends its gesture.
         if (running?.id === other) running = null;
         const adapter = connections.get(other)?.adapter;
         adapter?.setHighlight(null);
-        withoutEcho(() => adapter?.clear());
+        // A failing listener of that plot must not stop the commit halfway.
+        try { withoutEcho(() => adapter?.clear()); } catch (error) { failure ??= { error }; }
       }
     }
     if (next !== null) selections.set(id, next);
     connections.get(id)?.adapter.setHighlight(next);
     try { applyMasks(); } finally {
       if (running !== null) schedulePreview(running.id, running.gesture);
-      emitter.emit('change', { id });
+      emitter.emit('change', { id: changed });
     }
+    if (failure !== undefined) throw failure.error;
   }
 
   function endPreview(): void {
@@ -230,7 +256,12 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   function cancelPreview(): void {
     const active = previewing;
     endPreview();
-    if (active) applyMasks();
+    if (!active) return;
+    try { applyMasks(); } catch (error) {
+      // Another call can try again.
+      previewing = true;
+      throw error;
+    }
   }
 
   function getTile(
@@ -289,6 +320,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       if (target.previewed && (usesTile || !usesMask)) {
         target.previewed = false;
         applyMask(target, resolveMask(target.id));
+        if (!previewing) return;
       }
       const tile = usesTile ? getTile(target, id, range, kind === 'append') : null;
       if (tile !== null) {
@@ -298,11 +330,17 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       target.adapter.tiles?.clearPreview();
       if (!usesMask) continue;
       if (next === undefined) {
-        next = resolve === 'single' ? new Map() : new Map(selections);
-        next.set(id, applyKind(id, gesture.rows(), kind));
+        const rows = applyKind(id, gesture.rows(), kind);
+        // As in `commit`: without rows there is no selection.
+        const isEmpty = !gesture.keepEmpty && rows.every((word) => word === 0);
+        next = resolve === 'single' && !isEmpty ? new Map() : new Map(selections);
+        if (isEmpty) next.delete(id);
+        else next.set(id, rows);
       }
       target.previewed = true;
       applyMask(target, resolveMask(target.id, next));
+      // A listener of the view ended this preview, here and above.
+      if (!previewing) return;
     }
   }
 
@@ -322,6 +360,16 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       }
     }
     const existing = selections.has(id) ? null : adapter.getSelection();
+    const rows = existing?.rows();
+    const selects = rows !== undefined && (existing!.keepEmpty === true || rows.some((word) => word !== 0));
+    // Views can refuse rows. Ask them before anything changes.
+    const next = !selects ? selections : new Map(resolve === 'single' ? [] : selections).set(id, rows);
+    checkClientViewRowMask(adapter.view, resolveMask(id, next));
+    if (selects) {
+      for (const other of connections.values()) {
+        checkClientViewRowMask(other.adapter.view, resolveMask(other.id, next));
+      }
+    }
     const subscription = adapter.observe({
       cancel() {
         // A search that ends late must not stop the drag in another plot.
@@ -338,12 +386,23 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     });
     const connection: Connection = { adapter, applied: null, id, previewed: false, subscription };
     connections.set(id, connection);
-    const rows = existing?.rows();
-    if (rows !== undefined && (existing!.keepEmpty || rows.some((word) => word !== 0))) commit(id, rows, true);
-    // The application selected rows for this id before.
-    else if (selections.has(id)) withoutEcho(() => adapter.showSelection(selections.get(id)!));
-    adapter.setHighlight(selections.get(id) ?? null);
-    applyMask(connection, resolveMask(id));
+    try {
+      if (selects) {
+        // The views accepted the rows, so only a listener can fail. The link is complete by then.
+        try { commit(id, rows, true); } catch (error) { reportError(error, 'connected'); }
+        // The application selected rows for this id before.
+      } else if (selections.has(id)) withoutEcho(() => adapter.showSelection(selections.get(id)!));
+      adapter.setHighlight(selections.get(id) ?? null);
+      applyMask(connection, resolveMask(id));
+    } catch (error) {
+      // Take back what this call did. A selection of the application stays.
+      connections.delete(id);
+      tiles.clear();
+      try {
+        disposeAll([() => release(connection), () => { if (selects) commit(id, null); }]);
+      } catch (cleanupError) { reportError(cleanupError, 'connected'); }
+      throw error;
+    }
     return toDisposable(() => disconnect(connection));
   }
 
@@ -360,11 +419,22 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       // The view may live on. Wait until the plot no longer listens to it.
       queueMicrotask(() => {
         const next = [...connections.values()].find((other) => other.adapter.view === view);
-        if (next === undefined || next.applied !== applied) releaseClientViewRowMask(view, applied);
+        if (next !== undefined && next.applied === applied) return;
+        try { releaseClientViewRowMask(view, applied); } catch (error) { reportError(error, 'disposed'); }
       });
-    } else release(connection);
-    if (selections.has(id)) commit(id, null);
-    else if (current?.id === id) cancelPreview();
+    }
+    const cleanUp = () => disposeAll([
+      () => { if (!plotDisposed) release(connection); },
+      () => {
+        if (selections.has(id)) commit(id, null);
+        else if (current?.id === id) cancelPreview();
+      },
+    ]);
+    if (!plotDisposed) return cleanUp();
+    try { cleanUp(); } catch (error) {
+      // It must not keep the plot from being disposed.
+      reportError(error, 'disposed');
+    }
   }
 
   function release({ adapter, applied, subscription }: Connection): void {
@@ -420,7 +490,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       selections.clear();
       tiles.clear();
       emitter.clear();
-      for (const connection of open) release(connection);
+      disposeAll(open.map((connection) => () => release(connection)));
     },
     getCount(id) {
       const mask = resolveMask(id);
@@ -433,12 +503,13 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     },
     on: (type, listener) => emitter.on(type, listener),
     prepare,
-    preview(id, rows, { kind = 'replace' } = {}) {
+    preview(id, rows, { keepEmpty = false, kind = 'replace' } = {}) {
       assertActive();
-      const mask = toMask(rows);
-      schedulePreview(id, { kind, rows: () => mask });
+      // Applications can use one array for every step.
+      const mask = toMask(rows).slice();
+      schedulePreview(id, { keepEmpty, kind, rows: () => mask });
     },
-    setSelection(id, rows, { kind = 'replace' } = {}) {
+    setSelection(id, rows, { keepEmpty = false, kind = 'replace' } = {}) {
       assertActive();
       const combined = rows === null ? null : applyKind(id, toMask(rows).slice(), kind);
       const next = combined?.some((word) => word !== 0) ? combined : null;
@@ -449,7 +520,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
           else adapter.showSelection(next);
         });
       }
-      commit(id, next);
+      commit(id, keepEmpty ? combined : next, keepEmpty);
     },
   };
 }

@@ -353,6 +353,28 @@ Explicit categorical maps accept plain keys (`steady`) or canonical keys
 (`string:steady`). Saved-selection membership is simply another supplied
 field.
 
+## Row Masks
+
+`view.setRowMask(mask)` shows only the marked rows, in addition to the filters
+of the view. Use it for rows that a rule cannot describe, such as the hits of a
+search. Transformations and styles keep the values they have without the mask,
+and `exportState()` does not contain it. `null` removes it.
+
+```ts
+import { countRowMask, createRowMask, type ClientDataView } from '@matthiaslettl/m-charts/client-data-view';
+
+export function showRows(view: ClientDataView, rows: Uint32Array) {
+  const mask = createRowMask(rows, view.dataset.rowCount);
+  view.setRowMask(mask);
+  return countRowMask(mask);
+}
+```
+
+A mask has one bit per source row, least significant bit first. The view keeps
+the array, so pass a new one for each change. `rowMaskToIndices` returns the row
+numbers. A view has one mask, and `createPlotLink` sets the mask of linked views.
+For those call `link.setSelection(id, rows)` instead.
+
 ## State, Callbacks, Persistence, And Synchronization
 
 `getFilters()`, `getTransformations()`, `getStyles()`, and `getState()` inspect

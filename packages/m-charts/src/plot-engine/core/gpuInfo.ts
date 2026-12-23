@@ -21,11 +21,25 @@ export function readWebglGpuInfo(gl: WebGL2RenderingContext): GpuInfo {
   return { ...(name && { gpu: name }), software: SOFTWARE_NAME.test(name) };
 }
 
+/**
+ * The parts of `GPUAdapter` that name the GPU. Copies of the WebGL2 source
+ * compile without the WebGPU types, so this file must not use them.
+ */
+interface GpuAdapterLike {
+  readonly info?: {
+    readonly architecture?: string;
+    readonly description?: string;
+    readonly device?: string;
+    readonly isFallbackAdapter?: boolean;
+    readonly vendor?: string;
+  };
+}
+
 /** @internal */
-export function readWebgpuGpuInfo(adapter: GPUAdapter | undefined): GpuInfo {
+export function readWebgpuGpuInfo(adapter: GpuAdapterLike | undefined): GpuInfo {
   if (!adapter) return {};
   // Older browsers have no `info`, or keep the flag on the adapter itself.
-  const info = adapter.info as Partial<GPUAdapterInfo> | undefined;
+  const { info } = adapter;
   const name = info?.description ||
     [info?.vendor, info?.architecture, info?.device].filter(Boolean).join(' ');
   const fallback = info?.isFallbackAdapter ??

@@ -31,7 +31,9 @@ import type {
   ParallelWebgl2RendererSetupMetrics,
   ParallelWebgl2SelectedUpdateMetrics,
 } from '../../packages/m-charts/src/m-parallel/core/index.ts';
+import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 import {
+  createParallelClientDataView,
   PARALLEL_AXIS_MAX_DISPLAY_VALUE,
   PARALLEL_AXIS_MIN_DISPLAY_VALUE,
   parallelDisplayValueToRenderedNormalizedValue,
@@ -2446,7 +2448,63 @@ plot.commands.getCanvas().dispatchEvent(new Event('webglcontextrestored'));
 assert.equal(renderers.length, 2);
 assert.deepEqual(renderers[1]!.axisViewports.b, { min: 1.25, max: 2.5 });
 assert.equal(hoverRenderers.length, 2);
-const restoredRendererDrawCount = renderers[1]!.draws.length;
+
+// A new renderer neither commits a brush preview nor ends it.
+plot.commands.commitBrushIntervals({ a: [{ max: 2, min: 1 }] });
+const committedBrush = plot.commands.getStateSnapshot();
+const previewedBrush = { a: [{ max: 1, min: 0 }] };
+plot.commands.previewBrushIntervals(previewedBrush);
+plot.update({ preserveDrawingBuffer: true });
+assert.deepEqual(plot.commands.getStateSnapshot().brush.brushIntervals, previewedBrush);
+assert.deepEqual(plot.commands.getStateSnapshot().selectedSourceIndices, committedBrush.selectedSourceIndices);
+plot.commands.cancelBrushPreview();
+assert.deepEqual(plot.commands.getStateSnapshot().brush.brushIntervals, committedBrush.brush.brushIntervals);
+plot.update({ preserveDrawingBuffer: false });
+plot.commands.clearBrushes({ source: 'test-hook' });
+
+// Neither do new rows of a client view, also with a renderer that cannot take them.
+{
+  const buffers = createBuffers();
+  const view = createParallelClientDataView({ buffers });
+  const viewPlot = createParallelFastPlot(new FakeElement(document as unknown as FakeDocument) as unknown as HTMLElement, {
+    buffers, clientView: { view }, hoverRendererFactory, rendererFactory, selectedVisualUpdateDelayMs: 0,
+  });
+  const commits: ParallelBrushIntervals[] = [];
+  viewPlot.on('brushcommit', (event) => commits.push(event.brushIntervals));
+  viewPlot.commands.previewBrushIntervals(previewedBrush);
+  view.setRowMask(createRowMask([0, 1], buffers.recordCount));
+  assert.deepEqual([commits, viewPlot.commands.getStateSnapshot().brush.brushIntervals], [[], previewedBrush]);
+  viewPlot.commands.cancelBrushPreview();
+  assert.deepEqual(viewPlot.commands.getStateSnapshot().brush.brushIntervals, {});
+  viewPlot.commands.commitBrushIntervals(previewedBrush);
+  view.setRowMask(null);
+  assert.deepEqual(viewPlot.commands.getStateSnapshot().brush.brushIntervals, previewedBrush);
+  // Rows selected by a command stay selected without brushes.
+  viewPlot.commands.clearBrushes();
+  viewPlot.commands.setSelectedSourceIndices(Uint32Array.of(1));
+  view.setRowMask(createRowMask([1], buffers.recordCount));
+  assert.deepEqual([...viewPlot.commands.getStateSnapshot().selectedSourceIndices], [1]);
+  // A key of the application clears them too. The default one waits for a brush.
+  const escape = (own: boolean) => {
+    const input = new ManualInputAdapter();
+    const binding = viewPlot.use(createDefaultParallelBindings({
+      ...(own ? { gestures: { 'key:escape': 'clear' } } : {}), inputAdapter: input,
+    }));
+    input.emit('key', makeKeyEvent('keydown', { code: 'Escape', key: 'Escape' }));
+    binding.dispose();
+    return viewPlot.commands.getStateSnapshot().selectedSourceIndices.length;
+  };
+  assert.deepEqual([escape(false), escape(true)], [1, 0]);
+  // A preview is not part of the selection yet.
+  const filters: unknown[] = [];
+  viewPlot.on('selectionchange', (event) => filters.push(event.filters, event.brushIntervals));
+  viewPlot.commands.previewBrushIntervals(previewedBrush);
+  view.setRowMask(null);
+  assert.deepEqual(filters, [[], {}]);
+  viewPlot.dispose();
+}
+
+const restoredRendererDrawCount = renderers.at(-1)!.draws.length;
 
 let disposeEventCount = 0;
 plot.on('dispose', () => {
@@ -2455,7 +2513,7 @@ plot.on('dispose', () => {
 plot.dispose();
 assert.equal(disposeEventCount, 1);
 assert.equal(host.children.length, 0);
-assert.equal(renderers[1]!.disposed, true);
+assert.equal(renderers.at(-1)!.disposed, true);
 assert.equal(hoverRenderers[1]!.disposed, true);
 
 plot.commands.render();
@@ -2465,7 +2523,7 @@ plot.update({ lineOpacityScale: 2 });
 plot.use(() => {
   throw new Error('disposed plot should not attach bindings');
 });
-assert.equal(renderers[1]!.draws.length, restoredRendererDrawCount);
+assert.equal(renderers.at(-1)!.draws.length, restoredRendererDrawCount);
 assert.deepEqual(hoverEvents, [1, -1, 1, -1, 1, -1]);
 
 console.log('parallel-fast engine lifecycle tests passed');

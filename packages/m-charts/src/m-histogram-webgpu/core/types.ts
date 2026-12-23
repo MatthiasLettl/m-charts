@@ -33,6 +33,6 @@ export interface HistogramWebgpuRendererLifecycle {
 export interface HistogramWebgpuRendererOptions extends HistogramRendererOptions {
   readonly lifecycle?: HistogramWebgpuRendererLifecycle;
   readonly requestTimestampQuery?: boolean;
-  /** Share one GPU device and equal columns with other plots. */
+  /** Share one GPU device with other plots. */
   readonly sharedGpu?: SharedGpu;
 }

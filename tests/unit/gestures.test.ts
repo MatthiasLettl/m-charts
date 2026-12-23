@@ -29,10 +29,22 @@ assert.equal(resolve('touch-tap', held()), null);
 // Keys follow their label and then their position.
 assert.equal(resolve.key(key('q', 'KeyQ')), null);
 assert.equal(resolve.key(key('a', 'KeyQ')), null);
-assert.deepEqual(resolve.key(key('à', 'Digit0')), { action: { action: 'reset' }, gesture: 'key:0' });
-assert.deepEqual(resolve.key(key('ß', 'Minus')), { action: { action: 'undo' }, gesture: 'key:ß' });
-assert.deepEqual(resolve.key(key('K', 'KeyK', 'meta', 'shift'), true), { action: { action: 'clear' }, gesture: 'key:k' });
+assert.deepEqual(resolve.key(key('à', 'Digit0')), { action: { action: 'reset' }, gesture: 'key:0', own: false });
+assert.deepEqual(resolve.key(key('ß', 'Minus')), { action: { action: 'undo' }, gesture: 'key:ß', own: true });
+assert.deepEqual(resolve.key(key('K', 'KeyK', 'meta', 'shift'), true), { action: { action: 'clear' }, gesture: 'key:k', own: true });
 assert.notEqual(resolve.key(key('0', 'Digit0', 'ctrl')), null);
+// The position only counts for the defaults.
+assert.equal(createGestureResolver({ 'key:+': 'increase' }).key(key('=', 'Equal'))?.gesture, 'key:+');
+assert.equal(createGestureResolver({ 'key:+': 'increase' }, { 'key:+': 'event' }).key(key('=', 'Equal')), null);
+// Text fields keep what users type, also with an own key that has a default.
+const typed = (label: string, code: string) =>
+  ({ ...key(label, code), originalEvent: { target: { parentElement: null, tagName: 'INPUT' } } }) as unknown as NormalizedKeyEvent;
+assert.equal(createGestureResolver({ 'key:q': 'undo' }, { 'key:f': 'event', 'key:q': 'event' }).key(typed('f', 'KeyF')), null);
+assert.equal(createGestureResolver({ 'key:q': 'undo' }, { 'key:q': 'event' }).key(typed('q', 'KeyQ')), null);
+assert.notEqual(createGestureResolver({ 'key:q': 'undo' }).key(typed('q', 'KeyQ')), null);
+// Shortcuts of the browser stay with it, unless the application names the held keys.
+assert.equal(resolve.key(key('ß', 'Minus', 'ctrl')), null);
+assert.notEqual(resolve.key(key('ß', 'Minus', 'shift')), null);
 assert.equal(resolve.key(key('0', 'Digit0', 'ctrl'), true), null);
 
 assert.throws(() => createGestureResolver({ 'left-drag': 'zoom' }), /Unknown gesture "left-drag"/);

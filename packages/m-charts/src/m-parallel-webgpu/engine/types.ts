@@ -26,7 +26,7 @@ export interface ParallelWebgpuPlotOptions extends ParallelFastPlotOptions {
   representativeRecordLimit?: number;
   /** Requests optional GPU timestamp-query support. Creation-only. */
   requestTimestampQuery?: boolean;
-  /** Share one GPU device and equal columns with other plots. Creation-only. */
+  /** Share one GPU device with other plots. Creation-only. */
   sharedGpu?: SharedGpu;
 }
 

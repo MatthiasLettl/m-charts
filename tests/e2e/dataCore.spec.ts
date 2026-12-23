@@ -143,14 +143,14 @@ for (const renderer of renderers) {
     await page.mouse.up({ button: 'right' });
     await page.keyboard.up('Space');
 
-    // An outline without an area selects nothing, so its preview ends as well.
+    // An outline without an area selects nothing, so its preview shows every row.
     await page.evaluate(() => (globalThis as unknown as { gesture: { link: { clear(): void } } }).gesture.link.clear());
     await read();
     await page.keyboard.down('Space');
     await page.mouse.move(...at(0.2, 0.2));
     await page.mouse.down({ button: 'right' });
     await page.mouse.move(...at(0.6, 0.6));
-    expect((await read()).histogram).toBeLessThan(120_000);
+    expect(await read()).toMatchObject({ events: ['brushstart'], histogram: 120_000 });
     await page.mouse.up({ button: 'right' });
     await page.keyboard.up('Space');
     expect(await read()).toEqual({ events: ['brushcancel'], histogram: 120_000, selection: 0 });

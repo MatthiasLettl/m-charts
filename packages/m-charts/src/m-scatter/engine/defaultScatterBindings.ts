@@ -29,7 +29,7 @@ import {
   MOUSE_DRAGS,
   moveAxisRange,
   reportsClick,
-  shouldIgnoreSpaceShortcutTarget,
+  isEditableTarget,
   withHeldShiftModifier,
   XY_GESTURES,
   type GestureMap,
@@ -325,6 +325,8 @@ export function createDefaultScatterBindings(
         dispatchPointer(normalizedEvent);
       });
       const zoomPinch = createPinch(plot);
+      // A pinch keeps its action when a held key is released.
+      let pinchAction: ResolvedGestureAction | null = null;
       disposables.add(createTouchGestures(inputTarget, {
         begin(event) {
           if (isInteractivePointerTarget(event.originalEvent.target)) return null;
@@ -355,9 +357,11 @@ export function createDefaultScatterBindings(
           pointerDrag = startDrag(plot, event, gesture, action, lassoHeld);
         },
         pinch(phase, pinch, event) {
-          const action = gestures('touch-pinch', event.modifiers);
-          if (phase === 'start' && changesPlot(action)) hideDetails();
-          zoomPinch(phase, pinch, event, action);
+          if (phase === 'start') {
+            pinchAction = gestures('touch-pinch', event.modifiers);
+            if (changesPlot(pinchAction)) hideDetails();
+          }
+          zoomPinch(phase, pinch, event, pinchAction);
         },
         tap(gesture, event) {
           if (gesture === 'touch-double-tap' && requestReferenceLine(plot, event, options)) return;
@@ -380,7 +384,7 @@ export function createDefaultScatterBindings(
         },
       }, {
         coordinateTarget: plot.hostElement,
-        isOn: (gesture) => gestures(gesture, NO_MODIFIERS) !== null ||
+        isOn: (gesture, modifiers = NO_MODIFIERS) => gestures(gesture, modifiers) !== null ||
           (gesture === 'touch-double-tap' && Boolean(options.referenceLineGestures && options.referenceLineGestures.create)),
         pageScroll: options.pageScroll === true,
       }));
@@ -464,7 +468,7 @@ export function createDefaultScatterBindings(
         if (isLassoKey(event)) {
           lassoHeld =
             event.type === 'keydown' &&
-            !shouldIgnoreSpaceShortcutTarget(event.originalEvent.target);
+            !isEditableTarget(event.originalEvent.target);
         }
         if (!easterEggHandledKeyEvents.has(event.originalEvent as KeyboardEvent)) {
           easterEggKeyBuffer = handleEasterEggKey(
@@ -508,7 +512,7 @@ export function createDefaultScatterBindings(
         );
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'keydown', (event) => {
-            if (isLassoKey(normalizeKeyEvent(event)) && !shouldIgnoreSpaceShortcutTarget(event.target)) {
+            if (isLassoKey(normalizeKeyEvent(event)) && !isEditableTarget(event.target)) {
               lassoHeld = true;
               if (isPointerOverPlot(plot, lastPointerEvent)) {
                 event.preventDefault();
@@ -1871,7 +1875,7 @@ function handleEasterEggKey(
     event.repeat ||
     event.defaultPrevented ||
     hasShortcutModifier(event) ||
-    shouldIgnoreSpaceShortcutTarget(event.originalEvent.target)
+    isEditableTarget(event.originalEvent.target)
   ) {
     return currentBuffer;
   }

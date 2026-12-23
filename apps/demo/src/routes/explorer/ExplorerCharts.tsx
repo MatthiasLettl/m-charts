@@ -92,7 +92,7 @@ export function ExplorerCharts({ charts, controls, notice, onChartsChange, onDra
     const { values } = byKey.get(column)!;
     const mask = new Uint32Array(Math.ceil(rowCount / 32));
     for (let row = 0; row < rowCount; row += 1) if (test(values[row]!)) mask[row >>> 5]! |= 1 << (row & 31);
-    link.setSelection(id, { mask });
+    link.setSelection(id, { mask }, { keepEmpty: true });
   };
 
   const isEmpty = rowCount === 0;

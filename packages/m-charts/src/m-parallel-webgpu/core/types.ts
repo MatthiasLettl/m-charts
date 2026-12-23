@@ -58,7 +58,7 @@ export interface ParallelWebgpuRendererOptions {
   renderMode?: ParallelWebgpuRenderMode;
   representativeRecordLimit?: number;
   requestTimestampQuery?: boolean;
-  /** Share one GPU device and equal columns with other plots. */
+  /** Share one GPU device with other plots. */
   sharedGpu?: SharedGpu;
   theme?: ParallelFastTheme;
 }

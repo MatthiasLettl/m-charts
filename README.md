@@ -44,9 +44,11 @@ import { createScatterPlot, createDefaultScatterAxes } from '@matthiaslettl/m-ch
 ```
 
 The type declarations need TypeScript 5.7 or later and `moduleResolution` set to
-`bundler`, `node16` or `nodenext`. The public API is stable: new releases add to
-it and do not remove or rename anything, also below 1.0. Rendering details and
-defaults can improve; the [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md) names them.
+`bundler`, `node16` or `nodenext`. The public API is stable: 1.x releases add to
+it and do not remove or rename anything. Interfaces that you implement or mock
+and classes that you extend can gain members, and rendering details and defaults
+can improve; the
+[changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md) names them.
 <!-- /shared:installation -->
 
 See the [package README](packages/m-charts/README.md#installation) for entry
@@ -340,7 +342,7 @@ declare const histogram: HistogramPlotInstance;
 const link = createPlotLink({ rowCount: 1_000_000 }); // resolve: 'crossfilter' by default
 link.connect('scatter', scatter);
 link.connect('histogram', histogram);
-link.setSelection('search', [3, 5, 8]); // a selection of your application, without a plot
+link.setSelection('search', [3, 5, 8], { keepEmpty: true }); // a selection of your application, without a plot
 link.on('change', () => console.log(link.getCount()));
 ```
 

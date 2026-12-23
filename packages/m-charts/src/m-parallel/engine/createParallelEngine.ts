@@ -504,11 +504,14 @@ export function createParallelEngine(
     source: NonNullable<ParallelFastBrushCommandOptions['source']>,
     explicit = false,
   ): void {
+    // A brush that is still being dragged selects nothing yet.
+    const committed = committedBrushIntervals ?? brushIntervals;
+    const committedBrushes = getActiveBrushes(committed, optionsState.buffers);
     const event: ParallelFastSelectionChangeEvent = {
-      activeBrushes,
-      brushIntervals,
+      activeBrushes: committedBrushes,
+      brushIntervals: committed,
       computeMs: 0,
-      filters: createParallelSelectionFilters(activeBrushes, optionsState.buffers),
+      filters: createParallelSelectionFilters(committedBrushes, optionsState.buffers),
       reason: 'set',
       selectedCount: sourceIndices.length,
       source,
@@ -625,7 +628,7 @@ export function createParallelEngine(
       },
     );
     renderer.updateAxisViewports?.(axisViewports);
-    renderer.updateBrushIntervals?.(brushIntervals);
+    renderer.updateBrushIntervals?.(committedBrushIntervals ?? brushIntervals);
     hoverRenderer = hoverRendererFactory(hoverCanvas, optionsState.buffers, {
       preserveDrawingBuffer: optionsState.preserveDrawingBuffer,
       theme: optionsState.theme,
@@ -693,8 +696,9 @@ export function createParallelEngine(
         },
       );
     }
-    if (optionsState.deferSelectionUntilRenderer && activeBrushes.length > 0) {
-      computeAndCommitSelection(brushIntervals, 'set', 'command', {
+    const committed = committedBrushIntervals ?? brushIntervals;
+    if (optionsState.deferSelectionUntilRenderer && getActiveBrushes(committed, optionsState.buffers).length > 0) {
+      computeAndCommitSelection(committed, 'set', 'command', {
         scheduleVisualUpdate: true,
       });
     }
@@ -1386,6 +1390,11 @@ export function createParallelEngine(
           return;
         }
         cancelScheduledSelectedVisualUpdate();
+        // A brush that is still being dragged stays a preview.
+        const preview = partialOptions.brushIntervals === undefined && committedBrushIntervals !== null
+          ? brushIntervals
+          : null;
+        if (preview !== null) optionsState = { ...optionsState, brushIntervals: committedBrushIntervals! };
         committedBrushIntervals = null;
         brushIntervals = cloneBrushIntervals(optionsState.brushIntervals);
         activeBrushes = getActiveBrushes(brushIntervals, optionsState.buffers);
@@ -1412,6 +1421,12 @@ export function createParallelEngine(
           // briefly clear it or notify listeners of a nonexistent change.
           selectionRequestSequence += 1;
           recreateRenderers();
+        } else if (activeBrushes.length === 0 && partialOptions.selectedSourceIndices !== undefined &&
+          previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined) {
+          // Other rows of a client view keep the selection, as `updateClientViewBuffers` does.
+          selectionRequestSequence += 1;
+          recreateRenderers();
+          emitProgrammaticSelectionChange(optionsState.selectedSourceIndices, 'command');
         } else if (optionsState.deferSelectionUntilRenderer) {
           selectionRequestSequence += 1;
           recreateRenderers();
@@ -1425,6 +1440,12 @@ export function createParallelEngine(
             scheduleVisualUpdate: false,
           });
           recreateRenderers();
+        }
+        if (preview !== null) {
+          committedBrushIntervals = brushIntervals;
+          brushIntervals = preview;
+          optionsState = { ...optionsState, brushIntervals };
+          activeBrushes = getActiveBrushes(brushIntervals, optionsState.buffers);
         }
         syncBrushOverlay();
         syncInspectionOverlay();

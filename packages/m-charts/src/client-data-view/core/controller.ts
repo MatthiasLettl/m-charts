@@ -15,6 +15,7 @@ import type {
 type EventName = 'change' | 'filterchange' | 'stylechange' | 'transformationchange';
 
 const linkAccess = new WeakMap<ClientDataView, {
+  checkRowMask(mask: RowMask | null): void;
   getFilterMask(): RowMask;
   releaseRowMask(mask: RowMask | null): void;
 }>();
@@ -22,6 +23,11 @@ const linkAccess = new WeakMap<ClientDataView, {
 /** @internal Rows that pass the view's own filters, without its row mask. */
 export function getClientViewFilterMask(view: ClientDataView): RowMask | undefined {
   return linkAccess.get(view)?.getFilterMask();
+}
+
+/** @internal Throws when the view would refuse this row mask. Nothing changes. */
+export function checkClientViewRowMask(view: ClientDataView, mask: RowMask | null): void {
+  linkAccess.get(view)?.checkRowMask(mask);
 }
 
 /** @internal Remove a row mask, unless the view is disposed or has another mask by now. */
@@ -81,7 +87,11 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     // change listener can then consume the same cached result without a second
     // full scan of a multi-million-row dataset.
     if (staging) { state = nextState; return; }
-    const nextEvaluation = evaluate(nextState);
+    // A row mask reuses the rows, transformations and styles of the state, also those of a worker.
+    const current = stateChanged ? null : cachedEvaluation;
+    const nextEvaluation = current === null
+      ? evaluate(nextState)
+      : withRowMask({ ...unmasked.get(current) ?? current, revision: nextState.revision });
     for (const validator of validators) validator(nextEvaluation, nextState);
     // A row mask leaves the state as it is, so a running replaceStateAsync stays valid.
     if (stateChanged) mutationSequence += 1;
@@ -360,6 +370,18 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     },
   };
   linkAccess.set(view, {
+    checkRowMask(mask) {
+      if (disposed) throw new Error('Client data view is disposed.');
+      if (staging) throw new Error('setRowMask cannot run inside batchAsync.');
+      const evaluation = view.evaluate();
+      const previousMask = rowMask;
+      rowMask = mask;
+      try {
+        const revision = state.revision + 1;
+        const next = withRowMask({ ...unmasked.get(evaluation) ?? evaluation, revision });
+        for (const validator of validators) validator(next, freezeState({ ...state, revision }));
+      } finally { rowMask = previousMask; }
+    },
     getFilterMask() {
       const evaluation = view.evaluate();
       return (unmasked.get(evaluation) ?? evaluation).activeMask;

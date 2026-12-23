@@ -28,7 +28,7 @@ import {
   MOUSE_DRAGS,
   moveAxisRange,
   reportsClick,
-  shouldIgnoreSpaceShortcutTarget,
+  isEditableTarget,
   withHeldShiftModifier,
   XY_GESTURES,
   type GestureMap,
@@ -267,6 +267,8 @@ export function createDefaultHistogramBindings(
         }),
       );
       const zoomPinch = createPinch(plot);
+      // A pinch keeps its action when a held key is released.
+      let pinchAction: ResolvedGestureAction | null = null;
       disposables.add(createTouchGestures(inputTarget, {
         begin: (event) => isInteractivePointerTarget(event.originalEvent.target) ||
           plot.commands.getPlotRectAtPoint(event.host.x, event.host.y) === null ? null : 'plot',
@@ -283,9 +285,11 @@ export function createDefaultHistogramBindings(
           pointerDrag = startDrag(plot, event, gesture, action, lassoHeld);
         },
         pinch(phase, pinch, event) {
-          const action = gestures('touch-pinch', event.modifiers);
-          if (phase === 'start' && changesPlot(action)) hideDetails();
-          zoomPinch(phase, pinch, event, action);
+          if (phase === 'start') {
+            pinchAction = gestures('touch-pinch', event.modifiers);
+            if (changesPlot(pinchAction)) hideDetails();
+          }
+          zoomPinch(phase, pinch, event, pinchAction);
         },
         tap(gesture, event) {
           const action = gestures(gesture, event.modifiers);
@@ -295,7 +299,7 @@ export function createDefaultHistogramBindings(
         },
       }, {
         coordinateTarget: plot.hostElement,
-        isOn: (gesture) => gestures(gesture, NO_MODIFIERS) !== null,
+        isOn: (gesture, modifiers = NO_MODIFIERS) => gestures(gesture, modifiers) !== null,
         pageScroll: options.pageScroll === true,
       }));
       let lassoKeyCode: string | null = null;
@@ -323,7 +327,7 @@ export function createDefaultHistogramBindings(
         if (isLassoKey(event)) {
           lassoHeld =
             event.type === 'keydown' &&
-            !shouldIgnoreSpaceShortcutTarget(event.originalEvent.target);
+            !isEditableTarget(event.originalEvent.target);
         }
         if (event.type === 'keydown') handledKeyDown = event.originalEvent;
         handleKey(plot, event, gestures, hoverScheduler, pointerOptions.keepHover);
@@ -396,7 +400,7 @@ export function createDefaultHistogramBindings(
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'keydown', (event) => {
             const normalized = normalizeWindowKeyEvent(event);
-            if (isLassoKey(normalized) && !shouldIgnoreSpaceShortcutTarget(event.target)) {
+            if (isLassoKey(normalized) && !isEditableTarget(event.target)) {
               lassoHeld = true;
               if (isPointerOverPlot(plot, lastPointerEvent)) {
                 event.preventDefault();
@@ -417,8 +421,8 @@ export function createDefaultHistogramBindings(
                 }
               }
             }
-            // Keys pressed inside the plot were handled there.
-            if (event !== handledKeyDown) handleKey(plot, normalized, gestures, hoverScheduler, pointerOptions.keepHover);
+            // Keys pressed inside the plot were handled there. Outside, only the defaults work.
+            if (event !== handledKeyDown && gestures.key(normalized)?.own !== true) handleKey(plot, normalized, gestures, hoverScheduler, pointerOptions.keepHover);
           }),
         );
       }
