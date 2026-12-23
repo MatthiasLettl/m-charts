@@ -1,6 +1,6 @@
 import { getLineEndSteps } from '../../m-line/core/webglRenderer.js';
 import { LINE_POINT_BYTES, type LinePoints } from '../../m-line/core/linePoints.js';
-import { LineRenderer, type LineDrawMetrics } from '../../m-line/core/lineRenderer.js';
+import { LineRenderer, MAX_PENDING_FRAMES, type LineDrawMetrics } from '../../m-line/core/lineRenderer.js';
 import type { LineDraw, LineFrame } from '../../m-line/core/lineScene.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
@@ -12,7 +12,6 @@ import type { LineWebgpuDiagnostics, LineWebgpuRendererOptions } from './types.j
 const SAMPLE_COUNT = 4;
 const DEPTH_FORMAT = 'depth24plus';
 const UNIFORM_BYTES = 32;
-const MAX_PENDING_FRAMES = 2;
 
 interface PointBuffer {
   buffer: GPUBuffer | null;

@@ -116,6 +116,8 @@ test('another renderer keeps the rows, the zoom, the filter and the selection', 
 
 for (const renderer of RENDERERS) {
   test(`${renderer} draws 50 turbines and names their lines`, async ({ page }) => {
+    // A browser without a GPU needs seconds for each image.
+    test.slow();
     await page.setViewportSize({ height: 900, width: 1440 });
     await open(page, `renderer=${renderer}&turbines=50`);
     await expect(page.getByTestId('line-legend-wind')).toContainText('47 other turbines');

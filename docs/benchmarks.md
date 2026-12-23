@@ -102,9 +102,9 @@ pnpm benchmark:interaction --browsers chromium --charts line --lines 1,50,1000,1
 | --- | ---: | ---: |
 | 1 line, 25M rows | 119 | 120 |
 | 1 line, 10M rows | 120 | 120 |
-| 50 lines, 10M rows | 118 | 87 |
-| 1,000 lines, 10M rows | 74 | 95 |
-| 10,000 lines, 10M rows | 10 | 14 |
+| 50 lines, 10M rows | 118 | 119 |
+| 1,000 lines, 10M rows | 74 | 72 |
+| 10,000 lines, 10M rows | 10 | 8 |
 
 The first image of 25M rows appears after 0.25 seconds with WebGL2 and 0.35
 seconds with WebGPU. While a view moves, many lines share wider pixel columns. At

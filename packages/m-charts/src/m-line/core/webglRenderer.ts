@@ -2,7 +2,7 @@ import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { LINE_POINT_BYTES, type LinePoints } from './linePoints.js';
-import { LineRenderer, type LineDrawMetrics, type LineRendererOptions } from './lineRenderer.js';
+import { LineRenderer, MAX_PENDING_FRAMES, type LineDrawMetrics, type LineRendererOptions } from './lineRenderer.js';
 import type { LineDraw, LineFrame } from './lineScene.js';
 import {
   AREA_FRAGMENT_SHADER, AREA_VERTEX_SHADER, LINE_END_STEPS, LINE_FRAGMENT_SHADER, LINE_VERTEX_SHADER, MARK_END_STEPS,
@@ -29,6 +29,8 @@ export class LineWebglRenderer extends LineRenderer {
   private readonly gpuTimer: WebglGpuTimer;
   private readonly hoverBuffer: PointBuffer;
   private readonly lineProgram: Program;
+  /** Signals of the frames that the GPU has not finished. */
+  private pendingFrames: WebGLSync[] = [];
   private readonly pointBuffer: PointBuffer;
   private uploadedVersion = -1;
   private readonly vertexArray: WebGLVertexArrayObject;
@@ -95,6 +97,9 @@ export class LineWebglRenderer extends LineRenderer {
     for (const draw of hoverDraws) this.drawPart(draw, this.hoverBuffer, hoverPoints);
     gl.bindVertexArray(null);
     this.gpuTimer.end();
+    const signal = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (signal !== null) this.pendingFrames.push(signal);
+    gl.flush();
     return {
       drawCalls: draws.length + hoverDraws.length,
       gpuDurationMs: timing?.disjoint ? undefined : timing?.durationMs,
@@ -103,8 +108,18 @@ export class LineWebglRenderer extends LineRenderer {
     };
   }
 
+  protected override isGpuBehind(): boolean {
+    const { gl } = this;
+    if (gl.isContextLost()) this.pendingFrames = [];
+    while (this.pendingFrames.length > 0 && gl.getSyncParameter(this.pendingFrames[0]!, gl.SYNC_STATUS) === gl.SIGNALED) {
+      gl.deleteSync(this.pendingFrames.shift()!);
+    }
+    return this.pendingFrames.length >= MAX_PENDING_FRAMES;
+  }
+
   protected release(): void {
     const { gl } = this;
+    for (const signal of this.pendingFrames) gl.deleteSync(signal);
     this.gpuTimer.dispose();
     gl.deleteBuffer(this.hoverBuffer.buffer);
     gl.deleteBuffer(this.pointBuffer.buffer);

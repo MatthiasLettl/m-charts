@@ -10,6 +10,9 @@ const GESTURE_END_MS = 160;
 /** A steady stream still shows new rows this often. */
 const STREAM_PREVIEW_MS = 150;
 
+/** @internal Frames that the GPU may still have to draw when the next one starts. */
+export const MAX_PENDING_FRAMES = 2;
+
 export interface LineRendererOptions extends LineLooks,
   Pick<XyControllerOptions, 'focusedPlotId' | 'hoverSourceIndex' | 'navigatorCssPx' | 'onMetrics' | 'onViewportRender' | 'selectedSourceIndices'> {
   readonly canvas: HTMLCanvasElement;
