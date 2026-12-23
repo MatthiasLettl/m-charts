@@ -1570,6 +1570,16 @@ export function MParallelPlotRoute() {
                       brush selection also resolve against the complete source data.
                       Multiple tables adds a second table of 1,000 records.
                     </p>
+                    {pagedDataset && datasetState.status === 'loaded' && webgpuManifestUrl === undefined && !webgpuStreaming ? (
+                      <button
+                        className="secondary-link"
+                        data-testid="parallel-webgpu-delete-dataset"
+                        onClick={() => void deleteWebgpuDataset()}
+                        type="button"
+                      >
+                        Delete local dataset
+                      </button>
+                    ) : null}
                   </div>
                 </details>
                 {streamProgress !== null ? (
@@ -1587,16 +1597,6 @@ export function MParallelPlotRoute() {
                       <dd>{streamProgress.capacity.toLocaleString('en-US')}</dd>
                     </div>
                   </dl>
-                ) : null}
-                {pagedDataset && datasetState.status === 'loaded' && webgpuManifestUrl === undefined && !webgpuStreaming ? (
-                  <button
-                    className="secondary-link"
-                    data-testid="parallel-webgpu-delete-dataset"
-                    onClick={() => void deleteWebgpuDataset()}
-                    type="button"
-                  >
-                    Delete local dataset
-                  </button>
                 ) : null}
               </div>
               <dl className="metrics-grid">

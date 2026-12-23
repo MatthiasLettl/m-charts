@@ -3160,6 +3160,17 @@ export function MScatterPlotRoute() {
                       {rendererBackend === 'webgpu' ? 'Denser views use a deterministic representative sample above one million points per subplot. ' : ''}
                       Rectangle and lasso selection evaluate every source record.
                     </p>
+                    {pagedDataset && webgpuStreamKind === null && !useHttpWebgpuDataset &&
+                        datasetState.status === 'loaded' ? (
+                      <button
+                        className="secondary-link"
+                        data-testid="scatter-webgpu-delete-dataset"
+                        onClick={() => void deleteWebgpuDataset()}
+                        type="button"
+                      >
+                        Delete local dataset
+                      </button>
+                    ) : null}
                   </div>
                 </details>
                 {streamProgress !== null ? (
@@ -3177,17 +3188,6 @@ export function MScatterPlotRoute() {
                       <dd>{formatCount(streamProgress.capacity)}</dd>
                     </div>
                   </dl>
-                ) : null}
-                {pagedDataset && webgpuStreamKind === null && !useHttpWebgpuDataset &&
-                    datasetState.status === 'loaded' ? (
-                  <button
-                    className="secondary-link"
-                    data-testid="scatter-webgpu-delete-dataset"
-                    onClick={() => void deleteWebgpuDataset()}
-                    type="button"
-                  >
-                    Delete local dataset
-                  </button>
                 ) : null}
               </div>
               <dl className="metrics-grid">

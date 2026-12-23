@@ -1253,8 +1253,8 @@ export async function mountTriangle(renderer: ResolvedPlotRenderer) {
 export async function mountSizedPoint(
   renderer: ResolvedPlotRenderer,
   source: 'columns' | 8 | 12,
-  { fillers = 0, pointSizeScale, selected = false }: {
-    fillers?: number; pointSizeScale?: number; selected?: boolean;
+  { fillers = 0, growth, pointSizeScale, selected = false }: {
+    fillers?: number; growth?: number; pointSizeScale?: number; selected?: boolean;
   } = {},
 ) {
   const count = fillers + 1;
@@ -1291,6 +1291,13 @@ export async function mountSizedPoint(
     });
   }
   for (let i = 0; i < 6; i++) await frame();
+  if (growth !== undefined) {
+    plot.update({ theme: {
+      backgroundColor: [1, 1, 1, 1], defaultPointColor: [0, 0, 0, 255], selectedOverlayColor: [0.98, 0.72, 0.08, 0.95],
+      selectedPointGrowth: growth, subplotBackgroundColor: [1, 1, 1, 1],
+    } });
+    for (let i = 0; i < 6; i++) await frame();
+  }
   const rect = plot.commands.getPlotRectAtPoint(400, 200)!;
   const box = plot.canvas.getBoundingClientRect();
   return {

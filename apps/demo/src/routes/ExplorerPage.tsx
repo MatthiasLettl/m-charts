@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
-import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
 import { formatCount, suggestCharts, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
 import { isSmallDevice, loadTableFile, loadTaxiRides, TableReadError, type FileTable } from '../data/loadTable.ts';
 import { createTaxiRides, TAXI_CHARTS } from '../data/taxiRides.ts';
@@ -14,7 +13,6 @@ import { ExplorerCharts, type DrawnBy, type QuickFilter } from './explorer/Explo
 import { ExplorerHeader } from './explorer/ExplorerHeader.tsx';
 
 const ROW_COUNTS = [200_000, 1_000_000, 5_000_000] as const;
-const formatSize = (count: number) => (count < 1e6 ? `${count / 1000}K` : `${count / 1e6}M`);
 
 /** App logic that no chart knows about. */
 const RIDE_FILTERS: readonly QuickFilter[] = [
@@ -97,7 +95,7 @@ export function ExplorerPage() {
   const table = opened?.table ?? rides;
   const waits = opened === null && rides.rowCount !== rideCount;
   const openButton = (
-    <Button onClick={() => inputRef.current?.click()} size="sm">
+    <Button onClick={() => inputRef.current?.click()} size="sm" title="CSV or Parquet. The file stays in this browser.">
       <FileUp aria-hidden="true" />
       {opened === null ? 'Open your file' : 'Open another file'}
     </Button>
@@ -114,55 +112,48 @@ export function ExplorerPage() {
       {problem === null ? null : (
         <Notice closeLabel="Close" onClose={() => setProblem(null)} role="alert">{problem}</Notice>
       )}
-      {opened === null ? null : <FileNotes table={opened.table} />}
+      {opened === null ? null : (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <FileNotes table={opened.table} />
+          <Button onClick={() => { setDrawn(null); setOpened(null); }} size="sm" variant="outline">Back to the sample</Button>
+        </div>
+      )}
     </>
   );
 
   return (
-    <div className="flex min-h-dvh flex-col bg-background text-foreground lg:h-dvh lg:min-h-[46rem]">
+    <div className="flex min-h-dvh flex-col bg-background text-foreground lg:h-dvh lg:min-h-[60rem] xl:min-h-[48rem]">
       <ExplorerHeader
         gpu={drawn?.gpu ?? null}
+        openButton={openButton}
         overviewTo={createThemeAwareTo('/', search, themePreference)}
         renderer={drawn?.renderer ?? null}
         showSentence={opened === null}
       />
       <ExplorerCharts
         charts={opened?.charts ?? rideCharts}
-        controls={opened === null ? (
-          <>
-            <SegmentedControl
-              aria-label="Number of rides"
-              className="gap-0.5 p-0.5"
-              onValueChange={(value) => setSearchParams((params) => {
-                if (value === String(defaultCount)) params.delete('points');
-                else params.set('points', value);
-                return params;
-              })}
-              value={String(rideCount)}
-            >
-              {ROW_COUNTS.map((count) => (
-                <SegmentedControlItem className="py-1 pr-5 font-medium" key={count} value={String(count)}>
-                  {formatSize(count)}
-                </SegmentedControlItem>
-              ))}
-            </SegmentedControl>
-            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-              {openButton}
-              <span className="max-w-40 text-xs leading-tight text-muted-foreground">CSV or Parquet. It stays in this browser.</span>
-            </div>
-          </>
-        ) : (
-          <>
-            <Button onClick={() => { setDrawn(null); setOpened(null); }} size="sm" variant="outline">Back to the sample</Button>
-            {openButton}
-          </>
-        )}
         key={`${opened === null ? `rides-${rides.rowCount}` : `file-${opened.id}`} ${renderer}`}
         notice={notice}
         onChartsChange={(charts) => (opened === null ? setRideCharts(charts) : setOpened({ ...opened, charts }))}
         onDrawn={setDrawn}
         quickFilters={opened === null ? RIDE_FILTERS : NO_FILTERS}
         renderer={renderer}
+        size={opened !== null || rides.rowCount === 0 ? null : (
+          <select
+            aria-label="Number of rides"
+            className="-ml-1 min-h-0 border-transparent bg-transparent py-0.5 pr-7 pl-1 text-lg text-muted-foreground shadow-none hover:border-transparent hover:bg-muted max-md:text-base"
+            onChange={({ target: { value } }) => setSearchParams((params) => {
+              if (value === String(defaultCount)) params.delete('points');
+              else params.set('points', value);
+              return params;
+            })}
+            value={rideCount}
+          >
+            {[...new Set([...ROW_COUNTS, rideCount])].sort((a, b) => a - b).map((count) => (
+              <option key={count} value={count}>{formatCount(count)} {rides.rowsLabel}</option>
+            ))}
+          </select>
+        )}
         status={!waits ? null : ridesFailed ? 'The sample could not be prepared in this browser.' : `Preparing ${formatCount(rideCount)} ${rides.rowsLabel}…`}
         table={table}
       />

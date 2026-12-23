@@ -1,0 +1,173 @@
+import { createRowMask, rowMaskToIndices, type PlotLink, type RowMask } from '@matthiaslettl/m-charts';
+import type { TableColumn } from '../../data/explorerTable.ts';
+
+/** A range of one column. */
+export interface Side {
+  /** Bars do not contain their upper end, except for the last one. */
+  readonly isOpen?: boolean;
+  readonly key: string;
+  readonly max: number;
+  readonly min: number;
+}
+
+/** What a drag covers, in values of the columns. A row is selected when all parts match. */
+export interface Area {
+  /** The chart it was made in. */
+  readonly id: string;
+  /** The outline of a free shape. `x` and `y` are its bounds. */
+  readonly points?: readonly { readonly x: number; readonly y: number }[];
+  readonly x?: Side;
+  readonly y?: Side;
+}
+
+export type SelectionKind = 'append' | 'replace';
+
+export interface SelectionState {
+  readonly areas: readonly Area[];
+  /** Selected rows that the filters leave visible, or null without a selection. */
+  readonly count: number | null;
+  /** Whether a drag is about to replace the areas. */
+  readonly isReplacing: boolean;
+}
+
+/** Every chart marks the same rows. Nothing disappears, as that is what filters are for. */
+export interface Selection {
+  /** Ends a drag without a result. */
+  cancel(): void;
+  clear(): void;
+  commit(area: Area, kind: SelectionKind): void;
+  /** Removes what was selected in one chart, as it no longer shows these columns. */
+  drop(id: string): void;
+  get(): SelectionState;
+  /** The visible selected rows. */
+  getRows(): RowMask | null;
+  preview(area: Area, kind: SelectionKind): void;
+  /** Marks the rows in a chart until the result is called. */
+  show(mark: (rows: Uint32Array) => void): () => void;
+  subscribe(listener: () => void): () => void;
+}
+
+/** Marking follows a drag up to this many rows. Above it the charts wait for its end. */
+const MAX_PREVIEW_ROWS = 1_000_000;
+const NOTHING: SelectionState = { areas: [], count: null, isReplacing: false };
+const NO_ROWS = new Uint32Array(0);
+
+export function createSelection({ columns, link, rowCount }: {
+  columns: readonly TableColumn[];
+  link: PlotLink;
+  rowCount: number;
+}): Selection {
+  const byKey = new Map(columns.map((column) => [column.key, column.values]));
+  const listeners = new Set<() => void>();
+  const marks = new Set<(rows: Uint32Array) => void>();
+  let state = NOTHING;
+  /** Rows of the areas, no matter what is visible. */
+  let selected: RowMask | null = null;
+  let shown: { mask: RowMask; rows: Uint32Array } | null = null;
+  let frame = 0;
+
+  const set = (next: SelectionState, mask: RowMask | null | undefined) => {
+    if (mask !== undefined) {
+      shown = mask === null ? null : hideFiltered(mask, link.getRowMask());
+      for (const mark of marks) mark(shown?.rows ?? NO_ROWS);
+      state = { ...next, count: shown === null ? null : shown.rows.length };
+    } else state = next;
+    for (const listener of listeners) listener();
+  };
+  const find = (area: Area) => findRows(area, byKey, rowCount);
+  const add = (area: Area, kind: SelectionKind) =>
+    (kind === 'append' && selected !== null ? unite(selected, find(area)) : find(area));
+
+  link.on('change', () => { if (selected !== null) set(state, selected); });
+
+  const selection: Selection = {
+    cancel() {
+      cancelAnimationFrame(frame);
+      set({ ...state, isReplacing: false }, selected);
+    },
+    clear() {
+      cancelAnimationFrame(frame);
+      if (selected === null && !state.isReplacing) return;
+      selected = null;
+      set(NOTHING, null);
+    },
+    commit(area, kind) {
+      cancelAnimationFrame(frame);
+      const next = add(area, kind);
+      // A drag over nothing starts over.
+      if (next.every((word) => word === 0)) {
+        selected = null;
+        set(NOTHING, null);
+        return;
+      }
+      selected = next;
+      set({ ...state, areas: kind === 'append' ? [...state.areas, area] : [area], isReplacing: false }, selected);
+    },
+    drop(id) {
+      const areas = state.areas.filter((area) => area.id !== id);
+      if (areas.length === state.areas.length) return;
+      if (areas.length === 0) {
+        selection.clear();
+        return;
+      }
+      selected = areas.map(find).reduce(unite);
+      set({ ...state, areas }, selected);
+    },
+    get: () => state,
+    getRows: () => shown?.mask ?? null,
+    preview(area, kind) {
+      cancelAnimationFrame(frame);
+      const isReplacing = kind === 'replace' && state.areas.length > 0;
+      if (rowCount > MAX_PREVIEW_ROWS) {
+        if (isReplacing !== state.isReplacing) set({ ...state, isReplacing }, undefined);
+        return;
+      }
+      frame = requestAnimationFrame(() => set({ ...state, isReplacing }, add(area, kind)));
+    },
+    show(mark) {
+      marks.add(mark);
+      if (shown !== null) mark(shown.rows);
+      return () => marks.delete(mark);
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  };
+  return selection;
+}
+
+function unite(a: RowMask, b: RowMask): RowMask {
+  return a.map((word, index) => word | b[index]!);
+}
+
+function hideFiltered(mask: RowMask, visible: RowMask | null) {
+  const both = visible === null ? mask : mask.map((word, index) => word & visible[index]!);
+  return { mask: both, rows: rowMaskToIndices(both) };
+}
+
+function findRows({ points, x, y }: Area, columns: ReadonlyMap<string, TableColumn['values']>, rowCount: number): RowMask {
+  const mask = createRowMask([], rowCount) as Uint32Array;
+  const xValues = x && columns.get(x.key)!;
+  const yValues = y && columns.get(y.key)!;
+  // A gap in the data compares as false.
+  const isIn = (value: number, { isOpen, max, min }: Side) => value >= min && (isOpen === true ? value < max : value <= max);
+  for (let row = 0; row < rowCount; row += 1) {
+    if (xValues !== undefined && !isIn(xValues[row]!, x!)) continue;
+    if (yValues !== undefined && !isIn(yValues[row]!, y!)) continue;
+    if (points !== undefined && !isInside(points, xValues![row]!, yValues![row]!)) continue;
+    mask[row >>> 5]! |= 1 << (row & 31);
+  }
+  return mask;
+}
+
+/** Counts how often a line to the right crosses the outline. */
+function isInside(points: NonNullable<Area['points']>, x: number, y: number): boolean {
+  let inside = false;
+  let before = points.at(-1)!;
+  for (const point of points) {
+    if (point.y > y !== before.y > y && x < (before.x - point.x) * (y - point.y) / (before.y - point.y) + point.x) inside = !inside;
+    before = point;
+  }
+  return inside;
+}

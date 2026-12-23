@@ -734,8 +734,9 @@ URLs return status 404.
 The demo routes are:
 
 - `/`: what m-charts does and what it leaves to the application, a way
-  into the explorer, and one card per chart; each card switches between WebGPU
-  and WebGL2 and preselects WebGPU when the browser supports it. Its links to
+  into the explorer, a first example, and one card per chart. One switch picks
+  WebGPU or WebGL2 for all cards and starts with WebGPU when the browser supports
+  it. `scripts/capture-start-page.ts` takes the pictures of the page. The links to
   the 1M WebGPU scatter and parallel views add `?generate=auto`, which
   generates a missing 1M dataset right away (one-shot; removed from the URL
   once used) instead of showing the Generate step
@@ -743,6 +744,10 @@ The demo routes are:
   coordinates of the same rows, linked with `createPlotLink`. It starts with a
   million made-up taxi rides, or 200,000 on phones and computers with up to four
   cores or without a GPU. `?points=` sets the number of rides, up to 5,000,000.
+  Zooming changes one chart, a selection marks the same rows in all of them, and
+  filters hide rows everywhere. For that the page keeps the selection itself,
+  draws it with `selectedSourceIndices`, and gives only filters to the link. The
+  scatter plot also draws bubbles and a heat map.
   "Open your file" or dropping a file reads CSV and Parquet in a worker, without
   uploading it.
   It shows the first 5 million rows and 50 million values of a file, or 1 and 10

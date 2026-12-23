@@ -41,7 +41,7 @@ interface InteractionCheatSheetProps {
 export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTopBarProps) {
   return (
     <header className="app-topbar sticky top-0 z-30 min-w-0 border-b border-border bg-card">
-      <div className="flex h-13 min-w-0 items-center justify-between gap-3 px-[clamp(0.6rem,1.2vw,1rem)]">
+      <div className="flex h-14 min-w-0 items-center justify-between gap-3 px-[clamp(0.6rem,1.2vw,1rem)]">
         <div className="flex min-w-0 items-center gap-2">
           <BrandLink compact to={overviewTo} />
           <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[700px]:hidden">

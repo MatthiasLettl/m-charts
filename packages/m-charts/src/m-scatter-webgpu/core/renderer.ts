@@ -4592,7 +4592,7 @@ function writePlotUniforms(
     (input.theme.colorMixColor?.[0] ?? 255) / 255,
     (input.theme.colorMixColor?.[1] ?? 255) / 255,
     (input.theme.colorMixColor?.[2] ?? 255) / 255,
-    0,
+    Math.max(0, input.theme.selectedPointGrowth ?? 1),
   ], 16);
   f32.set(input.theme.selectedOverlayColor, 20);
   u32[24] = input.pointIndexBase >>> 0;
@@ -5052,6 +5052,7 @@ function areThemesEqual(
   const right = second ?? DEFAULT_THEME;
   return left.alphaScaleMultiplier === right.alphaScaleMultiplier &&
     left.colorMixAmount === right.colorMixAmount &&
+    (left.selectedPointGrowth ?? 1) === (right.selectedPointGrowth ?? 1) &&
     areNumericArraysEqual(left.backgroundColor, right.backgroundColor) &&
     areNumericArraysEqual(left.colorMixColor, right.colorMixColor) &&
     areNumericArraysEqual(left.defaultPointColor, right.defaultPointColor) &&

@@ -10,6 +10,8 @@ const open = async (page: Page, path = '/explorer?renderer=webgl2&points=5000') 
 };
 const matches = async (page: Page) =>
   Number((await page.getByTestId('linked-count').innerText()).split(' ')[0]!.replaceAll(',', ''));
+const selected = async (page: Page) =>
+  Number((await page.getByTestId('explorer-selection').innerText()).split(' ')[0]!.replaceAll(',', ''));
 const panel = (page: Page, name: string) => page.getByRole('region', { name });
 
 /** Drags over parts of a plot, given as shares of its width and height. */
@@ -34,42 +36,148 @@ const csvFile = () => ({ buffer: Buffer.from(createCsv()), mimeType: 'text/csv',
 const openFile = (page: Page, file: Parameters<ReturnType<Page['locator']>['setInputFiles']>[0]) =>
   page.locator('input[type="file"]').setInputFiles(file);
 
-test('charts, quick filters and selections follow each other', async ({ page }) => {
+test('a selection marks the same rows in all charts, and filters hide them', async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1280 });
   await open(page);
   expect(await matches(page)).toBe(5000);
   await expect(page.getByTestId('explorer-sentence')).toBeVisible();
+  await expect(panel(page, 'Distributions').locator('canvas')).toHaveCount(3);
+
+  // Every chart selects, and nothing disappears.
+  const boxes = page.getByTestId('explorer-box-selected');
+  let before = 0;
+  for (const [name, from, to] of [
+    ['Fare by Distance', [0.5, 0.1], [0.9, 0.7]],
+    ['Distributions', [0.35, 0.25], [0.5, 0.3]],
+    ['All values', [0.252, 0.3], [0.252, 0.5]],
+  ] as const) {
+    await drag(page, name, from, to, 'right');
+    await expect.poll(() => selected(page), name).not.toBe(before);
+    before = await selected(page);
+    expect(before, name).toBeGreaterThan(0);
+    expect(before, name).toBeLessThan(5000);
+    await expect(panel(page, name).getByTestId('explorer-box-selected'), name).toHaveCount(1);
+    expect(await matches(page)).toBe(5000);
+  }
+  await expect(boxes).toHaveCount(1);
+
+  // Shift adds rows. The box stays visible while it is dragged.
+  const canvas = (await panel(page, 'Distributions').locator('canvas').first().boundingBox())!;
+  await page.keyboard.down('Shift');
+  await page.mouse.move(canvas.x + canvas.width * 0.7, canvas.y + canvas.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(canvas.x + canvas.width * 0.85, canvas.y + canvas.height * 0.35, { steps: 4 });
+  await expect(page.getByTestId('explorer-box-drag')).toHaveAttribute('data-action', 'select');
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  await expect(page.getByTestId('explorer-box-drag')).toHaveCount(0);
+  await expect(boxes).toHaveCount(2);
+  await expect.poll(() => selected(page)).toBeGreaterThan(before);
+
+  // Another color keeps the selection, other columns drop their part of it.
+  const both = await selected(page);
+  await page.getByLabel('Color', { exact: true }).selectOption('tip');
+  await ready(page);
+  expect(await selected(page)).toBe(both);
+  await page.getByLabel('Distribution 1').selectOption('fare');
+  await ready(page);
+  await expect.poll(() => selected(page)).toBe(before);
+
+  // Only now rows disappear.
+  await page.getByRole('button', { name: 'Show only these' }).click();
+  await expect(page.getByTestId('explorer-selection')).toHaveCount(0);
+  await expect.poll(() => matches(page)).toBe(before);
   const night = page.getByRole('button', { name: 'Night rides' });
   await night.click();
   await expect(night).toHaveAttribute('aria-pressed', 'true');
-  const nightRides = await matches(page);
-  expect(nightRides).toBeGreaterThan(100);
-  expect(nightRides).toBeLessThan(2500);
-
-  await drag(page, 'Fare by Distance', [0.45, 0.1], [0.9, 0.7], 'right');
-  await expect.poll(() => matches(page)).toBeLessThan(nightRides);
-
-  // The histograms filter each other, too.
-  await expect(panel(page, 'Distributions').locator('canvas')).toHaveCount(3);
-  const beforeHour = await matches(page);
-  await drag(page, 'Distributions', [0.25, 0.25], [0.4, 0.6], 'right');
-  await expect.poll(() => matches(page)).toBeLessThan(beforeHour);
-
-  // A selection belongs to the columns it was made on. Another color keeps it.
-  const selected = await matches(page);
-  await page.getByLabel('Color', { exact: true }).selectOption('tip');
-  await ready(page);
-  await expect.poll(() => matches(page)).toBe(selected);
-  await expect(page.getByRole('button', { name: 'Reset zoom' })).toHaveCount(0);
-  await page.getByLabel('Distribution 1').selectOption('fare');
-  await ready(page);
-  await expect.poll(() => matches(page)).toBe(beforeHour);
-
-  await night.click();
+  await expect.poll(() => matches(page)).toBeLessThan(before);
+  await page.getByRole('button', { name: 'Show all rows again' }).click();
+  await expect.poll(() => matches(page)).toBeGreaterThan(before / 10);
   await page.getByRole('button', { name: 'Clear all' }).click();
   await expect.poll(() => matches(page)).toBe(5000);
   await expect(page.getByRole('button', { name: 'Clear all' })).toBeDisabled();
 });
+
+test('dragging can select instead, Space draws a free shape and Escape clears', async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await open(page);
+  await page.getByRole('radio', { name: 'Select' }).click();
+  await drag(page, 'Fare by Distance', [0.5, 0.1], [0.9, 0.7], 'left');
+  await expect.poll(() => selected(page)).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: 'Reset zoom' })).toHaveCount(0);
+  const rectangle = await selected(page);
+
+  const box = (await panel(page, 'Fare by Distance').locator('canvas').first().boundingBox())!;
+  const at = (x: number, y: number) => [box.x + box.width * x, box.y + box.height * y] as const;
+  await page.keyboard.down('Space');
+  await page.mouse.move(...at(0.4, 0.3));
+  await page.mouse.down();
+  for (const [x, y] of [[0.7, 0.3], [0.7, 0.7], [0.4, 0.31]] as const) await page.mouse.move(...at(x, y), { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.up('Space');
+  await expect.poll(() => selected(page)).not.toBe(rectangle);
+  await expect(page.getByTestId('explorer-box-selected').locator('path').first()).toHaveAttribute('d', /L.*L.*L/u);
+
+  // Escape closes the list of controls first.
+  await page.getByRole('button', { name: 'Controls', exact: true }).click();
+  await expect(page.getByText('A selection marks the same rows in all of them.')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByText('A selection marks the same rows in all of them.')).toBeHidden();
+  await expect(page.getByTestId('explorer-selection')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('explorer-selection')).toHaveCount(0);
+});
+
+for (const renderer of RENDERERS) {
+  test(`${renderer} draws points, bubbles and a heat map in the size that the wheel or a slider picks`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on('pageerror', ({ message }) => errors.push(message));
+    page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await open(page, `/explorer?renderer=${renderer}&points=5000`);
+    const canvas = panel(page, 'Fare by Distance').locator('canvas').first();
+    const looks = new Set<string>();
+    const look = async () => (await canvas.screenshot()).toString('base64');
+    const expectNewLook = async (step: string) => {
+      await expect.poll(async () => looks.has(await look()), step).toBe(false);
+      looks.add(await look());
+    };
+    await expectNewLook('points');
+    for (const [mode, size] of [['Bubbles', 'Bubble size'], ['Heat map', 'Cell size'], ['Points', 'Point size']] as const) {
+      await page.getByRole('radio', { name: mode }).click();
+      if (mode !== 'Points') await expectNewLook(mode);
+      // Only points have the colors of a column, so the legend moves to the chart that still does.
+      await expect(panel(page, mode === 'Points' ? 'Fare by Distance' : 'All values').getByText('Airport')).toBeVisible();
+      await page.getByRole('button', { name: size }).click();
+      for (let step = 0; step < 3; step += 1) await page.getByRole('slider', { name: size }).press('ArrowRight');
+      await page.keyboard.press('Escape');
+      await expectNewLook(size);
+    }
+
+    // The page fits, so the wheel is free. One step per notch.
+    for (const [name, size, delta, value] of [
+      ['Fare by Distance', 'Point size', -100, '4'], ['Distributions', 'Bar width', 100, '1'], ['All values', 'Line opacity', 100, '-1'],
+    ] as const) {
+      await page.mouse.move(...await center(page, name));
+      await page.mouse.wheel(0, delta);
+      const button = panel(page, name).getByRole('button', { name: size }).first();
+      await button.click();
+      await expect(page.getByRole('slider', { name: size }).first(), size).toHaveValue(value);
+      await page.keyboard.press('Escape');
+    }
+    // Bubbles and cells tell how many rows they hold.
+    await page.getByRole('radio', { name: 'Heat map' }).click();
+    const box = (await canvas.boundingBox())!;
+    await page.keyboard.down('Shift');
+    await expect(async () => {
+      await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.76);
+      await page.mouse.move(box.x + box.width * 0.21, box.y + box.height * 0.75, { steps: 3 });
+      await expect(page.getByTestId('explorer-details')).toContainText(/One of \d+ simulated rides here/u, { timeout: 500 });
+    }).toPass();
+    await page.keyboard.up('Shift');
+    expect(errors).toEqual([]);
+  });
+}
 
 test('every chart shows the chosen columns, zooms back and tells details', async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1280 });
@@ -137,10 +245,13 @@ test('charts start again as they were when the browser drops their contexts', as
   await drag(page, 'Distributions', [0.3, 0.4], [0.6, 0.42], 'left');
   await drag(page, 'All values', [0.2, 0.3], [0.2, 0.6], 'left');
   await expect(page.getByRole('button', { name: 'Reset zoom' })).toHaveCount(3);
-  // Few rides, so that the bars need another height than without a selection.
+  // Few rides, so that the bars need another height than without a filter.
   await drag(page, 'Fare by Distance', [0.3, 0.2], [0.5, 0.8], 'right');
+  await page.getByRole('button', { name: 'Show only these' }).click();
   await expect.poll(() => matches(page)).toBeLessThan(1000);
   expect(await matches(page)).toBeGreaterThan(0);
+  await drag(page, 'Distributions', [0.3, 0.3], [0.8, 0.35], 'right');
+  await expect(page.getByTestId('explorer-selection')).toBeVisible();
   const main = page.locator('main');
   const before = await main.innerText();
 
@@ -153,7 +264,7 @@ test('charts start again as they were when the browser drops their contexts', as
   }).length)).toBeGreaterThanOrEqual(5);
   await expect(page.locator('canvas[data-dropped]')).toHaveCount(0);
   await ready(page);
-  // Same axes, zoom buttons and number of rides.
+  // Same axes, zoom buttons, number of rides and selection.
   await expect.poll(() => main.innerText()).toBe(before);
   for (const [left, name] of [[2, 'Fare by Distance'], [1, 'Distributions'], [0, 'All values']] as const) {
     await page.mouse.dblclick(...await center(page, name));
@@ -163,11 +274,9 @@ test('charts start again as they were when the browser drops their contexts', as
 
 test('another number of rides starts with its own count', async ({ page }) => {
   await open(page, '/explorer?renderer=webgl2&points=5000');
-  await page.evaluate(() => {
-    history.pushState(null, '', '/explorer?renderer=webgl2&points=2000');
-    dispatchEvent(new PopStateEvent('popstate'));
-  });
-  await expect(page.getByTestId('linked-count')).toHaveText('2,000 of 2,000 simulated rides');
+  await page.getByLabel('Number of rides').selectOption('200000');
+  await expect(page.getByTestId('linked-count')).toHaveText('200,000 of 200,000 simulated rides');
+  await expect(page).toHaveURL(/points=200000/u);
   await ready(page);
 });
 
@@ -190,15 +299,16 @@ for (const renderer of RENDERERS) {
 
     // The first half of the time. The other charts count its rows.
     await drag(page, 'height by time', [0.15, 0.06], [0.57, 0.83], 'right');
-    await expect.poll(() => matches(page)).toBeLessThan(230);
-    expect(await matches(page)).toBeGreaterThan(130);
+    await expect.poll(() => selected(page)).toBeLessThan(230);
+    expect(await selected(page)).toBeGreaterThan(130);
 
     // Bars of a category.
-    await page.getByRole('button', { name: 'Clear all' }).click();
+    await page.getByRole('button', { name: 'Clear the selection' }).click();
     await page.getByLabel('Distribution 1').selectOption({ label: 'place' });
     await ready(page);
+    await expect(panel(page, 'Distributions').getByRole('button', { name: 'Bar width' }).first()).toBeDisabled();
     await drag(page, 'Distributions', [0.22, 0.16], [0.5, 0.55], 'right');
-    await expect.poll(() => matches(page)).toBe(200);
+    await expect.poll(() => selected(page)).toBe(200);
 
     await page.getByRole('button', { name: 'Back to the sample' }).click();
     await expect(page.getByTestId('linked-count')).toHaveText('5,000 of 5,000 simulated rides');
@@ -245,8 +355,8 @@ test('whole numbers get round axes, large ones stay apart, and the columns fit o
   await page.mouse.down({ button: 'right' });
   await page.mouse.move(x, plot.y + plot.height * 0.56, { steps: 5 });
   await page.mouse.up({ button: 'right' });
-  await expect.poll(() => matches(page)).toBeLessThan(80);
-  expect(await matches(page)).toBeGreaterThan(10);
+  await expect.poll(() => selected(page)).toBeLessThan(80);
+  expect(await selected(page)).toBeGreaterThan(10);
 });
 
 test('a dropped Parquet file opens, and other files explain the problem', async ({ page }) => {
@@ -283,6 +393,32 @@ test.describe('on a phone', () => {
     expect(await matches(page)).toBe(200_000);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     await expect(page.getByRole('link', { name: 'Overview' })).toBeHidden();
+
+    // Filters wait behind a button, which says how many are on.
+    await page.getByRole('button', { name: 'Filters' }).tap();
+    await page.getByRole('button', { name: 'Night rides' }).tap();
+    await expect(page.getByRole('button', { name: 'Filters (1)' })).toBeVisible();
+    await expect.poll(() => matches(page)).toBeLessThan(100_000);
+    await page.getByRole('button', { name: 'Clear all' }).tap();
+    await page.keyboard.press('Escape');
+
+    // One finger selects sideways, and what to do with the rows stays in reach.
+    await page.getByText('Select', { exact: true }).tap();
+    const bars = panel(page, 'Distributions').locator('canvas').first();
+    await bars.scrollIntoViewIfNeeded();
+    const box = (await bars.boundingBox())!;
+    const client = await page.context().newCDPSession(page);
+    const touch = (type: 'touchEnd' | 'touchMove' | 'touchStart', x: number) => client.send('Input.dispatchTouchEvent', {
+      touchPoints: type === 'touchEnd' ? [] : [{ x: box.x + box.width * x, y: box.y + box.height / 2 }], type,
+    });
+    await touch('touchStart', 0.4);
+    for (const x of [0.45, 0.5, 0.55, 0.6]) await touch('touchMove', x);
+    await touch('touchEnd', 0.6);
+    await expect.poll(() => selected(page)).toBeGreaterThan(0);
+    await expect(page.getByRole('button', { name: 'Show only these' })).toBeInViewport({ ratio: 1 });
+    await page.getByRole('button', { name: 'Clear the selection' }).tap();
+    await page.evaluate(() => scrollTo(0, 0));
+
     await page.getByRole('button', { name: 'Menu' }).tap();
     await expect(page.getByRole('radiogroup', { name: 'Renderer' })).toBeVisible();
     await page.getByRole('link', { name: 'Overview' }).tap();

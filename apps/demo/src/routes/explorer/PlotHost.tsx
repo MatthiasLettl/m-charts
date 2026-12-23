@@ -5,7 +5,11 @@ import type { PlotLink } from '@matthiaslettl/m-charts';
 import { Button } from '../../components/ui/button.tsx';
 import { cn } from '../../lib/utils.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
+import { Boxes } from './Boxes.tsx';
 import type { DetailsStore } from './detailsStore.ts';
+import type { DragBoxes } from './dragBoxes.ts';
+import type { Controls } from './gestures.ts';
+import type { ScatterMode } from './looks.ts';
 import type { ExplorerPlot, PlotSetup } from './plots.ts';
 
 export type PlotState = 'failed' | 'ready';
@@ -17,7 +21,7 @@ export interface PlotGroup {
   /** Starts the plots one after the other, so that the first one shows early. */
   readonly queue: (job: () => Promise<void>) => void;
   readonly report: (id: string, state: PlotState | null, plot?: ExplorerPlot) => void;
-  readonly setup: Omit<PlotSetup, 'colors' | 'onDetails' | 'onZoom' | 'signal' | 'themeMode'>;
+  readonly setup: Pick<PlotSetup, 'ids' | 'renderer' | 'selection' | 'sharedGpu' | 'table'>;
 }
 
 export type CreatePlot<View> = (host: HTMLElement, setup: PlotSetup, view?: View) => Promise<ExplorerPlot<View>>;
@@ -26,29 +30,40 @@ export type CreatePlot<View> = (host: HTMLElement, setup: PlotSetup, view?: View
 const RESTORE_MS = 1000;
 
 /** One plot, created again whenever `create` or `colors` change, or when the browser drops it. */
-export function PlotHost<View>({ colors, columnsKey, create, group, id, resetClassName }: {
+export function PlotHost<View>({ colors, columnsKey, controls, create, group, id, mode = 'points', onStep, resetClassName, steps }: {
   colors: Uint8Array | null;
-  /** Zoom and selection stay as long as this does. */
+  /** The zoom and what was selected here stay as long as this does. */
   columnsKey: string;
+  controls: Controls;
   create: CreatePlot<View>;
   group: PlotGroup;
   id: string;
+  mode?: ScatterMode;
+  /** The wheel asks for the next larger or smaller size. */
+  onStep: (change: -1 | 1) => void;
   /** Where the button to zoom out goes. */
   resetClassName?: string;
+  steps: number;
 }) {
   const { themeMode } = useThemeMode();
   const themeRef = useRef(themeMode);
   const hostRef = useRef<HTMLDivElement>(null);
-  const beforeRef = useRef<{ columnsKey: string; rows: Uint32Array | null; view: View | undefined } | null>(null);
+  const latestRef = useRef({ controls, look: { mode, steps }, onStep });
+  const beforeRef = useRef<{ columnsKey: string; view: View | undefined } | null>(null);
   const [plot, setPlot] = useState<ExplorerPlot | null>(null);
   const [failed, setFailed] = useState(false);
   const [zoomed, setZoomed] = useState(false);
+  const [boxes, setBoxes] = useState<DragBoxes | null>(null);
   const [restarts, setRestarts] = useState(0);
 
   useEffect(() => {
     themeRef.current = themeMode;
     plot?.setTheme(themeMode);
   }, [plot, themeMode]);
+
+  useEffect(() => { latestRef.current = { controls, look: { mode, steps }, onStep }; }, [controls, mode, onStep, steps]);
+  useEffect(() => { plot?.setControls(controls); }, [controls, plot]);
+  useEffect(() => { plot?.setLook({ mode, steps }); }, [mode, plot, steps]);
 
   useEffect(() => {
     const creation = new AbortController();
@@ -66,11 +81,18 @@ export function PlotHost<View>({ colors, columnsKey, create, group, id, resetCla
     queue(async () => {
       if (creation.signal.aborted) return;
       const before = beforeRef.current?.columnsKey === columnsKey ? beforeRef.current : null;
+      // Without its columns a selection would mean something else.
+      if (before === null) setup.selection.drop(id);
       try {
         const next = await create(hostRef.current!, {
           ...setup,
           colors,
+          controls: latestRef.current.controls,
+          id,
+          look: latestRef.current.look,
+          onBoxes: setBoxes,
           onDetails: (shown) => details.show(id, shown),
+          onStep: (change) => latestRef.current.onStep(change),
           onZoom: setZoomed,
           signal: creation.signal,
           themeMode: themeRef.current,
@@ -80,8 +102,7 @@ export function PlotHost<View>({ colors, columnsKey, create, group, id, resetCla
           return;
         }
         created = next;
-        next.connect(id, link);
-        if (before?.rows) link.setSelection(id, before.rows, { keepEmpty: true });
+        next.connect(link);
         setPlot(next);
         report(id, 'ready', next);
       } catch (error) {
@@ -94,20 +115,22 @@ export function PlotHost<View>({ colors, columnsKey, create, group, id, resetCla
     return () => {
       creation.abort();
       clearTimeout(restoring);
-      if (created !== null) beforeRef.current = { columnsKey, rows: link.getSelection(id), view: created.getView() };
+      if (created !== null) beforeRef.current = { columnsKey, view: created.getView() };
       created?.dispose();
       details.show(id, null);
       report(id, null);
       setPlot(null);
       setFailed(false);
       setZoomed(false);
+      setBoxes(null);
     };
   }, [colors, columnsKey, create, group, id, restarts]);
 
   return (
     <div className="relative min-h-0 w-full flex-1">
       {/* The plots listen on the parent of their host, which must not hold the button. */}
-      <div className="size-full"><div className="size-full" ref={hostRef} /></div>
+      <div className="size-full cursor-crosshair"><div className="size-full" ref={hostRef} /></div>
+      {boxes === null ? null : <Boxes boxes={boxes} />}
       {plot !== null ? null : (
         <p className="absolute inset-0 m-0 grid place-items-center p-4 text-center text-sm text-muted-foreground">
           {failed ? 'This chart could not start in this browser.' : 'Drawing…'}

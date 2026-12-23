@@ -11,6 +11,12 @@ import type { DemoRenderer } from '../../state/demoRenderer.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { createHistogramRendererTheme, getFastScatterTheme, getParallelFastTheme } from '../../theme/plotTheme.ts';
 import { fitBarNames } from './barNames.ts';
+import { createDragBoxes, type DragBoxes } from './dragBoxes.ts';
+import { getHistogramOptions, getParallelOptions, getScatterOptions, type Controls } from './gestures.ts';
+import { isLassoKeyHeld } from './lassoKey.ts';
+import { getBarWidths, getIntegerBarWidths, scale, STEPS, type Look, type StepRange } from './looks.ts';
+import { getHistogramPlaces, getParallelPlaces, getScatterPlaces } from './places.ts';
+import type { Selection } from './selection.ts';
 
 /** What the pointer shows: single rows, or one bar. */
 export type PlotDetails =
@@ -19,11 +25,18 @@ export type PlotDetails =
 
 export interface PlotSetup {
   readonly colors: Uint8Array | null;
+  readonly controls: Controls;
+  readonly id: string;
   readonly ids: readonly string[];
+  readonly look: Look;
+  readonly onBoxes: (boxes: DragBoxes) => void;
   readonly onDetails: (details: PlotDetails | null) => void;
+  /** The wheel asks for the next larger or smaller size. */
+  readonly onStep: (change: -1 | 1) => void;
   /** Whether the plot shows less than everything. */
   readonly onZoom: (zoomed: boolean) => void;
   readonly renderer: DemoRenderer;
+  readonly selection: Selection;
   readonly sharedGpu: SharedGpu;
   readonly signal: AbortSignal;
   readonly table: ExplorerTable;
@@ -31,18 +44,19 @@ export interface PlotSetup {
 }
 
 export interface ExplorerPlot<View = unknown> {
-  /** Links the plot with the others. */
-  connect(id: string, link: PlotLink): void;
+  /** Hides what the filters of the page leave out. */
+  connect(link: PlotLink): void;
   dispose(): void;
-  /** What the visitor zoomed to. */
+  /** What the visitor zoomed to. Undefined while everything is visible. */
   getView(): View | undefined;
   readonly instance: HistogramPlotInstance | ParallelPlotInstance | ScatterPlotInstance;
   resetZoom(): void;
+  setControls(controls: Controls): void;
+  setLook(look: Look): void;
   setTheme(mode: ThemeMode): void;
+  readonly steps: StepRange;
 }
 
-// On a phone the charts fill the page, which must still scroll. A double click goes back one zoom step.
-const bindings = { gestures: { 'double-click': 'undo' }, pageScroll: true } as const;
 const base = ({ renderer, sharedGpu, signal }: PlotSetup) =>
   ({ renderer, sharedGpu: renderer === 'webgl2' ? undefined : sharedGpu, signal });
 const withUnit = ({ label, unit }: TableColumn) => (unit === undefined ? label : `${label} (${unit})`);
@@ -81,20 +95,32 @@ function trackZoom<View>(home: View, start: View, show: (view: View) => void, on
   };
 }
 
+/** Uses other bindings when the page changes what the pointer does. */
+function bindControls(controls: Controls, bind: (controls: Controls) => { dispose(): void }) {
+  let current = controls;
+  let bound = bind(controls);
+  return (next: Controls) => {
+    if (next.drag === current.drag && next.wheel === current.wheel) return;
+    current = next;
+    bound.dispose();
+    bound = bind(next);
+  };
+}
+
 /** Times reach from the first to the last one, whose points would be cut in half. */
 function withMargin({ domain: { max, min }, kind }: TableColumn): Range {
   const margin = kind === 'time' ? (max - min) * 0.02 : 0;
   return { max: max + margin, min: min - margin };
 }
 
+/** `view` is what an earlier plot of the same columns showed, here and in the plots below. */
 export type ScatterView = Parameters<ScatterPlotInstance['commands']['setViewport']>[0];
 export type ParallelView = ReturnType<ParallelPlotInstance['commands']['getStateSnapshot']>['axisViewports'];
 
-/** `view` is what an earlier plot of the same columns showed, here and in the plots below. */
 export async function createScatter(
   host: HTMLElement, setup: PlotSetup, x: TableColumn, y: TableColumn, view?: ScatterView,
 ): Promise<ExplorerPlot<ScatterView>> {
-  const { colors, ids, onDetails, onZoom, table, themeMode } = setup;
+  const { colors, controls, id, ids, onBoxes, onDetails, onStep, onZoom, selection, table, themeMode } = setup;
   const home: ScatterView = { x: withMargin(x), yByPlot: { y: withMargin(y) } };
   const columns = {
     ids, x: x.values, y: { y: y.values }, ...(colors === null ? {} : { color: colors, colorFormat: 'rgba8' as const }),
@@ -103,6 +129,13 @@ export async function createScatter(
       column.kind === 'category' ? [[key, describeCategories(key, column)]] : [])),
     xKey: 'x',
   };
+  const pointSize = table.rowCount > 100_000 ? 0.4 : table.rowCount > 5000 ? 0.7 : 1.2;
+  const readLook = ({ mode, steps }: Look) => ({
+    // Bubbles and cells do not pile up like points.
+    opacityScale: mode !== 'points' || table.rowCount > 1_000_000 ? 1 : table.rowCount > 20_000 ? 0.5 : 0.8,
+    ...(mode === 'heatmap' ? { heatmapBinSizePx: scale(CELL_PX, steps) } : { pointSizeScale: scale(mode === 'points' ? pointSize : 1, steps) }),
+    visualizationMode: mode,
+  });
   const plot = await createScatterPlot(host, {
     ...base(setup),
     axisMode: 'xy',
@@ -110,39 +143,67 @@ export async function createScatter(
     columns,
     mode: 'select',
     navigatorCssPx: 0,
-    opacityScale: table.rowCount > 1_000_000 ? 1 : table.rowCount > 20_000 ? 0.5 : 0.8,
     overviewMode: 'density',
-    pointSizeScale: table.rowCount > 100_000 ? 0.4 : table.rowCount > 5000 ? 0.7 : 1.2,
+    ...readLook(setup.look),
     spec: { plots: [{ id: 'y', label: withUnit(y), yKey: 'y' }], xLabel: withUnit(x) },
-    theme: getFastScatterTheme(themeMode),
+    theme: getScatterTheme(themeMode),
     viewport: view ?? home,
   });
   const zoom = trackZoom<ScatterView>(home, view ?? home, (next) => plot.commands.setViewport(next, 'programmatic'), onZoom);
-  plot.on('viewportchange', (event) => zoom.change(event, event.viewport));
+  const boxes = createDragBoxes({ id, isLasso: isLassoKeyHeld, onChange: onBoxes, places: getScatterPlaces(plot, id, x, y), selection });
+  plot.on('viewportchange', (event) => {
+    zoom.change(event, event.viewport);
+    boxes.move();
+  });
   plot.on('viewportundorequest', zoom.undo);
-  plot.use(createDefaultScatterBindings({ ...bindings, asyncSelection: true }));
+  plot.on('pointsizeadjustrequest', ({ delta }) => onStep(delta < 0 ? -1 : 1));
+  plot.on('heatmapbinsizeadjustrequest', ({ delta }) => onStep(delta < 0 ? -1 : 1));
+  plot.on('layoutchange', boxes.move);
+  followDrags(plot, boxes);
+  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
+  const setControls = bindControls(controls, (next) => plot.use(createDefaultScatterBindings(getScatterOptions(next))));
   plot.use(createDefaultScatterAxes({
     formatTick({ axis, value }) {
       const { x: xRange, yByPlot } = plot.commands.getStateSnapshot().viewport;
       return axis === 'x' ? formatTick(x, value, xRange) : formatTick(y, value, yByPlot.y ?? home.yByPlot.y!);
     },
+    // The panel names it right above the axis.
+    yTitle: false,
   }));
   plot.on('hoverchange', (hover) => {
-    onDetails(hover === null ? null : { count: 1, row: hover.point.sourceIndex, type: 'rows' });
+    onDetails(hover === null ? null : { count: hover.aggregate?.count ?? 1, row: hover.point.sourceIndex, type: 'rows' });
   });
   return {
-    connect: (id, link) => link.connect(id, plot),
-    dispose: () => plot.dispose(),
+    connect: (link) => link.connect(id, plot),
+    dispose() {
+      unmark();
+      boxes.dispose();
+      plot.dispose();
+    },
     getView: zoom.get,
     instance: plot,
     resetZoom: zoom.reset,
-    setTheme: (mode) => plot.update({ theme: getFastScatterTheme(mode) }),
+    setControls,
+    setLook: (look) => void plot.update(readLook(look)),
+    setTheme: (mode) => plot.update({ theme: getScatterTheme(mode) }),
+    steps: STEPS,
   };
 }
 
 const describeCategories = (columnKey: string, { categories = [], domain, label }: TableColumn) => ({
   categories: categories.map((name, encoded) => ({ encoded, label: name, value: name })),
   columnKey, domain, kind: 'categorical' as const, parameterName: label, title: label,
+});
+
+const CELL_PX = 12;
+
+/** Selected rows keep almost their size, so that a million of them still look like the data. */
+const getScatterTheme = (mode: ThemeMode) => ({
+  ...getFastScatterTheme(mode),
+  bubbleColor: mode === 'dark' ? [148, 163, 184, 150] as const : [71, 85, 105, 130] as const,
+  // Also the color of a full cell in the heat map.
+  defaultPointColor: mode === 'dark' ? [96, 165, 250, 255] as const : [37, 99, 235, 255] as const,
+  selectedPointGrowth: 0.25,
 });
 
 /** One neutral color, as a bar mixes the colors of its rows. */
@@ -185,7 +246,7 @@ function fitIntegers(column: TableColumn) {
   // Long numbers need more room.
   const isLong = Math.max(...[start, end].map((value) => formatTick({ ...column, origin: 0 }, value, { max: end, min: start }).length)) > 7;
   const ticks = !isLong ? steps + 1 : steps % 2 === 0 ? 3 : 2;
-  return { binSize: step / bars, domain: { max: end - origin, min: start - origin }, max, ticks };
+  return { binSize: step / bars, domain: { max: end - origin, min: start - origin }, max, step, ticks };
 }
 
 /** The width of a tick label below a histogram. */
@@ -201,7 +262,7 @@ function createMeasure(host: HTMLElement): (text: string) => number {
 export async function createHistogram(
   host: HTMLElement, setup: PlotSetup, column: TableColumn, view?: Range,
 ): Promise<ExplorerPlot<Range>> {
-  const { ids, onDetails, onZoom, themeMode } = setup;
+  const { controls, id, ids, look, onBoxes, onDetails, onStep, onZoom, selection, themeMode } = setup;
   const integers = column.integer === true ? fitIntegers(column) : null;
   const domain = integers?.domain ?? column.domain;
   const categories = column.kind === 'category' ? describeCategories('x', column).categories : integers?.categories;
@@ -217,13 +278,31 @@ export async function createHistogram(
     spec: { mode: 'histogram', parameters, subplots: [{ id: 'x', label: column.label, parameterKey: 'x' }] },
     theme: getHistogramTheme(themeMode),
   });
+  const span = domain.max - domain.min;
+  const firstBar = plot.commands.getStateSnapshot().aggregation.subplots[0]?.bins[0]?.descriptor;
+  // A bar per category or number has only one width.
+  const bars = categories !== undefined || firstBar === undefined ? null
+    : integers?.step === undefined ? getBarWidths(span, firstBar.max - firstBar.min) : getIntegerBarWidths(span, integers.step, integers.binSize);
+  const applyLook = ({ steps }: Look) => {
+    if (bars === null) return;
+    const binSize = bars.widths[Math.min(bars.widths.length - 1, Math.max(0, bars.start + steps))]!;
+    plot.commands.setBinSizes({ binSizes: [{ binSize, mode: 'continuous', parameterKey: 'x', subplotId: 'x' }] });
+  };
+  applyLook(look);
   const show = (x: Range) => plot.commands.setViewport({ subplotById: { x: { x, y: fitBars(plot) } } }, 'programmatic');
   // The last bin can end after the axis, which would give it odd ticks.
   show(view ?? domain);
   const zoom = trackZoom<Range>(domain, view ?? domain, show, onZoom);
-  plot.on('viewportchange', (event) => zoom.change(event, event.viewport.subplotById.x!.x));
+  const boxes = createDragBoxes({ id, onChange: onBoxes, places: getHistogramPlaces(plot, id, column), selection });
+  plot.on('viewportchange', (event) => {
+    zoom.change(event, event.viewport.subplotById.x!.x);
+    boxes.move();
+  });
   plot.on('viewportundorequest', zoom.undo);
-  plot.use(createDefaultHistogramBindings(bindings));
+  plot.on('binsizeadjustrequest', ({ delta }) => onStep(delta < 0 ? -1 : 1));
+  followDrags(plot, boxes);
+  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
+  const setControls = bindControls(controls, (next) => plot.use(createDefaultHistogramBindings(getHistogramOptions(next))));
   // As many labels as fit, between round steps.
   const fitTicks = () => {
     const { heightCssPx = 0, widthCssPx = 0 } = plot.commands.getLayout().plotRects[0] ?? {};
@@ -256,7 +335,10 @@ export async function createHistogram(
     title: false,
   });
   plot.use(axes);
-  plot.on('layoutchange', () => axes.update(fitTicks()));
+  plot.on('layoutchange', () => {
+    axes.update(fitTicks());
+    boxes.move();
+  });
   plot.on('hoverchange', (hover) => {
     if (hover === null) {
       onDetails(null);
@@ -272,28 +354,44 @@ export async function createHistogram(
   const fitHeight = () => show(plot.commands.getStateSnapshot().viewport.subplotById.x!.x);
   let unlink = () => {};
   return {
-    connect(id, link) {
+    connect(link) {
       link.connect(id, plot);
-      // The other charts can have selections already.
+      // Filters can be on already. They change the counts, which should still fill the height.
       fitHeight();
-      // Bars keep their scale during a drag. Afterwards the counts fill the height again.
       unlink = link.on('change', fitHeight);
     },
     dispose() {
       unlink();
+      unmark();
+      boxes.dispose();
       plot.dispose();
     },
     getView: zoom.get,
     instance: plot,
     resetZoom: zoom.reset,
+    setControls,
+    setLook(next) {
+      applyLook(next);
+      fitHeight();
+    },
     setTheme: (mode) => plot.update({ theme: getHistogramTheme(mode) }),
+    steps: bars === null || bars.widths.length < 2 ? null : { max: bars.widths.length - 1 - bars.start, min: -bars.start },
   };
+}
+
+type Boxes = ReturnType<typeof createDragBoxes>;
+
+function followDrags(plot: HistogramPlotInstance | ScatterPlotInstance, boxes: Boxes): void {
+  // Both plots have the same events, but TypeScript cannot call a union of their types.
+  const events = plot as Pick<ScatterPlotInstance, 'on'>;
+  for (const name of ['brushstart', 'brushpreview', 'brushcommit', 'brushcancel'] as const) events.on(name, boxes.zoom);
+  events.on('gesture', boxes.select);
 }
 
 export async function createParallel(
   host: HTMLElement, setup: PlotSetup, axes: readonly TableColumn[], view?: ParallelView,
 ): Promise<ExplorerPlot<ParallelView>> {
-  const { colors, ids, onDetails, onZoom, themeMode } = setup;
+  const { colors, controls, id, ids, look, onBoxes, onDetails, onStep, onZoom, selection, themeMode } = setup;
   const byKey = new Map(axes.map((column) => [column.key, column]));
   const buffers = createParallelPlotBuffers({
     axes: axes.map(({ categories, key, label }) => (categories === undefined
@@ -311,9 +409,13 @@ export async function createParallel(
     trustedEncodedTypedColumns: true,
   });
   const plot = await createParallelPlot(host, {
-    ...base(setup), buffers, clientView: { view: createParallelClientDataView({ buffers }) }, theme: getParallelFastTheme(themeMode),
+    ...base(setup), buffers, clientView: { view: createParallelClientDataView({ buffers }) },
+    lineOpacityScale: scale(1, look.steps), theme: getParallelFastTheme(themeMode),
   });
-  plot.use(createDefaultParallelBindings({ ...bindings, brushHitTest: createParallelDomBrushHitTest() }));
+  const brushHitTest = createParallelDomBrushHitTest();
+  const setControls = bindControls(controls, (next) =>
+    plot.use(createDefaultParallelBindings({ ...getParallelOptions(next), brushHitTest })));
+  plot.on('lineopacityadjustrequest', ({ adjustment }) => onStep(adjustment === 'decrease' ? -1 : 1));
   plot.use(createDefaultParallelAxes({
     // The demo has its own styles for these axes.
     defaultStyles: false,
@@ -337,14 +439,30 @@ export async function createParallel(
   // Set afterwards, so that a double click can go back to everything.
   if (view !== undefined) plot.commands.setAxisViewports(view);
   reportZoom();
-  plot.on('axisviewportchange', reportZoom);
+  // This plot draws the box of a zoom itself.
+  const boxes = createDragBoxes({ id, onChange: onBoxes, places: getParallelPlaces(plot, host, id, axes), selection });
+  plot.on('gesture', boxes.select);
+  plot.on('axisviewportchange', () => {
+    reportZoom();
+    boxes.move();
+  });
+  plot.on('axisviewportpreview', boxes.move);
+  plot.on('layoutchange', boxes.move);
+  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
   return {
-    connect: (id, link) => link.connect(id, plot),
-    dispose: () => plot.dispose(),
+    connect: (link) => link.connect(id, plot),
+    dispose() {
+      unmark();
+      boxes.dispose();
+      plot.dispose();
+    },
     getView,
     instance: plot,
     resetZoom: () => plot.commands.setAxisViewports({}, { phase: 'commit', reason: 'set', source: 'pointer' }),
+    setControls,
+    setLook: ({ steps }) => void plot.commands.updateLineOpacityScale(scale(1, steps)),
     setTheme: (mode) => plot.update({ theme: getParallelFastTheme(mode) }),
+    steps: STEPS,
   };
 }
 
