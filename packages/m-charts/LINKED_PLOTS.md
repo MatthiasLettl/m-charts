@@ -85,6 +85,7 @@ import { createPlotLink } from '@matthiaslettl/m-charts';
 const link = createPlotLink({ rowCount: 1000 });
 link.setSelection('table', [3, 5, 8]);
 link.setSelection('table', [13], { kind: 'append' }); // or 'replace', 'intersect', 'subtract'
+link.setSelection('search', [], { keepEmpty: true }); // no hits, so no rows
 link.setSelection('search', null); // removes one selection
 link.clear(); // removes all of them
 ```
@@ -97,7 +98,9 @@ before, unless the link already has a selection with this id.
 
 A parallel brush or histogram bins without any rows leave the other plots
 empty until you clear them, as the plot still shows the brush. An empty scatter
-selection or `setSelection` removes the selection.
+selection removes the selection. So does `setSelection` without rows, as for a
+table where nothing is selected. Pass `keepEmpty: true` where no rows means no
+hits, as for a search or a filter.
 
 Rows are row numbers or `{ mask }` with one bit per row. Always wrap a mask: on
 its own, its words would count as row numbers. `createRowMask` and
@@ -135,7 +138,7 @@ import { createDefaultScatterBindings, type ScatterPlotInstance } from '@matthia
 declare const plot: ScatterPlotInstance;
 const controller = new AbortController();
 const selection = await plot.commands.selectRectangleAsync({
-  bounds: { x: { max: 5, min: 0 }, y: { max: 10, min: 0, yKey: 'price' } },
+  bounds: { x: { max: 5, min: 0 }, y: { max: 10, min: 0 }, yKey: 'price' },
   kind: 'append', plotId: 'price', signal: controller.signal,
 });
 if (selection === null) console.log('Aborted, or replaced by a newer selection');

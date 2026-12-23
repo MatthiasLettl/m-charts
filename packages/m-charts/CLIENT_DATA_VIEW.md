@@ -361,7 +361,7 @@ search. Transformations and styles keep the values they have without the mask,
 and `exportState()` does not contain it. `null` removes it.
 
 ```ts
-import { countRowMask, createRowMask, type ClientDataView } from '@matthiaslettl/m-charts';
+import { countRowMask, createRowMask, type ClientDataView } from '@matthiaslettl/m-charts/client-data-view';
 
 export function showRows(view: ClientDataView, rows: Uint32Array) {
   const mask = createRowMask(rows, view.dataset.rowCount);

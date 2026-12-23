@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-This project is pre-1.0. Security fixes are handled on the latest `main` branch
+Security fixes are handled on the latest `main` branch
 and released in the newest published version of `@matthiaslettl/m-charts`.
 
 ## Reporting a Vulnerability

@@ -59,5 +59,5 @@ commands, routes, or migration behavior change.
 `<!-- shared:name -->` markers repeat `README.md` word for word; edit them in
 `README.md` and copy the block into the package README. `pnpm check:package`
 fails when they differ and type-checks every `ts` example in the package
-README against the packed package. Keep repository-only topics (source copy,
+README, `GESTURES.md` and `LINKED_PLOTS.md` against the packed package. Keep repository-only topics (source copy,
 demo setup, validation, benchmarks) out of the package README.

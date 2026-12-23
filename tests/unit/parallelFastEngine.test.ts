@@ -2466,7 +2466,7 @@ plot.commands.clearBrushes({ source: 'test-hook' });
 {
   const buffers = createBuffers();
   const view = createParallelClientDataView({ buffers });
-  const viewPlot = createParallelFastPlot(new FakeElement() as unknown as HTMLElement, {
+  const viewPlot = createParallelFastPlot(new FakeElement(document as unknown as FakeDocument) as unknown as HTMLElement, {
     buffers, clientView: { view }, hoverRendererFactory, rendererFactory, selectedVisualUpdateDelayMs: 0,
   });
   const commits: ParallelBrushIntervals[] = [];
@@ -2484,6 +2484,17 @@ plot.commands.clearBrushes({ source: 'test-hook' });
   viewPlot.commands.setSelectedSourceIndices(Uint32Array.of(1));
   view.setRowMask(createRowMask([1], buffers.recordCount));
   assert.deepEqual([...viewPlot.commands.getStateSnapshot().selectedSourceIndices], [1]);
+  // A key of the application clears them too. The default one waits for a brush.
+  const escape = (own: boolean) => {
+    const input = new ManualInputAdapter();
+    const binding = viewPlot.use(createDefaultParallelBindings({
+      ...(own ? { gestures: { 'key:escape': 'clear' } } : {}), inputAdapter: input,
+    }));
+    input.emit('key', makeKeyEvent('keydown', { code: 'Escape', key: 'Escape' }));
+    binding.dispose();
+    return viewPlot.commands.getStateSnapshot().selectedSourceIndices.length;
+  };
+  assert.deepEqual([escape(false), escape(true)], [1, 0]);
   // A preview is not part of the selection yet.
   const filters: unknown[] = [];
   viewPlot.on('selectionchange', (event) => filters.push(event.filters, event.brushIntervals));

@@ -1,6 +1,6 @@
 // Packs the library and installs the tarball into a throwaway consumer without
 // React. Checks what an npm user gets: the published files, runtime and type
-// resolution of every entry on TypeScript 5, 6 and 7, the README examples,
+// resolution of every entry on TypeScript 5, 6 and 7, the examples of the docs,
 // React-free bundles and the plot bundle budgets.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -63,8 +63,10 @@ if (!sharedNames.length || drifted.length) {
     drifted.join(', ') || 'none found'}. Edit README.md and copy each block into the package README.`);
 }
 console.log(`READMEs: ${sharedNames.length} shared sections match`);
-const readmeExamples = [...readText(join(packageDir, 'README.md')).matchAll(/```ts[ \t]*\n([\s\S]*?)```/g)]
-  .map((match) => match[1]!);
+// The other documents also have fragments, which only make sense next to their text.
+const docExamples = ['README.md', 'GESTURES.md', 'LINKED_PLOTS.md'].flatMap((file) =>
+  [...readText(join(packageDir, file)).matchAll(/```ts[ \t]*\n([\s\S]*?)```/g)]
+    .map((match, index) => ({ code: match[1]!, name: `${file.slice(0, -3).toLowerCase()}-example-${index + 1}.ts` })));
 
 const work = mkdtempSync(join(tmpdir(), 'm-charts-package-'));
 try {
@@ -101,10 +103,9 @@ try {
   console.log(`Runtime imports: ${entries.length} entries`);
 
   // Types: strict consumer without skipLibCheck, ambient types or React.
-  const exampleFiles = readmeExamples.map((code, index) => {
-    const file = `readme-example-${index + 1}.ts`;
-    writeFileSync(join(consumer, file), `${code}\nexport {};\n`);
-    return file;
+  const exampleFiles = docExamples.map((example) => {
+    writeFileSync(join(consumer, example.name), `${example.code}\nexport {};\n`);
+    return example.name;
   });
   writeFileSync(join(consumer, 'types.ts'), [
     ...entries.map((key, index) => `import * as entry${index} from '${specifier(key)}';`),
@@ -126,7 +127,7 @@ try {
       }));
       run(spec ? process.execPath : tsc, spec ? [tsc, '-p', 'tsconfig.json'] : ['-p', 'tsconfig.json'], consumer);
     }
-    console.log(`Types: ${version}, Bundler and NodeNext, without skipLibCheck, ${exampleFiles.length} README examples`);
+    console.log(`Types: ${version}, Bundler and NodeNext, without skipLibCheck, ${exampleFiles.length} examples`);
   }
 
   // Bundles: no entry may need React, and the plot imports stay in budget.

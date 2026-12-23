@@ -1301,7 +1301,8 @@ function handleKey(
   const action = pressed?.action.action;
   switch (action) {
     case 'clear':
-      if (event.repeat || plot.commands.getStateSnapshot().brush.activeBrushes.length === 0) {
+      // The default key only acts on brushes, a key of the application also on rows without them.
+      if (event.repeat || (!pressed!.own && plot.commands.getStateSnapshot().brush.activeBrushes.length === 0)) {
         return;
       }
       event.originalEvent.preventDefault();

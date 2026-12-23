@@ -375,6 +375,25 @@ for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as const) 
   assert.deepEqual([...fits.calls.highlight!], [...createRowMask([3], rowCount)]);
 }
 
+// A search without hits shows no rows, while a table without a selection shows all.
+for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as const) {
+  const { link, plots: [a, b] } = connect(resolve);
+  link.setSelection('search', [], { keepEmpty: true });
+  assert.deepEqual([a.rows, link.getCount(), link.getSelection('search')?.length], [[], 0, 0], resolve);
+  link.setSelection('search', []);
+  assert.deepEqual([a.rows, link.getCount(), link.getSelection('search')], [all, rowCount, null]);
+  link.preview('search', [], { keepEmpty: true });
+  nextFrame();
+  assert.deepEqual(a.rows, []);
+  link.cancelPreview();
+  assert.deepEqual(a.rows, all);
+  link.setSelection('a', [1, 2]);
+  link.setSelection('a', [3], { keepEmpty: true, kind: 'intersect' });
+  assert.deepEqual([b.rows, [...a.calls.highlight!]], [[], [...createRowMask([], rowCount)]]);
+  link.setSelection('a', null);
+  assert.deepEqual([b.rows, a.calls.highlight], [all, null]);
+}
+
 // Neither rows that do not exist nor a failing listener leave a plot half linked.
 {
   const { link, plots: [a] } = connect();
@@ -388,6 +407,46 @@ for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as const) 
   assert.deepEqual([link.getSelection('d'), a.rows, plot.listener], [null, all, undefined]);
   link.connect('d', plot.plot);
   assert.deepEqual(a.rows, [3]);
+}
+
+// With `single` it also brings back the selection that the new plot replaced.
+{
+  const { link, plots: [a, b] } = connect('single');
+  a.listener.commit(gesture([1, 2]));
+  const stop = link.on('change', () => { throw new Error('listener'); });
+  assert.throws(() => link.connect('d', createFakePlot(undefined, gesture([3])).plot), /listener/);
+  stop();
+  assert.deepEqual([link.getSelection('a'), b.rows], [Uint32Array.of(1, 2), [1, 2]]);
+  assert.deepEqual([a.calls.shown.at(-1), a.calls.highlight], [[1, 2], createRowMask([1, 2], rowCount)]);
+}
+
+// A view that refuses to show more rows again must not stop the cleanup.
+{
+  const { link, plots: [a, b, c] } = connect();
+  a.listener.commit(gesture([1]));
+  const refuse = ({ activeSourceIndices }: { activeSourceIndices: Uint32Array }) => {
+    if (activeSourceIndices.length > 1) throw new Error('too many rows');
+  };
+  b.view.validateWith(refuse);
+  const { error } = console;
+  const reported: unknown[] = [];
+  console.error = (...values: unknown[]) => { reported.push(values); };
+  try { a.plot.dispose(); } finally { console.error = error; }
+  assert.equal(reported.length, 1);
+  assert.deepEqual([link.getSelection('a'), c.rows], [null, all]);
+  link.setSelection('table', [1]);
+  assert.throws(() => link.dispose(), /too many rows/);
+  assert.deepEqual([c.rows, c.listener], [all, undefined]);
+}
+
+// A view that ends the preview while it is shown.
+{
+  const { link, plots: [a, b, c] } = connect();
+  const stop = b.view.on('change', () => link.cancelPreview());
+  link.preview('table', [1]);
+  nextFrame();
+  stop();
+  assert.deepEqual([a.rows, b.rows, c.rows], [all, all, all]);
 }
 
 assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);

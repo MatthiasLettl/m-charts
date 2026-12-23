@@ -812,7 +812,7 @@
     ],
     "types": [
       "CreatePlotLinkOptions LinkablePlot PlotLink PlotLinkChangeEvent PlotLinkResolution PlotLinkRows",
-      "PlotLinkSelectionKind",
+      "PlotLinkSelectionKind PlotLinkSelectionOptions",
       "PlotGestureEvent"
     ],
     "CreatePlotLinkOptions": [

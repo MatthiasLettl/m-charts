@@ -178,7 +178,8 @@ and [Client Data Views reference](CLIENT_DATA_VIEW.md).
 - Do not rebuild filters from `selectionchange` events yourself. Connect the
   plots and read `link.getCount()`, `getSelection(id)` and `getRowMask(id)`.
 - Feed tables, search fields and server results in with `setSelection(id, rows,
-  { kind })`. The id does not need a plot.
+  { kind })`. The id does not need a plot. Pass `keepEmpty: true` for searches and
+  filters, or a search without hits shows every row. `null` removes the selection.
 - Do not call `view.setRowMask` on a linked view, since the link owns its mask.
   Without a link it shows only the rows of `createRowMask(rows, rowCount)`.
 - With `resolve: 'single'` a selection that replaces another one emits `change`

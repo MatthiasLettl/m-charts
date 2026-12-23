@@ -81,7 +81,7 @@ export function PlotHost<View>({ colors, columnsKey, create, group, id, resetCla
         }
         created = next;
         next.connect(id, link);
-        if (before?.rows) link.setSelection(id, before.rows);
+        if (before?.rows) link.setSelection(id, before.rows, { keepEmpty: true });
         setPlot(next);
         report(id, 'ready', next);
       } catch (error) {

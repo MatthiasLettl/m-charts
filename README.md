@@ -342,7 +342,7 @@ declare const histogram: HistogramPlotInstance;
 const link = createPlotLink({ rowCount: 1_000_000 }); // resolve: 'crossfilter' by default
 link.connect('scatter', scatter);
 link.connect('histogram', histogram);
-link.setSelection('search', [3, 5, 8]); // a selection of your application, without a plot
+link.setSelection('search', [3, 5, 8], { keepEmpty: true }); // a selection of your application, without a plot
 link.on('change', () => console.log(link.getCount()));
 ```
 
