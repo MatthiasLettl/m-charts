@@ -101,20 +101,42 @@ test('a selection marks the same rows in all charts, and filters hide them', asy
 test('dragging can select instead, Space draws a free shape and Escape clears', async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1280 });
   await open(page);
+  const box = (await panel(page, 'Fare by Distance').locator('canvas').first().boundingBox())!;
+  const at = (x: number, y: number) => [box.x + box.width * x, box.y + box.height * y] as const;
+  const drawShape = async () => {
+    await page.keyboard.down('Space');
+    await page.mouse.move(...at(0.4, 0.3));
+    await page.mouse.down();
+    for (const [x, y] of [[0.7, 0.3], [0.7, 0.7], [0.4, 0.31]] as const) await page.mouse.move(...at(x, y), { steps: 4 });
+    await page.mouse.up();
+    await page.keyboard.up('Space');
+  };
+  // Also while drags zoom. They do so again afterwards.
+  await drawShape();
+  await expect.poll(() => selected(page)).toBeGreaterThan(0);
+  await expect(page.getByRole('button', { name: 'Reset zoom' })).toHaveCount(0);
+  await drag(page, 'Fare by Distance', [0.3, 0.2], [0.8, 0.8], 'left');
+  await page.getByRole('button', { name: 'Reset zoom' }).click();
+  await page.keyboard.press('Escape');
+
+  // Escape also ends a drag that selects.
   await page.getByRole('radio', { name: 'Select' }).click();
+  await page.mouse.move(...at(0.4, 0.3));
+  await page.mouse.down();
+  await page.mouse.move(...at(0.7, 0.7), { steps: 4 });
+  await expect.poll(() => selected(page)).toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await page.mouse.move(...at(0.8, 0.8), { steps: 4 });
+  await page.mouse.up();
+  await expect(page.getByTestId('explorer-box-drag')).toHaveCount(0);
+  await expect(page.getByTestId('explorer-selection')).toHaveCount(0);
+
   await drag(page, 'Fare by Distance', [0.5, 0.1], [0.9, 0.7], 'left');
   await expect.poll(() => selected(page)).toBeGreaterThan(0);
   await expect(page.getByRole('button', { name: 'Reset zoom' })).toHaveCount(0);
   const rectangle = await selected(page);
 
-  const box = (await panel(page, 'Fare by Distance').locator('canvas').first().boundingBox())!;
-  const at = (x: number, y: number) => [box.x + box.width * x, box.y + box.height * y] as const;
-  await page.keyboard.down('Space');
-  await page.mouse.move(...at(0.4, 0.3));
-  await page.mouse.down();
-  for (const [x, y] of [[0.7, 0.3], [0.7, 0.7], [0.4, 0.31]] as const) await page.mouse.move(...at(x, y), { steps: 4 });
-  await page.mouse.up();
-  await page.keyboard.up('Space');
+  await drawShape();
   await expect.poll(() => selected(page)).not.toBe(rectangle);
   await expect(page.getByTestId('explorer-box-selected').locator('path').first()).toHaveAttribute('d', /L.*L.*L/u);
 
@@ -404,18 +426,30 @@ test.describe('on a phone', () => {
 
     // One finger selects sideways, and what to do with the rows stays in reach.
     await page.getByText('Select', { exact: true }).tap();
-    const bars = panel(page, 'Distributions').locator('canvas').first();
-    await bars.scrollIntoViewIfNeeded();
-    const box = (await bars.boundingBox())!;
     const client = await page.context().newCDPSession(page);
-    const touch = (type: 'touchEnd' | 'touchMove' | 'touchStart', x: number) => client.send('Input.dispatchTouchEvent', {
-      touchPoints: type === 'touchEnd' ? [] : [{ x: box.x + box.width * x, y: box.y + box.height / 2 }], type,
-    });
-    await touch('touchStart', 0.4);
-    for (const x of [0.45, 0.5, 0.55, 0.6]) await touch('touchMove', x);
-    await touch('touchEnd', 0.6);
+    const swipe = async (name: string, from: readonly [number, number], to: readonly [number, number], holdMs = 0) => {
+      const canvas = panel(page, name).locator('canvas').first();
+      await canvas.scrollIntoViewIfNeeded();
+      const box = (await canvas.boundingBox())!;
+      const touch = (type: 'touchEnd' | 'touchMove' | 'touchStart', part = 0) => client.send('Input.dispatchTouchEvent', {
+        touchPoints: type === 'touchEnd' ? [] : [{
+          x: box.x + box.width * (from[0] + (to[0] - from[0]) * part), y: box.y + box.height * (from[1] + (to[1] - from[1]) * part),
+        }],
+        type,
+      });
+      await touch('touchStart');
+      await page.waitForTimeout(holdMs);
+      for (const part of [0.25, 0.5, 0.75, 1]) await touch('touchMove', part);
+      await touch('touchEnd');
+    };
+    await swipe('Distributions', [0.4, 0.5], [0.6, 0.5]);
     await expect.poll(() => selected(page)).toBeGreaterThan(0);
     await expect(page.getByRole('button', { name: 'Show only these' })).toBeInViewport({ ratio: 1 });
+    await page.getByRole('button', { name: 'Clear the selection' }).tap();
+
+    // The lines have vertical axes, so there the page asks for a hold first.
+    await swipe('All values', [0.5, 0.3], [0.5, 0.6], 700);
+    await expect.poll(() => selected(page)).toBeGreaterThan(0);
     await page.getByRole('button', { name: 'Clear the selection' }).tap();
     await page.evaluate(() => scrollTo(0, 0));
 

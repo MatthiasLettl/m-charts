@@ -4592,7 +4592,7 @@ function writePlotUniforms(
     (input.theme.colorMixColor?.[0] ?? 255) / 255,
     (input.theme.colorMixColor?.[1] ?? 255) / 255,
     (input.theme.colorMixColor?.[2] ?? 255) / 255,
-    Math.max(0, input.theme.selectedPointGrowth ?? 1),
+    Math.min(1, Math.max(0, input.theme.selectedPointGrowth ?? 1)),
   ], 16);
   f32.set(input.theme.selectedOverlayColor, 20);
   u32[24] = input.pointIndexBase >>> 0;

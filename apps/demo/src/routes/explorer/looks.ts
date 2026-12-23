@@ -31,8 +31,6 @@ export function getBarWidths(span: number, first: number): { readonly start: num
 /** Bars of whole numbers must hold equally many of them, and every step of the axis starts with a new bar. */
 export function getIntegerBarWidths(span: number, step: number, first: number) {
   const widths: number[] = [];
-  for (let width = 1; width <= step; width += 1) {
-    if (step % width === 0 && (width === first || span / width <= MAX_BARS)) widths.push(width);
-  }
+  for (let bars = Math.floor(MAX_BARS / (span / step)); bars >= 1; bars -= 1) if (step % bars === 0) widths.push(step / bars);
   return { start: widths.indexOf(first), widths };
 }

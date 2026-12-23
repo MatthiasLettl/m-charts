@@ -15,15 +15,19 @@ const SELECTS = 'Select in all charts';
 const MOUSE: readonly Entry[] = [
   [['Right-drag'], SELECTS],
   [['Shift', 'drag'], 'Add to the selection'],
-  [['Space', 'right-drag'], 'Draw a free shape in the scatter plot'],
+  [['Space', 'drag'], 'Draw a free shape in the scatter plot'],
   [['Click'], 'Show details, or hold Shift and point'],
   [['Double-click'], 'Go back one zoom step'],
   [['Middle-drag'], 'Move'],
   [[isMac ? '⌘' : 'Ctrl', 'wheel'], 'Zoom at the pointer, also by pinching a trackpad'],
   [['Esc'], 'Clear the selection'],
 ];
+/** The lines have vertical axes, and a vertical swipe scrolls the page. */
+const TOUCH_DRAGS: Readonly<Record<DragMode, readonly Entry[]>> = {
+  select: [[['Drag sideways'], 'Select, but not in the lines'], [['Hold, then drag'], SELECTS]],
+  zoom: [[['Drag sideways'], 'Zoom in, but not in the lines'], [['Hold, then drag'], SELECTS]],
+};
 const TOUCH: readonly Entry[] = [
-  [['Hold, then drag'], SELECTS],
   [['Pinch'], 'Zoom and move'],
   [['Tap'], 'Show details'],
   [['Double tap'], 'Go back one zoom step'],
@@ -37,8 +41,6 @@ export function Controls({ dragMode, onDragModeChange, wheelIsFree }: {
   wheelIsFree: boolean;
 }) {
   const drags = dragMode === 'zoom' ? 'Zoom in' : SELECTS;
-  // Two ways to select are one too many to read.
-  const others = (entries: readonly Entry[]) => entries.filter(([, effect]) => effect !== drags);
   return (
     <div className="flex items-center gap-2 text-sm text-muted-foreground md:mr-auto">
       <span className="max-md:sr-only" id="drag-mode">Drag to</span>
@@ -59,8 +61,16 @@ export function Controls({ dragMode, onDragModeChange, wheelIsFree }: {
             <p className="m-0 mt-1 mb-3.5 text-[0.8125rem] leading-normal text-pretty text-muted-foreground">
               Zooming changes one chart. A selection marks the same rows in all of them. Filters hide rows everywhere.
             </p>
-            <Entries className="grid pointer-coarse:hidden" entries={[[['Drag'], drags], ...others(MOUSE), [wheelIsFree ? ['Wheel'] : [isMac ? '⌥' : 'Alt', 'wheel'], 'Size of points and bars, opacity of lines']]} />
-            <Entries className="hidden pointer-coarse:grid" entries={[[['Drag sideways'], drags], ...others(TOUCH)]} />
+            <Entries
+              className="grid pointer-coarse:hidden"
+              entries={[
+                [['Drag'], drags],
+                // Two ways to select are one too many to read.
+                ...MOUSE.filter(([, effect]) => effect !== drags),
+                [wheelIsFree ? ['Wheel'] : [isMac ? '⌥' : 'Alt', 'wheel'], 'Size of points and bars, opacity of lines'],
+              ]}
+            />
+            <Entries className="hidden pointer-coarse:grid" entries={[...TOUCH_DRAGS[dragMode], ...TOUCH]} />
             <p className="m-0 mt-3 border-t border-border pt-2.5 text-xs text-muted-foreground">
               Your app can assign every gesture.{' '}
               <a className="font-medium text-foreground underline underline-offset-3" href={GESTURES_URL} rel="noreferrer" target="_blank">
@@ -74,7 +84,7 @@ export function Controls({ dragMode, onDragModeChange, wheelIsFree }: {
         variant="ghost"
       >
         <CircleHelp aria-hidden="true" />
-        Controls
+        <span className="max-[22rem]:sr-only">Controls</span>
       </Popover>
     </div>
   );

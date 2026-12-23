@@ -1574,7 +1574,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       (theme.colorMixColor?.[2] ?? 255) / 255,
     );
     gl.uniform1i(uniforms.selectedOverlayEnabled, overlay ? 1 : 0);
-    gl.uniform1f(uniforms.selectedPointGrowth, Math.max(0, theme.selectedPointGrowth ?? 1));
+    gl.uniform1f(uniforms.selectedPointGrowth, Math.min(1, Math.max(0, theme.selectedPointGrowth ?? 1)));
     applyFastScatterBlendPolicy(gl, overlay ? { blendMode: 'src-alpha-one-minus-src-alpha' } : alphaPolicy);
     gl.uniform1f(uniforms.alphaScale, overlay ? 1 : alphaPolicy.alphaScale);
     gl.uniform1f(uniforms.opacityScale, overlay ? 1 : userOpacityScale);

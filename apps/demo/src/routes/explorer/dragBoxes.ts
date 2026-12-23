@@ -1,6 +1,6 @@
 import type { BrushEventBase, PlotGestureEvent } from '@matthiaslettl/m-charts';
 
-import type { Area, Selection, SelectionKind } from './selection.ts';
+import { NOTHING, type Area, type Selection, type SelectionKind } from './selection.ts';
 
 type Geometry = NonNullable<BrushEventBase<unknown, unknown>['cssGeometry']>;
 /** In CSS pixels of the plot. */
@@ -47,7 +47,13 @@ export function createDragBoxes({ id, isLasso = () => false, onChange, places, s
       selected: areas.filter((area) => area.id === id).map(places.place).filter((shape) => shape !== null),
     });
   };
-  const unsubscribe = selection.subscribe(report);
+  const unsubscribe = selection.subscribe(() => {
+    if (running !== null && selection.get() === NOTHING) {
+      running = null;
+      drag = null;
+    }
+    report();
+  });
   report();
   return {
     dispose: unsubscribe,

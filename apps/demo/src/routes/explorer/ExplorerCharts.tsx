@@ -77,6 +77,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   const [steps, setSteps] = useState<Readonly<Record<string, number>>>({});
   const [ranges, setRanges] = useState<Readonly<Record<string, StepRange>>>({});
   const steppedAt = useRef(0);
+  const [resetSlot, setResetSlot] = useState<HTMLElement | null>(null);
   const [states, setStates] = useState<Readonly<Record<string, PlotState | null>>>({});
   const [matches, setMatches] = useState(rowCount);
   const [active, setActive] = useState<ReadonlySet<string>>(new Set());
@@ -182,7 +183,8 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   );
   return (
     <main
-      className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4"
+      // The selection bar must not cover the end of the page.
+      className={cn('flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4', selectedCount !== null && 'max-lg:pb-20!')}
       data-charts={ready ? 'ready' : 'pending'}
     >
       <h1 className="sr-only">Explore data with m-charts</h1>
@@ -292,6 +294,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
                 <SelectionBar count={selectedCount} onClear={selection.clear} onLimit={showOnlySelected} />
               )}
               <div className="flex items-center gap-1 max-sm:ml-auto">
+                <span className="contents" ref={setResetSlot} />
                 {parallelSize.control}
                 <Popover
                   className="h-7 pointer-coarse:h-9"
@@ -303,12 +306,22 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
                   Columns
                 </Popover>
               </div>
+              {dragMode === 'zoom' ? null : (
+                // Here a drag scrolls the page.
+                <p className="m-0 hidden w-full text-xs text-muted-foreground max-sm:order-1 pointer-coarse:block">
+                  Hold an axis, then drag along it to select.
+                </p>
+              )}
             </>
           )}
           label="All values of a row"
         >
           {isEmpty ? null : (
-            <div className="flex h-96 px-5 pt-3 pb-8 lg:h-full [&_.parallel-fast-axis-viewport-box]:border-zoom! [&_.parallel-fast-axis-viewport-box]:bg-zoom/18! [&_.parallel-fast-axis-label]:-bottom-5! [&_.parallel-fast-axis-value-min]:bottom-[calc(var(--parallel-fast-normal-axis-bottom,8%)+0.4rem)]!">
+            <div className={cn(
+              'flex h-96 px-5 pt-3 pb-8 lg:h-full [&_.parallel-fast-axis-viewport-box]:border-zoom! [&_.parallel-fast-axis-viewport-box]:bg-zoom/18! [&_.parallel-fast-axis-label]:-bottom-5! [&_.parallel-fast-axis-value-min]:bottom-[calc(var(--parallel-fast-normal-axis-bottom,8%)+0.4rem)]!',
+              // The buttons above the axes must not cover the text about them.
+              dragMode === 'select' && 'pointer-coarse:pt-6',
+            )}>
               <PlotHost
                 colors={colors}
                 columnsKey={charts.axes.join(' ')}
@@ -317,7 +330,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
                 group={group}
                 id="parallel"
                 onStep={parallelSize.onStep}
-                resetClassName="-top-10 right-32 lg:-top-11"
+                resetSlot={resetSlot}
                 steps={parallelSize.steps}
               />
             </div>

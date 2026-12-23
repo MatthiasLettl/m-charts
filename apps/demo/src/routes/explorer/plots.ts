@@ -13,7 +13,7 @@ import { createHistogramRendererTheme, getFastScatterTheme, getParallelFastTheme
 import { fitBarNames } from './barNames.ts';
 import { createDragBoxes, type DragBoxes } from './dragBoxes.ts';
 import { getHistogramOptions, getParallelOptions, getScatterOptions, type Controls } from './gestures.ts';
-import { isLassoKeyHeld } from './lassoKey.ts';
+import { isLassoKeyHeld, onLassoKeyChange } from './lassoKey.ts';
 import { getBarWidths, getIntegerBarWidths, scale, STEPS, type Look, type StepRange } from './looks.ts';
 import { getHistogramPlaces, getParallelPlaces, getScatterPlaces } from './places.ts';
 import type { Selection } from './selection.ts';
@@ -131,8 +131,10 @@ export async function createScatter(
   };
   const pointSize = table.rowCount > 100_000 ? 0.4 : table.rowCount > 5000 ? 0.7 : 1.2;
   const readLook = ({ mode, steps }: Look) => ({
-    // Bubbles and cells do not pile up like points.
-    opacityScale: mode !== 'points' || table.rowCount > 1_000_000 ? 1 : table.rowCount > 20_000 ? 0.5 : 0.8,
+    // Bubbles, cells and the density do not pile up like points.
+    opacityScale: mode !== 'points' || (steps === 0 && table.rowCount > 1_000_000) ? 1 : table.rowCount > 20_000 ? 0.5 : 0.8,
+    // The density of many points has no size. Another size shows a sample of the points instead.
+    overviewMode: steps === 0 ? 'density' as const : 'points' as const,
     ...(mode === 'heatmap' ? { heatmapBinSizePx: scale(CELL_PX, steps) } : { pointSizeScale: scale(mode === 'points' ? pointSize : 1, steps) }),
     visualizationMode: mode,
   });
@@ -143,7 +145,6 @@ export async function createScatter(
     columns,
     mode: 'select',
     navigatorCssPx: 0,
-    overviewMode: 'density',
     ...readLook(setup.look),
     spec: { plots: [{ id: 'y', label: withUnit(y), yKey: 'y' }], xLabel: withUnit(x) },
     theme: getScatterTheme(themeMode),
@@ -161,7 +162,11 @@ export async function createScatter(
   plot.on('layoutchange', boxes.move);
   followDrags(plot, boxes);
   const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
-  const setControls = bindControls(controls, (next) => plot.use(createDefaultScatterBindings(getScatterOptions(next))));
+  const setScatterControls = bindControls(controls, (next) => plot.use(createDefaultScatterBindings(getScatterOptions(next))));
+  let latest = controls;
+  // A free shape selects, also while a drag zooms otherwise.
+  const applyControls = () => setScatterControls(isLassoKeyHeld() ? { ...latest, drag: 'select' } : latest);
+  const stopLassoKey = onLassoKeyChange(applyControls);
   plot.use(createDefaultScatterAxes({
     formatTick({ axis, value }) {
       const { x: xRange, yByPlot } = plot.commands.getStateSnapshot().viewport;
@@ -176,6 +181,7 @@ export async function createScatter(
   return {
     connect: (link) => link.connect(id, plot),
     dispose() {
+      stopLassoKey();
       unmark();
       boxes.dispose();
       plot.dispose();
@@ -183,7 +189,10 @@ export async function createScatter(
     getView: zoom.get,
     instance: plot,
     resetZoom: zoom.reset,
-    setControls,
+    setControls(next) {
+      latest = next;
+      applyControls();
+    },
     setLook: (look) => void plot.update(readLook(look)),
     setTheme: (mode) => plot.update({ theme: getScatterTheme(mode) }),
     steps: STEPS,

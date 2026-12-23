@@ -1,5 +1,6 @@
 import { RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { PlotLink } from '@matthiaslettl/m-charts';
 
 import { Button } from '../../components/ui/button.tsx';
@@ -30,7 +31,7 @@ export type CreatePlot<View> = (host: HTMLElement, setup: PlotSetup, view?: View
 const RESTORE_MS = 1000;
 
 /** One plot, created again whenever `create` or `colors` change, or when the browser drops it. */
-export function PlotHost<View>({ colors, columnsKey, controls, create, group, id, mode = 'points', onStep, resetClassName, steps }: {
+export function PlotHost<View>({ colors, columnsKey, controls, create, group, id, mode = 'points', onStep, resetClassName, resetSlot, steps }: {
   colors: Uint8Array | null;
   /** The zoom and what was selected here stay as long as this does. */
   columnsKey: string;
@@ -43,6 +44,8 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
   onStep: (change: -1 | 1) => void;
   /** Where the button to zoom out goes. */
   resetClassName?: string;
+  /** Takes the button instead, next to other buttons. */
+  resetSlot?: HTMLElement | null;
   steps: number;
 }) {
   const { themeMode } = useThemeMode();
@@ -126,6 +129,20 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
     };
   }, [colors, columnsKey, create, group, id, restarts]);
 
+  const resetButton = !zoomed ? null : (
+    <Button
+      aria-label="Reset zoom"
+      className={cn('h-7 bg-card/90 px-2 text-xs', resetSlot ? 'pointer-coarse:h-9' : 'absolute z-10', resetClassName)}
+      onClick={() => plot?.resetZoom()}
+      size="sm"
+      title="Reset zoom"
+      variant="outline"
+    >
+      <RotateCcw aria-hidden="true" className="size-3" />
+      {/* Next to other buttons there is not always room. */}
+      <span className={cn(resetSlot && 'max-xl:hidden')}>Reset zoom</span>
+    </Button>
+  );
   return (
     <div className="relative min-h-0 w-full flex-1">
       {/* The plots listen on the parent of their host, which must not hold the button. */}
@@ -136,17 +153,7 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
           {failed ? 'This chart could not start in this browser.' : 'Drawing…'}
         </p>
       )}
-      {zoomed ? (
-        <Button
-          className={cn('absolute z-10 h-7 bg-card/90 px-2 text-xs', resetClassName)}
-          onClick={() => plot?.resetZoom()}
-          size="sm"
-          variant="outline"
-        >
-          <RotateCcw aria-hidden="true" className="size-3" />
-          Reset zoom
-        </Button>
-      ) : null}
+      {resetSlot ? createPortal(resetButton, resetSlot) : resetButton}
     </div>
   );
 }

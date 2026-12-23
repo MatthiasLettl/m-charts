@@ -49,7 +49,8 @@ export interface Selection {
 
 /** Marking follows a drag up to this many rows. Above it the charts wait for its end. */
 const MAX_PREVIEW_ROWS = 1_000_000;
-const NOTHING: SelectionState = { areas: [], count: null, isReplacing: false };
+/** What clearing leaves, and it also ends a running drag. */
+export const NOTHING: SelectionState = { areas: [], count: null, isReplacing: false };
 const NO_ROWS = new Uint32Array(0);
 
 export function createSelection({ columns, link, rowCount }: {
@@ -70,7 +71,7 @@ export function createSelection({ columns, link, rowCount }: {
     if (mask !== undefined) {
       shown = mask === null ? null : hideFiltered(mask, link.getRowMask());
       for (const mark of marks) mark(shown?.rows ?? NO_ROWS);
-      state = { ...next, count: shown === null ? null : shown.rows.length };
+      state = next === NOTHING ? next : { ...next, count: shown === null ? null : shown.rows.length };
     } else state = next;
     for (const listener of listeners) listener();
   };
@@ -87,7 +88,6 @@ export function createSelection({ columns, link, rowCount }: {
     },
     clear() {
       cancelAnimationFrame(frame);
-      if (selected === null && !state.isReplacing) return;
       selected = null;
       set(NOTHING, null);
     },
