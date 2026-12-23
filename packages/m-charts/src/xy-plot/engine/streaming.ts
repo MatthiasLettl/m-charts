@@ -72,6 +72,8 @@ export interface XyStreamChart {
   /** Creation options for the packed styles of the first batch. */
   getPackedOptions?(words: Uint32Array, count: number, maxPointSize: number | undefined): object;
   getYKeys(plot: XyPlotSpec['plots'][number]): readonly string[];
+  /** Rows without a finite X do not count for the range of Y. */
+  readonly needsX?: boolean;
 }
 
 /** @internal Acquire the source exactly once, including on an automatic renderer retry. */
@@ -628,14 +630,14 @@ function createReadonlyArrayView<T>(
 
 // Merge raw extrema before padding. A single timestamp can have a large
 // temporary display range, which must not become part of the observed data.
-function createStreamDomainTracker(spec: XyPlotSpec, { getYKeys }: XyStreamChart) {
+function createStreamDomainTracker(spec: XyPlotSpec, { getYKeys, needsX = false }: XyStreamChart) {
   const ranges = new Map<string | null, XyRange>();
-  function extend(id: string | null, columns: readonly (readonly [XyTypedNumericArray, XyEncodedAxis | undefined])[]) {
+  function extend(id: string | null, columns: readonly (readonly [XyTypedNumericArray, XyEncodedAxis | undefined])[], x?: XyTypedNumericArray) {
     const axis = columns[0]?.[1];
     const encoded = encodedRange(axis);
     const found = columns.map(([values, own]) => {
       const ownRange = encodedRange(own);
-      return ownRange === undefined ? observedRange(values) : values.some(Number.isFinite) ? ownRange : undefined;
+      return ownRange === undefined ? observedRange(values, undefined, x) : values.some(Number.isFinite) ? ownRange : undefined;
     }).filter((range) => range !== undefined);
     const next = found.length === 0 ? undefined : found.reduce(mergeStreamRange);
     let extent = ranges.get(id);
@@ -656,7 +658,7 @@ function createStreamDomainTracker(spec: XyPlotSpec, { getYKeys }: XyStreamChart
     return {
       x: extend(null, [[x, xKey === undefined ? undefined : axes?.[xKey]]]),
       yByPlot: Object.fromEntries(spec.plots.map((plot) => [
-        plot.id, extend(plot.id, getYKeys(plot).map((yKey) => [y[yKey]!, axes?.[yKey]] as const)),
+        plot.id, extend(plot.id, getYKeys(plot).map((yKey) => [y[yKey]!, axes?.[yKey]] as const), needsX ? x : undefined),
       ])),
     };
   }

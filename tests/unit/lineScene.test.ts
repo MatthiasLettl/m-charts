@@ -154,6 +154,17 @@ for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN
   assert.ok(scene.getFrame().points.count < 1_650_000, `${name}: ${scene.pointCount} points`);
 }
 
+// Thousands of selected lines get fewer pixel columns instead of more points.
+{
+  const [seriesCount, rowCount] = [10_000, 256];
+  const count = seriesCount * rowCount;
+  const scene = createScene({
+    series: Uint16Array.from({ length: count }, (_, row) => row / rowCount),
+    x: Float64Array.from({ length: count }, (_, row) => row % rowCount / rowCount * 10), y: { a: Float64Array.from({ length: count }, (_, row) => [4, 8, 2, 6][row % 4]!) },
+  }, { selectedSourceIndices: Uint32Array.from({ length: count }, (_, row) => row) });
+  assert.ok(scene.getFrame().points.count < 1_650_000, `${scene.pointCount} points`);
+}
+
 // Several rows at the end of the view keep their peak.
 {
   const scene = createScene({ x: Float64Array.of(0, 5, 10, 10, 11), y: { a: Float64Array.of(2, 2, 2, 9, 2) } });
@@ -215,6 +226,22 @@ for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN
   const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
   const hover = scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.4, source: 'shift-hover' })!;
   assert.equal(hover.line.series, 1);
+}
+
+// A steep segment between two close rows counts as well.
+{
+  const scene = createScene({
+    series: Uint8Array.of(0, 1, 0, 1), x: Float64Array.of(4.98, 4.98, 5.02, 5.02), y: { a: Float64Array.of(1, 6, 9, 6) },
+  });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.5, source: 'shift-hover' })!.line.series, 0);
+}
+
+// A selected row without neighbors keeps its halo at every line width.
+for (const lineWidthScale of [1, 2, 4]) {
+  const scene = createScene({ x: Float64Array.of(5), y: { a: Float64Array.of(5) } }, { lineWidthScale, selectedSourceIndices: Uint32Array.of(0) });
+  const [, halo, dot] = readLines(scene.getFrame(), 'mark').map(({ style }) => (style & 8191) / 32);
+  assert.equal(halo! - dot!, 4);
 }
 
 // Missing rows below the pointer do not hide a line that connects across them.

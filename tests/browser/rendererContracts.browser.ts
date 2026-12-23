@@ -1013,6 +1013,20 @@ export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRe
   } finally { plot.dispose(); }
 }
 
+/** The largest visible Y of a stream with a row that has no place on X. */
+export async function getLineStreamMaximum() {
+  const plot = await createLineStreamingPlot(host, {
+    axisMode: 'xy', mode: 'select', renderer: 'webgl2',
+    dataSource: { spec: scatterSpec, batches: (async function* () {
+      yield { columns: { ids: ['a', 'b', 'c'], x: Float64Array.of(1, Number.NaN, 2), y: { y: Float64Array.of(2, 1e8, 3) } } };
+    })() },
+  });
+  try {
+    await plot.streaming.done;
+    return Object.values(plot.commands.getStateSnapshot().viewport.yByPlot)[0]!.max;
+  } finally { plot.dispose(); }
+}
+
 export function exerciseLegacyDefaults() {
   const bins = createLegacyHistogram(host, histogram);
   try {

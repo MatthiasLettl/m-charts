@@ -70,6 +70,8 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'line' | 'his
       // The formula moves the time, and the view follows it.
       const firstTime = page.locator('.line-plot-overlay-x-label').first();
       await expect(firstTime).toContainText('21');
+      // The preview of the original rows would lie outside.
+      await expect(page.getByTestId('line-navigator').locator('path')).toHaveCount(0);
       // So does the way back from a zoom.
       const box = (await page.locator('.line-plot-overlay-plot-frame').first().boundingBox())!;
       const y = box.y + box.height / 2;

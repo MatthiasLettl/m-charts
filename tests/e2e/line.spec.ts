@@ -134,8 +134,8 @@ for (const renderer of RENDERERS) {
     await expect(chart(page)).toHaveAttribute('data-record-count', '1000000', { timeout: 60_000 });
     await expect(chart(page)).toHaveAttribute('data-render-state', 'ready');
     // A stream keeps its lines, so its legend has nothing to turn off.
-    await expect(page.getByTestId('line-legend-power')).toContainText('Power');
-    await expect(page.getByTestId('line-legend-power').getByRole('button')).toHaveCount(0);
+    await expect(page.getByTestId('line-legend-row')).toContainText('Power');
+    await expect(page.getByTestId('line-legend-row').getByRole('button')).toHaveCount(0);
     await open(page, `renderer=${renderer}&webgpuData=stream-function`);
     await expect(chart(page)).toHaveAttribute('data-record-count', '5000', { timeout: 40_000 });
   });

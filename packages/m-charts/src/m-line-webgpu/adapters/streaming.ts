@@ -41,7 +41,7 @@ export async function mountLineStream<T extends LinePlotInstance & { readonly in
     hostElement,
     { ...options, dataSource: { ...dataSource, spec: resolveLineSpec(dataSource.spec) } } as unknown as XyStreamOptions & XyEngineOptions,
     (host, settings) => mount(host, settings as unknown as LineWebgpuPlotOptions) as unknown as XyPlotInstance & T,
-    { getYKeys: (subplot) => getLineYKeys(subplot as ResolvedLineSubplotSpec), name: 'line' },
+    { getYKeys: (subplot) => getLineYKeys(subplot as ResolvedLineSubplotSpec), name: 'line', needsX: true },
   );
   return plot as unknown as LineStream<T>;
 }

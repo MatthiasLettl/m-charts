@@ -129,7 +129,8 @@ export function formatValue(column: TableColumn, position: number): string {
   if (column.kind === 'category') return column.categories?.[position] ?? 'missing';
   if (!Number.isFinite(position)) return 'missing';
   const value = (column.origin ?? 0) + position;
-  if (column.kind === 'time') {
+  // A formula can move a time further than a date reaches.
+  if (column.kind === 'time' && Math.abs(value) <= 8.64e15) {
     return new Date(value).toISOString().replace('T', ' ').replace(/(:00)?\.000Z$|Z$/u, '');
   }
   // Single precision and the origin add digits that the value never had.

@@ -136,6 +136,8 @@ export function MLinePlotRoute() {
   const [focus, setFocus] = useState(() => searchParams.get('subplot'));
   const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
   const [isZoomed, setIsZoomed] = useState(false);
+  /** The small preview below the charts does not know the formulas of the page. */
+  const [isMoved, setIsMoved] = useState(false);
   const [loaded, setLoaded] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
   const [lastFrame, setLastFrame] = useState<{ detail?: string; drawCalls?: number; durationMs?: number } | null>(null);
@@ -294,6 +296,7 @@ export function MLinePlotRoute() {
   const fitView = () => {
     if (plot === null || clientView === undefined || columns === undefined) return;
     const home = getHome(clientView.view, columns, spec);
+    setIsMoved(clientView.view.getTransformations().length > 0);
     zoomRef.current = trackZoom(home, home, (view) => plot.commands.setViewport(view, 'programmatic'), setIsZoomed);
     showAll();
   };
@@ -312,7 +315,8 @@ export function MLinePlotRoute() {
   const [firstThemeMode] = useState(themeMode);
   const legendThemeMode = streamKind === null ? themeMode : firstThemeMode;
   const legend = useMemo(() => createLegend(request, createSpec(request, legendThemeMode, new Set()), hidden), [hidden, legendThemeMode, request]);
-  const hasLegendRow = turbines > 1 && !isServerStream;
+  // The view of a stream fits its rows closely, which leaves no room on the chart.
+  const legendRow = isServerStream ? null : streamKind !== null ? 'any' : turbines > 1 ? 'narrow' : null;
   const getExportColumns = () => columns ?? (plot !== null && 'streaming' in plot
     ? (plot as Awaited<ReturnType<typeof createLineStreamingPlot>>).streaming.getColumns() : undefined);
   const copyRows = async () => {
@@ -343,7 +347,7 @@ export function MLinePlotRoute() {
         <div className="workspace-grid histogram-fast-workspace-grid">
           <section aria-label="Line chart panel" className="parallel-main-panel">
             <div className="chart-region">
-              {hasLegendRow ? <LegendRow legend={legend} /> : null}
+              {legendRow === null ? null : <LegendRow legend={legend} width={legendRow} />}
               <div className="histogram-fast-chart-shell">
                 <div
                   aria-label={isServerStream ? 'Line chart of a signal from a server' : 'Line charts of wind, power and temperature over a month'}
@@ -359,11 +363,11 @@ export function MLinePlotRoute() {
                 />
                 {plot === null ? null : (
                   <LineOverlays
-                    hasLegendRow={hasLegendRow}
                     formats={isServerStream ? {} : TURBINE_FORMATS}
                     legend={isServerStream ? [] : legend}
+                    legendRow={legendRow}
                     onToggle={toggleLine}
-                    overview={overview}
+                    overview={isMoved ? null : overview}
                     plot={plot}
                     xFormat={isServerStream ? null : TIME_FORMAT}
                   />
@@ -508,7 +512,6 @@ export function MLinePlotRoute() {
   );
 }
 
-/** One entry per line that a visitor can turn off, or per color that stands for something. */
 /** The month of the turbines, or where the formulas of the page move it. */
 function getHome(view: ReturnType<typeof createLineClientDataView>, columns: LineColumns, spec: LinePlotSpec) {
   if (view.getTransformations().length === 0) return createTurbineViewport();
@@ -518,6 +521,7 @@ function getHome(view: ReturnType<typeof createLineClientDataView>, columns: Lin
   return createDefaultLineViewport(calculateLineDomain({ ...columns, x: read(columns.xKey ?? 'x'), y }, spec));
 }
 
+/** One entry per line that a visitor can turn off, or per color that stands for something. */
 function createLegend({ streamKind, turbines }: Request, { plots, series }: LinePlotSpec, hidden: ReadonlySet<string>): readonly LegendEntry[] {
   if (turbines > 1) {
     const special = series!.slice(-3).map(({ color, label }) => ({ color: color!, dash: 'solid' as const, label: label!, plotId: plots[0]!.id }));

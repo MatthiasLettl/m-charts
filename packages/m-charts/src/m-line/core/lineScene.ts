@@ -210,36 +210,43 @@ export class LineScene {
       const seriesStart = starts[entry.series]!;
       const seriesEnd = starts[entry.series + 1]!;
       const toPoint = (position: number) => this.getCanvasPoint(rect, order?.[position] ?? position, entry.yKey);
-      const consider = (position: number, segment?: readonly [number, number]) => {
+      // The closest row of this line, and how far away the line itself is.
+      let row: { distance: number; position: number } | null = null;
+      let lineDistance = Infinity;
+      const consider = (position: number) => {
         if (position === NO_POSITION) return;
         if (x[position]! < viewport.x.min || x[position]! > viewport.x.max) return;
         const point = toPoint(position);
         const distance = Math.hypot(point.canvasX - pointerCssX, point.canvasY - pointerCssY);
         candidateCount += 1;
-        const lineDistance = segment === undefined ? distance
-          : getSegmentDistance(pointerCssX, pointerCssY, toPoint(segment[0]), toPoint(segment[1]));
-        if (best === null || lineDistance < best.lineDistance) best = { distance, entry, lineDistance, position };
+        lineDistance = Math.min(lineDistance, distance);
+        if (row === null || distance < row.distance) row = { distance, position };
       };
       // Many rows can lie below the pointer. Their peaks are what people point at.
       const from = findPosition(x, toX(pointerCssX - HOVER_REACH_CSS_PX), seriesStart, seriesEnd, seriesEnd - seriesStart);
       const to = findPosition(x, toX(pointerCssX + HOVER_REACH_CSS_PX), from, seriesEnd);
       const { after, before, nearest } = this.getNeighbors(entry, toX(pointerCssX));
-      // Between two rows that are far apart, only the line is close to the pointer.
-      const isSegment = levels.first(from, to) === levels.last(from, to) && before !== NO_POSITION && after !== NO_POSITION &&
-        (after - before === 1 || this.options.connectGaps === true);
-      consider(nearest, isSegment ? [before, after] : undefined);
+      if (before !== NO_POSITION && after !== NO_POSITION && (after - before === 1 || this.options.connectGaps === true)) {
+        lineDistance = getSegmentDistance(pointerCssX, pointerCssY, toPoint(before), toPoint(after));
+      }
+      consider(nearest);
       if (to - from > 1) {
         levels.find(from, to);
         const { max, min } = levels;
         consider(min);
         consider(max);
       }
+      // The assignments happen in a callback, which TypeScript does not follow.
+      const closest = row as { distance: number; position: number } | null;
+      if (closest === null) continue;
+      // The pointer is on every line that is this close, so the closest row decides.
+      lineDistance = Math.max(HOVER_REACH_CSS_PX, lineDistance);
+      if (best === null || lineDistance < best.lineDistance ||
+        (lineDistance === best.lineDistance && closest.distance < best.distance)) best = { ...closest, entry, lineDistance };
     }
-    // The assignments happen in a callback, which TypeScript does not follow.
-    const found = best as { distance: number; entry: LineEntry; position: number } | null;
-    if (found === null) return null;
-    return this.createHover(found.entry, order?.[found.position] ?? found.position, rect, source, {
-      candidateCount, distancePx: found.distance, startedAt,
+    if (best === null) return null;
+    return this.createHover(best.entry, order?.[best.position] ?? best.position, rect, source, {
+      candidateCount, distancePx: best.distance, startedAt,
     });
   }
 
@@ -411,7 +418,7 @@ export class LineScene {
       points.addMark(area.left, area.top, area.right, area.top, packUnitColor(theme.subplotBackgroundColor), packLineStyle(0, 1));
       addDraw(points.count - 2, 'area', area.bottom);
 
-      const addLine = (entry: LineEntry, slot: number, levels: LineLevels, style: LineRowStyle, breaks?: LineLevels) => {
+      const addLine = (entry: LineEntry, slot: number, levels: LineLevels, style: LineRowStyle, breaks?: LineLevels, haloPx = 0) => {
         const { end, start } = visible[entry.series]!;
         const count = end - start;
         // Finding the peaks of a line with few more rows takes longer than drawing them.
@@ -433,7 +440,7 @@ export class LineScene {
           dash,
           dashAlongX,
           dashOffsetPx: dash === 'solid' ? 0 : positiveModulo(area.xMin * area.xScale, getDashPeriodPx(dash, style.widthPx)),
-          dotWidthPx: Math.max(style.widthPx, DOT_CSS_PX * lineWidthScale * pixelRatio),
+          dotWidthPx: Math.max(style.widthPx - haloPx, DOT_CSS_PX * lineWidthScale * pixelRatio) + haloPx,
           end,
           index: toIndex(slot),
           levels,
@@ -474,7 +481,7 @@ export class LineScene {
             color: halo,
             ...(style.getWidthPx && { getWidthPx: (row: number) => style.getWidthPx!(row) + haloPx }),
             widthPx: style.widthPx + haloPx,
-          }, breaks);
+          }, breaks, haloPx);
           addLine(entry, slot + 1, levels, style, breaks);
         });
         addDraw(firstSelected, 'line');
@@ -484,7 +491,7 @@ export class LineScene {
       }
     }
     // Gaps and cut lines need more points than the rows alone.
-    if (points.count > 1.1 * MAX_POINTS && columnPx < plotWidthPx / MIN_COLUMNS) {
+    if (points.count > 1.1 * MAX_POINTS && columnPx < plotWidthPx) {
       this.buildLines(isPreview, 0.9 * maxPoints * MAX_POINTS / points.count);
       return;
     }
@@ -564,6 +571,8 @@ export class LineScene {
     const fullCount = POINTS_PER_COLUMN * widthPx;
     const counts = entries.map(({ series }) => Math.min(fullCount, visible[series]!.end - visible[series]!.start));
     const layers = hasSelection ? 3 : 1;
+    // Tens of thousands of lines do not fit otherwise.
+    const minColumns = Math.max(1, MIN_COLUMNS * maxPoints / MAX_POINTS);
     const getWidth = (allowed: number) => {
       // Short lines leave their share to the long ones.
       let rest = allowed / layers;
@@ -580,7 +589,7 @@ export class LineScene {
         }
       }
       return longCount === 0 ? 1
-        : Math.min(Math.max(1, widthPx / MIN_COLUMNS), Math.max(1, fullCount / Math.max(share, rest / longCount)));
+        : Math.min(Math.max(1, widthPx / minColumns), Math.max(1, fullCount / Math.max(share, rest / longCount)));
     };
     const settledPx = getWidth(maxPoints);
     const columnPx = isPreview ? getWidth(this.previewPoints * maxPoints / MAX_POINTS) : settledPx;

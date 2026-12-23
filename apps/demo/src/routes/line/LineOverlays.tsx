@@ -34,21 +34,23 @@ function Swatch({ color, dash }: Pick<LegendEntry, 'color' | 'dash'>) {
   );
 }
 
-/** A phone has no room for the names of the turbines on the chart. */
-export function LegendRow({ legend }: { legend: readonly LegendEntry[] }) {
+/** The legend above the chart, always or only on narrow pages. */
+type LegendRowWidth = 'any' | 'narrow';
+
+export function LegendRow({ legend, width }: { legend: readonly LegendEntry[]; width: LegendRowWidth }) {
   return (
-    <ul aria-label="Lines" className="m-0 mb-1 flex list-none flex-wrap gap-1 p-0 min-[861px]:hidden" data-testid="line-legend-row">
+    <ul aria-label="Lines" className={cn('m-0 mb-1 flex list-none flex-wrap gap-1 p-0', width === 'narrow' && 'min-[861px]:hidden')} data-testid="line-legend-row">
       {legend.map((entry) => <li key={entry.label}><LegendItem entry={entry} onToggle={() => {}} /></li>)}
     </ul>
   );
 }
 
 /** The library draws lines and axes. Legend, details and drag boxes belong to the application. */
-export function LineOverlays({ formats, hasLegendRow, legend, onToggle, overview, plot, xFormat }: {
+export function LineOverlays({ formats, legend, legendRow, onToggle, overview, plot, xFormat }: {
   formats: Readonly<Record<string, TableColumn>>;
-  /** Narrow pages show the legend above the chart instead. */
-  hasLegendRow: boolean;
   legend: readonly LegendEntry[];
+  /** Where the legend is above the chart instead. */
+  legendRow: LegendRowWidth | null;
   onToggle: (key: string) => void;
   /** What the navigator shows, one unit wide and high for these values of X. */
   overview: Overview | null;
@@ -89,11 +91,11 @@ export function LineOverlays({ formats, hasLegendRow, legend, onToggle, overview
       </svg>
       {navigator === undefined ? null : <Navigator navigator={navigator} overview={overview} />}
       {plotRects.map((rect) => {
-        const entries = legend.filter(({ plotId }) => plotId === rect.id);
+        const entries = legendRow === 'any' ? [] : legend.filter(({ plotId }) => plotId === rect.id);
         return entries.length === 0 ? null : (
           <ul
             aria-label={`Lines in ${rect.id}`}
-            className={cn('pointer-events-none absolute z-3 m-0 flex max-w-full list-none flex-wrap justify-end gap-1 p-0', hasLegendRow && 'max-[860px]:hidden')}
+            className={cn('pointer-events-none absolute z-3 m-0 flex max-w-full list-none flex-wrap justify-end gap-1 p-0', legendRow === 'narrow' && 'max-[860px]:hidden')}
             data-testid={`line-legend-${rect.id}`}
             key={rect.id}
             style={{ right: Math.max(0, widthCssPx - rect.xCssPx - rect.widthCssPx) + 6, top: rect.yCssPx + 6 }}
