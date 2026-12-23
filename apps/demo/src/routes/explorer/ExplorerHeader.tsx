@@ -45,7 +45,7 @@ export function ExplorerHeader({ gpu, openButton, overviewTo, renderer, showSent
       <div className="flex h-14 min-w-0 items-center gap-3 px-3 sm:px-4">
         <BrandLink to={overviewTo} />
         {showSentence ? (
-          <p className="m-0 min-w-0 truncate text-[0.8125rem] text-muted-foreground max-sm:hidden" data-testid="explorer-sentence">
+          <p className="m-0 min-w-0 truncate text-[0.8125rem] text-muted-foreground max-sm:hidden md:max-lg:hidden" data-testid="explorer-sentence">
             <span className="xl:hidden">Charts for millions of points</span>
             <span className="hidden xl:inline">
               Charts for millions of points in the browser. m-charts draws and selects. Your app decides the rest.
