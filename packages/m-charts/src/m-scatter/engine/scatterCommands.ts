@@ -3,7 +3,7 @@ import type {
 } from '../../xy-plot/engine/commands.js';
 import type {
   FastScatterAggregationSet, FastScatterEasterEggPlaybackOptions, FastScatterHeatmapPalette, FastScatterHoverEvent,
-  FastScatterMeasurementEvent, FastScatterVisualizationMode,
+  FastScatterMeasurementEvent, FastScatterSelectionEvent, FastScatterVisualizationMode,
 } from '../core/index.js';
 import type { FastScatterRenderSnapshot, FastScatterStateSnapshot } from './scatterState.js';
 
@@ -30,6 +30,23 @@ export interface FastScatterPlotCommands extends XyPlotCommands {
     source: Exclude<FastScatterHoverEvent['source'], 'programmatic'>;
   }): FastScatterHoverEvent | null;
   setMeasurement(measurement: FastScatterMeasurementEvent | null): void;
+  /** Selects before it returns. The page waits meanwhile, see `selectLassoAsync`. */
+  selectLasso(request: FastScatterLassoSelectionRequest): FastScatterSelectionEvent | null;
+  /**
+   * Selects the same rows as `selectLasso` without blocking the page, on the
+   * GPU with the WebGPU renderer. Resolves with null and leaves the current
+   * selection alone when `signal` aborts, or when the selection changes in
+   * another way or the plot is disposed before the rows are known.
+   */
+  selectLassoAsync(
+    request: FastScatterLassoSelectionRequest & { signal?: AbortSignal },
+  ): Promise<FastScatterSelectionEvent | null>;
+  /** Selects before it returns. The page waits meanwhile, see `selectRectangleAsync`. */
+  selectRectangle(request: FastScatterRectangleSelectionRequest): FastScatterSelectionEvent | null;
+  /** Like `selectLassoAsync`, for a rectangle in data coordinates. */
+  selectRectangleAsync(
+    request: FastScatterRectangleSelectionRequest & { signal?: AbortSignal },
+  ): Promise<FastScatterSelectionEvent | null>;
 }
 
 export type FastScatterLassoSelectionRequest = XyLassoSelectionRequest & { yKey: string };

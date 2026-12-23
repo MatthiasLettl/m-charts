@@ -136,8 +136,10 @@ measure. Add a row with `NaN` to show one.
 A line can only be as detailed as the screen. Where many rows share a pixel
 column, the plot draws the first, lowest, highest and last of them. These are
 rows of your data, not averages, so every peak stays visible and hover finds it.
+A pixel column with up to three gaps keeps them. With more of them it is filled
+from its lowest to its highest value.
 Nothing is prepared ahead per zoom level: a small index of minimums and maximums
-takes about a third of a byte per value, and zooming in shows every row again.
+takes less than half a byte per value, and zooming in shows every row again.
 Rows that are not in the order of their lines, such as tables with a series
 column, also need a sorted copy of X and of each drawn column.
 

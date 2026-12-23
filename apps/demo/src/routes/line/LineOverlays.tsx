@@ -34,9 +34,20 @@ function Swatch({ color, dash }: Pick<LegendEntry, 'color' | 'dash'>) {
   );
 }
 
+/** A phone has no room for the names of the turbines on the chart. */
+export function LegendRow({ legend }: { legend: readonly LegendEntry[] }) {
+  return (
+    <ul aria-label="Lines" className="m-0 mb-1 flex list-none flex-wrap gap-1 p-0 min-[861px]:hidden" data-testid="line-legend-row">
+      {legend.map((entry) => <li key={entry.label}><LegendItem entry={entry} onToggle={() => {}} /></li>)}
+    </ul>
+  );
+}
+
 /** The library draws lines and axes. Legend, details and drag boxes belong to the application. */
-export function LineOverlays({ formats, legend, onToggle, overview, plot, xFormat }: {
+export function LineOverlays({ formats, hasLegendRow, legend, onToggle, overview, plot, xFormat }: {
   formats: Readonly<Record<string, TableColumn>>;
+  /** Narrow pages show the legend above the chart instead. */
+  hasLegendRow: boolean;
   legend: readonly LegendEntry[];
   onToggle: (key: string) => void;
   /** What the navigator shows, one unit wide and high for these values of X. */
@@ -82,7 +93,7 @@ export function LineOverlays({ formats, legend, onToggle, overview, plot, xForma
         return entries.length === 0 ? null : (
           <ul
             aria-label={`Lines in ${rect.id}`}
-            className="pointer-events-none absolute z-3 m-0 flex max-w-full list-none flex-wrap justify-end gap-1 p-0"
+            className={cn('pointer-events-none absolute z-3 m-0 flex max-w-full list-none flex-wrap justify-end gap-1 p-0', hasLegendRow && 'max-[860px]:hidden')}
             data-testid={`line-legend-${rect.id}`}
             key={rect.id}
             style={{ right: Math.max(0, widthCssPx - rect.xCssPx - rect.widthCssPx) + 6, top: rect.yCssPx + 6 }}
@@ -169,12 +180,12 @@ function formatDuration(ms: number): string {
 }
 
 function LegendItem({ entry: { color, dash, hidden = false, key, label }, onToggle }: { entry: LegendEntry; onToggle: (key: string) => void }) {
-  const look = 'inline-flex min-h-0 items-center gap-1.5 rounded-md border border-border bg-card/85 px-1.5 py-0.5 text-[0.6875rem] font-medium text-foreground';
+  const look = 'inline-flex min-h-0 items-center gap-1.5 rounded-md border border-border bg-card/85 px-1.5 py-0.5 text-[0.6875rem] font-medium text-foreground pointer-coarse:py-1.5';
   if (key === undefined) return <span className={look}><Swatch color={color} dash={dash} />{label}</span>;
   return (
     <button
       aria-pressed={!hidden}
-      className={cn(look, 'pointer-events-auto cursor-pointer shadow-none hover:bg-card pointer-coarse:py-1.5', hidden && 'text-muted-foreground line-through', FOCUS_OUTLINE)}
+      className={cn(look, 'pointer-events-auto cursor-pointer shadow-none hover:bg-card', hidden && 'text-muted-foreground line-through', FOCUS_OUTLINE)}
       onClick={() => onToggle(key)}
       title={hidden ? `Show ${label}` : `Hide ${label}`}
       type="button"

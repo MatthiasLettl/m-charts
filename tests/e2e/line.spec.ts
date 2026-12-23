@@ -133,6 +133,9 @@ for (const renderer of RENDERERS) {
     await open(page, `renderer=${renderer}&webgpuData=stream-local`);
     await expect(chart(page)).toHaveAttribute('data-record-count', '1000000', { timeout: 60_000 });
     await expect(chart(page)).toHaveAttribute('data-render-state', 'ready');
+    // A stream keeps its lines, so its legend has nothing to turn off.
+    await expect(page.getByTestId('line-legend-power')).toContainText('Power');
+    await expect(page.getByTestId('line-legend-power').getByRole('button')).toHaveCount(0);
     await open(page, `renderer=${renderer}&webgpuData=stream-function`);
     await expect(chart(page)).toHaveAttribute('data-record-count', '5000', { timeout: 40_000 });
   });
@@ -148,5 +151,13 @@ test.describe('on a phone', () => {
       await page.touchscreen.tap(...await at(page, 1, 0.55, 0.5));
       await expect(page.getByTestId('line-tooltip')).toContainText('kW', { timeout: 500 });
     }).toPass();
+  });
+
+  test('the names of 50 turbines leave the chart free', async ({ page }) => {
+    test.slow();
+    await open(page, 'renderer=webgl2&turbines=50');
+    await expect(page.getByTestId('line-legend-row')).toContainText('47 other turbines');
+    await expect(page.getByTestId('line-legend-wind')).toBeHidden();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   });
 });

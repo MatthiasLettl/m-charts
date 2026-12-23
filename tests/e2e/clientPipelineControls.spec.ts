@@ -66,6 +66,10 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'line' | 'his
     const linear = (await state()).transformations;
     expect(linear).toHaveLength(1);
     expect(linear[0]).toMatchObject({ op: 'affine', factor: 3, offset: chart === 'histogram' ? 1000 : 0 });
+    if (chart === 'line') {
+      // The formula moves the time, and the view follows it.
+      await expect(page.locator('.line-plot-overlay-x-label').first()).toContainText('21');
+    }
     if (chart === 'histogram') {
       const range = await page.evaluate(() => window.__histogramFastRouteStateTestHook?.()?.viewport?.subplotById.signalValue?.x);
       expect(range).toBeDefined();

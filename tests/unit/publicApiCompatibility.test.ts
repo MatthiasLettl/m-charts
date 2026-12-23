@@ -8,6 +8,9 @@ import { FastScatterWebgpuRenderer } from '../../packages/m-charts/src/m-scatter
 // The requests were inline types in 0.2.0, so they fit where any record is accepted.
 type SelectionRequest = Parameters<ScatterPlotCommands['selectLasso' | 'selectRectangle']>[0];
 ((request: SelectionRequest): Record<string, unknown> => request) satisfies unknown;
+// Lines may leave out the column, but callers of the scatter plot read it.
+((request: Parameters<ScatterPlotCommands['selectLasso' | 'selectLassoAsync']>[0]): string => request.yKey) satisfies unknown;
+((request: Parameters<ScatterPlotCommands['selectRectangle' | 'selectRectangleAsync']>[0]): string => request.bounds.yKey) satisfies unknown;
 // A subclass can have had a method with the name of the internal one.
 (class extends FastScatterWebgpuRenderer { selectRows(rows: number[]) { return rows; } }) satisfies unknown;
 

@@ -11,6 +11,11 @@ export const LINE_POINT_BYTES = LINE_POINT_WORDS * 4;
 /** Indexes above are kept for marks that must stay in front of every line. */
 export const MAX_LINE_INDEX = 0xdfff;
 
+/** Points of an image that nothing waits for. */
+export const MAX_POINTS = 1_500_000;
+/** A pixel column keeps the gaps between this many parts of a line. More would only be noise. */
+const MAX_PARTS = 4;
+
 const WIDTH_BITS = 13;
 const WIDTH_STEPS_PER_PX = 32;
 const DASH_CODES: Readonly<Record<LineDash, number>> = { solid: 0, dashed: 1, dotted: 2, 'dash-dot': 3 };
@@ -37,6 +42,8 @@ export interface LineArea {
 
 export interface LineRun {
   readonly area: LineArea;
+  /** Rows that interrupt the line even with `connectGaps`, unless the line contains them. */
+  readonly breaks?: LineLevels | undefined;
   /** Positions where pixel columns start. Null draws every row. */
   readonly columnStarts: Uint32Array | null;
   readonly columnCount: number;
@@ -84,7 +91,8 @@ export function packLineStyle(index: number, widthPx: number, dash = 0): number 
 
 /** Length of one repetition in device pixels. The shaders draw the same patterns. */
 export function getDashPeriodPx(dash: LineDash, widthPx: number): number {
-  return Math.max(MIN_DASH_WIDTH_PX, widthPx) * { solid: 1, dashed: 6, dotted: 2.5, 'dash-dot': 9 }[dash];
+  const exactPx = Math.round(widthPx * WIDTH_STEPS_PER_PX) / WIDTH_STEPS_PER_PX;
+  return Math.max(MIN_DASH_WIDTH_PX, exactPx) * { solid: 1, dashed: 6, dotted: 2.5, 'dash-dot': 9 }[dash];
 }
 const MIN_DASH_WIDTH_PX = 2;
 
@@ -106,6 +114,9 @@ export class LinePoints {
   private isOpen = false;
   private outX = 0;
   private outY = 0;
+  /** Start and end of each part of a line in a pixel column. */
+  private readonly parts = new Uint32Array(2 * MAX_PARTS);
+  private period = 0;
   private position = 0;
   private run!: LineRun;
   private styleWord = 0;
@@ -137,18 +148,12 @@ export class LinePoints {
         const from = columnStarts[column]!;
         const to = columnStarts[column + 1]!;
         if (from === to) continue;
-        const first = to - from === 1 ? (levels.isActive(from) ? from : NO_POSITION) : levels.first(from, to);
-        if (first === NO_POSITION) continue;
-        this.add(first, false);
-        if (to - from === 1) continue;
-        const last = levels.last(from, to);
-        if (last === first) continue;
-        levels.find(from, to);
-        const low = Math.min(levels.min, levels.max);
-        const high = Math.max(levels.min, levels.max);
-        if (low !== first && low !== last) this.add(low, true);
-        if (high !== low && high !== first && high !== last) this.add(high, true);
-        this.add(last, true);
+        const canBreak = !connectGaps || run.breaks !== undefined;
+        if (!canBreak || levels.isComplete(from, to)) this.addPeaks(from, to);
+        else {
+          const partCount = this.findParts(from, to);
+          for (let part = 0; part < partCount; part += 1) this.addPeaks(this.parts[part * 2]!, this.parts[part * 2 + 1]!);
+        }
       }
     }
     const after = connectGaps ? levels.first(end, seriesEnd) : end < seriesEnd && levels.isActive(end) ? end : NO_POSITION;
@@ -171,12 +176,54 @@ export class LinePoints {
     this.write(x2, y2, color, 0, 0);
   }
 
+  /** First, smallest, largest and last value of a pixel column. */
+  private addPeaks(from: number, to: number): void {
+    const { levels } = this.run;
+    const first = to - from === 1 ? (levels.isActive(from) ? from : NO_POSITION) : levels.first(from, to);
+    if (first === NO_POSITION) return;
+    this.add(first, false);
+    if (to - from === 1) return;
+    const last = levels.last(from, to);
+    if (last === first) return;
+    levels.find(from, to);
+    const low = Math.min(levels.min, levels.max);
+    const high = Math.max(levels.min, levels.max);
+    if (low !== first && low !== last) this.add(low, true);
+    if (high !== low && high !== first && high !== last) this.add(high, true);
+    this.add(last, true);
+  }
+
+  /** Splits a pixel column at its gaps, or keeps it in one part when it has too many. */
+  private findParts(from: number, to: number): number {
+    const { parts, run: { levels } } = this;
+    let count = 0;
+    for (let start = levels.first(from, to); start !== NO_POSITION;) {
+      if (count === MAX_PARTS || this.count >= MAX_POINTS) {
+        parts[0] = from;
+        parts[1] = to;
+        return 1;
+      }
+      const end = levels.firstMissing(start, to);
+      parts[count * 2] = start;
+      parts[count * 2 + 1] = end;
+      count += 1;
+      start = levels.first(end, to);
+    }
+    return count;
+  }
+
+  private isConnected(position: number): boolean {
+    const { breaks, connectGaps } = this.run;
+    return position - this.position === 1 ||
+      (connectGaps && (breaks === undefined || breaks.first(this.position + 1, position) === NO_POSITION));
+  }
+
   private add(position: number, isSameColumn: boolean): void {
     const { area, run } = this;
     const x = area.left + (run.x[position]! - area.xMin) * area.xScale;
     const y = area.top + (area.yMax - run.y[position]!) * area.yScale;
     if (this.isOpen) {
-      if (isSameColumn || run.connectGaps || position - this.position === 1) this.addSegment(x, y);
+      if (isSameColumn || this.isConnected(position)) this.addSegment(x, y);
       else this.close();
     }
     if (!this.isOpen) {
@@ -194,6 +241,7 @@ export class LinePoints {
     const width = style.getWidthPx?.(row) ?? style.widthPx;
     if (width > this.maxWidthPx) this.maxWidthPx = width;
     this.color = style.getColor?.(row) ?? style.color;
+    this.period = run.dash === 'solid' ? 0 : getDashPeriodPx(run.dash, width);
     this.styleWord = packLineStyle(
       run.index, width, run.dash === 'solid' ? 0 : DASH_CODES[run.dash] + (run.dashAlongX ? DASH_ALONG_X : 0),
     );
@@ -283,7 +331,8 @@ export class LinePoints {
     floats[at + 1] = y;
     words[at + 2] = color;
     words[at + 3] = style;
-    floats[at + 4] = distance;
+    // Close to the start of the pattern, since the GPU has few digits.
+    floats[at + 4] = this.period === 0 ? 0 : distance % this.period;
     this.count += 1;
   }
 

@@ -14,13 +14,15 @@ interface Level {
  * Finds the smallest and largest value between two positions without reading
  * every row. The first level summarizes 32 rows, every further one four blocks
  * of the level below. It keeps positions and not values, so a line always goes
- * through rows that exist. It takes a third of a byte per row.
+ * through rows that exist. It takes less than half a byte per row.
  */
 export class LineLevels {
   /** Result of the last `find`. */
   max = NO_POSITION;
   min = NO_POSITION;
   private levels: Level[] = [];
+  /** Rows without a value before each block of the first level. */
+  private missing = new Uint32Array(1);
 
   constructor(
     /** Value at each position. */
@@ -78,6 +80,23 @@ export class LineLevels {
       position -= 1;
     }
     return NO_POSITION;
+  }
+
+  /** Whether every row surely has a value. */
+  isComplete(start: number, end: number): boolean {
+    return start >= end || this.missing[(end - 1 >>> BLOCK_SHIFT) + 1] === this.missing[start >>> BLOCK_SHIFT];
+  }
+
+  /** First position without a value, or `end`. */
+  firstMissing(start: number, end: number): number {
+    let position = start;
+    while (position < end) {
+      if ((position & BLOCK_MASK) === 0 && position + BLOCK_SIZE <= end && this.isComplete(position, position + BLOCK_SIZE)) {
+        position += BLOCK_SIZE;
+      } else if (this.isActive(position)) position += 1;
+      else return position;
+    }
+    return end;
   }
 
   /** Writes the positions of the smallest and the largest value to `min` and `max`. */
@@ -160,14 +179,23 @@ export class LineLevels {
     let blockCount = Math.ceil(this.count / BLOCK_SIZE);
     let firstBlock = from >>> BLOCK_SHIFT;
     const rows = this.grow(0, blockCount);
+    if (this.missing.length <= blockCount) {
+      const missing = new Uint32Array(from === 0 ? blockCount + 1 : Math.max(blockCount + 1, this.missing.length * 2));
+      missing.set(this.missing);
+      this.missing = missing;
+    }
     for (let block = firstBlock; block < blockCount; block += 1) {
       this.min = NO_POSITION;
       this.max = NO_POSITION;
       const start = block << BLOCK_SHIFT;
+      const end = Math.min(this.count, start + BLOCK_SIZE);
+      let missing = end - start;
       // A selection of a few rows leaves most blocks empty.
       if (this.order !== null || this.mask === undefined || this.mask[block] !== 0) {
-        this.scan(start, Math.min(this.count, start + BLOCK_SIZE));
+        this.scan(start, end);
+        for (let position = start; position < end; position += 1) if (this.isActive(position)) missing -= 1;
       }
+      this.missing[block + 1] = this.missing[block]! + missing;
       rows.min[block] = this.min;
       rows.max[block] = this.max;
     }
@@ -177,6 +205,8 @@ export class LineLevels {
       const countBelow = blockCount;
       blockCount = Math.ceil(blockCount / 4);
       firstBlock >>>= LEVEL_SHIFT;
+      // A new level summarizes the rows before as well.
+      if (levels[level] === undefined) firstBlock = 0;
       const { max, min } = this.grow(level, blockCount);
       for (let block = firstBlock; block < blockCount; block += 1) {
         this.min = NO_POSITION;

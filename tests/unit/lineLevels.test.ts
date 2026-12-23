@@ -53,6 +53,19 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   }
 }
 
+// A new level also summarizes the rows from before it existed.
+{
+  const values = new Float64Array(4_096);
+  values[16] = 100;
+  values[40] = Number.NaN;
+  const grown = new LineLevels(values.subarray(0, 128), null, undefined, 128);
+  grown.append(values, null, undefined, 4_096);
+  grown.find(0, 256);
+  assert.equal(grown.max, 16);
+  assert.deepEqual([grown.isComplete(0, 32), grown.isComplete(0, 33), grown.isComplete(64, 4_096)], [true, false, true]);
+  assert.deepEqual([grown.firstMissing(0, 4_096), grown.firstMissing(41, 4_096)], [40, 4_096]);
+}
+
 const base = { ids: [], y: {} };
 assert.deepEqual(createLineRows({ ...base, x: Float64Array.of(1, 2, 3) }), {
   order: null, starts: Uint32Array.of(0, 3), x: Float64Array.of(1, 2, 3),

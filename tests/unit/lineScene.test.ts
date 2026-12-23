@@ -117,6 +117,41 @@ function readLines({ draws, points }: LineFrame, kind: 'line' | 'mark' = 'line',
   assert.equal(scene.lookup({ pointerCssX: peakX + 1, pointerCssY: scissor.y + 30, source: 'shift-hover' })?.point.sourceIndex, 123_456);
 }
 
+// A gap stays open where many rows share a pixel column.
+{
+  const count = 200_000;
+  const x = Float64Array.from({ length: count }, (_, row) => row / count * 10);
+  const a = Float64Array.from({ length: count }, (_, row) => (row < 100_090 ? 1 : 9));
+  a[100_090] = Number.NaN;
+  const scene = createScene({ x, y: { a } });
+  const heights = () => readLines(scene.getFrame()).map(({ points }) => [...new Set(points.map(([, y]) => y))]);
+  assert.deepEqual(heights(), [[1], [9]]);
+  scene.update({ connectGaps: true });
+  assert.deepEqual(heights(), [[1, 9]]);
+}
+
+// Lines that are almost reduced stay within the points of an image together.
+{
+  const [seriesCount, rowCount] = [250, 10_000];
+  const count = seriesCount * rowCount;
+  const scene = createScene({
+    series: Uint8Array.from({ length: count }, (_, row) => row / rowCount),
+    x: Float64Array.from({ length: count }, (_, row) => row % rowCount / rowCount * 10), y: { a: new Float64Array(count).map((_, row) => row % 7) },
+  });
+  scene.resize(1_500, 400, 1_500);
+  assert.ok(scene.getFrame().points.count < 1_510_000, `${scene.pointCount} points`);
+}
+
+// The selected part of a line has no segment that the line does not have.
+{
+  const x = Float64Array.of(1, 2, 3, 4, 5);
+  const scene = createScene({ x, y: { a: Float64Array.of(9, 5, 1, Number.NaN, 9) } }, {
+    connectGaps: true, selectedSourceIndices: Uint32Array.of(0, 2, 4),
+  });
+  const lines = readLines(scene.getFrame()).map(({ points }) => points);
+  assert.deepEqual(lines, [[[1, 9], [2, 5], [3, 1], [5, 9]], [[3, 1], [5, 9]], [[3, 1], [5, 9]]]);
+}
+
 // Lines that leave the plot are cut close to it, so that they stay exact.
 {
   const scene = createScene({ x: Float64Array.of(-1e9, 1e9), y: { a: Float64Array.of(-1e9, 1e9) } });
@@ -148,6 +183,32 @@ function readLines({ draws, points }: LineFrame, kind: 'line' | 'mark' = 'line',
   assert.equal(scene.getFrame().hoverDraws.length, 2);
   scene.update({ hoverSourceIndex: null });
   assert.equal(scene.getFrame().hoverDraws.length, 0);
+}
+
+// A line without a row close to the hovered one has no value there.
+{
+  const scene = createScene({
+    series: Uint8Array.of(0, 0, 0, 1, 1), x: Float64Array.of(1, 5, 9, 1, 9), y: { a: Float64Array.of(1, 1, 1, 9, 9) },
+  });
+  assert.deepEqual(scene.getRowHover(0, 'p')!.values.map(({ series }) => series), [0, 1]);
+  assert.deepEqual(scene.getRowHover(1, 'p')!.values.map(({ series }) => series), [0]);
+  // Pointing at the middle of a segment finds its line, although a row of the other one is closer.
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  const hover = scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.4, source: 'shift-hover' })!;
+  assert.equal(hover.line.series, 1);
+}
+
+// With many lines, the hovered one has a dot in every subplot.
+{
+  const series = Uint8Array.from({ length: 80 }, (_, row) => row);
+  const scene = createScene({ series, x: new Float64Array(80).fill(5), y: { a: new Float64Array(80).fill(5), b: new Float64Array(80).fill(5) } }, {
+    spec: { plots: [{ id: 'p', label: 'P', yKey: 'a' }, { id: 'q', label: 'Q', yKey: 'b' }], xLabel: 'X' },
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10), q: range(0, 10) } },
+  });
+  scene.getRowHover(3, 'p');
+  scene.update({ hoverSourceIndex: 3 });
+  // Guide, ring and dot are two points each.
+  assert.deepEqual(scene.getFrame().hoverDraws.map(({ count }) => count), [6, 6]);
 }
 
 // Appended rows continue a line, also when they arrive before the last ones.

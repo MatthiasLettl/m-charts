@@ -100,11 +100,14 @@ pnpm benchmark:interaction --browsers chromium --charts line --lines 1,50,1000,1
 
 | Lines on an M4 Pro in Chromium | WebGPU | WebGL2 |
 | --- | ---: | ---: |
-| 1 line, 25M rows | 119 | 120 |
+| 1 line, 25M rows | 118 | 119 |
 | 1 line, 10M rows | 120 | 120 |
-| 50 lines, 10M rows | 118 | 119 |
-| 1,000 lines, 10M rows | 74 | 72 |
-| 10,000 lines, 10M rows | 10 | 8 |
+| 50 lines, 10M rows | 118 | 87 |
+| 1,000 lines, 10M rows | 78 | 92 |
+| 10,000 lines, 10M rows | 12 | 15 |
+
+With many lines, WebGL2 varies between runs: 50 lines reached 84 to 119, and 1,000
+lines 72 to 95.
 
 The first image of 25M rows appears after 0.25 seconds with WebGL2 and 0.35
 seconds with WebGPU. While a view moves, many lines share wider pixel columns. At

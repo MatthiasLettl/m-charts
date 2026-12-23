@@ -22,7 +22,7 @@ import { trackZoom } from '../state/zoomSteps.ts';
 import { getLineTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
-import { LineOverlays, type LegendEntry } from './line/LineOverlays.tsx';
+import { LegendRow, LineOverlays, type LegendEntry } from './line/LineOverlays.tsx';
 import { DEFAULT_LOOK, readLook, readView, writeFocus, writeLook, writeView, type LineLook } from './line/lineUrl.ts';
 
 type StreamKind = ReturnType<typeof parseStreamKind>;
@@ -138,7 +138,7 @@ export function MLinePlotRoute() {
   const [isZoomed, setIsZoomed] = useState(false);
   const [loaded, setLoaded] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
-  const [lastFrame, setLastFrame] = useState<{ drawCalls?: number; durationMs?: number; pointCount?: number } | null>(null);
+  const [lastFrame, setLastFrame] = useState<{ detail?: string; drawCalls?: number; durationMs?: number } | null>(null);
   const [note, setNote] = useState('');
 
   const spec = useMemo(() => createSpec(request, themeMode, hidden), [hidden, request, themeMode]);
@@ -265,12 +265,14 @@ export function MLinePlotRoute() {
   }, [clientView, columns, isServerStream, renderer, rows, streamKind, turbines]);
 
   const plot = mounted?.plot ?? null;
-  // Streams bring their own spec.
+  // A stream keeps the spec it starts with.
   useEffect(() => { if (streamKind === null) plot?.update({ spec }); }, [plot, spec, streamKind]);
   useEffect(() => { plot?.update({ theme }); }, [plot, theme]);
   useEffect(() => {
     plot?.update(toPlotLook(look));
-    writeLook(look);
+    // Browsers limit how often the address may change, and a slider moves in many steps.
+    const timer = window.setTimeout(() => writeLook(look), URL_DELAY_MS);
+    return () => window.clearTimeout(timer);
   }, [look, plot]);
   useEffect(() => {
     plot?.update({ focusedPlotId: focus });
@@ -298,7 +300,10 @@ export function MLinePlotRoute() {
   }), []);
 
   const overview = useMemo(() => (columns === undefined ? null : { path: createOverview(columns.y.wind!, turbines), x: TIME_FORMAT.domain }), [columns, turbines]);
-  const legend = useMemo(() => createLegend(request, createSpec(request, themeMode, new Set()), hidden), [hidden, request, themeMode]);
+  const [firstThemeMode] = useState(themeMode);
+  const legendThemeMode = streamKind === null ? themeMode : firstThemeMode;
+  const legend = useMemo(() => createLegend(request, createSpec(request, legendThemeMode, new Set()), hidden), [hidden, legendThemeMode, request]);
+  const hasLegendRow = turbines > 1 && !isServerStream;
   const getExportColumns = () => columns ?? (plot !== null && 'streaming' in plot
     ? (plot as Awaited<ReturnType<typeof createLineStreamingPlot>>).streaming.getColumns() : undefined);
   const copyRows = async () => {
@@ -329,6 +334,7 @@ export function MLinePlotRoute() {
         <div className="workspace-grid histogram-fast-workspace-grid">
           <section aria-label="Line chart panel" className="parallel-main-panel">
             <div className="chart-region">
+              {hasLegendRow ? <LegendRow legend={legend} /> : null}
               <div className="histogram-fast-chart-shell">
                 <div
                   aria-label={isServerStream ? 'Line chart of a signal from a server' : 'Line charts of wind, power and temperature over a month'}
@@ -344,6 +350,7 @@ export function MLinePlotRoute() {
                 />
                 {plot === null ? null : (
                   <LineOverlays
+                    hasLegendRow={hasLegendRow}
                     formats={isServerStream ? {} : TURBINE_FORMATS}
                     legend={isServerStream ? [] : legend}
                     onToggle={toggleLine}
@@ -411,7 +418,7 @@ export function MLinePlotRoute() {
               />
               <Slider
                 format={(width) => `${Number((width * 1.5).toFixed(2))} px`}
-                label="Line width" max={4} min={0.5} onChange={(width) => changeLook({ width })} step={0.25} value={look.width}
+                label="Line width" max={8} min={0.25} onChange={(width) => changeLook({ width })} step={0.25} value={look.width}
               />
               <Slider
                 format={(opacity) => `${Math.round(opacity * 100)}%`}
@@ -465,8 +472,9 @@ export function MLinePlotRoute() {
                   if (action === 'transformation' && plot !== null) {
                     // Formulas can move the values out of sight.
                     const { fields } = clientView.view.evaluate();
-                    const y = Object.fromEntries(Object.keys(columns!.y).map((key) => [key, fields[key]!.values as Float32Array]));
-                    plot.commands.setViewport(createDefaultLineViewport(calculateLineDomain({ ...columns!, y }, spec)), 'programmatic');
+                    const read = (key: string) => fields[key]!.values as Float64Array;
+                    const y = Object.fromEntries(Object.keys(columns!.y).map((key) => [key, read(key)]));
+                    plot.commands.setViewport(createDefaultLineViewport(calculateLineDomain({ ...columns!, x: read(columns!.xKey ?? 'x'), y }, spec)), 'programmatic');
                     setIsZoomed(true);
                   }
                   if (action === 'reset') showAll();
@@ -484,7 +492,7 @@ export function MLinePlotRoute() {
                     <div><dt>GPU</dt><dd>{describeGpu(gpu)}</dd></div>
                     <div><dt>State</dt><dd>{state.status}</dd></div>
                     <div><dt>Lines</dt><dd>{plot === null ? 'pending' : plot.commands.getLines().length}</dd></div>
-                    <div><dt>Drawn points</dt><dd>{lastFrame?.pointCount === undefined ? 'pending' : formatCount(lastFrame.pointCount)}</dd></div>
+                    <div><dt>Drawn points</dt><dd>{lastFrame?.detail === undefined ? 'pending' : formatCount((JSON.parse(lastFrame.detail) as { drawnPoints: number }).drawnPoints)}</dd></div>
                     <div><dt>Draw calls</dt><dd>{lastFrame?.drawCalls ?? 'pending'}</dd></div>
                     <div><dt>Time per frame on the CPU</dt><dd>{lastFrame?.durationMs === undefined ? 'pending' : `${lastFrame.durationMs.toFixed(1)} ms`}</dd></div>
                   </dl>
@@ -499,7 +507,7 @@ export function MLinePlotRoute() {
 }
 
 /** One entry per line that a visitor can turn off, or per color that stands for something. */
-function createLegend({ turbines }: Request, { plots, series }: LinePlotSpec, hidden: ReadonlySet<string>): readonly LegendEntry[] {
+function createLegend({ streamKind, turbines }: Request, { plots, series }: LinePlotSpec, hidden: ReadonlySet<string>): readonly LegendEntry[] {
   if (turbines > 1) {
     const special = series!.slice(-3).map(({ color, label }) => ({ color: color!, dash: 'solid' as const, label: label!, plotId: plots[0]!.id }));
     return [...special, { color: series![0]!.color!, dash: 'solid', label: `${turbines - special.length} other turbines`, plotId: plots[0]!.id }];
@@ -508,8 +516,8 @@ function createLegend({ turbines }: Request, { plots, series }: LinePlotSpec, hi
     const others = lines.filter((line) => line.yKey !== yKey && !hidden.has(line.yKey));
     return {
       color: color!, dash, hidden: hidden.has(yKey), label: label!, plotId: id,
-      // The last visible line of a chart stays.
-      ...(others.length > 0 ? { key: yKey } : {}),
+      // The last visible line of a chart stays, and so do the lines of a stream.
+      ...(streamKind === null && others.length > 0 ? { key: yKey } : {}),
     };
   }));
 }
