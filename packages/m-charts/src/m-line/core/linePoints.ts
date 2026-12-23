@@ -21,7 +21,7 @@ const WIDTH_STEPS_PER_PX = 32;
 const DASH_CODES: Readonly<Record<LineDash, number>> = { solid: 0, dashed: 1, dotted: 2, 'dash-dot': 3 };
 /** Adds to the code of a pattern that follows X instead of the length of the line. */
 const DASH_ALONG_X = 4;
-/** The pattern starts again after this many rows, so it needs no sum over all rows before. */
+/** The pattern starts again with the first row of every block of this size, so it needs no sum over all rows before. */
 const DASH_RESTART_ROWS = 1024;
 
 /** Kept outside of the plot, so that the ends of cut lines stay invisible. */
@@ -135,7 +135,8 @@ export class LinePoints {
     this.distance = 0;
     const before = connectGaps ? levels.last(seriesStart, start)
       : start > seriesStart && levels.isActive(start - 1) ? start - 1 : NO_POSITION;
-    if (run.dash !== 'solid' && !run.dashAlongX) this.distance = this.getDistanceBefore(before === NO_POSITION ? start : before);
+    this.position = before === NO_POSITION ? start : before;
+    if (run.dash !== 'solid' && !run.dashAlongX) this.distance = this.getDistanceBefore(this.position);
     if (before !== NO_POSITION) this.add(before, false);
     if (columnStarts === null) {
       for (let position = start; position < end; position += 1) {
@@ -238,7 +239,7 @@ export class LinePoints {
     if (run.dash !== 'solid') {
       // A pattern along X starts at 0 on the axis, so that it moves with the data.
       if (run.dashAlongX) this.distance = x - area.left + positiveModulo(area.xMin * area.xScale, this.period);
-      else if (position % DASH_RESTART_ROWS === 0) this.distance = 0;
+      else if (Math.floor(position / DASH_RESTART_ROWS) !== Math.floor(this.position / DASH_RESTART_ROWS)) this.distance = 0;
     }
     this.styleWord = packLineStyle(
       run.index, width, run.dash === 'solid' ? 0 : DASH_CODES[run.dash] + (run.dashAlongX ? DASH_ALONG_X : 0),

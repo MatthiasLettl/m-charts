@@ -349,6 +349,10 @@ test('parallel webgl2 density applies resident filters and interactions', async 
   });
 });
 
+test('a new set of lines clears the hover, unless the update brings one', async ({ page }) => {
+  expect(await page.evaluate(async (url) => (await import(url)).hoverAfterLineChanges(), fixture)).toEqual([0, null, 1, null]);
+});
+
 test('a streamed row without a place on X does not stretch Y', async ({ page }) => {
   for (const encoded of [false, true]) for (const hasPoints of [false, true]) {
     expect(await page.evaluate(async ({ encoded, fixture, hasPoints }) =>

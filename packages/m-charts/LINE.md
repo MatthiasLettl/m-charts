@@ -103,7 +103,7 @@ A row sets the look of the line from itself to the next row, and wins over the
 line. A color with alpha 0 or a width of 0 keeps the look of the line.
 Lines without a color take the next one of `theme.lineColors`. The default
 colors are chosen for light backgrounds. Pass `DEFAULT_LINE_COLORS_DARK` on dark
-ones. A line keeps its color when others are hidden.
+ones. To keep the colors while you hide lines, set them yourself.
 
 Dashes need room. A line that moves up and down within every few pixels is drawn
 solid, and gets its dashes back when you zoom in.

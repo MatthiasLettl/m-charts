@@ -312,6 +312,37 @@ for (const count of [6, 32, 34, 1000]) {
   assert.equal(scene.lookup({ pointerCssX: x + width / 2 - 0.2, pointerCssY: y + height * 0.4, source: 'shift-hover' })!.line.sourceIndex, low);
 }
 
+// A higher peak just outside of the view does not hide one inside of it.
+{
+  const x = Float64Array.from({ length: 40_000 }, (_, row) => row / 20);
+  const a = new Float64Array(x.length).fill(1);
+  const [outside, inside] = [500.05 * 20, 500.75 * 20].map(Math.round) as [number, number];
+  a[outside] = 9;
+  a[inside] = 6;
+  const scene = createScene({ x, y: { a } }, { viewport: { x: range(500.5, 1384.5), yByPlot: { p: range(0, 10) } } });
+  const { height, x: left, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: left + 0.1, pointerCssY: y + height * 0.4, source: 'shift-hover' })!.line.sourceIndex, inside);
+}
+
+// Dashes start again with a block of rows, also when its first row is missing.
+{
+  const count = 3_000;
+  const x = Float64Array.from({ length: count }, (_, row) => row);
+  const a = Float64Array.from(x, (row) => row === 1024 ? Number.NaN : 5);
+  const scene = createScene({ x, y: { a } }, {
+    spec: { plots: [{ id: 'p', label: 'P', lines: [{ dash: 'dashed', yKey: 'a' }] }], xLabel: 'X' },
+  });
+  const phases = [1024, 1025, 1026].map((min) => {
+    scene.update({ viewport: { x: range(min, min + 100), yByPlot: { p: range(0, 10) } } });
+    const { draws, points } = scene.getFrame();
+    const { count: pointCount, first, scissor } = draws.find(({ kind }) => kind === 'line')!;
+    const at = Array.from({ length: pointCount }, (_, point) => first + point)
+      .find((point) => Math.abs((points.floats[point * 5]! - scissor.x) / scissor.width * 100 + min - 1030) < 0.01)!;
+    return points.floats[at * 5 + 4]!;
+  });
+  for (const phase of phases) assert.ok(Math.abs(phase - phases[0]!) < 0.01, phases.join());
+}
+
 // Dashes move with the data, whatever the width of a row is.
 {
   const count = 2_000;

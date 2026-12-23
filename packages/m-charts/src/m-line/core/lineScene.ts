@@ -203,10 +203,13 @@ export class LineScene {
     if (rect === undefined || yRange === undefined) return null;
     const { viewport } = this.options;
     const toX = (pixel: number) => pixelToAxis(pixel, viewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx);
+    // Rows outside of the view only matter for the segments that lead to them.
+    const reachStart = Math.max(viewport.x.min, toX(pointerCssX - HOVER_REACH_CSS_PX));
+    const reachEnd = Math.min(getAfter(viewport.x.max), toX(pointerCssX + HOVER_REACH_CSS_PX));
     const { order, starts, x } = this.getRows();
     // The same pixel columns as those of the drawn lines.
     const columnStep = 1 / this.getArea(rect)!.xScale;
-    const firstColumn = Math.floor(toX(pointerCssX - HOVER_REACH_CSS_PX) / columnStep);
+    const firstColumn = Math.floor(reachStart / columnStep);
     const columnCount = Math.ceil(2 * HOVER_REACH_CSS_PX * this.widthPx / this.widthCssPx) + 1;
     let best: { distance: number; entry: LineEntry; lineDistance: number; position: number } | null = null;
     let candidateCount = 0;
@@ -229,8 +232,8 @@ export class LineScene {
         if (row === null || distance < row.distance) row = { distance, position };
       };
       // Many rows can lie below the pointer. Their peaks are what people point at.
-      const from = findPosition(x, toX(pointerCssX - HOVER_REACH_CSS_PX), seriesStart, seriesEnd, seriesEnd - seriesStart);
-      const to = findPosition(x, toX(pointerCssX + HOVER_REACH_CSS_PX), from, seriesEnd);
+      const from = findPosition(x, reachStart, seriesStart, seriesEnd, seriesEnd - seriesStart);
+      const to = findPosition(x, reachEnd, from, seriesEnd);
       const before = levels.last(seriesStart, from);
       const after = levels.first(to, seriesEnd);
       consider(before);
@@ -259,7 +262,14 @@ export class LineScene {
           const end = this.options.connectGaps === true || part === MAX_HOVER_ROWS ? to : levels.firstMissing(start, to);
           for (let column = 1, position = start; column <= columnCount && position < end; column += 1) {
             const next = column === columnCount ? end : findPosition(x, (firstColumn + column) * columnStep, position, end, end - position);
+            // Lines with up to 8 rows per column draw all of them, and single columns can have more.
+            if (next - position <= 4 * POINTS_PER_COLUMN) {
+              for (; position < next; position += 1) if (levels.isActive(position)) consider(position);
+              continue;
+            }
             levels.find(position, next);
+            consider(levels.first(position, next));
+            consider(levels.last(position, next));
             consider(levels.min);
             consider(levels.max);
             position = next;
@@ -640,9 +650,7 @@ export class LineScene {
   private getVisibleRows(): VisibleRows[] {
     const { viewport } = this.options;
     const { starts, x } = this.getRows();
-    const { max } = viewport.x;
-    // Several rows can lie exactly at the end.
-    const afterMax = max === 0 ? Number.MIN_VALUE : max + Math.abs(max) * Number.EPSILON;
+    const afterMax = getAfter(viewport.x.max);
     return Array.from({ length: starts.length - 1 }, (_, series) => {
       const seriesStart = starts[series]!;
       const seriesEnd = starts[series + 1]!;
@@ -834,6 +842,11 @@ function isAscending(x: ArrayLike<number>, from: number): boolean {
     previous = value;
   }
   return true;
+}
+
+/** Several rows can lie exactly at the end of the view. This is the next number after it. */
+function getAfter(max: number): number {
+  return max === 0 ? Number.MIN_VALUE : max + Math.abs(max) * Number.EPSILON;
 }
 
 type CanvasPoint = LineHoverValue['canvasPoint'];

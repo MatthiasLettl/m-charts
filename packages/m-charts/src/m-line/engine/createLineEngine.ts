@@ -28,16 +28,14 @@ export function createLineEngine(
   );
   const update = plot.update.bind(plot);
   plot.update = (next) => {
-    const { spec } = next as LinePlotUpdateOptions;
-    if (spec === undefined) {
-      update(next);
-      return;
-    }
-    const { getLines } = plot.commands as LinePlotCommands;
-    const getLineKeys = () => getLines().map(({ lineId, plotId }) => JSON.stringify([plotId, lineId])).join();
+    const { columns, hoverSourceIndex, spec } = next as LinePlotUpdateOptions;
+    const { getLines, getStateSnapshot } = plot.commands as LinePlotCommands;
+    // The last hover has the values of its lines, and some of them can be gone afterwards.
+    const isHovered = (spec !== undefined || columns !== undefined) && hoverSourceIndex === undefined &&
+      getStateSnapshot().hoverSourceIndex != null;
+    const getLineKeys = () => isHovered ? JSON.stringify(getLines().map(({ lineId, plotId }) => [plotId, lineId])) : '';
     const before = getLineKeys();
-    update({ ...next, spec: resolveLineSpec(spec) });
-    // The last hover has the values of lines that are gone.
+    update(spec === undefined ? next : { ...next, spec: resolveLineSpec(spec) });
     if (getLineKeys() !== before) plot.commands.clearHover();
   };
   return plot as unknown as LinePlotInstance;

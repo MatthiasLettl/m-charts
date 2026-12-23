@@ -1014,6 +1014,31 @@ export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRe
 }
 
 /** The largest visible Y of a stream with a row that has no place on X. */
+/** The hovered row after the first line is gone, then with a hover of its own, then after a line of the table is gone. */
+export async function hoverAfterLineChanges() {
+  const x = Float64Array.of(1, 2, 3);
+  const columns = { ids: ['a', 'b', 'c'], series: Uint8Array.of(0, 0, 0), x, y: { a: x, b: x } };
+  const createSpec = (...yKeys: string[]) => ({ plots: [{ id: 'p', label: 'P', lines: yKeys.map((yKey) => ({ yKey })) }], xLabel: 'X' });
+  const plot = await createLinePlot(host, {
+    axisMode: 'xy', columns, mode: 'select', renderer: 'webgl2', spec: createSpec('a', 'b'),
+    viewport: { x: { max: 4, min: 0 }, yByPlot: { p: { max: 4, min: 0 } } },
+  });
+  try {
+    const read = () => plot.commands.getStateSnapshot().hoverSourceIndex;
+    const seen: (number | null)[] = [];
+    plot.update({ hoverSourceIndex: 0 });
+    plot.update({ spec: createSpec('a', 'b') });
+    seen.push(read());
+    plot.update({ spec: createSpec('b') });
+    seen.push(read());
+    plot.update({ hoverSourceIndex: 1, spec: createSpec('a') });
+    seen.push(read());
+    plot.update({ columns: { ...columns, series: Uint8Array.of(0, 0, 1) } });
+    seen.push(read());
+    return seen;
+  } finally { plot.dispose(); }
+}
+
 export async function getLineStreamMaximum(encoded: boolean, hasPoints: boolean) {
   const rows = [{ id: 'a', x: 1, y: hasPoints ? 2 : null }, { id: 'b', x: null, y: 1e8 }, { id: 'c', x: 2, y: hasPoints ? 3 : null }];
   const plot = await createLineStreamingPlot(host, {
