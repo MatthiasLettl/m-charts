@@ -2,6 +2,10 @@ import {
   createHistogramPlot,
   createHistogramClientDataView,
   createHistogramStreamingPlot,
+  createDefaultLineBindings,
+  createLineClientDataView,
+  createLinePlot,
+  createLineStreamingPlot,
   createParallelClientDataView,
   createParallelPlot,
   createParallelPlotBuffers,
@@ -14,6 +18,7 @@ import {
   type encodeScatterSchemaRows,
   normalizeHistogramBarSeries,
   type AggregationBackend,
+  type LinePlotOptions,
   type PlotRenderer,
   type RendererOptions,
   type ResolvedPlotRenderer,
@@ -55,6 +60,7 @@ function checkGL(renderer: ResolvedPlotRenderer) {
 
 export const plots = {
   scatter: (settings: RendererOptions) => createScatterPlot(host, { ...settings, ...scatter }),
+  line: (settings: RendererOptions) => createLinePlot(host, { ...settings, ...scatter }),
   histogram: (settings: RendererOptions) => createHistogramPlot(host, { ...settings, ...histogram }),
   parallel: (settings: RendererOptions) => createParallelPlot(host, { ...settings, ...parallel }),
 };
@@ -550,6 +556,74 @@ export async function exerciseScatter(renderer: ResolvedPlotRenderer, aggregatio
   } finally { plot.dispose(); }
 }
 
+const lineRange = { min: 0, max: 10 };
+const lineSpec = {
+  xLabel: 'X',
+  plots: [{ id: 'p', label: 'P', lines: [{ yKey: 'a' }, { id: 'second', label: 'Second', yKey: 'b' }] }],
+};
+const createLineOptions = (): Omit<LinePlotOptions, 'renderer'> => {
+  const rows = Array.from({ length: 11 }, (_, row) => row);
+  return {
+    axisMode: 'xy', mode: 'select', spec: lineSpec,
+    columns: {
+      ids: rows.map(String), x: Float64Array.from(rows), y: { a: Float64Array.from(rows), b: new Float32Array(11).fill(2) },
+    },
+    viewport: { x: lineRange, yByPlot: { p: lineRange } },
+  };
+};
+
+export async function exerciseLine(renderer: ResolvedPlotRenderer) {
+  const options = createLineOptions();
+  const view = createLineClientDataView(options);
+  const plot = await createLinePlot(host, { ...options, renderer, clientView: { view } });
+  const requests: unknown[] = [];
+  const hovered: (string | undefined)[] = [];
+  try {
+    const { commands } = plot;
+    plot.on('linewidthadjustrequest', ({ delta, lineWidthScale, source }) => requests.push([delta, lineWidthScale, source]));
+    plot.on('hoverchange', (hover) => hovered.push(hover?.line.lineId));
+    const bindings = plot.use(createDefaultLineBindings());
+    const { heightCssPx, widthCssPx, xCssPx, yCssPx } = commands.getPlotRectAtPoint(400, 200)!;
+    const at = (x: number, y: number) => ({
+      pointerCssX: xCssPx + widthCssPx * x / 10, pointerCssY: yCssPx + heightCssPx * (1 - y / 10), source: 'shift-hover' as const,
+    });
+    host.dispatchEvent(new WheelEvent('wheel', { bubbles: true, clientX: 400, clientY: 200, deltaY: -100 }));
+    await frame();
+    bindings.dispose();
+    const both = commands.selectRectangle({ bounds: { x: { min: 1, max: 6 }, y: { min: 1.5, max: 3.5 } }, plotId: 'p' });
+    const first = commands.selectRectangle({ bounds: { x: { min: 1, max: 6 }, y: { min: 1.5, max: 3.5 }, yKey: 'a' }, plotId: 'p' });
+    const hover = commands.hoverAtPoint(at(6.1, 2.2));
+    commands.hoverAtPoint(at(6, 5.8));
+    view.addFilter({ id: 'gap', predicate: { field: 'x', op: 'notIn', values: [6] } });
+    const next = commands.hoverAtPoint(at(6.1, 2.2));
+    commands.setHoverSourceIndex(3);
+    commands.clearHover();
+    await frame();
+    checkGL(renderer);
+    return {
+      both: [...both!.sourceIndices], first: [...first!.sourceIndices], hovered, next: next?.point.sourceIndex, requests,
+      state: commands.getStateSnapshot().visualizationMode,
+      values: hover?.values.map(({ label, lineId, y }) => [label, lineId, y]),
+    };
+  } finally { plot.dispose(); view.dispose(); }
+}
+
+/** `offset` moves the data to where 32-bit numbers have no digits left. */
+export async function mountLine(renderer: ResolvedPlotRenderer, options: Partial<LinePlotOptions> = {}, offset = 0) {
+  const { columns, viewport, ...rest } = createLineOptions();
+  const plot = await createLinePlot(host, {
+    ...rest, renderer,
+    columns: { ...columns, x: columns.x.map((value) => value + offset) as Float64Array },
+    viewport: { ...viewport, x: { min: offset, max: offset + 10 } },
+    ...options,
+  });
+  plot.commands.render();
+  if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
+  await frame();
+  checkGL(renderer);
+  return plot;
+}
+
 export async function mountShiftedScatter(
   renderer: ResolvedPlotRenderer,
   visualizationMode: 'points' | 'bubble' | 'heatmap',
@@ -900,6 +974,14 @@ export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRe
         return { columns: { ids, valuesByParameter: { x } } };
       }),
     },
+  }) : chart === 'line' ? await createLineStreamingPlot(host, {
+    ...settings, mode: 'select', axisMode: 'xy', selectedSourceIndices: Uint32Array.of(0, 3),
+    dataSource: {
+      initialCapacity, spec: scatterSpec, batches: source((i) => {
+        const { ids, x, y } = subset(i);
+        return { columns: { ids, series: Uint8Array.of(0, 0), x, y: { y } } };
+      }),
+    },
   }) : await createScatterStreamingPlot(host, {
     ...settings, mode: 'select', axisMode: 'xy',
     selectedSourceIndices: Uint32Array.of(0, 3),
@@ -928,6 +1010,82 @@ export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRe
       selected: [...state.selectedSourceIndices], selectedPointCount,
       colors: 'color' in data && data.color instanceof Uint32Array ? [...data.color] : [],
     };
+  } finally { plot.dispose(); }
+}
+
+/** The largest visible Y of a stream with a row that has no place on X. */
+/** The hovered row after the first line is gone, then with a hover of its own, then after a line of the table is gone. */
+export async function hoverAfterLineChanges() {
+  const x = Float64Array.of(1, 2, 3);
+  const columns = { ids: ['a', 'b', 'c'], series: Uint8Array.of(0, 0, 0), x, y: { a: x, b: x } };
+  const createSpec = (...yKeys: string[]) => ({ plots: [{ id: 'p', label: 'P', lines: yKeys.map((yKey) => ({ yKey })) }], xLabel: 'X' });
+  const plot = await createLinePlot(host, {
+    axisMode: 'xy', columns, mode: 'select', renderer: 'webgl2', spec: createSpec('a', 'b'),
+    viewport: { x: { max: 4, min: 0 }, yByPlot: { p: { max: 4, min: 0 } } },
+  });
+  try {
+    const read = () => plot.commands.getStateSnapshot().hoverSourceIndex;
+    const seen: (number | null)[] = [];
+    plot.update({ hoverSourceIndex: 0 });
+    plot.update({ spec: createSpec('a', 'b') });
+    seen.push(read());
+    plot.update({ spec: createSpec('b') });
+    seen.push(read());
+    plot.update({ hoverSourceIndex: 1, spec: createSpec('a') });
+    seen.push(read());
+    plot.update({ columns: { ...columns, series: Uint8Array.of(0, 0, 1) } });
+    seen.push(read());
+    return seen;
+  } finally { plot.dispose(); }
+}
+
+/** What listeners hear while the data below a hover changes. */
+export async function hoverAfterDataChanges() {
+  const x = Float64Array.of(1, 2, 3);
+  const columns = { ids: ['a', 'b', 'c'], x, y: { a: Float64Array.of(1, 2, Number.NaN), b: x } };
+  const plot = await createLinePlot(host, {
+    axisMode: 'xy', columns, mode: 'select', renderer: 'webgl2',
+    spec: { plots: [{ id: 'p', label: 'P', yKey: 'a' }, { id: 'q', label: 'Q', yKey: 'b' }], xLabel: 'X' },
+    viewport: { x: { max: 4, min: 0 }, yByPlot: { p: { max: 4, min: 0 }, q: { max: 4, min: 0 } } },
+  });
+  try {
+    const events: (number[] | null)[] = [];
+    plot.on('hoverchange', (hover) => events.push(hover && hover.values.map(({ y }) => y)));
+    // The first subplot has no value in this row.
+    plot.commands.setHoverSourceIndex(2);
+    plot.commands.setHoverSourceIndex(1);
+    const next = { ...columns, y: { ...columns.y, b: Float64Array.of(1, 4, 3) } };
+    plot.update({ columns: next });
+    // The same values again are no news.
+    plot.update({ columns: { ...next } });
+    plot.update({ columns: { ...next, activeMask: Uint32Array.of(0b101) } });
+    return { events, index: plot.commands.getStateSnapshot().hoverSourceIndex };
+  } finally { plot.dispose(); }
+}
+
+export async function getLineStreamMaximum(encoded: boolean, hasPoints: boolean) {
+  const rows = [{ id: 'a', x: 1, y: hasPoints ? 2 : null }, { id: 'b', x: null, y: 1e8 }, { id: 'c', x: 2, y: hasPoints ? 3 : null }];
+  const plot = await createLineStreamingPlot(host, {
+    axisMode: 'xy', mode: 'select', renderer: 'webgl2',
+    dataSource: encoded ? createScatterStreamSourceFromRecordBatches({
+      batches: (async function* () {
+        yield rows;
+      })(),
+      schema: {
+        version: 1,
+        columns: [{ key: 'id', role: 'id' }, { key: 'x', role: 'x' }, { key: 'y', role: 'y' }],
+        x: { column: 'x' }, plots: [{ id: 'y', y: { column: 'y' } }],
+      },
+    }) : { spec: scatterSpec, batches: (async function* () {
+      yield { columns: {
+        ids: rows.map(({ id }) => id), x: Float64Array.from(rows, ({ x }) => x ?? Number.NaN),
+        y: { y: Float64Array.from(rows, ({ y }) => y ?? Number.NaN) },
+      } };
+    })() },
+  });
+  try {
+    await plot.streaming.done;
+    return Object.values(plot.commands.getStateSnapshot().viewport.yByPlot)[0]!.max;
   } finally { plot.dispose(); }
 }
 
@@ -992,7 +1150,7 @@ export async function abortStream(chart: keyof typeof plots, atStartup: boolean)
     },
   }) : chart === 'histogram' ? createHistogramStreamingPlot(host, {
     ...settings, dataSource: { spec: histogramSpec, batches: source({ columns: histogram.columns }) },
-  }) : createScatterStreamingPlot(host, {
+  }) : (chart === 'line' ? createLineStreamingPlot : createScatterStreamingPlot)(host, {
     ...settings, mode: 'select', axisMode: 'xy', dataSource: { spec: scatterSpec, batches: source({ columns: scatter.columns }) },
   });
   const result = starting.then(async (plot) => {

@@ -8,6 +8,7 @@ import type { InteractionRequest } from '../tests/browser/interactionPerformance
  * Frames per second while a view moves, in each browser of Playwright.
  *
  *   pnpm benchmark:interaction --browsers firefox --charts scatter --rows 1000000,5000000
+ *   pnpm benchmark:interaction --charts line --lines 1,1000 --rows 1000000,25000000
  *
  * Headless Firefox on Linux has no GPU. Pass --headed there, with a display.
  */
@@ -47,10 +48,11 @@ try {
     try {
       for (const chart of list('charts', 'scatter')) {
         for (const renderer of list('renderers', 'webgl2,webgpu')) {
-          for (const rows of list('rows', '1000000,5000000')) {
+          for (const [rows, lines] of list('rows', '1000000,5000000')
+            .flatMap((rows) => (chart === 'line' ? list('lines', '1') : ['1']).map((lines) => [rows, lines]))) {
             const tab = await browser.newPage({ deviceScaleFactor: 1, viewport: { height: 800, width: 1200 } });
             await tab.goto(url);
-            const request = { chart, renderer, rows: Number(rows) } as InteractionRequest;
+            const request = { chart, renderer, lines: Number(lines), rows: Number(rows) } as InteractionRequest;
             const result = await tab.evaluate((options) =>
               (globalThis as unknown as { benchmark: typeof import('../tests/browser/interactionPerformance.browser.js') })
                 .benchmark.measureInteraction(options), request)

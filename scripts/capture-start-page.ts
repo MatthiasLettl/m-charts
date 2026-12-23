@@ -41,13 +41,12 @@ async function save(page: Page, name: string, clip: Box): Promise<void> {
 
 const boxOf = async (locator: Locator) => (await locator.boundingBox())!;
 
+const inside = ({ height, width, x, y }: Box, { bottom, left, right, top }: Margin): Box => (
+  { height: height - top - bottom, width: width - left - right, x: x + left, y: y + top });
+
 /** Drags between two places, given as shares of the area inside the axes. */
 async function drag(page: Page, canvas: Locator, margin: Margin, from: Point, to: Point, button: 'left' | 'right'): Promise<void> {
-  const outer = await boxOf(canvas);
-  const box = {
-    height: outer.height - margin.top - margin.bottom, width: outer.width - margin.left - margin.right,
-    x: outer.x + margin.left, y: outer.y + margin.top,
-  };
+  const box = inside(await boxOf(canvas), margin);
   await page.mouse.move(box.x + box.width * from[0], box.y + box.height * from[1]);
   await page.mouse.down({ button });
   await page.mouse.move(box.x + box.width * to[0], box.y + box.height * to[1], { steps: 8 });
@@ -97,18 +96,24 @@ function cut({ height, width, x, y }: Box): Box {
 }
 
 /** One plot for each card, without labels, which would be too small there. */
-async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 'parallel' | 'scatter'): Promise<void> {
+async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 'line' | 'parallel' | 'scatter'): Promise<void> {
   const page = await browser.newPage({
     colorScheme: theme, deviceScaleFactor: 2, viewport: chart === 'parallel' ? { height: 1800, width: 820 } : { height: 790, width: 1120 },
   });
   // Only elements whose classes begin like this. Others can name them in a selector.
-  const hide = '[class^="parallel-fast-axis-label"], [class^="parallel-fast-axis-value"], [class^="parallel-fast-axis-tick"], [class*="overlay-x-label"], [class*="overlay-y-label"], [class*="axis-title"]';
+  const hide = '[class^="parallel-fast-axis-label"], [class^="parallel-fast-axis-value"], [class^="parallel-fast-axis-tick"], [class*="overlay-x-label"], [class*="overlay-y-label"], [class*="axis-title"], [aria-label="Power by Time"] button';
   let plot: Locator;
   if (chart === 'parallel') {
     // The rides show best what this chart is for.
     await page.goto(`${base}/explorer?points=1000000`);
     await page.locator('main[data-charts="ready"]').waitFor({ timeout: 60_000 });
     plot = page.getByRole('region', { name: 'All values of a row' }).locator('canvas').first();
+  } else if (chart === 'line') {
+    // Three wind turbines over ten days of the month.
+    await page.goto(`${base}/explorer?sample=wind&points=1000000`);
+    await page.locator('main[data-charts="ready"]').waitFor({ timeout: 60_000 });
+    plot = page.getByRole('region', { name: 'Power by Time' }).locator('canvas').first();
+    await drag(page, plot, SCATTER_MARGIN, [0.05, 0.5], [0.38, 0.52], 'left');
   } else {
     await page.goto(`${base}/m-${chart}?renderer=webgpu&points=1000000&generate=auto`);
     plot = page.locator(chart === 'scatter' ? '[data-testid="scatter-fast-hit-region"]' : '.histogram-fast-engine-overlay').last();
@@ -116,10 +121,11 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
     await page.getByRole('button', { name: /^Signal value/u }).first().click();
   }
   await page.addStyleTag({ content: `${hide} { visibility: hidden !important }` });
-  await page.waitForTimeout(chart === 'parallel' ? 1500 : 6000);
+  await page.waitForTimeout(chart === 'parallel' || chart === 'line' ? 1500 : 6000);
   const box = await boxOf(plot);
   // The large histogram is the last of three.
-  const area = chart === 'histogram' ? { height: box.height * 0.5, width: box.width * 0.83, x: box.x + box.width * 0.14, y: box.y + box.height * 0.42 } : box;
+  const area = chart === 'histogram' ? { height: box.height * 0.5, width: box.width * 0.83, x: box.x + box.width * 0.14, y: box.y + box.height * 0.42 }
+    : chart === 'line' ? inside(box, SCATTER_MARGIN) : box;
   await save(page, `card-${chart}-${theme}`, cut(area));
   await page.close();
 }
@@ -127,6 +133,6 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
 const only = process.argv[3];
 for (const theme of THEMES) {
   if (only !== 'cards') await Promise.all((['desktop', 'tablet', 'phone'] as const).map((size) => captureTour(theme, size)));
-  if (only !== 'tour') await Promise.all((['scatter', 'histogram', 'parallel'] as const).map((chart) => captureCard(theme, chart)));
+  if (only !== 'tour') await Promise.all((['scatter', 'line', 'histogram', 'parallel'] as const).map((chart) => captureCard(theme, chart)));
 }
 await browser.close();

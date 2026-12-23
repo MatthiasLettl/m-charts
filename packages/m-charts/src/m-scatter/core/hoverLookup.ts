@@ -1,3 +1,4 @@
+import { createXyPointRef as createFastScatterPointRef } from '../../xy-plot/core/pointRef.js';
 import { getPointIndexAtXOrder, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder } from './xOrder.js';
 import { resolveScatterId } from './sourceSelection.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
@@ -785,58 +786,6 @@ function compactBlockIntersectsY(
   return false;
 }
 
-export function createFastScatterPointRef({
-  columns,
-  fallbackId,
-  plotId,
-  sourceIndex,
-  x,
-  y,
-  yKey,
-}: {
-  readonly columns: Pick<
-    FastScatterPointColumns,
-    'ids' | 'recordIdentityBySourceIndex' | 'tableBySourceIndex'
-  >;
-  readonly fallbackId?: string;
-  readonly plotId: string;
-  readonly sourceIndex: number;
-  readonly x: number;
-  readonly y: number;
-  readonly yKey: string;
-}): FastScatterPointRef {
-  const id = columns.ids[sourceIndex] ?? fallbackId ?? String(sourceIndex);
-  const record = resolveFastScatterRecordIdentity(columns, sourceIndex, id);
-  return {
-    id,
-    ...(record === undefined ? {} : { record }),
-    plotId,
-    sourceIndex,
-    x,
-    y,
-    yKey,
-  };
-}
-
-function resolveFastScatterRecordIdentity(
-  columns: Pick<
-    FastScatterPointColumns,
-    'recordIdentityBySourceIndex' | 'tableBySourceIndex'
-  >,
-  sourceIndex: number,
-  id: string,
-): FastScatterPointRef['record'] | undefined {
-  const explicit = columns.recordIdentityBySourceIndex?.[sourceIndex];
-  if (explicit !== undefined) {
-    return explicit;
-  }
-  const table = columns.tableBySourceIndex?.[sourceIndex];
-  if (table === undefined) {
-    return undefined;
-  }
-  return { id, sourceIndex, table, tableKey: table };
-}
-
 export function lookupFastScatterAggregateHit(
   input: FastScatterAggregateLookupInput,
 ): FastScatterAggregateLookupResult {
@@ -1494,3 +1443,7 @@ function withDuration<T extends object>(
 function nowMs(): number {
   return typeof performance === 'undefined' ? Date.now() : performance.now();
 }
+
+export {
+  createXyPointRef as createFastScatterPointRef,
+} from '../../xy-plot/core/pointRef.js';

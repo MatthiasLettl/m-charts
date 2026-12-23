@@ -7,11 +7,11 @@ const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
 for (const renderer of ['webgl2', 'webgpu']) {
   test.describe(renderer, () => {
     test.skip(renderer === 'webgpu' && !hardware, 'Requires an actual WebGPU adapter.');
-    for (const chart of ['scatter', 'histogram', 'parallel'] as const) registerPipelineTest(renderer, chart);
+    for (const chart of ['scatter', 'line', 'histogram', 'parallel'] as const) registerPipelineTest(renderer, chart);
   });
 }
 
-function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' | 'parallel') {
+function registerPipelineTest(renderer: string, chart: 'scatter' | 'line' | 'histogram' | 'parallel') {
   test(`${chart}: shared pipeline updates rules, validates import, and resets`, async ({ page }) => {
     // Each edit can re-evaluate a million rows before the controls are enabled.
     test.setTimeout(300_000);
@@ -21,9 +21,11 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
     // Exercise the same controls on SwiftShader with a small HTTP prefix.
     // The hardware suite always runs a million records on each renderer.
-    const rows = hardware || chart === 'histogram' ? 1_000_000 : 1000;
+    const rows = hardware || chart === 'histogram' || chart === 'line' ? 1_000_000 : 1000;
     const formatted = rows.toLocaleString('en-US');
-    if (hardware || chart === 'histogram') {
+    if (chart === 'line') {
+      await page.goto(`/m-line?renderer=${renderer}&points=${rows}`);
+    } else if (hardware || chart === 'histogram') {
       await page.goto(`/m-histogram?renderer=${renderer}&points=${rows}`);
       await expect(page.getByTestId('client-view-panel')).toBeVisible({ timeout: 60_000 });
       const labels = page.locator('.histogram-fast-overlay-y-label');
@@ -64,6 +66,23 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
     const linear = (await state()).transformations;
     expect(linear).toHaveLength(1);
     expect(linear[0]).toMatchObject({ op: 'affine', factor: 3, offset: chart === 'histogram' ? 1000 : 0 });
+    if (chart === 'line') {
+      // The formula moves the time, and the view follows it.
+      const firstTime = page.locator('.line-plot-overlay-x-label').first();
+      await expect(firstTime).toContainText('21');
+      // The preview of the original rows would lie outside.
+      await expect(page.getByTestId('line-navigator').locator('path')).toHaveCount(0);
+      // So does the way back from a zoom.
+      const box = (await page.locator('.line-plot-overlay-plot-frame').first().boundingBox())!;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width * 0.4, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.6, y, { steps: 4 });
+      await page.mouse.up();
+      await page.getByTestId('line-reset-viewport').click();
+      await expect(page.getByTestId('line-reset-viewport')).toBeDisabled();
+      await expect(firstTime).toContainText('21');
+    }
     if (chart === 'histogram') {
       const range = await page.evaluate(() => window.__histogramFastRouteStateTestHook?.()?.viewport?.subplotById.signalValue?.x);
       expect(range).toBeDefined();
@@ -120,7 +139,8 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
         const largeBin = chart === 'histogram' && inside;
         const target = chart === 'parallel'
           ? page.getByLabel(hardware ? 'Brush phase' : 'Brush timestamp', { exact: true })
-          : page.locator('.histogram-fast-overlay-plot-frame').nth(largeBin ? 1 : -1);
+          : chart === 'line' ? page.locator('.line-plot-overlay-plot-frame').first()
+            : page.locator('.histogram-fast-overlay-plot-frame').nth(largeBin ? 1 : -1);
         await target.scrollIntoViewIfNeeded();
         const box = await target.boundingBox();
         if (box === null) throw new Error('Missing chart selection target');
@@ -131,6 +151,7 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
         await expect(panel.getByTestId('client-filter-selection-inside')).toBeEnabled({ timeout: 15_000 });
         const selected = chart === 'histogram'
           ? await page.evaluate(() => window.__histogramFastSelectionTestHook?.()?.selectedSourceCount ?? 0)
+          : chart === 'line' ? Number(await page.getByTestId('line-route-host').getAttribute('data-selected-count'))
           : Number((await page.getByLabel('Parallel fast selected records').locator('dd').first().textContent())!.replace(/,/gu, ''));
         expect(selected).toBeGreaterThan(largeBin ? 150_000 : 0);
         expect(selected).toBeLessThan(rows);
@@ -163,6 +184,7 @@ test('million-row WebGL2 demos avoid expanding typed arrays in React development
   const cdp = await page.context().newCDPSession(page);
   for (const [path, testId] of [
     ['/m-scatter?renderer=webgl2', 'scatter-fast-chart-shell'],
+    ['/m-line?renderer=webgl2', 'line-route-host'],
     ['/m-parallel?renderer=webgl2', 'parallel-fast-chart-layout'],
   ] as const) {
     await page.goto(path);

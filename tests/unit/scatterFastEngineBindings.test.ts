@@ -1120,6 +1120,11 @@ const selectionPlot = createFastScatterPlot(
     },
   },
 );
+// Wrapped commands read the column from every request.
+const requestedYKeys: unknown[] = [];
+const { selectLasso, selectRectangle } = selectionPlot.commands;
+selectionPlot.commands.selectLasso = (request) => { requestedYKeys.push(request.yKey); return selectLasso(request); };
+selectionPlot.commands.selectRectangle = (request) => { requestedYKeys.push(request.bounds.yKey); return selectRectangle(request); };
 selectionPlot.use(createDefaultScatterBindings());
 const selectionEvents: Array<{
   count: number;
@@ -1303,6 +1308,7 @@ assert.deepEqual(selectionEvents.at(-1), {
 assert.ok(selectionBrushEvents.includes('start:lasso:select:y:false'));
 assert.ok(selectionBrushEvents.includes('preview:lasso:select:y:false'));
 assert.equal(selectionBrushEvents.at(-1), 'commit:lasso:select:y:false');
+assert.deepEqual(requestedYKeys, ['y', 'y']);
 const lassoSelectionMetrics = selectionMetrics.at(-1);
 assert.equal(lassoSelectionMetrics?.operation, 'lasso-selection');
 assert.equal(lassoSelectionMetrics?.mode, 'source-indices');

@@ -170,6 +170,7 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
 
   for (const [path, title, canonicalPath = path] of [
     ['/m-scatter', 'Scatter plot'],
+    ['/m-line', 'Line chart'],
     ['/m-histogram', 'Histogram'],
     ['/explorer', 'Explorer'],
     ['/linked', 'Explorer', '/explorer'],
@@ -206,6 +207,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   await expect(page.getByRole('link', { name: 'MatthiasLettl/m-charts' })).toBeVisible();
   await expect(page.locator('.prototype-card-title')).toHaveText([
     'Scatter',
+    'Lines',
     'Histogram',
     'Parallel coordinates',
   ]);
@@ -216,7 +218,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     card(chart).getByRole('group', { name: `${title} ${renderer} variants` });
 
   // WebGPU leads when the browser supports it.
-  for (const chart of ['scatter', 'histogram', 'parallel']) {
+  for (const chart of ['scatter', 'line', 'histogram', 'parallel']) {
     await expect(card(chart)).toHaveAttribute('data-renderer', 'webgpu');
   }
   await expect(renderer('WebGPU')).toBeEnabled();
@@ -246,6 +248,17 @@ test('overview links only custom plot routes and preserves theme', async ({ page
         ],
         ['Streaming', '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
         ['Server stream', '/m-scatter?mode=hover&axis=x&renderer=webgpu&webgpuData=stream-function&theme=dark'],
+      ],
+    ],
+    [
+      'line',
+      'Lines',
+      '/m-line?renderer=webgpu&points=1000000&theme=dark',
+      [
+        ['50 turbines', '/m-line?renderer=webgpu&points=1000000&turbines=50&theme=dark'],
+        ['Streaming', '/m-line?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
+        ['Server stream', '/m-line?renderer=webgpu&webgpuData=stream-function&theme=dark'],
+        ['Areas', '/m-line?renderer=webgpu&viz=area&theme=dark'],
       ],
     ],
     [
@@ -288,7 +301,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
 
   // WebGL2 stays one click away, for all cards at once, and keeps the overview search params.
   await renderer('WebGL2').click();
-  for (const chart of ['scatter', 'histogram', 'parallel']) await expect(card(chart)).toHaveAttribute('data-renderer', 'webgl2');
+  for (const chart of ['scatter', 'line', 'histogram', 'parallel']) await expect(card(chart)).toHaveAttribute('data-renderer', 'webgl2');
   await expect(
     variants('histogram', 'Histogram', 'WebGL2').getByRole('link', { name: 'Multiple tables' }),
   ).toHaveAttribute('href', '/m-histogram?renderer=webgl2&tables=multi&theme=dark');

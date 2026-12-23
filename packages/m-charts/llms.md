@@ -2,10 +2,10 @@
 
 This file is the detailed integration reference for agents and humans using the
 `m-charts` package in another application. It documents the reusable WebGL2 and
-WebGPU plot library in this repository. WebGL2 powers scatter, histogram, and
-parallel-coordinate engines; WebGPU is an alternative point, bubble, and
-heat-map scatter renderer, histogram renderer, and pairwise-density parallel
-renderer over the same respective public contracts.
+WebGPU plot library in this repository. WebGL2 powers scatter, line, histogram,
+and parallel-coordinate engines; WebGPU is an alternative point, bubble, and
+heat-map scatter renderer, line renderer, histogram renderer, and
+pairwise-density parallel renderer over the same respective public contracts.
 
 Install the package with `npm install @matthiaslettl/m-charts`. It is ESM-only,
 has no runtime dependencies and needs no UI framework. Import everything from
@@ -40,11 +40,12 @@ plot.use(createDefaultScatterBindings());
 plot.use(createDefaultScatterAxes()); // optional; omit it to draw your own axes
 ```
 
-Histogram and parallel follow the same pattern. Fixed-renderer factories are
+Lines, histogram and parallel follow the same pattern; see the
+[Line Reference](#line-reference) for lines. Fixed-renderer factories are
 advanced, synchronous APIs with `Fast*` names kept for compatibility. Reach them
 through the root namespaces, for example `MScatter.createScatterPlot` (WebGL2)
 and `MScatterWebgpu.createScatterPlot` (WebGPU). The older subpaths
-(`/plots`, `/m-scatter`, `/m-scatter-webgpu`, `/m-histogram`, `/m-parallel`,
+(`/plots`, `/m-scatter`, `/m-scatter-webgpu`, `/m-line`, `/m-histogram`, `/m-parallel`,
 `/plot-engine`, …) export the same modules and remain supported.
 
 The demo routes in `apps/demo` are integration examples, not the library API.
@@ -53,9 +54,10 @@ generated data loading, and host-specific product policy.
 
 ## Automatic renderer selection
 
-Import `createScatterPlot`, `createHistogramPlot` or `createParallelPlot`
-from `@matthiaslettl/m-charts` and await creation. The same entry exports
-`createScatterStreamingPlot`, `createHistogramStreamingPlot` and
+Import `createScatterPlot`, `createLinePlot`, `createHistogramPlot` or
+`createParallelPlot` from `@matthiaslettl/m-charts` and await creation. The same
+entry exports `createScatterStreamingPlot`, `createLineStreamingPlot`,
+`createHistogramStreamingPlot` and
 `createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
 more batches. It also skips a software WebGPU adapter when WebGL2 runs on a GPU.
@@ -81,7 +83,7 @@ renderers, scatter hover, selection and aggregation share the X ordering
 without reordering source rows. Use `Float64Array` for absolute millisecond
 timestamps. GPU uploads can shift the origin before conversion to `f32`,
 but cannot recover precision already lost in a `Float32Array`. See the
-[standalone examples](PLOTS.md#mount-a-plot) for all three plot types.
+[standalone examples](PLOTS.md#mount-a-plot) for every plot type.
 For ordinary resident scatter plots, pass a new columns object and refresh
 any caller-provided indexes when replacing data. The plot rebuilds its
 derived indexes even if the new object reuses the typed arrays or includes
@@ -132,12 +134,13 @@ and [Client Data Views reference](CLIENT_DATA_VIEW.md).
    shared APIs/types live in `@matthiaslettl/m-charts/client-data-view`; the worker has its own
    `@matthiaslettl/m-charts/client-data-view/worker` entry.
 2. Use `createFastScatterClientDataView({ columns })`,
+   `createLineClientDataView({ columns })`,
    `createParallelClientDataView({ buffers })`, or
    `createHistogramClientDataView({ columns })` from either fixed chart entry.
    Attach `clientView: { view }` at creation; mutate the view to redraw. Avoid
    rebuilding filtered source arrays or calling `plot.update({ columns })` on
    every rule edit. Omitting the binding preserves existing chart workflows.
-3. Use the actual field names: scatter `xKey ?? 'x'` and Y keys, parallel axis
+3. Use the actual field names: scatter and line `xKey ?? 'x'` and Y keys, line `series`, parallel axis
    keys, histogram `valuesByParameter` keys. Supply extra metadata in `fields`,
    aligned to source rows. Create derived fields before binding chart mappings.
    Source filters run before ordered transforms; `stage: 'transformed'` filters
@@ -200,10 +203,15 @@ Reusable package source lives under:
 packages/m-charts/src/plot-engine/core
 packages/m-charts/src/client-data-view
 packages/m-charts/src/plot-engine-webgpu/core
+packages/m-charts/src/xy-plot
 packages/m-charts/src/m-scatter/core
 packages/m-charts/src/m-scatter/engine
 packages/m-charts/src/m-scatter-webgpu/core
 packages/m-charts/src/m-scatter-webgpu/engine
+packages/m-charts/src/m-line/core
+packages/m-charts/src/m-line/engine
+packages/m-charts/src/m-line-webgpu/core
+packages/m-charts/src/m-line-webgpu/engine
 packages/m-charts/src/m-histogram/core
 packages/m-charts/src/m-histogram/engine
 packages/m-charts/src/m-histogram-webgpu/core
@@ -255,7 +263,7 @@ entry point:
 
 For the supported external source-copy path:
 
-1. Keep `plot-engine`, `client-data-view`, `m-scatter/core`, and `m-scatter/engine`.
+1. Keep `plot-engine`, `client-data-view`, `xy-plot`, `m-scatter/core`, and `m-scatter/engine`.
 2. Add `plot-engine-webgpu`, `m-scatter-webgpu/core`, and
   `m-scatter-webgpu/engine`; add `m-scatter-webgpu/adapters` for known-count
   record streams or unknown-count live typed-batch streams.
@@ -583,6 +591,9 @@ The custom plot packages use three layers.
    `packages/m-charts/src/plot-engine-webgpu/core` adds WebGPU adapter/device
    lifecycle, support diagnostics, limit snapshots, and timestamp profiling.
 
+   `packages/m-charts/src/xy-plot` is the engine of charts with an X and a Y
+   axis. Scatter plots and lines add their own drawing and hover to it.
+
 2. `packages/m-charts/src/<viz>/core`
    Framework-free visualization logic: typed input contracts, typed-array buffer
    builders, domains, transforms, layout, formatting, hover/inspection lookup,
@@ -627,8 +638,12 @@ Required reusable source groups:
 
 ```text
 packages/m-charts/src/plot-engine/core
+packages/m-charts/src/client-data-view
+packages/m-charts/src/xy-plot (scatter and lines)
 packages/m-charts/src/m-scatter/core
 packages/m-charts/src/m-scatter/engine
+packages/m-charts/src/m-line/core
+packages/m-charts/src/m-line/engine
 packages/m-charts/src/m-histogram/core
 packages/m-charts/src/m-histogram/engine
 packages/m-charts/src/m-parallel/core
@@ -700,7 +715,7 @@ type Binding =
   | { attach(plot: PlotInstance): Disposable | (() => void) | void };
 ```
 
-Scatter and histogram instances also expose `canvas` and `overlayElement`.
+Scatter, line and histogram instances also expose `canvas` and `overlayElement`.
 Parallel exposes canvases through commands because it owns a base canvas and a
 hover canvas. `update(...)` is for controlled state from the host and should not
 be treated as a user intent callback. Commands are semantic actions; they return
@@ -874,7 +889,8 @@ was chosen. The Easter-egg binding works unchanged with either renderer.
 
 This is the reference checklist for reimplementing or replacing the reusable
 default bindings in another app. These interactions are owned by
-`createDefaultScatterBindings`, `createDefaultHistogramBindings`, and
+`createDefaultScatterBindings`, `createDefaultLineBindings`,
+`createDefaultHistogramBindings`, and
 `createDefaultParallelBindings`; renderers do not listen to DOM input directly.
 
 Binding scope:
@@ -942,6 +958,9 @@ Scatter:
   `future`, calls `playEasterEgg`. Repeated, prevented, modified, or editable
   target key events are ignored by that sequence handler.
 - `Escape` clears committed selection and point markers.
+
+Lines: as scatter, except that the plain wheel emits `linewidthadjustrequest` and
+the inspection reports every line at the pointer.
 
 Histogram:
 
@@ -2158,6 +2177,71 @@ Adjustment request events are host handoffs, not automatic state changes.
 `{ delta, heatmapBinSizePx?, palette?, source }`. Apply the app's step policy,
 persist the result if needed, then call `plot.update(...)`.
 
+## Line Reference
+
+Lines and filled areas share the engine of the scatter plot. Everything in the
+[Scatter Reference](#scatter-reference) about viewport, selection, measurement,
+overlays, reference lines, axes and streams applies, with the names below. Read
+[LINE.md](LINE.md) for the behavior.
+
+```ts
+import {
+  calculateLineDomain, createDefaultLineAxes, createDefaultLineBindings, createDefaultLineViewport,
+  createLinePlot, stepLineWidthScale, type LineColumns, type LinePlotSpec,
+} from '@matthiaslettl/m-charts';
+
+const columns: LineColumns = {
+  ids, x, // Float64Array for timestamps
+  y: { power, pulse }, // NaN interrupts a line
+  // series: Uint16Array, one line per code; color, opacity, width per row
+};
+const spec: LinePlotSpec = {
+  xLabel: 'Time',
+  plots: [
+    { id: 'power', label: 'Power', lines: [{ yKey: 'power', label: 'Power', width: 2 }] },
+    { id: 'pulse', label: 'Pulse', yKey: 'pulse' }, // short form for one line
+  ],
+};
+const dataDomain = calculateLineDomain(columns, spec); // pass { areaBaseline: 0 } for areas
+const plot = await createLinePlot(host, {
+  axisMode: 'xy', columns, dataDomain, mode: 'select', spec, viewport: createDefaultLineViewport(dataDomain),
+});
+plot.use(createDefaultLineBindings());
+plot.use(createDefaultLineAxes());
+plot.on('linewidthadjustrequest', ({ delta, lineWidthScale }) =>
+  plot.update({ lineWidthScale: stepLineWidthScale(lineWidthScale, delta) }));
+plot.on('hoverchange', (hover) => render(hover?.values ?? []));
+```
+
+- Options besides the shared ones: `visualizationMode: 'line' | 'area'`,
+  `areaBaseline: number | 'bottom' | 'top'` (0), `areaOpacity` (0.2),
+  `connectGaps` (false), `lineWidthScale` (1), `opacityScale` (1), and `theme`
+  with `backgroundColor`, `subplotBackgroundColor`, `selectedOverlayColor`,
+  `hoverGuideColor` (0 to 1) and `lineColors` (0 to 255).
+- Line looks: `color`, `opacity`, `width`, `dash: 'solid' | 'dashed' | 'dotted' |
+  'dash-dot'` on `lines[]`, or on `spec.series[code]`, which wins. Row columns
+  `color`, `opacity` and `width` win over both. Alpha 0 or width 0 in a row keeps
+  the look of the line.
+- Line IDs: `line.id ?? line.yKey`, followed by `:` and the code with `series`.
+  IDs must be unique within a subplot.
+- Commands besides the shared ones: `getLines()` for a legend and
+  `requestLineWidthAdjust({ delta })`.
+- `hoverchange` payload: the scatter fields plus `line` (below the pointer) and
+  `values` (every line of every subplot near that X). Each value has `lineId`,
+  `label`, `color`, `plotId`, `yKey`, `series?`, `x`, `y`, `sourceIndex` and
+  `canvasPoint`.
+- Do not sample or average rows before you pass them. The plot draws the first,
+  lowest, highest and last row of each pixel column.
+- Rows without a value or hidden by a filter leave a gap. A pause without rows
+  does not. Insert a `NaN` row, or set `connectGaps: true` for the opposite.
+- `createLineClientDataView({ columns })` for filters and styles, where the
+  `size` channel is the line width. `series` is a field.
+- `createLineStreamingPlot(host, { dataSource: { batches, spec, expectedCount? } })`
+  for live data. It takes scatter sources too.
+- There are no bubbles, heat maps, density overviews, shapes or stacked areas.
+- Fixed renderers: `MLine.createLinePlot` (WebGL2, synchronous) and
+  `MLineWebgpu.createLinePlot`.
+
 ## Histogram Reference
 
 Entry point (root import; `createHistogramPlot` is async and picks the renderer):
@@ -3268,6 +3352,8 @@ interpret it.
   index with `createFastScatterHoverIndex(columns, { yKeys })` and pass it as
   `hoverIndex`. It remains valid across zoom/pan and preserves synchronous
   `hoverAtPoint` results; omitting it uses the sorted-X fallback.
+- Lines need no preparation at any size. Rows sorted by X, also within each
+  series, start faster.
 - Histogram raw continuous bin-size changes should be debounced and can defer
   source-index membership materialization until export or settled UI state.
   The WebGPU Rust/WASM provider indexes continuous values once, visits only the
@@ -3317,6 +3403,8 @@ routes, route state, app data modules, and demo-only fixtures.
 - Shared controller semantics match scatter: source filters → transforms → result filters → styles; typed
   predicates, generic calculations, affine and grouped/ordered differences; transactional JSON state
   mutations, read-only snapshots and isolated listener errors.
+- Lines: `createLineClientDataView({ columns, ... })` with the binding of scatter
+  plots, `xField` and `yFieldByKey`.
 - Parallel binding: `fieldByAxis`. Histogram binding: `fieldByParameter`.
   Additional fields must follow immutable source-row order. Helpers
   `createParallelClientDataSet`, `createHistogramClientDataSet`,

@@ -10,10 +10,15 @@ Assumed host layout:
 src/vendor/m-charts/plot-engine
 src/vendor/m-charts/client-data-view
 src/vendor/m-charts/plot-engine-webgpu
+src/vendor/m-charts/xy-plot
 src/vendor/m-charts/m-scatter/core
 src/vendor/m-charts/m-scatter/engine
 src/vendor/m-charts/m-scatter-webgpu/core
 src/vendor/m-charts/m-scatter-webgpu/engine
+src/vendor/m-charts/m-line/core
+src/vendor/m-charts/m-line/engine
+src/vendor/m-charts/m-line-webgpu/core
+src/vendor/m-charts/m-line-webgpu/engine
 src/vendor/m-charts/m-histogram/core
 src/vendor/m-charts/m-histogram/engine
 src/vendor/m-charts/m-histogram-webgpu/core
@@ -38,6 +43,7 @@ Examples:
 - [Optional client data views: filters, calculations, styles, and persistence](client-data-view-source-copy.md)
 - [Scatter WebGL2](scatter-source-copy.md)
 - [Migrate scatter from WebGL2 to WebGPU](scatter-webgpu-migration.md)
+- [Lines and areas](line-source-copy.md)
 - [Histogram](histogram-source-copy.md)
 - [Migrate histogram from WebGL2 to WebGPU](histogram-webgpu-migration.md)
 - [Parallel coordinates](parallel-source-copy.md)

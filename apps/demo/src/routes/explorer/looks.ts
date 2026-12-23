@@ -1,8 +1,9 @@
-export type ScatterMode = 'bubble' | 'heatmap' | 'points';
+/** The first chart shows the same two columns in one of these ways. Lines are a plot of their own. */
+export type XyMode = 'bubble' | 'heatmap' | 'line' | 'points';
 
 /** How a chart draws its rows. The page keeps it, and the plots only ask for another size. */
 export interface Look {
-  readonly mode: ScatterMode;
+  readonly mode: XyMode;
   /** How far the size is from the one the chart starts with. */
   readonly steps: number;
 }
@@ -24,17 +25,17 @@ const getDenseScale = (rowCount: number) => (rowCount > 1_000_000 ? 0.75 : 1);
 /** Many points pile up less when they are small. */
 export const getPointScale = (rowCount: number) => (rowCount > 100_000 ? 0.4 : rowCount > 5000 ? 0.7 : 1.2);
 
-/** Points cannot get smaller than a pixel of the screen, and cells not smaller than a few. */
-export function getScatterSteps(mode: ScatterMode, rowCount: number): StepRange {
+/** Points and lines cannot get smaller than a pixel of the screen, and cells not smaller than a few. */
+export function getXySteps(mode: XyMode, rowCount: number): StepRange {
   if (mode === 'bubble') return STEPS;
-  if (mode === 'heatmap') return { ...STEPS, min: -4 };
+  if (mode === 'heatmap' || mode === 'line') return { ...STEPS, min: -4 };
   const first = POINT_PX * getPointScale(rowCount) * getDenseScale(rowCount) * window.devicePixelRatio;
   const smallest = Math.log(1 / first) / Math.log(GROWTH);
   return { ...STEPS, min: Math.max(STEPS.min, Math.min(0, Math.ceil(smallest))) };
 }
 
-export const getStepName = (id: string, mode: ScatterMode) => (id === 'parallel' ? 'Line opacity'
-  : id !== 'scatter' ? 'Bar width' : mode === 'heatmap' ? 'Cell size' : mode === 'bubble' ? 'Bubble size' : 'Point size');
+export const getStepName = (id: string, mode: XyMode) => (id === 'parallel' ? 'Line opacity'
+  : id !== 'scatter' ? 'Bar width' : mode === 'line' ? 'Line width' : mode === 'heatmap' ? 'Cell size' : mode === 'bubble' ? 'Bubble size' : 'Point size');
 
 /** Widths that fill the axis evenly, from narrow to wide, and the place of the first one. */
 export function getBarWidths(span: number, first: number): { readonly start: number; readonly widths: readonly number[] } {

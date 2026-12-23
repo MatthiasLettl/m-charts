@@ -3,30 +3,46 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
-import { formatCount, suggestCharts, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
-import { isSmallDevice, loadTableFile, loadTaxiRides, TableReadError, type FileTable } from '../data/loadTable.ts';
-import { createTaxiRides, TAXI_CHARTS } from '../data/taxiRides.ts';
+import { formatCount, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
+import { isSmallDevice, loadSampleTable, loadTableFile, TableReadError, type FileTable } from '../data/loadTable.ts';
+import { createSampleTable, SAMPLE_CHARTS, type SampleId } from '../data/sampleTables.ts';
 import { useDemoRenderer } from '../state/demoRenderer.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { ExplorerCharts, type DrawnBy, type QuickFilter } from './explorer/ExplorerCharts.tsx';
 import { ExplorerHeader } from './explorer/ExplorerHeader.tsx';
+import type { XyMode } from './explorer/looks.ts';
 
 const ROW_COUNTS = [200_000, 1_000_000, 5_000_000] as const;
 
+const SAMPLE_IDS: readonly SampleId[] = ['rides', 'wind'];
 /** App logic that no chart knows about. */
-const RIDE_FILTERS: readonly QuickFilter[] = [
-  { column: 'hour', id: 'night', label: 'Night rides', test: (hour) => hour >= 22 || hour < 5 },
-  { column: 'distance', id: 'long', label: 'Over 20 km', test: (distance) => distance > 20 },
-  { column: 'tip', id: 'no-tip', label: 'No tip', test: (tip) => tip === 0 },
-];
+const SAMPLES: Readonly<Record<SampleId, { readonly filters: readonly QuickFilter[]; readonly mode: XyMode }>> = {
+  rides: {
+    filters: [
+      { column: 'hour', id: 'night', label: 'Night rides', test: (hour) => hour >= 22 || hour < 5 },
+      { column: 'distance', id: 'long', label: 'Over 20 km', test: (distance) => distance > 20 },
+      { column: 'tip', id: 'no-tip', label: 'No tip', test: (tip) => tip === 0 },
+    ],
+    mode: 'points',
+  },
+  wind: {
+    filters: [
+      { column: 'wind', id: 'strong', label: 'Strong wind', test: (wind) => wind > 12 },
+      { column: 'power', id: 'no-power', label: 'No power', test: (power) => power === 0 },
+      { column: 'gearbox', id: 'hot', label: 'Hot gearbox', test: (gearbox) => gearbox > 70 },
+    ],
+    mode: 'line',
+  },
+};
 const NO_FILTERS: readonly QuickFilter[] = [];
 /** Without types Android asks for the camera. With them iPhones gray out Parquet files, a type they do not know. */
 const FILE_TYPES = /Android/u.test(navigator.userAgent) ? 'text/*,application/*' : undefined;
-/** Lays out the page while the first rides are on their way. */
-const NO_RIDES = createTaxiRides(0);
+/** Lay out the page while the first rows are on their way. */
+const EMPTY: Readonly<Record<SampleId, ExplorerTable>> = { rides: createSampleTable('rides', 0), wind: createSampleTable('wind', 0) };
 
-interface Opened { readonly charts: ChartColumns; readonly id: number; readonly table: FileTable }
+interface Opened { readonly charts: ChartColumns; readonly id: number; readonly mode: XyMode; readonly table: FileTable }
+interface Sample { readonly id: SampleId; readonly table: ExplorerTable }
 interface Reading { readonly name: string; readonly share: number }
 
 export function ExplorerPage() {
@@ -36,11 +52,12 @@ export function ExplorerPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [defaultCount] = useState(() => (isSmallDevice() ? ROW_COUNTS[0] : ROW_COUNTS[1]));
   const points = Number(searchParams.get('points'));
-  const rideCount = Number.isInteger(points) && points > 0 && points <= ROW_COUNTS[2] ? points : defaultCount;
+  const rowCount = Number.isInteger(points) && points > 0 && points <= ROW_COUNTS[2] ? points : defaultCount;
+  const sampleId: SampleId = searchParams.get('sample') === 'wind' ? 'wind' : 'rides';
 
-  const [rides, setRides] = useState<ExplorerTable>(NO_RIDES);
-  const [ridesFailed, setRidesFailed] = useState(false);
-  const [rideCharts, setRideCharts] = useState(TAXI_CHARTS);
+  const [loaded, setLoaded] = useState<Sample>({ id: sampleId, table: EMPTY[sampleId] });
+  const [sampleFailed, setSampleFailed] = useState(false);
+  const [sampleCharts, setSampleCharts] = useState(SAMPLE_CHARTS);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [reading, setReading] = useState<Reading | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -48,21 +65,24 @@ export function ExplorerPage() {
   const readerRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const showsRides = opened === null;
+  // The charts of another sample would not find their columns.
+  const sample = loaded.id === sampleId ? loaded.table : EMPTY[sampleId];
+  const showsSample = opened === null;
+  const waits = showsSample && sample.rowCount !== rowCount;
   useEffect(() => {
-    if (!showsRides || rides.rowCount === rideCount) return;
+    if (!waits) return;
     const loading = new AbortController();
-    loadTaxiRides(rideCount, loading.signal).then((table) => {
+    loadSampleTable(sampleId, rowCount, loading.signal).then((table) => {
       setDrawn(null);
-      setRides(table);
-      setRidesFailed(false);
+      setLoaded({ id: sampleId, table });
+      setSampleFailed(false);
     }, (error: unknown) => {
       if (loading.signal.aborted) return;
       console.error(error);
-      setRidesFailed(true);
+      setSampleFailed(true);
     });
     return () => loading.abort();
-  }, [rideCount, rides, showsRides]);
+  }, [rowCount, sampleId, waits]);
   useEffect(() => () => readerRef.current?.abort(), []);
 
   const openFile = (file: File) => {
@@ -75,10 +95,13 @@ export function ExplorerPage() {
       if (!reader.signal.aborted) setReading({ name: file.name, share });
     }).then((table) => {
       setDrawn(null);
-      setOpened((before) => ({ charts: suggestCharts(table), id: (before?.id ?? 0) + 1, table }));
+      const charts = suggestCharts(table);
+      const [x, y, color] = [charts.x, charts.y, charts.color].map((key) => table.columns.find((column) => column.key === key));
+      const mode = suitsLines(x!, y!, color ?? null) ? 'line' : 'points';
+      setOpened((before) => ({ charts, id: (before?.id ?? 0) + 1, mode, table }));
       setReading(null);
       // The page keeps one table in memory.
-      setRides(NO_RIDES);
+      setLoaded({ id: sampleId, table: EMPTY[sampleId] });
     }, (error: unknown) => {
       if (reader.signal.aborted) return;
       if (!(error instanceof TableReadError)) console.error(error);
@@ -92,8 +115,8 @@ export function ExplorerPage() {
   };
   const isDragging = useFileDrop(openFile);
 
-  const table = opened?.table ?? rides;
-  const waits = opened === null && rides.rowCount !== rideCount;
+  const table = opened?.table ?? sample;
+  const { filters, mode } = SAMPLES[sampleId];
   const openButton = (
     <Button onClick={() => inputRef.current?.click()} size="sm" title="CSV or Parquet. The file stays in this browser.">
       <FileUp aria-hidden="true" />
@@ -131,30 +154,38 @@ export function ExplorerPage() {
         showSentence={opened === null}
       />
       <ExplorerCharts
-        charts={opened?.charts ?? rideCharts}
-        key={`${opened === null ? `rides-${rides.rowCount}` : `file-${opened.id}`} ${renderer}`}
+        charts={opened?.charts ?? sampleCharts[sampleId]}
+        key={`${opened === null ? `${sampleId}-${sample.rowCount}` : `file-${opened.id}`} ${renderer}`}
         notice={notice}
-        onChartsChange={(charts) => (opened === null ? setRideCharts(charts) : setOpened({ ...opened, charts }))}
+        onChartsChange={(charts) => (opened === null ? setSampleCharts((all) => ({ ...all, [sampleId]: charts })) : setOpened({ ...opened, charts }))}
         onDrawn={setDrawn}
-        quickFilters={opened === null ? RIDE_FILTERS : NO_FILTERS}
+        quickFilters={opened === null ? filters : NO_FILTERS}
         renderer={renderer}
-        size={opened !== null || rides.rowCount === 0 ? null : (
+        size={opened !== null || sample.rowCount === 0 ? null : (
           <select
-            aria-label="Number of rides"
+            aria-label="Sample"
             className="-ml-1 min-h-0 min-w-0 shrink text-ellipsis border-transparent bg-transparent py-0.5 pr-7 pl-1 text-lg text-muted-foreground shadow-none hover:border-transparent hover:bg-muted max-md:text-base"
             onChange={({ target: { value } }) => setSearchParams((params) => {
-              if (value === String(defaultCount)) params.delete('points');
-              else params.set('points', value);
+              const [id, count] = value.split(' ');
+              if (id === 'rides') params.delete('sample');
+              else params.set('sample', id!);
+              if (count === String(defaultCount)) params.delete('points');
+              else params.set('points', count!);
               return params;
             })}
-            value={rideCount}
+            value={`${sampleId} ${rowCount}`}
           >
-            {[...new Set([...ROW_COUNTS, rideCount])].sort((a, b) => a - b).map((count) => (
-              <option key={count} value={count}>{formatCount(count)} {rides.rowsLabel}</option>
+            {SAMPLE_IDS.map((id) => (
+              <optgroup key={id} label={EMPTY[id].name}>
+                {[...new Set([...ROW_COUNTS, rowCount])].sort((a, b) => a - b).map((count) => (
+                  <option key={count} value={`${id} ${count}`}>{formatCount(count)} {EMPTY[id].rowsLabel}</option>
+                ))}
+              </optgroup>
             ))}
           </select>
         )}
-        status={!waits ? null : ridesFailed ? 'The sample could not be prepared in this browser.' : `Preparing ${formatCount(rideCount)} ${rides.rowsLabel}…`}
+        startMode={opened?.mode ?? mode}
+        status={!waits ? null : sampleFailed ? 'The sample could not be prepared in this browser.' : `Preparing ${formatCount(rowCount)} ${sample.rowsLabel}…`}
         table={table}
       />
       <input

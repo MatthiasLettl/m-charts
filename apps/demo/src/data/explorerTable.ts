@@ -95,14 +95,20 @@ export function roundIntegerDomain({ max, min }: Range): Range & { readonly step
   return best;
 }
 
+const DAY_MS = 86_400_000;
+/** The latest time that a date can hold. */
+const MAX_DATE_MS = 8.64e15;
+
 function formatTime(epochMs: number, step: number, span: number): string {
   const date = new Date(epochMs);
   if (Number.isNaN(date.getTime())) return '';
   const day = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
   const time = `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
-  if (step >= 86_400_000) return day;
+  // Ticks that are far apart leave out the rest. Closer ones need it, unless all of them lie on a full unit.
+  const isFull = (unit: number, far: number) => step >= far * unit || (step >= unit && step % unit === 0 && epochMs % unit === 0);
+  if (isFull(DAY_MS, 3)) return day;
   if (span >= 86_400_000) return `${day.slice(5)} ${time}`;
-  if (step >= 60_000) return time;
+  if (isFull(60_000, 10)) return time;
   const seconds = `${time}:${pad(date.getUTCSeconds())}`;
   return step >= 1000 ? seconds : `${seconds}.${String(date.getUTCMilliseconds()).padStart(3, '0')}`;
 }
@@ -113,7 +119,8 @@ export function formatTick(column: TableColumn, position: number, { max, min }: 
   const step = Math.max((max - min) / 4, Number.MIN_VALUE);
   const origin = column.origin ?? 0;
   const value = origin + position;
-  if (column.kind === 'time') return formatTime(value, step, max - min);
+  // A formula can move a time further than a date reaches.
+  if (column.kind === 'time' && Math.abs(value) <= MAX_DATE_MS) return formatTime(value, step, max - min);
   const size = Math.max(Math.abs(origin + min), Math.abs(origin + max));
   if (size >= 1e15) return String(Math.abs(value) < step / 1000 ? 0 : Number(value.toPrecision(3)));
   if (size >= 1e5 && step >= size / 1000) {
@@ -129,7 +136,7 @@ export function formatValue(column: TableColumn, position: number): string {
   if (column.kind === 'category') return column.categories?.[position] ?? 'missing';
   if (!Number.isFinite(position)) return 'missing';
   const value = (column.origin ?? 0) + position;
-  if (column.kind === 'time') {
+  if (column.kind === 'time' && Math.abs(value) <= MAX_DATE_MS) {
     return new Date(value).toISOString().replace('T', ' ').replace(/(:00)?\.000Z$|Z$/u, '');
   }
   // Single precision and the origin add digits that the value never had.
@@ -139,6 +146,35 @@ export function formatValue(column: TableColumn, position: number): string {
     ? exact.toLocaleString('en-US', { maximumFractionDigits: 12, useGrouping: Math.abs(exact) >= 10_000 })
     : String(exact);
   return column.unit === undefined ? text : `${text} ${column.unit}`;
+}
+
+/** The color of each category from 0, and at the end the one of missing values. */
+export const getCategoryColors = ({ categories = [] }: TableColumn): readonly (readonly [number, number, number])[] =>
+  Array.from({ length: categories.length + 1 }, (_, index) => (index < categories.length ? CATEGORY_COLORS[index] : undefined) ?? OTHER_COLOR);
+
+/**
+ * Whether lines show the rows better than points: they are in order of time, and each value is close to the one
+ * before. With a category every one of them has its own line.
+ */
+export function suitsLines(x: TableColumn, y: TableColumn, series: TableColumn | null): boolean {
+  if (x.kind !== 'time' || y.kind !== 'number') return false;
+  const last = new Map<number, number>();
+  let [steps, before, count] = [0, -Infinity, 0];
+  let [min, max] = [Infinity, -Infinity];
+  for (let row = 0; row < Math.min(x.values.length, 20_000); row += 1) {
+    if (x.values[row]! < before) return false;
+    before = x.values[row]!;
+    const value = y.values[row]!;
+    if (Number.isNaN(value)) continue;
+    const line = series === null ? 0 : series.values[row]!;
+    const previous = last.get(line);
+    last.set(line, value);
+    [min, max] = [Math.min(min, value), Math.max(max, value)];
+    if (previous === undefined) continue;
+    steps += Math.abs(value - previous);
+    count += 1;
+  }
+  return count > 1 && steps / count < (max - min) * 0.1;
 }
 
 export interface LegendItem { readonly color: string; readonly label: string }

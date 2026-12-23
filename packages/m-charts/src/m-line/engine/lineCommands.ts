@@ -1,0 +1,26 @@
+import type { XyPlotCommands } from '../../xy-plot/engine/commands.js';
+import type { XyStateSnapshot } from '../../xy-plot/engine/state.js';
+import type { LineHoverEvent, LineLegendItem, LineVisualizationMode } from '../core/types.js';
+import type { LineWidthAdjustRequestEvent } from './lineEvents.js';
+
+export interface LineStateSnapshot extends XyStateSnapshot {
+  lineWidthScale: number;
+  opacityScale: number;
+  visualizationMode: LineVisualizationMode;
+}
+
+export interface LinePlotCommands extends XyPlotCommands {
+  /** Every column of a subplot. */
+  getPlotYKeys(plotId: string): readonly string[];
+  /** Label and looks of every line, for example for a legend. */
+  getLines(): readonly LineLegendItem[];
+  getStateSnapshot(): LineStateSnapshot;
+  hoverAtPoint(request: Parameters<XyPlotCommands['hoverAtPoint']>[0]): LineHoverEvent | null;
+  /** Emits `linewidthadjustrequest`. */
+  requestLineWidthAdjust(request: Pick<LineWidthAdjustRequestEvent, 'delta'> & Partial<LineWidthAdjustRequestEvent>): void;
+}
+
+export type {
+  XyLassoSelectionRequest as LineLassoSelectionRequest,
+  XyRectangleSelectionRequest as LineRectangleSelectionRequest,
+} from '../../xy-plot/engine/commands.js';

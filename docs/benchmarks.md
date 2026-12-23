@@ -67,7 +67,7 @@ pnpm exec playwright install chromium firefox webkit
 pnpm benchmark:interaction --charts scatter,histogram --rows 1000000,5000000
 ```
 
-`--browsers`, `--charts`, `--renderers` and `--rows` take lists. The command
+`--browsers`, `--charts`, `--renderers`, `--rows` and `--lines` take lists. The command
 prints one JSON line per combination. `gapP95Ms` is the 95th percentile of the
 time between two frames, `drainMs` the work the GPU still had to do at the end,
 and `browserFramesPerSecond` the limit the browser set by itself.
@@ -87,6 +87,34 @@ Firefox on the Linux computer.
 | Intel HD 520, Firefox, WebGL2, 3M | 11 | 38 |
 | Intel HD 520, Firefox, WebGPU, 1M | 10 | 39 |
 | Intel HD 520, Firefox, WebGPU, 3M | 10 | 38 |
+
+### Lines
+
+Frames per second while the view moves, with random values that go up and down
+in every pixel. The rows of a table are divided equally among its lines, and
+follow each other in time, so each line has its rows spread over the whole table.
+
+```sh
+pnpm benchmark:interaction --browsers chromium --charts line --lines 1,50,1000,10000 --rows 10000000
+```
+
+| Lines on an M4 Pro in Chromium | WebGPU | WebGL2 |
+| --- | ---: | ---: |
+| 1 line, 25M rows | 118 | 119 |
+| 1 line, 10M rows | 120 | 120 |
+| 50 lines, 10M rows | 118 | 87 |
+| 1,000 lines, 10M rows | 78 | 92 |
+| 10,000 lines, 10M rows | 12 | 15 |
+
+With many lines, WebGL2 varies between runs: 50 lines reached 84 to 119, and 1,000
+lines 72 to 95.
+
+The first image of 25M rows appears after 0.25 seconds with WebGL2 and 0.35
+seconds with WebGPU. While a view moves, many lines share wider pixel columns. At
+rest they show their peaks for every pixel column again, as long as all lines
+together need no more than 1.5 million points.
+
+### Other charts
 
 Histograms with 1M rows and parallel coordinates with 100,000 records run as
 before. Playwright's Firefox offers no WebGPU on macOS, and its WebKit offers

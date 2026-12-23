@@ -1,0 +1,129 @@
+/** Steps of a round end. Lines this thin show no difference to a square one. */
+export const THIN_LINE_PX = 3;
+export const LINE_END_STEPS = 2;
+export const MARK_END_STEPS = 9;
+
+const HEADER = `#version 300 es
+precision highp float;
+precision highp int;
+`;
+
+const POINT_INPUTS = `
+layout(location = 0) in vec2 a_from;
+layout(location = 1) in vec4 a_color;
+layout(location = 2) in uint a_style;
+layout(location = 3) in float a_distance;
+layout(location = 4) in vec2 a_to;
+uniform vec2 u_canvas;
+
+// Later lines are in front. A line never covers itself twice, so that
+// transparent lines have the same color everywhere. Areas have the layer 0
+// behind the layer -1 of the lines.
+vec4 toClip(vec2 pixel, float layer) {
+  float depth = 1.0 - (float(a_style >> 16u) + 1.0) / 65537.0;
+  return vec4(pixel.x / u_canvas.x * 2.0 - 1.0, 1.0 - pixel.y / u_canvas.y * 2.0, layer + depth, 1.0);
+}
+`;
+
+/** A strip around the segment. Ends are square, or round with u_steps corners per quarter. */
+export const LINE_VERTEX_SHADER = `${HEADER}${POINT_INPUTS}
+uniform int u_steps;
+out vec4 v_color;
+out vec2 v_position;
+flat out float v_distance;
+flat out float v_length;
+flat out float v_stretch;
+flat out float v_radius;
+flat out uint v_dash;
+
+void main() {
+  float width = float(a_style & 8191u) / 32.0;
+  uint dash = (a_style >> 13u) & 7u;
+  if (width == 0.0) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  vec2 delta = a_to - a_from;
+  float len = length(delta);
+  vec2 along = len > 0.0 ? delta / len : vec2(1.0, 0.0);
+  float radius = width * 0.5;
+  int station = gl_VertexID / 2;
+  bool isEnd = station > u_steps;
+  vec2 corner = vec2(-1.0, 1.0);
+  if (u_steps > 0) {
+    float angle = float(isEnd ? 2 * u_steps + 1 - station : station) / float(u_steps) * 1.57079633;
+    corner = vec2(-cos(angle), sin(angle));
+  }
+  vec2 position = vec2(isEnd ? len - corner.x * radius : corner.x * radius, (gl_VertexID % 2 == 0 ? 1.0 : -1.0) * corner.y * radius);
+  vec2 pixel = a_from + along * position.x + vec2(-along.y, along.x) * position.y;
+  gl_Position = toClip(pixel, -1.0);
+  v_color = a_color;
+  v_position = position;
+  v_distance = a_distance;
+  v_length = len;
+  // A pattern along X gets longer where the line is steep.
+  v_stretch = dash > 4u && len > 0.0 ? abs(delta.x) / len : 1.0;
+  v_radius = radius;
+  v_dash = dash & 3u;
+}`;
+
+export const LINE_FRAGMENT_SHADER = `${HEADER}
+in vec4 v_color;
+in vec2 v_position;
+flat in float v_distance;
+flat in float v_length;
+flat in float v_stretch;
+flat in float v_radius;
+flat in uint v_dash;
+uniform float u_opacity;
+out vec4 color;
+
+// Distance past the end of a dash that is on for "size" around "center".
+float beyond(float at, float center, float size, float period) {
+  return abs(mod(at - center + period * 0.5, period) - period * 0.5) - size * 0.5;
+}
+
+void main() {
+  float alpha = 1.0;
+  if (v_dash != 0u) {
+    float unit = max(2.0, v_radius * 2.0);
+    float at = v_distance + clamp(v_position.x, 0.0, v_length) * v_stretch;
+    float past = v_dash == 1u ? beyond(at, unit * 1.5, unit * 3.0, unit * 6.0)
+      : v_dash == 2u ? beyond(at, 0.0, 0.0, unit * 2.5)
+      : min(beyond(at, unit * 1.5, unit * 3.0, unit * 9.0), beyond(at, unit * 6.0, 0.0, unit * 9.0));
+    if (past > 0.0) alpha = clamp(v_radius + 0.5 - length(vec2(past, v_position.y)), 0.0, 1.0);
+    if (alpha <= 0.0) discard;
+  }
+  color = vec4(v_color.rgb, v_color.a * alpha * u_opacity);
+}`;
+
+/** The space between a segment and the baseline, as two triangles that also work when it crosses. */
+export const AREA_VERTEX_SHADER = `${HEADER}${POINT_INPUTS}
+uniform float u_baseline;
+out vec4 v_color;
+
+void main() {
+  if ((a_style & 8191u) == 0u) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+  float from = a_from.y - u_baseline;
+  float to = a_to.y - u_baseline;
+  bool crosses = from * to < 0.0;
+  vec2 crossing = mix(a_from, a_to, crosses ? from / (from - to) : 0.0);
+  vec2 corners[6] = vec2[6](
+    a_from, vec2(a_from.x, u_baseline), crosses ? crossing : a_to,
+    crosses ? crossing : a_to, crosses ? vec2(a_to.x, u_baseline) : vec2(a_from.x, u_baseline), crosses ? a_to : vec2(a_to.x, u_baseline)
+  );
+  gl_Position = toClip(corners[gl_VertexID], 0.0);
+  v_color = a_color;
+}`;
+
+export const AREA_FRAGMENT_SHADER = `${HEADER}
+in vec4 v_color;
+uniform float u_opacity;
+out vec4 color;
+
+void main() {
+  color = vec4(v_color.rgb, v_color.a * u_opacity);
+}`;

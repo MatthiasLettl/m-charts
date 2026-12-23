@@ -4,15 +4,18 @@ import type {
   FastScatterAggregateAxisRange,
   FastScatterAggregationMembershipSpan,
 } from './aggregation.js';
-
-export type FastScatterTypedNumericArray =
-  | Float32Array
-  | Float64Array
-  | Uint8Array
-  | Uint16Array
-  | Uint32Array;
-
-export type FastScatterColorArray = Uint8Array | Uint32Array;
+import type {
+  XyInteractionMode as FastScatterInteractionMode,
+  XyAxisMode as FastScatterAxisMode,
+  XyViewportChangeReason as FastScatterViewportChangeReason,
+  XyViewportChangePhase as FastScatterViewportChangePhase,
+  XyRange as FastScatterRange,
+  XyViewport as FastScatterViewport,
+  XyColumns as FastScatterPointColumns,
+  XyPlotSpec as FastScatterPlotSpec,
+  XySelectionEvent as FastScatterSelectionEvent,
+  XyHoverEvent, XyMeasurementReference, XyMetricsEvent,
+} from '../../xy-plot/core/types.js';
 
 export const FAST_SCATTER_VISUALIZATION_MODES = [
   'points',
@@ -29,45 +32,7 @@ export type FastScatterAggregationMode = Exclude<
 
 export type FastScatterHeatmapPalette = 'mono' | 'viridis' | 'magma' | 'turbo';
 
-export type FastScatterInteractionMode =
-  | 'zoom'
-  | 'pan'
-  | 'select'
-  | 'lasso'
-  | 'hover'
-  | 'measure';
-
-export type FastScatterAxisMode = 'x' | 'y' | 'xy';
-
 export type FastScatterShapeCode = 0 | 1 | 2 | 3 | 4;
-
-export type FastScatterSelectionKind = 'replace' | 'append';
-
-export type FastScatterSelectionTool = 'rectangle' | 'lasso' | 'programmatic';
-
-export type FastScatterViewportChangeReason =
-  | 'stream'
-  | 'fit'
-  | 'initial'
-  | 'reset'
-  | 'wheel'
-  | 'drag'
-  | 'rectangle-zoom'
-  | 'navigator'
-  | 'programmatic';
-
-export type FastScatterViewportChangePhase = 'preview' | 'commit';
-
-export interface FastScatterRange {
-  min: number;
-  max: number;
-}
-
-export interface FastScatterSelectionSource {
-  readonly datasetKey?: string;
-  readonly fieldKey?: string;
-  readonly tableKey?: string;
-}
 
 export interface FastScatterAggregationSubplotRequest {
   plotHeightPx: number;
@@ -200,32 +165,6 @@ export interface FastScatterTheme {
   subplotBackgroundColor: readonly [number, number, number, number];
 }
 
-export interface FastScatterViewport {
-  x: FastScatterRange;
-  yByPlot: Readonly<Record<string, FastScatterRange>>;
-}
-
-export interface FastScatterPointColumns {
-  /** Optional visibility bits in source row order. */
-  readonly activeMask?: Uint32Array;
-  ids: readonly string[];
-  x: FastScatterTypedNumericArray;
-  xKey?: string;
-  xOrder?: Uint32Array;
-  y: Readonly<Record<string, FastScatterTypedNumericArray>>;
-  color?: FastScatterColorArray;
-  colorFormat?: 'rgba8' | 'rgba32';
-  opacity?: Float32Array;
-  size?: Float32Array;
-  rotation?: Float32Array;
-  rotationDegrees?: Float32Array;
-  rotationRadians?: Float32Array;
-  shape?: Uint8Array;
-  recordIdentityBySourceIndex?: readonly FastScatterRecordIdentity[];
-  sourceIndex?: Uint32Array;
-  tableBySourceIndex?: readonly string[];
-}
-
 export interface FastScatterHoverGridIndex {
   readonly cellOffsets: Uint32Array;
   readonly pointIndices: Uint32Array;
@@ -256,119 +195,7 @@ export interface FastScatterHoverIndexSet {
   readonly pointCount: number;
 }
 
-export interface FastScatterRecordIdentity {
-  datasetKey?: string;
-  id: string;
-  sourceIndex: number;
-  table: string;
-  tableKey?: string;
-}
-
-export type FastScatterPointAxisKind =
-  | 'numeric'
-  | 'categorical'
-  | 'boolean'
-  | 'datetime-ns';
-
-export type FastScatterPointAxisMetadata =
-  | FastScatterNumericPointAxisMetadata
-  | FastScatterCategoricalPointAxisMetadata
-  | FastScatterDatetimeNsPointAxisMetadata;
-
-export interface FastScatterPointAxisMetadataBase {
-  columnKey?: string;
-  domain?: FastScatterRange;
-  parameterName?: string;
-  source?: FastScatterSelectionSource;
-  title?: string;
-  unit?: string;
-}
-
-export interface FastScatterNumericPointAxisMetadata
-  extends FastScatterPointAxisMetadataBase {
-  kind: 'numeric';
-}
-
-export interface FastScatterCategoricalPointAxisMetadata
-  extends FastScatterPointAxisMetadataBase {
-  categories: readonly FastScatterSelectionCategoryValue[];
-  kind: 'categorical' | 'boolean';
-}
-
-export interface FastScatterDatetimeNsPointAxisMetadata
-  extends FastScatterPointAxisMetadataBase {
-  kind: 'datetime-ns';
-}
-
-export interface FastScatterPlotSpec {
-  xLabel: string;
-  plots: readonly FastScatterSubplotSpec[];
-}
-
-export interface FastScatterSubplotSpec {
-  id: string;
-  label: string;
-  yKey: string;
-}
-
-export interface FastScatterPointRef {
-  sourceIndex: number;
-  id: string;
-  record?: FastScatterRecordIdentity;
-  x: number;
-  y: number;
-  plotId: string;
-  yKey: string;
-}
-
-export interface FastScatterCanvasPoint {
-  canvasX: number;
-  canvasY: number;
-}
-
-export interface FastScatterSelectionEvent {
-  filters: readonly FastScatterSelectionFilter[];
-  sourceIndices: Uint32Array;
-  selectedCount: number;
-  kind: FastScatterSelectionKind;
-  tool: FastScatterSelectionTool;
-  durationMs?: number;
-  plotId?: string;
-  sampleIds?: readonly string[];
-  viewport: FastScatterViewport;
-}
-
-export interface FastScatterSelectionFilter {
-  readonly dimensions: readonly FastScatterSelectionDimension[];
-  readonly parameterKey: string;
-  readonly plotId: string;
-  readonly ranges: {
-    readonly parameter: FastScatterRange;
-    readonly x: FastScatterRange;
-    readonly y: FastScatterRange;
-  };
-  readonly shape: Extract<FastScatterSelectionTool, 'lasso' | 'rectangle'>;
-  readonly points?: readonly { readonly x: number; readonly y: number }[];
-  readonly source?: FastScatterSelectionSource;
-  readonly yKey: string;
-}
-
-export interface FastScatterSelectionDimension {
-  readonly axis: 'x' | 'y';
-  readonly parameterKey: string;
-  readonly range: FastScatterRange;
-  readonly source?: FastScatterSelectionSource;
-  readonly valueType: FastScatterPointAxisKind | 'unknown';
-  readonly values?: readonly FastScatterSelectionCategoryValue[];
-}
-
-export interface FastScatterSelectionCategoryValue {
-  readonly encoded: number;
-  readonly label: string;
-  readonly value: boolean | number | string;
-}
-
-export interface FastScatterHoverEvent {
+export interface FastScatterHoverEvent extends XyHoverEvent {
   aggregate?: {
     axis?: {
       readonly x: FastScatterAggregateAxisRange;
@@ -393,19 +220,10 @@ export interface FastScatterHoverEvent {
     xLabel: string;
     yLabel: string;
   };
-  point: FastScatterPointRef;
-  canvasPoint: FastScatterCanvasPoint;
-  candidateCount: number;
-  distancePx: number;
-  durationMs: number;
-  pinned: boolean;
-  source: 'measure' | 'programmatic' | 'shift-hover';
-  sourcePointIndex: number;
 }
 
-export interface FastScatterMeasurementReference extends FastScatterPointRef {
+export interface FastScatterMeasurementReference extends XyMeasurementReference {
   aggregate?: FastScatterHoverEvent['aggregate'];
-  canvasPoint?: FastScatterCanvasPoint;
 }
 
 export interface FastScatterMeasurementEvent {
@@ -413,34 +231,13 @@ export interface FastScatterMeasurementEvent {
   reference: FastScatterMeasurementReference;
 }
 
-export interface FastScatterMetricsEvent {
-  phase:
-    | 'init'
-    | 'buffer-upload'
-    | 'context-lost'
-    | 'context-restored'
-    | 'render'
-    | 'interaction'
-    | 'selection'
-    | 'hover'
-    | 'measurement'
-    | 'dispose';
-  at: number;
-  durationMs?: number;
-  pointCount?: number;
+export interface FastScatterMetricsEvent extends XyMetricsEvent {
   visiblePointCount?: number;
-  selectedPointCount?: number;
-  subplotCount?: number;
-  drawCalls?: number;
   aggregateDrawCalls?: number;
   aggregateCount?: number;
   cellCount?: number;
   populatedCellCount?: number;
-  gpuDurationMs?: number;
-  gpuTimerSupported?: boolean;
   displayMode?: FastScatterVisualizationMode;
-  uploadBytes?: number;
-  detail?: string;
 }
 
 export interface FastScatterEasterEggPlaybackOptions {
@@ -503,3 +300,33 @@ export interface FastScatterController {
   render(): void;
   dispose(): void;
 }
+
+export type {
+  XyTypedNumericArray as FastScatterTypedNumericArray,
+  XyColorArray as FastScatterColorArray,
+  XyInteractionMode as FastScatterInteractionMode,
+  XyAxisMode as FastScatterAxisMode,
+  XySelectionKind as FastScatterSelectionKind,
+  XySelectionTool as FastScatterSelectionTool,
+  XyViewportChangeReason as FastScatterViewportChangeReason,
+  XyViewportChangePhase as FastScatterViewportChangePhase,
+  XyRange as FastScatterRange,
+  XySelectionSource as FastScatterSelectionSource,
+  XyViewport as FastScatterViewport,
+  XyColumns as FastScatterPointColumns,
+  XyRecordIdentity as FastScatterRecordIdentity,
+  XyPointAxisKind as FastScatterPointAxisKind,
+  XyPointAxisMetadata as FastScatterPointAxisMetadata,
+  XyPointAxisMetadataBase as FastScatterPointAxisMetadataBase,
+  XyNumericPointAxisMetadata as FastScatterNumericPointAxisMetadata,
+  XyCategoricalPointAxisMetadata as FastScatterCategoricalPointAxisMetadata,
+  XyDatetimeNsPointAxisMetadata as FastScatterDatetimeNsPointAxisMetadata,
+  XyPlotSpec as FastScatterPlotSpec,
+  XySubplotSpec as FastScatterSubplotSpec,
+  XyPointRef as FastScatterPointRef,
+  XyCanvasPoint as FastScatterCanvasPoint,
+  XySelectionEvent as FastScatterSelectionEvent,
+  XySelectionFilter as FastScatterSelectionFilter,
+  XySelectionDimension as FastScatterSelectionDimension,
+  XySelectionCategoryValue as FastScatterSelectionCategoryValue,
+} from '../../xy-plot/core/types.js';

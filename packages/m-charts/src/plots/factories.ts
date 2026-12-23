@@ -7,6 +7,10 @@ import type { ParallelPlotInstance as ParallelInstance } from '../m-parallel/eng
 import { createScatterWebgpuPlot, resolveScatterStyleColumns } from '../m-scatter-webgpu/engine/createScatterWebgpuPlot.js';
 import { createHistogramWebgpuPlot } from '../m-histogram-webgpu/engine/createHistogramWebgpuPlot.js';
 import { createParallelWebgpuPlot } from '../m-parallel-webgpu/engine/createParallelWebgpuPlot.js';
+import { createLinePlot as createLineGl } from '../m-line/engine/createLinePlot.js';
+import type { LinePlotInstance as LineInstance } from '../m-line/engine/types.js';
+import { createLineWebgpuPlot } from '../m-line-webgpu/engine/createLineWebgpuPlot.js';
+import type { LineWebgpuPlotOptions } from '../m-line-webgpu/engine/types.js';
 import type { ScatterWebgpuPlotOptions } from '../m-scatter-webgpu/engine/types.js';
 import type { HistogramWebgpuPlotOptions } from '../m-histogram-webgpu/engine/types.js';
 import type { ParallelWebgpuPlotInstance, ParallelWebgpuPlotOptions } from '../m-parallel-webgpu/engine/types.js';
@@ -21,10 +25,12 @@ export type PlotOptions<T> = RendererOptions & Omit<T,
 >;
 
 export type ScatterPlotOptions = PlotOptions<ScatterWebgpuPlotOptions>;
+export type LinePlotOptions = PlotOptions<LineWebgpuPlotOptions>;
 export type HistogramPlotOptions = PlotOptions<HistogramWebgpuPlotOptions>;
 export type ParallelPlotOptions = PlotOptions<ParallelWebgpuPlotOptions>;
 
 export type ScatterPlotInstance = ScatterInstance & RendererInfo;
+export type LinePlotInstance = LineInstance & RendererInfo;
 export type HistogramPlotInstance = HistogramInstance & RendererInfo;
 /** Both renderers report the same parallel render-mode fields. */
 export type ParallelPlotDiagnostics = ReturnType<RendererInfo['getDiagnostics']> &
@@ -48,6 +54,15 @@ export async function createScatterPlot(host: HTMLElement, options: ScatterPlotO
       }
       return createScatterGlWithStyles(host, settings, resolveScatterStyleColumns(columns, packedStyles, indexedStyle));
     },
+  );
+}
+
+/** Lines and filled areas over a shared X axis. */
+export async function createLinePlot(host: HTMLElement, options: LinePlotOptions): Promise<LinePlotInstance> {
+  const { renderer, signal, ...settings } = options;
+  return mountPlot<LineInstance>({ renderer, signal },
+    () => createLineWebgpuPlot(host, settings),
+    () => createLineGl(host, settings),
   );
 }
 

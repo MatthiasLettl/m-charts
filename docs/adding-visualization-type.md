@@ -1,7 +1,7 @@
 # Adding A Visualization Type
 
-Follow the existing scatter, histogram, and parallel-coordinate package shape
-when adding a new chart family.
+Follow the shape of the existing packages when adding a new chart family. For a
+chart with an X and a Y axis, `m-line` is the shortest example.
 
 ## Renderer parity
 
@@ -96,11 +96,12 @@ Keep WebGPU adapter/device lifecycle and profiling in
 multiple renderers should inject backend construction into a shared engine, as
 scatter does, instead of importing both renderers into that engine.
 
-Leave chart-specific coordinate models in the visualization package until at
-least two chart families need the same behavior. If scatter and another
-Cartesian visualization both need shared axis transforms or pan/zoom helpers,
-extract them to a dedicated shared layer rather than broadening
-`plot-engine/core`.
+Charts with an X and a Y axis build on `packages/m-charts/src/xy-plot`. It has the
+engine, viewport math, default bindings and axes, selection, reference lines,
+client data views and streams. A chart passes an `XyChart` with what is its own:
+domains, hover, extra commands and names. It must not import another chart, which
+`tests/unit/xyPlotBoundary.test.ts` checks, and `xy-plot` must not import any of
+them. Add behavior there only when every such chart can use it.
 
 Non-Cartesian visualizations should own their coordinate model in their own
 `core` package. For example, a map package should own projection,

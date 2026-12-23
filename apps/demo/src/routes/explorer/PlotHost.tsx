@@ -10,7 +10,7 @@ import { Boxes } from './Boxes.tsx';
 import type { DetailsStore } from './detailsStore.ts';
 import type { DragBoxes } from './dragBoxes.ts';
 import type { Controls } from './gestures.ts';
-import type { ScatterMode } from './looks.ts';
+import type { XyMode } from './looks.ts';
 import type { ExplorerPlot, PlotSetup } from './plots.ts';
 
 export type PlotState = 'failed' | 'ready';
@@ -39,7 +39,7 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
   create: CreatePlot<View>;
   group: PlotGroup;
   id: string;
-  mode?: ScatterMode;
+  mode?: XyMode;
   /** The wheel asks for the next larger or smaller size. */
   onStep: (change: -1 | 1) => void;
   /** Takes the button to zoom out, which is on the plot otherwise. */

@@ -4,7 +4,7 @@
  * what you import.
  *
  * Where two modules export the same name, the root keeps the renderer-neutral
- * plots API (`createScatterPlot`, `createHistogramPlot`, `createParallelPlot`).
+ * plots API (`createScatterPlot`, `createLinePlot`, `createHistogramPlot`, `createParallelPlot`).
  * Renderer-specific versions stay reachable through the namespaces below and the
  * existing subpath entries.
  */
@@ -13,6 +13,8 @@ export * from './plot-engine-webgpu/index.js';
 export * from './client-data-view/index.js';
 export * from './m-scatter/index.js';
 export * from './m-scatter-webgpu/index.js';
+export * from './m-line/index.js';
+export * from './m-line-webgpu/index.js';
 export * from './m-histogram/index.js';
 export * from './m-histogram-webgpu/index.js';
 export * from './m-parallel/index.js';
@@ -21,10 +23,10 @@ export * from './plots/index.js';
 
 // Resolve names that several modules export.
 export {
-  createHistogramPlot, createParallelPlot, createParallelPlotBuffers, createScatterPlot,
+  createHistogramPlot, createLinePlot, createParallelPlot, createParallelPlotBuffers, createScatterPlot,
 } from './plots/index.js';
 export type {
-  HistogramPlotInstance, HistogramPlotOptions, ParallelPlotInstance, ParallelPlotOptions,
+  HistogramPlotInstance, HistogramPlotOptions, LinePlotInstance, LinePlotOptions, ParallelPlotInstance, ParallelPlotOptions,
   ScatterPlotInstance, ScatterPlotOptions,
 } from './plots/index.js';
 export { createFastScatterPlot } from './m-scatter/index.js';
@@ -37,6 +39,8 @@ export * as PlotEngineWebgpu from './plot-engine-webgpu/index.js';
 export * as ClientDataView from './client-data-view/index.js';
 export * as MScatter from './m-scatter/index.js';
 export * as MScatterWebgpu from './m-scatter-webgpu/index.js';
+export * as MLine from './m-line/index.js';
+export * as MLineWebgpu from './m-line-webgpu/index.js';
 export * as MParallel from './m-parallel/index.js';
 export * as MParallelWebgpu from './m-parallel-webgpu/index.js';
 export * as MHistogram from './m-histogram/index.js';

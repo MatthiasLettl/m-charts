@@ -15,17 +15,17 @@ const SELECTS = 'Select in all charts';
 const MOUSE: readonly Entry[] = [
   [['Right-drag'], SELECTS],
   [['Shift', 'drag'], 'Add to the selection'],
-  [['Space', 'drag'], 'Draw a free shape in the scatter plot'],
+  [['Space', 'drag'], 'Draw a free shape in the first chart'],
   [['Click'], 'Show details, or hold Shift and point'],
   [['Double-click'], 'Go back one zoom step'],
   [['Middle-drag'], 'Move'],
   [[isMac ? '⌘' : 'Ctrl', 'wheel'], 'Zoom at the pointer, also by pinching a trackpad'],
   [['Esc'], 'Clear the selection'],
 ];
-/** The lines have vertical axes, and a vertical swipe scrolls the page. */
+/** The last chart has vertical axes, and a vertical swipe scrolls the page. */
 const TOUCH_DRAGS: Readonly<Record<DragMode, readonly Entry[]>> = {
-  select: [[['Drag sideways'], 'Select, but not in the lines'], [['Hold, then drag'], SELECTS]],
-  zoom: [[['Drag sideways'], 'Zoom in, but not in the lines'], [['Hold, then drag'], SELECTS]],
+  select: [[['Drag sideways'], 'Select, except in the last chart'], [['Hold, then drag'], SELECTS]],
+  zoom: [[['Drag sideways'], 'Zoom in, except in the last chart'], [['Hold, then drag'], SELECTS]],
 };
 const TOUCH: readonly Entry[] = [
   [['Pinch'], 'Zoom and move'],
@@ -67,7 +67,7 @@ export function Controls({ dragMode, onDragModeChange, wheelIsFree }: {
                 [['Drag'], drags],
                 // Two ways to select are one too many to read.
                 ...MOUSE.filter(([, effect]) => effect !== drags),
-                [wheelIsFree ? ['Wheel'] : [isMac ? '⌥' : 'Alt', 'wheel'], 'Size of points, bubbles, cells and bars, opacity of lines'],
+                [wheelIsFree ? ['Wheel'] : [isMac ? '⌥' : 'Alt', 'wheel'], 'Size of points and bars, width or opacity of lines'],
               ]}
             />
             <Entries className="hidden pointer-coarse:grid" entries={[...TOUCH_DRAGS[dragMode], ...TOUCH]} />

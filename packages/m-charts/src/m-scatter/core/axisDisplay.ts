@@ -1,24 +1,14 @@
 import type { FastScatterEncodedAxis } from './axisSchema.js';
-import type { FastScatterAggregateMeasurementReference } from './measurement.js';
 import {
-  formatFastScatterAxisValue,
-  formatFastScatterDatetimeNsEpochValue,
-} from './axisTicks.js';
+  formatXyColumnValueForDisplay as formatFastScatterColumnValueForDisplay,
+  type XyDisplayColumns as FastScatterDisplayColumns,
+  type XyFormattedPointValue as FastScatterFormattedPointValue,
+} from '../../xy-plot/core/axisDisplay.js';
+import type { FastScatterAggregateMeasurementReference } from './measurement.js';
 import type {
   FastScatterPlotSpec,
-  FastScatterPointColumns,
   FastScatterPointRef,
 } from './types.js';
-
-export interface FastScatterDisplayColumns extends FastScatterPointColumns {
-  axisByColumn?: Readonly<Record<string, FastScatterEncodedAxis>>;
-}
-
-export interface FastScatterFormattedPointValue {
-  encodedValue: number;
-  label: string;
-  sourceValue?: string;
-}
 
 export interface FastScatterFormattedPoint {
   id: string;
@@ -57,51 +47,6 @@ export function formatFastScatterPointForDisplay(
       sourceIndex: point.sourceIndex,
     }),
     yKey: point.yKey,
-  };
-}
-
-export function formatFastScatterColumnValueForDisplay({
-  axis,
-  encodedValue,
-  sourceIndex,
-}: {
-  axis: FastScatterEncodedAxis | undefined;
-  encodedValue: number;
-  sourceIndex?: number;
-}): FastScatterFormattedPointValue {
-  if (
-    axis?.kind === 'numeric' &&
-    axis.indexDisplay !== undefined &&
-    sourceIndex !== undefined
-  ) {
-    const sourceValue = axis.indexDisplay.sourceValues[sourceIndex];
-
-    if (sourceValue !== undefined && Number.isFinite(sourceValue)) {
-      return formatFastScatterColumnValueForDisplay({
-        axis: axis.indexDisplay.sourceAxis,
-        encodedValue: sourceValue,
-        sourceIndex,
-      });
-    }
-  }
-
-  if (
-    axis?.kind === 'datetime-ns' &&
-    sourceIndex !== undefined &&
-    axis.epochNsValues[sourceIndex] !== undefined
-  ) {
-    const sourceValue = axis.epochNsValues[sourceIndex]!;
-
-    return {
-      encodedValue,
-      label: formatFastScatterDatetimeNsEpochValue(sourceValue),
-      sourceValue: `${sourceValue} ns`,
-    };
-  }
-
-  return {
-    encodedValue,
-    label: formatFastScatterAxisValue(axis, encodedValue),
   };
 }
 
@@ -547,3 +492,11 @@ function formatSignedCountDelta(delta: number): string {
 
   return `${delta >= 0 ? '+' : ''}${delta.toLocaleString('en-US')}`;
 }
+
+export {
+  formatXyColumnValueForDisplay as formatFastScatterColumnValueForDisplay,
+} from '../../xy-plot/core/axisDisplay.js';
+export type {
+  XyDisplayColumns as FastScatterDisplayColumns,
+  XyFormattedPointValue as FastScatterFormattedPointValue,
+} from '../../xy-plot/core/axisDisplay.js';

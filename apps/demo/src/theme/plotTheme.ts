@@ -1,4 +1,4 @@
-import type { HistogramRendererTheme } from '@matthiaslettl/m-charts';
+import { DEFAULT_LINE_COLORS, DEFAULT_LINE_COLORS_DARK, type HistogramRendererTheme } from '@matthiaslettl/m-charts';
 
 import type { ThemeMode } from '../state/themeMode.ts';
 
@@ -163,6 +163,18 @@ export function getFastScatterTheme(themeMode: ThemeMode): {
     backgroundColor: rgbaToUnitTuple(plotTheme.backgroundRgba),
     bubbleColor: plotTheme.bubbleRgba8,
     defaultPointColor: plotTheme.defaultPointRgba8,
+    selectedOverlayColor: getCommittedSelectionOverlayColor(themeMode),
+    subplotBackgroundColor: rgbaToUnitTuple(plotTheme.subplotBackgroundRgba),
+  };
+}
+
+export function getLineTheme(themeMode: ThemeMode) {
+  const plotTheme = getFastRoutePlotTheme(themeMode);
+  const dark = themeMode === 'dark';
+  return {
+    backgroundColor: rgbaToUnitTuple(plotTheme.backgroundRgba),
+    hoverGuideColor: dark ? [0.83, 0.83, 0.85, 0.55] as const : [0.25, 0.25, 0.3, 0.5] as const,
+    lineColors: dark ? DEFAULT_LINE_COLORS_DARK : DEFAULT_LINE_COLORS,
     selectedOverlayColor: getCommittedSelectionOverlayColor(themeMode),
     subplotBackgroundColor: rgbaToUnitTuple(plotTheme.subplotBackgroundRgba),
   };

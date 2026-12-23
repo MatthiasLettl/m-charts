@@ -1,0 +1,446 @@
+import assert from 'node:assert/strict';
+
+import { calculateLineDomain, DEFAULT_LINE_COLORS, resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
+import { LineScene, type LineFrame, type LineSceneOptions } from '../../packages/m-charts/src/m-line/core/lineScene.ts';
+import { packLineColor } from '../../packages/m-charts/src/m-line/core/linePoints.ts';
+import type { LineColumns, LinePlotSpec } from '../../packages/m-charts/src/m-line/core/types.ts';
+
+const spec: LinePlotSpec = { plots: [{ id: 'p', label: 'P', lines: [{ yKey: 'a' }] }], xLabel: 'X' };
+const range = (min: number, max: number) => ({ max, min });
+const toIds = (count: number) => Array.from({ length: count }, (_, row) => `row-${row}`);
+
+function createScene(columns: Partial<LineColumns> & Pick<LineColumns, 'x' | 'y'>, options: Partial<Omit<LineSceneOptions, 'spec'>> & { spec?: LinePlotSpec } = {}) {
+  const scene = new LineScene({
+    columns: { ids: toIds(columns.x.length), ...columns },
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) } },
+    ...options,
+    spec: resolveLineSpec(options.spec ?? spec),
+  });
+  scene.resize(1_000, 400, 1_000);
+  return scene;
+}
+
+/** Runs of connected points as [x, y] in data coordinates, and what they look like. */
+function readLines({ draws, points }: LineFrame, kind: 'line' | 'mark' = 'line', viewport = { x: range(0, 10), y: range(0, 10) }) {
+  return draws.filter((draw) => draw.kind === kind).flatMap(({ count, first, scissor }) => {
+    const lines: { color: number; points: number[][]; style: number }[] = [];
+    let open: (typeof lines)[number] | null = null;
+    for (let point = first; point < first + count; point += 1) {
+      const style = points.words[point * 5 + 3]!;
+      const x = (points.floats[point * 5]! - scissor.x) / scissor.width * (viewport.x.max - viewport.x.min) + viewport.x.min;
+      const y = viewport.y.max - (points.floats[point * 5 + 1]! - scissor.y) / scissor.height * (viewport.y.max - viewport.y.min);
+      if (open === null) lines.push(open = { color: points.words[point * 5 + 2]!, points: [], style });
+      open.points.push([Math.round(x * 100) / 100, Math.round(y * 100) / 100]);
+      if ((style & 8191) === 0) open = null;
+    }
+    return lines;
+  });
+}
+
+// Missing and filtered rows leave gaps, and a row without neighbors becomes a dot.
+{
+  const x = Float64Array.of(1, 2, 3, 4, 5, 6, 7);
+  const a = Float64Array.of(1, 2, Number.NaN, 4, Number.NaN, 6, 7);
+  const scene = createScene({ x, y: { a } });
+  assert.deepEqual(readLines(scene.getFrame()).map(({ points }) => points), [[[1, 1], [2, 2]], [[6, 6], [7, 7]]]);
+  assert.deepEqual(readLines(scene.getFrame(), 'mark')[0]!.points, [[4, 4], [4, 4]]);
+
+  scene.update({ connectGaps: true });
+  assert.deepEqual(readLines(scene.getFrame()).map(({ points }) => points), [[[1, 1], [2, 2], [4, 4], [6, 6], [7, 7]]]);
+
+  // Row 1 is filtered.
+  scene.update({ columns: { activeMask: Uint32Array.of(0b1111101), ids: toIds(7), x, y: { a } }, connectGaps: false });
+  assert.deepEqual(readLines(scene.getFrame()).map(({ points }) => points), [[[6, 6], [7, 7]]]);
+  assert.deepEqual(readLines(scene.getFrame(), 'mark').map(({ points }) => points[0]), [[1, 1], [4, 4]]);
+}
+
+// Unsorted rows and a series column give one sorted line per series, each with its own color.
+{
+  const scene = createScene({
+    series: Uint8Array.of(1, 0, 1, 0), x: Float64Array.of(6, 4, 2, 1), y: { a: Float64Array.of(3, 4, 5, 6) },
+  }, { spec: { ...spec, series: [{ label: 'One' }, { color: [1, 2, 3, 255], width: 3 }] } });
+  assert.deepEqual(readLines(scene.getFrame()), [
+    { color: packLineColor(DEFAULT_LINE_COLORS[0]!), points: [[1, 6], [4, 4]], style: (1 << 16) | 48 },
+    { color: packLineColor([1, 2, 3, 255]), points: [[2, 5], [6, 3]], style: (2 << 16) | 96 },
+  ]);
+  assert.deepEqual(scene.getLines().map(({ label, lineId, series, width }) => [label, lineId, series, width]),
+    [['One', 'a:0', 0, 1.5], ['Series 1', 'a:1', 1, 3]]);
+}
+
+// Styles per row win over the line, and a color without alpha leaves the line as it is.
+{
+  const scene = createScene({
+    color: Uint32Array.of(0, 0xff0000ff, 0), opacity: Float32Array.of(1, 0.5, 1),
+    width: Float32Array.of(0, 4, 0), x: Float64Array.of(1, 2, 3), y: { a: Float64Array.of(1, 1, 1) },
+  });
+  const { draws, points } = scene.getFrame();
+  const { first } = draws.find(({ kind }) => kind === 'line')!;
+  const line = packLineColor(DEFAULT_LINE_COLORS[0]!);
+  assert.deepEqual([0, 1].map((point) => points.words[(first + point) * 5 + 2]), [line, packLineColor([255, 0, 0, 255], 0.5)]);
+  assert.deepEqual([0, 1].map((point) => (points.words[(first + point) * 5 + 3]! & 8191) / 32), [1.5, 4]);
+}
+
+// Many rows keep the first, smallest, largest and last value of every pixel column.
+{
+  let state = 5;
+  const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+  const count = 200_000;
+  const x = Float64Array.from({ length: count }, (_, row) => row / count * 10);
+  const a = Float64Array.from({ length: count }, () => 4 + random());
+  a[123_456] = 9;
+  a[77_777] = 1;
+  const scene = createScene({ x, y: { a } });
+  const frame = scene.getFrame();
+  const [line, ...rest] = readLines(frame);
+  assert.equal(rest.length, 0);
+  assert.ok(frame.points.count < 4 * 1_000 + 10, `${frame.points.count} points`);
+  assert.equal(Math.max(...line!.points.map(([, y]) => y!)), 9);
+  assert.equal(Math.min(...line!.points.map(([, y]) => y!)), 1);
+  for (let point = 1; point < line!.points.length; point += 1) {
+    assert.ok(line!.points[point]![0]! >= line!.points[point - 1]![0]!, 'A line goes from left to right.');
+  }
+  // The extremes of any pixel column are the ones of its rows.
+  const { floats } = frame.points;
+  const { count: drawn, first, scissor } = frame.draws.find(({ kind }) => kind === 'line')!;
+  for (const column of [100, 333, 700]) {
+    const inColumn = Array.from({ length: drawn }, (_, point) => first + point)
+      .filter((point) => Math.floor(floats[point * 5]! - scissor.x) === column).map((point) => floats[point * 5 + 1]!);
+    const from = Math.ceil(column / scissor.width * count);
+    const to = Math.ceil((column + 1) / scissor.width * count);
+    const values = Array.from(a.subarray(from, to));
+    const toPixel = (value: number) => scissor.y + (10 - value) / 10 * scissor.height;
+    assert.ok(Math.abs(Math.max(...inColumn) - toPixel(Math.min(...values))) < 0.01);
+    assert.ok(Math.abs(Math.min(...inColumn) - toPixel(Math.max(...values))) < 0.01);
+  }
+  // Hovering finds the peak and not a neighbor of it.
+  const peakX = scissor.x + 123_456 / count * scissor.width;
+  assert.equal(scene.lookup({ pointerCssX: peakX + 1, pointerCssY: scissor.y + 30, source: 'shift-hover' })?.point.sourceIndex, 123_456);
+}
+
+// A gap stays open where many rows share a pixel column.
+{
+  const count = 200_000;
+  const x = Float64Array.from({ length: count }, (_, row) => row / count * 10);
+  const a = Float64Array.from({ length: count }, (_, row) => (row < 100_090 ? 1 : 9));
+  a[100_090] = Number.NaN;
+  const scene = createScene({ x, y: { a } });
+  const heights = () => readLines(scene.getFrame()).map(({ points }) => [...new Set(points.map(([, y]) => y))]);
+  assert.deepEqual(heights(), [[1], [9]]);
+  scene.update({ connectGaps: true });
+  assert.deepEqual(heights(), [[1, 9]]);
+}
+
+// Lines that are almost reduced stay within the points of an image together.
+{
+  const [seriesCount, rowCount] = [250, 10_000];
+  const count = seriesCount * rowCount;
+  const scene = createScene({
+    series: Uint8Array.from({ length: count }, (_, row) => row / rowCount),
+    x: Float64Array.from({ length: count }, (_, row) => row % rowCount / rowCount * 10), y: { a: new Float64Array(count).map((_, row) => row % 7) },
+  });
+  scene.resize(1_500, 400, 1_500);
+  assert.ok(scene.getFrame().points.count < 1_510_000, `${scene.pointCount} points`);
+}
+
+// Gaps and cut lines count as well.
+for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN)], ['cut', (row: number) => (row % 2 ? 1e6 : -1e6)]] as const) {
+  const [seriesCount, rowCount] = [250, 10_000];
+  const count = seriesCount * rowCount;
+  const scene = createScene({
+    series: Uint8Array.from({ length: count }, (_, row) => row / rowCount),
+    x: Float64Array.from({ length: count }, (_, row) => row % rowCount / rowCount * 10), y: { a: Float64Array.from({ length: count }, (_, row) => value(row)) },
+  });
+  scene.resize(1_500, 400, 1_500);
+  assert.ok(scene.getFrame().points.count < 1_650_000, `${name}: ${scene.pointCount} points`);
+}
+
+// Thousands of selected lines get fewer pixel columns instead of more points.
+{
+  const [seriesCount, rowCount] = [10_000, 256];
+  const count = seriesCount * rowCount;
+  const scene = createScene({
+    series: Uint16Array.from({ length: count }, (_, row) => row / rowCount),
+    x: Float64Array.from({ length: count }, (_, row) => row % rowCount / rowCount * 10), y: { a: Float64Array.from({ length: count }, (_, row) => [4, 8, 2, 6][row % 4]!) },
+  }, { selectedSourceIndices: Uint32Array.from({ length: count }, (_, row) => row) });
+  assert.ok(scene.getFrame().points.count < 1_650_000, `${scene.pointCount} points`);
+}
+
+// Several rows at the end of the view keep their peak.
+{
+  const scene = createScene({ x: Float64Array.of(0, 5, 10, 10, 11), y: { a: Float64Array.of(2, 2, 2, 9, 2) } });
+  const [line] = readLines(scene.getFrame());
+  assert.equal(Math.max(...line!.points.map(([, y]) => y!)), 9);
+}
+
+// The selected part of a line has no segment that the line does not have.
+{
+  const x = Float64Array.of(1, 2, 3, 4, 5);
+  const scene = createScene({ x, y: { a: Float64Array.of(9, 5, 1, Number.NaN, 9) } }, {
+    connectGaps: true, selectedSourceIndices: Uint32Array.of(0, 2, 4),
+  });
+  const lines = readLines(scene.getFrame()).map(({ points }) => points);
+  assert.deepEqual(lines, [[[1, 9], [2, 5], [3, 1], [5, 9]], [[3, 1], [5, 9]], [[3, 1], [5, 9]]]);
+}
+
+// Lines that leave the plot are cut close to it, so that they stay exact.
+{
+  const scene = createScene({ x: Float64Array.of(-1e9, 1e9), y: { a: Float64Array.of(-1e9, 1e9) } });
+  const [line] = readLines(scene.getFrame());
+  const [start, end] = [line!.points[0]!, line!.points.at(-1)!];
+  assert.ok(Math.abs(start[0]!) < 100 && Math.abs(end[0]!) < 100);
+  assert.ok(Math.abs(start[0]! - start[1]!) < 0.02 && Math.abs(end[0]! - end[1]!) < 0.02, 'The line keeps its slope.');
+}
+
+// A hover describes every line at the same position.
+{
+  const lines: LinePlotSpec = {
+    plots: [
+      { id: 'p', label: 'P', lines: [{ label: 'First', yKey: 'a' }, { id: 'second', yKey: 'b' }] },
+      { id: 'q', label: 'Q', yKey: 'c' },
+    ],
+    xLabel: 'X',
+  };
+  const scene = createScene({
+    x: Float64Array.of(1, 5, 9),
+    y: { a: Float64Array.of(1, 2, 3), b: Float64Array.of(8, Number.NaN, 8), c: Float64Array.of(4, 5, 6) },
+  }, { spec: lines, viewport: { x: range(0, 10), yByPlot: { p: range(0, 10), q: range(0, 10) } } });
+  const hover = scene.getRowHover(0, 'p')!;
+  assert.equal(hover.line.label, 'First');
+  assert.deepEqual(hover.values.map(({ lineId, plotId, y }) => [lineId, plotId, y]), [['a', 'p', 1], ['second', 'p', 8], ['c', 'q', 4]]);
+  // The second line has no value in the middle.
+  assert.deepEqual(scene.getRowHover(1, 'p')!.values.map(({ lineId }) => lineId), ['a', 'c']);
+  scene.update({ hoverSourceIndex: 0 });
+  assert.equal(scene.getFrame().hoverDraws.length, 2);
+  scene.update({ hoverSourceIndex: null });
+  assert.equal(scene.getFrame().hoverDraws.length, 0);
+}
+
+// A line without a row close to the hovered one has no value there.
+{
+  const scene = createScene({
+    series: Uint8Array.of(0, 0, 0, 1, 1), x: Float64Array.of(1, 5, 9, 1, 9), y: { a: Float64Array.of(1, 1, 1, 9, 9) },
+  });
+  assert.deepEqual(scene.getRowHover(0, 'p')!.values.map(({ series }) => series), [0, 1]);
+  assert.deepEqual(scene.getRowHover(1, 'p')!.values.map(({ series }) => series), [0]);
+  // Pointing at the middle of a segment finds its line, although a row of the other one is closer.
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  const hover = scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.4, source: 'shift-hover' })!;
+  assert.equal(hover.line.series, 1);
+}
+
+// A steep segment between two close rows counts as well.
+{
+  const scene = createScene({
+    series: Uint8Array.of(0, 1, 0, 1), x: Float64Array.of(4.98, 4.98, 5.02, 5.02), y: { a: Float64Array.of(1, 6, 9, 6) },
+  });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.5, source: 'shift-hover' })!.line.series, 0);
+}
+
+// So does a steep segment next to the pointer.
+{
+  const scene = createScene({
+    series: Uint8Array.of(0, 0, 1, 1), x: Float64Array.of(5.02, 5.021, 1, 9), y: { a: Float64Array.of(1, 9, 6, 6) },
+  });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.5, source: 'shift-hover' })!.line.series, 0);
+}
+
+// The pointer is on a noisy line everywhere between its peaks, although another line has a row closer by.
+for (const count of [2_000, 200_000]) {
+  const x = Float64Array.from({ length: count }, (_, row) => row / count * 10);
+  const scene = createScene({
+    x, y: { a: Float64Array.from(x, (_, row) => 5 + 2 * Math.sin(row * 12.9898)), b: new Float64Array(count).fill(4.5) },
+  }, { spec: { plots: [{ id: 'p', label: 'P', lines: [{ yKey: 'a' }, { yKey: 'b' }] }], xLabel: 'X' } });
+  const { height, width, x: left, y: top } = scene.getFrame().draws[0]!.scissor;
+  for (let share = 0.1; share < 0.9; share += 0.007) {
+    const hover = scene.lookup({ pointerCssX: left + width * share, pointerCssY: top + height * 0.45, source: 'shift-hover' })!;
+    assert.equal(hover.line.lineId, 'a');
+  }
+}
+
+// The closer end of a segment can lie outside of the view.
+{
+  const scene = createScene({
+    series: Uint8Array.of(0, 0, 1), x: Float64Array.of(-0.1, 4, 3), y: { a: Float64Array.of(5, 5, 4) },
+  });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width * 0.1, pointerCssY: y + height * 0.5, source: 'shift-hover' })!.line.series, 0);
+}
+
+// A selected row without neighbors keeps its halo at every line width.
+for (const lineWidthScale of [1, 2, 4]) {
+  const scene = createScene({ x: Float64Array.of(5), y: { a: Float64Array.of(5) } }, { lineWidthScale, selectedSourceIndices: Uint32Array.of(0) });
+  const [, halo, dot] = readLines(scene.getFrame(), 'mark').map(({ style }) => (style & 8191) / 32);
+  assert.equal(halo! - dot!, 4);
+}
+
+// Missing rows below the pointer do not hide a line that connects across them.
+for (const count of [5, 32, 33, 1000]) {
+  const missing = Array.from({ length: count }, () => Number.NaN);
+  const scene = createScene({
+    series: Uint8Array.of(0, ...missing.map(() => 0), 0, 1),
+    x: Float64Array.of(1, ...missing.map((_, row) => 4.99 + 0.02 * row / count), 9, 5),
+    y: { a: Float64Array.of(9, ...missing, 9, 1) },
+  }, { connectGaps: true });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.1, source: 'shift-hover' })!.line.series, 0);
+}
+
+// A gap below the pointer belongs to no line, however many rows are around it.
+for (const count of [6, 32, 34, 1000]) {
+  const scene = createScene({
+    series: Uint8Array.from({ length: count + 3 }, (_, row) => row < count + 1 ? 0 : 1),
+    x: Float64Array.from({ length: count + 3 }, (_, row) => row < count + 1 ? 4.99 + 0.02 * row / count : row === count + 1 ? 1 : 9),
+    y: { a: Float64Array.from({ length: count + 3 }, (_, row) =>
+      row < count / 2 ? 1 : row === count / 2 ? Number.NaN : row < count + 1 ? 9 : 5) },
+  });
+  scene.update({ viewport: { x: range(1, 9), yByPlot: { p: range(0, 10) } } });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width / 2, pointerCssY: y + height / 2, source: 'shift-hover' })!.line.series, 1);
+}
+
+// Hover finds every peak that is drawn, also a lower one next to a higher one.
+{
+  const count = 100_000;
+  const [low, high] = [50_000, 50_200];
+  const scene = createScene({
+    x: Float64Array.from({ length: count }, (_, row) => row / count * 10),
+    y: { a: Float64Array.from({ length: count }, (_, row) => row === low ? 6 : row === high ? 9 : 1) },
+  });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width / 2 - 0.2, pointerCssY: y + height * 0.4, source: 'shift-hover' })!.line.sourceIndex, low);
+}
+
+// Many rows with the same X are all drawn, so each of them can be hovered.
+{
+  const count = 41;
+  const scene = createScene({ x: new Float64Array(count).fill(5), y: { a: Float64Array.from({ length: count }, (_, row) => 1 + row / 5) } });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  for (let row = 0; row < count; row += 1) {
+    const hover = scene.lookup({ pointerCssX: x + width / 2, pointerCssY: y + height * (1 - (1 + row / 5) / 10), source: 'shift-hover' })!;
+    assert.equal(hover.line.sourceIndex, row);
+    assert.ok(hover.distancePx < 0.01);
+  }
+}
+
+// The values of the other lines come from the view as well, even if a row outside of it is closer.
+for (const [inside, expected] of [[0.05, [0, 1]], [10.1, [0]]] as const) {
+  const scene = createScene({
+    series: Uint8Array.of(0, 1, 1), x: Float64Array.of(0.01, -0.01, inside), y: { a: Float64Array.of(5, 4, 3) },
+  });
+  const { height, x, y } = scene.getFrame().draws[0]!.scissor;
+  const { values } = scene.lookup({ pointerCssX: x + 1, pointerCssY: y + height / 2, source: 'shift-hover' })!;
+  assert.deepEqual(values.map(({ series }) => series), expected);
+  assert.ok(values.every((value) => value.x >= 0));
+}
+
+// A higher peak just outside of the view does not hide one inside of it.
+{
+  const x = Float64Array.from({ length: 40_000 }, (_, row) => row / 20);
+  const a = new Float64Array(x.length).fill(1);
+  const [outside, inside] = [500.05 * 20, 500.75 * 20].map(Math.round) as [number, number];
+  a[outside] = 9;
+  a[inside] = 6;
+  const scene = createScene({ x, y: { a } }, { viewport: { x: range(500.5, 1384.5), yByPlot: { p: range(0, 10) } } });
+  const { height, x: left, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: left + 0.1, pointerCssY: y + height * 0.4, source: 'shift-hover' })!.line.sourceIndex, inside);
+}
+
+// Dashes start again with a block of rows, also when its first row is missing.
+{
+  const count = 3_000;
+  const x = Float64Array.from({ length: count }, (_, row) => row);
+  const a = Float64Array.from(x, (row) => row === 1024 ? Number.NaN : 5);
+  const scene = createScene({ x, y: { a } }, {
+    spec: { plots: [{ id: 'p', label: 'P', lines: [{ dash: 'dashed', yKey: 'a' }] }], xLabel: 'X' },
+  });
+  const phases = [1024, 1025, 1026].map((min) => {
+    scene.update({ viewport: { x: range(min, min + 100), yByPlot: { p: range(0, 10) } } });
+    const { draws, points } = scene.getFrame();
+    const { count: pointCount, first, scissor } = draws.find(({ kind }) => kind === 'line')!;
+    const at = Array.from({ length: pointCount }, (_, point) => first + point)
+      .find((point) => Math.abs((points.floats[point * 5]! - scissor.x) / scissor.width * 100 + min - 1030) < 0.01)!;
+    return points.floats[at * 5 + 4]!;
+  });
+  for (const phase of phases) assert.ok(Math.abs(phase - phases[0]!) < 0.01, phases.join());
+}
+
+// Dashes move with the data, whatever the width of a row is.
+{
+  const count = 2_000;
+  const x = Float64Array.from({ length: count }, (_, row) => row / count * 10);
+  const scene = createScene({ width: new Float32Array(count).fill(4), x, y: { a: new Float64Array(count).fill(5) } }, {
+    spec: { plots: [{ id: 'p', label: 'P', lines: [{ dash: 'dashed', yKey: 'a' }] }], xLabel: 'X' },
+  });
+  const phases = [0, 0.1].map((min) => {
+    scene.update({ viewport: { x: range(min, min + 5), yByPlot: { p: range(0, 10) } } });
+    const { draws, points } = scene.getFrame();
+    const { first, scissor } = draws.find(({ kind }) => kind === 'line')!;
+    // Phase that the axis had at 0, since the first drawn row changes.
+    const px = points.floats[first * 5]! - scissor.x + min / 5 * scissor.width;
+    return ((points.floats[first * 5 + 4]! - px) % 24 + 24) % 24;
+  });
+  assert.ok(Math.abs((phases[0]! - phases[1]! + 36) % 24 - 12) < 0.01, phases.join());
+}
+
+// Hover has the color of the row, or the one of its line.
+{
+  const x = Float64Array.of(4, 6);
+  const scene = createScene({ color: Uint32Array.of(0xff0000ff, 0), colorFormat: 'rgba32', x, y: { a: x } });
+  assert.deepEqual([0, 1].map((row) => scene.getRowHover(row, 'p')!.line.color), [[255, 0, 0, 255], DEFAULT_LINE_COLORS[0]]);
+}
+
+// The dash pattern stops in a gap, also when the gap has left the view.
+{
+  const a = Float64Array.of(1, 1, Number.NaN, 3, 3, 3);
+  const scene = createScene({ x: Float64Array.of(1, 2, 3, 4, 5, 6), y: { a } }, {
+    spec: { plots: [{ id: 'p', label: 'P', lines: [{ dash: 'dashed', yKey: 'a' }] }], xLabel: 'X' },
+  });
+  const [before, after] = [1.9, 3.9].map((min) => {
+    scene.update({ viewport: { x: range(min, min + 5), yByPlot: { p: range(0, 10) } } });
+    const { draws, points } = scene.getFrame();
+    const last = draws.find(({ kind }) => kind === 'line')!;
+    return points.floats[(last.first + last.count - 2) * 5 + 4]!;
+  });
+  assert.ok(Math.abs(before! - after!) < 0.01);
+}
+
+// With many lines, the hovered one has a dot in every subplot.
+{
+  const series = Uint8Array.from({ length: 80 }, (_, row) => row);
+  const scene = createScene({ series, x: new Float64Array(80).fill(5), y: { a: new Float64Array(80).fill(5), b: new Float64Array(80).fill(5) } }, {
+    spec: { plots: [{ id: 'p', label: 'P', yKey: 'a' }, { id: 'q', label: 'Q', yKey: 'b' }], xLabel: 'X' },
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10), q: range(0, 10) } },
+  });
+  scene.getRowHover(3, 'p');
+  scene.update({ hoverSourceIndex: 3 });
+  // Guide, ring and dot are two points each.
+  assert.deepEqual(scene.getFrame().hoverDraws.map(({ count }) => count), [6, 6]);
+}
+
+// Appended rows continue a line, also when they arrive before the last ones.
+for (const next of [Float64Array.of(1, 2, 3, 4), Float64Array.of(1, 2, 4, 3)]) {
+  const scene = createScene({ x: next.subarray(0, 2), y: { a: next.subarray(0, 2) } });
+  scene.getFrame();
+  scene.append({ ids: toIds(4), x: next, y: { a: next } });
+  assert.deepEqual(readLines(scene.getFrame())[0]!.points, [[1, 1], [2, 2], [3, 3], [4, 4]]);
+}
+
+// A row without a position on X is not drawn, so it does not stretch Y either.
+{
+  const domain = calculateLineDomain({ ids: toIds(3), x: Float64Array.of(1, Number.NaN, 2), y: { a: Float64Array.of(2, 1e8, 3) } }, spec);
+  assert.ok(domain.yByPlot.p!.max < 4);
+  // Values on the edge of an area still need some height.
+  const flat = calculateLineDomain({ ids: toIds(2), x: Float64Array.of(1, 2), y: { a: Float64Array.of(0, 0) } }, spec, { areaBaseline: 0 });
+  assert.ok(flat.yByPlot.p!.max > 0 && flat.yByPlot.p!.min === 0);
+}
+
+assert.throws(() => createScene({ x: Float64Array.of(1), y: {} }), /needs the column "a"/u);
+assert.throws(() => createScene({ x: Float64Array.of(1), y: { a: Float64Array.of(1, 2) } }), /has 2 rows for 1 points/u);
+assert.throws(
+  () => resolveLineSpec({ plots: [{ id: 'p', label: 'P', lines: [{ yKey: 'a' }, { yKey: 'a' }] }], xLabel: 'X' }),
+  /two lines with the ID "a"/u,
+);
+
+console.log('line scene tests passed');

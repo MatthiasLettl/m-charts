@@ -1,5 +1,6 @@
 import type { ExplorerTable } from './explorerTable.ts';
 import type { ReadLimits, ReadNotes } from './readTableFile.ts';
+import type { SampleId } from './sampleTables.ts';
 import type { TableFileReply } from './tableFile.worker.ts';
 
 /** A table from a file, and what the page tells about reading it. */
@@ -26,9 +27,9 @@ function ask<T>(worker: Worker, question: unknown, signal: AbortSignal, read: (m
   }).finally(() => worker.terminate());
 }
 
-export function loadTaxiRides(count: number, signal: AbortSignal): Promise<ExplorerTable> {
-  const worker = new Worker(new URL('./taxiRides.worker.ts', import.meta.url), { type: 'module' });
-  return ask(worker, count, signal, (table) => table as ExplorerTable);
+export function loadSampleTable(id: SampleId, count: number, signal: AbortSignal): Promise<ExplorerTable> {
+  const worker = new Worker(new URL('./sampleTable.worker.ts', import.meta.url), { type: 'module' });
+  return ask(worker, { count, id }, signal, (table) => table as ExplorerTable);
 }
 
 /** Phones and computers with few cores or without a GPU start with fewer rows. */

@@ -34,6 +34,17 @@ for (const renderer of renderers) {
 }
 
 for (const renderer of renderers) {
+  test(`${renderer} crossfilters lines with the other plots`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { actual, expected, state } = await page.evaluate(
+      async ({ fixture, renderer }) => (await import(fixture)).exerciseLineLink(renderer), { fixture, renderer },
+    );
+    expect(actual).toEqual(expected);
+    expect(state).toBe('ready');
+  });
+}
+
+for (const renderer of renderers) {
   test(`${renderer} keeps plots and link in step`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const result = await page.evaluate(

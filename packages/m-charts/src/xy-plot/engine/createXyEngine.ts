@@ -1,0 +1,2175 @@
+import { boundColumns, resetColumnIndexes } from '../core/columnCache.js';
+import { findRow, normalizeHoverSourceIndex } from '../core/sourceSelection.js';
+import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import {
+  DisposableStack,
+  brushEventNameForPhase,
+  createEmitter,
+  createResizeLifecycle,
+  toDisposable,
+  type Disposable,
+} from '../../plot-engine/core/index.js';
+import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
+import {
+  axisToPixel,
+  calculateXyNavigatorWindowPixels,
+  createXyPointRef,
+  formatXyColumnValueForDisplay,
+  type XyDataDomain,
+  type XyDisplayColumns,
+  type XyHoverEvent,
+  type XyMetricsEvent,
+  type XyMeasurementEvent,
+  type XyPointAxisMetadata,
+  type XyRange,
+  type XySelectionEvent,
+  type XySelectionFilter,
+  type XySelectionKind,
+  type XySelectionDimension,
+  type XySelectionPoint,
+  type XyViewport,
+  type XyViewportChangeReason,
+  type XyViewportChangePhase,
+  createXyLayout,
+  createXyRectangleZoomFeedback,
+  createXySelectionState,
+  createXyViewportWithSharedX,
+  dragXyNavigatorWindow,
+  findXyPlotRectAtPoint,
+  mergeXySelectionSourceIndices,
+  panXyViewportFromDrag,
+  pixelToAxis,
+  resolveXyRectangleZoomEffectiveAxisMode,
+  resizeXyNavigatorWindow,
+  estimateXySelectionCandidateCount,
+  getXySelectionPolygonBounds,
+  selectXySourceIndicesInBounds,
+  selectXySourceIndicesInPolygon,
+  formatXyAxisValue,
+  zoomXyViewportAtPointer,
+  zoomXyViewportToRectangle,
+} from '../core/index.js';
+import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
+import {
+  rowsToSourceIndices, gpuSelections, selectRows, type SelectionShape, type SelectRowsOnGpu,
+} from '../core/asyncSelection.js';
+import type {
+  XyBinding,
+  XyChart,
+  XyChartContext,
+  XyChartShape,
+  XyControllerOptions,
+  XyEngineBackend,
+  XyEngineOptions,
+  XyPlotInstance,
+  XyRendererLike,
+  XyRendererAppendOptions,
+  XyRendererOptions,
+} from './types.js';
+import type { XyLassoSelectionRequest, XyPlotCommands, XyRectangleSelectionRequest } from './commands.js';
+import type {
+  XyBrushEvent,
+  XyEngineEvents,
+  XyLayoutChangeEvent,
+  XyLayoutSnapshot,
+} from './events.js';
+import type { XyOverlayDescriptor, XyOverlayKind } from './overlays.js';
+import type { XyCursorState, XyRenderState } from './state.js';
+import type {
+  XyReferenceLine,
+  XyReferenceLineHoverEvent,
+} from './referenceLines.js';
+
+const DEFAULT_NAVIGATOR_CSS_PX = 36;
+const MAX_POINT_MARKERS = 100;
+const MAX_ASYNC_SELECTION_ATTEMPTS = 3;
+const appendHandlers = new WeakMap<XyPlotInstance, (
+  options: XyRendererAppendOptions & { dataDomain: XyDataDomain },
+) => Promise<void>>();
+const finishAppendHandlers = new WeakMap<XyPlotInstance, () => Promise<void>>();
+
+interface XySelectionInput {
+  /** Whether a gesture or command made the selection before. */
+  readonly continues: boolean;
+  /** All rows of the shape, also the ones that a client view hides, when they are already known. */
+  readonly rows?: RowMask;
+  /** Visible rows of this command, without the selection it appends to. */
+  readonly sourceIndices: Uint32Array;
+}
+
+const selectionInputs = new WeakMap<XySelectionEvent, XySelectionInput>();
+
+/** @internal What the command behind an event added. */
+export function getSelectionInput(event: XySelectionEvent): XySelectionInput | undefined {
+  return selectionInputs.get(event);
+}
+
+const ownSelections = new WeakSet<object>();
+
+/** @internal Whether a gesture or command made the plot's selection, and not an option. */
+export function hasOwnSelection(plot: object): boolean {
+  return ownSelections.has(plot);
+}
+
+const linkedSelections = new WeakSet<object>();
+
+/** @internal A linked selection can be active while other plots hide all of its rows. */
+export function setLinkedSelection(plot: object, active: boolean): void {
+  if (active) linkedSelections.add(plot);
+  else linkedSelections.delete(plot);
+}
+
+/** @internal Streaming adapter handoff; not part of the public plot contract. */
+export async function appendXyEngineData(
+  plot: XyPlotInstance,
+  options: XyRendererAppendOptions & { dataDomain: XyDataDomain },
+): Promise<void> {
+  const append = appendHandlers.get(plot);
+  if (append === undefined) throw new Error('This plot does not accept streamed data.');
+  await append(options);
+}
+
+/** @internal Streaming adapter handoff; not part of the public plot contract. */
+export async function finishXyEngineData(
+  plot: XyPlotInstance,
+): Promise<void> {
+  await finishAppendHandlers.get(plot)?.();
+}
+
+/**
+ * Host, viewport, selection, overlays and events of every chart with an X and
+ * a Y axis. `backend` draws, and `chart` adds what only one chart type does.
+ */
+export function createXyEngine<
+  Options extends XyEngineOptions,
+  RendererOptions extends XyRendererOptions,
+  Renderer extends XyRendererLike,
+>(
+  hostElement: HTMLElement,
+  options: Options,
+  backend: XyEngineBackend<Options, RendererOptions, Renderer>,
+  chart: XyChart<Options, Renderer>,
+): XyPlotInstance {
+  const emitter = createEmitter<XyEngineEvents>();
+  const disposables = new DisposableStack();
+  const bindingDisposables = new DisposableStack();
+  const document = hostElement.ownerDocument ?? globalThis.document;
+  if (!document) {
+    throw new Error(`${chart.name} plot requires a DOM document.`);
+  }
+
+  let disposed = false;
+  const initialReferenceLines = normalizeReferenceLines(chart.name, options.referenceLines ?? []);
+  let optionsState: Options = { ...options, referenceLines: initialReferenceLines };
+  let renderer: Renderer | null = null;
+  let renderState: XyRenderState = 'idle';
+  let renderStateMessage: string | undefined;
+  let firstRenderReported = backend.asynchronousReady === true;
+  let rendererGeneration = 0;
+  let activePlotId: string | null = null;
+  let cursorState: XyCursorState = 'default';
+  let overlays: readonly XyOverlayDescriptor[] = [];
+  let activeHover = normalizeHoverSourceIndex(
+    options.hoverSourceIndex ?? null,
+    options.columns,
+  );
+  let activeHoverEvent: ReturnType<XyPlotCommands['hoverAtPoint']> = null;
+  let activeHoverSource: string | null = activeHover === null ? null : 'programmatic';
+  let activeMeasurement: XyMeasurementEvent | null = null;
+  // Changes with every selection, so a slower asynchronous one can tell it is outdated.
+  let selectionVersion = 0;
+  let activeSelectionFilters: readonly XySelectionFilter[] = [];
+  let pointMarkerSourceIndices: readonly number[] = [];
+  let referenceLines = initialReferenceLines;
+  let activeReferenceLineHover: XyReferenceLineHoverEvent | null = null;
+  let activeReferenceLineDraggingId: string | null = null;
+  let viewportGeneration = 0;
+  let dataDomain = options.dataDomain ?? chart.calculateDomain(options.columns, options.spec);
+  const context: XyChartContext<Options, Renderer> = {
+    emit: (event, payload) => emitter.emit(event as keyof XyEngineEvents, payload as never),
+    getOptions: () => optionsState,
+    getPlotRects: () => getCurrentPlotRects(),
+    getRenderer: () => renderer,
+    isDisposed: () => disposed,
+  };
+
+  const previousHostClassName = hostElement.className;
+  const previousHostInlinePosition = hostElement.style.position;
+  if (options.hostClassName ?? backend.hostClassName) {
+    hostElement.classList.add(...splitClassNames(options.hostClassName ?? backend.hostClassName));
+  }
+  hostElement.style.position ||= 'relative';
+
+  const canvas = document.createElement('canvas');
+  canvas.className = options.canvasClassName ?? backend.canvasClassName;
+  canvas.setAttribute('aria-label', options.canvasLabel ?? backend.canvasLabel);
+  canvas.dataset.renderer = backend.canvasRenderer;
+  canvas.dataset.testid = `${chart.testId}-canvas`;
+  Object.assign(canvas.style, {
+    display: 'block',
+    height: '100%',
+    inset: '0',
+    position: 'absolute',
+    width: '100%',
+  });
+
+  const overlayElement = document.createElement('div');
+  overlayElement.className = options.overlayClassName ?? chart.overlayClassName;
+  overlayElement.dataset.testid = `${chart.testId}-overlay`;
+  Object.assign(overlayElement.style, {
+    inset: '0',
+    pointerEvents: 'none',
+    position: 'absolute',
+  });
+
+  hostElement.append(canvas, overlayElement);
+  disposables.defer(() => {
+    bindingDisposables.dispose();
+    renderer?.dispose();
+    renderer = null;
+    releaseCanvasContext(canvas);
+    canvas.remove();
+    overlayElement.remove();
+    hostElement.className = previousHostClassName;
+    hostElement.style.position = previousHostInlinePosition;
+  });
+
+  function emitRenderState(state: XyRenderState, message?: string): void {
+    if (disposed) {
+      return;
+    }
+    if (renderState === state && renderStateMessage === message) {
+      return;
+    }
+    renderState = state;
+    renderStateMessage = message;
+    const event = { message, state };
+    emitter.emit('renderstate', event);
+    emitter.emit('renderstatechange', event);
+  }
+
+  function emitMetrics(metrics: XyMetricsEvent): void {
+    if (disposed) {
+      return;
+    }
+    optionsState.onMetrics?.(metrics);
+    emitter.emit('metrics', metrics);
+    if (metrics.phase === 'render' && !firstRenderReported) {
+      firstRenderReported = true;
+      emitRenderState('ready');
+    }
+  }
+
+  function buildRendererOptions(): RendererOptions {
+    const {
+      onReferenceLineChange: _onReferenceLineChange,
+      onReferenceLineCreateRequest: _onReferenceLineCreateRequest,
+      onReferenceLineHoverChange: _onReferenceLineHoverChange,
+      referenceLines: _referenceLines,
+      ...rendererState
+    } = optionsState;
+    void _onReferenceLineChange;
+    void _onReferenceLineCreateRequest;
+    void _onReferenceLineHoverChange;
+    void _referenceLines;
+    const rendererOptions: XyRendererOptions = {
+      ...rendererState,
+      canvas,
+      onHoverChange: (hover) => {
+        optionsState.onHoverChange?.(hover);
+        emitter.emit('hoverchange', hover);
+      },
+      onMeasurementChange: (measurement) => {
+        optionsState.onMeasurementChange?.(measurement);
+        emitter.emit('measurementchange', measurement);
+      },
+      onMetrics: emitMetrics,
+      onSelectionChange: (selection) => {
+        optionsState.onSelectionChange?.(selection);
+        emitter.emit('selectionchange', selection);
+      },
+      onViewportChange: (viewport, reason, phase) => {
+        optionsState.onViewportChange?.(viewport, reason, phase);
+        emitter.emit('viewportchange', { phase, reason, viewport });
+      },
+      onViewportRender: (viewport) => {
+        if (!disposed) emitter.emit('viewportrender', { viewport });
+      },
+    };
+    // The chart's own options are part of `rendererState`.
+    return rendererOptions as RendererOptions;
+  }
+
+  function resizeRenderer(): void {
+    if (disposed || renderer === null) {
+      return;
+    }
+    const rect = getHostLayoutRect();
+    renderer.resize(rect.width, rect.height, globalThis.devicePixelRatio || 1);
+    refreshNavigatorOverlay();
+    refreshPointMarkerOverlays();
+    refreshReferenceLineOverlays();
+    emitLayoutChange('resize');
+  }
+
+  function createRenderer(): void {
+    if (disposed || renderer !== null) {
+      return;
+    }
+    emitRenderState('rendering');
+    firstRenderReported = backend.asynchronousReady === true;
+    const generation = ++rendererGeneration;
+    const isCurrentGeneration = () => !disposed && generation === rendererGeneration;
+    backend.assertAvailable?.(optionsState);
+    renderer = backend.createRenderer(buildRendererOptions(), optionsState, {
+      onContextLost(detail) {
+        if (!isCurrentGeneration()) return;
+        emitMetrics({ at: performance.now(), detail, phase: 'context-lost' });
+        emitter.emit('contextlost', {});
+        emitRenderState(
+          'rendering',
+          backend.contextLostMessage ?? 'Renderer context lost; waiting for restore.',
+        );
+      },
+      onContextRestored(detail) {
+        if (!isCurrentGeneration()) return;
+        emitMetrics({ at: performance.now(), detail, phase: 'context-restored' });
+        emitter.emit('contextrestored', {});
+        emitRenderState('ready');
+      },
+      onError(error) {
+        if (!isCurrentGeneration()) return;
+        handleSetupError(error, backend.setupErrorMessage ?? 'Unknown renderer error.');
+      },
+      onReady() {
+        if (!isCurrentGeneration()) return;
+        emitRenderState('ready');
+      },
+    });
+    resizeRenderer();
+    if (backend.asynchronousReady !== true) emitRenderState('ready');
+  }
+
+  function destroyRenderer(): void {
+    rendererGeneration += 1;
+    renderer?.dispose();
+    renderer = null;
+  }
+
+  function getCurrentLayout() {
+    const rect = getHostLayoutRect();
+    return createXyLayout(optionsState.spec, {
+      focusedPlotId: optionsState.focusedPlotId,
+      heightCssPx: rect.height,
+      navigatorCssPx: optionsState.navigatorCssPx ?? DEFAULT_NAVIGATOR_CSS_PX,
+      widthCssPx: rect.width,
+    });
+  }
+
+  function getCurrentPlotRects() {
+    return getCurrentLayout().plotRects;
+  }
+
+  function getLayoutSnapshot(): XyLayoutSnapshot {
+    const { axisByColumn, xKey } = optionsState.columns as XyDisplayColumns;
+    return {
+      ...getCurrentLayout(),
+      axisByColumn,
+      focusedPlotId: optionsState.focusedPlotId ?? null,
+      spec: optionsState.spec,
+      viewport: optionsState.viewport,
+      xKey,
+    };
+  }
+
+  function emitLayoutChange(reason: XyLayoutChangeEvent['reason']): void {
+    if (!disposed) emitter.emit('layoutchange', { layout: getLayoutSnapshot(), reason });
+  }
+
+  function getHostLayoutRect(): DOMRect {
+    const rect = hostElement.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      return rect;
+    }
+    const parentRect = hostElement.parentElement?.getBoundingClientRect();
+    if (parentRect !== undefined && parentRect.width > 0 && parentRect.height > 0) {
+      return parentRect;
+    }
+    return chart.getFallbackRect?.(hostElement) ?? rect;
+  }
+
+  function handleSetupError(error: unknown, fallback: string): void {
+    const message = error instanceof Error ? error.message : fallback;
+    emitRenderState('error', message);
+  }
+
+  if (backend.attachContextLifecycle !== undefined) {
+    disposables.add(
+      backend.attachContextLifecycle(canvas, {
+        onLost(event) {
+          if (disposed) {
+            return;
+          }
+          emitMetrics({ at: performance.now(), phase: 'context-lost' });
+          emitter.emit('contextlost', { originalEvent: event });
+          emitRenderState('rendering', backend.contextLostMessage);
+          destroyRenderer();
+        },
+        onRestored(event) {
+          if (disposed) {
+            return;
+          }
+          emitMetrics({ at: performance.now(), phase: 'context-restored' });
+          emitter.emit('contextrestored', { originalEvent: event });
+          try {
+            createRenderer();
+          } catch (error) {
+            handleSetupError(
+              error,
+              backend.contextRestoreErrorMessage ?? 'Unknown renderer restore error.',
+            );
+          }
+        },
+      }),
+    );
+  }
+
+  disposables.add(
+    createResizeLifecycle(hostElement, (event) => {
+      const useVisibleFallback =
+        (event.cssSize.width <= 0 || event.cssSize.height <= 0) &&
+        hostElement.offsetParent !== null;
+      const fallbackRect = useVisibleFallback ? getHostLayoutRect() : null;
+      renderer?.resize(
+        event.cssSize.width > 0 ? event.cssSize.width : (fallbackRect?.width ?? 0),
+        event.cssSize.height > 0 ? event.cssSize.height : (fallbackRect?.height ?? 0),
+        event.devicePixelRatio,
+      );
+      refreshNavigatorOverlay();
+      refreshPointMarkerOverlays();
+      refreshReferenceLineOverlays();
+      emitLayoutChange('resize');
+    }),
+  );
+
+  const commands: XyPlotCommands = {
+    clearPointMarkers() {
+      if (disposed || pointMarkerSourceIndices.length === 0) {
+        return;
+      }
+      pointMarkerSourceIndices = [];
+      refreshPointMarkerOverlays();
+    },
+    clearHover() {
+      commitHover(null);
+    },
+    clearSelection(kind = 'replace') {
+      if (disposed) {
+        return null;
+      }
+      selectionVersion += 1;
+      activeSelectionFilters = [];
+      ownSelections.delete(instance);
+      const emptySourceIndices = new Uint32Array(0);
+      const currentSelection = optionsState.selectedSourceIndices;
+      if ((currentSelection === undefined || currentSelection.length === 0) && !linkedSelections.has(instance)) {
+        commands.clearOverlays('committed-selection');
+        return {
+          durationMs: 0,
+          filters: activeSelectionFilters,
+          kind,
+          plotId: activePlotId ?? optionsState.spec.plots[0]?.id ?? 'programmatic',
+          sampleIds: [],
+          selectedCount: 0,
+          sourceIndices: emptySourceIndices,
+          tool: 'programmatic',
+          viewport: optionsState.viewport,
+        };
+      }
+      commands.clearOverlays('committed-selection');
+      return commitSelection({
+        durationMs: 0,
+        kind,
+        operation: 'clear-selection',
+        plotId: activePlotId ?? optionsState.spec.plots[0]?.id ?? 'programmatic',
+        rawSourceIndices: emptySourceIndices,
+        tool: 'programmatic',
+      });
+    },
+    clearOverlays(kind?: XyOverlayKind) {
+      if (disposed) {
+        return;
+      }
+      const nextOverlays = kind
+        ? overlays.filter((overlay) => overlay.kind !== kind)
+        : [];
+      if (nextOverlays.length === overlays.length) {
+        return;
+      }
+      overlays = nextOverlays;
+      emitter.emit('overlaychange', { overlays, reason: 'clear' });
+    },
+    getCanvas() {
+      return canvas;
+    },
+    getHostElement() {
+      return hostElement;
+    },
+    getOverlayElement() {
+      return overlayElement;
+    },
+    getOverlays() {
+      return overlays;
+    },
+    getReferenceLineAtPoint({
+      draggableOnly = false,
+      hitToleranceCssPx = 6,
+      pointerCssX,
+      pointerCssY,
+    }) {
+      if (disposed) return null;
+      const tolerance = Math.max(0, hitToleranceCssPx);
+      const referenceOverlays = overlays.filter(
+        (overlay) => overlay.kind === 'reference-line',
+      );
+      let nearest: ReturnType<XyPlotCommands['getReferenceLineAtPoint']> = null;
+      for (let overlayIndex = referenceOverlays.length - 1; overlayIndex >= 0; overlayIndex -= 1) {
+        const overlay = referenceOverlays[overlayIndex]!;
+        if (draggableOnly && overlay.line.draggable !== true) continue;
+        for (const segment of overlay.segments) {
+          if (pointerCssY < segment.y1CssPx || pointerCssY > segment.y2CssPx) continue;
+          const distanceCssPx = Math.abs(pointerCssX - segment.xCssPx);
+          if (distanceCssPx > tolerance ||
+              (nearest !== null && distanceCssPx >= nearest.distanceCssPx)) continue;
+          nearest = {
+            distanceCssPx,
+            formattedValue: overlay.formattedValue,
+            id: overlay.referenceLineId,
+            line: overlay.line,
+            plotId: segment.plotId,
+            value: overlay.value,
+            xCssPx: segment.xCssPx,
+          };
+        }
+      }
+      return nearest;
+    },
+    getReferenceLines() {
+      return referenceLines;
+    },
+    getLayout() {
+      return getLayoutSnapshot();
+    },
+    getPlotRectAtPoint(pointerCssX, pointerCssY) {
+      return findXyPlotRectAtPoint(
+        getCurrentPlotRects(),
+        pointerCssX,
+        pointerCssY,
+      );
+    },
+    getPlotXKey() {
+      return optionsState.columns.xKey ?? null;
+    },
+    getPlotYKey(plotId) {
+      return optionsState.spec.plots.find((plot) => plot.id === plotId)?.yKey ?? null;
+    },
+    getPlotYKeys: (plotId) => getSelectionKeys(plotId),
+    getNavigatorRect() {
+      return getCurrentLayout().navigatorRect;
+    },
+    getNavigatorWindowPixels(widthCssPx) {
+      return calculateXyNavigatorWindowPixels(
+        optionsState.viewport.x,
+        dataDomain.x,
+        widthCssPx,
+      );
+    },
+    getRenderSnapshot() {
+      const rect = hostElement.getBoundingClientRect();
+      return {
+        ...chart.renderSnapshot?.(context),
+        canvas: {
+          cssHeight: rect.height,
+          cssWidth: rect.width,
+          devicePixelRatio: globalThis.devicePixelRatio || 1,
+          height: canvas.height,
+          width: canvas.width,
+        },
+        renderState,
+        renderStateMessage,
+      };
+    },
+    getStateSnapshot() {
+      return {
+        ...chart.stateSnapshot?.(optionsState),
+        activePlotId,
+        cursor: cursorState,
+        hoverSourceIndex: activeHover,
+        measurement: activeMeasurement,
+        mode: optionsState.mode,
+        overlays,
+        pointMarkerSourceIndices,
+        referenceLineHover: activeReferenceLineHover,
+        referenceLines,
+        render: commands.getRenderSnapshot(),
+        selectionFilters: activeSelectionFilters,
+        selectedSourceIndices: optionsState.selectedSourceIndices ?? new Uint32Array(0),
+        viewport: optionsState.viewport,
+      };
+    },
+    emitBrushEvent(event: XyBrushEvent) {
+      if (disposed) {
+        return;
+      }
+      emitter.emit(brushEventNameForPhase(event.phase), event as never);
+    },
+    emitGesture(event) {
+      if (!disposed) emitter.emit('gesture', event);
+    },
+    render() {
+      if (disposed) {
+        return;
+      }
+      renderer?.render();
+    },
+    requestViewportUndo(source = 'command') {
+      if (disposed) {
+        return;
+      }
+      emitter.emit('viewportundorequest', { source });
+    },
+    resize() {
+      resizeRenderer();
+    },
+    setActivePlot(plotId, reason = 'command') {
+      if (disposed || activePlotId === plotId) {
+        return;
+      }
+      const previousPlotId = activePlotId;
+      activePlotId = plotId;
+      emitter.emit('activeplotchange', { plotId, previousPlotId, reason });
+    },
+    setCursorState(cursor, reason = 'command') {
+      if (disposed || cursorState === cursor) {
+        return;
+      }
+      const previousCursor = cursorState;
+      cursorState = cursor;
+      emitter.emit('cursorchange', { cursor, previousCursor, reason });
+    },
+    setHoverSourceIndex(sourceIndex) {
+      if (disposed) {
+        return;
+      }
+      const normalized = normalizeHoverSourceIndex(sourceIndex, optionsState.columns);
+      if (normalized === null) {
+        commitHover(null, undefined, undefined, 'programmatic');
+        return;
+      }
+      const hover = createProgrammaticHoverEvent(normalized);
+      commitHover(
+        hover,
+        hover?.canvasPoint.canvasX,
+        hover?.canvasPoint.canvasY,
+        'programmatic',
+      );
+    },
+    setOverlays(nextOverlays, reason = 'set') {
+      if (disposed) {
+        return;
+      }
+      if (reason === 'set') {
+        const nextKinds = new Set(nextOverlays.map((overlay) => overlay.kind));
+        overlays = [
+          ...overlays.filter((overlay) => !nextKinds.has(overlay.kind)),
+          ...nextOverlays,
+        ];
+      } else {
+        overlays = [...nextOverlays];
+      }
+      emitter.emit('overlaychange', { overlays, reason });
+    },
+    requestReferenceLineCreate({
+      pointerCssX,
+      pointerCssY,
+      source = 'programmatic',
+    }) {
+      if (disposed) return null;
+      const plotRect = commands.getPlotRectAtPoint(pointerCssX, pointerCssY);
+      if (plotRect === null) return null;
+      const value = pixelToAxis(
+        pointerCssX,
+        optionsState.viewport.x,
+        plotRect.xCssPx,
+        plotRect.xCssPx + plotRect.widthCssPx,
+      );
+      if (!Number.isFinite(value)) return null;
+      const event = {
+        axis: 'x' as const,
+        canvasPoint: { xCssPx: pointerCssX, yCssPx: pointerCssY },
+        formattedValue: formatXyAxisValue(getXAxis(), value),
+        plotId: plotRect.id,
+        source,
+        value,
+        xKey: optionsState.columns.xKey ?? null,
+      };
+      optionsState.onReferenceLineCreateRequest?.(event);
+      emitter.emit('referencelinecreaterequest', event);
+      return event;
+    },
+    setReferenceLineHover(request) {
+      if (disposed) return null;
+      const next = request === null
+        ? null
+        : {
+            canvasPoint: {
+              xCssPx: request.pointerCssX,
+              yCssPx: request.pointerCssY,
+            },
+            detailsVisible: request.detailsVisible ?? true,
+            formattedValue: request.hit.formattedValue,
+            id: request.hit.id,
+            line: request.hit.line,
+            plotId: request.hit.plotId,
+            value: request.hit.value,
+          };
+      if (areReferenceLineHoverEventsEqual(activeReferenceLineHover, next)) {
+        return activeReferenceLineHover;
+      }
+      activeReferenceLineHover = next;
+      refreshReferenceLineOverlays();
+      optionsState.onReferenceLineHoverChange?.(next);
+      emitter.emit('referencelinehoverchange', next);
+      return next;
+    },
+    setReferenceLines(lines) {
+      if (disposed) return;
+      replaceReferenceLines(lines);
+    },
+    setReferenceLineValue({
+      emit = false,
+      id,
+      phase = 'commit',
+      previousValue,
+      source = 'programmatic',
+      value,
+    }) {
+      if (disposed || !Number.isFinite(value)) return false;
+      const index = referenceLines.findIndex((line) => line.id === id);
+      if (index < 0) return false;
+      const current = referenceLines[index]!;
+      const previous = previousValue ?? current.value;
+      const nextLine = current.value === value ? current : { ...current, value };
+      if (nextLine !== current) {
+        referenceLines = referenceLines.map((line, lineIndex) =>
+          lineIndex === index ? nextLine : line,
+        );
+        optionsState = { ...optionsState, referenceLines };
+      }
+      activeReferenceLineDraggingId =
+        phase === 'start' || phase === 'preview' ? id : null;
+      const previousReferenceLineHover = activeReferenceLineHover;
+      if (activeReferenceLineHover?.id === id) {
+        activeReferenceLineHover = {
+          ...activeReferenceLineHover,
+          formattedValue: formatXyAxisValue(getXAxis(), value),
+          line: nextLine,
+          value,
+        };
+      }
+      refreshReferenceLineOverlays();
+      emitReferenceLineHoverChangeIfNeeded(previousReferenceLineHover);
+      if (emit) {
+        const event = {
+          formattedValue: formatXyAxisValue(getXAxis(), value),
+          id,
+          line: nextLine,
+          phase,
+          previousValue: previous,
+          source,
+          value,
+        };
+        optionsState.onReferenceLineChange?.(event);
+        emitter.emit('referencelinechange', event);
+      }
+      return true;
+    },
+    setViewport(
+      viewport: XyViewport,
+      reason: XyViewportChangeReason = 'programmatic',
+      phase: XyViewportChangePhase = 'commit',
+    ) {
+      if (disposed) {
+        return;
+      }
+      optionsState = { ...optionsState, viewport };
+      viewportGeneration += 1;
+      if (renderer?.updateViewport !== undefined) {
+        renderer.updateViewport(viewport, {
+          generation: viewportGeneration,
+          phase,
+          reason,
+        });
+      } else {
+        renderer?.update({ viewport });
+      }
+      const previousReferenceLineHover = activeReferenceLineHover;
+      reconcileReferenceLineHoverState();
+      if (phase === 'commit') {
+        refreshNavigatorOverlay();
+        refreshPointMarkerOverlays();
+      }
+      refreshReferenceLineOverlays();
+      emitReferenceLineHoverChangeIfNeeded(previousReferenceLineHover);
+      optionsState.onViewportChange?.(viewport, reason, phase);
+      emitter.emit('viewportchange', { phase, reason, viewport });
+    },
+    panFromDrag(request) {
+      if (disposed) {
+        return null;
+      }
+      const startedAt = performance.now();
+      const result = panXyViewportFromDrag({
+        axisMode: request.axisMode,
+        currentPointerCssX: request.currentPointerCssX,
+        currentPointerCssY: request.currentPointerCssY,
+        plotId: request.plotId,
+        plotRects: getCurrentPlotRects(),
+        startPointerCssX: request.startPointerCssX,
+        startPointerCssY: request.startPointerCssY,
+        startViewport: request.startViewport,
+      });
+
+      if (result === null) {
+        return null;
+      }
+
+      commands.setViewport(result.viewport, 'drag', 'preview');
+      emitMetrics({
+        at: performance.now(),
+        detail: JSON.stringify({
+          axisMode: request.axisMode,
+          deltaX: result.deltaX,
+          deltaY: result.deltaY,
+          operation: 'drag-pan',
+          plotId: result.plotId,
+          updateCount: request.updateCount ?? 0,
+        }),
+        durationMs: performance.now() - startedAt,
+        phase: 'interaction',
+      });
+      return result;
+    },
+    hoverAtPoint(request) {
+      if (disposed) {
+        return null;
+      }
+      const { hover, metrics } = chart.hoverAtPoint(request, context);
+      commitHover(hover, request.pointerCssX, request.pointerCssY, 'pointer');
+      if (metrics !== undefined) {
+        emitMetrics({
+          at: performance.now(),
+          detail: JSON.stringify(metrics.detail),
+          durationMs: metrics.durationMs,
+          phase: 'hover',
+          pointCount: optionsState.columns.x.length,
+        });
+      }
+      return hover;
+    },
+    dragNavigator(request) {
+      if (disposed) {
+        return null;
+      }
+      const startedAt = performance.now();
+      const domain = dataDomain.x;
+      const x =
+        request.edge === null
+          ? dragXyNavigatorWindow({
+              currentPointerCssX: request.currentPointerCssX,
+              domain,
+              startPointerCssX: request.startPointerCssX,
+              startWindow: request.startWindow,
+              widthCssPx: request.widthCssPx,
+            })
+          : resizeXyNavigatorWindow({
+              currentPointerCssX: request.currentPointerCssX,
+              domain,
+              edge: request.edge,
+              startPointerCssX: request.startPointerCssX,
+              startWindow: request.startWindow,
+              widthCssPx: request.widthCssPx,
+            });
+      const nextViewport = createXyViewportWithSharedX(optionsState.viewport, x);
+      commands.setViewport(nextViewport, 'navigator', 'preview');
+      emitMetrics({
+        at: performance.now(),
+        detail: JSON.stringify({
+          durationMs: performance.now() - startedAt,
+          edge: request.edge ?? 'window',
+          operation: 'navigator-drag',
+          updateCount: request.updateCount ?? 0,
+          windowMax: x.max,
+          windowMin: x.min,
+        }),
+        durationMs: performance.now() - startedAt,
+        phase: 'interaction',
+      });
+      return x;
+    },
+    setMeasurement(measurement) {
+      if (disposed) {
+        return;
+      }
+      activeMeasurement = measurement;
+      updateMeasurementOverlay(measurement);
+      optionsState.onMeasurementChange?.(measurement);
+      emitter.emit('measurementchange', measurement);
+    },
+    selectLasso(request) {
+      return selectShape(createLassoRequest(request));
+    },
+    selectLassoAsync(request) {
+      const bounds = getXySelectionPolygonBounds({ points: request.points, yKey: request.yKey ?? '' });
+      return selectAsync(
+        createLassoRequest(request),
+        bounds && { points: request.points, x: bounds.x, y: bounds.y },
+        request.signal,
+      );
+    },
+    selectRectangle(request) {
+      return selectShape(createRectangleRequest(request));
+    },
+    selectRectangleAsync(request) {
+      return selectAsync(createRectangleRequest(request), {
+        x: normalizeXyRange(request.bounds.x),
+        y: normalizeXyRange(request.bounds.y),
+      }, request.signal);
+    },
+    togglePointMarker(request) {
+      if (
+        disposed ||
+        chart.canMarkPoints?.(optionsState) === false ||
+        resolvePointIndexForSourceIndex(request.sourceIndex) === null
+      ) {
+        return false;
+      }
+
+      const sourceIndex = Math.floor(request.sourceIndex);
+      const existingIndex = pointMarkerSourceIndices.indexOf(sourceIndex);
+      if (existingIndex >= 0) {
+        pointMarkerSourceIndices = pointMarkerSourceIndices.filter(
+          (candidate) => candidate !== sourceIndex,
+        );
+        refreshPointMarkerOverlays();
+        return false;
+      }
+
+      const nextSourceIndices = [...pointMarkerSourceIndices, sourceIndex];
+      pointMarkerSourceIndices =
+        nextSourceIndices.length > MAX_POINT_MARKERS
+          ? nextSourceIndices.slice(nextSourceIndices.length - MAX_POINT_MARKERS)
+          : nextSourceIndices;
+      refreshPointMarkerOverlays();
+      return true;
+    },
+    zoomToRectangle(request) {
+      if (disposed) {
+        return null;
+      }
+      const feedback = createXyRectangleZoomFeedback({
+        axisMode: request.axisMode,
+        axisModeStrategy: request.axisModeStrategy,
+        currentPointerCssX: request.currentPointerCssX,
+        currentPointerCssY: request.currentPointerCssY,
+        plotRect: request.plotRect,
+        startPointerCssX: request.startPointerCssX,
+        startPointerCssY: request.startPointerCssY,
+      });
+
+      if (feedback !== null) {
+        commands.setOverlays([
+          {
+            id: 'rectangle-zoom-preview',
+            kind: 'rectangle-zoom',
+            plotId: feedback.plotId,
+            rect: feedback,
+          },
+        ]);
+      }
+
+      const startedAt = request.startedAt ?? performance.now();
+      const result = zoomXyViewportToRectangle({
+        axisMode: request.axisMode,
+        axisModeStrategy: request.axisModeStrategy,
+        currentPointerCssX: request.currentPointerCssX,
+        currentPointerCssY: request.currentPointerCssY,
+        plotRect: request.plotRect,
+        startPointerCssX: request.startPointerCssX,
+        startPointerCssY: request.startPointerCssY,
+        viewport: optionsState.viewport,
+      });
+
+      if (result === null) {
+        return null;
+      }
+
+      commands.setViewport(result.viewport, 'rectangle-zoom');
+      emitMetrics({
+        at: performance.now(),
+        detail: JSON.stringify({
+          axisMode: resolveXyRectangleZoomEffectiveAxisMode(request),
+          operation: 'rectangle-zoom',
+          plotId: result.plotId,
+          rectHeight: result.zoomRect.heightCssPx,
+          rectWidth: result.zoomRect.widthCssPx,
+        }),
+        durationMs: performance.now() - startedAt,
+        phase: 'interaction',
+      });
+      return result;
+    },
+    zoomAtPointer(request) {
+      if (disposed) {
+        return null;
+      }
+      const startedAt = performance.now();
+      const result = zoomXyViewportAtPointer({
+        axisMode: request.axisMode,
+        deltaMode: request.deltaMode,
+        deltaY: request.deltaY,
+        plotRects: getCurrentPlotRects(),
+        pointerCssX: request.pointerCssX,
+        pointerCssY: request.pointerCssY,
+        viewport: optionsState.viewport,
+      });
+
+      if (result === null) {
+        return null;
+      }
+
+      commands.setViewport(result.viewport, 'wheel', request.phase ?? 'commit');
+      emitMetrics({
+        at: performance.now(),
+        detail: JSON.stringify({
+          axisMode: request.axisMode,
+          browserDeltaX: request.deltaX ?? 0,
+          browserDeltaY: request.deltaY,
+          effectiveDeltaY: request.deltaY,
+          operation: 'wheel-zoom',
+          plotId: result.plotId,
+          scale: result.scale,
+        }),
+        durationMs: performance.now() - startedAt,
+        phase: 'interaction',
+      });
+      return result;
+    },
+  };
+
+  Object.assign(commands, chart.commands?.(context));
+
+  interface ShapeSelection {
+    kind?: XySelectionKind;
+    metricDetail: Record<string, number>;
+    plotId: string;
+    selectionFilter(yKeys: readonly string[]): XySelectionFilter;
+    shape: XyChartShape;
+    tool: 'lasso' | 'rectangle';
+    yKey?: string;
+  }
+
+  function createLassoRequest(request: XyLassoSelectionRequest): ShapeSelection {
+    return {
+      kind: request.kind,
+      metricDetail: { lassoPointCount: request.points.length },
+      plotId: request.plotId,
+      selectionFilter: (yKeys) => createLassoSelectionFilter(request, yKeys),
+      shape: { plotId: request.plotId, points: request.points },
+      tool: 'lasso',
+      yKey: request.yKey,
+    };
+  }
+
+  function createRectangleRequest({ bounds, kind, plotId }: XyRectangleSelectionRequest): ShapeSelection {
+    return {
+      kind,
+      metricDetail: {},
+      plotId,
+      selectionFilter: (yKeys) => createRectangleSelectionFilter({ bounds, plotId }, yKeys),
+      shape: { plotId, x: bounds.x, y: bounds.y },
+      tool: 'rectangle',
+      yKey: bounds.yKey,
+    };
+  }
+
+  /** The columns whose values can lie inside a shape. */
+  function getSelectionKeys(plotId: string, yKey?: string): readonly string[] {
+    const plot = optionsState.spec.plots.find(({ id }) => id === plotId);
+    return plot === undefined ? yKey === undefined ? [] : [yKey] : chart.getYKeys(plot, yKey);
+  }
+
+  function selectShape(request: ShapeSelection): XySelectionEvent | null {
+    if (disposed) return null;
+    const { metricDetail, plotId, shape, tool } = request;
+    const startedAt = performance.now();
+    const yKeys = getSelectionKeys(plotId, request.yKey);
+    const { candidateCount, mode, sourceIndices } = chart.selectAggregates?.(shape, context) ??
+      selectVisibleRows(shape, yKeys);
+    const durationMs = performance.now() - startedAt;
+    return commitSelection({
+      durationMs,
+      kind: request.kind ?? 'replace',
+      metricDetail: {
+        candidateCount, computeMs: durationMs, ...metricDetail, mode, observableMs: durationMs, transferMs: 0,
+      },
+      operation: `${tool}-selection`,
+      plotId,
+      rawSourceIndices: sourceIndices,
+      selectionFilter: request.selectionFilter(yKeys),
+      tool,
+    });
+  }
+
+  function selectVisibleRows(shape: XyChartShape, yKeys: readonly string[]) {
+    const { columns } = optionsState;
+    let candidateCount = 0;
+    let sourceIndices: Uint32Array = new Uint32Array(0);
+    yKeys.forEach((yKey, index) => {
+      let found: Uint32Array;
+      if ('points' in shape) {
+        const result = selectXySourceIndicesInPolygon(columns, { points: shape.points, yKey });
+        candidateCount += result.diagnostics.candidateCount;
+        found = result.sourceIndices;
+      } else {
+        candidateCount += estimateXySelectionCandidateCount(columns, shape);
+        found = selectXySourceIndicesInBounds(columns, { x: shape.x, y: shape.y, yKey });
+      }
+      sourceIndices = index === 0 ? found : mergeXySelectionSourceIndices(sourceIndices, found);
+    });
+    return { candidateCount, mode: 'source-indices', sourceIndices };
+  }
+
+  async function selectAsync(
+    request: ShapeSelection,
+    /** Null for an outline without an area, which selects no rows. */
+    bounds: Omit<SelectionShape, 'yKey'> | null,
+    signal?: AbortSignal,
+  ): Promise<XySelectionEvent | null> {
+    if (disposed || signal?.aborted) return null;
+    const { kind = 'replace', plotId, tool } = request;
+    const yKeys = getSelectionKeys(plotId, request.yKey);
+    const version = ++selectionVersion;
+    const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true;
+    const startedAt = performance.now();
+    const selectOnGpu: SelectRowsOnGpu = async (gpuRequest) =>
+      renderer === null ? null : await gpuSelections.get(renderer)?.(gpuRequest) ?? null;
+    // Data that changes meanwhile needs a new pass. The blocking command ends
+    // the race when a stream is faster than that.
+    for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
+      const { columns } = optionsState;
+      if (bounds === null || yKeys.length === 0 || chart.showsAggregates?.(context) === true) break;
+      let rows: RowMask | null = null;
+      let backendName = 'cpu';
+      for (const yKey of yKeys) {
+        const result = await selectRows(columns, { ...bounds, yKey }, isCurrent, selectOnGpu);
+        if (result === null || !isCurrent()) return null;
+        rows = rows === null ? result.rows : combineRowMasks(rows, result.rows, 'union');
+        backendName = result.backend;
+      }
+      const current = optionsState.columns;
+      // Only the columns of a client view keep their values. Applications can
+      // refill the same arrays and pass them in a new object.
+      if (current !== columns && !(
+        boundColumns.has(columns) && boundColumns.has(current) &&
+        current.x === columns.x && yKeys.every((yKey) => current.y[yKey] === columns.y[yKey])
+      )) continue;
+      const computeMs = performance.now() - startedAt;
+      return commitSelection({
+        durationMs: computeMs,
+        kind,
+        metricDetail: { backend: backendName, computeMs, mode: 'asynchronous' },
+        operation: `${tool}-selection`,
+        plotId,
+        rawSourceIndices: rowsToSourceIndices(rows!, current),
+        rows: rows!,
+        selectionFilter: request.selectionFilter(yKeys),
+        tool,
+      });
+    }
+    return selectShape(request);
+  }
+
+  function commitSelection({
+    durationMs,
+    kind,
+    metricDetail,
+    operation,
+    plotId,
+    rawSourceIndices,
+    rows,
+    selectionFilter,
+    tool,
+  }: {
+    durationMs: number;
+    kind: 'append' | 'replace';
+    metricDetail?: Record<string, number | string>;
+    operation: string;
+    plotId: string;
+    rawSourceIndices: Uint32Array;
+    /** The rows of this gesture, also the ones that a client view hides. */
+    rows?: RowMask;
+    selectionFilter?: XySelectionFilter;
+    tool: 'lasso' | 'programmatic' | 'rectangle';
+  }) {
+    selectionVersion += 1;
+    const sourceIndices =
+      kind === 'append'
+        ? mergeXySelectionSourceIndices(
+            optionsState.selectedSourceIndices ?? new Uint32Array(0),
+            rawSourceIndices,
+          )
+        : rawSourceIndices;
+    const selectionState = createXySelectionState(
+      optionsState.columns,
+      sourceIndices,
+    );
+    activeSelectionFilters =
+      kind === 'append'
+        ? selectionFilter === undefined
+          ? activeSelectionFilters
+          : [...activeSelectionFilters, selectionFilter]
+        : selectionFilter === undefined
+          ? []
+          : [selectionFilter];
+    optionsState = { ...optionsState, selectedSourceIndices: selectionState.sourceIndices };
+    renderer?.update({ selectedSourceIndices: selectionState.sourceIndices });
+    const event = {
+      durationMs,
+      filters: activeSelectionFilters,
+      kind,
+      plotId,
+      sampleIds: selectionState.sampleIds,
+      selectedCount: selectionState.selectedCount,
+      sourceIndices: selectionState.sourceIndices,
+      tool,
+      viewport: optionsState.viewport,
+    };
+    selectionInputs.set(event, {
+      continues: ownSelections.has(instance), rows, sourceIndices: rawSourceIndices,
+    });
+    ownSelections.add(instance);
+    optionsState.onSelectionChange?.(event);
+    emitter.emit('selectionchange', event);
+    emitMetrics({
+      at: performance.now(),
+      detail: JSON.stringify({
+        candidateCount: rawSourceIndices.length,
+        computeMs: durationMs,
+        durationMs,
+        mode: 'programmatic',
+        operation,
+        plotId,
+        ...metricDetail,
+        observableMs: metricDetail?.observableMs ?? durationMs,
+        sampleIds: selectionState.sampleIds,
+        selectedCount: selectionState.selectedCount,
+        transferMs: metricDetail?.transferMs ?? 0,
+      }),
+      durationMs,
+      phase: 'selection',
+      selectedPointCount: selectionState.selectedCount,
+    });
+    return event;
+  }
+
+  function createRectangleSelectionFilter(
+    { bounds, plotId }: Pick<XyRectangleSelectionRequest, 'bounds' | 'plotId'>,
+    yKeys: readonly string[],
+  ): XySelectionFilter {
+    return createSelectionFilter(plotId, 'rectangle', bounds.x, bounds.y, yKeys);
+  }
+
+  function createLassoSelectionFilter(
+    { plotId, points }: XyLassoSelectionRequest,
+    yKeys: readonly string[],
+  ): XySelectionFilter {
+    const bounds = getXySelectionPointBounds(points) ?? { x: { max: 0, min: 0 }, y: { max: 0, min: 0 } };
+    return {
+      ...createSelectionFilter(plotId, 'lasso', bounds.x, bounds.y, yKeys),
+      points: points.map((point) => ({ x: point.x, y: point.y })),
+    };
+  }
+
+  function createSelectionFilter(
+    plotId: string, shape: 'lasso' | 'rectangle', xRange: XyRange, yRange: XyRange, yKeys: readonly string[],
+  ): XySelectionFilter {
+    const x = normalizeXyRange(xRange);
+    const y = normalizeXyRange(yRange);
+    const yKey = yKeys[0] ?? plotId;
+    const source = getAxisForColumn(yKey)?.source;
+    return {
+      dimensions: createXySelectionDimensions(yKey, x, y),
+      parameterKey: yKey,
+      plotId,
+      ranges: { parameter: y, x, y },
+      shape,
+      ...(source === undefined ? {} : { source }),
+      yKey,
+      ...(yKeys.length > 1 ? { yKeys } : {}),
+    };
+  }
+
+  function createXySelectionDimensions(
+    yKey: string,
+    x: XyRange,
+    y: XyRange,
+  ): readonly XySelectionDimension[] {
+    return [
+      createXySelectionDimension('x', getXAxisKey(), x, getXAxis()),
+      createXySelectionDimension('y', yKey, y, getAxisForColumn(yKey)),
+    ];
+  }
+
+  function createXySelectionDimension(
+    axis: 'x' | 'y',
+    parameterKey: string,
+    range: XyRange,
+    axisMetadata: XyPointAxisMetadata | undefined,
+  ): XySelectionDimension {
+    const valueType = axisMetadata?.kind ?? 'unknown';
+    const values = getXySelectedCategoricalValues(axisMetadata, range);
+    return {
+      axis,
+      parameterKey,
+      range,
+      ...(axisMetadata?.source === undefined ? {} : { source: axisMetadata.source }),
+      valueType,
+      ...(values === undefined ? {} : { values }),
+    };
+  }
+
+  function getXySelectedCategoricalValues(
+    axisMetadata: XyPointAxisMetadata | undefined,
+    range: XyRange,
+  ): XySelectionDimension['values'] | undefined {
+    if (
+      axisMetadata === undefined ||
+      (axisMetadata.kind !== 'categorical' && axisMetadata.kind !== 'boolean') ||
+      axisMetadata.categories === undefined
+    ) {
+      return undefined;
+    }
+    return axisMetadata.categories
+      .filter(
+        (category) => category.encoded >= range.min && category.encoded <= range.max,
+      )
+      .map((category) => ({
+        encoded: category.encoded,
+        label: category.label,
+        value:
+          axisMetadata.kind === 'boolean'
+            ? coerceBooleanCategoryValue(category.value)
+            : category.value,
+      }));
+  }
+
+  function coerceBooleanCategoryValue(value: boolean | number | string): boolean | string {
+    if (typeof value === 'boolean') {
+      return value;
+    }
+    if (value === 'true') {
+      return true;
+    }
+    if (value === 'false') {
+      return false;
+    }
+    return String(value);
+  }
+
+  function getXySelectionPointBounds(
+    points: readonly XySelectionPoint[],
+  ): { x: XyRange; y: XyRange } | null {
+    if (points.length === 0) {
+      return null;
+    }
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    for (const point of points) {
+      minX = Math.min(minX, point.x);
+      maxX = Math.max(maxX, point.x);
+      minY = Math.min(minY, point.y);
+      maxY = Math.max(maxY, point.y);
+    }
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(minY) ||
+      !Number.isFinite(maxY)
+    ) {
+      return null;
+    }
+    return {
+      x: { max: maxX, min: minX },
+      y: { max: maxY, min: minY },
+    };
+  }
+
+  function normalizeXyRange(range: XyRange): XyRange {
+    return {
+      max: Math.max(range.min, range.max),
+      min: Math.min(range.min, range.max),
+    };
+  }
+
+  function createProgrammaticHoverEvent(sourceIndex: number): XyHoverEvent | null {
+    const pointIndex = resolvePointIndexForSourceIndex(sourceIndex);
+    if (pointIndex === null || !clientRowIsActive(optionsState.columns.activeMask, pointIndex)) {
+      return null;
+    }
+
+    const plot =
+      optionsState.spec.plots.find((item) => item.id === activePlotId) ??
+      optionsState.spec.plots.find((item) => item.id === optionsState.focusedPlotId) ??
+      optionsState.spec.plots[0];
+    if (plot === undefined) {
+      return null;
+    }
+    if (chart.hoverAtRow !== undefined) {
+      // The row can have a value in another subplot only.
+      for (const { id } of [plot, ...optionsState.spec.plots.filter((item) => item !== plot)]) {
+        const hover = chart.hoverAtRow(pointIndex, id, context);
+        if (hover !== null) return hover;
+      }
+      return null;
+    }
+
+    const x = optionsState.columns.x[pointIndex];
+    const yKey = chart.getYKeys(plot).find((key) => Number.isFinite(optionsState.columns.y[key]?.[pointIndex]));
+    const y = yKey === undefined ? undefined : optionsState.columns.y[yKey]?.[pointIndex];
+    if (yKey === undefined || typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return null;
+    }
+
+    const plotRect = getCurrentPlotRects().find((rect) => rect.id === plot.id);
+    const yRange = optionsState.viewport.yByPlot[plot.id];
+    if (plotRect === undefined || yRange === undefined) {
+      return null;
+    }
+
+    return {
+      canvasPoint: {
+        canvasX: axisToPixel(
+          x,
+          optionsState.viewport.x,
+          plotRect.xCssPx,
+          plotRect.xCssPx + plotRect.widthCssPx,
+        ),
+        canvasY: axisToPixel(
+          y,
+          yRange,
+          plotRect.yCssPx + plotRect.heightCssPx,
+          plotRect.yCssPx,
+        ),
+      },
+      candidateCount: 1,
+      distancePx: 0,
+      durationMs: 0,
+      pinned: false,
+      point: createXyPointRef({
+        columns: optionsState.columns,
+        plotId: plot.id,
+        sourceIndex,
+        fallbackId: optionsState.columns.ids[pointIndex],
+        x,
+        y,
+        yKey,
+      }),
+      source: 'programmatic',
+      sourcePointIndex: pointIndex,
+    };
+  }
+
+  const instance: XyPlotInstance = {
+    canvas,
+    commands,
+    hostElement,
+    overlayElement,
+    dispose() {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      disposables.dispose();
+      emitter.clear();
+    },
+    on(event, handler) {
+      return emitter.on(event, handler);
+    },
+    update(requestedOptions: Partial<XyEngineOptions>) {
+      if (disposed) {
+        return;
+      }
+      // An explicit `focusedPlotId: undefined` clears the focus. The renderers
+      // treat `undefined` as "not provided", so pass the clear on as `null`.
+      const partialOptions: Partial<XyEngineOptions> =
+        'focusedPlotId' in requestedOptions && requestedOptions.focusedPlotId === undefined
+          ? { ...requestedOptions, focusedPlotId: null }
+          : requestedOptions;
+      const next = partialOptions.columns;
+      if (next && next !== optionsState.columns && !boundColumns.has(next)) {
+        resetColumnIndexes(next);
+      }
+      const previousSelectedSourceIndices = optionsState.selectedSourceIndices;
+      const selectionRepeated = isVisibleLinkedRows(partialOptions.selectedSourceIndices);
+      if (
+        partialOptions.selectedSourceIndices !== undefined && !selectionRepeated &&
+        partialOptions.selectedSourceIndices !== previousSelectedSourceIndices
+      ) {
+        selectionVersion += 1;
+      }
+      const nextReferenceLines = partialOptions.referenceLines === undefined
+        ? undefined
+        : normalizeReferenceLines(chart.name, partialOptions.referenceLines);
+      optionsState = {
+        ...optionsState,
+        ...partialOptions,
+        ...(nextReferenceLines === undefined ? {} : { referenceLines: nextReferenceLines }),
+      };
+      if (
+        partialOptions.columns !== undefined || partialOptions.spec !== undefined ||
+        partialOptions.dataDomain !== undefined
+      ) {
+        dataDomain = partialOptions.dataDomain ??
+          chart.calculateDomain(optionsState.columns, optionsState.spec);
+      }
+      if (
+        partialOptions.selectedSourceIndices !== undefined && !selectionRepeated &&
+        !areSourceIndexArraysEqual(
+          previousSelectedSourceIndices,
+          partialOptions.selectedSourceIndices,
+        )
+      ) {
+        activeSelectionFilters = [];
+        ownSelections.delete(instance);
+      }
+      if (partialOptions.hoverSourceIndex !== undefined) {
+        const normalized = normalizeHoverSourceIndex(
+          partialOptions.hoverSourceIndex,
+          optionsState.columns,
+        );
+        if (normalized === null) {
+          activeHover = null;
+          activeHoverEvent = null;
+          activeHoverSource = null;
+          updateHoverOverlays(null);
+        } else {
+          activeHover = normalized;
+          activeHoverEvent = null;
+          activeHoverSource = 'programmatic';
+        }
+        optionsState = { ...optionsState, hoverSourceIndex: normalized };
+      }
+      renderer?.update(buildRendererUpdateOptions(partialOptions, buildRendererOptions()));
+      if (
+        partialOptions.viewport !== undefined ||
+        partialOptions.columns !== undefined ||
+        'focusedPlotId' in partialOptions ||
+        'navigatorCssPx' in partialOptions ||
+        partialOptions.spec !== undefined
+      ) {
+        const previousReferenceLineHover = activeReferenceLineHover;
+        if (nextReferenceLines === undefined) reconcileReferenceLineHoverState();
+        refreshNavigatorOverlay();
+        refreshPointMarkerOverlays();
+        if (nextReferenceLines === undefined) {
+          refreshReferenceLineOverlays();
+          emitReferenceLineHoverChangeIfNeeded(previousReferenceLineHover);
+        }
+      }
+      if (nextReferenceLines !== undefined) {
+        replaceReferenceLines(nextReferenceLines);
+      }
+      if (
+        partialOptions.viewport !== undefined || partialOptions.columns !== undefined ||
+        'focusedPlotId' in partialOptions || partialOptions.spec !== undefined ||
+        'navigatorCssPx' in partialOptions
+      ) {
+        emitLayoutChange('update');
+      }
+    },
+    use(binding: XyBinding) {
+      if (disposed) {
+        return toDisposable(() => {});
+      }
+      const attached =
+        typeof binding === 'function' ? binding(instance) : binding.attach(instance);
+      const disposable = normalizeDisposable(attached);
+      bindingDisposables.add(disposable);
+      return disposable;
+    },
+  };
+
+  appendHandlers.set(instance, async ({
+    capacity,
+    columns,
+    dataDomain: nextDomain,
+    maxPointSize,
+    packedStyles,
+    startPoint,
+  }) => {
+    if (disposed) return;
+    if (renderer?.appendData !== undefined) {
+      await renderer.appendData({ capacity, columns, maxPointSize, packedStyles, startPoint });
+    } else {
+      renderer?.update({ columns });
+    }
+    const domainChanged = !areXyDataDomainsEqual(dataDomain, nextDomain);
+    const previousColumns = optionsState.columns as XyDisplayColumns;
+    const nextColumns = columns as XyDisplayColumns;
+    const axesChanged = previousColumns.axisByColumn !== nextColumns.axisByColumn ||
+      previousColumns.xKey !== nextColumns.xKey;
+    optionsState = { ...optionsState, columns, dataDomain: nextDomain };
+    dataDomain = nextDomain;
+    if (domainChanged) refreshNavigatorOverlay();
+    // Appended batches can add categories or widen datetime spans; axes read them from the layout.
+    if (axesChanged) emitLayoutChange('data');
+    if (pointMarkerSourceIndices.length > 0) refreshPointMarkerOverlays();
+    if (referenceLines.length > 0) refreshReferenceLineOverlays();
+  });
+  finishAppendHandlers.set(instance, async () => {
+    await renderer?.finishDataAppend?.();
+  });
+
+  try {
+    createRenderer();
+    refreshNavigatorOverlay();
+    refreshReferenceLineOverlays();
+  } catch (error) {
+    handleSetupError(error, backend.setupErrorMessage ?? 'Unknown renderer setup error.');
+  }
+
+  return instance;
+
+  function areXyDataDomainsEqual(
+    left: XyDataDomain,
+    right: XyDataDomain,
+  ): boolean {
+    if (
+      left.x.min !== right.x.min || left.x.max !== right.x.max ||
+      Object.keys(left.yByPlot).length !== Object.keys(right.yByPlot).length
+    ) return false;
+    return Object.entries(left.yByPlot).every(([plotId, range]) => {
+      const other = right.yByPlot[plotId];
+      return other !== undefined && range.min === other.min && range.max === other.max;
+    });
+  }
+
+  function replaceOverlayKinds(
+    kinds: readonly XyOverlayKind[],
+    nextOverlays: readonly XyOverlayDescriptor[],
+    reason: 'clear' | 'replace' | 'set' = 'set',
+  ): void {
+    if (disposed) {
+      return;
+    }
+    const kindSet = new Set(kinds);
+    overlays = [
+      ...overlays.filter((overlay) => !kindSet.has(overlay.kind)),
+      ...nextOverlays,
+    ];
+    emitter.emit('overlaychange', { overlays, reason });
+  }
+
+  function refreshNavigatorOverlay(): void {
+    if (disposed) {
+      return;
+    }
+    const layout = getCurrentLayout();
+    const navigatorRect = layout.navigatorRect;
+    if (navigatorRect === null) {
+      replaceOverlayKinds(['navigator'], [], 'clear');
+      return;
+    }
+    const domain = dataDomain.x;
+    const windowPixels = calculateXyNavigatorWindowPixels(
+      optionsState.viewport.x,
+      domain,
+      navigatorRect.widthCssPx,
+    );
+    replaceOverlayKinds(
+      ['navigator'],
+      [
+        {
+          domain,
+          id: 'x-navigator',
+          kind: 'navigator',
+          rect: {
+            heightCssPx: navigatorRect.heightCssPx,
+            widthCssPx: navigatorRect.widthCssPx,
+            xCssPx: navigatorRect.xCssPx,
+            yCssPx: navigatorRect.yCssPx,
+          },
+          viewportRect: {
+            heightCssPx: Math.max(1, navigatorRect.heightCssPx - 8),
+            widthCssPx: windowPixels.widthCssPx,
+            xCssPx: navigatorRect.xCssPx + windowPixels.leftCssPx,
+            yCssPx: navigatorRect.yCssPx + 4,
+          },
+          window: optionsState.viewport.x,
+          windowLabel: {
+            max: formatXyAxisValue(getXAxis(), optionsState.viewport.x.max),
+            min: formatXyAxisValue(getXAxis(), optionsState.viewport.x.min),
+          },
+        },
+      ],
+    );
+  }
+
+  function refreshPointMarkerOverlays(): void {
+    if (disposed) {
+      return;
+    }
+    if (pointMarkerSourceIndices.length === 0) {
+      replaceOverlayKinds(['point-marker'], [], 'clear');
+      return;
+    }
+
+    const layout = getCurrentLayout();
+    const markerOverlays: XyOverlayDescriptor[] = [];
+
+    for (const sourceIndex of pointMarkerSourceIndices) {
+      const pointIndex = resolvePointIndexForSourceIndex(sourceIndex);
+      if (pointIndex === null) {
+        continue;
+      }
+      const x = optionsState.columns.x[pointIndex];
+      if (typeof x !== 'number' || !Number.isFinite(x)) {
+        continue;
+      }
+
+      for (const plot of optionsState.spec.plots) {
+        const plotRect = layout.plotRects.find((rect) => rect.id === plot.id);
+        const yRange = optionsState.viewport.yByPlot[plot.id];
+        if (plotRect === undefined || yRange === undefined) continue;
+        const yKeys = chart.getYKeys(plot);
+        for (const yKey of yKeys) {
+          const y = optionsState.columns.y[yKey]?.[pointIndex];
+          if (typeof y !== 'number' || !Number.isFinite(y)) continue;
+
+          const xCssPx = axisToPixel(
+            x,
+            optionsState.viewport.x,
+            plotRect.xCssPx,
+            plotRect.xCssPx + plotRect.widthCssPx,
+          );
+          const yCssPx = axisToPixel(
+            y,
+            yRange,
+            plotRect.yCssPx + plotRect.heightCssPx,
+            plotRect.yCssPx,
+          );
+          const visualCenterOffset = chart.getMarkerOffset?.(optionsState, pointIndex) ?? { xCssPx: 0, yCssPx: 0 };
+          const visualCenterXCssPx = xCssPx + visualCenterOffset.xCssPx;
+          const visualCenterYCssPx = yCssPx + visualCenterOffset.yCssPx;
+          const label = formatXyColumnValueForDisplay({
+            axis: getAxisForColumn(yKey),
+            encodedValue: y,
+            sourceIndex: pointIndex,
+          }).label;
+
+          markerOverlays.push({
+            id: `point-marker:${sourceIndex}:${plot.id}${yKeys.length > 1 ? `:${yKey}` : ''}`,
+            kind: 'point-marker',
+            label,
+            line: {
+              xCssPx: visualCenterXCssPx,
+              y1CssPx: plotRect.yCssPx,
+              y2CssPx: plotRect.yCssPx + plotRect.heightCssPx,
+            },
+            plotId: plot.id,
+            point: {
+              xCssPx: visualCenterXCssPx,
+              yCssPx: visualCenterYCssPx,
+            },
+            sourceIndex,
+            yKey,
+            zIndex: 3,
+          });
+        }
+      }
+    }
+
+    replaceOverlayKinds(['point-marker'], markerOverlays);
+  }
+
+  function refreshReferenceLineOverlays(): void {
+    if (disposed) return;
+    if (referenceLines.length === 0) {
+      replaceOverlayKinds(['reference-line'], [], 'clear');
+      return;
+    }
+    const plotRects = getCurrentPlotRects();
+    const viewport = optionsState.viewport.x;
+    const nextOverlays: XyOverlayDescriptor[] = [];
+    for (const line of referenceLines) {
+      if (line.value < viewport.min || line.value > viewport.max) continue;
+      const scopedPlots = line.plotIds === undefined ? null : new Set(line.plotIds);
+      const segments = plotRects.flatMap((plotRect) => {
+        if (scopedPlots !== null && !scopedPlots.has(plotRect.id)) return [];
+        return [{
+          plotId: plotRect.id,
+          xCssPx: axisToPixel(
+            line.value,
+            viewport,
+            plotRect.xCssPx,
+            plotRect.xCssPx + plotRect.widthCssPx,
+          ),
+          y1CssPx: plotRect.yCssPx,
+          y2CssPx: plotRect.yCssPx + plotRect.heightCssPx,
+        }];
+      });
+      if (segments.length === 0) continue;
+      nextOverlays.push({
+        dragging: activeReferenceLineDraggingId === line.id,
+        formattedValue: formatXyAxisValue(getXAxis(), line.value),
+        hovered: activeReferenceLineHover?.id === line.id,
+        id: `reference-line:${line.id}`,
+        kind: 'reference-line',
+        label: line.label,
+        line,
+        referenceLineId: line.id,
+        segments,
+        style: line.style,
+        value: line.value,
+        zIndex: 4,
+      });
+    }
+    replaceOverlayKinds(['reference-line'], nextOverlays);
+  }
+
+  function replaceReferenceLines(lines: readonly XyReferenceLine[]): void {
+    const previousReferenceLineHover = activeReferenceLineHover;
+    referenceLines = normalizeReferenceLines(chart.name, lines);
+    optionsState = { ...optionsState, referenceLines };
+    reconcileReferenceLineHoverState();
+
+    if (
+      !referenceLines.some(
+        (line) => line.id === activeReferenceLineDraggingId && line.draggable === true,
+      )
+    ) {
+      activeReferenceLineDraggingId = null;
+    }
+
+    refreshReferenceLineOverlays();
+    emitReferenceLineHoverChangeIfNeeded(previousReferenceLineHover);
+  }
+
+  function reconcileReferenceLineHoverState(): void {
+    if (activeReferenceLineHover === null) return;
+    const hoveredLine = referenceLines.find(
+      (line) => line.id === activeReferenceLineHover?.id,
+    );
+    activeReferenceLineHover =
+      hoveredLine === undefined ||
+        !isReferenceLineVisibleInPlot(hoveredLine, activeReferenceLineHover.plotId)
+        ? null
+        : {
+            ...activeReferenceLineHover,
+            formattedValue: formatXyAxisValue(getXAxis(), hoveredLine.value),
+            line: hoveredLine,
+            value: hoveredLine.value,
+          };
+  }
+
+  function isReferenceLineVisibleInPlot(
+    line: XyReferenceLine,
+    plotId: string,
+  ): boolean {
+    return (
+      line.value >= optionsState.viewport.x.min &&
+      line.value <= optionsState.viewport.x.max &&
+      (line.plotIds === undefined || line.plotIds.includes(plotId)) &&
+      getCurrentPlotRects().some((plotRect) => plotRect.id === plotId)
+    );
+  }
+
+  function emitReferenceLineHoverChangeIfNeeded(
+    previous: XyReferenceLineHoverEvent | null,
+  ): void {
+    if (areReferenceLineHoverEventsEqual(previous, activeReferenceLineHover)) return;
+    optionsState.onReferenceLineHoverChange?.(activeReferenceLineHover);
+    emitter.emit('referencelinehoverchange', activeReferenceLineHover);
+  }
+
+  function resolvePointIndexForSourceIndex(sourceIndex: number): number | null {
+    if (!Number.isInteger(sourceIndex) || normalizeHoverSourceIndex(sourceIndex, optionsState.columns) === null) {
+      return null;
+    }
+    const source = optionsState.columns.sourceIndex;
+    if (!source) return sourceIndex;
+    const row = findRow(source, sourceIndex);
+    return row < 0 ? null : row;
+  }
+
+  function commitHover(
+    hover: ReturnType<XyPlotCommands['hoverAtPoint']>,
+    pointerCssX?: number,
+    pointerCssY?: number,
+    reason: 'binding' | 'command' | 'pointer' | 'programmatic' = 'command',
+  ): void {
+    if (disposed) {
+      return;
+    }
+    const nextHoverSourceIndex = normalizeHoverSourceIndex(
+      hover?.point.sourceIndex ?? null,
+      optionsState.columns,
+    );
+    const nextHoverSource = hover?.source ?? null;
+      const changed =
+        !areXyHoverEventsEquivalent(activeHoverEvent, hover, chart.getHoverKey) ||
+        activeHover !== nextHoverSourceIndex ||
+        activeHoverSource !== nextHoverSource;
+    activeHover = nextHoverSourceIndex;
+    activeHoverEvent = hover;
+    activeHoverSource = nextHoverSource;
+    optionsState = { ...optionsState, hoverSourceIndex: nextHoverSourceIndex };
+    renderer?.update({ hoverSourceIndex: nextHoverSourceIndex });
+
+    if (
+      hover === null ||
+      pointerCssX === undefined ||
+      pointerCssY === undefined
+    ) {
+      updateHoverOverlays(null);
+    } else {
+      updateHoverOverlays(hover, pointerCssX, pointerCssY);
+      commands.setActivePlot(hover.point.plotId, reason);
+    }
+
+    if (!changed) {
+      return;
+    }
+    optionsState.onHoverChange?.(hover);
+    emitter.emit('hoverchange', hover);
+  }
+
+  function getXAxis(): Parameters<typeof formatXyAxisValue>[0] {
+    const axisColumns = optionsState.columns as typeof optionsState.columns & {
+      axisByColumn?: Readonly<Record<string, Parameters<typeof formatXyAxisValue>[0]>>;
+      xKey?: string;
+    };
+    return axisColumns.xKey === undefined
+      ? undefined
+      : axisColumns.axisByColumn?.[axisColumns.xKey];
+  }
+
+  function getXAxisKey(): string {
+    return (
+      optionsState.columns as XyControllerOptions['columns'] & {
+        xKey?: string;
+      }
+    ).xKey ?? 'x';
+  }
+
+  function getAxisForColumn(columnKey: string): Parameters<typeof formatXyAxisValue>[0] {
+    const axisColumns = optionsState.columns as typeof optionsState.columns & {
+      axisByColumn?: Readonly<Record<string, Parameters<typeof formatXyAxisValue>[0]>>;
+    };
+    return axisColumns.axisByColumn?.[columnKey];
+  }
+
+  function updateHoverOverlays(
+    hover: ReturnType<XyPlotCommands['hoverAtPoint']>,
+    pointerCssX?: number,
+    pointerCssY?: number,
+  ): void {
+    if (hover === null || pointerCssX === undefined || pointerCssY === undefined) {
+      replaceOverlayKinds(['hover-guide', 'cursor-tooltip'], [], 'clear');
+      return;
+    }
+    replaceOverlayKinds(
+      ['hover-guide', 'cursor-tooltip'],
+      [
+        {
+          anchor: {
+            xCssPx: hover.canvasPoint.canvasX,
+            yCssPx: hover.canvasPoint.canvasY,
+          },
+          id: 'hover-guide',
+          kind: 'hover-guide',
+          plotId: hover.point.plotId,
+          sourceIndex: hover.point.sourceIndex,
+        },
+        {
+          anchor: {
+            xCssPx: pointerCssX,
+            yCssPx: pointerCssY,
+          },
+          id: 'cursor-tooltip',
+          kind: 'cursor-tooltip',
+          plotId: hover.point.plotId,
+          sourceIndex: hover.point.sourceIndex,
+        },
+      ],
+    );
+  }
+
+  function updateMeasurementOverlay(measurement: XyMeasurementEvent | null): void {
+    if (
+      measurement === null ||
+      measurement.current?.canvasPoint === undefined ||
+      measurement.reference.canvasPoint === undefined
+    ) {
+      replaceOverlayKinds(['measurement-guide'], [], 'clear');
+      return;
+    }
+    replaceOverlayKinds(
+      ['measurement-guide'],
+      [
+        {
+          current: {
+            xCssPx: measurement.current.canvasPoint.canvasX,
+            yCssPx: measurement.current.canvasPoint.canvasY,
+          },
+          id: 'measurement-guide',
+          kind: 'measurement-guide',
+          plotId: measurement.reference.plotId,
+          reference: {
+            xCssPx: measurement.reference.canvasPoint.canvasX,
+            yCssPx: measurement.reference.canvasPoint.canvasY,
+          },
+        },
+      ],
+    );
+  }
+}
+
+type XyHoverEventSnapshot = ReturnType<XyPlotCommands['hoverAtPoint']>;
+
+function areXyHoverEventsEquivalent(
+  previous: XyHoverEventSnapshot,
+  next: XyHoverEventSnapshot,
+  getKey: (hover: XyHoverEvent) => string = () => '',
+): boolean {
+  if (previous === next) {
+    return true;
+  }
+
+  if (previous === null || next === null) {
+    return false;
+  }
+
+  return (
+    previous.point.sourceIndex === next.point.sourceIndex &&
+    previous.point.plotId === next.point.plotId &&
+    previous.point.yKey === next.point.yKey &&
+    previous.source === next.source &&
+    getKey(previous) === getKey(next)
+  );
+}
+
+function buildRendererUpdateOptions(
+  partialOptions: Partial<XyEngineOptions>,
+  rendererOptions: XyRendererOptions,
+): Partial<XyControllerOptions> {
+  const controllerOptions: Partial<XyEngineOptions> & Record<string, unknown> = { ...partialOptions };
+  delete controllerOptions.canvasClassName;
+  delete controllerOptions.canvasLabel;
+  delete controllerOptions.dataDomain;
+  delete controllerOptions.forceWebglUnavailable;
+  delete controllerOptions.hostClassName;
+  delete controllerOptions.onReferenceLineChange;
+  delete controllerOptions.onReferenceLineCreateRequest;
+  delete controllerOptions.onReferenceLineHoverChange;
+  delete controllerOptions.overlayClassName;
+  delete controllerOptions.preserveDrawingBuffer;
+  delete controllerOptions.rendererFactory;
+  delete controllerOptions.referenceLines;
+  return {
+    ...controllerOptions,
+    onHoverChange: rendererOptions.onHoverChange,
+    onMeasurementChange: rendererOptions.onMeasurementChange,
+    onMetrics: rendererOptions.onMetrics,
+    onSelectionChange: rendererOptions.onSelectionChange,
+    onViewportChange: rendererOptions.onViewportChange,
+    onViewportRender: rendererOptions.onViewportRender,
+  };
+}
+
+function normalizeDisposable(
+  disposable: Disposable | (() => void) | void,
+): Disposable {
+  if (!disposable) {
+    return toDisposable(() => {});
+  }
+  return typeof disposable === 'function' ? toDisposable(disposable) : disposable;
+}
+
+function splitClassNames(className: string): string[] {
+  return className.split(/\s+/).filter(Boolean);
+}
+
+function areSourceIndexArraysEqual(
+  first: Uint32Array | readonly number[] | undefined,
+  second: Uint32Array | readonly number[] | undefined,
+): boolean {
+  if (first === second) {
+    return true;
+  }
+  if (first === undefined || second === undefined) {
+    return false;
+  }
+  if (first.length !== second.length) {
+    return false;
+  }
+  for (let index = 0; index < first.length; index += 1) {
+    if (first[index] !== second[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function normalizeReferenceLines(
+  name: string,
+  lines: readonly XyReferenceLine[],
+): readonly XyReferenceLine[] {
+  const ids = new Set<string>();
+  return lines.map((line) => {
+    if (line.axis !== 'x') {
+      throw new TypeError(`${name} reference lines currently support only the X axis.`);
+    }
+    if (line.id.trim().length === 0) {
+      throw new TypeError(`${name} reference line IDs must not be empty.`);
+    }
+    if (ids.has(line.id)) {
+      throw new TypeError(`Duplicate ${name.toLowerCase()} reference line ID "${line.id}".`);
+    }
+    if (!Number.isFinite(line.value)) {
+      throw new TypeError(`${name} reference line "${line.id}" must have a finite value.`);
+    }
+    ids.add(line.id);
+    return line;
+  });
+}
+
+function areReferenceLineHoverEventsEqual(
+  previous: XyReferenceLineHoverEvent | null,
+  next: XyReferenceLineHoverEvent | null,
+): boolean {
+  if (previous === next) return true;
+  if (previous === null || next === null) return false;
+  return (
+    previous.id === next.id &&
+    previous.plotId === next.plotId &&
+    previous.value === next.value &&
+    previous.formattedValue === next.formattedValue &&
+    previous.detailsVisible === next.detailsVisible &&
+    previous.line === next.line
+  );
+}
