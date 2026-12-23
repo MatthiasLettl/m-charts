@@ -59,6 +59,7 @@ different.
   the brush preview and emits `brushcancel`. Before, it committed the preview.
 - WebGPU devices also request `float32-blendable` where the adapter has it.
 - Bundles grow by 5 to 15 KiB per chart (minified, gzip).
+- Copied source: `plots` now also needs the folder `plot-link`.
 
 ### Fixed
 
