@@ -36,6 +36,8 @@ export interface BasemapLook {
 const VERSATILES = '<a href="https://versatiles.org" target="_blank" rel="noreferrer">VersaTiles</a>';
 
 const shownStyles = new WeakMap<MapLibreMap, string>();
+/** The projection that a style gets once it has loaded. */
+const projections = new WeakMap<MapLibreMap, MapProjection>();
 
 /** The style of the names with pictures instead of drawn land. */
 function addPictures(style: StyleSpecification): StyleSpecification {
@@ -86,6 +88,7 @@ function addTerrain(style: StyleSpecification, themeMode: ThemeMode): StyleSpeci
 /** Another provider, theme or projection on the same map. */
 export function showStyle(map: MapLibreMap, { name, projection, terrain, themeMode }: BasemapLook): void {
   if (name === 'none') return;
+  projections.set(map, projection);
   const url = STYLES[name][themeMode];
   const key = `${name} ${url} ${terrain}`;
   if (shownStyles.get(map) !== key) {
@@ -94,14 +97,13 @@ export function showStyle(map: MapLibreMap, { name, projection, terrain, themeMo
       diff: false,
       transformStyle: (_previous, next) => {
         // Some styles bring their own projection.
-        let style: StyleSpecification = { ...next, projection: { type: projection } };
+        let style: StyleSpecification = { ...next, projection: { type: projections.get(map)! } };
         if (name !== 'openfreemap') style = addCredit(style);
         if (name === 'satellite') style = addPictures(style);
         return terrain ? addTerrain(style, themeMode) : style;
       },
     });
-  } else if (map.isStyleLoaded()) map.setProjection({ type: projection });
-  else map.once('style.load', () => map.setProjection({ type: projection }));
+  } else if (map.getStyle() !== undefined) map.setProjection({ type: projection });
 }
 
 /** MapLibre loads only with the first map that shows. The plot has its own gestures, so the map brings none. */

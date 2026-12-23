@@ -1,5 +1,6 @@
 import {
-  clampLatitude, EARTH_CIRCUMFERENCE_METERS, EARTH_RADIUS_METERS, latToUnits, lonToUnits, unitsToLat, unitsToLon, WORLD_UNITS,
+  clampLatitude, EARTH_CIRCUMFERENCE_METERS, EARTH_RADIUS_METERS, latToRowUnits, latToUnits, lonToUnits, packPoles, unitsToLat, unitsToLon,
+  unpackPoles, WORLD_UNITS,
 } from './mercator.js';
 import type { MapPosition, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
 
@@ -162,7 +163,7 @@ export class MapCamera {
   }
 
   /**
-   * Clip X, Y and W of a position relative to the center, and its distance in
+   * Clip X, Y and W of a row relative to the center, and its distance in
    * front of the horizon. Behind the camera W is below `near`, on the back of
    * the globe the distance is below 0.
    */
@@ -183,7 +184,7 @@ export class MapCamera {
     if (globeness > 0) {
       const { globe: g, originM, plane, radiusPx } = this;
       const angleX = deltaX / WORLD_UNITS * 2 * Math.PI;
-      const angleM = -deltaY / WORLD_UNITS * 2 * Math.PI;
+      const angleM = (this.originY - unpackPoles(this.originY + deltaY)) / WORLD_UNITS * 2 * Math.PI;
       const cosh = Math.cosh(originM + angleM);
       const originCosh = Math.cosh(originM);
       const halfX = Math.sin(angleX / 2);
@@ -215,11 +216,22 @@ export class MapCamera {
   }
 
   projectPosition({ x, y }: MapPosition, altitude = 0): { readonly visible: boolean; readonly x: number; readonly y: number } {
-    const visible = this.project(Math.floor(lonToUnits(x)) >>> 0, latToUnits(y), altitude);
+    const visible = this.project(Math.floor(lonToUnits(x)) >>> 0, latToRowUnits(y), altitude);
     return { visible, x: this.x, y: this.y };
   }
 
-  /** Steps from the center to the ground below a CSS pixel. Null above the horizon. */
+  /** Y of rows at a step that `unproject` found. */
+  toRowY(deltaY: number): number {
+    return this.globeness >= HORIZON_TRANSITION ? packPoles(this.originY + deltaY) - this.originY : deltaY;
+  }
+
+  /** CSS pixels from the top to where the ground becomes too flat to tell places apart, like in MapLibre. Negative when it is out of view. */
+  get horizonY(): number {
+    const { height, viewport: { pitch } } = this;
+    return height / 2 * (1 - 0.85 / Math.tan(pitch * DEGREES) / Math.tan(FIELD_OF_VIEW / 2));
+  }
+
+  /** Steps from the center to the ground below a CSS pixel, on a globe also beyond the edge of Web Mercator. Null above the horizon. */
   unproject(x: number, y: number, altitude = 0): { readonly x: number; readonly y: number } | null {
     const clipX = x / this.width * 2 - 1;
     const clipY = 1 - y / this.height * 2;

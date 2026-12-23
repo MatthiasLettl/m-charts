@@ -135,3 +135,51 @@ for (const [name, state] of Object.entries(states)) {
   assert.deepEqual(domain, { x: { max: 185, min: 170 }, y: { max: 3, min: 1 } });
   near(lonToUnits(185) - lonToUnits(170), 15 / 360 * 2 ** 32, 1);
 }
+
+// A globe keeps places near the poles apart, and a flat map ends before them.
+{
+  const { x, y } = encodePositions([10, 10, 10, 10, 10], [85, 86, 88, 89.9, -89]);
+  assert.ok(y[0]! > y[1]! && y[1]! > y[2]! && y[2]! > y[3]!);
+  for (const viewport of [{ center: { x: 40, y: 85 }, zoom: -1 }, { center: { x: 0, y: -85 }, zoom: -1 }]) {
+    const camera = new MapCamera({ projection: 'globe', viewport }, 800, 600);
+    // Along a meridian a degree is always as long on the ground.
+    const pole = camera.projectPosition({ x: 10, y: 90 * Math.sign(viewport.center.y) });
+    for (const row of viewport.center.y > 0 ? [1, 2, 3] : [4]) {
+      const latitude = [85, 86, 88, 89.9, -89][row]!;
+      assert.ok(camera.project(x[row]!, y[row]!));
+      const { x: px, y: py } = camera;
+      const back = camera.unprojectPosition(px, py)!;
+      near(back.y, latitude, 1e-3);
+      near(back.x, 10, 0.1);
+      const distance = Math.hypot(px - pole.x, py - pole.y);
+      near(distance / camera.radiusPx, (90 - Math.abs(latitude)) * Math.PI / 180, 0.004);
+    }
+  }
+  const flat = new MapCamera({ viewport: { center: { x: 0, y: 84 }, zoom: 3 } }, 800, 600);
+  near(flat.projectPosition({ x: 0, y: 89 }).y, flat.projectPosition({ x: 0, y: 85.0511 }).y, 0.5);
+}
+
+// The visible area ends at the horizon, and next to a globe it is the front of it.
+{
+  const getBounds = (state: MapCameraState) => getVisibleMapBounds(new MapCamera(state, 1000, 700))!;
+  const tilted = getBounds({ viewport: { center: { x: 11.5, y: 48.1 }, pitch: 80, zoom: 14 } });
+  assert.ok(tilted.y.min < 48.1 && tilted.y.max > 48.12 && tilted.y.max < 48.6);
+  assert.deepEqual(getBounds({ projection: 'globe', viewport: { center: { x: 11.5, y: 48.1 }, zoom: 1 } }).x, { max: 180, min: -180 });
+  const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 170, y: 0 }, zoom: 1 } }, 1000, 700);
+  const world = getVisibleMapBounds(camera)!;
+  for (const [bound, inside] of [[world.x.max, -1], [world.x.min, 1]] as const) {
+    assert.equal(camera.projectPosition({ x: bound + inside, y: 0 }).visible, true);
+    assert.equal(camera.projectPosition({ x: bound - inside, y: 0 }).visible, false);
+  }
+  near(world.y.max, -world.y.min, 1e-9);
+  assert.equal(camera.projectPosition({ x: 170, y: world.y.max - 1 }).visible, true);
+  assert.equal(camera.projectPosition({ x: 170, y: world.y.max + 1 }).visible, false);
+}
+
+// A drag into the sky stops at the horizon instead of going back to its start.
+{
+  const camera = new MapCamera({ viewport: { center: { x: 11.5, y: 48.1 }, pitch: 80, zoom: 14 } }, 800, 600);
+  const drag = (y: number) => moveMapViewport(camera, { from: { x: 400, y: 400 }, to: { x: 400, y } }).center.y;
+  assert.ok(drag(300) < 48.1 && drag(5) < drag(300));
+  assert.equal(drag(5), drag(0));
+}

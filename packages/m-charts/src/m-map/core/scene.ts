@@ -4,7 +4,7 @@ import { findRow } from '../../xy-plot/core/sourceSelection.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import { createMapBuffer, STROKE_WORDS, StrokePoints, touchMapBuffer, type MapBuffer } from './buffers.js';
 import { MapCamera, type MapCameraState } from './camera.js';
-import { encodePositions, WORLD_UNITS, type MapPositions } from './mercator.js';
+import { encodePositions, getWorldCopies, WORLD_UNITS, type MapPositions } from './mercator.js';
 import { PathDetail } from './pathDetail.js';
 import { createNextRow, createPathRows, PathLevelBuilder, PathSample, STROKE_START, type PathLevel, type PathRows, type PathSource } from './pathRows.js';
 import { PointOrder } from './pointOrder.js';
@@ -70,6 +70,8 @@ export interface MapStrokePart extends MapPartBase {
   readonly count: number;
   /** Paths have one color even where they cross themselves. */
   readonly isPath: boolean;
+  /** Steps to the east or west of the longest stroke. */
+  readonly maxWay: number;
   /** In CSS pixels. */
   readonly maxWidth: number;
   readonly points: MapBuffer;
@@ -105,6 +107,7 @@ interface StrokeImage {
   /** A preview that a frame without a gesture replaces. */
   readonly isReduced: boolean;
   readonly key: string;
+  readonly maxWay: number;
   readonly originX: number;
   readonly originY: number;
   readonly weight: number;
@@ -166,7 +169,8 @@ export class MapScene {
   /** Whether the last frame left something out that a frame without a gesture shows. */
   isCoarse = false;
   camera: MapCamera;
-  private readonly endsByPositions = new WeakMap<Uint32Array, { count: number; key: string; ends: StrokeEnds }[]>();
+  private readonly endsByPositions = new WeakMap<Uint32Array, { count: number; key: string; ends: StrokeEnds; sources: readonly unknown[] }[]>();
+  private readonly endOrders = new WeakMap<StrokeEnds, PointOrder>();
   private hover: Highlight | null = null;
   private layers: LayerState[] | null = null;
   private readonly orders = new Map<string, CachedOrder>();
@@ -208,7 +212,7 @@ export class MapScene {
     const next = { ...previous, ...changes };
     this.options = next;
     if (next.columns !== previous.columns) {
-      this.updateColumns(previous.columns);
+      this.updateColumns(previous);
     } else if (next.spec !== previous.spec || next.theme?.layerColors !== previous.theme?.layerColors) {
       this.resetLayers();
     }
@@ -277,12 +281,13 @@ export class MapScene {
       if (state.layer.type === 'point') parts.push(...this.createPointParts(state, isPreview));
       else parts.push(...this.createStrokeParts(state, isPreview));
     }
-    parts.push(...this.getSelection(isPreview).parts, ...(this.hover ??= this.createHover()).parts);
-    const copies = this.getCopies();
+    const { opacityScale: opacity = 1 } = this.options;
+    parts.push(...[...this.getSelection(isPreview).parts, ...(this.hover ??= this.createHover()).parts]
+      .map((part) => (part.haloColor === null ? { ...part, opacity } : part)));
     return {
       camera,
       heightPx: Math.round(camera.height * pixelRatio),
-      parts: copies.length === 1 ? parts : parts.flatMap((part) => copies.map((copy) => ({ ...part, copy }))),
+      parts: this.addCopies(parts),
       pixelRatio,
       sizeScale,
       widthPx: Math.round(camera.width * pixelRatio),
@@ -316,21 +321,19 @@ export class MapScene {
     );
   }
 
-  /** Copies of the world that are visible next to each other on a flat map. */
-  private getCopies(): readonly number[] {
+  /** Adds the copies of the world that are visible next to each other on a flat map. */
+  private addCopies(parts: readonly MapPart[]): readonly MapPart[] {
     const { camera } = this;
-    if (camera.globeness > 0) return [0];
+    if (camera.globeness > 0) return parts;
     const area = getVisibleUnits(camera, 0, 0, 0);
     // The horizon shows as many copies as anyone could want.
-    const [min, max] = area === null ? [-1.5, 1.5] : [area.minX / WORLD_UNITS, area.maxX / WORLD_UNITS];
-    const first = Math.max(-3, Math.ceil(min - 0.5));
-    const last = Math.min(3, Math.floor(max + 0.5));
-    const copies: number[] = [];
-    for (let copy = first; copy <= last; copy += 1) copies.push(copy);
-    return copies.length === 0 ? [0] : copies;
+    const [min, max] = area === null ? [-1.5 * WORLD_UNITS, 1.5 * WORLD_UNITS] : [area.minX, area.maxX];
+    // The middle of a stroke is on the copy that is closest to the center, and its ends can be on the next one.
+    return parts.flatMap((part) => getWorldCopies(min, max, 0.5 + (part.kind === 'stroke' ? part.maxWay / 2 / WORLD_UNITS : 0))
+      .map((copy) => (copy === 0 ? part : { ...part, copy })));
   }
 
-  private updateColumns(previous: MapColumns): void {
+  private updateColumns({ columns: previous, spec, theme }: MapSceneOptions): void {
     const { columns } = this.options;
     // Only the columns of a client view never change in place.
     const isBound = boundColumns.has(columns as unknown as XyColumns) && boundColumns.has(previous as unknown as XyColumns);
@@ -351,14 +354,16 @@ export class MapScene {
     for (const { order } of this.orders.values()) order.setMask(columns.activeMask, !isBound);
     if (!isBound || old === null) return;
     // A filter keeps the looks of the rows.
-    const isSameLook = (['color', 'opacity', 'rotation', 'rotationDegrees', 'rotationRadians', 'series', 'shape', 'size', 'width'] as const)
+    const isSameLook = spec === this.options.spec && theme?.layerColors === this.options.theme?.layerColors && (['color', 'opacity', 'rotation', 'rotationDegrees', 'rotationRadians', 'series', 'shape', 'size', 'width'] as const)
       .every((name) => columns[name] === previous[name]);
     if (!isSameLook) return;
     this.getLayers().forEach((state, index) => {
       const last = old[index]!;
       if (last.order !== state.order || last.orderVersion !== state.order.version) return;
-      state.altitudes = last.altitudes;
-      state.lookBuffer = last.lookBuffer;
+      const { layer } = state;
+      if (last.altitude === state.altitude) state.altitudes = last.altitudes;
+      const isTurned = layer.type === 'point' && layer.angleKey !== undefined && columns.y[layer.angleKey] !== previous.y[layer.angleKey];
+      if (!isTurned) state.lookBuffer = last.lookBuffer;
     });
   }
 
@@ -381,7 +386,9 @@ export class MapScene {
     const palette = this.theme.layerColors;
     return spec.layers.flatMap((layer, index): LayerState[] => {
       if (layer.visible === false) return [];
-      const order = this.getOrder(layer.xKey, layer.yKey);
+      const starts = this.getOrder(layer.xKey, layer.yKey);
+      const ends = layer.type === 'ray' || layer.type === 'segment' ? this.getEnds(layer, starts.positions) : undefined;
+      const order = ends === undefined ? starts : this.getEndOrder(starts, ends);
       const altitude = layer.altitudeKey === undefined ? undefined : columns.y[layer.altitudeKey];
       const endAltitude = layer.type === 'segment' && layer.endAltitudeKey !== undefined ? columns.y[layer.endAltitudeKey] : altitude;
       return [{
@@ -390,7 +397,7 @@ export class MapScene {
         altitudes: null,
         distances: null,
         endAltitude,
-        ends: layer.type === 'ray' || layer.type === 'segment' ? this.getEnds(layer, order.positions) : undefined,
+        ends,
         image: null,
         layer,
         levelBuilders: new Map(),
@@ -425,12 +432,30 @@ export class MapScene {
     const { columns } = this.options;
     if (!boundColumns.has(columns as unknown as XyColumns)) return createStrokeEnds(layer, columns);
     // A client view changes the filter often, but never the positions.
-    const key = JSON.stringify(layer.type === 'segment' ? [layer.endXKey, layer.endYKey] : [layer.angleKey, layer.length, layer.lengthKey]);
-    let known = this.endsByPositions.get(x);
-    if (known === undefined) this.endsByPositions.set(x, known = []);
-    let entry = known.find((other) => other.key === key && other.count === count);
-    if (entry === undefined) known.push(entry = { count, ends: createStrokeEnds(layer, columns), key });
-    return entry.ends;
+    const keys = layer.type === 'segment' ? [layer.endXKey, layer.endYKey] : [layer.angleKey, layer.lengthKey];
+    const key = JSON.stringify(layer.type === 'segment' ? keys : [...keys, layer.length]);
+    // A transformation replaces a column.
+    const sources = keys.map((name) => (name === undefined ? undefined : columns.y[name]));
+    const known = this.endsByPositions.get(x) ?? [];
+    const entry = known.find((other) => other.key === key && other.count === count && other.sources.every((source, index) => source === sources[index]));
+    if (entry !== undefined) return entry.ends;
+    const ends = createStrokeEnds(layer, columns);
+    this.endsByPositions.set(x, [...known.filter((other) => other.key !== key), { count, ends, key, sources }]);
+    return ends;
+  }
+
+  /** Only the rows with an end, since a table with few of them would otherwise use up the room of a frame. */
+  private getEndOrder(starts: PointOrder, ends: StrokeEnds): PointOrder {
+    if (ends.valid === null) return starts;
+    let order = this.endOrders.get(ends);
+    if (order === undefined) {
+      const { positions } = starts;
+      const valid = ends.valid.slice();
+      if (positions.valid !== null) for (let word = 0; word < valid.length; word += 1) valid[word]! &= positions.valid[word] ?? 0;
+      this.endOrders.set(ends, order = new PointOrder({ ...positions, valid }));
+    }
+    order.setMask(this.options.columns.activeMask);
+    return order;
   }
 
   private getOrder(xKey: string | undefined, yKey: string): PointOrder {
@@ -502,10 +527,10 @@ export class MapScene {
   private createStrokeParts(state: LayerState, isPreview: boolean): MapPart[] {
     const image = this.getStrokeImage(state, isPreview);
     if (image.count === 0) return [];
-    return [this.createStrokePart(state, image.buffer, image.count, image.weight)];
+    return [this.createStrokePart(state, image.buffer, image.count, image.weight, image.maxWay)];
   }
 
-  private createStrokePart({ layer, looks, path }: LayerState, points: MapBuffer, count: number, weight: number): MapStrokePart {
+  private createStrokePart({ layer, looks, path }: LayerState, points: MapBuffer, count: number, weight: number, maxWay: number): MapStrokePart {
     return {
       copy: 0,
       count,
@@ -514,6 +539,7 @@ export class MapScene {
       isPath: path !== undefined,
       kind: 'stroke',
       layerId: layer.id,
+      maxWay,
       maxWidth: looks.maxRadius * 2,
       opacity: this.options.opacityScale ?? 1,
       points,
@@ -570,7 +596,7 @@ export class MapScene {
     buffer.length = points.count * STROKE_WORDS;
     touchMapBuffer(buffer);
     state.image = {
-      area, buffer, count: points.count, detail, isReduced, key, originX: camera.originX, originY: camera.originY,
+      area, buffer, count: points.count, detail, isReduced, key, maxWay: points.maxWay, originX: camera.originX, originY: camera.originY,
       weight: isPath ? 1 : reduction + 1,
     };
     state.preparedAt = performance.now();
@@ -967,7 +993,7 @@ export class MapScene {
 
   private createStrokeHighlight(state: LayerState, points: StrokePoints, haloColor: HaloColor, haloPx: number): MapPart[] {
     if (points.count === 0) return [];
-    const part = this.createStrokePart(state, createMapBuffer(points.words, points.count * STROKE_WORDS), points.count, 1);
+    const part = this.createStrokePart(state, createMapBuffer(points.words, points.count * STROKE_WORDS), points.count, 1, points.maxWay);
     return [{ ...part, haloColor, haloPx, opacity: 1 }, part];
   }
 }

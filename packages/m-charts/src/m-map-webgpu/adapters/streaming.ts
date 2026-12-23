@@ -16,8 +16,9 @@ import {
 import { createMapWebgpuPlot } from '../engine/createMapWebgpuPlot.js';
 import type { MapWebgpuPlotInstance, MapWebgpuPlotOptions } from '../engine/types.js';
 
+/** Leave rows out instead of hiding them with `activeMask`. */
 export interface MapStreamBatch {
-  readonly columns: MapColumns;
+  readonly columns: Omit<MapColumns, 'activeMask'>;
 }
 
 /** `domain` keeps the area stable that a stream shows from the start. */
@@ -78,7 +79,10 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
   const chart: XyStreamChart = { getYKeys: () => keys, name: 'map' };
   // The shared checks look for the columns of each subplot. A map has one.
   const columnSpec = { plots: [{ id: 'map' }] } as unknown as XyPlotSpec;
-  const validate = (batch: XyStreamBatch, startPoint: number) => validateStreamBatch(batch, columnSpec, startPoint, chart);
+  const validate = (batch: XyStreamBatch, startPoint: number) => {
+    if (batch.columns.activeMask !== undefined) throw new Error('Streamed map batches cannot hide rows with activeMask.');
+    return validateStreamBatch(batch, columnSpec, startPoint, chart);
+  };
 
   const abortController = new AbortController();
   const abortFromCaller = () => abortController.abort(signal?.reason);
@@ -105,8 +109,9 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
   });
   let progress: MapStreamProgress;
   try {
-    const first = await readNextNonEmptyBatch(iterator, abortController.signal);
-    if (first === null) throw new Error('A streamed map source ended before supplying a non-empty batch.');
+    const start = await readNextNonEmptyBatch(iterator, abortController.signal);
+    if (start === null) throw new Error('A streamed map source ended before supplying a non-empty batch.');
+    const first = readRotation(start);
     const count = validate(first, 0);
     storage = createStreamColumnStorage(first.columns, normalizeStreamCapacity(expectedCount ?? initialCapacity, count), dataSource.idAt, undefined);
     appendStreamColumns(storage, first, 0, chart);
@@ -146,7 +151,7 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
       while (!abortController.signal.aborted) {
         const result = await nextWithAbort(iterator, abortController.signal);
         if (result.done) break;
-        const batch = result.value;
+        const batch = readRotation(result.value);
         const count = validate(batch, loadedCount);
         if (count === 0) continue;
         ensureStreamColumnCapacity(storage, loadedCount + count);
@@ -204,6 +209,13 @@ export async function mountMapStream<T extends MapPlotInstance & { readonly inte
       update(changes);
     },
   });
+}
+
+/** The shared storage only knows radians. */
+function readRotation(batch: XyStreamBatch): XyStreamBatch {
+  const { columns } = batch;
+  if (columns.rotationDegrees === undefined || columns.rotationRadians !== undefined) return batch;
+  return { ...batch, columns: { ...columns, rotation: columns.rotationDegrees.map((degrees) => degrees * Math.PI / 180) } };
 }
 
 const equalMapBounds = (left: MapBounds, right: MapBounds) =>

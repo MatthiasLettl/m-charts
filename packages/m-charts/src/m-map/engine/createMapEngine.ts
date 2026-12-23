@@ -353,6 +353,8 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   function resize(next: typeof size, devicePixelRatio: number): void {
     size = next;
     camera = null;
+    // Everything on the map gets another place, although the view is the same.
+    drawnCamera = null;
     if (pendingFit !== null && hasSize()) {
       const { bounds, options: fit } = pendingFit;
       pendingFit = null;
@@ -411,8 +413,9 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     return pointMarkers.flatMap((sourceIndex): MapOverlayDescriptor[] => {
       const hover = describeMapRow(scene, columns, scene.findRow(sourceIndex));
       if (hover === null) return [];
-      const { canvasX, canvasY } = hover.canvasPoint;
-      if (!(canvasX >= 0 && canvasX <= size.width && canvasY >= 0 && canvasY <= size.height)) return [];
+      const { canvasPoint: { canvasX, canvasY }, point } = hover;
+      // The back of a globe is not visible.
+      if (!getCamera().projectPosition(point, point.altitude).visible || !(canvasX >= 0 && canvasX <= size.width && canvasY >= 0 && canvasY <= size.height)) return [];
       return [{
         id: `point-marker-${sourceIndex}`, kind: 'point-marker', label: resolveRowId(columns, sourceIndex) ?? String(sourceIndex),
         plotId: MAP_PLOT_ID, point: { xCssPx: canvasX, yCssPx: canvasY }, sourceIndex,

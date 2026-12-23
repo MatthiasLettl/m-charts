@@ -11,6 +11,11 @@ import { MapScene, type MapPointPart, type MapStrokePart } from '../../packages/
 import { selectMapRows, selectMapRowsAsync } from '../../packages/m-charts/src/m-map/core/selection.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
 import type { MapColumns, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
+import { boundColumns } from '../../packages/m-charts/src/xy-plot/core/columnCache.ts';
+import type { XyColumns } from '../../packages/m-charts/src/xy-plot/core/types.ts';
+
+const near = (actual: number, expected: number, tolerance: number) =>
+  assert.ok(Math.abs(actual - expected) <= tolerance, `${actual} is not close to ${expected}`);
 
 let state = 11;
 const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
@@ -256,4 +261,84 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   assert.ok(detail.suits(camera, 1));
   const turned = new MapCamera({ viewport: { ...camera.viewport, bearing: 80 } }, 800, 600);
   assert.ok(!detail.suits(turned, 1));
+}
+
+// A wide map shows several copies of the world, and a mark on each of them is as good as on the others.
+{
+  const x = Float64Array.of(-170, -120, 0, 120, 140, 170, 175);
+  const wide = { viewport: { center: { x: 0, y: 0 }, zoom: 0 } };
+  const base = { ids: [], x, y: { high: new Float32Array(7).fill(1000), lat: new Float64Array(7) } };
+  for (const altitudeKey of [undefined, 'high']) {
+    const layer = { ...(altitudeKey !== undefined && { altitudeKey }), type: 'point' as const, yKey: 'lat' };
+    const scene = createScene({ layers: [layer] }, wide, base);
+    const toX = (degrees: number) => 400 + degrees / 360 * 512;
+    const select = (from: number, to: number) => [...rowMaskToIndices(selectMapRows(scene, base, {
+      kind: 'screen', points: [{ x: toX(from), y: 250 }, { x: toX(to), y: 250 }, { x: toX(to), y: 350 }, { x: toX(from), y: 350 }],
+    }))].map((row) => x[row]);
+    assert.deepEqual(select(100, 200), [-170, 120, 140, 170, 175]);
+    assert.deepEqual(select(130, 250), [-170, -120, 140, 170, 175]);
+    assert.deepEqual(select(200, 250), [-120]);
+    assert.deepEqual(select(-250, -181), [120, 140, 170, 175]);
+    for (const degrees of [190, 175, -185]) {
+      const hover = lookupMapRow(scene, base, { source: 'shift-hover', x: toX(degrees) + 1, y: 300 });
+      near(hover!.canvasPoint.canvasX, toX(degrees), 0.1);
+    }
+  }
+}
+
+// A stroke over the antimeridian shows on both edges of the world, and can be found on both of them.
+{
+  const data: MapColumns = { ids: [], x: Float64Array.of(170), y: { lat: Float64Array.of(0), toLat: Float64Array.of(0), toLon: Float64Array.of(-100) } };
+  for (const zoom of [0, 0.45]) {
+    const scene = createScene({ layers: [{ endXKey: 'toLon', endYKey: 'toLat', type: 'segment', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom } }, data);
+    const size = 512 * 2 ** zoom;
+    const copies = scene.getFrame(false).parts.map(({ copy }) => copy);
+    assert.ok(copies.includes(0) && copies.includes(1), `copies ${copies.join()}`);
+    for (const degrees of [172, -110]) {
+      const x = 400 + degrees / 360 * size;
+      assert.equal(lookupMapRow(scene, data, { source: 'shift-hover', x, y: 300 })?.sourcePointIndex, 0, `hover at ${degrees}`);
+      const points = [{ x: x - 3, y: 290 }, { x: x + 3, y: 290 }, { x: x + 3, y: 310 }, { x: x - 3, y: 310 }];
+      assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, { kind: 'screen', points }))], [0]);
+    }
+  }
+}
+
+// Rows without an end leave the room of a frame to the others.
+{
+  const toLon = new Float64Array(count).fill(Number.NaN);
+  for (let row = 1; row < count; row += 60) toLon[row] = 11.5;
+  const data: MapColumns = { ...columns, y: { ...columns.y, toLon } };
+  const [layer] = createScene({ layers: [{ endXKey: 'toLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' }] }, cameras.flat!, data).getLayers();
+  assert.equal(layer!.order.length, toLon.filter((value, row) => value === 11.5 && !Number.isNaN(longitude[row]!)).length);
+}
+
+// A client view replaces a column when it transforms one, and the marks follow.
+{
+  const mark = <T extends MapColumns>(data: T) => {
+    boundColumns.add(data as unknown as XyColumns);
+    return data;
+  };
+  const spec: MapPlotSpec = { layers: [
+    { altitudeKey: 'high', angleKey: 'heading', type: 'point', yKey: 'lat' }, { angleKey: 'heading', id: 'ray', length: 5000, type: 'ray', yKey: 'lat' },
+  ] };
+  const few = { ids: [], x: longitude.slice(1, 100), y: { heading: columns.y.heading!.slice(1, 100), high: new Float32Array(99).fill(100), lat: latitude.slice(1, 100) } };
+  const next = { ...few, y: { ...few.y, heading: few.y.heading.map((value) => value + 90), high: new Float32Array(99).fill(1000) } };
+  const scene = createScene(spec, cameras.flat!, mark(few));
+  scene.getFrame(false);
+  scene.update({ columns: mark(next) });
+  const read = (from: MapScene) => (from.getFrame(false).parts as readonly (MapPointPart & MapStrokePart)[])
+    .map(({ altitudes, looks, points: strokes }) => [altitudes?.data, looks?.data, strokes?.data.slice(0, 99 * 12)]);
+  assert.deepEqual(read(scene), read(createScene(spec, cameras.flat!, next)));
+}
+
+// A path over the pole of a globe goes straight across instead of around it.
+{
+  const share = Float64Array.from({ length: 401 }, (_, row) => (row - 200) / 20);
+  const data: MapColumns = { ids: [], x: share.map((degrees) => degrees < 0 ? 20 : -160), y: { lat: share.map((degrees) => 90 - Math.abs(degrees)) } };
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { projection: 'globe', viewport: { center: { x: 110, y: 80 }, zoom: 1 } }, data);
+  const [part] = scene.getFrame(false).parts as readonly MapStrokePart[];
+  const { camera } = scene;
+  const places = readPoints(part!).map(({ x, y }) => (camera.project(x, y), { x: camera.x, y: camera.y }));
+  const length = places.slice(1).reduce((sum, { x, y }, index) => sum + Math.hypot(x - places[index]!.x, y - places[index]!.y), 0);
+  near(length, Math.hypot(places.at(-1)!.x - places[0]!.x, places.at(-1)!.y - places[0]!.y), 1);
 }

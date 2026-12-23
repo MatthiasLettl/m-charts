@@ -20,6 +20,34 @@ export function latToUnits(latitude: number): number {
   return (0.5 - Math.log((1 + sine) / (1 - sine)) / (4 * Math.PI)) * WORLD_UNITS;
 }
 
+/**
+ * Web Mercator ends at 85 degrees, but a globe also shows the poles. So the
+ * outermost steps of Y in both directions, about 200 meters on the ground, are
+ * `1 + POLAR_STRETCH` times as long and reach almost to the pole.
+ */
+export const POLAR_STEPS = 0x4_0000;
+const SOUTH_STEPS = WORLD_UNITS - POLAR_STEPS;
+/** Mercator Y in radians where the steps end, 10 meters from the pole. */
+const POLAR_RADIANS = 14;
+export const POLAR_STRETCH = (POLAR_RADIANS - Math.PI) / (2 * Math.PI) * WORLD_UNITS / POLAR_STEPS;
+
+/** Y of a row from a Mercator Y that can be beyond the edge of the world. */
+export const packPoles = (y: number): number =>
+  y < POLAR_STEPS ? Math.max(0, POLAR_STEPS - (POLAR_STEPS - y) / (1 + POLAR_STRETCH))
+    : y > SOUTH_STEPS ? Math.min(WORLD_UNITS - 1, SOUTH_STEPS + (y - SOUTH_STEPS) / (1 + POLAR_STRETCH)) : y;
+
+/** The Mercator Y of a row. */
+export const unpackPoles = (y: number): number =>
+  y < POLAR_STEPS ? y - (POLAR_STEPS - y) * POLAR_STRETCH : y > SOUTH_STEPS ? y + (y - SOUTH_STEPS) * POLAR_STRETCH : y;
+
+export const isPolar = (y: number): boolean => y < POLAR_STEPS || y > SOUTH_STEPS;
+
+/** Y of a row with this latitude, see `POLAR_STEPS`. */
+export function latToRowUnits(latitude: number): number {
+  const sine = Math.min(1 - 1e-13, Math.max(1e-13 - 1, Math.sin(latitude * DEGREES)));
+  return packPoles((0.5 - Math.log((1 + sine) / (1 - sine)) / (4 * Math.PI)) * WORLD_UNITS);
+}
+
 export const unitsToLon = (units: number): number => (units / WORLD_UNITS - 0.5) * 360;
 
 export const unitsToLat = (units: number): number =>
@@ -30,6 +58,13 @@ export const clampLatitude = (latitude: number): number => Math.min(MAX_LATITUDE
 /** To the range from -180 to 180. */
 export const wrapLongitude = (longitude: number): number =>
   longitude >= -180 && longitude <= 180 ? longitude : longitude - Math.floor((longitude + 180) / 360) * 360;
+
+/** Copies of the world in which positions around a center reach into a range of steps. `reach` is how far they go to both sides, in worlds. */
+export function getWorldCopies(min: number, max: number, reach = 0.5): readonly number[] {
+  const first = Math.max(-3, Math.ceil(min / WORLD_UNITS - reach));
+  const last = Math.min(3, Math.floor(max / WORLD_UNITS + reach));
+  return Array.from({ length: Math.max(0, last - first + 1) }, (_, index) => first + index);
+}
 
 export interface MapPositions {
   readonly count: number;
@@ -65,7 +100,7 @@ export function encodePositions(
     // Also false for NaN.
     if (Math.abs(longitude) <= 540 && Math.abs(latitude) <= 90) {
       x[row] = Math.floor(lonToUnits(longitude)) >>> 0;
-      y[row] = Math.min(WORLD_UNITS - 1, Math.max(0, latToUnits(latitude)));
+      y[row] = latToRowUnits(latitude);
       if (valid !== null) valid[row >>> 5]! |= 1 << (row & 31);
     } else {
       if (valid === null) {

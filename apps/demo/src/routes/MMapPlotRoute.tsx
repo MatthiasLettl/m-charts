@@ -461,14 +461,14 @@ export function MMapPlotRoute() {
               />
               <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground pointer-coarse:min-h-9">
                 <input
-                  checked={terrain && hasBasemap} disabled={!hasBasemap} type="checkbox"
+                  checked={terrain && hasBasemap} disabled={!hasBasemap || isStream} type="checkbox"
                   // Data on the ground would be below the mountains.
                   onChange={({ target }) => changeLook({ terrain: target.checked, ...(target.checked && { heights: 'real' }) })}
                 />
                 Terrain with mountains in 3D
               </label>
               <div className="route-viewport-controls">
-                <button className="secondary-link route-reset-button" data-testid="map-approach" disabled={plot === null} onClick={showApproach} type="button">
+                <button className="secondary-link route-reset-button" data-testid="map-approach" disabled={plot === null || isStream} onClick={showApproach} type="button">
                   Show the approach to Zurich in 3D
                 </button>
                 <button className="secondary-link route-reset-button" data-testid="map-reset-viewport" disabled={plot === null || !isZoomed} onClick={showAll} type="button">
@@ -490,7 +490,7 @@ export function MMapPlotRoute() {
                   </label>
                 ))}
               </fieldset>
-              {isStream ? null : (
+              {isStream ? <p className="compact-note">A stream keeps the layers and heights that it starts with.</p> : (
                 <div className="grid gap-1 text-[0.8125rem] text-muted-foreground">
                   Altitude
                   <Choice

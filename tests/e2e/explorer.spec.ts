@@ -298,6 +298,24 @@ test('flights start on a map that zooms, selects and filters with the other char
   await expect(panel(page, name)).toBeVisible();
 });
 
+test('a map selects across the antimeridian, with the box below the pointer', async ({ page }) => {
+  await answerMapTiles(page);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await open(page, '/explorer?renderer=webgl2&sample=flights&points=200000');
+  const name = 'Latitude by Longitude';
+  // The page starts with more than one copy of the world, and this drag covers the edge of one.
+  await drag(page, name, [0.05, 0.3], [0.35, 0.6], 'right');
+  await expect.poll(() => selected(page)).toBeGreaterThan(1000);
+  const before = await selected(page);
+  const host = (await panel(page, name).locator('canvas').first().boundingBox())!;
+  const boxes = await panel(page, name).getByTestId('explorer-box-selected').all();
+  const places = await Promise.all(boxes.map((box) => box.boundingBox()));
+  expect(places.some((place) => Math.abs(place!.x - host.x - host.width * 0.05) < 4 && Math.abs(place!.width - host.width * 0.3) < 8)).toBe(true);
+  await page.keyboard.press('Escape');
+  await drag(page, name, [0.35, 0.6], [0.05, 0.3], 'right');
+  await expect.poll(() => selected(page)).toBe(before);
+});
+
 test('a file with places shows them as points first and on a map when asked', async ({ page }) => {
   const asked = await answerMapTiles(page);
   await page.setViewportSize({ height: 900, width: 1280 });

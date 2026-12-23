@@ -1,5 +1,5 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import type { MapPositions } from './mercator.js';
+import { isPolar, POLAR_STRETCH, type MapPositions } from './mercator.js';
 import { BLOCK_ROWS, createBlockTest, type Area, type Blocks } from './spatialOrder.js';
 
 /** Marks the first row of a stroke in a list of rows. */
@@ -31,6 +31,11 @@ export function createPathRows(series: ArrayLike<number> | undefined, seriesCoun
   for (let row = 0; row < rowCount; row += 1) order[next[series[row]!]!++] = row;
   return { order, starts };
 }
+
+/** Whether a row is in the same square of 2^shift steps as another one. Steps near a pole are longer, so their squares have fewer of them. */
+const isSameSquare = (x: number, y: number, otherX: number, otherY: number, shift: number): boolean =>
+  x >>> shift === otherX >>> shift && y >>> shift === otherY >>> shift &&
+  (!isPolar(y) || Math.abs(y - otherY) * POLAR_STRETCH < 2 ** shift);
 
 /** The rows that a path needs at one scale. */
 export interface PathLevel {
@@ -123,7 +128,7 @@ export class PathLevelBuilder {
       const px = x[row]!;
       const py = y[row]!;
       // More dots in the same square would not be visible either.
-      if (shift > 0 && (known & HAS_ROW) !== 0 && px >>> shift === lastX[path]! >>> shift && py >>> shift === lastY[path]! >>> shift &&
+      if (shift > 0 && (known & HAS_ROW) !== 0 && isSameSquare(px, py, lastX[path]!, lastY[path]!, shift) &&
         ((known & IS_START) === 0 || (known & IS_DOT) !== 0)) continue;
       kept[word]! |= bit;
       if ((known & IS_START) === 0) flags[path] = HAS_ROW;
@@ -263,7 +268,7 @@ export class PathSample {
           const shift = index * 2;
           const flag = 1 << index;
           const isStart = (nextStarts & flag) !== 0;
-          if (hasLast && shift > 0 && px >>> shift === lastX[index]! >>> shift && py >>> shift === lastY[index]! >>> shift &&
+          if (hasLast && shift > 0 && isSameSquare(px, py, lastX[index]!, lastY[index]!, shift) &&
             (!isStart || (dots & flag) !== 0)) continue;
           // Whether the first row of a piece stays depends on the row before it.
           if (hasLast || isStart || shift === 0) stays |= flag;

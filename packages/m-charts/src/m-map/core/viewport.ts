@@ -128,7 +128,9 @@ export function moveMapViewport(camera: MapCamera, { bearing, from, pitch, to = 
   }
   const target = { x: camera.originX + anchor.x, y: camera.originY + anchor.y };
   if (projection === 'mercator') {
-    const offset = new MapCamera({ projection, viewport: next }, width, height).unproject(to.x, to.y);
+    const moved = new MapCamera({ projection, viewport: next }, width, height);
+    // A drag into the sky stops at the horizon.
+    const offset = moved.unproject(to.x, Math.max(to.y, Math.min(from.y, moved.horizonY)));
     return offset === null ? next : withCenter(next, { x: target.x - offset.x, y: target.y - offset.y });
   }
   // A move on the globe also turns it, so approach the center step by step.
@@ -211,8 +213,11 @@ export function equalMapViewports(left: ResolvedMapViewport, right: ResolvedMapV
 
 /** Smallest area around the visible ground. Null when only the sky is visible. */
 export function getVisibleMapBounds(camera: MapCamera): MapBounds | null {
-  const area = getVisibleUnits(camera, 0, 0, 0);
-  if (area === null) return null;
+  const { height, horizonY, width } = camera;
+  const top = Math.max(0, horizonY);
+  if (top >= height) return null;
+  const area = getUnitsInRectangle(camera, { height: height - top, width, x: 0, y: top }, 0, 0);
+  if (area === null) return camera.globeness > 0 ? getHemisphereBounds(camera) : null;
   const y = {
     max: unitsToLat(Math.max(0, camera.originY + area.minY)),
     min: unitsToLat(Math.min(WORLD_UNITS, camera.originY + area.maxY)),
@@ -220,6 +225,22 @@ export function getVisibleMapBounds(camera: MapCamera): MapBounds | null {
   if (area.maxX - area.minX >= WORLD_UNITS) return { x: { max: 180, min: -180 }, y };
   const min = wrapLongitude(unitsToLon(camera.originX + area.minX));
   return { x: { max: min + (area.maxX - area.minX) / WORLD_UNITS * 360, min }, y };
+}
+
+/** The part of a globe that is not on its back. Its corners or a pole have no simple limits. */
+function getHemisphereBounds({ plane: [a, b, c, d], radiusPx, viewport: { center } }: MapCamera): MapBounds {
+  // The middle of this part, as a direction from the middle of the globe: east, south and up at the center of the view.
+  const length = Math.hypot(a!, b!, c!);
+  const [east, north, up] = [a! / length, -b! / length, c! / length];
+  const angle = Math.acos(Math.min(1, Math.max(-1, radiusPx * up - d! / length) / radiusPx)) / DEGREES;
+  const [sine, cosine] = [Math.sin(center.y * DEGREES), Math.cos(center.y * DEGREES)];
+  const latitude = Math.asin(Math.min(1, Math.max(-1, up * sine + north * cosine))) / DEGREES;
+  const y = { max: Math.min(90, latitude + angle), min: Math.max(-90, latitude - angle) };
+  if (y.max === 90 || y.min === -90) return { x: { max: 180, min: -180 }, y };
+  const longitude = center.x + Math.atan2(east, up * cosine - north * sine) / DEGREES;
+  const width = Math.asin(Math.min(1, Math.sin(angle * DEGREES) / Math.cos(latitude * DEGREES))) / DEGREES;
+  const min = wrapLongitude(longitude - width);
+  return { x: { max: min + 2 * width, min }, y };
 }
 
 export interface UnitArea {
@@ -254,10 +275,11 @@ export function getUnitsInRectangle(
       const y = side === 0 ? top : side === 1 ? top + (bottom - top) * share : side === 2 ? bottom : bottom - (bottom - top) * share;
       const units = camera.unproject(x, y, altitude);
       if (units === null) return null;
+      const unitsY = camera.toRowY(units.y);
       minX = Math.min(minX, units.x);
       maxX = Math.max(maxX, units.x);
-      minY = Math.min(minY, units.y);
-      maxY = Math.max(maxY, units.y);
+      minY = Math.min(minY, unitsY);
+      maxY = Math.max(maxY, unitsY);
     }
   }
   if (globeness > 0) {

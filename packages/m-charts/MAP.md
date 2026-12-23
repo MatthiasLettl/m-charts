@@ -161,10 +161,15 @@ plot.commands.setViewport({ center: { x: 8.54, y: 47.37 }, zoom: 12 }, 'programm
 plot.commands.centerRow({ sourceIndex: 3 });
 
 plot.on('viewportchange', ({ phase, viewport }) => {
+  if (phase !== 'commit') return;
   // The area in view, for example to load only its rows.
-  if (phase === 'commit') load(plot.commands.getVisibleBounds());
+  const bounds = plot.commands.getVisibleBounds();
+  if (bounds !== null) load(bounds);
 });
 ```
+
+The bounds end just before the horizon of a tilted map, and at the edge of a
+globe. `x.max` is above 180 when they cross the antimeridian.
 
 `project` and `unproject` convert between degrees and CSS pixels. Place HTML of
 your own above the map with `project` and the event `viewportrender`, which
@@ -329,6 +334,7 @@ plot.use(createDefaultMapBindings());
 await plot.streaming.done;
 ```
 
+Batches leave hidden rows out, since a stream does not take an `activeMask`.
 Without a `viewport` and a `basemap` the view grows with the rows. Otherwise it
 stays, and `viewportPolicy: 'expand'` lets it follow, see
 [streaming viewport](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md).

@@ -1,7 +1,7 @@
 import { createXyPointRef } from '../../xy-plot/core/pointRef.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import type { MapCamera } from './camera.js';
-import { WORLD_UNITS } from './mercator.js';
+import { getWorldCopies, WORLD_UNITS } from './mercator.js';
 import { STROKE_START } from './pathRows.js';
 import { toAltitude, type LayerData, type MapScene } from './scene.js';
 import { BLOCK_ROWS, createBlockTest } from './spatialOrder.js';
@@ -39,9 +39,7 @@ interface Hit {
 export function lookupMapRow(scene: MapScene, columns: MapColumns, { source, x, y }: MapLookup): MapHoverEvent | null {
   const startedAt = performance.now();
   const { camera } = scene;
-  const ground = camera.unproject(x, y);
-  if (ground === null) return null;
-  const copy = camera.globeness > 0 ? 0 : Math.round(ground.x / WORLD_UNITS);
+  if (camera.unproject(x, y) === null) return null;
   let best: { hit: Hit; state: LayerData } | null = null;
   let candidateCount = 0;
   for (const state of [...scene.getLayers()].reverse()) {
@@ -50,7 +48,7 @@ export function lookupMapRow(scene: MapScene, columns: MapColumns, { source, x, 
     const size = state.looks.maxRadius * scene.sizeScale * (isPoint ? 2 : 1);
     const find = (reach: number) => {
       const area = getPointerArea(camera, x, y, reach + size, state.altitudeRange);
-      return isPoint ? findPoint(scene, state, area, copy, x, y, reach) : findStroke(scene, state, columns, area, copy, x, y);
+      return isPoint ? findPoint(scene, state, area, x, y, reach) : findStroke(scene, state, columns, area, x, y);
     };
     let result = find(isPoint ? NEAR_CSS_PX : STROKE_REACH_CSS_PX);
     if (isPoint && result.hit === null) result = find(POINT_REACH_CSS_PX);
@@ -118,23 +116,25 @@ function getPointerArea(camera: MapCamera, x: number, y: number, margin: number,
         const other = camera.unproject(x - dx, y - dy, altitude);
         corner = other === null ? middle : { x: middle.x + (middle.x - other.x) * 16, y: middle.y + (middle.y - other.y) * 16 };
       }
+      const cornerY = camera.toRowY(corner.y);
       minX = Math.min(minX, corner.x);
       maxX = Math.max(maxX, corner.x);
-      minY = Math.min(minY, corner.y);
-      maxY = Math.max(maxY, corner.y);
+      minY = Math.min(minY, cornerY);
+      maxY = Math.max(maxY, cornerY);
     }
   }
   return { maxX, maxY, minX, minY };
 }
 
 function findPoint(
-  scene: MapScene, { altitude, looks, order }: LayerData, area: UnitArea, copy: number, x: number, y: number, reach: number,
+  scene: MapScene, { altitude, looks, order }: LayerData, area: UnitArea, x: number, y: number, reach: number,
 ): { readonly count: number; readonly hit: Hit | null } {
   const { camera, sizeScale } = scene;
   const { length, order: rows, positions } = order;
   const isVisible = createBlockTest(order.getBlocks(), area, camera.originX, camera.originY);
   const clip = new Float64Array(4);
-  const shift = copy * WORLD_UNITS;
+  // More than one where two copies of the world meet.
+  const shifts = getWorldCopies(area.minX, area.maxX).map((copy) => copy * WORLD_UNITS);
   // Positions of the candidates, to count the ones at the same pixel.
   const seen: number[] = [];
   let best: Omit<Hit, 'stackCount'> | null = null;
@@ -145,9 +145,15 @@ function findPoint(
     const end = Math.min(length, (block + 1) * BLOCK_ROWS);
     for (let position = block * BLOCK_ROWS; position < end; position += 1) {
       const row = rows[position]!;
-      const dx = ((positions.x[row]! - camera.originX) | 0) + shift;
       const dy = positions.y[row]! - camera.originY;
-      if (dx < area.minX || dx > area.maxX || dy < area.minY || dy > area.maxY || !scene.isRowActive(row)) continue;
+      if (dy < area.minY || dy > area.maxY) continue;
+      let dx = (positions.x[row]! - camera.originX) | 0;
+      for (const shift of shifts) {
+        if (dx + shift < area.minX || dx + shift > area.maxX) continue;
+        dx += shift;
+        break;
+      }
+      if (dx < area.minX || dx > area.maxX || !scene.isRowActive(row)) continue;
       camera.toClip(dx, dy, toAltitude(altitude, row), clip);
       if (clip[2]! < camera.near || clip[3]! < 0) continue;
       const px = (clip[0]! / clip[2]! + 1) * camera.width / 2;
@@ -173,16 +179,21 @@ function findPoint(
 }
 
 function findStroke(
-  scene: MapScene, state: LayerData, columns: MapColumns, area: UnitArea, copy: number, x: number, y: number,
+  scene: MapScene, state: LayerData, columns: MapColumns, area: UnitArea, x: number, y: number,
 ): { readonly count: number; readonly hit: Hit | null } {
   const { camera, sizeScale } = scene;
   const { ends, looks, order, path } = state;
   const { positions } = order;
-  const projection = new StrokeProjection(camera, columns, copy);
-  const shift = copy * WORLD_UNITS;
+  // A stroke over the edge of the world shows on two copies of it.
+  const projections = getWorldCopies(area.minX, area.maxX, 1).map((copy) => ({
+    projection: new StrokeProjection(camera, columns, copy), shift: copy * WORLD_UNITS,
+  }));
   let best: Hit | null = null;
   let count = 0;
   const visit = (row: number, next: number) => {
+    for (const { projection, shift } of projections) visitCopy(row, next, projection, shift);
+  };
+  const visitCopy = (row: number, next: number, projection: StrokeProjection, shift: number) => {
     const fromX = ((positions.x[row]! - camera.originX) | 0) + shift;
     const fromY = positions.y[row]! - camera.originY;
     const toX = fromX + (((ends === undefined ? positions.x[next]! : ends.x[row]!) - positions.x[row]!) | 0);

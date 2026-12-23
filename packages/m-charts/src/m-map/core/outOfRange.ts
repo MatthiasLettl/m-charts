@@ -1,4 +1,4 @@
-import { WORLD_UNITS } from './mercator.js';
+import { unpackPoles, WORLD_UNITS } from './mercator.js';
 import { toAltitude, type MapScene } from './scene.js';
 
 /** Rows that lie outside of the view, at the place of the edge that points to them. */
@@ -40,7 +40,7 @@ export function findOutOfRangeRows(
     let east = (x[row]! - camera.originX) | 0;
     let south = y[row]! - camera.originY;
     if (isGlobe) {
-      const latitude = Math.atan(Math.sinh(Math.PI * (1 - 2 * y[row]! / WORLD_UNITS)));
+      const latitude = Math.atan(Math.sinh(Math.PI * (1 - 2 * unpackPoles(y[row]!) / WORLD_UNITS)));
       const delta = east / WORLD_UNITS * 2 * Math.PI;
       east = Math.sin(delta) * Math.cos(latitude);
       south = Math.sin(centerLatitude) * Math.cos(latitude) * Math.cos(delta) - Math.cos(centerLatitude) * Math.sin(latitude);

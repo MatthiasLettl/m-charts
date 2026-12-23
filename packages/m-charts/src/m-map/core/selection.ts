@@ -6,7 +6,7 @@ import {
 import { isPointInPolygon } from '../../xy-plot/core/selection.js';
 import type { MapCamera } from './camera.js';
 import { hasEnd } from './lookup.js';
-import { latToUnits, lonToUnits, unitsToLat, unitsToLon, WORLD_UNITS } from './mercator.js';
+import { getWorldCopies, latToRowUnits, lonToUnits, unitsToLat, unitsToLon, WORLD_UNITS } from './mercator.js';
 import { STROKE_START } from './pathRows.js';
 import { toAltitude, type LayerData, type MapScene } from './scene.js';
 import { BLOCK_ROWS } from './spatialOrder.js';
@@ -51,7 +51,8 @@ export function getGroundOutline(shape: MapSelectionShape, camera: MapCamera): M
     return Array.from({ length: steps }, (_, step) => camera.unproject(
       point.x + (next.x - point.x) * step / steps, point.y + (next.y - point.y) * step / steps,
     )).flatMap((units): MapPosition[] => units === null ? [] : [{
-      x: unitsToLon(camera.originX + units.x), y: unitsToLat(Math.min(WORLD_UNITS, Math.max(0, camera.originY + units.y))),
+      x: unitsToLon(camera.originX + units.x),
+      y: unitsToLat(camera.globeness > 0 ? camera.originY + units.y : Math.min(WORLD_UNITS, Math.max(0, camera.originY + units.y))),
     }]);
   });
 }
@@ -143,44 +144,50 @@ function classifyBlock(blocks: Uint32Array, block: number, test: ShapeTest): num
   const maxX = blocks[at + 1]!;
   if (minX > maxX) return POLYGON_CELL_OUTSIDE;
   const left = (minX - test.originX) | 0;
-  const right = left + (maxX - minX);
-  const top = blocks[at + 2]! - test.originY;
-  const bottom = blocks[at + 3]! - test.originY;
-  const place = test.classify(left, top, right, bottom);
-  // A block can reach around the world to the other side of the shape.
-  if (place !== POLYGON_CELL_OUTSIDE || right < WORLD_UNITS / 2) return place;
-  return test.classify(left - WORLD_UNITS, top, right - WORLD_UNITS, bottom) === POLYGON_CELL_OUTSIDE
-    ? POLYGON_CELL_OUTSIDE : POLYGON_CELL_EDGE;
+  return test.classify(left, blocks[at + 2]! - test.originY, left + (maxX - minX), blocks[at + 3]! - test.originY);
 }
 
 /** Straight lines on the screen are straight on a flat map as well, so rows need no projection. Null with a part of the sky. */
 function createFlatTest(points: readonly Point[], camera: MapCamera, columns: MapColumns): ShapeTest | null {
   const units = points.map(({ x, y }) => camera.unproject(x, y));
   if (units.some((point) => point === null)) return null;
-  const outline = units as Point[];
-  // On another copy of the world.
-  const copy = Math.round((Math.min(...outline.map(({ x }) => x)) + Math.max(...outline.map(({ x }) => x))) / 2 / WORLD_UNITS);
-  return createUnitTest(
-    outline.map(({ x, y }) => ({ x: x - copy * WORLD_UNITS, y })), camera.originX, camera.originY, columns,
-  );
+  return createUnitTest(units as Point[], camera.originX, camera.originY, columns);
 }
 
 function createGroundTest(points: readonly MapPosition[], columns: MapColumns): ShapeTest {
   const longitudes = points.map(({ x }) => x);
   const center = Math.floor(lonToUnits((Math.min(...longitudes) + Math.max(...longitudes)) / 2));
   const originX = center >>> 0;
-  const originY = Math.floor(latToUnits(points[0]!.y));
-  return createUnitTest(points.map(({ x, y }) => ({ x: lonToUnits(x) - center, y: latToUnits(y) - originY })), originX, originY, columns);
+  const originY = Math.floor(latToRowUnits(points[0]!.y));
+  return createUnitTest(points.map(({ x, y }) => ({ x: lonToUnits(x) - center, y: latToRowUnits(y) - originY })), originX, originY, columns);
 }
 
 function createUnitTest(outline: readonly Point[], originX: number, originY: number, columns: MapColumns): ShapeTest {
-  const { contains, grid, touches } = createOutline(outline);
+  const { bounds, contains, grid, touches: touchesOutline } = createOutline(outline);
   const trace = new StrokeTrace();
+  // The outline can lie on several copies of the world, and each of them shows every mark.
+  const getShifts = (reach: number) => getWorldCopies(bounds.minX, bounds.maxX, reach).map((copy) => copy * WORLD_UNITS);
+  const [pointShifts, strokeShifts] = [getShifts(0.5), getShifts(1)];
+  // A block can reach around the world to the other side of the shape.
+  const blockShifts = getShifts(1.5);
+  const touches = (ax: number, ay: number, bx: number, by: number): boolean => {
+    for (const shift of strokeShifts) if (touchesOutline(ax + shift, ay, bx + shift, by)) return true;
+    return false;
+  };
   return {
     classify(minX, minY, maxX, maxY) {
-      return classifyBox(grid, outline, minX, minY, maxX, maxY);
+      let found = POLYGON_CELL_OUTSIDE;
+      for (const shift of blockShifts) {
+        const place = classifyBox(grid, outline, minX + shift, minY, maxX + shift, maxY);
+        if (place === POLYGON_CELL_INSIDE) return place;
+        if (place === POLYGON_CELL_EDGE) found = place;
+      }
+      return found;
     },
-    hasPoint: contains,
+    hasPoint(x, y) {
+      for (const shift of pointShifts) if (contains(x + shift, y)) return true;
+      return false;
+    },
     hasStroke({ ends, layer, order: { positions } }, row, next) {
       const ax = (positions.x[row]! - originX) | 0;
       const ay = positions.y[row]! - originY;
@@ -208,19 +215,37 @@ function createScreenTest(
   const area = getUnitsInRectangle(
     camera, { height: bounds.maxY - bounds.minY, width: bounds.maxX - bounds.minX, x: bounds.minX, y: bounds.minY }, ...altitudes,
   );
-  const projection = new StrokeProjection(camera, columns);
+  // Up to the horizon a view shows as many copies of the world as the renderer draws.
+  const [minX, maxX] = area === null ? [-1.5 * WORLD_UNITS, 1.5 * WORLD_UNITS] : [area.minX, area.maxX];
+  const isGlobe = camera.globeness > 0;
+  const getShifts = (reach: number) => getWorldCopies(minX, maxX, reach).map((copy) => copy * WORLD_UNITS);
+  const [pointShifts, blockShifts] = [isGlobe ? [0] : getShifts(0.5), getShifts(1.5)];
+  const projections = (isGlobe ? [0] : getWorldCopies(minX, maxX, 1)).map((copy) => ({
+    projection: new StrokeProjection(camera, columns, copy), shift: copy * WORLD_UNITS,
+  }));
   const clip = new Float64Array(4);
   return {
-    classify: (minX, minY, maxX, maxY) => area !== null &&
-      (maxX < area.minX || minX > area.maxX || maxY < area.minY || minY > area.maxY) ? POLYGON_CELL_OUTSIDE : POLYGON_CELL_EDGE,
+    classify: (left, top, right, bottom) => area === null || (bottom >= area.minY && top <= area.maxY &&
+      blockShifts.some((shift) => right + shift >= minX && left + shift <= maxX))
+      ? POLYGON_CELL_EDGE : POLYGON_CELL_OUTSIDE,
     hasPoint(x, y, altitude) {
-      camera.toClip(x, y, altitude, clip);
-      const w = clip[2]!;
-      return w >= camera.near && clip[3]! >= 0 &&
-        contains((clip[0]! / w + 1) * camera.width / 2, (1 - clip[1]! / w) * camera.height / 2);
+      for (const shift of pointShifts) {
+        camera.toClip(x + shift, y, altitude, clip);
+        const w = clip[2]!;
+        if (w >= camera.near && clip[3]! >= 0 &&
+          contains((clip[0]! / w + 1) * camera.width / 2, (1 - clip[1]! / w) * camera.height / 2)) return true;
+      }
+      return false;
     },
-    hasStroke: (state, row, next) =>
-      projection.visitPieces(state, row, next, () => touches(projection.ax, projection.ay, projection.bx, projection.by)),
+    hasStroke(state, row, next) {
+      const { ends, order: { positions } } = state;
+      const ax = (positions.x[row]! - camera.originX) | 0;
+      const bx = ax + (((ends === undefined ? positions.x[next]! : ends.x[row]!) - positions.x[row]!) | 0);
+      return projections.some(({ projection, shift }) =>
+        // Copies that are far away need no projection.
+        (isGlobe || ends?.isCurved === true || (Math.max(ax, bx) + shift >= minX && Math.min(ax, bx) + shift <= maxX)) &&
+        projection.visitPieces(state, row, next, () => touches(projection.ax, projection.ay, projection.bx, projection.by)));
+    },
     originX: camera.originX,
     originY: camera.originY,
   };

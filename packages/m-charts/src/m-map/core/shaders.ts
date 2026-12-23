@@ -1,3 +1,4 @@
+import { POLAR_STEPS, POLAR_STRETCH } from './mercator.js';
 import { MAP_UNIFORM_FIELDS } from './uniforms.js';
 
 const HEADER = `#version 300 es
@@ -12,24 +13,32 @@ const PROJECTION = `
 const float PI = 3.14159265359;
 const float WORLD = 4294967296.0;
 const float EARTH_RADIUS = 6371008.8;
+const uint POLAR_STEPS = ${POLAR_STEPS}u;
+const float POLAR_STRETCH = ${POLAR_STRETCH.toFixed(3)};
 
-// Steps from the center. Integers keep every digit, and X takes the shorter way around the world.
-vec2 fromCenter(uvec2 position) {
+// What a globe adds to Y near the poles, see mercator.ts.
+float beyondMercator(uint y) {
+  return y < POLAR_STEPS ? -float(POLAR_STEPS - y) * POLAR_STRETCH
+    : y > 0u - POLAR_STEPS ? float(y + POLAR_STEPS) * POLAR_STRETCH : 0.0;
+}
+
+// Steps from the center and what a globe adds to Y. Integers keep every digit, and X takes the shorter way around the world.
+vec3 fromCenter(uvec2 position) {
   float y = position.y >= u.origin.y ? float(position.y - u.origin.y) : -float(u.origin.y - position.y);
-  return vec2(float(int(position.x - u.origin.x)), y);
+  return vec3(float(int(position.x - u.origin.x)), y, beyondMercator(position.y));
 }
 
 // Clip X, Y and W, and the distance in front of the horizon of the globe.
-vec4 project(vec2 delta, float altitude) {
+vec4 project(vec3 delta, float altitude) {
   float globeness = u.scale.w;
   vec4 clip = vec4(0.0, 0.0, 0.0, 1.0);
   if (globeness < 1.0) {
-    vec4 local = vec4(delta * u.scale.x + vec2(u.look.w, 0.0), altitude * u.scale.y, 1.0);
+    vec4 local = vec4(delta.xy * u.scale.x + vec2(u.look.w, 0.0), altitude * u.scale.y, 1.0);
     clip.xyz = vec3(dot(u.mercatorX, local), dot(u.mercatorY, local), dot(u.mercatorW, local));
   }
   if (globeness > 0.0) {
     float angleX = delta.x / WORLD * 2.0 * PI;
-    float angleM = -delta.y / WORLD * 2.0 * PI;
+    float angleM = -(delta.y + delta.z) / WORLD * 2.0 * PI;
     float coshM = cosh(u.center.x + angleM);
     float halfX = sin(angleX * 0.5);
     float halfM = sinh(angleM * 0.5);
@@ -76,7 +85,7 @@ void main() {
     uint word = row >> 5u;
     if ((texelFetch(u_flags, ivec2(word & 2047u, word >> 11u), 0).r >> (row & 31u) & 1u) == 0u) return;
   }
-  vec2 delta = fromCenter(a_position);
+  vec3 delta = fromCenter(a_position);
   vec4 clip = project(delta, a_altitude);
   if (clip.z < u.center.w || clip.w < 0.0) return;
   uint style = a_look.y;
@@ -87,7 +96,7 @@ void main() {
   vec2 up = vec2(-sin(angle), cos(angle));
   if ((style >> 15u & 1u) == 1u) {
     // Towards the direction on the ground.
-    vec4 ahead = project(delta + vec2(up.x, -up.y) * 8.0 / u.scale.x, a_altitude);
+    vec4 ahead = project(delta + vec3(up.x, -up.y, 0.0) * 8.0 / u.scale.x, a_altitude);
     vec2 way = (ahead.xy / ahead.z - center) * u.view.xy;
     up = length(way) > 0.0 ? normalize(way) : up;
   }
@@ -156,11 +165,14 @@ void main() {
   gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
   uint style = a_look.y;
   if ((style & 8191u) == 0u) return;
-  vec2 from = fromCenter(a_from);
+  vec3 from = fromCenter(a_from);
   // The end follows from the start, so that both are on the same side of the world.
   vec2 way = vec2(float(int(a_to.x - a_from.x)), a_to.y >= a_from.y ? float(a_to.y - a_from.y) : -float(a_from.y - a_to.y));
+  // On a flat map the stroke is on the copy of the world that is closest to its middle.
+  float middle = from.x + way.x * 0.5;
+  if (u.scale.w == 0.0) from.x += middle > WORLD * 0.5 ? -WORLD : middle < -WORLD * 0.5 ? WORLD : 0.0;
   vec4 a = project(from, a_altitude);
-  vec4 b = project(from + way, a_toAltitude);
+  vec4 b = project(vec3(from.xy + way, beyondMercator(a_to.y)), a_toAltitude);
   // Leaves out what is behind the camera or on the back of the globe.
   float start = 0.0;
   float end = 1.0;

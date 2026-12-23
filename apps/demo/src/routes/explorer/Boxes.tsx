@@ -18,7 +18,7 @@ export function Boxes({ boxes: { drag, frame, isReplacing, selected } }: { boxes
           // A box that a running drag is about to replace steps back.
           <Box action="select" isQuiet={isReplacing} key={index} name="selected" shape={shape} />
         ))}
-        {drag === null ? null : <Box action={drag.action} name="drag" shape={drag.shape} />}
+        {drag?.shapes.map((shape, index) => <Box action={drag.action} key={index} name="drag" shape={shape} />)}
       </g>
     </svg>
   );

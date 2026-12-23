@@ -9,6 +9,8 @@ export interface Side {
   readonly key: string;
   readonly max: number;
   readonly min: number;
+  /** Longitudes repeat after 360, so that an area can cross the antimeridian. */
+  readonly turn?: number;
 }
 
 /** What a drag covers, in values of the columns. A row is selected when all parts match. */
@@ -157,11 +159,20 @@ function findRows({ points, x, y }: Area, columns: ReadonlyMap<string, TableColu
   const yValues = y && columns.get(y.key)!;
   // A gap in the data compares as false.
   const isIn = (value: number, { isOpen, max, min }: Side) => value >= min && (isOpen === true ? value < max : value <= max);
+  const turn = x?.turn;
   for (let row = 0; row < rowCount; row += 1) {
-    if (xValues !== undefined && !isIn(xValues[row]!, x!)) continue;
     if (yValues !== undefined && !isIn(yValues[row]!, y!)) continue;
-    if (points !== undefined && !isInside(points, xValues![row]!, yValues![row]!)) continue;
-    mask[row >>> 5]! |= 1 << (row & 31);
+    let value = xValues?.[row] ?? 0;
+    if (turn !== undefined) value += Math.ceil((x!.min - value) / turn) * turn;
+    // An area of more than a whole turn has some places twice.
+    for (; ; value += turn!) {
+      if (xValues !== undefined && !isIn(value, x!)) break;
+      if (points === undefined || isInside(points, value, yValues![row]!)) {
+        mask[row >>> 5]! |= 1 << (row & 31);
+        break;
+      }
+      if (turn === undefined) break;
+    }
   }
   return mask;
 }

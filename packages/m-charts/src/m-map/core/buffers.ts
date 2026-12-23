@@ -38,17 +38,24 @@ export const packPointStyle = (radiusCssPx: number, shape: number, radians: numb
 /** Points of strokes that grow as needed. A width of 0 ends a stroke at this point. */
 export class StrokePoints {
   count = 0;
+  /** Steps to the east or west of the longest stroke. */
+  maxWay = 0;
   words = new Uint32Array(1024 * STROKE_WORDS);
   floats = new Float32Array(this.words.buffer);
 
   clear(): void {
     this.count = 0;
+    this.maxWay = 0;
   }
 
   add(x: number, y: number, color: number, style: number, distance: number, altitude: number): void {
     const at = this.count * STROKE_WORDS;
     if (at + STROKE_WORDS > this.words.length) this.grow();
     const { words } = this;
+    if (at > 0 && (words[at - STROKE_WORDS + 3]! & 0x1fff) !== 0) {
+      const way = Math.abs((x - words[at - STROKE_WORDS]!) | 0);
+      if (way > this.maxWay) this.maxWay = way;
+    }
     words[at] = x;
     words[at + 1] = y;
     words[at + 2] = color;

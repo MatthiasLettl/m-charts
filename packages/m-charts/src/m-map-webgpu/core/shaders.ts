@@ -1,3 +1,4 @@
+import { POLAR_STEPS, POLAR_STRETCH } from '../../m-map/core/mercator.js';
 import { MAP_UNIFORM_FIELDS } from '../../m-map/core/uniforms.js';
 
 /** The shaders of the WebGL2 renderer in WGSL. */
@@ -12,28 +13,39 @@ ${MAP_UNIFORM_FIELDS.map(([name, type]) => `  ${name}: vec4${type === 'uint' ? '
 const PI = 3.14159265359;
 const WORLD = 4294967296.0;
 const EARTH_RADIUS = 6371008.8;
+const POLAR_STEPS = ${POLAR_STEPS}u;
+const POLAR_STRETCH = ${POLAR_STRETCH.toFixed(3)};
 const HIDDEN = vec4f(2.0, 2.0, 2.0, 1.0);
 
 fn difference(to: u32, start: u32) -> f32 {
   return select(-f32(start - to), f32(to - start), to >= start);
 }
 
-// Steps from the center. Integers keep every digit, and X takes the shorter way around the world.
-fn fromCenter(position: vec2u) -> vec2f {
-  return vec2f(f32(bitcast<i32>(position.x - u.origin.x)), difference(position.y, u.origin.y));
+// What a globe adds to Y near the poles, see mercator.ts.
+fn beyondMercator(y: u32) -> f32 {
+  if (y < POLAR_STEPS) {
+    return -f32(POLAR_STEPS - y) * POLAR_STRETCH;
+  }
+  let south = y + POLAR_STEPS;
+  return select(0.0, f32(south) * POLAR_STRETCH, south < POLAR_STEPS);
+}
+
+// Steps from the center and what a globe adds to Y. Integers keep every digit, and X takes the shorter way around the world.
+fn fromCenter(position: vec2u) -> vec3f {
+  return vec3f(f32(bitcast<i32>(position.x - u.origin.x)), difference(position.y, u.origin.y), beyondMercator(position.y));
 }
 
 // Clip X, Y and W, and the distance in front of the horizon of the globe.
-fn project(delta: vec2f, altitude: f32) -> vec4f {
+fn project(delta: vec3f, altitude: f32) -> vec4f {
   let globeness = u.scale.w;
   var clip = vec4f(0.0, 0.0, 0.0, 1.0);
   if (globeness < 1.0) {
-    let local = vec4f(delta * u.scale.x + vec2f(u.look.w, 0.0), altitude * u.scale.y, 1.0);
+    let local = vec4f(delta.xy * u.scale.x + vec2f(u.look.w, 0.0), altitude * u.scale.y, 1.0);
     clip = vec4f(dot(u.mercatorX, local), dot(u.mercatorY, local), dot(u.mercatorW, local), 1.0);
   }
   if (globeness > 0.0) {
     let angleX = delta.x / WORLD * 2.0 * PI;
-    let angleM = -delta.y / WORLD * 2.0 * PI;
+    let angleM = -(delta.y + delta.z) / WORLD * 2.0 * PI;
     let coshM = cosh(u.center.x + angleM);
     let halfX = sin(angleX * 0.5);
     let halfM = sinh(angleM * 0.5);
@@ -85,7 +97,7 @@ struct PointOutput {
   var up = vec2f(-sin(angle), cos(angle));
   if (((style >> 15u) & 1u) == 1u) {
     // Towards the direction on the ground.
-    let ahead = project(delta + vec2f(up.x, -up.y) * 8.0 / u.scale.x, altitude);
+    let ahead = project(delta + vec3f(up.x, -up.y, 0.0) * 8.0 / u.scale.x, altitude);
     let way = (ahead.xy / ahead.z - center) * u.view.xy;
     if (length(way) > 0.0) {
       up = normalize(way);
@@ -150,11 +162,16 @@ struct StrokeOutput {
   if ((style & 8191u) == 0u) {
     return out;
   }
-  let start = fromCenter(position);
+  var start = fromCenter(position);
   // The end follows from the start, so that both are on the same side of the world.
   let way = vec2f(f32(bitcast<i32>(next.x - position.x)), difference(next.y, position.y));
+  // On a flat map the stroke is on the copy of the world that is closest to its middle.
+  let middle = start.x + way.x * 0.5;
+  if (u.scale.w == 0.0) {
+    start.x += select(select(0.0, WORLD, middle < -WORLD * 0.5), -WORLD, middle > WORLD * 0.5);
+  }
   let a = project(start, altitude);
-  let b = project(start + way, nextAltitude);
+  let b = project(vec3f(start.xy + way, beyondMercator(next.y)), nextAltitude);
   // Leaves out what is behind the camera or on the back of the globe.
   var first = 0.0;
   var last = 1.0;

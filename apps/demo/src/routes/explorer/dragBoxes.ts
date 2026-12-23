@@ -10,7 +10,7 @@ export type Point = Extract<Shape, { shape: 'lasso' }>['points'][number];
 
 /** What the page draws over a plot: the box of a running drag, and what is selected. */
 export interface DragBoxes {
-  readonly drag: { readonly action: 'select' | 'zoom'; readonly shape: Shape } | null;
+  readonly drag: { readonly action: 'select' | 'zoom'; readonly shapes: readonly Shape[] } | null;
   /** The area inside the axes. */
   readonly frame: Rect;
   /** Whether the drag is about to replace what is selected. */
@@ -22,7 +22,8 @@ export interface DragBoxes {
 export interface Places {
   /** Null while the plot has no size. */
   getFrame(): Rect | null;
-  place(area: Area): Shape | null;
+  /** More than one on a map that shows several copies of the world. */
+  place(area: Area): readonly Shape[];
   /** Null when the drag is too short. `outline` follows the pointer from its start. */
   read(drag: { readonly from: Point; readonly outline: readonly Point[] | null; readonly plotId: string; readonly to: Point }): Area | null;
 }
@@ -44,7 +45,7 @@ export function createDragBoxes({ id, isLasso = () => false, onChange, places, s
     const { areas, isReplacing } = selection.get();
     onChange({
       drag, frame: places.getFrame() ?? NO_FRAME, isReplacing,
-      selected: areas.filter((area) => area.id === id).map(places.place).filter((shape) => shape !== null),
+      selected: areas.filter((area) => area.id === id).flatMap(places.place),
     });
   };
   const unsubscribe = selection.subscribe(() => {
@@ -72,9 +73,9 @@ export function createDragBoxes({ id, isLasso = () => false, onChange, places, s
       const last = outline?.at(-1);
       if (last !== undefined && Math.hypot(point.xCssPx - last.xCssPx, point.yCssPx - last.yCssPx) >= NEXT_POINT_PX) outline!.push(point);
       const area = phase === 'cancel' ? null : places.read({ from: startPoint, outline, plotId: running.plotId, to: point });
-      const shape = area && places.place(area);
+      const shapes = area === null ? [] : places.place(area);
       const isOver = phase === 'cancel' || phase === 'commit';
-      drag = isOver || shape === null ? null : { action: 'select', shape };
+      drag = isOver || shapes.length === 0 ? null : { action: 'select', shapes };
       if (isOver) running = null;
       report();
       if (area === null) selection.cancel();
@@ -85,7 +86,7 @@ export function createDragBoxes({ id, isLasso = () => false, onChange, places, s
     zoom({ cssGeometry, defaultAction, phase }: Pick<BrushEventBase<unknown, unknown>, 'cssGeometry' | 'defaultAction' | 'phase'>) {
       if (defaultAction !== 'zoom') return;
       const isOver = phase === 'cancel' || phase === 'commit' || cssGeometry === undefined || cssGeometry.shape === 'axis-range';
-      drag = isOver ? null : { action: 'zoom', shape: cssGeometry };
+      drag = isOver ? null : { action: 'zoom', shapes: [cssGeometry] };
       report();
     },
   };

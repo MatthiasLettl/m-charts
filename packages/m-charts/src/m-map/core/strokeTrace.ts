@@ -1,4 +1,6 @@
-import { encodePositions, latToUnits, lonToUnits, movePosition, unitsToLat, unitsToLon, WORLD_UNITS, type MapPositions } from './mercator.js';
+import {
+  encodePositions, latToRowUnits, lonToUnits, movePosition, packPoles, unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS, type MapPositions,
+} from './mercator.js';
 import { DEFAULT_MAP_RAY_LENGTH_METERS } from './spec.js';
 import type { MapColumns, MapRayLayer, MapSegmentLayer } from './types.js';
 
@@ -48,12 +50,14 @@ export class StrokeTrace {
    */
   setLine(fromX: number, fromY: number, toX: number, toY: number, pieceUnits: number): void {
     const x = (toX - fromX) | 0;
-    const y = toY - fromY;
+    // Even pieces also where the steps are longer near a pole.
+    const start = unpackPoles(fromY);
+    const y = unpackPoles(toY) - start;
     const pieces = getPieces(Math.max(Math.abs(x), Math.abs(y)), pieceUnits);
     this.count = pieces + 1;
     for (let index = 1; index <= pieces; index += 1) {
       this.x[index] = x * index / pieces;
-      this.y[index] = y * index / pieces;
+      this.y[index] = packPoles(start + y * index / pieces) - fromY;
     }
   }
 
@@ -66,7 +70,7 @@ export class StrokeTrace {
       this.setLine(fromX, fromY, ends.x[row]!, ends.y[row]!, pieceUnits);
       return;
     }
-    const start = { x: unitsToLon(fromX), y: unitsToLat(fromY) };
+    const start = { x: unitsToLon(fromX), y: unitsToLat(unpackPoles(fromY)) };
     const bearing = columns.y[layer.angleKey]![row]!;
     const units = Math.max(Math.abs((ends.x[row]! - fromX) | 0), Math.abs(ends.y[row]! - fromY));
     const pieces = Math.max(getPieces(units, pieceUnits), Math.min(MAX_PIECES, Math.ceil(meters / CURVE_METERS)));
@@ -74,7 +78,7 @@ export class StrokeTrace {
     for (let index = 1; index <= pieces; index += 1) {
       const position = movePosition(start, bearing, meters * index / pieces);
       this.x[index] = lonToUnits(position.x) - fromX;
-      this.y[index] = latToUnits(position.y) - fromY;
+      this.y[index] = latToRowUnits(position.y) - fromY;
     }
   }
 }
