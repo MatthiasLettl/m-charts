@@ -19,6 +19,21 @@ assert.ok(scatter.includes(`<meta property="og:url" content="${site}/m-scatter" 
 assert.equal(scatter.split(PAGES['/m-scatter']!.description).length - 1, 3);
 assert.ok(!scatter.includes('noindex'));
 
+// Every chart page has a picture of its own, in the size that index.html states and small enough for messengers.
+const previews = Object.entries(PAGES).filter(([path]) => /^\/m-[a-z]+$/u.test(path)).map(([, { preview }]) => preview.image);
+assert.equal(new Set([...previews, PAGES['/']!.preview.image]).size, previews.length + 1);
+for (const [path, { noindex, preview: { alt, image } }] of Object.entries(PAGES)) {
+  const html = files[path === '/' ? 'index.html' : `${path.slice(1)}/index.html`]!;
+  assert.equal(html.split(`content="${site}${image}"`).length - 1, 2, path);
+  assert.ok(html.includes(`<meta property="og:image:alt" content="${alt}" />`), path);
+  if (noindex) continue;
+  const jpeg = await readFile(new URL(`../../apps/demo/public${image}`, import.meta.url));
+  assert.ok(jpeg.length < 300_000, image);
+  // The frame header of a JPEG: marker, length, precision, height and width.
+  const frame = jpeg.indexOf(Buffer.from([0xff, 0xc0]));
+  assert.deepEqual([jpeg.readUInt16BE(frame + 7), jpeg.readUInt16BE(frame + 5)], [1200, 630], image);
+}
+
 assert.ok(files['m-scatter-fixture/index.html']!.includes('<meta name="robots" content="noindex" />'));
 assert.ok(files['404.html']!.includes('<meta name="robots" content="noindex" />'));
 assert.ok(!files['404.html']!.includes('rel="canonical"'));

@@ -5,50 +5,65 @@ export interface PageMeta {
   description: string;
   /** Internal test pages stay reachable but out of search results. */
   noindex?: boolean;
+  /** Picture that messengers and social networks show, taken by `scripts/capture-start-page.ts`. */
+  preview: { alt: string; image: string };
   title: string;
 }
 
 const FIXTURE_DESCRIPTION = 'Internal m-charts test page that mounts a chart directly from typed inputs.';
+const EXPLORER_PREVIEW = {
+  alt: 'm-charts: power of three wind turbines as lines next to histograms of the same million rows, with strong wind selected in all of them.',
+  image: '/preview-explorer.jpg',
+};
 
 /** Every page by path. The build writes one HTML file per entry and a sitemap. */
 export const PAGES: Readonly<Record<string, PageMeta>> = {
   '/': {
     description: 'Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, lines, histograms and parallel coordinates, with per-row styling, configurable gestures and typed events.',
+    preview: EXPLORER_PREVIEW,
     title: 'm-charts — WebGL2 & WebGPU charts',
   },
   '/explorer': {
     description: 'Explore a million rows or your own CSV and Parquet files in the browser: select in one chart and the others follow.',
+    preview: EXPLORER_PREVIEW,
     title: 'Explorer (WebGL2 & WebGPU) — m-charts',
   },
   '/m-histogram': {
     description: 'Try an interactive histogram on WebGL2 or WebGPU: zoom, brush, and select bins over millions of records in the browser.',
+    preview: { alt: 'm-charts: histogram of a million values, with bars stacked by category.', image: '/preview-histogram.jpg' },
     title: 'Histogram (WebGL2 & WebGPU) — m-charts',
   },
   '/m-histogram-fixture': {
     description: FIXTURE_DESCRIPTION,
     noindex: true,
+    preview: EXPLORER_PREVIEW,
     title: 'Histogram fixture — m-charts',
   },
   '/m-line': {
     description: 'Try an interactive line chart on WebGL2 or WebGPU: zoom, hover, and select among millions of measurements in the browser, with every spike visible.',
+    preview: { alt: 'm-charts: power of three wind turbines as lines, with every spike visible.', image: '/preview-line.jpg' },
     title: 'Line chart (WebGL2 & WebGPU) — m-charts',
   },
   '/m-parallel': {
     description: 'Try interactive parallel coordinates on WebGL2 or WebGPU: brush, zoom, and compare millions of records across many axes in the browser.',
+    preview: { alt: 'm-charts: a million taxi rides as parallel coordinates, colored by zone.', image: '/preview-parallel.jpg' },
     title: 'Parallel coordinates (WebGL2 & WebGPU) — m-charts',
   },
   '/m-parallel-fixture': {
     description: FIXTURE_DESCRIPTION,
     noindex: true,
+    preview: EXPLORER_PREVIEW,
     title: 'Parallel coordinates fixture — m-charts',
   },
   '/m-scatter': {
     description: 'Try an interactive scatter plot on WebGL2 or WebGPU: zoom, hover, and select among millions of points in the browser.',
+    preview: { alt: 'm-charts: a million taxi rides as a scatter plot, colored by zone.', image: '/preview-scatter.jpg' },
     title: 'Scatter plot (WebGL2 & WebGPU) — m-charts',
   },
   '/m-scatter-fixture': {
     description: FIXTURE_DESCRIPTION,
     noindex: true,
+    preview: EXPLORER_PREVIEW,
     title: 'Scatter plot fixture — m-charts',
   },
 };

@@ -159,13 +159,13 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
   await expect(page).toHaveTitle('m-charts — WebGL2 & WebGPU charts');
   await expect(canonical).toHaveAttribute('href', `${site}/`);
   await expect(meta('name="theme-color"')).toHaveAttribute('content', '#fafafa');
-  await expect(meta('property="og:image"')).toHaveAttribute('content', `${site}/og.png`);
+  await expect(meta('property="og:image"')).toHaveAttribute('content', `${site}/preview-explorer.jpg`);
   await expect(meta('property="og:url"')).toHaveAttribute('content', `${site}/`);
   await expect(meta('name="twitter:card"')).toHaveAttribute('content', 'summary_large_image');
-  for (const asset of ['/og.png', '/apple-touch-icon.png']) {
+  for (const [asset, type] of [['/preview-explorer.jpg', 'image/jpeg'], ['/apple-touch-icon.png', 'image/png']] as const) {
     const response = await request.get(asset);
     expect(response.ok(), asset).toBe(true);
-    expect(response.headers()['content-type'], asset).toContain('image/png');
+    expect(response.headers()['content-type'], asset).toContain(type);
   }
 
   for (const [path, title, canonicalPath = path] of [
