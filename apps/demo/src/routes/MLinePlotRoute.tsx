@@ -227,7 +227,7 @@ export function MLinePlotRoute() {
         const isHome = readView(new URLSearchParams(window.location.search), home) === null;
         zoomRef.current = trackZoom(home, isHome ? home : start, (view) => created.commands.setViewport(view, 'programmatic'), setIsZoomed);
       } else {
-        // Undo goes back to what the first batch showed. "Show all" follows the stream again.
+        // Undo goes back to what the stream showed last. "Show all" follows the stream again.
         const start = created.commands.getStateSnapshot().viewport;
         zoomRef.current = trackZoom(start, start, (view) => created.commands.setViewport(view, 'programmatic'), setIsZoomed);
       }

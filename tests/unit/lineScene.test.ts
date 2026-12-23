@@ -276,10 +276,11 @@ for (const lineWidthScale of [1, 2, 4]) {
 }
 
 // Missing rows below the pointer do not hide a line that connects across them.
-{
-  const missing = Array.from({ length: 5 }, () => Number.NaN);
+for (const count of [5, 32, 33, 1000]) {
+  const missing = Array.from({ length: count }, () => Number.NaN);
   const scene = createScene({
-    series: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 1), x: Float64Array.of(1, 4.99, 4.995, 5, 5.005, 5.01, 9, 5),
+    series: Uint8Array.of(0, ...missing.map(() => 0), 0, 1),
+    x: Float64Array.of(1, ...missing.map((_, row) => 4.99 + 0.02 * row / count), 9, 5),
     y: { a: Float64Array.of(9, ...missing, 9, 1) },
   }, { connectGaps: true });
   const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;

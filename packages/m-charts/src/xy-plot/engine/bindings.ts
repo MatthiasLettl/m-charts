@@ -1315,7 +1315,7 @@ function updatePointerDrag(
         return null;
       }
       emitXyBrushEvent(plot, drag, 'commit', event, 'select');
-      const request = { bounds, kind: drag.selectionKind, plotId: drag.plotRect.id };
+      const request = { bounds: { ...bounds, ...getOnlyYKey(plot, drag.plotRect.id) }, kind: drag.selectionKind, plotId: drag.plotRect.id };
       if (selectionSignal === undefined) finishSelection(plot, drag, plot.commands.selectRectangle(request));
       else {
         finishAsyncSelection(
@@ -1358,6 +1358,7 @@ function updatePointerDrag(
         pixelPoints: drag.pixelPoints,
         plotId: drag.plotRect.id,
         points: drag.axisPoints,
+        ...getOnlyYKey(plot, drag.plotRect.id),
       };
       if (selectionSignal === undefined) finishSelection(plot, drag, plot.commands.selectLasso(request));
       else {
@@ -1688,6 +1689,12 @@ function axisPointBounds(
     x: { max: maxX, min: minX },
     y: { max: maxY, min: minY },
   };
+}
+
+/** Subplots with several columns select in all of them, which needs no key. */
+function getOnlyYKey(plot: XyPlotInstance, plotId: string): { yKey?: string } {
+  const yKeys = plot.commands.getPlotYKeys(plotId);
+  return yKeys.length > 1 ? {} : { yKey: yKeys[0] ?? plotId };
 }
 
 function rectangleSelectionBounds(

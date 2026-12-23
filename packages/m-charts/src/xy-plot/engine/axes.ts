@@ -141,9 +141,9 @@ export function createXyAxesModel(
   return models;
 }
 
-export interface DefaultXyAxes {
+export interface DefaultXyAxes<Plot extends XyPlotInstance = XyPlotInstance> {
   /** Prepends the axes to the plot overlay. Disposing removes their DOM. */
-  attach(plot: XyPlotInstance): Disposable;
+  attach(plot: Plot): Disposable;
   /** Merges options into the current ones and redraws every attached plot. */
   update(options: Partial<DefaultXyAxesOptions>): void;
   /** Redraws every attached plot, for example after a `formatTick` input changed. */

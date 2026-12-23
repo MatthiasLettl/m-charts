@@ -8,6 +8,13 @@ export function trackZoom<View>(home: View, start: View, show: (view: View) => v
     /** Undefined while everything is visible. */
     get: () => (steps.length > 0 ? current : undefined),
     change({ phase, reason }: { phase: string; reason: string }, view: View) {
+      if (phase === 'commit' && (reason === 'stream' || reason === 'fit')) {
+        // A growing table shows all of its rows, which is where the next zoom starts.
+        steps.length = 0;
+        current = view;
+        onZoom(false);
+        return;
+      }
       if (phase !== 'commit' || !['drag', 'navigator', 'rectangle-zoom', 'wheel'].includes(reason)) return;
       // Turning the wheel is one step, not one per notch.
       const goesOn = reason === 'wheel' && performance.now() - wheelAt < 500;

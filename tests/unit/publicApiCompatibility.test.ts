@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
-import type { ScatterPlotCommands } from '../../packages/m-charts/src/index.js';
+import type { DefaultScatterAxes, FastScatterPlotInstance, ScatterPlotCommands } from '../../packages/m-charts/src/index.js';
 import { FastScatterWebgpuRenderer } from '../../packages/m-charts/src/m-scatter-webgpu/index.js';
 
 // The requests were inline types in 0.2.0, so they fit where any record is accepted.
@@ -11,6 +11,7 @@ type SelectionRequest = Parameters<ScatterPlotCommands['selectLasso' | 'selectRe
 // Lines may leave out the column, but callers of the scatter plot read it.
 ((request: Parameters<ScatterPlotCommands['selectLasso' | 'selectLassoAsync']>[0]): string => request.yKey) satisfies unknown;
 ((request: Parameters<ScatterPlotCommands['selectRectangle' | 'selectRectangleAsync']>[0]): string => request.bounds.yKey) satisfies unknown;
+((plot: Parameters<DefaultScatterAxes['attach']>[0]): FastScatterPlotInstance => plot) satisfies unknown;
 // A subclass can have had a method with the name of the internal one.
 (class extends FastScatterWebgpuRenderer { selectRows(rows: number[]) { return rows; } }) satisfies unknown;
 

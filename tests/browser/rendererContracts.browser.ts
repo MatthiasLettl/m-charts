@@ -1014,12 +1014,13 @@ export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRe
 }
 
 /** The largest visible Y of a stream with a row that has no place on X. */
-export async function getLineStreamMaximum(encoded: boolean) {
+export async function getLineStreamMaximum(encoded: boolean, hasPoints: boolean) {
+  const rows = [{ id: 'a', x: 1, y: hasPoints ? 2 : null }, { id: 'b', x: null, y: 1e8 }, { id: 'c', x: 2, y: hasPoints ? 3 : null }];
   const plot = await createLineStreamingPlot(host, {
     axisMode: 'xy', mode: 'select', renderer: 'webgl2',
     dataSource: encoded ? createScatterStreamSourceFromRecordBatches({
       batches: (async function* () {
-        yield [{ id: 'a', x: 1, y: 2 }, { id: 'b', x: null, y: 1e8 }, { id: 'c', x: 2, y: 3 }];
+        yield rows;
       })(),
       schema: {
         version: 1,
@@ -1027,7 +1028,10 @@ export async function getLineStreamMaximum(encoded: boolean) {
         x: { column: 'x' }, plots: [{ id: 'y', y: { column: 'y' } }],
       },
     }) : { spec: scatterSpec, batches: (async function* () {
-      yield { columns: { ids: ['a', 'b', 'c'], x: Float64Array.of(1, Number.NaN, 2), y: { y: Float64Array.of(2, 1e8, 3) } } };
+      yield { columns: {
+        ids: rows.map(({ id }) => id), x: Float64Array.from(rows, ({ x }) => x ?? Number.NaN),
+        y: { y: Float64Array.from(rows, ({ y }) => y ?? Number.NaN) },
+      } };
     })() },
   });
   try {

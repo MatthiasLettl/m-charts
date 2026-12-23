@@ -350,9 +350,9 @@ test('parallel webgl2 density applies resident filters and interactions', async 
 });
 
 test('a streamed row without a place on X does not stretch Y', async ({ page }) => {
-  for (const encoded of [false, true]) {
-    expect(await page.evaluate(async ({ encoded, fixture }) =>
-      (await import(fixture)).getLineStreamMaximum(encoded), { encoded, fixture })).toBeLessThan(4);
+  for (const encoded of [false, true]) for (const hasPoints of [false, true]) {
+    expect(await page.evaluate(async ({ encoded, fixture, hasPoints }) =>
+      (await import(fixture)).getLineStreamMaximum(encoded, hasPoints), { encoded, fixture, hasPoints })).toBeLessThan(4);
   }
 });
 

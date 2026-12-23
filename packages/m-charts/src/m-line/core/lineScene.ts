@@ -246,6 +246,10 @@ export class LineScene {
         const { after: right, before: left } = this.getNeighbors(entry, toX(pointerCssX));
         consider(left);
         consider(right);
+        // The rows can end before the pointer, next to a gap that the line crosses.
+        if (left !== NO_POSITION && right !== NO_POSITION && (right - left === 1 || this.options.connectGaps === true)) {
+          lineDistance = Math.min(lineDistance, getSegmentDistance(pointerCssX, pointerCssY, toPoint(left), toPoint(right)));
+        }
         levels.find(from, to);
         const { max, min } = levels;
         consider(min);

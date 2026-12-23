@@ -167,7 +167,8 @@ plot.on('linewidthadjustrequest', ({ delta, lineWidthScale }) => {
 **Hover reports every line.** `hoverchange` has the line under the pointer in
 `line`, and in `values` the value of each line of every subplot at that position.
 Each has `label`, `color`, `x`, `y` and `sourceIndex`. Lines without a row
-nearby are left out. The plot marks the values and draws a vertical guide. Set
+nearby are left out, and so is a line that only crosses the view between two
+rows outside of it. The plot marks the values and draws a vertical guide. Set
 `theme.hoverGuideColor` to change it.
 
 A rectangle or lasso selects the rows inside, on any line. They are drawn with a

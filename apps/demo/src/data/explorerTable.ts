@@ -104,10 +104,11 @@ function formatTime(epochMs: number, step: number, span: number): string {
   if (Number.isNaN(date.getTime())) return '';
   const day = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
   const time = `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
-  // Ticks between two midnights need the time as well, unless they are far apart.
-  if (step >= 3 * DAY_MS || (step >= DAY_MS && epochMs % DAY_MS === 0)) return day;
+  // Ticks that are far apart leave out the rest. Closer ones need it, unless all of them lie on a full unit.
+  const isFull = (unit: number, far: number) => step >= far * unit || (step >= unit && step % unit === 0 && epochMs % unit === 0);
+  if (isFull(DAY_MS, 3)) return day;
   if (span >= 86_400_000) return `${day.slice(5)} ${time}`;
-  if (step >= 60_000) return time;
+  if (isFull(60_000, 10)) return time;
   const seconds = `${time}:${pad(date.getUTCSeconds())}`;
   return step >= 1000 ? seconds : `${seconds}.${String(date.getUTCMilliseconds()).padStart(3, '0')}`;
 }

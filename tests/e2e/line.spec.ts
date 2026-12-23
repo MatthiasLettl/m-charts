@@ -136,6 +136,14 @@ for (const renderer of RENDERERS) {
     // A stream keeps its lines, so its legend has nothing to turn off.
     await expect(page.getByTestId('line-legend-row')).toContainText('Power');
     await expect(page.getByTestId('line-legend-row').getByRole('button')).toHaveCount(0);
+    // Undo goes back to the whole month and not to the first rows.
+    const labels = () => page.locator('.line-plot-overlay').first().locator('text').allTextContents();
+    const month = await labels();
+    expect(month.join()).toContain('2026-11-01');
+    await drag(page, 1, [0.4, 0.5], [0.6, 0.52], 'left');
+    await expect.poll(labels).not.toEqual(month);
+    await page.mouse.click(...await at(page, 1, 0.5, 0.5), { button: 'middle' });
+    await expect.poll(labels).toEqual(month);
     await open(page, `renderer=${renderer}&webgpuData=stream-function`);
     await expect(chart(page)).toHaveAttribute('data-record-count', '5000', { timeout: 40_000 });
   });
