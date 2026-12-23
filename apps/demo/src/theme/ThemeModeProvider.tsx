@@ -49,12 +49,14 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
   const value = useMemo<ThemeModeContextValue>(
     () => ({
       setThemePreference: (preference) => {
-        setSearchParams(writeThemePreference(searchParams, preference), { replace: true });
+        // Routes write some state straight to history, so start from the live URL.
+        const params = new URLSearchParams(window.location.search);
+        setSearchParams(writeThemePreference(params, preference), { replace: true });
       },
       themeMode,
       themePreference,
     }),
-    [searchParams, setSearchParams, themeMode, themePreference],
+    [setSearchParams, themeMode, themePreference],
   );
 
   return (

@@ -788,9 +788,13 @@ test('theme switch is URL backed on custom routes', async ({ page }) => {
   await expect(themeColor).toHaveAttribute('content', '#09090b');
   expect(new URL(page.url()).searchParams.get('mode')).toBe('hover');
   expect(new URL(page.url()).searchParams.get('axis')).toBe('x');
+  // The visualization mode is written straight to history; a theme change must keep it.
+  await page.getByRole('radio', { name: 'Bubble', exact: true }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('viz')).toBe('bubble');
   await chooseTheme(page, 'Light');
   await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('light');
   await expect(themeColor).toHaveAttribute('content', '#fafafa');
+  expect(new URL(page.url()).searchParams.get('viz')).toBe('bubble');
 });
 
 test('the theme follows the device until a theme is chosen', async ({ page }) => {
