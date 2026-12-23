@@ -4,9 +4,14 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.1.0
 
-- New: `createLinePlot` draws lines and filled areas on WebGPU and WebGL2, with
+Lines and areas are the fourth chart. Updating from 1.0.0 needs no code changes,
+since nothing was removed or renamed.
+
+### New
+
+- `createLinePlot` draws lines and filled areas on WebGPU and WebGL2, with
   the columns, gestures, commands and events of the scatter plot. Lines come from
   several columns or from a series column. Where many rows share a pixel, it draws
   the first, lowest, highest and last of them, so peaks stay visible. Color,
@@ -15,29 +20,35 @@ should remain unchanged.
   `createLineStreamingPlot`, `createLineClientDataView`, `createDefaultLineBindings`
   and `createDefaultLineAxes` complete it, and `createPlotLink` links it. See
   `LINE.md`.
-- Source copies: scatter plots now also need the folder `xy-plot`, which holds
-  what they share with lines. Imports from the package stay the same.
-- Default axes of scatter plots and lines: the labels of stacked subplots no longer
-  overlap where two of them meet.
-- `GESTURES.md` explains how buttons on top of a plot get their clicks.
-- Demo: a page for lines at `/m-line`. The explorer draws lines too, and has a
-  second sample with readings of wind turbines.
-- Demo: the theme follows the light or dark mode of the device by default. The
-  theme menu offers System, Light and Dark. A chosen `?theme=light` or
-  `?theme=dark` stays in the URL and wins over the device.
 - Scatter: `theme.selectedPointGrowth` sets how much larger the marks of selected
   points are, from `0` for the size of the points to the default `1`.
-- Demo: the explorer has one way to work with rows in all charts. Zooming changes
-  one chart, a selection marks the same rows in all of them, and filters hide
-  rows everywhere. "Show only these" turns a selection into a filter.
-- Demo: the explorer shows the box of every drag, draws free shapes with the
-  space bar, and lets a plain drag select. The scatter plot can switch to bubbles
-  and a heat map. The wheel, or a slider on phones, changes the size of points,
-  cells and bars and the opacity of lines. "Controls" lists all of it.
-- Demo: the explorer uses less room on phones. Zoom, selection and filters stay in
-  reach while the page scrolls.
-- Demo: a new layout for the start page, with pictures that play through a tour of
-  the explorer, a first example to copy, and one renderer switch for all cards.
+- `GESTURES.md` explains how buttons on top of a plot get their clicks.
+
+### Changed behavior
+
+- Default axes of scatter plots: the labels of stacked subplots no longer overlap
+  where two of them meet.
+- Source copies: scatter plots now also need the folder `xy-plot`, which holds
+  what they share with lines. Imports from the package stay the same.
+
+### Demo
+
+- A page for lines at `/m-line`. The explorer draws lines too, and has a second
+  sample with readings of wind turbines.
+- The theme follows the light or dark mode of the device by default. The theme
+  menu offers System, Light and Dark. A chosen `?theme=light` or `?theme=dark`
+  stays in the URL and wins over the device.
+- The explorer has one way to work with rows in all charts. Zooming changes one
+  chart, a selection marks the same rows in all of them, and filters hide rows
+  everywhere. "Show only these" turns a selection into a filter.
+- The explorer shows the box of every drag, draws free shapes with the space bar,
+  and lets a plain drag select. The scatter plot can switch to bubbles and a heat
+  map. The wheel, or a slider on phones, changes the size of points, cells and
+  bars and the opacity of lines. "Controls" lists all of it.
+- The explorer uses less room on phones. Zoom, selection and filters stay in reach
+  while the page scrolls.
+- A new layout for the start page, with pictures that play through a tour of the
+  explorer, a first example to copy, and one renderer switch for all cards.
 
 ## 1.0.0
 
