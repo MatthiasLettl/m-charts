@@ -104,12 +104,12 @@ export function LineOverlays({ formats, legend, onToggle, overview, plot, xForma
       ) : hover === null ? null : (
         <Tooltip
           layout={layout}
+          lineName={hover.line.series === undefined ? undefined : hover.line.label}
           place={hover.line.canvasPoint}
           title={xFormat !== null ? formatValue(xFormat, Math.round(hover.line.x)) : formatFastScatterColumnValueForDisplay({
             axis: layout.axisByColumn?.[layout.xKey ?? ''], encodedValue: hover.line.x, sourceIndex: hover.line.sourceIndex,
           }).label}
         >
-          {hover.line.series === undefined ? null : <p className="m-0 mb-1 font-medium">{hover.line.label}</p>}
           {hover.values.filter(({ series }) => series === hover.line.series).map((value) => (
             <Value
               color={value.color}
@@ -185,9 +185,10 @@ function LegendItem({ entry: { color, dash, hidden = false, key, label }, onTogg
   );
 }
 
-function Tooltip({ children, layout: { heightCssPx, widthCssPx }, place: { canvasX, canvasY }, title }: {
+function Tooltip({ children, layout: { heightCssPx, widthCssPx }, lineName, place: { canvasX, canvasY }, title }: {
   children: ReactNode;
   layout: Layout;
+  lineName?: string | undefined;
   place: { readonly canvasX: number; readonly canvasY: number };
   title: string;
 }) {
@@ -202,6 +203,7 @@ function Tooltip({ children, layout: { heightCssPx, widthCssPx }, place: { canva
       style={{ transform: `translate(clamp(8px, ${x}, ${widthCssPx - 8}px - 100%), clamp(8px, ${y}, ${heightCssPx - 8}px - 100%))` }}
     >
       <p className="m-0 mb-1 font-semibold tabular-nums">{title}</p>
+      {lineName === undefined ? null : <p className="m-0 mb-1 font-medium">{lineName}</p>}
       <dl className="m-0 grid grid-cols-[auto_auto] gap-x-4 gap-y-0.5">{children}</dl>
     </div>
   );
