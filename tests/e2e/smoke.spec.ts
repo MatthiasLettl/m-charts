@@ -9,6 +9,7 @@ import {
   PARALLEL_AXIS_MAX_DISPLAY_VALUE,
   PARALLEL_AXIS_MIN_DISPLAY_VALUE,
 } from '../../packages/m-charts/src/m-parallel/core/index.ts';
+import { chooseTheme } from './theme.ts';
 
 const dataDir = 'apps/demo/public/data';
 
@@ -782,14 +783,57 @@ test('theme switch is URL backed on custom routes', async ({ page }) => {
     'ready',
   );
   const themeColor = page.locator('meta[name="theme-color"]');
-  await page.getByTestId('theme-mode-switch').click();
+  await chooseTheme(page, 'Dark');
   await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('dark');
   await expect(themeColor).toHaveAttribute('content', '#09090b');
   expect(new URL(page.url()).searchParams.get('mode')).toBe('hover');
   expect(new URL(page.url()).searchParams.get('axis')).toBe('x');
-  await page.getByTestId('theme-mode-switch').click();
-  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await chooseTheme(page, 'Light');
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('light');
   await expect(themeColor).toHaveAttribute('content', '#fafafa');
+});
+
+test('the theme follows the device until a theme is chosen', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto(
+    '/m-scatter?renderer=webgl2&__e2ePreserveDrawingBuffer=1&__e2eScatterFastSchemaDataset=1&__e2eScatterFastSchemaDataUrl=/data/scatter-fast-e2e.json&__e2eScatterFastSchemaUrl=/data/scatter-fast-e2e-schema.json',
+  );
+  const root = page.locator('html');
+  const themeButton = page.getByTestId('theme-mode-switch');
+  const canvas = '[data-testid="scatter-fast-webgl-canvas"]';
+  await expect(themeButton).toHaveAccessibleName('Theme: System');
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+  await expect.poll(() => readCanvasCornerPixel(page, canvas)).toEqual(PLOT_DARK_BACKGROUND);
+
+  // The open page and its plot follow a change on the device.
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await expect.poll(() => readCanvasCornerPixel(page, canvas)).toEqual(PLOT_LIGHT_BACKGROUND);
+  expect(new URL(page.url()).searchParams.get('theme')).toBeNull();
+
+  // A chosen theme wins over the device, also after a reload and on other pages.
+  await chooseTheme(page, 'Light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(themeButton).toHaveAccessibleName('Theme: Light');
+  await page.reload();
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await page.getByRole('link', { name: 'Overview', exact: true }).click();
+  await expect(page).toHaveURL('/?theme=light');
+  await expect(root).toHaveAttribute('data-theme', 'light');
+
+  await chooseTheme(page, 'System');
+  await expect(page).toHaveURL('/');
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+});
+
+test('the page has the theme of the device before the app starts', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.route('**/src/main.tsx*', (route) => route.abort());
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#09090b');
+  await page.goto('/?theme=light');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 });
 
 test('public chart pages expose overview link and hide package fixtures', async ({ page }) => {
@@ -944,8 +988,8 @@ test('m-scatter applies a theme change made while a renderer switch starts the n
   await page.getByTestId('renderer-switch').getByRole('radio', { name: 'WebGPU', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eAdapterWaiting))
     .toBe(true);
-  await page.getByTestId('theme-mode-switch').click();
-  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await chooseTheme(page, 'Light');
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('light');
   await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eReleaseAdapter());
 
   await expect(chart).toHaveAttribute('data-renderer', 'webgpu-points');
@@ -2490,8 +2534,8 @@ test('m-parallel applies a theme change made while a renderer switch starts the 
   await page.getByTestId('renderer-switch').locator('[role="radio"][value="webgpu"]').click();
   await expect.poll(() => page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eAdapterWaiting))
     .toBe(true);
-  await page.getByTestId('theme-mode-switch').click();
-  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await chooseTheme(page, 'Light');
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('light');
   await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eReleaseAdapter());
 
   await expect(chart).toHaveAttribute('data-renderer', 'webgpu-parallel-density');
@@ -3535,8 +3579,8 @@ test('m-histogram streaming applies a theme change made while a renderer switch 
   await page.getByTestId('renderer-switch').getByRole('radio', { name: 'WebGPU', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eAdapterWaiting))
     .toBe(true);
-  await page.getByTestId('theme-mode-switch').click();
-  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await chooseTheme(page, 'Light');
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('light');
   await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eReleaseAdapter());
 
   await expect(host).toHaveAttribute('data-renderer', 'webgpu-histogram');

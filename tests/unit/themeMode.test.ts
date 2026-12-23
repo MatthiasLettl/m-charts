@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 
 import {
-  DEFAULT_THEME_MODE,
+  DEFAULT_THEME_PREFERENCE,
   createThemeAwareTo,
-  parseThemeMode,
-  writeThemeMode,
+  parseThemePreference,
+  writeThemePreference,
 } from '../../apps/demo/src/state/themeMode.ts';
 import {
   getCommittedSelectionOverlayColor,
@@ -12,11 +12,13 @@ import {
   getParallelFastTheme,
 } from '../../apps/demo/src/theme/plotTheme.ts';
 
-assert.equal(parseThemeMode(new URLSearchParams()), DEFAULT_THEME_MODE);
-assert.equal(parseThemeMode(new URLSearchParams('theme=invalid')), 'light');
-assert.equal(parseThemeMode(new URLSearchParams('theme=dark')), 'dark');
-assert.equal(writeThemeMode(new URLSearchParams('mode=hover'), 'dark').toString(), 'mode=hover&theme=dark');
-assert.equal(writeThemeMode(new URLSearchParams('mode=hover&theme=dark'), 'light').toString(), 'mode=hover');
+assert.equal(parseThemePreference(new URLSearchParams()), DEFAULT_THEME_PREFERENCE);
+assert.equal(parseThemePreference(new URLSearchParams('theme=invalid')), 'system');
+assert.equal(parseThemePreference(new URLSearchParams('theme=dark')), 'dark');
+assert.equal(writeThemePreference(new URLSearchParams('mode=hover'), 'dark').toString(), 'mode=hover&theme=dark');
+assert.equal(parseThemePreference(new URLSearchParams('theme=light')), 'light');
+assert.equal(writeThemePreference(new URLSearchParams('mode=hover&theme=dark'), 'light').toString(), 'mode=hover&theme=light');
+assert.equal(writeThemePreference(new URLSearchParams('mode=hover&theme=dark'), 'system').toString(), 'mode=hover');
 assert.equal(
   createThemeAwareTo('/m-scatter', 'mode=hover&axis=x', 'dark'),
   '/m-scatter?mode=hover&axis=x&theme=dark',

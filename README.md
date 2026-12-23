@@ -776,13 +776,14 @@ The demo routes are:
   but hidden on incompatible X axes.
 - Parallel committed axis ranges use `pf.<axis>.min`/`pf.<axis>.max` and
   survive reload.
-- `?theme=light|dark` works on demo routes
+- `?theme=light|dark` works on demo routes. Without it, the demo follows the
+  light or dark mode of the device
 
 Each single-chart route shows the plot beside an inspector: dataset and viewport
 controls and a short "How to interact" guide come first. The client data
 pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
 bar holds the renderer switch and links back to the overview, the
-repository, and the light/dark switch.
+repository, and the theme choice (system, light or dark).
 
 Generated demo data lives under `apps/demo/public/data/`, is ignored by git, and
 is not part of the reusable package source.

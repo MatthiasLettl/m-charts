@@ -84,7 +84,7 @@ const ROLES: readonly (readonly [string, string, string])[] = [
 
 export function OverviewPage() {
   const location = useLocation();
-  const { themeMode } = useThemeMode();
+  const { themeMode, themePreference } = useThemeMode();
   const webgpuSupport = useWebgpuSupport();
   const [choices, setChoices] = useState(getOverviewRendererChoices);
   const chooseRenderer = (chartId: string, value: Renderer) => {
@@ -100,11 +100,11 @@ export function OverviewPage() {
   ) => createThemeAwareTo(
     path,
     appendSearchParams(location.search, { renderer, ...values }),
-    themeMode,
+    themePreference,
     { preserveKeys: ['renderer', ...Object.keys(values)] },
   );
   const dark = themeMode === 'dark';
-  const explorerTo = createThemeAwareTo('/explorer', location.search, themeMode, { preserveKeys: ['renderer'] });
+  const explorerTo = createThemeAwareTo('/explorer', location.search, themePreference, { preserveKeys: ['renderer'] });
   const largeSample = { points: '1000000', ...AUTO_GENERATE };
   const streamVariants = (path: string, renderer: Renderer): ChartLink[] => [
     {
@@ -204,7 +204,7 @@ export function OverviewPage() {
     <div className="overview-shell flex min-h-screen flex-col bg-background text-foreground">
       <header className="sticky top-0 z-30 border-b border-border bg-background/85 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
-          <BrandLink to={createThemeAwareTo('/', location.search, themeMode)} />
+          <BrandLink to={createThemeAwareTo('/', location.search, themePreference)} />
           <nav aria-label="Site" className="flex items-center gap-1">
             <Button asChild size="sm" variant="ghost"><Link to={explorerTo}>Explorer</Link></Button>
             <Button asChild size="sm" variant="ghost">

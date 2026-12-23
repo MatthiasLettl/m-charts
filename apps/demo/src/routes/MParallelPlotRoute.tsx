@@ -394,7 +394,7 @@ export function MParallelPlotRoute() {
     expectedRendererRef.current = expectedRenderer;
   }, [expectedRenderer]);
   const [searchParams, setSearchParams] = useSearchParams();
-  const { themeMode } = useThemeMode();
+  const { themeMode, themePreference } = useThemeMode();
   const plotTheme = useMemo(() => getParallelFastTheme(themeMode), [themeMode]);
   const [datasetState, setDatasetState] = useState<ParallelFastDatasetLoadState>({
     status: 'loading',
@@ -1390,7 +1390,7 @@ export function MParallelPlotRoute() {
     >
       <DemoTopBar
         gpu={gpu}
-        overviewTo={createThemeAwareTo('/', location.search, themeMode)}
+        overviewTo={createThemeAwareTo('/', location.search, themePreference)}
         renderer={resolvedRenderer}
         title="m-parallel"
         variant={describeRouteVariant({

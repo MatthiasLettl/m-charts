@@ -4,6 +4,12 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- Demo: the theme follows the light or dark mode of the device by default. The
+  theme menu offers System, Light and Dark. A chosen `?theme=light` or
+  `?theme=dark` stays in the URL and wins over the device.
+
 ## 1.0.0
 
 First stable release. The public API follows semantic versioning: 1.x releases

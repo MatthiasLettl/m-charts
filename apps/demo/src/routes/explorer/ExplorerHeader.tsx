@@ -7,7 +7,7 @@ import { cn } from '../../lib/utils.ts';
 import { shortenGpuName, type DemoGpu } from '../../state/demoGpu.ts';
 import { REPOSITORY_URL } from '../../state/demoRouteMeta.ts';
 import type { ResolvedDemoRenderer } from '../../state/demoRenderer.ts';
-import { ThemeModeSwitch } from '../../theme/ThemeModeSwitch.tsx';
+import { ThemeModeOptions, ThemeModeSwitch } from '../../theme/ThemeModeSwitch.tsx';
 import { BrandLink, GithubMark, RendererSwitch } from '../DemoRouteChrome.tsx';
 
 const DOCS_URL = `${REPOSITORY_URL}/tree/main/packages/m-charts#readme`;
@@ -72,10 +72,7 @@ export function ExplorerHeader({ gpu, overviewTo, renderer, showSentence }: {
               <div className="flex flex-col gap-3">
                 <nav aria-label="Site" className="flex flex-col items-stretch [&>*]:justify-start [&>*]:px-0">{links}</nav>
                 <div className="border-t border-border pt-3">{drawnBy}</div>
-                <div className="flex items-center justify-between border-t border-border pt-2 text-xs text-muted-foreground">
-                  Light or dark
-                  <ThemeModeSwitch />
-                </div>
+                <div className="border-t border-border pt-3"><ThemeModeOptions /></div>
               </div>
             )}
             size="icon"

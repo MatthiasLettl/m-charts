@@ -33,7 +33,7 @@ interface Reading { readonly name: string; readonly share: number }
 
 export function ExplorerPage() {
   const { search } = useLocation();
-  const { themeMode } = useThemeMode();
+  const { themePreference } = useThemeMode();
   const [renderer] = useDemoRenderer();
   const [searchParams, setSearchParams] = useSearchParams();
   const [defaultCount] = useState(() => (isSmallDevice() ? ROW_COUNTS[0] : ROW_COUNTS[1]));
@@ -122,7 +122,7 @@ export function ExplorerPage() {
     <div className="flex min-h-dvh flex-col bg-background text-foreground lg:h-dvh lg:min-h-[46rem]">
       <ExplorerHeader
         gpu={drawn?.gpu ?? null}
-        overviewTo={createThemeAwareTo('/', search, themeMode)}
+        overviewTo={createThemeAwareTo('/', search, themePreference)}
         renderer={drawn?.renderer ?? null}
         showSentence={opened === null}
       />

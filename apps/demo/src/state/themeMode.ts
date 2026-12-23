@@ -1,9 +1,12 @@
-export const THEME_MODE_OPTIONS = ['light', 'dark'] as const;
+export type ThemeMode = 'light' | 'dark';
 
-export type ThemeMode = (typeof THEME_MODE_OPTIONS)[number];
+/** What the user chose. `system` follows the device and stays out of the URL. */
+export const THEME_PREFERENCES = ['system', 'light', 'dark'] as const;
+
+export type ThemePreference = (typeof THEME_PREFERENCES)[number];
 
 // apps/demo/index.html repeats this default in its pre-paint theme script.
-export const DEFAULT_THEME_MODE: ThemeMode = 'light';
+export const DEFAULT_THEME_PREFERENCE: ThemePreference = 'system';
 export const THEME_PARAM_NAME = 'theme';
 const SCATTER_ROUTE_SEARCH_KEYS = [
   'mode',
@@ -24,22 +27,22 @@ interface CreateThemeAwareToOptions {
   preserveKeys?: readonly string[];
 }
 
-export function parseThemeMode(params: URLSearchParams): ThemeMode {
+export function parseThemePreference(params: URLSearchParams): ThemePreference {
   const value = params.get(THEME_PARAM_NAME);
 
-  return isThemeMode(value) ? value : DEFAULT_THEME_MODE;
+  return isThemePreference(value) ? value : DEFAULT_THEME_PREFERENCE;
 }
 
-export function writeThemeMode(
+export function writeThemePreference(
   params: URLSearchParams,
-  mode: ThemeMode,
+  preference: ThemePreference,
 ): URLSearchParams {
   const nextParams = new URLSearchParams(params);
 
-  if (mode === DEFAULT_THEME_MODE) {
+  if (preference === DEFAULT_THEME_PREFERENCE) {
     nextParams.delete(THEME_PARAM_NAME);
   } else {
-    nextParams.set(THEME_PARAM_NAME, mode);
+    nextParams.set(THEME_PARAM_NAME, preference);
   }
 
   return nextParams;
@@ -48,7 +51,7 @@ export function writeThemeMode(
 export function createThemeAwareTo(
   path: string,
   currentSearch: string | URLSearchParams,
-  mode: ThemeMode,
+  preference: ThemePreference,
   options: CreateThemeAwareToOptions = {},
 ): string {
   const currentParams =
@@ -69,13 +72,13 @@ export function createThemeAwareTo(
     }
   }
 
-  const search = writeThemeMode(params, mode).toString();
+  const search = writeThemePreference(params, preference).toString();
 
   return search === '' ? path : `${path}?${search}`;
 }
 
-export function isThemeMode(value: string | null): value is ThemeMode {
-  return THEME_MODE_OPTIONS.includes(value as ThemeMode);
+export function isThemePreference(value: string | null): value is ThemePreference {
+  return THEME_PREFERENCES.includes(value as ThemePreference);
 }
 
 function getDefaultSearchKeys(path: string): readonly string[] {

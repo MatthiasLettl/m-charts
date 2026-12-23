@@ -585,7 +585,7 @@ export function MScatterPlotRoute() {
   const expectedRenderer: ResolvedDemoRenderer = requestedRenderer === 'webgl2' ||
     (requestedRenderer === 'auto' && !('gpu' in navigator)) ? 'webgl2' : 'webgpu';
   const rendererBackend = resolvedRenderer ?? expectedRenderer;
-  const { themeMode } = useThemeMode();
+  const { themeMode, themePreference } = useThemeMode();
   const webgpuStreamKind = useMemo(
     () => parseWebgpuStreamKind(searchParams),
     [searchParams],
@@ -2593,7 +2593,7 @@ export function MScatterPlotRoute() {
     <main className="prototype-shell scatter-fast-prototype-shell">
       <DemoTopBar
         gpu={gpu}
-        overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
+        overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={resolvedRenderer}
         title="m-scatter"
         variant={describeRouteVariant({
