@@ -13,24 +13,25 @@ export interface StrokeEnds extends MapPositions {
   readonly isCurved?: boolean;
 }
 
-/** Null when no row can have an end. */
-export function createStrokeEnds(layer: MapRayLayer | MapSegmentLayer, columns: MapColumns): StrokeEnds {
-  if (layer.type === 'segment') return encodePositions(columns.y[layer.endXKey]!, columns.y[layer.endYKey]!);
+/** With `previous` only the rows after them are new. */
+export function createStrokeEnds(layer: MapRayLayer | MapSegmentLayer, columns: MapColumns, previous?: StrokeEnds): StrokeEnds {
+  const start = previous?.count ?? 0;
+  if (layer.type === 'segment') return encodePositions(columns.y[layer.endXKey]!, columns.y[layer.endYKey]!, { previous, start });
   const count = columns.x.length;
   const x = layer.xKey === undefined ? columns.x : columns.y[layer.xKey]!;
   const y = columns.y[layer.yKey]!;
   const angles = columns.y[layer.angleKey]!;
-  const longitudes = new Float64Array(count);
-  const latitudes = new Float64Array(count);
-  let isCurved = false;
-  for (let row = 0; row < count; row += 1) {
+  const longitudes = new Float64Array(count - start);
+  const latitudes = new Float64Array(count - start);
+  let isCurved = previous?.isCurved ?? false;
+  for (let row = start; row < count; row += 1) {
     const meters = getRayLength(layer, columns, row);
     if (meters > CURVE_METERS) isCurved = true;
     const end = meters > 0 ? movePosition({ x: x[row]!, y: y[row]! }, angles[row]!, meters) : null;
-    longitudes[row] = end?.x ?? Number.NaN;
-    latitudes[row] = end?.y ?? Number.NaN;
+    longitudes[row - start] = end?.x ?? Number.NaN;
+    latitudes[row - start] = end?.y ?? Number.NaN;
   }
-  return { ...encodePositions(longitudes, latitudes), isCurved };
+  return { ...encodePositions(longitudes, latitudes, { isTail: true, previous, start }), isCurved };
 }
 
 function getRayLength({ length = DEFAULT_MAP_RAY_LENGTH_METERS, lengthKey }: MapRayLayer, { y }: MapColumns, row: number): number {

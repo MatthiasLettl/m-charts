@@ -1,5 +1,5 @@
-import { unpackPoles, WORLD_UNITS } from './mercator.js';
-import { toAltitude, type MapScene } from './scene.js';
+import { toAltitude, unpackPoles, WORLD_UNITS } from './mercator.js';
+import type { MapScene } from './scene.js';
 
 /** Rows that lie outside of the view, at the place of the edge that points to them. */
 export interface MapOutOfRangeMarker {

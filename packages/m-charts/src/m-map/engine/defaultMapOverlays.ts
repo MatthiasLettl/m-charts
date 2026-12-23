@@ -123,6 +123,8 @@ function attachMapOverlays(plot: MapPlotInstance, { defaultStyles = true, format
     root.append(element);
     let overlay: MapMarkerOverlay | null = null;
     let drag: { readonly id: number; readonly offsetX: number; readonly offsetY: number; readonly start: MapPosition } | null = null;
+    /** Below the pointer, which can be on another copy of the world. */
+    let pointer: { readonly x: number; readonly y: number } | null = null;
     const place = (phase: 'cancel' | 'commit' | 'preview' | 'start', position: MapPosition | null, source: 'keyboard' | 'pointer', previousPosition?: MapPosition) => {
       if (overlay !== null && position !== null) {
         commands.setMarkerPosition({ emit: true, id: overlay.marker.id, phase, position, previousPosition, source });
@@ -130,7 +132,10 @@ function attachMapOverlays(plot: MapPlotInstance, { defaultStyles = true, format
     };
     const read = (event: PointerEvent) => {
       const rect = plot.hostElement.getBoundingClientRect();
-      return commands.unproject(event.clientX - rect.left - drag!.offsetX, event.clientY - rect.top - drag!.offsetY);
+      const [x, y] = [event.clientX - rect.left - drag!.offsetX, event.clientY - rect.top - drag!.offsetY];
+      const position = commands.unproject(x, y);
+      if (position !== null) pointer = { x, y };
+      return position;
     };
     element.addEventListener('pointerdown', (event) => {
       if (overlay?.marker.draggable !== true || event.button !== 0 || drag !== null) return;
@@ -154,6 +159,7 @@ function attachMapOverlays(plot: MapPlotInstance, { defaultStyles = true, format
       // Next to the globe the last place counts.
       const position = event.type === 'pointerup' ? read(event) ?? overlay?.marker ?? start : start;
       drag = null;
+      pointer = null;
       place(event.type === 'pointerup' ? 'commit' : 'cancel', position, 'pointer', start);
     };
     element.addEventListener('pointerup', finish);
@@ -179,7 +185,8 @@ function attachMapOverlays(plot: MapPlotInstance, { defaultStyles = true, format
         else element.removeAttribute('tabindex');
         element.setAttribute('aria-label', `${name || id}${draggable ? ', move with the arrow keys' : ''}`);
         element.style.color = color === undefined ? '' : `rgb(${color[0]} ${color[1]} ${color[2]} / ${color[3] / 255})`;
-        element.style.transform = `translate(${point.xCssPx - 12}px, ${point.yCssPx - 31}px)`;
+        const { x, y } = pointer ?? { x: point.xCssPx, y: point.yCssPx };
+        element.style.transform = `translate(${x - 12}px, ${y - 31}px)`;
         text.hidden = name === '';
         setText(text, name);
       },

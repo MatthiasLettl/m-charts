@@ -89,13 +89,14 @@ export function createMapLibreBasemap(map: MapLibreMap): MapBasemap {
     getCamera(): MapCameraState {
       const viewport = readViewport();
       // The matrices of the last frame do not fit a view that the map has yet to draw.
-      if (drawn === null || !equalViews(drawn.viewport, viewport)) return { projection: readProjection(map), viewport };
+      const projection = readProjection(map);
+      if (drawn === null || !equalViews(drawn.viewport, viewport)) return { projection, viewport };
       const { clippingPlane, fallbackMatrix, mainMatrix, projectionTransition: transition } = drawn.data;
       const isGlobe = transition > 0;
       return {
         ...(isGlobe && { globe: { clippingPlane, matrix: mainMatrix, transition } }),
         mercatorMatrix: moveToMainWorld(isGlobe ? fallbackMatrix : mainMatrix, viewport.center.x),
-        projection: isGlobe ? 'globe' : 'mercator',
+        projection,
         viewport,
       };
     },

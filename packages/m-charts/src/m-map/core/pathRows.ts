@@ -1,5 +1,5 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { isPolar, POLAR_STRETCH, type MapPositions } from './mercator.js';
+import { EARTH_CIRCUMFERENCE_METERS, isPolar, POLAR_STRETCH, toAltitude, WORLD_UNITS, type MapPositions } from './mercator.js';
 import { BLOCK_ROWS, createBlockTest, type Area, type Blocks } from './spatialOrder.js';
 
 /** Marks the first row of a stroke in a list of rows. */
@@ -32,10 +32,21 @@ export function createPathRows(series: ArrayLike<number> | undefined, seriesCoun
   return { order, starts };
 }
 
-/** Whether a row is in the same square of 2^shift steps as another one. Steps near a pole are longer, so their squares have fewer of them. */
-const isSameSquare = (x: number, y: number, otherX: number, otherY: number, shift: number): boolean =>
+/**
+ * Whether a row is in the same square of 2^shift steps as another one, and as
+ * high. Steps near a pole are longer, so their squares have fewer of them.
+ * All squares are part of the ones with a larger shift.
+ */
+const isSameSquare = (
+  x: number, y: number, height: number, otherX: number, otherY: number, otherHeight: number, shift: number,
+): boolean =>
   x >>> shift === otherX >>> shift && y >>> shift === otherY >>> shift &&
-  (!isPolar(y) || Math.abs(y - otherY) * POLAR_STRETCH < 2 ** shift);
+  (height === otherHeight || Math.floor(height / 2 ** shift) === Math.floor(otherHeight / 2 ** shift)) &&
+  (!isPolar(y) || Math.floor(y * POLAR_STRETCH / 2 ** shift) === Math.floor(otherY * POLAR_STRETCH / 2 ** shift));
+
+/** Steps per meter of height by the upper 10 bits of Y. A map shows heights larger the closer they are to a pole. */
+const HEIGHT_STEPS = Float64Array.from({ length: 1024 }, (_, index) =>
+  Math.cosh((0.5 - (index + 0.5) / 1024) * 2 * Math.PI) * WORLD_UNITS / EARTH_CIRCUMFERENCE_METERS);
 
 /** The rows that a path needs at one scale. */
 export interface PathLevel {
@@ -48,6 +59,7 @@ export interface PathLevel {
 }
 
 export interface PathSource {
+  readonly altitude: ArrayLike<number> | undefined;
   readonly connectGaps: boolean;
   readonly mask: RowMask | undefined;
   readonly paths: PathRows;
@@ -81,6 +93,7 @@ export class PathLevelBuilder {
   private readonly flags: Uint8Array;
   private readonly lastX: Uint32Array;
   private readonly lastY: Uint32Array;
+  private readonly lastHeight: Float64Array;
   /** How many rows of a path stay, and then where the next one belongs. */
   private readonly next: Uint32Array;
   private level: PathLevel | null = null;
@@ -99,6 +112,7 @@ export class PathLevelBuilder {
     this.flags = new Uint8Array(starts.length - 1).fill(IS_START);
     this.lastX = new Uint32Array(starts.length - 1);
     this.lastY = new Uint32Array(starts.length - 1);
+    this.lastHeight = new Float64Array(source.altitude === undefined ? 0 : starts.length - 1);
     this.next = new Uint32Array(starts.length - 1);
   }
 
@@ -114,7 +128,7 @@ export class PathLevelBuilder {
   }
 
   private choose(maxRows: number): boolean {
-    const { flags, kept, lastX, lastY, next, shift, source: { connectGaps, mask, positions: { count, valid, x, y }, series }, started } = this;
+    const { flags, kept, lastHeight, lastX, lastY, next, shift, source: { altitude, connectGaps, mask, positions: { count, valid, x, y }, series }, started } = this;
     const end = Math.min(count, this.position + maxRows);
     for (let row = this.position; row < end; row += 1) {
       const path = series === undefined ? 0 : series[row]!;
@@ -127,8 +141,9 @@ export class PathLevelBuilder {
       }
       const px = x[row]!;
       const py = y[row]!;
+      const height = altitude === undefined ? 0 : toAltitude(altitude, row) * HEIGHT_STEPS[py >>> 22]!;
       // More dots in the same square would not be visible either.
-      if (shift > 0 && (known & HAS_ROW) !== 0 && isSameSquare(px, py, lastX[path]!, lastY[path]!, shift) &&
+      if (shift > 0 && (known & HAS_ROW) !== 0 && isSameSquare(px, py, height, lastX[path]!, lastY[path]!, altitude === undefined ? 0 : lastHeight[path]!, shift) &&
         ((known & IS_START) === 0 || (known & IS_DOT) !== 0)) continue;
       kept[word]! |= bit;
       if ((known & IS_START) === 0) flags[path] = HAS_ROW;
@@ -138,6 +153,7 @@ export class PathLevelBuilder {
       }
       lastX[path] = px;
       lastY[path] = py;
+      if (altitude !== undefined) lastHeight[path] = height;
       next[path]! += 1;
     }
     this.position = end;
@@ -232,12 +248,13 @@ export class PathSample {
   private readonly count: number;
   private readonly weight: number;
 
-  constructor({ connectGaps, mask, paths: { order, starts }, positions: { count: rowCount, valid, x, y } }: PathSource) {
+  constructor({ altitude, connectGaps, mask, paths: { order, starts }, positions: { count: rowCount, valid, x, y } }: PathSource) {
     const chunks = Math.min(SAMPLE_CHUNKS, Math.ceil(rowCount / CHUNK_ROWS));
     this.places = new Uint32Array(chunks * CHUNK_ROWS * 4);
     this.stays = new Uint16Array(chunks * CHUNK_ROWS);
     const lastX = new Uint32Array(SAMPLE_SHIFTS);
     const lastY = new Uint32Array(SAMPLE_SHIFTS);
+    const lastHeight = new Float64Array(SAMPLE_SHIFTS);
     let count = 0;
     let seen = 0;
     for (let chunk = 0; chunk < chunks; chunk += 1) {
@@ -263,12 +280,13 @@ export class PathSample {
         }
         const px = x[row]!;
         const py = y[row]!;
+        const height = toAltitude(altitude, row) * HEIGHT_STEPS[py >>> 22]!;
         let stays = 0;
         for (let index = 0; index < SAMPLE_SHIFTS; index += 1) {
           const shift = index * 2;
           const flag = 1 << index;
           const isStart = (nextStarts & flag) !== 0;
-          if (hasLast && shift > 0 && isSameSquare(px, py, lastX[index]!, lastY[index]!, shift) &&
+          if (hasLast && shift > 0 && isSameSquare(px, py, height, lastX[index]!, lastY[index]!, lastHeight[index]!, shift) &&
             (!isStart || (dots & flag) !== 0)) continue;
           // Whether the first row of a piece stays depends on the row before it.
           if (hasLast || isStart || shift === 0) stays |= flag;
@@ -276,6 +294,7 @@ export class PathSample {
           nextStarts &= ~flag;
           lastX[index] = px;
           lastY[index] = py;
+          lastHeight[index] = height;
         }
         hasLast = true;
         this.places.set([px, px, py, py], count * 4);

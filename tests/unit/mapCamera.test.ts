@@ -4,6 +4,8 @@ import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-ma
 import {
   encodePositions, latToUnits, lonToUnits, measureBearing, measureDistance, movePosition, unitsToLat, unitsToLon,
 } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { findMeasuredCopy, getMeasuredPath } from '../../packages/m-charts/src/m-map/core/measuredPath.ts';
+import { createMapMeasurement } from '../../packages/m-charts/src/m-map/engine/createMapEngine.ts';
 import {
   calculateMapDomain, fitMapBounds, getVisibleMapBounds, interpolateMapViewport, moveMapViewport, zoomMapToRectangle,
 } from '../../packages/m-charts/src/m-map/core/viewport.ts';
@@ -174,6 +176,42 @@ for (const [name, state] of Object.entries(states)) {
   near(world.y.max, -world.y.min, 1e-9);
   assert.equal(camera.projectPosition({ x: 170, y: world.y.max - 1 }).visible, true);
   assert.equal(camera.projectPosition({ x: 170, y: world.y.max + 1 }).visible, false);
+}
+
+// The ground beyond 85 degrees is visible, and an area there fits, but only on a globe.
+{
+  const camera = new MapCamera({ projection: 'globe', viewport: { center: { x: 0, y: 85 }, zoom: 4 } }, 1000, 700);
+  const { y } = getVisibleMapBounds(camera)!;
+  near(y.max, camera.unprojectPosition(500, 0)!.y, 0.3);
+  assert.ok(y.max > 86);
+  assert.ok(getVisibleMapBounds(new MapCamera({ viewport: { center: { x: 0, y: 85 }, zoom: 4 } }, 1000, 700))!.y.max < 85.06);
+  for (const bounds of [
+    { x: { max: 20, min: 20 }, y: { max: 89, min: 89 } }, { x: { max: 60, min: -60 }, y: { max: 89, min: 80 } },
+    { x: { max: 20, min: 0 }, y: { max: -84, min: -89.9 } }, { x: { max: 30, min: 0 }, y: { max: 85, min: 40 } },
+  ]) {
+    const viewport = fitMapBounds(bounds, { height: 700, width: 1000 }, { projection: 'globe' });
+    const fitted = new MapCamera({ projection: 'globe', viewport }, 1000, 700);
+    for (const x of [bounds.x.min, bounds.x.max]) for (const latitude of [bounds.y.min, bounds.y.max]) {
+      const place = fitted.projectPosition({ x, y: latitude });
+      assert.ok(place.visible && place.x >= 31 && place.x <= 969 && place.y >= 31 && place.y <= 669, JSON.stringify({ bounds, place, viewport }));
+    }
+  }
+}
+
+// A measured distance stays on the copy of the world below the pointer.
+{
+  const camera = new MapCamera({ viewport: { center: { x: 0, y: 20 }, zoom: 0 } }, 1200, 700);
+  const measure = (from: { x: number; y: number }, to: { x: number; y: number }) => {
+    const measured = createMapMeasurement(camera.unprojectPosition(from.x, from.y)!, camera.unprojectPosition(to.x, to.y)!);
+    return getMeasuredPath(camera, measured, findMeasuredCopy(camera, measured, to));
+  };
+  for (const [from, to] of [[850, 870], [870, 850], [340, 360], [1000, 1040]] as const) {
+    const path = measure({ x: from, y: 300 }, { x: to, y: 300 });
+    assert.ok(path.length > 2);
+    near(path[0]!.x, from, 0.01);
+    near(path.at(-1)!.x, to, 0.01);
+    for (const [index, { x }] of path.entries()) if (index > 0) assert.ok(Math.abs(x - path[index - 1]!.x) < 3);
+  }
 }
 
 // A drag into the sky stops at the horizon instead of going back to its start.

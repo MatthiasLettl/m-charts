@@ -11,6 +11,8 @@ export const FIELD_OF_VIEW = 0.6435011087932844;
 export const MAX_PITCH = 85;
 /** The globe turns into a flat map between these zoom levels. */
 const GLOBE_MAX_ZOOM = 12;
+/** Up to this zoom it is a sphere. */
+export const GLOBE_ZOOM = GLOBE_MAX_ZOOM - 1;
 const DEGREES = Math.PI / 180;
 /** A globe that is this close to flat has no back. */
 const HORIZON_TRANSITION = 0.999;
@@ -39,7 +41,7 @@ export interface MapCameraState {
    * Calculated from the viewport when missing.
    */
   readonly mercatorMatrix?: MapMatrix;
-  /** For a basemap without matrices. */
+  /** What the basemap is set to. Without matrices it is also drawn like this. */
   readonly projection?: MapProjection;
   readonly viewport: MapViewport;
 }
@@ -115,7 +117,7 @@ export class MapCamera {
       this.globeness = globe.transition;
       ({ matrix: this.globe, plane: this.plane } = this.fromSphereMatrix(globe));
     } else {
-      this.globeness = state.projection === 'globe' ? Math.min(1, Math.max(0, GLOBE_MAX_ZOOM - zoom)) : 0;
+      this.globeness = state.projection === 'globe' && mercatorMatrix === undefined ? Math.min(1, Math.max(0, GLOBE_MAX_ZOOM - zoom)) : 0;
       this.globe = own.matrix;
       // Visible positions are in front of the plane where rays from the camera touch the sphere.
       const [x, y, z] = own.position;
@@ -207,8 +209,13 @@ export class MapCamera {
 
   /** Sets `x` and `y` to CSS pixels. False for a position behind the camera or on the back of the globe. */
   project(unitsX: number, unitsY: number, altitude = 0): boolean {
+    return this.projectDelta((unitsX - this.originX) | 0, unitsY - this.originY, altitude);
+  }
+
+  /** Like `project`, with steps from the center. Other copies of the world are whole worlds away. */
+  projectDelta(deltaX: number, deltaY: number, altitude = 0): boolean {
     const { clip } = this;
-    this.toClip((unitsX - this.originX) | 0, unitsY - this.originY, altitude, clip);
+    this.toClip(deltaX, deltaY, altitude, clip);
     const w = clip[2]!;
     this.x = (clip[0]! / w + 1) * this.width / 2;
     this.y = (1 - clip[1]! / w) * this.height / 2;

@@ -1,7 +1,6 @@
 import type { MapCamera } from './camera.js';
-import { WORLD_UNITS } from './mercator.js';
+import { toAltitude, WORLD_UNITS } from './mercator.js';
 import type { LayerData } from './scene.js';
-import { toAltitude } from './scene.js';
 import { getPieceUnits, StrokeTrace } from './strokeTrace.js';
 import type { MapColumns, MapRayLayer } from './types.js';
 

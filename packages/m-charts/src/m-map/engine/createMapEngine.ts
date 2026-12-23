@@ -16,7 +16,8 @@ import type { XyRenderState } from '../../xy-plot/engine/state.js';
 import { equalMapCameras } from '../core/basemap.js';
 import { MapCamera, resolveMapViewport, type MapCameraState } from '../core/camera.js';
 import { describeMapRow, lookupMapRow, MAP_PLOT_ID } from '../core/lookup.js';
-import { measureBearing, measureDistance, movePosition } from '../core/mercator.js';
+import { findMeasuredCopy, getMeasuredPath } from '../core/measuredPath.js';
+import { measureBearing, measureDistance } from '../core/mercator.js';
 import { findOutOfRangeRows } from '../core/outOfRange.js';
 import type { MapRenderer, MapRendererOptions } from '../core/renderer.js';
 import { getGroundOutline, selectMapRows, selectMapRowsAsync, type MapSelectionShape } from '../core/selection.js';
@@ -48,8 +49,6 @@ const OUT_OF_RANGE_INSET_CSS_PX = 26;
 const MAX_OUT_OF_RANGE_ROWS = 250_000;
 /** While the map moves, more rows would take too long for every frame. */
 const MAX_PREVIEW_OUT_OF_RANGE_ROWS = 5_000;
-/** A longer way is visibly curved. */
-const CURVED_DISTANCE_METERS = 50_000;
 
 interface MapInternals {
   append(options: { readonly columns: MapColumns; readonly startPoint: number }): void;
@@ -102,6 +101,8 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   let activeHover: MapHoverEvent | null = null;
   let hoverSourceIndex = normalizeHoverSourceIndex(options.hoverSourceIndex, options.columns);
   let measurement: MapMeasurementEvent | null = null;
+  /** The copy of the world with the end of the measured distance. 0 is the closest one to the center. */
+  let measurementCopy = 0;
   let selectionFilters: readonly MapSelectionFilter[] = [];
   // Changes with every selection, so a slower asynchronous one can tell it is outdated.
   let selectionVersion = 0;
@@ -268,7 +269,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   }
 
   const getFit = (bounds: MapBounds, fit: MapFitOptions = {}) =>
-    fitMapBounds(bounds, size, { maxZoom: Math.min(maxZoom(), fit.maxZoom ?? 16), minZoom: minZoom(), padding: fit.padding });
+    fitMapBounds(bounds, size, { maxZoom: Math.min(maxZoom(), fit.maxZoom ?? 16), minZoom: minZoom(), padding: fit.padding, projection: cameraState.projection });
 
   /** A view for an area or view from the application. Null while the host has no size. */
   function resolveView(viewport: MapBounds | MapViewport): MapViewport | null {
@@ -440,16 +441,10 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
 
   function getMeasurementOverlay(): MapOverlayDescriptor[] {
     if (measurement === null) return [];
-    const { bearingDegrees, current, distanceMeters, reference } = measurement;
-    const steps = distanceMeters > CURVED_DISTANCE_METERS ? 48 : 1;
-    const path = Array.from({ length: steps + 1 }, (_, index) => {
-      const position = index === 0 ? reference : index === steps ? current
-        : movePosition(reference, bearingDegrees, distanceMeters * index / steps);
-      return getCamera().projectPosition(position);
-    }).filter(({ visible }) => visible).map(toCss);
+    const places = getMeasuredPath(getCamera(), measurement, measurementCopy);
     return [{
-      current: toCss(getCamera().projectPosition(current)), id: 'measurement-guide', kind: 'measurement-guide', measurement, path,
-      plotId: MAP_PLOT_ID, reference: toCss(getCamera().projectPosition(reference)),
+      current: toCss(places.at(-1)!), id: 'measurement-guide', kind: 'measurement-guide', measurement,
+      path: places.filter(({ visible }) => visible).map(toCss), plotId: MAP_PLOT_ID, reference: toCss(places[0]!),
     }];
   }
 
@@ -752,9 +747,10 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
       markers = next;
       refreshOverlays(true);
     },
-    setMeasurement(next) {
+    setMeasurement(next, pointer) {
       if (disposed || (next === null && measurement === null)) return;
       measurement = next;
+      measurementCopy = next === null || pointer === undefined ? 0 : findMeasuredCopy(getCamera(), next, pointer);
       refreshOverlays(true);
       optionsState.onMeasurementChange?.(next);
       emitter.emit('measurementchange', next);

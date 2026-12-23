@@ -4,7 +4,7 @@ import { findRow } from '../../xy-plot/core/sourceSelection.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import { createMapBuffer, STROKE_WORDS, StrokePoints, touchMapBuffer, type MapBuffer } from './buffers.js';
 import { MapCamera, type MapCameraState } from './camera.js';
-import { encodePositions, getWorldCopies, WORLD_UNITS, type MapPositions } from './mercator.js';
+import { encodePositions, getWorldCopies, toAltitude, WORLD_UNITS, type MapPositions } from './mercator.js';
 import { PathDetail } from './pathDetail.js';
 import { createNextRow, createPathRows, PathLevelBuilder, PathSample, STROKE_START, type PathLevel, type PathRows, type PathSource } from './pathRows.js';
 import { PointOrder } from './pointOrder.js';
@@ -252,8 +252,9 @@ export class MapScene {
     const layers = this.layers ?? [];
     this.paths = null;
     this.resetLayers();
+    this.layers = this.createLayers(layers, start);
     // The looks of the rows before stay as well.
-    this.getLayers().forEach((state, index) => {
+    this.layers.forEach((state, index) => {
       const old = layers[index];
       if (old === undefined || old.orderVersion !== state.order.version || old.looks.isUniform !== state.looks.isUniform) return;
       if (old.lookBuffer !== null && !state.looks.isUniform) state.lookBuffer = this.extendLooks(state, old.lookBuffer);
@@ -379,7 +380,8 @@ export class MapScene {
     return this.paths ??= createPathRows(series, this.seriesCount, x.length);
   }
 
-  private createLayers(): LayerState[] {
+  /** `previous` are the layers before the rows from `start` were added. */
+  private createLayers(previous: readonly LayerState[] = [], start = 0): LayerState[] {
     const { columns, spec } = this.options;
     const getPaths = () => this.getPaths();
     this.seriesCount = countSeries(columns.series);
@@ -387,13 +389,19 @@ export class MapScene {
     return spec.layers.flatMap((layer, index): LayerState[] => {
       if (layer.visible === false) return [];
       const starts = this.getOrder(layer.xKey, layer.yKey);
-      const ends = layer.type === 'ray' || layer.type === 'segment' ? this.getEnds(layer, starts.positions) : undefined;
+      const old = previous.find((state) => state.layer.id === layer.id);
+      const ends = layer.type !== 'ray' && layer.type !== 'segment' ? undefined
+        // The same object, since the order of the rows and their blocks belong to it.
+        : old?.ends !== undefined ? Object.assign(old.ends, createStrokeEnds(layer, columns, old.ends))
+          : this.getEnds(layer, starts.positions);
       const order = ends === undefined ? starts : this.getEndOrder(starts, ends);
       const altitude = layer.altitudeKey === undefined ? undefined : columns.y[layer.altitudeKey];
       const endAltitude = layer.type === 'segment' && layer.endAltitudeKey !== undefined ? columns.y[layer.endAltitudeKey] : altitude;
       return [{
         altitude,
-        altitudeRange: getRange(altitude, endAltitude === altitude ? undefined : endAltitude),
+        altitudeRange: getRange(
+          [altitude, endAltitude === altitude ? undefined : endAltitude], old?.altitudeRange, old && start,
+        ),
         altitudes: null,
         distances: null,
         endAltitude,
@@ -410,6 +418,7 @@ export class MapScene {
         order,
         orderVersion: order.version,
         path: layer.type !== 'line' ? undefined : {
+          altitude,
           connectGaps: layer.connectGaps === true,
           mask: columns.activeMask,
           // A stream asks for them only when it draws, not for every batch.
@@ -447,14 +456,19 @@ export class MapScene {
   /** Only the rows with an end, since a table with few of them would otherwise use up the room of a frame. */
   private getEndOrder(starts: PointOrder, ends: StrokeEnds): PointOrder {
     if (ends.valid === null) return starts;
-    let order = this.endOrders.get(ends);
-    if (order === undefined) {
-      const { positions } = starts;
-      const valid = ends.valid.slice();
-      if (positions.valid !== null) for (let word = 0; word < valid.length; word += 1) valid[word]! &= positions.valid[word] ?? 0;
-      this.endOrders.set(ends, order = new PointOrder({ ...positions, valid }));
+    const { activeMask } = this.options.columns;
+    const { positions } = starts;
+    const known = this.endOrders.get(ends);
+    if (known?.positions.count === positions.count) {
+      known.setMask(activeMask);
+      return known;
     }
-    order.setMask(this.options.columns.activeMask);
+    const valid = ends.valid.slice();
+    if (positions.valid !== null) for (let word = 0; word < valid.length; word += 1) valid[word]! &= positions.valid[word] ?? 0;
+    const order = known ?? new PointOrder({ ...positions, valid });
+    if (known === undefined) order.setMask(activeMask);
+    else order.extend({ ...positions, valid }, activeMask);
+    this.endOrders.set(ends, order);
     return order;
   }
 
@@ -998,19 +1012,17 @@ export class MapScene {
   }
 }
 
-export function toAltitude(values: ArrayLike<number> | undefined, row: number): number {
-  const altitude = values?.[row] ?? 0;
-  return Number.isFinite(altitude) ? altitude : 0;
-}
-
 const clampUnits = (units: number) => Math.min(WORLD_UNITS - 1, Math.max(0, units));
 
-function getRange(...columns: readonly (ArrayLike<number> | undefined)[]): readonly [number, number] {
-  let min = 0;
-  let max = 0;
+/** With the range of the rows before `start`. */
+function getRange(
+  columns: readonly (ArrayLike<number> | undefined)[], [first, last]: readonly [number, number] = [0, 0], start = 0,
+): readonly [number, number] {
+  let min = first;
+  let max = last;
   for (const values of columns) {
     if (values === undefined) continue;
-    for (let row = 0; row < values.length; row += 1) {
+    for (let row = start; row < values.length; row += 1) {
       const value = values[row]!;
       if (value < min && value > -Infinity) min = value;
       if (value > max && value < Infinity) max = value;

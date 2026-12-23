@@ -66,6 +66,12 @@ export function getWorldCopies(min: number, max: number, reach = 0.5): readonly 
   return Array.from({ length: Math.max(0, last - first + 1) }, (_, index) => first + index);
 }
 
+/** Meters above the ground. A missing height is the ground. */
+export function toAltitude(values: ArrayLike<number> | undefined, row: number): number {
+  const altitude = values?.[row] ?? 0;
+  return Number.isFinite(altitude) ? altitude : 0;
+}
+
 export interface MapPositions {
   readonly count: number;
   /** One bit per row with a position. Null when every row has one. */
@@ -77,10 +83,16 @@ export interface MapPositions {
 /** Longitudes and latitudes in degrees as integers, one per row. */
 export function encodePositions(
   longitudes: ArrayLike<number>, latitudes: ArrayLike<number>,
-  /** Positions of the rows before `start`, in arrays with room for more. */
-  { previous, start = 0 }: { readonly previous?: MapPositions; readonly start?: number } = {},
+  { isTail = false, previous, start = 0 }: {
+    /** The arrays begin with the row `start`. */
+    readonly isTail?: boolean;
+    /** Positions of the rows before `start`, in arrays with room for more. */
+    readonly previous?: MapPositions;
+    readonly start?: number;
+  } = {},
 ): MapPositions {
-  const count = longitudes.length;
+  const offset = isTail ? start : 0;
+  const count = longitudes.length + offset;
   let x = previous?.x;
   let y = previous?.y;
   if (x === undefined || y === undefined || x.length < count) {
@@ -95,8 +107,8 @@ export function encodePositions(
   let valid = previous?.valid ?? null;
   if (valid !== null && valid.length * 32 < count) valid = resizeMask(valid, x.length);
   for (let row = start; row < count; row += 1) {
-    const longitude = longitudes[row]!;
-    const latitude = latitudes[row]!;
+    const longitude = longitudes[row - offset]!;
+    const latitude = latitudes[row - offset]!;
     // Also false for NaN.
     if (Math.abs(longitude) <= 540 && Math.abs(latitude) <= 90) {
       x[row] = Math.floor(lonToUnits(longitude)) >>> 0;

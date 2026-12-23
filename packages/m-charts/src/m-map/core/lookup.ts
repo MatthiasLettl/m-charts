@@ -1,14 +1,14 @@
 import { createXyPointRef } from '../../xy-plot/core/pointRef.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import type { MapCamera } from './camera.js';
-import { getWorldCopies, WORLD_UNITS } from './mercator.js';
+import { getWorldCopies, toAltitude, WORLD_UNITS } from './mercator.js';
 import { STROKE_START } from './pathRows.js';
-import { toAltitude, type LayerData, type MapScene } from './scene.js';
+import type { LayerData, MapScene } from './scene.js';
 import { BLOCK_ROWS, createBlockTest } from './spatialOrder.js';
 import { MAP_SHAPES } from './spec.js';
 import { getClosestShare, StrokeProjection } from './strokeGeometry.js';
 import type { MapColumns, MapHoverEvent, MapPointRef } from './types.js';
-import type { UnitArea } from './viewport.js';
+import { hasPole, type UnitArea } from './viewport.js';
 
 /** `plotId` of everything on a map. */
 export const MAP_PLOT_ID = 'map';
@@ -122,6 +122,12 @@ function getPointerArea(camera: MapCamera, x: number, y: number, margin: number,
       minY = Math.min(minY, cornerY);
       maxY = Math.max(maxY, cornerY);
     }
+  }
+  // The ground around a pole has every longitude.
+  if (hasPole(camera, { height: 2 * margin, width: 2 * margin, x: x - margin, y: y - margin })) {
+    [minX, maxX] = [-WORLD_UNITS / 2, WORLD_UNITS / 2];
+    if (camera.originY < WORLD_UNITS / 2) minY = -camera.originY;
+    else maxY = WORLD_UNITS - camera.originY;
   }
   return { maxX, maxY, minX, minY };
 }

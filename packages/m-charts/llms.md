@@ -2308,7 +2308,8 @@ plot.on('selectionchange', ({ sourceIndices }) => use(sourceIndices));
 - Commands besides the shared ones: `fitBounds(bounds?, { padding, maxZoom, durationMs })`,
   `getDataBounds()`, `getVisibleBounds()`, `project(position, altitude?)`,
   `unproject(x, y)`, `moveViewport(...)`, `centerRow({ sourceIndex })`, `getLegend()`,
-  `setMarkers(...)`, `requestSizeAdjust({ delta })`.
+  `setMarkers(...)`, `requestSizeAdjust({ delta })`. `setMeasurement(measurement, pointer?)`
+  takes the CSS pixel of the pointer, for a view with several copies of the world.
 - Events besides the shared ones: `viewportrender` (once per drawn frame, for HTML
   above the map), `markerchange`, `sizeadjustrequest`.
 - `viewportundorequest` is a request. The application keeps the earlier views and

@@ -287,7 +287,7 @@ function attachMapBindings(plot: MapPlotInstance, options: DefaultMapBindingsOpt
         const reference = getMeasured(event);
         if (reference === null) return null;
         take();
-        commands.setMeasurement(createMapMeasurement(reference, reference));
+        commands.setMeasurement(createMapMeasurement(reference, reference), event.host);
         return { ...base, kind: 'measure', reference };
       }
       case 'pan':
@@ -370,7 +370,7 @@ function attachMapBindings(plot: MapPlotInstance, options: DefaultMapBindingsOpt
         const place = isMove ? getMeasured(event) : null;
         // Next to the globe the last place stays.
         if (!isMove) commands.setMeasurement(null);
-        else if (place !== null) commands.setMeasurement(createMapMeasurement(current.reference, place));
+        else if (place !== null) commands.setMeasurement(createMapMeasurement(current.reference, place), event.host);
         break;
       }
       case 'brush':

@@ -376,7 +376,8 @@ export function MMapPlotRoute() {
   };
 
   const rowCount = isStream ? loaded : columns?.x.length ?? 0;
-  const isDefaultLook = (['heights', 'layers', 'opacity', 'size'] as const).every((key) => String(look[key]) === String(DEFAULT_LOOK[key]));
+  // A stream keeps its layers and heights.
+  const isDefaultLook = ([...(isStream ? [] : ['heights', 'layers'] as const), 'opacity', 'size'] as const).every((key) => String(look[key]) === String(DEFAULT_LOOK[key]));
 
   return (
     <main className="prototype-shell">
@@ -406,7 +407,7 @@ export function MMapPlotRoute() {
                 />
                 {plot === null ? null : (
                   <MapOverlays
-                    flights={flights} getColumns={getColumns} gestures={gestures}
+                    flights={flights} getColumns={getColumns} gestures={gestures} hasAltitudes={layers.includes('paths') || layers.includes('positions')}
                     onGestures={(next: MapGesturePreset) => changeLook({ gestures: next })} plot={plot}
                   />
                 )}
@@ -490,6 +491,7 @@ export function MMapPlotRoute() {
                   </label>
                 ))}
               </fieldset>
+              {layers.includes('headings') ? <p className="compact-note">Headings are lines of 3 km. Zoom in to see their direction.</p> : null}
               {isStream ? <p className="compact-note">A stream keeps the layers and heights that it starts with.</p> : (
                 <div className="grid gap-1 text-[0.8125rem] text-muted-foreground">
                   Altitude
@@ -512,7 +514,7 @@ export function MMapPlotRoute() {
               />
               <button
                 className="secondary-link" disabled={isDefaultLook} type="button"
-                onClick={() => changeLook({ heights: 'ground', layers: DEFAULT_LOOK.layers, opacity: 1, size: 1 })}
+                onClick={() => changeLook({ ...(!isStream && { heights: DEFAULT_LOOK.heights, layers: DEFAULT_LOOK.layers }), opacity: 1, size: 1 })}
               >
                 Reset display
               </button>

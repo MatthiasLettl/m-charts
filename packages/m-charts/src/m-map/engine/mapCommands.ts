@@ -150,7 +150,8 @@ export interface MapPlotCommands {
     source?: MapMarkerChangeEvent['source'];
   }): boolean;
   setMarkers(markers: readonly MapMarker[]): void;
-  setMeasurement(measurement: MapMeasurementEvent | null): void;
+  /** Shows a distance. `pointer` in CSS pixels tells which copy of the world it is on, when there is more than one. */
+  setMeasurement(measurement: MapMeasurementEvent | null, pointer?: { readonly x: number; readonly y: number }): void;
   setOverlays(overlays: readonly MapOverlayDescriptor[], reason?: 'replace' | 'set'): void;
   /** An animated change ends with one `commit`. */
   setViewport(

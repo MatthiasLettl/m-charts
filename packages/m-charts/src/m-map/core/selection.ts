@@ -6,9 +6,9 @@ import {
 import { isPointInPolygon } from '../../xy-plot/core/selection.js';
 import type { MapCamera } from './camera.js';
 import { hasEnd } from './lookup.js';
-import { getWorldCopies, latToRowUnits, lonToUnits, unitsToLat, unitsToLon, WORLD_UNITS } from './mercator.js';
+import { getWorldCopies, latToRowUnits, lonToUnits, toAltitude, unitsToLat, unitsToLon, WORLD_UNITS } from './mercator.js';
 import { STROKE_START } from './pathRows.js';
-import { toAltitude, type LayerData, type MapScene } from './scene.js';
+import type { LayerData, MapScene } from './scene.js';
 import { BLOCK_ROWS } from './spatialOrder.js';
 import { StrokeProjection } from './strokeGeometry.js';
 import { StrokeTrace } from './strokeTrace.js';

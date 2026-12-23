@@ -166,6 +166,49 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   grown.append(track(60));
   const readPath = (from: MapScene) => readPoints(from.getFrame(false).parts[0] as MapStrokePart);
   assert.deepEqual(readPath(grown), readPath(createScene(paths, cameras.flat!, track(60))));
+
+  // Directions and direct routes only look at the new rows, also while no row has an end yet or some have none.
+  const strokes = (end: number): MapColumns => ({
+    ids: [], x: longitude.subarray(0, end),
+    y: {
+      endLat: columns.y.endLat!.map((value, row) => (row > 40_000 && row % 3 === 0 ? Number.NaN : value)).subarray(0, end),
+      endLon: columns.y.endLon!.subarray(0, end), heading: columns.y.heading!.subarray(0, end), lat: latitude.subarray(0, end),
+    },
+  });
+  for (const layer of [
+    { angleKey: 'heading', length: 900, type: 'ray', yKey: 'lat' }, { endXKey: 'endLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' },
+  ] as const) {
+    const readStrokes = (from: MapScene) => {
+      const { count: total, points: { data } } = from.getFrame(false).parts[0] as MapStrokePart;
+      assert.ok(total > 1000);
+      return Array.from({ length: total / 2 }, (_, index) => data.slice(index * 12, index * 12 + 12).join()).sort();
+    };
+    // Every row is in view, since the rows around a view depend on their order.
+    const far: MapCameraState = { viewport: { center: { x: 11.5, y: 48.1 }, zoom: 9 } };
+    const live = createScene({ layers: [layer] }, far, strokes(30_000));
+    for (const end of [30_010, 60_000, 60_001, 100_000, count]) {
+      live.getFrame(false);
+      live.append(strokes(end));
+    }
+    const fresh = createScene({ layers: [layer] }, far, strokes(count));
+    const [actual, expected] = [readStrokes(live), readStrokes(fresh)];
+    assert.equal(actual.length, expected.length);
+    // To compare the arrays would describe every difference.
+    assert.ok(actual.every((stroke, index) => stroke === expected[index]));
+    const hover = { source: 'shift-hover', x: 400, y: 300 } as const;
+    assert.equal(lookupMapRow(live, strokes(count), hover)?.sourcePointIndex, lookupMapRow(fresh, strokes(count), hover)?.sourcePointIndex);
+  }
+}
+
+// A path straight up stays visible in a tilted view.
+{
+  const data: MapColumns = { ids: [], x: Float64Array.of(11.5, 11.5), y: { height: Float64Array.of(0, 5000), lat: Float64Array.of(48.1, 48.1) } };
+  const spec: MapPlotSpec = { layers: [{ altitudeKey: 'height', type: 'line', yKey: 'lat' }] };
+  const { count: total, points: { data: words } } =
+    createScene(spec, { viewport: { center: { x: 11.5, y: 48.1 }, pitch: 55, zoom: 11 } }, data).getFrame(false).parts[0] as MapStrokePart;
+  assert.equal(total, 2);
+  // The last word is the height.
+  assert.notEqual(words[5], words[11]);
 }
 
 // Marks across the antimeridian belong together.

@@ -24,10 +24,12 @@ const HINTS: Readonly<Record<MapGesturePreset, Readonly<Record<'mouse' | 'touch'
 };
 
 /** The library draws data, drag boxes, distances and pins. The rest belongs to the application. */
-export function MapOverlays({ flights, getColumns, gestures, onGestures, plot }: {
+export function MapOverlays({ flights, getColumns, gestures, hasAltitudes, onGestures, plot }: {
   flights: readonly Flight[];
   getColumns: () => MapColumns | undefined;
   gestures: MapGesturePreset;
+  /** Whether a layer shows the colors of the legend. */
+  hasAltitudes: boolean;
   onGestures: (gestures: MapGesturePreset) => void;
   plot: MapPlotInstance;
 }) {
@@ -79,11 +81,13 @@ export function MapOverlays({ flights, getColumns, gestures, onGestures, plot }:
           </Button>
         </div>
       </div>
-      <div className={`${PANEL} pointer-events-none absolute bottom-2 left-2 z-3 max-[600px]:bottom-11 px-2.5 py-1.5 text-[0.6875rem]`} data-testid="map-legend">
-        <p className="m-0 mb-1 font-medium">Altitude</p>
-        <div className="h-1.5 w-32 rounded-full" style={{ background: `linear-gradient(90deg, ${ALTITUDE_COLORS.map((color) => `rgb(${color.join(' ')})`).join(', ')})` }} />
-        <p className="m-0 mt-0.5 flex justify-between text-muted-foreground tabular-nums"><span>0 km</span><span>{MAX_ALTITUDE_METERS / 1000} km</span></p>
-      </div>
+      {!hasAltitudes ? null : (
+        <div className={`${PANEL} pointer-events-none absolute bottom-2 left-2 z-3 max-[600px]:bottom-11 px-2.5 py-1.5 text-[0.6875rem]`} data-testid="map-legend">
+          <p className="m-0 mb-1 font-medium">Altitude</p>
+          <div className="h-1.5 w-32 rounded-full" style={{ background: `linear-gradient(90deg, ${ALTITUDE_COLORS.map((color) => `rgb(${color.join(' ')})`).join(', ')})` }} />
+          <p className="m-0 mt-0.5 flex justify-between text-muted-foreground tabular-nums"><span>0 km</span><span>{MAX_ALTITUDE_METERS / 1000} km</span></p>
+        </div>
+      )}
       {hover === null || flight === undefined ? null : (
         <FlightTooltip columns={columns} flight={flight} hover={hover} layout={commands.getLayout()} />
       )}

@@ -37,7 +37,7 @@ export class PointOrder {
   private count = 0;
   private rowFlags: MapBuffer | null = null;
   private blocks: Blocks = new Uint32Array(0);
-  private endBlocks = new WeakMap<MapPositions, Blocks>();
+  private endBlocks = new WeakMap<MapPositions, { readonly blocks: Blocks; readonly length: number; readonly version: number }>();
   /** Visible rows of each block. Null when all of them are visible. */
   private active: Uint8Array | null = null;
   private mask: RowMask | undefined;
@@ -82,8 +82,13 @@ export class PointOrder {
 
   /** New rows at the end of the table. The rows before them stay as they are. */
   append(x: ArrayLike<number>, y: ArrayLike<number>, mask: RowMask | undefined): void {
+    this.extend(encodePositions(x, y, { previous: this.positions, start: this.positions.count }), mask);
+  }
+
+  /** Like `append`, with the positions of all rows. */
+  extend(positions: MapPositions, mask: RowMask | undefined): void {
     const { count } = this.positions;
-    this.positions = encodePositions(x, y, { previous: this.positions, start: count });
+    this.positions = positions;
     this.mask = mask;
     if (!this.isSorted) return;
     const sorted = this.starts.at(-1)!;
@@ -154,11 +159,13 @@ export class PointOrder {
   getBlocks(ends?: MapPositions): Blocks {
     this.prepare();
     if (ends === undefined) return this.blocks;
-    let blocks = this.endBlocks.get(ends);
-    if (blocks === undefined) {
-      blocks = createBlocks(this.positions, this.order, this.length, { ends });
-      this.endBlocks.set(ends, blocks);
-    }
+    const { length, version } = this;
+    const known = this.endBlocks.get(ends);
+    if (known?.length === length && known.version === version) return known.blocks;
+    // New rows only change the last block and the ones after it.
+    const previous = known?.version === version ? known.blocks.subarray(0, Math.floor(known.length / BLOCK_ROWS) * 4) : undefined;
+    const blocks = createBlocks(this.positions, this.order, length, { ends, previous });
+    this.endBlocks.set(ends, { blocks, length, version });
     return blocks;
   }
 

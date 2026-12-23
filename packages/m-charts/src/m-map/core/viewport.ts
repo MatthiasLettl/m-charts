@@ -1,5 +1,5 @@
-import { MapCamera, normalizeBearing, resolveMapViewport, TILE_SIZE_CSS_PX, type MapCameraState } from './camera.js';
-import { clampLatitude, latToUnits, lonToUnits, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude } from './mercator.js';
+import { GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewport, TILE_SIZE_CSS_PX, type MapCameraState } from './camera.js';
+import { clampLatitude, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude } from './mercator.js';
 import type { MapBounds, MapColumns, MapPlotSpec, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
 
 export const DEFAULT_MIN_ZOOM = 0;
@@ -74,12 +74,13 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
 /** The closest view that shows all of `bounds`. */
 export function fitMapBounds(
   bounds: MapBounds, { height, width }: MapSize,
-  { maxZoom = 16, minZoom = DEFAULT_MIN_ZOOM, padding = 32 }: {
+  { maxZoom = 16, minZoom = DEFAULT_MIN_ZOOM, padding = 32, projection = 'mercator' }: {
     /** Default 16. Only matters for a small area. */
     readonly maxZoom?: number;
     readonly minZoom?: number;
     /** In CSS pixels. Default 32. */
     readonly padding?: number;
+    readonly projection?: MapProjection;
   } = {},
 ): ResolvedMapViewport {
   const left = lonToUnits(bounds.x.min);
@@ -92,10 +93,32 @@ export function fitMapBounds(
     Math.max(1, height - 2 * inset) / Math.max(bottom - top, 1e-9),
   );
   const zoom = Math.log2(scale * WORLD_UNITS / TILE_SIZE_CSS_PX);
-  return resolveMapViewport({
+  const viewport = resolveMapViewport({
     center: { x: unitsToLon((left + right) / 2), y: unitsToLat((top + bottom) / 2) },
     zoom: Math.min(maxZoom, Math.max(minZoom, zoom)),
   });
+  return projection === 'globe' ? fitGlobe(viewport, bounds, { height, width }, inset, minZoom) : viewport;
+}
+
+/** Moves away until a globe also shows the corners and edges of the area. A view cannot be centered on a pole. */
+function fitGlobe(
+  viewport: ResolvedMapViewport, { x, y }: MapBounds, { height, width }: MapSize, inset: number, minZoom: number,
+): ResolvedMapViewport {
+  const places = [x.min, (x.min + x.max) / 2, x.max].flatMap((longitude) => [y.min, (y.min + y.max) / 2, y.max].map((latitude) =>
+    ({ x: Math.floor(lonToUnits(longitude)), y: latToRowUnits(latitude) })));
+  // Closer up the globe turns into a flat map, which ends before the poles.
+  const isPolar = Math.max(-y.min, y.max) > MAX_LATITUDE;
+  let zoom = isPolar ? Math.min(viewport.zoom, GLOBE_ZOOM) : viewport.zoom;
+  for (let round = 0; round < 16; round += 1) {
+    const camera = new MapCamera({ projection: 'globe', viewport: { ...viewport, zoom } }, width, height);
+    const excess = Math.max(...places.map((place) => {
+      camera.project(place.x, place.y);
+      return Math.max(Math.abs(camera.x - width / 2) / (width / 2 - inset), Math.abs(camera.y - height / 2) / (height / 2 - inset));
+    }));
+    if (excess <= 1.001) break;
+    zoom -= Math.log2(excess);
+  }
+  return { ...viewport, zoom: Math.max(minZoom, zoom) };
 }
 
 export interface MapMove {
@@ -216,11 +239,13 @@ export function getVisibleMapBounds(camera: MapCamera): MapBounds | null {
   const { height, horizonY, width } = camera;
   const top = Math.max(0, horizonY);
   if (top >= height) return null;
-  const area = getUnitsInRectangle(camera, { height: height - top, width, x: 0, y: top }, 0, 0);
+  const area = getGroundInRectangle(camera, { height: height - top, width, x: 0, y: top }, 0, 0);
   if (area === null) return camera.globeness > 0 ? getHemisphereBounds(camera) : null;
+  // Only a globe has a ground beyond the edge of Web Mercator.
+  const [first, last] = camera.globeness > 0 ? [-Infinity, Infinity] : [0, WORLD_UNITS];
   const y = {
-    max: unitsToLat(Math.max(0, camera.originY + area.minY)),
-    min: unitsToLat(Math.min(WORLD_UNITS, camera.originY + area.maxY)),
+    max: unitsToLat(Math.max(first, camera.originY + area.minY)),
+    min: unitsToLat(Math.min(last, camera.originY + area.maxY)),
   };
   if (area.maxX - area.minX >= WORLD_UNITS) return { x: { max: 180, min: -180 }, y };
   const min = wrapLongitude(unitsToLon(camera.originX + area.minX));
@@ -262,6 +287,15 @@ export function getUnitsInRectangle(
   camera: MapCamera, rect: { readonly height: number; readonly width: number; readonly x: number; readonly y: number },
   minAltitude: number, maxAltitude: number,
 ): UnitArea | null {
+  const area = getGroundInRectangle(camera, rect, minAltitude, maxAltitude);
+  return area && { ...area, maxY: camera.toRowY(area.maxY), minY: camera.toRowY(area.minY) };
+}
+
+/** Like `getUnitsInRectangle`, but Y is Web Mercator, also beyond its edge. */
+function getGroundInRectangle(
+  camera: MapCamera, rect: { readonly height: number; readonly width: number; readonly x: number; readonly y: number },
+  minAltitude: number, maxAltitude: number,
+): UnitArea | null {
   const { globeness } = camera;
   let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
   // Straight edges stay straight on a flat map. On the globe they are curves.
@@ -275,19 +309,15 @@ export function getUnitsInRectangle(
       const y = side === 0 ? top : side === 1 ? top + (bottom - top) * share : side === 2 ? bottom : bottom - (bottom - top) * share;
       const units = camera.unproject(x, y, altitude);
       if (units === null) return null;
-      const unitsY = camera.toRowY(units.y);
       minX = Math.min(minX, units.x);
       maxX = Math.max(maxX, units.x);
-      minY = Math.min(minY, unitsY);
-      maxY = Math.max(maxY, unitsY);
+      minY = Math.min(minY, units.y);
+      maxY = Math.max(maxY, units.y);
     }
   }
   if (globeness > 0) {
     // A pole or the antimeridian inside of the view has no limits in longitude.
-    const north = camera.project(camera.originX, 0) && camera.x >= left && camera.x <= right && camera.y >= top && camera.y <= bottom;
-    const south = camera.project(camera.originX, WORLD_UNITS - 1) && camera.x >= left && camera.x <= right &&
-      camera.y >= top && camera.y <= bottom;
-    if (north || south || maxX - minX > WORLD_UNITS / 2) return null;
+    if (hasPole(camera, rect) || maxX - minX > WORLD_UNITS / 2) return null;
     const curve = 0.05;
     const roomX = (maxX - minX) * curve;
     const roomY = (maxY - minY) * curve;
@@ -295,6 +325,12 @@ export function getUnitsInRectangle(
   }
   return { maxX, maxY, minX, minY };
 }
+
+/** @internal Whether a globe shows a pole inside of a rectangle of the screen. */
+export const hasPole = (
+  camera: MapCamera, { height, width, x, y }: { readonly height: number; readonly width: number; readonly x: number; readonly y: number },
+): boolean => camera.globeness > 0 && [0, WORLD_UNITS - 1].some((pole) =>
+  camera.project(camera.originX, pole) && camera.x >= x && camera.x <= x + width && camera.y >= y && camera.y <= y + height);
 
 /** @internal */
 export function createMapCamera(state: MapCameraState, { height, width }: MapSize): MapCamera {
