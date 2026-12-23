@@ -157,21 +157,23 @@ export class LineScene {
   append(columns: LineColumns): void {
     const { rows } = this;
     const previousCount = this.options.columns.x.length;
+    // Most streams bring their rows in order, and checking all of them again for every batch adds up.
+    const isContinued = rows !== null && rows.order === null && rows.starts.length === 2 && rows.starts[1] === previousCount &&
+      columns.series === undefined && columns.xOrder === undefined && isAscending(columns.x, Math.max(0, previousCount - 1));
     this.options = { ...this.options, columns };
     this.frame = null;
     this.entries = null;
     this.resetSelection();
     this.rows = null;
     this.sorted.clear();
-    // Other rows get their order with the next image, which can wait for more of them.
-    if (rows === null || rows.order !== null || rows.starts.length !== 2 || rows.starts[1] !== previousCount) {
+    if (isContinued) {
+      const { x } = columns;
+      this.rows = { order: null, starts: Uint32Array.of(0, x.length), x };
+      for (const [yKey, levels] of this.levels) levels.append(columns.y[yKey]!, null, columns.activeMask, x.length);
+    } else {
+      // Other rows get their order with the next image, which can wait for more of them.
       this.levels.clear();
-      return;
     }
-    const next = this.getRows();
-    if (next.order === null && next.starts.length === 2) {
-      for (const [yKey, levels] of this.levels) levels.append(columns.y[yKey]!, null, columns.activeMask, next.starts[1]!);
-    } else this.levels.clear();
   }
 
   getFrame(isPreview = false): LineFrame {
@@ -223,7 +225,7 @@ export class LineScene {
       const to = findPosition(x, toX(pointerCssX + HOVER_REACH_CSS_PX), from, seriesEnd);
       const { after, before, nearest } = this.getNeighbors(entry, toX(pointerCssX));
       // Between two rows that are far apart, only the line is close to the pointer.
-      const isSegment = to - from < 2 && before !== NO_POSITION && after !== NO_POSITION &&
+      const isSegment = levels.first(from, to) === levels.last(from, to) && before !== NO_POSITION && after !== NO_POSITION &&
         (after - before === 1 || this.options.connectGaps === true);
       consider(nearest, isSegment ? [before, after] : undefined);
       if (to - from > 1) {
@@ -291,7 +293,7 @@ export class LineScene {
     const rects = new Map(this.getPlotRects().map((rect) => [rect.id, rect]));
     const hoveredX = columns.x[row]!;
     const reach = MAX_VALUE_DISTANCE_CSS_PX * (viewport.x.max - viewport.x.min) /
-      Math.max(1, rects.get(hovered.plotId)?.widthCssPx ?? 1);
+      Math.max(1, (rects.get(hovered.plotId) ?? [...rects.values()][0])?.widthCssPx ?? 1);
     return this.getEntries().flatMap((entry) => {
       const rect = rects.get(entry.plotId);
       if (rect === undefined || viewport.yByPlot[entry.plotId] === undefined) return [];
@@ -381,7 +383,7 @@ export class LineScene {
     };
   }
 
-  private buildLines(isPreview: boolean): void {
+  private buildLines(isPreview: boolean, maxPoints = MAX_POINTS): void {
     const startedAt = performance.now();
     const { points } = this;
     const { areaBaseline = 0, areaOpacity = 0.2, lineWidthScale = 1, visualizationMode } = this.options;
@@ -393,7 +395,7 @@ export class LineScene {
     const plotWidthPx = Math.max(1, ...areas.map(({ area }) => area === null ? 0 : area.right - area.left));
     const visible = this.getVisibleRows();
     const hasSelection = (this.options.selectedSourceIndices?.length ?? 0) > 0;
-    const { columnPx, isFull, isReduced } = this.getColumnWidth(entries, visible, plotWidthPx, hasSelection, isPreview);
+    const { columnPx, isFull, isReduced } = this.getColumnWidth(entries, visible, plotWidthPx, hasSelection, isPreview, maxPoints);
     const columnsBySeries = new Map<number, PixelColumns>();
     const slotCount = entries.length * (hasSelection ? 3 : 1) + 1;
     const toIndex = (slot: number) => slotCount > MAX_LINE_INDEX ? Math.floor(slot * MAX_LINE_INDEX / slotCount) : slot;
@@ -481,6 +483,11 @@ export class LineScene {
         addDraw(firstSelectedDot, 'mark');
       }
     }
+    // Gaps and cut lines need more points than the rows alone.
+    if (points.count > 1.1 * MAX_POINTS && columnPx < plotWidthPx / MIN_COLUMNS) {
+      this.buildLines(isPreview, 0.9 * maxPoints * MAX_POINTS / points.count);
+      return;
+    }
     this.version += 1;
     this.isPreview = isPreview && isReduced;
     this.hoverDirty = true;
@@ -552,6 +559,7 @@ export class LineScene {
   /** Wider columns when all lines together have more points than a frame should draw. */
   private getColumnWidth(
     entries: readonly LineEntry[], visible: readonly VisibleRows[], widthPx: number, hasSelection: boolean, isPreview: boolean,
+    maxPoints: number,
   ): { columnPx: number; isFull: boolean; isReduced: boolean } {
     const fullCount = POINTS_PER_COLUMN * widthPx;
     const counts = entries.map(({ series }) => Math.min(fullCount, visible[series]!.end - visible[series]!.start));
@@ -574,26 +582,29 @@ export class LineScene {
       return longCount === 0 ? 1
         : Math.min(Math.max(1, widthPx / MIN_COLUMNS), Math.max(1, fullCount / Math.max(share, rest / longCount)));
     };
-    const settledPx = getWidth(MAX_POINTS);
-    const columnPx = isPreview ? getWidth(Math.min(MAX_POINTS, this.previewPoints)) : settledPx;
+    const settledPx = getWidth(maxPoints);
+    const columnPx = isPreview ? getWidth(this.previewPoints * maxPoints / MAX_POINTS) : settledPx;
     // Lines with few rows per column are drawn as they are, as long as there is room for them.
     const lineCount = fullCount / columnPx;
     const drawnCount = entries.reduce((sum, { series }) => {
       const count = visible[series]!.end - visible[series]!.start;
       return sum + (count > 2 * lineCount ? lineCount : count);
     }, 0);
-    return { columnPx, isFull: drawnCount * layers > MAX_POINTS, isReduced: columnPx > settledPx };
+    return { columnPx, isFull: drawnCount * layers > maxPoints, isReduced: columnPx > settledPx };
   }
 
   /** Positions of the rows inside the viewport, for each series. */
   private getVisibleRows(): VisibleRows[] {
     const { viewport } = this.options;
     const { starts, x } = this.getRows();
+    const { max } = viewport.x;
+    // Several rows can lie exactly at the end.
+    const afterMax = max === 0 ? Number.MIN_VALUE : max + Math.abs(max) * Number.EPSILON;
     return Array.from({ length: starts.length - 1 }, (_, series) => {
       const seriesStart = starts[series]!;
       const seriesEnd = starts[series + 1]!;
       const start = findPosition(x, viewport.x.min, seriesStart, seriesEnd, seriesEnd - seriesStart);
-      return { end: findPosition(x, viewport.x.max, start, seriesEnd, seriesEnd - start), start };
+      return { end: findPosition(x, afterMax, start, seriesEnd, seriesEnd - start), start };
     });
   }
 
@@ -768,6 +779,16 @@ const CLEARABLE_KEYS: ReadonlySet<string> = new Set(['focusedPlotId', 'hoverSour
 
 function getIdentity({ color, hasSeries, id: lineId, label, plotId, series, yKey }: LineEntry) {
   return { color, label, lineId, plotId, yKey, ...(hasSeries && { series }) };
+}
+
+function isAscending(x: ArrayLike<number>, from: number): boolean {
+  let previous = -Infinity;
+  for (let row = from; row < x.length; row += 1) {
+    const value = x[row]!;
+    if (!(value >= previous && Number.isFinite(value))) return false;
+    previous = value;
+  }
+  return true;
 }
 
 type CanvasPoint = LineHoverValue['canvasPoint'];

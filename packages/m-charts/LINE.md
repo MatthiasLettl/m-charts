@@ -230,7 +230,9 @@ await plot.streaming.done;
 ```
 
 Batches in order of X are cheapest, since the plot then only extends its index.
-Batches with `series` or in another order are sorted in again. `viewportPolicy`
+Batches with `series` or in another order are sorted in again. A stream does not
+read `activeMask`, which is for columns that are already complete. To leave out a
+row, give it the value `NaN`. `viewportPolicy`
 decides whether the view follows, see
 [streaming viewport](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md).
 

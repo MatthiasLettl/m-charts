@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { DEFAULT_LINE_COLORS, resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
+import { calculateLineDomain, DEFAULT_LINE_COLORS, resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
 import { LineScene, type LineFrame, type LineSceneOptions } from '../../packages/m-charts/src/m-line/core/lineScene.ts';
 import { packLineColor } from '../../packages/m-charts/src/m-line/core/linePoints.ts';
 import type { LineColumns, LinePlotSpec } from '../../packages/m-charts/src/m-line/core/types.ts';
@@ -142,6 +142,25 @@ function readLines({ draws, points }: LineFrame, kind: 'line' | 'mark' = 'line',
   assert.ok(scene.getFrame().points.count < 1_510_000, `${scene.pointCount} points`);
 }
 
+// Gaps and cut lines count as well.
+for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN)], ['cut', (row: number) => (row % 2 ? 1e6 : -1e6)]] as const) {
+  const [seriesCount, rowCount] = [250, 10_000];
+  const count = seriesCount * rowCount;
+  const scene = createScene({
+    series: Uint8Array.from({ length: count }, (_, row) => row / rowCount),
+    x: Float64Array.from({ length: count }, (_, row) => row % rowCount / rowCount * 10), y: { a: Float64Array.from({ length: count }, (_, row) => value(row)) },
+  });
+  scene.resize(1_500, 400, 1_500);
+  assert.ok(scene.getFrame().points.count < 1_650_000, `${name}: ${scene.pointCount} points`);
+}
+
+// Several rows at the end of the view keep their peak.
+{
+  const scene = createScene({ x: Float64Array.of(0, 5, 10, 10, 11), y: { a: Float64Array.of(2, 2, 2, 9, 2) } });
+  const [line] = readLines(scene.getFrame());
+  assert.equal(Math.max(...line!.points.map(([, y]) => y!)), 9);
+}
+
 // The selected part of a line has no segment that the line does not have.
 {
   const x = Float64Array.of(1, 2, 3, 4, 5);
@@ -198,6 +217,17 @@ function readLines({ draws, points }: LineFrame, kind: 'line' | 'mark' = 'line',
   assert.equal(hover.line.series, 1);
 }
 
+// Missing rows below the pointer do not hide a line that connects across them.
+{
+  const missing = Array.from({ length: 5 }, () => Number.NaN);
+  const scene = createScene({
+    series: Uint8Array.of(0, 0, 0, 0, 0, 0, 0, 1), x: Float64Array.of(1, 4.99, 4.995, 5, 5.005, 5.01, 9, 5),
+    y: { a: Float64Array.of(9, ...missing, 9, 1) },
+  }, { connectGaps: true });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.1, source: 'shift-hover' })!.line.series, 0);
+}
+
 // With many lines, the hovered one has a dot in every subplot.
 {
   const series = Uint8Array.from({ length: 80 }, (_, row) => row);
@@ -217,6 +247,12 @@ for (const next of [Float64Array.of(1, 2, 3, 4), Float64Array.of(1, 2, 4, 3)]) {
   scene.getFrame();
   scene.append({ ids: toIds(4), x: next, y: { a: next } });
   assert.deepEqual(readLines(scene.getFrame())[0]!.points, [[1, 1], [2, 2], [3, 3], [4, 4]]);
+}
+
+// A row without a position on X is not drawn, so it does not stretch Y either.
+{
+  const domain = calculateLineDomain({ ids: toIds(3), x: Float64Array.of(1, Number.NaN, 2), y: { a: Float64Array.of(2, 1e8, 3) } }, spec);
+  assert.ok(domain.yByPlot.p!.max < 4);
 }
 
 assert.throws(() => createScene({ x: Float64Array.of(1), y: {} }), /needs the column "a"/u);

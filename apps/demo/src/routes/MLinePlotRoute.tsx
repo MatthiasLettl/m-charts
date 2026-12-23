@@ -188,7 +188,7 @@ export function MLinePlotRoute() {
       const { spec: startSpec } = latest.current;
       const params = new URLSearchParams(window.location.search);
       if (streamKind === null) {
-        const home = createTurbineViewport();
+        const home = getHome(clientView!.view, columns!, startSpec);
         return createLinePlot(host!, {
           ...options(), clientView, columns: columns!, dataDomain: home, spec: startSpec, viewport: readView(params, home) ?? home,
         });
@@ -220,7 +220,7 @@ export function MLinePlotRoute() {
       }));
       const controller = getStreamingViewport(created);
       if (controller === null) {
-        const home = createTurbineViewport();
+        const home = getHome(clientView!.view, columns!, latest.current.spec);
         const start = created.commands.getStateSnapshot().viewport;
         const isHome = readView(new URLSearchParams(window.location.search), home) === null;
         zoomRef.current = trackZoom(home, isHome ? home : start, (view) => created.commands.setViewport(view, 'programmatic'), setIsZoomed);
@@ -233,7 +233,9 @@ export function MLinePlotRoute() {
         zoomRef.current?.change(event, event.viewport);
         if (controller !== null || event.phase !== 'commit') return;
         window.clearTimeout(urlTimer);
-        urlTimer = window.setTimeout(() => writeView(zoomRef.current?.get() ?? null), URL_DELAY_MS);
+        // A link does not hold the formulas, so it would open where nothing is.
+        const isMoved = clientView!.view.getTransformations().length > 0;
+        urlTimer = window.setTimeout(() => writeView(isMoved ? null : zoomRef.current?.get() ?? null), URL_DELAY_MS);
       });
       created.on('viewportundorequest', () => zoomRef.current?.undo());
       created.on('selectionchange', ({ sourceIndices }) => setSelected(sourceIndices));
@@ -288,6 +290,13 @@ export function MLinePlotRoute() {
     }
     setIsZoomed(false);
   }, [streaming]);
+  /** Everything after a formula, which is where the zoom starts and ends from then on. */
+  const fitView = () => {
+    if (plot === null || clientView === undefined || columns === undefined) return;
+    const home = getHome(clientView.view, columns, spec);
+    zoomRef.current = trackZoom(home, home, (view) => plot.commands.setViewport(view, 'programmatic'), setIsZoomed);
+    showAll();
+  };
   const clearSelection = () => {
     plot?.commands.clearSelection();
     setSelected(NO_ROWS);
@@ -469,15 +478,8 @@ export function MLinePlotRoute() {
                 chart="line"
                 onApplied={(action) => {
                   if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
-                  if (action === 'transformation' && plot !== null) {
-                    // Formulas can move the values out of sight.
-                    const { fields } = clientView.view.evaluate();
-                    const read = (key: string) => fields[key]!.values as Float64Array;
-                    const y = Object.fromEntries(Object.keys(columns!.y).map((key) => [key, read(key)]));
-                    plot.commands.setViewport(createDefaultLineViewport(calculateLineDomain({ ...columns!, x: read(columns!.xKey ?? 'x'), y }, spec)), 'programmatic');
-                    setIsZoomed(true);
-                  }
-                  if (action === 'reset') showAll();
+                  // Formulas can move the values out of sight.
+                  if (action === 'reset' || action === 'transformation' || action === 'import') fitView();
                 }}
                 selectedSourceIndices={selected}
                 view={clientView.view}
@@ -507,6 +509,15 @@ export function MLinePlotRoute() {
 }
 
 /** One entry per line that a visitor can turn off, or per color that stands for something. */
+/** The month of the turbines, or where the formulas of the page move it. */
+function getHome(view: ReturnType<typeof createLineClientDataView>, columns: LineColumns, spec: LinePlotSpec) {
+  if (view.getTransformations().length === 0) return createTurbineViewport();
+  const { fields } = view.evaluate();
+  const read = (key: string) => fields[key]!.values as Float64Array;
+  const y = Object.fromEntries(Object.keys(columns.y).map((key) => [key, read(key)]));
+  return createDefaultLineViewport(calculateLineDomain({ ...columns, x: read(columns.xKey ?? 'x'), y }, spec));
+}
+
 function createLegend({ streamKind, turbines }: Request, { plots, series }: LinePlotSpec, hidden: ReadonlySet<string>): readonly LegendEntry[] {
   if (turbines > 1) {
     const special = series!.slice(-3).map(({ color, label }) => ({ color: color!, dash: 'solid' as const, label: label!, plotId: plots[0]!.id }));

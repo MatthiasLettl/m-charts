@@ -134,7 +134,7 @@ export function calculateLineDomain(
     const keys = getLineYKeys(plot);
     const axis = axisByColumn?.[plot.yKey];
     if (axis?.kind === 'categorical' || axis?.kind === 'boolean') return [plot.id, createPaddedXyDomainRange(axis.domain, axis)];
-    const ranges = keys.map((key) => observedRange(columns.y[key], columns.activeMask))
+    const ranges = keys.map((key) => observedRange(columns.y[key], columns.activeMask, columns.x))
       .filter((range) => range !== undefined);
     if (ranges.length > 0 && areaBaseline !== undefined) ranges.push({ max: areaBaseline, min: areaBaseline });
     const range: XyRange = ranges.length === 0 ? { max: 1, min: 0 } : {

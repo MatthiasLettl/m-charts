@@ -68,7 +68,18 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'line' | 'his
     expect(linear[0]).toMatchObject({ op: 'affine', factor: 3, offset: chart === 'histogram' ? 1000 : 0 });
     if (chart === 'line') {
       // The formula moves the time, and the view follows it.
-      await expect(page.locator('.line-plot-overlay-x-label').first()).toContainText('21');
+      const firstTime = page.locator('.line-plot-overlay-x-label').first();
+      await expect(firstTime).toContainText('21');
+      // So does the way back from a zoom.
+      const box = (await page.locator('.line-plot-overlay-plot-frame').first().boundingBox())!;
+      const y = box.y + box.height / 2;
+      await page.mouse.move(box.x + box.width * 0.4, y);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.6, y, { steps: 4 });
+      await page.mouse.up();
+      await page.getByTestId('line-reset-viewport').click();
+      await expect(page.getByTestId('line-reset-viewport')).toBeDisabled();
+      await expect(firstTime).toContainText('21');
     }
     if (chart === 'histogram') {
       const range = await page.evaluate(() => window.__histogramFastRouteStateTestHook?.()?.viewport?.subplotById.signalValue?.x);

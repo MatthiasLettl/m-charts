@@ -321,6 +321,8 @@ export function encodedRange(axis: XyEncodedAxis | undefined): XyRange | undefin
 export function observedRange(
   column: ArrayLike<number> | undefined,
   activeMask?: Uint32Array,
+  /** Rows without a finite X are left out. */
+  x?: ArrayLike<number>,
 ): XyRange | undefined {
   if (column === undefined || column.length === 0) return undefined;
 
@@ -329,7 +331,7 @@ export function observedRange(
   for (let index = 0; index < column.length; index += 1) {
     if (!clientRowIsActive(activeMask, index)) continue;
     const value = column[index];
-    if (!Number.isFinite(value)) {
+    if (!Number.isFinite(value) || (x !== undefined && !Number.isFinite(x[index]))) {
       continue;
     }
     min = Math.min(min, value);
