@@ -1,4 +1,5 @@
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { getSelectedPointSize } from '../../m-scatter/core/alphaPolicy.js';
 import { scatterColumnOrigin, scatterPlotOrigin } from '../../m-scatter/core/transforms.js';
 import {
   createFastScatterBubbleRadiusPx,
@@ -1813,7 +1814,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           plotWidth: rect.widthCssPx,
           plotX: rect.xCssPx,
           plotY: rect.yCssPx,
-          pointSizeScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale),
+          pointSizeScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale) *
+            getSelectedPointSize(theme, alphaPolicy.pointSizeScale).sizeScale,
           pointIndexBase: lodStart,
           pointIndexStride: lodStride,
           pointSizes: gpu,
@@ -1848,7 +1850,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
             plotWidth: rect.widthCssPx,
             plotX: rect.xCssPx,
             plotY: rect.yCssPx,
-            pointSizeScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale),
+            pointSizeScale: normalizeFastScatterPointSizeScale(this.options.pointSizeScale) *
+              getSelectedPointSize(theme, alphaPolicy.pointSizeScale).sizeScale,
             pointIndexBase: 0,
             pointIndexStride: 1,
             pointSizes: gpu,
@@ -4592,7 +4595,7 @@ function writePlotUniforms(
     (input.theme.colorMixColor?.[0] ?? 255) / 255,
     (input.theme.colorMixColor?.[1] ?? 255) / 255,
     (input.theme.colorMixColor?.[2] ?? 255) / 255,
-    0,
+    getSelectedPointSize(input.theme, 1).growth,
   ], 16);
   f32.set(input.theme.selectedOverlayColor, 20);
   u32[24] = input.pointIndexBase >>> 0;
@@ -5052,6 +5055,7 @@ function areThemesEqual(
   const right = second ?? DEFAULT_THEME;
   return left.alphaScaleMultiplier === right.alphaScaleMultiplier &&
     left.colorMixAmount === right.colorMixAmount &&
+    (left.selectedPointGrowth ?? 1) === (right.selectedPointGrowth ?? 1) &&
     areNumericArraysEqual(left.backgroundColor, right.backgroundColor) &&
     areNumericArraysEqual(left.colorMixColor, right.colorMixColor) &&
     areNumericArraysEqual(left.defaultPointColor, right.defaultPointColor) &&

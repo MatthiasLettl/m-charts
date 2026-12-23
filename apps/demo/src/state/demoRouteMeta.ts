@@ -1,4 +1,5 @@
 export const REPOSITORY_URL = 'https://github.com/MatthiasLettl/m-charts';
+export const DOCS_URL = `${REPOSITORY_URL}/tree/main/packages/m-charts#readme`;
 
 /** Short label for a dataset metric while no dataset is loaded. */
 export function describePendingDataset(status: string): string {

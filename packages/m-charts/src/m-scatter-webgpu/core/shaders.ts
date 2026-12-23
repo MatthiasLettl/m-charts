@@ -4,6 +4,7 @@ struct RenderUniforms {
   canvasAndOrigin: vec4f,
   plotAndScales: vec4f,
   alpha: vec4f,
+  // w = how much the mark of a selected point grows.
   mixColor: vec4f,
   selectedColor: vec4f,
   flags: vec4u,
@@ -221,8 +222,8 @@ fn pointVertex(
   let plotSize = uniforms.plotAndScales.xy;
   let devicePixelRatio = uniforms.plotAndScales.z;
   let userPointScale = uniforms.plotAndScales.w;
-  let selectedSizeBoost = select(1.0, 1.65, selectedPass);
-  let selectedOutlinePx = select(0.0, 3.0, selectedPass);
+  let selectedSizeBoost = select(1.0, 1.0 + 0.65 * uniforms.mixColor.w, selectedPass);
+  let selectedOutlinePx = select(0.0, 3.0 * uniforms.mixColor.w, selectedPass);
   let sizePx = max(
     point.size * userPointScale * selectedSizeBoost * devicePixelRatio + selectedOutlinePx,
     1.0,

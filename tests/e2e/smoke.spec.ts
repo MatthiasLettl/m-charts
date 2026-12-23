@@ -9,6 +9,7 @@ import {
   PARALLEL_AXIS_MAX_DISPLAY_VALUE,
   PARALLEL_AXIS_MIN_DISPLAY_VALUE,
 } from '../../packages/m-charts/src/m-parallel/core/index.ts';
+import { chooseTheme } from './theme.ts';
 
 const dataDir = 'apps/demo/public/data';
 
@@ -210,15 +211,16 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   ]);
 
   const card = (chart: string) => page.locator(`.prototype-card[data-chart="${chart}"]`);
+  const renderer = (name: string) => page.getByRole('radiogroup', { name: 'Renderer' }).getByRole('radio', { name });
   const variants = (chart: string, title: string, renderer: string) =>
     card(chart).getByRole('group', { name: `${title} ${renderer} variants` });
 
   // WebGPU leads when the browser supports it.
   for (const chart of ['scatter', 'histogram', 'parallel']) {
     await expect(card(chart)).toHaveAttribute('data-renderer', 'webgpu');
-    await expect(card(chart).getByRole('radio', { name: 'WebGPU' })).toBeEnabled();
-    await expect(card(chart).getByRole('radio', { name: 'WebGPU' })).toBeChecked();
   }
+  await expect(renderer('WebGPU')).toBeEnabled();
+  await expect(renderer('WebGPU')).toBeChecked();
   // The button and the picture open the explorer.
   for (const name of ['Open the explorer', 'The explorer: linked charts of a million rides']) {
     await expect(page.getByRole('link', { name })).toHaveAttribute('href', '/explorer?theme=dark');
@@ -284,35 +286,32 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     }
   }
 
-  // WebGL2 stays one click away and keeps the overview search params.
-  await card('histogram').getByRole('radio', { name: 'WebGL2' }).click();
-  await expect(card('histogram')).toHaveAttribute('data-renderer', 'webgl2');
-  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgpu');
+  // WebGL2 stays one click away, for all cards at once, and keeps the overview search params.
+  await renderer('WebGL2').click();
+  for (const chart of ['scatter', 'histogram', 'parallel']) await expect(card(chart)).toHaveAttribute('data-renderer', 'webgl2');
   await expect(
     variants('histogram', 'Histogram', 'WebGL2').getByRole('link', { name: 'Multiple tables' }),
   ).toHaveAttribute('href', '/m-histogram?renderer=webgl2&tables=multi&theme=dark');
 
-  await card('scatter').getByRole('radio', { name: 'WebGPU' }).click();
+  await renderer('WebGPU').click();
   await expect(openScatter).toHaveAttribute(
     'href',
     '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&generate=auto&theme=dark',
   );
 
   // Arrow keys move focus and selection together.
-  await card('scatter').getByRole('radio', { name: 'WebGPU' }).focus();
+  await renderer('WebGPU').focus();
   // Radix moves focus on the next tick and selects while the key is held, as a
   // real key press does; Playwright's press() releases too fast for that.
   await page.keyboard.down('ArrowRight');
-  await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeFocused();
+  await expect(renderer('WebGL2')).toBeFocused();
   await page.keyboard.up('ArrowRight');
-  await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeChecked();
+  await expect(renderer('WebGL2')).toBeChecked();
   await expect(openScatter).toHaveAttribute('href', '/m-scatter?mode=hover&axis=x&renderer=webgl2&theme=dark');
-  const focusOutline = await card('scatter')
-    .getByRole('radio', { name: 'WebGL2' })
-    .evaluate((element) => {
-      const style = getComputedStyle(element);
-      return { style: style.outlineStyle, width: style.outlineWidth };
-    });
+  const focusOutline = await renderer('WebGL2').evaluate((element) => {
+    const style = getComputedStyle(element);
+    return { style: style.outlineStyle, width: style.outlineWidth };
+  });
   expect(focusOutline).toEqual({ style: 'solid', width: '2px' });
   // Tab leaves the radio group for the variant links, then the Open button.
   const focusedOutline = () =>
@@ -322,33 +321,60 @@ test('overview links only custom plot routes and preserves theme', async ({ page
       const style = getComputedStyle(element);
       return { name: element.textContent?.trim(), style: style.outlineStyle };
     });
-  await page.keyboard.press('Tab');
-  expect(await focusedOutline()).toEqual({
-    name: 'Multiple tables (Scatter, WebGL2)',
-    style: 'solid',
-  });
-  for (const label of ['Streaming', 'Server stream']) {
+  for (const name of [
+    'Multiple tables (Scatter, WebGL2)', 'Streaming (Scatter, WebGL2)', 'Server stream (Scatter, WebGL2)', 'Open scatter (WebGL2)',
+  ]) {
     await page.keyboard.press('Tab');
-    expect(await focusedOutline()).toEqual({ name: `${label} (Scatter, WebGL2)`, style: 'solid' });
+    expect(await focusedOutline()).toEqual({ name, style: 'solid' });
   }
-  await page.keyboard.press('Tab');
-  expect(await focusedOutline()).toEqual({ name: 'Open scatter (WebGL2)', style: 'solid' });
-  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgl2');
   await card('scatter').getByRole('link', { name: 'Open scatter (WebGL2)' }).click();
   await expect(page).toHaveURL(/\/m-scatter\?mode=hover&axis=x&renderer=webgl2&theme=dark$/);
 
-  // The explicit choice survives a round trip, while untouched cards keep WebGPU.
+  // The explicit choice survives a round trip.
   await page.goBack();
   await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgl2');
-  await expect(card('histogram')).toHaveAttribute('data-renderer', 'webgl2');
-  await expect(card('parallel')).toHaveAttribute('data-renderer', 'webgpu');
 
-  await page.goto('/?theme=dark');
-  await card('histogram').getByRole('radio', { name: 'WebGL2' }).click();
   await variants('histogram', 'Histogram', 'WebGL2')
     .getByRole('link', { name: 'Pre-aggregated bars' })
     .click();
   await expect(page).toHaveURL('/m-histogram?renderer=webgl2&histMode=bar&theme=dark');
+});
+
+test('the tour of the explorer plays once and stops when a step is picked', async ({ page }) => {
+  await page.goto('/');
+  const step = (name: string) => page.getByRole('group', { name: 'Steps' }).getByRole('button', { name });
+  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
+  // The tour waits until its picture is in view.
+  await page.getByRole('link', { name: 'The explorer: linked charts of a million rides' }).scrollIntoViewIfNeeded();
+  // It also waits while another tab is in front.
+  const setHidden = (hidden: boolean) => page.evaluate((value) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await setHidden(true);
+  await page.waitForTimeout(3600);
+  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
+  await setHidden(false);
+  await expect(step('Rush hour')).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+  await step('All rides').click();
+  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
+  await page.waitForTimeout(3600);
+  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.reload();
+  await page.waitForTimeout(3600);
+  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('the start page copies the install command and the example', async ({ context, page }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Copy the install command' }).click();
+  await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('npm install @matthiaslettl/m-charts');
+  await page.getByRole('button', { name: 'Copy the example' }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toMatch(/^import \{[^]*plot\.on\('selectionchange'/u);
 });
 
 test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }) => {
@@ -360,6 +386,8 @@ test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }
     'href',
     '/m-scatter?renderer=webgl2&theme=dark',
   );
+  await expect(page.getByRole('radio', { name: 'WebGPU' })).toBeDisabled();
+  await expect(page.getByRole('radio', { name: 'WebGL2' })).toBeChecked();
   for (const [chart, openName, href] of [
     ['scatter', 'Open scatter (WebGL2)', '/m-scatter?renderer=webgl2&theme=dark'],
     ['histogram', 'Open histogram (WebGL2)', '/m-histogram?renderer=webgl2&theme=dark'],
@@ -367,8 +395,6 @@ test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }
   ] as const) {
     const card = page.locator(`.prototype-card[data-chart="${chart}"]`);
     await expect(card).toHaveAttribute('data-renderer', 'webgl2');
-    await expect(card.getByRole('radio', { name: 'WebGPU' })).toBeDisabled();
-    await expect(card.getByRole('radio', { name: 'WebGL2' })).toBeChecked();
     await expect(card.getByRole('link', { name: openName })).toHaveAttribute('href', href);
   }
 
@@ -384,9 +410,10 @@ for (const stub of ['null-adapter', 'reject'] as const) {
     await stubWebgpuSupport(page, stub, { deferred: true });
     await page.goto('/?theme=dark');
     const card = page.locator('.prototype-card[data-chart="scatter"]');
-    const webgpu = card.getByRole('radio', { name: 'WebGPU' });
+    const webgpu = page.getByRole('radio', { name: 'WebGPU' });
+    const choice = page.getByRole('radiogroup', { name: 'Renderer' });
 
-    await expect(card).toContainText('checking');
+    await expect(choice).toContainText('checking');
     await expect(card).toHaveAttribute('data-renderer', 'webgl2');
     await expect(webgpu).toBeDisabled();
     await expect(page.getByRole('link', { name: 'Open scatter' })).toHaveAttribute(
@@ -395,33 +422,34 @@ for (const stub of ['null-adapter', 'reject'] as const) {
     );
 
     await settleWebgpuCheck(page);
-    await expect(card).toContainText('not available');
+    await expect(choice).toContainText('not available');
     await expect(webgpu).toBeDisabled();
     await expect(card).toHaveAttribute('data-renderer', 'webgl2');
   });
 }
 
-test('overview selects WebGPU once a delayed adapter check succeeds', async ({ page }) => {
-  await stubWebgpuSupport(page, 'adapter', { deferred: true });
-  await page.goto('/?theme=dark');
-  const card = (chart: string) => page.locator(`.prototype-card[data-chart="${chart}"]`);
+for (const [title, clicks, expected] of [
+  ['overview selects WebGPU once a delayed adapter check succeeds', false, 'webgpu'],
+  ['overview keeps an explicit WebGL2 choice made during the adapter check', true, 'webgl2'],
+] as const) {
+  test(title, async ({ page }) => {
+    await stubWebgpuSupport(page, 'adapter', { deferred: true });
+    await page.goto('/?theme=dark');
+    const cards = page.locator('.prototype-card');
+    const webgpu = page.getByRole('radio', { name: 'WebGPU' });
+    await expect(page.getByRole('radiogroup', { name: 'Renderer' })).toContainText('checking');
+    await expect(webgpu).toBeDisabled();
+    await expect(cards.first()).toHaveAttribute('data-renderer', 'webgl2');
+    if (clicks) await page.getByRole('radio', { name: 'WebGL2' }).click();
 
-  await expect(card('scatter')).toContainText('checking');
-  await expect(card('scatter').getByRole('radio', { name: 'WebGPU' })).toBeDisabled();
-  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgl2');
-  // An explicit WebGL2 click while checking is kept after the check succeeds.
-  await card('histogram').getByRole('radio', { name: 'WebGL2' }).click();
-
-  await settleWebgpuCheck(page);
-  await expect(card('scatter').getByRole('radio', { name: 'WebGPU' })).toBeChecked();
-  await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgpu');
-  await expect(card('histogram')).toHaveAttribute('data-renderer', 'webgl2');
-  await expect(card('histogram').getByRole('radio', { name: 'WebGPU' })).toBeEnabled();
-  await expect(page.getByRole('link', { name: 'Open scatter' })).toHaveAttribute(
-    'href',
-    '/m-scatter?renderer=webgpu&points=1000000&generate=auto&theme=dark',
-  );
-});
+    await settleWebgpuCheck(page);
+    await expect(webgpu).toBeEnabled();
+    await expect(cards.first()).toHaveAttribute('data-renderer', expected);
+    await expect(page.getByRole('link', { name: 'Open scatter' })).toHaveAttribute('href', clicks
+      ? '/m-scatter?renderer=webgl2&theme=dark'
+      : '/m-scatter?renderer=webgpu&points=1000000&generate=auto&theme=dark');
+  });
+}
 
 const SAW_AUTO_SETUP_SCRIPT = () => {
   // Record whether the automatic progress screen appeared, however briefly.
@@ -782,14 +810,61 @@ test('theme switch is URL backed on custom routes', async ({ page }) => {
     'ready',
   );
   const themeColor = page.locator('meta[name="theme-color"]');
-  await page.getByTestId('theme-mode-switch').click();
+  await chooseTheme(page, 'Dark');
   await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('dark');
   await expect(themeColor).toHaveAttribute('content', '#09090b');
   expect(new URL(page.url()).searchParams.get('mode')).toBe('hover');
   expect(new URL(page.url()).searchParams.get('axis')).toBe('x');
-  await page.getByTestId('theme-mode-switch').click();
-  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  // The visualization mode is written straight to history; a theme change must keep it.
+  await page.getByRole('radio', { name: 'Bubble', exact: true }).click();
+  await expect.poll(() => new URL(page.url()).searchParams.get('viz')).toBe('bubble');
+  await chooseTheme(page, 'Light');
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('light');
   await expect(themeColor).toHaveAttribute('content', '#fafafa');
+  expect(new URL(page.url()).searchParams.get('viz')).toBe('bubble');
+});
+
+test('the theme follows the device until a theme is chosen', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto(
+    '/m-scatter?renderer=webgl2&__e2ePreserveDrawingBuffer=1&__e2eScatterFastSchemaDataset=1&__e2eScatterFastSchemaDataUrl=/data/scatter-fast-e2e.json&__e2eScatterFastSchemaUrl=/data/scatter-fast-e2e-schema.json',
+  );
+  const root = page.locator('html');
+  const themeButton = page.getByTestId('theme-mode-switch');
+  const canvas = '[data-testid="scatter-fast-webgl-canvas"]';
+  await expect(themeButton).toHaveAccessibleName('Theme: System');
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+  await expect.poll(() => readCanvasCornerPixel(page, canvas)).toEqual(PLOT_DARK_BACKGROUND);
+
+  // The open page and its plot follow a change on the device.
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await expect.poll(() => readCanvasCornerPixel(page, canvas)).toEqual(PLOT_LIGHT_BACKGROUND);
+  expect(new URL(page.url()).searchParams.get('theme')).toBeNull();
+
+  // A chosen theme wins over the device, also after a reload and on other pages.
+  await chooseTheme(page, 'Light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(themeButton).toHaveAccessibleName('Theme: Light');
+  await page.reload();
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await page.getByRole('link', { name: 'Overview', exact: true }).click();
+  await expect(page).toHaveURL('/?theme=light');
+  await expect(root).toHaveAttribute('data-theme', 'light');
+
+  await chooseTheme(page, 'System');
+  await expect(page).toHaveURL('/');
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+});
+
+test('the page has the theme of the device before the app starts', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.route('**/src/main.tsx*', (route) => route.abort());
+  await page.goto('/');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#09090b');
+  await page.goto('/?theme=light');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
 });
 
 test('public chart pages expose overview link and hide package fixtures', async ({ page }) => {
@@ -944,8 +1019,8 @@ test('m-scatter applies a theme change made while a renderer switch starts the n
   await page.getByTestId('renderer-switch').getByRole('radio', { name: 'WebGPU', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eAdapterWaiting))
     .toBe(true);
-  await page.getByTestId('theme-mode-switch').click();
-  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await chooseTheme(page, 'Light');
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('light');
   await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eReleaseAdapter());
 
   await expect(chart).toHaveAttribute('data-renderer', 'webgpu-points');
@@ -1931,6 +2006,7 @@ test('m-scatter WebGPU generates, reuses, switches, and deletes its browser-loca
     '1000',
     { timeout: 30_000 },
   );
+  await page.getByText('Dataset details').click();
   await page.getByTestId('scatter-webgpu-delete-dataset').click();
   await expect(page.getByTestId('scatter-webgpu-dataset-setup')).toBeVisible();
 });
@@ -2490,8 +2566,8 @@ test('m-parallel applies a theme change made while a renderer switch starts the 
   await page.getByTestId('renderer-switch').locator('[role="radio"][value="webgpu"]').click();
   await expect.poll(() => page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eAdapterWaiting))
     .toBe(true);
-  await page.getByTestId('theme-mode-switch').click();
-  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await chooseTheme(page, 'Light');
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('light');
   await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eReleaseAdapter());
 
   await expect(chart).toHaveAttribute('data-renderer', 'webgpu-parallel-density');
@@ -3535,8 +3611,8 @@ test('m-histogram streaming applies a theme change made while a renderer switch 
   await page.getByTestId('renderer-switch').getByRole('radio', { name: 'WebGPU', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eAdapterWaiting))
     .toBe(true);
-  await page.getByTestId('theme-mode-switch').click();
-  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBeNull();
+  await chooseTheme(page, 'Light');
+  await expect.poll(() => new URL(page.url()).searchParams.get('theme')).toBe('light');
   await page.evaluate(() => (window as unknown as E2eAdapterGate).__e2eReleaseAdapter());
 
   await expect(host).toHaveAttribute('data-renderer', 'webgpu-histogram');

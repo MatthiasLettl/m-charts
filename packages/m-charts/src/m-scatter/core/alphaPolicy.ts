@@ -90,3 +90,15 @@ function resolveFastScatterRenderingPolicy(
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
+
+/**
+ * Marks of selected points keep the size that points have at this density when
+ * the theme lets them grow by 0, and their own size when it does not say.
+ */
+export function getSelectedPointSize(
+  theme: { readonly selectedPointGrowth?: number },
+  pointSizeScale: number,
+): { growth: number; sizeScale: number } {
+  const growth = clamp(theme.selectedPointGrowth ?? 1, 0, 1);
+  return { growth, sizeScale: pointSizeScale + (1 - pointSizeScale) * growth };
+}

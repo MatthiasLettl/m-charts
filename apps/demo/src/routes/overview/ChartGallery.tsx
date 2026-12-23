@@ -1,0 +1,179 @@
+import { ArrowRight } from 'lucide-react';
+import { useId, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
+
+import { SegmentedControl, SegmentedControlItem } from '../../components/ui/segmented-control.tsx';
+import { cn, FOCUS_OUTLINE } from '../../lib/utils.ts';
+import {
+  getOverviewRendererChoice, setOverviewRendererChoice, type OverviewRenderer,
+} from '../../state/overviewRendererChoice.ts';
+import { createThemeAwareTo } from '../../state/themeMode.ts';
+import { WEBGPU_AUTO_GENERATE_PARAM, WEBGPU_AUTO_GENERATE_VALUE } from '../../state/webgpuAutoGenerate.ts';
+import { useWebgpuSupport, type WebgpuSupport } from '../../state/webgpuSupport.ts';
+import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
+
+// scripts/capture-start-page.ts takes these pictures from the running charts.
+const PICTURES = import.meta.glob<string>('../../assets/card-*.webp', { eager: true, import: 'default' });
+
+const RENDERER_LABEL: Readonly<Record<OverviewRenderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
+const WEBGPU_STATUS: Readonly<Record<WebgpuSupport, string>> = {
+  available: 'up to 25M rows', checking: 'checking…', unavailable: 'not available',
+};
+
+type Params = Readonly<Record<string, string>>;
+interface ChartFamily {
+  readonly description: string;
+  readonly hasBars?: boolean;
+  readonly id: 'histogram' | 'parallel' | 'scatter';
+  /** For the million rows that WebGPU starts with. */
+  readonly sample: Params;
+  readonly title: string;
+}
+
+const MILLION = { points: '1000000' };
+// Prepares a missing dataset right away, so that every link lands on a chart.
+const PREPARED = { ...MILLION, [WEBGPU_AUTO_GENERATE_PARAM]: WEBGPU_AUTO_GENERATE_VALUE };
+const FAMILIES: readonly ChartFamily[] = [
+  {
+    description: 'Zoom, pan, lasso, and measure in point, bubble, and heat map views.',
+    id: 'scatter', sample: PREPARED, title: 'Scatter',
+  },
+  {
+    description: 'Stacked distributions with bin-size control, selection, and pre-aggregated input.',
+    hasBars: true, id: 'histogram', sample: MILLION, title: 'Histogram',
+  },
+  {
+    description: 'Compare records across many axes with brushing, axis zoom, and hover inspection.',
+    id: 'parallel', sample: PREPARED, title: 'Parallel coordinates',
+  },
+];
+
+/** The chart pages, all opened with the same renderer. */
+export function ChartGallery() {
+  const { search } = useLocation();
+  const { themeMode, themePreference } = useThemeMode();
+  const support = useWebgpuSupport();
+  const [choice, setChoice] = useState(getOverviewRendererChoice);
+  // WebGPU leads once the browser confirms an adapter. WebGL2 always works.
+  const renderer = support === 'available' ? (choice ?? 'webgpu') : 'webgl2';
+  const choose = (value: OverviewRenderer) => {
+    setOverviewRendererChoice(value);
+    setChoice(value);
+  };
+  const createTarget = (id: string, values: Params) => {
+    const params = new URLSearchParams(search);
+    for (const [key, value] of Object.entries({ renderer, ...values })) params.set(key, value);
+    return createThemeAwareTo(`/m-${id}`, `?${params}`, themePreference, { preserveKeys: ['renderer', ...Object.keys(values)] });
+  };
+
+  return (
+    <section aria-labelledby="gallery-title" className="scroll-mt-20" id="chart-gallery">
+      <div className="mb-8 flex flex-wrap items-end justify-between gap-x-12 gap-y-6">
+        <div className="max-w-xl">
+          <h2 className="m-0 text-[1.75rem] leading-[1.15] font-semibold tracking-[-0.02em] sm:text-4xl" id="gallery-title">Chart gallery</h2>
+          <p className="m-0 mt-3 text-base leading-relaxed text-pretty text-muted-foreground">
+            {support === 'unavailable'
+              ? 'WebGPU is not available in this browser, so the cards open the WebGL2 versions.'
+              : 'Every chart runs on WebGPU and WebGL2. Pick a renderer.'}
+          </p>
+        </div>
+        <RendererChoice onChoose={choose} renderer={renderer} support={support} />
+      </div>
+      <div className="grid gap-5 lg:grid-cols-3">
+        {FAMILIES.map(({ description, hasBars, id, sample, title }) => {
+          const rows = renderer === 'webgpu' ? sample : {};
+          const variants = [
+            ['Multiple tables', { ...rows, tables: 'multi' }],
+            ['Streaming', { ...MILLION, webgpuData: 'stream-local' }],
+            ['Server stream', { webgpuData: 'stream-function' }],
+            ...(hasBars === true ? [['Pre-aggregated bars', { histMode: 'bar' }] as const] : []),
+          ] as const;
+          return (
+            <article
+              aria-labelledby={`chart-card-${id}`}
+              className="prototype-card group/card relative flex min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xs transition-[border-color,box-shadow] duration-200 hover:border-border-strong hover:shadow-lg sm:max-lg:grid sm:max-lg:grid-cols-[5fr_6fr]"
+              data-chart={id}
+              data-renderer={renderer}
+              key={id}
+            >
+              <div className="aspect-video overflow-hidden border-b border-border bg-plot sm:max-lg:aspect-auto sm:max-lg:border-r sm:max-lg:border-b-0">
+                <img
+                  alt=""
+                  className="block size-full object-cover transition-transform duration-500 ease-out group-hover/card:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover/card:scale-100"
+                  height={450}
+                  loading="lazy"
+                  src={PICTURES[`../../assets/card-${id}-${themeMode}.webp`]}
+                  width={800}
+                />
+              </div>
+              <div className="flex min-w-0 flex-1 flex-col p-5">
+                <h3 className="prototype-card-title m-0 text-lg leading-snug font-semibold tracking-tight" id={`chart-card-${id}`}>{title}</h3>
+                <p className="m-0 mt-1 text-[0.9375rem] leading-normal text-pretty text-muted-foreground">{description}</p>
+                <div
+                  aria-label={`${title} ${RENDERER_LABEL[renderer]} variants`}
+                  className="relative z-1 mt-4 mb-5 flex flex-wrap gap-x-4 gap-y-1.5 self-start text-sm"
+                  role="group"
+                >
+                  {variants.map(([label, values]) => (
+                    <Link
+                      className={cn(
+                        'rounded-sm text-muted-foreground underline decoration-border-strong underline-offset-4 transition-colors hover:text-foreground hover:decoration-foreground pointer-coarse:py-1',
+                        FOCUS_OUTLINE,
+                      )}
+                      key={label}
+                      to={createTarget(id, values)}
+                    >
+                      {label}<span className="sr-only"> ({title}, {RENDERER_LABEL[renderer]})</span>
+                    </Link>
+                  ))}
+                </div>
+                {/* This link covers the card below the other links. */}
+                <Link
+                  className={cn('mt-auto inline-flex items-center gap-1.5 self-start rounded-sm text-[0.9375rem] font-semibold text-foreground no-underline after:absolute after:inset-0', FOCUS_OUTLINE)}
+                  to={createTarget(id, rows)}
+                >
+                  Open {title.toLowerCase()}<span className="sr-only"> ({RENDERER_LABEL[renderer]})</span>
+                  <ArrowRight aria-hidden="true" className="size-4 transition-transform duration-200 group-hover/card:translate-x-0.5 motion-reduce:transition-none" />
+                </Link>
+              </div>
+            </article>
+          );
+        })}
+      </div>
+      <p className="m-0 mt-5 max-w-3xl text-sm leading-relaxed text-pretty text-muted-foreground">
+        When a view gets too dense, a chart can draw a sample or the density instead of single rows. Selections still use all rows.
+      </p>
+    </section>
+  );
+}
+
+function RendererChoice({ onChoose, renderer, support }: {
+  onChoose: (renderer: OverviewRenderer) => void;
+  renderer: OverviewRenderer;
+  support: WebgpuSupport;
+}) {
+  const id = useId();
+  return (
+    <SegmentedControl
+      aria-label="Renderer"
+      className="w-full max-w-80"
+      onValueChange={(value) => onChoose(value as OverviewRenderer)}
+      value={renderer}
+    >
+      {(['webgpu', 'webgl2'] as const).map((value) => (
+        <SegmentedControlItem
+          aria-describedby={`${id}-${value}`}
+          aria-label={RENDERER_LABEL[value]}
+          disabled={value === 'webgpu' && support !== 'available'}
+          key={value}
+          // A click on what is selected already does not change the value, but still is a choice.
+          onClick={() => onChoose(value)}
+          value={value}
+        >
+          <span className="text-[0.8125rem] font-semibold">{RENDERER_LABEL[value]}</span>
+          <span id={`${id}-${value}`}>{value === 'webgpu' ? WEBGPU_STATUS[support] : 'in every browser'}</span>
+        </SegmentedControlItem>
+      ))}
+    </SegmentedControl>
+  );
+}

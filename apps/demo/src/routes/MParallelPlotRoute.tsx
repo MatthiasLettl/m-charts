@@ -394,7 +394,7 @@ export function MParallelPlotRoute() {
     expectedRendererRef.current = expectedRenderer;
   }, [expectedRenderer]);
   const [searchParams, setSearchParams] = useSearchParams();
-  const { themeMode } = useThemeMode();
+  const { themeMode, themePreference } = useThemeMode();
   const plotTheme = useMemo(() => getParallelFastTheme(themeMode), [themeMode]);
   const [datasetState, setDatasetState] = useState<ParallelFastDatasetLoadState>({
     status: 'loading',
@@ -1390,7 +1390,7 @@ export function MParallelPlotRoute() {
     >
       <DemoTopBar
         gpu={gpu}
-        overviewTo={createThemeAwareTo('/', location.search, themeMode)}
+        overviewTo={createThemeAwareTo('/', location.search, themePreference)}
         renderer={resolvedRenderer}
         title="m-parallel"
         variant={describeRouteVariant({
@@ -1566,10 +1566,20 @@ export function MParallelPlotRoute() {
                         : 'Includes the original record colors from the shared dataset.'}
                     </p>
                     <p className="compact-note">
-                      The renderer draws every record. Exact hover and axis
-                      brush selection also resolve against the complete source data.
+                      Exact hover and axis brush selection resolve against the
+                      complete source data.
                       Multiple tables adds a second table of 1,000 records.
                     </p>
+                    {pagedDataset && datasetState.status === 'loaded' && webgpuManifestUrl === undefined && !webgpuStreaming ? (
+                      <button
+                        className="secondary-link"
+                        data-testid="parallel-webgpu-delete-dataset"
+                        onClick={() => void deleteWebgpuDataset()}
+                        type="button"
+                      >
+                        Delete local dataset
+                      </button>
+                    ) : null}
                   </div>
                 </details>
                 {streamProgress !== null ? (
@@ -1587,16 +1597,6 @@ export function MParallelPlotRoute() {
                       <dd>{streamProgress.capacity.toLocaleString('en-US')}</dd>
                     </div>
                   </dl>
-                ) : null}
-                {pagedDataset && datasetState.status === 'loaded' && webgpuManifestUrl === undefined && !webgpuStreaming ? (
-                  <button
-                    className="secondary-link"
-                    data-testid="parallel-webgpu-delete-dataset"
-                    onClick={() => void deleteWebgpuDataset()}
-                    type="button"
-                  >
-                    Delete local dataset
-                  </button>
                 ) : null}
               </div>
               <dl className="metrics-grid">

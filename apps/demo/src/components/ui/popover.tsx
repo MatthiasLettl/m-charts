@@ -21,7 +21,15 @@ export function Popover({ children, content, contentClassName, ...button }: Omit
     const isBelow = below >= MIN_HEIGHT || below >= above;
     style.top = isBelow ? `${anchor.bottom + GAP}px` : 'auto';
     style.bottom = isBelow ? 'auto' : `${window.innerHeight - anchor.top + GAP}px`;
-    style.right = `${Math.max(GAP, document.documentElement.clientWidth - anchor.right)}px`;
+    const { clientWidth } = document.documentElement;
+    // The browser has not laid out the panel yet. It takes the room to its right.
+    style.left = '0';
+    style.display = 'block';
+    const { offsetWidth } = currentTarget;
+    style.display = '';
+    // Opens towards the middle of the page, and never over its edge.
+    const left = anchor.left + anchor.right < clientWidth ? anchor.left : anchor.right - offsetWidth;
+    style.left = `${Math.max(GAP, Math.min(left, clientWidth - offsetWidth - GAP))}px`;
     style.maxHeight = `${isBelow ? below : above}px`;
     // The panel would stay behind when the page moves on.
     window.addEventListener('scroll', () => { if (currentTarget.isConnected) currentTarget.hidePopover(); }, { once: true });

@@ -7,8 +7,8 @@ import { BrandLink } from './DemoRouteChrome.tsx';
 
 export function NotFoundPage() {
   const { search } = useLocation();
-  const { themeMode } = useThemeMode();
-  const overviewTo = createThemeAwareTo('/', search, themeMode);
+  const { themePreference } = useThemeMode();
+  const overviewTo = createThemeAwareTo('/', search, themePreference);
   return (
     <main className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background px-4 text-center text-foreground">
       <BrandLink to={overviewTo} />

@@ -4,6 +4,25 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- Demo: the theme follows the light or dark mode of the device by default. The
+  theme menu offers System, Light and Dark. A chosen `?theme=light` or
+  `?theme=dark` stays in the URL and wins over the device.
+- Scatter: `theme.selectedPointGrowth` sets how much larger the marks of selected
+  points are, from `0` for the size of the points to the default `1`.
+- Demo: the explorer has one way to work with rows in all charts. Zooming changes
+  one chart, a selection marks the same rows in all of them, and filters hide
+  rows everywhere. "Show only these" turns a selection into a filter.
+- Demo: the explorer shows the box of every drag, draws free shapes with the
+  space bar, and lets a plain drag select. The scatter plot can switch to bubbles
+  and a heat map. The wheel, or a slider on phones, changes the size of points,
+  cells and bars and the opacity of lines. "Controls" lists all of it.
+- Demo: the explorer uses less room on phones. Zoom, selection and filters stay in
+  reach while the page scrolls.
+- Demo: a new layout for the start page, with pictures that play through a tour of
+  the explorer, a first example to copy, and one renderer switch for all cards.
+
 ## 1.0.0
 
 First stable release. The public API follows semantic versioning: 1.x releases

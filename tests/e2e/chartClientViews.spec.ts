@@ -3,6 +3,7 @@ import { test, expect, type Page, type Locator } from '@playwright/test';
 import type { ParallelWebgpuPlotInstance, ParallelBuffers } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
 import type { HistogramWebgpuPlotInstance, HistogramColumns } from '../../packages/m-charts/src/m-histogram-webgpu/index.ts';
 import type { ClientDataView } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { chooseTheme } from './theme.ts';
 
 declare global {
   interface Window {
@@ -210,7 +211,7 @@ test('resident demo pipelines: filters, transforms, styles, state import and the
     const state = await panel.getByTestId('client-view-state-json').textContent();
     expect(JSON.parse(state!).styles).toHaveLength(1);
     await page.screenshot({ path: test.info().outputPath(`${chart}-light.png`) });
-    await page.getByRole('button', { name: 'Switch to dark mode' }).click();
+    await chooseTheme(page, 'Dark');
     await expect(panel.getByTestId('client-view-revision')).toHaveText('3');
     await page.screenshot({ path: test.info().outputPath(`${chart}-dark.png`) });
     await panel.getByTestId('client-view-reset').click();

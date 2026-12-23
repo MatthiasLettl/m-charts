@@ -754,11 +754,13 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       test(`${renderer} scatter draws a 24 px point at full size from columns and 8- and 12-byte styles`, async ({ page }) => {
         test.skip(renderer === 'webgpu' && !hardware);
         // Nine fillers make ten distinct sizes, more than WebGPU's eight size codes.
-        const cases: { source: 'columns' | 8 | 12; fillers: number; pointSizeScale?: number; selected?: boolean }[] = [
+        const cases: { source: 'columns' | 8 | 12; fillers: number; growth?: number; pointSizeScale?: number; selected?: boolean }[] = [
           ...(['columns', 8, 12] as const).flatMap((source) => [0, 9].map((fillers) => ({ source, fillers }))),
           { source: 8, fillers: 9, pointSizeScale: 0.5 },
           { source: 12, fillers: 0, selected: true },
           { source: 'columns', fillers: 9, selected: true },
+          { source: 'columns', fillers: 0, growth: 0, selected: true },
+          { source: 'columns', fillers: 0, growth: 0.5, selected: true },
         ];
         for (const options of cases) {
           const { center } = await page.evaluate(async ({ fixture, renderer, options }) => {
@@ -776,8 +778,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
           const scale = options.pointSizeScale ?? 1;
           const label = JSON.stringify(options);
           if (options.selected) {
-            // Selected glyphs grow 1.65x plus a 3 device-pixel outline, as in WebGL2.
-            const expected = 2 * (24 * 1.65 * scale + 3 / deviceScaleFactor);
+            // Selected glyphs grow 1.65x plus a 3 device-pixel outline, unless the theme sets another growth.
+            const growth = options.growth ?? 1;
+            const expected = 2 * (24 * (1 + 0.65 * growth) * scale + 3 * growth / deviceScaleFactor);
             expect(Math.abs(glyphs.selected.width - expected), `${label} selected width ${glyphs.selected.width}`).toBeLessThanOrEqual(2);
             expect(Math.abs(glyphs.selected.height - expected), `${label} selected height ${glyphs.selected.height}`).toBeLessThanOrEqual(2);
           } else {

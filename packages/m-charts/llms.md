@@ -1634,6 +1634,9 @@ Style ranges:
   (`Uint32Array`).
 - Bubble mode intentionally ignores per-record point styling and uses
   `theme.bubbleColor` as a uniform fill.
+- Marks of selected points are larger than the points. With many selected rows,
+  `theme.selectedPointGrowth` below its default `1` keeps the shape of the data
+  visible; `0` gives them the size of the points.
 
 Scatter symbol and point styling config:
 

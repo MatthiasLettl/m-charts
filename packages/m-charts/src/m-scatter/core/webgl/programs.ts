@@ -20,6 +20,7 @@ export interface FastScatterPointProgram {
     selectedMaskWidth: WebGLUniformLocation;
     selectedOverlayColor: WebGLUniformLocation;
     selectedOverlayEnabled: WebGLUniformLocation;
+    selectedPointGrowth: WebGLUniformLocation;
     opacityScale: WebGLUniformLocation;
     themeAlphaScaleMultiplier: WebGLUniformLocation;
     themeColorMixAmount: WebGLUniformLocation;
@@ -111,6 +112,7 @@ uniform sampler2D u_selectedMask;
 uniform int u_selectedMaskWidth;
 uniform vec4 u_selectedOverlayColor;
 uniform bool u_selectedOverlayEnabled;
+uniform float u_selectedPointGrowth;
 uniform float u_opacityScale;
 uniform float u_themeAlphaScaleMultiplier;
 uniform float u_themeColorMixAmount;
@@ -137,8 +139,8 @@ void main() {
   float ySpan = max(u_yRange.y - u_yRange.x, 0.000000001);
   float clipX = ((a_x - u_xRange.x) / xSpan) * 2.0 - 1.0;
   float clipY = ((a_y - u_yRange.x) / ySpan) * 2.0 - 1.0;
-  float selectedSizeBoost = u_selectedOverlayEnabled ? 1.65 : 1.0;
-  float selectedOutlinePx = u_selectedOverlayEnabled ? 3.0 : 0.0;
+  float selectedSizeBoost = u_selectedOverlayEnabled ? 1.0 + 0.65 * u_selectedPointGrowth : 1.0;
+  float selectedOutlinePx = u_selectedOverlayEnabled ? 3.0 * u_selectedPointGrowth : 0.0;
   float sizePx = max(
     a_size * u_pointSizeScale * selectedSizeBoost * u_devicePixelRatio
       + selectedOutlinePx,
@@ -491,6 +493,7 @@ export function createFastScatterPointProgram(
   const selectedMaskWidthLocation = gl.getUniformLocation(program, 'u_selectedMaskWidth');
   const selectedOverlayColorLocation = gl.getUniformLocation(program, 'u_selectedOverlayColor');
   const selectedOverlayEnabledLocation = gl.getUniformLocation(program, 'u_selectedOverlayEnabled');
+  const selectedPointGrowthLocation = gl.getUniformLocation(program, 'u_selectedPointGrowth');
   const opacityScaleLocation = gl.getUniformLocation(program, 'u_opacityScale');
   const themeAlphaScaleMultiplierLocation = gl.getUniformLocation(program, 'u_themeAlphaScaleMultiplier');
   const themeColorMixAmountLocation = gl.getUniformLocation(program, 'u_themeColorMixAmount');
@@ -517,6 +520,7 @@ export function createFastScatterPointProgram(
     selectedMaskWidthLocation === null ||
     selectedOverlayColorLocation === null ||
     selectedOverlayEnabledLocation === null ||
+    selectedPointGrowthLocation === null ||
     opacityScaleLocation === null ||
     themeAlphaScaleMultiplierLocation === null ||
     themeColorMixAmountLocation === null ||
@@ -550,6 +554,7 @@ export function createFastScatterPointProgram(
       selectedMaskWidth: selectedMaskWidthLocation,
       selectedOverlayColor: selectedOverlayColorLocation,
       selectedOverlayEnabled: selectedOverlayEnabledLocation,
+      selectedPointGrowth: selectedPointGrowthLocation,
       opacityScale: opacityScaleLocation,
       themeAlphaScaleMultiplier: themeAlphaScaleMultiplierLocation,
       themeColorMixAmount: themeColorMixAmountLocation,

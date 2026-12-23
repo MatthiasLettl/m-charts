@@ -3,26 +3,41 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useSyncExternalStore,
   type ReactNode,
 } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import {
-  parseThemeMode,
-  writeThemeMode,
+  parseThemePreference,
+  writeThemePreference,
   type ThemeMode,
+  type ThemePreference,
 } from '../state/themeMode.ts';
 
 interface ThemeModeContextValue {
-  setThemeMode: (mode: ThemeMode) => void;
+  setThemePreference: (preference: ThemePreference) => void;
+  /** What the page shows: the preference, or the device's mode for `system`. */
   themeMode: ThemeMode;
+  themePreference: ThemePreference;
 }
+
+const deviceDarkMode = window.matchMedia('(prefers-color-scheme: dark)');
+
+function subscribeToDevice(onChange: () => void) {
+  deviceDarkMode.addEventListener('change', onChange);
+  return () => deviceDarkMode.removeEventListener('change', onChange);
+}
+
+const getDeviceThemeMode = (): ThemeMode => (deviceDarkMode.matches ? 'dark' : 'light');
 
 const ThemeModeContext = createContext<ThemeModeContextValue | null>(null);
 
 export function ThemeModeProvider({ children }: { children: ReactNode }) {
   const [searchParams, setSearchParams] = useSearchParams();
-  const themeMode = parseThemeMode(searchParams);
+  const themePreference = parseThemePreference(searchParams);
+  const deviceThemeMode = useSyncExternalStore(subscribeToDevice, getDeviceThemeMode);
+  const themeMode = themePreference === 'system' ? deviceThemeMode : themePreference;
 
   useEffect(() => {
     document.documentElement.dataset.theme = themeMode;
@@ -33,12 +48,15 @@ export function ThemeModeProvider({ children }: { children: ReactNode }) {
 
   const value = useMemo<ThemeModeContextValue>(
     () => ({
-      setThemeMode: (mode) => {
-        setSearchParams(writeThemeMode(searchParams, mode), { replace: true });
+      setThemePreference: (preference) => {
+        // Routes write some state straight to history, so start from the live URL.
+        const params = new URLSearchParams(window.location.search);
+        setSearchParams(writeThemePreference(params, preference), { replace: true });
       },
       themeMode,
+      themePreference,
     }),
-    [searchParams, setSearchParams, themeMode],
+    [setSearchParams, themeMode, themePreference],
   );
 
   return (

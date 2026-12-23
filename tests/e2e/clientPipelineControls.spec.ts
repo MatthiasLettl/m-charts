@@ -1,5 +1,6 @@
 import { test, expect, type Locator } from '@playwright/test';
 import type { ClientDataViewState } from '../../packages/m-charts/src/client-data-view/index.ts';
+import { chooseTheme } from './theme.ts';
 
 const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
 
@@ -141,7 +142,7 @@ function registerPipelineTest(renderer: string, chart: 'scatter' | 'histogram' |
         await reset.click(); await settled();
       }
     }
-    await page.getByRole('button', { name: 'Switch to dark mode' }).click();
+    await chooseTheme(page, 'Dark');
     await expect(panel.getByLabel('Client pipeline summary')).toContainText(`${formatted} visible`);
     expect(errors).toEqual([]);
   });

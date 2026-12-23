@@ -585,7 +585,7 @@ export function MScatterPlotRoute() {
   const expectedRenderer: ResolvedDemoRenderer = requestedRenderer === 'webgl2' ||
     (requestedRenderer === 'auto' && !('gpu' in navigator)) ? 'webgl2' : 'webgpu';
   const rendererBackend = resolvedRenderer ?? expectedRenderer;
-  const { themeMode } = useThemeMode();
+  const { themeMode, themePreference } = useThemeMode();
   const webgpuStreamKind = useMemo(
     () => parseWebgpuStreamKind(searchParams),
     [searchParams],
@@ -2593,7 +2593,7 @@ export function MScatterPlotRoute() {
     <main className="prototype-shell scatter-fast-prototype-shell">
       <DemoTopBar
         gpu={gpu}
-        overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
+        overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={resolvedRenderer}
         title="m-scatter"
         variant={describeRouteVariant({
@@ -3160,6 +3160,17 @@ export function MScatterPlotRoute() {
                       {rendererBackend === 'webgpu' ? 'Denser views use a deterministic representative sample above one million points per subplot. ' : ''}
                       Rectangle and lasso selection evaluate every source record.
                     </p>
+                    {pagedDataset && webgpuStreamKind === null && !useHttpWebgpuDataset &&
+                        datasetState.status === 'loaded' ? (
+                      <button
+                        className="secondary-link"
+                        data-testid="scatter-webgpu-delete-dataset"
+                        onClick={() => void deleteWebgpuDataset()}
+                        type="button"
+                      >
+                        Delete local dataset
+                      </button>
+                    ) : null}
                   </div>
                 </details>
                 {streamProgress !== null ? (
@@ -3177,17 +3188,6 @@ export function MScatterPlotRoute() {
                       <dd>{formatCount(streamProgress.capacity)}</dd>
                     </div>
                   </dl>
-                ) : null}
-                {pagedDataset && webgpuStreamKind === null && !useHttpWebgpuDataset &&
-                    datasetState.status === 'loaded' ? (
-                  <button
-                    className="secondary-link"
-                    data-testid="scatter-webgpu-delete-dataset"
-                    onClick={() => void deleteWebgpuDataset()}
-                    type="button"
-                  >
-                    Delete local dataset
-                  </button>
                 ) : null}
               </div>
               <dl className="metrics-grid">

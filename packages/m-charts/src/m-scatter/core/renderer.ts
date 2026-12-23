@@ -14,6 +14,7 @@ import {
   type FastScatterPlotRect,
 } from './transforms.js';
 import {
+  getSelectedPointSize,
   resolveFastScatterAlphaPolicy,
   type FastScatterAlphaPolicy,
 } from './alphaPolicy.js';
@@ -1553,6 +1554,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   ): number {
     const gl = this.gl;
     const { uniforms } = this.pointProgram;
+    const selectedSize = getSelectedPointSize(theme, alphaPolicy.pointSizeScale);
     let drawCalls = 0;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
@@ -1574,10 +1576,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
       (theme.colorMixColor?.[2] ?? 255) / 255,
     );
     gl.uniform1i(uniforms.selectedOverlayEnabled, overlay ? 1 : 0);
+    gl.uniform1f(uniforms.selectedPointGrowth, selectedSize.growth);
     applyFastScatterBlendPolicy(gl, overlay ? { blendMode: 'src-alpha-one-minus-src-alpha' } : alphaPolicy);
     gl.uniform1f(uniforms.alphaScale, overlay ? 1 : alphaPolicy.alphaScale);
     gl.uniform1f(uniforms.opacityScale, overlay ? 1 : userOpacityScale);
-    gl.uniform1f(uniforms.pointSizeScale, overlay ? userPointSizeScale : effectivePointSizeScale);
+    gl.uniform1f(uniforms.pointSizeScale, overlay ? userPointSizeScale * selectedSize.sizeScale : effectivePointSizeScale);
 
     for (const item of items) {
       const plotBuffer = this.plotBuffers[item.bufferIndex];

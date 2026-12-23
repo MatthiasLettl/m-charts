@@ -20,6 +20,7 @@
 @source "./routes/explorer";
 @source "./routes/NotFoundPage.tsx";
 @source "./routes/OverviewPage.tsx";
+@source "./routes/overview";
 @source "./routes/DemoRouteChrome.tsx";
 @source "./theme";
 
@@ -45,6 +46,10 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-brand: var(--brand);
+  --color-selection: var(--selection);
+  --color-zoom: var(--zoom);
+  --color-code-keyword: var(--accent-purple);
+  --color-code-string: var(--accent-teal);
   --color-plot: var(--plot-bg-muted);
   --color-plot-grid: var(--plot-grid);
   --radius-sm: calc(var(--radius) - 4px);
@@ -58,5 +63,41 @@
   ::before,
   ::after {
     border-color: var(--border);
+  }
+}
+
+/* The start page is laid out like a plot: a faint grid, and an axis above each part. */
+@layer components {
+  .plot-paper {
+    background-image:
+      linear-gradient(var(--plot-grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--plot-grid) 1px, transparent 1px);
+    background-position: 50% 0;
+    background-size: 6rem 6rem;
+    mask-image: linear-gradient(#000 0%, transparent 92%);
+    opacity: 0.6;
+  }
+
+  .ruler {
+    height: 0.5rem;
+    border-top: 1px solid var(--border-strong);
+    background: linear-gradient(90deg, var(--border-strong) 1px, transparent 1px) 0 0 / calc((100% - 1px) / 8) 100%;
+  }
+
+  /* Drawn from left to right while it scrolls into view. It is only decoration, so nothing waits for it. */
+  @media (prefers-reduced-motion: no-preference) {
+    @supports (animation-timeline: view()) {
+      .ruler {
+        animation: ruler-draw linear both;
+        animation-range: entry 0% cover 35%;
+        animation-timeline: view();
+      }
+    }
+  }
+}
+
+@keyframes ruler-draw {
+  from {
+    clip-path: inset(0 100% 0 0);
   }
 }

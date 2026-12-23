@@ -195,6 +195,8 @@ export interface FastScatterTheme {
   colorMixColor?: readonly [number, number, number];
   defaultPointColor: readonly [number, number, number, number];
   selectedOverlayColor: readonly [number, number, number, number];
+  /** How much larger the mark of a selected point is than the point, from 0 (its size) to 1. Default 1. */
+  selectedPointGrowth?: number;
   subplotBackgroundColor: readonly [number, number, number, number];
 }
 

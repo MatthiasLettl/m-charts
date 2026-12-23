@@ -36,7 +36,15 @@ export function isSmallDevice(): boolean {
   return matchMedia('(pointer: coarse)').matches || navigator.hardwareConcurrency <= 4 || drawsOnCpu();
 }
 
-function drawsOnCpu(): boolean {
+let onCpu: boolean | null = null;
+
+/** Then every new frame takes long. */
+export function drawsOnCpu(): boolean {
+  onCpu ??= findSoftwareRenderer();
+  return onCpu;
+}
+
+function findSoftwareRenderer(): boolean {
   const gl = document.createElement('canvas').getContext('webgl2', { failIfMajorPerformanceCaveat: true });
   if (gl === null) return true;
   // Chrome also hands out its software renderer when it was started with it.

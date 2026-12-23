@@ -59,6 +59,9 @@
   --accent-purple: #7c3aed;
   --selected: #e11d48;
   --preselected: #d97706;
+  /* The boxes of drags, the same in all charts. */
+  --selection: #a16207;
+  --zoom: #2563eb;
   color: var(--text);
   background: var(--background);
   font-family: var(--font-sans);
@@ -111,6 +114,8 @@
   --accent-purple: #c4b5fd;
   --selected: #fb7185;
   --preselected: #facc15;
+  --selection: #fbbf24;
+  --zoom: #60a5fa;
 }
 
 * {
@@ -1930,16 +1935,16 @@ kbd {
 }
 
 .scatter-fast-rectangle-zoom-box {
-  fill: rgba(37, 99, 235, 0.12);
-  stroke: #2563eb;
+  fill: color-mix(in srgb, var(--zoom) 12%, transparent);
+  stroke: var(--zoom);
   stroke-dasharray: 5 4;
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
 
 .scatter-fast-rectangle-selection-box {
-  fill: rgba(217, 119, 6, 0.14);
-  stroke: #b45309;
+  fill: color-mix(in srgb, var(--selection) 14%, transparent);
+  stroke: var(--selection);
   stroke-dasharray: 5 4;
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
@@ -2173,16 +2178,16 @@ kbd {
 }
 
 .histogram-fast-rectangle-zoom {
-  fill: rgba(37, 99, 235, 0.12);
-  stroke: #2563eb;
+  fill: color-mix(in srgb, var(--zoom) 12%, transparent);
+  stroke: var(--zoom);
   stroke-dasharray: 5 4;
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
 }
 
 .histogram-fast-rectangle-selection {
-  fill: rgba(217, 119, 6, 0.14);
-  stroke: #b45309;
+  fill: color-mix(in srgb, var(--selection) 14%, transparent);
+  stroke: var(--selection);
   stroke-dasharray: 5 4;
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
@@ -2840,20 +2845,8 @@ button.dataset-setup-generate:where(:hover) {
   background: #98a2b3;
 }
 
-.scatter-fast-aggregation-backend-indicator[data-backend='rust-wasm'] {
-  border-color: #6ce9a6;
-  background: #ecfdf3;
-  color: #027a48;
-}
-
 .scatter-fast-aggregation-backend-indicator[data-backend='rust-wasm'] > span {
   background: #12b76a;
-}
-
-.scatter-fast-aggregation-backend-indicator[data-backend='typescript'] {
-  border-color: #84caff;
-  background: #eff8ff;
-  color: #175cd3;
 }
 
 .scatter-fast-aggregation-backend-indicator[data-backend='typescript'] > span {
@@ -4110,18 +4103,6 @@ button.dataset-setup-generate:where(:hover) {
 
 :root[data-theme="dark"] .scatter-fast-inspection-crosshair-reference .scatter-fast-inspection-anchor {
   stroke: rgba(94, 234, 212, 0.9);
-}
-
-:root[data-theme="dark"] .scatter-fast-aggregation-backend-indicator[data-backend='rust-wasm'] {
-  border-color: rgba(50, 213, 131, 0.5);
-  background: rgba(5, 150, 105, 0.16);
-  color: #6ce9a6;
-}
-
-:root[data-theme="dark"] .scatter-fast-aggregation-backend-indicator[data-backend='typescript'] {
-  border-color: rgba(83, 177, 253, 0.5);
-  background: rgba(21, 112, 239, 0.16);
-  color: #84caff;
 }
 
 :root[data-theme="dark"] .parallel-fast-axis-brush-band {

@@ -24,10 +24,12 @@
     <meta name="twitter:description" content="Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, histograms and parallel coordinates, with per-row styling, configurable gestures and typed events." />
     <meta name="twitter:image" content="https://m-charts.matthiaslettl.com/og.png" />
     <script>
-      // Apply ?theme= before first paint; ThemeModeProvider keeps it in sync.
+      // Apply ?theme=, or the device's mode, before first paint; ThemeModeProvider keeps it in sync.
       (function () {
         var mode = new URLSearchParams(window.location.search).get('theme');
-        if (mode !== 'dark') mode = 'light';
+        if (mode !== 'dark' && mode !== 'light') {
+          mode = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        }
         document.documentElement.dataset.theme = mode;
         document.documentElement.style.colorScheme = mode;
         document.querySelector('meta[name="theme-color"]').content = mode === 'dark' ? '#09090b' : '#fafafa';
@@ -36,6 +38,10 @@
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <h1>Explore millions of rows without giving up control</h1>
+      <p>m-charts is an open source charting library for the browser. This demo needs JavaScript. <a href="https://github.com/MatthiasLettl/m-charts">Read about it on GitHub</a>.</p>
+    </noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

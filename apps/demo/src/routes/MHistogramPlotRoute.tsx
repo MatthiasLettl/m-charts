@@ -294,7 +294,7 @@ export function MHistogramPlotRoute() {
   const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
   // Bumped after each async plot mount so URL-driven effects reach the new plot.
   const [plotVersion, setPlotVersion] = useState(0);
-  const { themeMode } = useThemeMode();
+  const { themeMode, themePreference } = useThemeMode();
   const histMode = useMemo(() => parseHistogramRouteMode(searchParams), [searchParams]);
   const tableMode = useMemo(() => parseFastRouteTableMode(searchParams), [searchParams]);
   const pagedDataset = usesPagedDataset(searchParams);
@@ -1913,7 +1913,7 @@ export function MHistogramPlotRoute() {
     <main className="prototype-shell histogram-fast-prototype-shell">
       <DemoTopBar
         gpu={resolvedRenderer === null ? null : plotDiagnostics}
-        overviewTo={createThemeAwareTo('/', searchParams, themeMode)}
+        overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={resolvedRenderer}
         title="m-histogram"
         variant={describeRouteVariant({

@@ -1,29 +1,43 @@
 import { Columns3 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPlotLink, createSharedGpu } from '@matthiaslettl/m-charts';
 
-import { Button } from '../../components/ui/button.tsx';
 import { Popover } from '../../components/ui/popover.tsx';
 import {
-  createLegend, createRowColors, formatCount, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
+  createLegend, createRowColors, formatCount, formatTick, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
 } from '../../data/explorerTable.ts';
 import { createLazyIndexedArray } from '../../data/identity.ts';
 import { cn } from '../../lib/utils.ts';
 import type { DemoGpu } from '../../state/demoGpu.ts';
 import type { DemoRenderer, ResolvedDemoRenderer } from '../../state/demoRenderer.ts';
 import { ColumnSelect } from './ColumnSelect.tsx';
+import { Controls } from './Controls.tsx';
 import { Details } from './Details.tsx';
 import { createDetailsStore } from './detailsStore.ts';
+import type { Controls as PlotControls, DragMode } from './gestures.ts';
+import { Filters } from './Filters.tsx';
+import { getScatterSteps, getStepName, STEPS, type ScatterMode, type StepRange } from './looks.ts';
+import { ModeSwitch } from './ModeSwitch.tsx';
 import { PlotHost, type CreatePlot, type PlotGroup, type PlotState } from './PlotHost.tsx';
+import { createSelection } from './selection.ts';
+import { SelectionBar } from './SelectionBar.tsx';
+import { SizeControl } from './SizeControl.tsx';
+import { usePageScrolls } from './usePageScrolls.ts';
 import { createHistogram, createParallel, createScatter, type ExplorerPlot, type ParallelView, type ScatterView } from './plots.ts';
 
-/** A filter that belongs to the page. The link treats it like a selection in a chart. */
+/** A filter that belongs to the page. The link hides the other rows in all charts. */
 export interface QuickFilter {
   readonly column: string;
   readonly id: string;
   readonly label: string;
   readonly test: (value: number) => boolean;
 }
+
+/** The filter that "Show only these" makes of a selection. */
+const LIMIT = 'selected';
+/** A trackpad reports a movement in many small parts. */
+const STEP_PAUSE_MS = 45;
+const ALT = /Mac/u.test(navigator.userAgent) ? '⌥' : 'Alt';
 
 export interface DrawnBy { readonly gpu: DemoGpu; readonly renderer: ResolvedDemoRenderer }
 
@@ -36,23 +50,35 @@ function createQueue() {
 }
 
 /** All charts of one table. The link keeps their rows in step, the page decides which columns they show. */
-export function ExplorerCharts({ charts, controls, notice, onChartsChange, onDrawn, quickFilters, renderer, status, table }: {
+export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickFilters, renderer, size, status, table }: {
   charts: ChartColumns;
-  /** Buttons next to the count. */
-  controls: ReactNode;
   /** Messages above the charts. */
   notice: ReactNode;
   onChartsChange: (charts: ChartColumns) => void;
   onDrawn: (by: DrawnBy | null) => void;
   quickFilters: readonly QuickFilter[];
   renderer: DemoRenderer;
+  /** Picks the number of rows, in place of the text that names it. */
+  size: ReactNode;
   /** Replaces the count while the table has no rows yet. */
   status: string | null;
   table: ExplorerTable;
 }) {
   const { columns, rowCount, rowsLabel } = table;
   const [link] = useState(() => createPlotLink({ rowCount }));
+  const [selection] = useState(() => createSelection({ columns, link, rowCount }));
+  const { count: selectedCount } = useSyncExternalStore(selection.subscribe, selection.get);
   const [details] = useState(createDetailsStore);
+  const [dragMode, setDragMode] = useState<DragMode>('zoom');
+  const pageScrolls = usePageScrolls();
+  const controls = useMemo<PlotControls>(() => ({ drag: dragMode, wheel: !pageScrolls }), [dragMode, pageScrolls]);
+  const [mode, setMode] = useState<ScatterMode>('points');
+  // By chart and by what the size means there.
+  const [steps, setSteps] = useState<Readonly<Record<string, number>>>({});
+  const [ranges, setRanges] = useState<Readonly<Record<string, StepRange>>>({});
+  const steppedAt = useRef(0);
+  const selectionBarRef = useRef<HTMLDivElement>(null);
+  const [resetSlot, setResetSlot] = useState<HTMLElement | null>(null);
   const [states, setStates] = useState<Readonly<Record<string, PlotState | null>>>({});
   const [matches, setMatches] = useState(rowCount);
   const [active, setActive] = useState<ReadonlySet<string>>(new Set());
@@ -62,17 +88,28 @@ export function ExplorerCharts({ charts, controls, notice, onChartsChange, onDra
     queue: createQueue(),
     report(id, state, plot?: ExplorerPlot) {
       setStates((current) => ({ ...current, [id]: state }));
-      if (plot !== undefined) onDrawn({ gpu: plot.instance.getDiagnostics(), renderer: plot.instance.renderer });
+      if (plot === undefined) return;
+      setRanges((current) => ({ ...current, [id]: plot.steps }));
+      onDrawn({ gpu: plot.instance.getDiagnostics(), renderer: plot.instance.renderer });
     },
-    setup: { ids: createLazyIndexedArray(rowCount, String), renderer, sharedGpu: createSharedGpu(), table },
+    setup: { ids: createLazyIndexedArray(rowCount, String), renderer, selection, sharedGpu: createSharedGpu(), table },
   }));
 
   const plotIds = ['scatter', ...charts.histograms.map((_, index) => `histogram-${index}`), 'parallel'];
   useEffect(() => link.on('change', () => {
+    details.clear();
     setMatches(link.getCount());
-    setActive(new Set(['scatter', 'parallel', 'histogram-0', 'histogram-1', 'histogram-2', ...quickFilters.map(({ id }) => id)]
-      .filter((id) => link.getSelection(id) !== null)));
-  }), [link, quickFilters]);
+    setActive(new Set([LIMIT, ...quickFilters.map(({ id }) => id)].filter((id) => link.getSelection(id) !== null)));
+  }), [details, link, quickFilters]);
+
+  useEffect(() => {
+    const clear = (event: KeyboardEvent) => {
+      // Escape first closes what is open.
+      if (event.key === 'Escape' && !event.defaultPrevented && document.querySelector(':popover-open') === null) selection.clear();
+    };
+    window.addEventListener('keydown', clear, true);
+    return () => window.removeEventListener('keydown', clear, true);
+  }, [selection]);
 
   const byKey = useMemo(() => new Map(columns.map((column) => [column.key, column])), [columns]);
   const x = byKey.get(charts.x)!;
@@ -80,8 +117,8 @@ export function ExplorerCharts({ charts, controls, notice, onChartsChange, onDra
   const color = charts.color === null ? null : byKey.get(charts.color)!;
   const axes = useMemo(() => charts.axes.map((key) => byKey.get(key)!), [byKey, charts.axes]);
   const colors = useMemo(() => (color === null ? null : createRowColors(color, rowCount)), [color, rowCount]);
-  const createScatterPlot = useCallback<CreatePlot<ScatterView>>((host, setup, view) => createScatter(host, setup, x, y, view), [x, y]);
-  const createParallelPlot = useCallback<CreatePlot<ParallelView>>((host, setup, view) => createParallel(host, setup, axes, view), [axes]);
+  const createScatterPlot = useCallback<CreatePlot<ScatterView>>((host, setup, kept) => createScatter(host, setup, x, y, kept), [x, y]);
+  const createParallelPlot = useCallback<CreatePlot<ParallelView>>((host, setup, kept) => createParallel(host, setup, axes, kept), [axes]);
   const shown = [...new Set([y, x, ...(color === null ? [] : [color]), ...axes, ...charts.histograms.map((key) => byKey.get(key)!)])];
 
   const toggleQuickFilter = ({ column, id, test }: QuickFilter) => {
@@ -95,65 +132,104 @@ export function ExplorerCharts({ charts, controls, notice, onChartsChange, onDra
     link.setSelection(id, { mask }, { keepEmpty: true });
   };
 
+  const showOnlySelected = () => {
+    const mask = selection.getRows();
+    if (mask === null) return;
+    link.setSelection(LIMIT, { mask }, { keepEmpty: true });
+    selection.clear();
+  };
+
+  const getSize = (id: string, column = '') => {
+    const key = `${id} ${id === 'scatter' ? mode : column}`;
+    const range = id === 'scatter' ? getScatterSteps(mode, rowCount) : ranges[id] === undefined ? STEPS : ranges[id];
+    const current = steps[key] ?? 0;
+    const change = (next: number) => {
+      if (range !== null) setSteps((before) => ({ ...before, [key]: Math.min(range.max, Math.max(range.min, next)) }));
+    };
+    return {
+      control: (
+        <SizeControl
+          hint={pageScrolls ? `${ALT} + wheel on the chart does the same.` : 'The wheel on the chart does the same.'}
+          name={getStepName(id, mode)}
+          onChange={change}
+          range={range}
+          steps={current}
+        />
+      ),
+      onStep(step: -1 | 1) {
+        if (performance.now() - steppedAt.current < STEP_PAUSE_MS) return;
+        steppedAt.current = performance.now();
+        change(current + step);
+      },
+      steps: current,
+    };
+  };
+  const scatterSize = getSize('scatter');
+  const parallelSize = getSize('parallel');
+
   const isEmpty = rowCount === 0;
   const ready = !isEmpty && plotIds.every((id) => states[id] === 'ready');
+  // Bubbles and the heat map show counts instead of the color column, so only the lines have a legend then.
+  const colorChoice = (
+    // Phones show the legend below everything else.
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground max-sm:contents">
+      {color === null ? null : <div className="max-sm:order-1 max-sm:w-full"><Legend column={color} /></div>}
+      <ColumnSelect<string | null>
+        columns={columns}
+        label="Color"
+        noneLabel="No color"
+        onChange={(key) => onChartsChange({ ...charts, color: key })}
+        value={charts.color}
+      />
+    </div>
+  );
   return (
     <main
-      className="flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4"
+      // The selection bar must not cover the end of the page.
+      className={cn('flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4', selectedCount !== null && 'max-lg:pb-20!')}
       data-charts={ready ? 'ready' : 'pending'}
     >
       <h1 className="sr-only">Explore data with m-charts</h1>
-      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5">
-        <div className="min-w-0">
-          <p aria-live="polite" className="m-0 text-lg font-semibold tracking-tight tabular-nums" data-testid="linked-count">
-            {status !== null ? <span className="font-normal text-muted-foreground">{status}</span> : (
+      <div className="max-md:contents md:flex md:flex-wrap md:items-center md:gap-x-4 md:gap-y-2.5">
+        <div className="flex items-baseline gap-x-1.5 text-lg tracking-tight max-md:text-base">
+          {/* The hidden line keeps the room of the longest count, so that nothing next to it moves. */}
+          <p
+            aria-live="polite"
+            className="m-0 shrink-0 text-right whitespace-nowrap tabular-nums after:invisible after:block after:h-0 after:overflow-hidden after:font-semibold after:content-[attr(data-widest)]"
+            data-testid="linked-count"
+            data-widest={status === null ? `${formatCount(rowCount)} of` : ''}
+          >
+            {status !== null ? <span className="text-muted-foreground">{status}</span> : (
               <>
-                {formatCount(matches)}
-                <span className="font-normal text-muted-foreground"> of {formatCount(rowCount)} {rowsLabel}</span>
+                <strong className="font-semibold">{formatCount(matches)}</strong>
+                <span className="text-muted-foreground"> of</span>
+                <span className={size === null ? 'text-muted-foreground' : 'sr-only'}> {formatCount(rowCount)} {rowsLabel}</span>
               </>
             )}
           </p>
-          <p className="m-0 mt-0.5 text-sm text-muted-foreground">
-            <span className="pointer-coarse:hidden">
-              Drag to zoom, right-drag to select in all charts, hold Shift for details.
-            </span>
-            <span className="hidden pointer-coarse:inline">
-              Pinch to zoom, hold and drag to select in all charts, tap for details.
-            </span>
-          </p>
+          {size}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {quickFilters.length === 0 ? null : (
-            <div
-              aria-label="Quick filters"
-              className="flex flex-wrap gap-2"
-              role="group"
-              title="These filters are code of this page. m-charts combines them with the selections in the charts."
-            >
-              {quickFilters.map((filter) => (
-                <Button
-                  aria-pressed={active.has(filter.id)}
-                  className="aria-pressed:border-primary aria-pressed:bg-primary aria-pressed:text-primary-foreground"
-                  disabled={isEmpty}
-                  key={filter.id}
-                  onClick={() => toggleQuickFilter(filter)}
-                  size="sm"
-                  variant="outline"
-                >
-                  {filter.label}
-                </Button>
-              ))}
-            </div>
-          )}
-          <Button className="text-foreground" disabled={active.size === 0} onClick={() => link.clear()} size="sm" variant="ghost">
-            Clear all
-          </Button>
-          {controls}
+        {/* Stays in reach while a phone scrolls through the charts. */}
+        <div className="flex items-center justify-between gap-2 max-md:sticky max-md:top-0 max-md:z-20 max-md:-mx-3 max-md:-my-1 max-md:border-b max-md:border-border max-md:bg-background/95 max-md:px-3 max-md:py-2 max-md:backdrop-blur md:contents">
+          <Controls dragMode={dragMode} onDragModeChange={setDragMode} wheelIsFree={!pageScrolls} />
+          <Filters
+            canClear={active.size > 0 || selectedCount !== null}
+            disabled={isEmpty}
+            filters={quickFilters.map((filter) => ({
+              id: filter.id, isOn: active.has(filter.id), label: filter.label, toggle: () => toggleQuickFilter(filter),
+            }))}
+            isLimited={active.has(LIMIT)}
+            onClear={() => {
+              selection.clear();
+              link.clear();
+            }}
+            onUnlimit={() => link.clear(LIMIT)}
+          />
         </div>
       </div>
       {notice}
       <div
-        className="relative grid min-h-0 flex-1 gap-3 lg:grid-cols-[3fr_2fr] lg:grid-rows-[3fr_2fr]"
+        className="relative grid min-h-0 flex-1 gap-3 max-lg:content-start lg:grid-cols-[3fr_2fr] lg:grid-rows-[3fr_2fr]"
         onPointerDownCapture={(event) => trackPointer(event, details.moveTo)}
         onPointerMoveCapture={(event) => trackPointer(event, details.moveTo)}
       >
@@ -165,29 +241,27 @@ export function ExplorerCharts({ charts, controls, notice, onChartsChange, onDra
                 by
                 <ColumnSelect columns={columns} label="Horizontal axis" onChange={(key) => onChartsChange({ ...charts, x: key })} value={charts.x} />
               </div>
-              <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                {color === null ? null : <Legend column={color} />}
-                <ColumnSelect<string | null>
-                  columns={columns}
-                  label="Color"
-                  noneLabel="No color"
-                  onChange={(key) => onChartsChange({ ...charts, color: key })}
-                  value={charts.color}
-                />
+              <div className="flex items-center gap-1">
+                <ModeSwitch mode={mode} onChange={setMode} />
+                {scatterSize.control}
               </div>
+              {mode === 'points' ? colorChoice : null}
             </>
           )}
           label={`${y.label} by ${x.label}`}
         >
           {isEmpty ? null : (
-            <div className="flex h-96 pr-2 pb-2 lg:h-full">
+            <div className="flex h-96 pr-2 pb-2 lg:h-full" style={{ marginLeft: -getSpareRoom(y) }}>
               <PlotHost
                 colors={colors}
                 columnsKey={`${charts.x} ${charts.y}`}
+                controls={controls}
                 create={createScatterPlot}
                 group={group}
                 id="scatter"
-                resetClassName="top-2 right-2"
+                mode={mode}
+                onStep={scatterSize.onStep}
+                steps={scatterSize.steps}
               />
             </div>
           )}
@@ -198,11 +272,13 @@ export function ExplorerCharts({ charts, controls, notice, onChartsChange, onDra
               <Histogram
                 column={byKey.get(key)!}
                 columns={columns}
+                controls={controls}
                 group={isEmpty ? null : group}
                 id={`histogram-${index}`}
                 // The place in the panel stays the same plot.
                 key={index}
                 onChange={(next) => onChartsChange({ ...charts, histograms: charts.histograms.map((old, at) => (at === index ? next : old)) })}
+                size={getSize(`histogram-${index}`, key)}
               />
             ))}
           </div>
@@ -211,37 +287,69 @@ export function ExplorerCharts({ charts, controls, notice, onChartsChange, onDra
           className="lg:col-span-2"
           header={(
             <>
-              <h2 className="m-0 text-sm font-semibold">All values of a row</h2>
-              <Popover
-                className="h-7 pointer-coarse:h-9"
-                content={<AxisChoice axes={charts.axes} columns={columns} onChange={(next) => onChartsChange({ ...charts, axes: next })} />}
-                size="sm"
-                variant="outline"
-              >
-                <Columns3 aria-hidden="true" />
-                Columns
-              </Popover>
+              <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 max-sm:gap-x-2">
+                <h2 className="m-0 text-sm font-semibold">All values of a row</h2>
+                {mode === 'points' ? null : colorChoice}
+              </div>
+              {selectedCount === null ? null : (
+                <SelectionBar count={selectedCount} onClear={selection.clear} onLimit={showOnlySelected} ref={selectionBarRef} />
+              )}
+              <div className="flex items-center gap-1 max-sm:ml-auto">
+                <span className="contents" ref={setResetSlot} />
+                {parallelSize.control}
+                <Popover
+                  className="h-7 pointer-coarse:h-9"
+                  content={<AxisChoice axes={charts.axes} columns={columns} onChange={(next) => onChartsChange({ ...charts, axes: next })} />}
+                  size="sm"
+                  variant="outline"
+                >
+                  <Columns3 aria-hidden="true" />
+                  Columns
+                </Popover>
+              </div>
+              {dragMode === 'zoom' ? null : (
+                // Here a drag scrolls the page.
+                <p className="m-0 hidden w-full text-xs text-muted-foreground max-sm:order-1 pointer-coarse:block">
+                  Hold an axis, then drag along it to select.
+                </p>
+              )}
             </>
           )}
           label="All values of a row"
         >
           {isEmpty ? null : (
-            <div className="flex h-96 px-5 pt-3 pb-8 lg:h-full [&_.parallel-fast-axis-label]:-bottom-5! [&_.parallel-fast-axis-value-min]:bottom-[calc(var(--parallel-fast-normal-axis-bottom,8%)+0.4rem)]!">
+            <div className={cn(
+              'flex h-96 px-5 pt-3 pb-8 lg:h-full [&_.parallel-fast-axis-viewport-box]:border-zoom! [&_.parallel-fast-axis-viewport-box]:bg-zoom/18! [&_.parallel-fast-axis-label]:-bottom-5! [&_.parallel-fast-axis-value-min]:bottom-[calc(var(--parallel-fast-normal-axis-bottom,8%)+0.4rem)]!',
+              // The buttons above the axes must not cover the text about them.
+              dragMode === 'select' && 'pointer-coarse:pt-6',
+            )}>
               <PlotHost
                 colors={colors}
                 columnsKey={charts.axes.join(' ')}
+                controls={controls}
                 create={createParallelPlot}
                 group={group}
                 id="parallel"
-                resetClassName="-top-10 right-24 lg:-top-11"
+                onStep={parallelSize.onStep}
+                resetSlot={resetSlot}
+                steps={parallelSize.steps}
               />
             </div>
           )}
         </Panel>
-        <Details columns={shown} store={details} table={table} />
+        <Details columns={shown} selectionBarRef={selectionBarRef} store={details} table={table} />
       </div>
     </main>
   );
+}
+
+/** Scatter plots keep room for long names next to the vertical axis. Short numbers can give most of it to the plot. */
+function getSpareRoom(column: TableColumn): number {
+  if (column.kind === 'category' || column.kind === 'time') return 0;
+  const { domain } = column;
+  // Two more digits appear when zooming in.
+  const digits = 2 + Math.max(...[domain.min, domain.max].map((value) => formatTick(column, value, domain).length));
+  return Math.min(48, Math.max(0, 88 - 7 * digits));
 }
 
 function trackPointer(event: React.PointerEvent<HTMLElement>, moveTo: (x: number, y: number) => void) {
@@ -258,32 +366,50 @@ function Panel({ children, className, header, label }: {
   return (
     <section
       aria-label={label}
-      className={cn('flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xs', className)}
+      className={cn('flex min-h-0 min-w-0 flex-col overflow-clip rounded-xl border border-border bg-card shadow-xs', className)}
     >
       {header === undefined ? null : (
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 px-3 pt-2.5 pb-1">{header}</div>
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 pt-2.5 pb-1">{header}</div>
       )}
       <div className="min-h-0 flex-1 max-lg:flex-none">{children}</div>
     </section>
   );
 }
 
-function Histogram({ column, columns, group, id, onChange }: {
+function Histogram({ column, columns, controls, group, id, onChange, size }: {
   column: TableColumn;
   columns: readonly TableColumn[];
+  controls: PlotControls;
   /** Null while there are no rows. */
   group: PlotGroup | null;
   id: string;
   onChange: (key: string) => void;
+  size: { readonly control: ReactNode; readonly onStep: (step: -1 | 1) => void; readonly steps: number };
 }) {
-  const create = useCallback<CreatePlot<Range>>((host, setup, view) => createHistogram(host, setup, column, view), [column]);
+  const [resetSlot, setResetSlot] = useState<HTMLElement | null>(null);
+  const create = useCallback<CreatePlot<Range>>((host, setup, kept) => createHistogram(host, setup, column, kept), [column]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <div className="px-3">
+      <div className="relative z-1 flex items-center gap-1 px-3">
         <ColumnSelect columns={columns} label={`Distribution ${Number(id.at(-1)) + 1}`} onChange={onChange} value={column.key} />
+        {size.control}
+        <span className="ml-auto flex" ref={setResetSlot} />
       </div>
       {group === null ? null : (
-        <PlotHost colors={null} columnsKey={column.key} create={create} group={group} id={id} resetClassName="-top-7 right-1" />
+        // The plot keeps more room free around its bars than the short labels here need.
+        <div className="-mt-1.5 -mb-3.5 -ml-10 flex min-h-0 flex-1">
+          <PlotHost
+            colors={null}
+            columnsKey={column.key}
+            controls={controls}
+            create={create}
+            group={group}
+            id={id}
+            onStep={size.onStep}
+            resetSlot={resetSlot}
+            steps={size.steps}
+          />
+        </div>
       )}
     </div>
   );
@@ -294,7 +420,7 @@ function Legend({ column }: { column: TableColumn }) {
   if (column.kind !== 'category') {
     const [low, high] = items;
     return (
-      <span className="flex items-center gap-1.5 tabular-nums">
+      <span className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
         {low!.label}
         <span aria-hidden="true" className="h-2 w-16 rounded-full" style={{ background: `linear-gradient(90deg, ${low!.color}, ${high!.color})` }} />
         {high!.label}
@@ -302,9 +428,9 @@ function Legend({ column }: { column: TableColumn }) {
     );
   }
   return (
-    <ul className="m-0 flex list-none flex-wrap gap-x-3 gap-y-0.5 p-0">
+    <ul className="m-0 flex list-none flex-wrap gap-x-2 gap-y-0.5 p-0 text-xs text-muted-foreground">
       {items.map(({ color, label }) => (
-        <li className="flex items-center gap-1.5" key={label}>
+        <li className="flex items-center gap-1" key={label}>
           <span aria-hidden="true" className="size-2 rounded-full" style={{ background: color }} />
           <span className="max-w-32 truncate" title={label}>{label}</span>
         </li>
