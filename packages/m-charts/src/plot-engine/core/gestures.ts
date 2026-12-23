@@ -137,6 +137,8 @@ export function createGestureResolver(
           const entry = key === undefined ? undefined : find(`key:${key}`, event.modifiers, strict);
           // Keys of the application go by their label alone.
           if (entry !== undefined && (key === name || !entry.own)) {
+            // What users type into a field near the plot stays there.
+            if (entry.own && isEditableTarget(event.originalEvent?.target ?? null)) return null;
             return entry.action && { action: entry.action, gesture: `key:${key}`, own: entry.own };
           }
         }
@@ -327,8 +329,8 @@ export function withHeldShiftModifier(
   };
 }
 
-/** Space belongs to text fields, also as the lasso key. */
-export function shouldIgnoreSpaceShortcutTarget(target: EventTarget | null): boolean {
+/** Whether keys belong to a form field or editable text. */
+export function isEditableTarget(target: EventTarget | null): boolean {
   let current: unknown = target;
   while (current !== null && typeof current === 'object') {
     const element = current as {

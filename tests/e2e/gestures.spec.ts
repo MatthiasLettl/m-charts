@@ -161,6 +161,16 @@ for (const kind of kinds) {
     expect(await swipeWith(8)).toBeGreaterThan(1);
   });
 
+  test(`${kind} leaves typed letters in a field next to it`, async ({ page }) => {
+    await open(page, kind, { gestures: { 'key:f': 'clear', 'key:g': 'event' } });
+    await page.evaluate(() => document.querySelector('#host')!.append(document.createElement('input')));
+    await page.locator('#host > input').focus();
+    await page.keyboard.type('fg');
+    expect(await page.locator('#host > input').inputValue()).toBe('fg');
+    expect((await read(page)).events).toEqual([]);
+    await page.locator('#host > input').evaluate((input) => input.remove());
+  });
+
   test(`${kind} finishes a pinch after its held key was released`, async ({ page }) => {
     await open(page, kind, { gestures: { 'shift+touch-pinch': 'event' } });
     const { view } = await read(page);

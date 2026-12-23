@@ -48,9 +48,12 @@ link.on('change', () => console.log(`${link.getCount()} rows match`));
 ```
 
 `connect` returns a disposable that unlinks the plot. Disposing a plot unlinks
-it too. Both also remove its selection. `connect` throws for plots without a client view, with another number
-of rows, with a `sourceIndex` column that reorders the rows, for streaming
-plots and for pre-aggregated bars.
+it too. Both also remove its selection. `connect` throws for plots without a
+client view, with another number of rows, with a `sourceIndex` column that
+reorders the rows, for streaming plots and for pre-aggregated bars. It also
+throws when a `validateWith` check of a view refuses the rows, and then changes
+nothing. When a check refuses a later selection, that call throws, while the
+selection counts and the other plots follow it.
 
 ## How selections combine
 

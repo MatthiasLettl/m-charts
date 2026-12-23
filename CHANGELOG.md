@@ -12,8 +12,8 @@ can still improve, and this changelog names them.
 
 Updating from 0.2.0 needs no code changes, since nothing was removed or renamed.
 Only TypeScript code that implements or mocks `ClientDataView` or the plot
-commands needs the new members. "Changed behavior" lists what can look or feel
-different.
+commands needs the new members, and classes that extend a renderer inherit new
+methods. "Changed behavior" lists what can look or feel different.
 
 ### New
 

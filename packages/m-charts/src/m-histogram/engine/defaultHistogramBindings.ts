@@ -28,7 +28,7 @@ import {
   MOUSE_DRAGS,
   moveAxisRange,
   reportsClick,
-  shouldIgnoreSpaceShortcutTarget,
+  isEditableTarget,
   withHeldShiftModifier,
   XY_GESTURES,
   type GestureMap,
@@ -327,7 +327,7 @@ export function createDefaultHistogramBindings(
         if (isLassoKey(event)) {
           lassoHeld =
             event.type === 'keydown' &&
-            !shouldIgnoreSpaceShortcutTarget(event.originalEvent.target);
+            !isEditableTarget(event.originalEvent.target);
         }
         if (event.type === 'keydown') handledKeyDown = event.originalEvent;
         handleKey(plot, event, gestures, hoverScheduler, pointerOptions.keepHover);
@@ -400,7 +400,7 @@ export function createDefaultHistogramBindings(
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'keydown', (event) => {
             const normalized = normalizeWindowKeyEvent(event);
-            if (isLassoKey(normalized) && !shouldIgnoreSpaceShortcutTarget(event.target)) {
+            if (isLassoKey(normalized) && !isEditableTarget(event.target)) {
               lassoHeld = true;
               if (isPointerOverPlot(plot, lastPointerEvent)) {
                 event.preventDefault();

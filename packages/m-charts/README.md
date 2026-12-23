@@ -46,7 +46,8 @@ import { createScatterPlot, createDefaultScatterAxes } from '@matthiaslettl/m-ch
 The type declarations need TypeScript 5.7 or later and `moduleResolution` set to
 `bundler`, `node16` or `nodenext`. The public API is stable: 1.x releases add to
 it and do not remove or rename anything. Interfaces that you implement or mock
-can gain members, and rendering details and defaults can improve; the
+and classes that you extend can gain members, and rendering details and defaults
+can improve; the
 [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md) names them.
 <!-- /shared:installation -->
 

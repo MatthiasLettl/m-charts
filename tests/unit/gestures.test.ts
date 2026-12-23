@@ -36,6 +36,12 @@ assert.notEqual(resolve.key(key('0', 'Digit0', 'ctrl')), null);
 // The position only counts for the defaults.
 assert.equal(createGestureResolver({ 'key:+': 'increase' }).key(key('=', 'Equal'))?.gesture, 'key:+');
 assert.equal(createGestureResolver({ 'key:+': 'increase' }, { 'key:+': 'event' }).key(key('=', 'Equal')), null);
+// Text fields keep what users type, also with an own key that has a default.
+const typed = (label: string, code: string) =>
+  ({ ...key(label, code), originalEvent: { target: { parentElement: null, tagName: 'INPUT' } } }) as unknown as NormalizedKeyEvent;
+assert.equal(createGestureResolver({ 'key:q': 'undo' }, { 'key:f': 'event', 'key:q': 'event' }).key(typed('f', 'KeyF')), null);
+assert.equal(createGestureResolver({ 'key:q': 'undo' }, { 'key:q': 'event' }).key(typed('q', 'KeyQ')), null);
+assert.notEqual(createGestureResolver({ 'key:q': 'undo' }).key(typed('q', 'KeyQ')), null);
 // Shortcuts of the browser stay with it, unless the application names the held keys.
 assert.equal(resolve.key(key('ß', 'Minus', 'ctrl')), null);
 assert.notEqual(resolve.key(key('ß', 'Minus', 'shift')), null);

@@ -29,7 +29,7 @@ import {
   MOUSE_DRAGS,
   moveAxisRange,
   reportsClick,
-  shouldIgnoreSpaceShortcutTarget,
+  isEditableTarget,
   withHeldShiftModifier,
   XY_GESTURES,
   type GestureMap,
@@ -468,7 +468,7 @@ export function createDefaultScatterBindings(
         if (isLassoKey(event)) {
           lassoHeld =
             event.type === 'keydown' &&
-            !shouldIgnoreSpaceShortcutTarget(event.originalEvent.target);
+            !isEditableTarget(event.originalEvent.target);
         }
         if (!easterEggHandledKeyEvents.has(event.originalEvent as KeyboardEvent)) {
           easterEggKeyBuffer = handleEasterEggKey(
@@ -512,7 +512,7 @@ export function createDefaultScatterBindings(
         );
         disposables.add(
           addEventListenerDisposable(globalThis.window, 'keydown', (event) => {
-            if (isLassoKey(normalizeKeyEvent(event)) && !shouldIgnoreSpaceShortcutTarget(event.target)) {
+            if (isLassoKey(normalizeKeyEvent(event)) && !isEditableTarget(event.target)) {
               lassoHeld = true;
               if (isPointerOverPlot(plot, lastPointerEvent)) {
                 event.preventDefault();
@@ -1875,7 +1875,7 @@ function handleEasterEggKey(
     event.repeat ||
     event.defaultPrevented ||
     hasShortcutModifier(event) ||
-    shouldIgnoreSpaceShortcutTarget(event.originalEvent.target)
+    isEditableTarget(event.originalEvent.target)
   ) {
     return currentBuffer;
   }

@@ -88,7 +88,7 @@ they name, so `'key:f'` leaves `Ctrl+F` to the browser. They need the keyboard
 focus in the plot, or in the `keyboardTarget` of parallel coordinates. Make the
 plot focusable for that, for example with `host.tabIndex = 0`, and call
 `host.focus()` when it should take the keys. Only `lasso` also works from the
-rest of the page.
+rest of the page. None of them react while the user types into a form field.
 
 A click is a press that moves at most 3 pixels. When both a click and the drag
 of that button do something, the drag is cancelled as soon as the press turns

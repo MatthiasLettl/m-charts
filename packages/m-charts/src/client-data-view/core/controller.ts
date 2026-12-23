@@ -377,8 +377,9 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       const previousMask = rowMask;
       rowMask = mask;
       try {
-        const next = withRowMask(unmasked.get(evaluation) ?? evaluation);
-        for (const validator of validators) validator(next, state);
+        const revision = state.revision + 1;
+        const next = withRowMask({ ...unmasked.get(evaluation) ?? evaluation, revision });
+        for (const validator of validators) validator(next, freezeState({ ...state, revision }));
       } finally { rowMask = previousMask; }
     },
     getFilterMask() {

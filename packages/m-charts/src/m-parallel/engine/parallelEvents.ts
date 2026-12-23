@@ -157,7 +157,10 @@ export interface ParallelFastBrushEvent
   source: ParallelFastInteractionSource;
 }
 
-/** A discarded brush gesture. The brushes are the ones that were committed before it. */
+/**
+ * A discarded brush gesture. The brushes are the ones that were committed before
+ * it, or the discarded range with `defaultAction: 'none'`.
+ */
 export interface ParallelFastBrushCancelEvent extends Omit<ParallelFastBrushEvent, 'phase'> {
   phase: 'cancel';
 }
