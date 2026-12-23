@@ -353,6 +353,11 @@ test('a new set of lines clears the hover, unless the update brings one', async 
   expect(await page.evaluate(async (url) => (await import(url)).hoverAfterLineChanges(), fixture)).toEqual([0, null, 1, null]);
 });
 
+test('new data brings the hover again, or ends it', async ({ page }) => {
+  expect(await page.evaluate(async (url) => (await import(url)).hoverAfterDataChanges(), fixture))
+    .toEqual({ events: [[3], [2, 2], [2, 4], null], index: null });
+});
+
 test('a streamed row without a place on X does not stretch Y', async ({ page }) => {
   for (const encoded of [false, true]) for (const hasPoints of [false, true]) {
     expect(await page.evaluate(async ({ encoded, fixture, hasPoints }) =>
@@ -898,7 +903,8 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(result).toEqual({
       // The second line runs through the rectangle, the first one only with two rows.
       both: [1, 2, 3, 4, 5, 6], first: [2, 3],
-      hovered: ['second', 'a', 'second', 'a', undefined], next: 7, requests: [[1, 1, 'wheel']], state: 'line',
+      // The filter removes the hovered row, which ends the second hover.
+      hovered: ['second', 'a', undefined, 'second', 'a', undefined], next: 7, requests: [[1, 1, 'wheel']], state: 'line',
       values: [['a', 'a', 6], ['Second', 'second', 2]],
     });
   });

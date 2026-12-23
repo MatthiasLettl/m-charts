@@ -312,6 +312,29 @@ for (const count of [6, 32, 34, 1000]) {
   assert.equal(scene.lookup({ pointerCssX: x + width / 2 - 0.2, pointerCssY: y + height * 0.4, source: 'shift-hover' })!.line.sourceIndex, low);
 }
 
+// Many rows with the same X are all drawn, so each of them can be hovered.
+{
+  const count = 41;
+  const scene = createScene({ x: new Float64Array(count).fill(5), y: { a: Float64Array.from({ length: count }, (_, row) => 1 + row / 5) } });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  for (let row = 0; row < count; row += 1) {
+    const hover = scene.lookup({ pointerCssX: x + width / 2, pointerCssY: y + height * (1 - (1 + row / 5) / 10), source: 'shift-hover' })!;
+    assert.equal(hover.line.sourceIndex, row);
+    assert.ok(hover.distancePx < 0.01);
+  }
+}
+
+// The values of the other lines come from the view as well, even if a row outside of it is closer.
+for (const [inside, expected] of [[0.05, [0, 1]], [10.1, [0]]] as const) {
+  const scene = createScene({
+    series: Uint8Array.of(0, 1, 1), x: Float64Array.of(0.01, -0.01, inside), y: { a: Float64Array.of(5, 4, 3) },
+  });
+  const { height, x, y } = scene.getFrame().draws[0]!.scissor;
+  const { values } = scene.lookup({ pointerCssX: x + 1, pointerCssY: y + height / 2, source: 'shift-hover' })!;
+  assert.deepEqual(values.map(({ series }) => series), expected);
+  assert.ok(values.every((value) => value.x >= 0));
+}
+
 // A higher peak just outside of the view does not hide one inside of it.
 {
   const x = Float64Array.from({ length: 40_000 }, (_, row) => row / 20);

@@ -30,13 +30,15 @@ export function createLineEngine(
   plot.update = (next) => {
     const { columns, hoverSourceIndex, spec } = next as LinePlotUpdateOptions;
     const { getLines, getStateSnapshot } = plot.commands as LinePlotCommands;
-    // The last hover has the values of its lines, and some of them can be gone afterwards.
+    // The last hover has the values of its lines, which can be different or gone afterwards.
     const isHovered = (spec !== undefined || columns !== undefined) && hoverSourceIndex === undefined &&
       getStateSnapshot().hoverSourceIndex != null;
     const getLineKeys = () => isHovered ? JSON.stringify(getLines().map(({ lineId, plotId }) => [plotId, lineId])) : '';
     const before = getLineKeys();
     update(spec === undefined ? next : { ...next, spec: resolveLineSpec(spec) });
-    if (getLineKeys() !== before) plot.commands.clearHover();
+    if (!isHovered) return;
+    if (getLineKeys() === before) plot.commands.setHoverSourceIndex(getStateSnapshot().hoverSourceIndex);
+    else plot.commands.clearHover();
   };
   return plot as unknown as LinePlotInstance;
 }
@@ -53,7 +55,10 @@ const lineChart: XyChart<LineXyOptions, LineRenderer> = {
       context.emit('linewidthadjustrequest', request);
     },
   }),
-  getHoverKey: (hover: XyHoverEvent) => (hover as LineHoverEvent).line.lineId,
+  getHoverKey: (hover: XyHoverEvent) => {
+    const { line, values } = hover as LineHoverEvent;
+    return JSON.stringify([line.lineId, values.map(({ color, label, lineId, plotId, x, y }) => [plotId, lineId, label, x, y, color])]);
+  },
   getYKeys: (plot, yKey) => yKey === undefined ? getLineYKeys(plot as ResolvedLineSubplotSpec) : [yKey],
   hoverAtPoint(request, context) {
     const startedAt = performance.now();

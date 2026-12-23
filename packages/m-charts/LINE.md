@@ -168,7 +168,8 @@ plot.on('linewidthadjustrequest', ({ delta, lineWidthScale }) => {
 `line`, and in `values` the value of each line of every subplot at that position.
 Each has `label`, the `color` of its row, `x`, `y` and `sourceIndex`. Lines without a row
 nearby are left out, and so is a line that only crosses the view between two
-rows outside of it. The plot marks the values and draws a vertical guide. Set
+rows outside of it. New data brings the event again, with the new values or with
+`null` if the row is gone. The plot marks the values and draws a vertical guide. Set
 `theme.hoverGuideColor` to change it.
 
 A rectangle or lasso selects the rows inside, on any line. They are drawn with a

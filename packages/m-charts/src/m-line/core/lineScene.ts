@@ -257,13 +257,16 @@ export class LineScene {
         if (left !== NO_POSITION && right !== NO_POSITION && (right - left === 1 || this.options.connectGaps === true)) {
           lineDistance = Math.min(lineDistance, getSegmentDistance(pointerCssX, pointerCssY, toPoint(left), toPoint(right)));
         }
+        // A line with up to 8 rows per pixel column draws all of them, however many share one X. Single columns can have more.
+        const firstVisible = findPosition(x, viewport.x.min, seriesStart, seriesEnd, seriesEnd - seriesStart);
+        const visibleCount = findPosition(x, getAfter(viewport.x.max), to, seriesEnd, seriesEnd - to) - firstVisible;
+        const drawsAll = visibleCount <= 2 * POINTS_PER_COLUMN * rect.widthCssPx * this.widthPx / this.widthCssPx;
         // So many rows fill the space between their peaks, except for gaps. More gaps would only be noise.
         for (let start = levels.first(from, to), part = 1; start !== NO_POSITION; part += 1) {
           const end = this.options.connectGaps === true || part === MAX_HOVER_ROWS ? to : levels.firstMissing(start, to);
           for (let column = 1, position = start; column <= columnCount && position < end; column += 1) {
             const next = column === columnCount ? end : findPosition(x, (firstColumn + column) * columnStep, position, end, end - position);
-            // Lines with up to 8 rows per column draw all of them, and single columns can have more.
-            if (next - position <= 4 * POINTS_PER_COLUMN) {
+            if (drawsAll || next - position <= 4 * POINTS_PER_COLUMN) {
               for (; position < next; position += 1) if (levels.isActive(position)) consider(position);
               continue;
             }
@@ -354,8 +357,12 @@ export class LineScene {
       if (start === end || x[start]! - reach > hoveredX || x[end - 1]! + reach < hoveredX) return [];
       // Lines of one table have their value in the same row.
       if (entry.series === hovered.series && this.isRowActive(entry.yKey, row)) return [this.createValue(entry, row, rect)];
-      const { nearest: position } = this.getNeighbors(entry, hoveredX);
-      if (position === NO_POSITION || Math.abs(x[position]! - hoveredX) > reach) return [];
+      const { after, before } = this.getNeighbors(entry, hoveredX);
+      // Rows outside of the view are not drawn.
+      const position = [after, before]
+        .filter((at) => at !== NO_POSITION && x[at]! >= Math.min(viewport.x.min, hoveredX) && x[at]! <= Math.max(viewport.x.max, hoveredX))
+        .sort((left, right) => Math.abs(x[left]! - hoveredX) - Math.abs(x[right]! - hoveredX))[0];
+      if (position === undefined || Math.abs(x[position]! - hoveredX) > reach) return [];
       return [this.createValue(entry, order?.[position] ?? position, rect)];
     });
   }
@@ -398,17 +405,14 @@ export class LineScene {
       Number.isFinite(x[row]) && Number.isFinite(y[yKey]![row]);
   }
 
-  /** The rows with a value before and after `target`, and the closer one of them. */
-  private getNeighbors({ series, yKey }: LineEntry, target: number): { after: number; before: number; nearest: number } {
+  /** The rows with a value before and after `target`. */
+  private getNeighbors({ series, yKey }: LineEntry, target: number): { after: number; before: number } {
     const { starts, x } = this.getRows();
     const levels = this.getLevels(yKey);
     const start = starts[series]!;
     const end = starts[series + 1]!;
     const middle = findPosition(x, target, start, end, end - start);
-    const before = levels.last(start, middle);
-    const after = levels.first(middle, end);
-    const isBefore = after === NO_POSITION || (before !== NO_POSITION && target - x[before]! < x[after]! - target);
-    return { after, before, nearest: isBefore ? before : after };
+    return { after: levels.first(middle, end), before: levels.last(start, middle) };
   }
 
   private getPlotRects(): XyPlotRect[] {

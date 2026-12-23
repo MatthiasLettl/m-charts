@@ -1039,6 +1039,30 @@ export async function hoverAfterLineChanges() {
   } finally { plot.dispose(); }
 }
 
+/** What listeners hear while the data below a hover changes. */
+export async function hoverAfterDataChanges() {
+  const x = Float64Array.of(1, 2, 3);
+  const columns = { ids: ['a', 'b', 'c'], x, y: { a: Float64Array.of(1, 2, Number.NaN), b: x } };
+  const plot = await createLinePlot(host, {
+    axisMode: 'xy', columns, mode: 'select', renderer: 'webgl2',
+    spec: { plots: [{ id: 'p', label: 'P', yKey: 'a' }, { id: 'q', label: 'Q', yKey: 'b' }], xLabel: 'X' },
+    viewport: { x: { max: 4, min: 0 }, yByPlot: { p: { max: 4, min: 0 }, q: { max: 4, min: 0 } } },
+  });
+  try {
+    const events: (number[] | null)[] = [];
+    plot.on('hoverchange', (hover) => events.push(hover && hover.values.map(({ y }) => y)));
+    // The first subplot has no value in this row.
+    plot.commands.setHoverSourceIndex(2);
+    plot.commands.setHoverSourceIndex(1);
+    const next = { ...columns, y: { ...columns.y, b: Float64Array.of(1, 4, 3) } };
+    plot.update({ columns: next });
+    // The same values again are no news.
+    plot.update({ columns: { ...next } });
+    plot.update({ columns: { ...next, activeMask: Uint32Array.of(0b101) } });
+    return { events, index: plot.commands.getStateSnapshot().hoverSourceIndex };
+  } finally { plot.dispose(); }
+}
+
 export async function getLineStreamMaximum(encoded: boolean, hasPoints: boolean) {
   const rows = [{ id: 'a', x: 1, y: hasPoints ? 2 : null }, { id: 'b', x: null, y: 1e8 }, { id: 'c', x: 2, y: hasPoints ? 3 : null }];
   const plot = await createLineStreamingPlot(host, {

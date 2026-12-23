@@ -1438,7 +1438,14 @@ export function createXyEngine<
     if (plot === undefined) {
       return null;
     }
-    if (chart.hoverAtRow !== undefined) return chart.hoverAtRow(pointIndex, plot.id, context);
+    if (chart.hoverAtRow !== undefined) {
+      // The row can have a value in another subplot only.
+      for (const { id } of [plot, ...optionsState.spec.plots.filter((item) => item !== plot)]) {
+        const hover = chart.hoverAtRow(pointIndex, id, context);
+        if (hover !== null) return hover;
+      }
+      return null;
+    }
 
     const x = optionsState.columns.x[pointIndex];
     const yKey = chart.getYKeys(plot).find((key) => Number.isFinite(optionsState.columns.y[key]?.[pointIndex]));

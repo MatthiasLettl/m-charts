@@ -270,7 +270,9 @@ export function MLinePlotRoute() {
 
   const plot = mounted?.plot ?? null;
   // A stream keeps the spec it starts with.
-  useEffect(() => { if (streamKind === null) plot?.update({ spec }); }, [plot, spec, streamKind]);
+  useEffect(() => {
+    if (streamKind === null && plot !== null) plot.update({ dataDomain: getHome(clientView!.view, columns!, spec), spec });
+  }, [clientView, columns, plot, spec, streamKind]);
   useEffect(() => { plot?.update({ theme }); }, [plot, theme]);
   useEffect(() => {
     plot?.update(toPlotLook(look));
@@ -297,6 +299,7 @@ export function MLinePlotRoute() {
     if (plot === null || clientView === undefined || columns === undefined) return;
     const home = getHome(clientView.view, columns, spec);
     setIsMoved(clientView.view.getTransformations().length > 0);
+    plot.update({ dataDomain: home });
     zoomRef.current = trackZoom(home, home, (view) => plot.commands.setViewport(view, 'programmatic'), setIsZoomed);
     showAll();
   };
