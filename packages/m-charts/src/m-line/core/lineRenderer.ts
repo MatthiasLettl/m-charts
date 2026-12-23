@@ -52,6 +52,10 @@ export abstract class LineRenderer implements XyRendererLike {
   /** Draws and returns null when the renderer is not ready. */
   protected abstract drawFrame(frame: LineFrame): LineDrawMetrics | null;
   protected abstract release(): void;
+  /** Whether the GPU still has frames to draw. Another one would only show up later. */
+  protected isGpuBehind(): boolean {
+    return false;
+  }
 
   update(options: Partial<LineRendererOptions> | Partial<XyControllerOptions>): void {
     if (this.isDisposed) return;
@@ -145,6 +149,11 @@ export abstract class LineRenderer implements XyRendererLike {
     if (this.animationFrame !== 0 || this.isDisposed) return;
     this.animationFrame = requestAnimationFrame(() => {
       this.animationFrame = 0;
+      if (this.isGpuBehind()) {
+        this.scene.reducePreview();
+        this.scheduleDraw();
+        return;
+      }
       this.draw(this.isGesture);
     });
   }

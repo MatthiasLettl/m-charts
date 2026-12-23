@@ -57,6 +57,7 @@ export interface LineRun {
   readonly seriesStart: number;
   readonly start: number;
   readonly style: LineRowStyle;
+  /** Values by position. */
   readonly x: ArrayLike<number>;
   readonly y: ArrayLike<number>;
 }
@@ -172,9 +173,8 @@ export class LinePoints {
 
   private add(position: number, isSameColumn: boolean): void {
     const { area, run } = this;
-    const row = run.order === null ? position : run.order[position]!;
-    const x = area.left + (run.x[row]! - area.xMin) * area.xScale;
-    const y = area.top + (area.yMax - run.y[row]!) * area.yScale;
+    const x = area.left + (run.x[position]! - area.xMin) * area.xScale;
+    const y = area.top + (area.yMax - run.y[position]!) * area.yScale;
     if (this.isOpen) {
       if (isSameColumn || run.connectGaps || position - this.position === 1) this.addSegment(x, y);
       else this.close();
@@ -190,6 +190,7 @@ export class LinePoints {
       else if (position % DASH_RESTART_ROWS === 0) this.distance = 0;
     }
     const { style } = run;
+    const row = run.order === null ? position : run.order[position]!;
     const width = style.getWidthPx?.(row) ?? style.widthPx;
     if (width > this.maxWidthPx) this.maxWidthPx = width;
     this.color = style.getColor?.(row) ?? style.color;
@@ -262,17 +263,14 @@ export class LinePoints {
   }
 
   private getDistanceBefore(position: number): number {
-    const { area, levels, order, seriesStart, x, y } = this.run;
+    const { area, levels, seriesStart, x, y } = this.run;
     const { xScale, yScale } = area;
     let distance = 0;
     let previous = -1;
     for (let at = Math.max(seriesStart, position - position % DASH_RESTART_ROWS); at <= position; at += 1) {
       if (!levels.isActive(at)) continue;
-      const row = order === null ? at : order[at]!;
-      if (previous >= 0) {
-        distance += Math.hypot((x[row]! - x[previous]!) * xScale, (y[row]! - y[previous]!) * yScale);
-      }
-      previous = row;
+      if (previous >= 0) distance += Math.hypot((x[at]! - x[previous]!) * xScale, (y[at]! - y[previous]!) * yScale);
+      previous = at;
     }
     return distance;
   }

@@ -199,6 +199,16 @@ assert.equal(hitRegions()[0], firstHitRegion, 'Redraws keep element identity for
 assert.equal(hitRegions()[0]!.getAttribute('data-x-min'), '20');
 assert.equal(hitRegions()[0]!.getAttribute('data-x-max'), '80');
 
+// The lowest label of a plot stays clear of the highest one of the plot below. The outer ones keep their place.
+{
+  const [upper, lower] = plot.commands.getLayout().plotRects;
+  const places = svg.findAllByClass('scatter-fast-overlay-y-label').map((label) => Number(label.getAttribute('y')));
+  const [lastOfUpper, firstOfLower] = [upper!.yCssPx + upper!.heightCssPx - 4, lower!.yCssPx + 4];
+  assert.ok(places.includes(upper!.yCssPx) && places.includes(lower!.yCssPx + lower!.heightCssPx));
+  assert.ok(places.includes(lastOfUpper) && places.includes(firstOfLower));
+  assert.ok(places.every((y) => y <= lastOfUpper || y >= firstOfLower));
+}
+
 // Focus changes resize the subplots through update().
 plot.update({ focusedPlotId: 'a' });
 assert.deepEqual(layoutEvents, ['update']);

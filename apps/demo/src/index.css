@@ -18,6 +18,8 @@
 @source "./lib";
 @source "./routes/ExplorerPage.tsx";
 @source "./routes/explorer";
+@source "./routes/line";
+@source "./routes/MLinePlotRoute.tsx";
 @source "./routes/NotFoundPage.tsx";
 @source "./routes/OverviewPage.tsx";
 @source "./routes/overview";

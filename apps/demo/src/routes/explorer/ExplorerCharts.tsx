@@ -16,14 +16,14 @@ import { Details } from './Details.tsx';
 import { createDetailsStore } from './detailsStore.ts';
 import type { Controls as PlotControls, DragMode } from './gestures.ts';
 import { Filters } from './Filters.tsx';
-import { getScatterSteps, getStepName, STEPS, type ScatterMode, type StepRange } from './looks.ts';
+import { getXySteps, getStepName, STEPS, type XyMode, type StepRange } from './looks.ts';
 import { ModeSwitch } from './ModeSwitch.tsx';
 import { PlotHost, type CreatePlot, type PlotGroup, type PlotState } from './PlotHost.tsx';
 import { createSelection } from './selection.ts';
 import { SelectionBar } from './SelectionBar.tsx';
 import { SizeControl } from './SizeControl.tsx';
 import { usePageScrolls } from './usePageScrolls.ts';
-import { createHistogram, createParallel, createScatter, type ExplorerPlot, type ParallelView, type ScatterView } from './plots.ts';
+import { createHistogram, createLines, createParallel, createScatter, type ExplorerPlot, type ParallelView, type ScatterView } from './plots.ts';
 
 /** A filter that belongs to the page. The link hides the other rows in all charts. */
 export interface QuickFilter {
@@ -37,6 +37,8 @@ export interface QuickFilter {
 const LIMIT = 'selected';
 /** A trackpad reports a movement in many small parts. */
 const STEP_PAUSE_MS = 45;
+/** On a phone, selects next to each other share the row instead of taking one each. */
+const FILL_PHONE = 'max-sm:w-auto max-sm:min-w-20 max-sm:max-w-none max-sm:flex-1';
 const ALT = /Mac/u.test(navigator.userAgent) ? '⌥' : 'Alt';
 
 export interface DrawnBy { readonly gpu: DemoGpu; readonly renderer: ResolvedDemoRenderer }
@@ -50,7 +52,7 @@ function createQueue() {
 }
 
 /** All charts of one table. The link keeps their rows in step, the page decides which columns they show. */
-export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickFilters, renderer, size, status, table }: {
+export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickFilters, renderer, size, startMode, status, table }: {
   charts: ChartColumns;
   /** Messages above the charts. */
   notice: ReactNode;
@@ -60,6 +62,8 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   renderer: DemoRenderer;
   /** Picks the number of rows, in place of the text that names it. */
   size: ReactNode;
+  /** How the first chart draws at first. */
+  startMode: XyMode;
   /** Replaces the count while the table has no rows yet. */
   status: string | null;
   table: ExplorerTable;
@@ -72,7 +76,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   const [dragMode, setDragMode] = useState<DragMode>('zoom');
   const pageScrolls = usePageScrolls();
   const controls = useMemo<PlotControls>(() => ({ drag: dragMode, wheel: !pageScrolls }), [dragMode, pageScrolls]);
-  const [mode, setMode] = useState<ScatterMode>('points');
+  const [mode, setMode] = useState(startMode);
   // By chart and by what the size means there.
   const [steps, setSteps] = useState<Readonly<Record<string, number>>>({});
   const [ranges, setRanges] = useState<Readonly<Record<string, StepRange>>>({});
@@ -117,7 +121,11 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   const color = charts.color === null ? null : byKey.get(charts.color)!;
   const axes = useMemo(() => charts.axes.map((key) => byKey.get(key)!), [byKey, charts.axes]);
   const colors = useMemo(() => (color === null ? null : createRowColors(color, rowCount)), [color, rowCount]);
-  const createScatterPlot = useCallback<CreatePlot<ScatterView>>((host, setup, kept) => createScatter(host, setup, x, y, kept), [x, y]);
+  // Points, bubbles and cells are one plot. Lines are another one, with the same axes, zoom and selection.
+  const isLine = mode === 'line';
+  const series = isLine && color?.kind === 'category' ? color : null;
+  const createXyPlot = useCallback<CreatePlot<ScatterView>>((host, setup, kept) => (isLine
+    ? createLines(host, setup, x, y, series, kept) : createScatter(host, setup, x, y, kept)), [isLine, series, x, y]);
   const createParallelPlot = useCallback<CreatePlot<ParallelView>>((host, setup, kept) => createParallel(host, setup, axes, kept), [axes]);
   const shown = [...new Set([y, x, ...(color === null ? [] : [color]), ...axes, ...charts.histograms.map((key) => byKey.get(key)!)])];
 
@@ -141,7 +149,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
 
   const getSize = (id: string, column = '') => {
     const key = `${id} ${id === 'scatter' ? mode : column}`;
-    const range = id === 'scatter' ? getScatterSteps(mode, rowCount) : ranges[id] === undefined ? STEPS : ranges[id];
+    const range = id === 'scatter' ? getXySteps(mode, rowCount) : ranges[id] === undefined ? STEPS : ranges[id];
     const current = steps[key] ?? 0;
     const change = (next: number) => {
       if (range !== null) setSteps((before) => ({ ...before, [key]: Math.min(range.max, Math.max(range.min, next)) }));
@@ -169,12 +177,14 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
 
   const isEmpty = rowCount === 0;
   const ready = !isEmpty && plotIds.every((id) => states[id] === 'ready');
-  // Bubbles and the heat map show counts instead of the color column, so only the lines have a legend then.
+  // Bubbles and the heat map show counts instead of the color column, so only the last chart has a legend then.
+  const showsColor = mode === 'points' || isLine;
   const colorChoice = (
     // Phones show the legend below everything else.
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground max-sm:contents">
       {color === null ? null : <div className="max-sm:order-1 max-sm:w-full"><Legend column={color} /></div>}
       <ColumnSelect<string | null>
+        className={FILL_PHONE}
         columns={columns}
         label="Color"
         noneLabel="No color"
@@ -236,16 +246,16 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
         <Panel
           header={(
             <>
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-sm text-muted-foreground">
-                <ColumnSelect columns={columns} label="Vertical axis" onChange={(key) => onChartsChange({ ...charts, y: key })} value={charts.y} />
+              <div className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground max-sm:w-full">
+                <ColumnSelect className={FILL_PHONE} columns={columns} label="Vertical axis" onChange={(key) => onChartsChange({ ...charts, y: key })} value={charts.y} />
                 by
-                <ColumnSelect columns={columns} label="Horizontal axis" onChange={(key) => onChartsChange({ ...charts, x: key })} value={charts.x} />
+                <ColumnSelect className={FILL_PHONE} columns={columns} label="Horizontal axis" onChange={(key) => onChartsChange({ ...charts, x: key })} value={charts.x} />
               </div>
               <div className="flex items-center gap-1">
                 <ModeSwitch mode={mode} onChange={setMode} />
                 {scatterSize.control}
               </div>
-              {mode === 'points' ? colorChoice : null}
+              {showsColor ? colorChoice : null}
             </>
           )}
           label={`${y.label} by ${x.label}`}
@@ -256,7 +266,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
                 colors={colors}
                 columnsKey={`${charts.x} ${charts.y}`}
                 controls={controls}
-                create={createScatterPlot}
+                create={createXyPlot}
                 group={group}
                 id="scatter"
                 mode={mode}
@@ -289,7 +299,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
             <>
               <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 max-sm:gap-x-2">
                 <h2 className="m-0 text-sm font-semibold">All values of a row</h2>
-                {mode === 'points' ? null : colorChoice}
+                {showsColor ? null : colorChoice}
               </div>
               {selectedCount === null ? null : (
                 <SelectionBar count={selectedCount} onClear={selection.clear} onLimit={showOnlySelected} ref={selectionBarRef} />

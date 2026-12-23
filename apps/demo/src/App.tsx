@@ -10,6 +10,7 @@ const MParallelPlotRoute = lazy(async () => ({ default: (await import('./routes/
 const MParallelPackageFixture = lazy(async () => ({ default: (await import('./routes/MParallelPackageFixture.tsx')).MParallelPackageFixture }));
 const MScatterPackageFixture = lazy(async () => ({ default: (await import('./routes/MScatterPackageFixture.tsx')).MScatterPackageFixture }));
 const MScatterPlotRoute = lazy(async () => ({ default: (await import('./routes/MScatterPlotRoute.tsx')).MScatterPlotRoute }));
+const MLinePlotRoute = lazy(async () => ({ default: (await import('./routes/MLinePlotRoute.tsx')).MLinePlotRoute }));
 const MHistogramPackageFixture = lazy(async () => ({ default: (await import('./routes/MHistogramPackageFixture.tsx')).MHistogramPackageFixture }));
 const MHistogramPlotRoute = lazy(async () => ({ default: (await import('./routes/MHistogramPlotRoute.tsx')).MHistogramPlotRoute }));
 
@@ -80,6 +81,7 @@ export default function App() {
           <Route path="/explorer" element={<ExplorerPage />} />
           <Route path="/m-scatter" element={<MScatterPlotRoute />} />
           <Route path="/m-scatter-fixture" element={<MScatterPackageFixture />} />
+          <Route path="/m-line" element={<MLinePlotRoute />} />
           <Route path="/m-parallel" element={<MParallelPlotRoute />} />
           <Route path="/m-parallel-fixture" element={<MParallelPackageFixture />} />
           <Route path="/m-histogram" element={<MHistogramPlotRoute />} />

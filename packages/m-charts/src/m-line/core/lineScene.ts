@@ -10,7 +10,7 @@ import { LineLevels, NO_POSITION } from './lineLevels.js';
 import {
   getDashPeriodPx, LinePoints, MAX_LINE_INDEX, packLineColor, packLineStyle, type LineArea, type LineRowStyle,
 } from './linePoints.js';
-import { createLineRows, findPosition, type LineRows } from './lineRows.js';
+import { createLineRows, findPosition, sortValues, type LineRows } from './lineRows.js';
 import { createLineEntries, DEFAULT_LINE_COLORS, type LineEntry, type ResolvedLinePlotSpec } from './spec.js';
 import type {
   LineColor, LineColumns, LineHoverEvent, LineHoverValue, LineLegendItem, LineLooks, LineTheme, LineViewport,
@@ -104,6 +104,8 @@ export class LineScene {
   private previewPoints = PREVIEW_POINTS;
   private rows: LineRows | null = null;
   private selectedLevels = new Map<string, LineLevels>();
+  /** Values in the order of the lines. */
+  private sorted = new Map<string, ArrayLike<number>>();
   private selectedMask: RowMask | null = null;
   private version = 0;
   private widthCssPx = 0;
@@ -162,6 +164,7 @@ export class LineScene {
     this.entries = null;
     this.resetSelection();
     this.rows = null;
+    this.sorted.clear();
     if (rows === null) return;
     const next = this.getRows();
     if (rows.order === null && next.order === null && rows.starts.length === 2 && next.starts.length === 2 &&
@@ -179,6 +182,11 @@ export class LineScene {
     return this.frame!;
   }
 
+  /** The GPU needs longer than a frame, which the time to prepare one does not tell. */
+  reducePreview(): void {
+    this.previewPoints = Math.max(MIN_PREVIEW_POINTS, Math.min(this.previewPoints, this.pointCount) * 0.8);
+  }
+
   /** Finds the line and row under the pointer. */
   lookup({ pointerCssX, pointerCssY, source }: {
     readonly pointerCssX: number; readonly pointerCssY: number; readonly source: LineHoverEvent['source'];
@@ -188,9 +196,9 @@ export class LineScene {
       pointerCssX >= xCssPx && pointerCssX <= xCssPx + widthCssPx && pointerCssY >= yCssPx && pointerCssY <= yCssPx + heightCssPx);
     const yRange = rect && this.options.viewport.yByPlot[rect.id];
     if (rect === undefined || yRange === undefined) return null;
-    const { columns: { x }, viewport } = this.options;
+    const { viewport } = this.options;
     const toX = (pixel: number) => pixelToAxis(pixel, viewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx);
-    const { order, starts } = this.getRows();
+    const { order, starts, x } = this.getRows();
     let best: { distance: number; entry: LineEntry; position: number } | null = null;
     let candidateCount = 0;
     for (const entry of this.getEntries()) {
@@ -200,9 +208,8 @@ export class LineScene {
       const seriesEnd = starts[entry.series + 1]!;
       const consider = (position: number) => {
         if (position === NO_POSITION) return;
-        const row = order?.[position] ?? position;
-        if (x[row]! < viewport.x.min || x[row]! > viewport.x.max) return;
-        const point = this.getCanvasPoint(rect, row, entry.yKey);
+        if (x[position]! < viewport.x.min || x[position]! > viewport.x.max) return;
+        const point = this.getCanvasPoint(rect, order?.[position] ?? position, entry.yKey);
         const distance = Math.hypot(point.canvasX - pointerCssX, point.canvasY - pointerCssY);
         candidateCount += 1;
         if (best === null || distance < best.distance) best = { distance, entry, position };
@@ -210,8 +217,8 @@ export class LineScene {
       const position = this.getNearestPosition(entry, toX(pointerCssX));
       consider(position);
       // Many rows can lie below the pointer. Their peaks are what people point at.
-      const from = findPosition(x, order, toX(pointerCssX - HOVER_REACH_CSS_PX), seriesStart, seriesEnd, seriesEnd - seriesStart);
-      const to = findPosition(x, order, toX(pointerCssX + HOVER_REACH_CSS_PX), from, seriesEnd);
+      const from = findPosition(x, toX(pointerCssX - HOVER_REACH_CSS_PX), seriesStart, seriesEnd, seriesEnd - seriesStart);
+      const to = findPosition(x, toX(pointerCssX + HOVER_REACH_CSS_PX), from, seriesEnd);
       if (to - from > 1) {
         levels.find(from, to);
         const { max, min } = levels;
@@ -272,28 +279,27 @@ export class LineScene {
 
   /** The hovered row, and the nearest row of every other line. */
   private getValues(row: number, hovered: LineEntry): LineHoverValue[] {
-    const { columns: { x }, viewport } = this.options;
-    const { order, starts } = this.getRows();
+    const { columns, viewport } = this.options;
+    const { order, starts, x } = this.getRows();
     const rects = new Map(this.getPlotRects().map((rect) => [rect.id, rect]));
-    const hoveredX = x[row]!;
+    const hoveredX = columns.x[row]!;
     const reach = MAX_VALUE_DISTANCE_CSS_PX * (viewport.x.max - viewport.x.min) /
       Math.max(1, rects.get(hovered.plotId)?.widthCssPx ?? 1);
-    const rowAt = (position: number) => order?.[position] ?? position;
     return this.getEntries().flatMap((entry) => {
       const rect = rects.get(entry.plotId);
       if (rect === undefined || viewport.yByPlot[entry.plotId] === undefined) return [];
       if (entry === hovered) return [this.createValue(entry, row, rect)];
       const start = starts[entry.series]!;
       const end = starts[entry.series + 1]!;
-      if (start === end || x[rowAt(start)]! - reach > hoveredX || x[rowAt(end - 1)]! + reach < hoveredX) return [];
+      if (start === end || x[start]! - reach > hoveredX || x[end - 1]! + reach < hoveredX) return [];
       // Lines of one table have their value in the same row.
       if (entry.series === hovered.series && this.isRowActive(entry.yKey, row)) return [this.createValue(entry, row, rect)];
       const position = this.getNearestPosition(entry, hoveredX);
       // A missing value in the same row is a gap, unless its neighbor is close.
       if (position === NO_POSITION || (
-        entry.series === hovered.series && Math.abs(x[rowAt(position)]! - hoveredX) > reach
+        entry.series === hovered.series && Math.abs(x[position]! - hoveredX) > reach
       )) return [];
-      return [this.createValue(entry, rowAt(position), rect)];
+      return [this.createValue(entry, order?.[position] ?? position, rect)];
     });
   }
 
@@ -335,16 +341,15 @@ export class LineScene {
   }
 
   private getNearestPosition({ series, yKey }: LineEntry, target: number): number {
-    const { x } = this.options.columns;
-    const { order, starts } = this.getRows();
+    const { starts, x } = this.getRows();
     const levels = this.getLevels(yKey);
     const start = starts[series]!;
     const end = starts[series + 1]!;
-    const middle = findPosition(x, order, target, start, end, end - start);
+    const middle = findPosition(x, target, start, end, end - start);
     const before = levels.last(start, middle);
     const after = levels.first(middle, end);
     if (before === NO_POSITION || after === NO_POSITION) return before === NO_POSITION ? after : before;
-    return target - x[order?.[before] ?? before]! < x[order?.[after] ?? after]! - target ? before : after;
+    return target - x[before]! < x[after]! - target ? before : after;
   }
 
   private getPlotRects(): XyPlotRect[] {
@@ -374,10 +379,10 @@ export class LineScene {
   private buildLines(isPreview: boolean): void {
     const startedAt = performance.now();
     const { points } = this;
-    const { areaBaseline = 0, areaOpacity = 0.2, columns, lineWidthScale = 1, visualizationMode } = this.options;
+    const { areaBaseline = 0, areaOpacity = 0.2, lineWidthScale = 1, visualizationMode } = this.options;
     const theme = { ...DEFAULT_LINE_THEME, ...this.options.theme };
     const pixelRatio = this.widthPx / this.widthCssPx;
-    const { order, starts } = this.getRows();
+    const { order, starts, x } = this.getRows();
     const entries = this.getEntries();
     const areas = this.getPlotRects().map((rect) => ({ area: this.getArea(rect), id: rect.id }));
     const plotWidthPx = Math.max(1, ...areas.map(({ area }) => area === null ? 0 : area.right - area.left));
@@ -429,8 +434,8 @@ export class LineScene {
           seriesStart: starts[entry.series]!,
           start,
           style,
-          x: columns.x,
-          y: columns.y[entry.yKey]!,
+          x,
+          y: this.getSorted(entry.yKey),
         });
       };
 
@@ -567,13 +572,13 @@ export class LineScene {
 
   /** Positions of the rows inside the viewport, for each series. */
   private getVisibleRows(): VisibleRows[] {
-    const { columns: { x }, viewport } = this.options;
-    const { order, starts } = this.getRows();
+    const { viewport } = this.options;
+    const { starts, x } = this.getRows();
     return Array.from({ length: starts.length - 1 }, (_, series) => {
       const seriesStart = starts[series]!;
       const seriesEnd = starts[series + 1]!;
-      const start = findPosition(x, order, viewport.x.min, seriesStart, seriesEnd, seriesEnd - seriesStart);
-      return { end: findPosition(x, order, viewport.x.max, start, seriesEnd, seriesEnd - start), start };
+      const start = findPosition(x, viewport.x.min, seriesStart, seriesEnd, seriesEnd - seriesStart);
+      return { end: findPosition(x, viewport.x.max, start, seriesEnd, seriesEnd - start), start };
     });
   }
 
@@ -582,8 +587,8 @@ export class LineScene {
    * keeps its points while it moves, instead of flickering.
    */
   private getPixelColumns(area: LineArea, { end, start }: VisibleRows, columnPx: number): PixelColumns {
-    const { columns: { x }, viewport } = this.options;
-    const { order } = this.getRows();
+    const { viewport } = this.options;
+    const { x } = this.getRows();
     const step = columnPx / area.xScale;
     const origin = Math.floor(viewport.x.min / step);
     const count = Math.max(1, Math.ceil(viewport.x.max / step) - origin);
@@ -592,7 +597,7 @@ export class LineScene {
     let position = start;
     let guess = Math.ceil((end - start) / count);
     for (let column = 1; column < count; column += 1) {
-      const next = findPosition(x, order, (origin + column) * step, position, end, guess);
+      const next = findPosition(x, (origin + column) * step, position, end, guess);
       guess = next - position;
       starts[column] = next;
       position = next;
@@ -603,15 +608,15 @@ export class LineScene {
 
   /** Whether a line goes up and down so often that gaps in it would look like noise. */
   private isBusy(levels: LineLevels, { end, start }: VisibleRows, area: LineArea): boolean {
-    const { columns: { x }, viewport } = this.options;
-    const { order } = this.getRows();
+    const { viewport } = this.options;
+    const { x } = this.getRows();
     const samples = 32;
     const step = (viewport.x.max - viewport.x.min) / samples;
     let height = 0;
     let found = 0;
     for (let sample = 0; sample < samples; sample += 1) {
-      const from = findPosition(x, order, viewport.x.min + sample * step, start, end, end - start);
-      const to = findPosition(x, order, viewport.x.min + sample * step + 3 / area.xScale, from, end);
+      const from = findPosition(x, viewport.x.min + sample * step, start, end, end - start);
+      const to = findPosition(x, viewport.x.min + sample * step + 3 / area.xScale, from, end);
       if (to - from < 2) continue;
       levels.find(from, to);
       if (levels.min === NO_POSITION) continue;
@@ -662,19 +667,29 @@ export class LineScene {
   private getLevels(yKey: string): LineLevels {
     let levels = this.levels.get(yKey);
     if (levels === undefined) {
-      const { activeMask, y } = this.options.columns;
+      const { activeMask } = this.options.columns;
       const { order, starts } = this.getRows();
-      levels = new LineLevels(y[yKey]!, order, activeMask, starts.at(-1)!);
+      levels = new LineLevels(this.getSorted(yKey), order, activeMask, starts.at(-1)!);
       this.levels.set(yKey, levels);
     }
     return levels;
+  }
+
+  private getSorted(yKey: string): ArrayLike<number> {
+    let values = this.sorted.get(yKey);
+    if (values === undefined) {
+      const { order, starts } = this.getRows();
+      values = sortValues(this.options.columns.y[yKey]!, order, starts);
+      this.sorted.set(yKey, values);
+    }
+    return values;
   }
 
   private getSelectedLevels(yKey: string): LineLevels {
     let levels = this.selectedLevels.get(yKey);
     if (levels === undefined) {
       const { order, starts } = this.getRows();
-      levels = new LineLevels(this.options.columns.y[yKey]!, order, this.selectedMask ??= this.createSelectedMask(), starts.at(-1)!);
+      levels = new LineLevels(this.getSorted(yKey), order, this.selectedMask ??= this.createSelectedMask(), starts.at(-1)!);
       this.selectedLevels.set(yKey, levels);
     }
     return levels;
@@ -698,9 +713,14 @@ export class LineScene {
     if (!isSameData || columns.x !== previous.x || columns.xOrder !== previous.xOrder || columns.series !== previous.series) {
       this.rows = null;
       this.levels.clear();
-    } else if (columns.activeMask !== previous.activeMask) this.levels.clear();
-    else {
-      for (const yKey of [...this.levels.keys()]) if (columns.y[yKey] !== previous.y[yKey]) this.levels.delete(yKey);
+      this.sorted.clear();
+    } else {
+      if (columns.activeMask !== previous.activeMask) this.levels.clear();
+      for (const yKey of Object.keys(previous.y)) {
+        if (columns.y[yKey] === previous.y[yKey]) continue;
+        this.levels.delete(yKey);
+        this.sorted.delete(yKey);
+      }
     }
     this.resetSelection();
   }

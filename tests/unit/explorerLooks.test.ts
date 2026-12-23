@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import { getIntegerBarWidths, getScatterSteps } from '../../apps/demo/src/routes/explorer/looks.ts';
+import { getIntegerBarWidths, getXySteps } from '../../apps/demo/src/routes/explorer/looks.ts';
 
 // Every width holds whole numbers and fits the steps of the axis.
 assert.deepEqual(getIntegerBarWidths(60, 12, 3), { start: 2, widths: [1, 2, 3, 4, 6, 12] });
@@ -12,7 +12,7 @@ assert.equal(widths[0], 1e10);
 
 // Every smaller size must show: the library draws very many points smaller, and none below a pixel.
 Object.assign(globalThis, { window: { devicePixelRatio: 1 } });
-assert.equal(getScatterSteps('points', 1_000_000)!.min, -2);
-assert.equal(Math.abs(getScatterSteps('points', 5_000_000)!.min), 0);
+assert.equal(getXySteps('points', 1_000_000)!.min, -2);
+assert.equal(Math.abs(getXySteps('points', 5_000_000)!.min), 0);
 
 console.log('Explorer looks tests passed');

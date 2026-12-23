@@ -782,21 +782,23 @@ The demo routes are:
   the 1M WebGPU scatter and parallel views add `?generate=auto`, which
   generates a missing 1M dataset right away (one-shot; removed from the URL
   once used) instead of showing the Generate step
-- `/explorer`: a scatter plot, histograms and parallel
+- `/explorer`: a scatter plot or lines, histograms and parallel
   coordinates of the same rows, linked with `createPlotLink`. It starts with a
   million made-up taxi rides, or 200,000 on phones and computers with up to four
-  cores or without a GPU. `?points=` sets the number of rides, up to 5,000,000.
+  cores or without a GPU. `?points=` sets the number of rows, up to 5,000,000,
+  and `?sample=wind` opens made-up readings of three wind turbines as lines.
   Zooming changes one chart, a selection marks the same rows in all of them, and
   filters hide rows everywhere. For that the page keeps the selection itself,
   draws it with `selectedSourceIndices`, and gives only filters to the link. The
-  scatter plot also draws bubbles and a heat map.
+  first chart draws points, bubbles, a heat map or lines. Files whose values
+  follow each other in time start with lines.
   "Open your file" or dropping a file reads CSV and Parquet in a worker, without
   uploading it.
   It shows the first 5 million rows and 50 million values of a file, or 1 and 10
   million on those smaller devices, and leaves out columns that are neither
   numbers, dates nor a few repeated values. Every chart can show any column.
   Old `/linked` URLs redirect here
-- `/m-scatter`, `/m-histogram` and `/m-parallel`, one route per chart, plus
+- `/m-scatter`, `/m-line`, `/m-histogram` and `/m-parallel`, one route per chart, plus
   `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
   `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top
   bar pick the renderer; switching recreates the plot with the same data
@@ -811,6 +813,8 @@ The demo routes are:
     release the previous large CPU/GPU resources.
   - `?tables=multi` adds the secondary tables; `/m-histogram?histMode=bar`
     shows pre-aggregated bars.
+  - `/m-line` makes its data in a worker and stores nothing. `?turbines=50`
+    draws 50 lines from a series column, and `?viz=area` fills them.
   - `?webgpuData=stream-local` streams the selected IndexedDB dataset and keeps
     `tables=multi`; `?webgpuData=stream-http` fetches a small paged binary
     sample with unknown-count buffer growth; `?webgpuData=stream-function`

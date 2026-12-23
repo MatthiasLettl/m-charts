@@ -12,6 +12,7 @@ import type { LineWebgpuDiagnostics, LineWebgpuRendererOptions } from './types.j
 const SAMPLE_COUNT = 4;
 const DEPTH_FORMAT = 'depth24plus';
 const UNIFORM_BYTES = 32;
+const MAX_PENDING_FRAMES = 2;
 
 interface PointBuffer {
   buffer: GPUBuffer | null;
@@ -28,6 +29,7 @@ interface GpuResources {
   color: GPUTexture | null;
   depth: GPUTexture | null;
   uniforms: GPUBuffer | null;
+  pendingFrames: number;
   uploadedVersion: number;
 }
 
@@ -112,12 +114,18 @@ export class LineWebgpuRenderer extends LineRenderer {
     timing?.resolve(encoder);
     device.queue.submit([encoder.finish()]);
     timing?.submitted();
+    gpu.pendingFrames += 1;
+    void waitForGpuWork(device.queue).catch(() => undefined).then(() => { gpu.pendingFrames -= 1; });
     return {
       drawCalls: all.length,
       gpuDurationMs: this.gpuTimer?.lastDurationMs,
       gpuTimerSupported: context.timestampQuerySupported,
       uploadBytes,
     };
+  }
+
+  protected override isGpuBehind(): boolean {
+    return (this.gpu?.pendingFrames ?? 0) >= MAX_PENDING_FRAMES;
   }
 
   protected release(): void {
@@ -264,6 +272,7 @@ function createResources({ device, format }: LeasedWebgpuContext): GpuResources 
     lines: { buffer: null },
     uniforms: null,
     uniformStride: Math.max(UNIFORM_BYTES, device.limits.minUniformBufferOffsetAlignment),
+    pendingFrames: 0,
     uploadedVersion: -1,
   };
 }

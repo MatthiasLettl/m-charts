@@ -28,7 +28,7 @@ back to the identical seeded browser worker when a stored copy is absent.
 
 ## End-to-end path
 
-The WebGPU and WebGL2 routes for all three charts use the same response.
+The WebGPU and WebGL2 routes for all charts use the same response.
 
 ```text
 Vercel Function ReadableStream
@@ -36,12 +36,12 @@ Vercel Function ReadableStream
   -> createFastScatterJsonRecordBatchSource
   -> createFastScatterWebgpuStreamSourceFromRecordBatches
   -> scatter typed batches
-  -> scatter / histogram / parallel streaming constructor in @matthiaslettl/m-charts
+  -> scatter / line / histogram / parallel streaming constructor in @matthiaslettl/m-charts
 ```
 
 The client never calls `response.json()`. The shared JSON decoder extracts the
 top-level `records` array incrementally in 1,000-record batches. Scatter uses
-those typed batches directly. The histogram adapter maps them to typed
+those typed batches directly, and lines use one of their columns. The histogram adapter maps them to typed
 histogram columns; the parallel adapter maps them to typed columns and packed
 GPU pages.
 
@@ -49,6 +49,7 @@ Use these routes:
 
 ```text
 /m-scatter?renderer=webgpu&webgpuData=stream-function
+/m-line?renderer=webgpu&webgpuData=stream-function
 /m-histogram?renderer=webgpu&webgpuData=stream-function
 /m-parallel?renderer=webgpu&webgpuData=stream-function
 ```

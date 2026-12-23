@@ -41,7 +41,7 @@ for (const [mode, rows] of [['points', 1_200_000], ['selection', 900_000], ['bub
   });
 }
 
-for (const chart of ['scatter', 'histogram', 'parallel'] as const) {
+for (const chart of ['scatter', 'line', 'histogram', 'parallel'] as const) {
   test(`${chart} reports its GPU and prefers WebGL2 on a GPU to WebGPU in software`, async ({ page }) => {
     test.skip(!hardware);
     const result = await page.evaluate(async ({ contracts, chart }) => {

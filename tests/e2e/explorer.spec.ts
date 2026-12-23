@@ -169,7 +169,7 @@ test('dragging can select instead, Space draws a free shape and Escape clears', 
 });
 
 for (const renderer of RENDERERS) {
-  test(`${renderer} draws points, bubbles and a heat map in the size that the wheel or a slider picks`, async ({ page }) => {
+  test(`${renderer} draws points, bubbles, a heat map and lines in the size that the wheel or a slider picks`, async ({ page }) => {
     const errors: string[] = [];
     page.on('pageerror', ({ message }) => errors.push(message));
     page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
@@ -183,11 +183,13 @@ for (const renderer of RENDERERS) {
       looks.add(await look());
     };
     await expectNewLook('points');
-    for (const [mode, size] of [['Bubbles', 'Bubble size'], ['Heat map', 'Cell size'], ['Points', 'Point size']] as const) {
+    for (const [mode, size] of [
+      ['Bubbles', 'Bubble size'], ['Heat map', 'Cell size'], ['Lines', 'Line width'], ['Points', 'Point size'],
+    ] as const) {
       await page.getByRole('radio', { name: mode }).click();
       if (mode !== 'Points') await expectNewLook(mode);
-      // Only points have the colors of a column, so the legend moves to the chart that still does.
-      await expect(panel(page, mode === 'Points' ? 'Fare by Distance' : 'All values').getByText('Airport')).toBeVisible();
+      // Only points and lines have the colors of a column, so the legend moves to the chart that still does.
+      await expect(panel(page, mode === 'Points' || mode === 'Lines' ? 'Fare by Distance' : 'All values').getByText('Airport')).toBeVisible();
       await page.getByRole('button', { name: size }).click();
       for (let step = 0; step < 3; step += 1) await page.getByRole('slider', { name: size }).press('ArrowRight');
       await page.keyboard.press('Escape');
@@ -218,6 +220,43 @@ for (const renderer of RENDERERS) {
     expect(errors).toEqual([]);
   });
 }
+
+test('the second sample starts with lines that select, filter and explain themselves like points', async ({ page }) => {
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await open(page);
+  await page.getByLabel('Sample', { exact: true }).selectOption('wind 200000');
+  await expect(page).toHaveURL(/sample=wind/u);
+  await expect(page.getByTestId('linked-count')).toHaveText('200,000 of 200,000 simulated readings');
+  await ready(page);
+  const name = 'Power by Time';
+  await expect(page.getByRole('radio', { name: 'Lines' })).toBeChecked();
+
+  await page.keyboard.down('Shift');
+  const [x, y] = await center(page, name);
+  await expect(async () => {
+    await page.mouse.move(x, y);
+    await page.mouse.move(x + 12, y, { steps: 3 });
+    await expect(page.getByTestId('explorer-details')).toContainText(/Power\s*[\d,.]+ kW.*Time\s*2026-10-.*Turbine [ABC]/su, { timeout: 500 });
+  }).toPass();
+  await page.keyboard.up('Shift');
+
+  // The zoom and the selection stay when points show the same rows.
+  await drag(page, name, [0.3, 0.4], [0.6, 0.42], 'left');
+  await drag(page, name, [0.4, 0.1], [0.6, 0.8], 'right');
+  await expect.poll(() => selected(page)).toBeGreaterThan(1000);
+  const before = await selected(page);
+  await page.getByRole('radio', { name: 'Points' }).click();
+  await ready(page);
+  expect(await selected(page)).toBe(before);
+  await expect(panel(page, name).getByRole('button', { name: 'Reset zoom' })).toBeVisible();
+  await page.getByRole('radio', { name: 'Lines' }).click();
+  await ready(page);
+  await page.getByRole('button', { name: 'Show only these' }).click();
+  await expect.poll(() => matches(page)).toBe(before);
+  await page.getByRole('button', { name: 'Clear all' }).click();
+  await page.getByRole('button', { name: 'Hot gearbox' }).click();
+  await expect.poll(() => matches(page)).toBeLessThan(100_000);
+});
 
 test('every chart shows the chosen columns, zooms back and tells details', async ({ page }) => {
   await page.setViewportSize({ height: 900, width: 1280 });
@@ -314,7 +353,7 @@ test('charts start again as they were when the browser drops their contexts', as
 
 test('another number of rides starts with its own count', async ({ page }) => {
   await open(page, '/explorer?renderer=webgl2&points=5000');
-  await page.getByLabel('Number of rides').selectOption('200000');
+  await page.getByLabel('Sample', { exact: true }).selectOption('rides 200000');
   await expect(page.getByTestId('linked-count')).toHaveText('200,000 of 200,000 simulated rides');
   // Computers without a GPU start with that many, so their URL names no number.
   await expect(page).not.toHaveURL(/points=5000/u);
@@ -337,6 +376,8 @@ for (const renderer of RENDERERS) {
     await expect(page.getByTestId('linked-count')).toHaveText('400 of 400 rows');
     await expect(panel(page, 'height by time')).toBeVisible();
     await expect(page.getByLabel('Color', { exact: true })).toHaveValue('c1');
+    // Values that follow each other in time start as lines.
+    await expect(page.getByRole('radio', { name: 'Lines' })).toBeChecked();
 
     // The first half of the time. The other charts count its rows.
     await drag(page, 'height by time', [0.15, 0.06], [0.57, 0.83], 'right');

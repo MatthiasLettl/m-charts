@@ -17,7 +17,11 @@ should remain unchanged.
   `LINE.md`.
 - Source copies: scatter plots now also need the folder `xy-plot`, which holds
   what they share with lines. Imports from the package stay the same.
-- Demo: a page for lines, and a line chart in the explorer.
+- Default axes of scatter plots and lines: the labels of stacked subplots no longer
+  overlap where two of them meet.
+- `GESTURES.md` explains how buttons on top of a plot get their clicks.
+- Demo: a page for lines at `/m-line`. The explorer draws lines too, and has a
+  second sample with readings of wind turbines.
 - Demo: the theme follows the light or dark mode of the device by default. The
   theme menu offers System, Light and Dark. A chosen `?theme=light` or
   `?theme=dark` stays in the URL and wins over the device.

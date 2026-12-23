@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { LineLevels, NO_POSITION } from '../../packages/m-charts/src/m-line/core/lineLevels.ts';
-import { createLineRows, findPosition } from '../../packages/m-charts/src/m-line/core/lineRows.ts';
+import { createLineRows, findPosition, sortValues } from '../../packages/m-charts/src/m-line/core/lineRows.ts';
 
 let state = 7;
 const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
@@ -21,7 +21,7 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
         const row = toRow(position);
         return Number.isFinite(y[row]) && (activeMask === undefined || (activeMask[row >>> 5]! >>> (row & 31) & 1) === 1);
       };
-      const levels = new LineLevels(y, order, activeMask, count);
+      const levels = new LineLevels(sortValues(y, order, Uint32Array.of(0, count)), order, activeMask, count);
       for (let round = 0; round < 500; round += 1) {
         const start = Math.floor(random() * count);
         const end = start + Math.floor(random() * (count - start + 1));
@@ -54,7 +54,9 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
 }
 
 const base = { ids: [], y: {} };
-assert.deepEqual(createLineRows({ ...base, x: Float64Array.of(1, 2, 3) }), { order: null, starts: Uint32Array.of(0, 3) });
+assert.deepEqual(createLineRows({ ...base, x: Float64Array.of(1, 2, 3) }), {
+  order: null, starts: Uint32Array.of(0, 3), x: Float64Array.of(1, 2, 3),
+});
 {
   // Rows without a position on X belong to no line.
   const { order, starts } = createLineRows({ ...base, x: Float64Array.of(3, Number.NaN, 1, 2) });
@@ -77,7 +79,7 @@ assert.throws(
   for (const target of [0, 1, 2, 3, 5, 9, 10]) {
     const expected = x.findIndex((value) => value >= target);
     for (const guess of [1, 2, 6]) {
-      assert.equal(findPosition(x, null, target, 0, x.length, guess), expected < 0 ? x.length : expected);
+      assert.equal(findPosition(x, target, 0, x.length, guess), expected < 0 ? x.length : expected);
     }
   }
 }

@@ -141,6 +141,35 @@ export function formatValue(column: TableColumn, position: number): string {
   return column.unit === undefined ? text : `${text} ${column.unit}`;
 }
 
+/** The color of each category from 0, and at the end the one of missing values. */
+export const getCategoryColors = ({ categories = [] }: TableColumn): readonly (readonly [number, number, number])[] =>
+  Array.from({ length: categories.length + 1 }, (_, index) => (index < categories.length ? CATEGORY_COLORS[index] : undefined) ?? OTHER_COLOR);
+
+/**
+ * Whether lines show the rows better than points: they are in order of time, and each value is close to the one
+ * before. With a category every one of them has its own line.
+ */
+export function suitsLines(x: TableColumn, y: TableColumn, series: TableColumn | null): boolean {
+  if (x.kind !== 'time' || y.kind !== 'number') return false;
+  const last = new Map<number, number>();
+  let [steps, before, count] = [0, -Infinity, 0];
+  let [min, max] = [Infinity, -Infinity];
+  for (let row = 0; row < Math.min(x.values.length, 20_000); row += 1) {
+    if (x.values[row]! < before) return false;
+    before = x.values[row]!;
+    const value = y.values[row]!;
+    if (Number.isNaN(value)) continue;
+    const line = series === null ? 0 : series.values[row]!;
+    const previous = last.get(line);
+    last.set(line, value);
+    [min, max] = [Math.min(min, value), Math.max(max, value)];
+    if (previous === undefined) continue;
+    steps += Math.abs(value - previous);
+    count += 1;
+  }
+  return count > 1 && steps / count < (max - min) * 0.1;
+}
+
 export interface LegendItem { readonly color: string; readonly label: string }
 const css = (color: readonly number[]) => `rgb(${color.join(' ')})`;
 

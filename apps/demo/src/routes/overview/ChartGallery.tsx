@@ -21,30 +21,40 @@ const WEBGPU_STATUS: Readonly<Record<WebgpuSupport, string>> = {
 };
 
 type Params = Readonly<Record<string, string>>;
+type Variant = readonly [label: string, params: Params];
 interface ChartFamily {
   readonly description: string;
-  readonly hasBars?: boolean;
-  readonly id: 'histogram' | 'parallel' | 'scatter';
+  readonly id: 'histogram' | 'line' | 'parallel' | 'scatter';
   /** For the million rows that WebGPU starts with. */
   readonly sample: Params;
   readonly title: string;
+  /** Several tables or lines of the same size. */
+  readonly many: Variant;
+  readonly other?: Variant;
 }
 
 const MILLION = { points: '1000000' };
 // Prepares a missing dataset right away, so that every link lands on a chart.
 const PREPARED = { ...MILLION, [WEBGPU_AUTO_GENERATE_PARAM]: WEBGPU_AUTO_GENERATE_VALUE };
+const MULTIPLE_TABLES: Variant = ['Multiple tables', { tables: 'multi' }];
 const FAMILIES: readonly ChartFamily[] = [
   {
     description: 'Zoom, pan, lasso, and measure in point, bubble, and heat map views.',
-    id: 'scatter', sample: PREPARED, title: 'Scatter',
+    id: 'scatter', sample: PREPARED, title: 'Scatter', many: MULTIPLE_TABLES,
+  },
+  {
+    description: 'Follow values over time as lines or areas. Single peaks stay visible at every zoom.',
+    id: 'line', sample: MILLION, title: 'Lines',
+    many: ['50 turbines', { turbines: '50' }], other: ['Areas', { viz: 'area' }],
   },
   {
     description: 'Stacked distributions with bin-size control, selection, and pre-aggregated input.',
-    hasBars: true, id: 'histogram', sample: MILLION, title: 'Histogram',
+    id: 'histogram', sample: MILLION, title: 'Histogram',
+    many: MULTIPLE_TABLES, other: ['Pre-aggregated bars', { histMode: 'bar' }],
   },
   {
     description: 'Compare records across many axes with brushing, axis zoom, and hover inspection.',
-    id: 'parallel', sample: PREPARED, title: 'Parallel coordinates',
+    id: 'parallel', sample: PREPARED, title: 'Parallel coordinates', many: MULTIPLE_TABLES,
   },
 ];
 
@@ -79,15 +89,15 @@ export function ChartGallery() {
         </div>
         <RendererChoice onChoose={choose} renderer={renderer} support={support} />
       </div>
-      <div className="grid gap-5 lg:grid-cols-3">
-        {FAMILIES.map(({ description, hasBars, id, sample, title }) => {
+      <div className="grid gap-5 lg:grid-cols-2">
+        {FAMILIES.map(({ description, id, many, other, sample, title }) => {
           const rows = renderer === 'webgpu' ? sample : {};
-          const variants = [
-            ['Multiple tables', { ...rows, tables: 'multi' }],
+          const variants: readonly Variant[] = [
+            [many[0], { ...rows, ...many[1] }],
             ['Streaming', { ...MILLION, webgpuData: 'stream-local' }],
             ['Server stream', { webgpuData: 'stream-function' }],
-            ...(hasBars === true ? [['Pre-aggregated bars', { histMode: 'bar' }] as const] : []),
-          ] as const;
+            ...(other === undefined ? [] : [other]),
+          ];
           return (
             <article
               aria-labelledby={`chart-card-${id}`}

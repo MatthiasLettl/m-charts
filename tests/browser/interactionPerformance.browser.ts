@@ -1,12 +1,14 @@
 import { createParallelWebgpuBuffers } from '../../packages/m-charts/src/m-parallel/core/index.js';
 import {
-  createHistogramPlot, createParallelPlot, createScatterPlot, type PlotRenderer,
+  createHistogramPlot, createLinePlot, createParallelPlot, createScatterPlot, type PlotRenderer,
 } from '../../packages/m-charts/src/plots/index.js';
 
 export interface InteractionRequest {
-  chart: 'histogram' | 'parallel' | 'scatter';
+  chart: 'histogram' | 'line' | 'parallel' | 'scatter';
   /** Side length of the drag path relative to the data. */
   distance?: number;
+  /** Number of series that a line chart shares the rows between. */
+  lines?: number;
   renderer: PlotRenderer;
   rows: number;
   seconds?: number;
@@ -32,15 +34,17 @@ function createColumns(rows: number) {
 }
 
 /** Moves a view like a drag for some seconds and counts the frames that appear. */
-export async function measureInteraction({ chart, distance = 0.2, renderer, rows, seconds = 3 }: InteractionRequest) {
+export async function measureInteraction({ chart, distance = 0.2, lines = 1, renderer, rows, seconds = 3 }: InteractionRequest) {
   const host = document.querySelector<HTMLElement>('#host')!;
   const { x, y } = createColumns(rows);
   const ids = new Array<string>(rows).fill('row');
   const shown: number[] = [];
   const mount = async () => {
-    if (chart === 'scatter') {
-      const plot = await createScatterPlot(host, {
-        axisMode: 'xy', columns: { ids, x, y: { y } }, mode: 'select', renderer,
+    if (chart === 'line' || chart === 'scatter') {
+      const create = (chart === 'line' ? createLinePlot : createScatterPlot) as typeof createScatterPlot;
+      const plot = await create(host, {
+        axisMode: 'xy', mode: 'select', renderer,
+        columns: { ids, x, y: { y }, ...(lines > 1 ? { series: Uint16Array.from({ length: rows }, (_, row) => row % lines) } : {}) },
         spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
         viewport: { x: range(0.1, 0.6), yByPlot: { y: unit } },
       });
@@ -109,7 +113,7 @@ export async function measureInteraction({ chart, distance = 0.2, renderer, rows
     await frame();
     await drain();
     return {
-      chart, renderer: plot.renderer, rows,
+      chart, renderer: plot.renderer, rows, ...(chart === 'line' ? { lines } : {}),
       framesPerSecond: Math.round(frames.length / elapsed * 1000),
       browserFramesPerSecond: Math.round(ticks / elapsed * 1000),
       gapP95Ms: Math.round(gaps[Math.floor(gaps.length * 0.95)] ?? elapsed),

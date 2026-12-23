@@ -56,8 +56,8 @@ WebGPU in their DOM types; on TypeScript 5 the declarations load
 `@webgpu/types`. No other `tsconfig` change is needed.
 
 Measured with esbuild (minified, gzip), each chart with its factory, default
-bindings and default axes: scatter about 163 KiB, histogram about 111 KiB,
-parallel about 127 KiB, all three about 258 KiB.
+bindings and default axes: scatter about 165 KiB, lines about 52 KiB, histogram
+about 112 KiB, parallel about 128 KiB, all four about 277 KiB.
 
 The root exports the renderer-neutral factories, default bindings and axes,
 data helpers, client data views and all public types. Where two modules use the

@@ -18,6 +18,8 @@ const NARROW_PLOT_WIDTH_CSS_PX = 360;
 const DEFAULT_Y_TICK_COUNT = 3;
 const SHORT_PLOT_HEIGHT_CSS_PX = 96;
 const Y_TITLE_X_OFFSET_CSS_PX = 76;
+/** Keeps the lowest label of a plot clear of the highest label of the plot below it. */
+const STACKED_LABEL_INSET_CSS_PX = 4;
 const Y_TITLE_VERTICAL_PADDING_CSS_PX = 12;
 
 export interface DefaultXyAxesTickContext {
@@ -217,13 +219,16 @@ function mountDefaultXyAxes(
     const models = createXyAxesModel(layout, viewport, options);
     const current = new Set(models.map((model) => model.plotId));
     for (const id of plots.keys()) if (!current.has(id)) plots.delete(id);
-    svg.replaceChildren(...models.map((model) => {
+    svg.replaceChildren(...models.map((model, index) => {
       let nodes = plots.get(model.plotId);
       if (nodes === undefined) {
         nodes = createPlotNodes(document, model.plotId, prefix);
         plots.set(model.plotId, nodes);
       }
-      updatePlotNodes(document, nodes, model, options.hitRegions !== false, prefix);
+      updatePlotNodes(document, nodes, model, options.hitRegions !== false, prefix, {
+        bottom: index < models.length - 1 ? STACKED_LABEL_INSET_CSS_PX : 0,
+        top: index > 0 ? STACKED_LABEL_INSET_CSS_PX : 0,
+      });
       return nodes.group;
     }));
   };
@@ -304,7 +309,11 @@ function createPlotNodes(document: Document, plotId: string, prefix: string): Pl
   };
 }
 
-function updatePlotNodes(document: Document, nodes: PlotNodes, model: XyAxesPlotModel, hitRegions: boolean, prefix: string): void {
+function updatePlotNodes(
+  document: Document, nodes: PlotNodes, model: XyAxesPlotModel, hitRegions: boolean, prefix: string,
+  /** How far the vertical labels stay away from the lower and the upper edge. */
+  labelInset: { readonly bottom: number; readonly top: number },
+): void {
   const { rect } = model;
   const bottom = rect.yCssPx + rect.heightCssPx;
   const right = rect.xCssPx + rect.widthCssPx;
@@ -346,7 +355,7 @@ function updatePlotNodes(document: Document, nodes: PlotNodes, model: XyAxesPlot
         'dominant-baseline': 'middle',
         'text-anchor': 'end',
         x: rect.xCssPx - 8,
-        y: tick.pixel,
+        y: Math.max(rect.yCssPx + labelInset.top, Math.min(bottom - labelInset.bottom, tick.pixel)),
       }),
     );
     return tickGroup;

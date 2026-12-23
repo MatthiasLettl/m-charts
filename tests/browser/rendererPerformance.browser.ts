@@ -1,5 +1,7 @@
 import { createScatterPlot } from '../../packages/m-charts/src/m-scatter/engine/index.js';
 import { createScatterWebgpuPlot } from '../../packages/m-charts/src/m-scatter-webgpu/engine/index.js';
+import { createLinePlot } from '../../packages/m-charts/src/m-line/engine/index.js';
+import { createLineWebgpuPlot } from '../../packages/m-charts/src/m-line-webgpu/engine/index.js';
 import { createHistogramPlot } from '../../packages/m-charts/src/m-histogram/engine/index.js';
 import { createHistogramWebgpuPlot } from '../../packages/m-charts/src/m-histogram-webgpu/engine/index.js';
 import { createParallelPlot } from '../../packages/m-charts/src/m-parallel/engine/index.js';
@@ -9,7 +11,7 @@ import { createParallelFastBuffers, createParallelWebgpuBuffers } from '../../pa
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 export async function benchmark(
-  chart: 'scatter' | 'histogram' | 'parallel',
+  chart: 'scatter' | 'line' | 'histogram' | 'parallel',
   renderer: 'webgl2' | 'webgpu',
   rows: number,
 ) {
@@ -39,7 +41,10 @@ export async function benchmark(
       const { y } = plot.commands.getDataViewport().subplotById.x!;
       return { plot, move: (min: number) => plot.commands.setViewport({ subplotById: { x: { x: { min, max: 1 }, y } } }) };
     }
-    const plot = (gpu ? createScatterWebgpuPlot : createScatterPlot)(host, {
+    // Points and lines take the same data and views.
+    const create = (chart === 'line' ? gpu ? createLineWebgpuPlot : createLinePlot
+      : gpu ? createScatterWebgpuPlot : createScatterPlot) as typeof createScatterPlot;
+    const plot = create(host, {
       columns: { ids, x, y: { y } }, spec: { xLabel: 'X', plots: [{ id: 'y', label: 'Y', yKey: 'y' }] },
       mode: 'select', axisMode: 'xy', viewport: { x: unit, yByPlot: { y: unit } },
     });

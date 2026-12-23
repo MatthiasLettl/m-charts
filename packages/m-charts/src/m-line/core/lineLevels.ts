@@ -1,4 +1,4 @@
-const BLOCK_SHIFT = 6;
+const BLOCK_SHIFT = 5;
 const BLOCK_SIZE = 1 << BLOCK_SHIFT;
 const BLOCK_MASK = BLOCK_SIZE - 1;
 const LEVEL_SHIFT = 2;
@@ -12,9 +12,9 @@ interface Level {
 
 /**
  * Finds the smallest and largest value between two positions without reading
- * every row. The first level summarizes 64 rows, every further one four blocks
+ * every row. The first level summarizes 32 rows, every further one four blocks
  * of the level below. It keeps positions and not values, so a line always goes
- * through rows that exist. It takes about 0.17 bytes per row.
+ * through rows that exist. It takes a third of a byte per row.
  */
 export class LineLevels {
   /** Result of the last `find`. */
@@ -23,7 +23,9 @@ export class LineLevels {
   private levels: Level[] = [];
 
   constructor(
-    private y: ArrayLike<number>,
+    /** Value at each position. */
+    private values: ArrayLike<number>,
+    /** Row at each position, which the mask needs. */
     private order: Uint32Array | null,
     private mask: Uint32Array | undefined,
     private count: number,
@@ -32,9 +34,9 @@ export class LineLevels {
   }
 
   /** Rows were added at the end. */
-  append(y: ArrayLike<number>, order: Uint32Array | null, mask: Uint32Array | undefined, count: number): void {
+  append(values: ArrayLike<number>, order: Uint32Array | null, mask: Uint32Array | undefined, count: number): void {
     const first = this.count;
-    this.y = y;
+    this.values = values;
     this.order = order;
     this.mask = mask;
     this.count = count;
@@ -42,8 +44,10 @@ export class LineLevels {
   }
 
   isActive(position: number): boolean {
+    if (!Number.isFinite(this.values[position])) return false;
+    if (this.mask === undefined) return true;
     const row = this.order === null ? position : this.order[position]!;
-    return (this.mask === undefined || (this.mask[row >>> 5]! >>> (row & 31) & 1) === 1) && Number.isFinite(this.y[row]);
+    return (this.mask[row >>> 5]! >>> (row & 31) & 1) === 1;
   }
 
   /** First position with a value, or `NO_POSITION`. */
@@ -107,13 +111,15 @@ export class LineLevels {
   }
 
   private scan(start: number, end: number): void {
-    const { mask, order, y } = this;
+    const { mask, order, values } = this;
     let min = this.min === NO_POSITION ? Infinity : this.read(this.min);
     let max = this.max === NO_POSITION ? -Infinity : this.read(this.max);
     for (let position = start; position < end; position += 1) {
-      const row = order === null ? position : order[position]!;
-      if (mask !== undefined && (mask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
-      const value = y[row]!;
+      if (mask !== undefined) {
+        const row = order === null ? position : order[position]!;
+        if ((mask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
+      }
+      const value = values[position]!;
       if (value < min && value !== -Infinity) {
         min = value;
         this.min = position;
@@ -132,7 +138,7 @@ export class LineLevels {
   }
 
   private read(position: number): number {
-    return this.y[this.order === null ? position : this.order[position]!]!;
+    return this.values[position]!;
   }
 
   /** Size of the largest block without a value that starts at `position`, or 0. */
@@ -159,7 +165,7 @@ export class LineLevels {
       this.max = NO_POSITION;
       const start = block << BLOCK_SHIFT;
       // A selection of a few rows leaves most blocks empty.
-      if (this.order !== null || this.mask === undefined || this.mask[block * 2] !== 0 || this.mask[block * 2 + 1] !== 0) {
+      if (this.order !== null || this.mask === undefined || this.mask[block] !== 0) {
         this.scan(start, Math.min(this.count, start + BLOCK_SIZE));
       }
       rows.min[block] = this.min;

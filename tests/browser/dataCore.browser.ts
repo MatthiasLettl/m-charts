@@ -1,5 +1,5 @@
 import {
-  createHistogramClientDataView, createHistogramPlot, createDefaultHistogramBindings,
+  createHistogramClientDataView, createHistogramPlot, createLineClientDataView, createLinePlot, createDefaultHistogramBindings,
   createDefaultParallelBindings, createDefaultScatterBindings,
   createParallelClientDataView, createParallelPlot, createParallelPlotBuffers, createPlotLink,
   createScatterClientDataView, createScatterPlot, createSharedGpu,
@@ -376,6 +376,53 @@ export async function exerciseLinkSync(renderer: ResolvedPlotRenderer) {
     result.heatmap = cells !== '' && linked('scatter') === cells;
     return result;
   } finally {
+    plots.dispose();
+  }
+}
+
+/** Lines join a link and share a GPU device like every other chart. */
+export async function exerciseLineLink(renderer: ResolvedPlotRenderer) {
+  const rowCount = 3000;
+  const sharedGpu = createSharedGpu();
+  const plots = await createLinkedPlots(renderer, rowCount, { sharedGpu });
+  const { columns: { x, y, z }, link, scatter, scatterView } = plots;
+  const count = (test: (row: number) => boolean) => x.reduce((sum, _, row) => sum + (test(row) ? 1 : 0), 0);
+  // The rows of the link are not in order of time.
+  const lineColumns = { ids: createIds(rowCount), x, y: { y } };
+  const view = createLineClientDataView({ columns: lineColumns });
+  const line = await createLinePlot(createHost(), {
+    axisMode: 'xy', clientView: { view }, columns: lineColumns, mode: 'select', renderer, sharedGpu,
+    spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: unit, yByPlot: { y: unit } },
+  });
+  try {
+    link.connect('line', line);
+    const rectangle = (id: string, max: number) => ({ bounds: { x: { max, min: 0 }, y: unit, yKey: 'y' }, plotId: id });
+    line.commands.selectRectangle(rectangle('y', 0.5));
+    await settle();
+    const selected = link.getSelection('line')?.length ?? null;
+    const shownByOthers = scatterView.evaluate().metrics.activeRowCount;
+    // A selection somewhere else hides rows of the lines, which stay in the selection.
+    link.setSelection('table', Uint32Array.from({ length: rowCount }, (_, row) => row).filter((row) => z[row]! < 0.5));
+    await settle();
+    const shownInLines = view.evaluate().metrics.activeRowCount;
+    const kept = link.getSelection('line')?.length ?? null;
+    scatter.commands.selectRectangle(rectangle('y', 0.25));
+    await settle();
+    const all = link.getCount();
+    link.clear();
+    await settle();
+    return {
+      actual: { all, cleared: view.evaluate().metrics.activeRowCount, kept, selected, shownByOthers, shownInLines },
+      expected: {
+        all: count((row) => x[row]! <= 0.25 && z[row]! < 0.5), cleared: rowCount, kept: count((row) => x[row]! <= 0.5),
+        selected: count((row) => x[row]! <= 0.5), shownByOthers: count((row) => x[row]! <= 0.5),
+        shownInLines: count((row) => z[row]! < 0.5),
+      },
+      state: line.commands.getRenderSnapshot().renderState,
+    };
+  } finally {
+    line.dispose();
+    line.hostElement.remove();
     plots.dispose();
   }
 }

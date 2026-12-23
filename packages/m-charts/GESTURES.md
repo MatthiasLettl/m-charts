@@ -11,6 +11,7 @@ this page says about scatter plots also holds for lines.
 - [Actions](#actions)
 - [Defaults](#defaults)
 - [Touch](#touch)
+- [Buttons over a plot](#buttons-over-a-plot)
 - [Scroll the page over a plot](#scroll-the-page-over-a-plot)
 
 ## Assign gestures
@@ -172,6 +173,12 @@ A double tap on such a brush removes it. A new brush can also start next to an
 axis.
 
 A pen works like a mouse.
+
+## Buttons over a plot
+
+The bindings listen on the parent of the plot host, so tooltips and overlays next
+to the host do not get in the way. For buttons over the plot, such as a legend,
+pass `inputElement: host`. The bindings then leave clicks on them alone.
 
 ## Scroll the page over a plot
 

@@ -1,15 +1,18 @@
 import {
   createDefaultHistogramAxes, createDefaultHistogramBindings, createDefaultHistogramViewport,
   createDefaultParallelAxes, createDefaultParallelBindings, createDefaultScatterAxes, createDefaultScatterBindings,
-  createHistogramClientDataView, createHistogramPlot,
+  createDefaultLineAxes, createDefaultLineBindings, createHistogramClientDataView, createHistogramPlot,
+  createLineClientDataView, createLinePlot,
   createParallelClientDataView, createParallelDomBrushHitTest, createParallelPlot, createParallelPlotBuffers,
   createScatterClientDataView, createScatterPlot,
-  type HistogramPlotInstance, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu,
+  type DefaultScatterAxesOptions, type DefaultScatterBindingsOptions,
+  type HistogramPlotInstance, type LinePlotInstance, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu,
 } from '@matthiaslettl/m-charts';
-import { categoryDomain, formatTick, formatValue, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
+import { categoryDomain, formatTick, formatValue, getCategoryColors, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
 import type { DemoRenderer } from '../../state/demoRenderer.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
-import { createHistogramRendererTheme, getFastScatterTheme, getParallelFastTheme } from '../../theme/plotTheme.ts';
+import { trackZoom } from '../../state/zoomSteps.ts';
+import { createHistogramRendererTheme, getFastScatterTheme, getLineTheme, getParallelFastTheme } from '../../theme/plotTheme.ts';
 import { fitBarNames } from './barNames.ts';
 import { createDragBoxes, type DragBoxes } from './dragBoxes.ts';
 import { getHistogramOptions, getParallelOptions, getScatterOptions, type Controls } from './gestures.ts';
@@ -51,7 +54,7 @@ export interface ExplorerPlot<View = unknown> {
   forgetDetails(): void;
   /** What the visitor zoomed to. Undefined while everything is visible. */
   getView(): View | undefined;
-  readonly instance: HistogramPlotInstance | ParallelPlotInstance | ScatterPlotInstance;
+  readonly instance: HistogramPlotInstance | LinePlotInstance | ParallelPlotInstance | ScatterPlotInstance;
   resetZoom(): void;
   setControls(controls: Controls): void;
   setLook(look: Look): void;
@@ -62,42 +65,6 @@ export interface ExplorerPlot<View = unknown> {
 const base = ({ renderer, sharedGpu, signal }: PlotSetup) =>
   ({ renderer, sharedGpu: renderer === 'webgl2' ? undefined : sharedGpu, signal });
 const withUnit = ({ label, unit }: TableColumn) => (unit === undefined ? label : `${label} (${unit})`);
-
-/** Scatter plots and histograms report every zoom, and the page keeps the steps. */
-function trackZoom<View>(home: View, start: View, show: (view: View) => void, onZoom: (zoomed: boolean) => void) {
-  const steps: View[] = start === home ? [] : [home];
-  let current = start;
-  onZoom(steps.length > 0);
-  let wheelAt = -Infinity;
-  return {
-    /** Undefined while everything is visible. */
-    get: () => (steps.length > 0 ? current : undefined),
-    change({ phase, reason }: { phase: string; reason: string }, view: View) {
-      if (phase !== 'commit' || !['drag', 'navigator', 'rectangle-zoom', 'wheel'].includes(reason)) return;
-      // Turning the wheel is one step, not one per notch.
-      const goesOn = reason === 'wheel' && performance.now() - wheelAt < 500;
-      wheelAt = reason === 'wheel' ? performance.now() : -Infinity;
-      if (!goesOn) steps.push(current);
-      current = view;
-      onZoom(true);
-    },
-    reset() {
-      wheelAt = -Infinity;
-      steps.length = 0;
-      current = home;
-      show(home);
-      onZoom(false);
-    },
-    undo() {
-      wheelAt = -Infinity;
-      const view = steps.pop();
-      if (view === undefined) return;
-      current = view;
-      show(view);
-      onZoom(steps.length > 0);
-    },
-  };
-}
 
 /** Uses other bindings when the page changes what the pointer does. */
 function bindControls(controls: Controls, bind: (controls: Controls) => { dispose(): void }) {
@@ -121,17 +88,76 @@ function withMargin({ domain: { max, min }, kind }: TableColumn): Range {
 export type ScatterView = Parameters<ScatterPlotInstance['commands']['setViewport']>[0];
 export type ParallelView = ReturnType<ParallelPlotInstance['commands']['getStateSnapshot']>['axisViewports'];
 
+/** Everything that a scatter plot and lines share: the zoom, the boxes, the selection and the details. */
+function finishXy(
+  // TypeScript cannot call a union of both types.
+  plot: ScatterPlotInstance, host: HTMLElement, { controls, id, onBoxes, onDetails, onZoom, selection }: PlotSetup,
+  x: TableColumn, y: TableColumn, home: ScatterView, view: ScatterView | undefined,
+  { createAxes, createBindings }: {
+    createAxes: (options: DefaultScatterAxesOptions) => Parameters<ScatterPlotInstance['use']>[0];
+    createBindings: (options: DefaultScatterBindingsOptions) => Parameters<ScatterPlotInstance['use']>[0];
+  },
+) {
+  const zoom = trackZoom<ScatterView>(home, view ?? home, (next) => plot.commands.setViewport(next, 'programmatic'), onZoom);
+  const boxes = createDragBoxes({ id, isLasso: isLassoKeyHeld, onChange: onBoxes, places: getScatterPlaces(plot, id, x, y), selection });
+  plot.on('viewportchange', (event) => {
+    zoom.change(event, event.viewport);
+    boxes.move();
+  });
+  plot.on('viewportundorequest', zoom.undo);
+  plot.on('layoutchange', boxes.move);
+  followDrags(plot, boxes);
+  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
+  const setXyControls = bindControls(controls, (next) => plot.use(createBindings(getScatterOptions(next))));
+  let latest = controls;
+  // A free shape selects, also while a drag zooms otherwise.
+  const applyControls = () => setXyControls(isLassoKeyHeld() ? { ...latest, drag: 'select' } : latest);
+  const stopLassoKey = watchLassoKey(host, applyControls);
+  plot.use(createAxes({
+    formatTick({ axis, value }) {
+      const { x: xRange, yByPlot } = plot.commands.getStateSnapshot().viewport;
+      return axis === 'x' ? formatTick(x, value, xRange) : formatTick(y, value, yByPlot.y ?? home.yByPlot.y!);
+    },
+    // The panel names it right above the axis.
+    yTitle: false,
+  }));
+  plot.on('hoverchange', (hover) => {
+    onDetails(hover === null ? null : { count: hover.aggregate?.count ?? 1, row: hover.point.sourceIndex, type: 'rows' });
+  });
+  return {
+    connect: (link: PlotLink) => link.connect(id, plot),
+    dispose() {
+      stopLassoKey();
+      unmark();
+      boxes.dispose();
+      plot.dispose();
+    },
+    forgetDetails: () => plot.commands.clearHover(),
+    getView: zoom.get,
+    instance: plot,
+    resetZoom: zoom.reset,
+    setControls(next: Controls) {
+      latest = next;
+      applyControls();
+    },
+    steps: STEPS,
+  };
+}
+
+const getHome = (x: TableColumn, y: TableColumn): ScatterView => ({ x: withMargin(x), yByPlot: { y: withMargin(y) } });
+
+/** Categories get one tick each. */
+const describeAxes = (x: TableColumn, y: TableColumn) => Object.fromEntries(([['x', x], ['y', y]] as const).flatMap(([key, column]) =>
+  (column.kind === 'category' ? [[key, describeCategories(key, column)]] : [])));
+
 export async function createScatter(
   host: HTMLElement, setup: PlotSetup, x: TableColumn, y: TableColumn, view?: ScatterView,
 ): Promise<ExplorerPlot<ScatterView>> {
-  const { colors, controls, id, ids, onBoxes, onDetails, onStep, onZoom, selection, table, themeMode } = setup;
-  const home: ScatterView = { x: withMargin(x), yByPlot: { y: withMargin(y) } };
+  const { colors, ids, onStep, table, themeMode } = setup;
+  const home = getHome(x, y);
   const columns = {
-    ids, x: x.values, y: { y: y.values }, ...(colors === null ? {} : { color: colors, colorFormat: 'rgba8' as const }),
-    // Categories get one tick each.
-    axisByColumn: Object.fromEntries(([['x', x], ['y', y]] as const).flatMap(([key, column]) =>
-      column.kind === 'category' ? [[key, describeCategories(key, column)]] : [])),
-    xKey: 'x',
+    axisByColumn: describeAxes(x, y), ids, x: x.values, xKey: 'x', y: { y: y.values },
+    ...(colors === null ? {} : { color: colors, colorFormat: 'rgba8' as const }),
   };
   const readLook = ({ mode, steps }: Look) => ({
     // Bubbles, cells and the density do not pile up like points.
@@ -139,7 +165,8 @@ export async function createScatter(
     // The density of many points has no size. Another size shows a sample of the points instead.
     overviewMode: steps === 0 ? 'density' as const : 'points' as const,
     ...(mode === 'heatmap' ? { heatmapBinSizePx: scale(CELL_PX, steps) } : { pointSizeScale: scale(mode === 'points' ? getPointScale(table.rowCount) : 1, steps) }),
-    visualizationMode: mode,
+    // The page is about to replace this plot by lines.
+    visualizationMode: mode === 'line' ? 'points' as const : mode,
   });
   const plot = await createScatterPlot(host, {
     ...base(setup),
@@ -153,53 +180,54 @@ export async function createScatter(
     theme: getScatterTheme(themeMode),
     viewport: view ?? home,
   });
-  const zoom = trackZoom<ScatterView>(home, view ?? home, (next) => plot.commands.setViewport(next, 'programmatic'), onZoom);
-  const boxes = createDragBoxes({ id, isLasso: isLassoKeyHeld, onChange: onBoxes, places: getScatterPlaces(plot, id, x, y), selection });
-  plot.on('viewportchange', (event) => {
-    zoom.change(event, event.viewport);
-    boxes.move();
-  });
-  plot.on('viewportundorequest', zoom.undo);
   plot.on('pointsizeadjustrequest', ({ delta }) => onStep(delta < 0 ? -1 : 1));
   plot.on('heatmapbinsizeadjustrequest', ({ delta }) => onStep(delta < 0 ? -1 : 1));
-  plot.on('layoutchange', boxes.move);
-  followDrags(plot, boxes);
-  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
-  const setScatterControls = bindControls(controls, (next) => plot.use(createDefaultScatterBindings(getScatterOptions(next))));
-  let latest = controls;
-  // A free shape selects, also while a drag zooms otherwise.
-  const applyControls = () => setScatterControls(isLassoKeyHeld() ? { ...latest, drag: 'select' } : latest);
-  const stopLassoKey = watchLassoKey(host, applyControls);
-  plot.use(createDefaultScatterAxes({
-    formatTick({ axis, value }) {
-      const { x: xRange, yByPlot } = plot.commands.getStateSnapshot().viewport;
-      return axis === 'x' ? formatTick(x, value, xRange) : formatTick(y, value, yByPlot.y ?? home.yByPlot.y!);
-    },
-    // The panel names it right above the axis.
-    yTitle: false,
-  }));
-  plot.on('hoverchange', (hover) => {
-    onDetails(hover === null ? null : { count: hover.aggregate?.count ?? 1, row: hover.point.sourceIndex, type: 'rows' });
-  });
   return {
-    connect: (link) => link.connect(id, plot),
-    dispose() {
-      stopLassoKey();
-      unmark();
-      boxes.dispose();
-      plot.dispose();
-    },
-    forgetDetails: () => plot.commands.clearHover(),
-    getView: zoom.get,
-    instance: plot,
-    resetZoom: zoom.reset,
-    setControls(next) {
-      latest = next;
-      applyControls();
-    },
+    ...finishXy(plot, host, setup, x, y, home, view, { createAxes: createDefaultScatterAxes, createBindings: createDefaultScatterBindings }),
     setLook: (look) => void plot.update(readLook(look)),
     setTheme: (mode) => plot.update({ theme: getScatterTheme(mode) }),
-    steps: STEPS,
+  };
+}
+
+/** The rows of the scatter plot, connected in the order of X. Every category of `series` is a line of its own. */
+export async function createLines(
+  host: HTMLElement, setup: PlotSetup, x: TableColumn, y: TableColumn, series: TableColumn | null, view?: ScatterView,
+): Promise<ExplorerPlot<ScatterView>> {
+  const { colors, ids, onStep, themeMode } = setup;
+  const home = getHome(x, y);
+  const columns = {
+    axisByColumn: describeAxes(x, y), ids, x: x.values, xKey: 'x', y: { y: y.values },
+    ...(series !== null ? { series: series.values as Uint8Array }
+      : colors !== null ? { color: colors, colorFormat: 'rgba8' as const } : {}),
+  };
+  const readLook = ({ steps }: Look) => ({ lineWidthScale: scale(1, steps) });
+  const plot = await createLinePlot(host, {
+    ...base(setup),
+    axisMode: 'xy',
+    clientView: { view: createLineClientDataView({ columns }) },
+    columns,
+    mode: 'select',
+    navigatorCssPx: 0,
+    ...readLook(setup.look),
+    spec: {
+      plots: [{ id: 'y', label: withUnit(y), yKey: 'y' }],
+      ...(series === null ? {} : {
+        series: getCategoryColors(series).map((color, index) => ({ color: [...color, 255] as const, label: series.categories?.[index] ?? 'missing' })),
+      }),
+      xLabel: withUnit(x),
+    },
+    theme: getExplorerLineTheme(themeMode),
+    viewport: view ?? home,
+  });
+  plot.on('linewidthadjustrequest', ({ delta }) => onStep(delta < 0 ? -1 : 1));
+  return {
+    ...finishXy(plot as unknown as ScatterPlotInstance, host, setup, x, y, home, view, {
+      createAxes: createDefaultLineAxes as unknown as typeof createDefaultScatterAxes,
+      createBindings: createDefaultLineBindings as unknown as typeof createDefaultScatterBindings,
+    }),
+    instance: plot,
+    setLook: (look) => void plot.update(readLook(look)),
+    setTheme: (mode) => plot.update({ theme: getExplorerLineTheme(mode) }),
   };
 }
 
@@ -217,6 +245,11 @@ const getScatterTheme = (mode: ThemeMode) => ({
   // Also the color of a full cell in the heat map.
   defaultPointColor: mode === 'dark' ? [96, 165, 250, 255] as const : [37, 99, 235, 255] as const,
   selectedPointGrowth: 0.25,
+});
+
+/** Without a color column a line looks like the points. */
+const getExplorerLineTheme = (mode: ThemeMode) => ({
+  ...getLineTheme(mode), lineColors: [mode === 'dark' ? [96, 165, 250, 255] as const : [37, 99, 235, 255] as const],
 });
 
 /** One neutral color, as a bar mixes the colors of its rows. */
