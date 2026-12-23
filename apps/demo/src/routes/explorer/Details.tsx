@@ -1,17 +1,20 @@
-import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react';
 
 import { formatCount, formatValue, type ExplorerTable, type TableColumn } from '../../data/explorerTable.ts';
 import type { DetailsStore } from './detailsStore.ts';
 
 const GAP = 14;
+const EDGE = 8;
 /** What stays at the top of a scrolled page. */
 const TOOLBAR_PX = 60;
 const MAX_VALUES = 8;
 
 /** The app draws the details. The plots only report what the pointer is on. */
-export function Details({ columns, store, table }: {
+export function Details({ columns, selectionBarRef, store, table }: {
   /** What the charts show, in the order of the details. */
   columns: readonly TableColumn[];
+  /** On small screens it floats above the page. */
+  selectionBarRef: RefObject<HTMLElement | null>;
   store: DetailsStore;
   table: ExplorerTable;
 }) {
@@ -28,14 +31,23 @@ export function Details({ columns, store, table }: {
       panel.style.left = `${Math.max(0, Math.min(left, charts.clientWidth - offsetWidth))}px`;
       // Above the pointer, or below it where a scrolled page leaves too little room, or next to it on a low screen.
       const { top } = charts.getBoundingClientRect();
+      const bar = selectionBarRef.current;
+      const bottom = bar !== null && getComputedStyle(bar).position === 'fixed' ? bar.getBoundingClientRect().top - EDGE : window.innerHeight;
       const above = shown.y - offsetHeight - GAP;
-      const lowest = window.innerHeight - offsetHeight - top;
-      panel.style.top = `${top + above >= TOOLBAR_PX ? above : Math.min(shown.y + GAP, lowest)}px`;
+      panel.style.top = `${Math.min(top + above >= TOOLBAR_PX ? above : shown.y + GAP, bottom - offsetHeight - top)}px`;
     };
     place();
     window.addEventListener('scroll', place, { passive: true });
     return () => window.removeEventListener('scroll', place);
-  }, [shown]);
+  }, [selectionBarRef, shown]);
+  const isShown = shown !== null;
+  useEffect(() => {
+    if (!isShown) return;
+    // A finger never leaves a chart like a mouse does, and what it does next must be visible.
+    const close = ({ pointerType }: PointerEvent) => { if (pointerType !== 'mouse') store.clear(); };
+    window.addEventListener('pointerdown', close, true);
+    return () => window.removeEventListener('pointerdown', close, true);
+  }, [isShown, store]);
   if (shown === null) return null;
   const { details } = shown;
   return (

@@ -2,6 +2,8 @@ import type { PlotDetails } from './plots.ts';
 
 interface ShownDetails {
   readonly details: PlotDetails;
+  /** Tells the plot, so that it can report the same place again. */
+  readonly forget: () => void;
   readonly id: string;
   /** In the charts, in CSS pixels. */
   readonly x: number;
@@ -15,7 +17,7 @@ export interface DetailsStore {
   get(): ShownDetails | null;
   /** Follows the pointer, so that the details open next to it. */
   moveTo(x: number, y: number): void;
-  show(id: string, details: PlotDetails | null): void;
+  show(id: string, details: PlotDetails | null, forget?: () => void): void;
   subscribe(listener: () => void): () => void;
 }
 
@@ -28,12 +30,17 @@ export function createDetailsStore(): DetailsStore {
     for (const listener of listeners) listener();
   };
   return {
-    clear() { if (shown !== null) set(null); },
+    clear() {
+      const before = shown;
+      if (before === null) return;
+      set(null);
+      before.forget();
+    },
     get: () => shown,
     moveTo(x, y) { pointer = { x, y }; },
-    show(id, details) {
+    show(id, details, forget = () => {}) {
       if (details === null && shown?.id !== id) return;
-      set(details === null ? null : { details, id, ...pointer });
+      set(details === null ? null : { details, forget, id, ...pointer });
     },
     subscribe(listener) {
       listeners.add(listener);

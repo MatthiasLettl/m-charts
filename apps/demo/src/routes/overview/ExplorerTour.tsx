@@ -15,6 +15,8 @@ const STEPS = [
   { label: 'Airport', text: 'Zoom in on the flat line: rides at a fixed price.' },
 ] as const;
 const STEP_MS = 3200;
+/** How much of the pictures must be on the screen. */
+const VISIBLE_SHARE = 0.4;
 const wantsNoMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /**
@@ -30,7 +32,10 @@ export function ExplorerTour({ explorerTo }: { explorerTo: string }) {
   const [isVisible, setIsVisible] = useState(false);
 
   useEffect(() => {
-    const observer = new IntersectionObserver(([entry]) => setIsVisible(entry!.isIntersecting), { threshold: 0.4 });
+    // One call can report several changes, and the last one counts.
+    const observer = new IntersectionObserver((entries) => setIsVisible(entries.at(-1)!.intersectionRatio >= VISIBLE_SHARE), {
+      threshold: VISIBLE_SHARE,
+    });
     observer.observe(frameRef.current!);
     return () => observer.disconnect();
   }, []);

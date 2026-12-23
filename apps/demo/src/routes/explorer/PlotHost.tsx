@@ -95,7 +95,7 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
           id,
           look: latestRef.current.look,
           onBoxes: setBoxes,
-          onDetails: (shown) => details.show(id, shown),
+          onDetails: (shown) => details.show(id, shown, () => created?.forgetDetails()),
           onStep: (change) => latestRef.current.onStep(change),
           onZoom: setZoomed,
           signal: creation.signal,

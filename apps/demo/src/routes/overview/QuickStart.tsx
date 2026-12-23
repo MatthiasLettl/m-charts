@@ -4,16 +4,18 @@ import { useEffect, useState } from 'react';
 import { Button } from '../../components/ui/button.tsx';
 import exampleSource from './quickStart.example.ts?raw';
 
-const INSTALL = 'npm install @matthiaslettl/m-charts';
+const PACKAGE = '@matthiaslettl/m-charts';
+const INSTALL = `npm install ${PACKAGE}`;
 const EXAMPLE = exampleSource.slice(exampleSource.indexOf('\nimport ')).trim();
 
 export function QuickStart() {
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card py-2 pr-2 pl-4 shadow-xs">
-        <code className="min-w-0 overflow-x-auto bg-transparent p-0 text-[0.8125rem] whitespace-nowrap text-foreground sm:text-sm">
+      <div className="flex items-center justify-between gap-1 rounded-xl border border-border bg-card py-2 pr-2 pl-4 shadow-xs">
+        {/* Small phones show the package on a second line. */}
+        <code className="min-w-0 bg-transparent p-0 pl-[2ch] -indent-[2ch] text-[0.8125rem] text-foreground sm:text-sm">
           <span aria-hidden="true" className="text-muted-foreground select-none">$ </span>
-          {INSTALL}
+          npm install <span className="inline-block indent-0 whitespace-nowrap">{PACKAGE}</span>
         </code>
         <CopyButton label="Copy the install command" text={INSTALL} />
       </div>

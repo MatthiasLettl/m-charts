@@ -77,6 +77,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   const [steps, setSteps] = useState<Readonly<Record<string, number>>>({});
   const [ranges, setRanges] = useState<Readonly<Record<string, StepRange>>>({});
   const steppedAt = useRef(0);
+  const selectionBarRef = useRef<HTMLDivElement>(null);
   const [resetSlot, setResetSlot] = useState<HTMLElement | null>(null);
   const [states, setStates] = useState<Readonly<Record<string, PlotState | null>>>({});
   const [matches, setMatches] = useState(rowCount);
@@ -291,7 +292,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
                 {mode === 'points' ? null : colorChoice}
               </div>
               {selectedCount === null ? null : (
-                <SelectionBar count={selectedCount} onClear={selection.clear} onLimit={showOnlySelected} />
+                <SelectionBar count={selectedCount} onClear={selection.clear} onLimit={showOnlySelected} ref={selectionBarRef} />
               )}
               <div className="flex items-center gap-1 max-sm:ml-auto">
                 <span className="contents" ref={setResetSlot} />
@@ -336,7 +337,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
             </div>
           )}
         </Panel>
-        <Details columns={shown} store={details} table={table} />
+        <Details columns={shown} selectionBarRef={selectionBarRef} store={details} table={table} />
       </div>
     </main>
   );

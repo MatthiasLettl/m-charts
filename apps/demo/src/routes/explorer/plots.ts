@@ -47,6 +47,8 @@ export interface ExplorerPlot<View = unknown> {
   /** Hides what the filters of the page leave out. */
   connect(link: PlotLink): void;
   dispose(): void;
+  /** The page closed the details. */
+  forgetDetails(): void;
   /** What the visitor zoomed to. Undefined while everything is visible. */
   getView(): View | undefined;
   readonly instance: HistogramPlotInstance | ParallelPlotInstance | ScatterPlotInstance;
@@ -187,6 +189,7 @@ export async function createScatter(
       boxes.dispose();
       plot.dispose();
     },
+    forgetDetails: () => plot.commands.clearHover(),
     getView: zoom.get,
     instance: plot,
     resetZoom: zoom.reset,
@@ -376,6 +379,7 @@ export async function createHistogram(
       boxes.dispose();
       plot.dispose();
     },
+    forgetDetails: () => plot.commands.clearHover(),
     getView: zoom.get,
     instance: plot,
     resetZoom: zoom.reset,
@@ -465,6 +469,10 @@ export async function createParallel(
       unmark();
       boxes.dispose();
       plot.dispose();
+    },
+    forgetDetails() {
+      plot.commands.setHoverState({ dimBackground: false, sourceIndex: null });
+      plot.commands.clearInspection();
     },
     getView,
     instance: plot,

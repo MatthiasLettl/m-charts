@@ -87,23 +87,22 @@ export function createSelection({ columns, link, rowCount }: {
   link.on('change', () => { if (selected !== null) set(state, selected); });
 
   const selection: Selection = {
+    // Marking takes long without a GPU, so both leave marks alone that are right. Every drag starts out too short.
     cancel() {
       cancelAnimationFrame(frame);
-      // Marking takes long without a GPU, and every drag starts out too short.
       set({ ...state, isReplacing: false }, marked === selected ? undefined : selected);
     },
     clear() {
       cancelAnimationFrame(frame);
       selected = null;
-      set(NOTHING, null);
+      set(NOTHING, marked === null ? undefined : null);
     },
     commit(area, kind) {
       cancelAnimationFrame(frame);
       const next = add(area, kind);
       // A drag over nothing starts over.
       if (next.every((word) => word === 0)) {
-        selected = null;
-        set(NOTHING, null);
+        selection.clear();
         return;
       }
       selected = next;

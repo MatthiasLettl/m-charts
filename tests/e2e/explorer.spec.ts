@@ -493,13 +493,22 @@ test.describe('on a phone', () => {
     }
     // A phone on its side has no room above or below.
     await page.setViewportSize({ height: 320, width: 667 });
-    await expect(async () => {
+    const tapCell = () => expect(async () => {
       await page.evaluate(() => scrollTo(0, 0));
       const wide = (await panel(page, 'Fare by Distance').locator('canvas').first().boundingBox())!;
       await page.evaluate((y) => scrollTo(0, y), Math.round(wide.y + wide.height * 0.52) - 204);
       await page.touchscreen.tap(wide.x + wide.width / 2, 204);
       await expect(details).toBeInViewport({ ratio: 1, timeout: 500 });
     }).toPass();
+    await tapCell();
+    // They close when a finger starts something else, and leave the buttons of a selection free.
+    await swipe('Fare by Distance', [0.4, 0.4], [0.7, 0.6]);
+    await expect(details).toHaveCount(0);
+    await expect.poll(() => selected(page)).toBeGreaterThan(0);
+    await tapCell();
+    const { height, y } = (await details.boundingBox())!;
+    expect(y + height).toBeLessThan((await page.getByTestId('explorer-selection').boundingBox())!.y);
+    await page.getByRole('button', { name: 'Clear the selection' }).tap();
     await page.setViewportSize({ height: 844, width: 390 });
     // They tell about rows as they were drawn.
     await page.getByRole('radio', { name: 'Points' }).click();

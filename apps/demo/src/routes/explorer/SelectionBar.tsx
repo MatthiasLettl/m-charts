@@ -1,15 +1,17 @@
 import { X } from 'lucide-react';
+import type { Ref } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
 import { formatCount } from '../../data/explorerTable.ts';
 
 /** What can be done with the selected rows. Close to the thumb on phones, between the charts on wide screens. */
-export function SelectionBar({ count, onClear, onLimit }: { count: number; onClear: () => void; onLimit: () => void }) {
+export function SelectionBar({ count, onClear, onLimit, ref }: { count: number; onClear: () => void; onLimit: () => void; ref: Ref<HTMLDivElement> }) {
   return (
     <div
       aria-label="Selection"
       className="flex items-center gap-1 rounded-full border border-selection/50 bg-popover py-1 pr-1 pl-3.5 text-sm whitespace-nowrap text-foreground max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[max(1rem,env(safe-area-inset-bottom))] max-lg:z-20 max-lg:mx-auto max-lg:w-fit max-lg:shadow-lg lg:-my-1"
       data-testid="explorer-selection"
+      ref={ref}
       role="group"
     >
       <span aria-hidden="true" className="mr-1 size-2 rounded-full bg-selection" />
