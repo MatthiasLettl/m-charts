@@ -141,7 +141,7 @@ export function ExplorerPage() {
         size={opened !== null || rides.rowCount === 0 ? null : (
           <select
             aria-label="Number of rides"
-            className="-ml-1 min-h-0 border-transparent bg-transparent py-0.5 pr-7 pl-1 text-lg text-muted-foreground shadow-none hover:border-transparent hover:bg-muted max-md:text-base"
+            className="-ml-1 min-h-0 min-w-0 shrink text-ellipsis border-transparent bg-transparent py-0.5 pr-7 pl-1 text-lg text-muted-foreground shadow-none hover:border-transparent hover:bg-muted max-md:text-base"
             onChange={({ target: { value } }) => setSearchParams((params) => {
               if (value === String(defaultCount)) params.delete('points');
               else params.set('points', value);

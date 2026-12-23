@@ -193,7 +193,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
           {/* The hidden line keeps the room of the longest count, so that nothing next to it moves. */}
           <p
             aria-live="polite"
-            className="m-0 text-right whitespace-nowrap tabular-nums after:invisible after:block after:h-0 after:overflow-hidden after:font-semibold after:content-[attr(data-widest)]"
+            className="m-0 shrink-0 text-right whitespace-nowrap tabular-nums after:invisible after:block after:h-0 after:overflow-hidden after:font-semibold after:content-[attr(data-widest)]"
             data-testid="linked-count"
             data-widest={status === null ? `${formatCount(rowCount)} of` : ''}
           >
@@ -259,7 +259,6 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
                 id="scatter"
                 mode={mode}
                 onStep={scatterSize.onStep}
-                resetClassName="top-2 right-2"
                 steps={scatterSize.steps}
               />
             </div>
@@ -385,12 +384,14 @@ function Histogram({ column, columns, controls, group, id, onChange, size }: {
   onChange: (key: string) => void;
   size: { readonly control: ReactNode; readonly onStep: (step: -1 | 1) => void; readonly steps: number };
 }) {
+  const [resetSlot, setResetSlot] = useState<HTMLElement | null>(null);
   const create = useCallback<CreatePlot<Range>>((host, setup, kept) => createHistogram(host, setup, column, kept), [column]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="relative z-1 flex items-center gap-1 px-3">
         <ColumnSelect columns={columns} label={`Distribution ${Number(id.at(-1)) + 1}`} onChange={onChange} value={column.key} />
         {size.control}
+        <span className="ml-auto flex" ref={setResetSlot} />
       </div>
       {group === null ? null : (
         // The plot keeps more room free around its bars than the short labels here need.
@@ -403,7 +404,7 @@ function Histogram({ column, columns, controls, group, id, onChange, size }: {
             group={group}
             id={id}
             onStep={size.onStep}
-            resetClassName="-top-5.5 right-1"
+            resetSlot={resetSlot}
             steps={size.steps}
           />
         </div>

@@ -67,7 +67,7 @@ export function Controls({ dragMode, onDragModeChange, wheelIsFree }: {
                 [['Drag'], drags],
                 // Two ways to select are one too many to read.
                 ...MOUSE.filter(([, effect]) => effect !== drags),
-                [wheelIsFree ? ['Wheel'] : [isMac ? '⌥' : 'Alt', 'wheel'], 'Size of points and bars, opacity of lines'],
+                [wheelIsFree ? ['Wheel'] : [isMac ? '⌥' : 'Alt', 'wheel'], 'Size of points, bubbles, cells and bars, opacity of lines'],
               ]}
             />
             <Entries className="hidden pointer-coarse:grid" entries={[...TOUCH_DRAGS[dragMode], ...TOUCH]} />

@@ -20,8 +20,11 @@ const SHARED = {
   'key:escape': false,
   // The plots report these drags. The page turns them into one selection for all charts, see dragBoxes.ts.
   'ctrl+right-drag': 'event', 'right-drag': 'event', 'shift+drag': 'event', 'shift+right-drag': 'event', 'touch-hold-drag': 'event',
+  'alt+shift+drag': 'event',
   // The size of points and bars, or the opacity of lines.
   'alt+wheel': 'adjust',
+  // Other ways to do the same, which nobody would find here.
+  'key:q': false, 'middle-click': false, 'shift+wheel': false,
 } as const;
 
 // On a phone the charts fill the page, which must still scroll.
@@ -41,10 +44,10 @@ export function getHistogramOptions({ drag: mode, wheel }: Controls): DefaultHis
   const drag = mode === 'zoom' ? zoom : 'event';
   const gestures: Gestures<DefaultHistogramBindingsOptions> = {
     ...SHARED,
-    'alt+shift+drag': zoom, 'ctrl+wheel': zoom, drag, 'meta+wheel': zoom, 'middle-drag': { action: 'pan', axisMode: 'x' },
+    'ctrl+wheel': zoom, drag, 'meta+wheel': zoom, 'middle-drag': { action: 'pan', axisMode: 'x' },
     // A bar is easy to hit.
     move: 'inspect',
-    'shift+wheel': false, 'touch-drag': drag, 'touch-pinch': zoom, wheel: wheel && 'adjust',
+    'touch-drag': drag, 'touch-pinch': zoom, wheel: wheel && 'adjust',
   };
   return { gestures, pageScroll };
 }
@@ -52,7 +55,9 @@ export function getHistogramOptions({ drag: mode, wheel }: Controls): DefaultHis
 export function getParallelOptions({ drag: mode, wheel }: Controls): DefaultParallelBindingsOptions {
   const drag = mode === 'zoom' ? 'zoom' : 'event';
   const gestures: Gestures<DefaultParallelBindingsOptions> = {
-    ...SHARED, 'ctrl+wheel': 'zoom', drag, 'meta+wheel': 'zoom', 'touch-drag': drag, wheel: wheel && 'adjust',
+    ...SHARED,
+    'ctrl+wheel': 'zoom', drag, 'key:+': false, 'key:,': false, 'key:-': false, 'key:.': false, 'key:0': false,
+    'meta+wheel': 'zoom', 'touch-drag': drag, wheel: wheel && 'adjust',
   };
   return { gestures, pageScroll };
 }

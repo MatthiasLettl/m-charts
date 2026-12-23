@@ -31,7 +31,7 @@ export type CreatePlot<View> = (host: HTMLElement, setup: PlotSetup, view?: View
 const RESTORE_MS = 1000;
 
 /** One plot, created again whenever `create` or `colors` change, or when the browser drops it. */
-export function PlotHost<View>({ colors, columnsKey, controls, create, group, id, mode = 'points', onStep, resetClassName, resetSlot, steps }: {
+export function PlotHost<View>({ colors, columnsKey, controls, create, group, id, mode = 'points', onStep, resetSlot, steps }: {
   colors: Uint8Array | null;
   /** The zoom and what was selected here stay as long as this does. */
   columnsKey: string;
@@ -42,9 +42,7 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
   mode?: ScatterMode;
   /** The wheel asks for the next larger or smaller size. */
   onStep: (change: -1 | 1) => void;
-  /** Where the button to zoom out goes. */
-  resetClassName?: string;
-  /** Takes the button instead, next to other buttons. */
+  /** Takes the button to zoom out, which is on the plot otherwise. */
   resetSlot?: HTMLElement | null;
   steps: number;
 }) {
@@ -132,7 +130,7 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
   const resetButton = !zoomed ? null : (
     <Button
       aria-label="Reset zoom"
-      className={cn('h-7 bg-card/90 px-2 text-xs', resetSlot ? 'pointer-coarse:h-9' : 'absolute z-10', resetClassName)}
+      className={cn('h-7 bg-card/90 px-2 text-xs', resetSlot ? 'pointer-coarse:h-9' : 'absolute top-2 right-2 z-10')}
       onClick={() => plot?.resetZoom()}
       size="sm"
       title="Reset zoom"

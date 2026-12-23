@@ -31,7 +31,15 @@ window.addEventListener('pointercancel', release, true);
 
 export const isLassoKeyHeld = () => isHeld;
 
-export function onLassoKeyChange(listener: () => void): () => void {
+/** Over the chart, the key neither scrolls the page nor presses the button that has the focus. */
+export function watchLassoKey(chart: HTMLElement, listener: () => void): () => void {
+  const watch = new AbortController();
+  const keep = (event: KeyboardEvent) => { if (event.code === 'Space' && chart.matches(':hover')) event.preventDefault(); };
+  // A button reacts to the end of the press.
+  for (const type of ['keydown', 'keyup'] as const) window.addEventListener(type, keep, { capture: true, signal: watch.signal });
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => {
+    watch.abort();
+    listeners.delete(listener);
+  };
 }

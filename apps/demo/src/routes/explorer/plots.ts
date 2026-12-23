@@ -13,7 +13,7 @@ import { createHistogramRendererTheme, getFastScatterTheme, getParallelFastTheme
 import { fitBarNames } from './barNames.ts';
 import { createDragBoxes, type DragBoxes } from './dragBoxes.ts';
 import { getHistogramOptions, getParallelOptions, getScatterOptions, type Controls } from './gestures.ts';
-import { isLassoKeyHeld, onLassoKeyChange } from './lassoKey.ts';
+import { isLassoKeyHeld, watchLassoKey } from './lassoKey.ts';
 import { getBarWidths, getIntegerBarWidths, scale, STEPS, type Look, type StepRange } from './looks.ts';
 import { getHistogramPlaces, getParallelPlaces, getScatterPlaces } from './places.ts';
 import type { Selection } from './selection.ts';
@@ -166,7 +166,7 @@ export async function createScatter(
   let latest = controls;
   // A free shape selects, also while a drag zooms otherwise.
   const applyControls = () => setScatterControls(isLassoKeyHeld() ? { ...latest, drag: 'select' } : latest);
-  const stopLassoKey = onLassoKeyChange(applyControls);
+  const stopLassoKey = watchLassoKey(host, applyControls);
   plot.use(createDefaultScatterAxes({
     formatTick({ axis, value }) {
       const { x: xRange, yByPlot } = plot.commands.getStateSnapshot().viewport;

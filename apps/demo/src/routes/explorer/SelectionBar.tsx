@@ -13,7 +13,7 @@ export function SelectionBar({ count, onClear, onLimit }: { count: number; onCle
       role="group"
     >
       <span aria-hidden="true" className="mr-1 size-2 rounded-full bg-selection" />
-      <span className="mr-2 font-semibold tabular-nums">{formatCount(count)} selected</span>
+      <span className="mr-2 font-semibold tabular-nums">{formatCount(count)}<span className="max-[23rem]:sr-only"> selected</span></span>
       <Button className="h-7 rounded-full px-3 pointer-coarse:h-9" disabled={count === 0} onClick={onLimit} size="sm">Show only these</Button>
       <Button aria-label="Clear the selection" className="size-7 rounded-full pointer-coarse:size-9" onClick={onClear} size="icon" title="Clear the selection" variant="ghost">
         <X aria-hidden="true" />

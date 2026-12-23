@@ -111,8 +111,14 @@ test('dragging can select instead, Space draws a free shape and Escape clears', 
     await page.mouse.up();
     await page.keyboard.up('Space');
   };
-  // Also while drags zoom. They do so again afterwards.
+  // Also while drags zoom. They do so again afterwards. The key neither scrolls the page nor presses a button.
+  const night = page.getByRole('button', { name: 'Night rides' });
+  await night.click();
+  await page.setViewportSize({ height: 600, width: 1280 });
   await drawShape();
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await expect(night).toHaveAttribute('aria-pressed', 'true');
+  await page.setViewportSize({ height: 900, width: 1280 });
   await expect.poll(() => selected(page)).toBeGreaterThan(0);
   await expect(page.getByRole('button', { name: 'Reset zoom' })).toHaveCount(0);
   await drag(page, 'Fare by Distance', [0.3, 0.2], [0.8, 0.8], 'left');
