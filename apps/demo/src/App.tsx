@@ -1,15 +1,17 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
 import { NOT_FOUND_TITLE, PAGES, SITE_URL } from './pageMeta.ts';
-import { NotFoundPage } from './routes/NotFoundPage.tsx';
 import { OverviewPage } from './routes/OverviewPage.tsx';
-import { LinkedChartsRoute } from './routes/LinkedChartsRoute.tsx';
-import { MParallelPlotRoute } from './routes/MParallelPlotRoute.tsx';
-import { MParallelPackageFixture } from './routes/MParallelPackageFixture.tsx';
-import { MScatterPackageFixture } from './routes/MScatterPackageFixture.tsx';
-import { MScatterPlotRoute } from './routes/MScatterPlotRoute.tsx';
-import { MHistogramPackageFixture } from './routes/MHistogramPackageFixture.tsx';
-import { MHistogramPlotRoute } from './routes/MHistogramPlotRoute.tsx';
+
+// The start page does not wait for the code of the charts.
+const ExplorerPage = lazy(async () => ({ default: (await import('./routes/ExplorerPage.tsx')).ExplorerPage }));
+const NotFoundPage = lazy(async () => ({ default: (await import('./routes/NotFoundPage.tsx')).NotFoundPage }));
+const MParallelPlotRoute = lazy(async () => ({ default: (await import('./routes/MParallelPlotRoute.tsx')).MParallelPlotRoute }));
+const MParallelPackageFixture = lazy(async () => ({ default: (await import('./routes/MParallelPackageFixture.tsx')).MParallelPackageFixture }));
+const MScatterPackageFixture = lazy(async () => ({ default: (await import('./routes/MScatterPackageFixture.tsx')).MScatterPackageFixture }));
+const MScatterPlotRoute = lazy(async () => ({ default: (await import('./routes/MScatterPlotRoute.tsx')).MScatterPlotRoute }));
+const MHistogramPackageFixture = lazy(async () => ({ default: (await import('./routes/MHistogramPackageFixture.tsx')).MHistogramPackageFixture }));
+const MHistogramPlotRoute = lazy(async () => ({ default: (await import('./routes/MHistogramPlotRoute.tsx')).MHistogramPlotRoute }));
 
 // Start each newly opened page at the top. Back/Forward and same-page URL updates
 // (search params, hashes) keep the browser's scroll position.
@@ -62,42 +64,50 @@ function LegacyRendererRedirect({
   return <Navigate replace to={{ hash, pathname: to, search: `?${next.toString()}` }} />;
 }
 
+function LinkedRedirect() {
+  const { hash, search } = useLocation();
+  return <Navigate replace to={{ hash, pathname: '/explorer', search }} />;
+}
+
 export default function App() {
   return (
     <>
       <ScrollToTopOnPageChange />
       <DocumentMeta />
-      <Routes>
-        <Route path="/" element={<OverviewPage />} />
-        <Route path="/linked" element={<LinkedChartsRoute />} />
-        <Route path="/m-scatter" element={<MScatterPlotRoute />} />
-        <Route path="/m-scatter-fixture" element={<MScatterPackageFixture />} />
-        <Route path="/m-parallel" element={<MParallelPlotRoute />} />
-        <Route path="/m-parallel-fixture" element={<MParallelPackageFixture />} />
-        <Route path="/m-histogram" element={<MHistogramPlotRoute />} />
-        <Route path="/m-histogram-fixture" element={<MHistogramPackageFixture />} />
-        {/* Earlier releases had one route per renderer. Old links keep working. */}
-        <Route
-          path="/m-scatter-webgpu"
-          element={<LegacyRendererRedirect pagedDefault to="/m-scatter" />}
-        />
-        <Route
-          path="/m-scatter-webgpu-streaming"
-          element={<LegacyRendererRedirect params={{ webgpuData: 'stream-local' }} to="/m-scatter" />}
-        />
-        <Route
-          path="/m-parallel-webgpu"
-          element={<LegacyRendererRedirect pagedDefault to="/m-parallel" />}
-        />
-        <Route
-          path="/m-histogram-webgpu"
-          element={<LegacyRendererRedirect pagedDefault to="/m-histogram" />}
-        />
-        <Route path="/m-scatter-webgpu-fixture" element={<LegacyRendererRedirect to="/m-scatter-fixture" />} />
-        <Route path="/m-parallel-webgpu-fixture" element={<LegacyRendererRedirect to="/m-parallel-fixture" />} />
-        <Route path="/m-histogram-webgpu-fixture" element={<LegacyRendererRedirect to="/m-histogram-fixture" />} />
-        <Route path="*" element={<NotFoundPage />} />
-      </Routes>
+      <Suspense>
+        <Routes>
+          <Route path="/" element={<OverviewPage />} />
+          <Route path="/explorer" element={<ExplorerPage />} />
+          <Route path="/m-scatter" element={<MScatterPlotRoute />} />
+          <Route path="/m-scatter-fixture" element={<MScatterPackageFixture />} />
+          <Route path="/m-parallel" element={<MParallelPlotRoute />} />
+          <Route path="/m-parallel-fixture" element={<MParallelPackageFixture />} />
+          <Route path="/m-histogram" element={<MHistogramPlotRoute />} />
+          <Route path="/m-histogram-fixture" element={<MHistogramPackageFixture />} />
+          {/* Old links keep working. Earlier releases had a page for linked charts and one route per renderer. */}
+          <Route path="/linked" element={<LinkedRedirect />} />
+          <Route
+            path="/m-scatter-webgpu"
+            element={<LegacyRendererRedirect pagedDefault to="/m-scatter" />}
+          />
+          <Route
+            path="/m-scatter-webgpu-streaming"
+            element={<LegacyRendererRedirect params={{ webgpuData: 'stream-local' }} to="/m-scatter" />}
+          />
+          <Route
+            path="/m-parallel-webgpu"
+            element={<LegacyRendererRedirect pagedDefault to="/m-parallel" />}
+          />
+          <Route
+            path="/m-histogram-webgpu"
+            element={<LegacyRendererRedirect pagedDefault to="/m-histogram" />}
+          />
+          <Route path="/m-scatter-webgpu-fixture" element={<LegacyRendererRedirect to="/m-scatter-fixture" />} />
+          <Route path="/m-parallel-webgpu-fixture" element={<LegacyRendererRedirect to="/m-parallel-fixture" />} />
+          <Route path="/m-histogram-webgpu-fixture" element={<LegacyRendererRedirect to="/m-histogram-fixture" />} />
+          <Route path="*" element={<NotFoundPage />} />
+        </Routes>
+      </Suspense>
     </>
   );
 }

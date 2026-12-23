@@ -2,7 +2,7 @@
   "name": "m-charts-monorepo",
   "private": true,
   "version": "0.1.0",
-  "description": "WebGL2 and WebGPU charting library for large datasets, with high-performance scatter, histogram, and parallel-coordinate interactions.",
+  "description": "Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, histograms and parallel coordinates, with per-row styling, configurable gestures and typed events.",
   "type": "module",
   "license": "MIT",
   "repository": {

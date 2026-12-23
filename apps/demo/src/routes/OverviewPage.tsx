@@ -1,7 +1,12 @@
-import { ArrowRight, ChartColumnStacked, ChartScatter, ChartSpline, Link2, Sparkles } from 'lucide-react';
+import { ArrowRight, ChartColumnStacked, ChartScatter, ChartSpline, Sparkles } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
+// Screenshots of /explorer with 1M rides. Phones get the scatter plot only.
+import explorerDark from '../assets/explorer-dark.webp';
+import explorerLight from '../assets/explorer-light.webp';
+import explorerPhoneDark from '../assets/explorer-phone-dark.webp';
+import explorerPhoneLight from '../assets/explorer-phone-light.webp';
 import { Button } from '../components/ui/button.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
 import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
@@ -52,6 +57,31 @@ const WEBGPU_STATUS_LABEL: Readonly<Record<WebgpuSupport, string>> = {
 const AUTO_GENERATE = { [WEBGPU_AUTO_GENERATE_PARAM]: WEBGPU_AUTO_GENERATE_VALUE } as const;
 const RENDERER_LABEL: Readonly<Record<Renderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 
+/** Topic, what m-charts does, what stays with the application. */
+const ROLES: readonly (readonly [string, string, string])[] = [
+  ['Data', 'Bins, filters and transforms the rows you loaded', 'Where rows come from and which ones to load'],
+  [
+    'Drawing',
+    'Draws your data on WebGPU or WebGL2, and can switch to samples or density when a view gets too dense',
+    'The color and opacity of each row, and for points also size and shape',
+  ],
+  [
+    'Interaction',
+    'Zooms, pans, selects and shows what is under the pointer, with default gestures for mouse and touch',
+    'What each gesture does: keep it, change it or handle it yourself',
+  ],
+  [
+    'Selection',
+    'Finds matching rows even when they are not drawn individually, can filter linked charts, and sends your code an event',
+    'What happens next: update a table, save, start a query',
+  ],
+  [
+    'Interface',
+    'Optional axes, highlights, and the positions for your overlays',
+    'Selection outlines, tooltips, legends and menus: your app draws them',
+  ],
+];
+
 export function OverviewPage() {
   const location = useLocation();
   const { themeMode } = useThemeMode();
@@ -73,6 +103,8 @@ export function OverviewPage() {
     themeMode,
     { preserveKeys: ['renderer', ...Object.keys(values)] },
   );
+  const dark = themeMode === 'dark';
+  const explorerTo = createThemeAwareTo('/explorer', location.search, themeMode, { preserveKeys: ['renderer'] });
   const largeSample = { points: '1000000', ...AUTO_GENERATE };
   const streamVariants = (path: string, renderer: Renderer): ChartLink[] => [
     {
@@ -94,7 +126,7 @@ export function OverviewPage() {
       preview: (dense) => <ScatterPreview dense={dense} />,
       renderers: {
         webgpu: {
-          note: 'Up to 25M points, exact selection. Your browser prepares 1M points automatically and larger sizes on request.',
+          note: 'Up to 25M points. In point mode, each subplot draws a sample above 1M visible points. Selections still use all rows.',
           open: target('/m-scatter', 'webgpu', largeSample),
           variants: [
             { label: 'Multiple tables', to: target('/m-scatter', 'webgpu', { ...largeSample, tables: 'multi' }) },
@@ -174,6 +206,7 @@ export function OverviewPage() {
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between px-4 sm:px-6">
           <BrandLink to={createThemeAwareTo('/', location.search, themeMode)} />
           <nav aria-label="Site" className="flex items-center gap-1">
+            <Button asChild size="sm" variant="ghost"><Link to={explorerTo}>Explorer</Link></Button>
             <Button asChild size="sm" variant="ghost">
               <a aria-label="m-charts on GitHub" href={REPOSITORY_URL} rel="noreferrer" target="_blank">
                 <GithubMark />
@@ -200,33 +233,29 @@ export function OverviewPage() {
               className="m-0 text-3xl leading-[1.08] font-bold tracking-tight text-balance sm:text-4xl lg:text-[2.5rem]"
               id="overview-title"
             >
-              WebGL2 and WebGPU charts for fast, interactive exploration of large datasets.
+              Explore millions of rows without giving up control
             </h1>
             <p className="m-0 max-w-[46rem] text-base leading-relaxed text-pretty text-muted-foreground">
-              Scatter plots, histograms, and parallel coordinates for up to 25 million records, explored
-              right in the browser. Open source under the MIT license:{' '}
-              <a
-                className={cn('font-medium text-foreground underline underline-offset-4', FOCUS_OUTLINE)}
-                href={REPOSITORY_URL}
-                rel="noreferrer"
-                target="_blank"
-              >
-                MatthiasLettl/m-charts
-              </a>
-              .
+              m-charts is a charting library that does the heavy work in the browser: drawing, binning, zooming,
+              selecting and filtering. You style individual rows, assign gestures and decide how your app responds
+              to events. It works with any framework or none.{' '}
+              <span className="sm:block">
+                Open source under the MIT license:{' '}
+                <a
+                  className={cn('font-medium text-foreground underline underline-offset-4', FOCUS_OUTLINE)}
+                  href={REPOSITORY_URL}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  MatthiasLettl/m-charts
+                </a>
+                .
+              </span>
             </p>
             <div className="mt-1 grid w-full max-w-80 gap-2.5 sm:flex sm:w-auto sm:max-w-none">
               <Button asChild size="lg">
-                <Link
-                  to={
-                    // Follows the scatter card: WebGPU when available (its 1M
-                    // dataset is prepared automatically), otherwise WebGL2.
-                    webgpuSupport === 'available' && choices.scatter !== 'webgl2'
-                      ? target('/m-scatter', 'webgpu', largeSample)
-                      : target('/m-scatter', 'webgl2')
-                  }
-                >
-                  Explore a million points
+                <Link to={explorerTo}>
+                  Open the explorer
                   <ArrowRight aria-hidden="true" />
                 </Link>
               </Button>
@@ -235,6 +264,73 @@ export function OverviewPage() {
               </Button>
             </div>
           </div>
+          <figure className="m-0 mx-auto max-w-6xl px-4 pb-12 sm:px-6">
+            <Link
+              className={cn('block overflow-hidden rounded-xl border border-border bg-background shadow-lg transition-shadow hover:shadow-xl', FOCUS_OUTLINE)}
+              to={explorerTo}
+            >
+              <picture>
+                <source height={1070} media="(max-width: 639px)" srcSet={dark ? explorerPhoneDark : explorerPhoneLight} width={902} />
+                <img
+                  alt="The explorer: linked charts of a million rides"
+                  className="block h-auto w-full"
+                  height={1210}
+                  src={dark ? explorerDark : explorerLight}
+                  width={2208}
+                />
+              </picture>
+            </Link>
+            <figcaption className="mt-3 text-center text-sm text-muted-foreground">
+              The explorer: select in one chart and the others follow. It also opens your own CSV and Parquet files.
+            </figcaption>
+          </figure>
+        </section>
+
+        <section aria-labelledby="role-title" className="mx-auto max-w-6xl px-4 pb-10 sm:px-6">
+          <h2 className="m-0 text-xl font-semibold tracking-tight" id="role-title">What m-charts does, and what it leaves to you</h2>
+          <p className="m-0 mt-1.5 max-w-[46rem] text-sm leading-relaxed text-muted-foreground">
+            m-charts does the work that has to stay fast with millions of rows. The decisions that shape your product
+            stay in your code. Default gestures and axes get you started, and you can replace them.
+          </p>
+          {/* Phones show the topic above both columns. The roles keep it a table there. */}
+          <table
+            className="mt-4 w-full table-fixed border-separate border-spacing-0 overflow-hidden rounded-xl border border-border bg-card text-left text-sm shadow-xs max-sm:block"
+            role="table"
+          >
+            <thead className="max-sm:block" role="rowgroup">
+              <tr className="bg-muted max-sm:grid max-sm:grid-cols-2" role="row">
+                <th className="w-32 border-b border-border px-4 py-2.5 font-semibold max-sm:sr-only" role="columnheader" scope="col">Topic</th>
+                <th className="border-b border-border px-4 py-2.5 font-semibold sm:border-l" role="columnheader" scope="col">m-charts</th>
+                <th className="border-b border-l border-border px-4 py-2.5 font-semibold" role="columnheader" scope="col">You decide</th>
+              </tr>
+            </thead>
+            <tbody className="max-sm:block" role="rowgroup">
+              {ROLES.map(([topic, library, app]) => (
+                <tr
+                  className="max-sm:grid max-sm:grid-cols-2 max-sm:border-b max-sm:border-border max-sm:last:border-b-0 sm:[&:last-child>*]:border-b-0"
+                  key={topic}
+                  role="row"
+                >
+                  <th className="border-border px-4 py-2.5 align-top leading-snug font-semibold max-sm:col-span-2 max-sm:pb-0 sm:border-b" role="rowheader" scope="row">{topic}</th>
+                  <td className="border-border px-4 py-2.5 align-top leading-snug max-sm:pt-1 sm:border-b sm:border-l" role="cell">{library}</td>
+                  <td className="border-border px-4 py-2.5 align-top leading-snug max-sm:pt-1 sm:border-b sm:border-l" role="cell">{app}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="m-0 mt-3 max-w-[46rem] text-sm leading-relaxed text-muted-foreground">
+            m-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest:
+            the package includes{' '}
+            <a
+              className={cn('font-medium text-foreground underline underline-offset-4', FOCUS_OUTLINE)}
+              href={`${REPOSITORY_URL}/blob/main/packages/m-charts/llms.md`}
+              rel="noreferrer"
+              target="_blank"
+            >
+              an integration guide
+            </a>{' '}
+            written for agents and people.
+          </p>
         </section>
 
         <section
@@ -263,31 +359,6 @@ export function OverviewPage() {
               />
             ))}
           </div>
-          <article
-            aria-labelledby="linked-title"
-            className="mt-4 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border border-border bg-card p-4 shadow-xs"
-          >
-            <div className="flex min-w-0 flex-[1_1_16rem] items-start gap-3">
-              <span
-                aria-hidden="true"
-                className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-muted text-muted-foreground"
-              >
-                <Link2 className="size-4" />
-              </span>
-              <div className="min-w-0">
-                <h3 className="m-0 text-base font-semibold" id="linked-title">Linked charts</h3>
-                <p className="m-0 mt-0.5 text-sm leading-snug text-muted-foreground">
-                  Select in one chart and the others follow, over up to 5M rows in all charts.
-                </p>
-              </div>
-            </div>
-            <Button asChild className="max-sm:w-full" size="sm" variant="outline">
-              <Link to={createThemeAwareTo('/linked', location.search, themeMode)}>
-                Open linked charts
-                <ArrowRight aria-hidden="true" />
-              </Link>
-            </Button>
-          </article>
         </section>
       </main>
 
@@ -396,7 +467,7 @@ function ChartCard({
           </SegmentedControlItem>
         </SegmentedControl>
 
-        <p className="m-0 min-h-[2.75em] text-xs leading-snug text-muted-foreground">
+        <p className="m-0 min-h-[2.75em] text-xs leading-snug text-pretty text-muted-foreground">
           {option.note}
         </p>
 

@@ -1,21 +1,30 @@
 # m-charts
 
 <!-- shared:intro -->
-`m-charts` is a WebGL2 and WebGPU charting library built for high-performance data
-exploration in the browser. It provides framework-neutral chart engines for
-scatter plots, histograms, and parallel-coordinate plots.
+**Explore millions of rows without giving up control.**
+
+`m-charts` is a charting library that does the heavy work in the browser:
+drawing, binning, zooming, selecting and filtering. You style individual rows,
+assign gestures and decide how your app responds to events. It works with any
+framework or none, and draws scatter plots, histograms and parallel coordinates
+on WebGPU or WebGL2.
 
 **[Live demo](https://m-charts.matthiaslettl.com)** · [GitHub](https://github.com/MatthiasLettl/m-charts) ·
 [npm](https://www.npmjs.com/package/@matthiaslettl/m-charts) ·
 [Release notes](https://github.com/MatthiasLettl/m-charts/releases) ·
 [Changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md)
 
-The project is useful when the chart needs to stay fast under dense typed-array
-data, expose semantic commands and typed events, and let the host application own
-the surrounding UI. The selected renderer creates and manages its WebGL2 or
-WebGPU canvas resources; your app owns data loading, layout, side panels, URL
-state, overlays, exports, persistence, and product policy. The live demo shows
-all three charts on both renderers, with datasets of up to 25 million points.
+`m-charts` gives you fast building blocks, not a ready-made dashboard. It creates
+and manages its canvas, reports what people do as typed events, and brings
+default gestures and axes that you can replace. Your app owns data loading,
+layout, tooltips, legends, menus, URL state, exports and persistence. Your
+coding agent can build the rest: the package includes
+[an integration guide](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/llms.md)
+written for agents and people.
+
+The live demo shows every chart on both renderers with up to 25 million points,
+and links them in an explorer for a million rows or your own CSV and Parquet
+files.
 <!-- /shared:intro -->
 
 ## Installation
@@ -334,7 +343,7 @@ link.on('change', () => console.log(link.getCount()));
 The link combines selections and filters the plots. Loading data, tables,
 search fields, export and storage stay in your application. See
 [LINKED_PLOTS.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINKED_PLOTS.md) for previews, background selection and
-shared GPU data, and the [live demo](https://m-charts.matthiaslettl.com/linked).
+shared GPU data, and the [live demo](https://m-charts.matthiaslettl.com/explorer).
 <!-- /shared:linked-plots -->
 
 ## Architecture

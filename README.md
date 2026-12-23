@@ -1,21 +1,30 @@
 # m-charts
 
 <!-- shared:intro -->
-`m-charts` is a WebGL2 and WebGPU charting library built for high-performance data
-exploration in the browser. It provides framework-neutral chart engines for
-scatter plots, histograms, and parallel-coordinate plots.
+**Explore millions of rows without giving up control.**
+
+`m-charts` is a charting library that does the heavy work in the browser:
+drawing, binning, zooming, selecting and filtering. You style individual rows,
+assign gestures and decide how your app responds to events. It works with any
+framework or none, and draws scatter plots, histograms and parallel coordinates
+on WebGPU or WebGL2.
 
 **[Live demo](https://m-charts.matthiaslettl.com)** · [GitHub](https://github.com/MatthiasLettl/m-charts) ·
 [npm](https://www.npmjs.com/package/@matthiaslettl/m-charts) ·
 [Release notes](https://github.com/MatthiasLettl/m-charts/releases) ·
 [Changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md)
 
-The project is useful when the chart needs to stay fast under dense typed-array
-data, expose semantic commands and typed events, and let the host application own
-the surrounding UI. The selected renderer creates and manages its WebGL2 or
-WebGPU canvas resources; your app owns data loading, layout, side panels, URL
-state, overlays, exports, persistence, and product policy. The live demo shows
-all three charts on both renderers, with datasets of up to 25 million points.
+`m-charts` gives you fast building blocks, not a ready-made dashboard. It creates
+and manages its canvas, reports what people do as typed events, and brings
+default gestures and axes that you can replace. Your app owns data loading,
+layout, tooltips, legends, menus, URL state, exports and persistence. Your
+coding agent can build the rest: the package includes
+[an integration guide](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/llms.md)
+written for agents and people.
+
+The live demo shows every chart on both renderers with up to 25 million points,
+and links them in an explorer for a million rows or your own CSV and Parquet
+files.
 <!-- /shared:intro -->
 
 ## Installation
@@ -338,7 +347,7 @@ link.on('change', () => console.log(link.getCount()));
 The link combines selections and filters the plots. Loading data, tables,
 search fields, export and storage stay in your application. See
 [LINKED_PLOTS.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINKED_PLOTS.md) for previews, background selection and
-shared GPU data, and the [live demo](https://m-charts.matthiaslettl.com/linked).
+shared GPU data, and the [live demo](https://m-charts.matthiaslettl.com/explorer).
 <!-- /shared:linked-plots -->
 
 ## Architecture
@@ -722,11 +731,22 @@ URLs return status 404.
 
 The demo routes are:
 
-- `/`: overview with one card per chart; each card switches between WebGPU
+- `/`: what m-charts does and what it leaves to the application, a way
+  into the explorer, and one card per chart; each card switches between WebGPU
   and WebGL2 and preselects WebGPU when the browser supports it. Its links to
   the 1M WebGPU scatter and parallel views add `?generate=auto`, which
   generates a missing 1M dataset right away (one-shot; removed from the URL
   once used) instead of showing the Generate step
+- `/explorer`: a scatter plot, histograms and parallel
+  coordinates of the same rows, linked with `createPlotLink`. It starts with a
+  million made-up taxi rides, or 200,000 on phones and computers with up to four
+  cores or without a GPU. `?points=` sets the number of rides, up to 5,000,000.
+  "Open your file" or dropping a file reads CSV and Parquet in a worker, without
+  uploading it.
+  It shows the first 5 million rows and 50 million values of a file, or 1 and 10
+  million on those smaller devices, and leaves out columns that are neither
+  numbers, dates nor a few repeated values. Every chart can show any column.
+  Old `/linked` URLs redirect here
 - `/m-scatter`, `/m-histogram` and `/m-parallel`, one route per chart, plus
   `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
   `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top
@@ -735,9 +755,6 @@ The demo routes are:
   axes bindings. Old `-webgpu`, `-webgpu-fixture` and
   `/m-scatter-webgpu-streaming` URLs redirect with `renderer=webgpu` and keep
   the 1M dataset those routes opened by default
-- `/linked`: a scatter plot, histograms and parallel coordinates of made-up taxi
-  rides, linked with `createPlotLink`. `?points=` sets the number of rides, up
-  to 5,000,000
 - Data parameters work the same on both renderers:
   - Without data parameters each route shows its sample dataset.
   - `?points=1000000|10000000|25000000` opens the generated dataset of that

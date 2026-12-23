@@ -175,4 +175,4 @@ If the device is lost, all of its plots are affected.
 
 Measured times are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
-The [live demo](https://m-charts.matthiaslettl.com/linked) links five charts.
+The [live demo](https://m-charts.matthiaslettl.com/explorer) links five charts.

@@ -23,6 +23,11 @@ mocks `ClientDataView` or the plot commands needs the new members.
   move a finished image while dragging and zooming, as WebGPU does. The next
   image is drawn meanwhile, with at most a million rows per subplot and frame.
   At rest every point is drawn as before.
+- `dispose()` frees the WebGL2 context of a plot at once. Before, replacing plots
+  a few times could blank the ones still visible, first on Android, where Chrome
+  keeps only 8 contexts. Safari still counts them until garbage collection and
+  never restores a context it dropped: create the plot again when
+  `contextrestored` does not follow `contextlost`.
 - WebGPU plots no longer drop to 10 frames per second in Firefox, which reports
   finished GPU work only every 100 ms (Mozilla bug 1870699).
 - `renderer: 'auto'` takes WebGL2 when WebGPU only runs in software while WebGL2
@@ -61,7 +66,10 @@ mocks `ClientDataView` or the plot commands needs the new members.
   do not remove or rename.
 - WebGPU scatter plots now draw `Uint8Array` and `Uint16Array` columns on x
   correctly. WebGL2 always did.
-- Demo: `/linked` links five charts of up to five million rows.
+- Demo: `/explorer` links charts of up to five million rows and opens your own
+  CSV and Parquet files in the browser. `/linked` redirects there. The start
+  page leads there, and says what m-charts does and what it leaves to your
+  application. The README and the package description say the same.
 - `pnpm benchmark:data-core` measures the new features, with results in
   `docs/benchmarks.md`.
 - Build and check the repository with TypeScript 6.0. The compiled files are

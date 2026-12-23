@@ -170,7 +170,8 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
   for (const [path, title, canonicalPath = path] of [
     ['/m-scatter', 'Scatter plot'],
     ['/m-histogram', 'Histogram'],
-    ['/linked', 'Linked charts'],
+    ['/explorer', 'Explorer'],
+    ['/linked', 'Explorer', '/explorer'],
     ['/M-Parallel/', 'Parallel coordinates', '/m-parallel'],
   ]) {
     await page.goto(`${path}?renderer=webgl2&theme=dark`);
@@ -197,7 +198,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
 
   await expect(
     page.getByRole('heading', {
-      name: 'WebGL2 and WebGPU charts for fast, interactive exploration of large datasets.',
+      name: 'Explore millions of rows without giving up control',
     }),
   ).toBeVisible();
   await expect(page.getByText('MIT license')).toBeVisible();
@@ -218,10 +219,13 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     await expect(card(chart).getByRole('radio', { name: 'WebGPU' })).toBeEnabled();
     await expect(card(chart).getByRole('radio', { name: 'WebGPU' })).toBeChecked();
   }
-  // The hero shortcut follows the scatter card; overview links to the 1M WebGPU
-  // routes prepare a missing dataset automatically (?generate=auto).
-  const heroLink = page.getByRole('link', { name: 'Explore a million points' });
-  await expect(heroLink).toHaveAttribute(
+  // The button and the picture open the explorer.
+  for (const name of ['Open the explorer', 'The explorer: linked charts of a million rides']) {
+    await expect(page.getByRole('link', { name })).toHaveAttribute('href', '/explorer?theme=dark');
+  }
+  // Overview links to the 1M WebGPU routes prepare a missing dataset automatically (?generate=auto).
+  const openScatter = card('scatter').getByRole('link', { name: 'Open scatter' });
+  await expect(openScatter).toHaveAttribute(
     'href',
     '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&generate=auto&theme=dark',
   );
@@ -289,7 +293,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   ).toHaveAttribute('href', '/m-histogram?renderer=webgl2&tables=multi&theme=dark');
 
   await card('scatter').getByRole('radio', { name: 'WebGPU' }).click();
-  await expect(heroLink).toHaveAttribute(
+  await expect(openScatter).toHaveAttribute(
     'href',
     '/m-scatter?mode=hover&axis=x&renderer=webgpu&points=1000000&generate=auto&theme=dark',
   );
@@ -302,7 +306,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeFocused();
   await page.keyboard.up('ArrowRight');
   await expect(card('scatter').getByRole('radio', { name: 'WebGL2' })).toBeChecked();
-  await expect(heroLink).toHaveAttribute('href', '/m-scatter?mode=hover&axis=x&renderer=webgl2&theme=dark');
+  await expect(openScatter).toHaveAttribute('href', '/m-scatter?mode=hover&axis=x&renderer=webgl2&theme=dark');
   const focusOutline = await card('scatter')
     .getByRole('radio', { name: 'WebGL2' })
     .evaluate((element) => {
@@ -352,7 +356,7 @@ test('overview falls back to WebGL2 when WebGPU is unavailable', async ({ page }
   await page.goto('/?theme=dark');
 
   await expect(page.getByText('WebGPU is not available in this browser')).toBeVisible();
-  await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
+  await expect(page.getByRole('link', { name: 'Open scatter' })).toHaveAttribute(
     'href',
     '/m-scatter?renderer=webgl2&theme=dark',
   );
@@ -385,7 +389,7 @@ for (const stub of ['null-adapter', 'reject'] as const) {
     await expect(card).toContainText('checking');
     await expect(card).toHaveAttribute('data-renderer', 'webgl2');
     await expect(webgpu).toBeDisabled();
-    await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
+    await expect(page.getByRole('link', { name: 'Open scatter' })).toHaveAttribute(
       'href',
       '/m-scatter?renderer=webgl2&theme=dark',
     );
@@ -413,7 +417,7 @@ test('overview selects WebGPU once a delayed adapter check succeeds', async ({ p
   await expect(card('scatter')).toHaveAttribute('data-renderer', 'webgpu');
   await expect(card('histogram')).toHaveAttribute('data-renderer', 'webgl2');
   await expect(card('histogram').getByRole('radio', { name: 'WebGPU' })).toBeEnabled();
-  await expect(page.getByRole('link', { name: 'Explore a million points' })).toHaveAttribute(
+  await expect(page.getByRole('link', { name: 'Open scatter' })).toHaveAttribute(
     'href',
     '/m-scatter?renderer=webgpu&points=1000000&generate=auto&theme=dark',
   );
@@ -443,12 +447,12 @@ test('overview links prepare the 1M WebGPU dataset and land on a chart', async (
   await page.addInitScript(SAW_AUTO_SETUP_SCRIPT);
 
   await page.goto('/?theme=dark');
-  const heroLink = page.getByRole('link', { name: 'Explore a million points' });
-  await expect(heroLink).toHaveAttribute(
+  const openScatter = page.getByRole('link', { name: 'Open scatter' });
+  await expect(openScatter).toHaveAttribute(
     'href',
     '/m-scatter?renderer=webgpu&points=1000000&generate=auto&theme=dark',
   );
-  await heroLink.click();
+  await openScatter.click();
   await expect(page.getByTestId('scatter-fast-chart-shell')).toHaveAttribute(
     'data-record-count',
     '1000000',
