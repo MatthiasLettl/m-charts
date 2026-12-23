@@ -133,7 +133,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     ({ id, gesture }) => {
       try { showPreview(id, gesture); } catch (error) {
         reportError(error, 'previewed');
-        cancelPreview();
+        try { cancelPreview(); } catch (cancelError) { reportError(cancelError, 'previewed'); }
       }
     },
   );
@@ -220,6 +220,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     const next = rows === null || (!keepEmpty && rows.every((word) => word === 0)) ? null : rows;
     selections.delete(id);
     let changed: string | null = id;
+    let failure: { readonly error: unknown } | undefined;
     if (next !== null && resolve === 'single') {
       for (const other of [...selections.keys()]) {
         selections.delete(other);
@@ -228,7 +229,8 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
         if (running?.id === other) running = null;
         const adapter = connections.get(other)?.adapter;
         adapter?.setHighlight(null);
-        withoutEcho(() => adapter?.clear());
+        // A failing listener of that plot must not stop the commit halfway.
+        try { withoutEcho(() => adapter?.clear()); } catch (error) { failure ??= { error }; }
       }
     }
     if (next !== null) selections.set(id, next);
@@ -237,6 +239,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       if (running !== null) schedulePreview(running.id, running.gesture);
       emitter.emit('change', { id: changed });
     }
+    if (failure !== undefined) throw failure.error;
   }
 
   function endPreview(): void {
@@ -253,7 +256,12 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   function cancelPreview(): void {
     const active = previewing;
     endPreview();
-    if (active) applyMasks();
+    if (!active) return;
+    try { applyMasks(); } catch (error) {
+      // Another call can try again.
+      previewing = true;
+      throw error;
+    }
   }
 
   function getTile(
@@ -387,7 +395,12 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       adapter.setHighlight(selections.get(id) ?? null);
       applyMask(connection, resolveMask(id));
     } catch (error) {
-      disconnect(connection);
+      // Take back what this call did. A selection of the application stays.
+      connections.delete(id);
+      tiles.clear();
+      try {
+        disposeAll([() => release(connection), () => { if (selects) commit(id, null); }]);
+      } catch (cleanupError) { reportError(cleanupError, 'connected'); }
       throw error;
     }
     return toDisposable(() => disconnect(connection));

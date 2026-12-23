@@ -21,19 +21,28 @@ Object.assign(globalThis, {
 });
 const nextFrame = () => { for (const frame of frames.splice(0)) frame(0); };
 
-function createFakePlot(view = createClientDataView({ dataset: { fields: {}, rowCount } }), selected?: LinkGesture) {
+function createFakePlot(
+  view = createClientDataView({ dataset: { fields: {}, rowCount } }), selected?: LinkGesture, fail: 'clear' | 'show' | null = null,
+) {
   let listener: LinkListener | undefined;
   const calls = { cleared: 0, highlight: null as RowMask | null, shown: [] as number[][], tiles: [] as LinkTileRequest[] };
   const tileShows: unknown[] = [];
   let previews = 0;
   const plot = { dispose() { listener?.dispose(); }, hostElement: null as unknown as HTMLElement };
   registerLinkAdapter(plot, {
-    clear() { calls.cleared += 1; listener?.commit(gesture([])); },
+    clear() {
+      calls.cleared += 1;
+      listener?.commit(gesture([]));
+      if (fail === 'clear') throw new Error('clear');
+    },
     getSelection: () => selected ?? null,
     observe(next) { listener = next; return { dispose() { listener = undefined; } }; },
     rowCount,
     setHighlight(rows) { calls.highlight = rows; },
-    showSelection(rows) { calls.shown.push([...rowMaskToIndices(rows)]); },
+    showSelection(rows) {
+      calls.shown.push([...rowMaskToIndices(rows)]);
+      if (fail === 'show') throw new Error('show');
+    },
     tiles: {
       clearPreview() { previews = 0; },
       createTile(request) {
@@ -451,6 +460,51 @@ for (const resolve of ['crossfilter', 'single'] as const) {
   link.preview('table', [1]);
   assert.deepEqual(await collectErrors(nextFrame), ['too few rows']);
   assert.deepEqual([a.rows, b.rows, c.rows], [all, all, all]);
+}
+
+// A plot that fails while it is cleared does not stop the selection that replaces it.
+{
+  const { link, plots: [a] } = connect('single');
+  const failing = createFakePlot(undefined, undefined, 'clear');
+  link.connect('failing', failing.plot);
+  failing.listener.commit(gesture([5]));
+  const plot = createFakePlot(undefined, gesture([3]));
+  assert.deepEqual(await collectErrors(() => link.connect('d', plot.plot)), ['clear']);
+  assert.deepEqual([a.rows, failing.rows, link.getSelection('failing'), link.getCount()], [[3], [3], null, 1]);
+  link.setSelection('failing', [6]);
+  assert.throws(() => link.setSelection('table', [7]), /clear/);
+  assert.deepEqual([a.rows, link.getSelection('table')], [[7], Uint32Array.of(7)]);
+}
+
+// A plot that cannot show the selection of the application leaves it alone.
+{
+  const { link, plots: [a] } = connect();
+  link.setSelection('d', [1]);
+  const plot = createFakePlot(undefined, undefined, 'show');
+  assert.throws(() => link.connect('d', plot.plot), /show/);
+  assert.deepEqual([link.getSelection('d'), a.rows, plot.listener, plot.rows], [Uint32Array.of(1), [1], undefined, all]);
+  link.connect('d', createFakePlot().plot);
+  assert.deepEqual(a.rows, [1]);
+}
+
+// A view that refuses the rows from before the preview can be asked again.
+{
+  const { link, plots: [a, b] } = connect();
+  link.preview('table', [1, 2]);
+  nextFrame();
+  const allowA = a.view.validateWith(({ activeSourceIndices }) => {
+    if (activeSourceIndices.length > 2) throw new Error('too many rows');
+  });
+  const allowB = b.view.validateWith(({ activeSourceIndices }) => {
+    if (activeSourceIndices.length < 2) throw new Error('too few rows');
+  });
+  link.preview('table', [1]);
+  assert.deepEqual(await collectErrors(nextFrame), ['too few rows', 'too many rows']);
+  assert.deepEqual([a.rows, b.rows], [[1], all]);
+  allowA();
+  allowB();
+  link.cancelPreview();
+  assert.deepEqual([a.rows, b.rows], [all, all]);
 }
 
 // One array can serve every step of a preview.

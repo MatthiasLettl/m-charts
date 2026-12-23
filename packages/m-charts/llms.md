@@ -2058,6 +2058,7 @@ Events:
 - `overlaychange`, `activeplotchange`, `cursorchange`
 - `pointsizeadjustrequest`, `heatmapbinsizeadjustrequest`
 - `viewportundorequest`
+- `gesture`
 - `contextlost`, `contextrestored`
 
 Scatter `selectionchange` emits `sourceIndices`, `selectedCount`, `sampleIds`,
@@ -2504,6 +2505,7 @@ Events:
 - `overlaychange`, `activeplotchange`, `cursorchange`
 - `binsizeadjustrequest`
 - `viewportundorequest`
+- `gesture`
 - `contextlost`, `contextrestored`
 
 In continuous `binSizes`, `subplotId: ''` is the parameter default. A named
@@ -2878,7 +2880,7 @@ interface ParallelFastPlotCommands {
     options?: ParallelFastBrushCommandOptions,
   ): void;
   drawHover(): ParallelWebgl2HoverDrawMetrics | null;
-  emitBrushEvent(event: ParallelFastBrushEvent): void;
+  emitBrushEvent(event: ParallelFastBrushEvent | ParallelFastBrushCancelEvent): void;
   emitGesture(event: PlotGestureEvent): void;
   previewBrushIntervals(
     brushIntervals: ParallelBrushIntervals,
@@ -2936,6 +2938,7 @@ Events:
 - `inspectionchange`, `hovervisualchange`
 - `overlaychange`
 - `lineopacityadjustrequest`
+- `gesture`
 - `contextlost`, `contextrestored`, `dispose`
 
 Parallel default binding option shape:
