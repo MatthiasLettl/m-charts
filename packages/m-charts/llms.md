@@ -1549,9 +1549,12 @@ interface FastScatterPlotOptions {
   focusedPlotId?: string | null;
   spec: FastScatterPlotSpec;
   viewport: FastScatterViewport;
+  clientView?: FastScatterClientViewBinding;
+  dataDomain?: FastScatterDataDomain;
   mode: FastScatterInteractionMode;
   axisMode: FastScatterAxisMode;
   renderingMode?: FastScatterRenderingMode;
+  overviewMode?: 'density' | 'points';
   opacityScale?: number;
   pointSizeScale?: number;
   theme?: FastScatterTheme;
@@ -1818,6 +1821,7 @@ interface FastScatterPlotCommands {
   getAggregation(): FastScatterAggregationSet | null;
   getCanvas(): HTMLCanvasElement;
   getHostElement(): HTMLElement;
+  getLayout(): FastScatterLayoutSnapshot;
   getOverlayElement(): HTMLDivElement;
   getOverlays(): readonly FastScatterOverlayDescriptor[];
   getReferenceLineAtPoint(request: {
@@ -1835,6 +1839,7 @@ interface FastScatterPlotCommands {
   getRenderSnapshot(): FastScatterRenderSnapshot;
   getStateSnapshot(): FastScatterStateSnapshot;
   emitBrushEvent(event: FastScatterBrushEvent): void;
+  emitGesture(event: PlotGestureEvent): void;
   playEasterEgg(options?: FastScatterEasterEggPlaybackOptions): boolean;
   render(): void;
   requestHeatmapBinSizeAdjust(request: {
@@ -1948,6 +1953,7 @@ Scatter default binding option shape:
 
 ```ts
 interface DefaultScatterBindingsOptions {
+  asyncSelection?: boolean; // select in the background, see selectLassoAsync
   easterEgg?: false | (FastScatterEasterEggPlaybackOptions & { sequence?: string });
   gestures?: ScatterGestureMap;
   inputElement?: HTMLElement;
@@ -2337,6 +2343,7 @@ Full option and callback shape:
 ```ts
 interface HistogramPlotOptions {
   spec: HistogramPlotSpec;
+  clientView?: HistogramClientViewBinding;
   columns?: HistogramColumns;
   aggregation?: HistogramAggregationSet;
   binSizes?: readonly HistogramBinSizeState[];
@@ -2392,12 +2399,16 @@ interface HistogramPlotCommands {
   getBinAtPoint(pointerCssX: number, pointerCssY: number): HistogramBinHit | null;
   getCanvas(): HTMLCanvasElement;
   getHostElement(): HTMLElement;
+  getDataViewport(): HistogramViewport;
+  getLayout(): HistogramLayout;
+  getSpec(): HistogramPlotSpec;
   getOverlayElement(): HTMLDivElement;
   getOverlays(): readonly HistogramOverlayDescriptor[];
   getPlotRectAtPoint(pointerCssX: number, pointerCssY: number): HistogramPlotRect | null;
   getRenderSnapshot(): HistogramRenderSnapshot;
   getStateSnapshot(): HistogramStateSnapshot;
   emitBrushEvent(event: HistogramBrushEvent): void;
+  emitGesture(event: PlotGestureEvent): void;
   hoverAtPoint(request: {
     pinned?: boolean;
     pointerCssX: number;
@@ -2540,6 +2551,8 @@ Histogram default binding option shape:
 ```ts
 interface DefaultHistogramBindingsOptions {
   inputElement?: HTMLElement;
+  gestures?: HistogramGestureMap;
+  pageScroll?: boolean;
   rectangleBrushGestures?: readonly {
     axisMode?: 'x' | 'y' | 'xy' | 'auto';
     button: 0 | 2;
@@ -2804,6 +2817,8 @@ Full option shape:
 ```ts
 interface ParallelFastPlotOptions {
   buffers: ParallelBuffers;
+  axisViewports?: ParallelAxisViewports;
+  clientView?: ParallelClientViewBinding;
   brushIntervals?: ParallelBrushIntervals;
   inspection?: ParallelFastInspectionState | null;
   selectedSourceIndices?: Uint32Array;
@@ -2841,7 +2856,7 @@ Important commands:
 - Style/theme: `requestLineOpacityAdjustment`, `updateLineOpacityScale`,
   `updateTheme`.
 - Overlays: `setOverlays`, `clearOverlays`, `getOverlays`.
-- Low-level: `emitBrushEvent`.
+- Low-level: `emitBrushEvent`, `emitGesture`.
 
 Parallel command signatures:
 
@@ -2850,9 +2865,11 @@ interface ParallelFastPlotCommands {
   getCanvas(): HTMLCanvasElement;
   getHoverCanvas(): HTMLCanvasElement;
   getHostElement(): HTMLElement;
+  getLayout(): ParallelFastLayout;
   getOverlays(): readonly ParallelFastOverlayDescriptor[];
   getRenderSnapshot(): ParallelFastRenderSnapshot;
   getStateSnapshot(): ParallelFastStateSnapshot;
+  cancelBrushPreview(options?: ParallelFastBrushCommandOptions): void;
   clearBrushes(options?: ParallelFastBrushCommandOptions): void;
   clearInspection(options?: ParallelFastInspectionCommandOptions): void;
   clearOverlays(kind?: ParallelFastOverlayKind): void;
@@ -2862,11 +2879,16 @@ interface ParallelFastPlotCommands {
   ): void;
   drawHover(): ParallelWebgl2HoverDrawMetrics | null;
   emitBrushEvent(event: ParallelFastBrushEvent): void;
+  emitGesture(event: PlotGestureEvent): void;
   previewBrushIntervals(
     brushIntervals: ParallelBrushIntervals,
     options?: ParallelFastBrushCommandOptions,
   ): void;
   render(): void;
+  resetAxisViewports(options?: ParallelFastAxisViewportCommandOptions): void;
+  undoAxisViewport(options?: ParallelFastAxisViewportCommandOptions): void;
+  setAxisViewports(axisViewports: ParallelAxisViewports, options?: ParallelFastAxisViewportCommandOptions): void;
+  resolveInspectionAtPoint(query: ParallelInspectionQuery): Promise<ParallelNearestRecordResult | null> | null;
   requestLineOpacityAdjustment(
     adjustment: 'decrease' | 'increase' | 'reset',
     options?: { source?: BrushInteractionSource },
@@ -2942,6 +2964,7 @@ interface DefaultParallelBindingsOptions {
     modifiers?: Partial<InputModifiers>;
   }[];
   coordinateTarget?: HTMLElement;
+  gestures?: ParallelGestureMap;
   ignoreKeyboardTarget?: (target: EventTarget | null) => boolean;
   inputAdapter?: DomInputAdapter;
   inputElement?: HTMLElement;
@@ -2952,6 +2975,7 @@ interface DefaultParallelBindingsOptions {
     smallDatasetFallbackRecordLimit?: number;
   };
   keyboardTarget?: EventTarget;
+  pageScroll?: boolean;
   shortcutGate?: () => boolean;
 }
 ```
@@ -2981,6 +3005,11 @@ interface ParallelFastBrushEvent extends BrushEventBase<
   reason: 'clear' | 'create' | 'move' | 'remove' | 'resize-max' | 'resize-min' | 'set';
   modifiers: InputModifiers;
   source: BrushInteractionSource;
+}
+
+// Payload of `brushcancel`.
+interface ParallelFastBrushCancelEvent extends Omit<ParallelFastBrushEvent, 'phase'> {
+  phase: 'cancel';
 }
 
 interface ParallelFastSelectionChangeEvent {

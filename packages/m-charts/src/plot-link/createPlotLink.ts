@@ -130,7 +130,12 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   const selections = new Map<string, RowMask>();
   const tiles = new Map<string, LinkTile | null>();
   const scheduler = createLatestRafScheduler<{ id: string; gesture: PreviewGesture }>(
-    ({ id, gesture }) => showPreview(id, gesture),
+    ({ id, gesture }) => {
+      try { showPreview(id, gesture); } catch (error) {
+        reportError(error, 'previewed');
+        cancelPreview();
+      }
+    },
   );
   let previewing = false;
   /** The running preview. */
@@ -139,6 +144,10 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   // Set while the link itself changes a plot's selection.
   let syncing = false;
   let disposed = false;
+
+  function reportError(error: unknown, action: 'connected' | 'disposed' | 'previewed'): void {
+    console.error(`A linked view or listener failed while a plot was ${action}.`, error);
+  }
 
   function assertActive(): void {
     if (disposed) throw new Error('The plot link is disposed.');
@@ -303,6 +312,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       if (target.previewed && (usesTile || !usesMask)) {
         target.previewed = false;
         applyMask(target, resolveMask(target.id));
+        if (!previewing) return;
       }
       const tile = usesTile ? getTile(target, id, range, kind === 'append') : null;
       if (tile !== null) {
@@ -321,7 +331,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       }
       target.previewed = true;
       applyMask(target, resolveMask(target.id, next));
-      // A listener of the view ended this preview.
+      // A listener of the view ended this preview, here and above.
       if (!previewing) return;
     }
   }
@@ -345,7 +355,6 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     const rows = existing?.rows();
     const selects = rows !== undefined && (existing!.keepEmpty === true || rows.some((word) => word !== 0));
     // Views can refuse rows. Ask them before anything changes.
-    const before = new Map(selections);
     const next = !selects ? selections : new Map(resolve === 'single' ? [] : selections).set(id, rows);
     checkClientViewRowMask(adapter.view, resolveMask(id, next));
     if (selects) {
@@ -370,34 +379,18 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     const connection: Connection = { adapter, applied: null, id, previewed: false, subscription };
     connections.set(id, connection);
     try {
-      if (selects) commit(id, rows, true);
-      // The application selected rows for this id before.
-      else if (selections.has(id)) withoutEcho(() => adapter.showSelection(selections.get(id)!));
+      if (selects) {
+        // The views accepted the rows, so only a listener can fail. The link is complete by then.
+        try { commit(id, rows, true); } catch (error) { reportError(error, 'connected'); }
+        // The application selected rows for this id before.
+      } else if (selections.has(id)) withoutEcho(() => adapter.showSelection(selections.get(id)!));
       adapter.setHighlight(selections.get(id) ?? null);
       applyMask(connection, resolveMask(id));
     } catch (error) {
-      // A listener failed. The plot is then not linked, and the link is as before.
-      connections.delete(id);
-      tiles.clear();
-      try { release(connection); } finally {
-        if (selects) restoreSelections(id, before);
-      }
+      disconnect(connection);
       throw error;
     }
     return toDisposable(() => disconnect(connection));
-  }
-
-  /** Undo a selection, and with `single` bring back the ones that it replaced. */
-  function restoreSelections(id: string, before: ReadonlyMap<string, RowMask>): void {
-    selections.delete(id);
-    for (const [other, rows] of resolve === 'single' ? before : []) {
-      if (selections.has(other)) continue;
-      selections.set(other, rows);
-      const adapter = connections.get(other)?.adapter;
-      withoutEcho(() => adapter?.showSelection(rows));
-      adapter?.setHighlight(rows);
-    }
-    applyMasks();
   }
 
   function disconnect(connection: Connection, plotDisposed = false): void {
@@ -413,7 +406,8 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       // The view may live on. Wait until the plot no longer listens to it.
       queueMicrotask(() => {
         const next = [...connections.values()].find((other) => other.adapter.view === view);
-        if (next === undefined || next.applied !== applied) releaseClientViewRowMask(view, applied);
+        if (next !== undefined && next.applied === applied) return;
+        try { releaseClientViewRowMask(view, applied); } catch (error) { reportError(error, 'disposed'); }
       });
     }
     const cleanUp = () => disposeAll([
@@ -426,7 +420,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     if (!plotDisposed) return cleanUp();
     try { cleanUp(); } catch (error) {
       // It must not keep the plot from being disposed.
-      console.error('A linked view or listener failed while a plot was disposed.', error);
+      reportError(error, 'disposed');
     }
   }
 
@@ -498,7 +492,8 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     prepare,
     preview(id, rows, { keepEmpty = false, kind = 'replace' } = {}) {
       assertActive();
-      const mask = toMask(rows);
+      // Applications can use one array for every step.
+      const mask = toMask(rows).slice();
       schedulePreview(id, { keepEmpty, kind, rows: () => mask });
     },
     setSelection(id, rows, { keepEmpty = false, kind = 'replace' } = {}) {
