@@ -7,7 +7,7 @@ import { NOT_FOUND_TITLE, PAGES, SITE_URL } from './src/pageMeta.ts';
  */
 export function createStaticPages(indexHtml: string): Record<string, string> {
   const files: Record<string, string> = {};
-  for (const [path, { description, noindex = false, title }] of Object.entries(PAGES)) {
+  for (const [path, { description, noindex = false, preview, title }] of Object.entries(PAGES)) {
     const url = `${SITE_URL}${path}`;
     let html = replaceTag(indexHtml, /(<title>)[^<]*(<)/u, title);
     html = replaceTag(html, /(<link rel="canonical" href=")[^"]*(")/u, url);
@@ -18,6 +18,10 @@ export function createStaticPages(indexHtml: string): Record<string, string> {
     for (const name of ['name="description"', 'property="og:description"', 'name="twitter:description"']) {
       html = replaceTag(html, new RegExp(`(<meta ${name} content=")[^"]*(")`, 'u'), description);
     }
+    for (const name of ['property="og:image"', 'name="twitter:image"']) {
+      html = replaceTag(html, new RegExp(`(<meta ${name} content=")[^"]*(")`, 'u'), `${SITE_URL}${preview.image}`);
+    }
+    html = replaceTag(html, /(<meta property="og:image:alt" content=")[^"]*(")/u, preview.alt);
     files[path === '/' ? 'index.html' : `${path.slice(1)}/index.html`] = noindex ? addNoindex(html) : html;
   }
   files['404.html'] = addNoindex(

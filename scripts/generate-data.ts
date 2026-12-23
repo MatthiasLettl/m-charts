@@ -1,5 +1,5 @@
 import { createWriteStream } from 'node:fs';
-import { copyFile, mkdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, writeFile } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 import { once } from 'node:events';
 import { finished } from 'node:stream/promises';
@@ -1006,8 +1006,9 @@ function deriveColumnarManifestPath(outPath: string): string {
 async function writeHostedAssets(): Promise<void> {
   const dir = resolve('apps/demo/dist/data');
   await mkdir(dir, { recursive: true });
-  for (const file of ['favicon.svg', 'apple-touch-icon.png', 'og.png']) {
-    await copyFile(`apps/demo/public/${file}`, resolve(dir, '..', file));
+  // Icons and link previews. The folder in there has the local datasets.
+  for (const file of await readdir('apps/demo/public', { withFileTypes: true })) {
+    if (file.isFile()) await copyFile(`apps/demo/public/${file.name}`, resolve(dir, '..', file.name));
   }
   await writeDataset({
     ...DEFAULT_OPTIONS, kind: 'histogram-bars', count: HISTOGRAM_BARS_DEFAULT_COUNT,

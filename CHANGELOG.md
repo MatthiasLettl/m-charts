@@ -4,6 +4,11 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+- Demo: links to a page show a picture of its own chart, and links to the start
+  page and the explorer show the explorer.
+
 ## 1.1.0
 
 Lines and areas are the fourth chart. Updating from 1.0.0 needs no code changes,

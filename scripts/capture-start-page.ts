@@ -1,16 +1,18 @@
 /**
- * Takes the pictures of the demo's start page from the running demo:
+ * Takes the pictures of the demo's start page and the link previews of all pages from the running demo:
  *
  *   pnpm dev --port 5292
- *   pnpm exec tsx scripts/capture-start-page.ts http://127.0.0.1:5292
+ *   pnpm exec tsx scripts/capture-start-page.ts http://localhost:5292
  *
+ * Add `tour`, `cards` or `previews` for only a part of them.
  * Needs a GPU with WebGPU. Run it again when the explorer or the charts look different.
  */
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { chromium, type Locator, type Page } from '@playwright/test';
 
-const base = process.argv[2] ?? 'http://127.0.0.1:5173';
-const assets = new URL('../apps/demo/src/assets/', import.meta.url);
+const base = process.argv[2] ?? 'http://localhost:5173';
+const demo = new URL('../apps/demo/', import.meta.url);
+const assets = new URL('src/assets/', demo);
 const THEMES = ['light', 'dark'] as const;
 
 type Box = Readonly<Record<'height' | 'width' | 'x' | 'y', number>>;
@@ -88,20 +90,25 @@ async function captureTour(theme: (typeof THEMES)[number], size: 'desktop' | 'ph
   await page.close();
 }
 
-/** The middle of a plot in the shape of the cards. */
-function cut({ height, width, x, y }: Box): Box {
-  const w = Math.min(width, height * 16 / 9);
-  const h = w * 9 / 16;
+/** The middle of a plot in the shape of the cards, or in another one. */
+function cut({ height, width, x, y }: Box, aspect = 16 / 9): Box {
+  const w = Math.min(width, height * aspect);
+  const h = w / aspect;
   return { height: h, width: w, x: x + (width - w) / 2, y: y + (height - h) / 2 };
 }
 
-/** One plot for each card, without labels, which would be too small there. */
+/**
+ * Labels that would be too small in a picture. Only elements whose classes begin like this. Others can name them in a
+ * selector.
+ */
+const LABELS = '[class^="parallel-fast-axis-label"], [class^="parallel-fast-axis-value"], [class^="parallel-fast-axis-tick"], [class*="overlay-x-label"], [class*="overlay-y-label"], [class*="axis-title"], [aria-label="Power by Time"] button';
+const hideLabels = (page: Page) => page.addStyleTag({ content: `${LABELS} { visibility: hidden !important }` });
+
+/** One plot for each card, without labels. */
 async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 'line' | 'parallel' | 'scatter'): Promise<void> {
   const page = await browser.newPage({
     colorScheme: theme, deviceScaleFactor: 2, viewport: chart === 'parallel' ? { height: 1800, width: 820 } : { height: 790, width: 1120 },
   });
-  // Only elements whose classes begin like this. Others can name them in a selector.
-  const hide = '[class^="parallel-fast-axis-label"], [class^="parallel-fast-axis-value"], [class^="parallel-fast-axis-tick"], [class*="overlay-x-label"], [class*="overlay-y-label"], [class*="axis-title"], [aria-label="Power by Time"] button';
   let plot: Locator;
   if (chart === 'parallel') {
     // The rides show best what this chart is for.
@@ -120,7 +127,7 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
     await plot.waitFor({ timeout: 90_000 });
     await page.getByRole('button', { name: /^Signal value/u }).first().click();
   }
-  await page.addStyleTag({ content: `${hide} { visibility: hidden !important }` });
+  await hideLabels(page);
   await page.waitForTimeout(chart === 'parallel' || chart === 'line' ? 1500 : 6000);
   const box = await boxOf(plot);
   // The large histogram is the last of three.
@@ -130,9 +137,132 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
   await page.close();
 }
 
+const PREVIEW = { height: 630, width: 1200 };
+const PANEL = { height: 384, width: 1088 };
+const PANEL_GAP = 20;
+
+interface Picture { readonly height: number; readonly source: string; readonly width: number }
+
+async function openExplorer(sample: 'rides' | 'wind', viewport: { height: number; width: number }): Promise<Page> {
+  const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, viewport });
+  await page.goto(`${base}/explorer?sample=${sample}&points=1000000`);
+  await page.locator('main[data-charts="ready"]').waitFor({ timeout: 60_000 });
+  await hideLabels(page);
+  await page.waitForTimeout(1500);
+  return page;
+}
+
+async function take(page: Page, area: Box, width: number, height: number): Promise<Picture> {
+  const png = await page.screenshot({ clip: cut(area, width / height) });
+  return { height, source: `data:image/png;base64,${png.toString('base64')}`, width };
+}
+
+/** What the plots of a link preview show. Each inner list is a column. */
+const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture[])[]>>> = {
+  /** Wind turbines, with the rows of strong wind selected in every chart. */
+  async explorer() {
+    const page = await openExplorer('wind', { height: 1007, width: 1280 });
+    const histograms = page.getByRole('region', { name: 'Distributions' }).locator('canvas');
+    await drag(page, histograms.first(), HISTOGRAM_MARGIN, [12 / 24, 0.4], [17 / 24, 0.45], 'right');
+    const lines = page.getByRole('region', { name: 'Power by Time' }).locator('canvas').first();
+    await drag(page, lines, SCATTER_MARGIN, [0.05, 0.5], [0.45, 0.52], 'left');
+    const width = 690;
+    const height = (PANEL.height - 2 * PANEL_GAP) / 3;
+    const right: Picture[] = [];
+    for (const canvas of await histograms.all()) {
+      right.push(await take(page, inside(await boxOf(canvas), HISTOGRAM_MARGIN), PANEL.width - PANEL_GAP - width, height));
+    }
+    const left = await take(page, inside(await boxOf(lines), SCATTER_MARGIN), width, PANEL.height);
+    await page.close();
+    return [[left], right];
+  },
+  /** The large histogram of the demo page. Its bars are stacked by category. */
+  async histogram() {
+    const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, viewport: { height: 860, width: 1660 } });
+    await page.goto(`${base}/m-histogram?renderer=webgpu&points=1000000&generate=auto`);
+    const plot = page.locator('.histogram-fast-engine-overlay').last();
+    await plot.waitFor({ timeout: 90_000 });
+    await page.getByRole('button', { name: /^Signal value/u }).first().click();
+    await hideLabels(page);
+    await page.waitForTimeout(6000);
+    // The last of three histograms.
+    const picture = await take(page, inside(await boxOf(plot), { bottom: 42, left: 96, right: 12, top: 317 }), PANEL.width, PANEL.height);
+    await page.close();
+    return [[picture]];
+  },
+  async line() {
+    const page = await openExplorer('wind', { height: 1400, width: 1000 });
+    const plot = page.getByRole('region', { name: 'Power by Time' }).locator('canvas').first();
+    await drag(page, plot, SCATTER_MARGIN, [0.05, 0.5], [0.45, 0.52], 'left');
+    const picture = await take(page, inside(await boxOf(plot), SCATTER_MARGIN), PANEL.width, PANEL.height);
+    await page.close();
+    return [[picture]];
+  },
+  async parallel() {
+    const page = await openExplorer('rides', { height: 1400, width: 1000 });
+    const picture = await take(page, await boxOf(page.getByRole('region', { name: 'All values of a row' }).locator('canvas').first()), PANEL.width, PANEL.height);
+    await page.close();
+    return [[picture]];
+  },
+  async scatter() {
+    const page = await openExplorer('rides', { height: 1400, width: 1000 });
+    const picture = await take(page, inside(await boxOf(page.getByRole('region', { name: 'Fare by Distance' }).locator('canvas').first()), SCATTER_MARGIN), PANEL.width, PANEL.height);
+    await page.close();
+    return [[picture]];
+  },
+};
+
+/** Logo, headline and address above the plots, in the size that messengers and social networks ask for. */
+async function capturePreview(name: string, headline: string): Promise<void> {
+  const columns = await PREVIEWS[name]!();
+  const read = async (path: string) => (await readFile(new URL(path, demo))).toString('base64');
+  const [logo, sans, mono] = await Promise.all([
+    read('public/favicon.svg'),
+    read('node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2'),
+    read('node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2'),
+  ]);
+  const page = await browser.newPage({ viewport: PREVIEW });
+  await page.setContent(`<!doctype html><style>
+    @font-face { font-family: Sans; font-weight: 100 900; src: url(data:font/woff2;base64,${sans}) }
+    @font-face { font-family: Mono; font-weight: 100 900; src: url(data:font/woff2;base64,${mono}) }
+    * { box-sizing: border-box; margin: 0 }
+    body { background: radial-gradient(60% 70% at 100% 0, #1e1033, #0000), radial-gradient(40% 50% at 0 100%, #06281c, #0000), #09090b;
+      color: #fafafa; font-family: Sans; height: 630px; overflow: hidden; padding: 48px 56px }
+    header { align-items: center; display: flex; gap: 20px; height: 72px }
+    header img { height: 72px; width: 72px }
+    header b { font-size: 68px; font-weight: 700; letter-spacing: -0.05em; line-height: 1 }
+    address { font: 500 19px/32px Mono; margin-left: auto; text-align: right }
+    address span { color: #a1a1aa; display: block }
+    p { font-size: 34px; font-weight: 400; letter-spacing: -0.02em; line-height: 44px; margin: 14px 0 20px; color: #d4d4d8 }
+    p strong { color: #fafafa; font-weight: 650 }
+    main { display: flex; gap: ${PANEL_GAP}px }
+    main div { display: grid; gap: ${PANEL_GAP}px }
+    main img { border: 1px solid #27272a; border-radius: 16px; display: block }
+  </style>
+  <header><img src="data:image/svg+xml;base64,${logo}"><b>m-charts</b><address>m-charts.matthiaslettl.com<span>npm i @matthiaslettl/m-charts</span></address></header>
+  <p>${headline}</p>
+  <main>${columns.map((pictures) => `<div>${pictures.map(({ height, source, width }) =>
+    `<img height="${height}" src="${source}" width="${width}">`).join('')}</div>`).join('')}</main>`);
+  await page.evaluate(() => document.fonts.ready);
+  // Some messengers skip pictures above 300 KB.
+  const picture = await page.screenshot({ quality: 88, type: 'jpeg' });
+  await writeFile(new URL(`public/preview-${name}.jpg`, demo), picture);
+  console.log(`preview-${name}: ${Math.round(picture.length / 1000)} KB`);
+  await page.close();
+}
+
 const only = process.argv[3];
 for (const theme of THEMES) {
-  if (only !== 'cards') await Promise.all((['desktop', 'tablet', 'phone'] as const).map((size) => captureTour(theme, size)));
-  if (only !== 'tour') await Promise.all((['scatter', 'line', 'histogram', 'parallel'] as const).map((chart) => captureCard(theme, chart)));
+  if (only === undefined || only === 'tour') await Promise.all((['desktop', 'tablet', 'phone'] as const).map((size) => captureTour(theme, size)));
+  if (only === undefined || only === 'cards') await Promise.all((['scatter', 'line', 'histogram', 'parallel'] as const).map((chart) => captureCard(theme, chart)));
+}
+if (only === undefined || only === 'previews') {
+  await Promise.all([
+    capturePreview('explorer', '<strong>Explore millions of rows</strong> without giving up control'),
+    capturePreview('histogram', '<strong>Histograms</strong> over millions of rows'),
+    capturePreview('line', '<strong>Lines and areas</strong> that keep every spike'),
+    capturePreview('parallel', '<strong>Parallel coordinates</strong> for millions of rows'),
+    capturePreview('scatter', '<strong>Scatter plots</strong> with millions of points'),
+  ]);
 }
 await browser.close();
