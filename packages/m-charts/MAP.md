@@ -190,8 +190,9 @@ plot.on('viewportundorequest', () => {
 
 ## Globe, tilt, altitude and terrain
 
-`projection: 'globe'` shows the earth as a sphere, which turns into the flat map
-as you zoom in. With a basemap set the projection there instead.
+`projection: 'globe'` shows the earth as a sphere, which turns into the flat
+map as you zoom in. With a basemap set the projection there instead. Only a
+globe shows places beyond 85 degrees north and south. A flat map ends there.
 
 `altitudeKey` names a column with meters. A row then stands above its place on the
 ground, which shows once the map is tilted. `segment` layers also take
