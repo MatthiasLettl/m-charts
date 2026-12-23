@@ -504,11 +504,14 @@ export function createParallelEngine(
     source: NonNullable<ParallelFastBrushCommandOptions['source']>,
     explicit = false,
   ): void {
+    // A brush that is still being dragged selects nothing yet.
+    const committed = committedBrushIntervals ?? brushIntervals;
+    const committedBrushes = getActiveBrushes(committed, optionsState.buffers);
     const event: ParallelFastSelectionChangeEvent = {
-      activeBrushes,
-      brushIntervals,
+      activeBrushes: committedBrushes,
+      brushIntervals: committed,
       computeMs: 0,
-      filters: createParallelSelectionFilters(activeBrushes, optionsState.buffers),
+      filters: createParallelSelectionFilters(committedBrushes, optionsState.buffers),
       reason: 'set',
       selectedCount: sourceIndices.length,
       source,
@@ -1418,6 +1421,12 @@ export function createParallelEngine(
           // briefly clear it or notify listeners of a nonexistent change.
           selectionRequestSequence += 1;
           recreateRenderers();
+        } else if (activeBrushes.length === 0 && partialOptions.selectedSourceIndices !== undefined &&
+          previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined) {
+          // Other rows of a client view keep the selection, as `updateClientViewBuffers` does.
+          selectionRequestSequence += 1;
+          recreateRenderers();
+          emitProgrammaticSelectionChange(optionsState.selectedSourceIndices, 'command');
         } else if (optionsState.deferSelectionUntilRenderer) {
           selectionRequestSequence += 1;
           recreateRenderers();

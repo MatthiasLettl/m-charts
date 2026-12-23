@@ -66,7 +66,7 @@ export interface PlotGestureEvent {
 const MODIFIERS = { alt: 2, ctrl: 8, meta: 1, shift: 4 } as const;
 const GESTURES =
   /^(?:(?:right-|middle-)?(?:click|drag)|double-click|move|wheel|touch-(?:drag|hold-drag|pinch|tap|double-tap)|key:.+)$/u;
-/** Legacy shortcuts also follow the position of the key on other keyboard layouts. */
+/** Default shortcuts also follow the position of the key on other keyboard layouts. */
 const KEY_CODES: Readonly<Record<string, string>> = {
   Comma: ',', Digit0: '0', Equal: '+', Escape: 'escape', KeyQ: 'q', Minus: '-', Numpad0: '0', Period: '.', Space: 'space',
 };
@@ -132,9 +132,11 @@ export function createGestureResolver(
       key(event: NormalizedKeyEvent, strict = false) {
         // Browsers send key events without a key, for example when they fill in a form.
         const label = (event.key as string | undefined)?.toLowerCase();
-        for (const key of [label === ' ' || label === 'spacebar' ? 'space' : label, KEY_CODES[event.code]]) {
+        const name = label === ' ' || label === 'spacebar' ? 'space' : label;
+        for (const key of [name, KEY_CODES[event.code]]) {
           const entry = key === undefined ? undefined : find(`key:${key}`, event.modifiers, strict);
-          if (entry !== undefined) {
+          // Keys of the application go by their label alone.
+          if (entry !== undefined && (key === name || !entry.own)) {
             return entry.action && { action: entry.action, gesture: `key:${key}`, own: entry.own };
           }
         }

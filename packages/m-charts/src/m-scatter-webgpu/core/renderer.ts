@@ -362,7 +362,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       ...options
     } = rendererOptions;
     void _canvas;
-    scatterGpuSelections.set(this, (request) => this.selectRows(request));
+    scatterGpuSelections.set(this, (request) => this.#selectRows(request));
     this.aggregationBackendPreference = _aggregationBackend ?? 'auto';
     void _dataDomain;
     void _indexedStyle;
@@ -807,7 +807,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     return plot !== undefined && sortedUint32ArrayIncludes(plot.overviewIndices, pointIndex);
   }
 
-  private async selectRows(request: ScatterGpuSelectionRequest): Promise<ScatterGpuSelectionResult | null> {
+  // Subclasses can have a method of the same name.
+  async #selectRows(request: ScatterGpuSelectionRequest): Promise<ScatterGpuSelectionResult | null> {
     const { context, gpu } = this;
     const y = gpu?.plots.find((plot) => plot.yKey === request.yKey)?.y;
     if (context === null || gpu === null || y === undefined) return null;

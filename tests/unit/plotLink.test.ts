@@ -362,7 +362,10 @@ for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as const) 
   plot.view.validateWith(({ activeSourceIndices }) => {
     if (activeSourceIndices.length < 4) throw new Error('too few rows');
   });
+  // The other plots do not even see the attempt.
+  const seen = a.view.on('change', (event) => changes.push(event));
   assert.throws(() => link.connect('d', plot.plot), /too few rows/);
+  seen();
   assert.deepEqual([a.rows, [...rowMaskToIndices(link.getRowMask()!)]], [[0, 1], [0, 1]], resolve);
   assert.deepEqual([changes, plot.rows, plot.calls.highlight], [[], all, null]);
   // The selection of a plot that fits is taken over as before.
@@ -370,6 +373,21 @@ for (const resolve of ['crossfilter', 'intersect', 'single', 'union'] as const) 
   link.connect('d', fits.plot);
   assert.deepEqual(changes, [{ id: resolve === 'single' ? null : 'd' }]);
   assert.deepEqual([...fits.calls.highlight!], [...createRowMask([3], rowCount)]);
+}
+
+// Neither rows that do not exist nor a failing listener leave a plot half linked.
+{
+  const { link, plots: [a] } = connect();
+  const wrong = createFakePlot(undefined, gesture([rowCount]));
+  assert.throws(() => link.connect('d', wrong.plot), TypeError);
+  assert.equal(wrong.listener, undefined);
+  const stop = link.on('change', () => { throw new Error('listener'); });
+  const plot = createFakePlot(undefined, gesture([3]));
+  assert.throws(() => link.connect('d', plot.plot), /listener/);
+  stop();
+  assert.deepEqual([link.getSelection('d'), a.rows, plot.listener], [null, all, undefined]);
+  link.connect('d', plot.plot);
+  assert.deepEqual(a.rows, [3]);
 }
 
 assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);

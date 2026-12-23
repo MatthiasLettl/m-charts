@@ -84,9 +84,11 @@ covers `Alt` as long as nothing is set for `'alt+drag'`. To change a default wit
 modifiers, name it with them: `'shift+move'`, not `move`.
 
 Keys that you assign only run with exactly the `Alt`, `Ctrl` and `Meta` keys that
-they name, so `'key:f'` leaves `Ctrl+F` to the browser. They need the
-keyboard focus in the plot, or in the `keyboardTarget` of parallel coordinates.
-Only `lasso` also works from the rest of the page.
+they name, so `'key:f'` leaves `Ctrl+F` to the browser. They need the keyboard
+focus in the plot, or in the `keyboardTarget` of parallel coordinates. Make the
+plot focusable for that, for example with `host.tabIndex = 0`, and call
+`host.focus()` when it should take the keys. Only `lasso` also works from the
+rest of the page.
 
 A click is a press that moves at most 3 pixels. When both a click and the drag
 of that button do something, the drag is cancelled as soon as the press turns

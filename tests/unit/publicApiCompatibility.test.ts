@@ -3,10 +3,13 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import type { ScatterPlotCommands } from '../../packages/m-charts/src/index.js';
+import { FastScatterWebgpuRenderer } from '../../packages/m-charts/src/m-scatter-webgpu/index.js';
 
 // The requests were inline types in 0.2.0, so they fit where any record is accepted.
 type SelectionRequest = Parameters<ScatterPlotCommands['selectLasso' | 'selectRectangle']>[0];
 ((request: SelectionRequest): Record<string, unknown> => request) satisfies unknown;
+// A subclass can have had a method with the name of the internal one.
+(class extends FastScatterWebgpuRenderer { selectRows(rows: number[]) { return rows; } }) satisfies unknown;
 
 // Captured from the published surface before renderer selection (86e3936).
 // Only additions are free. The WebGPU entries also inherit their WebGL2 contract.

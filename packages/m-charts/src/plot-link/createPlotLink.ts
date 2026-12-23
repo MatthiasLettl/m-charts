@@ -1,4 +1,6 @@
-import { getClientViewFilterMask, releaseClientViewRowMask } from '../client-data-view/core/controller.js';
+import {
+  checkClientViewRowMask, getClientViewFilterMask, releaseClientViewRowMask,
+} from '../client-data-view/core/controller.js';
 import {
   assertRowCount, assertRowMask, combineRowMasks, countRowMask, createRowMask, rowMaskToIndices, type RowMask,
 } from '../client-data-view/core/rowMask.js';
@@ -328,6 +330,16 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       }
     }
     const existing = selections.has(id) ? null : adapter.getSelection();
+    const rows = existing?.rows();
+    const selects = rows !== undefined && (existing!.keepEmpty === true || rows.some((word) => word !== 0));
+    // Views can refuse rows. Ask them before anything changes.
+    const next = !selects ? selections : new Map(resolve === 'single' ? [] : selections).set(id, rows);
+    checkClientViewRowMask(adapter.view, resolveMask(id, next));
+    if (selects) {
+      for (const other of connections.values()) {
+        checkClientViewRowMask(other.adapter.view, resolveMask(other.id, next));
+      }
+    }
     const subscription = adapter.observe({
       cancel() {
         // A search that ends late must not stop the drag in another plot.
@@ -344,27 +356,19 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     });
     const connection: Connection = { adapter, applied: null, id, previewed: false, subscription };
     connections.set(id, connection);
-    const rows = existing?.rows();
-    const selects = rows !== undefined && (existing!.keepEmpty === true || rows.some((word) => word !== 0));
     try {
-      if (selects) {
-        // Views can refuse rows. Ask them before `single` clears other selections.
-        const next = new Map(resolve === 'single' ? [] : selections).set(id, rows);
-        adapter.setHighlight(rows);
-        for (const target of connections.values()) applyMask(target, resolveMask(target.id, next));
-        commit(id, rows, true);
-      }
+      if (selects) commit(id, rows, true);
       // The application selected rows for this id before.
       else if (selections.has(id)) withoutEcho(() => adapter.showSelection(selections.get(id)!));
       adapter.setHighlight(selections.get(id) ?? null);
       applyMask(connection, resolveMask(id));
     } catch (error) {
-      // The plot is then not linked, and all selections stay.
+      // A listener failed. The plot is then not linked.
       connections.delete(id);
       tiles.clear();
       release(connection);
       if (selects) {
-        endPreview();
+        selections.delete(id);
         applyMasks();
       }
       throw error;

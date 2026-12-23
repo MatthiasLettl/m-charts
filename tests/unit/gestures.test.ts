@@ -33,6 +33,9 @@ assert.deepEqual(resolve.key(key('à', 'Digit0')), { action: { action: 'reset' }
 assert.deepEqual(resolve.key(key('ß', 'Minus')), { action: { action: 'undo' }, gesture: 'key:ß', own: true });
 assert.deepEqual(resolve.key(key('K', 'KeyK', 'meta', 'shift'), true), { action: { action: 'clear' }, gesture: 'key:k', own: true });
 assert.notEqual(resolve.key(key('0', 'Digit0', 'ctrl')), null);
+// The position only counts for the defaults.
+assert.equal(createGestureResolver({ 'key:+': 'increase' }).key(key('=', 'Equal'))?.gesture, 'key:+');
+assert.equal(createGestureResolver({ 'key:+': 'increase' }, { 'key:+': 'event' }).key(key('=', 'Equal')), null);
 // Shortcuts of the browser stay with it, unless the application names the held keys.
 assert.equal(resolve.key(key('ß', 'Minus', 'ctrl')), null);
 assert.notEqual(resolve.key(key('ß', 'Minus', 'shift')), null);

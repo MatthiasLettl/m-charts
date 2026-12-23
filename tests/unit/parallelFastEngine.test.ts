@@ -2479,6 +2479,17 @@ plot.commands.clearBrushes({ source: 'test-hook' });
   viewPlot.commands.commitBrushIntervals(previewedBrush);
   view.setRowMask(null);
   assert.deepEqual(viewPlot.commands.getStateSnapshot().brush.brushIntervals, previewedBrush);
+  // Rows selected by a command stay selected without brushes.
+  viewPlot.commands.clearBrushes();
+  viewPlot.commands.setSelectedSourceIndices(Uint32Array.of(1));
+  view.setRowMask(createRowMask([1], buffers.recordCount));
+  assert.deepEqual([...viewPlot.commands.getStateSnapshot().selectedSourceIndices], [1]);
+  // A preview is not part of the selection yet.
+  const filters: unknown[] = [];
+  viewPlot.on('selectionchange', (event) => filters.push(event.filters, event.brushIntervals));
+  viewPlot.commands.previewBrushIntervals(previewedBrush);
+  view.setRowMask(null);
+  assert.deepEqual(filters, [[], {}]);
   viewPlot.dispose();
 }
 
