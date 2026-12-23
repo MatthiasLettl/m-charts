@@ -8,7 +8,8 @@ import { createStaticPages } from './staticPages.ts';
 import { WEBGPU_SERVER_STREAM_ENDPOINT } from './src/data/webgpuServerStreamProtocol.ts';
 
 export default defineConfig({
-  build: { copyPublicDir: process.env.VITE_BROWSER_FIXTURES !== '1' },
+  // The licenses of MapLibre and others ask for their text next to the code.
+  build: { copyPublicDir: process.env.VITE_BROWSER_FIXTURES !== '1', license: { fileName: 'licenses.md' } },
   // They load with the first Parquet file or map. Finding them only then would reload the page in development.
   optimizeDeps: { include: ['hyparquet', 'hyparquet-compressors', 'maplibre-gl'] },
   plugins: [react(), tailwindcss(), webgpuServerStreamDevelopmentPlugin(), staticPagesPlugin()],

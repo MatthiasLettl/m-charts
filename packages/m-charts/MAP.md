@@ -50,7 +50,7 @@ work as in [Choosing a renderer](PLOTS.md).
 
 `createMapLibreBasemap` connects a map of
 [MapLibre GL JS](https://maplibre.org/maplibre-gl-js/docs/). m-charts does not
-depend on it: install `maplibre-gl` in your application, version 5 for globes.
+depend on it: install `maplibre-gl` in your application, version 5 or later for globes.
 
 ```ts
 import { createDefaultMapBindings, createDefaultMapOverlays, createMapLibreBasemap, createMapPlot } from '@matthiaslettl/m-charts';

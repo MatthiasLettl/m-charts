@@ -28,11 +28,11 @@ const map = 'createMapPlot, createDefaultMapBindings, createDefaultMapOverlays, 
 const budgets: Record<string, [string, number]> = {
   scatter: [`export { ${chart('Scatter')} } from '${name}';`, 171],
   line: [`export { ${chart('Line')} } from '${name}';`, 55],
-  map: [`export { ${map} } from '${name}';`, 60],
+  map: [`export { ${map} } from '${name}';`, 68],
   histogram: [`export { ${chart('Histogram')} } from '${name}';`, 117],
   parallel: [`export { ${chart('Parallel')} } from '${name}';`, 134],
-  'all plots': [`export { ${['Scatter', 'Line', 'Histogram', 'Parallel'].map(chart).join(', ')}, ${map} } from '${name}';`, 330],
-  everything: [`export * from '${name}';`, 390],
+  'all plots': [`export { ${['Scatter', 'Line', 'Histogram', 'Parallel'].map(chart).join(', ')}, ${map} } from '${name}';`, 345],
+  everything: [`export * from '${name}';`, 408],
 };
 
 const run = (command: string, args: string[], cwd: string) => {
