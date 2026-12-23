@@ -29,7 +29,16 @@ export function createLineEngine(
   const update = plot.update.bind(plot);
   plot.update = (next) => {
     const { spec } = next as LinePlotUpdateOptions;
-    update(spec === undefined ? next : { ...next, spec: resolveLineSpec(spec) });
+    if (spec === undefined) {
+      update(next);
+      return;
+    }
+    const { getLines } = plot.commands as LinePlotCommands;
+    const getLineKeys = () => getLines().map(({ lineId, plotId }) => JSON.stringify([plotId, lineId])).join();
+    const before = getLineKeys();
+    update({ ...next, spec: resolveLineSpec(spec) });
+    // The last hover has the values of lines that are gone.
+    if (getLineKeys() !== before) plot.commands.clearHover();
   };
   return plot as unknown as LinePlotInstance;
 }

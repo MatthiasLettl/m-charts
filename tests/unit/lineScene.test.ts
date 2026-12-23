@@ -300,6 +300,36 @@ for (const count of [6, 32, 34, 1000]) {
   assert.equal(scene.lookup({ pointerCssX: x + width / 2, pointerCssY: y + height / 2, source: 'shift-hover' })!.line.series, 1);
 }
 
+// Hover finds every peak that is drawn, also a lower one next to a higher one.
+{
+  const count = 100_000;
+  const [low, high] = [50_000, 50_200];
+  const scene = createScene({
+    x: Float64Array.from({ length: count }, (_, row) => row / count * 10),
+    y: { a: Float64Array.from({ length: count }, (_, row) => row === low ? 6 : row === high ? 9 : 1) },
+  });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width / 2 - 0.2, pointerCssY: y + height * 0.4, source: 'shift-hover' })!.line.sourceIndex, low);
+}
+
+// Dashes move with the data, whatever the width of a row is.
+{
+  const count = 2_000;
+  const x = Float64Array.from({ length: count }, (_, row) => row / count * 10);
+  const scene = createScene({ width: new Float32Array(count).fill(4), x, y: { a: new Float64Array(count).fill(5) } }, {
+    spec: { plots: [{ id: 'p', label: 'P', lines: [{ dash: 'dashed', yKey: 'a' }] }], xLabel: 'X' },
+  });
+  const phases = [0, 0.1].map((min) => {
+    scene.update({ viewport: { x: range(min, min + 5), yByPlot: { p: range(0, 10) } } });
+    const { draws, points } = scene.getFrame();
+    const { first, scissor } = draws.find(({ kind }) => kind === 'line')!;
+    // Phase that the axis had at 0, since the first drawn row changes.
+    const px = points.floats[first * 5]! - scissor.x + min / 5 * scissor.width;
+    return ((points.floats[first * 5 + 4]! - px) % 24 + 24) % 24;
+  });
+  assert.ok(Math.abs((phases[0]! - phases[1]! + 36) % 24 - 12) < 0.01, phases.join());
+}
+
 // Hover has the color of the row, or the one of its line.
 {
   const x = Float64Array.of(4, 6);

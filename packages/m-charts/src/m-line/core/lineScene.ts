@@ -8,7 +8,7 @@ import {
 import type { XyColumns, XyHoverEvent } from '../../xy-plot/core/types.js';
 import { LineLevels, NO_POSITION } from './lineLevels.js';
 import {
-  getDashPeriodPx, LinePoints, MAX_LINE_INDEX, MAX_POINTS, packLineColor, packLineStyle, type LineArea, type LineRowStyle,
+  LinePoints, MAX_LINE_INDEX, MAX_POINTS, packLineColor, packLineStyle, type LineArea, type LineRowStyle,
 } from './linePoints.js';
 import { createLineRows, findPosition, sortValues, type LineRows } from './lineRows.js';
 import { createLineEntries, DEFAULT_LINE_COLORS, type LineEntry, type ResolvedLinePlotSpec } from './spec.js';
@@ -204,6 +204,10 @@ export class LineScene {
     const { viewport } = this.options;
     const toX = (pixel: number) => pixelToAxis(pixel, viewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx);
     const { order, starts, x } = this.getRows();
+    // The same pixel columns as those of the drawn lines.
+    const columnStep = 1 / this.getArea(rect)!.xScale;
+    const firstColumn = Math.floor(toX(pointerCssX - HOVER_REACH_CSS_PX) / columnStep);
+    const columnCount = Math.ceil(2 * HOVER_REACH_CSS_PX * this.widthPx / this.widthCssPx) + 1;
     let best: { distance: number; entry: LineEntry; lineDistance: number; position: number } | null = null;
     let candidateCount = 0;
     for (const entry of this.getEntries()) {
@@ -253,10 +257,15 @@ export class LineScene {
         // So many rows fill the space between their peaks, except for gaps. More gaps would only be noise.
         for (let start = levels.first(from, to), part = 1; start !== NO_POSITION; part += 1) {
           const end = this.options.connectGaps === true || part === MAX_HOVER_ROWS ? to : levels.firstMissing(start, to);
+          for (let column = 1, position = start; column <= columnCount && position < end; column += 1) {
+            const next = column === columnCount ? end : findPosition(x, (firstColumn + column) * columnStep, position, end, end - position);
+            levels.find(position, next);
+            consider(levels.min);
+            consider(levels.max);
+            position = next;
+          }
           levels.find(start, end);
           const { max, min } = levels;
-          consider(min);
-          consider(max);
           lineDistance = Math.min(lineDistance, Math.max(0, toPoint(max).canvasY - pointerCssY, pointerCssY - toPoint(min).canvasY));
           start = levels.first(end, to);
         }
@@ -465,7 +474,6 @@ export class LineScene {
           connectGaps: this.options.connectGaps === true,
           dash,
           dashAlongX,
-          dashOffsetPx: dash === 'solid' ? 0 : positiveModulo(area.xMin * area.xScale, getDashPeriodPx(dash, style.widthPx)),
           dotWidthPx: Math.max(style.widthPx - haloPx, DOT_CSS_PX * lineWidthScale * pixelRatio) + haloPx,
           end,
           index: toIndex(slot),
@@ -840,8 +848,4 @@ function getSegmentDistance(x: number, y: number, from: CanvasPoint, to: CanvasP
 
 function packUnitColor([red, green, blue, alpha]: readonly [number, number, number, number]): number {
   return packLineColor([red * 255, green * 255, blue * 255, alpha * 255]);
-}
-
-function positiveModulo(value: number, divisor: number): number {
-  return ((value % divisor) + divisor) % divisor;
 }

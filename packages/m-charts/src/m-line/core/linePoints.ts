@@ -51,8 +51,6 @@ export interface LineRun {
   readonly dash: LineDash;
   /** The pattern follows X instead of the length of the line. */
   readonly dashAlongX: boolean;
-  /** Start of a pattern along X, so that it moves with the data. */
-  readonly dashOffsetPx: number;
   readonly dotWidthPx: number;
   /** Positions of the visible rows. */
   readonly end: number;
@@ -231,16 +229,17 @@ export class LinePoints {
       this.outX = x;
       this.outY = y;
     }
-    if (run.dash !== 'solid') {
-      if (run.dashAlongX) this.distance = x - area.left + run.dashOffsetPx;
-      else if (position % DASH_RESTART_ROWS === 0) this.distance = 0;
-    }
     const { style } = run;
     const row = run.order === null ? position : run.order[position]!;
     const width = style.getWidthPx?.(row) ?? style.widthPx;
     if (width > this.maxWidthPx) this.maxWidthPx = width;
     this.color = style.getColor?.(row) ?? style.color;
     this.period = run.dash === 'solid' ? 0 : getDashPeriodPx(run.dash, width);
+    if (run.dash !== 'solid') {
+      // A pattern along X starts at 0 on the axis, so that it moves with the data.
+      if (run.dashAlongX) this.distance = x - area.left + positiveModulo(area.xMin * area.xScale, this.period);
+      else if (position % DASH_RESTART_ROWS === 0) this.distance = 0;
+    }
     this.styleWord = packLineStyle(
       run.index, width, run.dash === 'solid' ? 0 : DASH_CODES[run.dash] + (run.dashAlongX ? DASH_ALONG_X : 0),
     );
@@ -342,4 +341,8 @@ export class LinePoints {
     this.floats = floats;
     this.words = new Uint32Array(floats.buffer);
   }
+}
+
+function positiveModulo(value: number, divisor: number): number {
+  return ((value % divisor) + divisor) % divisor;
 }

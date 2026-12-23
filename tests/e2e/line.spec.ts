@@ -159,6 +159,9 @@ test.describe('on a phone', () => {
       await page.touchscreen.tap(...await at(page, 1, 0.55, 0.5));
       await expect(page.getByTestId('line-tooltip')).toContainText('kW', { timeout: 500 });
     }).toPass();
+    // The values of a hidden line do not stay.
+    await page.getByTestId('line-legend-power').getByRole('button', { name: 'Power' }).tap();
+    await expect(page.getByTestId('line-tooltip')).toHaveCount(0);
   });
 
   test('the names of 50 turbines leave the chart free', async ({ page }) => {
