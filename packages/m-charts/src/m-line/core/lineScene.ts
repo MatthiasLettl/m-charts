@@ -225,11 +225,12 @@ export class LineScene {
       // Many rows can lie below the pointer. Their peaks are what people point at.
       const from = findPosition(x, toX(pointerCssX - HOVER_REACH_CSS_PX), seriesStart, seriesEnd, seriesEnd - seriesStart);
       const to = findPosition(x, toX(pointerCssX + HOVER_REACH_CSS_PX), from, seriesEnd);
-      const { after, before, nearest } = this.getNeighbors(entry, toX(pointerCssX));
+      const { after, before } = this.getNeighbors(entry, toX(pointerCssX));
       if (before !== NO_POSITION && after !== NO_POSITION && (after - before === 1 || this.options.connectGaps === true)) {
         lineDistance = getSegmentDistance(pointerCssX, pointerCssY, toPoint(before), toPoint(after));
       }
-      consider(nearest);
+      consider(before);
+      consider(after);
       if (to - from > 1) {
         levels.find(from, to);
         const { max, min } = levels;

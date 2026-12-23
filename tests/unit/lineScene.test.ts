@@ -237,6 +237,15 @@ for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN
   assert.equal(scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.5, source: 'shift-hover' })!.line.series, 0);
 }
 
+// The closer end of a segment can lie outside of the view.
+{
+  const scene = createScene({
+    series: Uint8Array.of(0, 0, 1), x: Float64Array.of(-0.1, 4, 3), y: { a: Float64Array.of(5, 5, 4) },
+  });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width * 0.1, pointerCssY: y + height * 0.5, source: 'shift-hover' })!.line.series, 0);
+}
+
 // A selected row without neighbors keeps its halo at every line width.
 for (const lineWidthScale of [1, 2, 4]) {
   const scene = createScene({ x: Float64Array.of(5), y: { a: Float64Array.of(5) } }, { lineWidthScale, selectedSourceIndices: Uint32Array.of(0) });
