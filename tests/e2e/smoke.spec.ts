@@ -198,7 +198,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
 
   await expect(
     page.getByRole('heading', {
-      name: 'Charts for millions of rows, in any framework',
+      name: 'Explore millions of rows without giving up control',
     }),
   ).toBeVisible();
   await expect(page.getByText('MIT license')).toBeVisible();

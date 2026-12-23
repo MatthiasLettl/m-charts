@@ -57,11 +57,29 @@ const WEBGPU_STATUS_LABEL: Readonly<Record<WebgpuSupport, string>> = {
 const AUTO_GENERATE = { [WEBGPU_AUTO_GENERATE_PARAM]: WEBGPU_AUTO_GENERATE_VALUE } as const;
 const RENDERER_LABEL: Readonly<Record<Renderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 
-const ROLES: readonly (readonly [string, string])[] = [
-  ['Draws every row with its own color, size and opacity, on WebGPU or WebGL2', 'Loads the data from files, queries or streams'],
-  ['Zooms, pans and selects with mouse, keyboard and touch', 'Can change any gesture or handle it itself'],
-  ['Reports selections and hovered rows, and links them across charts', 'Decides what follows: filter a table, save, start a query'],
-  ['Draws the axes and highlights', 'Adds its own details, legends, menus and undo'],
+/** Topic, what m-charts does, what stays with the application. */
+const ROLES: readonly (readonly [string, string, string])[] = [
+  ['Data', 'Bins, filters and transforms the rows you loaded', 'Where rows come from and which ones to load'],
+  [
+    'Drawing',
+    'Draws your data on WebGPU or WebGL2, and can switch to samples or density when a view gets too dense',
+    'The color and opacity of each row, and for points also size and shape',
+  ],
+  [
+    'Interaction',
+    'Zooms, pans, selects and shows what is under the pointer, with default gestures for mouse and touch',
+    'What each gesture does: keep it, change it or handle it yourself',
+  ],
+  [
+    'Selection',
+    'Finds matching rows even when they are not drawn individually, can filter linked charts, and sends your code an event',
+    'What happens next: update a table, save, start a query',
+  ],
+  [
+    'Interface',
+    'Optional axes, highlights, and the positions for your overlays',
+    'Selection outlines, tooltips, legends and menus: your app draws them',
+  ],
 ];
 
 export function OverviewPage() {
@@ -108,7 +126,7 @@ export function OverviewPage() {
       preview: (dense) => <ScatterPreview dense={dense} />,
       renderers: {
         webgpu: {
-          note: 'Up to 25M points, exact selection. Your browser prepares 1M points automatically and larger sizes on request.',
+          note: 'Up to 25M points. In point mode, each subplot draws a sample above 1M visible points. Selections still use all rows.',
           open: target('/m-scatter', 'webgpu', largeSample),
           variants: [
             { label: 'Multiple tables', to: target('/m-scatter', 'webgpu', { ...largeSample, tables: 'multi' }) },
@@ -215,20 +233,24 @@ export function OverviewPage() {
               className="m-0 text-3xl leading-[1.08] font-bold tracking-tight text-balance sm:text-4xl lg:text-[2.5rem]"
               id="overview-title"
             >
-              Charts for millions of rows, in any framework
+              Explore millions of rows without giving up control
             </h1>
             <p className="m-0 max-w-[46rem] text-base leading-relaxed text-pretty text-muted-foreground">
-              m-charts draws and selects. Your app decides the rest. Scatter plots, histograms, and parallel
-              coordinates, open source under the MIT license:{' '}
-              <a
-                className={cn('font-medium text-foreground underline underline-offset-4', FOCUS_OUTLINE)}
-                href={REPOSITORY_URL}
-                rel="noreferrer"
-                target="_blank"
-              >
-                MatthiasLettl/m-charts
-              </a>
-              .
+              m-charts is a charting library that does the heavy work in the browser: drawing, binning, zooming,
+              selecting and filtering. You style individual rows, assign gestures and decide how your app responds
+              to events. It works with any framework or none.{' '}
+              <span className="sm:block">
+                Open source under the MIT license:{' '}
+                <a
+                  className={cn('font-medium text-foreground underline underline-offset-4', FOCUS_OUTLINE)}
+                  href={REPOSITORY_URL}
+                  rel="noreferrer"
+                  target="_blank"
+                >
+                  MatthiasLettl/m-charts
+                </a>
+                .
+              </span>
             </p>
             <div className="mt-1 grid w-full max-w-80 gap-2.5 sm:flex sm:w-auto sm:max-w-none">
               <Button asChild size="lg">
@@ -267,29 +289,47 @@ export function OverviewPage() {
         <section aria-labelledby="role-title" className="mx-auto max-w-6xl px-4 pb-10 sm:px-6">
           <h2 className="m-0 text-xl font-semibold tracking-tight" id="role-title">What m-charts does, and what it leaves to you</h2>
           <p className="m-0 mt-1.5 max-w-[46rem] text-sm leading-relaxed text-muted-foreground">
-            Showing millions of rows usually means a summary instead of the rows, or a finished tool with its own
-            rules. <span className="whitespace-nowrap">m-charts</span> sits in between: it draws every row with a style of its own and stays fast while people
-            zoom and select. It reports what they do, and your code decides what follows.
+            m-charts does the work that has to stay fast with millions of rows. The decisions that shape your product
+            stay in your code. Default gestures and axes get you started, and you can replace them.
           </p>
-          <table className="mt-4 w-full table-fixed border-separate border-spacing-0 overflow-hidden rounded-xl border border-border bg-card text-left text-sm shadow-xs">
-            <thead>
-              <tr>
-                <th className="border-b border-border bg-muted px-4 py-2.5 font-semibold" scope="col">m-charts</th>
-                <th className="border-b border-l border-border bg-muted px-4 py-2.5 font-semibold" scope="col">Your app</th>
+          {/* Phones show the topic above both columns. The roles keep it a table there. */}
+          <table
+            className="mt-4 w-full table-fixed border-separate border-spacing-0 overflow-hidden rounded-xl border border-border bg-card text-left text-sm shadow-xs max-sm:block"
+            role="table"
+          >
+            <thead className="max-sm:block" role="rowgroup">
+              <tr className="bg-muted max-sm:grid max-sm:grid-cols-2" role="row">
+                <th className="w-32 border-b border-border px-4 py-2.5 font-semibold max-sm:sr-only" role="columnheader" scope="col">Topic</th>
+                <th className="border-b border-border px-4 py-2.5 font-semibold sm:border-l" role="columnheader" scope="col">m-charts</th>
+                <th className="border-b border-l border-border px-4 py-2.5 font-semibold" role="columnheader" scope="col">You decide</th>
               </tr>
             </thead>
-            <tbody>
-              {ROLES.map(([library, app]) => (
-                <tr className="[&:last-child>td]:border-b-0" key={library}>
-                  <td className="border-b border-border px-4 py-2.5 align-top leading-snug">{library}</td>
-                  <td className="border-b border-l border-border px-4 py-2.5 align-top leading-snug">{app}</td>
+            <tbody className="max-sm:block" role="rowgroup">
+              {ROLES.map(([topic, library, app]) => (
+                <tr
+                  className="max-sm:grid max-sm:grid-cols-2 max-sm:border-b max-sm:border-border max-sm:last:border-b-0 sm:[&:last-child>*]:border-b-0"
+                  key={topic}
+                  role="row"
+                >
+                  <th className="border-border px-4 py-2.5 align-top leading-snug font-semibold max-sm:col-span-2 max-sm:pb-0 sm:border-b" role="rowheader" scope="row">{topic}</th>
+                  <td className="border-border px-4 py-2.5 align-top leading-snug max-sm:pt-1 sm:border-b sm:border-l" role="cell">{library}</td>
+                  <td className="border-border px-4 py-2.5 align-top leading-snug max-sm:pt-1 sm:border-b sm:border-l" role="cell">{app}</td>
                 </tr>
               ))}
             </tbody>
           </table>
           <p className="m-0 mt-3 max-w-[46rem] text-sm leading-relaxed text-muted-foreground">
-            It works with every framework and without one. For a few hundred points, pie charts or a ready-made
-            dashboard, other libraries fit better.
+            m-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest:
+            the package includes{' '}
+            <a
+              className={cn('font-medium text-foreground underline underline-offset-4', FOCUS_OUTLINE)}
+              href={`${REPOSITORY_URL}/blob/main/packages/m-charts/llms.md`}
+              rel="noreferrer"
+              target="_blank"
+            >
+              an integration guide
+            </a>{' '}
+            written for agents and people.
           </p>
         </section>
 
@@ -427,7 +467,7 @@ function ChartCard({
           </SegmentedControlItem>
         </SegmentedControl>
 
-        <p className="m-0 min-h-[2.75em] text-xs leading-snug text-muted-foreground">
+        <p className="m-0 min-h-[2.75em] text-xs leading-snug text-pretty text-muted-foreground">
           {option.note}
         </p>
 

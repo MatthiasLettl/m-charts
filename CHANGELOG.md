@@ -69,7 +69,7 @@ mocks `ClientDataView` or the plot commands needs the new members.
 - Demo: `/explorer` links charts of up to five million rows and opens your own
   CSV and Parquet files in the browser. `/linked` redirects there. The start
   page leads there, and says what m-charts does and what it leaves to your
-  application.
+  application. The README and the package description say the same.
 - `pnpm benchmark:data-core` measures the new features, with results in
   `docs/benchmarks.md`.
 - Build and check the repository with TypeScript 6.0. The compiled files are
