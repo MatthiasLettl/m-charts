@@ -14,7 +14,7 @@ import { fitBarNames } from './barNames.ts';
 import { createDragBoxes, type DragBoxes } from './dragBoxes.ts';
 import { getHistogramOptions, getParallelOptions, getScatterOptions, type Controls } from './gestures.ts';
 import { isLassoKeyHeld, watchLassoKey } from './lassoKey.ts';
-import { getBarWidths, getIntegerBarWidths, scale, STEPS, type Look, type StepRange } from './looks.ts';
+import { getBarWidths, getIntegerBarWidths, getPointScale, scale, STEPS, type Look, type StepRange } from './looks.ts';
 import { getHistogramPlaces, getParallelPlaces, getScatterPlaces } from './places.ts';
 import type { Selection } from './selection.ts';
 
@@ -131,13 +131,12 @@ export async function createScatter(
       column.kind === 'category' ? [[key, describeCategories(key, column)]] : [])),
     xKey: 'x',
   };
-  const pointSize = table.rowCount > 100_000 ? 0.4 : table.rowCount > 5000 ? 0.7 : 1.2;
   const readLook = ({ mode, steps }: Look) => ({
     // Bubbles, cells and the density do not pile up like points.
     opacityScale: mode !== 'points' || (steps === 0 && table.rowCount > 1_000_000) ? 1 : table.rowCount > 20_000 ? 0.5 : 0.8,
     // The density of many points has no size. Another size shows a sample of the points instead.
     overviewMode: steps === 0 ? 'density' as const : 'points' as const,
-    ...(mode === 'heatmap' ? { heatmapBinSizePx: scale(CELL_PX, steps) } : { pointSizeScale: scale(mode === 'points' ? pointSize : 1, steps) }),
+    ...(mode === 'heatmap' ? { heatmapBinSizePx: scale(CELL_PX, steps) } : { pointSizeScale: scale(mode === 'points' ? getPointScale(table.rowCount) : 1, steps) }),
     visualizationMode: mode,
   });
   const plot = await createScatterPlot(host, {

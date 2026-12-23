@@ -64,7 +64,10 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
 
   useEffect(() => { latestRef.current = { controls, look: { mode, steps }, onStep }; }, [controls, mode, onStep, steps]);
   useEffect(() => { plot?.setControls(controls); }, [controls, plot]);
-  useEffect(() => { plot?.setLook({ mode, steps }); }, [mode, plot, steps]);
+  useEffect(() => {
+    plot?.setLook({ mode, steps });
+    group.details.clear();
+  }, [group, mode, plot, steps]);
 
   useEffect(() => {
     const creation = new AbortController();

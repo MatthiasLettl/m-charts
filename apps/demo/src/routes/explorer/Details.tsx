@@ -4,6 +4,8 @@ import { formatCount, formatValue, type ExplorerTable, type TableColumn } from '
 import type { DetailsStore } from './detailsStore.ts';
 
 const GAP = 14;
+/** What stays at the top of a scrolled page. */
+const TOOLBAR_PX = 60;
 const MAX_VALUES = 8;
 
 /** The app draws the details. The plots only report what the pointer is on. */
@@ -18,19 +20,28 @@ export function Details({ columns, store, table }: {
   useLayoutEffect(() => {
     const panel = panelRef.current;
     if (shown === null || panel === null) return;
-    // Away from the edge that is nearer, and never over it.
-    const left = shown.x > window.innerWidth / 2 ? shown.x - panel.offsetWidth - GAP : shown.x + GAP;
-    panel.style.left = `${Math.max(0, Math.min(left, panel.offsetParent!.clientWidth - panel.offsetWidth))}px`;
+    const place = () => {
+      const charts = panel.offsetParent!;
+      const { offsetHeight, offsetWidth } = panel;
+      // Away from the edge that is nearer, and never over it.
+      const left = shown.x > window.innerWidth / 2 ? shown.x - offsetWidth - GAP : shown.x + GAP;
+      panel.style.left = `${Math.max(0, Math.min(left, charts.clientWidth - offsetWidth))}px`;
+      // Above the pointer, or below it where a scrolled page leaves too little room.
+      const above = shown.y - offsetHeight - GAP;
+      panel.style.top = `${charts.getBoundingClientRect().top + above >= TOOLBAR_PX ? above : shown.y + GAP}px`;
+    };
+    place();
+    window.addEventListener('scroll', place, { passive: true });
+    return () => window.removeEventListener('scroll', place);
   }, [shown]);
   if (shown === null) return null;
-  const { details, y } = shown;
+  const { details } = shown;
   return (
     <div
       className="pointer-events-none absolute z-20 w-max max-w-64 rounded-lg border border-border bg-popover px-3 py-2 text-xs text-foreground shadow-lg"
       data-testid="explorer-details"
       ref={panelRef}
       role="status"
-      style={{ top: y, transform: `translateY(${y < 180 ? `${GAP}px` : `calc(-100% - ${GAP}px)`})` }}
     >
       {details.type === 'bar' ? (
         <>

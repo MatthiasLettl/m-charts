@@ -16,7 +16,7 @@ import { Details } from './Details.tsx';
 import { createDetailsStore } from './detailsStore.ts';
 import type { Controls as PlotControls, DragMode } from './gestures.ts';
 import { Filters } from './Filters.tsx';
-import { getStepName, STEPS, type ScatterMode, type StepRange } from './looks.ts';
+import { getScatterSteps, getStepName, STEPS, type ScatterMode, type StepRange } from './looks.ts';
 import { ModeSwitch } from './ModeSwitch.tsx';
 import { PlotHost, type CreatePlot, type PlotGroup, type PlotState } from './PlotHost.tsx';
 import { createSelection } from './selection.ts';
@@ -96,9 +96,10 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
 
   const plotIds = ['scatter', ...charts.histograms.map((_, index) => `histogram-${index}`), 'parallel'];
   useEffect(() => link.on('change', () => {
+    details.clear();
     setMatches(link.getCount());
     setActive(new Set([LIMIT, ...quickFilters.map(({ id }) => id)].filter((id) => link.getSelection(id) !== null)));
-  }), [link, quickFilters]);
+  }), [details, link, quickFilters]);
 
   useEffect(() => {
     const clear = (event: KeyboardEvent) => {
@@ -139,7 +140,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
 
   const getSize = (id: string, column = '') => {
     const key = `${id} ${id === 'scatter' ? mode : column}`;
-    const range = ranges[id] === undefined ? STEPS : ranges[id];
+    const range = id === 'scatter' ? getScatterSteps(mode, rowCount) : ranges[id] === undefined ? STEPS : ranges[id];
     const current = steps[key] ?? 0;
     const change = (next: number) => {
       if (range !== null) setSteps((before) => ({ ...before, [key]: Math.min(range.max, Math.max(range.min, next)) }));

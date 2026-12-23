@@ -1,5 +1,6 @@
 import { createRowMask, rowMaskToIndices, type PlotLink, type RowMask } from '@matthiaslettl/m-charts';
 import type { TableColumn } from '../../data/explorerTable.ts';
+import { drawsOnCpu } from '../../data/loadTable.ts';
 
 /** A range of one column. */
 export interface Side {
@@ -47,8 +48,8 @@ export interface Selection {
   subscribe(listener: () => void): () => void;
 }
 
-/** Marking follows a drag up to this many rows. Above it the charts wait for its end. */
-const MAX_PREVIEW_ROWS = 1_000_000;
+/** Marking follows a drag up to this many rows, with and without a GPU. Above it the charts wait for its end. */
+const MAX_PREVIEW_ROWS = { cpu: 20_000, gpu: 1_000_000 } as const;
 /** What clearing leaves, and it also ends a running drag. */
 export const NOTHING: SelectionState = { areas: [], count: null, isReplacing: false };
 const NO_ROWS = new Uint32Array(0);
@@ -59,6 +60,7 @@ export function createSelection({ columns, link, rowCount }: {
   rowCount: number;
 }): Selection {
   const byKey = new Map(columns.map((column) => [column.key, column.values]));
+  const maxPreviewRows = MAX_PREVIEW_ROWS[drawsOnCpu() ? 'cpu' : 'gpu'];
   const listeners = new Set<() => void>();
   const marks = new Set<(rows: Uint32Array) => void>();
   let state = NOTHING;
@@ -118,7 +120,7 @@ export function createSelection({ columns, link, rowCount }: {
     preview(area, kind) {
       cancelAnimationFrame(frame);
       const isReplacing = kind === 'replace' && state.areas.length > 0;
-      if (rowCount > MAX_PREVIEW_ROWS) {
+      if (rowCount > maxPreviewRows) {
         if (isReplacing !== state.isReplacing) set({ ...state, isReplacing }, undefined);
         return;
       }

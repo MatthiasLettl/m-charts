@@ -15,13 +15,12 @@ const STEPS = [
   { label: 'Airport', text: 'Zoom in on the flat line: rides at a fixed price.' },
 ] as const;
 const STEP_MS = 3200;
+const wantsNoMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /**
  * Three pictures of the explorer that tell what linked charts do. They play once while visible, until the
  * visitor picks a step. Without motion or the later pictures the first one stays, and every step can be picked.
  */
-const wantsNoMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
 export function ExplorerTour({ explorerTo }: { explorerTo: string }) {
   const { themeMode } = useThemeMode();
   const [step, setStep] = useState(0);

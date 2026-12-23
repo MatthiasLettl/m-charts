@@ -16,6 +16,20 @@ export const STEPS = { max: 8, min: -8 } as const;
 
 export const scale = (base: number, steps: number) => base * GROWTH ** steps;
 
+/** The library's size of a point at scale 1, in CSS pixels. */
+const POINT_PX = 4;
+
+/** Many points pile up less when they are small. */
+export const getPointScale = (rowCount: number) => (rowCount > 100_000 ? 0.4 : rowCount > 5000 ? 0.7 : 1.2);
+
+/** Points cannot get smaller than a pixel of the screen, and cells not smaller than a few. */
+export function getScatterSteps(mode: ScatterMode, rowCount: number): StepRange {
+  if (mode === 'bubble') return STEPS;
+  if (mode === 'heatmap') return { ...STEPS, min: -4 };
+  const smallest = Math.log(1 / (POINT_PX * getPointScale(rowCount) * window.devicePixelRatio)) / Math.log(GROWTH);
+  return { ...STEPS, min: Math.max(STEPS.min, Math.min(0, Math.ceil(smallest))) };
+}
+
 export const getStepName = (id: string, mode: ScatterMode) => (id === 'parallel' ? 'Line opacity'
   : id !== 'scatter' ? 'Bar width' : mode === 'heatmap' ? 'Cell size' : mode === 'bubble' ? 'Bubble size' : 'Point size');
 

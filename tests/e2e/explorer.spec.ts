@@ -316,7 +316,8 @@ test('another number of rides starts with its own count', async ({ page }) => {
   await open(page, '/explorer?renderer=webgl2&points=5000');
   await page.getByLabel('Number of rides').selectOption('200000');
   await expect(page.getByTestId('linked-count')).toHaveText('200,000 of 200,000 simulated rides');
-  await expect(page).toHaveURL(/points=200000/u);
+  // Computers without a GPU start with that many, so their URL names no number.
+  await expect(page).not.toHaveURL(/points=5000/u);
   await ready(page);
 });
 
@@ -429,16 +430,24 @@ test.describe('on a phone', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { height: 844, width: 390 } });
 
   test('the explorer starts with fewer rides, fits and has its links in the menu', async ({ page }) => {
+    // The emulation does not always have a coarse pointer.
+    await page.addInitScript(() => {
+      const { matchMedia } = window;
+      window.matchMedia = (query) => matchMedia.call(window, query === '(pointer: coarse)' ? 'all' : query);
+    });
     await open(page, '/explorer?renderer=webgl2&theme=dark');
     expect(await matches(page)).toBe(200_000);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
     await expect(page.getByRole('link', { name: 'Overview' })).toBeHidden();
 
+    // Fewer rides, as this also runs without a GPU.
+    await open(page, '/explorer?renderer=webgl2&theme=dark&points=20000');
+
     // Filters wait behind a button, which says how many are on.
     await page.getByRole('button', { name: 'Filters' }).tap();
     await page.getByRole('button', { name: 'Night rides' }).tap();
     await expect(page.getByRole('button', { name: 'Filters (1)' })).toBeVisible();
-    await expect.poll(() => matches(page)).toBeLessThan(100_000);
+    await expect.poll(() => matches(page)).toBeLessThan(10_000);
     await page.getByRole('button', { name: 'Clear all' }).tap();
     await page.keyboard.press('Escape');
 
@@ -474,10 +483,18 @@ test.describe('on a phone', () => {
     // Details stay on the screen, wherever the finger is.
     await page.getByRole('radio', { name: 'Heat map' }).click();
     const cells = (await panel(page, 'Fare by Distance').locator('canvas').first().boundingBox())!;
-    await expect(async () => {
-      await page.touchscreen.tap(195, cells.y + cells.height * 0.52);
-      await expect(page.getByTestId('explorer-details')).toBeInViewport({ ratio: 1, timeout: 500 });
-    }).toPass();
+    const details = page.getByTestId('explorer-details');
+    for (const scrolled of [0, Math.round(cells.y + cells.height * 0.52) - 110]) {
+      await page.evaluate((y) => scrollTo(0, y), scrolled);
+      await expect(async () => {
+        await page.touchscreen.tap(195, cells.y + cells.height * 0.52 - scrolled);
+        await expect(details).toBeInViewport({ ratio: 1, timeout: 500 });
+      }).toPass();
+    }
+    // They tell about rows as they were drawn.
+    await page.getByRole('radio', { name: 'Points' }).click();
+    await expect(details).toHaveCount(0);
+    await page.evaluate(() => scrollTo(0, 0));
 
     await page.getByRole('button', { name: 'Menu' }).tap();
     // The choices have the room they need.
