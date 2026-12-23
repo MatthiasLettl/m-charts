@@ -4,7 +4,7 @@ import { expect, test, type CDPSession, type Page } from '@playwright/test';
 import type { Kind } from '../browser/gestures.browser.ts';
 
 const fixture = `/@fs${resolve('tests/browser/gestures.browser.ts')}`;
-const kinds: readonly Kind[] = ['scatter', 'histogram', 'parallel'];
+const kinds: readonly Kind[] = ['scatter', 'line', 'histogram', 'parallel'];
 type Point = readonly [number, number];
 
 test.use({ hasTouch: true, viewport: { height: 600, width: 800 } });
@@ -55,7 +55,7 @@ for (const kind of kinds) {
     const axis = kind === 'parallel' ? 'y' : 'x';
 
     // On a point, a bar and a line.
-    const target: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'scatter' ? 200 : 340];
+    const target: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'histogram' ? 340 : 200];
     await tap(target);
     await expect.poll(async () => (await read(page)).events).toContain('show');
     await page.waitForTimeout(350);
@@ -109,7 +109,7 @@ for (const kind of kinds) {
       },
     });
     const before = await read(page);
-    const id = kind === 'scatter' ? 'y' : 'x';
+    const id = kind === 'scatter' || kind === 'line' ? 'y' : 'x';
 
     await page.mouse.click(300, 200);
     expect((await read(page)).events).toEqual([`drag start ${id}`, `drag cancel ${id}`, `click commit ${id}`]);
@@ -273,9 +273,9 @@ test('the mouse leaves a reference line, but not the one of a tap', async ({ pag
 });
 
 test('Shift shows other details only while it is held, also after a click', async ({ page }) => {
-  for (const kind of ['scatter', 'histogram'] as const) {
+  for (const kind of ['scatter', 'line', 'histogram'] as const) {
     await open(page, kind, { gestures: { click: 'inspect' } });
-    const y = kind === 'scatter' ? 200 : 340;
+    const y = kind === 'histogram' ? 340 : 200;
     await page.mouse.click(400, y);
     await page.mouse.move(514, y);
     await read(page);
@@ -283,7 +283,7 @@ test('Shift shows other details only while it is held, also after a click', asyn
     await expect.poll(async () => (await read(page)).events).toContain('show');
     await page.keyboard.up('Shift');
     expect((await read(page)).events).toContain('hide');
-    if (kind === 'scatter') await page.evaluate(async (path) => (await import(path)).close(), fixture);
+    if (kind !== 'histogram') await page.evaluate(async (path) => (await import(path)).close(), fixture);
   }
 });
 
@@ -348,7 +348,7 @@ for (const kind of kinds) {
     await open(page, kind, {
       gestures: { 'middle-drag': 'pan', move: 'event', 'right-click': 'event', 'right-drag': 'event', 'touch-drag': 'event', 'touch-pinch': 'event' },
     });
-    const target: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'scatter' ? 200 : 340];
+    const target: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'histogram' ? 340 : 200];
     await tap(target);
     await expect.poll(async () => (await read(page)).events).toEqual(['show']);
     await swipe([300, 200], [340, 260]);
@@ -372,7 +372,7 @@ for (const kind of kinds) {
 
   test(`${kind} keeps what a click shows until something else happens`, async ({ page }) => {
     await open(page, kind, { gestures: { click: 'inspect', drag: 'pan', 'right-click': 'event', 'right-drag': false } });
-    const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'scatter' ? 200 : 340];
+    const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'histogram' ? 340 : 200];
     await page.mouse.click(x, y);
     await expect.poll(async () => (await read(page)).events).toContain('show');
     await page.mouse.click(x, y, { button: 'right' });
@@ -393,7 +393,7 @@ for (const kind of kinds) {
 
   test(`${kind} keeps what is shown while a click only reports and Shift is released`, async ({ page }) => {
     await open(page, kind, { gestures: { click: 'event', move: 'event', 'shift+click': 'inspect', 'shift+move': 'event' } });
-    const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'scatter' ? 200 : 340];
+    const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'histogram' ? 340 : 200];
     await page.keyboard.down('Shift');
     await page.mouse.click(x, y);
     await expect.poll(async () => (await read(page)).events).toContain('show');
@@ -414,7 +414,7 @@ for (const kind of kinds) {
     await open(page, kind, {
       gestures: { drag: false, move: 'event', 'right-click': 'event', 'right-drag': false, wheel: 'zoom' },
     });
-    const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'scatter' ? 200 : 340];
+    const [x, y]: Point = kind === 'parallel' ? [790, 192] : [400, kind === 'histogram' ? 340 : 200];
     await tap([x, y]);
     await expect.poll(async () => (await read(page)).events).toEqual(['show']);
     await page.mouse.move(x - 20, y);
@@ -444,7 +444,7 @@ for (const kind of kinds) {
   });
 }
 
-for (const kind of ['scatter', 'histogram'] as const) {
+for (const kind of ['scatter', 'line', 'histogram'] as const) {
   test(`${kind} ends a finger pan where it is, and the lasso with its key`, async ({ page }) => {
     await open(page, kind, { gestures: { 'shift+key:l': 'lasso', 'touch-drag': 'pan' } });
     const { view } = await read(page);

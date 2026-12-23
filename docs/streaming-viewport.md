@@ -1,6 +1,6 @@
 # Streaming viewport control
 
-All three streaming factories in `@matthiaslettl/m-charts` and the fixed WebGPU
+All streaming factories in `@matthiaslettl/m-charts` and the fixed WebGPU
 streaming factories expose the same viewport controls on
 `plot.streaming`. WASM/TypeScript aggregation choice does not change this policy.
 
@@ -79,6 +79,7 @@ reason values, and preserves active preview viewports during stream appends.
   The record adapter keeps the original datetime origin while updating each
   batch's extrema. A prepared full-stream domain stays fixed and must cover
   the stream's values.
+- Lines: as scatter, with the range of all lines of a subplot.
 - Histogram: `HistogramViewport` (`subplotById`). Bounds are computed across
   the full resident data at current bin sizes, independently of zoomed bins.
   Explicit parameter domains/category dictionaries remain authoritative; this

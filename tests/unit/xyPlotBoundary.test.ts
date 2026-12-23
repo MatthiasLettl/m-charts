@@ -8,6 +8,8 @@ const src = resolve('packages/m-charts/src');
 const allowed: Record<string, readonly string[]> = {
   'xy-plot': [],
   'm-scatter': ['xy-plot'],
+  'm-line': ['xy-plot'],
+  'm-line-webgpu': ['m-line', 'xy-plot'],
 };
 
 for (const [folder, charts] of Object.entries(allowed)) {

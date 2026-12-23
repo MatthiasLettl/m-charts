@@ -1438,6 +1438,7 @@ export function createXyEngine<
     if (plot === undefined) {
       return null;
     }
+    if (chart.hoverAtRow !== undefined) return chart.hoverAtRow(pointIndex, plot.id, context);
 
     const x = optionsState.columns.x[pointIndex];
     const yKey = chart.getYKeys(plot).find((key) => Number.isFinite(optionsState.columns.y[key]?.[pointIndex]));

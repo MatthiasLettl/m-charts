@@ -5,12 +5,14 @@ This example starts from an existing WebGL2 scatter integration. Keep the copied
 
 ```text
 packages/m-charts/src/client-data-view -> src/vendor/m-charts/client-data-view
+packages/m-charts/src/xy-plot -> src/vendor/m-charts/xy-plot
 packages/m-charts/src/plot-engine-webgpu -> src/vendor/m-charts/plot-engine-webgpu
 packages/m-charts/src/m-scatter-webgpu/core -> src/vendor/m-charts/m-scatter-webgpu/core
 packages/m-charts/src/m-scatter-webgpu/engine -> src/vendor/m-charts/m-scatter-webgpu/engine
 ```
 
-The shared `client-data-view` folder is required by current chart core exports.
+The shared `client-data-view` and `xy-plot` folders are required by current chart
+core exports.
 Enabling the pipeline remains optional; see the
 [resident client-view example](client-data-view-source-copy.md) before adding
 `clientView`. Both renderers accept the same resident binding. For built-in

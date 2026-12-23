@@ -1,6 +1,6 @@
 import {
   createDefaultHistogramBindings, createDefaultParallelAxes, createDefaultParallelBindings, createDefaultScatterBindings,
-  createHistogramPlot, createParallelClientDataView, createParallelDomBrushHitTest, createParallelPlot,
+  createDefaultLineBindings, createHistogramPlot, createLinePlot, createParallelClientDataView, createParallelDomBrushHitTest, createParallelPlot,
   createParallelPlotBuffers, createScatterPlot,
   type HistogramGestureMap, type ParallelGestureMap, type PlotGestureEvent, type ScatterGestureMap,
 } from '@matthiaslettl/m-charts/plots';
@@ -13,7 +13,7 @@ const x = Float32Array.from(grid, (point) => point.x);
 const y = Float32Array.from(grid, (point) => point.y);
 const domain = { max: 1, min: 0 };
 
-export type Kind = 'histogram' | 'parallel' | 'scatter';
+export type Kind = 'histogram' | 'line' | 'parallel' | 'scatter';
 interface Options {
   gestures?: HistogramGestureMap & ParallelGestureMap & ScatterGestureMap;
   pageScroll?: boolean;
@@ -30,15 +30,18 @@ const report = ({ delta, gesture, phase, plotId, scale }: PlotGestureEvent) => {
 export async function open(kind: Kind, options: Options = {}): Promise<void> {
   log = [];
   const renderer = 'webgl2';
-  if (kind === 'scatter') {
-    const plot = await createScatterPlot(host, {
+  if (kind === 'line' || kind === 'scatter') {
+    // Both have the events that the tests read.
+    const create = (kind === 'line' ? createLinePlot : createScatterPlot) as typeof createScatterPlot;
+    const plot = await create(host, {
       axisMode: 'xy', columns: { ids, x, xKey: 'x', y: { y } }, mode: 'zoom', renderer,
       ...(options.referenceLine !== undefined && {
         referenceLines: [{ axis: 'x', draggable: true, id: 'line', value: options.referenceLine }],
       }),
       spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: domain, yByPlot: { y: domain } },
     });
-    plot.use(createDefaultScatterBindings({ ...options, referenceLineGestures: options.referenceLine !== undefined && {} }));
+    const createBindings = (kind === 'line' ? createDefaultLineBindings : createDefaultScatterBindings) as typeof createDefaultScatterBindings;
+    plot.use(createBindings({ ...options, referenceLineGestures: options.referenceLine !== undefined && {} }));
     plot.on('gesture', report);
     plot.on('hoverchange', (hover) => log.push(hover === null ? 'hide' : 'show'));
     plot.on('selectionchange', ({ selectedCount }) => log.push(`select ${selectedCount > 0}`));

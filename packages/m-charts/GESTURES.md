@@ -2,7 +2,8 @@
 
 The default bindings turn gestures into commands. With the `gestures` option an
 application decides for each gesture whether it runs a default action, only
-reports an event, or does nothing. The pattern is the same in all three plots.
+reports an event, or does nothing. The pattern is the same in all plots. What
+this page says about scatter plots also holds for lines.
 
 - [Assign gestures](#assign-gestures)
 - [React in your application](#react-in-your-application)
@@ -104,10 +105,10 @@ to `touch-drag`, unless you set `touch-drag`.
 Pass the name. Actions with settings also take an object:
 `{ action: 'zoom', axisMode: 'x' }`.
 
-| Gesture | Scatter and histogram | Parallel coordinates |
+| Gesture | Scatter, lines and histogram | Parallel coordinates |
 | --- | --- | --- |
 | Drag | `zoom`, `pan`, `select`, `measure`, `brush` | `zoom`, `pan`, `select`, `brush` |
-| Press | `inspect`, `undo`, `clear`, and `marker` in scatter plots | `inspect`, `undo`, `clear` |
+| Press | `inspect`, `undo`, `clear`, and `marker` in scatter plots and lines | `inspect`, `undo`, `clear` |
 | `wheel` | `adjust`, `zoom`, `pan` | `adjust`, `zoom`, `pan` |
 | `touch-pinch` | `zoom`, `pan` | `zoom`, `pan` |
 | `move` | `inspect` | `inspect` |
@@ -122,7 +123,7 @@ Pass the name. Actions with settings also take an object:
   `mode: 'lasso'` or while the `lasso` key is held.
 - `brush` only reports the range with the brush events, like
   `defaultAction: 'none'`.
-- `adjust` requests another point size, bin size or line opacity.
+- `adjust` requests another point size, line width, bin size or line opacity.
 - `undo` emits `viewportundorequest` in scatter plots and histograms, where your
   application keeps the history. Parallel coordinates undo the last axis range.
 - `inspect` with a click or tap keeps the details until the next mouse, wheel or
@@ -132,7 +133,7 @@ Pass the name. Actions with settings also take an object:
 
 ## Defaults
 
-| Gesture | Scatter and histogram | Parallel coordinates |
+| Gesture | Scatter, lines and histogram | Parallel coordinates |
 | --- | --- | --- |
 | `drag` | `zoom` | `zoom` |
 | `shift+drag` | off | as `drag` |
@@ -141,7 +142,7 @@ Pass the name. Actions with settings also take an object:
 | `ctrl+right-drag` | `select`, `kind: 'append'` | `select`, `kind: 'append'` |
 | `shift+right-drag` | `measure` | as `right-drag` |
 | `middle-drag`, `middle-click` | `pan`, `undo` (off with `Shift`) | `pan`, `undo` |
-| `double-click` | `marker` in scatter plots | off |
+| `double-click` | `marker` in scatter plots and lines | off |
 | `shift+move` | `inspect` | `inspect` |
 | `wheel` | `adjust` | off |
 | `ctrl+wheel`, `shift+wheel`, `alt+wheel` | `zoom` of both axes, y, x | off |

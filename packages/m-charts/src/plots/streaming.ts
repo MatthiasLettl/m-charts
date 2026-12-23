@@ -8,8 +8,11 @@ import {
   mountParallelStream, type ParallelWebgpuStreamingPlotOptions, type ParallelWebgpuStreamingPlotInstance,
 } from '../m-parallel-webgpu/adapters/streaming.js';
 import {
-  createHistogramPlot, createParallelPlot, type PlotOptions,
-  type HistogramPlotInstance, type ParallelPlotInstance, type ScatterPlotInstance,
+  mountLineStream, type LineStream, type LineWebgpuStreamingPlotOptions,
+} from '../m-line-webgpu/adapters/streaming.js';
+import {
+  createHistogramPlot, createLinePlot, createParallelPlot, type PlotOptions,
+  type HistogramPlotInstance, type LinePlotInstance, type ParallelPlotInstance, type ScatterPlotInstance,
 } from './factories.js';
 import { createScatterWebgpuPlot } from '../m-scatter-webgpu/engine/createScatterWebgpuPlot.js';
 import { createScatterGlWithStyles } from '../m-scatter/engine/createScatterPlot.js';
@@ -21,9 +24,11 @@ type Stream<Instance, Adapter extends { streaming: unknown; update: unknown }> =
 
 export type ScatterStreamingPlotOptions = PlotOptions<Omit<FastScatterWebgpuStreamingPlotOptions,
   'clientView' | 'packedStyles' | 'indexedStyle'>>;
+export type LineStreamingPlotOptions = PlotOptions<LineWebgpuStreamingPlotOptions>;
 export type HistogramStreamingPlotOptions = PlotOptions<Omit<HistogramWebgpuStreamingPlotOptions, 'clientView'>>;
 export type ParallelStreamingPlotOptions = PlotOptions<Omit<ParallelWebgpuStreamingPlotOptions, 'clientView'>>;
 export type ScatterStreamingPlotInstance = Stream<ScatterPlotInstance, FastScatterWebgpuStreamingPlotInstance>;
+export type LineStreamingPlotInstance = LineStream<LinePlotInstance>;
 export type HistogramStreamingPlotInstance = Stream<HistogramPlotInstance, HistogramWebgpuStreamingPlotInstance>;
 export type ParallelStreamingPlotInstance = Stream<ParallelPlotInstance, ParallelWebgpuStreamingPlotInstance>;
 
@@ -46,6 +51,16 @@ export async function createScatterStreamingPlot(
         ...settings, aggregationBackend: settings.aggregationBackend ?? 'auto',
       }, webglColumns()),
     ));
+}
+
+/** Shows a line plot after the first batch and appends the later ones. */
+export async function createLineStreamingPlot(
+  host: HTMLElement, options: LineStreamingPlotOptions,
+): Promise<LineStreamingPlotInstance> {
+  checkStream(options);
+  const { renderer, ...stream } = options;
+  return mountLineStream(host, stream, (element, settings) =>
+    createLinePlot(element, { ...settings, renderer, signal: options.signal }));
 }
 
 export async function createHistogramStreamingPlot(
@@ -83,3 +98,6 @@ export type {
   ParallelWebgpuStreamSource as ParallelStreamSource, ParallelWebgpuStreamBatch as ParallelStreamBatch,
   ParallelWebgpuStreamProgress as ParallelStreamProgress, ParallelWebgpuStreamingController as ParallelStreamingController,
 } from '../m-parallel-webgpu/adapters/streaming.js';
+export type {
+  LineStreamBatch, LineStreamingController, LineStreamProgress, LineStreamSource,
+} from '../m-line-webgpu/adapters/streaming.js';

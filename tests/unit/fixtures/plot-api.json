@@ -1,8 +1,8 @@
 {
   ".": {
     "values": [
-      "ClientDataView MHistogram MHistogramWebgpu MParallel MParallelWebgpu MScatter MScatterWebgpu",
-      "PlotEngine PlotEngineWebgpu"
+      "ClientDataView MHistogram MHistogramWebgpu MLine MLineWebgpu MParallel MParallelWebgpu",
+      "MScatter MScatterWebgpu PlotEngine PlotEngineWebgpu createLinePlot"
     ],
     "types": []
   },
@@ -397,6 +397,95 @@
     "ScatterWebgpuPlotInstance": [
       "canvas commands dispose getWebgpuDiagnostics hostElement interactive on overlayElement ready",
       "update use waitForGpuIdle"
+    ]
+  },
+  "./m-line": {
+    "values": [
+      "DEFAULT_LINE_COLORS DEFAULT_LINE_COLORS_DARK DEFAULT_LINE_THEME DEFAULT_LINE_WIDTH_CSS_PX",
+      "calculateLineDomain createDefaultLineAxes createDefaultLineBindings createDefaultLineViewport",
+      "createLineClientDataSet createLineClientDataView createLinePlot stepLineWidthScale"
+    ],
+    "types": [
+      "CreateLineClientDataViewOptions DefaultLineAxes DefaultLineAxesOptions",
+      "DefaultLineAxesTickContext DefaultLineBindingsOptions LineActivePlotChangeEvent LineBinding",
+      "LineBrushEvent LineClientViewBinding LineColor LineColumns LineContextEvent",
+      "LineCursorChangeEvent LineDash LineEngineEventName LineEngineEvents LineEngineOptions",
+      "LineGestureMap LineHoverEvent LineHoverValue LineLassoSelectionRequest LineLayoutChangeEvent",
+      "LineLayoutSnapshot LineLegendItem LineLooks LineMetricsEvent LineOverlayChangeEvent",
+      "LineOverlayDescriptor LinePlotCommands LinePlotInstance LinePlotOptions LinePlotSpec",
+      "LinePlotUpdateOptions LineRange LineRectangleSelectionRequest LineReferenceLine",
+      "LineReferenceLineChangeEvent LineReferenceLineCreateRequestEvent LineReferenceLineHoverEvent",
+      "LineRenderStateEvent LineSeriesSpec LineSpec LineStateSnapshot LineStyle LineSubplotSpec",
+      "LineTheme LineViewport LineViewportChangeEvent LineViewportRenderEvent",
+      "LineViewportUndoRequestEvent LineVisualizationMode LineWidthAdjustRequestEvent"
+    ],
+    "LinePlotOptions": [
+      "areaBaseline areaOpacity axisMode canvasClassName canvasLabel clientView columns connectGaps",
+      "dataDomain focusedPlotId hostClassName hoverSourceIndex lineWidthScale mode navigatorCssPx",
+      "onHoverChange onMeasurementChange onMetrics onReferenceLineChange onReferenceLineCreateRequest",
+      "onReferenceLineHoverChange onSelectionChange onViewportChange onViewportRender opacityScale",
+      "overlayClassName preserveDrawingBuffer referenceLines selectedSourceIndices spec theme",
+      "viewport visualizationMode"
+    ],
+    "LinePlotCommands": [
+      "clearHover clearOverlays clearPointMarkers clearSelection dragNavigator emitBrushEvent",
+      "emitGesture getCanvas getHostElement getLayout getLines getNavigatorRect",
+      "getNavigatorWindowPixels getOverlayElement getOverlays getPlotRectAtPoint getPlotXKey",
+      "getPlotYKey getPlotYKeys getReferenceLineAtPoint getReferenceLines getRenderSnapshot",
+      "getStateSnapshot hoverAtPoint panFromDrag render requestLineWidthAdjust",
+      "requestReferenceLineCreate requestViewportUndo resize selectLasso selectLassoAsync",
+      "selectRectangle selectRectangleAsync setActivePlot setCursorState setHoverSourceIndex",
+      "setMeasurement setOverlays setReferenceLineHover setReferenceLineValue setReferenceLines",
+      "setViewport togglePointMarker zoomAtPointer zoomToRectangle"
+    ],
+    "LinePlotInstance": [
+      "canvas commands dispose getGpuInfo hostElement on overlayElement update use"
+    ],
+    "LineColumns": [
+      "activeMask color colorFormat ids opacity recordIdentityBySourceIndex series sourceIndex",
+      "tableBySourceIndex width x xKey xOrder y"
+    ],
+    "LineTheme": [
+      "backgroundColor hoverGuideColor lineColors selectedOverlayColor subplotBackgroundColor"
+    ],
+    "LineEngineEvents": [
+      "activeplotchange brushcancel brushcommit brushpreview brushstart contextlost contextrestored",
+      "cursorchange gesture hoverchange layoutchange linewidthadjustrequest measurementchange metrics",
+      "overlaychange referencelinechange referencelinecreaterequest referencelinehoverchange",
+      "renderstate renderstatechange selectionchange viewportchange viewportrender",
+      "viewportundorequest"
+    ],
+    "LineEngineEvents.hoverchange": [
+      "candidateCount canvasPoint distancePx durationMs line pinned point source sourcePointIndex",
+      "values"
+    ],
+    "LineEngineEvents.linewidthadjustrequest": [
+      "delta lineWidthScale source"
+    ],
+    "LineEngineEvents.selectionchange": [
+      "durationMs filters kind plotId sampleIds selectedCount sourceIndices tool viewport"
+    ],
+    "LineEngineEvents.viewportchange": [
+      "phase reason viewport"
+    ],
+    "LineEngineEvents.gesture": [
+      "delta gesture modifiers originalEvent phase plotId point scale startPoint"
+    ]
+  },
+  "./m-line-webgpu": {
+    "values": [
+      "createLineWebgpuPlot createLineWebgpuStreamingPlot"
+    ],
+    "types": [
+      "LineStreamBatch LineStreamProgress LineStreamSource LineStreamingController",
+      "LineWebgpuDiagnostics LineWebgpuPlotInstance LineWebgpuPlotOptions",
+      "LineWebgpuStreamingPlotInstance LineWebgpuStreamingPlotOptions"
+    ],
+    "LineWebgpuPlotOptions": [
+      "requestTimestampQuery sharedGpu"
+    ],
+    "LineWebgpuPlotInstance": [
+      "getWebgpuDiagnostics interactive ready waitForGpuIdle"
     ]
   },
   "./m-parallel": {
@@ -808,12 +897,21 @@
   },
   "./plots": {
     "values": [
-      "createPlotLink"
+      "DEFAULT_LINE_COLORS DEFAULT_LINE_COLORS_DARK calculateLineDomain createDefaultLineAxes",
+      "createDefaultLineBindings createDefaultLineViewport createLineClientDataSet",
+      "createLineClientDataView createLinePlot createLineStreamingPlot createPlotLink",
+      "stepLineWidthScale"
     ],
     "types": [
-      "CreatePlotLinkOptions LinkablePlot PlotLink PlotLinkChangeEvent PlotLinkResolution PlotLinkRows",
-      "PlotLinkSelectionKind PlotLinkSelectionOptions",
-      "PlotGestureEvent"
+      "CreatePlotLinkOptions DefaultLineAxes DefaultLineAxesOptions DefaultLineAxesTickContext",
+      "DefaultLineBindingsOptions LineClientViewBinding LineColor LineColumns LineDash LineGestureMap",
+      "LineHoverEvent LineHoverValue LineLayoutChangeEvent LineLayoutSnapshot LineLegendItem",
+      "LinePlotCommands LinePlotInstance LinePlotOptions LinePlotSpec LineReferenceLine",
+      "LineSeriesSpec LineSpec LineStreamBatch LineStreamProgress LineStreamSource",
+      "LineStreamingController LineStreamingPlotInstance LineStreamingPlotOptions LineSubplotSpec",
+      "LineTheme LineViewport LineVisualizationMode LineWidthAdjustRequestEvent LinkablePlot",
+      "PlotGestureEvent PlotLink PlotLinkChangeEvent PlotLinkResolution PlotLinkRows",
+      "PlotLinkSelectionKind PlotLinkSelectionOptions"
     ],
     "CreatePlotLinkOptions": [
       "previewRowLimit resolve rowCount"

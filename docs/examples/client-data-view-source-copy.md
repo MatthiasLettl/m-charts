@@ -5,7 +5,7 @@ the optional client controller. It filters accepted rows, calculates a ratio,
 filters that result, and colors/sizes the visible points. The source arrays stay
 unchanged throughout these operations.
 
-Copy `plot-engine`, `plot-engine-webgpu`, `client-data-view`, `m-scatter/core`,
+Copy `plot-engine`, `plot-engine-webgpu`, `client-data-view`, `xy-plot`, `m-scatter/core`,
 `m-scatter/engine`, `m-scatter-webgpu/core`, and `m-scatter-webgpu/engine` from
 `packages/m-charts/src` to `src/vendor/m-charts`. Preserve their relative layout.
 Rewrite the imports below to match your host file. As with the other

@@ -1,7 +1,7 @@
 /** Framework-free plots. Existing backend-specific entry points remain synchronous. */
-export { createHistogramPlot, createParallelPlot, createScatterPlot } from './factories.js';
+export { createHistogramPlot, createLinePlot, createParallelPlot, createScatterPlot } from './factories.js';
 export type {
-  HistogramPlotInstance, HistogramPlotOptions, ParallelPlotDiagnostics, ParallelPlotInstance, ParallelPlotOptions,
+  HistogramPlotInstance, HistogramPlotOptions, LinePlotInstance, LinePlotOptions, ParallelPlotDiagnostics, ParallelPlotInstance, ParallelPlotOptions,
   ScatterPlotInstance, ScatterPlotOptions,
 } from './factories.js';
 export type { PlotRenderer, RendererInfo, RendererOptions, ResolvedPlotRenderer } from './renderer.js';
@@ -22,6 +22,20 @@ export type {
   FastScatterPointColumns as ScatterPointColumns, ScatterPlotSpec, ScatterDataDomain, ScatterViewport,
   FastScatterClientViewBinding as ScatterClientViewBinding,
 } from '../m-scatter/core/index.js';
+
+export { createDefaultLineAxes, createDefaultLineBindings } from '../m-line/engine/index.js';
+export type {
+  DefaultLineAxes, DefaultLineAxesOptions, DefaultLineAxesTickContext, DefaultLineBindingsOptions, LineGestureMap,
+  LineLayoutChangeEvent, LineLayoutSnapshot, LinePlotCommands, LineReferenceLine, LineWidthAdjustRequestEvent,
+} from '../m-line/engine/index.js';
+export {
+  calculateLineDomain, createDefaultLineViewport, createLineClientDataSet, createLineClientDataView,
+  DEFAULT_LINE_COLORS, DEFAULT_LINE_COLORS_DARK, stepLineWidthScale,
+} from '../m-line/core/index.js';
+export type {
+  LineClientViewBinding, LineColor, LineColumns, LineDash, LineHoverEvent, LineHoverValue, LineLegendItem, LinePlotSpec,
+  LineSeriesSpec, LineSpec, LineSubplotSpec, LineTheme, LineViewport, LineVisualizationMode,
+} from '../m-line/core/index.js';
 
 export { createDefaultHistogramAxes, createDefaultHistogramBindings } from '../m-histogram/engine/index.js';
 export type {

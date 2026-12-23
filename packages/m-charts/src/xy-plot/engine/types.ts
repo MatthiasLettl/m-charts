@@ -160,6 +160,8 @@ export interface XyChart<Options extends XyEngineOptions, Renderer extends XyRen
     request: { pointerCssX: number; pointerCssY: number; source: 'measure' | 'shift-hover' },
     context: XyChartContext<Options, Renderer>,
   ): XyChartHover;
+  /** Describes a row that the app chose. By default the first column with a value in it. */
+  hoverAtRow?(row: number, plotId: string, context: XyChartContext<Options, Renderer>): XyHoverEvent | null;
   /** Selects what is drawn instead of single rows. Null means the rows inside the shape. */
   selectAggregates?(shape: XyChartShape, context: XyChartContext<Options, Renderer>): XyChartSelection | null;
   showsAggregates?(context: XyChartContext<Options, Renderer>): boolean;

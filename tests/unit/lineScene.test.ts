@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+
+import { DEFAULT_LINE_COLORS, resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
+import { LineScene, type LineFrame, type LineSceneOptions } from '../../packages/m-charts/src/m-line/core/lineScene.ts';
+import { packLineColor } from '../../packages/m-charts/src/m-line/core/linePoints.ts';
+import type { LineColumns, LinePlotSpec } from '../../packages/m-charts/src/m-line/core/types.ts';
+
+const spec: LinePlotSpec = { plots: [{ id: 'p', label: 'P', lines: [{ yKey: 'a' }] }], xLabel: 'X' };
+const range = (min: number, max: number) => ({ max, min });
+const toIds = (count: number) => Array.from({ length: count }, (_, row) => `row-${row}`);
+
+function createScene(columns: Partial<LineColumns> & Pick<LineColumns, 'x' | 'y'>, options: Partial<Omit<LineSceneOptions, 'spec'>> & { spec?: LinePlotSpec } = {}) {
+  const scene = new LineScene({
+    columns: { ids: toIds(columns.x.length), ...columns },
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) } },
+    ...options,
+    spec: resolveLineSpec(options.spec ?? spec),
+  });
+  scene.resize(1_000, 400, 1_000);
+  return scene;
+}
+
+/** Runs of connected points as [x, y] in data coordinates, and what they look like. */
+function readLines({ draws, points }: LineFrame, kind: 'line' | 'mark' = 'line', viewport = { x: range(0, 10), y: range(0, 10) }) {
+  return draws.filter((draw) => draw.kind === kind).flatMap(({ count, first, scissor }) => {
+    const lines: { color: number; points: number[][]; style: number }[] = [];
+    let open: (typeof lines)[number] | null = null;
+    for (let point = first; point < first + count; point += 1) {
+      const style = points.words[point * 5 + 3]!;
+      const x = (points.floats[point * 5]! - scissor.x) / scissor.width * (viewport.x.max - viewport.x.min) + viewport.x.min;
+      const y = viewport.y.max - (points.floats[point * 5 + 1]! - scissor.y) / scissor.height * (viewport.y.max - viewport.y.min);
+      if (open === null) lines.push(open = { color: points.words[point * 5 + 2]!, points: [], style });
+      open.points.push([Math.round(x * 100) / 100, Math.round(y * 100) / 100]);
+      if ((style & 8191) === 0) open = null;
+    }
+    return lines;
+  });
+}
+
+// Missing and filtered rows leave gaps, and a row without neighbors becomes a dot.
+{
+  const x = Float64Array.of(1, 2, 3, 4, 5, 6, 7);
+  const a = Float64Array.of(1, 2, Number.NaN, 4, Number.NaN, 6, 7);
+  const scene = createScene({ x, y: { a } });
+  assert.deepEqual(readLines(scene.getFrame()).map(({ points }) => points), [[[1, 1], [2, 2]], [[6, 6], [7, 7]]]);
+  assert.deepEqual(readLines(scene.getFrame(), 'mark')[0]!.points, [[4, 4], [4, 4]]);
+
+  scene.update({ connectGaps: true });
+  assert.deepEqual(readLines(scene.getFrame()).map(({ points }) => points), [[[1, 1], [2, 2], [4, 4], [6, 6], [7, 7]]]);
+
+  // Row 1 is filtered.
+  scene.update({ columns: { activeMask: Uint32Array.of(0b1111101), ids: toIds(7), x, y: { a } }, connectGaps: false });
+  assert.deepEqual(readLines(scene.getFrame()).map(({ points }) => points), [[[6, 6], [7, 7]]]);
+  assert.deepEqual(readLines(scene.getFrame(), 'mark').map(({ points }) => points[0]), [[1, 1], [4, 4]]);
+}
+
+// Unsorted rows and a series column give one sorted line per series, each with its own color.
+{
+  const scene = createScene({
+    series: Uint8Array.of(1, 0, 1, 0), x: Float64Array.of(6, 4, 2, 1), y: { a: Float64Array.of(3, 4, 5, 6) },
+  }, { spec: { ...spec, series: [{ label: 'One' }, { color: [1, 2, 3, 255], width: 3 }] } });
+  assert.deepEqual(readLines(scene.getFrame()), [
+    { color: packLineColor(DEFAULT_LINE_COLORS[0]!), points: [[1, 6], [4, 4]], style: (1 << 16) | 48 },
+    { color: packLineColor([1, 2, 3, 255]), points: [[2, 5], [6, 3]], style: (2 << 16) | 96 },
+  ]);
+  assert.deepEqual(scene.getLines().map(({ label, lineId, series, width }) => [label, lineId, series, width]),
+    [['One', 'a:0', 0, 1.5], ['Series 1', 'a:1', 1, 3]]);
+}
+
+// Styles per row win over the line, and a color without alpha leaves the line as it is.
+{
+  const scene = createScene({
+    color: Uint32Array.of(0, 0xff0000ff, 0), opacity: Float32Array.of(1, 0.5, 1),
+    width: Float32Array.of(0, 4, 0), x: Float64Array.of(1, 2, 3), y: { a: Float64Array.of(1, 1, 1) },
+  });
+  const { draws, points } = scene.getFrame();
+  const { first } = draws.find(({ kind }) => kind === 'line')!;
+  const line = packLineColor(DEFAULT_LINE_COLORS[0]!);
+  assert.deepEqual([0, 1].map((point) => points.words[(first + point) * 5 + 2]), [line, packLineColor([255, 0, 0, 255], 0.5)]);
+  assert.deepEqual([0, 1].map((point) => (points.words[(first + point) * 5 + 3]! & 8191) / 32), [1.5, 4]);
+}
+
+// Many rows keep the first, smallest, largest and last value of every pixel column.
+{
+  let state = 5;
+  const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+  const count = 200_000;
+  const x = Float64Array.from({ length: count }, (_, row) => row / count * 10);
+  const a = Float64Array.from({ length: count }, () => 4 + random());
+  a[123_456] = 9;
+  a[77_777] = 1;
+  const scene = createScene({ x, y: { a } });
+  const frame = scene.getFrame();
+  const [line, ...rest] = readLines(frame);
+  assert.equal(rest.length, 0);
+  assert.ok(frame.points.count < 4 * 1_000 + 10, `${frame.points.count} points`);
+  assert.equal(Math.max(...line!.points.map(([, y]) => y!)), 9);
+  assert.equal(Math.min(...line!.points.map(([, y]) => y!)), 1);
+  for (let point = 1; point < line!.points.length; point += 1) {
+    assert.ok(line!.points[point]![0]! >= line!.points[point - 1]![0]!, 'A line goes from left to right.');
+  }
+  // The extremes of any pixel column are the ones of its rows.
+  const { floats } = frame.points;
+  const { count: drawn, first, scissor } = frame.draws.find(({ kind }) => kind === 'line')!;
+  for (const column of [100, 333, 700]) {
+    const inColumn = Array.from({ length: drawn }, (_, point) => first + point)
+      .filter((point) => Math.floor(floats[point * 5]! - scissor.x) === column).map((point) => floats[point * 5 + 1]!);
+    const from = Math.ceil(column / scissor.width * count);
+    const to = Math.ceil((column + 1) / scissor.width * count);
+    const values = Array.from(a.subarray(from, to));
+    const toPixel = (value: number) => scissor.y + (10 - value) / 10 * scissor.height;
+    assert.ok(Math.abs(Math.max(...inColumn) - toPixel(Math.min(...values))) < 0.01);
+    assert.ok(Math.abs(Math.min(...inColumn) - toPixel(Math.max(...values))) < 0.01);
+  }
+  // Hovering finds the peak and not a neighbor of it.
+  const peakX = scissor.x + 123_456 / count * scissor.width;
+  assert.equal(scene.lookup({ pointerCssX: peakX + 1, pointerCssY: scissor.y + 30, source: 'shift-hover' })?.point.sourceIndex, 123_456);
+}
+
+// Lines that leave the plot are cut close to it, so that they stay exact.
+{
+  const scene = createScene({ x: Float64Array.of(-1e9, 1e9), y: { a: Float64Array.of(-1e9, 1e9) } });
+  const [line] = readLines(scene.getFrame());
+  const [start, end] = [line!.points[0]!, line!.points.at(-1)!];
+  assert.ok(Math.abs(start[0]!) < 100 && Math.abs(end[0]!) < 100);
+  assert.ok(Math.abs(start[0]! - start[1]!) < 0.02 && Math.abs(end[0]! - end[1]!) < 0.02, 'The line keeps its slope.');
+}
+
+// A hover describes every line at the same position.
+{
+  const lines: LinePlotSpec = {
+    plots: [
+      { id: 'p', label: 'P', lines: [{ label: 'First', yKey: 'a' }, { id: 'second', yKey: 'b' }] },
+      { id: 'q', label: 'Q', yKey: 'c' },
+    ],
+    xLabel: 'X',
+  };
+  const scene = createScene({
+    x: Float64Array.of(1, 5, 9),
+    y: { a: Float64Array.of(1, 2, 3), b: Float64Array.of(8, Number.NaN, 8), c: Float64Array.of(4, 5, 6) },
+  }, { spec: lines, viewport: { x: range(0, 10), yByPlot: { p: range(0, 10), q: range(0, 10) } } });
+  const hover = scene.getRowHover(0, 'p')!;
+  assert.equal(hover.line.label, 'First');
+  assert.deepEqual(hover.values.map(({ lineId, plotId, y }) => [lineId, plotId, y]), [['a', 'p', 1], ['second', 'p', 8], ['c', 'q', 4]]);
+  // The second line has no value in the middle.
+  assert.deepEqual(scene.getRowHover(1, 'p')!.values.map(({ lineId }) => lineId), ['a', 'c']);
+  scene.update({ hoverSourceIndex: 0 });
+  assert.equal(scene.getFrame().hoverDraws.length, 2);
+  scene.update({ hoverSourceIndex: null });
+  assert.equal(scene.getFrame().hoverDraws.length, 0);
+}
+
+// Appended rows continue a line, also when they arrive before the last ones.
+for (const next of [Float64Array.of(1, 2, 3, 4), Float64Array.of(1, 2, 4, 3)]) {
+  const scene = createScene({ x: next.subarray(0, 2), y: { a: next.subarray(0, 2) } });
+  scene.getFrame();
+  scene.append({ ids: toIds(4), x: next, y: { a: next } });
+  assert.deepEqual(readLines(scene.getFrame())[0]!.points, [[1, 1], [2, 2], [3, 3], [4, 4]]);
+}
+
+assert.throws(() => createScene({ x: Float64Array.of(1), y: {} }), /needs the column "a"/u);
+assert.throws(() => createScene({ x: Float64Array.of(1), y: { a: Float64Array.of(1, 2) } }), /has 2 rows for 1 points/u);
+assert.throws(
+  () => resolveLineSpec({ plots: [{ id: 'p', label: 'P', lines: [{ yKey: 'a' }, { yKey: 'a' }] }], xLabel: 'X' }),
+  /two lines with the ID "a"/u,
+);
+
+console.log('line scene tests passed');

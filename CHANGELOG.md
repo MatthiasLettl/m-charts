@@ -6,6 +6,18 @@ should remain unchanged.
 
 ## Unreleased
 
+- New: `createLinePlot` draws lines and filled areas on WebGPU and WebGL2, with
+  the columns, gestures, commands and events of the scatter plot. Lines come from
+  several columns or from a series column. Where many rows share a pixel, it draws
+  the first, lowest, highest and last of them, so peaks stay visible. Color,
+  opacity and width can differ per line and per row, and each line can be dashed.
+  Missing and filtered rows leave a gap. Hovering reports the values of all lines.
+  `createLineStreamingPlot`, `createLineClientDataView`, `createDefaultLineBindings`
+  and `createDefaultLineAxes` complete it, and `createPlotLink` links it. See
+  `LINE.md`.
+- Source copies: scatter plots now also need the folder `xy-plot`, which holds
+  what they share with lines. Imports from the package stay the same.
+- Demo: a page for lines, and a line chart in the explorer.
 - Demo: the theme follows the light or dark mode of the device by default. The
   theme menu offers System, Light and Dark. A chosen `?theme=light` or
   `?theme=dark` stays in the URL and wins over the device.

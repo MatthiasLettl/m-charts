@@ -1,7 +1,7 @@
 # Choosing a renderer
 
 The framework-free `@matthiaslettl/m-charts` entry provides asynchronous factories for
-scatter, histogram and parallel coordinates. Use it when the application can
+scatter plots, lines, histograms and parallel coordinates. Use it when the application can
 await startup. Existing imports, including the short paths, `Fast` names and
 WebGPU-specific entries, keep their original signatures and renderer choice.
 No migration is required. Install with `npm install @matthiaslettl/m-charts`.
@@ -43,6 +43,35 @@ const plot = await createScatterPlot(host, {
 });
 plot.use(createDefaultScatterBindings());
 plot.use(createDefaultScatterAxes()); // optional
+```
+
+### Lines
+
+Several lines can share a subplot. A missing value interrupts its line, and
+`visualizationMode: 'area'` fills the space below.
+
+```ts
+import {
+  calculateLineDomain, createDefaultLineAxes, createDefaultLineBindings, createDefaultLineViewport, createLinePlot,
+} from '@matthiaslettl/m-charts';
+
+const host = document.querySelector<HTMLElement>('#chart')!;
+const columns = {
+  ids: ['A', 'B', 'C', 'D'],
+  x: new Float64Array([0, 1, 2, 3]),
+  y: { indoor: new Float32Array([20.5, 21, 21.4, 21.2]), outdoor: new Float32Array([4, NaN, 9, 7.5]) },
+};
+const spec = {
+  xLabel: 'Hour',
+  plots: [{ id: 'temperature', label: 'Temperature', lines: [{ yKey: 'indoor' }, { yKey: 'outdoor' }] }],
+};
+const dataDomain = calculateLineDomain(columns, spec);
+const plot = await createLinePlot(host, {
+  columns, spec, dataDomain, viewport: createDefaultLineViewport(dataDomain),
+  mode: 'select', axisMode: 'xy',
+});
+plot.use(createDefaultLineBindings());
+plot.use(createDefaultLineAxes()); // optional
 ```
 
 ### Histogram with a client filter
@@ -138,6 +167,7 @@ factory of your own.
 | Plot | Resident factory | Input | Streaming factory |
 | --- | --- | --- | --- |
 | Scatter | `createScatterPlot` | `columns`, `spec`, `viewport`, `mode`, `axisMode` | `createScatterStreamingPlot` |
+| Lines | `createLinePlot` | As for scatter | `createLineStreamingPlot` |
 | Histogram | `createHistogramPlot` | `columns` and `spec`, or pre-aggregated bars | `createHistogramStreamingPlot` |
 | Parallel | `createParallelPlot` | `buffers: createParallelPlotBuffers(columns)` | `createParallelStreamingPlot` |
 
@@ -150,20 +180,21 @@ Visual sampling and antialiasing can differ. The shared interaction contract
 covers brush payloads, per-axis viewports, undo, reset and hover matches within
 3 CSS pixels. A fixed WebGL2 plot with original expanded buffers keeps the
 single-record lookup at full extent in direct mode. Scatter reference lines and their
-callbacks work on both renderers. For WebGL2 scatter and parallel, each
+callbacks work on both renderers, also in line plots. For WebGL2 scatter and parallel, each
 row occupies a texel in the selection mask. The maximum row count is
 `MAX_TEXTURE_SIZE ** 2`, subject to available memory.
 
 ## Resident data or streaming
 
 - Create a resident view with `createScatterClientDataView({ columns })`,
+  `createLineClientDataView({ columns })`,
   `createHistogramClientDataView({ columns })` or
   `createParallelClientDataView({ buffers })`. Attach it during creation.
   Mutate filters, transformations and styles on the view. Original row
   identities survive these edits. Recreate plot and view to change the source.
   See [Client Data Views](CLIENT_DATA_VIEW.md).
 - For a stream pass `dataSource` with typed batches and matching metadata.
-  Reuse the shapes from the [scatter](SCATTER_WEBGPU.md),
+  Reuse the shapes from the [scatter](SCATTER_WEBGPU.md), [line](LINE.md#live-data),
   [histogram](HISTOGRAM_WEBGPU.md) and [parallel](PARALLEL_WEBGPU.md) guides.
   Parallel requires full-stream domains. Histogram streams require raw rows.
   A stream owns its growing source, so it cannot attach a resident view.

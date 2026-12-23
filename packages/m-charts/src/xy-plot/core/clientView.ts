@@ -89,6 +89,8 @@ export function evaluateXyClientView(
   binding: XyClientViewBinding,
   sourceColumns: XyColumns,
   defaultPointColor: readonly [number, number, number, number] = [0, 0, 0, 255],
+  /** Size of the rows that no style changes. */
+  defaultSize = 4,
 ): XyClientViewEvaluation {
   const evaluation = binding.view.evaluate();
   if (evaluation.metrics.rowCount !== sourceColumns.x.length) {
@@ -138,7 +140,7 @@ export function evaluateXyClientView(
     previous.result.sourceStyleMode === sourceStyleMode && previous.fallbackColor === fallbackColor;
   const renderColumns = reuseStyles
     ? Object.assign({ ...previous.result.renderColumns, x: coordinates.x, xOrder: coordinates.xOrder, y: coordinates.y }, { axisByColumn: (coordinates as XyColumns & { axisByColumn?: Record<string, XyEncodedAxis> }).axisByColumn })
-    : applyComputedStyles(coordinates, evaluation, sourceStyleMode, fallbackColor);
+    : applyComputedStyles(coordinates, evaluation, sourceStyleMode, fallbackColor, defaultSize);
   const interactionColumns = { ...renderColumns, activeMask: evaluation.activeMask };
   const result: XyClientViewEvaluation = {
     activeMask: evaluation.activeMask,
@@ -163,6 +165,7 @@ function applyComputedStyles(
   evaluation: ClientDataViewEvaluation,
   sourceStyleMode: 'ignore' | 'preserve',
   fallbackColor: number,
+  defaultSize: number,
 ): XyColumns {
   const pointCount = columns.x.length;
   const computed = evaluation.styles;
@@ -182,7 +185,7 @@ function applyComputedStyles(
     sourceStyleMode === 'preserve' ? columns.size : undefined,
     computed.size,
     pointCount,
-    4,
+    defaultSize,
   );
   const rotation = mergeFloatChannel(
     sourceStyleMode === 'preserve' ? columns.rotation ?? columns.rotationRadians : undefined,

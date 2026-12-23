@@ -12,8 +12,10 @@ For copy-ready snippets, see [docs/examples](examples/README.md).
 To copy the complete entry, keep these folders under one
 `src/vendor/m-charts` root, with their original relative layout.
 
-- `plots`, `plot-link`, `client-data-view`, `plot-engine` and `plot-engine-webgpu`
-- `core` and `engine` from each of `m-scatter`, `m-histogram` and `m-parallel`
+- `plots`, `plot-link`, `client-data-view`, `plot-engine`, `plot-engine-webgpu`
+  and `xy-plot`
+- `core` and `engine` from each of `m-scatter`, `m-line`, `m-histogram` and
+  `m-parallel`
 - `core`, `engine` and `adapters` from each corresponding `m-*-webgpu` folder
 
 Include `@webgpu/types` before TypeScript 7.1. The embedded Rust
@@ -40,7 +42,13 @@ packages/m-charts/src/client-data-view -> src/vendor/m-charts/client-data-view
 ```
 
 The chart core exports import `client-data-view` even when no view is attached,
-including in WebGL2 integrations. Copy the whole folder, including its root
+including in WebGL2 integrations. Scatter plots and lines also share `xy-plot`:
+
+```text
+packages/m-charts/src/xy-plot -> src/vendor/m-charts/xy-plot
+```
+
+Copy the whole `client-data-view` folder, including its root
 `index.ts` and `core`; activating the pipeline and bundling its worker are optional.
 
 Then copy one or more framework-neutral chart slices. Use `core` and `engine`
@@ -49,8 +57,10 @@ as the default required source. Add `adapters`, scatter `workers`, or chart
 
 | Chart | Required source | Optional source |
 | --- | --- | --- |
-| Scatter | `packages/m-charts/src/m-scatter/core`, `packages/m-charts/src/m-scatter/engine` | Add `workers` for worker-backed aggregation/selection, `adapters` for dataset helpers, and `react` for the framework-free color-rule helpers. |
+| Scatter | `packages/m-charts/src/xy-plot`, `packages/m-charts/src/m-scatter/core`, `packages/m-charts/src/m-scatter/engine` | Add `workers` for worker-backed aggregation/selection, `adapters` for dataset helpers, and `react` for the framework-free color-rule helpers. |
 | Scatter WebGPU | The WebGL2 scatter `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-scatter-webgpu/core`, and `packages/m-charts/src/m-scatter-webgpu/engine` | Supports point, bubble, and heat-map modes. Add `m-scatter-webgpu/adapters` for live typed batches or streamed JSON records, and `@webgpu/types` before TypeScript 7.1. |
+| Lines | `packages/m-charts/src/xy-plot`, `packages/m-charts/src/m-line/core`, `packages/m-charts/src/m-line/engine` | None. |
+| Lines WebGPU | The WebGL2 line folders above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-line-webgpu/core`, and `packages/m-charts/src/m-line-webgpu/engine` | Add `m-line-webgpu/adapters` for live typed batches and `@webgpu/types` before TypeScript 7.1. |
 | Histogram | `packages/m-charts/src/m-histogram/core`, `packages/m-charts/src/m-histogram/engine` | Add `adapters` for dataset helpers and `react` for the framework-free color-rule helpers. |
 | Histogram WebGPU | The histogram `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-histogram-webgpu/core`, and `packages/m-charts/src/m-histogram-webgpu/engine` | Add `m-histogram-webgpu/adapters` for live typed batches and `@webgpu/types` before TypeScript 7.1. The shared `plot-engine` folder contains the embedded Rust aggregation binary. |
 | Parallel | `packages/m-charts/src/m-parallel/core`, `packages/m-charts/src/m-parallel/engine` | Add `adapters` for dataset helpers and `react` for the framework-free color-rule helpers. |
@@ -79,8 +89,11 @@ A recommended destination layout is:
 src/vendor/m-charts/plot-engine
 src/vendor/m-charts/client-data-view
 src/vendor/m-charts/plot-engine-webgpu
+src/vendor/m-charts/xy-plot
 src/vendor/m-charts/m-scatter
 src/vendor/m-charts/m-scatter-webgpu
+src/vendor/m-charts/m-line
+src/vendor/m-charts/m-line-webgpu
 src/vendor/m-charts/m-histogram
 src/vendor/m-charts/m-histogram-webgpu
 src/vendor/m-charts/m-parallel
@@ -506,6 +519,7 @@ These examples use the fixed WebGPU entry.
 | Chart | Controller factory | Plot factory |
 | --- | --- | --- |
 | Scatter | `createFastScatterClientDataView` from `m-scatter/core` | `createScatterPlot` from `m-scatter-webgpu/engine` |
+| Lines | `createLineClientDataView` from `m-line/core` | `createLinePlot` from `m-line-webgpu/engine` |
 | Parallel | `createParallelClientDataView` from `m-parallel/core` | `createParallelWebgpuPlot` from `m-parallel-webgpu/engine` |
 | Histogram | `createHistogramClientDataView` from `m-histogram/core` | `createHistogramWebgpuPlot` from `m-histogram-webgpu/engine` |
 
@@ -575,7 +589,7 @@ must provide layout and size:
 }
 ```
 
-Scatter and histogram also create an overlay element for descriptors. Parallel
+Scatter, lines and histogram also create an overlay element for descriptors. Parallel
 creates base and hover canvases. The library can emit overlay descriptors for
 brushes, hover guides, measurements, navigator windows, and inspection state, but
 the product shell decides how to render surrounding labels, tooltips, panels,
@@ -637,6 +651,8 @@ You can pass chart contracts directly or copy optional adapters:
   Streamed JSON records can optionally declare a count for preallocation and
   final-total validation; the legacy materializing loader requires it when
   rendering should wait for all records.
+- Lines: pass `LineColumns`, `LinePlotSpec` and `LineViewport`. Scatter columns
+  work as they are.
 - Histogram: pass `HistogramColumns`, `HistogramPlotSpec`, optional
   `HistogramAggregationSet`, and `HistogramViewport`, or copy
   `m-histogram/adapters`.
@@ -667,7 +683,7 @@ Then verify the backends that the host intends to support:
 
 - The host element has nonzero width and height.
 - WebGL2 charts render without WebGL context errors.
-- WebGPU scatter, histogram, and parallel coordinates run in a secure context,
+- WebGPU charts run in a secure context,
   `diagnoseWebgpuSupport()` reports an adapter, and
   `plot.interactive`/`plot.ready` resolve for representative data.
 - If WebGL2 fallback is supported, an unavailable or failed WebGPU startup

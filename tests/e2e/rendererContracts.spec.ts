@@ -3,7 +3,9 @@ import { expect, test, type Page } from '@playwright/test';
 
 const fixture = `/@fs${resolve('tests/browser/rendererContracts.browser.ts')}`;
 const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
-const charts = ['scatter', 'histogram', 'parallel'] as const;
+const charts = ['scatter', 'line', 'histogram', 'parallel'] as const;
+/** Lines need no aggregation. */
+const aggregatedCharts = ['scatter', 'histogram', 'parallel'] as const;
 const errors = new WeakMap<Page, string[]>();
 
 test.beforeEach(async ({ page }) => {
@@ -315,7 +317,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
 
   for (const preference of ['rust-wasm', 'typescript', 'no-wasm'] as const) {
     const backend = preference === 'no-wasm' ? 'typescript' : preference;
-    for (const chart of charts) {
+    for (const chart of aggregatedCharts) {
       test(`${chart} ${renderer} ${preference} applies resident filters and interactions`, async ({ page }) => {
         test.skip(renderer === 'webgpu' && !hardware);
         const result = await page.evaluate(async ({ fixture, renderer, preference, chart }) => {
@@ -445,7 +447,7 @@ test('disposing WebGL2 plots releases outstanding GPU timer queries', async ({ p
     };
     let supported = false;
     let pending = 0;
-    for (const chart of ['scatter', 'histogram'] as const) {
+    for (const chart of ['scatter', 'line', 'histogram'] as const) {
       const plot = await plots[chart]({ renderer: 'webgl2' });
       const gl = document.querySelector<HTMLCanvasElement>('#host canvas')!.getContext('webgl2')!;
       supported ||= !!gl.getExtension('EXT_disjoint_timer_query_webgl2');
@@ -487,7 +489,7 @@ test('disposed WebGL2 plots free their contexts, so that visible plots keep thei
     visible.dispose();
     return { contextEvents, freed: kept.length, kept: kept.filter(Boolean).length, visibleLost };
   }, { fixture, charts });
-  expect(result).toEqual({ contextEvents: 0, freed: 80, kept: 0, visibleLost: false });
+  expect(result).toEqual({ contextEvents: 0, freed: 100, kept: 0, visibleLost: false });
 });
 
 test('legacy scatter retains its complete bubble colors and owned memberships across redraws', async ({ page }) => {
@@ -874,5 +876,69 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(pixels.orange, renderMode).toBeGreaterThan(pixels.total * 0.8);
       expect(pixels.dark, renderMode).toBeLessThan(pixels.total * 0.001);
     }
+  });
+}
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} line plot selects, hovers and filters across several lines`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(async ({ fixture, renderer }) =>
+      (await import(fixture)).exerciseLine(renderer), { fixture, renderer });
+    expect(result).toEqual({
+      // The second line runs through the rectangle, the first one only with two rows.
+      both: [1, 2, 3, 4, 5, 6], first: [2, 3],
+      hovered: ['second', 'a', 'second', 'a', undefined], next: 7, requests: [[1, 1, 'wheel']], state: 'line',
+      values: [['a', 'a', 6], ['Second', 'second', 2]],
+    });
+  });
+
+  test(`${renderer} line plot draws colors, gaps, dashes and areas where the data is`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const canvas = page.locator('#host canvas');
+    const capture = async (options: { selected?: number[]; [key: string]: unknown }, points: number[][] = [], offset = 0) => {
+      const plot = await page.evaluateHandle(async ({ fixture, renderer, options: { selected, ...options }, offset }) =>
+        (await import(fixture)).mountLine(renderer, {
+          ...options, ...(selected && { selectedSourceIndices: Uint32Array.from(selected) }),
+        }, offset), { fixture, renderer, options, offset });
+      try {
+        const rect = await plot.evaluate((instance) => instance.commands.getPlotRectAtPoint(400, 200));
+        const png = await canvas.screenshot();
+        const colors = await page.evaluate(async ({ png, points, rect }) => {
+          const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+          const context = new OffscreenCanvas(image.width, image.height).getContext('2d')!;
+          context.drawImage(image, 0, 0);
+          return points.map(([x, y]) => Array.from(context.getImageData(
+            rect.xCssPx + rect.widthCssPx * x! / 10, rect.yCssPx + rect.heightCssPx * (1 - y! / 10), 1, 1,
+          ).data.subarray(0, 3)));
+        }, { png: png.toString('base64'), points, rect });
+        return { colors, png };
+      } finally {
+        await plot.evaluate((instance) => instance.dispose());
+        await plot.dispose();
+      }
+    };
+    const near = (color: number[], expected: number[]) => expect(Math.max(...color.map((value, channel) =>
+      Math.abs(value - expected[channel]!))), `${color} instead of ${expected}`).toBeLessThan(24);
+    const spec = (line: object) => ({ spec: { plots: [{ id: 'p', label: 'P', lines: [{ yKey: 'b', color: [255, 0, 0, 255], width: 6, ...line }] }], xLabel: 'X' } });
+    const background = [246, 249, 252];
+
+    const solid = await capture(spec({}), [[5.5, 2], [5.5, 4]]);
+    near(solid.colors[0]!, [255, 0, 0]);
+    near(solid.colors[1]!, background);
+    // Transparent segments do not add up where they meet.
+    for (const color of (await capture(spec({ opacity: 0.5 }), [[5, 2], [5.5, 2]])).colors) near(color, [250, 124, 126]);
+    const area = await capture({ ...spec({}), areaOpacity: 0.5, visualizationMode: 'area' }, [[5.5, 1], [5.5, 4]]);
+    near(area.colors[0]!, [250, 124, 126]);
+    near(area.colors[1]!, background);
+    const dashed = await capture(spec({ dash: 'dashed' }), Array.from({ length: 300 }, (_, step) => [2 + step / 100, 2]));
+    const share = dashed.colors.filter(([, green]) => green! < 128).length / dashed.colors.length;
+    expect(share).toBeGreaterThan(0.55);
+    expect(share).toBeLessThan(0.8);
+    const selected = await capture({ ...spec({}), selected: [5, 6] }, [[5.5, 2]]);
+    near(selected.colors[0]!, [255, 0, 0]);
+    expect(selected.png.equals(solid.png)).toBe(false);
+
+    // Timestamps keep the same pixels as small numbers.
+    expect((await capture(spec({}), [], 1_700_000_000_000)).png.equals(solid.png)).toBe(true);
   });
 }

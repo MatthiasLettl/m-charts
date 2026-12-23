@@ -6,8 +6,8 @@
 `m-charts` is a charting library that does the heavy work in the browser:
 drawing, binning, zooming, selecting and filtering. You style individual rows,
 assign gestures and decide how your app responds to events. It works with any
-framework or none, and draws scatter plots, histograms and parallel coordinates
-on WebGPU or WebGL2.
+framework or none, and draws scatter plots, lines, histograms and parallel
+coordinates on WebGPU or WebGL2.
 
 **[Live demo](https://m-charts.matthiaslettl.com)** · [GitHub](https://github.com/MatthiasLettl/m-charts) ·
 [npm](https://www.npmjs.com/package/@matthiaslettl/m-charts) ·
@@ -93,6 +93,35 @@ plot.use(createDefaultScatterBindings());
 plot.use(createDefaultScatterAxes()); // optional
 ```
 
+### Lines
+
+Several lines can share a subplot. A missing value interrupts its line, and
+`visualizationMode: 'area'` fills the space below.
+
+```ts
+import {
+  calculateLineDomain, createDefaultLineAxes, createDefaultLineBindings, createDefaultLineViewport, createLinePlot,
+} from '@matthiaslettl/m-charts';
+
+const host = document.querySelector<HTMLElement>('#chart')!;
+const columns = {
+  ids: ['A', 'B', 'C', 'D'],
+  x: new Float64Array([0, 1, 2, 3]),
+  y: { indoor: new Float32Array([20.5, 21, 21.4, 21.2]), outdoor: new Float32Array([4, NaN, 9, 7.5]) },
+};
+const spec = {
+  xLabel: 'Hour',
+  plots: [{ id: 'temperature', label: 'Temperature', lines: [{ yKey: 'indoor' }, { yKey: 'outdoor' }] }],
+};
+const dataDomain = calculateLineDomain(columns, spec);
+const plot = await createLinePlot(host, {
+  columns, spec, dataDomain, viewport: createDefaultLineViewport(dataDomain),
+  mode: 'select', axisMode: 'xy',
+});
+plot.use(createDefaultLineBindings());
+plot.use(createDefaultLineAxes()); // optional
+```
+
 ### Histogram with a client filter
 
 ```ts
@@ -163,8 +192,9 @@ the GPU. Pass `renderer: 'webgpu'` or `renderer: 'webgl2'` to require a specific
 backend; explicit choices do not fall back. Read `plot.renderer`,
 `plot.fallbackReason` and `plot.getDiagnostics()` on the returned plot. The
 diagnostics name the GPU (`gpu`) and tell whether the CPU draws (`software`).
-`createScatterStreamingPlot`, `createHistogramStreamingPlot` and
-`createParallelStreamingPlot` take the same option for live data. For
+`createScatterStreamingPlot`, `createLineStreamingPlot`,
+`createHistogramStreamingPlot` and `createParallelStreamingPlot` take the same
+option for live data. For
 pre-aggregated histogram bars, pass
 `aggregation: normalizeHistogramBarSeries(series)`. See
 [Choosing a renderer](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/PLOTS.md) for startup,
@@ -191,6 +221,11 @@ its reader even while the next record is still pending.
 ## Features
 
 <!-- shared:features -->
+- [Lines and areas](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINE.md) for millions of rows on both renderers.
+  Where many rows share a pixel, the plot draws the first, lowest, highest and
+  last of them, so peaks stay visible. Lines come from several columns or from a
+  series column, with color, opacity and width per line or per row, dashes per
+  line, and gaps for missing values.
 - WebGL2 scatter, histogram, and parallel-coordinate engines. Above
   `directSegmentLimit`, WebGL2 parallel coordinates switch to the same
   pairwise density and exact-style representatives as WebGPU, so a renderer
@@ -259,13 +294,13 @@ its reader even while the next record is still pending.
 ## Rendering Backends And Browser Support
 
 <!-- shared:browser-support -->
-- `m-scatter`, `m-histogram`, and `m-parallel` use WebGL2. They require a
+- `m-scatter`, `m-line`, `m-histogram`, and `m-parallel` use WebGL2. They require a
   WebGL2-capable browser and do not support WebGL1-only environments.
   Scatter and parallel coordinates need one texture pixel per record. The
   demo checks large datasets against the device limit before generation.
   Available memory can impose a smaller practical limit.
-- `m-scatter-webgpu`, `m-histogram-webgpu`, and `m-parallel-webgpu` use
-  WebGPU. They
+- `m-scatter-webgpu`, `m-line-webgpu`, `m-histogram-webgpu`, and
+  `m-parallel-webgpu` use WebGPU. They
   require a secure context and a browser/device that can return a WebGPU
   adapter. WebGPU availability and device limits can differ from WebGL2 even in
   the same browser.
@@ -298,6 +333,7 @@ selection becomes a filter only when the host explicitly applies that action.
 | Chart | Create the controller | Rendered style channels |
 | --- | --- | --- |
 | Scatter | `createScatterClientDataView({ columns })` | Color, opacity, size, shape, rotation |
+| Lines | `createLineClientDataView({ columns })` | Color, opacity, width |
 | Parallel coordinates | `createParallelClientDataView({ buffers })` | Color, opacity |
 | Raw histogram | `createHistogramClientDataView({ columns })` | Color, opacity |
 
@@ -308,7 +344,8 @@ filtered source arrays or replace the plot for each rule edit. Dispose plots
 before the controller.
 
 Scatter and parallel keep GPU source coordinates resident and update visibility
-and changed derived coordinates/styles. Histograms reuse CPU/WASM source columns,
+and changed derived coordinates/styles. Lines keep their sorted rows and look up
+the visible ones again. Histograms reuse CPU/WASM source columns,
 reaggregate affected bins, and upload resulting bar geometry. The fixed WebGL2
 histogram rebuilds sorted indexes on each edit if `aggregationBackend` is omitted.
 The shared rule evaluator runs in TypeScript, with an optional module worker;
@@ -325,7 +362,7 @@ See the [API guide](https://github.com/MatthiasLettl/m-charts/blob/main/packages
 field mappings, selection-to-filter actions, and diagnostics, or the
 [agent integration guide](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/llms.md#client-data-view-integration-checklist).
 The [live demo](https://m-charts.matthiaslettl.com) has editable pipelines with JSON import/export on every
-resident scatter, parallel and raw histogram view.
+resident scatter, line, parallel and raw histogram view.
 <!-- /shared:client-data-views -->
 
 ## Linked plots
@@ -388,11 +425,16 @@ The mental model:
   URL/search state, render sidebars and overlays, materialize selected IDs,
   handle export policy, and subscribe to engine events.
 
-Scatter's shared engine accepts a backend adapter for renderer construction and
+Scatter plots and lines share one engine, `packages/m-charts/src/xy-plot`: axes,
+viewport, gestures, selection, reference lines, client data views and streams of
+any chart with an X and a Y axis. The charts add what they draw and hover, and do
+not import each other.
+
+The shared engine accepts a backend adapter for renderer construction and
 context/device lifecycle. The existing `m-scatter` factory supplies WebGL2;
 `m-scatter-webgpu` supplies WebGPU without importing either renderer into the
-shared engine. Renderer implementations remain in their respective `core`
-packages.
+shared engine. Lines follow the same split with `m-line` and `m-line-webgpu`.
+Renderer implementations remain in their respective `core` packages.
 
 The WebGPU entry point re-exports the WebGL2 scatter contract and keeps the same
 factory aliases, shared option shape, bindings, overlays, commands, events,
@@ -422,8 +464,7 @@ lazy semantic columns to avoid blocking large-dataset startup.
 
 Keep reusable `core` and `engine` modules independent of React, React Router,
 demo routes, generated fixtures, app state, theme modules, local environment
-setup, and app-only code. This is the boundary that makes scatter, histograms,
-parallel coordinates, and future visualization types copyable.
+setup, and app-only code. This is the boundary that makes every chart copyable.
 
 ## Engine Contract
 
@@ -455,6 +496,7 @@ the package notes:
 
 - [SCATTER.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/SCATTER.md)
 - [SCATTER_WEBGPU.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/SCATTER_WEBGPU.md)
+- [LINE.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINE.md)
 - [HISTOGRAM.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/HISTOGRAM.md)
 - [HISTOGRAM_WEBGPU.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/HISTOGRAM_WEBGPU.md)
 - [PARALLEL.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/PARALLEL.md)
@@ -470,7 +512,7 @@ Copy `packages/m-charts/src/plot-engine` and `packages/m-charts/src/client-data-
 plus the chart `core` and `engine` folders you need into a host application,
 for example `src/vendor/m-charts`.
 The entire `client-data-view` folder is a source dependency even when the
-pipeline is omitted. Add `adapters`, scatter `workers`, or chart `react` folders
+pipeline is omitted. Scatter plots and lines also need `xy-plot`. Add `adapters`, scatter `workers`, or chart `react` folders
 only when the host uses those optional helpers. Then rewrite package imports
 to local imports:
 
@@ -800,8 +842,11 @@ packages/m-charts/src/plot-engine
 packages/m-charts/src/client-data-view
 packages/m-charts/src/plot-link
 packages/m-charts/src/plot-engine-webgpu
+packages/m-charts/src/xy-plot
 packages/m-charts/src/m-scatter
 packages/m-charts/src/m-scatter-webgpu
+packages/m-charts/src/m-line
+packages/m-charts/src/m-line-webgpu
 packages/m-charts/src/m-parallel
 packages/m-charts/src/m-parallel-webgpu
 packages/m-charts/src/m-histogram
@@ -821,6 +866,7 @@ Package notes:
 - [packages/m-charts/README.md](packages/m-charts/README.md)
 - [packages/m-charts/SCATTER.md](packages/m-charts/SCATTER.md)
 - [packages/m-charts/SCATTER_WEBGPU.md](packages/m-charts/SCATTER_WEBGPU.md)
+- [packages/m-charts/LINE.md](packages/m-charts/LINE.md)
 - [packages/m-charts/HISTOGRAM.md](packages/m-charts/HISTOGRAM.md)
 - [packages/m-charts/HISTOGRAM_WEBGPU.md](packages/m-charts/HISTOGRAM_WEBGPU.md)
 - [packages/m-charts/PARALLEL.md](packages/m-charts/PARALLEL.md)
