@@ -1,0 +1,277 @@
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { yieldToPage } from '../../xy-plot/core/asyncSelection.js';
+import {
+  classifyPolygonCell, createPolygonGrid, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE, POLYGON_CELL_OUTSIDE, type PolygonGrid,
+} from '../../xy-plot/core/polygonGrid.js';
+import { isPointInPolygon } from '../../xy-plot/core/selection.js';
+import type { MapCamera } from './camera.js';
+import { hasEnd } from './lookup.js';
+import { latToUnits, lonToUnits, unitsToLat, unitsToLon, WORLD_UNITS } from './mercator.js';
+import { STROKE_START } from './pathRows.js';
+import { toAltitude, type LayerData, type MapScene } from './scene.js';
+import { BLOCK_ROWS } from './spatialOrder.js';
+import { StrokeProjection } from './strokeGeometry.js';
+import { StrokeTrace } from './strokeTrace.js';
+import type { MapColumns, MapPosition, MapRayLayer } from './types.js';
+import { getUnitsInRectangle } from './viewport.js';
+
+const GRID_SIZE = 512;
+/** Points per side of an outline that follows the curves of a globe. */
+const CURVE_POINTS = 8;
+/** An asynchronous selection lets the page work after this time. */
+const SLICE_MS = 8;
+
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** An outline, either on the screen in CSS pixels or on the ground in degrees. */
+export type MapSelectionShape =
+  | { readonly kind: 'ground'; readonly points: readonly MapPosition[] }
+  | { readonly kind: 'screen'; readonly points: readonly Point[] };
+
+/** Whether marks are inside of a shape. Positions are steps from an origin. */
+interface ShapeTest {
+  readonly originX: number;
+  readonly originY: number;
+  /** Class of everything between two corners, see `polygonGrid.ts`. */
+  classify(minX: number, minY: number, maxX: number, maxY: number): number;
+  hasPoint(x: number, y: number, altitude: number): boolean;
+  hasStroke(state: LayerData, row: number, next: number): boolean;
+}
+
+/** The outline on the ground in degrees. X is above 180 for a shape that crosses the antimeridian. */
+export function getGroundOutline(shape: MapSelectionShape, camera: MapCamera): MapPosition[] {
+  if (shape.kind === 'ground') return [...shape.points];
+  const { points } = shape;
+  const steps = camera.globeness > 0 && points.length < 16 ? CURVE_POINTS : 1;
+  return points.flatMap((point, index) => {
+    const next = points[(index + 1) % points.length]!;
+    return Array.from({ length: steps }, (_, step) => camera.unproject(
+      point.x + (next.x - point.x) * step / steps, point.y + (next.y - point.y) * step / steps,
+    )).flatMap((units): MapPosition[] => units === null ? [] : [{
+      x: unitsToLon(camera.originX + units.x), y: unitsToLat(Math.min(WORLD_UNITS, Math.max(0, camera.originY + units.y))),
+    }]);
+  });
+}
+
+/** Finds the rows with a mark that touches the shape, whether a filter shows them or not. */
+export function selectMapRows(scene: MapScene, columns: MapColumns, shape: MapSelectionShape): RowMask {
+  const steps = visitRows(scene, columns, shape);
+  for (;;) {
+    const { done, value } = steps.next();
+    if (done === true) return value;
+  }
+}
+
+/** The same without blocking the page. Null once `isCurrent` is false. */
+export async function selectMapRowsAsync(
+  scene: MapScene, columns: MapColumns, shape: MapSelectionShape, isCurrent: () => boolean,
+): Promise<RowMask | null> {
+  const steps = visitRows(scene, columns, shape);
+  let deadline = performance.now() + SLICE_MS;
+  for (;;) {
+    const { done, value } = steps.next();
+    if (done === true) return value;
+    if (performance.now() < deadline) continue;
+    await yieldToPage();
+    if (!isCurrent()) return null;
+    deadline = performance.now() + SLICE_MS;
+  }
+}
+
+/** Stops from time to time, so that the caller can do something else. */
+function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionShape): Generator<undefined, RowMask> {
+  const rows = new Uint32Array(Math.ceil(scene.rowCount / 32));
+  if (shape.points.length < 3) return rows;
+  // A gesture can move the map while this is running.
+  const { camera } = scene;
+  for (const state of scene.getLayers()) {
+    const isFlat = camera.globeness === 0 && state.altitudeRange[0] === 0 && state.altitudeRange[1] === 0;
+    const test = shape.kind === 'ground' ? createGroundTest(shape.points, columns)
+      : (isFlat ? createFlatTest(shape.points, camera, columns) : null) ?? createScreenTest(shape.points, camera, columns, state.altitudeRange);
+    if (state.path === undefined) yield* visitMarks(state, test, rows);
+    else yield* visitPath(scene, state, test, rows);
+  }
+  return rows;
+}
+
+function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, only?: (row: number) => boolean): Generator<undefined, void> {
+  const { altitude, order: { length, order, positions } } = state;
+  // The rows that a filter hides in a path have no way to another row.
+  const ends = only === undefined ? state.ends : undefined;
+  const blocks = state.order.getBlocks(ends);
+  for (let block = 0; block * BLOCK_ROWS < length; block += 1) {
+    const place = classifyBlock(blocks, block, test);
+    if ((block & 1023) === 1023) yield;
+    if (place === POLYGON_CELL_OUTSIDE) continue;
+    const end = Math.min(length, (block + 1) * BLOCK_ROWS);
+    for (let position = block * BLOCK_ROWS; position < end; position += 1) {
+      const row = order[position]!;
+      if ((only !== undefined && !only(row)) || (ends !== undefined && !hasEnd(state, row))) continue;
+      const isInside = place === POLYGON_CELL_INSIDE || (ends === undefined
+        ? test.hasPoint((positions.x[row]! - test.originX) | 0, positions.y[row]! - test.originY, toAltitude(altitude, row))
+        : test.hasStroke(state, row, -1));
+      if (isInside) rows[row >>> 5]! |= 1 << (row & 31);
+    }
+    if ((block & 15) === 15) yield;
+  }
+}
+
+function* visitPath(scene: MapScene, state: LayerData, test: ShapeTest, rows: RowMask): Generator<undefined, void> {
+  let level = scene.prepareFullLevel(state);
+  for (; level === null; level = scene.prepareFullLevel(state)) yield;
+  for (let block = 0; block * BLOCK_ROWS < level.count; block += 1) {
+    const place = classifyBlock(level.blocks, block, test);
+    if ((block & 1023) === 1023) yield;
+    if (place === POLYGON_CELL_OUTSIDE) continue;
+    const end = Math.min(level.count, (block + 1) * BLOCK_ROWS);
+    for (let index = block * BLOCK_ROWS; index < end; index += 1) {
+      const row = level.rows[index]! & ~STROKE_START;
+      const next = index + 1 < level.count ? level.rows[index + 1]! : STROKE_START;
+      if (place === POLYGON_CELL_INSIDE || test.hasStroke(state, row, next < STROKE_START ? next : row)) rows[row >>> 5]! |= 1 << (row & 31);
+    }
+    if ((block & 15) === 15) yield;
+  }
+  if (state.path!.mask !== undefined) yield* visitMarks(state, test, rows, (row) => !scene.isRowActive(row));
+}
+
+function classifyBlock(blocks: Uint32Array, block: number, test: ShapeTest): number {
+  const at = block * 4;
+  const minX = blocks[at]!;
+  const maxX = blocks[at + 1]!;
+  if (minX > maxX) return POLYGON_CELL_OUTSIDE;
+  const left = (minX - test.originX) | 0;
+  const right = left + (maxX - minX);
+  const top = blocks[at + 2]! - test.originY;
+  const bottom = blocks[at + 3]! - test.originY;
+  const place = test.classify(left, top, right, bottom);
+  // A block can reach around the world to the other side of the shape.
+  if (place !== POLYGON_CELL_OUTSIDE || right < WORLD_UNITS / 2) return place;
+  return test.classify(left - WORLD_UNITS, top, right - WORLD_UNITS, bottom) === POLYGON_CELL_OUTSIDE
+    ? POLYGON_CELL_OUTSIDE : POLYGON_CELL_EDGE;
+}
+
+/** Straight lines on the screen are straight on a flat map as well, so rows need no projection. Null with a part of the sky. */
+function createFlatTest(points: readonly Point[], camera: MapCamera, columns: MapColumns): ShapeTest | null {
+  const units = points.map(({ x, y }) => camera.unproject(x, y));
+  if (units.some((point) => point === null)) return null;
+  const outline = units as Point[];
+  // On another copy of the world.
+  const copy = Math.round((Math.min(...outline.map(({ x }) => x)) + Math.max(...outline.map(({ x }) => x))) / 2 / WORLD_UNITS);
+  return createUnitTest(
+    outline.map(({ x, y }) => ({ x: x - copy * WORLD_UNITS, y })), camera.originX, camera.originY, columns,
+  );
+}
+
+function createGroundTest(points: readonly MapPosition[], columns: MapColumns): ShapeTest {
+  const longitudes = points.map(({ x }) => x);
+  const center = Math.floor(lonToUnits((Math.min(...longitudes) + Math.max(...longitudes)) / 2));
+  const originX = center >>> 0;
+  const originY = Math.floor(latToUnits(points[0]!.y));
+  return createUnitTest(points.map(({ x, y }) => ({ x: lonToUnits(x) - center, y: latToUnits(y) - originY })), originX, originY, columns);
+}
+
+function createUnitTest(outline: readonly Point[], originX: number, originY: number, columns: MapColumns): ShapeTest {
+  const { contains, grid, touches } = createOutline(outline);
+  const trace = new StrokeTrace();
+  return {
+    classify(minX, minY, maxX, maxY) {
+      return classifyBox(grid, outline, minX, minY, maxX, maxY);
+    },
+    hasPoint: contains,
+    hasStroke({ ends, layer, order: { positions } }, row, next) {
+      const ax = (positions.x[row]! - originX) | 0;
+      const ay = positions.y[row]! - originY;
+      if (ends?.isCurved === true) {
+        trace.setRay(layer as MapRayLayer, columns, row, positions, ends, Infinity);
+        for (let index = 1; index < trace.count; index += 1) {
+          if (touches(ax + trace.x[index - 1]!, ay + trace.y[index - 1]!, ax + trace.x[index]!, ay + trace.y[index]!)) return true;
+        }
+        return false;
+      }
+      const bx = ax + (((ends === undefined ? positions.x[next]! : ends.x[row]!) - positions.x[row]!) | 0);
+      const by = (ends === undefined ? positions.y[next]! : ends.y[row]!) - originY;
+      return touches(ax, ay, bx, by);
+    },
+    originX,
+    originY,
+  };
+}
+
+/** For globes and heights, where the shape on the ground says little about what is inside of it. */
+function createScreenTest(
+  outline: readonly Point[], camera: MapCamera, columns: MapColumns, altitudes: readonly [number, number],
+): ShapeTest {
+  const { bounds, contains, touches } = createOutline(outline);
+  const area = getUnitsInRectangle(
+    camera, { height: bounds.maxY - bounds.minY, width: bounds.maxX - bounds.minX, x: bounds.minX, y: bounds.minY }, ...altitudes,
+  );
+  const projection = new StrokeProjection(camera, columns);
+  const clip = new Float64Array(4);
+  return {
+    classify: (minX, minY, maxX, maxY) => area !== null &&
+      (maxX < area.minX || minX > area.maxX || maxY < area.minY || minY > area.maxY) ? POLYGON_CELL_OUTSIDE : POLYGON_CELL_EDGE,
+    hasPoint(x, y, altitude) {
+      camera.toClip(x, y, altitude, clip);
+      const w = clip[2]!;
+      return w >= camera.near && clip[3]! >= 0 &&
+        contains((clip[0]! / w + 1) * camera.width / 2, (1 - clip[1]! / w) * camera.height / 2);
+    },
+    hasStroke: (state, row, next) =>
+      projection.visitPieces(state, row, next, () => touches(projection.ax, projection.ay, projection.bx, projection.by)),
+    originX: camera.originX,
+    originY: camera.originY,
+  };
+}
+
+function createOutline(outline: readonly Point[]) {
+  const grid = createPolygonGrid(outline, GRID_SIZE);
+  let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const { x, y } of outline) {
+    minX = Math.min(minX, x);
+    maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y);
+    maxY = Math.max(maxY, y);
+  }
+  const contains = (x: number, y: number): boolean => {
+    if (x < minX || x > maxX || y < minY || y > maxY) return false;
+    const place = grid === null ? POLYGON_CELL_EDGE : classifyPolygonCell(grid, x, y);
+    return place === POLYGON_CELL_EDGE ? isPointInPolygon({ x, y }, outline) : place === POLYGON_CELL_INSIDE;
+  };
+  const touches = (ax: number, ay: number, bx: number, by: number): boolean => {
+    if (Math.max(ax, bx) < minX || Math.min(ax, bx) > maxX || Math.max(ay, by) < minY || Math.min(ay, by) > maxY) return false;
+    if (contains(ax, ay) || contains(bx, by)) return true;
+    for (let index = 0; index < outline.length; index += 1) {
+      const from = outline[index]!;
+      const to = outline[index + 1 === outline.length ? 0 : index + 1]!;
+      const side = (x: number, y: number) => (to.x - from.x) * (y - from.y) - (to.y - from.y) * (x - from.x);
+      const across = (x: number, y: number) => (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+      if (side(ax, ay) * side(bx, by) <= 0 && across(from.x, from.y) * across(to.x, to.y) <= 0) return true;
+    }
+    return false;
+  };
+  return { bounds: { maxX, maxY, minX, minY }, contains, grid, touches };
+}
+
+/** The class of all cells in a box, or `POLYGON_CELL_EDGE` when they differ. */
+function classifyBox(grid: PolygonGrid | null, outline: readonly Point[], minX: number, minY: number, maxX: number, maxY: number): number {
+  if (grid === null) {
+    return outline.every(({ x }) => x < minX) || outline.every(({ x }) => x > maxX) ||
+      outline.every(({ y }) => y < minY) || outline.every(({ y }) => y > maxY) ? POLYGON_CELL_OUTSIDE : POLYGON_CELL_EDGE;
+  }
+  const { cellHeight, cells, cellWidth, size } = grid;
+  const left = Math.floor((minX - grid.minX) / cellWidth);
+  const right = Math.floor((maxX - grid.minX) / cellWidth);
+  const top = Math.floor((minY - grid.minY) / cellHeight);
+  const bottom = Math.floor((maxY - grid.minY) / cellHeight);
+  if (right < 0 || left >= size || bottom < 0 || top >= size) return POLYGON_CELL_OUTSIDE;
+  // Outside of the grid is outside of the outline.
+  if (left < 0 || right >= size || top < 0 || bottom >= size || (right - left + 1) * (bottom - top + 1) > 1024) return POLYGON_CELL_EDGE;
+  const place = cells[top * size + left]!;
+  for (let row = top; row <= bottom; row += 1) {
+    for (let column = left; column <= right; column += 1) if (cells[row * size + column] !== place) return POLYGON_CELL_EDGE;
+  }
+  return place;
+}

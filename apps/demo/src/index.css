@@ -19,7 +19,11 @@
 @source "./routes/ExplorerPage.tsx";
 @source "./routes/explorer";
 @source "./routes/line";
+@source "./routes/map";
 @source "./routes/MLinePlotRoute.tsx";
+@source "./routes/MMapPlotRoute.tsx";
+@source "./routes/PlotTooltip.tsx";
+@source "./routes/RouteControls.tsx";
 @source "./routes/NotFoundPage.tsx";
 @source "./routes/OverviewPage.tsx";
 @source "./routes/overview";
@@ -102,4 +106,14 @@
   from {
     clip-path: inset(0 100% 0 0);
   }
+}
+
+/* MapLibre brings its styles without a layer, so these come without one as well. */
+[data-theme="dark"] .maplibregl-map .maplibregl-ctrl-attrib {
+  background: rgb(17 17 19 / 0.75);
+  color: var(--muted-foreground);
+}
+
+[data-theme="dark"] .maplibregl-map .maplibregl-ctrl-attrib a {
+  color: inherit;
 }

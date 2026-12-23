@@ -1,0 +1,40 @@
+import { resetColumnIndexes } from '../../xy-plot/core/columnCache.js';
+import type { XyColumns } from '../../xy-plot/core/types.js';
+import { bindClientView } from '../../xy-plot/engine/clientBinding.js';
+import type { XyEngineOptions, XyPlotInstance } from '../../xy-plot/engine/types.js';
+import { createMapViewSource, evaluateMapClientView, hasMapPoints } from '../core/clientView.js';
+import type { MapColumns } from '../core/types.js';
+import { getMapInternals, screenShapes } from './createMapEngine.js';
+import type { MapPlotInstance, MapPlotOptions } from './types.js';
+
+/** @internal Connects the client view of a map, or does nothing without one. */
+export function prepareMapBinding(options: MapPlotOptions): {
+  readonly columns: MapColumns;
+  attach(plot: MapPlotInstance): void;
+} {
+  const { clientView, columns, spec } = options;
+  if (clientView === undefined) {
+    // A new plot may get arrays that were filled again.
+    resetColumnIndexes(columns as XyColumns);
+    return { attach() {}, columns };
+  }
+  // A point style must not turn into a line width when the application hides its points.
+  const hasPoints = hasMapPoints(spec);
+  const source = createMapViewSource(columns, hasPoints);
+  resetColumnIndexes(source, true);
+  const binding = bindClientView<XyEngineOptions, XyPlotInstance>({
+    clientView,
+    evaluate: () => evaluateMapClientView(clientView, source, hasPoints),
+    name: 'Map',
+    needsEvaluation: () => false,
+    options: options as unknown as XyEngineOptions,
+    // A preview reads the marks that are on the screen, like the selection does afterwards.
+    readAggregates: (plot, _columns, { points = [] }) => () =>
+      getMapInternals(plot).select(screenShapes.get(points) ?? { kind: 'ground', points }),
+    source,
+  });
+  return {
+    attach: (plot) => binding.attach(plot as unknown as XyPlotInstance),
+    columns: binding.initial.interactionColumns as MapColumns,
+  };
+}

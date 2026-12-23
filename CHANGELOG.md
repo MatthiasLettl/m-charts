@@ -6,6 +6,36 @@ should remain unchanged.
 
 ## Unreleased
 
+Maps are the fifth chart. Updating from 1.1.0 needs no code changes, since nothing
+was removed or renamed.
+
+### New
+
+- `createMapPlot` draws points, paths, rays and segments over longitude and latitude
+  on WebGPU and WebGL2, flat or as a globe, turned, tilted and with altitudes. It
+  has the columns, commands, events, client views and links of the other charts.
+  Millions of rows stay fluid: paths leave out what is smaller than a pixel, and
+  dense points become an even sample that zooming in resolves. Hover and selection
+  always use all rows, and a selection also finds paths that only cross it.
+- A basemap goes below the data. `createMapLibreBasemap` connects a map of MapLibre
+  GL JS, which stays a dependency of your application. The small `MapBasemap`
+  contract connects any other, and no map at all works too.
+- `createDefaultMapBindings` has two sets of gestures: like the other charts, the
+  default, and like usual maps with `preset: 'maps'`. Every gesture can change.
+  `createDefaultMapOverlays` draws drag boxes, distances in meters, draggable pins
+  and arrows towards selected rows out of view.
+- `createMapStreamingPlot`, `createMapClientDataView`, `calculateMapDomain`,
+  `measureMapDistance`, `measureMapBearing` and `moveMapPosition` complete it. See
+  `MAP.md`.
+- `pnpm benchmark:interaction --charts map` measures it.
+
+### Demo
+
+- A page for maps at `/m-map` with up to 25 million positions of made-up flights,
+  street maps from VersaTiles and OpenFreeMap, satellite pictures, mountains in 3D,
+  and a view without any map service.
+- The explorer shows tables with longitudes and latitudes on a map, and has a third
+  sample with flights.
 - Demo: links to a page show a picture of its own chart, and links to the start
   page and the explorer show the explorer.
 

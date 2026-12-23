@@ -1,6 +1,6 @@
 # Linked plots
 
-`createPlotLink` connects scatter plots, lines, histograms and parallel
+`createPlotLink` connects scatter plots, lines, maps, histograms and parallel
 coordinates that show the same rows. A selection in one plot filters the others.
 
 - [Link plots](#link-plots)
@@ -98,7 +98,7 @@ before, unless the link already has a selection with this id.
 
 A parallel brush or histogram bins without any rows leave the other plots
 empty until you clear them, as the plot still shows the brush. An empty selection
-in a scatter or line plot removes the selection. So does `setSelection` without rows, as for a
+in a scatter plot, a line plot or a map removes the selection. So does `setSelection` without rows, as for a
 table where nothing is selected. Pass `keepEmpty: true` where no rows means no
 hits, as for a search or a filter.
 
@@ -128,9 +128,9 @@ your own.
 
 ## Select without blocking the page
 
-`selectLassoAsync` and `selectRectangleAsync` on scatter and line plots find the
+`selectLassoAsync` and `selectRectangleAsync` on scatter plots, lines and maps find the
 same rows as `selectLasso` and `selectRectangle`. WebGPU scatter plots search on
-the GPU from 100,000 rows on. WebGL2 and lines search on the CPU in slices of
+the GPU from 100,000 rows on. WebGL2, lines and maps search on the CPU in slices of
 8 ms.
 
 ```ts

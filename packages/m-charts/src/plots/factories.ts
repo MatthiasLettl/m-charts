@@ -11,6 +11,10 @@ import { createLinePlot as createLineGl } from '../m-line/engine/createLinePlot.
 import type { LinePlotInstance as LineInstance } from '../m-line/engine/types.js';
 import { createLineWebgpuPlot } from '../m-line-webgpu/engine/createLineWebgpuPlot.js';
 import type { LineWebgpuPlotOptions } from '../m-line-webgpu/engine/types.js';
+import { createMapPlot as createMapGl } from '../m-map/engine/createMapPlot.js';
+import type { MapPlotInstance as MapInstance } from '../m-map/engine/types.js';
+import { createMapWebgpuPlot } from '../m-map-webgpu/engine/createMapWebgpuPlot.js';
+import type { MapWebgpuPlotOptions } from '../m-map-webgpu/engine/types.js';
 import type { ScatterWebgpuPlotOptions } from '../m-scatter-webgpu/engine/types.js';
 import type { HistogramWebgpuPlotOptions } from '../m-histogram-webgpu/engine/types.js';
 import type { ParallelWebgpuPlotInstance, ParallelWebgpuPlotOptions } from '../m-parallel-webgpu/engine/types.js';
@@ -26,11 +30,13 @@ export type PlotOptions<T> = RendererOptions & Omit<T,
 
 export type ScatterPlotOptions = PlotOptions<ScatterWebgpuPlotOptions>;
 export type LinePlotOptions = PlotOptions<LineWebgpuPlotOptions>;
+export type MapPlotOptions = PlotOptions<MapWebgpuPlotOptions>;
 export type HistogramPlotOptions = PlotOptions<HistogramWebgpuPlotOptions>;
 export type ParallelPlotOptions = PlotOptions<ParallelWebgpuPlotOptions>;
 
 export type ScatterPlotInstance = ScatterInstance & RendererInfo;
 export type LinePlotInstance = LineInstance & RendererInfo;
+export type MapPlotInstance = MapInstance & RendererInfo;
 export type HistogramPlotInstance = HistogramInstance & RendererInfo;
 /** Both renderers report the same parallel render-mode fields. */
 export type ParallelPlotDiagnostics = ReturnType<RendererInfo['getDiagnostics']> &
@@ -63,6 +69,15 @@ export async function createLinePlot(host: HTMLElement, options: LinePlotOptions
   return mountPlot<LineInstance>({ renderer, signal },
     () => createLineWebgpuPlot(host, settings),
     () => createLineGl(host, settings),
+  );
+}
+
+/** Points, paths and directions on a map, with or without a basemap below. */
+export async function createMapPlot(host: HTMLElement, options: MapPlotOptions): Promise<MapPlotInstance> {
+  const { renderer, signal, ...settings } = options;
+  return mountPlot<MapInstance>({ renderer, signal },
+    () => createMapWebgpuPlot(host, settings),
+    () => createMapGl(host, settings),
   );
 }
 

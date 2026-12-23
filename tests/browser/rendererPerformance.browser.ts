@@ -2,6 +2,8 @@ import { createScatterPlot } from '../../packages/m-charts/src/m-scatter/engine/
 import { createScatterWebgpuPlot } from '../../packages/m-charts/src/m-scatter-webgpu/engine/index.js';
 import { createLinePlot } from '../../packages/m-charts/src/m-line/engine/index.js';
 import { createLineWebgpuPlot } from '../../packages/m-charts/src/m-line-webgpu/engine/index.js';
+import { createMapPlot } from '../../packages/m-charts/src/m-map/engine/index.js';
+import { createMapWebgpuPlot } from '../../packages/m-charts/src/m-map-webgpu/engine/index.js';
 import { createHistogramPlot } from '../../packages/m-charts/src/m-histogram/engine/index.js';
 import { createHistogramWebgpuPlot } from '../../packages/m-charts/src/m-histogram-webgpu/engine/index.js';
 import { createParallelPlot } from '../../packages/m-charts/src/m-parallel/engine/index.js';
@@ -11,7 +13,7 @@ import { createParallelFastBuffers, createParallelWebgpuBuffers } from '../../pa
 const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
 
 export async function benchmark(
-  chart: 'scatter' | 'line' | 'histogram' | 'parallel',
+  chart: 'scatter' | 'line' | 'map' | 'histogram' | 'parallel',
   renderer: 'webgl2' | 'webgpu',
   rows: number,
 ) {
@@ -40,6 +42,13 @@ export async function benchmark(
       });
       const { y } = plot.commands.getDataViewport().subplotById.x!;
       return { plot, move: (min: number) => plot.commands.setViewport({ subplotById: { x: { x: { min, max: 1 }, y } } }) };
+    }
+    if (chart === 'map') {
+      const plot = (gpu ? createMapWebgpuPlot : createMapPlot)(host, {
+        columns: { ids, x, y: { y } }, spec: { layers: [{ type: 'line', yKey: 'y' }, { type: 'point', yKey: 'y' }] },
+        viewport: { center: { x: 0.5, y: 0.5 }, zoom: 9 },
+      });
+      return { plot, move: (min: number) => plot.commands.setViewport({ center: { x: 0.5 + min, y: 0.5 }, zoom: 9 }) };
     }
     // Points and lines take the same data and views.
     const create = (chart === 'line' ? gpu ? createLineWebgpuPlot : createLinePlot

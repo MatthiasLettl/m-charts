@@ -3,13 +3,15 @@
 The default bindings turn gestures into commands. With the `gestures` option an
 application decides for each gesture whether it runs a default action, only
 reports an event, or does nothing. The pattern is the same in all plots. What
-this page says about scatter plots also holds for lines.
+this page says about scatter plots also holds for lines. Maps have a few actions of
+their own, see [Maps](#maps).
 
 - [Assign gestures](#assign-gestures)
 - [React in your application](#react-in-your-application)
 - [Names and modifier keys](#names-and-modifier-keys)
 - [Actions](#actions)
 - [Defaults](#defaults)
+- [Maps](#maps)
 - [Touch](#touch)
 - [Buttons over a plot](#buttons-over-a-plot)
 - [Scroll the page over a plot](#scroll-the-page-over-a-plot)
@@ -158,6 +160,39 @@ Pass the name. Actions with settings also take an object:
 | `touch-double-tap` | `undo` | `undo` |
 
 `click`, `right-click` and everything else are off.
+
+## Maps
+
+`createDefaultMapBindings` starts with the defaults of a scatter plot. A map has
+one scale for both directions, so `zoom` takes no `axisMode`, and some gestures
+do something else:
+
+| Gesture | `preset: 'charts'`, the default | `preset: 'maps'` |
+| --- | --- | --- |
+| `drag` | `zoom` | `pan` |
+| `shift+drag` | off | `zoom` |
+| `ctrl+drag` | `rotate` | `rotate` |
+| `middle-drag` | `pan` | `rotate` |
+| `wheel` | `adjust` | `zoom` |
+| `ctrl+wheel`, `shift+wheel`, `alt+wheel` | `zoom` | `adjust` |
+| `move`, `shift+move` | off, `inspect` | `inspect` |
+| `double-click`, `shift+double-click` | `marker` | `zoom`, `marker` |
+| `touch-drag`, `touch-double-tap` | `zoom`, `undo` | `pan`, `zoom` |
+| `key:n` | `north` | `north` |
+
+- `rotate` with a drag turns the map sideways and tilts it up and down. As a pinch
+  it turns with the fingers, and tilts when both move up or down.
+- `zoom` with a press doubles the scale there.
+- `north` turns the map back and lays it flat.
+- `gestures` changes single entries of either preset. `MAP_GESTURES` lists them.
+
+```ts
+import { createDefaultMapBindings, type MapPlotInstance } from '@matthiaslettl/m-charts';
+
+export function setUpMap(plot: MapPlotInstance) {
+  plot.use(createDefaultMapBindings({ gestures: { 'double-click': 'event' }, preset: 'maps' }));
+}
+```
 
 ## Touch
 

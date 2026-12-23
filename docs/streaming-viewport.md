@@ -80,6 +80,9 @@ reason values, and preserves active preview viewports during stream appends.
   batch's extrema. A prepared full-stream domain stays fixed and must cover
   the stream's values.
 - Lines: as scatter, with the range of all lines of a subplot.
+- Map: `MapBounds` (`x`, `y` in degrees) of all visible layers, the shorter way around
+  the world. The view only follows without a `viewport` and a `basemap`, or with
+  `viewportPolicy: 'expand'`.
 - Histogram: `HistogramViewport` (`subplotById`). Bounds are computed across
   the full resident data at current bin sizes, independently of zoomed bins.
   Explicit parameter domains/category dictionaries remain authoritative; this

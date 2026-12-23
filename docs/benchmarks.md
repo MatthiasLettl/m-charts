@@ -114,6 +114,30 @@ seconds with WebGPU. While a view moves, many lines share wider pixel columns. A
 rest they show their peaks for every pixel column again, as long as all lines
 together need no more than 1.5 million points.
 
+### Maps
+
+Frames per second while a flat map without a basemap moves. The rows belong to
+10,000 tracks that slowly turn.
+
+```sh
+pnpm benchmark:interaction --browsers chromium --charts map --lines 0,10000 --rows 1000000,25000000
+```
+
+| Map on an M4 Pro in Chromium | WebGPU | WebGL2 |
+| --- | ---: | ---: |
+| Points, 1M rows | 119 | 120 |
+| Points, 10M rows | 118 | 120 |
+| Points, 25M rows | 117 | 119 |
+| 10,000 paths, 1M rows | 120 | 120 |
+| 10,000 paths, 10M rows | 119 | 120 |
+| 10,000 paths, 25M rows | 119 | 120 |
+
+The first image of 25M rows appears after 0.6 seconds as paths, and after 1.5
+(WebGL2) or 1.7 seconds (WebGPU) as points. Where very many points lie on top of
+each other, the GPU is the limit: 1M rows on a single narrow track reached 85 to 99
+frames per second. In views up to the horizon single frames can take longer while
+the plot prepares another scale.
+
 ### Other charts
 
 Histograms with 1M rows and parallel coordinates with 100,000 records run as

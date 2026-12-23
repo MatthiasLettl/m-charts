@@ -36,9 +36,9 @@ function checkCopy(label: string, folders: string[], entries: string[], gpu: boo
 
 const shared = ['plot-engine', 'client-data-view'];
 const plots = [...shared, 'xy-plot', 'plot-engine-webgpu', 'plot-link', 'plots'];
-for (const name of ['scatter', 'line', 'parallel', 'histogram']) {
-  const common = [`m-${name}/core`, `m-${name}/engine`];
-  const copied = name === 'scatter' || name === 'line' ? [...shared, 'xy-plot'] : shared;
+for (const name of ['scatter', 'line', 'map', 'parallel', 'histogram']) {
+  const common = [`m-${name}/core`, `m-${name}/engine`, ...(name === 'map' ? ['m-map/adapters'] : [])];
+  const copied = ['scatter', 'line', 'map'].includes(name) ? [...shared, 'xy-plot'] : shared;
   const gpu = [`m-${name}-webgpu/core`, `m-${name}-webgpu/engine`, `m-${name}-webgpu/adapters`];
   plots.push(...common, ...gpu);
   checkCopy(name, [...copied, ...common], common, false);
@@ -47,13 +47,13 @@ for (const name of ['scatter', 'line', 'parallel', 'histogram']) {
 const guide = readFileSync(resolve(src, '../PLOTS.md'), 'utf8');
 const examples = Array.from(guide.matchAll(/```ts\n([\s\S]*?)```/g), (match) =>
   match[1]!.replace(/'@matthiaslettl\/m-charts(\/plots)?'/g, "'./plots/index.js'"));
-for (const name of ['Scatter', 'Line', 'Histogram', 'Parallel']) {
+for (const name of ['Scatter', 'Line', 'Map', 'Histogram', 'Parallel']) {
   assert.ok(examples.some((code) => code.includes(`await create${name}Plot(`)), `Missing ${name} example`);
 }
 checkCopy('renderer-neutral plots', plots, ['plots'], true, examples);
 
 // TypeScript 6 has the WebGPU types in its DOM library, TypeScript 5 does not.
-for (const folder of [...shared, 'xy-plot', 'm-scatter', 'm-line', 'm-parallel', 'm-histogram']) {
+for (const folder of [...shared, 'xy-plot', 'm-scatter', 'm-line', 'm-map', 'm-parallel', 'm-histogram']) {
   for (const file of readdirSync(resolve(src, folder), { encoding: 'utf8', recursive: true })) {
     if (!file.endsWith('.ts')) continue;
     const code = readFileSync(resolve(src, folder, file), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '');

@@ -1,0 +1,592 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import type { Map as MapLibreMap } from 'maplibre-gl';
+import {
+  createDefaultMapBindings, createDefaultMapOverlays, createMapClientDataView, createMapLibreBasemap, createMapPlot, createMapStreamingPlot,
+  stepMapSizeScale,
+  type MapColumns, type MapGesturePreset, type MapLayerSpec, type MapMarker, type MapPlotInstance, type MapPlotSpec, type MapProjection,
+  type MapViewport, type StreamingViewportController,
+} from '@matthiaslettl/m-charts';
+
+import { ClientViewControls } from '../components/ClientViewControls.tsx';
+import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
+import { formatCount } from '../data/explorerTable.ts';
+import { listFlights } from '../data/flights.ts';
+import { createFlightBatches, loadFlightColumns, RAISED_FACTOR } from '../data/mapDemoData.ts';
+import { SCATTER_WEBGPU_DEMO_POINT_COUNTS } from '../data/scatterWebgpuDatasetStore.ts';
+import { getStreamingViewport } from '../data/streamingViewport.ts';
+import { createDemoAsyncEvaluator, demoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
+import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
+import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
+import { createThemeAwareTo, type ThemeMode } from '../state/themeMode.ts';
+import { trackZoom } from '../state/zoomSteps.ts';
+import { getMapTheme } from '../theme/plotTheme.ts';
+import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
+import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
+import { createBasemapMap, showStyle } from './map/basemaps.ts';
+import { MapOverlays } from './map/MapOverlays.tsx';
+import { DEFAULT_LOOK, MAP_LAYERS, readLook, readView, writeLook, writeView, type MapHeights, type MapLook } from './map/mapUrl.ts';
+import { Choice, Slider } from './RouteControls.tsx';
+
+type MapZoom = ReturnType<typeof trackZoom<MapViewport>>;
+
+const MAX_EXPORT_ROWS = 5000;
+const NO_ROWS = new Uint32Array();
+/** Between the moves of a gesture, so that the address does not change with every frame. */
+const URL_DELAY_MS = 250;
+const MOVE_MS = 400;
+const FLIGHT_MS = 1200;
+/** Zurich from the north, with the Alps behind it. */
+const APPROACH_VIEW: MapViewport = { bearing: 168, center: { x: 8.6, y: 47.3 }, pitch: 76, zoom: 10 };
+
+const SELECT_ITEMS = [
+  { action: 'Select rows', keys: ['Right drag'] },
+  { action: 'Select with a lasso', keys: ['Space', 'Right drag'] },
+  { action: 'Add to the selection', keys: ['Ctrl', 'Right drag'] },
+  { action: 'Clear the selection', keys: ['Esc'] },
+] as const;
+const SHORTCUT_GROUPS = {
+  charts: [
+    {
+      items: [
+        { action: 'Zoom into an area', keys: ['Left drag'] },
+        { action: 'Zoom', keys: ['Ctrl', 'Wheel'] },
+        { action: 'Move the map', keys: ['Middle drag'] },
+        { action: 'Turn and tilt', keys: ['Ctrl', 'Left drag'] },
+        { action: 'North to the top', keys: ['N'] },
+        { action: 'Undo a zoom', keys: ['Middle click'] },
+      ],
+      label: 'Viewport',
+    },
+    { items: SELECT_ITEMS, label: 'Selection' },
+    {
+      items: [
+        { action: 'Show the values', keys: ['Shift', 'Move'] },
+        { action: 'Measure', keys: ['Shift', 'Right drag'] },
+        { action: 'Mark a row', keys: ['Double click'] },
+        { action: 'Size of points and lines', keys: ['Wheel'] },
+      ],
+      label: 'Explore',
+    },
+  ],
+  maps: [
+    {
+      items: [
+        { action: 'Move the map', keys: ['Left drag'] },
+        { action: 'Zoom', keys: ['Wheel'] },
+        { action: 'Zoom in', keys: ['Double click'] },
+        { action: 'Zoom into an area', keys: ['Shift', 'Left drag'] },
+        { action: 'Turn and tilt', keys: ['Middle drag'] },
+        { action: 'North to the top', keys: ['N'] },
+        { action: 'Undo a zoom', keys: ['Middle click'] },
+      ],
+      label: 'Viewport',
+    },
+    { items: SELECT_ITEMS, label: 'Selection' },
+    {
+      items: [
+        { action: 'Show the values', keys: ['Move'] },
+        { action: 'Measure', keys: ['Shift', 'Right drag'] },
+        { action: 'Mark a row', keys: ['Shift', 'Double click'] },
+        { action: 'Size of points and lines', keys: ['Ctrl', 'Wheel'] },
+      ],
+      label: 'Explore',
+    },
+  ],
+} as const;
+
+interface Request { readonly isStream: boolean; readonly rows: number }
+interface Mounted { readonly map: MapLibreMap | null; readonly plot: MapPlotInstance; readonly renderer: ResolvedDemoRenderer }
+
+function readRequest(params: URLSearchParams): Request {
+  const points = Number(params.get('points'));
+  return {
+    isStream: params.get('webgpuData') === 'stream-local',
+    rows: (SCATTER_WEBGPU_DEMO_POINT_COUNTS as readonly number[]).includes(points) ? points : SCATTER_WEBGPU_DEMO_POINT_COUNTS[0],
+  };
+}
+
+/** Another dataset is another page. The view, the look and the theme stay. */
+function openRequest(change: (params: URLSearchParams) => void) {
+  const next = new URL(window.location.href);
+  change(next.searchParams);
+  window.location.assign(next.href);
+}
+
+/** The whole world, as large as the page allows. */
+function getHome(host: HTMLElement, projection: MapProjection): MapViewport {
+  const { height, width } = host.getBoundingClientRect();
+  return projection === 'globe'
+    ? { center: { x: 15, y: 35 }, zoom: Math.max(0, Math.log2(Math.min(height, width) * 0.86 * Math.PI / 512)) }
+    : { center: { x: 12, y: 24 }, zoom: Math.max(0.2, Math.log2(width / 512)) };
+}
+
+const track = (plot: MapPlotInstance, home: MapViewport, start: MapViewport, onZoom: (zoomed: boolean) => void) =>
+  trackZoom<MapViewport>(home, start, (view) => plot.commands.setViewport(view, 'programmatic', 'commit', { durationMs: MOVE_MS }), onZoom);
+
+const HEIGHT_KEYS: Readonly<Record<MapHeights, string | undefined>> = { ground: undefined, raised: 'raised', real: 'altitude' };
+
+/** Four layers over the same rows. Hidden ones stay in the spec, so their colors and order never change. */
+function createSpec({ basemap, heights, layers }: Pick<MapLook, 'basemap' | 'heights' | 'layers'>, themeMode: ThemeMode): MapPlotSpec {
+  const altitudeKey = HEIGHT_KEYS[heights];
+  const ink = themeMode === 'dark' ? [212, 212, 216, 255] as const : [63, 63, 70, 255] as const;
+  const shared = { yKey: 'latitude', ...(altitudeKey !== undefined && { altitudeKey }) };
+  const all: Readonly<Record<string, MapLayerSpec>> = {
+    headings: { ...shared, angleKey: 'heading', color: ink, id: 'headings', label: 'Headings', length: 3000, opacity: 0.7, rowStyles: false, type: 'ray', width: 1 },
+    paths: { ...shared, id: 'paths', label: 'Paths', opacity: basemap === 'satellite' ? 0.5 : themeMode === 'dark' ? 0.32 : 0.25, type: 'line', width: 1 },
+    positions: { ...shared, id: 'positions', label: 'Positions', opacity: 0.5, size: 1.25, type: 'point' },
+    routes: {
+      color: ink, endXKey: 'toLongitude', endYKey: 'toLatitude', id: 'routes', label: 'Direct routes', opacity: 0.35, rowStyles: false, type: 'segment', width: 1, yKey: 'latitude',
+    },
+  };
+  return { layers: ['routes', 'paths', 'headings', 'positions'].map((name) => ({ ...all[name]!, visible: layers.some((layer) => layer === name) })) };
+}
+
+const formatPlace = ({ x, y }: { readonly x: number; readonly y: number }) =>
+  `${Math.abs(y).toFixed(3)}° ${y < 0 ? 'S' : 'N'}, ${Math.abs(x).toFixed(3)}° ${x < 0 ? 'W' : 'E'}`;
+
+export function MMapPlotRoute() {
+  const [searchParams] = useSearchParams();
+  const [renderer] = useDemoRenderer();
+  const { themeMode, themePreference } = useThemeMode();
+  const [{ isStream, rows }] = useState(() => readRequest(searchParams));
+  const flights = useMemo(() => listFlights(rows), [rows]);
+
+  const hostRef = useRef<HTMLDivElement>(null);
+  const zoomRef = useRef<MapZoom | null>(null);
+  const [columns, setColumns] = useState<MapColumns | null>(null);
+  const [mounted, setMounted] = useState<Mounted | null>(null);
+  const [gpu, setGpu] = useState<DemoGpu | null>(null);
+  const [state, setState] = useState<{ message?: string; status: string }>({ status: 'loading' });
+  const [look, setLook] = useState(() => readLook(searchParams));
+  const [markers, setMarkers] = useState<readonly MapMarker[]>([]);
+  const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
+  const [isZoomed, setIsZoomed] = useState(false);
+  const [loaded, setLoaded] = useState(0);
+  const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
+  const [lastFrame, setLastFrame] = useState<{ detail?: string; drawCalls?: number; durationMs?: number } | null>(null);
+  const [isMapMissing, setIsMapMissing] = useState(false);
+  const [note, setNote] = useState('');
+
+  // A stream has no column with raised heights.
+  const heights = isStream && look.heights === 'raised' ? 'real' : look.heights;
+  const { basemap, gestures, layers, projection, terrain } = look;
+  const hasBasemap = basemap !== 'none';
+  // Pictures from above are dark in both themes.
+  const mapMode = basemap === 'satellite' ? 'dark' : themeMode;
+  const spec = useMemo(() => createSpec({ basemap, heights, layers }, mapMode), [basemap, heights, layers, mapMode]);
+  const theme = useMemo(() => getMapTheme(mapMode), [mapMode]);
+  /** What the next plot starts with, for example after a change of the renderer. */
+  const latest = useRef({ look, markers, selected, spec, theme, themeMode });
+  useEffect(() => { latest.current = { look, markers, selected, spec, theme, themeMode }; });
+
+  useEffect(() => {
+    if (isStream) return;
+    const loading = new AbortController();
+    loadFlightColumns(rows, loading.signal).then((next) => {
+      if (!loading.signal.aborted) setColumns(next);
+    }, (error: unknown) => {
+      if (!loading.signal.aborted) setState({ message: String(error), status: 'error' });
+    });
+    return () => loading.abort();
+  }, [isStream, rows]);
+
+  const clientView = useMemo(() => (columns === null ? undefined : {
+    view: createMapClientDataView({
+      asyncEvaluator: createDemoAsyncEvaluator(), columns, datasetKey: 'map-demo', fields: demoClientFields(columns.ids.length),
+    }),
+  }), [columns]);
+  useDisposeClientView(clientView?.view);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (host === null || (!isStream && clientView === undefined)) return;
+    const creation = new AbortController();
+    const { signal } = creation;
+    let plot: MapPlotInstance | null = null;
+    let map: MapLibreMap | null = null;
+    let urlTimer = 0;
+    setIsMapMissing(false);
+
+    async function createPlot(): Promise<MapPlotInstance> {
+      const { look: startLook, markers: startMarkers, selected: startRows, spec: startSpec, theme: startTheme, themeMode: startMode } = latest.current;
+      const home = getHome(host!, startLook.projection);
+      const viewport = readView(new URLSearchParams(window.location.search)) ?? home;
+      if (hasBasemap) {
+        const created = await createBasemapMap(host!, { name: startLook.basemap, projection: startLook.projection, terrain: startLook.terrain, themeMode: startMode }, viewport);
+        if (signal.aborted) created.remove();
+        signal.throwIfAborted();
+        map = created;
+        // Without tiles the data still shows.
+        map.on('error', ({ error }) => {
+          // Sharp pictures do not exist everywhere, and the map then shows the ones above them.
+          if ((error as Error & { status?: number }).status !== 404) setIsMapMissing(true);
+        });
+        map.on('sourcedata', ({ tile }) => { if (tile?.hasData()) setIsMapMissing(false); });
+      }
+      const options = {
+        ...(map !== null && { basemap: createMapLibreBasemap(map) }),
+        markers: startMarkers,
+        opacityScale: startLook.opacity,
+        projection: startLook.projection,
+        renderer,
+        selectedSourceIndices: startRows,
+        signal,
+        sizeScale: startLook.size,
+        theme: startTheme,
+        viewport,
+      };
+      if (!isStream) return createMapPlot(host!, { ...options, clientView, columns: columns!, spec: startSpec });
+      return createMapStreamingPlot(host!, {
+        ...options,
+        dataSource: { batches: createFlightBatches(rows, signal), expectedCount: rows, spec: startSpec },
+        onStreamProgress: ({ loadedCount }) => { if (!signal.aborted) setLoaded(loadedCount); },
+        // The world does not grow.
+        viewportPolicy: 'preserve',
+      });
+    }
+
+    createPlot().then((created) => {
+      if (signal.aborted) {
+        created.dispose();
+        return;
+      }
+      plot = created;
+      created.use(createDefaultMapOverlays());
+      const home = getHome(host, latest.current.look.projection);
+      const isHome = readView(new URLSearchParams(window.location.search)) === null;
+      zoomRef.current = track(created, home, isHome ? home : created.commands.getStateSnapshot().viewport, setIsZoomed);
+      created.on('viewportchange', (event) => {
+        zoomRef.current?.change(event, event.viewport);
+        if (event.phase !== 'commit') return;
+        window.clearTimeout(urlTimer);
+        urlTimer = window.setTimeout(() => writeView(zoomRef.current?.get() === undefined ? null : event.viewport), URL_DELAY_MS);
+      });
+      created.on('viewportundorequest', () => zoomRef.current?.undo());
+      created.on('selectionchange', ({ sourceIndices }) => setSelected(sourceIndices));
+      created.on('sizeadjustrequest', ({ delta, sizeScale }) => {
+        setLook((current) => ({ ...current, size: stepMapSizeScale(sizeScale, delta) }));
+      });
+      created.on('markerchange', ({ marker, phase }) => {
+        if (phase === 'commit') setMarkers((current) => current.map((item) => (item.id === marker.id ? { ...marker, label: formatPlace(marker) } : item)));
+      });
+      created.on('renderstatechange', ({ message, state: status }) => setState({ message, status }));
+      created.on('metrics', (event) => { if (event.phase === 'render') setLastFrame(event); });
+      setMounted({ map, plot: created, renderer: created.renderer });
+      setGpu(created.getDiagnostics());
+      setStreaming(getStreamingViewport(created));
+      const { renderState, renderStateMessage } = created.commands.getRenderSnapshot();
+      setState({ message: renderStateMessage, status: renderState });
+    }, (error: unknown) => {
+      if (signal.aborted) return;
+      setState({ message: error instanceof Error ? error.message : String(error), status: 'error' });
+    });
+    return () => {
+      creation.abort();
+      window.clearTimeout(urlTimer);
+      zoomRef.current = null;
+      plot?.dispose();
+      map?.remove();
+      setMounted(null);
+      setGpu(null);
+      setStreaming(null);
+      setLoaded(0);
+      setState({ status: 'loading' });
+    };
+  }, [clientView, columns, hasBasemap, isStream, renderer, rows]);
+
+  const plot = mounted?.plot ?? null;
+  // A stream keeps the spec it starts with.
+  useEffect(() => { if (!isStream) plot?.update({ spec }); }, [isStream, plot, spec]);
+  useEffect(() => { plot?.update({ theme }); }, [plot, theme]);
+  useEffect(() => { plot?.update({ markers }); }, [markers, plot]);
+  useEffect(() => {
+    if (mounted === null) return;
+    if (mounted.map === null) mounted.plot.update({ projection });
+    else showStyle(mounted.map, { name: basemap, projection, terrain, themeMode });
+  }, [basemap, mounted, projection, terrain, themeMode]);
+  useEffect(() => {
+    const binding = plot?.use(createDefaultMapBindings({ asyncSelection: true, preset: gestures, suppressContextMenu: true }));
+    return () => binding?.dispose();
+  }, [gestures, plot]);
+  useEffect(() => { plot?.update({ opacityScale: look.opacity, sizeScale: look.size }); }, [look.opacity, look.size, plot]);
+  useEffect(() => {
+    // Browsers limit how often the address may change, and a slider moves in many steps.
+    const timer = window.setTimeout(() => writeLook(look), URL_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [look]);
+
+  const changeLook = (change: Partial<MapLook>) => setLook((current) => ({ ...current, ...change }));
+  const changeProjection = (next: MapProjection) => {
+    changeLook({ projection: next });
+    if (plot === null) return;
+    // The world has another size on a globe, so undo starts over.
+    const isHome = zoomRef.current?.get() === undefined;
+    const home = getHome(plot.hostElement, next);
+    zoomRef.current = track(plot, home, isHome ? home : plot.commands.getStateSnapshot().viewport, setIsZoomed);
+    if (isHome) plot.commands.setViewport(home, 'programmatic');
+  };
+  const showApproach = () => {
+    changeLook({ basemap: 'satellite', heights: 'real', layers: ['paths', 'positions'], projection: 'mercator', terrain: true });
+    // Without a basemap, the next plot starts there.
+    if (!hasBasemap) writeView(APPROACH_VIEW);
+    // Like a step of the visitor, so that undo goes back to it.
+    plot?.commands.setViewport(APPROACH_VIEW, 'rectangle-zoom', 'commit', { durationMs: FLIGHT_MS });
+  };
+  const showAll = () => {
+    zoomRef.current?.reset();
+    writeView(null);
+  };
+  const clearSelection = () => {
+    plot?.commands.clearSelection();
+    setSelected(NO_ROWS);
+    setNote('');
+  };
+  const getColumns = useCallback(() => columns ?? (plot !== null && 'streaming' in plot
+    ? (plot as Awaited<ReturnType<typeof createMapStreamingPlot>>).streaming.getColumns() : undefined), [columns, plot]);
+  const selectedFlights = useMemo(() => {
+    const series = getColumns()?.series;
+    return new Set(series === undefined ? [] : Array.from(selected, (row) => series[row]!));
+  }, [getColumns, selected]);
+  const selectWholeFlights = () => {
+    const series = getColumns()?.series;
+    if (plot === null || series === undefined) return;
+    const next = new Uint32Array(series.length);
+    let count = 0;
+    for (let row = 0; row < series.length; row += 1) if (selectedFlights.has(series[row]!)) next[count++] = row;
+    const sourceIndices = next.slice(0, count);
+    plot.update({ selectedSourceIndices: sourceIndices });
+    setSelected(sourceIndices);
+  };
+  const copyRows = async () => {
+    const source = getColumns();
+    if (source === undefined) return;
+    const text = createCsv(source, selected.subarray(0, MAX_EXPORT_ROWS), (flight) => flights[flight]?.name ?? '');
+    try {
+      await navigator.clipboard.writeText(text);
+      setNote(selected.length > MAX_EXPORT_ROWS ? `Copied the first ${formatCount(MAX_EXPORT_ROWS)} rows as CSV.` : `Copied ${formatCount(selected.length)} rows as CSV.`);
+    } catch {
+      setNote('The browser did not allow copying.');
+    }
+  };
+  const addMarker = () => {
+    if (plot === null) return;
+    const { center } = plot.commands.getStateSnapshot().viewport;
+    setMarkers((current) => [...current, { draggable: true, id: `pin-${Date.now()}`, label: formatPlace(center), ...center }]);
+  };
+
+  const rowCount = isStream ? loaded : columns?.x.length ?? 0;
+  const isDefaultLook = (['heights', 'layers', 'opacity', 'size'] as const).every((key) => String(look[key]) === String(DEFAULT_LOOK[key]));
+
+  return (
+    <main className="prototype-shell">
+      <DemoTopBar
+        gpu={gpu}
+        overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
+        renderer={mounted?.renderer ?? null}
+        title="m-map"
+        variant={isStream ? 'Streaming' : 'One table'}
+      />
+      <section className="workspace">
+        <div className="workspace-grid histogram-fast-workspace-grid">
+          <section aria-label="Map panel" className="parallel-main-panel">
+            <div className="chart-region">
+              <div className="histogram-fast-chart-shell">
+                <div
+                  aria-label="Map of the flights of one day"
+                  className="histogram-fast-webgl-host"
+                  data-record-count={rowCount}
+                  data-render-state={state.status}
+                  data-renderer={mounted === null ? undefined : `${mounted.renderer}-map`}
+                  data-selected-count={selected.length}
+                  data-testid="map-route-host"
+                  ref={hostRef}
+                  role="application"
+                  tabIndex={0}
+                />
+                {plot === null ? null : (
+                  <MapOverlays
+                    flights={flights} getColumns={getColumns} gestures={gestures}
+                    onGestures={(next: MapGesturePreset) => changeLook({ gestures: next })} plot={plot}
+                  />
+                )}
+                {state.status === 'loading' && state.message === undefined ? <div className="histogram-fast-render-status" role="status">{`Loading ${formatCount(rows)} rows`}</div> : null}
+                {isMapMissing && state.status !== 'error' ? <div className="histogram-fast-render-status" role="status">The map did not load. The data shows without it.</div> : null}
+                {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message ?? 'The map could not start.'}</div> : null}
+              </div>
+            </div>
+          </section>
+          <aside className="control-panel">
+            <section className="control-section">
+              <h2>Dataset</h2>
+              <Choice
+                label="Dataset"
+                onChange={(value) => openRequest((params) => {
+                  if (value === 'stream') params.set('webgpuData', 'stream-local');
+                  else params.delete('webgpuData');
+                })}
+                options={[['table', 'One day of flights'], ['stream', 'Streaming']]}
+                testId="map-dataset"
+                value={isStream ? 'stream' : 'table'}
+              />
+              <Choice
+                label="Rows"
+                onChange={(value) => openRequest((params) => params.set('points', value))}
+                options={SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((count) => [String(count), `${count / 1_000_000}M`])}
+                testId="map-rows"
+                value={String(rows)}
+              />
+              <dl className="metrics-grid">
+                <div><dt>Rows</dt><dd data-testid="map-row-count">{rowCount === 0 ? 'loading' : formatCount(rowCount)}</dd></div>
+                <div><dt>Flights</dt><dd>{formatCount(flights.length)}</dd></div>
+              </dl>
+              <p className="compact-note">Made-up flights between real airports, one position about every half minute.</p>
+            </section>
+            <section className="control-section">
+              <h2>Map</h2>
+              <Choice
+                label="Basemap"
+                onChange={(value) => changeLook({ basemap: value as MapLook['basemap'] })}
+                options={[['versatiles', 'VersaTiles'], ['satellite', 'Satellite'], ['openfreemap', 'OpenFreeMap'], ['none', 'None']]}
+                rows={2}
+                testId="map-basemap"
+                value={basemap}
+              />
+              <Choice
+                label="Projection"
+                onChange={(value) => changeProjection(value as MapProjection)}
+                options={[['mercator', 'Flat'], ['globe', 'Globe']]}
+                testId="map-projection"
+                value={projection}
+              />
+              <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground pointer-coarse:min-h-9">
+                <input
+                  checked={terrain && hasBasemap} disabled={!hasBasemap} type="checkbox"
+                  // Data on the ground would be below the mountains.
+                  onChange={({ target }) => changeLook({ terrain: target.checked, ...(target.checked && { heights: 'real' }) })}
+                />
+                Terrain with mountains in 3D
+              </label>
+              <div className="route-viewport-controls">
+                <button className="secondary-link route-reset-button" data-testid="map-approach" disabled={plot === null} onClick={showApproach} type="button">
+                  Show the approach to Zurich in 3D
+                </button>
+                <button className="secondary-link route-reset-button" data-testid="map-reset-viewport" disabled={plot === null || !isZoomed} onClick={showAll} type="button">
+                  Show the world
+                </button>
+              </div>
+            </section>
+            <section className="control-section">
+              <h2>Display</h2>
+              <fieldset className="m-0 grid grid-cols-2 gap-x-3 gap-y-1.5 border-0 p-0 text-[0.8125rem] text-muted-foreground">
+                <legend className="sr-only">Layers</legend>
+                {MAP_LAYERS.map(([name, label]) => (
+                  <label className="flex items-center gap-2 pointer-coarse:min-h-9" key={name}>
+                    <input
+                      checked={layers.includes(name)} disabled={isStream} type="checkbox"
+                      onChange={({ target }) => changeLook({ layers: MAP_LAYERS.map(([key]) => key).filter((key) => (key === name ? target.checked : layers.includes(key))) })}
+                    />
+                    {label}
+                  </label>
+                ))}
+              </fieldset>
+              {isStream ? null : (
+                <div className="grid gap-1 text-[0.8125rem] text-muted-foreground">
+                  Altitude
+                  <Choice
+                    label="Altitude"
+                    onChange={(value) => changeLook({ heights: value as MapHeights })}
+                    options={[['ground', 'Ground'], ['real', 'Real'], ['raised', `${RAISED_FACTOR} times`]]}
+                    testId="map-heights"
+                    value={heights}
+                  />
+                </div>
+              )}
+              <Slider
+                format={(size) => `${Math.round(size * 100)}%`}
+                label="Size of points and lines" max={8} min={0.25} onChange={(size) => changeLook({ size })} step={0.25} value={look.size}
+              />
+              <Slider
+                format={(opacity) => `${Math.round(opacity * 100)}%`}
+                label="Opacity" max={1} min={0.05} onChange={(opacity) => changeLook({ opacity })} step={0.05} value={look.opacity}
+              />
+              <button
+                className="secondary-link" disabled={isDefaultLook} type="button"
+                onClick={() => changeLook({ heights: 'ground', layers: DEFAULT_LOOK.layers, opacity: 1, size: 1 })}
+              >
+                Reset display
+              </button>
+            </section>
+            <StreamingViewportControls controller={streaming} />
+            <InteractionCheatSheet groups={SHORTCUT_GROUPS[gestures]} tryItems={getTryItems(gestures)} />
+            <section className="control-section">
+              <h2>Current selection</h2>
+              <dl className="selection-grid">
+                <div><dt>Selected rows</dt><dd data-testid="map-selected-count">{selected.length === 0 ? 'none' : formatCount(selected.length)}</dd></div>
+                <div><dt>Flights</dt><dd data-testid="map-selected-flights">{selected.length === 0 ? 'none' : formatCount(selectedFlights.size)}</dd></div>
+              </dl>
+              <button className="secondary-link" disabled={selected.length === 0} onClick={selectWholeFlights} type="button">Select the whole flights</button>
+              <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">Copy selected rows</button>
+              <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">Clear selection</button>
+              <p className="histogram-fast-export-status" role="status">{note}</p>
+            </section>
+            <section className="control-section">
+              <h2>Pins</h2>
+              <p className="compact-note">Mark places of your own and drag them where they belong.</p>
+              <button className="secondary-link" disabled={plot === null} onClick={addMarker} type="button">Add a pin</button>
+              <button className="secondary-link" disabled={markers.length === 0} onClick={() => setMarkers([])} type="button">Remove all pins</button>
+            </section>
+            {clientView === undefined ? null : (
+              <ClientViewControls
+                chart="map"
+                onApplied={(action) => { if (action === 'reset' || action === 'selection' || action === 'import') clearSelection(); }}
+                selectedSourceIndices={selected}
+                view={clientView.view}
+              />
+            )}
+            <section className="control-section">
+              <details className="control-disclosure route-advanced-diagnostics">
+                <summary><h2>Advanced diagnostics</h2></summary>
+                <div className="control-disclosure-body">
+                  <dl className="diagnostic-list">
+                    <div><dt>Renderer</dt><dd>{mounted?.renderer ?? 'pending'}</dd></div>
+                    <div><dt>GPU</dt><dd>{describeGpu(gpu)}</dd></div>
+                    <div><dt>State</dt><dd>{state.status}</dd></div>
+                    <div><dt>Drawn points</dt><dd>{lastFrame?.detail === undefined ? 'pending' : formatCount((JSON.parse(lastFrame.detail) as { drawnPoints: number }).drawnPoints)}</dd></div>
+                    <div><dt>Draw calls</dt><dd>{lastFrame?.drawCalls ?? 'pending'}</dd></div>
+                    <div><dt>Time per frame on the CPU</dt><dd>{lastFrame?.durationMs === undefined ? 'pending' : `${lastFrame.durationMs.toFixed(1)} ms`}</dd></div>
+                  </dl>
+                </div>
+              </details>
+            </section>
+          </aside>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+const getTryItems = (gestures: MapGesturePreset) => [
+  {
+    detail: 'Three flights circle near Frankfurt before they land. Zoom in there until you see the loops.',
+    label: 'Find a loop',
+  },
+  {
+    detail: 'One flight from Frankfurt to New York turns around over the ocean. Select its path, then select the whole flight.',
+    label: 'Follow a flight',
+  },
+  { detail: gestures === 'charts' ? 'Hold Shift and move the mouse over a path.' : 'Move the mouse over a path.', label: 'Read the values' },
+  { detail: 'Switch to the globe, or tilt the map with real heights to see how flights line up to land.', label: 'Leave the plane' },
+  {
+    detail: gestures === 'charts'
+      ? 'Drag one finger to zoom into an area, or use two to zoom, move and turn. Tap for the values. Hold and drag to select. Double tap to undo a zoom.'
+      : 'Drag one finger to move the map, or use two to zoom and turn. Tap for the values. Hold and drag to select. Double tap to zoom in.',
+    label: 'Touch',
+  },
+];
+
+function createCsv({ ids, series, x, y }: MapColumns, rows: Uint32Array, getName: (series: number) => string): string {
+  const keys = ['latitude', 'altitude', 'heading', 'speed', 'time'];
+  const lines = Array.from(rows, (row) => [ids[row], getName(series?.[row] ?? 0), x[row], ...keys.map((key) => y[key]![row])].join(','));
+  return [['id', 'flight', 'longitude', ...keys].join(','), ...lines].join('\n');
+}

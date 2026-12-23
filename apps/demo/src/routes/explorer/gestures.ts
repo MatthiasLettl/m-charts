@@ -1,4 +1,4 @@
-import type { DefaultHistogramBindingsOptions, DefaultParallelBindingsOptions, DefaultScatterBindingsOptions } from '@matthiaslettl/m-charts';
+import type { DefaultHistogramBindingsOptions, DefaultMapBindingsOptions, DefaultParallelBindingsOptions, DefaultScatterBindingsOptions } from '@matthiaslettl/m-charts';
 
 /** What dragging does. The right button, or holding a finger first, always selects. */
 export type DragMode = 'select' | 'zoom';
@@ -36,6 +36,11 @@ export function getScatterOptions({ drag: mode, wheel }: Controls): DefaultScatt
     ...SHARED, drag, 'meta+wheel': 'zoom', 'touch-drag': drag, wheel: wheel && 'adjust',
   };
   return { gestures, pageScroll };
+}
+
+export function getMapOptions({ drag: mode, wheel }: Controls): DefaultMapBindingsOptions {
+  const drag = mode === 'zoom' ? 'zoom' : 'event';
+  return { gestures: { ...SHARED, drag, 'meta+wheel': 'zoom', 'touch-drag': drag, wheel: wheel && 'adjust' }, pageScroll };
 }
 
 /** The bars always fill the height, so only the horizontal axis zooms and moves. */

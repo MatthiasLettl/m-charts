@@ -1,4 +1,4 @@
-import type { HistogramPlotInstance, ParallelPlotInstance, ScatterPlotInstance } from '@matthiaslettl/m-charts';
+import type { HistogramPlotInstance, MapPlotInstance, ParallelPlotInstance, ScatterPlotInstance } from '@matthiaslettl/m-charts';
 
 import type { Range, TableColumn } from '../../data/explorerTable.ts';
 import { toRectangle, type Places, type Point, type Rect } from './dragBoxes.ts';
@@ -48,6 +48,62 @@ export function getScatterPlaces(plot: ScatterPlotInstance, id: string, x: Table
       return {
         id, x: { key: x.key, ...bound(points.map((point) => point.x)) }, y: { key: y.key, ...bound(points.map((point) => point.y)) },
         ...(outline === null ? {} : { points }),
+      };
+    },
+  };
+}
+
+/** Parts of each side of a box. Straight lines on a table of degrees are curves on a turned map or a globe. */
+const SIDE_PARTS = 8;
+
+const splitSides = (corners: readonly Point[]): readonly Point[] => corners.flatMap((corner, index) => {
+  const next = corners[(index + 1) % corners.length]!;
+  return Array.from({ length: SIDE_PARTS }, (_, part) => ({
+    xCssPx: corner.xCssPx + (next.xCssPx - corner.xCssPx) * part / SIDE_PARTS, yCssPx: corner.yCssPx + (next.yCssPx - corner.yCssPx) * part / SIDE_PARTS,
+  }));
+});
+
+export function getMapPlaces({ commands }: MapPlotInstance, id: string, x: TableColumn, y: TableColumn): Places {
+  const [originX, originY] = [x.origin ?? 0, y.origin ?? 0];
+  return {
+    getFrame() {
+      const { heightCssPx, widthCssPx } = commands.getLayout();
+      return { heightCssPx, widthCssPx, xCssPx: 0, yCssPx: 0 };
+    },
+    place(area) {
+      const { bearing, pitch } = commands.getStateSnapshot().viewport;
+      const project = (point: { readonly x: number; readonly y: number }) => commands.project({ x: point.x + originX, y: point.y + originY });
+      if (area.points !== undefined) {
+        const points = area.points.map(project);
+        return points.every(({ visible }) => visible) ? { points, shape: 'lasso' } : null;
+      }
+      const [left, right, bottom, top] = [area.x!.min, area.x!.max, area.y!.min, area.y!.max];
+      const corners = [{ x: left, y: top }, { x: right, y: top }, { x: right, y: bottom }, { x: left, y: bottom }].map(project);
+      if (!corners.every(({ visible }) => visible)) return null;
+      return bearing === 0 && pitch === 0
+        ? toRectangle(corners[0]!.xCssPx, corners[0]!.yCssPx, corners[2]!.xCssPx, corners[2]!.yCssPx) : { points: corners, shape: 'lasso' };
+    },
+    read({ from, outline, to }) {
+      const isShort = outline !== null ? outline.length < 3
+        : Math.abs(from.xCssPx - to.xCssPx) < MIN_DRAG_PX || Math.abs(from.yCssPx - to.yCssPx) < MIN_DRAG_PX;
+      if (isShort) return null;
+      const { bearing, pitch } = commands.getStateSnapshot().viewport;
+      const isBox = outline === null && bearing === 0 && pitch === 0;
+      const corners = [from, { xCssPx: to.xCssPx, yCssPx: from.yCssPx }, to, { xCssPx: from.xCssPx, yCssPx: to.yCssPx }];
+      const points = (outline ?? splitSides(corners)).map((point) => commands.unproject(point.xCssPx, point.yCssPx));
+      if (points.some((point) => point === null)) return null;
+      const places = points as { readonly x: number; readonly y: number }[];
+      let last = places[0]!.x;
+      // From point to point, because the whole area can be wider than half of the world.
+      const unwrapped = places.map((point) => {
+        last = point.x + Math.round((last - point.x) / 360) * 360;
+        // An area over the antimeridian ends there, as the table does.
+        return { x: clamp(last, -180, 180) - originX, y: point.y - originY };
+      });
+      const bound = (values: readonly number[]) => sort(Math.min(...values), Math.max(...values));
+      return {
+        id, x: { key: x.key, ...bound(unwrapped.map((point) => point.x)) }, y: { key: y.key, ...bound(unwrapped.map((point) => point.y)) },
+        ...(isBox ? {} : { points: unwrapped }),
       };
     },
   };

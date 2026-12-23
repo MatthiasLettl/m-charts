@@ -104,10 +104,10 @@ domains, hover, extra commands and names. It must not import another chart, whic
 them. Add behavior there only when every such chart can use it.
 
 Non-Cartesian visualizations should own their coordinate model in their own
-`core` package. For example, a map package should own projection,
-longitude/latitude, tile or world coordinates, wrapping, map zoom levels, and
-projection-aware hit testing while still reusing shared lifecycle, input,
-scheduling, and event primitives.
+`core` package. `m-map` is the example: it owns projection, longitude and latitude,
+wrapping, zoom levels and projection-aware hit testing, and still reuses the shared
+lifecycle, input, scheduling, events, and from `xy-plot` selection, client views
+and streams.
 
 ## Validation And Documentation
 

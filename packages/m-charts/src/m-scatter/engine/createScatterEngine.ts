@@ -31,7 +31,7 @@ export {
   getSelectionInput as getScatterSelectionInput,
   hasOwnSelection as hasScatterOwnSelection,
   setLinkedSelection as setScatterLinkedSelection,
-} from '../../xy-plot/engine/createXyEngine.js';
+} from '../../xy-plot/engine/selectionState.js';
 
 type ScatterContext = XyChartContext<FastScatterEngineOptions, FastScatterRendererLike>;
 

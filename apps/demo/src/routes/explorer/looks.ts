@@ -1,5 +1,5 @@
-/** The first chart shows the same two columns in one of these ways. Lines are a plot of their own. */
-export type XyMode = 'bubble' | 'heatmap' | 'line' | 'points';
+/** The first chart shows the same two columns in one of these ways. Lines and maps are plots of their own. */
+export type XyMode = 'bubble' | 'heatmap' | 'line' | 'map' | 'points';
 
 /** How a chart draws its rows. The page keeps it, and the plots only ask for another size. */
 export interface Look {

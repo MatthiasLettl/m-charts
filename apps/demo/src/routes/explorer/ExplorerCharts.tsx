@@ -4,7 +4,7 @@ import { createPlotLink, createSharedGpu } from '@matthiaslettl/m-charts';
 
 import { Popover } from '../../components/ui/popover.tsx';
 import {
-  createLegend, createRowColors, formatCount, formatTick, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
+  createLegend, createRowColors, findPlaces, formatCount, formatTick, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
 } from '../../data/explorerTable.ts';
 import { createLazyIndexedArray } from '../../data/identity.ts';
 import { cn } from '../../lib/utils.ts';
@@ -23,7 +23,7 @@ import { createSelection } from './selection.ts';
 import { SelectionBar } from './SelectionBar.tsx';
 import { SizeControl } from './SizeControl.tsx';
 import { usePageScrolls } from './usePageScrolls.ts';
-import { createHistogram, createLines, createParallel, createScatter, type ExplorerPlot, type ParallelView, type ScatterView } from './plots.ts';
+import { createHistogram, createLines, createMap, createParallel, createScatter, type ExplorerPlot, type MapView, type ParallelView } from './plots.ts';
 
 /** A filter that belongs to the page. The link hides the other rows in all charts. */
 export interface QuickFilter {
@@ -76,7 +76,11 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   const [dragMode, setDragMode] = useState<DragMode>('zoom');
   const pageScrolls = usePageScrolls();
   const controls = useMemo<PlotControls>(() => ({ drag: dragMode, wheel: !pageScrolls }), [dragMode, pageScrolls]);
-  const [mode, setMode] = useState(startMode);
+  const [chosenMode, setMode] = useState(startMode);
+  const places = useMemo(() => findPlaces(columns), [columns]);
+  const isOnPlaces = places !== null && charts.x === places.x && charts.y === places.y;
+  // Other columns have no place on a map.
+  const mode = chosenMode === 'map' && !isOnPlaces ? 'points' : chosenMode;
   // By chart and by what the size means there.
   const [steps, setSteps] = useState<Readonly<Record<string, number>>>({});
   const [ranges, setRanges] = useState<Readonly<Record<string, StepRange>>>({});
@@ -121,11 +125,15 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   const color = charts.color === null ? null : byKey.get(charts.color)!;
   const axes = useMemo(() => charts.axes.map((key) => byKey.get(key)!), [byKey, charts.axes]);
   const colors = useMemo(() => (color === null ? null : createRowColors(color, rowCount)), [color, rowCount]);
-  // Points, bubbles and cells are one plot. Lines are another one, with the same axes, zoom and selection.
+  // Points, bubbles and cells are one plot. Lines and maps are others, with the same columns, zoom and selection.
   const isLine = mode === 'line';
+  const isMap = mode === 'map';
   const series = isLine && color?.kind === 'category' ? color : null;
-  const createXyPlot = useCallback<CreatePlot<ScatterView>>((host, setup, kept) => (isLine
-    ? createLines(host, setup, x, y, series, kept) : createScatter(host, setup, x, y, kept)), [isLine, series, x, y]);
+  const createXyPlot = useCallback<CreatePlot<MapView>>((host, setup, kept) => {
+    if (isMap) return createMap(host, setup, x, y, kept);
+    const view = kept && { x: kept.x, yByPlot: kept.yByPlot };
+    return isLine ? createLines(host, setup, x, y, series, view) : createScatter(host, setup, x, y, view);
+  }, [isLine, isMap, series, x, y]);
   const createParallelPlot = useCallback<CreatePlot<ParallelView>>((host, setup, kept) => createParallel(host, setup, axes, kept), [axes]);
   const shown = [...new Set([y, x, ...(color === null ? [] : [color]), ...axes, ...charts.histograms.map((key) => byKey.get(key)!)])];
 
@@ -178,7 +186,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   const isEmpty = rowCount === 0;
   const ready = !isEmpty && plotIds.every((id) => states[id] === 'ready');
   // Bubbles and the heat map show counts instead of the color column, so only the last chart has a legend then.
-  const showsColor = mode === 'points' || isLine;
+  const showsColor = mode === 'points' || isLine || isMap;
   const colorChoice = (
     // Phones show the legend below everything else.
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground max-sm:contents">
@@ -252,7 +260,14 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
                 <ColumnSelect className={FILL_PHONE} columns={columns} label="Horizontal axis" onChange={(key) => onChartsChange({ ...charts, x: key })} value={charts.x} />
               </div>
               <div className="flex items-center gap-1">
-                <ModeSwitch mode={mode} onChange={setMode} />
+                <ModeSwitch
+                  hasPlaces={places !== null}
+                  mode={mode}
+                  onChange={(next) => {
+                    setMode(next);
+                    if (next === 'map') onChartsChange({ ...charts, ...places });
+                  }}
+                />
                 {scatterSize.control}
               </div>
               {showsColor ? colorChoice : null}
@@ -261,7 +276,10 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
           label={`${y.label} by ${x.label}`}
         >
           {isEmpty ? null : (
-            <div className="flex h-96 pr-2 pb-2 lg:h-full" style={{ marginLeft: -getSpareRoom(y) }}>
+            <div
+              className={cn('flex h-96 lg:h-full', isMap ? 'pt-1' : 'pr-2 pb-2')}
+              style={isMap ? undefined : { marginLeft: -getSpareRoom(y) }}
+            >
               <PlotHost
                 colors={colors}
                 columnsKey={`${charts.x} ${charts.y}`}

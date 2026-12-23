@@ -14,8 +14,8 @@ To copy the complete entry, keep these folders under one
 
 - `plots`, `plot-link`, `client-data-view`, `plot-engine`, `plot-engine-webgpu`
   and `xy-plot`
-- `core` and `engine` from each of `m-scatter`, `m-line`, `m-histogram` and
-  `m-parallel`
+- `core` and `engine` from each of `m-scatter`, `m-line`, `m-map`, `m-histogram`
+  and `m-parallel`, and `m-map/adapters`
 - `core`, `engine` and `adapters` from each corresponding `m-*-webgpu` folder
 
 Include `@webgpu/types` before TypeScript 7.1. The embedded Rust
@@ -42,7 +42,7 @@ packages/m-charts/src/client-data-view -> src/vendor/m-charts/client-data-view
 ```
 
 The chart core exports import `client-data-view` even when no view is attached,
-including in WebGL2 integrations. Scatter plots and lines also share `xy-plot`:
+including in WebGL2 integrations. Scatter plots, lines and maps also share `xy-plot`:
 
 ```text
 packages/m-charts/src/xy-plot -> src/vendor/m-charts/xy-plot
@@ -61,6 +61,8 @@ as the default required source. Add `adapters`, scatter `workers`, or chart
 | Scatter WebGPU | The WebGL2 scatter `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-scatter-webgpu/core`, and `packages/m-charts/src/m-scatter-webgpu/engine` | Supports point, bubble, and heat-map modes. Add `m-scatter-webgpu/adapters` for live typed batches or streamed JSON records, and `@webgpu/types` before TypeScript 7.1. |
 | Lines | `packages/m-charts/src/xy-plot`, `packages/m-charts/src/m-line/core`, `packages/m-charts/src/m-line/engine` | None. |
 | Lines WebGPU | The WebGL2 line folders above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-line-webgpu/core`, and `packages/m-charts/src/m-line-webgpu/engine` | Add `m-line-webgpu/adapters` for live typed batches and `@webgpu/types` before TypeScript 7.1. |
+| Map | `packages/m-charts/src/xy-plot`, `packages/m-charts/src/m-map/core`, `packages/m-charts/src/m-map/engine` | Add `m-map/adapters` for a MapLibre basemap. |
+| Map WebGPU | The WebGL2 map folders above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-map-webgpu/core`, and `packages/m-charts/src/m-map-webgpu/engine` | Add `m-map-webgpu/adapters` for live typed batches and `@webgpu/types` before TypeScript 7.1. |
 | Histogram | `packages/m-charts/src/m-histogram/core`, `packages/m-charts/src/m-histogram/engine` | Add `adapters` for dataset helpers and `react` for the framework-free color-rule helpers. |
 | Histogram WebGPU | The histogram `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-histogram-webgpu/core`, and `packages/m-charts/src/m-histogram-webgpu/engine` | Add `m-histogram-webgpu/adapters` for live typed batches and `@webgpu/types` before TypeScript 7.1. The shared `plot-engine` folder contains the embedded Rust aggregation binary. |
 | Parallel | `packages/m-charts/src/m-parallel/core`, `packages/m-charts/src/m-parallel/engine` | Add `adapters` for dataset helpers and `react` for the framework-free color-rule helpers. |
@@ -94,6 +96,8 @@ src/vendor/m-charts/m-scatter
 src/vendor/m-charts/m-scatter-webgpu
 src/vendor/m-charts/m-line
 src/vendor/m-charts/m-line-webgpu
+src/vendor/m-charts/m-map
+src/vendor/m-charts/m-map-webgpu
 src/vendor/m-charts/m-histogram
 src/vendor/m-charts/m-histogram-webgpu
 src/vendor/m-charts/m-parallel
@@ -520,6 +524,7 @@ These examples use the fixed WebGPU entry.
 | --- | --- | --- |
 | Scatter | `createFastScatterClientDataView` from `m-scatter/core` | `createScatterPlot` from `m-scatter-webgpu/engine` |
 | Lines | `createLineClientDataView` from `m-line/core` | `createLinePlot` from `m-line-webgpu/engine` |
+| Map | `createMapClientDataView` from `m-map/core` | `createMapPlot` from `m-map-webgpu/engine` |
 | Parallel | `createParallelClientDataView` from `m-parallel/core` | `createParallelWebgpuPlot` from `m-parallel-webgpu/engine` |
 | Histogram | `createHistogramClientDataView` from `m-histogram/core` | `createHistogramWebgpuPlot` from `m-histogram-webgpu/engine` |
 
@@ -589,7 +594,7 @@ must provide layout and size:
 }
 ```
 
-Scatter, lines and histogram also create an overlay element for descriptors. Parallel
+Scatter, lines, map and histogram also create an overlay element for descriptors. Parallel
 creates base and hover canvases. The library can emit overlay descriptors for
 brushes, hover guides, measurements, navigator windows, and inspection state, but
 the product shell decides how to render surrounding labels, tooltips, panels,
@@ -653,6 +658,7 @@ You can pass chart contracts directly or copy optional adapters:
   rendering should wait for all records.
 - Lines: pass `LineColumns`, `LinePlotSpec` and `LineViewport`. Scatter columns
   work as they are.
+- Map: pass `MapColumns` and `MapPlotSpec`, and optionally a `MapBasemap`.
 - Histogram: pass `HistogramColumns`, `HistogramPlotSpec`, optional
   `HistogramAggregationSet`, and `HistogramViewport`, or copy
   `m-histogram/adapters`.

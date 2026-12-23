@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { openAsBlob } from 'node:fs';
 
 import {
-  createLegend, createRowColors, formatTick, formatValue, roundDomain, roundIntegerDomain, suggestCharts, type TableColumn,
+  createLegend, createRowColors, findPlaces, formatTick, formatValue, roundDomain, roundIntegerDomain, suggestCharts, type TableColumn,
 } from '../../apps/demo/src/data/explorerTable.ts';
 import { fitBarNames } from '../../apps/demo/src/routes/explorer/barNames.ts';
 import { CsvRows, readTableFile, TableFileError, type ReadLimits } from '../../apps/demo/src/data/readTableFile.ts';
@@ -293,6 +293,27 @@ for (const [min, max, from, to, steps] of [
   assert.notDeepEqual(colors.slice(0, 4), colors.slice(4, 8));
   assert.deepEqual(colors.slice(0, 4), colors.slice(8, 12));
   assert.deepEqual(createLegend(kind).map((item) => item.label), ['a', 'b']);
+}
+
+// Places need the names and the range of degrees, and both halves of the same pair.
+{
+  const places = async (header: string, row: string) => {
+    const { columns } = await read([header, row, row].join('\n'));
+    const found = findPlaces(columns);
+    const label = (key: string) => columns.find((column) => column.key === key)!.label;
+    return found && [label(found.x), label(found.y)];
+  };
+  assert.deepEqual(await places('id,lat,lon', '1,47.4,8.5'), ['lon', 'lat']);
+  assert.deepEqual(await places('Breitengrad;Längengrad', '47,4;8,5'), ['Längengrad', 'Breitengrad']);
+  assert.deepEqual(await places('pickup_lat,pickupLng,size', '47.4,8.5,3'), ['pickupLng', 'pickup_lat']);
+  assert.deepEqual(await places('start_lon,end_lon,end_lat', '1.5,2.5,3.5'), ['end_lon', 'end_lat']);
+  // Meters of a national grid, half a pair, and words that only contain the names.
+  assert.equal(await places('lat,lon', '1247000.5,2683000.5'), null);
+  assert.equal(await places('lat,size', '47.4,8.5'), null);
+  assert.equal(await places('flat,long_jump', '47.4,8.5'), null);
+  const { columns } = await read('size,lat,lon\n1.5,47.4,8.5\n2.5,47.5,8.6');
+  const charts = suggestCharts({ columns, name: 'test', rowCount: 2, rowsLabel: 'rows' });
+  assert.deepEqual([charts.x, charts.y], [columns[2]!.key, columns[1]!.key]);
 }
 
 // Names below bars never overlap, stay apart from each other and end before the panel does.

@@ -75,6 +75,7 @@ import type {
   XyLayoutSnapshot,
 } from './events.js';
 import type { XyOverlayDescriptor, XyOverlayKind } from './overlays.js';
+import { linkedSelections, ownSelections, selectionInputs } from './selectionState.js';
 import type { XyCursorState, XyRenderState } from './state.js';
 import type {
   XyReferenceLine,
@@ -88,37 +89,6 @@ const appendHandlers = new WeakMap<XyPlotInstance, (
   options: XyRendererAppendOptions & { dataDomain: XyDataDomain },
 ) => Promise<void>>();
 const finishAppendHandlers = new WeakMap<XyPlotInstance, () => Promise<void>>();
-
-interface XySelectionInput {
-  /** Whether a gesture or command made the selection before. */
-  readonly continues: boolean;
-  /** All rows of the shape, also the ones that a client view hides, when they are already known. */
-  readonly rows?: RowMask;
-  /** Visible rows of this command, without the selection it appends to. */
-  readonly sourceIndices: Uint32Array;
-}
-
-const selectionInputs = new WeakMap<XySelectionEvent, XySelectionInput>();
-
-/** @internal What the command behind an event added. */
-export function getSelectionInput(event: XySelectionEvent): XySelectionInput | undefined {
-  return selectionInputs.get(event);
-}
-
-const ownSelections = new WeakSet<object>();
-
-/** @internal Whether a gesture or command made the plot's selection, and not an option. */
-export function hasOwnSelection(plot: object): boolean {
-  return ownSelections.has(plot);
-}
-
-const linkedSelections = new WeakSet<object>();
-
-/** @internal A linked selection can be active while other plots hide all of its rows. */
-export function setLinkedSelection(plot: object, active: boolean): void {
-  if (active) linkedSelections.add(plot);
-  else linkedSelections.delete(plot);
-}
 
 /** @internal Streaming adapter handoff; not part of the public plot contract. */
 export async function appendXyEngineData(

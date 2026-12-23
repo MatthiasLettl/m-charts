@@ -2,7 +2,7 @@
 
 Client data views are an additive, serializable pipeline for filtering,
 transforming, and styling data that is already resident in the browser. The
-WebGL2 and WebGPU scatter, line, parallel-coordinate and raw histogram plots support
+WebGL2 and WebGPU scatter, line, map, parallel-coordinate and raw histogram plots support
 the same chart-independent `@matthiaslettl/m-charts/client-data-view` controller.
 
 If `clientView` is omitted, all existing chart contracts remain available. Existing
@@ -43,6 +43,7 @@ edits have no cost:
 | Coordinate transformations | Evaluate derived fields and upload changed chart coordinates; preserve source rows and their identities. |
 | Styling | Reuse unchanged coordinates; evaluate and upload changed style data, composing over source styles by default. |
 | Line edits | Reuse the sorted rows. Find the lowest and highest values of the remaining rows again, and upload only the points that are drawn. |
+| Map edits | Reuse the positions and their order in space. Points only change their visibility and style. Paths find the rows that they need at each scale again. |
 | Raw histogram edits | Reuse resident CPU/WASM columns, reaggregate affected bins/stacks, and upload the resulting bar geometry. Raw rows are not a GPU point buffer. |
 
 Filter and style edits reuse unchanged sorted histogram indexes with
@@ -178,8 +179,8 @@ Fields have arbitrary host-defined names; names such as
 database table, the host joins its IDs against `columns.ids` and supplies the
 resulting boolean column. The chart assigns no business meaning to it.
 
-By default, scatter and line fields are `columns.xKey ?? 'x'` and the keys of
-`columns.y`, for lines also `series`; parallel fields are `buffers.axisOrder` keys; histogram fields are
+By default, scatter, line and map fields are `columns.xKey ?? 'x'` and the keys of
+`columns.y`, for lines and maps also `series`; parallel fields are `buffers.axisOrder` keys; histogram fields are
 `columns.valuesByParameter` keys. IDs and embedded style arrays do not
 automatically become predicate fields. Declare additional fields explicitly,
 aligned to the same source-row order.
@@ -522,6 +523,7 @@ network requests are needed to edit the view.
 | --- | --- | --- | --- |
 | Scatter | `createFastScatterClientDataView({ columns })` | `xField`, `yFieldByKey` | color, opacity, size, shape, rotation |
 | Lines | `createLineClientDataView({ columns })` | `xField`, `yFieldByKey` | color, opacity, size as line width in CSS pixels |
+| Map | `createMapClientDataView({ columns })` | `xField`, `yFieldByKey` | color, opacity, shape, rotation, size as the radius of points, or as the width on a map without a `point` layer |
 | Parallel | `createParallelClientDataView({ buffers })` | `fieldByAxis` | color, opacity |
 | Histogram | `createHistogramClientDataView({ columns })` | `fieldByParameter` | color, opacity (embedded in stack color alpha) |
 

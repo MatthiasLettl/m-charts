@@ -1,8 +1,8 @@
 /** Framework-free plots. Existing backend-specific entry points remain synchronous. */
-export { createHistogramPlot, createLinePlot, createParallelPlot, createScatterPlot } from './factories.js';
+export { createHistogramPlot, createLinePlot, createMapPlot, createParallelPlot, createScatterPlot } from './factories.js';
 export type {
-  HistogramPlotInstance, HistogramPlotOptions, LinePlotInstance, LinePlotOptions, ParallelPlotDiagnostics, ParallelPlotInstance, ParallelPlotOptions,
-  ScatterPlotInstance, ScatterPlotOptions,
+  HistogramPlotInstance, HistogramPlotOptions, LinePlotInstance, LinePlotOptions, MapPlotInstance, MapPlotOptions,
+  ParallelPlotDiagnostics, ParallelPlotInstance, ParallelPlotOptions, ScatterPlotInstance, ScatterPlotOptions,
 } from './factories.js';
 export type { PlotRenderer, RendererInfo, RendererOptions, ResolvedPlotRenderer } from './renderer.js';
 export type { PlotGestureEvent } from '../plot-engine/core/gestures.js';
@@ -36,6 +36,23 @@ export type {
   LineClientViewBinding, LineColor, LineColumns, LineDash, LineHoverEvent, LineHoverValue, LineLegendItem, LinePlotSpec,
   LineSeriesSpec, LineSpec, LineSubplotSpec, LineTheme, LineViewport, LineVisualizationMode,
 } from '../m-line/core/index.js';
+
+export { createDefaultMapBindings, createDefaultMapOverlays, createMapMeasurement, MAP_GESTURES } from '../m-map/engine/index.js';
+export type {
+  DefaultMapBindingsOptions, DefaultMapOverlaysOptions, MapGestureMap, MapGesturePreset, MapLayoutChangeEvent, MapLayoutSnapshot,
+  MapMarkerChangeEvent, MapOverlayDescriptor, MapPlotCommands, MapSizeAdjustRequestEvent, MapViewportChangeEvent,
+} from '../m-map/engine/index.js';
+export {
+  calculateMapDomain, createMapClientDataSet, createMapClientDataView, DEFAULT_MAP_COLORS, DEFAULT_MAP_COLORS_DARK, measureMapBearing,
+  measureMapDistance, moveMapPosition, stepMapSizeScale,
+} from '../m-map/core/index.js';
+export type {
+  MapBasemap, MapBasemapHandlers, MapBounds, MapCameraState, MapClientViewBinding, MapColor, MapColumns, MapDash, MapGlobeMatrices, MapHoverEvent, MapLayerSpec,
+  MapLegendItem, MapLineLayer, MapMarker, MapMeasurementEvent, MapPlotSpec, MapPointLayer, MapPosition, MapProjection, MapRayLayer,
+  MapSegmentLayer, MapSelectionEvent, MapSeriesSpec, MapShape, MapTheme, MapViewport,
+} from '../m-map/core/index.js';
+export { createMapLibreBasemap } from '../m-map/adapters/index.js';
+export type { MapLibreMap } from '../m-map/adapters/index.js';
 
 export { createDefaultHistogramAxes, createDefaultHistogramBindings } from '../m-histogram/engine/index.js';
 export type {

@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 test.skip(process.env.M_CHARTS_RENDERER_BENCHMARK !== '1', 'Run pnpm benchmark:renderers on a real GPU.');
 
 for (const rate of [1, 4]) {
-  for (const chart of ['scatter', 'line', 'histogram', 'parallel'] as const) {
+  for (const chart of ['scatter', 'line', 'map', 'histogram', 'parallel'] as const) {
     for (const renderer of ['webgl2', 'webgpu'] as const) {
       test(`${chart} ${renderer} ${rate}x CPU slowdown`, async ({ page }) => {
         test.setTimeout(120_000);

@@ -1,7 +1,7 @@
 # Choosing a renderer
 
 The framework-free `@matthiaslettl/m-charts` entry provides asynchronous factories for
-scatter plots, lines, histograms and parallel coordinates. Use it when the application can
+scatter plots, lines, maps, histograms and parallel coordinates. Use it when the application can
 await startup. Existing imports, including the short paths, `Fast` names and
 WebGPU-specific entries, keep their original signatures and renderer choice.
 No migration is required. Install with `npm install @matthiaslettl/m-charts`.
@@ -72,6 +72,28 @@ const plot = await createLinePlot(host, {
 });
 plot.use(createDefaultLineBindings());
 plot.use(createDefaultLineAxes()); // optional
+```
+
+### Map
+
+Rows need a longitude and a latitude. Layers draw them as points, paths, rays or
+segments. A map from MapLibre GL JS can show below, see [Maps](MAP.md).
+
+```ts
+import { createDefaultMapBindings, createDefaultMapOverlays, createMapPlot } from '@matthiaslettl/m-charts';
+
+const host = document.querySelector<HTMLElement>('#chart')!;
+const columns = {
+  ids: ['A', 'B', 'C'],
+  x: new Float64Array([8.54, 7.44, 6.14]), // longitude
+  y: { latitude: new Float64Array([47.38, 46.95, 46.2]) },
+};
+const plot = await createMapPlot(host, {
+  columns,
+  spec: { layers: [{ type: 'line' as const, yKey: 'latitude' }, { type: 'point' as const, yKey: 'latitude' }] },
+});
+plot.use(createDefaultMapBindings());
+plot.use(createDefaultMapOverlays()); // optional: drag boxes, distances and pins
 ```
 
 ### Histogram with a client filter
@@ -168,6 +190,7 @@ factory of your own.
 | --- | --- | --- | --- |
 | Scatter | `createScatterPlot` | `columns`, `spec`, `viewport`, `mode`, `axisMode` | `createScatterStreamingPlot` |
 | Lines | `createLinePlot` | As for scatter | `createLineStreamingPlot` |
+| Map | `createMapPlot` | `columns`, `spec` | `createMapStreamingPlot` |
 | Histogram | `createHistogramPlot` | `columns` and `spec`, or pre-aggregated bars | `createHistogramStreamingPlot` |
 | Parallel | `createParallelPlot` | `buffers: createParallelPlotBuffers(columns)` | `createParallelStreamingPlot` |
 
@@ -188,6 +211,7 @@ row occupies a texel in the selection mask. The maximum row count is
 
 - Create a resident view with `createScatterClientDataView({ columns })`,
   `createLineClientDataView({ columns })`,
+  `createMapClientDataView({ columns })`,
   `createHistogramClientDataView({ columns })` or
   `createParallelClientDataView({ buffers })`. Attach it during creation.
   Mutate filters, transformations and styles on the view. Original row
@@ -195,6 +219,7 @@ row occupies a texel in the selection mask. The maximum row count is
   See [Client Data Views](CLIENT_DATA_VIEW.md).
 - For a stream pass `dataSource` with typed batches and matching metadata.
   Reuse the shapes from the [scatter](SCATTER_WEBGPU.md), [line](LINE.md#live-data),
+  [map](MAP.md#live-data),
   [histogram](HISTOGRAM_WEBGPU.md) and [parallel](PARALLEL_WEBGPU.md) guides.
   Parallel requires full-stream domains. Histogram streams require raw rows.
   A stream owns its growing source, so it cannot attach a resident view.

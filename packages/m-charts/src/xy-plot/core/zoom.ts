@@ -57,7 +57,8 @@ const DOM_DELTA_LINE = 1;
 const DOM_DELTA_PAGE = 2;
 const LINE_DELTA_PX = 16;
 const PAGE_DELTA_PX = 640;
-const WHEEL_ZOOM_SENSITIVITY = 0.0015;
+/** @internal */
+export const WHEEL_ZOOM_SENSITIVITY = 0.0015;
 const MIN_ZOOM_SPAN = 1e-9;
 const DEFAULT_RECTANGLE_ZOOM_MIN_SPAN_CSS_PX = 4;
 
@@ -276,7 +277,8 @@ export function zoomXyViewportToRectangle(
   };
 }
 
-function normalizeWheelDeltaY(deltaY: number, deltaMode: number): number {
+/** @internal Wheel movement in CSS pixels. */
+export function normalizeWheelDeltaY(deltaY: number, deltaMode: number): number {
   if (deltaMode === DOM_DELTA_LINE) {
     return deltaY * LINE_DELTA_PX;
   }

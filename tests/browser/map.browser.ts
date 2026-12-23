@@ -1,0 +1,157 @@
+import {
+  createDefaultMapBindings, createDefaultMapOverlays, createDefaultScatterBindings, createMapClientDataView, createMapPlot, createPlotLink,
+  createScatterClientDataView, createScatterPlot, type MapBasemap, type MapBasemapHandlers, type MapGesturePreset, type MapMarker, type MapPlotOptions, type MapPlotSpec,
+  type MapProjection, type MapViewport, type ResolvedPlotRenderer,
+} from '@matthiaslettl/m-charts/plots';
+
+const host = document.querySelector<HTMLElement>('#host')!;
+const settle = (ms = 60) => new Promise<void>((done) => setTimeout(done, ms));
+
+/** Two ships that cross the North Sea, with a bearing and a distance in every fourth row. */
+const count = 80;
+const rows = Array.from({ length: count }, (_, index) => {
+  const ship = index % 2;
+  const step = index >> 1;
+  return { bearing: index % 8 === 0 ? 40 + ship * 90 : Number.NaN, lat: 54 + step * 0.05 * (ship ? -1 : 1), lon: 2 + step * 0.1, ship };
+});
+export const createColumns = (): MapPlotOptions['columns'] => ({
+  color: Uint32Array.from(rows, ({ ship }) => ship ? 0xff3060e0 : 0),
+  ids: rows.map((_, index) => `r${index}`),
+  series: Uint8Array.from(rows, ({ ship }) => ship),
+  shape: Uint8Array.from(rows, (_, index) => index % 5),
+  size: Float32Array.from(rows, (_, index) => 4 + index % 5),
+  x: Float64Array.from(rows, ({ lon }) => lon),
+  y: {
+    bearing: Float32Array.from(rows, ({ bearing }) => bearing),
+    lat: Float64Array.from(rows, ({ lat }) => lat),
+    range: new Float32Array(count).fill(60_000),
+    speed: Float32Array.from(rows, (_, index) => index),
+  },
+});
+const spec: MapPlotSpec = {
+  layers: [
+    { dash: 'dashed', type: 'line', width: 3, yKey: 'lat' },
+    { angleKey: 'bearing', lengthKey: 'range', type: 'ray', yKey: 'lat' },
+    { type: 'point', yKey: 'lat' },
+  ],
+};
+const start: MapViewport = { center: { x: 4, y: 54 }, zoom: 7 };
+
+type Plot = Awaited<ReturnType<typeof createMapPlot>>;
+let plot: Plot;
+let log: string[] = [];
+let others: { dispose(): void }[] = [];
+
+export async function open(renderer: ResolvedPlotRenderer, options: Partial<MapPlotOptions> & { preset?: MapGesturePreset } = {}) {
+  const { preset, ...rest } = options;
+  plot = await createMapPlot(host, { columns: createColumns(), renderer, spec, viewport: start, ...rest });
+  await plot.ready;
+  plot.use(createDefaultMapBindings({ preset }));
+  plot.use(createDefaultMapOverlays());
+  log = [];
+  plot.on('viewportchange', ({ phase, reason }) => log.push(`${reason} ${phase}`));
+  plot.on('selectionchange', ({ filters, selectedCount }) => log.push(`select ${selectedCount} ${filters[0]?.shape ?? ''}`.trim()));
+  plot.on('markerchange', ({ marker, phase, source }) => log.push(`marker ${phase} ${source} ${marker.x > 4}`));
+  plot.on('sizeadjustrequest', ({ delta }) => log.push(`size ${delta}`));
+  plot.on('viewportundorequest', () => log.push('undo'));
+  plot.on('measurementchange', (measurement) => log.push(measurement === null ? 'measured' : 'measure'));
+  await settle();
+}
+
+export async function read() {
+  await settle();
+  const events = log.filter((entry, index) => entry !== log[index - 1]);
+  log = [];
+  const { hoverSourceIndex, selectedSourceIndices, viewport } = plot.commands.getStateSnapshot();
+  return { events, hoverSourceIndex, selected: [...selectedSourceIndices], viewport };
+}
+
+export const update = (options: Parameters<Plot['update']>[0]) => plot.update(options);
+export const setMarkers = (markers: MapMarker[]) => plot.commands.setMarkers(markers);
+export const placeOf = (row: number) => plot.commands.project({ x: rows[row]!.lon, y: rows[row]!.lat });
+export async function view(viewport: MapViewport, projection: MapProjection = 'mercator') {
+  plot.update({ projection });
+  plot.commands.setViewport(viewport);
+  await settle(120);
+}
+
+export async function selectBothWays(points: readonly { x: number; y: number }[]) {
+  const blocking = plot.commands.selectLasso({ points });
+  plot.commands.clearSelection();
+  const later = await plot.commands.selectLassoAsync({ points });
+  return [blocking, later].map((event) => [...event!.sourceIndices]);
+}
+
+/** A basemap with a camera of its own, like one that draws with another library. */
+export async function openWithBasemap(renderer: ResolvedPlotRenderer) {
+  const calls: string[] = [];
+  let handlers: MapBasemapHandlers | null = null;
+  let viewport = { bearing: 0, pitch: 0, ...start };
+  const basemap: MapBasemap = {
+    maxZoom: 9,
+    attach(next) {
+      handlers = next;
+      return () => { handlers = null; };
+    },
+    getCamera: () => ({ projection: 'mercator', viewport }),
+    setView(next) {
+      viewport = next;
+      handlers?.onViewChange('commit');
+      requestAnimationFrame(() => handlers?.onFrame());
+    },
+  };
+  await open(renderer, { basemap, viewport: undefined });
+  plot.on('viewportrender', () => calls.push('drawn'));
+  const first = plot.commands.getStateSnapshot().viewport.zoom;
+  plot.commands.setViewport({ center: { x: 5, y: 53 }, zoom: 12 });
+  await settle();
+  const own = await read();
+  // The basemap moves on its own, like with its own zoom button.
+  viewport = { ...viewport, zoom: 6 };
+  handlers!.onViewChange('commit');
+  handlers!.onFrame();
+  const moved = await read();
+  const drawn = calls.length > 1;
+  close();
+  return { detached: handlers === null, drawn, first, moved: [moved.events, moved.viewport.zoom], own: [own.events, own.viewport.zoom] };
+}
+
+/** A map and a scatter plot over the same rows with a filter. */
+export async function openLinked(renderer: ResolvedPlotRenderer) {
+  const second = document.createElement('div');
+  second.style.cssText = 'position:relative;width:800px;height:200px';
+  host.after(second);
+  const columns = createColumns();
+  const viewOf = createMapClientDataView({ columns });
+  const link = createPlotLink({ rowCount: count });
+  await open(renderer, { clientView: { view: viewOf }, columns });
+  const points = { ids: columns.ids, x: columns.x, y: { speed: columns.y.speed! } };
+  const scatter = await createScatterPlot(second, {
+    axisMode: 'xy', clientView: { view: createScatterClientDataView({ columns: points }) }, columns: points, mode: 'select', renderer,
+    spec: { plots: [{ id: 'speed', label: 'Speed', yKey: 'speed' }], xLabel: 'Longitude' },
+    viewport: { x: { max: 6, min: 2 }, yByPlot: { speed: { max: 80, min: 0 } } },
+  });
+  scatter.use(createDefaultScatterBindings());
+  link.connect('map', plot);
+  link.connect('scatter', scatter);
+  others = [scatter, { dispose: () => second.remove() }];
+  // Half of the sea, from the map.
+  plot.commands.selectRectangle({ bounds: { x: { max: 3.95, min: 1.95 }, y: { max: 57, min: 50 } } });
+  await settle(150);
+  const matches = link.getCount();
+  // The first ship only, then the slower rows from the scatter plot.
+  viewOf.addFilter({ id: 'ship', predicate: { field: 'series', op: 'eq', value: 1 } });
+  await settle(150);
+  const area = plot.commands.getDataBounds()!.y;
+  plot.commands.clearSelection();
+  scatter.commands.selectRectangle({ bounds: { x: { max: 7, min: 1 }, y: { max: 19.5, min: -1 }, yKey: 'speed' }, kind: 'replace', plotId: 'speed' });
+  await settle(150);
+  const shown = plot.commands.getDataBounds()!.x;
+  return { area, matches, shown };
+}
+
+export function close() {
+  for (const other of others) other.dispose();
+  others = [];
+  plot.dispose();
+}

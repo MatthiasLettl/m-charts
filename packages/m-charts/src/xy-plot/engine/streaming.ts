@@ -342,7 +342,8 @@ export async function mountXyStream<
   });
 }
 
-interface StreamColumnStorage {
+/** @internal */
+export interface StreamColumnStorage {
   axisByColumn?: Readonly<Record<string, XyEncodedAxis>>;
   capacity: number;
   color?: XyColorArray;
@@ -373,7 +374,8 @@ function getOptionalColumns(columns: XyStreamColumns): Record<string, XyTypedNum
   };
 }
 
-function createStreamColumnStorage(
+/** @internal */
+export function createStreamColumnStorage(
   template: XyStreamColumns, capacity: number, idAt: ((sourceIndex: number) => string) | undefined,
   packedStyles: Uint32Array | undefined,
 ): StreamColumnStorage {
@@ -399,7 +401,8 @@ function allocateColumns(columns: Readonly<Record<string, XyTypedNumericArray>>,
   return Object.fromEntries(Object.entries(columns).map(([key, values]) => [key, allocateNumericLike(values, capacity)]));
 }
 
-function validateStreamBatch(
+/** @internal */
+export function validateStreamBatch(
   { columns, packedStyles }: XyStreamBatch, spec: XyPlotSpec, startPoint: number, { getYKeys, name }: XyStreamChart,
 ): number {
   const count = columns.x.length;
@@ -426,7 +429,8 @@ function validateStreamBatch(
   return count;
 }
 
-function ensureStreamColumnCapacity(storage: StreamColumnStorage, required: number): void {
+/** @internal */
+export function ensureStreamColumnCapacity(storage: StreamColumnStorage, required: number): void {
   if (required <= storage.capacity) return;
   let capacity = storage.capacity;
   while (capacity < required) capacity *= 2;
@@ -445,7 +449,8 @@ function ensureStreamColumnCapacity(storage: StreamColumnStorage, required: numb
   storage.capacity = capacity;
 }
 
-function appendStreamColumns(
+/** @internal */
+export function appendStreamColumns(
   storage: StreamColumnStorage, { columns: batch, packedStyles }: XyStreamBatch, offset: number,
   { decodePackedStyles, name }: XyStreamChart,
 ): void {
@@ -490,7 +495,8 @@ function copyMetadata<T>(target: T[] | undefined, source: readonly T[] | undefin
   for (let index = 0; index < source.length; index += 1) target[offset + index] = source[index]!;
 }
 
-function createVisibleStreamColumns(storage: StreamColumnStorage, count: number): XyStreamColumns {
+/** @internal */
+export function createVisibleStreamColumns(storage: StreamColumnStorage, count: number): XyStreamColumns {
   const show = (columns: Record<string, XyTypedNumericArray>) =>
     Object.fromEntries(Object.entries(columns).map(([key, values]) => [key, values.subarray(0, count) as XyTypedNumericArray]));
   const { color, colorFormat, idAt, ids, recordIdentityBySourceIndex, tableBySourceIndex, xKey } = storage;
@@ -543,7 +549,8 @@ function updateStreamAxisDomains(
   storage.axisByColumn = axisByColumn;
 }
 
-async function readNextNonEmptyBatch(
+/** @internal */
+export async function readNextNonEmptyBatch(
   iterator: AsyncIterator<XyStreamBatch>,
   signal: AbortSignal,
 ): Promise<XyStreamBatch | null> {
@@ -555,13 +562,15 @@ async function readNextNonEmptyBatch(
   }
 }
 
-function validateStreamCountHint(chart: string, value: number | undefined, name: string): void {
+/** @internal */
+export function validateStreamCountHint(chart: string, value: number | undefined, name: string): void {
   if (value !== undefined && (!Number.isSafeInteger(value) || value < 1)) {
     throw new Error(`Streamed ${chart} ${name} must be a positive safe integer.`);
   }
 }
 
-function normalizeStreamCapacity(requested: number | undefined, required: number): number {
+/** @internal */
+export function normalizeStreamCapacity(requested: number | undefined, required: number): number {
   if (requested !== undefined && requested >= required) return requested;
   let capacity = 65_536;
   while (capacity < required) capacity *= 2;

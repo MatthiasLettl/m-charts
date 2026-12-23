@@ -6,6 +6,8 @@ import {
   createLineClientDataView,
   createLinePlot,
   createLineStreamingPlot,
+  createMapPlot,
+  createMapStreamingPlot,
   createParallelClientDataView,
   createParallelPlot,
   createParallelPlotBuffers,
@@ -46,6 +48,7 @@ const histogramSpec = {
 };
 const histogram = { columns: { ids, valuesByParameter: { x }, parameters: histogramSpec.parameters }, spec: histogramSpec };
 const parallel = { buffers: createParallelPlotBuffers({ axisOrder: ['x', 'y'], valuesByAxis: { x, y }, ids }) };
+const mapSpec = { layers: [{ type: 'line' as const, yKey: 'y' }, { type: 'point' as const, yKey: 'y' }] };
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
 
 function checkGL(renderer: ResolvedPlotRenderer) {
@@ -61,6 +64,7 @@ function checkGL(renderer: ResolvedPlotRenderer) {
 export const plots = {
   scatter: (settings: RendererOptions) => createScatterPlot(host, { ...settings, ...scatter }),
   line: (settings: RendererOptions) => createLinePlot(host, { ...settings, ...scatter }),
+  map: (settings: RendererOptions) => createMapPlot(host, { ...settings, columns: scatter.columns, spec: mapSpec }),
   histogram: (settings: RendererOptions) => createHistogramPlot(host, { ...settings, ...histogram }),
   parallel: (settings: RendererOptions) => createParallelPlot(host, { ...settings, ...parallel }),
 };
@@ -974,6 +978,13 @@ export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRe
         return { columns: { ids, valuesByParameter: { x } } };
       }),
     },
+  }) : chart === 'map' ? await createMapStreamingPlot(host, {
+    ...settings, dataSource: {
+      initialCapacity, spec: mapSpec, batches: source((i) => {
+        const { ids, x, y } = subset(i);
+        return { columns: { ids, series: Uint8Array.of(0, 0), x, y: { y } } };
+      }),
+    },
   }) : chart === 'line' ? await createLineStreamingPlot(host, {
     ...settings, mode: 'select', axisMode: 'xy', selectedSourceIndices: Uint32Array.of(0, 3),
     dataSource: {
@@ -1150,6 +1161,8 @@ export async function abortStream(chart: keyof typeof plots, atStartup: boolean)
     },
   }) : chart === 'histogram' ? createHistogramStreamingPlot(host, {
     ...settings, dataSource: { spec: histogramSpec, batches: source({ columns: histogram.columns }) },
+  }) : chart === 'map' ? createMapStreamingPlot(host, {
+    ...settings, dataSource: { spec: mapSpec, batches: source({ columns: scatter.columns }) },
   }) : (chart === 'line' ? createLineStreamingPlot : createScatterStreamingPlot)(host, {
     ...settings, mode: 'select', axisMode: 'xy', dataSource: { spec: scatterSpec, batches: source({ columns: scatter.columns }) },
   });

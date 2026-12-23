@@ -1,0 +1,280 @@
+import { MapCamera, normalizeBearing, resolveMapViewport, TILE_SIZE_CSS_PX, type MapCameraState } from './camera.js';
+import { clampLatitude, latToUnits, lonToUnits, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude } from './mercator.js';
+import type { MapBounds, MapColumns, MapPlotSpec, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
+
+export const DEFAULT_MIN_ZOOM = 0;
+export const DEFAULT_MAX_ZOOM = 22;
+const DEGREES = Math.PI / 180;
+
+export interface MapSize {
+  readonly height: number;
+  readonly width: number;
+}
+
+export function isMapBounds(viewport: MapBounds | MapViewport): viewport is MapBounds {
+  return 'x' in viewport && 'y' in viewport;
+}
+
+/** Columns with a longitude and a latitude that the visible layers draw. */
+export function getPositionKeys({ layers }: MapPlotSpec): readonly { readonly xKey?: string; readonly yKey: string }[] {
+  const keys = layers.flatMap((layer): { xKey?: string; yKey: string }[] => layer.visible === false ? [] : [
+    { xKey: layer.xKey, yKey: layer.yKey },
+    ...(layer.type === 'segment' ? [{ xKey: layer.endXKey, yKey: layer.endYKey }] : []),
+  ]);
+  return keys.filter(({ xKey, yKey }, index) =>
+    keys.findIndex((other) => other.xKey === xKey && other.yKey === yKey) === index);
+}
+
+/** Smallest area with every visible position. Null without any position. */
+export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapBounds | null {
+  let [minY, maxY] = [Infinity, -Infinity];
+  // Longitudes form a circle. The area leaves out the widest empty part of it.
+  const slots = 720;
+  const used = new Uint8Array(slots);
+  const lows = new Float64Array(slots).fill(Infinity);
+  const highs = new Float64Array(slots).fill(-Infinity);
+  const { activeMask } = columns;
+  for (const { xKey, yKey } of getPositionKeys(spec)) {
+    const x = xKey === undefined ? columns.x : columns.y[xKey];
+    const y = columns.y[yKey];
+    if (x === undefined || y === undefined) continue;
+    for (let row = 0; row < x.length; row += 1) {
+      const longitude = x[row]!;
+      const latitude = y[row]!;
+      if (!(Math.abs(longitude) <= 540 && Math.abs(latitude) <= 90)) continue;
+      if (activeMask !== undefined && (activeMask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
+      if (latitude < minY) minY = latitude;
+      if (latitude > maxY) maxY = latitude;
+      const wrapped = wrapLongitude(longitude);
+      const slot = Math.min(slots - 1, Math.floor((wrapped + 180) * slots / 360));
+      used[slot] = 1;
+      if (wrapped < lows[slot]!) lows[slot] = wrapped;
+      if (wrapped > highs[slot]!) highs[slot] = wrapped;
+    }
+  }
+  if (minY > maxY) return null;
+  const filled = [...used.keys()].filter((slot) => used[slot] === 1);
+  let start = filled[0]!;
+  let end = filled.at(-1)!;
+  let widest = lows[start]! + 360 - highs[end]!;
+  for (let index = 1; index < filled.length; index += 1) {
+    const gap = lows[filled[index]!]! - highs[filled[index - 1]!]!;
+    // Areas that cross the antimeridian are harder to work with, so they need a clear reason.
+    if (gap > widest + 1) {
+      widest = gap;
+      start = filled[index]!;
+      end = filled[index - 1]!;
+    }
+  }
+  const min = lows[start]!;
+  const max = highs[end]!;
+  return { x: { max: max < min ? max + 360 : max, min }, y: { max: maxY, min: minY } };
+}
+
+/** The closest view that shows all of `bounds`. */
+export function fitMapBounds(
+  bounds: MapBounds, { height, width }: MapSize,
+  { maxZoom = 16, minZoom = DEFAULT_MIN_ZOOM, padding = 32 }: {
+    /** Default 16. Only matters for a small area. */
+    readonly maxZoom?: number;
+    readonly minZoom?: number;
+    /** In CSS pixels. Default 32. */
+    readonly padding?: number;
+  } = {},
+): ResolvedMapViewport {
+  const left = lonToUnits(bounds.x.min);
+  const right = lonToUnits(bounds.x.max);
+  const top = latToUnits(bounds.y.max);
+  const bottom = latToUnits(bounds.y.min);
+  const inset = Math.min(padding, width / 4, height / 4);
+  const scale = Math.min(
+    Math.max(1, width - 2 * inset) / Math.max(right - left, 1e-9),
+    Math.max(1, height - 2 * inset) / Math.max(bottom - top, 1e-9),
+  );
+  const zoom = Math.log2(scale * WORLD_UNITS / TILE_SIZE_CSS_PX);
+  return resolveMapViewport({
+    center: { x: unitsToLon((left + right) / 2), y: unitsToLat((top + bottom) / 2) },
+    zoom: Math.min(maxZoom, Math.max(minZoom, zoom)),
+  });
+}
+
+export interface MapMove {
+  readonly bearing?: number;
+  readonly pitch?: number;
+  /** Position on the screen before and after in CSS pixels. */
+  readonly from: { readonly x: number; readonly y: number };
+  readonly to?: { readonly x: number; readonly y: number };
+  readonly zoom?: number;
+}
+
+/** Changes the view so that the ground below `from` is below `to` afterwards. */
+export function moveMapViewport(camera: MapCamera, { bearing, from, pitch, to = from, zoom }: MapMove): ResolvedMapViewport {
+  const { globeness, height, viewport, width } = camera;
+  const next = resolveMapViewport({
+    bearing: bearing ?? viewport.bearing,
+    center: viewport.center,
+    pitch: pitch ?? viewport.pitch,
+    zoom: zoom ?? viewport.zoom,
+  });
+  const projection: MapProjection = globeness > 0 ? 'globe' : 'mercator';
+  const anchor = camera.unproject(from.x, from.y);
+  if (anchor === null) {
+    // Next to the globe or above the horizon. Move by the same distance at the center.
+    const scale = 1 / camera.pxPerUnit;
+    return globeness > 0 ? keepGlobeSize(viewport, next, {
+      x: camera.originX - (to.x - from.x) * scale,
+      y: camera.originY - (to.y - from.y) * scale,
+    }) : next;
+  }
+  const target = { x: camera.originX + anchor.x, y: camera.originY + anchor.y };
+  if (projection === 'mercator') {
+    const offset = new MapCamera({ projection, viewport: next }, width, height).unproject(to.x, to.y);
+    return offset === null ? next : withCenter(next, { x: target.x - offset.x, y: target.y - offset.y });
+  }
+  // A move on the globe also turns it, so approach the center step by step.
+  let result = next;
+  for (let round = 0; round < 6; round += 1) {
+    const probe = new MapCamera({ projection, viewport: result }, width, height);
+    const current = probe.unproject(to.x, to.y);
+    if (current === null) return round === 0 ? next : result;
+    const x = (target.x - probe.originX - current.x) / WORLD_UNITS;
+    const deltaX = (x - Math.round(x)) * WORLD_UNITS;
+    const deltaY = target.y - probe.originY - current.y;
+    result = keepGlobeSize(viewport, { ...next, center: result.center }, { x: probe.originX + deltaX, y: probe.originY + deltaY });
+    if (Math.abs(deltaX) + Math.abs(deltaY) < 0.01 / camera.pxPerUnit) break;
+  }
+  return result;
+}
+
+function withCenter(viewport: ResolvedMapViewport, units: { readonly x: number; readonly y: number }): ResolvedMapViewport {
+  const y = Math.min(WORLD_UNITS, Math.max(0, units.y));
+  return resolveMapViewport({ ...viewport, center: { x: unitsToLon(units.x), y: unitsToLat(y) } });
+}
+
+/** The same zoom shows a larger globe closer to the poles. Moving around should not change its size. */
+function keepGlobeSize(
+  start: ResolvedMapViewport, next: ResolvedMapViewport, units: { readonly x: number; readonly y: number },
+): ResolvedMapViewport {
+  const moved = withCenter(next, units);
+  const change = Math.log2(Math.cos(moved.center.y * DEGREES) / Math.cos(start.center.y * DEGREES));
+  return { ...moved, zoom: next.zoom + change };
+}
+
+/** Limits zoom, tilt and center to what can be shown. */
+export function clampMapViewport(viewport: MapViewport, minZoom: number, maxZoom: number): ResolvedMapViewport {
+  const resolved = resolveMapViewport(viewport);
+  return {
+    ...resolved,
+    center: { x: resolved.center.x, y: clampLatitude(resolved.center.y) },
+    zoom: Math.min(maxZoom, Math.max(minZoom, resolved.zoom)),
+  };
+}
+
+/** The view that shows a rectangle of the screen as large as possible. */
+export function zoomMapToRectangle(
+  camera: MapCamera, rect: { readonly height: number; readonly width: number; readonly x: number; readonly y: number },
+): ResolvedMapViewport {
+  const { height, viewport, width } = camera;
+  const zoom = viewport.zoom + Math.log2(Math.min(width / Math.max(1, rect.width), height / Math.max(1, rect.height)));
+  return moveMapViewport(camera, {
+    from: { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 },
+    to: { x: width / 2, y: height / 2 },
+    zoom,
+  });
+}
+
+/** A view on the way from one to another. While zooming, the point that both show at the same place stays there. */
+export function interpolateMapViewport(from: ResolvedMapViewport, to: ResolvedMapViewport, progress: number): ResolvedMapViewport {
+  if (progress <= 0) return from;
+  if (progress >= 1) return to;
+  const zoom = from.zoom + (to.zoom - from.zoom) * progress;
+  const total = 1 - 2 ** (from.zoom - to.zoom);
+  const weight = Math.abs(total) < 1e-6 ? progress : (1 - 2 ** (from.zoom - zoom)) / total;
+  const startX = lonToUnits(from.center.x);
+  const startY = latToUnits(from.center.y);
+  const wayX = (lonToUnits(to.center.x) - startX) / WORLD_UNITS;
+  return {
+    bearing: normalizeBearing(from.bearing + normalizeBearing(to.bearing - from.bearing) * progress),
+    center: {
+      x: wrapLongitude(unitsToLon(startX + (wayX - Math.round(wayX)) * WORLD_UNITS * weight)),
+      y: unitsToLat(startY + (latToUnits(to.center.y) - startY) * weight),
+    },
+    pitch: from.pitch + (to.pitch - from.pitch) * progress,
+    zoom,
+  };
+}
+
+export function equalMapViewports(left: ResolvedMapViewport, right: ResolvedMapViewport): boolean {
+  return left.zoom === right.zoom && left.bearing === right.bearing && left.pitch === right.pitch &&
+    left.center.x === right.center.x && left.center.y === right.center.y;
+}
+
+/** Smallest area around the visible ground. Null when only the sky is visible. */
+export function getVisibleMapBounds(camera: MapCamera): MapBounds | null {
+  const area = getVisibleUnits(camera, 0, 0, 0);
+  if (area === null) return null;
+  const y = {
+    max: unitsToLat(Math.max(0, camera.originY + area.minY)),
+    min: unitsToLat(Math.min(WORLD_UNITS, camera.originY + area.maxY)),
+  };
+  if (area.maxX - area.minX >= WORLD_UNITS) return { x: { max: 180, min: -180 }, y };
+  const min = wrapLongitude(unitsToLon(camera.originX + area.minX));
+  return { x: { max: min + (area.maxX - area.minX) / WORLD_UNITS * 360, min }, y };
+}
+
+export interface UnitArea {
+  readonly maxX: number;
+  readonly maxY: number;
+  readonly minX: number;
+  readonly minY: number;
+}
+
+/** @internal The visible ground as steps from the center, with a margin in CSS pixels. Null when it has no simple limits. */
+export function getVisibleUnits(camera: MapCamera, margin: number, minAltitude: number, maxAltitude: number): UnitArea | null {
+  return getUnitsInRectangle(
+    camera, { height: camera.height + 2 * margin, width: camera.width + 2 * margin, x: -margin, y: -margin }, minAltitude, maxAltitude,
+  );
+}
+
+/** @internal The ground below a rectangle of the screen as steps from the center. Null when it has no simple limits. */
+export function getUnitsInRectangle(
+  camera: MapCamera, rect: { readonly height: number; readonly width: number; readonly x: number; readonly y: number },
+  minAltitude: number, maxAltitude: number,
+): UnitArea | null {
+  const { globeness } = camera;
+  let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
+  // Straight edges stay straight on a flat map. On the globe they are curves.
+  const steps = globeness > 0 ? 8 : 1;
+  const [left, top, right, bottom] = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
+  for (const altitude of minAltitude === maxAltitude ? [minAltitude] : [minAltitude, maxAltitude]) {
+    for (let index = 0; index < 4 * steps; index += 1) {
+      const side = Math.floor(index / steps);
+      const share = index % steps / steps;
+      const x = side === 0 ? left + (right - left) * share : side === 1 ? right : side === 2 ? right - (right - left) * share : left;
+      const y = side === 0 ? top : side === 1 ? top + (bottom - top) * share : side === 2 ? bottom : bottom - (bottom - top) * share;
+      const units = camera.unproject(x, y, altitude);
+      if (units === null) return null;
+      minX = Math.min(minX, units.x);
+      maxX = Math.max(maxX, units.x);
+      minY = Math.min(minY, units.y);
+      maxY = Math.max(maxY, units.y);
+    }
+  }
+  if (globeness > 0) {
+    // A pole or the antimeridian inside of the view has no limits in longitude.
+    const north = camera.project(camera.originX, 0) && camera.x >= left && camera.x <= right && camera.y >= top && camera.y <= bottom;
+    const south = camera.project(camera.originX, WORLD_UNITS - 1) && camera.x >= left && camera.x <= right &&
+      camera.y >= top && camera.y <= bottom;
+    if (north || south || maxX - minX > WORLD_UNITS / 2) return null;
+    const curve = 0.05;
+    const roomX = (maxX - minX) * curve;
+    const roomY = (maxY - minY) * curve;
+    [minX, maxX, minY, maxY] = [minX - roomX, maxX + roomX, minY - roomY, maxY + roomY];
+  }
+  return { maxX, maxY, minX, minY };
+}
+
+/** @internal */
+export function createMapCamera(state: MapCameraState, { height, width }: MapSize): MapCamera {
+  return new MapCamera(state, width, height);
+}

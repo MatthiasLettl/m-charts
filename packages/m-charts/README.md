@@ -6,8 +6,8 @@
 `m-charts` is a charting library that does the heavy work in the browser:
 drawing, binning, zooming, selecting and filtering. You style individual rows,
 assign gestures and decide how your app responds to events. It works with any
-framework or none, and draws scatter plots, lines, histograms and parallel
-coordinates on WebGPU or WebGL2.
+framework or none, and draws scatter plots, lines, maps, histograms and
+parallel coordinates on WebGPU or WebGL2.
 
 **[Live demo](https://m-charts.matthiaslettl.com)** · [GitHub](https://github.com/MatthiasLettl/m-charts) ·
 [npm](https://www.npmjs.com/package/@matthiaslettl/m-charts) ·
@@ -131,6 +131,28 @@ plot.use(createDefaultLineBindings());
 plot.use(createDefaultLineAxes()); // optional
 ```
 
+### Map
+
+Rows need a longitude and a latitude. Layers draw them as points, paths, rays or
+segments. A map from MapLibre GL JS can show below, see [Maps](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/MAP.md).
+
+```ts
+import { createDefaultMapBindings, createDefaultMapOverlays, createMapPlot } from '@matthiaslettl/m-charts';
+
+const host = document.querySelector<HTMLElement>('#chart')!;
+const columns = {
+  ids: ['A', 'B', 'C'],
+  x: new Float64Array([8.54, 7.44, 6.14]), // longitude
+  y: { latitude: new Float64Array([47.38, 46.95, 46.2]) },
+};
+const plot = await createMapPlot(host, {
+  columns,
+  spec: { layers: [{ type: 'line' as const, yKey: 'latitude' }, { type: 'point' as const, yKey: 'latitude' }] },
+});
+plot.use(createDefaultMapBindings());
+plot.use(createDefaultMapOverlays()); // optional: drag boxes, distances and pins
+```
+
 ### Histogram with a client filter
 
 ```ts
@@ -222,6 +244,10 @@ independent creation option.
   last of them, so peaks stay visible. Lines come from several columns or from a
   series column, with color, opacity and width per line or per row, dashes per
   line, and gaps for missing values.
+- [Maps](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/MAP.md) with millions of positions and paths, flat or as a globe, turned and
+  tilted, with altitudes. Points, paths, rays and segments combine over the same
+  rows. Below them lies a map of MapLibre GL JS, of another library, or none. The
+  gestures are those of the other charts or those of usual maps.
 - WebGL2 scatter, histogram, and parallel-coordinate engines. Above
   `directSegmentLimit`, WebGL2 parallel coordinates switch to the same
   pairwise density and exact-style representatives as WebGPU, so a renderer
@@ -290,12 +316,12 @@ independent creation option.
 ## Rendering Backends And Browser Support
 
 <!-- shared:browser-support -->
-- `m-scatter`, `m-line`, `m-histogram`, and `m-parallel` use WebGL2. They require a
+- `m-scatter`, `m-line`, `m-map`, `m-histogram`, and `m-parallel` use WebGL2. They require a
   WebGL2-capable browser and do not support WebGL1-only environments.
   Scatter and parallel coordinates need one texture pixel per record. The
   demo checks large datasets against the device limit before generation.
   Available memory can impose a smaller practical limit.
-- `m-scatter-webgpu`, `m-line-webgpu`, `m-histogram-webgpu`, and
+- `m-scatter-webgpu`, `m-line-webgpu`, `m-map-webgpu`, `m-histogram-webgpu`, and
   `m-parallel-webgpu` use WebGPU. They
   require a secure context and a browser/device that can return a WebGPU
   adapter. WebGPU availability and device limits can differ from WebGL2 even in
@@ -330,6 +356,7 @@ selection becomes a filter only when the host explicitly applies that action.
 | --- | --- | --- |
 | Scatter | `createScatterClientDataView({ columns })` | Color, opacity, size, shape, rotation |
 | Lines | `createLineClientDataView({ columns })` | Color, opacity, width |
+| Map | `createMapClientDataView({ columns })` | Color, opacity, size, width, shape, rotation |
 | Parallel coordinates | `createParallelClientDataView({ buffers })` | Color, opacity |
 | Raw histogram | `createHistogramClientDataView({ columns })` | Color, opacity |
 
@@ -340,7 +367,7 @@ filtered source arrays or replace the plot for each rule edit. Dispose plots
 before the controller.
 
 Scatter and parallel keep GPU source coordinates resident and update visibility
-and changed derived coordinates/styles. Lines keep their sorted rows and look up
+and changed derived coordinates/styles. Lines and maps keep their sorted rows and look up
 the visible ones again. Histograms reuse CPU/WASM source columns,
 reaggregate affected bins, and upload resulting bar geometry. The fixed WebGL2
 histogram rebuilds sorted indexes on each edit if `aggregationBackend` is omitted.
@@ -358,7 +385,7 @@ See the [API guide](https://github.com/MatthiasLettl/m-charts/blob/main/packages
 field mappings, selection-to-filter actions, and diagnostics, or the
 [agent integration guide](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/llms.md#client-data-view-integration-checklist).
 The [live demo](https://m-charts.matthiaslettl.com) has editable pipelines with JSON import/export on every
-resident scatter, line, parallel and raw histogram view.
+resident scatter, line, map, parallel and raw histogram view.
 <!-- /shared:client-data-views -->
 
 ## Linked plots
@@ -429,6 +456,7 @@ the package notes:
 - [SCATTER.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/SCATTER.md)
 - [SCATTER_WEBGPU.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/SCATTER_WEBGPU.md)
 - [LINE.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/LINE.md)
+- [MAP.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/MAP.md)
 - [HISTOGRAM.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/HISTOGRAM.md)
 - [HISTOGRAM_WEBGPU.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/HISTOGRAM_WEBGPU.md)
 - [PARALLEL.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/PARALLEL.md)

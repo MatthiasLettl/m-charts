@@ -1,0 +1,301 @@
+import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
+import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
+import { STROKE_WORDS, type MapBuffer } from './buffers.js';
+import { MapRenderer, MAX_PENDING_FRAMES, type MapDrawMetrics, type MapRendererOptions } from './renderer.js';
+import type { MapFrame, MapPointPart, MapStrokePart } from './scene.js';
+import { POINT_FRAGMENT_SHADER, POINT_VERTEX_SHADER, STROKE_FRAGMENT_SHADER, STROKE_VERTEX_SHADER } from './shaders.js';
+import { getStrokeEndSteps, MAP_UNIFORM_BYTES, writeMapUniforms } from './uniforms.js';
+
+const STROKE_BYTES = STROKE_WORDS * 4;
+const FLAG_WIDTH = 2048;
+
+export interface MapWebglRendererOptions extends MapRendererOptions {
+  /** Smooth edges for lines. By default when the first layers have some, since a canvas cannot change it later. */
+  readonly antialias?: boolean;
+  readonly preserveDrawingBuffer?: boolean;
+}
+
+interface GpuBuffer {
+  readonly buffer: WebGLBuffer;
+  byteLength: number;
+  /** Uploaded values. */
+  length: number;
+  usedAt: number;
+  version: number;
+}
+
+interface FlagTexture {
+  readonly texture: WebGLTexture;
+  usedAt: number;
+}
+
+interface Program {
+  readonly first: WebGLUniformLocation | null;
+  readonly program: WebGLProgram;
+}
+
+export class MapWebglRenderer extends MapRenderer {
+  private readonly buffers = new Map<MapBuffer, GpuBuffer>();
+  private readonly flags = new Map<MapBuffer, FlagTexture>();
+  private frameNumber = 0;
+  private readonly gl: WebGL2RenderingContext;
+  private readonly gpuTimer: WebglGpuTimer;
+  /** Signals of the frames that the GPU has not finished. */
+  private pendingFrames: WebGLSync[] = [];
+  private readonly points: Program;
+  private readonly pointArray: WebGLVertexArrayObject;
+  private readonly strokes: Program;
+  private readonly strokeArray: WebGLVertexArrayObject;
+  private readonly uniforms: WebGLBuffer;
+  private readonly uniformData = new ArrayBuffer(MAP_UNIFORM_BYTES);
+  private uploadBytes = 0;
+
+  constructor({ antialias, preserveDrawingBuffer = false, ...options }: MapWebglRendererOptions) {
+    super(options);
+    const gl = acquireWebgl2(options.canvas, {
+      alpha: true, antialias: antialias ?? options.spec.layers.some(({ type }) => type !== 'point'), depth: true,
+      powerPreference: 'high-performance', premultipliedAlpha: true, preserveDrawingBuffer,
+    });
+    if (gl === null) throw new Error('WebGL2 is unavailable in this browser.');
+    this.gl = gl;
+    const startedAt = performance.now();
+    this.points = createProgram(gl, POINT_VERTEX_SHADER, POINT_FRAGMENT_SHADER);
+    this.strokes = createProgram(gl, STROKE_VERTEX_SHADER, STROKE_FRAGMENT_SHADER);
+    this.gpuTimer = createWebglGpuTimer(gl);
+    this.pointArray = createVertexArray(gl, 3);
+    this.strokeArray = createVertexArray(gl, 6);
+    const uniforms = gl.createBuffer();
+    if (uniforms === null) throw new Error('The map buffers could not be allocated.');
+    this.uniforms = uniforms;
+    this.emitMetrics({
+      durationMs: performance.now() - startedAt, gpuTimerSupported: this.gpuTimer.supported, phase: 'init',
+      pointCount: options.columns.x.length,
+    });
+  }
+
+  /** GPU behind this renderer, as the browser reports it. */
+  getGpuInfo(): GpuInfo {
+    return readWebglGpuInfo(this.gl);
+  }
+
+  protected drawFrame(frame: MapFrame): MapDrawMetrics | null {
+    const { gl } = this;
+    if (gl.isContextLost()) return null;
+    const timing = this.gpuTimer.poll();
+    this.frameNumber += 1;
+    this.uploadBytes = 0;
+    this.gpuTimer.begin();
+    gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+    gl.depthMask(true);
+    const [red, green, blue, alpha] = this.scene.theme.backgroundColor;
+    gl.clearColor(red * alpha, green * alpha, blue * alpha, alpha);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.depthFunc(gl.LESS);
+    gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.uniforms);
+    let drawCalls = 0;
+    for (const part of frame.parts) {
+      writeMapUniforms(frame, part, this.uniformData);
+      gl.bindBuffer(gl.UNIFORM_BUFFER, this.uniforms);
+      gl.bufferData(gl.UNIFORM_BUFFER, this.uniformData, gl.DYNAMIC_DRAW);
+      drawCalls += part.kind === 'point' ? this.drawPoints(part) : this.drawStrokes(frame, part);
+    }
+    gl.bindVertexArray(null);
+    this.gpuTimer.end();
+    this.deleteUnused();
+    const signal = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (signal !== null) this.pendingFrames.push(signal);
+    gl.flush();
+    return {
+      drawCalls,
+      gpuDurationMs: timing?.disjoint ? undefined : timing?.durationMs,
+      gpuTimerSupported: this.gpuTimer.supported,
+      uploadBytes: this.uploadBytes,
+    };
+  }
+
+  protected override isGpuBehind(): boolean {
+    const { gl } = this;
+    if (gl.isContextLost()) this.pendingFrames = [];
+    while (this.pendingFrames.length > 0 && gl.getSyncParameter(this.pendingFrames[0]!, gl.SYNC_STATUS) === gl.SIGNALED) {
+      gl.deleteSync(this.pendingFrames.shift()!);
+    }
+    return this.pendingFrames.length >= MAX_PENDING_FRAMES;
+  }
+
+  protected release(): void {
+    const { gl } = this;
+    for (const signal of this.pendingFrames) gl.deleteSync(signal);
+    this.gpuTimer.dispose();
+    for (const { buffer } of this.buffers.values()) gl.deleteBuffer(buffer);
+    for (const { texture } of this.flags.values()) gl.deleteTexture(texture);
+    gl.deleteBuffer(this.uniforms);
+    gl.deleteVertexArray(this.pointArray);
+    gl.deleteVertexArray(this.strokeArray);
+    gl.deleteProgram(this.points.program);
+    gl.deleteProgram(this.strokes.program);
+  }
+
+  private drawPoints({ altitudes, flags, looks, positions, runs }: MapPointPart): number {
+    const { gl } = this;
+    const positionBuffer = this.upload(positions);
+    const altitudeBuffer = altitudes && this.upload(altitudes);
+    const isUniform = looks.length === 2;
+    const lookBuffer = isUniform ? null : this.upload(looks);
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(this.points.program);
+    if (flags !== null) this.bindFlags(flags);
+    gl.bindVertexArray(this.pointArray);
+    if (isUniform) {
+      gl.disableVertexAttribArray(1);
+      gl.vertexAttribI4ui(1, looks.data[0]!, looks.data[1]!, 0, 0);
+    } else {
+      gl.enableVertexAttribArray(1);
+    }
+    if (altitudeBuffer === null) {
+      gl.disableVertexAttribArray(2);
+      gl.vertexAttrib1f(2, 0);
+    } else {
+      gl.enableVertexAttribArray(2);
+    }
+    for (let index = 0; index < runs.length; index += 2) {
+      const first = runs[index]!;
+      // WebGL2 has no first instance, so the attributes start there instead.
+      gl.uniform1ui(this.points.first, first);
+      gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+      gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 8, first * 8);
+      if (lookBuffer !== null) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, lookBuffer);
+        gl.vertexAttribIPointer(1, 2, gl.UNSIGNED_INT, 8, first * 8);
+      }
+      if (altitudeBuffer !== null) {
+        gl.bindBuffer(gl.ARRAY_BUFFER, altitudeBuffer);
+        gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 4, first * 4);
+      }
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, runs[index + 1]!);
+    }
+    return runs.length / 2;
+  }
+
+  private drawStrokes({ pixelRatio, sizeScale }: MapFrame, { count, isPath, maxWidth, points }: MapStrokePart): number {
+    if (count < 2) return 0;
+    const { gl } = this;
+    const buffer = this.upload(points);
+    if (isPath) gl.enable(gl.DEPTH_TEST);
+    else gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(this.strokes.program);
+    gl.bindVertexArray(this.strokeArray);
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, STROKE_BYTES, 0);
+    gl.vertexAttribIPointer(1, 2, gl.UNSIGNED_INT, STROKE_BYTES, 8);
+    gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, STROKE_BYTES, 16);
+    gl.vertexAttribPointer(3, 1, gl.FLOAT, false, STROKE_BYTES, 20);
+    // The next point is the end of the stroke.
+    gl.vertexAttribIPointer(4, 2, gl.UNSIGNED_INT, STROKE_BYTES, STROKE_BYTES);
+    gl.vertexAttribPointer(5, 1, gl.FLOAT, false, STROKE_BYTES, STROKE_BYTES + 20);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4 * (getStrokeEndSteps(maxWidth * sizeScale * pixelRatio) + 1), count - 1);
+    return 1;
+  }
+
+  private upload(source: MapBuffer): WebGLBuffer {
+    const { gl } = this;
+    let target = this.buffers.get(source);
+    if (target === undefined) {
+      const buffer = gl.createBuffer();
+      if (buffer === null) throw new Error('The map buffers could not be allocated.');
+      target = { buffer, byteLength: 0, length: 0, usedAt: 0, version: 0 };
+      this.buffers.set(source, target);
+    }
+    target.usedAt = this.frameNumber;
+    const byteLength = source.length * 4;
+    if (target.version === source.version && target.length === source.length) return target.buffer;
+    gl.bindBuffer(gl.ARRAY_BUFFER, target.buffer);
+    let from = target.version === source.version ? target.length : 0;
+    if (from === 0 || byteLength > target.byteLength) {
+      // Leaves room only when more values followed before.
+      if (byteLength > target.byteLength) target.byteLength = target.byteLength === 0 ? byteLength : Math.ceil(byteLength * 1.5 / 4) * 4;
+      // New storage, so that the GPU can finish the last frame with the old one.
+      gl.bufferData(gl.ARRAY_BUFFER, target.byteLength, gl.DYNAMIC_DRAW);
+      from = 0;
+    }
+    if (source.length > from) gl.bufferSubData(gl.ARRAY_BUFFER, from * 4, source.data, from, source.length - from);
+    this.uploadBytes += byteLength - from * 4;
+    target.length = source.length;
+    target.version = source.version;
+    return target.buffer;
+  }
+
+  /** One bit per row. A new filter always brings a new buffer. */
+  private bindFlags(source: MapBuffer): void {
+    const { gl } = this;
+    let target = this.flags.get(source);
+    gl.activeTexture(gl.TEXTURE0);
+    if (target === undefined) {
+      const texture = gl.createTexture();
+      if (texture === null) throw new Error('The map filter could not be allocated.');
+      target = { texture, usedAt: 0 };
+      this.flags.set(source, target);
+      const height = Math.max(1, Math.ceil(source.length / FLAG_WIDTH));
+      const words = new Uint32Array(FLAG_WIDTH * height);
+      words.set(source.data.subarray(0, source.length));
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, FLAG_WIDTH, height);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, FLAG_WIDTH, height, gl.RED_INTEGER, gl.UNSIGNED_INT, words);
+      this.uploadBytes += words.byteLength;
+    } else {
+      gl.bindTexture(gl.TEXTURE_2D, target.texture);
+    }
+    target.usedAt = this.frameNumber;
+  }
+
+  private deleteUnused(): void {
+    const { gl } = this;
+    for (const [source, { buffer, usedAt }] of this.buffers) {
+      if (usedAt === this.frameNumber) continue;
+      gl.deleteBuffer(buffer);
+      this.buffers.delete(source);
+    }
+    for (const [source, { texture, usedAt }] of this.flags) {
+      if (usedAt === this.frameNumber) continue;
+      gl.deleteTexture(texture);
+      this.flags.delete(source);
+    }
+  }
+}
+
+function createVertexArray(gl: WebGL2RenderingContext, attributes: number): WebGLVertexArrayObject {
+  const vertexArray = gl.createVertexArray();
+  if (vertexArray === null) throw new Error('The map vertex arrays could not be allocated.');
+  gl.bindVertexArray(vertexArray);
+  for (let location = 0; location < attributes; location += 1) {
+    gl.enableVertexAttribArray(location);
+    gl.vertexAttribDivisor(location, 1);
+  }
+  gl.bindVertexArray(null);
+  return vertexArray;
+}
+
+function createProgram(gl: WebGL2RenderingContext, vertexSource: string, fragmentSource: string): Program {
+  const program = gl.createProgram();
+  const shaders = ([[gl.VERTEX_SHADER, vertexSource], [gl.FRAGMENT_SHADER, fragmentSource]] as const).map(([type, source]) => {
+    const shader = gl.createShader(type);
+    if (shader === null || program === null) throw new Error('The map shaders could not be created.');
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    gl.attachShader(program, shader);
+    return shader;
+  });
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    const log = [...shaders.map((shader) => gl.getShaderInfoLog(shader)), gl.getProgramInfoLog(program)].filter(Boolean).join('\n');
+    gl.deleteProgram(program);
+    throw new Error(`The map shaders failed: ${log}`);
+  }
+  for (const shader of shaders) gl.deleteShader(shader);
+  gl.uniformBlockBinding(program, gl.getUniformBlockIndex(program, 'Values'), 0);
+  return { first: gl.getUniformLocation(program, 'u_first'), program };
+}

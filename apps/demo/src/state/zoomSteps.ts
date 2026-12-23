@@ -16,7 +16,7 @@ export function trackZoom<View>(home: View, start: View, show: (view: View) => v
         onZoom(false);
         return;
       }
-      if (phase !== 'commit' || !['drag', 'navigator', 'rectangle-zoom', 'wheel'].includes(reason)) return;
+      if (phase !== 'commit' || !['drag', 'navigator', 'rectangle-zoom', 'rotate', 'wheel'].includes(reason)) return;
       // Turning the wheel is one step, not one per notch.
       const goesOn = reason === 'wheel' && performance.now() - wheelAt < 500;
       wheelAt = reason === 'wheel' ? performance.now() : -Infinity;

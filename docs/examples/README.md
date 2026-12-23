@@ -19,6 +19,11 @@ src/vendor/m-charts/m-line/core
 src/vendor/m-charts/m-line/engine
 src/vendor/m-charts/m-line-webgpu/core
 src/vendor/m-charts/m-line-webgpu/engine
+src/vendor/m-charts/m-map/core
+src/vendor/m-charts/m-map/engine
+src/vendor/m-charts/m-map/adapters
+src/vendor/m-charts/m-map-webgpu/core
+src/vendor/m-charts/m-map-webgpu/engine
 src/vendor/m-charts/m-histogram/core
 src/vendor/m-charts/m-histogram/engine
 src/vendor/m-charts/m-histogram-webgpu/core
@@ -44,6 +49,7 @@ Examples:
 - [Scatter WebGL2](scatter-source-copy.md)
 - [Migrate scatter from WebGL2 to WebGPU](scatter-webgpu-migration.md)
 - [Lines and areas](line-source-copy.md)
+- [Map](map-source-copy.md)
 - [Histogram](histogram-source-copy.md)
 - [Migrate histogram from WebGL2 to WebGPU](histogram-webgpu-migration.md)
 - [Parallel coordinates](parallel-source-copy.md)

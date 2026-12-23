@@ -1,0 +1,932 @@
+import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
+import {
+  brushEventNameForPhase, createEmitter, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
+} from '../../plot-engine/core/index.js';
+import { rowsToSourceIndices } from '../../xy-plot/core/asyncSelection.js';
+import { boundColumns, resetColumnIndexes } from '../../xy-plot/core/columnCache.js';
+import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
+import { createXySelectionState, mergeXySelectionSourceIndices } from '../../xy-plot/core/selection.js';
+import { normalizeHoverSourceIndex, resolveRowId } from '../../xy-plot/core/sourceSelection.js';
+import type { XyColumns, XySelectionDimension, XySelectionKind } from '../../xy-plot/core/types.js';
+import { normalizeWheelDeltaY, WHEEL_ZOOM_SENSITIVITY } from '../../xy-plot/core/zoom.js';
+import { linkedSelections, ownSelections, selectionInputs } from '../../xy-plot/engine/selectionState.js';
+import type { XyRenderState } from '../../xy-plot/engine/state.js';
+import { equalMapCameras } from '../core/basemap.js';
+import { MapCamera, resolveMapViewport, type MapCameraState } from '../core/camera.js';
+import { describeMapRow, lookupMapRow, MAP_PLOT_ID } from '../core/lookup.js';
+import { measureBearing, measureDistance, movePosition } from '../core/mercator.js';
+import { findOutOfRangeRows } from '../core/outOfRange.js';
+import type { MapRenderer, MapRendererOptions } from '../core/renderer.js';
+import { getGroundOutline, selectMapRows, selectMapRowsAsync, type MapSelectionShape } from '../core/selection.js';
+import { getMapLegend, resolveMapSpec, validateMapColumns } from '../core/spec.js';
+import type {
+  MapBounds, MapColumns, MapHoverEvent, MapMarker, MapMeasurementEvent, MapMetricsEvent, MapPosition, MapSelectionEvent, MapSelectionFilter,
+  MapViewport, ResolvedMapViewport,
+} from '../core/types.js';
+import {
+  calculateMapDomain, clampMapViewport, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, equalMapViewports, fitMapBounds, getVisibleMapBounds,
+  interpolateMapViewport, isMapBounds, moveMapViewport, zoomMapToRectangle,
+} from '../core/viewport.js';
+import type { MapFitOptions, MapLassoSelectionRequest, MapPlotCommands, MapRectangleSelectionRequest } from './mapCommands.js';
+import type {
+  MapEngineEvents, MapLayoutChangeEvent, MapLayoutSnapshot, MapViewportChangePhase, MapViewportChangeReason,
+} from './mapEvents.js';
+import type { MapOverlayDescriptor, MapOverlayKind } from './mapOverlays.js';
+import type { MapCursorState } from './mapState.js';
+import type { MapBinding, MapEngineBackend, MapEngineOptions, MapPlotInstance, MapPlotUpdateOptions } from './types.js';
+
+const MAX_POINT_MARKERS = 100;
+const MAX_ASYNC_SELECTION_ATTEMPTS = 3;
+const MIN_RECTANGLE_CSS_PX = 4;
+/** A basemap that is still loading, or in a hidden tab, may never report a frame. */
+const BASEMAP_FRAME_TIMEOUT_MS = 250;
+const BEARING_DEGREES_PER_PX = 0.5;
+const PITCH_DEGREES_PER_PX = 0.4;
+const OUT_OF_RANGE_INSET_CSS_PX = 26;
+const MAX_OUT_OF_RANGE_ROWS = 250_000;
+/** While the map moves, more rows would take too long for every frame. */
+const MAX_PREVIEW_OUT_OF_RANGE_ROWS = 5_000;
+/** A longer way is visibly curved. */
+const CURVED_DISTANCE_METERS = 50_000;
+
+interface MapInternals {
+  append(options: { readonly columns: MapColumns; readonly startPoint: number }): void;
+  /** The outline of a shape on the ground, with what a selection would report. */
+  describe(shape: MapSelectionShape, tool: 'lasso' | 'rectangle'): MapSelectionFilter;
+  finish(): void;
+  /** Rows inside of a shape, also the ones that a client view hides. */
+  select(shape: MapSelectionShape): RowMask;
+}
+
+const internals = new WeakMap<object, MapInternals>();
+
+/** @internal */
+export function getMapInternals(plot: object): MapInternals {
+  const found = internals.get(plot);
+  if (found === undefined) throw new Error('This plot is not a map.');
+  return found;
+}
+
+/** @internal Shapes on the screen by their outline on the ground, for the same rows in a preview. */
+export const screenShapes = new WeakMap<object, MapSelectionShape>();
+
+/** Outline of a shape on the ground with its limits. */
+function describeShape(shape: MapSelectionShape, camera: MapCamera): Pick<MapSelectionFilter, 'points'> & MapBounds {
+  const points = getGroundOutline(shape, camera);
+  const range = (values: readonly number[]) =>
+    values.length === 0 ? { max: 0, min: 0 } : { max: Math.max(...values), min: Math.min(...values) };
+  screenShapes.set(points, shape);
+  return { points, x: range(points.map(({ x }) => x)), y: range(points.map(({ y }) => y)) };
+}
+
+export function createMapEngine(hostElement: HTMLElement, options: MapEngineOptions, backend: MapEngineBackend): MapPlotInstance {
+  const emitter = createEmitter<MapEngineEvents>();
+  const disposables = new DisposableStack();
+  const bindingDisposables = new DisposableStack();
+  const document = hostElement.ownerDocument ?? globalThis.document;
+  if (!document) throw new Error('A map plot requires a DOM document.');
+  validateMapColumns(options.columns, resolveMapSpec(options.spec));
+
+  const { basemap } = options;
+  let optionsState: MapEngineOptions = { ...options };
+  let disposed = false;
+  let renderer: MapRenderer | null = null;
+  let rendererGeneration = 0;
+  let renderState: XyRenderState = 'idle';
+  let renderStateMessage: string | undefined;
+  let firstRenderReported = backend.asynchronousReady === true;
+  let cursorState: MapCursorState = 'default';
+  let overlays: readonly MapOverlayDescriptor[] = [];
+  let activeHover: MapHoverEvent | null = null;
+  let hoverSourceIndex = normalizeHoverSourceIndex(options.hoverSourceIndex, options.columns);
+  let measurement: MapMeasurementEvent | null = null;
+  let selectionFilters: readonly MapSelectionFilter[] = [];
+  // Changes with every selection, so a slower asynchronous one can tell it is outdated.
+  let selectionVersion = 0;
+  let pointMarkers: readonly number[] = [];
+  let markers: readonly MapMarker[] = options.markers ?? [];
+  let draggedMarker: string | null = null;
+  let size = readSize();
+  let cameraState: MapCameraState = basemap?.getCamera() ?? { projection: options.projection, viewport: { center: { x: 0, y: 0 }, zoom: 0 } };
+  let camera: MapCamera | null = null;
+  // An area waits here until the host has a size.
+  let pendingFit: { readonly bounds: MapBounds; readonly options?: MapFitOptions } | null = null;
+  let isPreview = false;
+  let stopAnimation: (() => void) | null = null;
+  let basemapTimer: ReturnType<typeof setTimeout> | undefined;
+  let drawnCamera: MapCameraState | null = null;
+  let isSettingView = false;
+  let selectedRows: { readonly columns: MapColumns; readonly rows: readonly number[]; readonly source: Uint32Array } | null = null;
+
+  const previousClassName = hostElement.className;
+  const previousPosition = hostElement.style.position;
+  hostElement.classList.add(...splitClassNames(options.hostClassName ?? backend.hostClassName));
+  // Without a style the host already can have a position from a style sheet, like the container of a basemap.
+  if (hostElement.style.position === '' && (document.defaultView?.getComputedStyle(hostElement).position ?? 'static') === 'static') {
+    hostElement.style.position = 'relative';
+  }
+  const canvas = document.createElement('canvas');
+  canvas.className = options.canvasClassName ?? backend.canvasClassName;
+  canvas.setAttribute('aria-label', options.canvasLabel ?? backend.canvasLabel);
+  canvas.dataset.renderer = backend.canvasRenderer;
+  canvas.dataset.testid = 'map-plot-canvas';
+  Object.assign(canvas.style, {
+    // The default bindings take the pointer. Without them it belongs to the basemap.
+    display: 'block', height: '100%', inset: '0', pointerEvents: 'none', position: 'absolute', width: '100%',
+  });
+  const overlayElement = document.createElement('div');
+  overlayElement.className = options.overlayClassName ?? 'map-plot-overlay';
+  overlayElement.dataset.testid = 'map-plot-overlay';
+  Object.assign(overlayElement.style, { inset: '0', overflow: 'hidden', pointerEvents: 'none', position: 'absolute' });
+  hostElement.append(canvas, overlayElement);
+  disposables.defer(() => {
+    stopAnimation?.();
+    clearTimeout(basemapTimer);
+    bindingDisposables.dispose();
+    renderer?.dispose();
+    renderer = null;
+    releaseCanvasContext(canvas);
+    canvas.remove();
+    overlayElement.remove();
+    hostElement.className = previousClassName;
+    hostElement.style.position = previousPosition;
+  });
+
+  function readSize() {
+    const rect = hostElement.getBoundingClientRect();
+    return { height: rect.height, width: rect.width };
+  }
+
+  const hasSize = () => size.width > 0 && size.height > 0;
+  const getCamera = (): MapCamera => camera ??= new MapCamera(cameraState, Math.max(1, size.width), Math.max(1, size.height));
+  const getViewport = (): ResolvedMapViewport => getCamera().viewport;
+  /** The camera of a view that the renderer may not have shown yet. */
+  const createCamera = (viewport: MapViewport): MapCamera =>
+    new MapCamera({ projection: cameraState.projection, viewport }, Math.max(1, size.width), Math.max(1, size.height));
+  const minZoom = () => Math.max(optionsState.minZoom ?? DEFAULT_MIN_ZOOM, basemap?.minZoom ?? DEFAULT_MIN_ZOOM);
+  const maxZoom = () => Math.min(optionsState.maxZoom ?? Infinity, basemap?.maxZoom ?? (optionsState.maxZoom === undefined ? DEFAULT_MAX_ZOOM : Infinity));
+
+  function setCameraState(next: MapCameraState): void {
+    cameraState = next;
+    camera = null;
+  }
+
+  function emitRenderState(state: XyRenderState, message?: string): void {
+    if (disposed || (renderState === state && renderStateMessage === message)) return;
+    renderState = state;
+    renderStateMessage = message;
+    emitter.emit('renderstate', { message, state });
+    emitter.emit('renderstatechange', { message, state });
+  }
+
+  function emitMetrics(metrics: MapMetricsEvent): void {
+    if (disposed) return;
+    optionsState.onMetrics?.(metrics);
+    emitter.emit('metrics', metrics);
+    if (metrics.phase === 'render' && !firstRenderReported) {
+      firstRenderReported = true;
+      emitRenderState('ready');
+    }
+  }
+
+  function emitInteraction(operation: string, startedAt: number, detail: object = {}): void {
+    emitMetrics({
+      at: performance.now(), detail: JSON.stringify({ operation, ...detail }), durationMs: performance.now() - startedAt, phase: 'interaction',
+    });
+  }
+
+  // View
+
+  /** Shows a view without telling the application. */
+  function applyView(requested: MapViewport, phase: MapViewportChangePhase): void {
+    const next = clampMapViewport(requested, minZoom(), maxZoom());
+    isPreview = phase === 'preview';
+    if (basemap === undefined) {
+      setCameraState({ projection: optionsState.projection, viewport: next });
+      renderer?.setCamera(cameraState, { isPreview });
+      return;
+    }
+    const before = cameraState;
+    isSettingView = true;
+    try {
+      basemap.setView(next);
+    } finally {
+      isSettingView = false;
+    }
+    setCameraState(basemap.getCamera());
+    clearTimeout(basemapTimer);
+    if (equalMapViewports(resolveMapViewport(before.viewport), getViewport())) {
+      // The basemap has nothing to draw, but the end of a gesture shows more details.
+      if (!isPreview) renderer?.setCamera(cameraState, { isPreview });
+    } else basemapTimer = setTimeout(() => renderer?.setCamera(cameraState, { isPreview: false }), BASEMAP_FRAME_TIMEOUT_MS);
+  }
+
+  function emitViewport(reason: MapViewportChangeReason, phase: MapViewportChangePhase): void {
+    const viewport = getViewport();
+    optionsState.onViewportChange?.(viewport, reason, phase);
+    emitter.emit('viewportchange', { phase, reason, viewport });
+  }
+
+  function changeView(viewport: MapViewport, reason: MapViewportChangeReason, phase: MapViewportChangePhase): ResolvedMapViewport {
+    stopAnimation?.();
+    pendingFit = null;
+    applyView(viewport, phase);
+    emitViewport(reason, phase);
+    return getViewport();
+  }
+
+  function animateView(target: MapViewport, reason: MapViewportChangeReason, durationMs: number): ResolvedMapViewport {
+    const to = clampMapViewport(target, minZoom(), maxZoom());
+    const from = getViewport();
+    const view = document.defaultView;
+    if (!(durationMs > 0) || view?.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true || equalMapViewports(from, to)) {
+      return changeView(to, reason, 'commit');
+    }
+    stopAnimation?.();
+    pendingFit = null;
+    const startedAt = performance.now();
+    let frame = 0;
+    const step = () => {
+      const share = Math.min(1, (performance.now() - startedAt) / durationMs);
+      if (share >= 1) {
+        changeView(to, reason, 'commit');
+        return;
+      }
+      frame = requestAnimationFrame(step);
+      // Fast at first, so that the map reacts at once.
+      applyView(interpolateMapViewport(from, to, 1 - (1 - share) ** 3), 'preview');
+      emitViewport(reason, 'preview');
+    };
+    stopAnimation = () => {
+      cancelAnimationFrame(frame);
+      stopAnimation = null;
+    };
+    frame = requestAnimationFrame(step);
+    return to;
+  }
+
+  const getFit = (bounds: MapBounds, fit: MapFitOptions = {}) =>
+    fitMapBounds(bounds, size, { maxZoom: Math.min(maxZoom(), fit.maxZoom ?? 16), minZoom: minZoom(), padding: fit.padding });
+
+  /** A view for an area or view from the application. Null while the host has no size. */
+  function resolveView(viewport: MapBounds | MapViewport): MapViewport | null {
+    if (!isMapBounds(viewport)) return viewport;
+    if (hasSize()) return getFit(viewport);
+    pendingFit = { bounds: viewport };
+    return null;
+  }
+
+  const getDataBounds = () => calculateMapDomain(optionsState.columns, optionsState.spec);
+
+  // Renderer
+
+  function getRendererOptions(): MapRendererOptions {
+    const { columns, opacityScale, projection, selectedSourceIndices, sizeScale, spec, theme } = optionsState;
+    return {
+      camera: cameraState, canvas, columns, hoverSourceIndex, onMetrics: emitMetrics, onRender: handleRender, opacityScale, projection,
+      selectedSourceIndices, sizeScale, spec, theme,
+    };
+  }
+
+  function handleRender(): void {
+    if (disposed) return;
+    refreshOverlays();
+    emitter.emit('viewportrender', { viewport: getViewport() });
+  }
+
+  function createRenderer(): void {
+    if (disposed || renderer !== null) return;
+    emitRenderState('rendering');
+    firstRenderReported = backend.asynchronousReady === true;
+    const generation = ++rendererGeneration;
+    const ifCurrent = (run: () => void) => {
+      if (!disposed && generation === rendererGeneration) run();
+    };
+    renderer = backend.createRenderer(getRendererOptions(), {
+      onContextLost: (detail) => ifCurrent(() => {
+        emitMetrics({ at: performance.now(), detail, phase: 'context-lost' });
+        emitter.emit('contextlost', {});
+        emitRenderState('rendering', backend.contextLostMessage ?? 'Renderer context lost; waiting for restore.');
+      }),
+      onContextRestored: (detail) => ifCurrent(() => {
+        emitMetrics({ at: performance.now(), detail, phase: 'context-restored' });
+        emitter.emit('contextrestored', {});
+        emitRenderState('ready');
+      }),
+      onError: (error) => ifCurrent(() => handleSetupError(error)),
+      onReady: () => ifCurrent(() => emitRenderState('ready')),
+    });
+    renderer.resize(size.width, size.height, globalThis.devicePixelRatio || 1);
+    if (backend.asynchronousReady !== true) emitRenderState('ready');
+  }
+
+  function handleSetupError(error: unknown): void {
+    emitRenderState('error', error instanceof Error ? error.message : 'Unknown map renderer error.');
+  }
+
+  if (backend.attachContextLifecycle !== undefined) {
+    disposables.add(backend.attachContextLifecycle(canvas, {
+      onLost(event) {
+        if (disposed) return;
+        emitMetrics({ at: performance.now(), phase: 'context-lost' });
+        emitter.emit('contextlost', { originalEvent: event });
+        emitRenderState('rendering', backend.contextLostMessage);
+        rendererGeneration += 1;
+        renderer?.dispose();
+        renderer = null;
+      },
+      onRestored(event) {
+        if (disposed) return;
+        emitMetrics({ at: performance.now(), phase: 'context-restored' });
+        emitter.emit('contextrestored', { originalEvent: event });
+        try {
+          createRenderer();
+        } catch (error) {
+          handleSetupError(error);
+        }
+      },
+    }));
+  }
+
+  function resize(next: typeof size, devicePixelRatio: number): void {
+    size = next;
+    camera = null;
+    if (pendingFit !== null && hasSize()) {
+      const { bounds, options: fit } = pendingFit;
+      pendingFit = null;
+      applyView(getFit(bounds, fit), 'commit');
+      renderer?.resize(size.width, size.height, devicePixelRatio);
+      emitViewport('fit', 'commit');
+    } else renderer?.resize(size.width, size.height, devicePixelRatio);
+    emitLayoutChange('resize');
+  }
+
+  // Layout
+
+  function getLayout(): MapLayoutSnapshot {
+    const { axisByColumn } = optionsState.columns as MapColumns & { axisByColumn?: Readonly<Record<string, XyEncodedAxis>> };
+    return { axisByColumn, heightCssPx: size.height, spec: optionsState.spec, viewport: getViewport(), widthCssPx: size.width };
+  }
+
+  function emitLayoutChange(reason: MapLayoutChangeEvent['reason']): void {
+    if (!disposed) emitter.emit('layoutchange', { layout: getLayout(), reason });
+  }
+
+  // Overlays
+
+  function replaceOverlays(kinds: readonly MapOverlayKind[], next: readonly MapOverlayDescriptor[]): void {
+    if (disposed) return;
+    const others = overlays.filter(({ kind }) => !kinds.includes(kind));
+    if (next.length === 0 && others.length === overlays.length) return;
+    overlays = [...others, ...next];
+    emitter.emit('overlaychange', { overlays, reason: next.length === 0 ? 'clear' : 'set' });
+  }
+
+  const toCss = ({ x, y }: { readonly x: number; readonly y: number }) => ({ xCssPx: x, yCssPx: y });
+
+  /** Overlays at a position on the map move with it. */
+  function refreshOverlays(isForced = false): void {
+    if (!isForced && equalMapCameras(drawnCamera, cameraState)) return;
+    drawnCamera = cameraState;
+    replaceOverlays(['marker', 'measurement-guide', 'out-of-range-markers', 'point-marker'], [
+      ...getMeasurementOverlay(), ...getPointMarkerOverlays(), ...getOutOfRangeOverlay(), ...getMarkerOverlays(),
+    ]);
+  }
+
+  function getMarkerOverlays(): MapOverlayDescriptor[] {
+    return markers.flatMap((marker): MapOverlayDescriptor[] => {
+      const place = getCamera().projectPosition(marker);
+      return place.visible
+        ? [{ dragging: marker.id === draggedMarker, id: `marker-${marker.id}`, kind: 'marker', marker, plotId: MAP_PLOT_ID, point: toCss(place) }]
+        : [];
+    });
+  }
+
+  function getPointMarkerOverlays(): MapOverlayDescriptor[] {
+    const scene = renderer?.scene;
+    if (scene === undefined) return [];
+    const { columns } = optionsState;
+    return pointMarkers.flatMap((sourceIndex): MapOverlayDescriptor[] => {
+      const hover = describeMapRow(scene, columns, scene.findRow(sourceIndex));
+      if (hover === null) return [];
+      const { canvasX, canvasY } = hover.canvasPoint;
+      if (!(canvasX >= 0 && canvasX <= size.width && canvasY >= 0 && canvasY <= size.height)) return [];
+      return [{
+        id: `point-marker-${sourceIndex}`, kind: 'point-marker', label: resolveRowId(columns, sourceIndex) ?? String(sourceIndex),
+        plotId: MAP_PLOT_ID, point: { xCssPx: canvasX, yCssPx: canvasY }, sourceIndex,
+      }];
+    });
+  }
+
+  function getOutOfRangeOverlay(): MapOverlayDescriptor[] {
+    const scene = renderer?.scene;
+    const { columns, selectedSourceIndices } = optionsState;
+    if (scene === undefined || !selectedSourceIndices?.length || !hasSize() ||
+        selectedSourceIndices.length > (isPreview ? MAX_PREVIEW_OUT_OF_RANGE_ROWS : MAX_OUT_OF_RANGE_ROWS)) return [];
+    if (selectedRows?.columns !== columns || selectedRows.source !== selectedSourceIndices) {
+      selectedRows = {
+        columns, rows: Array.from(selectedSourceIndices, (id) => scene.findRow(id)).filter((row) => scene.isRowActive(row)),
+        source: selectedSourceIndices,
+      };
+    }
+    const found = findOutOfRangeRows(scene, selectedRows.rows, OUT_OF_RANGE_INSET_CSS_PX, (row) => columns.sourceIndex?.[row] ?? row);
+    return found.length === 0 ? [] : [{ id: 'out-of-range-markers', kind: 'out-of-range-markers', markers: found, plotId: MAP_PLOT_ID }];
+  }
+
+  function getMeasurementOverlay(): MapOverlayDescriptor[] {
+    if (measurement === null) return [];
+    const { bearingDegrees, current, distanceMeters, reference } = measurement;
+    const steps = distanceMeters > CURVED_DISTANCE_METERS ? 48 : 1;
+    const path = Array.from({ length: steps + 1 }, (_, index) => {
+      const position = index === 0 ? reference : index === steps ? current
+        : movePosition(reference, bearingDegrees, distanceMeters * index / steps);
+      return getCamera().projectPosition(position);
+    }).filter(({ visible }) => visible).map(toCss);
+    return [{
+      current: toCss(getCamera().projectPosition(current)), id: 'measurement-guide', kind: 'measurement-guide', measurement, path,
+      plotId: MAP_PLOT_ID, reference: toCss(getCamera().projectPosition(reference)),
+    }];
+  }
+
+  // Hover and selection
+
+  function commitHover(hover: MapHoverEvent | null): void {
+    if (disposed) return;
+    const next = hover?.point.sourceIndex ?? null;
+    const isChanged = hoverSourceIndex !== next || activeHover?.layerId !== hover?.layerId || activeHover?.source !== hover?.source ||
+      activeHover?.stackCount !== hover?.stackCount || activeHover?.canvasPoint.canvasX !== hover?.canvasPoint.canvasX ||
+      activeHover?.canvasPoint.canvasY !== hover?.canvasPoint.canvasY;
+    activeHover = hover;
+    if (hoverSourceIndex !== next) {
+      hoverSourceIndex = next;
+      renderer?.update({ hoverSourceIndex });
+    }
+    if (!isChanged) return;
+    optionsState.onHoverChange?.(hover);
+    emitter.emit('hoverchange', hover);
+  }
+
+  function toShape(request: MapLassoSelectionRequest | MapRectangleSelectionRequest): MapSelectionShape {
+    if ('pixelPoints' in request) {
+      return { kind: 'screen', points: request.pixelPoints.map(({ xCssPx: x, yCssPx: y }) => ({ x, y })) };
+    }
+    if ('rect' in request) {
+      const { heightCssPx, widthCssPx, xCssPx: left, yCssPx: top } = request.rect;
+      return { kind: 'screen', points: createCorners({ max: left + widthCssPx, min: left }, { max: top + heightCssPx, min: top }) };
+    }
+    if ('bounds' in request) return { kind: 'ground', points: createCorners(request.bounds.x, request.bounds.y) };
+    return { kind: 'ground', points: request.points };
+  }
+
+  function createFilter(shape: MapSelectionShape, tool: 'lasso' | 'rectangle'): MapSelectionFilter {
+    const { points, x, y } = describeShape(shape, getCamera());
+    const { columns, spec } = optionsState;
+    const axes = getLayout().axisByColumn;
+    const layer = spec.layers.find(({ visible }) => visible !== false) ?? spec.layers[0]!;
+    const xKey = layer.xKey ?? columns.xKey ?? 'x';
+    const { yKey } = layer;
+    const createDimension = (axis: 'x' | 'y', parameterKey: string, range: typeof x): XySelectionDimension => {
+      const metadata = axes?.[parameterKey];
+      return {
+        axis, parameterKey, range, ...(metadata?.source && { source: metadata.source }), valueType: metadata?.kind ?? 'unknown',
+      };
+    };
+    const source = axes?.[yKey]?.source;
+    return {
+      dimensions: [createDimension('x', xKey, x), createDimension('y', yKey, y)],
+      parameterKey: yKey, plotId: MAP_PLOT_ID, points, ranges: { parameter: y, x, y }, shape: tool, ...(source && { source }), xKey, yKey,
+    };
+  }
+
+  function selectShape(
+    request: MapLassoSelectionRequest | MapRectangleSelectionRequest, tool: 'lasso' | 'rectangle',
+  ): MapSelectionEvent | null {
+    if (disposed || renderer === null) return null;
+    const startedAt = performance.now();
+    const shape = toShape(request);
+    const { columns } = optionsState;
+    const filter = createFilter(shape, tool);
+    const rows = selectMapRows(renderer.scene, columns, shape);
+    return commitSelection({
+      durationMs: performance.now() - startedAt, filter, kind: request.kind ?? 'replace', mode: 'source-indices', rows,
+      sourceIndices: rowsToSourceIndices(rows, columns), tool,
+    });
+  }
+
+  async function selectShapeAsync(
+    request: (MapLassoSelectionRequest | MapRectangleSelectionRequest) & { signal?: AbortSignal }, tool: 'lasso' | 'rectangle',
+  ): Promise<MapSelectionEvent | null> {
+    const { signal } = request;
+    if (disposed || renderer === null || signal?.aborted) return null;
+    const version = ++selectionVersion;
+    const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true;
+    const startedAt = performance.now();
+    const shape = toShape(request);
+    const filter = createFilter(shape, tool);
+    // Data that changes meanwhile needs a new pass. The blocking command ends
+    // the race when a stream is faster than that.
+    for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
+      const { columns, spec } = optionsState;
+      // The camera of a shape on the screen belongs to the first attempt.
+      if (renderer === null || (attempt > 0 && shape.kind === 'screen')) break;
+      const rows = await selectMapRowsAsync(renderer.scene, columns, shape, isCurrent);
+      if (rows === null || !isCurrent()) return null;
+      const current = optionsState.columns;
+      // Only the columns of a client view keep their values. Applications can
+      // refill the same arrays and pass them in a new object.
+      if (optionsState.spec !== spec || (current !== columns && !(
+        boundColumns.has(columns as XyColumns) && boundColumns.has(current as XyColumns) &&
+        current.x === columns.x && Object.keys(columns.y).every((key) => current.y[key] === columns.y[key])
+      ))) continue;
+      return commitSelection({
+        durationMs: performance.now() - startedAt, filter, kind: request.kind ?? 'replace', mode: 'asynchronous', rows,
+        sourceIndices: rowsToSourceIndices(rows, current), tool,
+      });
+    }
+    return selectShape({ kind: request.kind, points: filter.points }, tool);
+  }
+
+  function commitSelection({ durationMs, filter, kind, mode = 'programmatic', rows, sourceIndices: own, tool }: {
+    readonly durationMs: number;
+    readonly filter?: MapSelectionFilter;
+    readonly kind: XySelectionKind;
+    readonly mode?: string;
+    /** The rows of this gesture, also the ones that a client view hides. */
+    readonly rows?: RowMask;
+    readonly sourceIndices: Uint32Array;
+    readonly tool: MapSelectionEvent['tool'];
+  }): MapSelectionEvent {
+    selectionVersion += 1;
+    const { sampleIds, selectedCount, sourceIndices } = createXySelectionState(
+      optionsState.columns as XyColumns,
+      kind === 'append' ? mergeXySelectionSourceIndices(optionsState.selectedSourceIndices ?? new Uint32Array(0), own) : own,
+    );
+    selectionFilters = [...(kind === 'append' ? selectionFilters : []), ...(filter === undefined ? [] : [filter])];
+    optionsState = { ...optionsState, selectedSourceIndices: sourceIndices };
+    renderer?.update({ selectedSourceIndices: sourceIndices });
+    refreshOverlays(true);
+    const event: MapSelectionEvent = {
+      durationMs, filters: selectionFilters, kind, plotId: MAP_PLOT_ID, sampleIds, selectedCount, sourceIndices, tool, viewport: getViewport(),
+    };
+    selectionInputs.set(event, { continues: ownSelections.has(instance), rows, sourceIndices: own });
+    if (filter !== undefined) ownSelections.add(instance);
+    optionsState.onSelectionChange?.(event);
+    emitter.emit('selectionchange', event);
+    emitMetrics({
+      at: performance.now(), detail: JSON.stringify({ mode, operation: `${filter === undefined ? 'clear' : tool}-selection`, sampleIds, selectedCount }),
+      durationMs, phase: 'selection', selectedPointCount: selectedCount,
+    });
+    return event;
+  }
+
+  const commands: MapPlotCommands = {
+    centerRow({ durationMs = 0, sourceIndex }) {
+      const scene = renderer?.scene;
+      const row = scene === undefined ? null : describeMapRow(scene, optionsState.columns, scene.findRow(sourceIndex));
+      if (disposed || row === null) return null;
+      return animateView({ ...getViewport(), center: { x: row.point.x, y: row.point.y } }, 'programmatic', durationMs);
+    },
+    clearHover: () => commitHover(null),
+    clearOverlays(kind) {
+      const next = kind === undefined ? [] : overlays.filter((overlay) => overlay.kind !== kind);
+      if (disposed || next.length === overlays.length) return;
+      overlays = next;
+      emitter.emit('overlaychange', { overlays, reason: 'clear' });
+    },
+    clearPointMarkers() {
+      if (disposed || pointMarkers.length === 0) return;
+      pointMarkers = [];
+      refreshOverlays(true);
+    },
+    clearSelection(kind = 'replace') {
+      if (disposed) return null;
+      selectionVersion += 1;
+      selectionFilters = [];
+      ownSelections.delete(instance);
+      const none = new Uint32Array(0);
+      if (!optionsState.selectedSourceIndices?.length && !linkedSelections.has(instance)) {
+        return {
+          durationMs: 0, filters: [], kind, plotId: MAP_PLOT_ID, sampleIds: [], selectedCount: 0, sourceIndices: none, tool: 'programmatic',
+          viewport: getViewport(),
+        };
+      }
+      return commitSelection({ durationMs: 0, kind: 'replace', sourceIndices: none, tool: 'programmatic' });
+    },
+    emitBrushEvent(event) {
+      if (!disposed) emitter.emit(brushEventNameForPhase(event.phase), event as never);
+    },
+    emitGesture(event) {
+      if (!disposed) emitter.emit('gesture', event);
+    },
+    fitBounds(bounds = getDataBounds(), fit = {}) {
+      if (disposed || bounds === null) return null;
+      if (!hasSize()) {
+        pendingFit = { bounds, options: fit };
+        return null;
+      }
+      return animateView(getFit(bounds, fit), 'fit', fit.durationMs ?? 0);
+    },
+    getCanvas: () => canvas,
+    getDataBounds,
+    getHostElement: () => hostElement,
+    getLayout,
+    getLegend: () => getMapLegend(resolveMapSpec(optionsState.spec), optionsState.columns, optionsState.theme?.layerColors ?? []),
+    getMarkers: () => markers,
+    getOverlayElement: () => overlayElement,
+    getOverlays: () => overlays,
+    getRenderSnapshot: () => ({
+      canvas: {
+        cssHeight: size.height, cssWidth: size.width, devicePixelRatio: globalThis.devicePixelRatio || 1, height: canvas.height,
+        width: canvas.width,
+      },
+      renderState,
+      renderStateMessage,
+    }),
+    getStateSnapshot: () => ({
+      cursor: cursorState,
+      hoverSourceIndex,
+      markers,
+      measurement,
+      mode: optionsState.mode ?? 'select',
+      opacityScale: optionsState.opacityScale ?? 1,
+      overlays,
+      pointMarkerSourceIndices: pointMarkers,
+      projection: cameraState.projection ?? 'mercator',
+      render: commands.getRenderSnapshot(),
+      selectedSourceIndices: optionsState.selectedSourceIndices ?? new Uint32Array(0),
+      selectionFilters,
+      sizeScale: optionsState.sizeScale ?? 1,
+      viewport: getViewport(),
+    }),
+    getVisibleBounds: () => hasSize() ? getVisibleMapBounds(getCamera()) : null,
+    hoverAtPoint({ pointerCssX: x, pointerCssY: y, source }) {
+      if (disposed || renderer === null) return null;
+      const startedAt = performance.now();
+      const hover = lookupMapRow(renderer.scene, optionsState.columns, { source, x, y });
+      commitHover(hover);
+      emitMetrics({
+        at: performance.now(), detail: JSON.stringify({ candidateCount: hover?.candidateCount ?? 0, layerId: hover?.layerId }),
+        durationMs: performance.now() - startedAt, phase: 'hover', pointCount: optionsState.columns.x.length,
+      });
+      return hover;
+    },
+    moveViewport({ bearingDelta = 0, from, phase = 'commit', pitchDelta = 0, reason = 'programmatic', startViewport, to = from, zoomDelta = 0 }) {
+      if (disposed || !hasSize()) return null;
+      const start = createCamera(startViewport ?? getViewport());
+      const { bearing, pitch, zoom } = start.viewport;
+      return changeView(moveMapViewport(start, {
+        bearing: bearing + bearingDelta, from, pitch: pitch + pitchDelta, to,
+        zoom: Math.min(maxZoom(), Math.max(minZoom(), zoom + zoomDelta)),
+      }), reason, phase);
+    },
+    panFromDrag({ currentPointerCssX, currentPointerCssY, startPointerCssX, startPointerCssY, startViewport }) {
+      return commands.moveViewport({
+        from: { x: startPointerCssX, y: startPointerCssY }, phase: 'preview', reason: 'drag', startViewport,
+        to: { x: currentPointerCssX, y: currentPointerCssY },
+      });
+    },
+    project(position, altitudeMeters = 0) {
+      const { visible, x, y } = getCamera().projectPosition(position, altitudeMeters);
+      return { visible, xCssPx: x, yCssPx: y };
+    },
+    render() {
+      if (!disposed) renderer?.render();
+    },
+    requestSizeAdjust({ delta, sizeScale = optionsState.sizeScale ?? 1, source = 'command' }) {
+      if (!disposed && delta !== 0) emitter.emit('sizeadjustrequest', { delta, sizeScale, source });
+    },
+    requestViewportUndo(source = 'command') {
+      if (!disposed) emitter.emit('viewportundorequest', { source });
+    },
+    resize() {
+      if (!disposed) resize(readSize(), globalThis.devicePixelRatio || 1);
+    },
+    rotateFromDrag({ currentPointerCssX, currentPointerCssY, startPointerCssX, startPointerCssY, startViewport }) {
+      return commands.moveViewport({
+        bearingDelta: (currentPointerCssX - startPointerCssX) * BEARING_DEGREES_PER_PX,
+        from: { x: size.width / 2, y: size.height / 2 },
+        phase: 'preview',
+        pitchDelta: (startPointerCssY - currentPointerCssY) * PITCH_DEGREES_PER_PX,
+        reason: 'rotate',
+        startViewport,
+      });
+    },
+    selectLasso: (request) => selectShape(request, 'lasso'),
+    selectLassoAsync: (request) => selectShapeAsync(request, 'lasso'),
+    selectRectangle: (request) => selectShape(request, 'rectangle'),
+    selectRectangleAsync: (request) => selectShapeAsync(request, 'rectangle'),
+    setCursorState(cursor, reason = 'command') {
+      if (disposed || cursorState === cursor) return;
+      const previousCursor = cursorState;
+      cursorState = cursor;
+      emitter.emit('cursorchange', { cursor, previousCursor, reason });
+    },
+    setHoverSourceIndex(sourceIndex) {
+      if (disposed) return;
+      const scene = renderer?.scene;
+      const normalized = normalizeHoverSourceIndex(sourceIndex, optionsState.columns);
+      commitHover(scene === undefined || normalized === null
+        ? null : describeMapRow(scene, optionsState.columns, scene.findRow(normalized)));
+    },
+    setMarkerPosition({ emit = false, id, phase = 'commit', position, previousPosition, source = 'programmatic' }) {
+      const current = markers.find((marker) => marker.id === id);
+      if (disposed || current === undefined || !Number.isFinite(position.x) || !Number.isFinite(position.y)) return false;
+      const marker = { ...current, x: position.x, y: position.y };
+      markers = markers.map((other) => other.id === id ? marker : other);
+      draggedMarker = phase === 'start' || phase === 'preview' ? id : null;
+      refreshOverlays(true);
+      if (emit) {
+        const event = { id, marker, phase, previousPosition: previousPosition ?? { x: current.x, y: current.y }, source };
+        optionsState.onMarkerChange?.(event);
+        emitter.emit('markerchange', event);
+      }
+      return true;
+    },
+    setMarkers(next) {
+      if (disposed) return;
+      markers = next;
+      refreshOverlays(true);
+    },
+    setMeasurement(next) {
+      if (disposed || (next === null && measurement === null)) return;
+      measurement = next;
+      refreshOverlays(true);
+      optionsState.onMeasurementChange?.(next);
+      emitter.emit('measurementchange', next);
+    },
+    setOverlays(next, reason = 'set') {
+      if (disposed) return;
+      const kinds = new Set(next.map(({ kind }) => kind));
+      overlays = reason === 'set' ? [...overlays.filter(({ kind }) => !kinds.has(kind)), ...next] : [...next];
+      emitter.emit('overlaychange', { overlays, reason });
+    },
+    setViewport(viewport, reason = 'programmatic', phase = 'commit', { durationMs = 0 } = {}) {
+      if (disposed) return;
+      const view = resolveView(viewport);
+      if (view === null) return;
+      if (phase === 'commit') animateView(view, reason, durationMs);
+      else changeView(view, reason, phase);
+    },
+    togglePointMarker({ sourceIndex }) {
+      const scene = renderer?.scene;
+      if (disposed || scene === undefined || scene.findRow(sourceIndex) < 0) return false;
+      const isMarked = pointMarkers.includes(sourceIndex);
+      pointMarkers = isMarked ? pointMarkers.filter((other) => other !== sourceIndex) : [...pointMarkers, sourceIndex].slice(-MAX_POINT_MARKERS);
+      refreshOverlays(true);
+      return !isMarked;
+    },
+    unproject: (x, y) => getCamera().unprojectPosition(x, y),
+    zoomAtPointer({ deltaMode, deltaY, phase = 'commit', pointerCssX: x, pointerCssY: y }) {
+      if (disposed || !Number.isFinite(deltaY) || deltaY === 0) return null;
+      const startedAt = performance.now();
+      const zoomDelta = -normalizeWheelDeltaY(deltaY, deltaMode) * WHEEL_ZOOM_SENSITIVITY * Math.LOG2E;
+      const result = commands.moveViewport({ from: { x, y }, phase, reason: 'wheel', zoomDelta });
+      if (result !== null) emitInteraction('wheel-zoom', startedAt, { zoom: result.zoom });
+      return result;
+    },
+    zoomToRectangle({ currentPointerCssX, currentPointerCssY, durationMs = 0, startPointerCssX, startPointerCssY }) {
+      const x = Math.max(0, Math.min(startPointerCssX, currentPointerCssX));
+      const y = Math.max(0, Math.min(startPointerCssY, currentPointerCssY));
+      const width = Math.min(size.width, Math.max(startPointerCssX, currentPointerCssX)) - x;
+      const height = Math.min(size.height, Math.max(startPointerCssY, currentPointerCssY)) - y;
+      if (disposed || width < MIN_RECTANGLE_CSS_PX || height < MIN_RECTANGLE_CSS_PX) return null;
+      const startedAt = performance.now();
+      const result = animateView(zoomMapToRectangle(createCamera(getViewport()), { height, width, x, y }), 'rectangle-zoom', durationMs);
+      emitInteraction('rectangle-zoom', startedAt, { rectHeight: height, rectWidth: width, zoom: result.zoom });
+      return result;
+    },
+  };
+
+  const instance: MapPlotInstance = {
+    canvas,
+    commands,
+    hostElement,
+    overlayElement,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      disposables.dispose();
+      emitter.clear();
+    },
+    on: (event, handler) => emitter.on(event, handler),
+    update,
+    use(binding: MapBinding) {
+      if (disposed) return toDisposable(() => {});
+      const attached = typeof binding === 'function' ? binding(instance) : binding.attach(instance);
+      const disposable: Disposable = !attached ? toDisposable(() => {}) : typeof attached === 'function' ? toDisposable(attached) : attached;
+      bindingDisposables.add(disposable);
+      return disposable;
+    },
+  };
+
+  function update(changes: MapPlotUpdateOptions): void {
+    if (disposed) return;
+    const { columns, hoverSourceIndex: nextHover, markers: nextMarkers, selectedSourceIndices, spec, viewport, ...looks } = changes;
+    const previous = optionsState;
+    if (columns !== undefined || spec !== undefined) {
+      validateMapColumns(columns ?? previous.columns, resolveMapSpec(spec ?? previous.spec));
+    }
+    if (columns !== undefined && columns !== previous.columns && !boundColumns.has(columns as XyColumns)) {
+      resetColumnIndexes(columns as XyColumns);
+    }
+    const isRepeated = isVisibleLinkedRows(selectedSourceIndices);
+    if (selectedSourceIndices !== undefined && !isRepeated && selectedSourceIndices !== previous.selectedSourceIndices) {
+      selectionVersion += 1;
+      if (!equalIndices(previous.selectedSourceIndices, selectedSourceIndices)) {
+        selectionFilters = [];
+        ownSelections.delete(instance);
+      }
+    }
+    optionsState = { ...previous, ...Object.fromEntries(Object.entries(changes).filter(([key, value]) => value !== undefined || key in looks)) };
+    if (nextMarkers !== undefined) markers = nextMarkers;
+    if (nextHover !== undefined) {
+      hoverSourceIndex = normalizeHoverSourceIndex(nextHover, optionsState.columns);
+      activeHover = null;
+    }
+    const { opacityScale, projection, sizeScale, theme } = optionsState;
+    renderer?.update({
+      columns: optionsState.columns, hoverSourceIndex, opacityScale, projection, selectedSourceIndices: optionsState.selectedSourceIndices,
+      sizeScale, spec: optionsState.spec, theme,
+    });
+    const view = viewport === undefined ? null : resolveView(viewport);
+    if (view !== null) {
+      stopAnimation?.();
+      applyView(view, 'commit');
+    } else if (basemap === undefined && projection !== previous.projection) applyView(getViewport(), 'commit');
+    if (columns !== undefined || spec !== undefined || nextMarkers !== undefined || selectedSourceIndices !== undefined) refreshOverlays(true);
+    if (columns !== undefined || spec !== undefined || view !== null) emitLayoutChange('update');
+  }
+
+  internals.set(instance, {
+    append({ columns, startPoint }) {
+      if (disposed) return;
+      const previous = optionsState.columns as MapColumns & { axisByColumn?: unknown };
+      optionsState = { ...optionsState, columns };
+      renderer?.appendData({ columns, startPoint });
+      if (previous.axisByColumn !== (columns as typeof previous).axisByColumn) emitLayoutChange('data');
+    },
+    describe: createFilter,
+    finish: () => renderer?.finishDataAppend(),
+    select: (shape) => renderer === null ? new Uint32Array(Math.ceil(optionsState.columns.x.length / 32))
+      : selectMapRows(renderer.scene, optionsState.columns, shape),
+  });
+
+  // The first view, before the renderer draws one.
+  const firstView = options.viewport ?? (basemap === undefined ? getDataBounds() : null);
+  const view = firstView === null ? null : resolveView(firstView);
+  if (view !== null) applyView(view, 'commit');
+  try {
+    createRenderer();
+  } catch (error) {
+    handleSetupError(error);
+  }
+  if (basemap !== undefined) {
+    disposables.defer(basemap.attach({
+      onFrame() {
+        if (disposed) return;
+        const next = basemap.getCamera();
+        clearTimeout(basemapTimer);
+        // The basemap also draws frames while its tiles load.
+        if (equalMapCameras(cameraState, next) && equalMapCameras(drawnCamera, next)) return;
+        setCameraState(next);
+        renderer?.setCamera(next, { isImmediate: true, isPreview });
+      },
+      onViewChange(phase) {
+        if (disposed || isSettingView) return;
+        stopAnimation?.();
+        pendingFit = null;
+        const before = getViewport();
+        setCameraState(basemap.getCamera());
+        const isMoved = !equalMapViewports(before, getViewport());
+        if (!isMoved && phase === 'preview') return;
+        isPreview = phase === 'preview';
+        if (!isPreview) renderer?.setCamera(cameraState, { isPreview });
+        emitViewport('basemap', phase);
+      },
+    }));
+  }
+  disposables.add(createResizeLifecycle(hostElement, ({ cssSize, devicePixelRatio }) => resize(cssSize, devicePixelRatio)));
+  refreshOverlays(true);
+  return instance;
+}
+
+function createCorners(x: { readonly max: number; readonly min: number }, y: { readonly max: number; readonly min: number }): MapPosition[] {
+  return [{ x: x.min, y: y.max }, { x: x.max, y: y.max }, { x: x.max, y: y.min }, { x: x.min, y: y.min }];
+}
+
+/** A measured distance between two places. */
+export function createMapMeasurement(
+  reference: MapMeasurementEvent['reference'], current: MapMeasurementEvent['current'],
+): MapMeasurementEvent {
+  return { bearingDegrees: measureBearing(reference, current), current, distanceMeters: measureDistance(reference, current), reference };
+}
+
+function splitClassNames(className: string): string[] {
+  return className.split(/\s+/u).filter(Boolean);
+}
+
+function equalIndices(first: Uint32Array | undefined, second: Uint32Array): boolean {
+  return first === second || (first !== undefined && first.length === second.length && first.every((value, index) => value === second[index]));
+}

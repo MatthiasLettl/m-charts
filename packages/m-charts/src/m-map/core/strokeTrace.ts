@@ -1,0 +1,85 @@
+import { encodePositions, latToUnits, lonToUnits, movePosition, unitsToLat, unitsToLon, WORLD_UNITS, type MapPositions } from './mercator.js';
+import { DEFAULT_MAP_RAY_LENGTH_METERS } from './spec.js';
+import type { MapColumns, MapRayLayer, MapSegmentLayer } from './types.js';
+
+/** The shortest way over the ground is a visible curve above this length. */
+const CURVE_METERS = 50_000;
+const MAX_PIECES = 256;
+
+/** Where the strokes of a layer end, one position per row. */
+export interface StrokeEnds extends MapPositions {
+  readonly isCurved?: boolean;
+}
+
+/** Null when no row can have an end. */
+export function createStrokeEnds(layer: MapRayLayer | MapSegmentLayer, columns: MapColumns): StrokeEnds {
+  if (layer.type === 'segment') return encodePositions(columns.y[layer.endXKey]!, columns.y[layer.endYKey]!);
+  const count = columns.x.length;
+  const x = layer.xKey === undefined ? columns.x : columns.y[layer.xKey]!;
+  const y = columns.y[layer.yKey]!;
+  const angles = columns.y[layer.angleKey]!;
+  const longitudes = new Float64Array(count);
+  const latitudes = new Float64Array(count);
+  let isCurved = false;
+  for (let row = 0; row < count; row += 1) {
+    const meters = getRayLength(layer, columns, row);
+    if (meters > CURVE_METERS) isCurved = true;
+    const end = meters > 0 ? movePosition({ x: x[row]!, y: y[row]! }, angles[row]!, meters) : null;
+    longitudes[row] = end?.x ?? Number.NaN;
+    latitudes[row] = end?.y ?? Number.NaN;
+  }
+  return { ...encodePositions(longitudes, latitudes), isCurved };
+}
+
+function getRayLength({ length = DEFAULT_MAP_RAY_LENGTH_METERS, lengthKey }: MapRayLayer, { y }: MapColumns, row: number): number {
+  const own = lengthKey === undefined ? Number.NaN : y[lengthKey]![row]!;
+  return Number.isNaN(own) ? length : own;
+}
+
+/** The points of one stroke as steps from its start. */
+export class StrokeTrace {
+  count = 0;
+  readonly x = new Float64Array(MAX_PIECES + 1);
+  readonly y = new Float64Array(MAX_PIECES + 1);
+
+  /**
+   * A straight line on a flat map. The globe needs pieces of at most
+   * `pieceUnits`, so that they follow its surface.
+   */
+  setLine(fromX: number, fromY: number, toX: number, toY: number, pieceUnits: number): void {
+    const x = (toX - fromX) | 0;
+    const y = toY - fromY;
+    const pieces = getPieces(Math.max(Math.abs(x), Math.abs(y)), pieceUnits);
+    this.count = pieces + 1;
+    for (let index = 1; index <= pieces; index += 1) {
+      this.x[index] = x * index / pieces;
+      this.y[index] = y * index / pieces;
+    }
+  }
+
+  /** A ray that starts in a direction and follows the ground. */
+  setRay(layer: MapRayLayer, columns: MapColumns, row: number, positions: MapPositions, ends: StrokeEnds, pieceUnits: number): void {
+    const fromX = positions.x[row]!;
+    const fromY = positions.y[row]!;
+    const meters = ends.isCurved === true ? getRayLength(layer, columns, row) : 0;
+    if (meters <= CURVE_METERS) {
+      this.setLine(fromX, fromY, ends.x[row]!, ends.y[row]!, pieceUnits);
+      return;
+    }
+    const start = { x: unitsToLon(fromX), y: unitsToLat(fromY) };
+    const bearing = columns.y[layer.angleKey]![row]!;
+    const units = Math.max(Math.abs((ends.x[row]! - fromX) | 0), Math.abs(ends.y[row]! - fromY));
+    const pieces = Math.max(getPieces(units, pieceUnits), Math.min(MAX_PIECES, Math.ceil(meters / CURVE_METERS)));
+    this.count = pieces + 1;
+    for (let index = 1; index <= pieces; index += 1) {
+      const position = movePosition(start, bearing, meters * index / pieces);
+      this.x[index] = lonToUnits(position.x) - fromX;
+      this.y[index] = latToUnits(position.y) - fromY;
+    }
+  }
+}
+
+const getPieces = (units: number, pieceUnits: number) => Math.min(MAX_PIECES, Math.max(1, Math.ceil(units / pieceUnits)));
+
+/** On a globe with this radius a straight piece is less than half a pixel away from the surface. */
+export const getPieceUnits = (radiusPx: number): number => WORLD_UNITS / (Math.PI * Math.sqrt(Math.max(1, radiusPx)));
