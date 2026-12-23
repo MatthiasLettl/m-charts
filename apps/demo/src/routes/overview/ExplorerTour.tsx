@@ -38,11 +38,22 @@ export function ExplorerTour({ explorerTo }: { explorerTo: string }) {
   const isReady = loaded.size === STEPS.length;
   useEffect(() => {
     if (!plays || !isVisible || !isReady || step === STEPS.length - 1) return;
-    const timer = setTimeout(() => {
-      // The setting can change at any time.
-      if (!wantsNoMotion()) setStep(step + 1);
-    }, STEP_MS);
-    return () => clearTimeout(timer);
+    let timer = 0;
+    const wait = () => {
+      window.clearTimeout(timer);
+      // Nobody watches a tab in the background.
+      if (document.hidden) return;
+      timer = window.setTimeout(() => {
+        // The setting can change at any time.
+        if (!wantsNoMotion()) setStep(step + 1);
+      }, STEP_MS);
+    };
+    wait();
+    document.addEventListener('visibilitychange', wait);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', wait);
+    };
   }, [isReady, isVisible, plays, step]);
 
   return (

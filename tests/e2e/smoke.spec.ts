@@ -346,6 +346,15 @@ test('the tour of the explorer plays once and stops when a step is picked', asyn
   await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
   // The tour waits until its picture is in view.
   await page.getByRole('link', { name: 'The explorer: linked charts of a million rides' }).scrollIntoViewIfNeeded();
+  // It also waits while another tab is in front.
+  const setHidden = (hidden: boolean) => page.evaluate((value) => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }, hidden);
+  await setHidden(true);
+  await page.waitForTimeout(3600);
+  await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');
+  await setHidden(false);
   await expect(step('Rush hour')).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
   await step('All rides').click();
   await expect(step('All rides')).toHaveAttribute('aria-pressed', 'true');

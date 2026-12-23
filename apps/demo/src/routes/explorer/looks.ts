@@ -18,6 +18,8 @@ export const scale = (base: number, steps: number) => base * GROWTH ** steps;
 
 /** The library's size of a point at scale 1, in CSS pixels. */
 const POINT_PX = 4;
+/** The library draws points this much smaller when very many of them share a pixel. */
+const getDenseScale = (rowCount: number) => (rowCount > 1_000_000 ? 0.75 : 1);
 
 /** Many points pile up less when they are small. */
 export const getPointScale = (rowCount: number) => (rowCount > 100_000 ? 0.4 : rowCount > 5000 ? 0.7 : 1.2);
@@ -26,7 +28,8 @@ export const getPointScale = (rowCount: number) => (rowCount > 100_000 ? 0.4 : r
 export function getScatterSteps(mode: ScatterMode, rowCount: number): StepRange {
   if (mode === 'bubble') return STEPS;
   if (mode === 'heatmap') return { ...STEPS, min: -4 };
-  const smallest = Math.log(1 / (POINT_PX * getPointScale(rowCount) * window.devicePixelRatio)) / Math.log(GROWTH);
+  const first = POINT_PX * getPointScale(rowCount) * getDenseScale(rowCount) * window.devicePixelRatio;
+  const smallest = Math.log(1 / first) / Math.log(GROWTH);
   return { ...STEPS, min: Math.max(STEPS.min, Math.min(0, Math.ceil(smallest))) };
 }
 

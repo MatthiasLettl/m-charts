@@ -26,9 +26,11 @@ export function Details({ columns, store, table }: {
       // Away from the edge that is nearer, and never over it.
       const left = shown.x > window.innerWidth / 2 ? shown.x - offsetWidth - GAP : shown.x + GAP;
       panel.style.left = `${Math.max(0, Math.min(left, charts.clientWidth - offsetWidth))}px`;
-      // Above the pointer, or below it where a scrolled page leaves too little room.
+      // Above the pointer, or below it where a scrolled page leaves too little room, or next to it on a low screen.
+      const { top } = charts.getBoundingClientRect();
       const above = shown.y - offsetHeight - GAP;
-      panel.style.top = `${charts.getBoundingClientRect().top + above >= TOOLBAR_PX ? above : shown.y + GAP}px`;
+      const lowest = window.innerHeight - offsetHeight - top;
+      panel.style.top = `${top + above >= TOOLBAR_PX ? above : Math.min(shown.y + GAP, lowest)}px`;
     };
     place();
     window.addEventListener('scroll', place, { passive: true });

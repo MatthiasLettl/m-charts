@@ -66,11 +66,14 @@ export function createSelection({ columns, link, rowCount }: {
   let state = NOTHING;
   /** Rows of the areas, no matter what is visible. */
   let selected: RowMask | null = null;
+  /** What the charts mark: the selected rows, or the ones of a running drag. */
+  let marked: RowMask | null = null;
   let shown: { mask: RowMask; rows: Uint32Array } | null = null;
   let frame = 0;
 
   const set = (next: SelectionState, mask: RowMask | null | undefined) => {
     if (mask !== undefined) {
+      marked = mask;
       shown = mask === null ? null : hideFiltered(mask, link.getRowMask());
       for (const mark of marks) mark(shown?.rows ?? NO_ROWS);
       state = next === NOTHING ? next : { ...next, count: shown === null ? null : shown.rows.length };
@@ -86,7 +89,8 @@ export function createSelection({ columns, link, rowCount }: {
   const selection: Selection = {
     cancel() {
       cancelAnimationFrame(frame);
-      set({ ...state, isReplacing: false }, selected);
+      // Marking takes long without a GPU, and every drag starts out too short.
+      set({ ...state, isReplacing: false }, marked === selected ? undefined : selected);
     },
     clear() {
       cancelAnimationFrame(frame);

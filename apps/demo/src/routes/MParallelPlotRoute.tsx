@@ -1566,8 +1566,8 @@ export function MParallelPlotRoute() {
                         : 'Includes the original record colors from the shared dataset.'}
                     </p>
                     <p className="compact-note">
-                      The renderer draws every record. Exact hover and axis
-                      brush selection also resolve against the complete source data.
+                      Exact hover and axis brush selection resolve against the
+                      complete source data.
                       Multiple tables adds a second table of 1,000 records.
                     </p>
                     {pagedDataset && datasetState.status === 'loaded' && webgpuManifestUrl === undefined && !webgpuStreaming ? (

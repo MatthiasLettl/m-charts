@@ -491,6 +491,16 @@ test.describe('on a phone', () => {
         await expect(details).toBeInViewport({ ratio: 1, timeout: 500 });
       }).toPass();
     }
+    // A phone on its side has no room above or below.
+    await page.setViewportSize({ height: 320, width: 667 });
+    await expect(async () => {
+      await page.evaluate(() => scrollTo(0, 0));
+      const wide = (await panel(page, 'Fare by Distance').locator('canvas').first().boundingBox())!;
+      await page.evaluate((y) => scrollTo(0, y), Math.round(wide.y + wide.height * 0.52) - 204);
+      await page.touchscreen.tap(wide.x + wide.width / 2, 204);
+      await expect(details).toBeInViewport({ ratio: 1, timeout: 500 });
+    }).toPass();
+    await page.setViewportSize({ height: 844, width: 390 });
     // They tell about rows as they were drawn.
     await page.getByRole('radio', { name: 'Points' }).click();
     await expect(details).toHaveCount(0);
