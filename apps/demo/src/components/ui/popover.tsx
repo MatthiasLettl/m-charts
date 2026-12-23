@@ -22,7 +22,8 @@ export function Popover({ children, content, contentClassName, ...button }: Omit
     style.top = isBelow ? `${anchor.bottom + GAP}px` : 'auto';
     style.bottom = isBelow ? 'auto' : `${window.innerHeight - anchor.top + GAP}px`;
     const { clientWidth } = document.documentElement;
-    // The browser has not laid out the panel yet.
+    // The browser has not laid out the panel yet. It takes the room to its right.
+    style.left = '0';
     style.display = 'block';
     const { offsetWidth } = currentTarget;
     style.display = '';

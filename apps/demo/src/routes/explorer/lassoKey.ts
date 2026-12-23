@@ -34,8 +34,13 @@ export const isLassoKeyHeld = () => isHeld;
 /** Over the chart, the key neither scrolls the page nor presses the button that has the focus. */
 export function watchLassoKey(chart: HTMLElement, listener: () => void): () => void {
   const watch = new AbortController();
-  const keep = (event: KeyboardEvent) => { if (event.code === 'Space' && chart.matches(':hover')) event.preventDefault(); };
-  // A button reacts to the end of the press.
+  // A press that was over the chart belongs to it until its end, which is what a button reacts to.
+  let isOurs = false;
+  const keep = (event: KeyboardEvent) => {
+    if (event.code !== 'Space') return;
+    isOurs = chart.matches(':hover') || (isOurs && (event.repeat || event.type === 'keyup'));
+    if (isOurs) event.preventDefault();
+  };
   for (const type of ['keydown', 'keyup'] as const) window.addEventListener(type, keep, { capture: true, signal: watch.signal });
   listeners.add(listener);
   return () => {

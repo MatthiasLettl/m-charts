@@ -364,7 +364,7 @@ function Panel({ children, className, header, label }: {
   return (
     <section
       aria-label={label}
-      className={cn('flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-xs', className)}
+      className={cn('flex min-h-0 min-w-0 flex-col overflow-clip rounded-xl border border-border bg-card shadow-xs', className)}
     >
       {header === undefined ? null : (
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 px-3 pt-2.5 pb-1">{header}</div>

@@ -39,7 +39,7 @@ export function createDragBoxes({ id, isLasso = () => false, onChange, places, s
   selection: Selection;
 }) {
   let drag: DragBoxes['drag'] = null;
-  let running: { outline: Point[] | null; plotId: string } | null = null;
+  let running: { kind: SelectionKind; outline: Point[] | null; plotId: string } | null = null;
   const report = () => {
     const { areas, isReplacing } = selection.get();
     onChange({
@@ -62,9 +62,13 @@ export function createDragBoxes({ id, isLasso = () => false, onChange, places, s
     /** A drag that selects, see gestures.ts. */
     select({ gesture, modifiers, phase, plotId, point, startPoint }: PlotGestureEvent) {
       if (!gesture.endsWith('drag') || point === undefined || startPoint === undefined) return;
-      if (phase === 'start') running = plotId === null ? null : { outline: isLasso() ? [startPoint] : null, plotId };
+      if (phase === 'start') {
+        running = plotId === null ? null : {
+          kind: modifiers.ctrlKey || modifiers.shiftKey ? 'append' : 'replace', outline: isLasso() ? [startPoint] : null, plotId,
+        };
+      }
       if (running === null) return;
-      const { outline } = running;
+      const { kind, outline } = running;
       const last = outline?.at(-1);
       if (last !== undefined && Math.hypot(point.xCssPx - last.xCssPx, point.yCssPx - last.yCssPx) >= NEXT_POINT_PX) outline!.push(point);
       const area = phase === 'cancel' ? null : places.read({ from: startPoint, outline, plotId: running.plotId, to: point });
@@ -73,7 +77,6 @@ export function createDragBoxes({ id, isLasso = () => false, onChange, places, s
       drag = isOver || shape === null ? null : { action: 'select', shape };
       if (isOver) running = null;
       report();
-      const kind: SelectionKind = modifiers.ctrlKey || modifiers.shiftKey ? 'append' : 'replace';
       if (area === null) selection.cancel();
       else if (phase === 'commit') selection.commit(area, kind);
       else selection.preview(area, kind);

@@ -1,8 +1,9 @@
-import { useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 
 import { formatCount, formatValue, type ExplorerTable, type TableColumn } from '../../data/explorerTable.ts';
 import type { DetailsStore } from './detailsStore.ts';
 
+const GAP = 14;
 const MAX_VALUES = 8;
 
 /** The app draws the details. The plots only report what the pointer is on. */
@@ -13,18 +14,23 @@ export function Details({ columns, store, table }: {
   table: ExplorerTable;
 }) {
   const shown = useSyncExternalStore(store.subscribe, store.get);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (shown === null || panel === null) return;
+    // Away from the edge that is nearer, and never over it.
+    const left = shown.x > window.innerWidth / 2 ? shown.x - panel.offsetWidth - GAP : shown.x + GAP;
+    panel.style.left = `${Math.max(0, Math.min(left, panel.offsetParent!.clientWidth - panel.offsetWidth))}px`;
+  }, [shown]);
   if (shown === null) return null;
-  const { details, x, y } = shown;
+  const { details, y } = shown;
   return (
     <div
       className="pointer-events-none absolute z-20 w-max max-w-64 rounded-lg border border-border bg-popover px-3 py-2 text-xs text-foreground shadow-lg"
       data-testid="explorer-details"
+      ref={panelRef}
       role="status"
-      style={{
-        left: x, top: y,
-        // Away from the edge that is nearer.
-        transform: `translate(${x > window.innerWidth / 2 ? 'calc(-100% - 14px)' : '14px'}, ${y < 180 ? '14px' : 'calc(-100% - 14px)'})`,
-      }}
+      style={{ top: y, transform: `translateY(${y < 180 ? `${GAP}px` : `calc(-100% - ${GAP}px)`})` }}
     >
       {details.type === 'bar' ? (
         <>

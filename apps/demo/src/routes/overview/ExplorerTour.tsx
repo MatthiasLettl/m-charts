@@ -20,10 +20,12 @@ const STEP_MS = 3200;
  * Three pictures of the explorer that tell what linked charts do. They play once while visible, until the
  * visitor picks a step. Without motion or the later pictures the first one stays, and every step can be picked.
  */
+const wantsNoMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
 export function ExplorerTour({ explorerTo }: { explorerTo: string }) {
   const { themeMode } = useThemeMode();
   const [step, setStep] = useState(0);
-  const [plays, setPlays] = useState(() => !window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  const [plays, setPlays] = useState(true);
   const [loaded, setLoaded] = useState<ReadonlySet<number>>(new Set());
   const frameRef = useRef<HTMLAnchorElement>(null);
   const [isVisible, setIsVisible] = useState(false);
@@ -37,7 +39,10 @@ export function ExplorerTour({ explorerTo }: { explorerTo: string }) {
   const isReady = loaded.size === STEPS.length;
   useEffect(() => {
     if (!plays || !isVisible || !isReady || step === STEPS.length - 1) return;
-    const timer = setTimeout(() => setStep(step + 1), STEP_MS);
+    const timer = setTimeout(() => {
+      // The setting can change at any time.
+      if (!wantsNoMotion()) setStep(step + 1);
+    }, STEP_MS);
     return () => clearTimeout(timer);
   }, [isReady, isVisible, plays, step]);
 

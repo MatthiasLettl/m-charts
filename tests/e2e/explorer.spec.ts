@@ -68,8 +68,9 @@ test('a selection marks the same rows in all charts, and filters hide them', asy
   await page.mouse.down();
   await page.mouse.move(canvas.x + canvas.width * 0.85, canvas.y + canvas.height * 0.35, { steps: 4 });
   await expect(page.getByTestId('explorer-box-drag')).toHaveAttribute('data-action', 'select');
-  await page.mouse.up();
+  // What a drag started as counts, also when the key is up first.
   await page.keyboard.up('Shift');
+  await page.mouse.up();
   await expect(page.getByTestId('explorer-box-drag')).toHaveCount(0);
   await expect(boxes).toHaveCount(2);
   await expect.poll(() => selected(page)).toBeGreaterThan(before);
@@ -116,6 +117,17 @@ test('dragging can select instead, Space draws a free shape and Escape clears', 
   await night.click();
   await page.setViewportSize({ height: 600, width: 1280 });
   await drawShape();
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  await expect(night).toHaveAttribute('aria-pressed', 'true');
+  // Also when the drag ends outside of the chart while the key repeats.
+  await page.keyboard.down('Space');
+  await page.mouse.move(...at(0.4, 0.3));
+  await page.mouse.down();
+  await page.keyboard.down('Space');
+  await page.mouse.move(...at(1.2, 0.5), { steps: 4 });
+  await page.keyboard.down('Space');
+  await page.mouse.up();
+  await page.keyboard.up('Space');
   expect(await page.evaluate(() => scrollY)).toBe(0);
   await expect(night).toHaveAttribute('aria-pressed', 'true');
   await page.setViewportSize({ height: 900, width: 1280 });
@@ -459,8 +471,19 @@ test.describe('on a phone', () => {
     await page.getByRole('button', { name: 'Clear the selection' }).tap();
     await page.evaluate(() => scrollTo(0, 0));
 
+    // Details stay on the screen, wherever the finger is.
+    await page.getByRole('radio', { name: 'Heat map' }).click();
+    const cells = (await panel(page, 'Fare by Distance').locator('canvas').first().boundingBox())!;
+    await expect(async () => {
+      await page.touchscreen.tap(195, cells.y + cells.height * 0.52);
+      await expect(page.getByTestId('explorer-details')).toBeInViewport({ ratio: 1, timeout: 500 });
+    }).toPass();
+
     await page.getByRole('button', { name: 'Menu' }).tap();
-    await expect(page.getByRole('radiogroup', { name: 'Renderer' })).toBeVisible();
+    // The choices have the room they need.
+    const renderers = page.getByRole('radiogroup', { name: 'Renderer' });
+    expect((await renderers.boundingBox())!.width).toBeGreaterThan(200);
+    await expect(renderers).toBeInViewport({ ratio: 1 });
     await page.getByRole('link', { name: 'Overview' }).tap();
     await expect(page).toHaveURL('/?theme=dark');
     await expect(page.getByRole('heading', { name: 'What m-charts does' })).toBeVisible();

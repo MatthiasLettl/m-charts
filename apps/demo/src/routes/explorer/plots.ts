@@ -80,12 +80,14 @@ function trackZoom<View>(home: View, start: View, show: (view: View) => void, on
       onZoom(true);
     },
     reset() {
+      wheelAt = -Infinity;
       steps.length = 0;
       current = home;
       show(home);
       onZoom(false);
     },
     undo() {
+      wheelAt = -Infinity;
       const view = steps.pop();
       if (view === undefined) return;
       current = view;
