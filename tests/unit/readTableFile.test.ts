@@ -270,6 +270,8 @@ for (const [min, max, from, to, steps] of [
   assert.equal(formatValue(column, 2 ** 100), '1.267651e+30');
   const time = { ...column, kind: 'time', origin: Date.UTC(2024, 4, 31) } as const;
   assert.equal(formatTick(time, 86_400_000, { max: 8 * 86_400_000, min: 0 }), '2024-06-01');
+  assert.equal(formatTick(time, 1.75 * 86_400_000, { max: 7 * 86_400_000, min: 0 }), '06-01 18:00');
+  assert.notEqual(formatTick(time, 1e16, { max: 2e16, min: 0 }), '');
   assert.equal(formatTick(time, 3_600_000, { max: 4 * 3_600_000, min: 0 }), '01:00');
 }
 

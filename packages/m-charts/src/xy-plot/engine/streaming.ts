@@ -636,7 +636,8 @@ function createStreamDomainTracker(spec: XyPlotSpec, { getYKeys, needsX = false 
     const axis = columns[0]?.[1];
     const encoded = encodedRange(axis);
     const found = columns.map(([values, own]) => {
-      const ownRange = encodedRange(own);
+      // The encoded range also counts rows without a finite X.
+      const ownRange = x !== undefined && own?.kind !== 'categorical' && own?.kind !== 'boolean' ? undefined : encodedRange(own);
       return ownRange === undefined ? observedRange(values, undefined, x) : values.some(Number.isFinite) ? ownRange : undefined;
     }).filter((range) => range !== undefined);
     const next = found.length === 0 ? undefined : found.reduce(mergeStreamRange);

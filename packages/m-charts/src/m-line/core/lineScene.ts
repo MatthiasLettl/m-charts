@@ -38,6 +38,8 @@ const DOT_CSS_PX = 4;
 const MAX_HOVER_DOTS = 64;
 /** Rows this close to the pointer count as below it. */
 const HOVER_REACH_CSS_PX = 3;
+/** With more rows below the pointer, a line is as wide as the space between its peaks. */
+const MAX_HOVER_ROWS = 32;
 /** A line that ends further away has no value at the hovered position. */
 const MAX_VALUE_DISTANCE_CSS_PX = 24;
 
@@ -225,17 +227,33 @@ export class LineScene {
       // Many rows can lie below the pointer. Their peaks are what people point at.
       const from = findPosition(x, toX(pointerCssX - HOVER_REACH_CSS_PX), seriesStart, seriesEnd, seriesEnd - seriesStart);
       const to = findPosition(x, toX(pointerCssX + HOVER_REACH_CSS_PX), from, seriesEnd);
-      const { after, before } = this.getNeighbors(entry, toX(pointerCssX));
-      if (before !== NO_POSITION && after !== NO_POSITION && (after - before === 1 || this.options.connectGaps === true)) {
-        lineDistance = getSegmentDistance(pointerCssX, pointerCssY, toPoint(before), toPoint(after));
-      }
+      const before = levels.last(seriesStart, from);
+      const after = levels.first(to, seriesEnd);
       consider(before);
       consider(after);
-      if (to - from > 1) {
+      if (to - from <= MAX_HOVER_ROWS) {
+        let previous = before;
+        for (let position = from; position <= to; position += 1) {
+          const next = position === to ? after : levels.isActive(position) ? position : NO_POSITION;
+          if (next === NO_POSITION) continue;
+          if (position < to) consider(position);
+          if (previous !== NO_POSITION && (next - previous === 1 || this.options.connectGaps === true)) {
+            lineDistance = Math.min(lineDistance, getSegmentDistance(pointerCssX, pointerCssY, toPoint(previous), toPoint(next)));
+          }
+          previous = next;
+        }
+      } else {
+        const { after: right, before: left } = this.getNeighbors(entry, toX(pointerCssX));
+        consider(left);
+        consider(right);
         levels.find(from, to);
         const { max, min } = levels;
         consider(min);
         consider(max);
+        // So many rows fill the space between their peaks.
+        if (min !== NO_POSITION) {
+          lineDistance = Math.min(lineDistance, Math.max(0, toPoint(max).canvasY - pointerCssY, pointerCssY - toPoint(min).canvasY));
+        }
       }
       // The assignments happen in a callback, which TypeScript does not follow.
       const closest = row as { distance: number; position: number } | null;

@@ -39,7 +39,7 @@ type LegendRowWidth = 'any' | 'narrow';
 
 export function LegendRow({ legend, width }: { legend: readonly LegendEntry[]; width: LegendRowWidth }) {
   return (
-    <ul aria-label="Lines" className={cn('m-0 mb-1 flex list-none flex-wrap gap-1 p-0', width === 'narrow' && 'min-[861px]:hidden')} data-testid="line-legend-row">
+    <ul aria-label="Lines" className={cn('m-0 mb-1 flex list-none flex-wrap gap-1 p-0', width === 'narrow' && 'min-[1200px]:hidden')} data-testid="line-legend-row">
       {legend.map((entry) => <li key={entry.label}><LegendItem entry={entry} onToggle={() => {}} /></li>)}
     </ul>
   );
@@ -79,6 +79,9 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
 
   const { heightCssPx, plotRects, widthCssPx } = layout;
   const format = (yKey: string, value: number) => (formats[yKey] === undefined ? String(Number(value.toPrecision(6))) : formatValue(formats[yKey], value));
+  // Wind minus power says nothing.
+  const isComparable = measurement?.current != null && (measurement.reference.plotId === measurement.current.plotId ||
+    (formats[measurement.current.yKey]?.unit !== undefined && formats[measurement.current.yKey]?.unit === formats[measurement.reference.yKey]?.unit));
   const navigator = overlays.find((overlay) => overlay.kind === 'navigator');
   return (
     <>
@@ -95,7 +98,7 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
         return entries.length === 0 ? null : (
           <ul
             aria-label={`Lines in ${rect.id}`}
-            className={cn('pointer-events-none absolute z-3 m-0 flex max-w-full list-none flex-wrap justify-end gap-1 p-0', legendRow === 'narrow' && 'max-[860px]:hidden')}
+            className={cn('pointer-events-none absolute z-3 m-0 flex max-w-full list-none flex-wrap justify-end gap-1 p-0', legendRow === 'narrow' && 'max-[1199px]:hidden')}
             data-testid={`line-legend-${rect.id}`}
             key={rect.id}
             style={{ right: Math.max(0, widthCssPx - rect.xCssPx - rect.widthCssPx) + 6, top: rect.yCssPx + 6 }}
@@ -109,10 +112,12 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
       {measurement?.current != null ? (
         <Tooltip layout={layout} place={measurement.current.canvasPoint ?? { canvasX: 0, canvasY: 0 }} title="Difference">
           <Value label="Time" value={formatDuration(measurement.current.x - measurement.reference.x)} />
-          <Value
-            label={formats[measurement.current.yKey]?.label ?? 'Value'}
-            value={format(measurement.current.yKey, measurement.current.y - measurement.reference.y)}
-          />
+          {isComparable ? (
+            <Value
+              label={formats[measurement.current.yKey]?.label ?? 'Value'}
+              value={format(measurement.current.yKey, measurement.current.y - measurement.reference.y)}
+            />
+          ) : null}
         </Tooltip>
       ) : hover === null ? null : (
         <Tooltip

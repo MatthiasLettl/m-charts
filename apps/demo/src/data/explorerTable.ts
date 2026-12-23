@@ -95,12 +95,17 @@ export function roundIntegerDomain({ max, min }: Range): Range & { readonly step
   return best;
 }
 
+const DAY_MS = 86_400_000;
+/** The latest time that a date can hold. */
+const MAX_DATE_MS = 8.64e15;
+
 function formatTime(epochMs: number, step: number, span: number): string {
   const date = new Date(epochMs);
   if (Number.isNaN(date.getTime())) return '';
   const day = `${date.getUTCFullYear()}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
   const time = `${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}`;
-  if (step >= 86_400_000) return day;
+  // Ticks between two midnights need the time as well, unless they are far apart.
+  if (step >= 3 * DAY_MS || (step >= DAY_MS && epochMs % DAY_MS === 0)) return day;
   if (span >= 86_400_000) return `${day.slice(5)} ${time}`;
   if (step >= 60_000) return time;
   const seconds = `${time}:${pad(date.getUTCSeconds())}`;
@@ -113,7 +118,8 @@ export function formatTick(column: TableColumn, position: number, { max, min }: 
   const step = Math.max((max - min) / 4, Number.MIN_VALUE);
   const origin = column.origin ?? 0;
   const value = origin + position;
-  if (column.kind === 'time') return formatTime(value, step, max - min);
+  // A formula can move a time further than a date reaches.
+  if (column.kind === 'time' && Math.abs(value) <= MAX_DATE_MS) return formatTime(value, step, max - min);
   const size = Math.max(Math.abs(origin + min), Math.abs(origin + max));
   if (size >= 1e15) return String(Math.abs(value) < step / 1000 ? 0 : Number(value.toPrecision(3)));
   if (size >= 1e5 && step >= size / 1000) {
@@ -129,8 +135,7 @@ export function formatValue(column: TableColumn, position: number): string {
   if (column.kind === 'category') return column.categories?.[position] ?? 'missing';
   if (!Number.isFinite(position)) return 'missing';
   const value = (column.origin ?? 0) + position;
-  // A formula can move a time further than a date reaches.
-  if (column.kind === 'time' && Math.abs(value) <= 8.64e15) {
+  if (column.kind === 'time' && Math.abs(value) <= MAX_DATE_MS) {
     return new Date(value).toISOString().replace('T', ' ').replace(/(:00)?\.000Z$|Z$/u, '');
   }
   // Single precision and the origin add digits that the value never had.

@@ -237,6 +237,28 @@ for (const [name, value] of [['gaps', (row: number) => (row % 2 ? 5 : Number.NaN
   assert.equal(scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.5, source: 'shift-hover' })!.line.series, 0);
 }
 
+// So does a steep segment next to the pointer.
+{
+  const scene = createScene({
+    series: Uint8Array.of(0, 0, 1, 1), x: Float64Array.of(5.02, 5.021, 1, 9), y: { a: Float64Array.of(1, 9, 6, 6) },
+  });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.5, source: 'shift-hover' })!.line.series, 0);
+}
+
+// The pointer is on a noisy line everywhere between its peaks, although another line has a row closer by.
+for (const count of [2_000, 200_000]) {
+  const x = Float64Array.from({ length: count }, (_, row) => row / count * 10);
+  const scene = createScene({
+    x, y: { a: Float64Array.from(x, (_, row) => 5 + 2 * Math.sin(row * 12.9898)), b: new Float64Array(count).fill(4.5) },
+  }, { spec: { plots: [{ id: 'p', label: 'P', lines: [{ yKey: 'a' }, { yKey: 'b' }] }], xLabel: 'X' } });
+  const { height, width, x: left, y: top } = scene.getFrame().draws[0]!.scissor;
+  for (let share = 0.1; share < 0.9; share += 0.007) {
+    const hover = scene.lookup({ pointerCssX: left + width * share, pointerCssY: top + height * 0.45, source: 'shift-hover' })!;
+    assert.equal(hover.line.lineId, 'a');
+  }
+}
+
 // The closer end of a segment can lie outside of the view.
 {
   const scene = createScene({
@@ -289,6 +311,9 @@ for (const next of [Float64Array.of(1, 2, 3, 4), Float64Array.of(1, 2, 4, 3)]) {
 {
   const domain = calculateLineDomain({ ids: toIds(3), x: Float64Array.of(1, Number.NaN, 2), y: { a: Float64Array.of(2, 1e8, 3) } }, spec);
   assert.ok(domain.yByPlot.p!.max < 4);
+  // Values on the edge of an area still need some height.
+  const flat = calculateLineDomain({ ids: toIds(2), x: Float64Array.of(1, 2), y: { a: Float64Array.of(0, 0) } }, spec, { areaBaseline: 0 });
+  assert.ok(flat.yByPlot.p!.max > 0 && flat.yByPlot.p!.min === 0);
 }
 
 assert.throws(() => createScene({ x: Float64Array.of(1), y: {} }), /needs the column "a"/u);

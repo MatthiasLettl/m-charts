@@ -1014,10 +1014,19 @@ export async function exerciseStream(chart: keyof typeof plots, renderer: PlotRe
 }
 
 /** The largest visible Y of a stream with a row that has no place on X. */
-export async function getLineStreamMaximum() {
+export async function getLineStreamMaximum(encoded: boolean) {
   const plot = await createLineStreamingPlot(host, {
     axisMode: 'xy', mode: 'select', renderer: 'webgl2',
-    dataSource: { spec: scatterSpec, batches: (async function* () {
+    dataSource: encoded ? createScatterStreamSourceFromRecordBatches({
+      batches: (async function* () {
+        yield [{ id: 'a', x: 1, y: 2 }, { id: 'b', x: null, y: 1e8 }, { id: 'c', x: 2, y: 3 }];
+      })(),
+      schema: {
+        version: 1,
+        columns: [{ key: 'id', role: 'id' }, { key: 'x', role: 'x' }, { key: 'y', role: 'y' }],
+        x: { column: 'x' }, plots: [{ id: 'y', y: { column: 'y' } }],
+      },
+    }) : { spec: scatterSpec, batches: (async function* () {
       yield { columns: { ids: ['a', 'b', 'c'], x: Float64Array.of(1, Number.NaN, 2), y: { y: Float64Array.of(2, 1e8, 3) } } };
     })() },
   });

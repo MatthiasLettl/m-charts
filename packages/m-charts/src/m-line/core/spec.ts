@@ -143,7 +143,7 @@ export function calculateLineDomain(
     const padded = createPaddedXyDomainRange(range, axis);
     // An area stands on its edge instead of floating above the axis.
     return [plot.id, areaBaseline === undefined ? padded : {
-      max: range.max === areaBaseline ? areaBaseline : padded.max,
+      max: range.max === areaBaseline && range.min < range.max ? areaBaseline : padded.max,
       min: range.min === areaBaseline ? areaBaseline : padded.min,
     }];
   }));
