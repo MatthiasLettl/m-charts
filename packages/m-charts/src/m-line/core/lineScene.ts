@@ -250,13 +250,15 @@ export class LineScene {
         if (left !== NO_POSITION && right !== NO_POSITION && (right - left === 1 || this.options.connectGaps === true)) {
           lineDistance = Math.min(lineDistance, getSegmentDistance(pointerCssX, pointerCssY, toPoint(left), toPoint(right)));
         }
-        levels.find(from, to);
-        const { max, min } = levels;
-        consider(min);
-        consider(max);
-        // So many rows fill the space between their peaks.
-        if (min !== NO_POSITION) {
+        // So many rows fill the space between their peaks, except for gaps. More gaps would only be noise.
+        for (let start = levels.first(from, to), part = 1; start !== NO_POSITION; part += 1) {
+          const end = this.options.connectGaps === true || part === MAX_HOVER_ROWS ? to : levels.firstMissing(start, to);
+          levels.find(start, end);
+          const { max, min } = levels;
+          consider(min);
+          consider(max);
           lineDistance = Math.min(lineDistance, Math.max(0, toPoint(max).canvasY - pointerCssY, pointerCssY - toPoint(min).canvasY));
+          start = levels.first(end, to);
         }
       }
       // The assignments happen in a callback, which TypeScript does not follow.
@@ -343,6 +345,7 @@ export class LineScene {
     const { columns } = this.options;
     return {
       ...getIdentity(entry),
+      color: this.getRowColor(entry, row),
       canvasPoint: this.getCanvasPoint(rect, row, entry.yKey),
       sourceIndex: columns.sourceIndex?.[row] ?? row,
       x: columns.x[row]!,
@@ -686,31 +689,33 @@ export class LineScene {
 
   /** Style of a row, or of the whole line when no column changes it. */
   private getStyle(entry: LineEntry, pixelRatio: number): LineRowStyle {
-    const { columns: { color, colorFormat, opacity, width }, lineWidthScale = 1, opacityScale = 1 } = this.options;
+    const { columns: { color, opacity, width }, lineWidthScale = 1, opacityScale = 1 } = this.options;
     const scale = lineWidthScale * pixelRatio;
     // Thinner lines would fade away.
     const toWidthPx = (value: number) => Math.max(1, value * scale);
     const lineOpacity = entry.opacity * opacityScale;
-    const isPacked = color instanceof Uint32Array;
-    if (isPacked && colorFormat === 'rgba8') throw new TypeError('Uint32 color columns must use the rgba32 format.');
-    const readColor = (row: number): LineColor => {
-      if (color === undefined) return entry.color;
-      const own: LineColor = isPacked
-        ? [color[row]! >>> 24, (color[row]! >>> 16) & 255, (color[row]! >>> 8) & 255, color[row]! & 255]
-        : [color[row * 4]!, color[row * 4 + 1]!, color[row * 4 + 2]!, color[row * 4 + 3]!];
-      // A row without a color of its own has the color of its line.
-      return own[3] === 0 ? entry.color : own;
-    };
     return {
       color: packLineColor(entry.color, lineOpacity),
       ...(color !== undefined || opacity !== undefined ? {
-        getColor: (row: number) => packLineColor(readColor(row), lineOpacity * (opacity?.[row] ?? 1)),
+        getColor: (row: number) => packLineColor(this.getRowColor(entry, row), lineOpacity * (opacity?.[row] ?? 1)),
       } : {}),
       ...(width !== undefined ? {
         getWidthPx: (row: number) => toWidthPx(width[row]! > 0 ? width[row]! : entry.width),
       } : {}),
       widthPx: toWidthPx(entry.width),
     };
+  }
+
+  private getRowColor(entry: LineEntry, row: number): LineColor {
+    const { color, colorFormat } = this.options.columns;
+    if (color === undefined) return entry.color;
+    const isPacked = color instanceof Uint32Array;
+    if (isPacked && colorFormat === 'rgba8') throw new TypeError('Uint32 color columns must use the rgba32 format.');
+    const own: LineColor = isPacked
+      ? [color[row]! >>> 24, (color[row]! >>> 16) & 255, (color[row]! >>> 8) & 255, color[row]! & 255]
+      : [color[row * 4]!, color[row * 4 + 1]!, color[row * 4 + 2]!, color[row * 4 + 3]!];
+    // A row without a color of its own has the color of its line.
+    return own[3] === 0 ? entry.color : own;
   }
 
   private getEntries(): LineEntry[] {

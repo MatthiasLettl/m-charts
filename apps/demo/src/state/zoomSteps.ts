@@ -10,6 +10,7 @@ export function trackZoom<View>(home: View, start: View, show: (view: View) => v
     change({ phase, reason }: { phase: string; reason: string }, view: View) {
       if (phase === 'commit' && (reason === 'stream' || reason === 'fit')) {
         // A growing table shows all of its rows, which is where the next zoom starts.
+        wheelAt = -Infinity;
         steps.length = 0;
         current = view;
         onZoom(false);

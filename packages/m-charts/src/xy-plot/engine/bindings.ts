@@ -1550,8 +1550,8 @@ function createXyBrushEvent(
   event: NormalizedPointerEvent,
   defaultAction: XyBrushDefaultAction,
 ): XyBrushEvent {
-  const yKeys = plot.commands.getPlotYKeys(drag.plotRect.id);
-  const yKey = yKeys[0] ?? drag.plotRect.id;
+  const yKeys = getPlotYKeys(plot, drag.plotRect.id);
+  const yKey = yKeys[0]!;
   const xKey = plot.commands.getPlotXKey();
   const range = createXyBrushRange(plot, drag, event.host.x, event.host.y);
   const axisMode = drag.kind === 'rectangle-zoom' ? drag.axisMode : 'xy';
@@ -1693,8 +1693,14 @@ function axisPointBounds(
 
 /** Subplots with several columns select in all of them, which needs no key. */
 function getOnlyYKey(plot: XyPlotInstance, plotId: string): { yKey?: string } {
-  const yKeys = plot.commands.getPlotYKeys(plotId);
-  return yKeys.length > 1 ? {} : { yKey: yKeys[0] ?? plotId };
+  const yKeys = getPlotYKeys(plot, plotId);
+  return yKeys.length > 1 ? {} : { yKey: yKeys[0]! };
+}
+
+/** At least one key. Commands that were written for an earlier version only know one. */
+function getPlotYKeys({ commands }: XyPlotInstance, plotId: string): readonly string[] {
+  const yKeys = commands.getPlotYKeys?.(plotId) ?? [];
+  return yKeys.length > 0 ? yKeys : [commands.getPlotYKey(plotId) ?? plotId];
 }
 
 function rectangleSelectionBounds(

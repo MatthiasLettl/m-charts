@@ -58,7 +58,7 @@ export interface XyPlotCommands {
   getPlotXKey(): string | null;
   getPlotYKey(plotId: string): string | null;
   /** Every column of a subplot, which can show several lines. */
-  getPlotYKeys(plotId: string): readonly string[];
+  getPlotYKeys?(plotId: string): readonly string[];
   getNavigatorRect(): XyPlotRect | null;
   getNavigatorWindowPixels(widthCssPx: number): { leftCssPx: number; widthCssPx: number };
   getRenderSnapshot(): XyRenderSnapshot;

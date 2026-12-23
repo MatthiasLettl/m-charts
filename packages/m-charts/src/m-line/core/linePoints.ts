@@ -212,10 +212,9 @@ export class LinePoints {
     return count;
   }
 
-  private isConnected(position: number): boolean {
+  private isConnected(from: number, to: number): boolean {
     const { breaks, connectGaps } = this.run;
-    return position - this.position === 1 ||
-      (connectGaps && (breaks === undefined || breaks.first(this.position + 1, position) === NO_POSITION));
+    return to - from === 1 || (connectGaps && (breaks === undefined || breaks.first(from + 1, to) === NO_POSITION));
   }
 
   private add(position: number, isSameColumn: boolean): void {
@@ -223,7 +222,7 @@ export class LinePoints {
     const x = area.left + (run.x[position]! - area.xMin) * area.xScale;
     const y = area.top + (area.yMax - run.y[position]!) * area.yScale;
     if (this.isOpen) {
-      if (isSameColumn || this.isConnected(position)) this.addSegment(x, y);
+      if (isSameColumn || this.isConnected(this.position, position)) this.addSegment(x, y);
       else this.close();
     }
     if (!this.isOpen) {
@@ -317,7 +316,8 @@ export class LinePoints {
     let previous = -1;
     for (let at = Math.max(seriesStart, position - position % DASH_RESTART_ROWS); at <= position; at += 1) {
       if (!levels.isActive(at)) continue;
-      if (previous >= 0) distance += Math.hypot((x[at]! - x[previous]!) * xScale, (y[at]! - y[previous]!) * yScale);
+      // The pattern stops in a gap, as it does for the drawn rows.
+      if (previous >= 0 && this.isConnected(previous, at)) distance += Math.hypot((x[at]! - x[previous]!) * xScale, (y[at]! - y[previous]!) * yScale);
       previous = at;
     }
     return distance;

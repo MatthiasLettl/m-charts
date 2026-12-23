@@ -287,6 +287,41 @@ for (const count of [5, 32, 33, 1000]) {
   assert.equal(scene.lookup({ pointerCssX: x + width * 0.5, pointerCssY: y + height * 0.1, source: 'shift-hover' })!.line.series, 0);
 }
 
+// A gap below the pointer belongs to no line, however many rows are around it.
+for (const count of [6, 32, 34, 1000]) {
+  const scene = createScene({
+    series: Uint8Array.from({ length: count + 3 }, (_, row) => row < count + 1 ? 0 : 1),
+    x: Float64Array.from({ length: count + 3 }, (_, row) => row < count + 1 ? 4.99 + 0.02 * row / count : row === count + 1 ? 1 : 9),
+    y: { a: Float64Array.from({ length: count + 3 }, (_, row) =>
+      row < count / 2 ? 1 : row === count / 2 ? Number.NaN : row < count + 1 ? 9 : 5) },
+  });
+  scene.update({ viewport: { x: range(1, 9), yByPlot: { p: range(0, 10) } } });
+  const { height, width, x, y } = scene.getFrame().draws[0]!.scissor;
+  assert.equal(scene.lookup({ pointerCssX: x + width / 2, pointerCssY: y + height / 2, source: 'shift-hover' })!.line.series, 1);
+}
+
+// Hover has the color of the row, or the one of its line.
+{
+  const x = Float64Array.of(4, 6);
+  const scene = createScene({ color: Uint32Array.of(0xff0000ff, 0), colorFormat: 'rgba32', x, y: { a: x } });
+  assert.deepEqual([0, 1].map((row) => scene.getRowHover(row, 'p')!.line.color), [[255, 0, 0, 255], DEFAULT_LINE_COLORS[0]]);
+}
+
+// The dash pattern stops in a gap, also when the gap has left the view.
+{
+  const a = Float64Array.of(1, 1, Number.NaN, 3, 3, 3);
+  const scene = createScene({ x: Float64Array.of(1, 2, 3, 4, 5, 6), y: { a } }, {
+    spec: { plots: [{ id: 'p', label: 'P', lines: [{ dash: 'dashed', yKey: 'a' }] }], xLabel: 'X' },
+  });
+  const [before, after] = [1.9, 3.9].map((min) => {
+    scene.update({ viewport: { x: range(min, min + 5), yByPlot: { p: range(0, 10) } } });
+    const { draws, points } = scene.getFrame();
+    const last = draws.find(({ kind }) => kind === 'line')!;
+    return points.floats[(last.first + last.count - 2) * 5 + 4]!;
+  });
+  assert.ok(Math.abs(before! - after!) < 0.01);
+}
+
 // With many lines, the hovered one has a dot in every subplot.
 {
   const series = Uint8Array.from({ length: 80 }, (_, row) => row);

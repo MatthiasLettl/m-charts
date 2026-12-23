@@ -430,7 +430,8 @@ export function MLinePlotRoute() {
                 value={look.area ? 'area' : 'line'}
               />
               <Slider
-                format={(width) => `${Number((width * 1.5).toFixed(2))} px`}
+                // The lines of the fleet have different widths.
+                format={(width) => turbines > 1 ? `${Math.round(width * 100)}%` : `${Number((width * 1.5).toFixed(2))} px`}
                 label="Line width" max={8} min={0.25} onChange={(width) => changeLook({ width })} step={0.25} value={look.width}
               />
               <Slider

@@ -10,6 +10,8 @@ export interface LineStateSnapshot extends XyStateSnapshot {
 }
 
 export interface LinePlotCommands extends XyPlotCommands {
+  /** Every column of a subplot. */
+  getPlotYKeys(plotId: string): readonly string[];
   /** Label and looks of every line, for example for a legend. */
   getLines(): readonly LineLegendItem[];
   getStateSnapshot(): LineStateSnapshot;
