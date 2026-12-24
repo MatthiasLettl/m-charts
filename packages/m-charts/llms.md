@@ -740,6 +740,23 @@ backgrounds, pass `DEFAULT_LINE_COLORS_DARK`.
 A line that moves up and down within every few pixels is drawn solid. Its dashes
 return when you zoom in.
 
+For a color by rule, use a [client data view](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md). This draws the
+line red where the load is high:
+
+```ts
+const view = createLineClientDataView({ columns });
+const plot = await createLinePlot(host, { ...options, clientView: { view } });
+view.addStyle({
+  id: 'high-load',
+  channels: {
+    color: {
+      op: 'case',
+      branches: [{ when: { op: 'gte', field: 'load', value: 0.9 }, value: { op: 'constant', value: '#dc2626' } }],
+    },
+  },
+});
+```
+
 ### Areas
 
 ```ts
@@ -1144,6 +1161,17 @@ const plot = await createMapPlot(host, { clientView: { view }, columns, spec });
 view.addFilter({ id: 'high', predicate: { field: 'altitude', op: 'gte', value: 1000 } });
 ```
 
+A rule for the look colors every path by its height:
+
+```ts
+view.addStyle({
+  id: 'height',
+  channels: {
+    color: { op: 'continuous', field: 'altitude', domain: [0, 12_000], range: ['#2563eb', '#f97316'] },
+  },
+});
+```
+
 A filtered row interrupts its path. `connectGaps: true` on the layer draws the
 path across. The arrays of the view must not change while it is attached.
 
@@ -1295,8 +1323,8 @@ subplots of a parameter, pass `subplotId: ''`. A width for a certain subplot win
 
 ### Selection
 
-Drag with the right button to select bars. The event contains the bars and, once they
-are looked up, the rows in them:
+Drag with the right button to select bars. A straight drag along the axis takes the bars it
+crosses. The event contains the bars and, once they are looked up, the rows in them:
 
 ```ts
 plot.on('selectionchange', async ({ selectedBinCount, sourceIndicesStatus, sourceIndices }) => {
@@ -1745,8 +1773,15 @@ The commands `moveColumn`, `setColumnWidth`, `setColumnPinned`, `setColumnHidden
 
 ### Zoom and the overview
 
-A drag over rows shows only these rows, as high as they fit, like a zoom into a
-chart. `Ctrl` + wheel makes the rows flatter or higher. Below 14 pixels a row has
+A drag over rows fills the height with them, like a zoom into a chart. The other
+rows stay above and below, and you can scroll to them. Rows never get higher than
+normal, so a drag over a few rows of normal height only scrolls there. A new
+sort goes back to the first row and keeps the height. The action
+`isolate` hides the others instead, until the zoom is undone:
+`gestures: { drag: 'isolate' }`. `zoomToRows()` does the same for any rows. To keep
+only some rows for longer, use a [filter](https://m-charts.matthiaslettl.com/docs/guides/tables.md#filters-and-linked-plots).
+
+`Ctrl` + wheel makes the rows flatter or higher. Below 14 pixels a row has
 no room for text. Numbers then become bars and texts become colors. When several
 rows share a line, it shows the range of their numbers and how often each text
 occurs. `showOverview()` goes there directly, and `fitRows()` returns.
@@ -1771,7 +1806,7 @@ plot.on('viewportundorequest', () => {
 ```
 
 A viewport has `top`, the position of the first visible row, `left` in pixels,
-`rowHeight`, and `rows`, the rows of a zoom or `null`. A `rowHeight` of 0 shows all
+`rowHeight`, and `rows`, the only rows that show, or `null` for all. A `rowHeight` of 0 shows all
 rows at once, no matter how many there are later. Store it instead of the current
 height when a view should come back as the overview.
 
@@ -1788,7 +1823,7 @@ plot.use(createDefaultTableBindings({ gestures: { 'double-click': 'event' } }));
 
 | Action | `charts`, the default | `tables` |
 | --- | --- | --- |
-| Show only some rows | Drag | `Shift` + drag |
+| Zoom into rows | Drag | `Shift` + drag |
 | Select rows | Right drag | Drag, right drag |
 | Add rows | `Ctrl` + right drag | `Ctrl` + drag, `Ctrl` + right drag |
 | Select one row, a range, or add one | Click, `Shift` + click, `Ctrl` + click | the same |
@@ -1868,6 +1903,18 @@ as described in [Filters, calculated fields and styles](https://m-charts.matthia
 const view = createTableClientDataView({ columns });
 const plot = await createTablePlot(host, { clientView: { view }, columns, spec });
 view.addFilter({ id: 'expensive', predicate: { field: 'fare', op: 'gte', value: 30 } });
+```
+
+A style colors whole rows, and `rowColor` says how:
+
+```ts
+view.addStyle({
+  id: 'zone',
+  channels: {
+    color: { op: 'categorical', field: 'zone', values: { Airport: '#00b894', City: '#257de0' } },
+  },
+});
+plot.update({ rowColor: 'background' });
 ```
 
 With a view, `createPlotLink` connects the table to the charts of the same rows. A
@@ -3400,8 +3447,8 @@ you read from a URL, since anyone can write it.
 | Map | `viewportchange` | `commands.setViewport(viewport)` |
 | Parallel coordinates | `axisviewportchange` | `commands.setAxisViewports(ranges)` |
 
-A table that is zoomed into some of its rows keeps them in `viewport.rows`, with one bit per row.
-That is too long for a URL, and JSON loses the type of the array. Convert it when you store such a
+After `zoomToRows()` or the drag action `isolate`, a table shows only some rows and keeps them in
+`viewport.rows`, with one bit per row. That is too long for a URL, and JSON loses the type of the array. Convert it when you store such a
 view elsewhere:
 
 ```ts
@@ -5325,7 +5372,7 @@ The data:
 | --- | --- | --- |
 | `left` | `number` | How far the columns that are not pinned are scrolled, in CSS pixels. |
 | `rowHeight` | `number` | In CSS pixels. Below 1 several rows share a line. |
-| `rows` | `TableRowSet \| null` | The rows of a zoom, or null for all rows. |
+| `rows` | `TableRowSet \| null` | The only rows that show, or null for all rows. |
 | `top` | `number` | Position of the first row that is visible, with fractions. |
 
 ### Commands
@@ -5517,7 +5564,7 @@ A field in `fields`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `id` (required) | `string` | Unique id among the filters. |
+| `id` (required) | `string` | Unique id among all filters, transformations and styles. |
 | `predicate` (required) | `ClientDataPredicate` | Rows that match stay visible. |
 | `stage` | `'source' \| 'transformed'` | Defaults to source. Transformed filters do not feed back into differences. |
 | `enabled` | `boolean` | `false` keeps it in the list without using it. |
@@ -5550,7 +5597,7 @@ parts as empty.
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `channels` (required) | `Partial<Readonly<Record<ClientStyleChannel, ClientStyleExpression>>>` | Color, opacity, size, shape or rotation to set. |
-| `id` (required) | `string` | Unique id among the style rules. |
+| `id` (required) | `string` | Unique id among all filters, transformations and styles. |
 | `enabled` | `boolean` | `false` keeps it in the list without using it. |
 | `when` | `ClientDataPredicate` | Only styles rows that match. Styles all rows without it. |
 
@@ -5752,15 +5799,16 @@ the defaults of a scatter plot, except for these:
 
 | Gesture | Actions in the rows |
 | --- | --- |
-| Drag | `zoom`, `select`, `scroll`, `brush` |
+| Drag | `zoom`, `isolate`, `select`, `scroll`, `brush` |
 | Press | `select`, `inspect`, `undo`, `clear` |
 | `wheel` | `scroll`, `zoom` |
 | `touch-pinch` | `zoom` |
 | `move` | `inspect` |
 | Key | `move`, `toggle`, `select-all`, `copy`, `undo`, `clear`, and `sort`, `resize`, `reorder` with the focus in the header |
 
-- `zoom` with a drag shows only these rows. With a wheel or a pinch it changes the height
-  of the rows.
+- `zoom` with a drag fills the height with these rows, and the others stay above and below.
+  With a wheel or a pinch it changes the height of the rows.
+- `isolate` shows only these rows until the zoom is undone.
 - `select` with a press takes `kind: 'replace' | 'append' | 'toggle'` and `range: true`,
   which selects from the last clicked row up to this one.
 - `scroll` with a wheel takes `axis: 'x' | 'y'`.

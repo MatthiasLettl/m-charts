@@ -1,7 +1,7 @@
 ---
 title: Histogramme und Balken
 description: Zähle Millionen Werte in Balken, wähle Balken aus, um ihre Zeilen zu bekommen, oder zeig Balken, die du selbst gezählt hast.
-source: 165449ea9fbb
+source: 431adac18271
 ---
 
 `createHistogramPlot` zählt deine Zeilen in Balken. Es zählt neu, sobald jemand zoomt oder die
@@ -42,8 +42,9 @@ Teildiagramm geht ihr vor.
 
 ## Auswahl
 
-Zieh mit der rechten Taste, um Balken auszuwählen. Das Ereignis enthält die Balken und, sobald sie
-gesucht sind, die Zeilen darin:
+Zieh mit der rechten Taste, um Balken auszuwählen. Ziehst du in gerader Linie
+entlang der Achse, nimmst du alle Balken, die du kreuzt. Das Ereignis enthält die Balken und,
+sobald sie gesucht sind, die Zeilen darin:
 
 ::code{name="selection"}
 

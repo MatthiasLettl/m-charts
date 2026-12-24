@@ -1,7 +1,7 @@
 ---
 title: Tabellen
 description: Scrolle, sortiere, wähle aus und zoome in bis zu 25 Millionen Zeilen, mit den Gesten und Verknüpfungen der Diagramme.
-source: e9da2760043e
+source: 611b799c1444
 ---
 
 `createTablePlot` zeigt Zeilen und Spalten mit den Werten der anderen Diagramme. Datenformat, Gesten,
@@ -134,8 +134,15 @@ Die Befehle `moveColumn`, `setColumnWidth`, `setColumnPinned`, `setColumnHidden`
 
 ## Zoom und Übersicht
 
-Ziehst du über Zeilen, siehst du nur noch diese, so hoch, wie sie passen, wie bei einem Zoom in ein
-Diagramm. `Strg` + Mausrad macht die Zeilen flacher oder höher. Unter 14 Pixeln ist in einer Zeile kein
+Ziehst du über Zeilen, füllen sie die Höhe, wie bei einem Zoom in ein Diagramm. Die anderen Zeilen
+bleiben darüber und darunter, und du kannst zu ihnen scrollen. Zeilen werden nie höher als normal.
+Ziehst du über wenige Zeilen in normaler Höhe, scrollt die Tabelle also nur dorthin. Neues
+Sortieren geht zurück zur ersten Zeile und behält die Höhe. Die Aktion `isolate`
+blendet die anderen Zeilen stattdessen aus, bis der Zoom zurückgenommen wird:
+`gestures: { drag: 'isolate' }`. `zoomToRows()` macht dasselbe mit beliebigen Zeilen. Sollen länger nur
+einige Zeilen bleiben, nimm einen [Filter](#filter-und-verknüpfte-diagramme).
+
+`Strg` + Mausrad macht die Zeilen flacher oder höher. Unter 14 Pixeln ist in einer Zeile kein
 Platz für Text. Zahlen werden dann zu Balken und Texte zu Farben. Teilen sich mehrere Zeilen eine
 Bildschirmzeile, zeigt sie den Bereich ihrer Zahlen und wie oft jeder Text vorkommt. `showOverview()`
 springt direkt dorthin, und `fitRows()` kommt zurück.
@@ -148,7 +155,7 @@ Wie bei den anderen Diagrammen behält deine App die früheren Ansichten:
 ::code{name="zoom"}
 
 Eine Ansicht hat `top`, die Position der ersten sichtbaren Zeile, `left` in Pixeln, `rowHeight` und
-`rows`, die Zeilen eines Zooms oder `null`. Eine `rowHeight` von 0 zeigt alle Zeilen auf einmal, egal,
+`rows`, die einzigen sichtbaren Zeilen, oder `null` für alle. Eine `rowHeight` von 0 zeigt alle Zeilen auf einmal, egal,
 wie viele es später sind. Speichere sie statt der aktuellen Höhe, wenn eine Ansicht als Übersicht
 zurückkommen soll.
 
@@ -161,7 +168,7 @@ erklärt [Gesten](/guides/gestures/).
 
 | Aktion | `charts`, der Standard | `tables` |
 | --- | --- | --- |
-| Nur einige Zeilen zeigen | Ziehen | `Umschalt` + ziehen |
+| In Zeilen zoomen | Ziehen | `Umschalt` + ziehen |
 | Zeilen auswählen | Rechts ziehen | Ziehen, rechts ziehen |
 | Zeilen dazunehmen | `Strg` + rechts ziehen | `Strg` + ziehen, `Strg` + rechts ziehen |
 | Eine Zeile, einen Bereich oder eine weitere auswählen | Klick, `Umschalt` + Klick, `Strg` + Klick | ebenso |
@@ -223,6 +230,10 @@ es waren. `getSelectionText()` liefert den Text.
 [Filter, berechnete Felder und Aussehen](/guides/filter-and-style/) beschrieben:
 
 ::code{name="filters"}
+
+Eine Regel für das Aussehen färbt ganze Zeilen, und `rowColor` sagt, wie:
+
+::code{name="style"}
 
 Mit einer Datenansicht verbindet `createPlotLink` die Tabelle mit den Diagrammen derselben Zeilen.
 Ziehen über ein Histogramm filtert dann die Tabelle. Mit

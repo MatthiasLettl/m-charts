@@ -1,0 +1,20 @@
+---
+import { LANGUAGES, pageUrl } from '../../pages.ts';
+import HeaderMenu from './HeaderMenu.astro';
+import Icon from './Icon.astro';
+
+const { entry, lang } = Astro.locals.starlightRoute;
+const slug = entry.id.replace(/^de(\/|$)/u, '') || 'index';
+/** Every language in its own words, so that everyone finds theirs. */
+const names = { de: 'Deutsch', en: 'English' };
+const label = lang === 'de' ? 'Sprache' : 'Language';
+---
+
+<HeaderMenu id="language-menu" label={label} value={lang === 'de' ? names.de : names.en}>
+  <Icon name="languages" slot="icon" />
+  <nav aria-label={label} class="segments">
+    {LANGUAGES.map((language) => (
+      <a href={pageUrl(language, slug)} aria-current={language === lang ? 'true' : undefined} hreflang={language} lang={language}>{names[language]}</a>
+    ))}
+  </nav>
+</HeaderMenu>

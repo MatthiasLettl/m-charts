@@ -1,7 +1,7 @@
 ---
 title: Gesten
 description: Alle Namen, Aktionen, Einstellungen und Standards der Gesten.
-source: 9fd5c6e2790a
+source: 60f38f90e089
 ---
 
 Wie du sie nutzt, beschreibt [Gesten](/guides/gestures/). Was diese Seite über Streudiagramme sagt, gilt auch
@@ -108,14 +108,16 @@ eines Streudiagramms, außer hier:
 
 | Geste | Aktionen in den Zeilen |
 | --- | --- |
-| Ziehen | `zoom`, `select`, `scroll`, `brush` |
+| Ziehen | `zoom`, `isolate`, `select`, `scroll`, `brush` |
 | Drücken | `select`, `inspect`, `undo`, `clear` |
 | `wheel` | `scroll`, `zoom` |
 | `touch-pinch` | `zoom` |
 | `move` | `inspect` |
 | Taste | `move`, `toggle`, `select-all`, `copy`, `undo`, `clear`, und mit dem Fokus im Kopf `sort`, `resize`, `reorder` |
 
-- `zoom` zeigt beim Ziehen nur diese Zeilen. Mit Mausrad oder zwei Fingern ändert es die Höhe der Zeilen.
+- `zoom` füllt beim Ziehen die Höhe mit diesen Zeilen, und die anderen bleiben darüber und darunter. Mit
+  Mausrad oder zwei Fingern ändert es die Höhe der Zeilen.
+- `isolate` zeigt nur diese Zeilen, bis der Zoom zurückgenommen wird.
 - `select` mit einem Druck nimmt `kind: 'replace' | 'append' | 'toggle'` und `range: true`. Das wählt von der
   zuletzt angeklickten Zeile bis zu dieser aus.
 - `scroll` mit dem Mausrad nimmt `axis: 'x' | 'y'`.

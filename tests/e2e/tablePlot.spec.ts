@@ -41,8 +41,36 @@ type Finger = readonly [x: number, y: number];
 const touch = (type: 'touchEnd' | 'touchMove' | 'touchStart', ...fingers: Finger[]) =>
   cdp.send('Input.dispatchTouchEvent', { touchPoints: fingers.map(([x, y], id) => ({ id, x, y })), type });
 
-test('a left drag shows only its rows, a middle click goes back', async ({ page }) => {
+test('a left drag fills the height with its rows, and the others stay above and below', async ({ page }) => {
   await call(page, 'open');
+  await call(page, 'run', 'setViewport', { rowHeight: 4 });
+  await call(page, 'takeLog');
+  const y = (position: number) => HEADER + (position + 0.5) * 4;
+  await drag(page, [X.name, y(35)], [X.name, y(10)]);
+  expect(await read(page)).toMatchObject({ rowCount: 200, rowHeight: 14, selected: [], top: 10, zoomed: null });
+  expect(await call(page, 'takeLog')).toEqual(['rectangle-zoom commit']);
+  await page.mouse.wheel(0, -140);
+  expect(await read(page)).toMatchObject({ rowHeight: 14, top: 0 });
+  await page.mouse.click(X.name, 200, { button: 'middle' });
+  expect(await call(page, 'takeLog')).toContain('undo pointer');
+  // Rows never get higher than usual, so a few of them only move to the top.
+  await call(page, 'run', 'fitRows');
+  await drag(page, [X.name, rowY(2)], [X.name, rowY(5)]);
+  expect(await read(page)).toMatchObject({ rowCount: 200, rowHeight: ROW, top: 2, zoomed: null });
+  await call(page, 'takeLog');
+  // This changes nothing, so there is nothing to undo.
+  await drag(page, [X.name, rowY(0)], [X.name, rowY(3)]);
+  expect(await read(page)).toMatchObject({ rowHeight: ROW, top: 2 });
+  expect(await call(page, 'takeLog')).toEqual([]);
+  // A zoom into hidden rows keeps them hidden.
+  await call(page, 'run', 'zoomToRows', { from: 0, to: 99 });
+  await drag(page, [X.name, HEADER + 1], [X.name, HEADER + 180]);
+  expect(await read(page)).toMatchObject({ rowCount: 100, rowHeight: 7.28, top: 0, zoomed: 100 });
+  await call(page, 'close');
+});
+
+test('a drag can hide the other rows, a middle click goes back', async ({ page }) => {
+  await call(page, 'open', { gestures: { drag: 'isolate' } });
   await drag(page, [X.name, rowY(2)], [X.name, rowY(5)]);
   expect(await read(page)).toMatchObject({ rowCount: 4, rowHeight: ROW, selected: [], zoomed: 4 });
   expect(await call(page, 'firstRows', 5)).toEqual([2, 3, 4, 5, null]);
@@ -87,7 +115,7 @@ test('the usual gestures of tables select with the left button', async ({ page }
   await page.keyboard.down('Shift');
   await drag(page, [X.name, rowY(1)], [X.name, rowY(3)]);
   await page.keyboard.up('Shift');
-  expect((await read(page)).zoomed).toBe(3);
+  expect(await read(page)).toMatchObject({ rowCount: 200, top: 1 });
   await call(page, 'close');
 });
 
@@ -153,8 +181,9 @@ test('the wheel scrolls, and with Ctrl it flattens the rows down to an overview'
   // A drag over the overview shows its rows with text again.
   await drag(page, [X.name, HEADER + 100], [X.name, HEADER + 104]);
   const zoomed = await read(page);
-  expect(zoomed.zoomed).toBeGreaterThan(40);
-  expect(zoomed.zoomed).toBeLessThan(100);
+  expect(zoomed.top).toBeCloseTo(100 / rowHeight, -2);
+  expect(364 / zoomed.rowHeight).toBeGreaterThan(40);
+  expect(364 / zoomed.rowHeight).toBeLessThan(100);
   await call(page, 'close');
 });
 

@@ -1,10 +1,11 @@
 import type { Language } from '../intl/language.ts';
+import { THEME_PARAM_NAME, type ThemePreference } from './themeMode.ts';
 import { SITE_URL } from '../pageMeta.ts';
 
 export const REPOSITORY_URL = 'https://github.com/MatthiasLettl/m-charts';
 /** The documentation belongs to the hosted site. `pnpm dev` only serves the demo. */
-export const getDocsUrl = (language: Language) =>
-  `${import.meta.env.DEV ? SITE_URL : ''}/docs/${language === 'en' ? '' : `${language}/`}`;
+export const getDocsUrl = (language: Language, theme: ThemePreference) =>
+  `${import.meta.env.DEV ? SITE_URL : ''}/docs/${language === 'en' ? '' : `${language}/`}${theme === 'system' ? '' : `?${THEME_PARAM_NAME}=${theme}`}`;
 
 /** Short label for a dataset metric while no dataset is loaded. */
 export function describePendingDataset(status: string) {

@@ -1,0 +1,19 @@
+---
+import Icon from './Icon.astro';
+
+const label = Astro.locals.t('menuButton.accessibleLabel');
+---
+
+<button type="button" popovertarget="starlight__sidebar" aria-label={label} class="icon-button menu-toggle print:hidden">
+  <Icon class="open-menu" name="menu" /><Icon class="close-menu" name="x" />
+</button>
+
+<style is:global>
+  .menu-toggle {
+    position: fixed; right: calc(var(--sl-nav-pad-x) - var(--icon-inset)); top: calc((var(--sl-nav-height) - 2.25rem) / 2);
+    z-index: var(--sl-z-index-navbar);
+  }
+  .menu-toggle:has(~ :popover-open) .open-menu, .menu-toggle:not(:has(~ :popover-open)) .close-menu { display: none; }
+  @media (width >= 50rem) { .menu-toggle { display: none; } }
+  body:has(#starlight__sidebar:popover-open) { overflow: hidden; }
+</style>

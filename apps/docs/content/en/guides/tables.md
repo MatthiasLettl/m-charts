@@ -171,8 +171,15 @@ The commands `moveColumn`, `setColumnWidth`, `setColumnPinned`, `setColumnHidden
 
 ## Zoom and the overview
 
-A drag over rows shows only these rows, as high as they fit, like a zoom into a
-chart. `Ctrl` + wheel makes the rows flatter or higher. Below 14 pixels a row has
+A drag over rows fills the height with them, like a zoom into a chart. The other
+rows stay above and below, and you can scroll to them. Rows never get higher than
+normal, so a drag over a few rows of normal height only scrolls there. A new
+sort goes back to the first row and keeps the height. The action
+`isolate` hides the others instead, until the zoom is undone:
+`gestures: { drag: 'isolate' }`. `zoomToRows()` does the same for any rows. To keep
+only some rows for longer, use a [filter](#filters-and-linked-plots).
+
+`Ctrl` + wheel makes the rows flatter or higher. Below 14 pixels a row has
 no room for text. Numbers then become bars and texts become colors. When several
 rows share a line, it shows the range of their numbers and how often each text
 occurs. `showOverview()` goes there directly, and `fitRows()` returns.
@@ -197,7 +204,7 @@ plot.on('viewportundorequest', () => {
 ```
 
 A viewport has `top`, the position of the first visible row, `left` in pixels,
-`rowHeight`, and `rows`, the rows of a zoom or `null`. A `rowHeight` of 0 shows all
+`rowHeight`, and `rows`, the only rows that show, or `null` for all. A `rowHeight` of 0 shows all
 rows at once, no matter how many there are later. Store it instead of the current
 height when a view should come back as the overview.
 
@@ -214,7 +221,7 @@ plot.use(createDefaultTableBindings({ gestures: { 'double-click': 'event' } }));
 
 | Action | `charts`, the default | `tables` |
 | --- | --- | --- |
-| Show only some rows | Drag | `Shift` + drag |
+| Zoom into rows | Drag | `Shift` + drag |
 | Select rows | Right drag | Drag, right drag |
 | Add rows | `Ctrl` + right drag | `Ctrl` + drag, `Ctrl` + right drag |
 | Select one row, a range, or add one | Click, `Shift` + click, `Ctrl` + click | the same |
@@ -294,6 +301,18 @@ as described in [Filters, calculated fields and styles](/guides/filter-and-style
 const view = createTableClientDataView({ columns });
 const plot = await createTablePlot(host, { clientView: { view }, columns, spec });
 view.addFilter({ id: 'expensive', predicate: { field: 'fare', op: 'gte', value: 30 } });
+```
+
+A style colors whole rows, and `rowColor` says how:
+
+```ts style
+view.addStyle({
+  id: 'zone',
+  channels: {
+    color: { op: 'categorical', field: 'zone', values: { Airport: '#00b894', City: '#257de0' } },
+  },
+});
+plot.update({ rowColor: 'background' });
 ```
 
 With a view, `createPlotLink` connects the table to the charts of the same rows. A

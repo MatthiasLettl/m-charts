@@ -288,6 +288,17 @@ const plot = await createMapPlot(host, { clientView: { view }, columns, spec });
 view.addFilter({ id: 'high', predicate: { field: 'altitude', op: 'gte', value: 1000 } });
 ```
 
+A rule for the look colors every path by its height:
+
+```ts style
+view.addStyle({
+  id: 'height',
+  channels: {
+    color: { op: 'continuous', field: 'altitude', domain: [0, 12_000], range: ['#2563eb', '#f97316'] },
+  },
+});
+```
+
 A filtered row interrupts its path. `connectGaps: true` on the layer draws the
 path across. The arrays of the view must not change while it is attached.
 

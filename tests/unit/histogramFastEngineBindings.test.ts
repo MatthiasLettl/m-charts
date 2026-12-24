@@ -730,6 +730,17 @@ assert.equal(
   false,
 );
 
+// A drag straight along the axis selects its bars, and a tiny one selects none.
+for (const [distance, isSelected] of [[80, true], [2, false]] as const) {
+  const before = appendSelections.length;
+  const pointer = { button: 2, clientX: appendPoint.clientX, clientY: appendPoint.clientY, pointerId: 14 };
+  appendPlot.input.dispatchEvent(event('pointerdown', { ...pointer, buttons: 2 }));
+  appendPlot.input.dispatchEvent(event('pointermove', { ...pointer, buttons: 2, clientX: appendPoint.clientX + distance }));
+  appendPlot.input.dispatchEvent(event('pointerup', { ...pointer, clientX: appendPoint.clientX + distance }));
+  const selected = appendSelections.slice(before);
+  assert.equal(selected.some(({ count, tool }) => tool === 'rectangle' && count > 0), isSelected);
+}
+
 appendPlot.plot.update({ mode: 'lasso' });
 const lassoPoints = [
   { x: appendPoint.clientX, y: appendPoint.clientY },

@@ -10,7 +10,7 @@ export const getTableTexts = createTexts({
   'Pickup': 'Start',
   'Driver': 'Fahrer:in',
 
-  'Show only some rows': 'Nur einige Zeilen zeigen',
+  'Zoom into rows': 'In Zeilen zoomen',
   'Scroll': 'Scrollen',
   'Scroll sideways': 'Seitlich scrollen',
   'Flatter or higher rows': 'Zeilen flacher oder höher',
@@ -41,8 +41,8 @@ export const getTableTexts = createTexts({
   'Hold Ctrl and turn the wheel until the rows become lines. Then every column shows its values as bars or colors. Sort one, and patterns of the others appear.':
     'Halte Strg und dreh am Mausrad, bis die Zeilen zu Linien werden. Jede Spalte zeigt ihre Werte dann als Balken oder Farben. Sortiere eine, und Muster der anderen werden sichtbar.',
   'Look closer': 'Genauer hinsehen',
-  'Drag over some rows with the left button. The table then shows only these. A middle click goes back.':
-    'Zieh mit links über einige Zeilen. Die Tabelle zeigt dann nur noch diese. Ein Mittelklick geht zurück.',
+  'Drag over some rows with the left button. They fill the height, and the others stay above and below. A middle click goes back.':
+    'Zieh mit links über einige Zeilen. Sie füllen dann die Höhe, und die anderen bleiben darüber und darunter. Ein Mittelklick geht zurück.',
   'Filter with the bars': 'Mit den Balken filtern',
   'Drag over the bars above the table with the left button to keep only these rides, or with the right button to select them.':
     'Zieh mit links über die Balken über der Tabelle, um nur diese Fahrten zu behalten, oder mit rechts, um sie auszuwählen.',
@@ -62,7 +62,8 @@ export const getTableTexts = createTexts({
   'Name contains': 'Name enthält',
   'for example Ada': 'zum Beispiel Ada',
   '{$count :number} of {$total :number} rides': '{$count :number} von {$total :number} Fahrten',
-  'Only the zoomed rows': 'Nur die gezoomten Zeilen',
+  'Only selected rows': 'Nur ausgewählte Zeilen',
+  'Rows you picked': 'Von dir gewählte Zeilen',
   'Sorting…': 'Sortiert …',
   'Clear all filters': 'Alle Filter entfernen',
 
@@ -79,7 +80,7 @@ export const getTableTexts = createTexts({
   'Go to ride': 'Zur Fahrt springen',
   'Number of a ride': 'Nummer einer Fahrt',
   'Go': 'Los',
-  'This ride is hidden by a filter or a zoom, or it does not exist.': 'Diese Fahrt ist durch einen Filter oder Zoom ausgeblendet, oder es gibt sie nicht.',
+  'This ride is hidden by a filter, or it does not exist.': 'Ein Filter blendet diese Fahrt aus, oder es gibt sie nicht.',
   'Reset columns': 'Spalten zurücksetzen',
   'Checkboxes': 'Kästchen zum Auswählen',
   'Color by zone': 'Farbe nach Gebiet',
@@ -94,7 +95,7 @@ export const getTableTexts = createTexts({
   'Fare per km': 'Preis pro km',
   'Fare per minute': 'Preis pro Minute',
   'Copied {$count :number} rows. Paste them into a spreadsheet.': '{$count :number} Zeilen kopiert. Füge sie in eine Tabellenkalkulation ein.',
-  'A filter or a zoom hides the selected rows.': 'Ein Filter oder ein Zoom blendet die ausgewählten Zeilen aus.',
+  'A filter hides the selected rows.': 'Ein Filter blendet die ausgewählten Zeilen aus.',
   'Copied the first {$count :number} rows.': 'Die ersten {$count :number} Zeilen kopiert.',
   'Actions for {$value}': 'Aktionen für {$value}',
   'Only {$value}': 'Nur {$value}',

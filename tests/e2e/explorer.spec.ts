@@ -401,10 +401,12 @@ test('the rows of the last panel also show as a table that selects, sorts and fo
   // A double click goes back one zoom step like everywhere, and leaves the selection alone.
   await drag(page, 'All values', [0.3, 0.3], [0.3, 0.6], 'right');
   await expect.poll(() => selected(page)).toBe(marked);
+  const topRow = grid.locator('[role=row][aria-rowindex="2"]');
+  await expect(topRow).toBeAttached();
   await drag(page, 'All values', [0.3, 0.3], [0.3, 0.6]);
-  await expect(grid).not.toHaveAttribute('aria-rowcount', '5001');
+  await expect(topRow).toHaveCount(0);
   await page.mouse.dblclick(...await center(page, 'All values'));
-  await expect(grid).toHaveAttribute('aria-rowcount', '5001');
+  await expect(topRow).toBeAttached();
   expect(await selected(page)).toBe(marked);
   // So a single click shows details.
   await page.mouse.click(...await center(page, 'All values'));

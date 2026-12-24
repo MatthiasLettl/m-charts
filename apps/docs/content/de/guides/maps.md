@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: 108e77532872
+source: bda6fb65c68f
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -217,6 +217,10 @@ eigenes Feld. Die Angabe `size` setzt den Radius von Punkten, oder auf einer Kar
 die Breite der Linien.
 
 ::code{name="filters"}
+
+Eine Regel für das Aussehen färbt jeden Weg nach seiner Höhe:
+
+::code{name="style"}
 
 Eine ausgefilterte Zeile unterbricht ihren Weg. `connectGaps: true` an der Ebene zieht ihn hindurch.
 Die Arrays der Datenansicht dürfen sich nicht ändern, solange sie benutzt wird.

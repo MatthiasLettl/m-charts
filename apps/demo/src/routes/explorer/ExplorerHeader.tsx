@@ -6,11 +6,12 @@ import { Button } from '../../components/ui/button.tsx';
 import { Popover } from '../../components/ui/popover.tsx';
 import { cn } from '../../lib/utils.ts';
 import { shortenGpuName, type DemoGpu } from '../../state/demoGpu.ts';
-import { getDocsUrl, REPOSITORY_URL } from '../../state/demoRouteMeta.ts';
+import { REPOSITORY_URL } from '../../state/demoRouteMeta.ts';
+import { useDocsUrl } from '../../state/useDocsUrl.ts';
 import type { ResolvedDemoRenderer } from '../../state/demoRenderer.ts';
 import { ThemeModeOptions, ThemeModeSwitch } from '../../theme/ThemeModeSwitch.tsx';
 import { BrandLink, GithubMark, RendererSwitch } from '../DemoRouteChrome.tsx';
-import { useLanguage, useTexts } from '../../intl/LanguageProvider.tsx';
+import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { LanguageOptions, LanguageSwitch } from '../../intl/LanguageSwitch.tsx';
 import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
@@ -24,12 +25,12 @@ export function ExplorerHeader({ gpu, openButton, overviewTo, renderer, showSent
   showSentence: boolean;
 }) {
   const t = useTexts(getExplorerTexts);
-  const { language } = useLanguage();
+  const docsUrl = useDocsUrl();
   const gpuName = shortenGpuName(gpu?.gpu);
   const links = (
     <>
       <Button asChild size="sm" variant="ghost"><Link to={overviewTo}>{t('Overview')}</Link></Button>
-      <Button asChild size="sm" variant="ghost"><a href={getDocsUrl(language)} rel="noreferrer" target="_blank">{t('Docs')}</a></Button>
+      <Button asChild size="sm" variant="ghost"><a href={docsUrl} rel="noreferrer" target="_blank">{t('Docs')}</a></Button>
       <Button asChild size="sm" variant="ghost">
         <a href={REPOSITORY_URL} rel="noreferrer" target="_blank"><GithubMark />GitHub</a>
       </Button>

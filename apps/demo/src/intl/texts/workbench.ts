@@ -178,6 +178,8 @@ export const workbenchGerman = {
   'Client numeric field': 'Zahlenfeld',
   'Select bins to keep inside or outside rows. Filters combine; remove a rule to restore rows. Source filters → transformations → result filters → styles.':
     'Wähle Balken aus, um ihre Zeilen zu behalten oder zu entfernen. Filter gelten zusammen. Entferne eine Regel, und ihre Zeilen kommen zurück. Reihenfolge: Filter vor dem Umrechnen → Umrechnungen → Filter danach → Stile.',
+  'Select rows to keep inside or outside rows. The bars above the table follow. Filters combine; remove a rule to restore rows. Source filters → transformations → result filters → styles.':
+    'Wähle Zeilen aus, um sie zu behalten oder zu entfernen. Die Balken über der Tabelle ziehen mit. Filter gelten zusammen. Entferne eine Regel, und ihre Zeilen kommen zurück. Reihenfolge: Filter vor dem Umrechnen → Umrechnungen → Filter danach → Stile.',
   'Select rows to keep inside or outside rows. Filters combine; remove a rule to restore rows. Source filters → transformations → result filters → styles.':
     'Wähle Zeilen aus, um sie zu behalten oder zu entfernen. Filter gelten zusammen. Entferne eine Regel, und ihre Zeilen kommen zurück. Reihenfolge: Filter vor dem Umrechnen → Umrechnungen → Filter danach → Stile.',
   'Brush an axis or select lines to keep inside or outside rows. Filters combine; remove a rule to restore rows. Source filters → transformations → result filters → styles.':
@@ -193,6 +195,8 @@ export const workbenchGerman = {
   'Keep range': 'Bereich behalten',
   'Keep groups 0 + 1': 'Gruppen 0 und 1 behalten',
   'Keep reference members': 'Referenzzeilen behalten',
+  'Keep airport rides': 'Flughafenfahrten behalten',
+  'Keep rides with a tip': 'Fahrten mit Trinkgeld behalten',
   'Keep inside · remove outside': 'Auswahl behalten · Rest entfernen',
   'Keep outside · remove inside': 'Rest behalten · Auswahl entfernen',
   'The selection has no available source rows. Select rows again.': 'Zu dieser Auswahl gibt es keine Zeilen mehr. Wähle neu aus.',
@@ -219,6 +223,8 @@ export const workbenchGerman = {
   'All rows': 'Alle Zeilen',
   'Group': 'Gruppe',
   'Reference membership': 'Referenzzeilen',
+  'Driver': 'Fahrer:in',
+  'Zone': 'Gebiet',
   'Difference order': 'Reihenfolge der Differenz',
   'Source row order': 'Reihenfolge der Zeilen',
   'source row': 'Zeilennummer',
@@ -246,7 +252,10 @@ export const workbenchGerman = {
   'Color': 'Farbe',
   'Color mapping': 'Farbzuordnung',
   'Client color mapping': 'Farbzuordnung',
+  'The bars above the table keep the original values.': 'Die Balken über der Tabelle behalten die ursprünglichen Werte.',
+  'Too many rows for a rule. Use “Only selected rows” above the table instead.': 'Zu viele Zeilen für eine Regel. Nimm stattdessen „Nur ausgewählte Zeilen“ über der Tabelle.',
   'Hashed group colors': 'Eine Farbe pro Gruppe',
+  'One color per zone': 'Eine Farbe pro Gebiet',
   'Continuous numeric gradient': 'Farbverlauf nach Zahlenwert',
   'Color and opacity style source rows before they are grouped into bin stacks. Apply adds a rule over the selected base. Later matching rules override only the checked channels.':
     'Farbe und Deckkraft gelten für die Zeilen, bevor sie zu gestapelten Balken werden. Der Knopf fügt eine Regel über dem Grundstil hinzu. Spätere Regeln überschreiben nur, was angehakt ist.',
@@ -254,6 +263,8 @@ export const workbenchGerman = {
     'Farbe und Deckkraft gelten für jede Linie von einer Zeile zur nächsten. Der Knopf fügt eine Regel über dem Grundstil hinzu. Spätere Regeln überschreiben nur, was angehakt ist.',
   'Color and opacity style the point and the line of each source row. Apply adds a rule over the selected base. Later matching rules override only the checked channels.':
     'Farbe und Deckkraft gelten für Punkt und Linie jeder Zeile. Der Knopf fügt eine Regel über dem Grundstil hinzu. Spätere Regeln überschreiben nur, was angehakt ist.',
+  'Color and opacity style whole rows of the table. Apply adds a rule over the selected base. Later matching rules override only the checked channels.':
+    'Farbe und Deckkraft gelten für ganze Zeilen der Tabelle. Der Knopf fügt eine Regel über dem Grundstil hinzu. Spätere Regeln überschreiben nur, was angehakt ist.',
   'Color and opacity style the lines for each source row. Apply adds a rule over the selected base. Later matching rules override only the checked channels.':
     'Farbe und Deckkraft gelten für die Linie jeder Zeile. Der Knopf fügt eine Regel über dem Grundstil hinzu. Spätere Regeln überschreiben nur, was angehakt ist.',
   'Use client-computed preset': 'Berechnete Stile anwenden',

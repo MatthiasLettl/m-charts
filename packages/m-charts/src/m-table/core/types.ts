@@ -144,7 +144,7 @@ export interface TableViewport {
   readonly left: number;
   /** In CSS pixels. Below 1 several rows share a line. */
   readonly rowHeight: number;
-  /** The rows of a zoom, or null for all rows. */
+  /** The only rows that show, or null for all rows. */
   readonly rows: TableRowSet | null;
   /** Position of the first row that is visible, with fractions. */
   readonly top: number;

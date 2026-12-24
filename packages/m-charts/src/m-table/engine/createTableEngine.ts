@@ -75,6 +75,8 @@ export interface TableInternals {
   isElement(target: EventTarget | null): boolean;
   /** Pinch and wheel go faster through many rows. */
   getZoomSpeed(): number;
+  /** Shows only these rows. */
+  isolatePositions(from: number, to: number): void;
   /** Scrolls until a cell is visible. */
   revealCell(position: number, columnId: string): void;
   selectPositions(from: number, to: number, kind: TableSelectionKind): TableSelectionEvent | null;
@@ -82,7 +84,8 @@ export interface TableInternals {
   /** All rows of a linked selection, also the ones that the other charts hide. */
   setLinkedRows(rows: RowMask): void;
   setFocus(focus: Focus | null, isVisible: boolean): void;
-  zoomToPositions(from: number, to: number): TableViewport | null;
+  /** Fills the height with these rows. The others stay above and below. */
+  zoomToPositions(from: number, to: number): void;
 }
 
 const internals = new WeakMap<object, TableInternals>();
@@ -825,15 +828,19 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     return clamp(geometry.bodyHeight / Math.max(1, count), 0, getNormalRowHeight());
   }
 
-  function zoomToSet(rows: TableRowSet): TableViewport | null {
-    if (disposed || rows.count === 0) return null;
+  function zoomTo(place: Partial<TableViewport>, count: number): void {
     const startedAt = performance.now();
-    const place = { rowHeight: getZoomHeight(rows.count), rows, top: 0 };
-    changeViewport(place, 'rectangle-zoom', 'commit');
+    changeViewport({ ...place, rowHeight: getZoomHeight(count) }, 'rectangle-zoom', 'commit');
     emitMetrics({
-      at: performance.now(), detail: JSON.stringify({ operation: 'rectangle-zoom', rowCount: rows.count }), durationMs: performance.now() - startedAt,
+      at: performance.now(), detail: JSON.stringify({ operation: 'rectangle-zoom', rowCount: count }), durationMs: performance.now() - startedAt,
       phase: 'interaction',
     });
+  }
+
+  function zoomToSet(rows: TableRowSet): TableViewport | null {
+    if (disposed || rows.count === 0) return null;
+    const place = { rowHeight: getZoomHeight(rows.count), rows, top: 0 };
+    zoomTo(place, rows.count);
     // The rows can still need a moment. The event reports when they show.
     return isOrdering ? clampTableViewport({ ...viewport, ...place }, geometry, rows.count, getNormalRowHeight()) : viewport;
   }
@@ -1296,9 +1303,15 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       updateMirror();
       requestRender();
     },
-    zoomToPositions(from, to) {
+    isolatePositions(from, to) {
       const mask = createPositionMask(order, from, to, rowCount);
-      return zoomToSet({ count: Math.max(0, Math.min(order.count, to) - Math.max(0, from)), mask });
+      zoomToSet({ count: Math.max(0, Math.min(order.count, to) - Math.max(0, from)), mask });
+    },
+    zoomToPositions(from, to) {
+      if (disposed || to <= from) return;
+      const next = clampTableViewport({ ...viewport, rowHeight: getZoomHeight(to - from), top: from }, geometry, order.count, getNormalRowHeight());
+      // Otherwise the application would get a step to undo that changed nothing.
+      if (!equalTableViewports(viewport, next)) zoomTo({ top: from }, to - from);
     },
   });
 

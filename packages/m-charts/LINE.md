@@ -95,6 +95,23 @@ backgrounds, pass `DEFAULT_LINE_COLORS_DARK`.
 A line that moves up and down within every few pixels is drawn solid. Its dashes
 return when you zoom in.
 
+For a color by rule, use a [client data view](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles). This draws the
+line red where the load is high:
+
+```ts
+const view = createLineClientDataView({ columns });
+const plot = await createLinePlot(host, { ...options, clientView: { view } });
+view.addStyle({
+  id: 'high-load',
+  channels: {
+    color: {
+      op: 'case',
+      branches: [{ when: { op: 'gte', field: 'load', value: 0.9 }, value: { op: 'constant', value: '#dc2626' } }],
+    },
+  },
+});
+```
+
 ## Areas
 
 ```ts

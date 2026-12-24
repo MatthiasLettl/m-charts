@@ -1238,7 +1238,8 @@ function rectangleSelectionBounds(
   currentPointerCssY: number,
 ) {
   const rect = cssRectFromDrag(drag, currentPointerCssX, currentPointerCssY);
-  if (rect.widthCssPx < 4 || rect.heightCssPx < 4) {
+  // A straight drag along the axis has no height and still means its bars.
+  if (rect.widthCssPx < 4 && rect.heightCssPx < 4) {
     return null;
   }
   return {

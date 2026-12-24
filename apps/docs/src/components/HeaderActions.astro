@@ -1,0 +1,13 @@
+---
+import DemoLink from './DemoLink.astro';
+import Icon from './Icon.astro';
+import LanguageMenu from './LanguageMenu.astro';
+import ThemeMenu from './ThemeMenu.astro';
+
+const label = Astro.locals.starlightRoute.lang === 'de' ? 'm-charts auf GitHub' : 'm-charts on GitHub';
+---
+
+<DemoLink place="header" />
+<a href="https://github.com/MatthiasLettl/m-charts" aria-label={label} class="icon-button" title={label}><Icon name="github" /></a>
+<LanguageMenu />
+<ThemeMenu />

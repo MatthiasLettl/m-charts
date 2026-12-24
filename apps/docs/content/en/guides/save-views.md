@@ -29,8 +29,8 @@ you read from a URL, since anyone can write it.
 | Map | `viewportchange` | `commands.setViewport(viewport)` |
 | Parallel coordinates | `axisviewportchange` | `commands.setAxisViewports(ranges)` |
 
-A table that is zoomed into some of its rows keeps them in `viewport.rows`, with one bit per row.
-That is too long for a URL, and JSON loses the type of the array. Convert it when you store such a
+After `zoomToRows()` or the drag action `isolate`, a table shows only some rows and keeps them in
+`viewport.rows`, with one bit per row. That is too long for a URL, and JSON loses the type of the array. Convert it when you store such a
 view elsewhere:
 
 ```ts table-view

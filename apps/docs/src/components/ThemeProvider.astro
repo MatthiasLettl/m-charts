@@ -1,0 +1,18 @@
+<script is:inline>
+  // Before the first paint. Links from the demo bring its theme, which then stays for the next pages.
+  (() => {
+    const url = new URL(location.href);
+    const isTheme = (value) => value === 'dark' || value === 'light';
+    const fromDemo = url.searchParams.get('theme');
+    if (fromDemo !== null) {
+      if (isTheme(fromDemo)) localStorage.setItem('starlight-theme', fromDemo);
+      url.searchParams.delete('theme');
+      history.replaceState(history.state, '', url);
+    }
+    const stored = localStorage.getItem('starlight-theme');
+    const choice = isTheme(stored) ? stored : 'auto';
+    const device = matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+    document.documentElement.dataset.themeChoice = choice;
+    document.documentElement.dataset.theme = choice === 'auto' ? device : choice;
+  })();
+</script>

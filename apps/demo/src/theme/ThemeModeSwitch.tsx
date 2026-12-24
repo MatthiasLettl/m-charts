@@ -50,7 +50,7 @@ export function ThemeModeOptions() {
           const { Icon, label } = THEME_OPTION[preference];
           return (
             <SegmentedControlItem
-              className="flex-row gap-1.5 px-2 py-1 pr-5 font-medium whitespace-nowrap"
+              className="flex-row gap-1.5 px-2 py-1 pr-5 pointer-coarse:py-2 font-medium whitespace-nowrap"
               key={preference}
               value={preference}
             >

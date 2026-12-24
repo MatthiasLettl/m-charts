@@ -6,7 +6,32 @@ should remain unchanged.
 
 ## Unreleased
 
-Only documentation. The code of the library did not change.
+A drag over rows of a table now zooms like in the charts. Updating from 1.3.0 needs no
+code changes, since nothing was removed or renamed.
+
+### Changed
+
+- A drag over rows of a table, or with `Shift` in the preset `tables`, fills the height with
+  these rows. The others stay above and below, and you can scroll to them. Before, they were
+  hidden until the zoom was undone. `gestures: { drag: 'isolate' }` brings that back, and
+  `zoomToRows` works as before.
+
+### New
+
+- The action `isolate` for drags over the rows of a table.
+
+### Fixed
+
+- A straight drag along the axis of a histogram selects the bars it crosses. Before, a drag less than
+  4 pixels high did nothing.
+
+### Demo
+
+- The table has the panel for filters, transformations and styles of the other charts. Its
+  filters also apply to the bars above the table.
+- `Only selected rows` keeps the selected rows as a filter, also in the bars.
+- `Clear all filters` removes every filter of the page and keeps transformations and styles.
+- The pages of the charts link to the documentation, which opens in the same language and theme.
 
 ### Documentation
 
@@ -18,6 +43,8 @@ Only documentation. The code of the library did not change.
   `SCATTER.md`, are now made from the site.
 - `STREAMING.md` and `FIXED_RENDERERS.md` are new. `SCATTER_WEBGPU.md`,
   `HISTOGRAM_WEBGPU.md` and `PARALLEL_WEBGPU.md` point to the guides that replace them.
+- Its header has the same buttons as the demo on every screen, for the language, the theme and
+  GitHub, and its link to the demo keeps the language and the theme.
 - Editors show a description for every option, command and event.
 - The README is much shorter. How the repository works is described in `docs/development.md`.
 

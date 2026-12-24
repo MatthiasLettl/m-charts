@@ -47,6 +47,7 @@ const text = language === 'de'
 
 <style>
   .description { color: var(--sl-color-gray-3); font-size: var(--sl-text-lg); margin-top: 0.5rem; }
+  @media print { .page-actions { display: none !important; } }
   .page-actions { align-items: center; display: flex; flex-wrap: wrap; font-size: var(--sl-text-sm); gap: 0.5rem 1rem; margin-top: 1rem; }
   button {
     background: var(--sl-color-bg); border: 1px solid var(--sl-color-gray-5); border-radius: 0.5rem; color: var(--sl-color-gray-1);

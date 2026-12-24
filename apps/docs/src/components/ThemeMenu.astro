@@ -1,0 +1,62 @@
+---
+import HeaderMenu from './HeaderMenu.astro';
+import Icon from './Icon.astro';
+
+const isGerman = Astro.locals.starlightRoute.lang === 'de';
+const label = isGerman ? 'Darstellung' : 'Theme';
+const OPTIONS = [
+  { icon: 'monitor', label: 'System', value: 'auto' },
+  { icon: 'sun', label: isGerman ? 'Hell' : 'Light', value: 'light' },
+  { icon: 'moon', label: isGerman ? 'Dunkel' : 'Dark', value: 'dark' },
+] as const;
+---
+
+<HeaderMenu id="theme-menu" label={label} value={OPTIONS[0].label}>
+  <Fragment slot="icon">{OPTIONS.map(({ icon, value }) => <Icon class={`theme-${value}`} name={icon} />)}</Fragment>
+  <div aria-label={label} class="segments" role="radiogroup">
+    {OPTIONS.map(({ icon, label: name, value }) => (
+      <label><input type="radio" name="theme" value={value} autocomplete="off" /><Icon name={icon} />{name}</label>
+    ))}
+  </div>
+</HeaderMenu>
+
+<script>
+  import { BASE, SITE_URL } from '../../pages.ts';
+
+  // ThemeProvider.astro reads the same key before the first paint.
+  const KEY = 'starlight-theme';
+  const root = document.documentElement;
+  const deviceIsLight = matchMedia('(prefers-color-scheme: light)');
+  const button = document.querySelector<HTMLElement>('[popovertarget="theme-menu"]')!;
+  const inputs = [...document.querySelectorAll<HTMLInputElement>('#theme-menu input')];
+
+  const demoLinks = [...document.querySelectorAll<HTMLAnchorElement>(`[data-demo-link], main a[href^="${SITE_URL}/"]`)]
+    .filter(({ pathname }) => !pathname.startsWith(`${BASE}/`));
+
+  function show(choice: string): void {
+    root.dataset.themeChoice = choice;
+    root.dataset.theme = choice === 'auto' ? (deviceIsLight.matches ? 'light' : 'dark') : choice;
+    for (const input of inputs) {
+      input.checked = input.value === choice;
+      if (!input.checked) continue;
+      button.title = `${button.dataset.menuLabel}: ${input.parentElement!.textContent.trim()}`;
+      button.ariaLabel = button.title;
+    }
+    for (const link of demoLinks) {
+      const url = new URL(link.href);
+      if (root.lang === 'de') url.searchParams.set('lang', 'de');
+      if (choice === 'auto') url.searchParams.delete('theme');
+      else url.searchParams.set('theme', choice);
+      link.href = url.origin === location.origin ? `${url.pathname}${url.search}${url.hash}` : url.href;
+    }
+  }
+
+  show(root.dataset.themeChoice!);
+  for (const input of inputs) {
+    input.addEventListener('change', () => {
+      localStorage.setItem(KEY, input.value === 'auto' ? '' : input.value);
+      show(input.value);
+    });
+  }
+  deviceIsLight.addEventListener('change', () => show(root.dataset.themeChoice!));
+</script>

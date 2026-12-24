@@ -110,7 +110,8 @@ test('copies a page, downloads everything and switches the language', async ({ p
   await expect(page.getByRole('button', { name: 'Copied' })).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/^# Scatter plots\n/u);
 
-  await page.getByRole('combobox', { name: 'Select language' }).first().selectOption({ label: 'Deutsch' });
+  await page.getByRole('button', { name: 'Language: English' }).click();
+  await page.getByRole('link', { name: 'Deutsch' }).click();
   await expect(page).toHaveURL(pageUrl('de', 'guides/scatter'));
   await expect(page.getByRole('heading', { level: 1, name: 'Streudiagramme' })).toBeVisible();
 
@@ -120,6 +121,93 @@ test('copies a page, downloads everything and switches the language', async ({ p
   const { version } = JSON.parse(readFileSync('packages/m-charts/package.json', 'utf8')) as { version: string };
   expect(download.suggestedFilename()).toBe(`m-charts-${version}.md`);
   expect(readFileSync((await download.path())!, 'utf8')).toBe(readFileSync('packages/m-charts/llms.md', 'utf8'));
+});
+
+for (const width of [320, 390, 820, 1440]) {
+  test(`the header has everything in one line at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ height: 800, width });
+    await page.goto(pageUrl('de', 'guides/scatter'));
+    const names = ['Suchen', 'Sprache: Deutsch', 'Darstellung: System', ...(width < 800 ? ['Menü'] : [])];
+    const items = [page.getByRole('link', { name: 'm-charts auf GitHub' }), ...names.map((name) => page.getByRole('button', { exact: true, name }))];
+    const boxes = await Promise.all([page.locator('.site-title'), ...items].map(async (item) => (await item.boundingBox())!));
+    boxes.sort((a, b) => a.x - b.x);
+    for (const [index, box] of boxes.entries()) {
+      expect(Math.abs(box.y + box.height / 2 - 28)).toBeLessThan(2);
+      expect(box.x + box.width).toBeLessThanOrEqual(boxes[index + 1]?.x ?? width);
+    }
+    // Every menu stays inside the page.
+    for (const name of ['Sprache: Deutsch', 'Darstellung: System']) {
+      await page.getByRole('button', { name }).click();
+      const menu = (await page.locator('.header-menu:popover-open').boundingBox())!;
+      expect(menu.x).toBeGreaterThanOrEqual(0);
+      expect(menu.x + menu.width).toBeLessThanOrEqual(width);
+      const button = (await page.getByRole('button', { name }).boundingBox())!;
+      if (width > 320) expect(Math.abs(menu.x + menu.width - button.x - button.width)).toBeLessThan(1);
+    }
+    await page.keyboard.press('Escape');
+    if (width < 800) await page.getByRole('button', { exact: true, name: 'Menü' }).click();
+    await expect(page.getByRole('link', { name: 'Live-Demo' })).toHaveAttribute('href', '/?lang=de');
+  });
+}
+
+test('keeps the theme from and to the demo, and on the next page', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto(`${pageUrl('en', 'guides/scatter')}?theme=light#selection`);
+  await expect(page).toHaveURL(`${pageUrl('en', 'guides/scatter')}#selection`);
+  const root = page.locator('html');
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await expect(page.getByRole('link', { name: 'Live demo' })).toHaveAttribute('href', '/?theme=light');
+  await page.goto(pageUrl('en', 'guides/tables'));
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await page.getByRole('button', { name: 'Theme: Light' }).click();
+  // With the keyboard: the arrow goes to the next choice.
+  await page.getByRole('radio', { name: 'Light' }).focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(page.getByRole('button', { name: 'Theme: System' })).toBeVisible();
+  await expect(root).toHaveAttribute('data-theme', 'dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveAttribute('data-theme', 'light');
+  await expect(page.getByRole('link', { name: 'Live demo' })).toHaveAttribute('href', '/');
+});
+
+test('links to the demo in the text keep the language and the theme too', async ({ page }) => {
+  await page.goto(`${pageUrl('de', 'guides/tables')}?theme=dark`);
+  const links = page.locator('main a[href*="/m-table"]');
+  await expect(links.first()).toHaveAttribute('href', /\/m-table\?lang=de&theme=dark$/u);
+  await expect(page.locator('main a[href*="/docs/"][href*="theme="]')).toHaveCount(0);
+});
+
+test('a menu of the header closes when the keyboard leaves it, and stays out of print', async ({ page }) => {
+  await page.setViewportSize({ height: 800, width: 390 });
+  await page.goto(pageUrl('en', 'guides/scatter'));
+  const button = page.getByRole('button', { name: 'Theme: System' });
+  const menu = page.locator('#theme-menu');
+  await button.click();
+  await expect(menu).toBeVisible();
+  await button.click();
+  await expect(menu).toBeHidden();
+  await button.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('radio', { name: 'System' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(menu).toBeHidden();
+  await expect(page.locator('.menu-toggle')).toBeFocused();
+  await button.click();
+  await page.emulateMedia({ media: 'print' });
+  for (const hidden of [menu, button, page.locator('.menu-toggle'), page.getByRole('link', { name: 'm-charts on GitHub' }), page.locator('.page-actions')]) await expect(hidden).toBeHidden();
+  await expect(page.locator('.site-title')).toBeVisible();
+});
+
+test('the word next to the search field has room in every language', async ({ page }) => {
+  await page.setViewportSize({ height: 800, width: 390 });
+  for (const [language, search, cancel] of [['en', 'Search', 'Cancel'], ['de', 'Suchen', 'Abbrechen']] as const) {
+    await page.goto(pageUrl(language, 'index'));
+    await page.getByRole('button', { exact: true, name: search }).click();
+    const field = (await page.getByRole('textbox', { name: search }).boundingBox())!;
+    const button = (await page.getByRole('button', { name: cancel }).boundingBox())!;
+    expect(button.x - field.x - field.width).toBeGreaterThanOrEqual(8);
+    expect(button.x + button.width).toBeLessThanOrEqual(390);
+  }
 });
 
 test('finds a page with the keyboard, in its language', async ({ page }) => {
