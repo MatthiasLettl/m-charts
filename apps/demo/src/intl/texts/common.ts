@@ -36,6 +36,7 @@ export const getCommonTexts = createTexts({
   'm-charts on GitHub': 'm-charts auf GitHub',
 
   'Renderer': 'Renderer',
+  'The table needs neither WebGPU nor WebGL2': 'Die Tabelle braucht weder WebGPU noch WebGL2',
   'starting': 'startet',
   'using {$name}': 'nutzt {$name}',
   'Auto, {$detail}': 'Auto, {$detail}',

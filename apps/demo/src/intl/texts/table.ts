@@ -103,5 +103,8 @@ export const getTableTexts = createTexts({
   'Time for the last order': 'Zeit für die letzte Reihenfolge',
   'Row height': 'Zeilenhöhe',
   'Table drawn with': 'Tabelle gezeichnet mit',
+  'Histograms': 'Histogramme',
+  'Histograms drawn with': 'Histogramme gezeichnet mit',
+  'Only for the histograms. The table itself always draws with Canvas 2D.': 'Nur für die Histogramme. Die Tabelle selbst zeichnet immer mit Canvas 2D.',
 });
 export type TableTexts = ReturnType<typeof getTableTexts>;

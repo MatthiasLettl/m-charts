@@ -19,7 +19,7 @@ import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRendere
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
-import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
+import { DemoTopBar, InteractionCheatSheet, RendererSwitch } from './DemoRouteChrome.tsx';
 import { Choice } from './RouteControls.tsx';
 import { CellMenu } from './table/CellMenu.tsx';
 import { HeaderFilters } from './table/HeaderFilters.tsx';
@@ -382,9 +382,9 @@ export function MTablePlotRoute() {
   return (
     <main className="prototype-shell">
       <DemoTopBar
-        gpu={drawnBy?.gpu ?? null}
+        gpu={drawnBy?.gpu.software === true ? drawnBy.gpu : null}
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
-        renderer={drawnBy?.renderer ?? null}
+        renderer="canvas2d"
         title="m-table"
         variant={isLive ? t('Streaming') : t('One table')}
       />
@@ -493,6 +493,13 @@ export function MTablePlotRoute() {
                 </div>
               )}
             </section>
+            {isLive ? null : (
+              <section className="control-section">
+                <h2>{t('Histograms')}</h2>
+                <RendererSwitch className="gap-1 p-1" resolved={drawnBy?.renderer ?? null} />
+                <p className="compact-note">{t('Only for the histograms. The table itself always draws with Canvas 2D.')}</p>
+              </section>
+            )}
             <section className="control-section">
               <h2>{t('Viewport')}</h2>
               <form
@@ -556,8 +563,12 @@ export function MTablePlotRoute() {
                 <div className="control-disclosure-body">
                   <dl className="diagnostic-list">
                     <div><dt>{t('Table drawn with')}</dt><dd>{table === null ? t('pending') : 'Canvas 2D'}</dd></div>
-                    <div><dt>{t('Renderer')}</dt><dd>{drawnBy?.renderer ?? t('pending')}</dd></div>
-                    <div><dt>{t('GPU')}</dt><dd>{describeGpu(drawnBy?.gpu ?? null, t)}</dd></div>
+                    {isLive ? null : (
+                      <>
+                        <div><dt>{t('Histograms drawn with')}</dt><dd>{drawnBy === null ? t('pending') : drawnBy.renderer === 'webgpu' ? 'WebGPU' : 'WebGL2'}</dd></div>
+                        <div><dt>{t('GPU')}</dt><dd>{describeGpu(drawnBy?.gpu ?? null, t)}</dd></div>
+                      </>
+                    )}
                     <div><dt>{t('Row height')}</dt><dd>{`${t.number(rowHeight, { maximumSignificantDigits: 3 })} px`}</dd></div>
                     <div><dt>{t('Time per frame')}</dt><dd data-testid="table-render-ms">{drawn.renderMs === undefined ? t('pending') : `${t.fixed(drawn.renderMs, 1)} ms`}</dd></div>
                     <div><dt>{t('Time for the last order')}</dt><dd data-testid="table-order-ms">{drawn.orderMs === undefined ? t('pending') : `${t.fixed(drawn.orderMs, 0)} ms`}</dd></div>
