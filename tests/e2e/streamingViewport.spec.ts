@@ -42,6 +42,46 @@ function registerViewportTests(renderer: string) {
     await expect(controls).toHaveAttribute('data-following', 'true');
   });
 
+  test('scatter keeps following when the stream grows before the URL has caught up', async ({ page }) => {
+    await page.goto(`/m-scatter?renderer=${renderer.toLowerCase()}&points=1000000&webgpuData=${stream}&__e2eStreamUnknownDomain=1&__e2eScatterFastRouteStateHook=1`);
+    const controls = page.getByTestId('streaming-viewport-controls');
+    await expect(controls).toHaveAttribute('data-following', 'true');
+    await expect.poll(() => page.evaluate(() => window.__scatterFastRouteStateTestHook?.getFastViewport() ?? null)).not.toBeNull();
+    const paused = await page.evaluate(async () => {
+      const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const box = () => document.querySelector<HTMLElement>('[data-testid="streaming-viewport-controls"]')!;
+      const hook = () => window.__scatterFastRouteStateTestHook!;
+      const full = hook().getFastViewport()!;
+      const quarter = (full.x.max - full.x.min) / 4;
+      const failures: string[] = [];
+      for (let round = 0; round < 24; round += 1) {
+        hook().setFastViewport({ ...full, x: { max: full.x.max - quarter, min: full.x.min + quarter } });
+        await wait(80);
+        if (box().dataset.following !== 'false') return ['The zoom did not pause following.'];
+        box().querySelectorAll('button')[1]!.click();
+        // A batch right after the click, sooner or later than React applies the URL.
+        if (round % 3 !== 0) await wait((round % 3 - 1) * 20);
+        hook().setFastViewport({ ...full, x: { max: full.x.max + quarter * (round + 1), min: full.x.min } }, 'stream');
+        await wait(80);
+        if (box().dataset.following !== 'true') failures.push(`round ${round}`);
+      }
+      return failures;
+    });
+    expect(paused).toEqual([]);
+    // Undo still leaves the followed view.
+    const followed = new URL(page.url()).searchParams.get('xMax');
+    const box = await page.getByLabel(`${renderer} scatter-fast point canvas host`).boundingBox();
+    if (box === null) throw new Error('Scatter canvas is missing');
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.75);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.85, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(() => new URL(page.url()).searchParams.get('xMax')).not.toBe(followed);
+    await page.keyboard.press('q');
+    await expect.poll(() => new URL(page.url()).searchParams.get('xMax')).toBe(followed);
+    await expect.poll(async () => String(await page.evaluate(() => window.__scatterFastRouteStateTestHook!.getFastViewport()!.x.max))).toBe(followed);
+  });
+
   test('histogram dismisses a stale tooltip when a stream grows under a stationary pointer', async ({ page }) => {
     await page.goto(`/m-histogram?renderer=${renderer === 'WebGPU' ? 'webgpu' : 'webgl2'}&points=1000000&webgpuData=stream-local&__e2eStreamDelayMs=1500`);
     const frame = page.locator('.histogram-fast-overlay-plot-frame[data-plot-id="signalValue"]');

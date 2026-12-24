@@ -573,7 +573,13 @@ interface RendererMetricsState {
 
 export function MScatterPlotRoute() {
   const t = useTexts(getScatterTexts);
-  const [searchParams, setSearchParams] = useSearchParams();
+  const [searchParams, setRouterSearchParams] = useSearchParams();
+  const searchParamsRef = useRef(searchParams);
+  // React renders a new URL a little later. The next write must build on it already.
+  const setSearchParams = useCallback((params: URLSearchParams, options: { replace: boolean }) => {
+    searchParamsRef.current = params;
+    setRouterSearchParams(params, options);
+  }, [setRouterSearchParams]);
   const [requestedRenderer] = useDemoRenderer();
   const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
   const [gpu, setGpu] = useState<DemoGpu | null>(null);
@@ -857,7 +863,7 @@ export function MScatterPlotRoute() {
     generate: generateWebgpuDatasetAutomatically,
     pointCount: webgpuPointCount,
     searchParams,
-    setSearchParams,
+    setSearchParams: setRouterSearchParams,
   });
 
   const deleteWebgpuDataset = useCallback(async () => {
@@ -1216,7 +1222,6 @@ export function MScatterPlotRoute() {
   const [rendererMetrics, setRendererMetrics] = useState<RendererMetricsState>(
     createInitialRendererMetrics,
   );
-  const searchParamsRef = useRef(searchParams);
   const urlStateRef = useRef<PrototypeSearchState | null>(urlState);
   const pendingInteractionSearchStateRef = useRef<PrototypeSearchState | null>(null);
   const pendingInteractionFastViewportRef = useRef<FastScatterViewport | null>(null);
@@ -2270,7 +2275,10 @@ export function MScatterPlotRoute() {
     }
 
     suppressViewportHistoryRef.current = true;
-    handleFastViewportChange(previousViewport, 'programmatic');
+    const plot = fastScatterPlotRef.current;
+    // A streaming plot can have moved on since the URL was written.
+    if (getStreamingViewport(plot) !== null) plot?.commands.setViewport(previousViewport, 'programmatic');
+    else handleFastViewportChange(previousViewport, 'programmatic');
   }, [handleFastViewportChange]);
 
   const updateXMode = useCallback(
@@ -7429,6 +7437,8 @@ function PlaceholderChartShell({
     return () => axes?.dispose();
   }, [axesPlot, t]);
   const latestEngineOptionsRef = useRef<ScatterPlotOptions | null>(null);
+  // Viewports that a streaming plot reported, until the URL has caught up with them.
+  const reportedViewportsRef = useRef<FastScatterViewport[]>([]);
   const plotCreationDataset = webgpuStreamingSource === undefined ? plottedDataset : null;
   const latestEngineHandlersRef = useRef({
     onActivePlotChange,
@@ -7577,6 +7587,9 @@ function PlaceholderChartShell({
 
       const subscriptions = [
         plot.on('viewportchange', ({ phase, reason, viewport }) => {
+          if (webgpuStreamingSource !== undefined && phase === 'commit') {
+            reportedViewportsRef.current.push(viewport);
+          }
           if (previewViewportClearFrameRef.current !== 0) {
             window.cancelAnimationFrame(previewViewportClearFrameRef.current);
             previewViewportClearFrameRef.current = 0;
@@ -7708,6 +7721,7 @@ function PlaceholderChartShell({
       }
 
       cleanupPlot = () => {
+        reportedViewportsRef.current = [];
         if (previewViewportClearFrameRef.current !== 0) {
           window.cancelAnimationFrame(previewViewportClearFrameRef.current);
           previewViewportClearFrameRef.current = 0;
@@ -7848,7 +7862,13 @@ function PlaceholderChartShell({
       updateOptions.hoverIndex = plottedDataset.hoverIndex;
       updateOptions.spec = plottedDataset.spec;
     }
+    // The URL can lag behind a stream that has already moved the plot on. Applying
+    // it would count as a change by the user and pause following.
+    const reportedIndex = reportedViewportsRef.current.findIndex((viewport) =>
+      areFastScatterViewportsEqual(viewport, fastViewport));
+    if (reportedIndex > 0) reportedViewportsRef.current.splice(0, reportedIndex);
     if (
+      reportedIndex !== -1 ||
       areFastScatterViewportsEqual(
         plot.commands.getStateSnapshot().viewport,
         fastViewport,
