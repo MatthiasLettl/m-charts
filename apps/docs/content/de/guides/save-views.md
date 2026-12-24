@@ -1,7 +1,7 @@
 ---
 title: Ansichten speichern und teilen
 description: Behalte Zoom, Auswahl und Filter in der Adresse oder einer Datenbank, und biete Rückgängig an.
-source: 0c1c9eeb8e62
+source: 9222fb0337f0
 ---
 
 Ein Diagramm führt keinen Verlauf und schreibt keine Adresse. Es meldet jede Änderung, und deine App

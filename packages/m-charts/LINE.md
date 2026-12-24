@@ -3,10 +3,14 @@
 # Lines and areas
 
 `createLinePlot` draws lines over a shared X axis. It takes the same columns,
-gestures, commands and events as the [scatter plot](SCATTER.md), so you can
+gestures, commands and events as the [scatter plot](SCATTER.md#scatter-plots), so you can
 switch between the two or show both.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays/#the-box-while-dragging).
+
+```html
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import {
@@ -178,8 +182,8 @@ How to use them is described in [Lines and areas](#lines-and-areas).
 | `columns` (required) | `LineColumns` | The data. Columns are used as they are and must not be changed afterwards. |
 | `spec` (required) | `LinePlotSpec` | What to draw: subplots, axes and layers. |
 | `viewport` (required) | `XyViewport` | Visible x range and the y range of each subplot. |
-| `mode` (required) | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | What dragging does. |
-| `axisMode` (required) | `'x' \| 'y' \| 'xy'` | Axes that pan and zoom act on. |
+| `mode` (required) | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. |
+| `axisMode` (required) | `'x' \| 'y' \| 'xy'` | For bindings of your own. The default gestures take their axes from `gestures`. |
 | `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
 | `requestTimestampQuery` | `boolean` | Requests optional GPU timestamp-query support. Creation-only. |
@@ -227,8 +231,8 @@ A subplot in `plots`:
 | --- | --- | --- |
 | `id` (required) | `string` | Unique id of the subplot. |
 | `label` (required) | `string` | Label of its y axis. |
-| `lines` (required) | `LineSpec[]` | The lines of this subplot. |
-| `yKey` | `string` | Column in `columns.y` to draw as a single line, instead of `lines`. |
+| `lines` | `LineSpec[]` | The lines of this subplot. Not needed for a single line. |
+| `yKey` | `string` | Column in `columns.y` to draw as a single line. Required without `lines`. |
 
 A line in `lines`:
 
@@ -277,7 +281,7 @@ A line in `lines`:
 | `getCanvas` | `() => HTMLCanvasElement` | The canvas the chart draws on. |
 | `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
 | `getOverlayElement` | `() => HTMLDivElement` | The element above the canvas for your own HTML. |
-| `getOverlays` | `() => XyOverlayDescriptor[]` | The overlays set with `setOverlays`. |
+| `getOverlays` | `() => XyOverlayDescriptor[]` | All current overlays: boxes while dragging, reference lines and those from `setOverlays`. |
 | `getReferenceLineAtPoint` | `(request: { draggableOnly?: boolean; hitToleranceCssPx?: number; pointerCssX: number; pointerCssY: number }) => XyReferenceLineHit \| null` | The reference line under a point, or `null`. |
 | `getReferenceLines` | `() => XyReferenceLine[]` | The current reference lines. |
 | `getLayout` | `() => XyLayoutSnapshot` | Plot, navigator and axis geometry for the current host size and options. |
@@ -380,5 +384,5 @@ are the same as well.
 | --- | --- |
 | `calculateLineDomain(columns, spec)` | Smallest and largest values, for `dataDomain` |
 | `createDefaultLineViewport(domain)` | A visible range with a small margin |
-| `createLineClientDataView(options)` | A [client data view](CLIENT_DATA_VIEW.md) |
+| `createLineClientDataView(options)` | A [client data view](CLIENT_DATA_VIEW.md#client-data-view) |
 | `DEFAULT_LINE_COLORS`, `DEFAULT_LINE_COLORS_DARK` | Colors for light and dark pages |

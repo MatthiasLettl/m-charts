@@ -1,7 +1,7 @@
 ---
 title: React, Vue und Svelte
 description: Nutze ein Diagramm in einer Komponente, gib ihm neue Daten, und räum es ohne Speicherlecks auf.
-source: 18ed621cf7c6
+source: d9d042cde842
 ---
 
 Die Bibliothek kennt kein Framework. In jedem tust du dasselbe: Leg das Diagramm an, wenn es das Element

@@ -7,6 +7,15 @@ and tables that show the same rows. A selection in one filters the others.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays/#the-box-while-dragging).
 
+```html
+<p><button id="clear" type="button">Show all</button> <span id="count" aria-live="polite">&nbsp;</span></p>
+<div style="display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr))">
+  <div id="scatter" style="height: 260px"></div>
+  <div id="histogram" style="height: 260px"></div>
+</div>
+<div id="table" style="height: 240px"></div>
+```
+
 ```ts
 import {
   calculateScatterDomain, createDefaultHistogramAxes, createDefaultHistogramBindings, createDefaultScatterAxes,

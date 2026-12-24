@@ -6,6 +6,10 @@
 their data format, gestures, commands and events, and stays fluid with 25 million
 rows. Zoom out until all rows fit, and the text turns into bars and colors.
 
+```html
+<div id="chart" style="height: 420px"></div>
+```
+
 ```ts
 import { createDefaultTableBindings, createTablePlot } from '@matthiaslettl/m-charts';
 
@@ -244,7 +248,7 @@ height when a view should come back as the overview.
 ## Gestures
 
 There are two sets of gestures. Both have the same actions, and you can change
-each gesture. [Gestures](GESTURES.md) explains how.
+each gesture. [Gestures](GESTURES.md#gestures) explains how.
 
 ```ts
 plot.use(createDefaultTableBindings()); // like the other charts
@@ -328,7 +332,7 @@ how many rows there were. `getSelectionText()` returns the text.
 ## Filters and linked plots
 
 `createTableClientDataView({ columns })` filters, transforms and styles the rows,
-as described in [Filters, calculated fields and styles](CLIENT_DATA_VIEW.md):
+as described in [Filters, calculated fields and styles](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles):
 
 ```ts
 const view = createTableClientDataView({ columns });
@@ -339,7 +343,7 @@ view.addFilter({ id: 'expensive', predicate: { field: 'fare', op: 'gte', value: 
 With a view, `createPlotLink` connects the table to the charts of the same rows. A
 drag over a histogram then filters the table. `link.connect('table', plot, { filters: false })`
 lets the selection in the table only mark rows, without hiding them in the
-charts. See [Linked plots](LINKED_PLOTS.md).
+charts. See [Linked plots](LINKED_PLOTS.md#linked-plots).
 
 A quick filter in the header is a histogram or an input of your own in a header
 slot, which edits the view. The [demo](https://m-charts.matthiaslettl.com/m-table) shows it.
@@ -582,7 +586,7 @@ The payload of `sortchange`:
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `sort` | `TableSort[]` | The columns to sort by, in order. Empty means the original order. |
-| `source` | `'pointer' \| 'command' \| 'keyboard'` | Whether the pointer, the keyboard or your code caused it. |
+| `source` | `'command' \| 'keyboard' \| 'pointer'` | Whether the pointer, the keyboard or your code caused it. |
 
 ### Theme
 

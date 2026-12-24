@@ -272,9 +272,9 @@ export interface FastScatterControllerOptions {
   spec: FastScatterPlotSpec;
   /** Visible x range and the y range of each subplot. */
   viewport: FastScatterViewport;
-  /** What dragging does. */
+  /** The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. */
   mode: FastScatterInteractionMode;
-  /** Axes that pan and zoom act on. */
+  /** For bindings of your own. The default gestures take their axes from `gestures`. */
   axisMode: FastScatterAxisMode;
   /** How overlapping points are combined. */
   renderingMode?: FastScatterRenderingMode;

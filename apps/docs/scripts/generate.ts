@@ -4,6 +4,7 @@
 //   pnpm docs:generate --check  fails if the guides in the package are out of date
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import GithubSlugger from 'github-slugger';
 import {
   absoluteUrl, BASE, GROUPS, LANGUAGES, markdownUrl, MOVED_PACKAGE_FILES, PACKAGE_FILES, pageUrl, type Language,
 } from '../pages.ts';
@@ -45,10 +46,11 @@ export function generateDocs({ check = false } = {}) {
   }
 
   const packageFiles = new Map<string, string>();
+  const packageLinks = createPackageLinks(pages.en);
   for (const [file, { pages: slugs, title }] of Object.entries(PACKAGE_FILES)) {
     const sections = slugs.map((slug, index) => {
       const page = pages.en.find((other) => other.slug === slug)!;
-      const body = render(page, { kind: 'markdown', link: (other, anchor) => packageLink(file, other, anchor) });
+      const body = render(page, { kind: 'markdown', link: (other, anchor) => packageLinks(file, other, anchor) });
       return index === 0 ? body : `## ${page.title}\n\n${shiftHeadings(body, 1)}`;
     });
     packageFiles.set(file, `${GENERATED}\n\n# ${title}\n\n${sections.join('\n\n')}\n`);
@@ -59,6 +61,8 @@ export function generateDocs({ check = false } = {}) {
       ''}Imports that always use WebGPU are described in [FIXED_RENDERERS.md](FIXED_RENDERERS.md).\n`);
   }
   packageFiles.set('llms.md', complete.text);
+
+  checkPackageLinks(packageFiles);
 
   const outdated = [...packageFiles].filter(([file, text]) => {
     const path = join(packageDir, file);
@@ -90,12 +94,27 @@ function writeSite(files: Map<string, string>) {
   writeFileSync(stampFile, JSON.stringify(current));
 }
 
-/** Within the package to the other guide, otherwise to the website. */
-function packageLink(from: string, slug: string, anchor: string): string {
-  const file = Object.entries(PACKAGE_FILES).find(([, entry]) => entry.pages.includes(slug))?.[0];
-  if (!file) return absoluteUrl(pageUrl('en', slug)) + anchor;
-  if (file === from) return anchor || `#${PACKAGE_FILES[file]!.title.toLowerCase().replaceAll(' ', '-')}`;
-  return `${file}${anchor}`;
+/**
+ * Links within the package go to the other guide, all others to the website.
+ * A guide holds several pages, so a heading can have another anchor there.
+ */
+function createPackageLinks(pages: Page[]) {
+  const targets = new Map(Object.entries(PACKAGE_FILES).flatMap(([file, { pages: slugs, title }]) => {
+    const slugger = new GithubSlugger();
+    return slugs.map((slug, index) => {
+      const page = pages.find((other) => other.slug === slug)!;
+      const top = slugger.slug(index === 0 ? title : page.title);
+      const inFile = readAnchors(page.body, slugger);
+      return [slug, { anchors: new Map(readAnchors(page.body).map((anchor, i) => [anchor, inFile[i]!])), file, top }] as const;
+    });
+  }));
+  return (from: string, slug: string, anchor: string): string => {
+    const target = targets.get(slug);
+    if (!target) return absoluteUrl(pageUrl('en', slug)) + anchor;
+    const { anchors, file, top } = target;
+    const heading = anchor ? anchors.get(anchor.slice(1))! : top;
+    return `${file === from ? '' : file}#${heading}`;
+  };
 }
 
 function createCompleteFile(pages: Page[], render: (page: Page, target: RenderTarget) => string, version: string) {
@@ -113,7 +132,8 @@ function createCompleteFile(pages: Page[], render: (page: Page, target: RenderTa
     GENERATED, '', '# m-charts: the complete documentation', '',
     `m-charts ${version}, last changed ${changed}`, '',
     'All pages of the documentation in one file, for agents and for reading offline. Import everything from',
-    '`@matthiaslettl/m-charts`. The examples are complete and checked against the package.', '',
+    '`@matthiaslettl/m-charts`. The examples with HTML are complete. Shorter blocks leave out imports and',
+    'variables that the text explains.', '',
     ...GROUPS.map((group) => `- ${group.label.en}: ${group.pages.map((slug) =>
       pages.find((page) => page.slug === slug)!.title).join(', ')}`), '', body,
   ].join('\n');
@@ -148,7 +168,7 @@ function createIndex(pages: Page[], version: string): string {
 
 function checkLinks(pages: Record<Language, Page[]>) {
   for (const language of LANGUAGES) {
-    const anchors = new Map(pages[language].map((page) => [page.slug, readAnchors(page.body)]));
+    const anchors = new Map(pages[language].map((page) => [page.slug, new Set(readAnchors(page.body))]));
     for (const page of pages[language]) {
       for (const [, path, anchor] of page.body.matchAll(/\]\((?:\/([^)#\s]*))?#([^)\s]+)\)/gu)) {
         const slug = path === undefined ? page.slug : path.replace(/\/$/u, '') || 'index';
@@ -156,6 +176,16 @@ function checkLinks(pages: Record<Language, Page[]>) {
           throw new Error(`${language}/${page.slug} links to #${anchor} on ${slug}, which has no such heading.`);
         }
       }
+    }
+  }
+}
+
+function checkPackageLinks(files: ReadonlyMap<string, string>) {
+  const anchors = new Map([...files].map(([file, text]) => [file, new Set(readAnchors(text))]));
+  for (const [from, text] of files) {
+    for (const [, file, anchor] of text.matchAll(/\]\((\w+\.md)?(?:#([^)\s]+))?\)/gu)) {
+      const target = anchors.get(file ?? from);
+      if (!target || (anchor && !target.has(anchor))) throw new Error(`${from} has a broken link to ${file ?? ''}#${anchor ?? ''}.`);
     }
   }
 }

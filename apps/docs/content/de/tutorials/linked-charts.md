@@ -1,7 +1,7 @@
 ---
 title: Ein verknüpftes Dashboard
 description: Stell ein Streudiagramm, ein Histogramm und eine Tabelle nebeneinander und lass eine Auswahl in einem die anderen filtern.
-source: cd5a681625fd
+source: 567d84ad819a
 ---
 
 In dieser Anleitung baust du ein kleines Dashboard für 200.000 Taxifahrten. Wählst du im Histogramm
@@ -17,7 +17,8 @@ Der Code oben ist vollständig. Das sind seine Schritte:
 
 ## 1. Drei Elemente
 
-::code{name="page"}
+Jedes Diagramm braucht ein Element mit einer Höhe. Das Raster stellt zwei davon nebeneinander, und auf dem
+Handy untereinander.
 
 ## 2. Dieselben Zeilen in jedem Diagramm
 

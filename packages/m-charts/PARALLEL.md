@@ -6,6 +6,10 @@
 which values go together across many columns. The idea goes back to
 [Alfred Inselberg](https://doi.org/10.1007/BF01898350) (1985).
 
+```html
+<div id="chart" style="height: 420px; margin: 12px 24px 40px"></div>
+```
+
 ```ts
 import {
   createDefaultParallelAxes, createDefaultParallelBindings, createParallelDomBrushHitTest, createParallelPlot,
@@ -154,7 +158,7 @@ How to use them is described in [Parallel coordinates](#parallel-coordinates).
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `buffers` (required) | `ParallelBuffers` | The data, prepared with `buildParallelBuffersFromColumns`. |
+| `buffers` (required) | `ParallelBuffers` | The data, prepared with `createParallelPlotBuffers`. |
 | `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
 | `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | Exact CPU finalization preference. Rust/WASM falls back to TypeScript. |
@@ -218,7 +222,7 @@ An axis in `axes`:
 | `getHoverCanvas` | `() => HTMLCanvasElement` | The second canvas that shows the hovered line. |
 | `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
 | `getLayout` | `() => ParallelFastLayout` | Current host size and axis positions. Changes emit `layoutchange`. |
-| `getOverlays` | `() => ParallelFastOverlayDescriptor[]` | The overlays set with `setOverlays`. |
+| `getOverlays` | `() => ParallelFastOverlayDescriptor[]` | All current overlays: boxes while dragging and those from `setOverlays`. |
 | `getRenderSnapshot` | `() => ParallelFastRenderSnapshot` | What the last frame drew: viewport, sizes and render state. |
 | `getStateSnapshot` | `() => ParallelFastStateSnapshot` | The current state: viewport, selection, hover and options. |
 | `clearBrushes` | `(options?: ParallelFastBrushCommandOptions) => void` | Removes all ranges from the axes. |
@@ -286,7 +290,6 @@ Options of `createDefaultParallelBindings`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `axisHitTest` | `ParallelFastBrushHitTest \| null` | Older name of `brushHitTest`. |
 | `brushHitTest` | `ParallelFastBrushHitTest \| null` | Your own lookup of the axis or range under the pointer. |
 | `axisBrushGestures` | `ParallelFastAxisBrushGesture[]` | Extra modifier and button combinations that draw a range on an axis. |
 | `coordinateTarget` | `HTMLElement` | Element that pointer positions are measured from. Defaults to the chart's host. |

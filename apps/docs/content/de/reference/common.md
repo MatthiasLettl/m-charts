@@ -1,7 +1,7 @@
 ---
 title: Alle Diagramme
 description: Was jedes Diagramm gemeinsam hat: anlegen, aktualisieren, die Instanz, Diagnose und gemeinsamer Grafikspeicher.
-source: 570427f8fb3d
+source: 0aa6df31cbc9
 ---
 
 Jedes Diagramm hat eine Funktion, die es anlegt. Alle sind asynchron und nehmen ein Element mit einer Höhe
@@ -18,9 +18,10 @@ und die Optionen des Diagramms.
 
 ## Optionen jedes Diagramms
 
-::api{name="ScatterPlotOptions" only="renderer,signal,aggregationBackend,sharedGpu,clientView,theme"}
+::api{name="ScatterPlotOptions" only="renderer,signal,sharedGpu,clientView,theme"}
 
-Tabellen nehmen davon nur `signal`, `clientView` und `theme`.
+Tabellen nehmen davon nur `signal`, `clientView` und `theme`. Streudiagramme, Histogramme und parallele
+Koordinaten haben außerdem `aggregationBackend`. Es legt fest, was die Zeilen zählt.
 
 ## Die Instanz
 
@@ -33,13 +34,16 @@ Tabellen nehmen davon nur `signal`, `clientView` und `theme`.
 | `hostElement`, `overlayElement` | Das Element des Diagramms, und das über dem Canvas für dein HTML. |
 | `dispose()` | Entfernt das Diagramm, seine Listener und seinen Grafikspeicher. |
 
-Auch das gehört zu jeder Instanz:
+Auch das gehört zu jeder Instanz, außer bei Tabellen:
 
 ::api{name="RendererInfo"}
 
 `getDiagnostics()` liefert `renderer`, `aggregationBackend` (`'rust-wasm'`, `'typescript'`, oder
 `'external'` bei gezählten Balken), `fallbackReason`, `gpu` mit dem Namen der Grafikkarte und `software`.
 Das ist `true`, wenn der Prozessor zeichnet.
+
+Tabellen zeichnen ohne Grafikkarte. Ihr `renderer` ist `'canvas2d'`, und `getDiagnostics()` liefert nichts
+anderes.
 
 ## Eine eigene Erweiterung
 

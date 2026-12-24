@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: f399e221c22c
+source: c171ad1e261f
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -22,15 +22,19 @@ kann sie liefern:
 - **Bleib bei den Typen.** Jedes Paket braucht dieselben Spalten mit denselben Arten von Arrays.
 - **`expectedCount`** ist optional und spart Kopien im Speicher. Streudiagramme, Linien, Karten und
   Tabellen dürfen mehr bekommen. Histogramme und parallele Koordinaten prüfen die Zahl am Ende.
-- **`idAt`** ersetzt die Liste der IDs: `idAt: (row) => String(row)`. Übergib dann `ids: []`.
+- **`idAt`** bildet die IDs von Streudiagrammen, Linien und Karten aus der Zeilennummer:
+  `idAt: (row) => String(row)`. Das spart Speicher. Jedes Paket braucht trotzdem eine Liste mit einem
+  Eintrag pro Zeile, der leer sein darf: `ids: new Array(count).fill('')`.
+- **Gib deiner Quelle ein Signal mit.** Eine Funktion, die auf die nächste Nachricht wartet, lässt sich
+  nicht von außen beenden. Ohne das Signal bliebe die Verbindung oben nach `dispose()` offen.
 
 | Diagramm | Besonderheit |
 | --- | --- |
 | Streudiagramm, Linien | `domain` setzt den ganzen Bereich im Voraus, wenn du ihn kennst. |
-| Karte | Hat kein `domain`. Die Ansicht folgt den Zeilen. |
+| Karte | Mit einer Karte darunter bleibt die Ansicht stehen, außer du setzt `viewportPolicy: 'expand'`. `domain` enthält das Gebiet als `{ x, y }`, jeweils mit `min` und `max`. |
 | Histogramm | Nimmt Zeilen, keine Balken. |
-| Parallele Koordinaten | Braucht von Anfang an `domainsByAxis` mit dem Bereich jeder Achse. |
-| Tabelle | Zeigt beim Folgen die neuesten Zeilen. |
+| Parallele Koordinaten | Braucht von Anfang an `domainsByAxis` mit dem Bereich jeder Achse. `getBuffers()` liefert die Zeilen, und `axisviewportchange` meldet den sichtbaren Bereich. |
+| Tabelle | Bleibt bei den ersten Zeilen. Mit `viewportPolicy: 'expand'` zeigt sie die neuesten. |
 
 ## Neuen Zeilen folgen
 
@@ -52,6 +56,8 @@ kennzeichnet sie mit `reason: 'stream'`.
 ## Beenden und anhalten
 
 ::code{name="end"}
+
+`plot.streaming.abort()` beendet das Laden ebenfalls, kann aber eine wartende Quelle nicht wecken.
 
 `done` wird auch abgelehnt, wenn deine Quelle einen Fehler wirft. Die bisherigen Zeilen bleiben
 sichtbar.

@@ -82,17 +82,21 @@ const host = useTemplateRef('host');
 const plot = shallowRef<LinePlotInstance>(); // shallowRef, because a deep proxy would slow the chart down
 const abort = new AbortController();
 
-onMounted(async () => {
+onMounted(() => {
   const dataDomain = calculateLineDomain(props.columns, props.spec);
-  const created = await createLinePlot(host.value!, {
+  createLinePlot(host.value!, {
     columns: props.columns, spec: props.spec, dataDomain, viewport: createDefaultLineViewport(dataDomain),
     mode: 'zoom', axisMode: 'xy', signal: abort.signal,
+  }).then((created) => {
+    created.use(createDefaultLineBindings());
+    created.use(createDefaultLineAxes());
+    plot.value = created;
+  }, (error) => {
+    if (!abort.signal.aborted) console.error(error);
   });
-  created.use(createDefaultLineBindings());
-  created.use(createDefaultLineAxes());
-  plot.value = created;
 });
-watch(() => props.columns, (columns) => plot.value?.update({ columns }));
+// Also runs when the chart is ready, for changes in the meantime.
+watch([plot, () => props.columns, () => props.spec], ([chart, columns, spec]) => chart?.update({ columns, spec }));
 onBeforeUnmount(() => {
   abort.abort();
   plot.value?.dispose();

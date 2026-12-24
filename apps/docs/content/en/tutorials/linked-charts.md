@@ -17,14 +17,8 @@ The code above is complete. These are its steps:
 
 ## 1. Three elements
 
-```html page
-<p id="count"></p>
-<div style="display: grid; grid-template-columns: 1fr 1fr">
-  <div id="scatter" style="height: 300px"></div>
-  <div id="histogram" style="height: 300px"></div>
-</div>
-<div id="table" style="height: 240px"></div>
-```
+Each chart needs an element with a height. The grid puts two of them next to each other, and below
+each other on a phone.
 
 ## 2. The same rows in every chart
 

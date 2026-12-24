@@ -1,7 +1,7 @@
 ---
 title: Streudiagramme
 description: Zeichne Millionen Punkte, gestalte jeden einzeln, und wechsle zu Blasen, einer Heatmap oder einem Dichtebild.
-source: c78e7268eea6
+source: b386550d9f67
 ---
 
 `createScatterPlot` zeichnet einen Punkt pro Zeile, in einem oder mehreren Teildiagrammen mit
@@ -33,8 +33,8 @@ Namen, Kategorien und Zeiten auf einer Achse beschreibt
 
 ## Mehrere Teildiagramme
 
-Jeder Eintrag in `spec.plots` ist ein Teildiagramm. Sie liegen übereinander und teilen sich die
-X-Achse. Ein Zoom in X ändert also alle. `focusedPlotId` zeigt ein einzelnes:
+Jeder Eintrag in `spec.plots` ist ein Teildiagramm. Sie stehen untereinander und teilen sich
+die X-Achse. Ein Zoom in X ändert also alle. `focusedPlotId` zeigt ein einzelnes:
 
 ::code{name="focus"}
 

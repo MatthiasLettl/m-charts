@@ -9,7 +9,7 @@ export function getStaticPaths() {
 }
 
 const { name } = Astro.params;
-const body = markup[`../../examples/${name}.html`] ?? '<div id="chart"></div>';
+const body = markup[`../../examples/${name}.html`] ?? '<div id="chart" style="height: 420px"></div>';
 ---
 
 <!doctype html>
@@ -23,7 +23,7 @@ const body = markup[`../../examples/${name}.html`] ?? '<div id="chart"></div>';
     <script is:inline>
       // The colors of the page around the example, or those of the last visit.
       (() => {
-        const outer = window.parent !== window ? window.parent.document.documentElement : null;
+        const outer = window.frameElement?.ownerDocument.documentElement;
         const read = () => outer?.dataset.theme
           || localStorage.getItem('starlight-theme')
           || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
@@ -67,19 +67,11 @@ const body = markup[`../../examples/${name}.html`] ?? '<div id="chart"></div>';
   :root[data-theme='dark'] { color-scheme: dark; background: #111113; color: #e4e4e7; }
   html, body { height: 100%; margin: 0; }
   body { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 8px; }
-  #chart { flex: 1; min-height: 0; position: relative; }
-  .row { display: flex; flex: 1; gap: 8px; min-height: 0; }
-  .row > *, .fill { flex: 1; min-height: 0; min-width: 0; position: relative; }
-  @media (width < 520px) { .row { flex: 2; flex-direction: column; } }
+  /* The chart fills the box of the page, whatever height the code gives it. */
+  #chart, #table { flex: 1; min-height: 0; }
+  @media (width < 520px) { #scatter, #histogram { height: 170px !important; } }
   p { margin: 0; }
   #error { color: #b42318; }
   :root[data-theme='dark'] #error { color: #fda4af; }
   button, input, select { font: inherit; }
-  .rectangle-zoom { fill: rgb(37 99 235 / 0.12); stroke: #2563eb; }
-  .rectangle-selection, .lasso { fill: rgb(13 148 136 / 0.16); stroke: #0d9488; }
-  .reference-line { stroke: currentColor; stroke-dasharray: 5 4; }
-  .tooltip {
-    background: #18181b; border-radius: 6px; color: #fff; left: 0; margin: -36px 0 0 8px; padding: 3px 8px; pointer-events: none;
-    position: absolute; top: 0; white-space: nowrap; width: max-content;
-  }
 </style>

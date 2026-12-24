@@ -11,14 +11,14 @@ import type {
 
 /** Options that the engine and the renderer of every chart with an X and a Y axis share. */
 export interface XyControllerOptions {
-  /** Axes that pan and zoom act on. */
+  /** For bindings of your own. The default gestures take their axes from `gestures`. */
   axisMode: XyAxisMode;
   columns: XyColumns;
   /** Shows only this subplot. */
   focusedPlotId?: string | null;
   /** Source row shown as hovered. */
   hoverSourceIndex?: number | null;
-  /** What dragging does. */
+  /** The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. */
   mode: XyInteractionMode;
   /** Height reserved below the plots for the navigator, in CSS pixels. Defaults to 36. */
   navigatorCssPx?: number;

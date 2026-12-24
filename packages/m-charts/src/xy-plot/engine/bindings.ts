@@ -71,7 +71,7 @@ export interface DefaultXyBindingsOptions {
    * `'event'` only emits the `gesture` event, `false` turns a gesture off.
    */
   gestures?: XyGestureMap;
-  /** Element that receives pointer, touch and keyboard input. Defaults to the chart's host. */
+  /** Element that receives pointer, touch and keyboard input. Defaults to the parent of the chart's host. */
   inputElement?: HTMLElement;
   /**
    * Vertical swipes over the plot scroll the page. One finger then drags

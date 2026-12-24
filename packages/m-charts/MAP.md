@@ -4,8 +4,12 @@
 
 `createMapPlot` draws points, paths, rays and segments over longitude and latitude.
 It has the data format, gestures, commands and events of the
-[scatter plot](SCATTER.md), and shows them flat or as a globe, turned and
+[scatter plot](SCATTER.md#scatter-plots), and shows them flat or as a globe, turned and
 tilted.
+
+```html
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import { createDefaultMapBindings, createDefaultMapOverlays, createMapPlot } from '@matthiaslettl/m-charts';
@@ -227,7 +231,7 @@ have measurements up to 25 million rows.
 ## Gestures
 
 There are two sets of gestures. Both have the same actions, and you can change
-each gesture. [Gestures](GESTURES.md) explains how.
+each gesture. [Gestures](GESTURES.md#gestures) explains how.
 
 ```ts
 plot.use(createDefaultMapBindings()); // like the other charts
@@ -309,7 +313,7 @@ every series in it.
 ## Filters and linked plots
 
 `createMapClientDataView({ columns })` filters, transforms and styles resident
-rows, as described in [Filters, calculated fields and styles](CLIENT_DATA_VIEW.md). `series` is a
+rows, as described in [Filters, calculated fields and styles](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles). `series` is a
 field of its own. The `size` channel sets the radius of points, or the width of
 lines on a map without a `point` layer.
 
@@ -324,12 +328,12 @@ path across. The arrays of the view must not change while it is attached.
 
 With a view, `createPlotLink` connects the map to the other charts of the same
 rows: select an area on the map, and a histogram shows only its rows. See
-[Linked plots](LINKED_PLOTS.md). `sharedGpu` shares one GPU device between them.
+[Linked plots](LINKED_PLOTS.md#linked-plots). `sharedGpu` shares one GPU device between them.
 
 ## Live data
 
 `createMapStreamingPlot` shows the first batch at once and appends the rest. It
-takes the batches of a [scatter stream](STREAMING.md) with
+takes the batches of a [scatter stream](STREAMING.md#live-data) with
 the spec of a map:
 
 ```ts
@@ -426,11 +430,9 @@ A layer in `layers`. Which fields apply depends on its `type`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `type` (required) | `'line'` | Joins the rows of each path with a line. |
+| `type` (required) | `'line' \| 'point' \| 'ray' \| 'segment'` | `'line'`: Connects the rows of each series, in their order. `'point'`: Draws one point per row. `'ray'`: Draws a line from the position of a row into a direction. `'segment'`: Draws a line from the position of a row to another one. |
 | `yKey` (required) | `string` | Column in `columns.y` with the latitude. |
-| `endXKey` (required) | `string` | Column with the longitude of the end. |
-| `endYKey` (required) | `string` | Column with the latitude of the end. |
-| `connectGaps` | `boolean` | Draws across missing and filtered rows. Default false. |
+| `connectGaps` | `boolean` | `'line'`: Draws across missing and filtered rows. Default false. |
 | `altitudeKey` | `string` | Column in `columns.y` with the height above the ground in meters. |
 | `color` | `MapColor` | For rows without a color of their own. Defaults to the next color of `theme.layerColors`. |
 | `id` | `string` | Defaults to the type of the layer. |
@@ -439,14 +441,16 @@ A layer in `layers`. Which fields apply depends on its `type`:
 | `rowStyles` | `boolean` | False ignores the colors, opacities, sizes and shapes of the rows. Default true. |
 | `visible` | `boolean` | Default true. |
 | `xKey` | `string` | Column in `columns.y` with the longitude. Defaults to `columns.x`. |
-| `dash` | `'solid' \| 'dashed' \| 'dotted' \| 'dash-dot'` | Pattern of the line. Default `solid`. |
-| `width` | `number` | In CSS pixels. Default 2. |
-| `angleKey` | `string` | Column with a direction in degrees clockwise from north. It turns the shape together with the map. |
-| `shape` | `'circle' \| 'square' \| 'triangle' \| 'pin' \| 'arrow'` | Shape of all points without their own. Default `circle`. |
-| `size` | `number` | Radius in CSS pixels. Default 4. |
-| `length` | `number` | In meters, for rows without a value in `lengthKey`. Default 1000. |
-| `lengthKey` | `string` | Column with the length in meters. |
-| `endAltitudeKey` | `string` | Column with the altitude of the end in meters. |
+| `dash` | `'solid' \| 'dashed' \| 'dotted' \| 'dash-dot'` | `'line'`, `'ray'`, `'segment'`: Pattern of the line. Default `solid`. |
+| `width` | `number` | `'line'`, `'ray'`, `'segment'`: In CSS pixels. Default 2. |
+| `angleKey` | `string` | `'point'`: Column with a direction in degrees clockwise from north. It turns the shape together with the map. `'ray'` (required): Column with the direction in degrees clockwise from north. |
+| `shape` | `'circle' \| 'square' \| 'triangle' \| 'pin' \| 'arrow'` | `'point'`: Shape of all points without their own. Default `circle`. |
+| `size` | `number` | `'point'`: Radius in CSS pixels. Default 4. |
+| `length` | `number` | `'ray'`: In meters, for rows without a value in `lengthKey`. Default 1000. |
+| `lengthKey` | `string` | `'ray'`: Column with the length in meters. |
+| `endAltitudeKey` | `string` | `'segment'`: Column with the altitude of the end in meters. |
+| `endXKey` | `string` | `'segment'` (required): Column with the longitude of the end. |
+| `endYKey` | `string` | `'segment'` (required): Column with the latitude of the end. |
 
 ### Columns
 
@@ -576,7 +580,7 @@ The payload of `selectionchange`:
 | `sampleIds` | `string[]` | Ids of the first selected rows. |
 | `selectedCount` | `number` | Number of selected rows. |
 | `sourceIndices` | `Uint32Array` | Source rows of the selection. |
-| `tool` | `'lasso' \| 'rectangle' \| 'programmatic'` | The tool that made the selection. |
+| `tool` | `'lasso' \| 'programmatic' \| 'rectangle'` | The tool that made the selection. |
 | `viewport` | `ResolvedMapViewport` | The visible range at that moment. |
 
 The payload of `hoverchange`:

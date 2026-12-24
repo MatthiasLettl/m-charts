@@ -85,12 +85,12 @@ height and the options of the chart.
 
 | Chart | Create | With live data |
 | --- | --- | --- |
-| [Scatter](SCATTER.md) | `createScatterPlot` | `createScatterStreamingPlot` |
-| [Lines](LINE.md) | `createLinePlot` | `createLineStreamingPlot` |
-| [Map](MAP.md) | `createMapPlot` | `createMapStreamingPlot` |
-| [Histogram](HISTOGRAM.md) | `createHistogramPlot` | `createHistogramStreamingPlot` |
-| [Parallel coordinates](PARALLEL.md) | `createParallelPlot` | `createParallelStreamingPlot` |
-| [Table](TABLE.md) | `createTablePlot` | `createTableStreamingPlot` |
+| [Scatter](SCATTER.md#scatter-plots-1) | `createScatterPlot` | `createScatterStreamingPlot` |
+| [Lines](LINE.md#lines-and-areas-1) | `createLinePlot` | `createLineStreamingPlot` |
+| [Map](MAP.md#maps-1) | `createMapPlot` | `createMapStreamingPlot` |
+| [Histogram](HISTOGRAM.md#histograms-and-bars-1) | `createHistogramPlot` | `createHistogramStreamingPlot` |
+| [Parallel coordinates](PARALLEL.md#parallel-coordinates-1) | `createParallelPlot` | `createParallelStreamingPlot` |
+| [Table](TABLE.md#tables-1) | `createTablePlot` | `createTableStreamingPlot` |
 
 ### Options of every chart
 
@@ -98,12 +98,12 @@ height and the options of the chart.
 | --- | --- | --- |
 | `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
-| `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | WebGPU aggregation implementation preference. Creation-only. |
 | `sharedGpu` | `SharedGpu` | Share one GPU device and equal columns with other plots. Creation-only. |
 | `clientView` | `FastScatterClientViewBinding` | Optional additive resident client-side data view. Creation-only. |
 | `theme` | `FastScatterTheme` | Colors of the background, points and selection. |
 
-Tables only take `signal`, `clientView` and `theme` of these.
+Tables only take `signal`, `clientView` and `theme` of these. Scatter plots, histograms and parallel
+coordinates also have `aggregationBackend`, which picks what counts the rows.
 
 ### The instance
 
@@ -116,7 +116,7 @@ Tables only take `signal`, `clientView` and `theme` of these.
 | `hostElement`, `overlayElement` | The element of the chart, and the one above the canvas for your HTML. |
 | `dispose()` | Removes the chart, its listeners and its graphics memory. |
 
-These belong to every instance as well:
+These belong to every instance as well, except for tables:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
@@ -129,6 +129,9 @@ These belong to every instance as well:
 `getDiagnostics()` returns `renderer`, `aggregationBackend` (`'rust-wasm'`, `'typescript'`, or
 `'external'` for counted bars), `fallbackReason`, `gpu` with the name of the graphics card, and
 `software`, which is `true` when the processor draws.
+
+Tables draw without the graphics card. Their `renderer` is `'canvas2d'`, and `getDiagnostics()` returns
+nothing else.
 
 ### A binding of your own
 

@@ -10,4 +10,6 @@ const label = Astro.locals.starlightRoute.lang === 'de' ? 'Live-Demo' : 'Live de
 <style>
   .demo { color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); text-decoration: none; white-space: nowrap; }
   .demo:hover { color: var(--sl-color-white); text-decoration: underline; }
+  /* Room for the menus beside the sidebar and the search. */
+  @media (50rem <= width < 64rem) { .demo { display: none; } }
 </style>

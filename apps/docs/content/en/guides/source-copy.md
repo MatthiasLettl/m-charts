@@ -13,24 +13,15 @@ WebAssembly part.
 
 ## Copy
 
-Copy these folders from
-[`packages/m-charts/src`](https://github.com/MatthiasLettl/m-charts/tree/main/packages/m-charts/src)
-and keep their positions relative to each other:
-
-| For | Folders |
-| --- | --- |
-| Everything | The whole `src` folder. This is the simplest way. |
-| Always | `index.ts`, `plots`, `plot-link`, `client-data-view`, `plot-engine`, `plot-engine-webgpu`, `xy-plot` |
-| Per chart | `m-scatter`, `m-line`, `m-map`, `m-histogram` and `m-parallel`, each with its `-webgpu` folder, and `m-table` |
+Copy the whole folder
+[`packages/m-charts/src`](https://github.com/MatthiasLettl/m-charts/tree/main/packages/m-charts/src).
+Its parts import each other, and bundlers leave out the charts that you do not use.
 
 Then import from the copy:
 
 ```js import
 import { createScatterPlot } from './vendor/m-charts/index.js';
 ```
-
-`plots/index.ts` exports all charts. If you leave one out, remove its lines there and in the
-`index.ts` next to it.
 
 ## Settings
 
@@ -44,8 +35,7 @@ import { createScatterPlot } from './vendor/m-charts/index.js';
 
 ## Update
 
-Note the version that you copied from. For an update, replace all folders together, since
-they belong to one version, and look into the
+Note the version that you copied from. For an update, replace the whole folder and look into the
 [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md).
 
 If you need a change that others could use as well, an

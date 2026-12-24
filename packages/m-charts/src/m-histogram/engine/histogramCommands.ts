@@ -49,7 +49,7 @@ export interface HistogramPlotCommands {
   getOverlayElement(): HTMLDivElement;
   /** Current CSS-pixel layout of the host and its subplot rects. */
   getLayout(): HistogramLayout;
-  /** The overlays set with `setOverlays`. */
+  /** All current overlays: boxes while dragging and those from `setOverlays`. */
   getOverlays(): readonly HistogramOverlayDescriptor[];
   /** The subplot under a point, or `null`. */
   getPlotRectAtPoint(pointerCssX: number, pointerCssY: number): HistogramPlotRect | null;

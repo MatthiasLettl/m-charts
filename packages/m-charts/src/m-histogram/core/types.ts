@@ -96,7 +96,7 @@ export interface HistogramSubplotSpec {
 }
 
 export interface HistogramPlotSpec {
-  /** `'histogram'` groups numbers into bins, `'bar'` draws one bar per category. */
+  /** `'histogram'` counts the rows: numbers in bins, categories with one bar each. `'bar'` draws bars that you counted yourself. */
   readonly mode: HistogramDataMode;
   /** The columns that can be shown, with their kind, label and unit. */
   readonly parameters: readonly HistogramParameterSpec[];

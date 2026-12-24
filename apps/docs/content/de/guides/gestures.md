@@ -1,7 +1,7 @@
 ---
 title: Gesten
 description: Ordne jede Geste mit Maus, Tastatur und Fingern einer Aktion, deinem eigenen Code oder nichts zu.
-source: 9176efa7cfd6
+source: 367f922a870e
 ---
 
 Die Standardgesten machen aus Bewegungen Befehle. Die Option `gestures` entscheidet für jede Geste, ob
@@ -70,4 +70,4 @@ halten die Seite trotzdem auf. Nimm für sie `touch-action: var(--m-charts-touch
 
 Die Gesten hören auf das Element um den Host, damit Tooltips daneben nicht im Weg sind. Für Knöpfe über
 dem Diagramm, etwa eine Legende, übergibst du `inputElement: host`. Klicks darauf lassen die Gesten dann
-in Ruhe.
+in Ruhe. Karten und parallele Koordinaten hören von Anfang an auf den Host.

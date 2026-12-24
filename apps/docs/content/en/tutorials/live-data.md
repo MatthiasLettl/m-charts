@@ -48,8 +48,9 @@ event `followingchange` tells you, and the button turns it on again.
 plot.streaming.done.then(() => console.log('All values are here'));
 ```
 
-Call `plot.dispose()` when the chart leaves the page. This also stops your source: the
-`finally` block of your function runs, and you can close the connection there.
+Call `plot.dispose()` when the chart leaves the page. This also stops your source, as soon as it
+delivers its next batch. A source that can wait for a long time, such as a WebSocket, needs a
+signal to stop right away, see [Send batches](/guides/streaming/#send-batches).
 
 ## Next
 

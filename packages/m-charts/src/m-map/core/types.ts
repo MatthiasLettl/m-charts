@@ -68,6 +68,7 @@ interface MapStroke {
 
 /** One point per row. */
 export interface MapPointLayer extends MapLayerBase {
+  /** Draws one point per row. */
   readonly type: 'point';
   /** Column with a direction in degrees clockwise from north. It turns the shape together with the map. */
   readonly angleKey?: string;
@@ -79,7 +80,7 @@ export interface MapPointLayer extends MapLayerBase {
 
 /** Connects the rows in their order, one path per series. A row without a position leaves a gap. */
 export interface MapLineLayer extends MapLayerBase, MapStroke {
-  /** Joins the rows of each path with a line. */
+  /** Connects the rows of each series, in their order. */
   readonly type: 'line';
   /** Draws across missing and filtered rows. Default false. */
   readonly connectGaps?: boolean;
@@ -87,6 +88,7 @@ export interface MapLineLayer extends MapLayerBase, MapStroke {
 
 /** From the position of a row into a direction, for example a bearing or a line of sight. */
 export interface MapRayLayer extends MapLayerBase, MapStroke {
+  /** Draws a line from the position of a row into a direction. */
   readonly type: 'ray';
   /** Column with the direction in degrees clockwise from north. */
   readonly angleKey: string;
@@ -98,6 +100,7 @@ export interface MapRayLayer extends MapLayerBase, MapStroke {
 
 /** From the position of a row to another one, for example from origin to destination. */
 export interface MapSegmentLayer extends MapLayerBase, MapStroke {
+  /** Draws a line from the position of a row to another one. */
   readonly type: 'segment';
   /** Column with the altitude of the end in meters. */
   readonly endAltitudeKey?: string;

@@ -34,8 +34,8 @@ For names, categories and times on an axis, see
 
 ## Several subplots
 
-Each entry in `spec.plots` is a subplot. They lie on top of each other and share
-the X axis, so zooming into X changes all of them. `focusedPlotId` shows a single
+Each entry in `spec.plots` is a subplot. They are stacked and share the X axis,
+so zooming into X changes all of them. `focusedPlotId` shows a single
 one:
 
 ```ts focus

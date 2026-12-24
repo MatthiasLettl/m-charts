@@ -41,9 +41,9 @@ npm install @matthiaslettl/m-charts
 
 ## For your coding agent
 
-Download everything in one file with the button above and give it to your agent. The npm
-package contains the same file as `llms.md`, always in the version that you have installed.
+[Download everything in one file](https://m-charts.matthiaslettl.com/docs/llms-full.txt) and give it
+to your agent. The npm package contains the same file as `llms.md`, always in the version that you have installed.
 
-Every page is also available as plain Markdown. Use the button below its title, or put `.md`
-at the end of its address. [`llms.txt`](https://m-charts.matthiaslettl.com/docs/llms.txt) lists
+Every page is also available as plain Markdown. Use the button below its title, or replace the
+`/` at the end of its address with `.md`. [`llms.txt`](https://m-charts.matthiaslettl.com/docs/llms.txt) lists
 all of them.

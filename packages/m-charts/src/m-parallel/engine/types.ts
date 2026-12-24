@@ -121,7 +121,7 @@ export interface ParallelFastPlotOptions {
   baseCanvasRenderer?: string;
   /** Pairwise screen-bin resolution of the density modes. Creation-only. */
   binResolution?: number;
-  /** The data, prepared with `buildParallelBuffersFromColumns`. */
+  /** The data, prepared with `createParallelPlotBuffers`. */
   buffers: ParallelBuffers;
   /** Maximum directly rendered adjacent-axis segments before `auto` switches to hybrid. Creation-only. */
   directSegmentLimit?: number;

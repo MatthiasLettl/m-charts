@@ -1,7 +1,7 @@
 ---
 title: Quellcode kopieren
 description: Nutze den TypeScript-Quellcode in deinem Projekt statt des npm-Pakets, zum Beispiel, um ihn zu ändern.
-source: 65b6afa83f9a
+source: f6979fae3117
 ---
 
 Du kannst den Quellcode in dein Projekt kopieren, statt das Paket zu installieren. Das ist sinnvoll, wenn du
@@ -13,22 +13,13 @@ Der Code steht unter der MIT-Lizenz. Behalte die Datei `LICENSE`, und für den T
 
 ## Kopieren
 
-Kopiere diese Ordner aus
-[`packages/m-charts/src`](https://github.com/MatthiasLettl/m-charts/tree/main/packages/m-charts/src) und
-lass sie zueinander an derselben Stelle:
-
-| Für | Ordner |
-| --- | --- |
-| Alles | Den ganzen Ordner `src`. Das ist der einfachste Weg. |
-| Immer | `index.ts`, `plots`, `plot-link`, `client-data-view`, `plot-engine`, `plot-engine-webgpu`, `xy-plot` |
-| Pro Diagramm | `m-scatter`, `m-line`, `m-map`, `m-histogram` und `m-parallel`, jeweils mit dem Ordner `-webgpu`, und `m-table` |
+Kopiere den ganzen Ordner
+[`packages/m-charts/src`](https://github.com/MatthiasLettl/m-charts/tree/main/packages/m-charts/src). Seine
+Teile importieren einander, und Bundler lassen die Diagramme weg, die du nicht nutzt.
 
 Importiere dann aus der Kopie:
 
 ::code{name="import"}
-
-`plots/index.ts` exportiert alle Diagramme. Lässt du eines weg, entferne seine Zeilen dort und in der
-`index.ts` daneben.
 
 ## Einstellungen
 
@@ -42,8 +33,7 @@ Importiere dann aus der Kopie:
 
 ## Aktualisieren
 
-Notiere die Version, die du kopiert hast. Bei einem Update ersetzt du alle Ordner zusammen, denn sie
-gehören zu einer Version, und siehst in den
+Notiere die Version, die du kopiert hast. Bei einem Update ersetzt du den ganzen Ordner und siehst in den
 [Changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md).
 
 Brauchst du eine Änderung, die auch anderen nützt, ist ein

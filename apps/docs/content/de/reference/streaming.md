@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Quellen, Optionen und die Steuerung von Diagrammen, die wachsen.
-source: a4c0b3a4be74
+source: ceecf953d369
 ---
 
 Wie du sie nutzt, beschreibt [Live-Daten](/guides/streaming/).
@@ -23,7 +23,7 @@ Die anderen unterscheiden sich darin, was sie im Voraus wissen:
 
 | Diagramm | Felder |
 | --- | --- |
-| Karte | Wie oben, ohne `domain` |
+| Karte | Wie oben. `domain` ist ein Gebiet mit `x` und `y`, jeweils mit `min` und `max`. |
 | Histogramm | `batches`, `spec`, `expectedCount`, `initialCapacity` |
 | Parallele Koordinaten | `batches`, `domainsByAxis`, `expectedCount`, `initialCapacity`, `missingValueCountByAxis` |
 | Tabelle | `batches`, `spec`, `expectedCount`, `initialCapacity` |
@@ -42,7 +42,10 @@ Bei parallelen Koordinaten ersetzt `getBuffers()` die Methode `getColumns()`.
 | `followingchange` | `following`, und `reason`: `'interaction'` oder `'command'` |
 
 Automatische Änderungen des sichtbaren Bereichs melden das normale `viewportchange` mit
-`reason: 'stream'`.
+`reason: 'stream'`, bei parallelen Koordinaten `axisviewportchange`.
+
+`viewportPolicy` ist anfangs `'preserve'` bei Tabellen, bei Karten mit `basemap` und wenn du einen
+`viewport` übergibst. Sonst ist es `'expand'`.
 
 ## Helfer
 

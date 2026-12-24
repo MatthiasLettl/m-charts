@@ -17,9 +17,10 @@ height and the options of the chart.
 
 ## Options of every chart
 
-::api{name="ScatterPlotOptions" only="renderer,signal,aggregationBackend,sharedGpu,clientView,theme"}
+::api{name="ScatterPlotOptions" only="renderer,signal,sharedGpu,clientView,theme"}
 
-Tables only take `signal`, `clientView` and `theme` of these.
+Tables only take `signal`, `clientView` and `theme` of these. Scatter plots, histograms and parallel
+coordinates also have `aggregationBackend`, which picks what counts the rows.
 
 ## The instance
 
@@ -32,13 +33,16 @@ Tables only take `signal`, `clientView` and `theme` of these.
 | `hostElement`, `overlayElement` | The element of the chart, and the one above the canvas for your HTML. |
 | `dispose()` | Removes the chart, its listeners and its graphics memory. |
 
-These belong to every instance as well:
+These belong to every instance as well, except for tables:
 
 ::api{name="RendererInfo"}
 
 `getDiagnostics()` returns `renderer`, `aggregationBackend` (`'rust-wasm'`, `'typescript'`, or
 `'external'` for counted bars), `fallbackReason`, `gpu` with the name of the graphics card, and
 `software`, which is `true` when the processor draws.
+
+Tables draw without the graphics card. Their `renderer` is `'canvas2d'`, and `getDiagnostics()` returns
+nothing else.
 
 ## A binding of your own
 

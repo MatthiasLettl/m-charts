@@ -36,6 +36,7 @@ const NAMES: Readonly<Record<string, string>> = {
   legend: 'HTMLElement',
   line: `${LIBRARY}.LinePlotInstance`,
   link: `${LIBRARY}.PlotLink`,
+  loading: 'AbortController',
   loadRange: `(min: number, max: number) => Promise<${LIBRARY}.FastScatterPointColumns>`,
   load: '(bounds: unknown) => void',
   map: `${LIBRARY}.MapPlotInstance`,

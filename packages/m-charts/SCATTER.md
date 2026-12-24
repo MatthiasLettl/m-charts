@@ -7,6 +7,10 @@ the X axis.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays/#the-box-while-dragging).
 
+```html
+<div id="chart" style="height: 420px"></div>
+```
+
 ```ts
 import {
   calculateScatterDomain, createDefaultScatterAxes, createDefaultScatterBindings, createDefaultScatterViewport,
@@ -78,8 +82,8 @@ For names, categories and times on an axis, see
 
 ## Several subplots
 
-Each entry in `spec.plots` is a subplot. They lie on top of each other and share
-the X axis, so zooming into X changes all of them. `focusedPlotId` shows a single
+Each entry in `spec.plots` is a subplot. They are stacked and share the X axis,
+so zooming into X changes all of them. `focusedPlotId` shows a single
 one:
 
 ```ts
@@ -95,7 +99,7 @@ There are three ways to style points, from simple to flexible:
    bytes per row with `colorFormat: 'rgba8'`, or one packed `Uint32` per row with
    `'rgba32'`. `size` is in CSS pixels, `opacity` goes from 0 to 1, `rotation` is
    in radians.
-3. **Rules:** a [client data view](CLIENT_DATA_VIEW.md) computes the looks
+3. **Rules:** a [client data view](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles) computes the looks
    from your fields, such as "red where the fare is above 50". Changing a rule does
    not touch the source data.
 
@@ -167,7 +171,7 @@ plot.on('pointsizeadjustrequest', ({ delta, pointSizeScale = 1 }) => {
 });
 ```
 
-To zoom with the wheel instead, [change the gesture](GESTURES.md).
+To zoom with the wheel instead, [change the gesture](GESTURES.md#gestures).
 
 ## What to expect with many points
 
@@ -192,8 +196,8 @@ How to use them is described in [Scatter plots](#scatter-plots).
 | `columns` (required) | `FastScatterPointColumns` | The data. Columns are used as they are and must not be changed afterwards. |
 | `spec` (required) | `FastScatterPlotSpec` | What to draw: subplots, axes and layers. |
 | `viewport` (required) | `FastScatterViewport` | Visible x range and the y range of each subplot. |
-| `mode` (required) | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | What dragging does. |
-| `axisMode` (required) | `'x' \| 'y' \| 'xy'` | Axes that pan and zoom act on. |
+| `mode` (required) | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. |
+| `axisMode` (required) | `'x' \| 'y' \| 'xy'` | For bindings of your own. The default gestures take their axes from `gestures`. |
 | `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
 | `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | WebGPU aggregation implementation preference. Creation-only. |
@@ -302,7 +306,7 @@ A subplot in `plots`:
 | `getCanvas` | `() => HTMLCanvasElement` | The canvas the chart draws on. |
 | `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
 | `getOverlayElement` | `() => HTMLDivElement` | The element above the canvas for your own HTML. |
-| `getOverlays` | `() => XyOverlayDescriptor[]` | The overlays set with `setOverlays`. |
+| `getOverlays` | `() => XyOverlayDescriptor[]` | All current overlays: boxes while dragging, reference lines and those from `setOverlays`. |
 | `getReferenceLineAtPoint` | `(request: { draggableOnly?: boolean; hitToleranceCssPx?: number; pointerCssX: number; pointerCssY: number }) => XyReferenceLineHit \| null` | The reference line under a point, or `null`. |
 | `getReferenceLines` | `() => XyReferenceLine[]` | The current reference lines. |
 | `getLayout` | `() => XyLayoutSnapshot` | Plot, navigator and axis geometry for the current host size and options. |
@@ -370,7 +374,7 @@ The payload of `selectionchange`:
 | `sourceIndices` (required) | `Uint32Array` | Source rows of the selection. |
 | `selectedCount` (required) | `number` | Number of selected rows. |
 | `kind` (required) | `'replace' \| 'append'` | How the new rows were combined with the previous selection. |
-| `tool` (required) | `'lasso' \| 'rectangle' \| 'programmatic'` | The tool that made the selection. |
+| `tool` (required) | `'lasso' \| 'programmatic' \| 'rectangle'` | The tool that made the selection. |
 | `viewport` (required) | `XyViewport` | The visible range at that moment. |
 | `durationMs` | `number` | Time the lookup took. |
 | `plotId` | `string` | Id of the subplot it happened in. |
@@ -407,14 +411,14 @@ The payload of `hoverchange`:
 ### Gestures
 
 Options of `createDefaultScatterBindings`. The gestures themselves are listed under
-[Gestures](GESTURES.md).
+[Gestures](GESTURES.md#gestures-1).
 
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `easterEgg` | `false \| ScatterEasterEggBindingOptions` | Settings of the hidden animation. `false` turns it off. |
 | `asyncSelection` | `boolean` | Select without blocking the page, see `selectLassoAsync`. The `selectionchange` event then arrives after the gesture has ended. If the selection is dropped before that, a `brushcancel` event follows. |
 | `gestures` | `XyGestureMap` | What each mouse, keyboard and touch gesture does, on top of the defaults. `'event'` only emits the `gesture` event, `false` turns a gesture off. |
-| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the chart's host. |
+| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the parent of the chart's host. |
 | `pageScroll` | `boolean` | Vertical swipes over the plot scroll the page. One finger then drags sideways or after a hold. Default false: the plot takes every swipe. |
 | `rectangleBrushGestures` | `XyRectangleBrushGesture[]` | Extra modifier and button combinations that draw a rectangle. |
 | `referenceLineGestures` | `false \| XyReferenceLineGestures` | Gestures that create, move and inspect reference lines. `false` turns them off. |
@@ -464,4 +468,4 @@ Lines for `setReferenceLines`:
 | `calculateScatterDomain(columns, spec)` | Smallest and largest values, for `dataDomain` |
 | `createDefaultScatterViewport(domain)` | A visible range with a small margin |
 | `encodeScatterSchemaRows(rows, schema)` | [Columns and spec](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays/#categories-and-dates) from objects |
-| `createScatterClientDataView(options)` | A [client data view](CLIENT_DATA_VIEW.md) |
+| `createScatterClientDataView(options)` | A [client data view](CLIENT_DATA_VIEW.md#client-data-view) |

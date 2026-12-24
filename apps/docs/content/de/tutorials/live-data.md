@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeichne Messwerte, während sie eintreffen, folge den neuesten, und halte an, wenn jemand genauer hinsieht.
-source: dd6360026c61
+source: 7b18de3899c8
 ---
 
 In dieser Anleitung zeichnest du eine Linie, die pro Sekunde um tausend Werte wächst. Das dauert etwa
@@ -42,8 +42,9 @@ stehen, denn nichts stört mehr als ein Diagramm, das sich beim Lesen wegbewegt.
 
 ::code{name="end"}
 
-Ruf `plot.dispose()` auf, wenn das Diagramm die Seite verlässt. Das beendet auch deine Quelle: Der
-`finally`-Block deiner Funktion läuft, und dort kannst du die Verbindung schließen.
+Ruf `plot.dispose()` auf, wenn das Diagramm die Seite verlässt. Das beendet auch deine Quelle,
+sobald sie ihr nächstes Paket liefert. Eine Quelle, die lange warten kann, etwa ein WebSocket, braucht ein
+Signal, um sofort aufzuhören, siehe [Pakete senden](/guides/streaming/#pakete-senden).
 
 ## Wie es weitergeht
 

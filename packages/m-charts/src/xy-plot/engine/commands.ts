@@ -51,7 +51,7 @@ export interface XyPlotCommands {
   getHostElement(): HTMLElement;
   /** The element above the canvas for your own HTML. */
   getOverlayElement(): HTMLDivElement;
-  /** The overlays set with `setOverlays`. */
+  /** All current overlays: boxes while dragging, reference lines and those from `setOverlays`. */
   getOverlays(): readonly XyOverlayDescriptor[];
   /** The reference line under a point, or `null`. */
   getReferenceLineAtPoint(request: {

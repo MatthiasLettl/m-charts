@@ -8,6 +8,11 @@ Changing it needs no server and does not load the data into the graphics card ag
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays/#the-box-while-dragging).
 
+```html
+<label>Show fares up to <input id="limit" type="range" min="5" max="120" value="120" /> $<output id="value">120</output></label>
+<div id="chart" style="height: 420px"></div>
+```
+
 ```ts
 import {
   calculateScatterDomain, createDefaultScatterAxes, createDefaultScatterBindings, createDefaultScatterViewport,
@@ -83,7 +88,7 @@ const plot = await createScatterPlot(host, { ...options, clientView: { view }, c
 | Table | `createTableClientDataView` | The columns |
 
 A view belongs to one set of rows. For new rows, create a new view and a new chart. A
-[live chart](STREAMING.md) and bars that you counted yourself take no view.
+[live chart](STREAMING.md#live-data) and bars that you counted yourself take no view.
 
 ## Filter
 
@@ -204,7 +209,7 @@ view.setRowMask(createRowMask(foundRows, view.dataset.rowCount));
 view.setRowMask(null); // shows all again
 ```
 
-To let the selection of one chart filter others, [link them](LINKED_PLOTS.md).
+To let the selection of one chart filter others, [link them](LINKED_PLOTS.md#linked-plots).
 
 ## Save and restore
 
@@ -242,7 +247,7 @@ bundlers want the path of a worker file instead: create one with
 
 ## Client data view
 
-How to use it is described in [Filters, calculated fields and styles](#filters,-calculated-fields-and-styles).
+How to use it is described in [Filters, calculated fields and styles](#filters-calculated-fields-and-styles).
 
 ### Create
 
@@ -280,7 +285,7 @@ A field in `fields`:
 | `getState` | `() => Readonly<ClientDataViewState>` | The current state as a frozen snapshot. |
 | `getStyles` | `() => ClientStyleRule[]` | The current style rules, in order, as a frozen snapshot. |
 | `getTransformations` | `() => ClientDataTransformation[]` | The current transformations, in order, as a frozen snapshot. |
-| `on` | `(event: 'change' \| 'filterchange' \| 'stylechange' \| 'transformationchange', listener: ClientDataViewListener) => ClientDataViewUnsubscribe` | Calls the listener after a change. Returns a disposable that removes it. |
+| `on` | `(event: 'change' \| 'filterchange' \| 'stylechange' \| 'transformationchange', listener: ClientDataViewListener) => ClientDataViewUnsubscribe` | Calls the listener after a change. Returns a function that stops listening. |
 | `removeFilter` | `(id: string) => void` | Removes the filter with this id. |
 | `removeStyle` | `(id: string) => void` | Removes the style rule with this id. |
 | `removeTransformation` | `(id: string) => void` | Removes the transformation with this id. |

@@ -78,9 +78,9 @@ export interface ParallelFastInspectionOptions {
 
 export interface DefaultParallelBindingsOptions {
   /**
+   * Older name of `brushHitTest`.
    * @deprecated Use brushHitTest. This alias is kept for one compatibility cycle.
    */
-  /** Older name of `brushHitTest`. */
   axisHitTest?: ParallelFastBrushHitTest | null;
   /** Your own lookup of the axis or range under the pointer. */
   brushHitTest?: ParallelFastBrushHitTest | null;

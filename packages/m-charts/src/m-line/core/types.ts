@@ -44,9 +44,9 @@ export type LineSubplotSpec =
       readonly id: string;
       /** Label of its y axis. */
       readonly label: string;
-      /** The lines of this subplot. */
+      /** The lines of this subplot. Not needed for a single line. */
       readonly lines: readonly LineSpec[];
-      /** Column in `columns.y` to draw as a single line, instead of `lines`. */
+      /** Column in `columns.y` to draw as a single line. Required without `lines`. */
       readonly yKey?: string;
     }
   | { readonly id: string; readonly label: string; readonly lines?: undefined; readonly yKey: string };

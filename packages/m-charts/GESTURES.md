@@ -7,6 +7,10 @@ each gesture whether it runs an action, only reports an event, or does nothing.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays/#the-box-while-dragging).
 
+```html
+<div id="chart" style="height: 420px"></div>
+```
+
 ```ts
 import {
   calculateScatterDomain, createDefaultScatterAxes, createDefaultScatterBindings, createDefaultScatterViewport,
@@ -44,7 +48,7 @@ plot.on('gesture', ({ gesture }) => {
 ```
 
 Gestures you leave out keep their default. The
-[reference](#gestures) lists all names, actions and defaults. Maps and
+[reference](#gestures-1) lists all names, actions and defaults. Maps and
 tables also have a [preset](#presets-for-maps-and-tables) with the gestures people
 know from other maps and tables.
 
@@ -120,7 +124,8 @@ still stop the page. Use
 
 The bindings listen on the parent of the host, so that tooltips next to it do not
 get in the way. For buttons over the chart, such as a legend, pass
-`inputElement: host`. The bindings then leave clicks on them alone.
+`inputElement: host`. The bindings then leave clicks on them alone. Maps and
+parallel coordinates listen on the host from the start.
 
 ## Gestures
 
@@ -264,7 +269,7 @@ did. All others report `commit`.
 | `gesture` (required) | `string` | Name without modifiers, for example `'touch-tap'` or `'key:f'`. |
 | `modifiers` (required) | `InputModifiers` | Modifier keys held during the gesture. |
 | `originalEvent` (required) | `Event` | For example to call `preventDefault()`. |
-| `phase` (required) | `'start' \| 'preview' \| 'commit' \| 'cancel'` | Start, movement, end or cancellation of a drag. |
+| `phase` (required) | `'preview' \| 'commit' \| 'cancel' \| 'start'` | Start, movement, end or cancellation of a drag. |
 | `plotId` (required) | `string \| null` | The subplot or axis where the gesture began. Null outside of them and for keys. |
 | `delta` | `{ mode: number; x: number; y: number }` | Wheel movement, as in `WheelEvent`. |
 | `point` | `GesturePoint` | Position in the plot, between the fingers for a pinch. Missing for keys. |

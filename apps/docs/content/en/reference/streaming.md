@@ -22,7 +22,7 @@ The others differ in what they know in advance:
 
 | Chart | Fields |
 | --- | --- |
-| Map | As above, without `domain` |
+| Map | As above. `domain` is an area with `x` and `y`, each with `min` and `max`. |
 | Histogram | `batches`, `spec`, `expectedCount`, `initialCapacity` |
 | Parallel coordinates | `batches`, `domainsByAxis`, `expectedCount`, `initialCapacity`, `missingValueCountByAxis` |
 | Table | `batches`, `spec`, `expectedCount`, `initialCapacity` |
@@ -40,7 +40,11 @@ For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 | `boundschange` | `bounds`, the full range of the data so far |
 | `followingchange` | `following`, and `reason`: `'interaction'` or `'command'` |
 
-Automatic changes of the visible range emit the normal `viewportchange` with `reason: 'stream'`.
+Automatic changes of the visible range emit the normal `viewportchange` with `reason: 'stream'`,
+or `axisviewportchange` in parallel coordinates.
+
+`viewportPolicy` starts as `'preserve'` for tables, for maps with a `basemap`, and when you pass a
+`viewport`. Otherwise it is `'expand'`.
 
 ## Helpers
 

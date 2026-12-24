@@ -1,7 +1,7 @@
 ---
 title: Achsen, Tooltips und Linien
 description: Nutze die Standardachsen, formatiere ihre Werte, zeig Zeiten und Kategorien, und zeichne Tooltips und Linien darüber.
-source: 5178cfe2f9db
+source: 7e3dbd0e15ca
 ---
 
 Die Bibliothek zeichnet die Daten und bietet Achsen an, die du ersetzen kannst. Tooltips, Legenden und
@@ -63,7 +63,7 @@ Linien und Histogramme, und du kannst sie kopieren:
 
 ::source{name="drawOverlays"}
 
-::code{name="overlays"}
+Das `<style>` des Beispiels oben gibt jeder Klasse eine Farbe.
 
 Bei Karten übernimmt das `createDefaultMapOverlays`. Parallele Koordinaten und Tabellen zeichnen ihre
 eigenen.

@@ -93,7 +93,7 @@ export interface HistogramPlotOptions {
   clientView?: HistogramClientViewBinding;
   /** Counts you computed yourself. The chart then does not count the rows. */
   aggregation?: HistogramAggregationSet;
-  /** Axes that pan and zoom act on. */
+  /** For bindings of your own. The default gestures take their axes from `gestures`. */
   axisMode?: 'x' | 'xy' | 'y';
   /** Bin size per subplot. Chosen from the data without it. */
   binSizes?: readonly HistogramBinSizeState[];
@@ -136,7 +136,7 @@ export interface HistogramPlotOptions {
   spec: HistogramPlotSpec;
   /** Colors of the background, bars, selection and hover. */
   theme?: HistogramRendererTheme;
-  /** What dragging does. */
+  /** The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. */
   mode?: HistogramInteractionMode;
   /** Visible range of each subplot. Fits the data without it. */
   viewport?: HistogramViewport;

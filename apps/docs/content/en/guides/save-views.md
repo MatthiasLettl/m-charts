@@ -61,7 +61,8 @@ plot.on('selectionchange', ({ sourceIndices }) => {
 To restore it, look up the rows and pass them. `selectedSourceIndices` is a normal option:
 
 ```ts restore
-const rows = Uint32Array.from(savedIds, (id) => columns.ids.indexOf(id)).sort();
+const found = savedIds.map((id) => columns.ids.indexOf(id)).filter((row) => row >= 0);
+const rows = Uint32Array.from(found).sort();
 plot.update({ selectedSourceIndices: rows });
 ```
 

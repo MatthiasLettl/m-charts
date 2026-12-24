@@ -237,7 +237,7 @@ export interface ClientDataView {
   getStyles(): readonly ClientStyleRule[];
   /** The current transformations, in order, as a frozen snapshot. */
   getTransformations(): readonly ClientDataTransformation[];
-  /** Calls the listener after a change. Returns a disposable that removes it. */
+  /** Calls the listener after a change. Returns a function that stops listening. */
   on(
     event: 'change' | 'filterchange' | 'stylechange' | 'transformationchange',
     listener: ClientDataViewListener,

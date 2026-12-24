@@ -114,11 +114,7 @@ plots, lines and histograms, and you can copy it:
 
 ::source{name="drawOverlays"}
 
-```css overlays
-.rectangle-zoom { fill: rgb(37 99 235 / 0.12); stroke: #2563eb; }
-.rectangle-selection, .lasso { fill: rgb(13 148 136 / 0.16); stroke: #0d9488; }
-.reference-line { stroke: currentColor; stroke-dasharray: 5 4; }
-```
+The `<style>` of the example at the top gives each class a color.
 
 For maps, `createDefaultMapOverlays` does this. Parallel coordinates and tables draw their
 own.

@@ -5,7 +5,8 @@
 m-charts 1.3.0, last changed 2026-12-24
 
 All pages of the documentation in one file, for agents and for reading offline. Import everything from
-`@matthiaslettl/m-charts`. The examples are complete and checked against the package.
+`@matthiaslettl/m-charts`. The examples with HTML are complete. Shorter blocks leave out imports and
+variables that the text explains.
 
 - Start: m-charts documentation, Your first chart, A linked dashboard, Live data
 - Charts: Scatter plots, Lines and areas, Maps, Histograms and bars, Parallel coordinates, Tables
@@ -55,11 +56,11 @@ npm install @matthiaslettl/m-charts
 
 ### For your coding agent
 
-Download everything in one file with the button above and give it to your agent. The npm
-package contains the same file as `llms.md`, always in the version that you have installed.
+[Download everything in one file](https://m-charts.matthiaslettl.com/docs/llms-full.txt) and give it
+to your agent. The npm package contains the same file as `llms.md`, always in the version that you have installed.
 
-Every page is also available as plain Markdown. Use the button below its title, or put `.md`
-at the end of its address. [`llms.txt`](https://m-charts.matthiaslettl.com/docs/llms.txt) lists
+Every page is also available as plain Markdown. Use the button below its title, or replace the
+`/` at the end of its address with `.md`. [`llms.txt`](https://m-charts.matthiaslettl.com/docs/llms.txt) lists
 all of them.
 
 ---
@@ -72,6 +73,10 @@ At the end of this page you have a scatter plot with a million points in your ow
 project. It takes about ten minutes.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
+
+```html
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import {
@@ -201,6 +206,15 @@ It takes about 15 minutes, and you should have done
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
 
+```html
+<p><button id="clear" type="button">Show all</button> <span id="count" aria-live="polite">&nbsp;</span></p>
+<div style="display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr))">
+  <div id="scatter" style="height: 260px"></div>
+  <div id="histogram" style="height: 260px"></div>
+</div>
+<div id="table" style="height: 240px"></div>
+```
+
 ```ts
 import {
   calculateScatterDomain, createDefaultHistogramAxes, createDefaultHistogramBindings, createDefaultScatterAxes,
@@ -266,14 +280,8 @@ The code above is complete. These are its steps:
 
 ### 1. Three elements
 
-```html
-<p id="count"></p>
-<div style="display: grid; grid-template-columns: 1fr 1fr">
-  <div id="scatter" style="height: 300px"></div>
-  <div id="histogram" style="height: 300px"></div>
-</div>
-<div id="table" style="height: 240px"></div>
-```
+Each chart needs an element with a height. The grid puts two of them next to each other, and below
+each other on a phone.
 
 ### 2. The same rows in every chart
 
@@ -341,6 +349,11 @@ In this tutorial you draw a line that grows by a thousand values per second. It 
 about ten minutes, and you should have done [Your first chart](https://m-charts.matthiaslettl.com/docs/tutorials/first-chart.md).
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
+
+```html
+<p><button id="follow" type="button">Follow new values</button> <span id="status" aria-live="polite">Waiting for data</span></p>
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import {
@@ -428,8 +441,9 @@ event `followingchange` tells you, and the button turns it on again.
 plot.streaming.done.then(() => console.log('All values are here'));
 ```
 
-Call `plot.dispose()` when the chart leaves the page. This also stops your source: the
-`finally` block of your function runs, and you can close the connection there.
+Call `plot.dispose()` when the chart leaves the page. This also stops your source, as soon as it
+delivers its next batch. A source that can wait for a long time, such as a WebSocket, needs a
+signal to stop right away, see [Send batches](https://m-charts.matthiaslettl.com/docs/guides/streaming.md#send-batches).
 
 ### Next
 
@@ -446,6 +460,10 @@ Draw millions of points, style each one, and switch to bubbles, a heatmap or a d
 the X axis.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
+
+```html
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import {
@@ -518,8 +536,8 @@ For names, categories and times on an axis, see
 
 ### Several subplots
 
-Each entry in `spec.plots` is a subplot. They lie on top of each other and share
-the X axis, so zooming into X changes all of them. `focusedPlotId` shows a single
+Each entry in `spec.plots` is a subplot. They are stacked and share the X axis,
+so zooming into X changes all of them. `focusedPlotId` shows a single
 one:
 
 ```ts
@@ -632,6 +650,10 @@ gestures, commands and events as the [scatter plot](https://m-charts.matthiaslet
 switch between the two or show both.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
+
+```html
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import {
@@ -802,6 +824,10 @@ Show millions of positions and paths, flat or as a globe, over any map or none.
 It has the data format, gestures, commands and events of the
 [scatter plot](https://m-charts.matthiaslettl.com/docs/guides/scatter.md), and shows them flat or as a globe, turned and
 tilted.
+
+```html
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import { createDefaultMapBindings, createDefaultMapOverlays, createMapPlot } from '@matthiaslettl/m-charts';
@@ -1183,6 +1209,10 @@ zooms or changes the bar width, so the bars always fit the visible range.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
 
+```html
+<div id="chart" style="height: 420px"></div>
+```
+
 ```ts
 import { createDefaultHistogramAxes, createDefaultHistogramBindings, createHistogramPlot } from '@matthiaslettl/m-charts';
 
@@ -1346,6 +1376,10 @@ Compare many columns at once. Each row is a line across all axes, and brushes na
 which values go together across many columns. The idea goes back to
 [Alfred Inselberg](https://doi.org/10.1007/BF01898350) (1985).
 
+```html
+<div id="chart" style="height: 420px; margin: 12px 24px 40px"></div>
+```
+
 ```ts
 import {
   createDefaultParallelAxes, createDefaultParallelBindings, createParallelDomBrushHitTest, createParallelPlot,
@@ -1495,6 +1529,10 @@ Scroll, sort, select and zoom up to 25 million rows, with the gestures and links
 `createTablePlot` shows rows and columns with the values of the other charts. It has
 their data format, gestures, commands and events, and stays fluid with 25 million
 rows. Zoom out until all rows fit, and the text turns into bars and colors.
+
+```html
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import { createDefaultTableBindings, createTablePlot } from '@matthiaslettl/m-charts';
@@ -1938,7 +1976,7 @@ stands in the array. Replace them in the query as well, for example with
 
 ### From CSV
 
-Use a parser that you like, in a [web worker](#large-files) for large files. Then fill the
+Use a parser that you like, in a [web worker](https://m-charts.matthiaslettl.com/docs/guides/loading-data.md#large-files) for large files. Then fill the
 arrays as above. The [explorer of the demo](https://m-charts.matthiaslettl.com/explorer)
 opens CSV and Parquet files, and
 [its source](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/readTableFile.ts)
@@ -1997,6 +2035,11 @@ is, and describes on top which rows to show, which fields to compute and how row
 Changing it needs no server and does not load the data into the graphics card again.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
+
+```html
+<label>Show fares up to <input id="limit" type="range" min="5" max="120" value="120" /> $<output id="value">120</output></label>
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import {
@@ -2240,6 +2283,15 @@ Let a selection in one chart filter all the others, with live previews and one s
 and tables that show the same rows. A selection in one filters the others.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
+
+```html
+<p><button id="clear" type="button">Show all</button> <span id="count" aria-live="polite">&nbsp;</span></p>
+<div style="display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr))">
+  <div id="scatter" style="height: 260px"></div>
+  <div id="histogram" style="height: 260px"></div>
+</div>
+<div id="table" style="height: 240px"></div>
+```
 
 ```ts
 import {
@@ -2486,6 +2538,10 @@ each gesture whether it runs an action, only reports an event, or does nothing.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
 
+```html
+<div id="chart" style="height: 420px"></div>
+```
+
 ```ts
 import {
   calculateScatterDomain, createDefaultScatterAxes, createDefaultScatterBindings, createDefaultScatterViewport,
@@ -2524,7 +2580,7 @@ plot.on('gesture', ({ gesture }) => {
 
 Gestures you leave out keep their default. The
 [reference](https://m-charts.matthiaslettl.com/docs/reference/gestures.md) lists all names, actions and defaults. Maps and
-tables also have a [preset](#presets-for-maps-and-tables) with the gestures people
+tables also have a [preset](https://m-charts.matthiaslettl.com/docs/guides/gestures.md#presets-for-maps-and-tables) with the gestures people
 know from other maps and tables.
 
 ### React in your app
@@ -2599,7 +2655,8 @@ still stop the page. Use
 
 The bindings listen on the parent of the host, so that tooltips next to it do not
 get in the way. For buttons over the chart, such as a legend, pass
-`inputElement: host`. The bindings then leave clicks on them alone.
+`inputElement: host`. The bindings then leave clicks on them alone. Maps and
+parallel coordinates listen on the host from the start.
 
 ---
 
@@ -2612,6 +2669,11 @@ Each chart has a second function for data that arrives in pieces, such as
 and then only uploads what is new.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays.md#the-box-while-dragging).
+
+```html
+<p><button id="follow" type="button">Follow new values</button> <span id="status" aria-live="polite">Waiting for data</span></p>
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import {
@@ -2668,7 +2730,7 @@ can deliver them:
 ```ts
 import { createDefaultScatterBindings, createScatterStreamingPlot } from '@matthiaslettl/m-charts';
 
-async function* receive() {
+async function* receive(signal: AbortSignal) {
   const socket = new WebSocket('wss://example.com/measurements');
   socket.binaryType = 'arraybuffer';
   const waiting: ArrayBuffer[] = [];
@@ -2676,6 +2738,7 @@ async function* receive() {
   let isOpen = true;
   socket.onmessage = ({ data }) => { waiting.push(data); wake(); };
   socket.onclose = () => { isOpen = false; wake(); };
+  signal.addEventListener('abort', () => socket.close(), { once: true });
   let row = 0;
   try {
     while (isOpen || waiting.length) {
@@ -2694,8 +2757,10 @@ async function* receive() {
   }
 }
 
+const loading = new AbortController();
 const plot = await createScatterStreamingPlot(host, {
-  dataSource: { batches: receive(), spec: { xLabel: 'Row', plots: [{ id: 'value', label: 'Value', yKey: 'value' }] } },
+  signal: loading.signal,
+  dataSource: { batches: receive(loading.signal), spec: { xLabel: 'Row', plots: [{ id: 'value', label: 'Value', yKey: 'value' }] } },
   mode: 'zoom', axisMode: 'xy',
 });
 plot.use(createDefaultScatterBindings());
@@ -2705,15 +2770,19 @@ plot.use(createDefaultScatterBindings());
 - **Keep the types.** Every batch needs the same columns with the same kinds of arrays.
 - **`expectedCount`** is optional and saves memory copies. Scatter plots, lines, maps and
   tables may receive more. Histograms and parallel coordinates check the number at the end.
-- **`idAt`** replaces the list of ids: `idAt: (row) => String(row)`. Pass `ids: []` then.
+- **`idAt`** makes the ids of scatter plots, lines and maps from the row number:
+  `idAt: (row) => String(row)`. This saves memory. Every batch still needs a list with one entry
+  per row, which may be empty: `ids: new Array(count).fill('')`.
+- **Pass a signal to your source.** A function that waits for the next message cannot be stopped
+  from outside. Without the signal, the socket above would stay open after `dispose()`.
 
 | Chart | Special |
 | --- | --- |
 | Scatter, lines | `domain` sets the full range in advance, if you know it. |
-| Map | Has no `domain`. The view follows the rows. |
+| Map | Over a basemap the view stays where it is, unless you set `viewportPolicy: 'expand'`. `domain` holds the area as `{ x, y }`, each with `min` and `max`. |
 | Histogram | Takes raw rows, not bars. |
-| Parallel coordinates | Needs `domainsByAxis` with the range of each axis from the start. |
-| Table | Shows the newest rows when following. |
+| Parallel coordinates | Needs `domainsByAxis` with the range of each axis from the start. `getBuffers()` returns the rows, and `axisviewportchange` reports the visible range. |
+| Table | Stays at the first rows. With `viewportPolicy: 'expand'` it shows the newest ones. |
 
 ### Follow new rows
 
@@ -2744,9 +2813,11 @@ plot.streaming.done.then(
   () => console.log(`${plot.streaming.getProgress().loadedCount} rows`),
   (error) => console.log('The connection broke or was stopped', error),
 );
-plot.streaming.abort(); // stops loading and keeps what is there
-plot.dispose(); // stops loading and removes the chart
+loading.abort(); // closes the connection and keeps the rows so far
+plot.dispose(); // removes the chart
 ```
+
+`plot.streaming.abort()` stops loading as well, but cannot wake a source that is waiting.
 
 `done` also rejects when your iterable throws. The rows so far stay visible.
 
@@ -2796,6 +2867,20 @@ Use the default axes, format their values, show dates and categories, and draw t
 The library draws the data, and offers axes that you can replace. Tooltips, legends and
 the box while dragging belong to your app, because they carry your design. This page
 shows how little that takes.
+
+```html
+<style>
+  .rectangle-zoom { fill: rgb(37 99 235 / 0.12); stroke: #2563eb; }
+  .rectangle-selection, .lasso { fill: rgb(13 148 136 / 0.16); stroke: #0d9488; }
+  .reference-line { stroke: currentColor; stroke-dasharray: 5 4; }
+  .tooltip {
+    background: #18181b; border-radius: 6px; color: #fff; left: 0; margin: -36px 0 0 8px; padding: 3px 8px;
+    pointer-events: none; position: absolute; top: 0; white-space: nowrap; width: max-content;
+  }
+</style>
+<p>The line is at <output id="line">12:00</output>. Drag it.</p>
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import {
@@ -2993,11 +3078,7 @@ export function drawOverlays(plot: HistogramPlotInstance | LinePlotInstance | Sc
 }
 ```
 
-```css
-.rectangle-zoom { fill: rgb(37 99 235 / 0.12); stroke: #2563eb; }
-.rectangle-selection, .lasso { fill: rgb(13 148 136 / 0.16); stroke: #0d9488; }
-.reference-line { stroke: currentColor; stroke-dasharray: 5 4; }
-```
+The `<style>` of the example at the top gives each class a color.
 
 For maps, `createDefaultMapOverlays` does this. Parallel coordinates and tables draw their
 own.
@@ -3055,9 +3136,9 @@ applyTheme();
 Pass one theme for each mode. A new theme replaces the old one completely, and
 `undefined` changes nothing. Optional fields that you leave out keep their defaults.
 
-> **Two ranges:** Colors of areas, such as backgrounds and the selection, go from 0 to 1. Colors of the data,
-> such as points and lines, go from 0 to 255. The tables of the reference say which one
-> applies.
+> **Two ranges:** The colors of the data in scatter plots, line charts and maps go from 0 to 255. All others go from
+> 0 to 1: backgrounds, selections, the bars of histograms and the lines of parallel coordinates. The
+> tables of the reference say which one applies.
 
 A background with the last value 0 lets your page show through.
 
@@ -3172,17 +3253,21 @@ const host = useTemplateRef('host');
 const plot = shallowRef<LinePlotInstance>(); // shallowRef, because a deep proxy would slow the chart down
 const abort = new AbortController();
 
-onMounted(async () => {
+onMounted(() => {
   const dataDomain = calculateLineDomain(props.columns, props.spec);
-  const created = await createLinePlot(host.value!, {
+  createLinePlot(host.value!, {
     columns: props.columns, spec: props.spec, dataDomain, viewport: createDefaultLineViewport(dataDomain),
     mode: 'zoom', axisMode: 'xy', signal: abort.signal,
+  }).then((created) => {
+    created.use(createDefaultLineBindings());
+    created.use(createDefaultLineAxes());
+    plot.value = created;
+  }, (error) => {
+    if (!abort.signal.aborted) console.error(error);
   });
-  created.use(createDefaultLineBindings());
-  created.use(createDefaultLineAxes());
-  plot.value = created;
 });
-watch(() => props.columns, (columns) => plot.value?.update({ columns }));
+// Also runs when the chart is ready, for changes in the meantime.
+watch([plot, () => props.columns, () => props.spec], ([chart, columns, spec]) => chart?.update({ columns, spec }));
 onBeforeUnmount(() => {
   abort.abort();
   plot.value?.dispose();
@@ -3313,7 +3398,8 @@ plot.on('selectionchange', ({ sourceIndices }) => {
 To restore it, look up the rows and pass them. `selectedSourceIndices` is a normal option:
 
 ```ts
-const rows = Uint32Array.from(savedIds, (id) => columns.ids.indexOf(id)).sort();
+const found = savedIds.map((id) => columns.ids.indexOf(id)).filter((row) => row >= 0);
+const rows = Uint32Array.from(found).sort();
 plot.update({ selectedSourceIndices: rows });
 ```
 
@@ -3462,24 +3548,15 @@ WebAssembly part.
 
 ### Copy
 
-Copy these folders from
-[`packages/m-charts/src`](https://github.com/MatthiasLettl/m-charts/tree/main/packages/m-charts/src)
-and keep their positions relative to each other:
-
-| For | Folders |
-| --- | --- |
-| Everything | The whole `src` folder. This is the simplest way. |
-| Always | `index.ts`, `plots`, `plot-link`, `client-data-view`, `plot-engine`, `plot-engine-webgpu`, `xy-plot` |
-| Per chart | `m-scatter`, `m-line`, `m-map`, `m-histogram` and `m-parallel`, each with its `-webgpu` folder, and `m-table` |
+Copy the whole folder
+[`packages/m-charts/src`](https://github.com/MatthiasLettl/m-charts/tree/main/packages/m-charts/src).
+Its parts import each other, and bundlers leave out the charts that you do not use.
 
 Then import from the copy:
 
 ```js
 import { createScatterPlot } from './vendor/m-charts/index.js';
 ```
-
-`plots/index.ts` exports all charts. If you leave one out, remove its lines there and in the
-`index.ts` next to it.
 
 ### Settings
 
@@ -3493,8 +3570,7 @@ import { createScatterPlot } from './vendor/m-charts/index.js';
 
 ### Update
 
-Note the version that you copied from. For an update, replace all folders together, since
-they belong to one version, and look into the
+Note the version that you copied from. For an update, replace the whole folder and look into the
 [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md).
 
 If you need a change that others could use as well, an
@@ -3827,12 +3903,12 @@ height and the options of the chart.
 | --- | --- | --- |
 | `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
-| `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | WebGPU aggregation implementation preference. Creation-only. |
 | `sharedGpu` | `SharedGpu` | Share one GPU device and equal columns with other plots. Creation-only. |
 | `clientView` | `FastScatterClientViewBinding` | Optional additive resident client-side data view. Creation-only. |
 | `theme` | `FastScatterTheme` | Colors of the background, points and selection. |
 
-Tables only take `signal`, `clientView` and `theme` of these.
+Tables only take `signal`, `clientView` and `theme` of these. Scatter plots, histograms and parallel
+coordinates also have `aggregationBackend`, which picks what counts the rows.
 
 ### The instance
 
@@ -3845,7 +3921,7 @@ Tables only take `signal`, `clientView` and `theme` of these.
 | `hostElement`, `overlayElement` | The element of the chart, and the one above the canvas for your HTML. |
 | `dispose()` | Removes the chart, its listeners and its graphics memory. |
 
-These belong to every instance as well:
+These belong to every instance as well, except for tables:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
@@ -3858,6 +3934,9 @@ These belong to every instance as well:
 `getDiagnostics()` returns `renderer`, `aggregationBackend` (`'rust-wasm'`, `'typescript'`, or
 `'external'` for counted bars), `fallbackReason`, `gpu` with the name of the graphics card, and
 `software`, which is `true` when the processor draws.
+
+Tables draw without the graphics card. Their `renderer` is `'canvas2d'`, and `getDiagnostics()` returns
+nothing else.
 
 ### A binding of your own
 
@@ -3897,8 +3976,8 @@ How to use them is described in [Scatter plots](https://m-charts.matthiaslettl.c
 | `columns` (required) | `FastScatterPointColumns` | The data. Columns are used as they are and must not be changed afterwards. |
 | `spec` (required) | `FastScatterPlotSpec` | What to draw: subplots, axes and layers. |
 | `viewport` (required) | `FastScatterViewport` | Visible x range and the y range of each subplot. |
-| `mode` (required) | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | What dragging does. |
-| `axisMode` (required) | `'x' \| 'y' \| 'xy'` | Axes that pan and zoom act on. |
+| `mode` (required) | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. |
+| `axisMode` (required) | `'x' \| 'y' \| 'xy'` | For bindings of your own. The default gestures take their axes from `gestures`. |
 | `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
 | `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | WebGPU aggregation implementation preference. Creation-only. |
@@ -4007,7 +4086,7 @@ A subplot in `plots`:
 | `getCanvas` | `() => HTMLCanvasElement` | The canvas the chart draws on. |
 | `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
 | `getOverlayElement` | `() => HTMLDivElement` | The element above the canvas for your own HTML. |
-| `getOverlays` | `() => XyOverlayDescriptor[]` | The overlays set with `setOverlays`. |
+| `getOverlays` | `() => XyOverlayDescriptor[]` | All current overlays: boxes while dragging, reference lines and those from `setOverlays`. |
 | `getReferenceLineAtPoint` | `(request: { draggableOnly?: boolean; hitToleranceCssPx?: number; pointerCssX: number; pointerCssY: number }) => XyReferenceLineHit \| null` | The reference line under a point, or `null`. |
 | `getReferenceLines` | `() => XyReferenceLine[]` | The current reference lines. |
 | `getLayout` | `() => XyLayoutSnapshot` | Plot, navigator and axis geometry for the current host size and options. |
@@ -4075,7 +4154,7 @@ The payload of `selectionchange`:
 | `sourceIndices` (required) | `Uint32Array` | Source rows of the selection. |
 | `selectedCount` (required) | `number` | Number of selected rows. |
 | `kind` (required) | `'replace' \| 'append'` | How the new rows were combined with the previous selection. |
-| `tool` (required) | `'lasso' \| 'rectangle' \| 'programmatic'` | The tool that made the selection. |
+| `tool` (required) | `'lasso' \| 'programmatic' \| 'rectangle'` | The tool that made the selection. |
 | `viewport` (required) | `XyViewport` | The visible range at that moment. |
 | `durationMs` | `number` | Time the lookup took. |
 | `plotId` | `string` | Id of the subplot it happened in. |
@@ -4119,7 +4198,7 @@ Options of `createDefaultScatterBindings`. The gestures themselves are listed un
 | `easterEgg` | `false \| ScatterEasterEggBindingOptions` | Settings of the hidden animation. `false` turns it off. |
 | `asyncSelection` | `boolean` | Select without blocking the page, see `selectLassoAsync`. The `selectionchange` event then arrives after the gesture has ended. If the selection is dropped before that, a `brushcancel` event follows. |
 | `gestures` | `XyGestureMap` | What each mouse, keyboard and touch gesture does, on top of the defaults. `'event'` only emits the `gesture` event, `false` turns a gesture off. |
-| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the chart's host. |
+| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the parent of the chart's host. |
 | `pageScroll` | `boolean` | Vertical swipes over the plot scroll the page. One finger then drags sideways or after a hold. Default false: the plot takes every swipe. |
 | `rectangleBrushGestures` | `XyRectangleBrushGesture[]` | Extra modifier and button combinations that draw a rectangle. |
 | `referenceLineGestures` | `false \| XyReferenceLineGestures` | Gestures that create, move and inspect reference lines. `false` turns them off. |
@@ -4186,8 +4265,8 @@ How to use them is described in [Lines and areas](https://m-charts.matthiaslettl
 | `columns` (required) | `LineColumns` | The data. Columns are used as they are and must not be changed afterwards. |
 | `spec` (required) | `LinePlotSpec` | What to draw: subplots, axes and layers. |
 | `viewport` (required) | `XyViewport` | Visible x range and the y range of each subplot. |
-| `mode` (required) | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | What dragging does. |
-| `axisMode` (required) | `'x' \| 'y' \| 'xy'` | Axes that pan and zoom act on. |
+| `mode` (required) | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. |
+| `axisMode` (required) | `'x' \| 'y' \| 'xy'` | For bindings of your own. The default gestures take their axes from `gestures`. |
 | `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
 | `requestTimestampQuery` | `boolean` | Requests optional GPU timestamp-query support. Creation-only. |
@@ -4235,8 +4314,8 @@ A subplot in `plots`:
 | --- | --- | --- |
 | `id` (required) | `string` | Unique id of the subplot. |
 | `label` (required) | `string` | Label of its y axis. |
-| `lines` (required) | `LineSpec[]` | The lines of this subplot. |
-| `yKey` | `string` | Column in `columns.y` to draw as a single line, instead of `lines`. |
+| `lines` | `LineSpec[]` | The lines of this subplot. Not needed for a single line. |
+| `yKey` | `string` | Column in `columns.y` to draw as a single line. Required without `lines`. |
 
 A line in `lines`:
 
@@ -4285,7 +4364,7 @@ A line in `lines`:
 | `getCanvas` | `() => HTMLCanvasElement` | The canvas the chart draws on. |
 | `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
 | `getOverlayElement` | `() => HTMLDivElement` | The element above the canvas for your own HTML. |
-| `getOverlays` | `() => XyOverlayDescriptor[]` | The overlays set with `setOverlays`. |
+| `getOverlays` | `() => XyOverlayDescriptor[]` | All current overlays: boxes while dragging, reference lines and those from `setOverlays`. |
 | `getReferenceLineAtPoint` | `(request: { draggableOnly?: boolean; hitToleranceCssPx?: number; pointerCssX: number; pointerCssY: number }) => XyReferenceLineHit \| null` | The reference line under a point, or `null`. |
 | `getReferenceLines` | `() => XyReferenceLine[]` | The current reference lines. |
 | `getLayout` | `() => XyLayoutSnapshot` | Plot, navigator and axis geometry for the current host size and options. |
@@ -4445,11 +4524,9 @@ A layer in `layers`. Which fields apply depends on its `type`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `type` (required) | `'line'` | Joins the rows of each path with a line. |
+| `type` (required) | `'line' \| 'point' \| 'ray' \| 'segment'` | `'line'`: Connects the rows of each series, in their order. `'point'`: Draws one point per row. `'ray'`: Draws a line from the position of a row into a direction. `'segment'`: Draws a line from the position of a row to another one. |
 | `yKey` (required) | `string` | Column in `columns.y` with the latitude. |
-| `endXKey` (required) | `string` | Column with the longitude of the end. |
-| `endYKey` (required) | `string` | Column with the latitude of the end. |
-| `connectGaps` | `boolean` | Draws across missing and filtered rows. Default false. |
+| `connectGaps` | `boolean` | `'line'`: Draws across missing and filtered rows. Default false. |
 | `altitudeKey` | `string` | Column in `columns.y` with the height above the ground in meters. |
 | `color` | `MapColor` | For rows without a color of their own. Defaults to the next color of `theme.layerColors`. |
 | `id` | `string` | Defaults to the type of the layer. |
@@ -4458,14 +4535,16 @@ A layer in `layers`. Which fields apply depends on its `type`:
 | `rowStyles` | `boolean` | False ignores the colors, opacities, sizes and shapes of the rows. Default true. |
 | `visible` | `boolean` | Default true. |
 | `xKey` | `string` | Column in `columns.y` with the longitude. Defaults to `columns.x`. |
-| `dash` | `'solid' \| 'dashed' \| 'dotted' \| 'dash-dot'` | Pattern of the line. Default `solid`. |
-| `width` | `number` | In CSS pixels. Default 2. |
-| `angleKey` | `string` | Column with a direction in degrees clockwise from north. It turns the shape together with the map. |
-| `shape` | `'circle' \| 'square' \| 'triangle' \| 'pin' \| 'arrow'` | Shape of all points without their own. Default `circle`. |
-| `size` | `number` | Radius in CSS pixels. Default 4. |
-| `length` | `number` | In meters, for rows without a value in `lengthKey`. Default 1000. |
-| `lengthKey` | `string` | Column with the length in meters. |
-| `endAltitudeKey` | `string` | Column with the altitude of the end in meters. |
+| `dash` | `'solid' \| 'dashed' \| 'dotted' \| 'dash-dot'` | `'line'`, `'ray'`, `'segment'`: Pattern of the line. Default `solid`. |
+| `width` | `number` | `'line'`, `'ray'`, `'segment'`: In CSS pixels. Default 2. |
+| `angleKey` | `string` | `'point'`: Column with a direction in degrees clockwise from north. It turns the shape together with the map. `'ray'` (required): Column with the direction in degrees clockwise from north. |
+| `shape` | `'circle' \| 'square' \| 'triangle' \| 'pin' \| 'arrow'` | `'point'`: Shape of all points without their own. Default `circle`. |
+| `size` | `number` | `'point'`: Radius in CSS pixels. Default 4. |
+| `length` | `number` | `'ray'`: In meters, for rows without a value in `lengthKey`. Default 1000. |
+| `lengthKey` | `string` | `'ray'`: Column with the length in meters. |
+| `endAltitudeKey` | `string` | `'segment'`: Column with the altitude of the end in meters. |
+| `endXKey` | `string` | `'segment'` (required): Column with the longitude of the end. |
+| `endYKey` | `string` | `'segment'` (required): Column with the latitude of the end. |
 
 ### Columns
 
@@ -4595,7 +4674,7 @@ The payload of `selectionchange`:
 | `sampleIds` | `string[]` | Ids of the first selected rows. |
 | `selectedCount` | `number` | Number of selected rows. |
 | `sourceIndices` | `Uint32Array` | Source rows of the selection. |
-| `tool` | `'lasso' \| 'rectangle' \| 'programmatic'` | The tool that made the selection. |
+| `tool` | `'lasso' \| 'programmatic' \| 'rectangle'` | The tool that made the selection. |
 | `viewport` | `ResolvedMapViewport` | The visible range at that moment. |
 
 The payload of `hoverchange`:
@@ -4675,8 +4754,8 @@ How to use them is described in [Histograms and bars](https://m-charts.matthiasl
 | `overlayClassName` | `string` | CSS class of the overlay element. |
 | `columns` | `HistogramColumns` | The data. Columns are used as they are and must not be changed afterwards. |
 | `viewport` | `HistogramViewport` | Visible range of each subplot. Fits the data without it. |
-| `mode` | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | What dragging does. |
-| `axisMode` | `'x' \| 'y' \| 'xy'` | Axes that pan and zoom act on. |
+| `mode` | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. |
+| `axisMode` | `'x' \| 'y' \| 'xy'` | For bindings of your own. The default gestures take their axes from `gestures`. |
 | `theme` | `HistogramRendererTheme` | Colors of the background, bars, selection and hover. |
 | `aggregation` | `HistogramAggregationSet` | Counts you computed yourself. The chart then does not count the rows. |
 | `selectedSourceIndices` | `Uint32Array \| number[]` | Source rows shown as selected. |
@@ -4693,7 +4772,7 @@ How to use them is described in [Histograms and bars](https://m-charts.matthiasl
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `mode` | `'histogram' \| 'bar'` | `'histogram'` groups numbers into bins, `'bar'` draws one bar per category. |
+| `mode` | `'histogram' \| 'bar'` | `'histogram'` counts the rows: numbers in bins, categories with one bar each. `'bar'` draws bars that you counted yourself. |
 | `parameters` | `HistogramParameterSpec[]` | The columns that can be shown, with their kind, label and unit. |
 | `subplots` | `HistogramSubplotSpec[]` | One entry per subplot, stacked from top to bottom. |
 
@@ -4746,7 +4825,7 @@ An entry in `binSizes`:
 | `mode` (required) | `'continuous' \| 'fixed-category'` | `'continuous'` for numbers and times, `'fixed-category'` for one bar per category. |
 | `parameterKey` (required) | `HistogramParameterKey` | The parameter it belongs to. |
 | `subplotId` (required) | `HistogramSubplotId` | The subplot it belongs to. |
-| `adjustment` | `'none' \| 'increase' \| 'decrease' \| 'set'` | Whether the size was raised, lowered or set. |
+| `adjustment` | `'set' \| 'none' \| 'increase' \| 'decrease'` | Whether the size was raised, lowered or set. |
 
 ### Viewport
 
@@ -4766,7 +4845,7 @@ An entry in `binSizes`:
 | `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
 | `getOverlayElement` | `() => HTMLDivElement` | The element above the canvas for your own HTML. |
 | `getLayout` | `() => HistogramLayout` | Current CSS-pixel layout of the host and its subplot rects. |
-| `getOverlays` | `() => HistogramOverlayDescriptor[]` | The overlays set with `setOverlays`. |
+| `getOverlays` | `() => HistogramOverlayDescriptor[]` | All current overlays: boxes while dragging and those from `setOverlays`. |
 | `getPlotRectAtPoint` | `(pointerCssX: number, pointerCssY: number) => HistogramPlotRect \| null` | The subplot under a point, or `null`. |
 | `getRenderSnapshot` | `() => HistogramRenderSnapshot` | What the last frame drew: viewport, sizes and render state. |
 | `getDataViewport` | `() => HistogramViewport` | Full-data fit bounds at the current bin sizes, without changing the viewport. |
@@ -4832,7 +4911,7 @@ The payload of `selectionchange`:
 | `selectedSourceCount` (required) | `number` | Number of rows in the selected bars. |
 | `sourceIndices` (required) | `HistogramSourceIndexArray` | Source rows of the selection. |
 | `sourceIndicesAvailable` (required) | `boolean` | Whether `sourceIndices` lists the rows. |
-| `tool` (required) | `'lasso' \| 'rectangle' \| 'programmatic'` | The tool that made the selection. |
+| `tool` (required) | `'lasso' \| 'programmatic' \| 'rectangle'` | The tool that made the selection. |
 | `viewport` (required) | `HistogramViewport` | The visible range at that moment. |
 | `durationMs` | `number` | Time the lookup took. |
 | `sampleIds` | `string[]` | Ids of the first selected rows. |
@@ -4869,7 +4948,7 @@ Options of `createDefaultHistogramBindings`:
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `gestures` | `HistogramGestureMap` | What each mouse, keyboard and touch gesture does, on top of the defaults. `'event'` only emits the `gesture` event, `false` turns a gesture off. |
-| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the chart's host. |
+| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the parent of the chart's host. |
 | `pageScroll` | `boolean` | Vertical swipes over the plot scroll the page. One finger then drags sideways or after a hold. Default false: the plot takes every swipe. |
 | `rectangleBrushGestures` | `HistogramRectangleBrushGesture[]` | Extra modifier and button combinations that draw a rectangle. |
 | `suppressContextMenu` | `boolean` | Prevents the browser's context menu over the chart. |
@@ -4914,7 +4993,7 @@ How to use them is described in [Parallel coordinates](https://m-charts.matthias
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `buffers` (required) | `ParallelBuffers` | The data, prepared with `buildParallelBuffersFromColumns`. |
+| `buffers` (required) | `ParallelBuffers` | The data, prepared with `createParallelPlotBuffers`. |
 | `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
 | `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
 | `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | Exact CPU finalization preference. Rust/WASM falls back to TypeScript. |
@@ -4978,7 +5057,7 @@ An axis in `axes`:
 | `getHoverCanvas` | `() => HTMLCanvasElement` | The second canvas that shows the hovered line. |
 | `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
 | `getLayout` | `() => ParallelFastLayout` | Current host size and axis positions. Changes emit `layoutchange`. |
-| `getOverlays` | `() => ParallelFastOverlayDescriptor[]` | The overlays set with `setOverlays`. |
+| `getOverlays` | `() => ParallelFastOverlayDescriptor[]` | All current overlays: boxes while dragging and those from `setOverlays`. |
 | `getRenderSnapshot` | `() => ParallelFastRenderSnapshot` | What the last frame drew: viewport, sizes and render state. |
 | `getStateSnapshot` | `() => ParallelFastStateSnapshot` | The current state: viewport, selection, hover and options. |
 | `clearBrushes` | `(options?: ParallelFastBrushCommandOptions) => void` | Removes all ranges from the axes. |
@@ -5046,7 +5125,6 @@ Options of `createDefaultParallelBindings`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `axisHitTest` | `ParallelFastBrushHitTest \| null` | Older name of `brushHitTest`. |
 | `brushHitTest` | `ParallelFastBrushHitTest \| null` | Your own lookup of the axis or range under the pointer. |
 | `axisBrushGestures` | `ParallelFastAxisBrushGesture[]` | Extra modifier and button combinations that draw a range on an axis. |
 | `coordinateTarget` | `HTMLElement` | Element that pointer positions are measured from. Defaults to the chart's host. |
@@ -5278,7 +5356,7 @@ The payload of `sortchange`:
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `sort` | `TableSort[]` | The columns to sort by, in order. Empty means the original order. |
-| `source` | `'pointer' \| 'command' \| 'keyboard'` | Whether the pointer, the keyboard or your code caused it. |
+| `source` | `'command' \| 'keyboard' \| 'pointer'` | Whether the pointer, the keyboard or your code caused it. |
 
 ### Theme
 
@@ -5352,7 +5430,7 @@ A field in `fields`:
 | `getState` | `() => Readonly<ClientDataViewState>` | The current state as a frozen snapshot. |
 | `getStyles` | `() => ClientStyleRule[]` | The current style rules, in order, as a frozen snapshot. |
 | `getTransformations` | `() => ClientDataTransformation[]` | The current transformations, in order, as a frozen snapshot. |
-| `on` | `(event: 'change' \| 'filterchange' \| 'stylechange' \| 'transformationchange', listener: ClientDataViewListener) => ClientDataViewUnsubscribe` | Calls the listener after a change. Returns a disposable that removes it. |
+| `on` | `(event: 'change' \| 'filterchange' \| 'stylechange' \| 'transformationchange', listener: ClientDataViewListener) => ClientDataViewUnsubscribe` | Calls the listener after a change. Returns a function that stops listening. |
 | `removeFilter` | `(id: string) => void` | Removes the filter with this id. |
 | `removeStyle` | `(id: string) => void` | Removes the style rule with this id. |
 | `removeTransformation` | `(id: string) => void` | Removes the transformation with this id. |
@@ -5640,7 +5718,7 @@ did. All others report `commit`.
 | `gesture` (required) | `string` | Name without modifiers, for example `'touch-tap'` or `'key:f'`. |
 | `modifiers` (required) | `InputModifiers` | Modifier keys held during the gesture. |
 | `originalEvent` (required) | `Event` | For example to call `preventDefault()`. |
-| `phase` (required) | `'start' \| 'preview' \| 'commit' \| 'cancel'` | Start, movement, end or cancellation of a drag. |
+| `phase` (required) | `'preview' \| 'commit' \| 'cancel' \| 'start'` | Start, movement, end or cancellation of a drag. |
 | `plotId` (required) | `string \| null` | The subplot or axis where the gesture began. Null outside of them and for keys. |
 | `delta` | `{ mode: number; x: number; y: number }` | Wheel movement, as in `WheelEvent`. |
 | `point` | `GesturePoint` | Position in the plot, between the fingers for a pinch. Missing for keys. |
@@ -5685,7 +5763,7 @@ The others differ in what they know in advance:
 
 | Chart | Fields |
 | --- | --- |
-| Map | As above, without `domain` |
+| Map | As above. `domain` is an area with `x` and `y`, each with `min` and `max`. |
 | Histogram | `batches`, `spec`, `expectedCount`, `initialCapacity` |
 | Parallel coordinates | `batches`, `domainsByAxis`, `expectedCount`, `initialCapacity`, `missingValueCountByAxis` |
 | Table | `batches`, `spec`, `expectedCount`, `initialCapacity` |
@@ -5713,7 +5791,11 @@ For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 | `boundschange` | `bounds`, the full range of the data so far |
 | `followingchange` | `following`, and `reason`: `'interaction'` or `'command'` |
 
-Automatic changes of the visible range emit the normal `viewportchange` with `reason: 'stream'`.
+Automatic changes of the visible range emit the normal `viewportchange` with `reason: 'stream'`,
+or `axisviewportchange` in parallel coordinates.
+
+`viewportPolicy` starts as `'preserve'` for tables, for maps with a `basemap`, and when you pass a
+`viewport`. Otherwise it is `'expand'`.
 
 ### Helpers
 

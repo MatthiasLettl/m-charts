@@ -8,6 +8,11 @@ and then only uploads what is new.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays/#the-box-while-dragging).
 
+```html
+<p><button id="follow" type="button">Follow new values</button> <span id="status" aria-live="polite">Waiting for data</span></p>
+<div id="chart" style="height: 420px"></div>
+```
+
 ```ts
 import {
   createDefaultLineAxes, createDefaultLineBindings, createLineStreamingPlot, type LineColumns,
@@ -63,7 +68,7 @@ can deliver them:
 ```ts
 import { createDefaultScatterBindings, createScatterStreamingPlot } from '@matthiaslettl/m-charts';
 
-async function* receive() {
+async function* receive(signal: AbortSignal) {
   const socket = new WebSocket('wss://example.com/measurements');
   socket.binaryType = 'arraybuffer';
   const waiting: ArrayBuffer[] = [];
@@ -71,6 +76,7 @@ async function* receive() {
   let isOpen = true;
   socket.onmessage = ({ data }) => { waiting.push(data); wake(); };
   socket.onclose = () => { isOpen = false; wake(); };
+  signal.addEventListener('abort', () => socket.close(), { once: true });
   let row = 0;
   try {
     while (isOpen || waiting.length) {
@@ -89,8 +95,10 @@ async function* receive() {
   }
 }
 
+const loading = new AbortController();
 const plot = await createScatterStreamingPlot(host, {
-  dataSource: { batches: receive(), spec: { xLabel: 'Row', plots: [{ id: 'value', label: 'Value', yKey: 'value' }] } },
+  signal: loading.signal,
+  dataSource: { batches: receive(loading.signal), spec: { xLabel: 'Row', plots: [{ id: 'value', label: 'Value', yKey: 'value' }] } },
   mode: 'zoom', axisMode: 'xy',
 });
 plot.use(createDefaultScatterBindings());
@@ -100,15 +108,19 @@ plot.use(createDefaultScatterBindings());
 - **Keep the types.** Every batch needs the same columns with the same kinds of arrays.
 - **`expectedCount`** is optional and saves memory copies. Scatter plots, lines, maps and
   tables may receive more. Histograms and parallel coordinates check the number at the end.
-- **`idAt`** replaces the list of ids: `idAt: (row) => String(row)`. Pass `ids: []` then.
+- **`idAt`** makes the ids of scatter plots, lines and maps from the row number:
+  `idAt: (row) => String(row)`. This saves memory. Every batch still needs a list with one entry
+  per row, which may be empty: `ids: new Array(count).fill('')`.
+- **Pass a signal to your source.** A function that waits for the next message cannot be stopped
+  from outside. Without the signal, the socket above would stay open after `dispose()`.
 
 | Chart | Special |
 | --- | --- |
 | Scatter, lines | `domain` sets the full range in advance, if you know it. |
-| Map | Has no `domain`. The view follows the rows. |
+| Map | Over a basemap the view stays where it is, unless you set `viewportPolicy: 'expand'`. `domain` holds the area as `{ x, y }`, each with `min` and `max`. |
 | Histogram | Takes raw rows, not bars. |
-| Parallel coordinates | Needs `domainsByAxis` with the range of each axis from the start. |
-| Table | Shows the newest rows when following. |
+| Parallel coordinates | Needs `domainsByAxis` with the range of each axis from the start. `getBuffers()` returns the rows, and `axisviewportchange` reports the visible range. |
+| Table | Stays at the first rows. With `viewportPolicy: 'expand'` it shows the newest ones. |
 
 ## Follow new rows
 
@@ -139,9 +151,11 @@ plot.streaming.done.then(
   () => console.log(`${plot.streaming.getProgress().loadedCount} rows`),
   (error) => console.log('The connection broke or was stopped', error),
 );
-plot.streaming.abort(); // stops loading and keeps what is there
-plot.dispose(); // stops loading and removes the chart
+loading.abort(); // closes the connection and keeps the rows so far
+plot.dispose(); // removes the chart
 ```
+
+`plot.streaming.abort()` stops loading as well, but cannot wake a source that is waiting.
 
 `done` also rejects when your iterable throws. The rows so far stay visible.
 
@@ -178,7 +192,7 @@ the schema lists them.
 
 ## What does not work while rows arrive
 
-A live chart takes no [client data view](CLIENT_DATA_VIEW.md) and no link to other
+A live chart takes no [client data view](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles) and no link to other
 charts. When loading is done, `plot.streaming.getColumns()` returns all rows. Create a
 normal chart with them if you need filters.
 
@@ -216,7 +230,7 @@ The others differ in what they know in advance:
 
 | Chart | Fields |
 | --- | --- |
-| Map | As above, without `domain` |
+| Map | As above. `domain` is an area with `x` and `y`, each with `min` and `max`. |
 | Histogram | `batches`, `spec`, `expectedCount`, `initialCapacity` |
 | Parallel coordinates | `batches`, `domainsByAxis`, `expectedCount`, `initialCapacity`, `missingValueCountByAxis` |
 | Table | `batches`, `spec`, `expectedCount`, `initialCapacity` |
@@ -244,7 +258,11 @@ For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 | `boundschange` | `bounds`, the full range of the data so far |
 | `followingchange` | `following`, and `reason`: `'interaction'` or `'command'` |
 
-Automatic changes of the visible range emit the normal `viewportchange` with `reason: 'stream'`.
+Automatic changes of the visible range emit the normal `viewportchange` with `reason: 'stream'`,
+or `axisviewportchange` in parallel coordinates.
+
+`viewportPolicy` starts as `'preserve'` for tables, for maps with a `basemap`, and when you pass a
+`viewport`. Otherwise it is `'expand'`.
 
 ### Helpers
 

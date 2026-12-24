@@ -26,9 +26,9 @@ Pass one theme for each mode. A new theme replaces the old one completely, and
 `undefined` changes nothing. Optional fields that you leave out keep their defaults.
 
 :::caution[Two ranges]
-Colors of areas, such as backgrounds and the selection, go from 0 to 1. Colors of the data,
-such as points and lines, go from 0 to 255. The tables of the reference say which one
-applies.
+The colors of the data in scatter plots, line charts and maps go from 0 to 255. All others go from
+0 to 1: backgrounds, selections, the bars of histograms and the lines of parallel coordinates. The
+tables of the reference say which one applies.
 :::
 
 A background with the last value 0 lets your page show through.

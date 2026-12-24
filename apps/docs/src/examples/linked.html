@@ -1,3 +1,6 @@
 <p><button id="clear" type="button">Show all</button> <span id="count" aria-live="polite">&nbsp;</span></p>
-<div class="row"><div id="scatter"></div><div id="histogram"></div></div>
-<div id="table" class="fill"></div>
+<div style="display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr))">
+  <div id="scatter" style="height: 260px"></div>
+  <div id="histogram" style="height: 260px"></div>
+</div>
+<div id="table" style="height: 240px"></div>

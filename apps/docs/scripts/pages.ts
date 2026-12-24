@@ -55,6 +55,12 @@ export const readExample = (name: string) => {
   return readFileSync(file, 'utf8').trim();
 };
 
+/** The elements of an example. Most only need one for the chart. */
+export const readExampleHtml = (name: string) => {
+  const file = join(docsDir, 'src/examples', `${name}.html`);
+  return existsSync(file) ? readFileSync(file, 'utf8').trim() : '<div id="chart" style="height: 420px"></div>';
+};
+
 const FENCE = /^```(\w+)(?: (\S+))?\n([\s\S]*?)^```$/gmu;
 
 /** Code blocks of a page. Translations refer to them by name, so that code exists once. */
@@ -92,8 +98,9 @@ export function renderPage(
       .replace(/^:::(note|tip|caution)(?:\[([^\]]*)\])?\n([\s\S]*?)\n:::$/gmu,
         (match, _type: string, title: string | undefined, content: string) => target.kind === 'site' ? match
           : `> ${title ? `**${title}:** ` : ''}${content.trim().replace(/\n/gu, '\n> ')}`)
-      .replace(/\]\(\/([^)#\s]*)(#[^)\s]*)?\)/gu, (_match, path: string, anchor = '') => {
-        const slug = path.replace(/\/$/u, '') || 'index';
+      .replace(/\]\((?:\/([^)#\s]*))?(#[^)\s]*)?\)/gu, (match, path: string | undefined, anchor = '') => {
+        if (match === ']()') throw new Error(`${page.language}/${page.slug} has an empty link.`);
+        const slug = path === undefined ? page.slug : path.replace(/\/$/u, '') || 'index';
         if (!SLUGS.includes(slug)) throw new Error(`${page.language}/${page.slug} links to /${path}, which is no page.`);
         return `](${target.link(slug, anchor)})`;
       });
@@ -104,7 +111,7 @@ export function renderPage(
     if (directive === 'example') {
       const { code: showsCode, height = '420', name = '' } = attributes;
       const source = readExample(name);
-      const code = `\`\`\`ts\n${source}\n\`\`\``;
+      const code = `\`\`\`html\n${readExampleHtml(name)}\n\`\`\`\n\n\`\`\`ts\n${source}\n\`\`\``;
       const note = /create(?:Histogram|Line|Scatter)\w*Plot/u.test(source) && !source.includes('drawOverlays')
         ? `${DRAG_BOX[page.language]}\n\n` : '';
       if (showsCode === 'false' && target.kind === 'markdown') return '';
@@ -165,8 +172,8 @@ export function shiftHeadings(body: string, levels: number): string {
     : part.text.replace(/^(#{1,5}) /gmu, (_match, marks: string) => `${'#'.repeat(marks.length + levels)} `)).join('');
 }
 
-export function readAnchors(body: string): Set<string> {
-  const slugger = new GithubSlugger();
-  return new Set(splitCode(body).filter((part) => !part.isCode).flatMap((part) =>
-    [...part.text.matchAll(/^#{2,6} (.+)$/gmu)].map((match) => slugger.slug(match[1]!.replaceAll('`', '')))));
+/** The anchors of the headings, in order. Repeated ones get a number, as on GitHub. */
+export function readAnchors(body: string, slugger = new GithubSlugger()): string[] {
+  return splitCode(body).filter((part) => !part.isCode).flatMap((part) =>
+    [...part.text.matchAll(/^#{1,6} (.+)$/gmu)].map((match) => slugger.slug(match[1]!.replaceAll('`', ''))));
 }

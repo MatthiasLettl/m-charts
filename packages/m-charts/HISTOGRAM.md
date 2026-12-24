@@ -7,6 +7,10 @@ zooms or changes the bar width, so the bars always fit the visible range.
 
 The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays/#the-box-while-dragging).
 
+```html
+<div id="chart" style="height: 420px"></div>
+```
+
 ```ts
 import { createDefaultHistogramAxes, createDefaultHistogramBindings, createHistogramPlot } from '@matthiaslettl/m-charts';
 
@@ -107,7 +111,7 @@ same rows in the new bars. Rows that arrive later in the same bar are not select
 ## Colors within the bars
 
 `columns.color` splits each bar by the color of its rows. For colors by rule, use a
-[client data view](CLIENT_DATA_VIEW.md):
+[client data view](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles):
 
 ```ts
 view.addStyle({
@@ -183,8 +187,8 @@ How to use them is described in [Histograms and bars](#histograms-and-bars).
 | `overlayClassName` | `string` | CSS class of the overlay element. |
 | `columns` | `HistogramColumns` | The data. Columns are used as they are and must not be changed afterwards. |
 | `viewport` | `HistogramViewport` | Visible range of each subplot. Fits the data without it. |
-| `mode` | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | What dragging does. |
-| `axisMode` | `'x' \| 'y' \| 'xy'` | Axes that pan and zoom act on. |
+| `mode` | `'zoom' \| 'pan' \| 'select' \| 'lasso' \| 'hover' \| 'measure'` | The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. |
+| `axisMode` | `'x' \| 'y' \| 'xy'` | For bindings of your own. The default gestures take their axes from `gestures`. |
 | `theme` | `HistogramRendererTheme` | Colors of the background, bars, selection and hover. |
 | `aggregation` | `HistogramAggregationSet` | Counts you computed yourself. The chart then does not count the rows. |
 | `selectedSourceIndices` | `Uint32Array \| number[]` | Source rows shown as selected. |
@@ -201,7 +205,7 @@ How to use them is described in [Histograms and bars](#histograms-and-bars).
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `mode` | `'histogram' \| 'bar'` | `'histogram'` groups numbers into bins, `'bar'` draws one bar per category. |
+| `mode` | `'histogram' \| 'bar'` | `'histogram'` counts the rows: numbers in bins, categories with one bar each. `'bar'` draws bars that you counted yourself. |
 | `parameters` | `HistogramParameterSpec[]` | The columns that can be shown, with their kind, label and unit. |
 | `subplots` | `HistogramSubplotSpec[]` | One entry per subplot, stacked from top to bottom. |
 
@@ -254,7 +258,7 @@ An entry in `binSizes`:
 | `mode` (required) | `'continuous' \| 'fixed-category'` | `'continuous'` for numbers and times, `'fixed-category'` for one bar per category. |
 | `parameterKey` (required) | `HistogramParameterKey` | The parameter it belongs to. |
 | `subplotId` (required) | `HistogramSubplotId` | The subplot it belongs to. |
-| `adjustment` | `'none' \| 'increase' \| 'decrease' \| 'set'` | Whether the size was raised, lowered or set. |
+| `adjustment` | `'set' \| 'none' \| 'increase' \| 'decrease'` | Whether the size was raised, lowered or set. |
 
 ### Viewport
 
@@ -274,7 +278,7 @@ An entry in `binSizes`:
 | `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
 | `getOverlayElement` | `() => HTMLDivElement` | The element above the canvas for your own HTML. |
 | `getLayout` | `() => HistogramLayout` | Current CSS-pixel layout of the host and its subplot rects. |
-| `getOverlays` | `() => HistogramOverlayDescriptor[]` | The overlays set with `setOverlays`. |
+| `getOverlays` | `() => HistogramOverlayDescriptor[]` | All current overlays: boxes while dragging and those from `setOverlays`. |
 | `getPlotRectAtPoint` | `(pointerCssX: number, pointerCssY: number) => HistogramPlotRect \| null` | The subplot under a point, or `null`. |
 | `getRenderSnapshot` | `() => HistogramRenderSnapshot` | What the last frame drew: viewport, sizes and render state. |
 | `getDataViewport` | `() => HistogramViewport` | Full-data fit bounds at the current bin sizes, without changing the viewport. |
@@ -340,7 +344,7 @@ The payload of `selectionchange`:
 | `selectedSourceCount` (required) | `number` | Number of rows in the selected bars. |
 | `sourceIndices` (required) | `HistogramSourceIndexArray` | Source rows of the selection. |
 | `sourceIndicesAvailable` (required) | `boolean` | Whether `sourceIndices` lists the rows. |
-| `tool` (required) | `'lasso' \| 'rectangle' \| 'programmatic'` | The tool that made the selection. |
+| `tool` (required) | `'lasso' \| 'programmatic' \| 'rectangle'` | The tool that made the selection. |
 | `viewport` (required) | `HistogramViewport` | The visible range at that moment. |
 | `durationMs` | `number` | Time the lookup took. |
 | `sampleIds` | `string[]` | Ids of the first selected rows. |
@@ -377,7 +381,7 @@ Options of `createDefaultHistogramBindings`:
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `gestures` | `HistogramGestureMap` | What each mouse, keyboard and touch gesture does, on top of the defaults. `'event'` only emits the `gesture` event, `false` turns a gesture off. |
-| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the chart's host. |
+| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the parent of the chart's host. |
 | `pageScroll` | `boolean` | Vertical swipes over the plot scroll the page. One finger then drags sideways or after a hold. Default false: the plot takes every swipe. |
 | `rectangleBrushGestures` | `HistogramRectangleBrushGesture[]` | Extra modifier and button combinations that draw a rectangle. |
 | `suppressContextMenu` | `boolean` | Prevents the browser's context menu over the chart. |
@@ -408,4 +412,4 @@ Options of `createDefaultHistogramAxes`:
 | --- | --- |
 | `normalizeHistogramBarSeries(series)` | An `aggregation` from [bars that you counted](#bars-that-you-counted-yourself) |
 | `createDefaultHistogramViewport(aggregation)` | A visible range for these bars |
-| `createHistogramClientDataView(options)` | A [client data view](CLIENT_DATA_VIEW.md) |
+| `createHistogramClientDataView(options)` | A [client data view](CLIENT_DATA_VIEW.md#client-data-view) |

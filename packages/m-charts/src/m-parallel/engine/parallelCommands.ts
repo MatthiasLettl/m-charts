@@ -63,7 +63,7 @@ export interface ParallelFastPlotCommands {
   getHostElement(): HTMLElement;
   /** Current host size and axis positions. Changes emit `layoutchange`. */
   getLayout(): ParallelFastLayout;
-  /** The overlays set with `setOverlays`. */
+  /** All current overlays: boxes while dragging and those from `setOverlays`. */
   getOverlays(): readonly ParallelFastOverlayDescriptor[];
   /** What the last frame drew: viewport, sizes and render state. */
   getRenderSnapshot(): ParallelFastRenderSnapshot;
