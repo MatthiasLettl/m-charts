@@ -591,6 +591,32 @@ export async function changeWhileSorting() {
     await ready();
     zooms.push([isZoomed(), readView()[1]! < 1, readView()[2]]);
   }
+
+  // Updates that do not mention the rows of a waiting zoom. The application hears of the zoom, and passing back what it knows does not end it.
+  const reported: unknown[] = [];
+  for (const partial of [{ left: 0 }, { top: 70 }]) {
+    plot.commands.fitRows();
+    await ready();
+    let known = plot.commands.getLayout().viewport;
+    const stopReports = plot.on('viewportchange', ({ viewport }) => { known = viewport; });
+    void plot.commands.setSort([{ columnId: 'value', direction: plot.commands.getStateSnapshot().sort[0]?.direction === 'ascending' ? 'descending' : 'ascending' }]);
+    plot.commands.zoomToRows({ from: 0, to: 20_000 });
+    plot.update({ viewport: partial });
+    if ('left' in partial) plot.update({ hoverSourceIndex: 1, viewport: known });
+    await ready();
+    reported.push([isZoomed(), known.rows !== null]);
+    stopReports();
+  }
+  await close();
+
+  // The overview goes on when an update changes the room for it but asks for no height.
+  plot = await createTablePlot(host, { columns: createMany(400_000), sort });
+  await ready();
+  plot.commands.showOverview();
+  plot.update({ columns: createMany(800_000), headerHeight: 80, viewport: { left: 0 } });
+  await ready();
+  const { bodyHeightCssPx, viewport: { rowHeight: overviewHeight } } = plot.commands.getLayout();
+  const overviewRows = Math.round(bodyHeightCssPx / overviewHeight);
   await close();
 
   // Steps in any order, a scroll to the side, and a view that is passed back.
@@ -608,7 +634,7 @@ export async function changeWhileSorting() {
     tops[name] = readView()[2]!;
     if (name !== 'sideways') await close();
   }
-  return { echoed, flat, later, merged, tops, zooms };
+  return { echoed, flat, later, merged, overviewRows, reported, tops, zooms };
 }
 
 /** The overview stays one when an application passes back its view together with a change that takes room. */

@@ -1189,8 +1189,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         const asksTop = asksFor(({ top }) => top === next.top);
         const asksNewHeight = asksFor(({ rowHeight }) => rowHeight === next.rowHeight);
         const asksRows = asksFor(({ rows: known }) => known?.mask === next.rows?.mask);
-        // Only a view that turns out different is news.
-        knownViewport = { ...knownViewport, ...nextViewport, rows: next.rows };
+        // Only a view that turns out different is news, such as a zoom that the update does not mention.
+        knownViewport = { ...knownViewport, ...nextViewport, rows: nextViewport.rows === undefined ? knownViewport.rows : next.rows };
         if (asksTop) places.delete('sort');
         if (asksTop || asksNewHeight || asksRows) places.delete('zoom');
         if (before.isWaiting && !asksTop && !asksNewHeight && !asksRows) setView({ ...viewport, left: next.left }, false);
@@ -1201,7 +1201,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         } else {
           setView(next, asksHeight);
           // The rows that are still sorted in the background can have more room.
-          if (isOrdering && asksNewHeight) wanted.rowHeight = next.rowHeight;
+          if (isOrdering && asksHeight && asksNewHeight) wanted.rowHeight = next.rowHeight;
           if (isOrdering && (asksTop || asksNewHeight)) wanted.top = asksTop ? next.top : wanted.top ?? next.top;
         }
       } else if (changes.rowHeight !== undefined && viewport.rowHeight === Math.max(MIN_TEXT_ROW_HEIGHT, previousOptions.rowHeight ?? DEFAULT_ROW_HEIGHT)) {

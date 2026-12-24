@@ -182,7 +182,9 @@ plot.on('sortchange', ({ sort }) => save(sort));
 
 Missing values always come last, and rows with the same value keep their order.
 Sorting runs in small steps, so the page stays usable. Until the new order is
-ready, the table shows the old one. The option `sort` sets the first order.
+ready, the table shows the old one. The option `sort` sets the first order. To
+reset the view in that time, use `commands.fitRows()`. A `viewport` in `update`
+that repeats the last reported view counts as passed back and changes nothing.
 
 To let a server sort, set `sortable: false` for the columns, handle a click on the
 header yourself with `headerGestures: { click: 'event' }`, and pass the new
