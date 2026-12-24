@@ -173,7 +173,8 @@ export function MMapPlotRoute() {
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
   const [lastFrame, setLastFrame] = useState<{ detail?: string; drawCalls?: number; durationMs?: number } | null>(null);
   const [isMapMissing, setIsMapMissing] = useState(false);
-  const [note, setNote] = useState('');
+  /** How many rows the visitor copied. */
+  const [copied, setCopied] = useState<number | 'failed' | null>(null);
 
   // A stream has no column with raised heights.
   const heights = isStream && look.heights === 'raised' ? 'real' : look.heights;
@@ -355,7 +356,7 @@ export function MMapPlotRoute() {
   const clearSelection = () => {
     plot?.commands.clearSelection();
     setSelected(NO_ROWS);
-    setNote('');
+    setCopied(null);
   };
   const getColumns = useCallback(() => columns ?? (plot !== null && 'streaming' in plot
     ? (plot as Awaited<ReturnType<typeof createMapStreamingPlot>>).streaming.getColumns() : undefined), [columns, plot]);
@@ -379,9 +380,9 @@ export function MMapPlotRoute() {
     const text = createCsv(source, selected.subarray(0, MAX_EXPORT_ROWS), (flight) => flights[flight]?.name ?? '');
     try {
       await navigator.clipboard.writeText(text);
-      setNote(selected.length > MAX_EXPORT_ROWS ? t('Copied the first {$count :number} rows as CSV.', { count: MAX_EXPORT_ROWS }) : t('Copied {$count :number} rows as CSV.', { count: selected.length }));
+      setCopied(selected.length);
     } catch {
-      setNote(t('The browser did not allow copying.'));
+      setCopied('failed');
     }
   };
   const addMarker = () => {
@@ -545,7 +546,11 @@ export function MMapPlotRoute() {
               <button className="secondary-link" disabled={selected.length === 0} onClick={selectWholeFlights} type="button">{t('Select the whole flights')}</button>
               <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>
               <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
-              <p className="histogram-fast-export-status" role="status">{note}</p>
+              <p className="histogram-fast-export-status" role="status">
+                {copied === null ? '' : copied === 'failed' ? t('The browser did not allow copying.')
+                  : copied > MAX_EXPORT_ROWS ? t('Copied the first {$count :number} rows as CSV.', { count: MAX_EXPORT_ROWS })
+                    : t('Copied {$count :number} rows as CSV.', { count: copied })}
+              </p>
             </section>
             <section className="control-section">
               <h2>{t('Pins')}</h2>

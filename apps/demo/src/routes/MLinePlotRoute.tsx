@@ -146,7 +146,8 @@ export function MLinePlotRoute() {
   const [loaded, setLoaded] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
   const [lastFrame, setLastFrame] = useState<{ detail?: string; drawCalls?: number; durationMs?: number } | null>(null);
-  const [note, setNote] = useState('');
+  /** How many rows the visitor copied. */
+  const [copied, setCopied] = useState<number | 'failed' | null>(null);
   /** A stream keeps the colors and names it starts with, so another language starts it again. */
   const [streamThemeMode, setStreamThemeMode] = useState(themeMode);
   const streamTexts = streamKind === null ? null : t;
@@ -204,7 +205,7 @@ export function MLinePlotRoute() {
         });
       }
       setStreamThemeMode(startThemeMode);
-      const source = isServerStream ? await loadServerSource(signal)
+      const source = isServerStream ? await loadServerSource(signal, streamTexts!)
         : { batches: createTurbineBatches({ rows, turbines }, signal), expectedCount: rows, spec: startSpec };
       return createLineStreamingPlot(host!, {
         ...options(),
@@ -319,7 +320,7 @@ export function MLinePlotRoute() {
   const clearSelection = () => {
     plot?.commands.clearSelection();
     setSelected(NO_ROWS);
-    setNote('');
+    setCopied(null);
   };
   const toggleLine = useCallback((key: string) => setHidden((current) => {
     const next = new Set(current);
@@ -340,9 +341,9 @@ export function MLinePlotRoute() {
     const text = createCsv(source, selected.subarray(0, MAX_EXPORT_ROWS));
     try {
       await navigator.clipboard.writeText(text);
-      setNote(selected.length > MAX_EXPORT_ROWS ? t('Copied the first {$count :number} rows as CSV.', { count: MAX_EXPORT_ROWS }) : t('Copied {$count :number} rows as CSV.', { count: selected.length }));
+      setCopied(selected.length);
     } catch {
-      setNote(t('The browser did not allow copying.'));
+      setCopied('failed');
     }
   };
   const rowCount = streamKind === null ? columns?.x.length ?? 0 : loaded;
@@ -491,7 +492,11 @@ export function MLinePlotRoute() {
               </dl>
               <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>
               <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
-              <p className="histogram-fast-export-status" role="status">{note}</p>
+              <p className="histogram-fast-export-status" role="status">
+                {copied === null ? '' : copied === 'failed' ? t('The browser did not allow copying.')
+                  : copied > MAX_EXPORT_ROWS ? t('Copied the first {$count :number} rows as CSV.', { count: MAX_EXPORT_ROWS })
+                    : t('Copied {$count :number} rows as CSV.', { count: copied })}
+              </p>
             </section>
             {clientView === undefined ? null : (
               <ClientViewControls

@@ -3653,7 +3653,7 @@ export function MScatterPlotRoute() {
                         <label>{t('Scale factor')}<input type="number" step="any" value={affineFactor} onChange={(event) => setAffineFactor(event.target.value)} /></label>
                         <label>{t('Offset')}<input type="number" step="any" value={affineOffset} onChange={(event) => setAffineOffset(event.target.value)} /></label>
                       </div>
-                      <p className="compact-note">y′ = y × {affineFactor || '?'} + ({affineOffset || '?'})</p>
+                      <p className="compact-note">y′ = y × {t.label(affineFactor) || '?'} + ({t.label(affineOffset) || '?'})</p>
                       {!affineValid && <p role="alert" className="compact-note">{t('Enter finite numbers for factor and offset.')}</p>}
                       <button data-testid="client-transform-affine" disabled={!affineValid || clientViewNumericPlot === null} onClick={applyClientAffineTransformation} type="button">{t('Apply linear transform')}</button>
                       <label>{t('Difference direction')}<select value={deltaDirection} onChange={(event) => setDeltaDirection(event.target.value as 'forward' | 'backward')}>
@@ -8874,7 +8874,7 @@ function MScatterEngineOverlayLayer({
                   {t.known(field.value)}
                   {field.delta === undefined ? null : (
                     <span className="scatter-fast-cursor-tooltip-delta">
-                      {t.known(field.delta)}
+                      {translateDelta(field.delta, t)}
                     </span>
                   )}
                 </dd>
@@ -9533,6 +9533,12 @@ function formatBytes(value: number): string {
   }
 
   return `${(value / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+/** Between categories, a difference reads `Idle -> Ramp` or `unchanged Idle`. */
+function translateDelta(delta: string, t: ScatterTexts): string {
+  const unchanged = /^unchanged (.+)$/u.exec(delta);
+  return unchanged === null ? delta.split(' -> ').map(t.known).join(' -> ') : t('unchanged {$value}', { value: t.known(unchanged[1]!) });
 }
 
 function formatRange(range: { min: number; max: number } | undefined): string {

@@ -100,9 +100,38 @@ for (const [name, path, texts, axis] of [
     await expectView('Zoom zurücksetzen');
     await page.evaluate(() => { for (const details of document.querySelectorAll('details')) details.open = true; });
     await expect.poll(() => findEnglish(page, [getCommonTexts, texts])).toEqual([]);
+    for (const link of await page.locator('a[href^="/"]:not([href^="//"])').all()) await expect(link).toHaveAttribute('href', /[?&]lang=de/u);
 
     await choose(page, 'English');
     if (axis !== null) await expect(page.locator('main').getByText(axis[0], { exact: true }).first()).toBeAttached();
     await expectView('Reset zoom');
   });
 }
+
+test('the histogram keeps its selection in the language menu, and the language in later zooms', async ({ page }) => {
+  await page.goto('/m-histogram?renderer=webgl2&points=10000&webgpuData=http');
+  await expect(page.getByTestId('histogram-fast-route-host')).toHaveAttribute('data-render-state', 'ready');
+  const frame = (await page.locator('.histogram-fast-overlay-plot-frame').last().boundingBox())!;
+  const drag = async (button: 'left' | 'right') => {
+    await page.mouse.move(frame.x + frame.width * 0.2, frame.y + frame.height * 0.1);
+    await page.mouse.down({ button });
+    await page.mouse.move(frame.x + frame.width * 0.6, frame.y + frame.height * 0.95, { steps: 5 });
+    await page.mouse.up({ button });
+  };
+  const count = page.locator('.selection-grid dd').first();
+  await expect(count).toHaveText('none');
+  await drag('right');
+  await expect(count).toHaveText(/^\d+$/u);
+  const selected = (await count.textContent())!;
+
+  // Escape closes the menu, and the chart does not take it as a wish to clear the selection.
+  await choose(page, 'Deutsch');
+  await expect(page.getByRole('radio', { name: 'Deutsch' })).toBeHidden();
+  await expect(count).toHaveText(selected);
+
+  const before = page.url();
+  await drag('left');
+  await expect.poll(() => page.url()).not.toBe(before);
+  await expect(page).toHaveURL(/[?&]lang=de/u);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'de');
+});

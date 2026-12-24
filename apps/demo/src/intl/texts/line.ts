@@ -60,6 +60,7 @@ export const getLineTexts = createTexts({
   'long standstill': 'langer Stillstand',
   '{$count :number} other turbines': '{$count :number} andere Windräder',
   'Signal value': 'Signalwert',
+  'Timestamp': 'Zeitpunkt',
 
   'Lines in {$name}': 'Linien in {$name}',
   'Difference': 'Unterschied',

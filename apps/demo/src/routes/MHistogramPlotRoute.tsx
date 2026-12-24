@@ -73,6 +73,7 @@ import {
   isInteractionAxis,
   type InteractionAxis,
 } from '../state/viewSearchParams.ts';
+import { LANGUAGE_PARAM_NAME } from '../intl/language.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { createHistogramRendererTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -402,7 +403,7 @@ export function MHistogramPlotRoute() {
   const [snapshot, setSnapshot] = useState<HistogramStateSnapshot | null>(null);
   const hover = snapshot?.hover ?? null;
   const [overlays, setOverlays] = useState<readonly HistogramOverlayDescriptor[]>([]);
-  const [exportStatus, setExportStatus] = useState<string>('No export yet.');
+  const [exportStatus, setExportStatus] = useState<string | { readonly copied: number } | { readonly downloaded: number }>('No export yet.');
   const [pendingBinSizeBySubplot, setPendingBinSizeBySubplot] = useState<
     Readonly<Record<HistogramSubplotId, PendingHistogramBinSizeState>>
   >({});
@@ -478,17 +479,20 @@ export function MHistogramPlotRoute() {
     setRouterSearchParamsRef.current = setRouterSearchParams;
   }, [setRouterSearchParams]);
 
-  // The renderer switch writes the router URL directly. Mirror it into the
-  // route's copy so later viewport writes keep the chosen renderer.
+  // The renderer and language switches write the router URL directly. Mirror them
+  // into the route's copy so links and later viewport writes keep the choice.
   const routerRendererParam = routerSearchParams.get('renderer');
+  const routerLanguageParam = routerSearchParams.get(LANGUAGE_PARAM_NAME);
   useEffect(() => {
-    if (searchParamsRef.current.get('renderer') === routerRendererParam) return;
     const next = new URLSearchParams(searchParamsRef.current);
-    if (routerRendererParam === null) next.delete('renderer');
-    else next.set('renderer', routerRendererParam);
+    for (const [name, value] of [['renderer', routerRendererParam], [LANGUAGE_PARAM_NAME, routerLanguageParam]] as const) {
+      if (value === null) next.delete(name);
+      else next.set(name, value);
+    }
+    if (next.toString() === searchParamsRef.current.toString()) return;
     searchParamsRef.current = next;
     setRouteSearchParams(next);
-  }, [routerRendererParam]);
+  }, [routerLanguageParam, routerRendererParam]);
 
   const cancelPendingViewportWrite = useCallback(() => {
     if (pendingViewportWriteRef.current !== 0) {
@@ -1888,8 +1892,8 @@ export function MHistogramPlotRoute() {
       return;
     }
     await navigator.clipboard?.writeText(exportResult.text);
-    setExportStatus(t('Copied {$count :number} selected IDs.', { count: exportResult.count }));
-  }, [datasetState, selection, t]);
+    setExportStatus({ copied: exportResult.count });
+  }, [datasetState, selection]);
 
   const handleDownloadSelectedRecords = useCallback(() => {
     if (datasetState.status !== 'loaded' || selection === null) {
@@ -1914,10 +1918,8 @@ export function MHistogramPlotRoute() {
     anchor.download = 'histogram-fast-selected-records.ndjson';
     anchor.click();
     URL.revokeObjectURL(url);
-    setExportStatus(
-      t('Downloaded {$count :number} selected records.', { count: exportResult.count }),
-    );
-  }, [datasetState, selection, t]);
+    setExportStatus({ downloaded: exportResult.count });
+  }, [datasetState, selection]);
 
   return (
     <main className="prototype-shell histogram-fast-prototype-shell">
@@ -2265,7 +2267,9 @@ export function MHistogramPlotRoute() {
               >
                 {t('Clear selection')}
               </button>
-              <p className="histogram-fast-export-status">{t.known(exportStatus)}</p>
+              <p className="histogram-fast-export-status">{typeof exportStatus === 'string' ? t.known(exportStatus)
+                : 'copied' in exportStatus ? t('Copied {$count :number} selected IDs.', { count: exportStatus.copied })
+                  : t('Downloaded {$count :number} selected records.', { count: exportStatus.downloaded })}</p>
             </section>
             {clientViewBinding && <ClientViewControls chart="histogram" view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? []}
               selectedCount={selection?.selectedSourceCount ?? 0}

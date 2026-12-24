@@ -18,7 +18,8 @@ assert.equal(createThemeAwareTo('/m-line', 'lang=de&mode=hover', 'system'), '/m-
 for (const [english, german] of [
   ['1,250.5', '1.250,5'], ['1.25M', '1,25 Mio.'], ['60K', '60 Tsd.'], ['2.5 kW', '2,5 kW'], ['1.25x', '1,25x'],
   ['-0.500 to 3.500', '-0,500 bis 3,500'], ['5e+29', '5e+29'],
-  ['2024-06-01 08:30', '2024-06-01 08:30'], ['Zone 1.5', 'Zone 1.5'],
+  ['0.2 normalized', '0,2 normiert'],
+  ['2024-06-01 08:30', '2024-06-01 08:30'], ['2024-06-01 08:30 to 2024-06-02 09:15', '2024-06-01 08:30 bis 2024-06-02 09:15'], ['Zone 1.5', 'Zone 1.5'],
 ]) {
   assert.equal(localizeNumber(english!, 'de-DE'), german);
   assert.equal(localizeNumber(english!, 'en-US'), english);
@@ -32,12 +33,12 @@ assert.equal(getTexts('de'), getTexts('de'));
 
 // Every text of every page works in both languages. A broken one would show its key with a cross.
 const folder = new URL('../../apps/demo/src/intl/texts/', import.meta.url);
-let count = 0;
 for (const file of readdirSync(folder)) {
   const source = await import(new URL(file, folder).href) as Record<string, unknown>;
   for (const [name, value] of Object.entries(source)) {
     if (typeof value !== 'function') continue;
     const texts = value as unknown as ReturnType<typeof createTexts>;
+    assert.ok(texts.english.length > 0, name);
     for (const key of texts.english) {
       const values = Object.fromEntries([
         ...[...key.matchAll(/\{\$(\w+)( :number)?/gu)].map(([, parameter, number]) => [parameter, number === undefined ? 'x' : 2]),
@@ -47,9 +48,7 @@ for (const file of readdirSync(folder)) {
         const shown = String((texts(language) as unknown as (key: string, values: object) => unknown)(key, values));
         assert.ok(shown !== '' && !/[❌{}�]/u.test(shown), `${name}, ${language}: ${key} → ${shown}`);
       }
-      count += 1;
     }
   }
 }
-assert.ok(count > 1000);
 console.log('demo language tests passed');

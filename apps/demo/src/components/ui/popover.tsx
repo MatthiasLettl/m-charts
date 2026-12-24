@@ -34,8 +34,13 @@ export function Popover({ children, content, contentClassName, ...button }: Omit
     // The panel would stay behind when the page moves on.
     window.addEventListener('scroll', () => { if (currentTarget.isConnected) currentTarget.hidePopover(); }, { once: true });
   };
-  // The browser leaves the panel open when a chart on the page uses Escape as well.
-  const close = ({ key }: KeyboardEvent) => { if (key === 'Escape') document.getElementById(id)?.hidePopover(); };
+  // A chart on the page may use Escape as well. It must neither keep the panel open nor lose its selection.
+  const close = (event: KeyboardEvent) => {
+    const panel = document.getElementById(id);
+    if (event.key !== 'Escape' || panel?.matches(':popover-open') !== true) return;
+    event.preventDefault();
+    panel.hidePopover();
+  };
   return (
     <>
       <Button onKeyDown={close} popoverTarget={id} type="button" {...button}>{children}</Button>

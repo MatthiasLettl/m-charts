@@ -144,6 +144,7 @@ export const getScatterTexts = createTexts({
   'Right-drag a selection to open keep-inside / keep-outside actions. Filters combine; remove a rule to restore rows. Choose original or transformed values for the numeric range.':
     'Wähle Punkte mit rechts aus, um sie zu behalten oder zu entfernen. Filter gelten zusammen. Entferne eine Regel, und ihre Zeilen kommen zurück. Der Zahlenbereich gilt für die Werte vor oder nach dem Umrechnen.',
   'Middle numeric range': 'Mittlerer Zahlenbereich',
+  'unchanged {$value}': 'unverändert {$value}',
   'Idle + Ramp phases': 'Phasen Leerlauf und Anlauf',
   'Accepted only': 'Nur angenommene',
   'Numeric axis: {$name}. Applied in the order listed, between source and result filters.':
