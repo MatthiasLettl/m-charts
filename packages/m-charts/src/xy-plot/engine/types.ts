@@ -11,37 +11,56 @@ import type {
 
 /** Options that the engine and the renderer of every chart with an X and a Y axis share. */
 export interface XyControllerOptions {
+  /** For bindings of your own. The default gestures take their axes from `gestures`. */
   axisMode: XyAxisMode;
   columns: XyColumns;
+  /** Shows only this subplot. */
   focusedPlotId?: string | null;
+  /** Source row shown as hovered. */
   hoverSourceIndex?: number | null;
+  /** The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. */
   mode: XyInteractionMode;
   /** Height reserved below the plots for the navigator, in CSS pixels. Defaults to 36. */
   navigatorCssPx?: number;
   onHoverChange?: (hover: XyHoverEvent | null) => void;
+  /** Called with every `measurementchange`. */
   onMeasurementChange?: (measurement: XyMeasurementEvent | null) => void;
+  /** Called with every `metrics`. */
   onMetrics?: (metrics: XyMetricsEvent) => void;
+  /** Called with every `selectionchange`. */
   onSelectionChange?: (selection: XySelectionEvent) => void;
+  /** Called with every `viewportchange`. */
   onViewportChange?: (
     viewport: XyViewport, reason: XyViewportChangeReason, phase: XyViewportChangePhase,
   ) => void;
   /** @internal Renderer hook: called after a frame for `viewport` was submitted to the canvas. */
+  /** Called with every `viewportrender`. */
   onViewportRender?: (viewport: XyViewport) => void;
+  /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array;
   spec: XyPlotSpec;
+  /** Visible x range and the y range of each subplot. */
   viewport: XyViewport;
 }
 
 export interface XyEngineOptions extends XyControllerOptions {
+  /** CSS class of the canvas. */
   canvasClassName?: string;
+  /** Accessible name of the canvas. */
   canvasLabel?: string;
   /** Optional prepared domain used to avoid rescanning appended columns. */
   dataDomain?: XyDataDomain;
+  /** CSS class of the element the chart creates. */
   hostClassName?: string;
+  /** Called with every `referencelinechange`. */
   onReferenceLineChange?: (event: XyReferenceLineChangeEvent) => void;
+  /** Called with every `referencelinecreaterequest`. */
   onReferenceLineCreateRequest?: (event: XyReferenceLineCreateRequestEvent) => void;
+  /** Called with every `referencelinehoverchange`. */
   onReferenceLineHoverChange?: (event: XyReferenceLineHoverEvent | null) => void;
+  /** CSS class of the overlay element. */
   overlayClassName?: string;
+  /** Vertical lines at an x value. The user can move the draggable ones. */
   referenceLines?: readonly XyReferenceLine[];
 }
 

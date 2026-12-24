@@ -61,7 +61,9 @@ export interface TableColumnLayoutChangeEvent {
 }
 
 export interface TableSortChangeEvent {
+  /** The columns to sort by, in order. Empty means the original order. */
   readonly sort: readonly TableSort[];
+  /** Whether the pointer, the keyboard or your code caused it. */
   readonly source: 'command' | 'keyboard' | 'pointer';
 }
 
@@ -93,24 +95,41 @@ export interface TableBrushRange {
 export type TableBrushEvent = BrushEventBase<TableBrushTarget, TableBrushRange, XyBrushDefaultAction>;
 
 export interface TableEngineEvents {
+  /** A drag was cancelled. The selection stays as it was. */
   brushcancel: TableBrushEvent & { phase: 'cancel' };
+  /** A drag ended. */
   brushcommit: TableBrushEvent & { phase: 'commit' };
+  /** A drag moved. */
   brushpreview: TableBrushEvent & { phase: 'preview' };
+  /** A drag started. */
   brushstart: TableBrushEvent & { phase: 'start' };
+  /** A column was moved, resized, pinned or hidden. */
   columnlayoutchange: TableColumnLayoutChangeEvent;
+  /** The user copied rows or a cell. */
   copy: TableCopyEvent;
   /** Gestures that the default bindings map to `'event'`. `plotId` is the id of the column. */
   gesture: PlotGestureEvent;
+  /** Another row is hovered, or none (`null`). */
   hoverchange: TableHoverEvent | null;
+  /** The size or position of the chart's areas changed. */
   layoutchange: TableLayoutChangeEvent;
+  /** Timings of the last draw, for diagnostics. */
   metrics: TableMetricsEvent;
+  /** Same as `renderstatechange`. */
   renderstate: XyRenderStateEvent;
+  /** Drawing started, finished or failed. */
   renderstatechange: XyRenderStateEvent;
+  /** The visible rows changed, by sorting, a filter or a link. */
   rowschange: TableRowsChangeEvent;
+  /** The selected rows changed. */
   selectionchange: TableSelectionEvent;
+  /** The sorting changed. */
   sortchange: TableSortChangeEvent;
+  /** The table was scrolled, by the user or by a command. */
   viewportchange: TableViewportChangeEvent;
+  /** A frame with a new visible range was drawn. Keep your own HTML in sync with it. */
   viewportrender: TableViewportRenderEvent;
+  /** The user asked to go back to the previous range. */
   viewportundorequest: XyViewportUndoRequestEvent;
 }
 

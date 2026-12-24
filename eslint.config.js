@@ -8,6 +8,9 @@ export default tseslint.config(
   {
     ignores: [
       'apps/demo/dist',
+      'apps/docs/.astro',
+      'apps/docs/.code',
+      'apps/docs/dist',
       'apps/demo/public/data',
       'packages/m-charts/dist',
       'node_modules',
@@ -46,6 +49,8 @@ export default tseslint.config(
       'api/**/*.{ts,tsx}',
       'eslint.config.js',
       'scripts/**/*.{ts,tsx}',
+      'apps/docs/*.ts',
+      'apps/docs/scripts/**/*.ts',
       'packages/*/scripts/**/*.mjs',
       'tests/**/*.{ts,tsx}',
     ],

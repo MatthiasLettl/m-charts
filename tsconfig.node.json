@@ -39,6 +39,8 @@
     "api/**/*.ts",
     "apps/demo/staticPages.ts",
     "playwright.config.ts",
+    "playwright.docs.config.ts",
+    "tests/docs/**/*.ts",
     "scripts/**/*.ts",
     "tests/unit/compatibilitySmoke.test.ts",
     "tests/unit/run-tests.ts",

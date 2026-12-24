@@ -14,7 +14,9 @@ export interface LinePlotCommands extends XyPlotCommands {
   getPlotYKeys(plotId: string): readonly string[];
   /** Label and looks of every line, for example for a legend. */
   getLines(): readonly LineLegendItem[];
+  /** The current state: viewport, selection, hover and options. */
   getStateSnapshot(): LineStateSnapshot;
+  /** Finds the row at a point, shows it as hovered and emits `hoverchange`. */
   hoverAtPoint(request: Parameters<XyPlotCommands['hoverAtPoint']>[0]): LineHoverEvent | null;
   /** Emits `linewidthadjustrequest`. */
   requestLineWidthAdjust(request: Pick<LineWidthAdjustRequestEvent, 'delta'> & Partial<LineWidthAdjustRequestEvent>): void;

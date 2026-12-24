@@ -1,0 +1,10 @@
+{
+  "pagefind.clear_search": "Löschen",
+  "pagefind.load_more": "Mehr Ergebnisse laden",
+  "pagefind.many_results": "[COUNT] Ergebnisse für „[SEARCH_TERM]“",
+  "pagefind.one_result": "[COUNT] Ergebnis für „[SEARCH_TERM]“",
+  "pagefind.zero_results": "Keine Ergebnisse für „[SEARCH_TERM]“",
+  "pagefind.alt_search": "Keine Ergebnisse für „[SEARCH_TERM]“. Stattdessen Ergebnisse für „[DIFFERENT_TERM]“",
+  "pagefind.search_suggestion": "Keine Ergebnisse für „[SEARCH_TERM]“. Versuch es mit:",
+  "pagefind.searching": "Suche nach „[SEARCH_TERM]“ …"
+}

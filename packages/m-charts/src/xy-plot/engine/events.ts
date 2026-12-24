@@ -106,29 +106,50 @@ export interface XyContextEvent {
 }
 
 export interface XyEngineEvents {
+  /** Another subplot became active. */
   activeplotchange: XyActivePlotChangeEvent;
+  /** A drag was cancelled. The selection stays as it was. */
   brushcancel: XyBrushEvent & { phase: 'cancel' };
+  /** A drag ended. */
   brushcommit: XyBrushEvent & { phase: 'commit' };
+  /** A drag moved. */
   brushpreview: XyBrushEvent & { phase: 'preview' };
+  /** A drag started. */
   brushstart: XyBrushEvent & { phase: 'start' };
+  /** The browser took the graphics context away. The chart restores itself. */
   contextlost: XyContextEvent;
+  /** The graphics context is back and the chart was drawn again. */
   contextrestored: XyContextEvent;
+  /** The mouse cursor over the chart changed. */
   cursorchange: XyCursorChangeEvent;
   /** Gestures that the default bindings map to `'event'`. */
   gesture: PlotGestureEvent;
   hoverchange: XyHoverEvent | null;
+  /** The size or position of the chart's areas changed. */
   layoutchange: XyLayoutChangeEvent;
+  /** The measurement changed or was removed (`null`). */
   measurementchange: XyMeasurementEvent | null;
+  /** Timings of the last draw, for diagnostics. */
   metrics: XyMetricsEvent;
+  /** The overlays changed. */
   overlaychange: XyOverlayChangeEvent;
+  /** A reference line was moved. */
   referencelinechange: XyReferenceLineChangeEvent;
+  /** The user asked for a new reference line. */
   referencelinecreaterequest: XyReferenceLineCreateRequestEvent;
+  /** Another reference line is hovered, or none (`null`). */
   referencelinehoverchange: XyReferenceLineHoverEvent | null;
+  /** Same as `renderstatechange`. */
   renderstate: XyRenderStateEvent;
+  /** Drawing started, finished or failed. */
   renderstatechange: XyRenderStateEvent;
+  /** The selected rows changed. */
   selectionchange: XySelectionEvent;
+  /** The visible range changed, by the user or by a command. */
   viewportchange: XyViewportChangeEvent;
+  /** A frame with a new visible range was drawn. Keep your own HTML in sync with it. */
   viewportrender: XyViewportRenderEvent;
+  /** The user asked to go back to the previous range. */
   viewportundorequest: XyViewportUndoRequestEvent;
 }
 

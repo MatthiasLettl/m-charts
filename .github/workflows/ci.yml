@@ -29,6 +29,8 @@ jobs:
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm test:unit
+      - name: Check that the documentation matches the code and both languages
+        run: pnpm docs:check
       - name: Build (verifies the WASM binary with the pinned Rust toolchain)
         run: pnpm build
       - name: Check packed npm package

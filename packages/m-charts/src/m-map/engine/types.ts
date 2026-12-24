@@ -17,10 +17,15 @@ import type { MapSelectionMode } from './mapState.js';
 export interface MapEngineOptions extends MapLooks {
   /** A map below the data, see `createMapLibreBasemap`. Creation-only. Empty by default. */
   basemap?: MapBasemap;
+  /** CSS class of the canvas. */
   canvasClassName?: string;
+  /** Accessible name of the canvas. */
   canvasLabel?: string;
+  /** The data. Columns are used as they are and must not be changed afterwards. */
   columns: MapColumns;
+  /** CSS class of the element the chart creates. */
   hostClassName?: string;
+  /** Source row shown as hovered. */
   hoverSourceIndex?: number | null;
   /** Places with a pin above the data. */
   markers?: readonly MapMarker[];
@@ -30,16 +35,25 @@ export interface MapEngineOptions extends MapLooks {
   minZoom?: number;
   /** What a selection gesture draws. Default `select`, a rectangle. */
   mode?: MapSelectionMode;
+  /** Called with every `hoverchange`. */
   onHoverChange?: (hover: MapHoverEvent | null) => void;
+  /** Called with every `markerchange`. */
   onMarkerChange?: (event: MapMarkerChangeEvent) => void;
+  /** Called with every `measurementchange`. */
   onMeasurementChange?: (measurement: MapMeasurementEvent | null) => void;
+  /** Called with every `metrics`. */
   onMetrics?: (metrics: MapMetricsEvent) => void;
+  /** Called with every `selectionchange`. */
   onSelectionChange?: (selection: MapSelectionEvent) => void;
+  /** Called with every `viewportchange`. */
   onViewportChange?: (
     viewport: ResolvedMapViewport, reason: MapViewportChangeReason, phase: MapViewportChangePhase,
   ) => void;
+  /** CSS class of the overlay element. */
   overlayClassName?: string;
+  /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array;
+  /** What to draw: subplots, axes and layers. */
   spec: MapPlotSpec;
   /** The view of the basemap by default, or all rows without a basemap. */
   viewport?: MapBounds | MapViewport;

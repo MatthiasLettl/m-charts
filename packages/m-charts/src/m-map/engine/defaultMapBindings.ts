@@ -55,7 +55,7 @@ export interface DefaultMapBindingsOptions {
    * `'event'` only emits the `gesture` event, `false` turns a gesture off.
    */
   gestures?: MapGestureMap;
-  /** Takes the gestures instead of the canvas. */
+  /** Element that receives pointer, touch and keyboard input. Defaults to the chart's host. */
   inputElement?: HTMLElement;
   /**
    * Vertical swipes over the map scroll the page. One finger then drags
@@ -64,6 +64,7 @@ export interface DefaultMapBindingsOptions {
   pageScroll?: boolean;
   /** Default `charts`. */
   preset?: MapGesturePreset;
+  /** Prevents the browser's context menu over the chart. */
   suppressContextMenu?: boolean;
 }
 

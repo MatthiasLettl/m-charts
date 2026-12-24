@@ -1,5 +1,10 @@
+import type { Language } from '../intl/language.ts';
+import { SITE_URL } from '../pageMeta.ts';
+
 export const REPOSITORY_URL = 'https://github.com/MatthiasLettl/m-charts';
-export const DOCS_URL = `${REPOSITORY_URL}/tree/main/packages/m-charts#readme`;
+/** The documentation belongs to the hosted site. `pnpm dev` only serves the demo. */
+export const getDocsUrl = (language: Language) =>
+  `${import.meta.env.DEV ? SITE_URL : ''}/docs/${language === 'en' ? '' : `${language}/`}`;
 
 /** Short label for a dataset metric while no dataset is loaded. */
 export function describePendingDataset(status: string) {

@@ -12,6 +12,7 @@ export interface SharedGpuDiagnostics {
 
 /** Lets several WebGPU plots use one device and one copy of equal columns. */
 export interface SharedGpu {
+  /** Graphics card, memory in use and connected charts. */
   getDiagnostics(): SharedGpuDiagnostics;
 }
 

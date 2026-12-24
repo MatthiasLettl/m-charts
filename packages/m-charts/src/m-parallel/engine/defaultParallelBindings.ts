@@ -78,27 +78,37 @@ export interface ParallelFastInspectionOptions {
 
 export interface DefaultParallelBindingsOptions {
   /**
+   * Older name of `brushHitTest`.
    * @deprecated Use brushHitTest. This alias is kept for one compatibility cycle.
    */
   axisHitTest?: ParallelFastBrushHitTest | null;
+  /** Your own lookup of the axis or range under the pointer. */
   brushHitTest?: ParallelFastBrushHitTest | null;
+  /** Extra modifier and button combinations that draw a range on an axis. */
   axisBrushGestures?: readonly ParallelFastAxisBrushGesture[];
+  /** Element that pointer positions are measured from. Defaults to the chart's host. */
   coordinateTarget?: HTMLElement;
   /**
    * What each mouse, keyboard and touch gesture does, on top of the defaults.
    * `'event'` only emits the `gesture` event, `false` turns a gesture off.
    */
   gestures?: ParallelGestureMap;
+  /** Return `true` to ignore keys pressed in an element, such as a text field. */
   ignoreKeyboardTarget?: (target: EventTarget | null) => boolean;
+  /** Your own source of pointer, wheel and key events. */
   inputAdapter?: DomInputAdapter;
+  /** Element that receives pointer, touch and keyboard input. Defaults to the chart's host. */
   inputElement?: HTMLElement;
+  /** How the row under the pointer is looked up. */
   inspection?: ParallelFastInspectionOptions;
+  /** Element that receives keyboard shortcuts. */
   keyboardTarget?: EventTarget;
   /**
    * Vertical swipes over the plot scroll the page. One finger then drags after
    * a hold. Default false: the plot takes every swipe.
    */
   pageScroll?: boolean;
+  /** Return `false` to turn keyboard shortcuts off for a moment. */
   shortcutGate?: () => boolean;
 }
 

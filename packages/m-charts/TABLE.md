@@ -1,60 +1,61 @@
+<!-- Generated from apps/docs/content/en by `pnpm docs:generate`. Edit the pages there. -->
+
 # Tables
 
-`createTablePlot` shows rows and columns with the values of the other charts. It
-has their data format, gestures, commands and events, and stays fluid with
-25 million rows. Zoom out until all rows fit, and the text turns into bars and
-colors.
+`createTablePlot` shows rows and columns with the values of the other charts. It has
+their data format, gestures, commands and events, and stays fluid with 25 million
+rows. Zoom out until all rows fit, and the text turns into bars and colors.
 
-The table draws its rows on a canvas. It needs neither WebGPU nor WebGL2, and has
-no dependencies. The header consists of normal elements, so your buttons and
-filters fit in.
-
-- [Show rows](#show-rows)
-- [Data](#data)
-- [Columns](#columns)
-- [Fonts and colors](#fonts-and-colors)
-- [Elements of your own](#elements-of-your-own)
-- [Sort](#sort)
-- [Move, resize, pin and store columns](#move-resize-pin-and-store-columns)
-- [Zoom and the overview](#zoom-and-the-overview)
-- [Gestures](#gestures)
-- [Hover, menus and jumps](#hover-menus-and-jumps)
-- [Select and copy](#select-and-copy)
-- [Filters and linked plots](#filters-and-linked-plots)
-- [Live data](#live-data)
-- [Accessibility](#accessibility)
-- [Options](#options)
-- [How it stays fast](#how-it-stays-fast)
-
-## Show rows
+```html
+<div id="chart" style="height: 420px"></div>
+```
 
 ```ts
 import { createDefaultTableBindings, createTablePlot } from '@matthiaslettl/m-charts';
 
-const host = document.querySelector<HTMLElement>('#table')!;
-const columns = {
-  ids: ['A', 'B', 'C'],
-  values: {
-    zone: ['Airport', 'Harbor', 'Airport'],
-    fare: new Float32Array([42.5, 12.8, 38]),
-    distance: new Float32Array([21.4, 3.1, 18.9]),
+// A million taxi rides. Click a header to sort, and turn the wheel with Ctrl to zoom out.
+const count = 1_000_000;
+const zones = ['Airport', 'Harbor', 'Midtown', 'Old Town', 'University'];
+const zone = new Uint8Array(count);
+const distance = new Float32Array(count);
+const fare = new Float32Array(count);
+const profit = new Float32Array(count);
+for (let row = 0; row < count; row += 1) {
+  zone[row] = Math.floor(Math.random() * zones.length);
+  distance[row] = -6 * Math.log(1 - Math.random()) + (zone[row] === 0 ? 12 : 0);
+  fare[row] = 3 + distance[row]! * 2.2 + Math.random() * 5;
+  profit[row] = fare[row]! * (Math.random() - 0.3);
+}
+
+const plot = await createTablePlot(document.querySelector<HTMLElement>('#chart')!, {
+  columns: {
+    // The names of the codes.
+    axisByColumn: {
+      zone: {
+        kind: 'categorical', columnKey: 'zone', parameterName: 'zone', title: 'Zone', domain: { min: 0, max: zones.length - 1 },
+        categories: zones.map((label, encoded) => ({ encoded, label, value: label })),
+      },
+    },
+    values: { zone, distance, fare, profit },
   },
-};
-const plot = await createTablePlot(host, {
-  columns,
   spec: {
     columns: [
-      { key: 'zone', label: 'Zone', pinned: true },
-      { key: 'fare', label: 'Fare', unit: '$', bar: true },
-      { key: 'distance', label: 'Distance', unit: 'km' },
+      { key: 'zone', label: 'Zone', pinned: true, width: 130 },
+      { key: 'distance', label: 'Distance', unit: 'km', width: 120 },
+      { key: 'fare', label: 'Fare', unit: '$', bar: true, width: 160 },
+      {
+        key: 'profit', label: 'Profit', unit: '$', bar: true, width: 160,
+        cellStyle: (value) => (Number(value) < 0 ? { color: '#e11d48' } : undefined),
+      },
     ],
   },
 });
-plot.use(createDefaultTableBindings());
+plot.use(createDefaultTableBindings({ preset: 'tables' }));
 ```
 
-The host needs a height. Without `spec` the table shows every column. There is no
-`renderer` option, since browsers draw text best without the GPU APIs.
+The table draws its rows on a canvas. It needs neither WebGPU nor WebGL2, and has no
+`renderer` option. The header consists of normal elements, so your buttons and
+filters fit in. The host needs a height. Without `spec` the table shows every column.
 
 ## Data
 
@@ -65,7 +66,7 @@ The host needs a height. Without `spec` the table shows every column. There is n
 | `axisByColumn` | What encoded numbers mean, such as timestamps and category codes. The same descriptions as in the columns of a scatter plot. |
 | `color` with `colorFormat`, `opacity` | Optional looks of single rows, as in the other charts. |
 | `rowCount` | The length of the first column by default. |
-| `sourceIndex`, `activeMask`, `recordIdentityBySourceIndex` | As in the [scatter plot](SCATTER.md#data-contract). |
+| `sourceIndex`, `activeMask`, `recordIdentityBySourceIndex` | As in the [scatter plot](SCATTER.md#data). |
 
 The table reads your arrays and never copies or changes them. Row 5 is the same
 row in every chart with these arrays. `createTableColumns(columns)` turns the
@@ -75,7 +76,10 @@ columns of a scatter plot, a line plot or a map into those of a table.
 `kind: 'datetime-ns'`. The table shows them in UTC, or as `format` says:
 
 ```ts
-const pickup = { key: 'pickup', kind: 'datetime-ns', unit: '', format: (ns) => (typeof ns === 'bigint' ? new Date(Number(ns / 1_000_000n)).toLocaleString() : '') };
+const pickup: TableColumnSpec = {
+  key: 'pickup', kind: 'datetime-ns',
+  format: (ns) => typeof ns === 'bigint' ? new Date(Number(ns / 1_000_000n)).toLocaleString() : '',
+};
 ```
 
 Encoded times and category codes with an entry in `axisByColumn` need no `kind`.
@@ -131,7 +135,9 @@ leaves a row as it is, and an `opacity` below 1 fades it.
 **Cells.** `cellStyle` colors single cells:
 
 ```ts
-const profit = { key: 'profit', cellStyle: (value) => (Number(value) < 0 ? { color: '#b91c1c' } : undefined) };
+const profit: TableColumnSpec = {
+  key: 'profit', cellStyle: (value) => Number(value) < 0 ? { color: '#b91c1c' } : undefined,
+};
 ```
 
 It runs for the visible cells of every frame, so keep it cheap. Do not use color
@@ -143,7 +149,7 @@ alone to say something.
 tooltip, a button, a link or a small chart. Such a column needs an `id`, but no values.
 
 ```ts
-const info = {
+const info: TableColumnSpec = {
   id: 'info', label: '', width: 44,
   render(element, { sourceIndex }) {
     const button = document.createElement('button');
@@ -242,7 +248,7 @@ height when a view should come back as the overview.
 ## Gestures
 
 There are two sets of gestures. Both have the same actions, and you can change
-each gesture. [GESTURES.md](GESTURES.md) explains how.
+each gesture. [Gestures](GESTURES.md#gestures) explains how.
 
 ```ts
 plot.use(createDefaultTableBindings()); // like the other charts
@@ -326,7 +332,7 @@ how many rows there were. `getSelectionText()` returns the text.
 ## Filters and linked plots
 
 `createTableClientDataView({ columns })` filters, transforms and styles the rows,
-as described in [Client Data Views](CLIENT_DATA_VIEW.md):
+as described in [Filters, calculated fields and styles](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles):
 
 ```ts
 const view = createTableClientDataView({ columns });
@@ -337,7 +343,7 @@ view.addFilter({ id: 'expensive', predicate: { field: 'fare', op: 'gte', value: 
 With a view, `createPlotLink` connects the table to the charts of the same rows. A
 drag over a histogram then filters the table. `link.connect('table', plot, { filters: false })`
 lets the selection in the table only mark rows, without hiding them in the
-charts. See [LINKED_PLOTS.md](LINKED_PLOTS.md).
+charts. See [Linked plots](LINKED_PLOTS.md#linked-plots).
 
 A quick filter in the header is a histogram or an input of your own in a header
 slot, which edits the view. The [demo](https://m-charts.matthiaslettl.com/m-table) shows it.
@@ -348,7 +354,7 @@ slot, which edits the view. The [demo](https://m-charts.matthiaslettl.com/m-tabl
 import { createDefaultTableBindings, createTableStreamingPlot } from '@matthiaslettl/m-charts';
 
 const plot = await createTableStreamingPlot(host, {
-  dataSource: { batches, expectedCount, spec }, // batches yield { columns }
+  dataSource: { batches: receive(), spec }, // each batch is { columns }
   viewportPolicy: 'expand', // keeps the newest rows in view
 });
 plot.use(createDefaultTableBindings());
@@ -356,7 +362,7 @@ await plot.streaming.done;
 ```
 
 Following pauses when somebody scrolls or zooms, not for a selection, and
-`plot.streaming.setViewportFollowing(true)` continues and goes back to rows of normal height, see [streaming viewport](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md).
+`plot.streaming.setViewportFollowing(true)` continues and goes back to rows of normal height, see [streaming viewport](STREAMING.md#follow-new-rows).
 New rows join a sorted table in their place, so there is no newest end to follow.
 Batches leave hidden rows out, since a stream does not take an `activeMask`. All of
 them encode a column in the same way, with the same scale and origin from the first
@@ -367,34 +373,11 @@ batch on. Only new categories can join.
 Screen readers get a real table with the visible rows, the position of each row,
 the sort and the selection. The table takes the keyboard focus, and everything
 except the free placement of a drag also works with keys. Set `label` to the name
-of the table, and `selectAllLabel` to a translation. The table respects reduced
-motion and has larger targets for fingers.
-
-## Options
-
-`createTablePlot` needs `columns`. The options below can also change with
-`plot.update`:
-
-| Option | Default | Effect |
-| --- | --- | --- |
-| `spec` | all columns | The columns. |
-| `sort` | none | The first column counts most. |
-| `viewport` | the first rows | Position, row height and rows of a zoom. |
-| `columnLayout` | from `spec` | Stored order, widths and pinning. |
-| `rowHeight` | `28` | Height of a row with text. |
-| `headerHeight` | `36` | The header stays in place. `0` hides it. |
-| `checkboxes` | `false` | Boxes that select rows. |
-| `rowColor` | `'mark'` | Where row colors appear. |
-| `font`, `numberFont`, `theme`, `locale` | from the page | Looks. |
-| `selectedSourceIndices`, `hoverSourceIndex` | none | As in the scatter plot. |
-| `label`, `selectAllLabel` | English | For screen readers. |
-
-`clientView`, `scrollbars`, `defaultStyles`, `signal` and the class names are fixed
-at creation. With `defaultStyles: false` your CSS styles the header and the
-scrollbars. Their classes start with `table-plot-`. The default styles have no
-weight of their own, so any rule of yours wins without that option too.
-
-The table does not edit cells, group rows or load them from a server.
+of the table, and `selectAllLabel` to a translation. The keys
+follow the [pattern for grids](https://www.w3.org/WAI/ARIA/apg/patterns/grid/) of the W3C.
+The table respects
+[reduced motion](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@media/prefers-reduced-motion)
+and has larger targets for fingers.
 
 ## How it stays fast
 
@@ -404,15 +387,231 @@ The table does not edit cells, group rows or load them from a server.
 - The overview reads prepared summaries of 128 rows each, for every column. They
   are made in the background once you zoom out, in at most 5 ms per frame.
 
-[docs/benchmarks.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#tables)
-has measurements up to 25 million rows.
+The [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#tables)
+have measurements up to 25 million rows.
 
 The overview follows the idea of the [Table Lens](https://doi.org/10.1145/191666.191776)
 by Ramana Rao and Stuart K. Card (1994). [HighTable](https://rednegra.net/blog/20260212-virtual-scroll/)
 describes how a scrollbar can cover more rows than a browser can lay out. The code
 of m-charts is its own.
 
-To copy the source, take `plot-engine`, `client-data-view`, `xy-plot`,
-`m-table/core` and `m-table/engine`, and `m-table/adapters` for streams. The subpath
-`@matthiaslettl/m-charts/m-table` has a synchronous `createTablePlot`, which is
-`MTable.createTablePlot` from the package root.
+## Not included
+
+The table does not edit cells, group rows or load them from a server.
+
+## Tables
+
+How to use them is described in [Tables](#tables).
+
+### Options
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `columns` (required) | `TableColumns` | The data. Columns are used as they are and must not be changed afterwards. |
+| `signal` | `AbortSignal` | Cancels creation. |
+| `clientView` | `TableClientViewBinding` | Creation-only pipeline over resident source rows. |
+| `canvasClassName` | `string` | CSS class of the canvas. |
+| `checkboxes` | `boolean` | Boxes before the first column that select rows, with one in the header for all rows of the table. Default false. |
+| `columnLayout` | `TableColumnState[]` | Order, widths and pinning from an earlier `columnlayoutchange` event. |
+| `defaultStyles` | `boolean` | False leaves the looks of the header and the scrollbars to the class names. They start with `table-plot-`. Creation-only. |
+| `font` | `TableFont` | Font of the cells. Defaults to the font of the page, 13 pixels. |
+| `headerHeight` | `number` | In CSS pixels. 0 hides the header. Default 36. |
+| `hostClassName` | `string` | CSS class of the element the chart creates. |
+| `hoverSourceIndex` | `number \| null` | Source row shown as hovered. |
+| `label` | `string` | For screen readers. |
+| `locale` | `string` | For numbers and the order of texts, for example `de`. Default `en`. |
+| `numberFont` | `TableFont` | Font of numbers and times. Defaults to the monospace font of the system. |
+| `onColumnLayoutChange` | `(event: TableColumnLayoutChangeEvent) => void` | Called with every `columnlayoutchange`. |
+| `onHoverChange` | `(hover: TableHoverEvent \| null) => void` | Called with every `hoverchange`. |
+| `onMetrics` | `(metrics: TableMetricsEvent) => void` | Called with every `metrics`. |
+| `onSelectionChange` | `(selection: TableSelectionEvent) => void` | Called with every `selectionchange`. |
+| `onSortChange` | `(event: TableSortChangeEvent) => void` | Called with every `sortchange`. |
+| `onViewportChange` | `(viewport: TableViewport, reason: TableViewportChangeReason, phase: TableViewportChangePhase) => void` | Called with every `viewportchange`. |
+| `overlayClassName` | `string` | CSS class of the overlay element. |
+| `rowColor` | `'background' \| 'mark' \| 'text'` | Where the colors in `columns.color` appear. Default `mark`, a stripe at the start of the row. |
+| `rowHeight` | `number` | Height of a row with text in CSS pixels. Default 28. |
+| `scrollbars` | `boolean` | Default true. Creation-only. |
+| `selectAllLabel` | `string` | For screen readers, on the box in the header. Default `Select all rows`. |
+| `selectedSourceIndices` | `Uint32Array` | Source rows shown as selected. |
+| `sort` | `TableSort[]` | The first column counts most. |
+| `spec` | `TablePlotSpec` | Every column in `columns.values` by default. |
+| `theme` | `TableTheme` | Colors of the text, lines and highlighted rows. |
+| `viewport` | `Partial<TableViewport>` | First visible row and horizontal position. |
+
+### Spec
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `columns` | `TableColumnSpec[]` | The columns to show, from left to right. |
+
+A column in `columns`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `align` | `'center' \| 'left' \| 'right'` | Numbers are on the right by default, everything else on the left. |
+| `bar` | `boolean` | Draws a bar for the number behind its text. Default false. |
+| `cellStyle` | `(value: ClientDataValue, row: number) => TableCellStyle \| undefined` | Colors for single cells, for example red for numbers below zero. Runs for the visible rows of every frame, so keep it cheap. |
+| `domain` | `{ max: number; min: number }` | Where the bars of a number begin and end. Defaults to the values of the column. |
+| `font` | `TableFont` | On top of the font of the table. |
+| `format` | `(value: ClientDataValue, row: number) => string` | Text of a value. `row` is the position in `columns`. |
+| `id` | `string` | Defaults to `key`. |
+| `key` | `string` | Column in `columns.values`, or a field of the client view. A column with an `id` and `render` works without one. |
+| `kind` | `'boolean' \| 'numeric' \| 'datetime-ns' \| 'categorical'` | Detected by default. Tells for example timestamps from other numbers. |
+| `label` | `string` | Defaults to the title in `axisByColumn` or to `key`. |
+| `maxWidth` | `number` | Largest width the user can drag to, in CSS pixels. |
+| `minWidth` | `number` | Default 48. |
+| `pinned` | `boolean` | Pinned columns come first and stay in place. |
+| `render` | `(element: HTMLElement, cell: TableElementCell) => (() => void) \| void` | Fills an element of the page for each visible row, for example with an icon, a button or a link, instead of drawing the text. A few elements serve all rows, so an element keeps what an earlier row put into it. A returned function runs before the next row and when the element goes away. The overview hides the elements. |
+| `sortable` | `boolean` | False ignores clicks on the header. Default true. |
+| `unit` | `string` | Next to the label, for example `km/h`. |
+| `width` | `number` | In CSS pixels. Fits the content by default. |
+
+### Columns
+
+The data:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `values` (required) | `Readonly<Record<string, TableColumnValues>>` | The values of each column, one per row. |
+| `activeMask` | `Uint32Array` | Optional visibility bits in source row order. |
+| `axisByColumn` | `Readonly<Record<string, XyEncodedAxis>>` | What encoded numbers mean, for example timestamps and category codes. |
+| `color` | `XyColorArray` | Shown as a mark at the start of each row, or as `rowColor` says. Transparent colors leave a row as it is. |
+| `colorFormat` | `'rgba8' \| 'rgba32'` | `'rgba8'` for four bytes per row, `'rgba32'` for one packed `Uint32` per row. |
+| `ids` | `string[]` | One stable id per row. The row number is used without it. |
+| `opacity` | `Float32Array` | From 0 to 1. Rows below 1 fade. |
+| `recordIdentityBySourceIndex` | `XyRecordIdentity[]` | Your own record keys per source row, for looking up the original records. |
+| `rowCount` | `number` | Defaults to the length of the first column. |
+| `sourceIndex` | `Uint32Array` | Source row of each entry, when the columns are a subset or in another order. |
+
+### Viewport
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `left` | `number` | How far the columns that are not pinned are scrolled, in CSS pixels. |
+| `rowHeight` | `number` | In CSS pixels. Below 1 several rows share a line. |
+| `rows` | `TableRowSet \| null` | The rows of a zoom, or null for all rows. |
+| `top` | `number` | Position of the first row that is visible, with fractions. |
+
+### Commands
+
+| Command | Type | What it does |
+| --- | --- | --- |
+| `clearHover` | `() => void` | Removes the hover and emits `hoverchange` with `null`. |
+| `clearSelection` | `() => TableSelectionEvent \| null` | Clears the selection and emits `selectionchange`. |
+| `copySelection` | `(options?: TableTextOptions) => Promise<boolean>` | Copies the visible selected rows as text that spreadsheets understand, or the focused cell without a selection. |
+| `emitBrushEvent` | `(event: TableBrushEvent) => void` | Emits a brush event. Custom bindings use it to report a drag. |
+| `emitGesture` | `(event: PlotGestureEvent) => void` | Emits `gesture`. Default bindings call it for gestures mapped to `'event'`. |
+| `fitColumn` | `(columnId?: string) => void` | Sets the width of a column to its content. All columns without an id. |
+| `fitRows` | `() => void` | All rows at their normal height, from the first one. |
+| `getCanvas` | `() => HTMLCanvasElement` | The canvas the chart draws on. |
+| `getCellAtPoint` | `(point: GesturePoint) => TableCell \| null` | What is below a point of the plot, for example of a `gesture` event. |
+| `getColumnAtPoint` | `(point: GesturePoint) => string \| null` | The column of a header or of cells at a point. |
+| `getHeaderSlot` | `(columnId: string) => HTMLElement \| null` | An element in the header of a column for buttons, filters or a small chart. It moves with the column. |
+| `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
+| `getLayout` | `() => TableLayoutSnapshot` | Current sizes and positions of header, columns and rows, in CSS pixels. |
+| `getOverlayElement` | `() => HTMLDivElement` | The element above the canvas for your own HTML. |
+| `getRenderSnapshot` | `() => XyRenderSnapshot` | What the last frame drew: viewport, sizes and render state. |
+| `getRowPosition` | `(sourceIndex: number) => number` | Where a row is at the moment, or -1. |
+| `getSelectionText` | `(options?: TableTextOptions) => string` | The selected rows as text, in the order of the table. Hidden columns are left out. |
+| `getSourceIndex` | `(position: number) => number \| null` | The row at a position, or null. |
+| `getStateSnapshot` | `() => TableStateSnapshot` | The current state: viewport, selection, hover and options. |
+| `hoverAtPoint` | `(point: GesturePoint) => TableHoverEvent \| null` | Finds the row at a point, shows it as hovered and emits `hoverchange`. |
+| `moveColumn` | `(request: { columnId: string; index: number; phase?: TableColumnLayoutChangeEvent['phase'] }) => void` | `index` counts all columns, also hidden ones. |
+| `render` | `() => void` | Draws now instead of on the next frame. |
+| `requestViewportUndo` | `(source?: 'command' \| 'keyboard' \| 'pointer') => void` | Emits `viewportundorequest`. Your app keeps the history and sets the range. |
+| `resize` | `() => void` | Measures the host again. Size changes are normally noticed on their own. |
+| `scrollBy` | `(request: { phase?: TableViewportChangePhase; rows?: number; xCssPx?: number; yCssPx?: number }) => boolean` | Scrolls by rows or by CSS pixels. |
+| `scrollToRow` | `(request: TableScrollToRowRequest) => boolean` | Returns false for a row that a filter or a zoom hides. |
+| `selectAll` | `() => TableSelectionEvent \| null` | Selects every visible row. |
+| `selectRows` | `(request: TableRowRequest & { kind?: TableSelectionKind }) => TableSelectionEvent \| null` | Selects rows by position or range. |
+| `setColumnHidden` | `(columnId: string, hidden: boolean) => void` | Hides or shows a column. |
+| `setColumnLayout` | `(layout: TableColumnState[]) => void` | Sets order, width, pinning and visibility of the columns, for example from a stored view. |
+| `setColumnPinned` | `(columnId: string, pinned: boolean) => void` | Keeps a column at the left edge, or releases it. |
+| `setColumnWidth` | `(request: { columnId: string; phase?: TableColumnLayoutChangeEvent['phase']; width: number }) => void` | Sets the width of a column in CSS pixels. |
+| `setHoverSourceIndex` | `(sourceIndex: number \| null) => void` | Shows a source row as hovered, or none with `null`. |
+| `setSort` | `(sort: TableSort[], source?: TableSortChangeEvent['source']) => Promise<boolean>` | Resolves with true once the table shows the new order, or with false when another one replaced it. |
+| `setViewport` | `(viewport: Partial<TableViewport>, reason?: TableViewportChangeReason, phase?: TableViewportChangePhase) => void` | Scrolls to a row or horizontal position and emits `viewportchange`. |
+| `showOverview` | `() => void` | Rows so flat that all of them fit, with bars instead of text. |
+| `toggleRow` | `(sourceIndex: number) => TableSelectionEvent \| null` | Adds a row to the selection, or takes it out. |
+| `toggleSort` | `(request: { append?: boolean; columnId: string; first?: TableSortDirection; source?: TableSortChangeEvent['source'] }) => Promise<boolean>` | Ascending, descending, then without order. `append` keeps the other columns. |
+| `zoomRows` | `(request: { phase?: TableViewportChangePhase; scale: number; startViewport?: TableViewport; yCssPx?: number }) => TableViewport` | Changes the row height. The row at `yCssPx` stays where it is. |
+| `zoomToRows` | `(request: TableRowRequest) => TableViewport \| null` | Shows only these rows, as high as they fit. |
+
+### Events
+
+| Event | Payload | When |
+| --- | --- | --- |
+| `brushcancel` | `TableBrushEvent & { phase: 'cancel' }` | A drag was cancelled. The selection stays as it was. |
+| `brushcommit` | `TableBrushEvent & { phase: 'commit' }` | A drag ended. |
+| `brushpreview` | `TableBrushEvent & { phase: 'preview' }` | A drag moved. |
+| `brushstart` | `TableBrushEvent & { phase: 'start' }` | A drag started. |
+| `columnlayoutchange` | `TableColumnLayoutChangeEvent` | A column was moved, resized, pinned or hidden. |
+| `copy` | `TableCopyEvent` | The user copied rows or a cell. |
+| `gesture` | `PlotGestureEvent` | Gestures that the default bindings map to `'event'`. `plotId` is the id of the column. |
+| `hoverchange` | `TableHoverEvent \| null` | Another row is hovered, or none (`null`). |
+| `layoutchange` | `TableLayoutChangeEvent` | The size or position of the chart's areas changed. |
+| `metrics` | `TableMetricsEvent` | Timings of the last draw, for diagnostics. |
+| `renderstate` | `XyRenderStateEvent` | Same as `renderstatechange`. |
+| `renderstatechange` | `XyRenderStateEvent` | Drawing started, finished or failed. |
+| `rowschange` | `TableRowsChangeEvent` | The visible rows changed, by sorting, a filter or a link. |
+| `selectionchange` | `TableSelectionEvent` | The selected rows changed. |
+| `sortchange` | `TableSortChangeEvent` | The sorting changed. |
+| `viewportchange` | `TableViewportChangeEvent` | The table was scrolled, by the user or by a command. |
+| `viewportrender` | `TableViewportRenderEvent` | A frame with a new visible range was drawn. Keep your own HTML in sync with it. |
+| `viewportundorequest` | `XyViewportUndoRequestEvent` | The user asked to go back to the previous range. |
+
+The payload of `selectionchange`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `durationMs` | `number` | Time the lookup took. |
+| `kind` | `'replace' \| 'append'` | How the new rows were combined with the previous selection. |
+| `plotId` | `string` | Always `table`. |
+| `sampleIds` | `string[]` | Ids of the first selected rows. |
+| `selectedCount` | `number` | Number of selected rows. |
+| `sourceIndices` | `Uint32Array` | Source rows of the selection. |
+| `tool` | `'programmatic' \| 'rows' \| 'row'` | `rows` for rows that follow each other in the table, `row` for a single one. |
+| `viewport` | `TableViewport` | The visible range at that moment. |
+
+The payload of `hoverchange`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `cell` | `TableCell \| null` | Null next to the columns and for a row that a command hovers. |
+| `point` | `TableRowRef` | The hovered row with its id and position. |
+| `source` | `'programmatic' \| 'pointer'` | Whether the pointer, the keyboard or your code caused it. |
+
+The payload of `sortchange`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `sort` | `TableSort[]` | The columns to sort by, in order. Empty means the original order. |
+| `source` | `'command' \| 'keyboard' \| 'pointer'` | Whether the pointer, the keyboard or your code caused it. |
+
+### Theme
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `backgroundColor` | `string` | Transparent by default. |
+| `barColor` | `string` | Color of data bars. |
+| `categoryColors` | `string[]` | For the most frequent values of a column in the overview. |
+| `hoverColor` | `string` | Color of the hovered item. |
+| `lineColor` | `string` | Color of the lines between rows and columns. |
+| `mutedTextColor` | `string` | Color of the header text and of empty values. |
+| `negativeBarColor` | `string` | Bars below zero. |
+| `selectionColor` | `string` | For selected rows, ticked boxes and drags that select. |
+| `textColor` | `string` | Color of the text. |
+
+### Gestures
+
+Options of `createDefaultTableBindings`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `checkboxGestures` | `TableGestureMap` | The same as `gestures` for the boxes before the first column, on top of what the rows do. |
+| `columnResize` | `boolean` | Drag the edge of a header to change the width, double-click it to fit the content. Default true. |
+| `gestures` | `TableGestureMap` | What each mouse, keyboard and touch gesture on the rows does, on top of the preset. `'event'` only emits the `gesture` event, `false` turns a gesture off. |
+| `headerGestures` | `TableHeaderGestureMap` | The same for the header. |
+| `pageScroll` | `boolean` | Vertical swipes over the table scroll the page. Default false. |
+| `preset` | `'charts' \| 'tables'` | Default `charts`. |
+| `suppressContextMenu` | `boolean` | Prevents the browser's context menu over the chart. |

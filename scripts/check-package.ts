@@ -3,11 +3,15 @@
 // resolution of every entry on TypeScript 5, 6 and 7, the examples of the docs,
 // React-free bundles and the plot bundle budgets.
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { build } from 'esbuild';
+import ts from 'typescript';
+import { MOVED_PACKAGE_FILES, PACKAGE_FILES, SLUGS } from '../apps/docs/pages.ts';
+import { createCodeFiles, LIBRARY_ENTRY, readExampleFiles, readExportedNames } from '../apps/docs/scripts/code.ts';
+import { readPage } from '../apps/docs/scripts/pages.ts';
 
 const root = resolve(import.meta.dirname, '..');
 const packageDir = join(root, 'packages/m-charts');
@@ -69,18 +73,26 @@ if (!sharedNames.length || drifted.length) {
     drifted.join(', ') || 'none found'}. Edit README.md and copy each block into the package README.`);
 }
 console.log(`READMEs: ${sharedNames.length} shared sections match`);
-// The other documents also have fragments, which only make sense next to their text.
-const docExamples = ['README.md', 'GESTURES.md', 'LINKED_PLOTS.md'].flatMap((file) =>
-  [...readText(join(packageDir, file)).matchAll(/```ts[ \t]*\n([\s\S]*?)```/g)]
-    .map((match, index) => ({ code: match[1]!, name: `${file.slice(0, -3).toLowerCase()}-example-${index + 1}.ts` })));
+// `pnpm docs:check` compares the code of the documentation with the source. This
+// repeats it with the package, without the blocks that need other packages.
+const exported = readExportedNames(ts.createProgram([LIBRARY_ENTRY], {
+  module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, skipLibCheck: true,
+  target: ts.ScriptTarget.ES2022,
+}));
+const docExamples = [
+  ...[...readText(join(packageDir, 'README.md')).matchAll(/```ts[ \t]*\n([\s\S]*?)```/g)]
+    .map((match, index) => ({ code: `${match[1]!}\nexport {};\n`, name: `readme-${index + 1}.ts` })),
+  ...createCodeFiles(SLUGS.map((slug) => readPage('en', slug)), exported),
+  ...readExampleFiles(),
+].filter(({ code }) => !/from '(?:maplibre-gl|react)'/u.test(code));
 
 const work = mkdtempSync(join(tmpdir(), 'm-charts-package-'));
 try {
   run('pnpm', ['pack', '--pack-destination', work], packageDir);
   const tarball = join(work, readdirSync(work).find((file) => file.endsWith('.tgz'))!);
   const files = run('tar', ['-tzf', tarball], work).trim().split('\n');
-  for (const required of ['package/package.json', 'package/README.md', 'package/LICENSE',
-    'package/THIRD_PARTY_NOTICES.md', 'package/llms.md', 'package/dist/plots/index.js']) {
+  for (const required of ['package.json', 'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'dist/plots/index.js',
+    'llms.md', ...Object.keys(PACKAGE_FILES), ...Object.keys(MOVED_PACKAGE_FILES)].map((file) => `package/${file}`)) {
     if (!files.includes(required)) throw new Error(`Tarball is missing ${required}.`);
   }
   const targets = (value: unknown): string[] => typeof value === 'string' ? [value]
@@ -110,7 +122,8 @@ try {
 
   // Types: strict consumer without skipLibCheck, ambient types or React.
   const exampleFiles = docExamples.map((example) => {
-    writeFileSync(join(consumer, example.name), `${example.code}\nexport {};\n`);
+    mkdirSync(dirname(join(consumer, example.name)), { recursive: true });
+    writeFileSync(join(consumer, example.name), example.code);
     return example.name;
   });
   writeFileSync(join(consumer, 'types.ts'), [
@@ -126,7 +139,7 @@ try {
     for (const [module, moduleResolution] of [['ESNext', 'Bundler'], ['NodeNext', 'NodeNext']]) {
       writeFileSync(join(consumer, 'tsconfig.json'), JSON.stringify({
         compilerOptions: {
-          strict: true, skipLibCheck: false, noEmit: true, types: [], target: 'ES2022',
+          strict: true, skipLibCheck: false, noEmit: true, allowImportingTsExtensions: true, types: [], target: 'ES2022',
           lib: ['ES2022', 'DOM', 'DOM.Iterable'], module, moduleResolution,
         },
         files: ['types.ts', ...exampleFiles],

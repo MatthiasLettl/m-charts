@@ -7,12 +7,15 @@ export interface StreamingViewportEvents<Bounds> {
 }
 
 export interface StreamingViewportController<Bounds> {
+  /** The full range of the data so far. */
   getBounds(): Bounds;
+  /** Whether the visible range follows new rows. */
   getViewportFollowing(): boolean;
   /** Fits once and pauses following. */
   fitViewport(): void;
   /** Enabling immediately fits the latest bounds, then follows future growth. */
   setViewportFollowing(following: boolean): void;
+  /** Listens to an event. Returns a function that stops listening. */
   on: TypedEmitter<StreamingViewportEvents<Bounds>>['on'];
 }
 

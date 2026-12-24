@@ -9,7 +9,9 @@ export interface LineWidthAdjustRequestEvent {
 }
 
 export interface LineEngineEvents extends XyEngineEvents {
+  /** Another row is hovered, or none (`null`). */
   hoverchange: LineHoverEvent | null;
+  /** The user asked for thicker or thinner lines. */
   linewidthadjustrequest: LineWidthAdjustRequestEvent;
 }
 

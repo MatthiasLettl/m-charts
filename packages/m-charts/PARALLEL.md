@@ -1,383 +1,331 @@
-# Parallel Coordinates
+<!-- Generated from apps/docs/content/en by `pnpm docs:generate`. Edit the pages there. -->
 
-Parallel coordinates is the WebGL2 line-segment engine under
-`packages/m-charts/src/m-parallel`. It supports numeric, categorical, boolean,
-and datetime axes; axis brush intervals; selected and preselected overlays;
-hover inspection; per-record color/opacity; and typed event handoff to the host.
+# Parallel coordinates
 
-The [renderer-neutral entry](PLOTS.md) accepts compact columns with per-axis
-zoom, pan, undo, reset and overlapping paths within 3 CSS pixels. The fixed
-WebGL2 factory still consults the supplied hover index for expanded buffers
-at full extent while it draws every line directly. Compact inputs and resident `clientView` plots pick against
-the rendered axes. `aggregationBackend` selects the brush computation. The
-fixed WebGL2 entry keeps TypeScript unless explicitly opted into `auto` or
-`rust-wasm`. The neutral entry defaults to `auto`.
+`createParallelPlot` draws one vertical axis per column, and one line per row. It shows
+which values go together across many columns. The idea goes back to
+[Alfred Inselberg](https://doi.org/10.1007/BF01898350) (1985).
 
-Both renderers draw every line while the adjacent-axis segments fit
-`directSegmentLimit` (default 2,000,000, about 500,000 rows with five axes).
-Above it, `renderMode: 'auto'` switches to hybrid: pairwise density over every
-record plus up to `representativeRecordLimit` (default 120,000) exact-style
-records. Each adjacent axis pair counts its records in `binResolution` (default
-256, 32–1024) screen bins per axis plus missing, below- and above-viewport
-bins, and draws one line per bin whose color is the mean record color and whose
-opacity grows with the count. Bins use 4 bits per color channel and at least
-one opacity step per visible record; fully transparent records are not
-counted. `renderMode: 'density'` skips the exact records
-and `'direct'` always draws every line. These four options are creation-only
-and match the WebGPU entry; commands, events, selection and brushing behave
-the same in every mode and on both renderers.
-
-WebGL2 counts bins with additive float blending. A context without
-`EXT_color_buffer_float` or `EXT_float_blend`, or whose texture limit cannot
-hold the bins, draws directly instead; `plot.getDensityDiagnostics()` reports
-the reason as `densityFallbackReason` along with `renderMode`,
-`densityVisible`, `binCount` and the last aggregation. An axis zoom or pan
-recounts only the pairs next to the changed axis, and a selection recounts
-only the selected and preselected layers. The first hybrid frame shows the
-density; exact records follow as soon as they are sampled. Direct mode on
-WebGL2 keeps its line opacity that adapts to the line count. For the
-compatible WebGPU/Wasm backend, see
-[PARALLEL_WEBGPU.md](PARALLEL_WEBGPU.md).
-
-This document is the human-facing API guide. Keep
-[llms.md](llms.md#parallel-coordinates-reference) as the detailed reference for
-full command signatures, event payload types, provenance, overlay contracts, and
-formatting helpers.
-
-## Source-Copy Imports
-
-For public source-copy integration, copy `plot-engine` and `client-data-view` plus
-`m-parallel/core` and `m-parallel/engine` into the host app. Add
-`m-parallel/adapters` or `m-parallel/react` only when the host uses those
-optional helpers. Import from copied `core` and `engine` paths:
-
-```ts
-import {
-  createParallelHoverIndex,
-  createParallelPlotBuffers,
-  type ParallelFastColumns,
-} from './vendor/m-charts/m-parallel/core/index.js';
-import {
-  createDefaultParallelBindings,
-  createParallelDomBrushHitTest,
-  createParallelPlot,
-} from './vendor/m-charts/m-parallel/engine/index.js';
+```html
+<div id="chart" style="height: 420px; margin: 12px 24px 40px"></div>
 ```
 
-Avoid importing from the chart top-level barrel in framework-neutral docs or
-source-copy hosts because optional helpers can be copied independently.
+```ts
+import {
+  createDefaultParallelAxes, createDefaultParallelBindings, createParallelDomBrushHitTest, createParallelPlot,
+  createParallelPlotBuffers,
+} from '@matthiaslettl/m-charts';
 
-## Minimal Example
+// 50,000 batteries. Capacity depends on temperature, and the maker on both.
+const count = 50_000;
+const makers = ['Alpha', 'Beta', 'Gamma'];
+const temperature = new Float32Array(count);
+const current = new Float32Array(count);
+const capacity = new Float32Array(count);
+const cycles = new Float32Array(count);
+const maker = Array.from({ length: count }, (_, row) => {
+  temperature[row] = 5 + Math.random() * 40;
+  current[row] = 1 + Math.random() * 4;
+  const code = Math.floor(Math.random() * makers.length);
+  capacity[row] = 95 - Math.abs(temperature[row]! - 24) * 0.7 - current[row]! * 2 - code * 4 + Math.random() * 6;
+  cycles[row] = capacity[row]! * 14 + Math.random() * 250;
+  return makers[code]!;
+});
+
+const buffers = createParallelPlotBuffers({
+  ids: Array.from({ length: count }, (_, row) => `battery-${row}`),
+  axisOrder: ['maker', 'temperature', 'current', 'capacity', 'cycles'],
+  axes: [
+    { key: 'maker', kind: 'categorical', label: 'Maker' },
+    { key: 'temperature', kind: 'numeric', label: 'Temperature', unit: '°C' },
+    { key: 'current', kind: 'numeric', label: 'Current', unit: 'A' },
+    { key: 'capacity', kind: 'numeric', label: 'Capacity', unit: '%' },
+    { key: 'cycles', kind: 'numeric', label: 'Cycles' },
+  ],
+  valuesByAxis: { maker, temperature, current, capacity, cycles },
+});
+const plot = await createParallelPlot(document.querySelector<HTMLElement>('#chart')!, { buffers, lineOpacityScale: 0.5 });
+plot.use(createDefaultParallelAxes());
+plot.use(createDefaultParallelBindings({ brushHitTest: createParallelDomBrushHitTest() }));
+plot.commands.commitBrushIntervals({ capacity: { min: 85, max: 100 } });
+```
+
+Drag with the right button on an axis to keep only a part of it. Several parts of one
+axis add up, and several axes narrow each other down.
+
+## Data
+
+This chart takes `buffers`. Create them once from your columns:
 
 ```ts
-const host = document.querySelector<HTMLDivElement>('#parallel');
-if (!host) throw new Error('Missing #parallel');
+import { createParallelPlotBuffers } from '@matthiaslettl/m-charts';
 
-const columns: ParallelFastColumns = {
+const buffers = createParallelPlotBuffers({
+  ids: ['row-1', 'row-2'],
   axisOrder: ['latency', 'throughput', 'healthy'],
   axes: [
     { key: 'latency', kind: 'numeric', label: 'Latency', unit: 'ms' },
     { key: 'throughput', kind: 'numeric', label: 'Throughput' },
     { key: 'healthy', kind: 'boolean', label: 'Healthy' },
   ],
-  ids: ['row-1', 'row-2'],
   valuesByAxis: {
-    latency: new Float32Array([12, 20]),
-    throughput: new Float32Array([900, 840]),
-    healthy: [true, false],
+    latency: new Float32Array([12, 20]), throughput: new Float32Array([900, 840]), healthy: [true, false],
   },
-};
-
-const buffers = createParallelPlotBuffers(columns, {
-  includeWebglSegmentBuffers: true,
 });
-const hoverIndex = createParallelHoverIndex(buffers);
-
-const plot = createParallelPlot(host, { buffers });
-
-const bindings = plot.use(createDefaultParallelBindings({
-  brushHitTest: createParallelDomBrushHitTest(),
-  coordinateTarget: host,
-  inputElement: host.parentElement ?? host,
-  inspection: { getHoverIndex: () => hoverIndex },
-  keyboardTarget: window,
-}));
-
-plot.on('selectionchange', (event) => {
-  console.log(event.selectedCount, event.filters);
-});
-
-// Later:
-bindings.dispose();
-plot.dispose();
 ```
 
-`createParallelDomBrushHitTest()` only works if the host renders compatible DOM
-axis guides and brush handles. `createDefaultParallelAxes()` renders exactly
-that DOM (see [Default Axes](#default-axes)). The default DOM contract selectors expect a
-`.parallel-fast-axis-guide` element with `data-axis="<parameterKey>"`, plus
-existing brush wrappers with `data-axis-range-index="<index>"` when move,
-resize, or remove interactions should target an existing interval. Hosts with
-different DOM, SVG, or canvas overlays should provide their own `brushHitTest`.
+An axis is `numeric`, `categorical`, `boolean` or `datetime-ns`. `axisOrder` decides
+which axes to show and in which order. A row with a missing value runs through a
+separate lane below the axes. For new data, create new buffers and pass them to
+`plot.update({ buffers })`.
 
-## Data Contract
+## Axes and brushes
 
-Build `ParallelBuffers` with `createParallelPlotBuffers(...)`. It encodes raw
-values into normalized typed arrays and can prebuild WebGL segment buffers.
-
-Required data:
-
-- `ids`: stable row IDs.
-- `axisOrder`: axis keys in display order.
-- `valuesByAxis`: arrays keyed by axis.
-
-Recommended data:
-
-- `axes[]`: axis labels, kinds, units, categories, and provenance source.
-- `includeWebglSegmentBuffers: true` in active rendering hosts.
-- `recordIdentityBySourceIndex` and `tableBySourceIndex` when events need
-  provenance or table identity.
-- `color` and `opacity` for per-record styling.
-- `preselectedSourceIndices` when the host wants a secondary highlighted set.
-
-Supported axis kinds are `numeric`, `datetime-ns`, `categorical`, and
-`boolean`. Brush intervals use raw display values in each axis domain. Multiple
-intervals on one axis are ORed; intervals across axes are ANDed.
-
-## Required Options And Updates
-
-`createParallelPlot(...)` requires `buffers`. Common optional state includes
-`brushIntervals`, `inspection`, `selectedSourceIndices`,
-`preselectedSourceIndices`, `preselectedOverlayEnabled`, `lineOpacityScale`, and
-`theme`.
-
-Use `plot.update(partialOptions)` for controlled host state. Parallel has one
-important exception: `plot.update({ brushIntervals })` is treated as a committed
-brush update and emits brush/selection events. Use
-`commands.previewBrushIntervals(...)` for lightweight drag previews and
-`commands.commitBrushIntervals(...)` for committed user actions.
-
-Lifecycle:
-
-1. Create a sized host DOM element.
-2. Build columns, then `ParallelBuffers`.
-3. Create the plot.
-4. Render host-owned axis guides/brush handles if pointer brushing is needed.
-5. Attach bindings with a matching `brushHitTest`.
-6. Subscribe with `plot.on(...)`.
-7. Reconcile host state through `plot.update(...)` or commands.
-8. Dispose subscriptions, bindings, then `plot.dispose()`.
-
-## Default Interactions
-
-These are owned by `createDefaultParallelBindings`, not by the renderer. The
-binding listens on `inputElement` for pointer/key input and can also listen on
-`keyboardTarget`. Shortcut handling ignores prevented events, `Alt`/`Ctrl`/Meta
-modified events, `shortcutGate() === false`, and targets rejected by
-`ignoreKeyboardTarget`.
-
-| Input | Default action |
-| --- | --- |
-| Right drag on an axis guide | Create or replace a brush interval on that axis. |
-| `Ctrl` + right drag on an axis guide | Append a brush interval on that axis. |
-| Right drag existing brush band | Move the brush interval. |
-| Right drag min/max handle | Resize the brush interval. |
-| Right double-click existing brush | Remove the brush interval. |
-| `Shift` + pointer move | Inspect nearest line path. |
-| `Escape` | Clear all active brushes when brushes exist. |
-| `,` or `-` | Emit line opacity decrease request. |
-| `.` or `+` | Emit line opacity increase request. |
-| `0` | Emit line opacity reset request. |
-| Left drag, or one finger drag | Zoom the nearest axis. |
-| Middle drag | Pan the nearest axis. |
-| Middle click, or double tap | Undo the last axis range. |
-| Two fingers | Zoom and pan the nearest axis. |
-| Tap | Inspect nearest line path. |
-| Hold, then drag | Create or replace a brush interval on the nearest axis. |
-| Finger drag on a brush or its ends | Move or resize the brush interval. |
-| Double tap on a brush | Remove the brush interval. |
-
-Every gesture can run another action, only report a `gesture` event, or be off.
-See [GESTURES.md](GESTURES.md), also for scrolling the page over a plot.
-
-Pointer brushing requires `brushHitTest` because axis guides and brush handles
-are host-rendered. Without a hit test, inspection and keyboard opacity
-shortcuts can still work, but pointer brushing cannot.
-
-The demo cheat sheet labels this as "Drag axis". In reusable bindings,
-right-drag is the built-in selection gesture. The demo route owns the concrete
-axis overlay DOM, sidebar controls, URL state, exports, and diagnostics. Those
-are not library responsibilities.
-
-## Commands And Events
-
-`commands.resolveInspectionAtPoint(query)` accepts an optional
-`query.isCurrent()`. Return `false` to discard a stale lookup. The default
-bindings cancel pending hover work on pointer leave, Shift release and
-viewport changes. WebGL2 stops at the next scan yield. WebGPU can finish
-submitted work and skip decoding the discarded result.
-
-Most used commands:
-
-- Lifecycle: `render`, `resize`, `getCanvas`, `getHoverCanvas`,
-  `getHostElement`, `getLayout`, `getRenderSnapshot`, `getStateSnapshot`.
-- Brush/selection: `previewBrushIntervals`, `cancelBrushPreview`, `commitBrushIntervals`,
-  `removeBrushInterval`, `clearBrushes`, `setSelectedSourceIndices`,
-  `setPreselectedSourceIndices`.
-- Inspection/hover: `setInspection`, `clearInspection`, `setHoverSourceIndex`,
-  `setHoverState`, `drawHover`.
-- Style/theme: `requestLineOpacityAdjustment`, `updateLineOpacityScale`,
-  `updateTheme`.
-- Overlays: `setOverlays`, `clearOverlays`, `getOverlays`.
-- Low-level event bridge: `emitBrushEvent`.
-
-Important events:
-
-- `brushpreview`, `brushcommit`, `brushchange`: active brushes, brush intervals,
-  target axis/range index, reason, source, modifiers, phase, and default action.
-- `brushcancel`: a preview ended without a commit, through
-  `cancelBrushPreview` or `pointercancel`. The committed brushes are back.
-- `selectionchange`: selected source indices, selected count, active brushes,
-  brush intervals, compute timings, reason, source, and query-ready filters.
-- `inspectionchange`: nearest record/segment, active axis, lookup source, and
-  resolve timing.
-- `hovervisualchange`: hover canvas visual state.
-- `lineopacityadjustrequest`: host handoff for opacity scale policy.
-- `overlaychange`, `metrics`, `renderstatechange`, `contextlost`,
-  `contextrestored`, `dispose`.
-- `layoutchange`: the host size (`reason: 'resize'`) or the buffers, axes or
-  domains (`reason: 'data'`, including streamed appends) changed. The payload
-  carries the same layout as `commands.getLayout()`.
-- `axisviewportpreview`, `axisviewportchange`: additive per-axis zoom/pan state
-  shared by WebGL-compatible engine integrations and the WebGPU renderer. The
-  default pointer binding commits once on release; previews remain available
-  for controlled/programmatic integrations.
-
-Selection filters are the backend-query handoff. Do not infer query predicates
-from overlay DOM.
-
-## Default Axes
-
-`createDefaultParallelAxes(options?)` is an opt-in, framework-free binding that
-draws the axes on WebGL2 and WebGPU plots. Use either it or your own axes:
+The brushes need axes that can be grabbed. The default axes draw them, and the hit test
+finds them:
 
 ```ts
-import {
-  createDefaultParallelAxes,
-  createDefaultParallelBindings,
-  createParallelDomBrushHitTest,
-  createParallelPlot,
-} from '@matthiaslettl/m-charts';
-
-const plot = await createParallelPlot(host, { buffers });
-const axes = createDefaultParallelAxes();
-const axesBinding = plot.use(axes);
-plot.use(createDefaultParallelBindings({
-  brushHitTest: createParallelDomBrushHitTest(),
-  coordinateTarget: host,
-  inputElement: host,
-}));
-axes.update({ tickCount: 4 }); // merges options, redraws every attached plot
-axes.redraw(); // forces a redraw, e.g. after host CSS changed
-axesBinding.dispose(); // removes the axes DOM
+plot.use(createDefaultParallelAxes());
+plot.use(createDefaultParallelBindings({ brushHitTest: createParallelDomBrushHitTest() }));
 ```
 
-It appends `.parallel-fast-axis-overlay` to the plot host and redraws on
-`layoutchange`, `axisviewportpreview`, `axisviewportchange` and brush overlay
-changes. Hover inspection does not redraw it. Each axis is a
-`.parallel-fast-axis-guide[data-axis]` with an axis line, ticks, boundary
-values, a title, missing and overflow rails, brush ranges and, on zoomed axes,
-reset buttons that restore one end of the range.
+The names of the axes are below the chart. Leave about 2 rem of space there, or hide
+them with `title: false`. For axes of your own, pass your own `brushHitTest`.
 
-Options (all optional):
+## Selection
 
-- `tickCount`: ticks per numeric or datetime axis, including both boundaries.
-  Defaults to 6, or 5 from six axes and 4 from eight axes. Categorical and
-  boolean axes label every visible category that fits the plot height.
-- `formatTick(value, axis, metadata)`: replaces tick, boundary and brush labels.
-- `title`: `(axis, metadata) => string`, or `false` to hide axis titles.
-- `restoreButtons`: set `false` to hide the per-end zoom reset buttons.
-- `className`: extra classes on the overlay root.
-- `defaultStyles`: the axes install zero-specificity (`:where()`) default
-  styles and add `parallel-fast-axis-defaults` to the root, so they render
-  without application CSS. Pass `false` when your CSS styles every class below,
-  including the root's position (for example `position: absolute; inset: 0`).
+```ts
+plot.on('selectionchange', ({ selectedCount, sourceIndices, filters }) => {
+  console.log(selectedCount, sourceIndices, filters);
+});
+plot.commands.commitBrushIntervals({ latency: { min: 0, max: 15 }, healthy: { min: 0.5, max: 1.5 } });
+```
 
-The axis titles sit about 1.8rem below the plot host, under the lowest
-boundary value. Leave that much room below the host, for example with
-`padding-bottom: 2rem` on its container, or hide them with `title: false`.
+Intervals use the values of the axis. `filters` describes the same choice as conditions
+for a server. During a drag of your own, call `previewBrushIntervals` and commit at the
+end.
 
-CSS hooks: `.parallel-fast-axis-overlay` (sets
-`--parallel-fast-axis-label-max-width` and `--parallel-fast-axis-tick-max-width`),
-`.parallel-fast-axis-guide` (plus `-first` and `-last`, and the
-`--parallel-fast-normal-axis-top`, `--parallel-fast-normal-axis-bottom`,
-`--parallel-fast-missing-axis-anchor`, `--parallel-fast-below-viewport-anchor`
-and `--parallel-fast-above-viewport-anchor` positions),
-`.parallel-fast-axis-line`, `.parallel-fast-axis-ticks`,
-`.parallel-fast-axis-tick`, `.parallel-fast-axis-tick-label`,
-`.parallel-fast-axis-tick-unit`, `.parallel-fast-axis-value-min` and `-max`,
-`.parallel-fast-axis-label`, `.parallel-fast-axis-special-rail`
-(`-missing-rail`, `-overflow-rail-below`, `-overflow-rail-above`, with
-`data-visible`), `.parallel-fast-axis-range-reset` (`-below`, `-above`), and the
-brush classes listed below. Test hooks use `data-testid` values such as
-`parallel-fast-axis-overlay`, `parallel-fast-axis-tick`,
-`parallel-fast-axis-brush` and `parallel-axis-restore-min`/`-max`.
+Unlike in the other charts, `plot.update({ brushIntervals })` reports events, as if
+someone had brushed.
 
-`commands.getLayout()` returns the host size and axis positions that custom
-axes can align to. `layoutchange` fires with `reason: 'resize'` (host resize or
-`commands.resize()`) or `'data'` when they change.
+## Zoom one axis
 
-## Overlays And Host UI
+Dragging along an axis zooms only this axis, and the rows outside continue in lanes above
+and below. The small buttons there bring one end back. From your code:
 
-The engine owns the base and hover canvases. With `createDefaultParallelAxes`
-the package also draws axis guides, labels and brushes. Otherwise the host owns
-axis labels, axis guides, brush handles. The host always owns inspection labels, side panels, popovers, URL state,
-exports, generated data loading, and diagnostics.
+```ts
+plot.commands.setAxisViewports({ latency: { min: 0, max: 50 } });
+plot.commands.undoAxisViewport();
+plot.commands.resetAxisViewports();
+```
 
-Parallel overlay kinds are `axis-brush`, `color-rule-brush`, and `inspection`.
-`axis-brush` and `color-rule-brush` carry `activeBrushes` and
-`brushIntervals`; `inspection` carries the current inspection payload.
+A zoom does not change which rows are selected.
 
-`createParallelDomBrushHitTest()` expects the default/demo DOM contract classes:
-`.parallel-fast-axis-guide`, `.parallel-fast-axis-brush`,
-`.parallel-fast-axis-brush-handle-min`,
-`.parallel-fast-axis-brush-handle-max`, and
-`.parallel-fast-axis-brush-band`. The axis guide must expose `data-axis`, and
-existing brush wrappers should expose `data-axis-range-index` so move, resize,
-and right double-click removal resolve the intended interval. Use a custom
-`brushHitTest` when your host renders different markup.
+## Many lines
 
-## Performance And Workers
+Up to two million line segments, about 500,000 rows with five axes, the chart draws every
+line. Above that, single lines would only fill the space. It then counts all rows between
+each pair of axes, draws the counts as density, and adds up to 120,000 real lines on top.
 
-Build `webglSegmentBuffers` once with `includeWebglSegmentBuffers: true` and
-reuse buffers during interaction. Cache `createParallelHoverIndex(buffers)` for
-large datasets and provide it through `inspection.getHoverIndex`; without an
-index, the default binding only uses a small-dataset fallback up to
-`smallDatasetFallbackRecordLimit`.
+These options change that, and can only be set at creation:
 
-Use `previewBrushIntervals(...)` during drags and commit once on pointer up.
-Keep selected source indices as typed arrays and materialize row objects only
-for panels or export.
-Without a client view, `plot.update({ buffers })` with the original unmasked
-buffers restores every row matching the current brush, including when
-WASM reuses its index.
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `renderMode` | `'auto'` | `'direct'` always draws every line, `'density'` only the counts. |
+| `directSegmentLimit` | 2,000,000 | Where `auto` switches. |
+| `representativeRecordLimit` | 120,000 | Real lines on top of the density. |
+| `binResolution` | 256 | Steps per axis when counting. |
 
-Parallel currently has no dedicated worker source requirement. If a host moves
-buffer building or selection into its own worker, keep the same command/event
-handoff and push finished buffers or selection state back through
-`plot.update(...)` or commands.
+Selections and hover always cover all rows. `Shift` and moving the mouse highlights every
+line near the pointer, also those hidden in the density.
 
-The default binding also reserves left drag for axis box zoom and middle drag
-for axis pan. Middle click invokes viewport undo. Programmatic hosts can use
-`setAxisViewports`, `undoAxisViewport`, and `resetAxisViewports`; viewport
-ranges do not change brush selection semantics.
+## Line opacity
 
-For numeric axes, `createParallelFastAxisTicks` increases decimal precision
-when neighboring ticks would have identical labels. The demo keeps the unit
-on the endpoints and hides repeated units on phones up to 480 CSS pixels wide.
+The keys `+`, `-` and `0` ask for another opacity, and your app decides:
 
-The shared WebGL2/WebGPU demo overlay shows ↑ Reset / ↓ Reset pills connected to overflow
-rails only where a range is clipped. Each restores just that axis's full
-maximum/minimum through `setAxisViewports`, preserving its opposite bound,
-other axes, and brushes. The buttons support keyboard activation; the
-separate ∅ Missing rail remains noninteractive.
+```ts
+plot.on('lineopacityadjustrequest', ({ adjustment, currentScale }) => {
+  const scale = adjustment === 'reset' ? 1 : currentScale * (adjustment === 'increase' ? 1.25 : 0.8);
+  plot.commands.updateLineOpacityScale(scale);
+});
+```
+
+## Parallel coordinates
+
+How to use them is described in [Parallel coordinates](#parallel-coordinates).
+
+### Options
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `buffers` (required) | `ParallelBuffers` | The data, prepared with `createParallelPlotBuffers`. |
+| `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
+| `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
+| `aggregationBackend` | `'auto' \| 'rust-wasm' \| 'typescript'` | Exact CPU finalization preference. Rust/WASM falls back to TypeScript. |
+| `requestTimestampQuery` | `boolean` | Requests optional GPU timestamp-query support. Creation-only. |
+| `sharedGpu` | `SharedGpu` | Share one GPU device with other plots. Creation-only. |
+| `clientView` | `ParallelClientViewBinding` | Optional creation-bound client pipeline; source data remains immutable. |
+| `forceWebglUnavailable` | `boolean` | Behaves as if WebGL2 were missing, to test your fallback. |
+| `preserveDrawingBuffer` | `boolean` | Keeps the last frame readable, for example for screenshots. Costs speed. |
+| `hostClassName` | `string` | CSS class of the element the chart creates. |
+| `theme` | `ParallelFastTheme` | Colors of the background, lines and selection. |
+| `selectedSourceIndices` | `Uint32Array` | Source rows shown as selected. |
+| `onMetrics` | `(event: ParallelFastRendererMetricsEvent) => void` | Called with every `metrics`. |
+| `binResolution` | `number` | Pairwise screen-bin resolution. Creation-only. |
+| `directSegmentLimit` | `number` | Maximum directly rendered adjacent-axis segments. Creation-only. |
+| `renderMode` | `'auto' \| 'density' \| 'direct'` | Controls automatic direct/density selection. Creation-only. |
+| `representativeRecordLimit` | `number` | Maximum exact-style records overlaid in density mode. Creation-only. |
+| `axisViewports` | `ParallelAxisViewports` | Visible range per axis. An axis without one shows all of its data. |
+| `baseCanvasClassName` | `string` | CSS class of the canvas with the lines. |
+| `baseCanvasLabel` | `string` | Accessible name of the canvas with the lines. |
+| `hoverCanvasClassName` | `string` | CSS class of the canvas with the hovered line. |
+| `lineOpacityScale` | `number` | Multiplies the opacity of all lines. |
+| `brushIntervals` | `ParallelBrushIntervals` | Selected ranges per axis. |
+| `inspection` | `ParallelFastInspectionState \| null` | Row shown in detail. |
+| `preselectedOverlayEnabled` | `boolean` | Highlights `preselectedSourceIndices`. |
+| `preselectedSourceIndices` | `Uint32Array` | Source rows to highlight before the user filters. |
+| `selectedVisualUpdateDelayMs` | `number` | Waits this long before drawing a new selection, so fast changes are drawn once. |
+
+### Columns
+
+What `createParallelPlotBuffers` takes:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `axisOrder` (required) | `ParallelFastAxisKey[]` | Axis keys from left to right. |
+| `ids` (required) | `string[]` | One stable id per row. |
+| `valuesByAxis` (required) | `Readonly<Record<ParallelFastAxisKey, ParallelFastValueArray>>` | The values of each axis, one per row. |
+| `axes` | `ParallelFastAxisSpec[]` | Label, kind, unit and range of each axis. |
+| `color` | `ParallelFastColorArray` | One color per row. |
+| `colorFormat` | `'rgba8' \| 'hex'` | `'rgba8'` for four bytes per row, `'hex'` for CSS hex strings. |
+| `opacity` | `ParallelFastOpacityArray` | One opacity per row, from 0 to 1. |
+| `preselectedSourceIndices` | `Uint32Array` | Source rows to highlight before the user filters. |
+| `recordIdentityBySourceIndex` | `{ id: string; sourceIndex: number; table: string }[]` | Your own record keys per source row, for looking up the original records. |
+| `tableBySourceIndex` | `string[]` | Name of the table each source row came from. |
+
+An axis in `axes`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `key` (required) | `ParallelFastAxisKey` | Column key. |
+| `categories` | `ParallelFastCategorySpec[]` | The categories in the order they appear on the axis. |
+| `kind` | `'boolean' \| 'numeric' \| 'datetime-ns' \| 'categorical'` | How the values are read: as numbers, categories, booleans or times. |
+| `label` | `string` | Name shown to the user. |
+| `source` | `ParallelFastSelectionSource` | Where the column comes from. Returned with selections. |
+| `unit` | `string` | Unit shown after the label. |
+
+### Commands
+
+| Command | Type | What it does |
+| --- | --- | --- |
+| `getCanvas` | `() => HTMLCanvasElement` | The canvas the chart draws on. |
+| `getHoverCanvas` | `() => HTMLCanvasElement` | The second canvas that shows the hovered line. |
+| `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
+| `getLayout` | `() => ParallelFastLayout` | Current host size and axis positions. Changes emit `layoutchange`. |
+| `getOverlays` | `() => ParallelFastOverlayDescriptor[]` | All current overlays: boxes while dragging and those from `setOverlays`. |
+| `getRenderSnapshot` | `() => ParallelFastRenderSnapshot` | What the last frame drew: viewport, sizes and render state. |
+| `getStateSnapshot` | `() => ParallelFastStateSnapshot` | The current state: viewport, selection, hover and options. |
+| `clearBrushes` | `(options?: ParallelFastBrushCommandOptions) => void` | Removes all ranges from the axes. |
+| `resetAxisViewports` | `(options?: ParallelFastAxisViewportCommandOptions) => void` | Shows the full range of every axis again. |
+| `undoAxisViewport` | `(options?: ParallelFastAxisViewportCommandOptions) => void` | Goes back to the previous axis ranges. |
+| `clearInspection` | `(options?: ParallelFastInspectionCommandOptions) => void` | Removes the row shown in detail. |
+| `clearOverlays` | `(kind?: ParallelFastOverlayKind) => void` | Removes all overlays, or only those of one kind. |
+| `commitBrushIntervals` | `(brushIntervals: ParallelBrushIntervals, options?: ParallelFastBrushCommandOptions) => void` | Sets the ranges on the axes and selects the matching rows. |
+| `drawHover` | `() => ParallelWebgl2HoverDrawMetrics \| null` | Draws only the hovered line again. |
+| `emitBrushEvent` | `(event: ParallelFastBrushEvent \| ParallelFastBrushCancelEvent) => void` | Emits a brush event. Custom bindings use it to report a drag. |
+| `emitGesture` | `(event: PlotGestureEvent) => void` | Emits `gesture`. Default bindings call it for gestures mapped to `'event'`. |
+| `cancelBrushPreview` | `(options?: ParallelFastBrushCommandOptions) => void` | Drop a brush preview and show the committed brushes again. The selection does not change. |
+| `previewBrushIntervals` | `(brushIntervals: ParallelBrushIntervals, options?: ParallelFastBrushCommandOptions) => void` | Shows ranges while the user drags, without a final selection. |
+| `render` | `() => void` | Draws now instead of on the next frame. |
+| `requestLineOpacityAdjustment` | `(adjustment: ParallelFastLineOpacityAdjustment, options?: ParallelFastLineOpacityAdjustCommandOptions) => void` | Emits a request for stronger or fainter lines. Your app applies it. |
+| `removeBrushInterval` | `(axis: ParallelParameter, axisRangeIndex: number, options?: ParallelFastBrushCommandOptions) => void` | Removes one range from an axis. |
+| `resolveInspectionAtPoint` | `(query: ParallelInspectionQuery) => Promise<ParallelNearestRecordResult \| null> \| null` | Finds the line nearest to a point. |
+| `resize` | `() => void` | Measures the host again. Size changes are normally noticed on their own. |
+| `setHoverSourceIndex` | `(sourceIndex: number \| null) => ParallelWebgl2HoverUpdateMetrics \| null` | Shows a source row as hovered, or none with `null`. |
+| `setHoverState` | `(state: ParallelFastHoverVisualState) => ParallelWebgl2HoverUpdateMetrics \| null` | Sets the hovered row and how it is drawn. |
+| `setInspection` | `(inspection: ParallelFastInspectionState \| null, options?: ParallelFastInspectionCommandOptions) => void` | Shows a row in detail, or none with `null`. |
+| `setOverlays` | `(overlays: ParallelFastOverlayDescriptor[], reason?: 'replace' \| 'set') => void` | Replaces your overlays, such as lines, regions and labels. |
+| `setPreselectedSourceIndices` | `(sourceIndices: Uint32Array) => void` | Highlights these source rows. |
+| `setAxisViewports` | `(axisViewports: ParallelAxisViewports, options?: ParallelFastAxisViewportCommandOptions) => void` | Sets the visible range of one or more axes. |
+| `setSelectedSourceIndices` | `(sourceIndices: Uint32Array, options?: ParallelFastSelectionCommandOptions) => void` | Shows these source rows as selected. |
+| `updateLineOpacityScale` | `(lineOpacityScale: number) => ParallelWebgl2RendererDrawMetrics \| null` | Changes how strong the lines are drawn. |
+| `updateTheme` | `(theme: ParallelFastTheme \| undefined) => { base: ParallelWebgl2RendererDrawMetrics \| null; hover: ParallelWebgl2HoverDrawMetrics \| null }` | Changes the colors and draws again. |
+
+### Events
+
+| Event | Payload | When |
+| --- | --- | --- |
+| `axisviewportchange` | `ParallelFastAxisViewportChangeEvent` | The visible range of an axis changed. |
+| `axisviewportpreview` | `ParallelFastAxisViewportChangeEvent` | The visible range of an axis changes while the user drags. |
+| `contextlost` | `ParallelFastContextEvent` | The browser took the graphics context away. The chart restores itself. |
+| `contextrestored` | `ParallelFastContextEvent` | The graphics context is back and the chart was drawn again. |
+| `dispose` | `ParallelFastDisposeEvent` | The chart was removed. |
+| `brushcancel` | `ParallelFastBrushCancelEvent` | A drag was cancelled. The selection stays as it was. |
+| `brushchange` | `ParallelFastBrushEvent` | The ranges on the axes changed. |
+| `brushcommit` | `ParallelFastBrushEvent & { phase: 'commit' }` | A drag ended. |
+| `brushpreview` | `ParallelFastBrushEvent` | A drag moved. |
+| `hovervisualchange` | `ParallelFastHoverVisualChangeEvent` | The hovered line was drawn or removed. |
+| `gesture` | `PlotGestureEvent` | Gestures that the default bindings map to `'event'`. |
+| `inspectionchange` | `ParallelFastInspectionChangeEvent` | The row shown in detail changed. |
+| `layoutchange` | `ParallelFastLayoutChangeEvent` | The size or position of the chart's areas changed. |
+| `lineopacityadjustrequest` | `ParallelFastLineOpacityAdjustRequestEvent` | The user asked for stronger or fainter lines. |
+| `metrics` | `ParallelFastRendererMetricsEvent` | Timings of the last draw, for diagnostics. |
+| `overlaychange` | `ParallelFastOverlayChangeEvent` | The overlays changed. |
+| `renderstate` | `ParallelFastRenderStateEvent` | Same as `renderstatechange`. |
+| `renderstatechange` | `ParallelFastRenderStateEvent` | Drawing started, finished or failed. |
+| `selectionchange` | `ParallelFastSelectionChangeEvent` | The selected rows changed. |
+
+### Theme
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `backgroundColor` | `[number, number, number, number]` | Background of the whole chart, as RGBA with channels from 0 to 1. |
+| `lineColor` | `[number, number, number, number]` | Color of lines without their own, with channels from 0 to 1. |
+| `preselectedColor` | `[number, number, number, number]` | Color of highlighted rows, with channels from 0 to 1. |
+| `selectedColor` | `[number, number, number, number]` | Color of selected rows, with channels from 0 to 1. |
+
+### Gestures
+
+Options of `createDefaultParallelBindings`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `brushHitTest` | `ParallelFastBrushHitTest \| null` | Your own lookup of the axis or range under the pointer. |
+| `axisBrushGestures` | `ParallelFastAxisBrushGesture[]` | Extra modifier and button combinations that draw a range on an axis. |
+| `coordinateTarget` | `HTMLElement` | Element that pointer positions are measured from. Defaults to the chart's host. |
+| `gestures` | `ParallelGestureMap` | What each mouse, keyboard and touch gesture does, on top of the defaults. `'event'` only emits the `gesture` event, `false` turns a gesture off. |
+| `ignoreKeyboardTarget` | `(target: EventTarget \| null) => boolean` | Return `true` to ignore keys pressed in an element, such as a text field. |
+| `inputAdapter` | `DomInputAdapter` | Your own source of pointer, wheel and key events. |
+| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the chart's host. |
+| `inspection` | `ParallelFastInspectionOptions` | How the row under the pointer is looked up. |
+| `keyboardTarget` | `EventTarget` | Element that receives keyboard shortcuts. |
+| `pageScroll` | `boolean` | Vertical swipes over the plot scroll the page. One finger then drags after a hold. Default false: the plot takes every swipe. |
+| `shortcutGate` | `() => boolean` | Return `false` to turn keyboard shortcuts off for a moment. |
+
+### Axes
+
+Options of `createDefaultParallelAxes`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `tickCount` | `number` | Ticks per numeric or datetime axis, including both boundary values. Defaults to 6, or 5 from six axes and 4 from eight axes. Categorical and boolean axes label every visible category that fits. |
+| `formatTick` | `(value: number, axis: ParallelParameter, metadata: ParallelFastAxisMetadata \| undefined) => string` | Replaces tick, boundary and brush labels. Categories are passed as their encoded value. |
+| `title` | `false \| ((axis: ParallelParameter, metadata: ParallelFastAxisMetadata \| undefined) => string)` | Axis titles. Defaults to the axis metadata label or key; `false` hides them. |
+| `restoreButtons` | `boolean` | Shows "Reset" buttons that restore one end of a zoomed axis. Defaults to true. |
+| `className` | `string` | Extra class names for the overlay root. |
+| `defaultStyles` | `boolean` | Installs zero-specificity default styles so the axes render without application CSS, and marks the root with `parallel-fast-axis-defaults`. Any rule for the documented classes overrides them. Pass false when your CSS styles every class. Defaults to true. |
+
+| Class name | Element |
+| --- | --- |
+| `parallel-fast-axis-overlay` | The element with everything |
+| `parallel-fast-axis-guide` | One axis, with its key in `data-axis` |
+| `parallel-fast-axis-line`, `parallel-fast-axis-tick`, `parallel-fast-axis-tick-label` | Line, ticks and values |
+| `parallel-fast-axis-value-min`, `parallel-fast-axis-value-max` | Values at the ends |
+| `parallel-fast-axis-label` | Name of the axis |
+| `parallel-fast-axis-special-rail` | Lanes for missing values and values outside of the zoom |
+| `parallel-fast-axis-range-reset` | Buttons that bring one end of the axis back |
+| `parallel-fast-axis-brush`, `parallel-fast-axis-brush-band` | A selected part of the axis |
+| `parallel-fast-axis-brush-handle-min`, `parallel-fast-axis-brush-handle-max` | Its ends |
+
+`createParallelDomBrushHitTest()` finds axes and brushes by these names. For axes of your own, use
+the same names, or pass your own `brushHitTest`.

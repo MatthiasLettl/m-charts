@@ -11,7 +11,9 @@ export type ClientDataValue = ClientDataScalar | bigint | null | undefined;
 export type ClientDataFieldValues = ArrayLike<ClientDataValue>;
 
 export interface ClientDataField {
+  /** How the values are read: as numbers, categories, booleans or times. */
   readonly kind: ClientDataFieldKind;
+  /** One value per source row. */
   readonly values: ClientDataFieldValues;
 }
 
@@ -65,8 +67,11 @@ export type ClientDataPredicate =
 export interface ClientDataFilter {
   /** Defaults to source. Transformed filters do not feed back into differences. */
   readonly stage?: 'source' | 'transformed';
+  /** `false` keeps it in the list without using it. */
   readonly enabled?: boolean;
+  /** Unique id among the filters. */
   readonly id: string;
+  /** Rows that match stay visible. */
   readonly predicate: ClientDataPredicate;
 }
 
@@ -128,9 +133,13 @@ export type ClientStyleExpression =
     };
 
 export interface ClientStyleRule {
+  /** Color, opacity, size, shape or rotation to set. */
   readonly channels: Partial<Readonly<Record<ClientStyleChannel, ClientStyleExpression>>>;
+  /** `false` keeps it in the list without using it. */
   readonly enabled?: boolean;
+  /** Unique id among the style rules. */
   readonly id: string;
+  /** Only styles rows that match. Styles all rows without it. */
   readonly when?: ClientDataPredicate;
 }
 
@@ -206,28 +215,46 @@ export interface ClientDataAsyncEvaluator {
 }
 
 export interface ClientDataView {
+  /** The columns this view reads. They are never changed. */
   readonly dataset: ClientDataSet;
+  /** Adds a filter at the end of the list. Throws when the id is taken. */
   addFilter(filter: ClientDataFilter): void;
+  /** Adds a style rule at the end of the list. Later rules win. */
   addStyle(style: ClientStyleRule): void;
+  /** Adds a calculated field at the end of the list. Later steps can read it. */
   addTransformation(transformation: ClientDataTransformation): void;
+  /** Runs the current filters, calculations and styles and returns the result. */
   evaluate(): ClientDataViewEvaluation;
   /** Reject a mutation before it becomes visible to any subscriber. */
   validateWith(validator: (evaluation: ClientDataViewEvaluation, state: ClientDataViewState) => void): ClientDataViewUnsubscribe;
+  /** A detached copy of the state that can be stored as JSON. */
   exportState(): ClientDataViewState;
+  /** The current filters, in order, as a frozen snapshot. */
   getFilters(): readonly ClientDataFilter[];
+  /** The current state as a frozen snapshot. */
   getState(): Readonly<ClientDataViewState>;
+  /** The current style rules, in order, as a frozen snapshot. */
   getStyles(): readonly ClientStyleRule[];
+  /** The current transformations, in order, as a frozen snapshot. */
   getTransformations(): readonly ClientDataTransformation[];
+  /** Calls the listener after a change. Returns a function that stops listening. */
   on(
     event: 'change' | 'filterchange' | 'stylechange' | 'transformationchange',
     listener: ClientDataViewListener,
   ): ClientDataViewUnsubscribe;
+  /** Removes the filter with this id. */
   removeFilter(id: string): void;
+  /** Removes the style rule with this id. */
   removeStyle(id: string): void;
+  /** Removes the transformation with this id. */
   removeTransformation(id: string): void;
+  /** Puts the filters in this order. Pass every id once. */
   reorderFilters(ids: readonly string[]): void;
+  /** Puts the style rules in this order. Pass every id once. */
   reorderStyles(ids: readonly string[]): void;
+  /** Puts the transformations in this order. Pass every id once. */
   reorderTransformations(ids: readonly string[]): void;
+  /** Replaces the whole state in one step, for example with a stored one. */
   replaceState(state: ClientDataViewState): void;
   /** Atomic worker evaluation. Resolves false if superseded by another mutation. */
   replaceStateAsync(state: ClientDataViewState): Promise<boolean>;
@@ -246,8 +273,11 @@ export interface ClientDataView {
    * `replace` and no `targetId`.
    */
   setRowMask(mask: Uint32Array | null): void;
+  /** Replaces the filter with this id and keeps its position. */
   updateFilter(id: string, filter: ClientDataFilter): void;
+  /** Replaces the style rule with this id and keeps its position. */
   updateStyle(id: string, style: ClientStyleRule): void;
+  /** Replaces the transformation with this id and keeps its position. */
   updateTransformation(id: string, transformation: ClientDataTransformation): void;
 }
 
@@ -258,9 +288,12 @@ export interface ClientDataView {
 export type ClientDataViewInstance = ClientDataView;
 
 export interface CreateClientDataViewOptions {
+  /** Evaluates in a worker instead of on the main thread. */
   readonly asyncEvaluator?: ClientDataAsyncEvaluator;
   /** Receives subscriber errors after commit; other subscribers still run. Defaults to console.error. */
   readonly onListenerError?: (error: unknown, event: ClientDataViewChangeEvent) => void;
+  /** The columns the view reads. */
   readonly dataset: ClientDataSet;
+  /** Filters, transformations and styles to start with. */
   readonly state?: Partial<Omit<ClientDataViewState, 'revision' | 'version'>>;
 }

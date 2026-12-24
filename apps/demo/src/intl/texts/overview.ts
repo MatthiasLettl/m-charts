@@ -103,8 +103,8 @@ export const getOverviewTexts = createTexts({
 
 /** Texts with links in them. */
 export const overviewLinkTexts = {
-  'm-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest: the package includes {#link}an integration guide{/link} written for agents and people.':
-    'm-charts liefert dir schnelle Bausteine, kein fertiges Dashboard. Den Rest kann dein Coding-Agent bauen: Im Paket liegt {#link}eine Anleitung{/link} für Agenten und Menschen.',
+  'm-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest: {#link}the documentation{/link} also comes as a single file for it.':
+    'm-charts liefert dir schnelle Bausteine, kein fertiges Dashboard. Den Rest kann dein Coding-Agent bauen: {#link}Die Doku{/link} gibt es für ihn auch als eine einzige Datei.',
   'When a view gets too dense, a chart can draw a sample or the density instead of single rows. Selections still use all rows. The picture of the map uses data from {#link}OpenStreetMap{/link}.':
     'Wird es zu eng, kann ein Diagramm eine Stichprobe oder die Dichte statt einzelner Zeilen zeichnen. Eine Auswahl nutzt trotzdem alle Zeilen. Das Bild der Karte verwendet Daten von {#link}OpenStreetMap{/link}.',
 } as const;

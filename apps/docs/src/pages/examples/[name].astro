@@ -1,0 +1,82 @@
+---
+import '@fontsource-variable/geist';
+
+const markup = import.meta.glob<string>('../../examples/*.html', { eager: true, import: 'default', query: '?raw' });
+
+export function getStaticPaths() {
+  return Object.keys(import.meta.glob('../../examples/*.ts'))
+    .map((file) => ({ params: { name: file.slice(file.lastIndexOf('/') + 1, -3) } }));
+}
+
+const { name } = Astro.params;
+const body = markup[`../../examples/${name}.html`] ?? '<div id="chart" style="height: 420px"></div>';
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="/docs/favicon.svg" />
+    <meta name="robots" content="noindex" />
+    <title>{`${name} · m-charts example`}</title>
+    <script is:inline>
+      // The colors of the page around the example, or those of the last visit.
+      (() => {
+        const outer = window.frameElement?.ownerDocument.documentElement;
+        const read = () => outer?.dataset.theme
+          || localStorage.getItem('starlight-theme')
+          || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+        const apply = () => {
+          document.documentElement.dataset.theme = read();
+          document.dispatchEvent(new Event('themechange'));
+        };
+        apply();
+        if (!outer) return;
+        document.documentElement.dataset.embedded = '';
+        new MutationObserver(apply).observe(outer, { attributeFilter: ['data-theme'] });
+        // The page scrolls past an example until someone clicks into it.
+        let isActive = false;
+        addEventListener('pointerdown', () => { isActive = true; }, true);
+        addEventListener('blur', () => { isActive = false; });
+        document.documentElement.addEventListener('pointerleave', () => { isActive = false; });
+        addEventListener('wheel', (event) => {
+          if (!isActive && !event.ctrlKey) event.stopImmediatePropagation();
+        }, { capture: true, passive: true });
+      })();
+    </script>
+  </head>
+  <body data-example={name}>
+    <Fragment set:html={body} />
+    <p id="error" role="alert" hidden></p>
+    <script>
+      const examples = import.meta.glob('../../examples/*.ts');
+      const name = document.body.dataset.example!;
+      const showError = (reason: unknown) => {
+        const error = document.querySelector<HTMLElement>('#error')!;
+        error.textContent = reason instanceof Error ? reason.message : String(reason);
+        error.hidden = false;
+      };
+      examples[`../../examples/${name}.ts`]!().then(() => { document.body.dataset.ready = ''; }, showError);
+    </script>
+  </body>
+</html>
+
+<style is:global>
+  :root { color-scheme: light; background: #fff; color: #27272a; font: 13px/1.5 'Geist Variable', system-ui, sans-serif; }
+  :root[data-theme='dark'] { color-scheme: dark; background: #111113; color: #e4e4e7; }
+  html, body { height: 100%; margin: 0; }
+  /* Kerning in Geist moves the decimal point of a small 7.3 under the 7. */
+  body { font-kerning: none; }
+  body { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+  /* The chart fills the box of the page, whatever height the code gives it. */
+  #chart, #table { flex: 1; min-height: 0; }
+  @media (width < 520px) { #scatter, #histogram { height: 170px !important; } }
+  p { margin: 0; }
+  #error { color: #b42318; }
+  :root[data-theme='dark'] #error { color: #fda4af; }
+  button, input, select { font: inherit; }
+  /* What `drawOverlays` of the example "overlays" draws while dragging. */
+  .rectangle-zoom { fill: rgb(37 99 235 / 0.12); stroke: #2563eb; }
+  .rectangle-selection, .lasso { fill: rgb(13 148 136 / 0.16); stroke: #0d9488; }
+</style>

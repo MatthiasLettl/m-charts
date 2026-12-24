@@ -62,13 +62,16 @@ export interface DefaultHistogramBindingsOptions {
    * `'event'` only emits the `gesture` event, `false` turns a gesture off.
    */
   gestures?: HistogramGestureMap;
+  /** Element that receives pointer, touch and keyboard input. Defaults to the parent of the chart's host. */
   inputElement?: HTMLElement;
   /**
    * Vertical swipes over the plot scroll the page. One finger then drags
    * sideways or after a hold. Default false: the plot takes every swipe.
    */
   pageScroll?: boolean;
+  /** Extra modifier and button combinations that draw a rectangle. */
   rectangleBrushGestures?: readonly HistogramRectangleBrushGesture[];
+  /** Prevents the browser's context menu over the chart. */
   suppressContextMenu?: boolean;
 }
 

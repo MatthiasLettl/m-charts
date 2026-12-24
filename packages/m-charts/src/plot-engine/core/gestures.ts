@@ -49,9 +49,11 @@ export interface PlotGestureEvent {
   readonly delta?: { readonly mode: number; readonly x: number; readonly y: number };
   /** Name without modifiers, for example `'touch-tap'` or `'key:f'`. */
   readonly gesture: string;
+  /** Modifier keys held during the gesture. */
   readonly modifiers: InputModifiers;
   /** For example to call `preventDefault()`. */
   readonly originalEvent: Event;
+  /** Start, movement, end or cancellation of a drag. */
   readonly phase: BrushPhase;
   /** The subplot or axis where the gesture began. Null outside of them and for keys. */
   readonly plotId: string | null;

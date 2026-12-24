@@ -81,9 +81,13 @@ export interface ParallelWebgl2DensityDiagnostics extends ParallelDensityDiagnos
 }
 
 export interface ParallelFastTheme {
+  /** Background of the whole chart, as RGBA with channels from 0 to 1. */
   backgroundColor: readonly [number, number, number, number];
+  /** Color of lines without their own, with channels from 0 to 1. */
   lineColor: readonly [number, number, number, number];
+  /** Color of highlighted rows, with channels from 0 to 1. */
   preselectedColor: readonly [number, number, number, number];
+  /** Color of selected rows, with channels from 0 to 1. */
   selectedColor: readonly [number, number, number, number];
 }
 

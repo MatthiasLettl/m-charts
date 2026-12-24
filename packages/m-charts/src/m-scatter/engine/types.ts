@@ -61,18 +61,26 @@ export type FastScatterRendererFactory = (
 ) => FastScatterRendererLike;
 
 export interface FastScatterEngineOptions extends FastScatterControllerOptions {
+  /** CSS class of the canvas. */
   canvasClassName?: string;
+  /** Accessible name of the canvas. */
   canvasLabel?: string;
+  /** CSS class of the element the chart creates. */
   hostClassName?: string;
   navigatorCssPx?: number;
+  /** CSS class of the overlay element. */
   overlayClassName?: string;
+  /** Called with every `referencelinechange`. */
   onReferenceLineChange?: (event: FastScatterReferenceLineChangeEvent) => void;
+  /** Called with every `referencelinecreaterequest`. */
   onReferenceLineCreateRequest?: (
     event: FastScatterReferenceLineCreateRequestEvent,
   ) => void;
+  /** Called with every `referencelinehoverchange`. */
   onReferenceLineHoverChange?: (
     event: FastScatterReferenceLineHoverEvent | null,
   ) => void;
+  /** Vertical lines at an x value. The user can move the draggable ones. */
   referenceLines?: readonly FastScatterReferenceLine[];
   /** Optional prepared domain used to avoid rescanning appended columns. */
   dataDomain?: FastScatterDataDomain;
@@ -116,7 +124,9 @@ export interface FastScatterPlotOptions extends FastScatterEngineOptions {
   aggregationBackend?: AggregationBackend;
   /** Creation-only pipeline over resident source rows. */
   clientView?: FastScatterClientViewBinding;
+  /** Behaves as if WebGL2 were missing, to test your fallback. */
   forceWebglUnavailable?: boolean;
+  /** Keeps the last frame readable, for example for screenshots. Costs speed. */
   preserveDrawingBuffer?: boolean;
   rendererFactory?: FastScatterRendererFactory;
 }
@@ -132,15 +142,23 @@ export interface FastScatterPlotInstance extends Disposable {
   getGpuInfo?(): GpuInfo;
   /** Computation used by the built-in WebGL2 renderer. */
   getAggregationDiagnostics?(): ReturnType<import('../core/renderer.js').FastScatterWebglRenderer['getAggregationDiagnostics']> | undefined;
+  /** The canvas the chart draws on. */
   readonly canvas: HTMLCanvasElement;
+  /** Everything you can ask the chart to do. */
   readonly commands: FastScatterPlotCommands;
+  /** The element the chart was created in. */
   readonly hostElement: HTMLElement;
+  /** The element above the canvas for your own HTML. */
   readonly overlayElement: HTMLDivElement;
+  /** Removes the chart and frees its memory. */
   dispose(): void;
+  /** Listens to an event. Returns a function that stops listening. */
   on<K extends FastScatterEngineEventName>(
     event: K,
     handler: (payload: FastScatterEngineEvents[K]) => void,
   ): Unsubscribe;
+  /** Changes options. Only what you pass changes. */
   update(options: Partial<Omit<FastScatterPlotOptions, 'aggregationBackend' | 'clientView'>>): void;
+  /** Adds mouse, touch and keyboard bindings. Returns a disposable that removes them. */
   use(binding: FastScatterBinding): Disposable;
 }

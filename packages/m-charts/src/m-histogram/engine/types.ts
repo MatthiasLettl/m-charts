@@ -91,32 +91,54 @@ export interface HistogramPlotOptions {
   aggregationBackend?: AggregationBackend;
   /** Creation-only pipeline over resident source rows. */
   clientView?: HistogramClientViewBinding;
+  /** Counts you computed yourself. The chart then does not count the rows. */
   aggregation?: HistogramAggregationSet;
+  /** For bindings of your own. The default gestures take their axes from `gestures`. */
   axisMode?: 'x' | 'xy' | 'y';
+  /** Bin size per subplot. Chosen from the data without it. */
   binSizes?: readonly HistogramBinSizeState[];
+  /** CSS class of the canvas. */
   canvasClassName?: string;
+  /** Accessible name of the canvas. */
   canvasLabel?: string;
+  /** The data. Columns are used as they are and must not be changed afterwards. */
   columns?: HistogramColumns;
+  /** Shows only this subplot. */
   focusedSubplotId?: string | null;
+  /** Behaves as if WebGL2 were missing, to test your fallback. */
   forceWebglUnavailable?: boolean;
+  /** CSS class of the element the chart creates. */
   hostClassName?: string;
+  /** Source row shown as hovered. */
   hoverSourceIndex?: number | null;
+  /** Called with every `hoverchange`. */
   onHoverChange?: (event: HistogramHoverEvent | null) => void;
+  /** Called with every `measurementchange`. */
   onMeasurementChange?: (event: HistogramMeasurementEvent | null) => void;
+  /** Called with every `metrics`. */
   onMetrics?: (event: HistogramMetricsEvent) => void;
+  /** Called with every `selectionchange`. */
   onSelectionChange?: (event: HistogramSelectionEvent) => void;
+  /** Called with every `viewportchange`. */
   onViewportChange?: (
     viewport: HistogramViewport,
     reason: HistogramViewportChangeReason,
     phase: HistogramViewportChangePhase,
   ) => void;
+  /** CSS class of the overlay element. */
   overlayClassName?: string;
+  /** Keeps the last frame readable, for example for screenshots. Costs speed. */
   preserveDrawingBuffer?: boolean;
   rendererFactory?: HistogramRendererFactory;
+  /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array | readonly number[];
+  /** Parameters and subplots to show. */
   spec: HistogramPlotSpec;
+  /** Colors of the background, bars, selection and hover. */
   theme?: HistogramRendererTheme;
+  /** The default gestures only read `'lasso'`: selecting then draws a free shape. The other values are for bindings of your own. */
   mode?: HistogramInteractionMode;
+  /** Visible range of each subplot. Fits the data without it. */
   viewport?: HistogramViewport;
 }
 

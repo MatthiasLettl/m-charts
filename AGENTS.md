@@ -2,7 +2,7 @@
 
 - Keep changes focused and do not revert unrelated user or agent edits.
 - This repo contains the `m-charts` WebGL2 and WebGPU library, its demo app,
-  docs, tests, and benchmark helpers. Keep additions within that scope; do not
+  documentation site, tests, and benchmark helpers. Keep additions within that scope; do not
   add alternate charting libraries, local env files, generated datasets, or
   unrelated demo routes.
 - Treat `.env`, `.env.local`, generated datasets, reports, `dist`, and
@@ -15,6 +15,8 @@
   generated fixtures, environment setup, or app-only code.
 - Demo routes in `apps/demo` may import `m-charts` package APIs and local
   demo-only data/state/theme modules.
+- Visible texts of the demo always go through `t()`, and new ones need German in
+  `apps/demo/src/intl/texts`.
 - The demo's Tailwind CSS only scans the files listed with `@source` in
   `apps/demo/src/index.css`; add new Tailwind-styled files there.
 - Preserve public API compatibility. Prefer compatibility exports over
@@ -43,6 +45,8 @@ shared behavior:
 pnpm typecheck
 pnpm lint
 pnpm test:unit
+pnpm docs:check
+pnpm test:docs
 pnpm test:e2e
 pnpm build
 pnpm check:package
@@ -51,13 +55,25 @@ pnpm check:package
 `pnpm check:package` installs the packed npm tarball into a temporary consumer
 and enforces the bundle budgets. Releases follow `RELEASING.md`.
 
-Update `README.md`, `packages/m-charts/llms.md`, package notes, and
-`CHANGELOG.md` when public API, interactions, commands, events, validation
-commands, routes, or migration behavior change.
+## Documentation
 
-`packages/m-charts/README.md` is the npm page. Sections between
-`<!-- shared:name -->` markers repeat `README.md` word for word; edit them in
-`README.md` and copy the block into the package README. `pnpm check:package`
-fails when they differ and type-checks every `ts` example in the package
-README, `GESTURES.md` and `LINKED_PLOTS.md` against the packed package. Keep repository-only topics (source copy,
-demo setup, validation, benchmarks) out of the package README.
+`apps/docs/content` is the only source of the documentation, one Markdown file per page
+in `en` and `de`. `docs/development.md` describes its directives and scripts.
+
+- A change of public API, defaults, interactions, commands or events belongs in the same
+  pull request as its documentation: the comments in the types, which become the tables
+  of the reference, the English and the German page, and `CHANGELOG.md`.
+- After changing an English page, change the German one, then run
+  `pnpm docs:translated <page>`. The tables of the reference stay English.
+- Run `pnpm docs:generate` and commit the result. It writes `llms.md`, `SCATTER.md`,
+  `TABLE.md` and the other guides in `packages/m-charts`. Never edit those by hand.
+- Name every code block of an English page. The German page shows it with
+  `::code{name="…"}`. `pnpm docs:check` compares all of them with the library.
+- Link a source where a page states something that is not ours, such as a browser API, a
+  standard or a paper, and read it before you link it. Leave out links that only decorate.
+
+The READMEs are short and written by hand. `packages/m-charts/README.md` is the npm page.
+Sections between `<!-- shared:name -->` markers repeat `README.md` word for word; edit
+them there and copy them. `pnpm check:package` fails when they differ, and checks the
+code of the README and of the documentation against the packed package. Notes for people
+who work on this repository belong in `docs/development.md`.

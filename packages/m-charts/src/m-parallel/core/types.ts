@@ -12,11 +12,17 @@ export interface ParallelFastSelectionSource {
 }
 
 export interface ParallelFastAxisSpec {
+  /** The categories in the order they appear on the axis. */
   categories?: readonly ParallelFastCategorySpec[];
+  /** How the values are read: as numbers, categories, booleans or times. */
   kind?: ParallelFastAxisKind;
+  /** Column key. */
   key: ParallelFastAxisKey;
+  /** Name shown to the user. */
   label?: string;
+  /** Where the column comes from. Returned with selections. */
   source?: ParallelFastSelectionSource;
+  /** Unit shown after the label. */
   unit?: string;
 }
 
@@ -103,18 +109,28 @@ export type ParallelFastAxisMetadata =
   | ParallelFastDatetimeNsAxisMetadata;
 
 export interface ParallelFastColumns {
+  /** Axis keys from left to right. */
   axisOrder: readonly ParallelFastAxisKey[];
+  /** Label, kind, unit and range of each axis. */
   axes?: readonly ParallelFastAxisSpec[];
+  /** One color per row. */
   color?: ParallelFastColorArray;
+  /** `'rgba8'` for four bytes per row, `'hex'` for CSS hex strings. */
   colorFormat?: 'rgba8' | 'hex';
+  /** One stable id per row. */
   ids: readonly string[];
+  /** One opacity per row, from 0 to 1. */
   opacity?: ParallelFastOpacityArray;
+  /** Source rows to highlight before the user filters. */
   preselectedSourceIndices?: Uint32Array;
+  /** Your own record keys per source row, for looking up the original records. */
   recordIdentityBySourceIndex?: readonly {
     id: string;
     sourceIndex: number;
     table: string;
   }[];
+  /** Name of the table each source row came from. */
   tableBySourceIndex?: readonly string[];
+  /** The values of each axis, one per row. */
   valuesByAxis: Readonly<Record<ParallelFastAxisKey, ParallelFastValueArray>>;
 }

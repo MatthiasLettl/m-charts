@@ -1,0 +1,467 @@
+# Development
+
+How this repository works. What the library does and how to use it is described in the
+[documentation](https://m-charts.matthiaslettl.com/docs/).
+
+## Demo App
+
+In each fresh checkout or worktree, use the pnpm version pinned in
+`package.json`. Run these commands from the repository root. The setup script
+installs the locked dependencies and regenerates the local demo samples in
+`apps/demo/public/data`. Use `pnpm run setup` with the explicit `run` because
+`pnpm setup` configures pnpm itself.
+
+```sh
+pnpm run setup
+pnpm dev
+```
+
+Run `pnpm build:vercel` to build the hosted site: the demo with the documentation below
+`/docs/`. It skips local public data and limits the static output of the demo to 20 MB. A Web Worker generates the
+large built-in samples on first use and caches them in IndexedDB when available.
+The first open takes extra CPU time and the cache uses browser storage. Clearing
+site data removes the samples. Small schema, histogram, secondary-table and
+HTTP streaming files ship with the demo. Custom dataset URLs still use HTTP.
+The build also writes one HTML file per page with its title, description,
+canonical link and link preview from `apps/demo/src/pageMeta.ts`, plus
+`sitemap.xml`, `robots.txt` and `404.html`. A new demo route needs an entry there,
+and unknown URLs return status 404. `scripts/capture-start-page.ts` takes the
+pictures of the link previews. Run it when the charts look different, and add new
+charts to it.
+
+The demo routes are:
+
+- `/`: what m-charts does and what it leaves to the application, a way
+  into the explorer, a first example, and one card per chart. One switch picks
+  WebGPU or WebGL2 for all cards and starts with WebGPU when the browser supports
+  it. `scripts/capture-start-page.ts` takes the pictures of the page in both
+  languages. The links to
+  the 1M WebGPU scatter and parallel views add `?generate=auto`, which
+  generates a missing 1M dataset right away (one-shot; removed from the URL
+  once used) instead of showing the Generate step
+- `/explorer`: a scatter plot or lines, histograms and parallel
+  coordinates of the same rows, linked with `createPlotLink`. It starts with a
+  million made-up taxi rides, or 200,000 on phones and computers with up to four
+  cores or without a GPU. `?points=` sets the number of rows, up to 5,000,000,
+  `?sample=wind` opens made-up readings of three wind turbines as lines, and
+  `?sample=flights` made-up flights on a map.
+  The last panel shows the rows as lines between axes, or as a table.
+  Zooming changes one chart, a selection marks the same rows in all of them, and
+  filters hide rows everywhere. For that the page keeps the selection itself,
+  draws it with `selectedSourceIndices`, and gives only filters to the link. The
+  first chart draws points, bubbles, a heat map or lines, and a map if the table
+  has longitudes and latitudes. Files whose values follow each other in time start
+  with lines. Files with places start with points, because the pictures of a map
+  come from a service that learns the area in view.
+  "Open your file" or dropping a file reads CSV and Parquet in a worker, without
+  uploading it.
+  It shows the first 5 million rows and 50 million values of a file, or 1 and 10
+  million on those smaller devices, and leaves out columns that are neither
+  numbers, dates nor a few repeated values. Every chart can show any column.
+  Old `/linked` URLs redirect here
+- `/m-scatter`, `/m-line`, `/m-map`, `/m-histogram`, `/m-parallel` and `/m-table`, one route per chart, plus
+  `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
+  `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top
+  bar pick the renderer; switching recreates the plot with the same data
+  without a page reload. All charts draw their axes with the package's default
+  axes bindings. Old `-webgpu`, `-webgpu-fixture` and
+  `/m-scatter-webgpu-streaming` URLs redirect with `renderer=webgpu` and keep
+  the 1M dataset those routes opened by default
+- Data parameters work the same on both renderers:
+  - Without data parameters each route shows its sample dataset.
+  - `?points=1000000|10000000|25000000` opens the generated dataset of that
+    size; dataset-size and table-mode switches use a full page refresh to
+    release the previous large CPU/GPU resources.
+  - `?tables=multi` adds the secondary tables; `/m-histogram?histMode=bar`
+    shows pre-aggregated bars.
+  - `/m-line` makes its data in a worker and stores nothing. `?turbines=50`
+    draws 50 lines from a series column, and `?viz=area` fills them.
+  - `/m-map` makes its flights in a worker as well.
+    `?basemap=versatiles|satellite|openfreemap|none`, `?projection=globe`,
+    `?terrain=true`, `?heights=ground|real|raised` and `?gestures=charts|maps` set the
+    look, and `?map=` holds longitude, latitude, zoom, bearing and pitch. With
+    `basemap=none` the page asks no map service for anything.
+  - `/m-table` makes its taxi rides in a worker and has histograms above the table
+    that filter it with a left drag and select rows with a right drag. `?sort=`,
+    `?columns=`, `?gestures=charts|tables`, `?rowColor=mark|background|text`,
+    `?checkboxes=off` and `?view=overview` set its look, and `?webgpuData=stream-local`
+    appends rows live.
+  - `?webgpuData=stream-local` streams the selected IndexedDB dataset and keeps
+    `tables=multi`; `?webgpuData=stream-http` fetches a small paged binary
+    sample with unknown-count buffer growth; `?webgpuData=stream-function`
+    consumes the capped Vercel Function response.
+- Scatter also demonstrates multiple draggable X reference lines:
+  `Alt`/`Option` + double-click creates one through a host-owned naming flow,
+  `Escape` cancels naming or renaming, `Shift` + hover inspects it, and the
+  sidebar supports rename, individual deletion, and clear-all. Canonical
+  timestamp references survive compatible time-axis changes and remain stored
+  but hidden on incompatible X axes.
+- Parallel committed axis ranges use `pf.<axis>.min`/`pf.<axis>.max` and
+  survive reload.
+- `?theme=light|dark` works on demo routes. Without it, the demo follows the
+  light or dark mode of the device
+- `?lang=de` shows the demo in German. Without it, the demo is English
+
+Each single-chart route shows the plot beside an inspector: dataset and viewport
+controls and a short "How to interact" guide come first. The client data
+pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
+bar holds the renderer switch and links back to the overview, the
+repository, the language, and the theme choice (system, light or dark). On
+`/m-table` the switch is in the inspector and selects the renderer of the histograms.
+
+The English text in the code is also the key of its translation. The German texts
+are in `apps/demo/src/intl/texts`, one file per page, and `t('English text')` shows
+them with [`@ccssmnn/intl`](https://github.com/carlassmann/intl). TypeScript reports
+a text that has no translation.
+
+Generated demo data lives under `apps/demo/public/data/`, is ignored by git, and
+is not part of the reusable package source.
+
+### Generated datasets
+
+The WebGPU demo generates its 1M, 10M, or 25M deterministic paged dataset in a
+Web Worker on first use and stores it in IndexedDB for later visits. This is the
+default in development and production; `?webgpuData=http` keeps the generated
+HTTP artifact loader available for diagnostics. The overview's `Streaming`
+variants on both sides of each chart card use
+`?webgpuData=stream-local`, read the same stored pages incrementally, and feed
+them directly to the matching streaming constructor. If that size has
+not been stored yet, the identical seeded browser worker supplies the batches
+without involving a server. The current
+`tables=single|multi` choice is retained, so streaming changes delivery rather
+than selecting a different dataset. No large demo dataset is uploaded to or
+proxied through Vercel.
+Dataset-size changes reload the document so the previous large CPU and GPU
+allocations are released first.
+
+For a real server-response integration example, all six main demo routes
+support `?webgpuData=stream-function`. This opt-in mode fetches a fixed
+5,000-record JSON `ReadableStream` from `/api/webgpu-stream`, validates its
+protocol/count headers, and incrementally maps `response.body` to typed chart
+batches. Query parameters cannot increase the function payload. See the
+[server-function streaming guide](server-function-streaming.md) for the
+protocol, cost boundary, local development, Vercel configuration, and
+post-deployment checks.
+
+### Demo pipeline controls
+
+The resident WebGL2 and WebGPU demos share the pipeline
+panel, row/rule summary, rule controls, diagnostics, and state download/import.
+Range/category/boolean/text presets and affine/difference transforms update their
+existing rule; calculations and style presets append rules. Histogram and
+parallel keep separate numeric-field controls, including source/result range
+bounds and difference ordering. Scatter retains its glyph channels and selection
+menu; histogram and parallel expose color and opacity.
+
+Keep-inside/outside actions (Alt+I / Alt+O outside editable controls) freeze source
+row identities and clear the selection after applying. Histograms resolve the
+selected bins to exact source rows on demand, even for large categories.
+Reset all clears pipeline rules and selection, restores dataset styling, and
+resets the chart viewport.
+Transform edits and successful imports fit the chart's projected values; histogram
+fits the complete resident domain before calculating the visible bins.
+
+Run the UI regression checks with:
+
+```sh
+M_CHARTS_ENABLE_WEBGPU_E2E=1 pnpm test:e2e tests/e2e/clientPipelineControls.spec.ts --workers=1
+```
+
+Set `M_CHARTS_E2E_PORT` to use a different test-server port when 5176 is occupied.
+
+### Test streams by hand
+
+The streaming demos show following/paused state, Fit once, Pause/Resume following,
+and Show all / Resume following. The application wires those controls to the
+library API. Saved URL zooms remain paused on load.
+
+Development-only test controls (ignored by production builds):
+
+- `__e2eStreamDelayMs=1000`: pace batches on all streaming demos (0–5000 ms).
+- `__e2eStreamUnknownDomain=1`: use batch-derived scatter axis bounds to exercise
+  unknown-domain growth while retaining axis labels/encoding.
+
+Example: `/m-scatter?renderer=webgpu&points=1000000&webgpuData=stream-local&__e2eStreamDelayMs=1000&__e2eStreamUnknownDomain=1`.
+
+Verify growth, zoom/pan while batches arrive, preservation of that viewport,
+resumption to the newest bounds, fit-once remaining paused, and a saved zoom
+surviving reload. Repeat histogram with `aggregationBackend=typescript` and the
+Rust/WASM backend selected in the UI. Parallel uses its prepared full domains.
+
+## Documentation
+
+`apps/docs` holds the documentation, built with
+[Astro Starlight](https://starlight.astro.build) and served below `/docs/`:
+
+| Path | Content |
+| --- | --- |
+| `content/en`, `content/de` | The pages. English is the source, and every page has a German one. |
+| `src/examples` | The running examples. Their code is also what the pages show. |
+| `pages.ts` | The sidebar, and which pages become which guide of the npm package. |
+
+```sh
+pnpm docs:dev         # the site with live reload
+pnpm docs:generate    # writes the guides in packages/m-charts, such as SCATTER.md and llms.md
+pnpm docs:check       # what CI checks
+pnpm test:docs        # builds the site and tests it in a browser
+pnpm docs:translated guides/scatter   # marks a German page as up to date
+```
+
+`SCATTER.md`, `llms.md` and the other guides in `packages/m-charts` are made from the
+English pages. Do not edit them. Only the READMEs, `LICENSE` and `THIRD_PARTY_NOTICES.md`
+are written by hand.
+
+Pages are Markdown with a few directives, each on a line of its own:
+
+| Directive | Shows |
+| --- | --- |
+| `::example{name="lines" height="420"}` | A running example and its code, or only the chart with `code="false"` |
+| `::api{name="LinePlotOptions"}` | The fields of a type, from the comments in the source. `only` and `omit` select some. |
+| `::type{name="ClientDataFilter"}` | A type as code |
+| `::code{name="hover"}` | A code block of the English page, so that a German page does not repeat it |
+| `::source{name="drawOverlays"}` | A file from `src/examples/parts` |
+
+Every TypeScript block of an English page has a name, as in ` ```ts hover `. The check adds
+imports and the variables that the text explains, and compares the block with the
+library. The tables of the reference are English in both languages.
+
+After a change of an English page, change the German one as well, then run
+`pnpm docs:translated` with its name. Until then `pnpm docs:check` fails. It also finds
+broken links, code that does not match the library, and guides in the package that are out
+of date.
+
+Link a source where a page states something that is not ours: a browser API, a standard, a
+paper or a measurement by others. Read the source before you link it.
+
+## Repository structure
+
+```text
+packages/m-charts        the npm package
+packages/m-charts-wasm   the counting code in Rust
+apps/demo                the demo
+apps/docs                the documentation
+tests/unit, tests/e2e    tests
+docs                     notes for people who work on this repository
+```
+
+The engine keeps the state of a chart. The application talks to it through commands, updates
+and events, and bindings turn input into commands.
+
+![Data, engine, renderers and application of a chart](custom-plot-architecture.svg)
+
+- `packages/m-charts/src/plot-engine/core` provides chart-agnostic browser
+  primitives: typed emitters, disposables, normalized DOM input, brush metadata,
+  resize lifecycle, WebGL2 context helpers, geometry, metrics, and RAF scheduling.
+- `packages/m-charts/src/plot-engine-webgpu/core` provides WebGPU adapter/device
+  setup, capability diagnostics, device-limit snapshots, and timestamp profiling.
+- `packages/m-charts/src/<viz>/core` is pure visualization logic: typed data
+  contracts, buffer builders, domains, transforms, hit testing, selection math,
+  aggregation, formatting, and backend-specific renderer helpers.
+- `packages/m-charts/src/<viz>/engine` is the reusable plot API. It takes a
+  host element, creates its canvas or canvases, owns a backend-neutral renderer
+  lifecycle, exposes
+  `plot.commands`, emits typed events through `plot.on(...)`, accepts
+  `plot.update(...)`, and supports attachable bindings with `plot.use(...)`.
+- `packages/m-charts/src/<viz>/engine/default...Bindings.ts` translates
+  normalized pointer, wheel, and keyboard input into engine commands. These
+  bindings are optional; another product can replace or extend them without
+  changing the renderer.
+- Demo routes in `apps/demo` are app glue. They load datasets, adapt data, store
+  URL/search state, render sidebars and overlays, materialize selected IDs,
+  handle export policy, and subscribe to engine events.
+
+Maps have a camera instead of axes, so `m-map` has an engine of its own. It shares
+selection, client data views and streams with them through `xy-plot`. A table has
+neither, so `m-table` has its own engine as well. It draws on a normal canvas, and
+there is no WebGPU or WebGL2 version of it.
+
+Scatter plots and lines share one engine, `packages/m-charts/src/xy-plot`: axes,
+viewport, gestures, selection, reference lines, client data views and streams of
+any chart with an X and a Y axis. The charts add what they draw and hover, and do
+not import each other.
+
+The shared engine accepts a backend adapter for renderer construction and
+context/device lifecycle. The existing `m-scatter` factory supplies WebGL2;
+`m-scatter-webgpu` supplies WebGPU without importing either renderer into the
+shared engine. Lines and maps follow the same split with `m-line` and
+`m-line-webgpu`, and `m-map` and `m-map-webgpu`.
+Renderer implementations remain in their respective `core` packages.
+
+The WebGPU entry point re-exports the WebGL2 scatter contract and keeps the same
+factory aliases, shared option shape, bindings, overlays, commands, events,
+callback payloads, and shared CSS hooks. Existing integrations can switch the
+import from `@matthiaslettl/m-charts/m-scatter` to `@matthiaslettl/m-charts/m-scatter-webgpu`; WebGPU startup
+and device recovery then report through the shared lifecycle events. Its
+creation-only renderer options, asynchronous startup gates, and representative
+high-density point rendering are the documented backend-specific additions.
+The histogram engine follows the same separation: `m-histogram` remains the
+unchanged WebGL2-compatible entry point, while `m-histogram-webgpu` is its
+export/type superset and swaps in the asynchronous WebGPU renderer.
+Both support the creation-only aggregation backend selector.
+Parallel follows the same compatibility model: `m-parallel` retains WebGL2
+with pairwise density aggregated in float textures, while `m-parallel-webgpu`
+injects asynchronous compute-shader density, exact selection finalization,
+rendered-line hover, and axis viewport rendering. Both share the density bins,
+colors, automatic mode choice and creation options.
+Parallel Shift-hover through `@matthiaslettl/m-charts` highlights every active record within 3 CSS pixels
+of the pointer (or a caller's tighter tolerance), including overlapping paths
+that diverge on other axes. The demo shows the full match count and reserves
+individual axis labels for a single match. Inspection adds optional
+`sourceIndices` and `hitRadiusPx`; existing nearest-record fields remain compatible.
+Dense hover groups combine GPU picking and segment projection in one pass with
+screen-bounded geometry storage. Hover draws reuse this GPU result without
+re-uploading membership or scanning the dataset again. Parallel client controls retain worker-packed upload pages and
+lazy semantic columns to avoid blocking large-dataset startup.
+
+Keep reusable `core` and `engine` modules independent of React, React Router,
+demo routes, generated fixtures, app state, theme modules, local environment
+setup, and app-only code. This is the boundary that makes every chart copyable.
+
+See [Adding a visualization type](adding-visualization-type.md) for a new chart.
+
+## Validation
+
+Install Rust with [rustup](https://rust-lang.org/tools/install/). The repository's
+`rust-toolchain.toml` selects Rust 1.98.1, the `wasm32-unknown-unknown` target,
+rustfmt, and Clippy automatically. Restart your terminal after installation, or
+run `. "$HOME/.cargo/env"` in the current shell.
+
+The exact compiler version matters because `pnpm build` compares the compiled
+WASM binary with the checked-in artifact. The build maps Cargo registry source
+paths to `/cargo/registry/src` so dependency panic messages are independent of
+the developer's home directory. When intentionally upgrading Rust,
+update the toolchain pin, run `pnpm build:aggregation-wasm`, and validate the
+regenerated binary with `pnpm test:unit` and the WebGPU browser checks.
+
+Use the narrowest useful check while iterating, then run broader validation for
+shared behavior:
+
+```sh
+pnpm typecheck
+pnpm lint
+pnpm lint:rust
+pnpm check:aggregation-wasm
+pnpm test:unit
+pnpm docs:check
+pnpm test:docs
+pnpm test:e2e
+pnpm build
+```
+
+Task-specific documentation changes should at least pass:
+
+```sh
+pnpm typecheck
+pnpm lint
+```
+
+### Browser tests
+
+After `pnpm run setup`, install Chromium with `pnpm exec playwright install chromium`
+if the matching Playwright browser is missing. Linked worktrees normally share
+the browser cache. GPU validation requires a working graphics driver and a
+hardware WebGPU adapter.
+
+```sh
+pnpm test:e2e:gpu tests/e2e/gpuAdapter.spec.ts
+pnpm test:e2e:gpu
+```
+
+The first command reports the WebGL2 renderer and WebGPU adapter. The second
+runs the full browser suite. Both start their own demo server and run headless.
+On macOS, GPU tests use full Chromium in headless mode for WebGPU canvas
+screenshots. Install the full browser with the command above even if you
+already have the headless shell. To see the browser while debugging, run
+`pnpm test:e2e:gpu --headed`. Set
+`M_CHARTS_E2E_PORT` when another worktree is using port 5176.
+
+Playwright chooses the worker count by default. To limit GPU memory use per
+clone, set `git config --local mcharts.gpuWorkers <count>` to a positive integer.
+Linked worktrees share this setting. Pass `--workers=N` to override it for one
+run or use `git config --local --unset mcharts.gpuWorkers` to restore the default.
+
+To exercise both scatter renderers through the last batch of a 10M-point stream
+and include the 10M-row parallel memory test, run the following on a GPU host
+with enough memory. The parallel fixture is generated locally on first use.
+
+```sh
+M_CHARTS_ENABLE_PARALLEL_10M_E2E=1 M_CHARTS_STREAM_E2E_POINTS=10000000 M_CHARTS_STREAM_E2E_FULL=1 pnpm test:e2e:gpu --workers=1
+```
+
+For interactive testing, run `pnpm test:e2e:gpu:ui` and open
+[Playwright UI](http://127.0.0.1:5187/). Playwright's Chromium renders the
+charts even if the browser displaying the controls lacks WebGPU.
+For a second UI, use a separate UI port as well as a separate demo server
+port, for example `M_CHARTS_E2E_PORT=5177 pnpm test:e2e:gpu:ui --ui-port=5188`.
+
+### Client pipeline release checks
+
+Client filters remain a generic AST; application query parsing stays outside the
+library. Scatter interaction filtering and histogram aggregation consume row masks
+without copying source coordinate columns. Histogram client views reuse
+unchanged sorted indexes across filter and style edits with `@matthiaslettl/m-charts`
+and fixed WebGPU. On fixed WebGL2, set `aggregationBackend` explicitly to
+enable reuse. Scatter theme changes retain GPU source buffers.
+Difference overflow becomes a missing value. All three demos support
+pipeline import/export, rule enable/reorder, and style presets over the selected base.
+
+Before release run `pnpm test:release` on a WebGPU-capable machine. It includes
+actual-GPU regression tests, `pnpm benchmark:renderers` and
+`pnpm benchmark:client-view` at 1M/10M/25M rows.
+GPU plots expose `waitForGpuIdle()` for submitted-work fencing. Scatter/parallel
+client diagnostics include `totalSourceUploadBytes` and `sourceBufferBuildCount`.
+
+### Pages for a single measurement
+
+For direct access with WebGPU, start `pnpm dev --host 127.0.0.1 --port 5181` and open:
+
+- `/@fs/<absolute-repository-path>/tests/browser/clientDataView.html`
+- `/@fs/<absolute-repository-path>/tests/browser/clientViewPerformance.html?rows=1000000`
+
+Repeat the performance page with `rows=10000000` and `rows=25000000`. It constructs
+in-memory fixtures and disposes each plot/worker before the next chart. It reports
+three samples per operation, p95 (the maximum with three samples), evaluator
+time, longest frame gap, newly retained coordinate bytes, GPU uploads, and WASM
+setup bytes. Timing covers worker evaluation, projection, GPU submission/fencing,
+and presentation frames; it excludes startup/reset. Coordinate allocation counts
+are not a measurement of all temporary JS/worker allocations or peak heap usage.
+
+Conservative smoke budgets are 1000/5000/10000 ms for 1M/10M/25M rows. These detect
+large regressions, not a product responsiveness guarantee. Set `budgetMs` and
+`samples` in the page URL, or `M_CHARTS_CLIENT_PERF_BUDGET_MS` for
+`pnpm benchmark:client-view`, to enforce your deployment device's latency SLO.
+Run performance gates without other GPU workloads. Structural assertions always
+require zero coordinate allocations for filter/style edits, no source rebuilds,
+and mask-only histogram/parallel density filtering.
+
+## Benchmarks
+
+Benchmark helpers are separate from normal validation:
+
+```sh
+pnpm benchmark:scatter:custom
+pnpm benchmark:scatter:webgpu
+pnpm benchmark:histogram:custom
+pnpm benchmark:histogram:webgpu
+pnpm benchmark:parallel:custom
+pnpm benchmark:parallel:webgpu
+pnpm benchmark:renderers
+pnpm benchmark:data-core
+pnpm benchmark:interaction
+```
+
+`pnpm benchmark:data-core` measures linked plots, background selection and the
+density overview at 1M and 10M rows. [docs/benchmarks.md](benchmarks.md)
+has results and explains them.
+
+`pnpm benchmark:interaction` measures frames per second while a view moves, in
+Chromium, Firefox and WebKit. [docs/benchmarks.md](benchmarks.md) covers
+its options and results as well.
+
+`pnpm benchmark:renderers` runs one Chromium worker on a real GPU, with
+100,000 rows per renderer and chart, at normal speed and with 4× CPU
+throttling. It measures setup through a settled frame, the 95th percentile
+of 20 viewport changes and sampled V8 plus backing-store growth. Each
+interaction includes two animation frames and a GPU fence. The regression
+limits are 8 s, 500 ms and 256 MiB. CPU throttling does not emulate a slower
+GPU. CDP heap samples exclude GPU memory and can miss short-lived peaks.

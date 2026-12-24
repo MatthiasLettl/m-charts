@@ -1,0 +1,22 @@
+{
+  "name": "@m-charts/docs",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build --force",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/sitemap": "^3.7.8",
+    "@astrojs/starlight": "^0.43.4",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@matthiaslettl/m-charts": "workspace:*",
+    "astro": "^7.5.3",
+    "github-slugger": "^2.0.0",
+    "maplibre-gl": "^6.23.1"
+  }
+}

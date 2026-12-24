@@ -1,79 +1,138 @@
-# Gestures: mouse, keyboard and touch
+<!-- Generated from apps/docs/content/en by `pnpm docs:generate`. Edit the pages there. -->
 
-The default bindings turn gestures into commands. With the `gestures` option an
-application decides for each gesture whether it runs a default action, only
-reports an event, or does nothing. The pattern is the same in all plots. What
-this page says about scatter plots also holds for lines. Maps and tables have
-actions of their own, see [Maps](#maps) and [Tables](#tables).
+# Gestures
 
-- [Assign gestures](#assign-gestures)
-- [React in your application](#react-in-your-application)
-- [Names and modifier keys](#names-and-modifier-keys)
-- [Actions](#actions)
-- [Defaults](#defaults)
-- [Maps](#maps)
-- [Tables](#tables)
-- [Touch](#touch)
-- [Buttons over a plot](#buttons-over-a-plot)
-- [Scroll the page over a plot](#scroll-the-page-over-a-plot)
+The default bindings turn gestures into commands. The option `gestures` decides for
+each gesture whether it runs an action, only reports an event, or does nothing.
 
-## Assign gestures
+The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays/#the-box-while-dragging).
 
-```ts
-import { createDefaultScatterBindings, type ScatterPlotInstance } from '@matthiaslettl/m-charts';
-
-export function setUp(plot: ScatterPlotInstance) {
-  plot.use(createDefaultScatterBindings({
-    gestures: {
-      // Pan with the left button and one finger, zoom with the plain wheel.
-      drag: 'pan',
-      'touch-drag': 'pan',
-      wheel: { action: 'zoom', axisMode: 'xy' },
-      // Your application handles these.
-      click: 'event',
-      'key:f': 'event',
-      // Off.
-      'key:q': false,
-    },
-  }));
-}
+```html
+<div id="chart" style="height: 420px"></div>
 ```
 
-Gestures you leave out keep their default. Without `gestures` the mouse and the
-keyboard work as in earlier versions.
+```ts
+import {
+  calculateScatterDomain, createDefaultScatterAxes, createDefaultScatterBindings, createDefaultScatterViewport,
+  createScatterPlot,
+} from '@matthiaslettl/m-charts';
 
-## React in your application
+const count = 100_000;
+const x = new Float32Array(count);
+const y = new Float32Array(count);
+for (let row = 0; row < count; row += 1) {
+  const angle = row / 900;
+  x[row] = Math.cos(angle) * angle + Math.random() * 8;
+  y[row] = Math.sin(angle) * angle + Math.random() * 8;
+}
+const columns = { ids: Array.from({ length: count }, (_, row) => `${row}`), x, y: { y } };
+const spec = { xLabel: 'X', plots: [{ id: 'y', label: 'Y', yKey: 'y' }] };
+const dataDomain = calculateScatterDomain(columns, spec);
+const plot = await createScatterPlot(document.querySelector<HTMLElement>('#chart')!, {
+  columns, spec, dataDomain, viewport: createDefaultScatterViewport(dataDomain), mode: 'zoom', axisMode: 'xy',
+});
+plot.use(createDefaultScatterAxes());
+plot.use(createDefaultScatterBindings({
+  gestures: {
+    // Like a map: drag to move, turn the wheel to zoom.
+    drag: 'pan',
+    'touch-drag': 'pan',
+    wheel: { action: 'zoom', axisMode: 'xy' },
+    'shift+drag': 'zoom',
+    'double-click': 'event',
+  },
+}));
+plot.on('gesture', ({ gesture }) => {
+  if (gesture === 'double-click') plot.commands.setViewport(createDefaultScatterViewport(dataDomain));
+});
+```
 
-A gesture mapped to `'event'` emits `gesture` and changes nothing in the plot.
+Gestures you leave out keep their default. The
+[reference](#gestures-1) lists all names, actions and defaults. Maps and
+tables also have a [preset](#presets-for-maps-and-tables) with the gestures people
+know from other maps and tables.
+
+## React in your app
+
+A gesture set to `'event'` emits `gesture` and changes nothing in the chart. This
+opens a row on click:
 
 ```ts
-import type { ScatterPlotInstance } from '@matthiaslettl/m-charts';
-
-export function openOnClick(plot: ScatterPlotInstance, open: (row: number) => void) {
-  return plot.on('gesture', ({ gesture, point }) => {
-    if (gesture !== 'click' || point === undefined) return;
-    const hit = plot.commands.hoverAtPoint({
-      pointerCssX: point.xCssPx, pointerCssY: point.yCssPx, source: 'shift-hover',
-    });
-    if (hit !== null) open(hit.point.sourceIndex);
+plot.use(createDefaultScatterBindings({ gestures: { click: 'event' } }));
+plot.on('gesture', ({ gesture, point }) => {
+  if (gesture !== 'click' || point === undefined) return;
+  const hit = plot.commands.hoverAtPoint({
+    pointerCssX: point.xCssPx, pointerCssY: point.yCssPx, source: 'shift-hover',
   });
-}
+  if (hit) openRow(hit.point.sourceIndex);
+});
 ```
-
-| Field | Meaning |
-| --- | --- |
-| `gesture` | Name without modifiers, for example `'touch-tap'`. |
-| `modifiers` | Held `Alt`, `Ctrl`, `Meta` and `Shift` keys. |
-| `phase` | Drags report `start`, `preview`, `commit` or `cancel`. Pinches do the same without `cancel`: they keep what the fingers did. All others report `commit`. |
-| `plotId` | Subplot, or nearest axis in parallel coordinates. A drag keeps the one where it began. |
-| `point`, `startPoint` | Position in CSS pixels in the plot host, between the fingers for a pinch. |
-| `scale` | Distance between two fingers, relative to the start. |
-| `delta` | Wheel movement. |
-| `originalEvent` | The browser event. Call `preventDefault()` for wheel and keys if the page must not react. |
 
 Bindings of your own can emit the same event with `plot.commands.emitGesture`.
 
-## Names and modifier keys
+## Modifier keys
+
+Put `alt+`, `ctrl+`, `meta+` or `shift+` in front of a name: `'ctrl+wheel'`,
+`'alt+shift+drag'`. The entry with the most held keys wins, so `'drag'` also covers
+`Alt` as long as nothing is set for `'alt+drag'`. To change a default with
+modifiers, name it with them: `'shift+move'`, not `move`.
+
+Keys look like `'key:f'`, `'key:escape'` or `'key:space'`. They only run with
+exactly the `Alt`, `Ctrl` and `Meta` keys that they name, so `'key:f'` leaves
+`Ctrl+F` to the browser. They need the keyboard focus in the chart. Set
+`host.tabIndex = 0` for that, and call `host.focus()` when the chart should take the
+keys. No key reacts while someone types into a form field.
+
+## Presets for maps and tables
+
+By default maps and tables work like the other charts, so that one habit fits all.
+`preset` switches to the usual gestures of their kind:
+
+```ts
+map.use(createDefaultMapBindings({ preset: 'maps' })); // drag moves, the wheel zooms
+table.use(createDefaultTableBindings({ preset: 'tables' })); // a click selects one row
+```
+
+`gestures` changes single entries of either preset.
+
+## Touch
+
+One finger zooms into an area, two fingers zoom and pan, a tap shows details, and
+holding for 0.4 seconds before the drag selects. In a table, one finger scrolls.
+Fingers use the same commands and events as the mouse, so you need no second path.
+Handles have larger targets for fingers. A pen works like a mouse.
+
+## Scroll the page past a chart
+
+By default a chart takes every swipe. In a page that scrolls, set `pageScroll`:
+
+```ts
+plot.use(createDefaultScatterBindings({ pageScroll: true }));
+```
+
+Vertical swipes then scroll the page, and one finger drags sideways or after a hold.
+In parallel coordinates, where drags are vertical, one finger drags only after a
+hold. Zoom there with two fingers.
+
+A gesture that is off leaves the touch to the page. With `'touch-drag': false` one
+finger always scrolls. Elements of your own over the chart with
+[`touch-action: none`](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Properties/touch-action)
+still stop the page. Use
+`touch-action: var(--m-charts-touch-action, none)` for them.
+
+## Buttons over a chart
+
+The bindings listen on the parent of the host, so that tooltips next to it do not
+get in the way. For buttons over the chart, such as a legend, pass
+`inputElement: host`. The bindings then leave clicks on them alone. Maps,
+parallel coordinates and tables listen on the host from the start.
+
+## Gestures
+
+How to use them is described in [Gestures](#gestures). What this page says
+about scatter plots also holds for lines.
+
+### Names
 
 | Kind | Names |
 | --- | --- |
@@ -81,33 +140,22 @@ Bindings of your own can emit the same event with `plot.commands.emitGesture`.
 | Press | `click`, `double-click`, `middle-click`, `right-click`, `touch-tap`, `touch-double-tap` |
 | Two fingers | `touch-pinch` |
 | Pointer | `move`, `wheel` |
-| Keyboard | `key:` and the value of `KeyboardEvent.key` in lower case, `key:space` for the space bar |
+| Keyboard | `key:` and the value of [`KeyboardEvent.key`](https://developer.mozilla.org/en-US/docs/Web/API/KeyboardEvent/key) in lower case, `key:space` for the space bar |
 
-Put `alt+`, `ctrl+`, `meta+` or `shift+` in front: `'ctrl+wheel'`,
-`'alt+shift+drag'`. The entry with the most held keys wins, so `'drag'` also
-covers `Alt` as long as nothing is set for `'alt+drag'`. To change a default with
-modifiers, name it with them: `'shift+move'`, not `move`.
-
-Keys that you assign only run with exactly the `Alt`, `Ctrl` and `Meta` keys that
-they name, so `'key:f'` leaves `Ctrl+F` to the browser. They need the keyboard
-focus in the plot, or in the `keyboardTarget` of parallel coordinates. Make the
-plot focusable for that, for example with `host.tabIndex = 0`, and call
-`host.focus()` when it should take the keys. Only `lasso` also works from the
-rest of the page. None of them react while the user types into a form field.
-
-A click is a press that moves at most 3 pixels. When both a click and the drag
-of that button do something, the drag is cancelled as soon as the press turns
-out to be a click. A double click reports its two clicks as well. A double tap
-reports the first tap.
+A click is a press that moves at most 3 pixels. When both a click and the drag of
+that button do something, the drag is cancelled as soon as the press turns out to be
+a click. A double click reports its two clicks as well. A double tap reports the
+first tap.
 
 `rectangleBrushGestures`, `axisBrushGestures`, `referenceLineGestures` and the
-navigator come before `gestures`. A brush for the plain left button also belongs
-to `touch-drag`, unless you set `touch-drag`.
+navigator come before `gestures`. A brush for the plain left button also belongs to
+`touch-drag`, unless you set `touch-drag`.
 
-## Actions
+### Actions
 
-Pass the name. Actions with settings also take an object:
-`{ action: 'zoom', axisMode: 'x' }`.
+Pass the name. Actions with settings also take an object, such as
+`{ action: 'zoom', axisMode: 'x' }`. `'event'` only reports the gesture, and `false`
+turns it off.
 
 | Gesture | Scatter, lines and histogram | Parallel coordinates |
 | --- | --- | --- |
@@ -118,24 +166,21 @@ Pass the name. Actions with settings also take an object:
 | `move` | `inspect` | `inspect` |
 | Key | `undo`, `clear`, `lasso` while held | `undo`, `clear`, `increase`, `decrease`, `reset` |
 
-- `zoom` with a drag takes `axisMode: 'auto' | 'x' | 'y' | 'xy'`. `auto`, the
-  default, follows the direction of the drag. `zoom` and `pan` elsewhere take
-  `'x' | 'y' | 'xy'`. In parallel coordinates both change the nearest axis.
+- `zoom` with a drag takes `axisMode: 'auto' | 'x' | 'y' | 'xy'`. `auto`, the default,
+  follows the direction of the drag. `zoom` and `pan` elsewhere take `'x' | 'y' | 'xy'`.
+  In parallel coordinates both change the nearest axis.
 - `zoom` with a pinch also pans. `pan` keeps the scale.
-- `select` takes `kind: 'replace' | 'append'` and, in scatter plots and
-  histograms, `shape: 'auto' | 'rectangle' | 'lasso'`. `auto` uses a lasso with
-  `mode: 'lasso'` or while the `lasso` key is held.
-- `brush` only reports the range with the brush events, like
-  `defaultAction: 'none'`.
+- `select` takes `kind: 'replace' | 'append'` and, in scatter plots and histograms,
+  `shape: 'auto' | 'rectangle' | 'lasso'`. `auto` uses a lasso with `mode: 'lasso'` or
+  while the `lasso` key is held.
+- `brush` only reports the range with the brush events.
 - `adjust` requests another point size, line width, bin size or line opacity.
-- `undo` emits `viewportundorequest` in scatter plots and histograms, where your
-  application keeps the history. Parallel coordinates undo the last axis range.
-- `inspect` with a click or tap keeps the details until the next mouse, wheel or
-  touch gesture that is neither off nor only reported. In
-  histograms and scatter plots listen to `hoverchange`, in parallel coordinates
-  to `inspectionchange`.
+- `undo` emits `viewportundorequest` in scatter plots, lines and histograms, where your
+  app keeps the history. Parallel coordinates undo the last axis range.
+- `inspect` with a click or tap keeps the details until the next gesture that does
+  something. Listen to `hoverchange`, in parallel coordinates to `inspectionchange`.
 
-## Defaults
+### Defaults
 
 | Gesture | Scatter, lines and histogram | Parallel coordinates |
 | --- | --- | --- |
@@ -162,16 +207,16 @@ Pass the name. Actions with settings also take an object:
 
 `click`, `right-click` and everything else are off.
 
-## Maps
+### Maps
 
-`createDefaultMapBindings` starts with the defaults of a scatter plot. A map has
-one scale for both directions, so `zoom` takes no `axisMode`, and some gestures
-do something else:
+A map has one scale for both directions, so `zoom` takes no `axisMode`. It starts with
+the defaults of a scatter plot, except for these:
 
 | Gesture | `preset: 'charts'`, the default | `preset: 'maps'` |
 | --- | --- | --- |
 | `drag` | `zoom` | `pan` |
 | `shift+drag` | off | `zoom` |
+| `alt+shift+drag` | `zoom` | off |
 | `ctrl+drag` | `rotate` | `rotate` |
 | `middle-drag` | `pan` | `rotate` |
 | `wheel` | `adjust` | `zoom` |
@@ -181,24 +226,14 @@ do something else:
 | `touch-drag`, `touch-double-tap` | `zoom`, `undo` | `pan`, `zoom` |
 | `key:n` | `north` | `north` |
 
-- `rotate` with a drag turns the map sideways and tilts it up and down. As a pinch
-  it turns with the fingers, and tilts when both move up or down.
+- `rotate` with a drag turns the map sideways and tilts it up and down. As a pinch it
+  turns with the fingers, and tilts when both move up or down.
 - `zoom` with a press doubles the scale there.
 - `north` turns the map back and lays it flat.
-- `gestures` changes single entries of either preset. `MAP_GESTURES` lists them.
 
-```ts
-import { createDefaultMapBindings, type MapPlotInstance } from '@matthiaslettl/m-charts';
+`MAP_GESTURES` holds both presets.
 
-export function setUpMap(plot: MapPlotInstance) {
-  plot.use(createDefaultMapBindings({ gestures: { 'double-click': 'event' }, preset: 'maps' }));
-}
-```
-
-## Tables
-
-`createDefaultTableBindings` has two sets of gestures as well: `charts` like the
-other charts, and `tables` like usual tables. [TABLE.md](TABLE.md#gestures) lists them.
+### Tables
 
 | Gesture | Actions in the rows |
 | --- | --- |
@@ -209,65 +244,35 @@ other charts, and `tables` like usual tables. [TABLE.md](TABLE.md#gestures) list
 | `move` | `inspect` |
 | Key | `move`, `toggle`, `select-all`, `copy`, `undo`, `clear`, and `sort`, `resize`, `reorder` with the focus in the header |
 
-- `zoom` with a drag shows only these rows. With a wheel or a pinch it changes the
-  height of the rows.
-- `select` with a press takes `kind: 'replace' | 'append' | 'toggle'` and
-  `range: true`, which selects from the last clicked row up to this one.
+- `zoom` with a drag shows only these rows. With a wheel or a pinch it changes the height
+  of the rows.
+- `select` with a press takes `kind: 'replace' | 'append' | 'toggle'` and `range: true`,
+  which selects from the last clicked row up to this one.
 - `scroll` with a wheel takes `axis: 'x' | 'y'`.
-- `move` takes `to`, such as `'down'` or `'last-row'`, and `extend: true` to select
-  on the way.
-- `headerGestures` changes the header, where a press can `sort` and a drag can
-  `reorder` or `scroll`. `checkboxGestures` changes the boxes before the rows.
-- In the event `gesture`, `plotId` is the id of the column.
-  `plot.commands.getCellAtPoint(point)` returns the cell.
-- `TABLE_GESTURES`, `TABLE_HEADER_GESTURES` and `TABLE_CHECKBOX_GESTURES` list the
-  defaults.
+- `move` takes `to`, such as `'down'` or `'last-row'`, and `extend: true` to select on the
+  way.
+- `headerGestures` changes the header, where a press can `sort` and a drag can `reorder` or
+  `scroll`. `checkboxGestures` changes the boxes before the rows.
+- In the event `gesture`, `plotId` is the id of the column. `getCellAtPoint(point)` returns
+  the cell.
 
-```ts
-import { createDefaultTableBindings, type TablePlotInstance } from '@matthiaslettl/m-charts';
+The [table guide](TABLE.md#gestures) lists the defaults of both presets.
+`TABLE_GESTURES`, `TABLE_HEADER_GESTURES` and `TABLE_CHECKBOX_GESTURES` hold them.
 
-export function setUpTable(plot: TablePlotInstance, openMenu: (row: number, columnId: string) => void) {
-  plot.use(createDefaultTableBindings({ gestures: { 'right-click': 'event' }, preset: 'tables' }));
-  plot.on('gesture', ({ gesture, point }) => {
-    const cell = gesture === 'right-click' && point !== undefined ? plot.commands.getCellAtPoint(point) : null;
-    if (cell !== null) openMenu(cell.sourceIndex, cell.columnId);
-  });
-}
-```
+### The event
 
-## Touch
+A gesture set to `'event'` emits `gesture` with this payload. Drags report `start`,
+`preview`, then `commit` or `cancel`. A pinch has no `cancel`: it keeps what the fingers
+did. All others report `commit`.
 
-One finger zooms into an area, two fingers zoom and pan, a tap shows the
-details, and holding for 0.4 seconds before the drag selects. Fingers use the
-same commands and events as the mouse, so an application needs no second path. A
-second finger turns a started drag into a pinch without a result. Pans and
-the navigator stay where they are.
-
-Handles have larger targets for fingers and move with any drag: the navigator,
-draggable reference lines, and brushes of parallel coordinates with their ends.
-A double tap on such a brush removes it. A new brush can also start next to an
-axis.
-
-In a table one finger scrolls, since people expect that from a list.
-
-A pen works like a mouse.
-
-## Buttons over a plot
-
-The bindings listen on the parent of the plot host, so tooltips and overlays next
-to the host do not get in the way. For buttons over the plot, such as a legend,
-pass `inputElement: host`. The bindings then leave clicks on them alone.
-
-## Scroll the page over a plot
-
-By default a plot takes every swipe. In a page that scrolls, set
-`pageScroll: true`: vertical swipes then scroll the page, and one finger drags
-sideways or after a hold. In parallel coordinates, where drags are vertical, one
-finger drags only after a hold, which selects. Zoom there with two fingers.
-
-Elements of your own over the plot with `touch-action: none` still stop the
-page. Use `touch-action: var(--m-charts-touch-action, none)` for them: the
-bindings set the variable.
-
-A gesture that is off or has no action leaves the touch to the page. With
-`'touch-drag': false` one finger always scrolls.
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `gesture` (required) | `string` | Name without modifiers, for example `'touch-tap'` or `'key:f'`. |
+| `modifiers` (required) | `InputModifiers` | Modifier keys held during the gesture. |
+| `originalEvent` (required) | `Event` | For example to call `preventDefault()`. |
+| `phase` (required) | `'preview' \| 'commit' \| 'cancel' \| 'start'` | Start, movement, end or cancellation of a drag. |
+| `plotId` (required) | `string \| null` | The subplot or axis where the gesture began. Null outside of them and for keys. |
+| `delta` | `{ mode: number; x: number; y: number }` | Wheel movement, as in `WheelEvent`. |
+| `point` | `GesturePoint` | Position in the plot, between the fingers for a pinch. Missing for keys. |
+| `scale` | `number` | Distance between two fingers, relative to the start of the pinch. |
+| `startPoint` | `GesturePoint` | Where a drag or pinch began. |

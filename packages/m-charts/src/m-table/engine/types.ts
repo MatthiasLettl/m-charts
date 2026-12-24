@@ -10,6 +10,7 @@ import type {
 } from './tableEvents.js';
 
 export interface TableEngineOptions {
+  /** CSS class of the canvas. */
   canvasClassName?: string;
   /**
    * Boxes before the first column that select rows, with one in the header for
@@ -18,6 +19,7 @@ export interface TableEngineOptions {
   checkboxes?: boolean;
   /** Order, widths and pinning from an earlier `columnlayoutchange` event. */
   columnLayout?: readonly TableColumnState[];
+  /** The data. Columns are used as they are and must not be changed afterwards. */
   columns: TableColumns;
   /** False leaves the looks of the header and the scrollbars to the class names. They start with `table-plot-`. Creation-only. */
   defaultStyles?: boolean;
@@ -25,7 +27,9 @@ export interface TableEngineOptions {
   font?: TableFont;
   /** In CSS pixels. 0 hides the header. Default 36. */
   headerHeight?: number;
+  /** CSS class of the element the chart creates. */
   hostClassName?: string;
+  /** Source row shown as hovered. */
   hoverSourceIndex?: number | null;
   /** For screen readers. */
   label?: string;
@@ -33,12 +37,19 @@ export interface TableEngineOptions {
   locale?: string;
   /** Font of numbers and times. Defaults to the monospace font of the system. */
   numberFont?: TableFont;
+  /** Called with every `columnlayoutchange`. */
   onColumnLayoutChange?: (event: TableColumnLayoutChangeEvent) => void;
+  /** Called with every `hoverchange`. */
   onHoverChange?: (hover: TableHoverEvent | null) => void;
+  /** Called with every `metrics`. */
   onMetrics?: (metrics: TableMetricsEvent) => void;
+  /** Called with every `selectionchange`. */
   onSelectionChange?: (selection: TableSelectionEvent) => void;
+  /** Called with every `sortchange`. */
   onSortChange?: (event: TableSortChangeEvent) => void;
+  /** Called with every `viewportchange`. */
   onViewportChange?: (viewport: TableViewport, reason: TableViewportChangeReason, phase: TableViewportChangePhase) => void;
+  /** CSS class of the overlay element. */
   overlayClassName?: string;
   /** Where the colors in `columns.color` appear. Default `mark`, a stripe at the start of the row. */
   rowColor?: TableRowColor;
@@ -48,12 +59,15 @@ export interface TableEngineOptions {
   scrollbars?: boolean;
   /** For screen readers, on the box in the header. Default `Select all rows`. */
   selectAllLabel?: string;
+  /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array;
   /** The first column counts most. */
   sort?: readonly TableSort[];
   /** Every column in `columns.values` by default. */
   spec?: TablePlotSpec;
+  /** Colors of the text, lines and highlighted rows. */
   theme?: TableTheme;
+  /** First visible row and horizontal position. */
   viewport?: Partial<TableViewport>;
 }
 
