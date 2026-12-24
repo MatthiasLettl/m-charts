@@ -177,7 +177,8 @@ export class MapCamera {
     let horizon = 1;
     if (globeness < 1) {
       const x = deltaX * this.pxPerUnit;
-      const y = deltaY * this.pxPerUnit;
+      const { originY } = this;
+      const y = (Math.min(WORLD_UNITS, Math.max(0, unpackPoles(originY + deltaY))) - originY) * this.pxPerUnit;
       const z = altitude * this.pxPerMeter;
       cx = m[0]! * x + m[4]! * y + m[8]! * z + m[12]!;
       cy = m[1]! * x + m[5]! * y + m[9]! * z + m[13]!;
@@ -229,7 +230,11 @@ export class MapCamera {
 
   /** Y of rows at a step that `unproject` found. */
   toRowY(deltaY: number): number {
-    return this.globeness >= HORIZON_TRANSITION ? packPoles(this.originY + deltaY) - this.originY : deltaY;
+    const { globeness, originY } = this;
+    const y = originY + deltaY;
+    // In between, `unproject` looks for rows. A flat map also has a way to points outside of the world.
+    const isRow = (globeness > 0 && globeness < HORIZON_TRANSITION) || (globeness === 0 && (y < 0 || y > WORLD_UNITS));
+    return isRow ? deltaY : packPoles(y) - originY;
   }
 
   /** CSS pixels from the top to where the ground becomes too flat to tell places apart, like in MapLibre. Negative when it is out of view. */

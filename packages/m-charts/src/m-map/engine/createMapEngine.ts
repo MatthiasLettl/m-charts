@@ -478,8 +478,8 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     return { kind: 'ground', points: request.points };
   }
 
-  function createFilter(shape: MapSelectionShape, tool: 'lasso' | 'rectangle'): MapSelectionFilter {
-    const { points, x, y } = describeShape(shape, getCamera());
+  function createFilter(shape: MapSelectionShape, tool: 'lasso' | 'rectangle', camera = getCamera()): MapSelectionFilter {
+    const { points, x, y } = describeShape(shape, camera);
     const { columns, spec } = optionsState;
     const axes = getLayout().axisByColumn;
     const layer = spec.layers.find(({ visible }) => visible !== false) ?? spec.layers[0]!;
@@ -499,16 +499,15 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   }
 
   function selectShape(
-    request: MapLassoSelectionRequest | MapRectangleSelectionRequest, tool: 'lasso' | 'rectangle',
+    shape: MapSelectionShape, kind: XySelectionKind | undefined, tool: 'lasso' | 'rectangle', camera = renderer?.scene.camera,
   ): MapSelectionEvent | null {
     if (disposed || renderer === null) return null;
     const startedAt = performance.now();
-    const shape = toShape(request);
     const { columns } = optionsState;
-    const filter = createFilter(shape, tool);
-    const rows = selectMapRows(renderer.scene, columns, shape);
+    const filter = createFilter(shape, tool, camera);
+    const rows = selectMapRows(renderer.scene, columns, shape, camera);
     return commitSelection({
-      durationMs: performance.now() - startedAt, filter, kind: request.kind ?? 'replace', mode: 'source-indices', rows,
+      durationMs: performance.now() - startedAt, filter, kind: kind ?? 'replace', mode: 'source-indices', rows,
       sourceIndices: rowsToSourceIndices(rows, columns), tool,
     });
   }
@@ -522,14 +521,15 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     const isCurrent = () => !disposed && version === selectionVersion && signal?.aborted !== true;
     const startedAt = performance.now();
     const shape = toShape(request);
-    const filter = createFilter(shape, tool);
+    // A shape on the screen belongs to the view of this moment.
+    const { camera } = renderer.scene;
+    const filter = createFilter(shape, tool, camera);
     // Data that changes meanwhile needs a new pass. The blocking command ends
     // the race when a stream is faster than that.
     for (let attempt = 0; attempt < MAX_ASYNC_SELECTION_ATTEMPTS; attempt += 1) {
       const { columns, spec } = optionsState;
-      // The camera of a shape on the screen belongs to the first attempt.
-      if (renderer === null || (attempt > 0 && shape.kind === 'screen')) break;
-      const rows = await selectMapRowsAsync(renderer.scene, columns, shape, isCurrent);
+      if (renderer === null) break;
+      const rows = await selectMapRowsAsync(renderer.scene, columns, shape, isCurrent, camera);
       if (rows === null || !isCurrent()) return null;
       const current = optionsState.columns;
       // Only the columns of a client view keep their values. Applications can
@@ -543,7 +543,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
         sourceIndices: rowsToSourceIndices(rows, current), tool,
       });
     }
-    return selectShape({ kind: request.kind, points: filter.points }, tool);
+    return selectShape(shape, request.kind, tool, camera);
   }
 
   function commitSelection({ durationMs, filter, kind, mode = 'programmatic', rows, sourceIndices: own, tool }: {
@@ -711,9 +711,9 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
         startViewport,
       });
     },
-    selectLasso: (request) => selectShape(request, 'lasso'),
+    selectLasso: (request) => selectShape(toShape(request), request.kind, 'lasso'),
     selectLassoAsync: (request) => selectShapeAsync(request, 'lasso'),
-    selectRectangle: (request) => selectShape(request, 'rectangle'),
+    selectRectangle: (request) => selectShape(toShape(request), request.kind, 'rectangle'),
     selectRectangleAsync: (request) => selectShapeAsync(request, 'rectangle'),
     setCursorState(cursor, reason = 'command') {
       if (disposed || cursorState === cursor) return;

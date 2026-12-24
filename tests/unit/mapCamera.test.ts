@@ -198,6 +198,36 @@ for (const [name, state] of Object.entries(states)) {
   }
 }
 
+// A globe turns away the edges of a wide area until they are visible, but leaves the whole world alone.
+{
+  const size = { height: 700, width: 1000 };
+  const viewport = fitMapBounds({ x: { max: 80, min: -80 }, y: { max: 0, min: 0 } }, size, { projection: 'globe' });
+  const camera = new MapCamera({ projection: 'globe', viewport }, 1000, 700);
+  for (const x of [-80, 80]) assert.equal(camera.projectPosition({ x, y: 0 }).visible, true);
+  const world = { x: { max: 180, min: -180 }, y: { max: 75, min: -60 } };
+  assert.deepEqual(fitMapBounds(world, size, { projection: 'globe' }), fitMapBounds(world, size));
+}
+
+// Every visible place around a pole is inside of the visible area, however the globe is turned.
+for (const bearing of [0, 25, 60, 140]) for (const y of [60, 70, -78]) for (const zoom of [2.5, 3, 4]) {
+  const camera = new MapCamera({ projection: 'globe', viewport: { bearing, center: { x: 0, y }, zoom } }, 1000, 700);
+  const bounds = getVisibleMapBounds(camera)!;
+  for (let place = 0; place < 2000; place += 1) {
+    const position = { x: place * 7.3 % 360 - 180, y: Math.sign(y) * (90 - place % 41 * 0.5) };
+    const { visible, x, y: top } = camera.projectPosition(position);
+    if (!visible || x < 0 || x > 1000 || top < 0 || top > 700) continue;
+    assert.ok(position.y <= bounds.y.max && position.y >= bounds.y.min, JSON.stringify({ bearing, bounds, position, y, zoom }));
+  }
+}
+
+// A flat map shows the last meters before its edge at their place.
+{
+  const camera = new MapCamera({ viewport: { center: { x: 20, y: 85.05 }, zoom: 16 } }, 1000, 700);
+  near(camera.projectPosition({ x: 20, y: 85.05 }).y, 350, 0.01);
+  const back = camera.unprojectPosition(500, 100)!;
+  near(camera.projectPosition(back).y, 100, 0.01);
+}
+
 // A measured distance stays on the copy of the world below the pointer.
 {
   const camera = new MapCamera({ viewport: { center: { x: 0, y: 20 }, zoom: 0 } }, 1200, 700);

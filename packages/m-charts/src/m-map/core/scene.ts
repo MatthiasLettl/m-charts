@@ -21,6 +21,8 @@ const MIN_PREVIEW_POINTS = 125_000;
 const MAX_STROKE_POINTS = 1_000_000;
 /** More of them can exceed a buffer of the GPU. Then even large squares are better than nothing. */
 const MAX_BUFFER_POINTS = 4_000_000;
+/** Curved strokes and strokes on a globe have many points each. */
+const CURVE_BUDGET = 4;
 /** The first scale of a view up to the horizon, which finer ones follow near the camera. */
 const HORIZON_POINTS = 300_000;
 const MAX_PREVIEW_STROKE_POINTS = 300_000;
@@ -665,13 +667,14 @@ export class MapScene {
     state: LayerState, out: StrokePoints, area: UnitArea | null, pieceUnits: number, shift: number, maxPoints: number, mask?: RowMask,
   ): number {
     const { camera } = this;
-    for (let step = shift; ; step += 2) {
+    let units = pieceUnits;
+    for (let step = shift; ;) {
       out.clear();
       const level = this.getPathLevel(state, step);
       const isVisible = createBlockTest(level.blocks, area, camera.originX, camera.originY);
       // Rather a slow frame than one that waits for another scale of a large table.
       const canReduce = step < shift + 8 && step < 30 && (this.rowCount <= MAX_SCALE_ROWS || this.findLevel(state, step + 2) !== undefined);
-      const limit = canReduce ? maxPoints : Infinity;
+      const limit = canReduce ? maxPoints : MAX_BUFFER_POINTS * 2;
       for (let block = 0; block * BLOCK_ROWS < level.count && out.count <= limit; block += 1) {
         if (!isVisible(block)) continue;
         const end = Math.min(level.count, (block + 1) * BLOCK_ROWS);
@@ -682,7 +685,7 @@ export class MapScene {
           const next = index + 1 < level.count && level.rows[index + 1]! < STROKE_START ? level.rows[index + 1]! : -1;
           if (next >= 0) {
             this.addPoint(state, out, row, true);
-            if (pieceUnits !== Infinity) this.addPieces(state, out, row, next, pieceUnits);
+            if (units !== Infinity) this.addPieces(state, out, row, next, units);
             if (index + 1 === end || mask !== undefined) this.addPoint(state, out, next, false);
           } else {
             // A path of one point is a dot.
@@ -691,7 +694,10 @@ export class MapScene {
           }
         }
       }
-      if (out.count <= limit) return step;
+      if (out.count <= limit || (!canReduce && units === Infinity)) return step;
+      if (canReduce) step += 2;
+      // Longer pieces of the curves on a globe.
+      else units = units > WORLD_UNITS / 8 ? Infinity : units * 4;
     }
   }
 
@@ -845,15 +851,32 @@ export class MapScene {
   private addStrokes(state: LayerState, out: StrokePoints, area: UnitArea | null, pieceUnits: number, maxPoints: number): number {
     const { camera } = this;
     const { ends, order } = state;
-    out.clear();
     const { runs, weight } = order.getVisible(area, camera.originX, camera.originY, maxPoints / 2, ends);
-    for (let index = 0; index < runs.length; index += 2) {
-      for (let position = runs[index]!; position < runs[index]! + runs[index + 1]!; position += 1) {
-        const row = order.order[position]!;
-        if (this.isRowActive(row)) this.addStroke(state, out, row, pieceUnits);
-      }
+    const total = runs.reduce((sum, count, index) => sum + (index % 2 === 1 ? count : 0), 0);
+    const limit = maxPoints * CURVE_BUDGET;
+    for (let step = 1; ;) {
+      const seen = this.addRuns(state, out, runs, step, pieceUnits, limit);
+      if (out.count <= limit) return weight * step;
+      // How many points a stroke needs is only known afterwards.
+      step = Math.max(step + 1, Math.ceil(step * total / seen * 1.1));
     }
-    return weight;
+  }
+
+  /** Every `step`th row of some runs, up to a number of points. Returns how many rows it looked at. */
+  private addRuns(state: LayerState, out: StrokePoints, runs: readonly number[], step: number, pieceUnits: number, limit: number): number {
+    const { order } = state.order;
+    out.clear();
+    let seen = 0;
+    for (let index = 0; index < runs.length; index += 2) {
+      const [start, count] = [runs[index]!, runs[index + 1]!];
+      for (let offset = 0; offset < count; offset += step) {
+        const row = order[start + offset]!;
+        if (this.isRowActive(row)) this.addStroke(state, out, row, pieceUnits);
+        if (out.count > limit) return seen + offset + 1;
+      }
+      seen += count;
+    }
+    return seen;
   }
 
   private addStroke(state: LayerState, out: StrokePoints, row: number, pieceUnits: number): void {

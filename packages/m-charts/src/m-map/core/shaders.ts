@@ -33,7 +33,9 @@ vec4 project(vec3 delta, float altitude) {
   float globeness = u.scale.w;
   vec4 clip = vec4(0.0, 0.0, 0.0, 1.0);
   if (globeness < 1.0) {
-    vec4 local = vec4(delta.xy * u.scale.x + vec2(u.look.w, 0.0), altitude * u.scale.y, 1.0);
+    // The world ends before the poles.
+    float y = delta.z == 0.0 ? delta.y : clamp(delta.y + delta.z, -float(u.origin.y), WORLD - float(u.origin.y));
+    vec4 local = vec4(vec2(delta.x, y) * u.scale.x + vec2(u.look.w, 0.0), altitude * u.scale.y, 1.0);
     clip.xyz = vec3(dot(u.mercatorX, local), dot(u.mercatorY, local), dot(u.mercatorW, local));
   }
   if (globeness > 0.0) {

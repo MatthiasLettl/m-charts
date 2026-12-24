@@ -123,8 +123,9 @@ function getPointerArea(camera: MapCamera, x: number, y: number, margin: number,
       maxY = Math.max(maxY, cornerY);
     }
   }
-  // The ground around a pole has every longitude.
-  if (hasPole(camera, { height: 2 * margin, width: 2 * margin, x: x - margin, y: y - margin })) {
+  if (camera.globeness > 0 && maxX - minX > WORLD_UNITS / 2) [minX, maxX] = [-WORLD_UNITS / 2, WORLD_UNITS / 2];
+  // The ground around a pole has every longitude, and next to it the corners say little about the ground between them.
+  if (hasPole(camera, { height: 2 * margin, width: 2 * margin, x: x - margin, y: y - margin }, 8 * margin)) {
     [minX, maxX] = [-WORLD_UNITS / 2, WORLD_UNITS / 2];
     if (camera.originY < WORLD_UNITS / 2) minY = -camera.originY;
     else maxY = WORLD_UNITS - camera.originY;

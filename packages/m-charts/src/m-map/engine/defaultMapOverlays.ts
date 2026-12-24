@@ -257,5 +257,5 @@ function setText(element: HTMLElement, text: string): void {
 function formatDistance({ bearingDegrees, distanceMeters }: MapMeasurementEvent): string {
   const [value, unit] = distanceMeters >= 1000 ? [distanceMeters / 1000, 'km'] : [distanceMeters, 'm'];
   const digits = value >= 100 ? 0 : value >= 10 ? 1 : 2;
-  return `${value.toLocaleString(undefined, { maximumFractionDigits: digits })} ${unit} · ${Math.round(bearingDegrees) % 360}°`;
+  return `${value.toLocaleString('en-US', { maximumFractionDigits: digits })} ${unit} · ${Math.round(bearingDegrees) % 360}°`;
 }

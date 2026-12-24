@@ -58,8 +58,8 @@ export function getGroundOutline(shape: MapSelectionShape, camera: MapCamera): M
 }
 
 /** Finds the rows with a mark that touches the shape, whether a filter shows them or not. */
-export function selectMapRows(scene: MapScene, columns: MapColumns, shape: MapSelectionShape): RowMask {
-  const steps = visitRows(scene, columns, shape);
+export function selectMapRows(scene: MapScene, columns: MapColumns, shape: MapSelectionShape, camera = scene.camera): RowMask {
+  const steps = visitRows(scene, columns, shape, camera);
   for (;;) {
     const { done, value } = steps.next();
     if (done === true) return value;
@@ -68,9 +68,9 @@ export function selectMapRows(scene: MapScene, columns: MapColumns, shape: MapSe
 
 /** The same without blocking the page. Null once `isCurrent` is false. */
 export async function selectMapRowsAsync(
-  scene: MapScene, columns: MapColumns, shape: MapSelectionShape, isCurrent: () => boolean,
+  scene: MapScene, columns: MapColumns, shape: MapSelectionShape, isCurrent: () => boolean, camera = scene.camera,
 ): Promise<RowMask | null> {
-  const steps = visitRows(scene, columns, shape);
+  const steps = visitRows(scene, columns, shape, camera);
   let deadline = performance.now() + SLICE_MS;
   for (;;) {
     const { done, value } = steps.next();
@@ -82,12 +82,10 @@ export async function selectMapRowsAsync(
   }
 }
 
-/** Stops from time to time, so that the caller can do something else. */
-function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionShape): Generator<undefined, RowMask> {
+/** Stops from time to time, so that the caller can do something else. A gesture can move the map meanwhile, but not `camera`. */
+function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionShape, camera: MapCamera): Generator<undefined, RowMask> {
   const rows = new Uint32Array(Math.ceil(scene.rowCount / 32));
   if (shape.points.length < 3) return rows;
-  // A gesture can move the map while this is running.
-  const { camera } = scene;
   for (const state of scene.getLayers()) {
     const isFlat = camera.globeness === 0 && state.altitudeRange[0] === 0 && state.altitudeRange[1] === 0;
     const test = shape.kind === 'ground' ? createGroundTest(shape.points, columns)
@@ -151,7 +149,7 @@ function classifyBlock(blocks: Uint32Array, block: number, test: ShapeTest): num
 function createFlatTest(points: readonly Point[], camera: MapCamera, columns: MapColumns): ShapeTest | null {
   const units = points.map(({ x, y }) => camera.unproject(x, y));
   if (units.some((point) => point === null)) return null;
-  return createUnitTest(units as Point[], camera.originX, camera.originY, columns);
+  return createUnitTest(units.map((point) => ({ x: point!.x, y: camera.toRowY(point!.y) })), camera.originX, camera.originY, columns);
 }
 
 function createGroundTest(points: readonly MapPosition[], columns: MapColumns): ShapeTest {

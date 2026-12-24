@@ -40,7 +40,9 @@ fn project(delta: vec3f, altitude: f32) -> vec4f {
   let globeness = u.scale.w;
   var clip = vec4f(0.0, 0.0, 0.0, 1.0);
   if (globeness < 1.0) {
-    let local = vec4f(delta.xy * u.scale.x + vec2f(u.look.w, 0.0), altitude * u.scale.y, 1.0);
+    // The world ends before the poles.
+    let y = select(clamp(delta.y + delta.z, -f32(u.origin.y), WORLD - f32(u.origin.y)), delta.y, delta.z == 0.0);
+    let local = vec4f(vec2f(delta.x, y) * u.scale.x + vec2f(u.look.w, 0.0), altitude * u.scale.y, 1.0);
     clip = vec4f(dot(u.mercatorX, local), dot(u.mercatorY, local), dot(u.mercatorW, local), 1.0);
   }
   if (globeness > 0.0) {

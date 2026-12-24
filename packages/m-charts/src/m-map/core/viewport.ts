@@ -109,13 +109,19 @@ function fitGlobe(
   // Closer up the globe turns into a flat map, which ends before the poles.
   const isPolar = Math.max(-y.min, y.max) > MAX_LATITUDE;
   let zoom = isPolar ? Math.min(viewport.zoom, GLOBE_ZOOM) : viewport.zoom;
-  for (let round = 0; round < 16; round += 1) {
-    const camera = new MapCamera({ projection: 'globe', viewport: { ...viewport, zoom } }, width, height);
+  const createCamera = (at: number) => new MapCamera({ projection: 'globe', viewport: { ...viewport, zoom: at } }, width, height);
+  // From farther away more of the globe is visible, but never all of it.
+  const farthest = createCamera(minZoom);
+  const isPossible = places.every((place) => farthest.project(place.x, place.y));
+  for (let round = 0; round < 32; round += 1) {
+    const camera = createCamera(zoom);
     const excess = Math.max(...places.map((place) => {
-      camera.project(place.x, place.y);
-      return Math.max(Math.abs(camera.x - width / 2) / (width / 2 - inset), Math.abs(camera.y - height / 2) / (height / 2 - inset));
+      const isHidden = !camera.project(place.x, place.y) && isPossible;
+      return Math.max(
+        isHidden ? 1.2 : 0, Math.abs(camera.x - width / 2) / (width / 2 - inset), Math.abs(camera.y - height / 2) / (height / 2 - inset),
+      );
     }));
-    if (excess <= 1.001) break;
+    if (excess <= 1.001 || zoom <= minZoom) break;
     zoom -= Math.log2(excess);
   }
   return { ...viewport, zoom: Math.max(minZoom, zoom) };
@@ -239,7 +245,7 @@ export function getVisibleMapBounds(camera: MapCamera): MapBounds | null {
   const { height, horizonY, width } = camera;
   const top = Math.max(0, horizonY);
   if (top >= height) return null;
-  const area = getGroundInRectangle(camera, { height: height - top, width, x: 0, y: top }, 0, 0);
+  const area = getGroundInRectangle(camera, { height: height - top, width, x: 0, y: top }, 0, 0, 64);
   if (area === null) return camera.globeness > 0 ? getHemisphereBounds(camera) : null;
   // Only a globe has a ground beyond the edge of Web Mercator.
   const [first, last] = camera.globeness > 0 ? [-Infinity, Infinity] : [0, WORLD_UNITS];
@@ -294,12 +300,12 @@ export function getUnitsInRectangle(
 /** Like `getUnitsInRectangle`, but Y is Web Mercator, also beyond its edge. */
 function getGroundInRectangle(
   camera: MapCamera, rect: { readonly height: number; readonly width: number; readonly x: number; readonly y: number },
-  minAltitude: number, maxAltitude: number,
+  minAltitude: number, maxAltitude: number, stepsPerSide = 8,
 ): UnitArea | null {
   const { globeness } = camera;
   let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
   // Straight edges stay straight on a flat map. On the globe they are curves.
-  const steps = globeness > 0 ? 8 : 1;
+  const steps = globeness > 0 ? stepsPerSide : 1;
   const [left, top, right, bottom] = [rect.x, rect.y, rect.x + rect.width, rect.y + rect.height];
   for (const altitude of minAltitude === maxAltitude ? [minAltitude] : [minAltitude, maxAltitude]) {
     for (let index = 0; index < 4 * steps; index += 1) {
@@ -316,8 +322,8 @@ function getGroundInRectangle(
     }
   }
   if (globeness > 0) {
-    // A pole or the antimeridian inside of the view has no limits in longitude.
-    if (hasPole(camera, rect) || maxX - minX > WORLD_UNITS / 2) return null;
+    // A pole or the antimeridian inside of the view has no limits in longitude. Next to it the closest place can be between two steps.
+    if (hasPole(camera, rect, Math.max(rect.height, rect.width) / steps) || maxX - minX > WORLD_UNITS / 2) return null;
     const curve = 0.05;
     const roomX = (maxX - minX) * curve;
     const roomY = (maxY - minY) * curve;
@@ -326,11 +332,12 @@ function getGroundInRectangle(
   return { maxX, maxY, minX, minY };
 }
 
-/** @internal Whether a globe shows a pole inside of a rectangle of the screen. */
+/** @internal Whether a globe shows a pole in a rectangle of the screen or up to `margin` next to it. */
 export const hasPole = (
   camera: MapCamera, { height, width, x, y }: { readonly height: number; readonly width: number; readonly x: number; readonly y: number },
-): boolean => camera.globeness > 0 && [0, WORLD_UNITS - 1].some((pole) =>
-  camera.project(camera.originX, pole) && camera.x >= x && camera.x <= x + width && camera.y >= y && camera.y <= y + height);
+  margin = 0,
+): boolean => camera.globeness > 0 && [0, WORLD_UNITS - 1].some((pole) => camera.project(camera.originX, pole) &&
+  camera.x >= x - margin && camera.x <= x + width + margin && camera.y >= y - margin && camera.y <= y + height + margin);
 
 /** @internal */
 export function createMapCamera(state: MapCameraState, { height, width }: MapSize): MapCamera {

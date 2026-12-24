@@ -200,6 +200,42 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   }
 }
 
+// Long routes on a globe have many points. Fewer of them stay below the limits of a GPU.
+{
+  const total = 400_000;
+  const data: MapColumns = {
+    ids: [], x: new Float64Array(total).fill(-60),
+    y: { endLat: new Float64Array(total), endLon: new Float64Array(total).fill(60), lat: Float64Array.from({ length: total }, (_, row) => row / total) },
+  };
+  const camera: MapCameraState = { projection: 'globe', viewport: { center: { x: 0, y: 0 }, zoom: 3 } };
+  const scene = createScene({ layers: [{ endXKey: 'endLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' }] }, camera, data);
+  const { count: used, weight } = scene.getFrame(false).parts[0] as MapStrokePart;
+  assert.ok(used > 2_000_000 && used <= 4_000_000 && weight > 1, `${used} ${weight}`);
+}
+
+// A selection keeps the view that it started with. A rectangle around a globe has no outline on the ground.
+{
+  const data: MapColumns = { ids: [], x: Float64Array.of(10, 170), y: { lat: Float64Array.of(20, 0) } };
+  const scene = createScene(points, { projection: 'globe', viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, data);
+  const { camera } = scene;
+  const shape = { kind: 'screen', points: [{ x: 1, y: 1 }, { x: 799, y: 1 }, { x: 799, y: 599 }, { x: 1, y: 599 }] } as const;
+  scene.setCamera({ projection: 'globe', viewport: { center: { x: 180, y: 0 }, zoom: 0 } });
+  assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape, camera))], [0]);
+  assert.deepEqual([...rowMaskToIndices((await selectMapRowsAsync(scene, data, shape, () => true, camera))!)], [0]);
+  assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape))], [1]);
+}
+
+// Hover finds points next to a pole, also behind the edge of the longitudes.
+{
+  const data: MapColumns = { ids: [], x: Float64Array.of(179, -178, 40), y: { lat: Float64Array.of(89, 87, 89.8) } };
+  const scene = createScene(points, { projection: 'globe', viewport: { center: { x: 0, y: 85 }, zoom: 1 } }, data);
+  for (const row of [0, 1, 2]) {
+    const { visible, x, y } = scene.camera.projectPosition({ x: data.x[row]!, y: data.y.lat![row]! });
+    assert.equal(visible, true);
+    assert.equal(lookupMapRow(scene, data, { source: 'shift-hover', x, y })?.sourcePointIndex, row);
+  }
+}
+
 // A path straight up stays visible in a tilted view.
 {
   const data: MapColumns = { ids: [], x: Float64Array.of(11.5, 11.5), y: { height: Float64Array.of(0, 5000), lat: Float64Array.of(48.1, 48.1) } };
