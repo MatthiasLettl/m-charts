@@ -19,7 +19,7 @@ import { getVisibleUnits, type UnitArea } from './viewport.js';
 const MAX_POINTS = 3_000_000;
 const MIN_PREVIEW_POINTS = 125_000;
 const MAX_STROKE_POINTS = 1_000_000;
-/** More of them can exceed a buffer of the GPU. Then even large squares are better than nothing. */
+/** More of them can exceed a buffer of the GPU. Then an even sample is better than nothing. */
 const MAX_BUFFER_POINTS = 4_000_000;
 /** Curved strokes and strokes on a globe have many points each. */
 const CURVE_BUDGET = 4;
@@ -174,6 +174,7 @@ export class MapScene {
   private readonly endsByPositions = new WeakMap<Uint32Array, { count: number; key: string; ends: StrokeEnds; sources: readonly unknown[] }[]>();
   private readonly endOrders = new WeakMap<StrokeEnds, PointOrder>();
   private hover: Highlight | null = null;
+  private hoverScale = -1;
   private layers: LayerState[] | null = null;
   private readonly orders = new Map<string, CachedOrder>();
   private paths: PathRows | null = null;
@@ -285,6 +286,10 @@ export class MapScene {
       else parts.push(...this.createStrokeParts(state, isPreview));
     }
     const { opacityScale: opacity = 1 } = this.options;
+    // Strokes follow the surface of a globe.
+    const hoverScale = camera.globeness > 0 ? this.getShift() : -1;
+    if (hoverScale !== this.hoverScale) this.hover = null;
+    this.hoverScale = hoverScale;
     parts.push(...[...this.getSelection(isPreview).parts, ...(this.hover ??= this.createHover()).parts]
       .map((part) => (part.haloColor === null ? { ...part, opacity } : part)));
     return {
@@ -668,25 +673,31 @@ export class MapScene {
   ): number {
     const { camera } = this;
     let units = pieceUnits;
+    let thinning = 1;
     for (let step = shift; ;) {
       out.clear();
       const level = this.getPathLevel(state, step);
       const isVisible = createBlockTest(level.blocks, area, camera.originX, camera.originY);
       // Rather a slow frame than one that waits for another scale of a large table.
       const canReduce = step < shift + 8 && step < 30 && (this.rowCount <= MAX_SCALE_ROWS || this.findLevel(state, step + 2) !== undefined);
-      const limit = canReduce ? maxPoints : MAX_BUFFER_POINTS * 2;
+      const limit = canReduce ? maxPoints : MAX_BUFFER_POINTS;
+      const isLeftOut = createThinning(level, thinning);
       for (let block = 0; block * BLOCK_ROWS < level.count && out.count <= limit; block += 1) {
         if (!isVisible(block)) continue;
         const end = Math.min(level.count, (block + 1) * BLOCK_ROWS);
         for (let index = block * BLOCK_ROWS; index < end; index += 1) {
+          if (thinning > 1 && isLeftOut(index)) continue;
           const entry = level.rows[index]!;
           const row = entry & ~STROKE_START;
           if (mask !== undefined && (mask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
-          const next = index + 1 < level.count && level.rows[index + 1]! < STROKE_START ? level.rows[index + 1]! : -1;
+          let after = index + 1;
+          const next = after < level.count && level.rows[after]! < STROKE_START ? level.rows[after]! : -1;
           if (next >= 0) {
+            while (thinning > 1 && isLeftOut(after)) after += 1;
+            const nextRow = level.rows[after]!;
             this.addPoint(state, out, row, true);
-            if (units !== Infinity) this.addPieces(state, out, row, next, units);
-            if (index + 1 === end || mask !== undefined) this.addPoint(state, out, next, false);
+            if (units !== Infinity) this.addPieces(state, out, row, nextRow, units);
+            if (after >= end || mask !== undefined) this.addPoint(state, out, nextRow, false);
           } else {
             // A path of one point is a dot.
             if (entry >= STROKE_START) this.addPoint(state, out, row, true);
@@ -694,10 +705,11 @@ export class MapScene {
           }
         }
       }
-      if (out.count <= limit || (!canReduce && units === Infinity)) return step;
+      if (out.count <= limit) return step;
       if (canReduce) step += 2;
-      // Longer pieces of the curves on a globe.
-      else units = units > WORLD_UNITS / 8 ? Infinity : units * 4;
+      // First longer pieces of the curves on a globe, then fewer rows.
+      else if (units !== Infinity) units = units > WORLD_UNITS / 8 ? Infinity : units * 4;
+      else thinning *= 2;
     }
   }
 
@@ -738,8 +750,8 @@ export class MapScene {
     if (this.rowCount < MIN_PREPARED_ROWS) return shift;
     const { originX, originY } = this.camera;
     const sample = this.getSample(state);
-    const wanted = sample.findShift(area, originX, originY, shift, Math.min(30, shift + 8), maxPoints);
-    return sample.findShift(area, originX, originY, wanted, 30, MAX_BUFFER_POINTS);
+    // Squares that are much larger would hide short paths. Too many rows are thinned out instead.
+    return sample.findShift(area, originX, originY, shift, Math.min(30, shift + 8), maxPoints);
   }
 
   /** The scale to draw: the wanted one, or another one when it is not ready and takes long. */
@@ -1011,17 +1023,22 @@ export class MapScene {
     } else {
       const points = new StrokePoints();
       const pieceUnits = this.camera.globeness > 0 ? getPieceUnits(this.camera.radiusPx) : Infinity;
-      if (state.path === undefined) {
-        for (const row of marks) this.addStroke(state, points, row, pieceUnits);
-      } else {
-        const getNext = createNextRow(state.path, this.rowCount);
-        for (const row of marks) {
-          const next = getNext(row);
-          if (next < 0) continue;
-          this.addPoint(state, points, row, true);
-          if (pieceUnits !== Infinity) this.addPieces(state, points, row, next, pieceUnits);
-          this.addPoint(state, points, next, false);
+      const getNext = state.path === undefined ? null : createNextRow(state.path, this.rowCount);
+      const add = (row: number) => {
+        if (getNext === null) {
+          this.addStroke(state, points, row, pieceUnits);
+          return;
         }
+        const next = getNext(row);
+        if (next < 0) return;
+        this.addPoint(state, points, row, true);
+        if (pieceUnits !== Infinity) this.addPieces(state, points, row, next, pieceUnits);
+        this.addPoint(state, points, next, false);
+      };
+      for (let step = 1; ; step *= 2) {
+        points.clear();
+        for (let index = 0; index < marks.length && points.count <= MAX_BUFFER_POINTS; index += step) add(marks[index]!);
+        if (points.count <= MAX_BUFFER_POINTS) break;
       }
       return this.createStrokeHighlight(state, points, haloColor, haloPx);
     }
@@ -1033,6 +1050,19 @@ export class MapScene {
     const part = this.createStrokePart(state, createMapBuffer(points.words, points.count * STROKE_WORDS), points.count, 1, points.maxWay);
     return [{ ...part, haloColor, haloPx, opacity: 1 }, part];
   }
+}
+
+/** Every path keeps its ends and every nth row, up to every 64th. After that there are fewer paths. */
+function createThinning({ count, rows }: PathLevel, thinning: number): (index: number) => boolean {
+  const everyRow = Math.min(64, thinning);
+  const everyPath = thinning / everyRow;
+  let isPathLeftOut = false;
+  return (index) => {
+    const isStart = rows[index]! >= STROKE_START;
+    // Spread over the table without a pattern.
+    if (isStart) isPathLeftOut = (Math.imul(index, 0x9e37_79b1) >>> 0) / 2 ** 32 * everyPath >= 1;
+    return isPathLeftOut || (!isStart && index % everyRow !== 0 && index + 1 < count && rows[index + 1]! < STROKE_START);
+  };
 }
 
 const clampUnits = (units: number) => Math.min(WORLD_UNITS - 1, Math.max(0, units));

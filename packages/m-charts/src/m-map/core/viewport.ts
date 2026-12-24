@@ -324,7 +324,8 @@ function getGroundInRectangle(
   if (globeness > 0) {
     // A pole or the antimeridian inside of the view has no limits in longitude. Next to it the closest place can be between two steps.
     if (hasPole(camera, rect, Math.max(rect.height, rect.width) / steps) || maxX - minX > WORLD_UNITS / 2) return null;
-    const curve = 0.05;
+    // On the way to a flat map the edges are less even.
+    const curve = globeness < 1 ? 0.1 : 0.05;
     const roomX = (maxX - minX) * curve;
     const roomY = (maxY - minY) * curve;
     [minX, maxX, minY, maxY] = [minX - roomX, maxX + roomX, minY - roomY, maxY + roomY];

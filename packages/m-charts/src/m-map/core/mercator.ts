@@ -23,7 +23,8 @@ export function latToUnits(latitude: number): number {
 /**
  * Web Mercator ends at 85 degrees, but a globe also shows the poles. So the
  * outermost steps of Y in both directions, about 200 meters on the ground, are
- * `1 + POLAR_STRETCH` times as long and reach almost to the pole.
+ * `1 + POLAR_STRETCH` times as long and reach almost to the pole. Each of them
+ * is about 20 meters at the edge, which only matters for these last 200 meters.
  */
 export const POLAR_STEPS = 0x4_0000;
 const SOUTH_STEPS = WORLD_UNITS - POLAR_STEPS;

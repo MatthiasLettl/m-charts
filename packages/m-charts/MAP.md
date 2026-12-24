@@ -212,6 +212,9 @@ Mountains and buildings never hide your data, since the plot lies above the map.
 - **Paths.** Rows that are less than a pixel away from the one before are left
   out, since nobody could see them. The plot prepares these levels while it is idle.
   Until one is ready you see a coarser one for a moment.
+- **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
+  and fewer when they are long curves or cross a globe. Above that, the plot draws
+  an even sample as for points. Hover and selection use all rows here too.
 - **While the view moves,** it draws fewer points if the computer needs that.
 
 [docs/benchmarks.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps)

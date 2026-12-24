@@ -211,6 +211,25 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   const scene = createScene({ layers: [{ endXKey: 'endLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' }] }, camera, data);
   const { count: used, weight } = scene.getFrame(false).parts[0] as MapStrokePart;
   assert.ok(used > 2_000_000 && used <= 4_000_000 && weight > 1, `${used} ${weight}`);
+  // Also the outlines of selected ones.
+  scene.update({ selectedSourceIndices: Uint32Array.from({ length: 240_000 }, (_, row) => row) });
+  const sizes = scene.getFrame(false).parts.map((part) => (part as MapStrokePart).count);
+  assert.ok(sizes.length === 3 && sizes.every((size) => size > 1_000_000 && size <= 4_000_000), sizes.join());
+}
+
+// Paths that no scale makes short enough keep their ends and lose rows everywhere, not only at the end of the table.
+{
+  const total = 8_500_000;
+  const last = total - 1;
+  const data: MapColumns = {
+    ids: [], x: Float64Array.from({ length: total }, (_, row) => (row < 8_300_000 ? row % 2 * 2 - 1 : 20 + row % 2)),
+    y: { lat: new Float64Array(total).fill(0.5) },
+  };
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom: 9 } }, data);
+  scene.setCamera({ viewport: { center: { x: 10, y: 0 }, zoom: 5 } });
+  const part = scene.getFrame(false).parts[0] as MapStrokePart;
+  assert.ok(part.count > 1_000_000 && part.count <= 4_000_000, `${part.count}`);
+  assert.ok(Math.abs(unitsToLon(part.points.data[(part.count - 1) * 6]!) - data.x[last]!) < 1e-6);
 }
 
 // A selection keeps the view that it started with. A rectangle around a globe has no outline on the ground.
@@ -223,6 +242,18 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape, camera))], [0]);
   assert.deepEqual([...rowMaskToIndices((await selectMapRowsAsync(scene, data, shape, () => true, camera))!)], [0]);
   assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape))], [1]);
+}
+
+// The outline of a hovered route follows a change to a globe.
+{
+  const data: MapColumns = { ids: [], x: Float64Array.of(-60), y: { endLat: Float64Array.of(30), endLon: Float64Array.of(60), lat: Float64Array.of(30) } };
+  const view = { center: { x: 0, y: 30 }, zoom: 2 };
+  const scene = createScene({ layers: [{ endXKey: 'endLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' }] }, { viewport: view }, data);
+  scene.update({ hoverSourceIndex: 0 });
+  const countPoints = () => new Set(scene.getFrame(false).parts.map((part) => (part as MapStrokePart).count));
+  assert.deepEqual([...countPoints()], [2]);
+  scene.setCamera({ projection: 'globe', viewport: view });
+  assert.ok(countPoints().size === 1 && !countPoints().has(2));
 }
 
 // Hover finds points next to a pole, also behind the edge of the longitudes.
