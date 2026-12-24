@@ -46,7 +46,7 @@ export function createTableHeader(document: Document, idPrefix: string, toggleAl
   const viewport = create('table-plot-header-scroll', element);
   const scrolled = create('table-plot-header-content', viewport);
   for (const part of [pinned, viewport]) Object.assign(part.style, { bottom: '0', overflow: 'hidden', position: 'absolute', top: '0' });
-  Object.assign(scrolled.style, { inset: '0', position: 'absolute' });
+  Object.assign(scrolled.style, { bottom: '0', position: 'absolute', top: '0', width: '100%' });
   for (const part of [pinned, viewport, scrolled]) part.setAttribute('role', 'presentation');
   const selectAll = document.createElement('label');
   selectAll.className = 'table-plot-select-all';
@@ -84,6 +84,8 @@ export function createTableHeader(document: Document, idPrefix: string, toggleAl
     rank.className = 'table-plot-column-sort-rank';
     title.append(label, unit, sort, rank);
     const slot = create('table-plot-column-slot', cell);
+    // Above the handle for the width, which is wide on touch screens.
+    Object.assign(slot.style, { position: 'relative', zIndex: '2' });
     const resizer = create('table-plot-column-resizer', cell);
     resizer.setAttribute('aria-hidden', 'true');
     Object.assign(resizer.style, { bottom: '0', position: 'absolute', right: 'calc(var(--table-plot-resizer, 12px) / -2)', top: '0', width: 'var(--table-plot-resizer, 12px)', zIndex: '1' });
@@ -150,7 +152,8 @@ export function createTableHeader(document: Document, idPrefix: string, toggleAl
       });
     },
     scroll(left) {
-      scrolled.style.transform = `translateX(${-left}px)`;
+      // With a transform, Safari on iOS puts a popover of a slot at the edge of the page.
+      scrolled.style.left = `${-left}px`;
     },
     setChecked(state) {
       checkbox.checked = state === 'all';

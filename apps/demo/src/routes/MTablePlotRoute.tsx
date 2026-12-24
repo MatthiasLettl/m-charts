@@ -35,6 +35,8 @@ import {
 
 const NO_ROWS = new Uint32Array();
 const ROW_HEIGHT = 28;
+/** Bars that mark the selected rows count all rows again. With more of them, a click would have to wait for that. */
+const MAX_MARKED_ROWS = 1_000_000;
 const HOME: TableViewport = { left: 0, rowHeight: ROW_HEIGHT, rows: null, top: 0 };
 /** Below this the table draws bars and colors instead of text. */
 const TEXT_ROW_HEIGHT = 14;
@@ -189,7 +191,7 @@ export function MTablePlotRoute() {
   const [drawn, setDrawn] = useState<Drawn>({});
   const [goTo, setGoTo] = useState('');
   const [isMissing, setIsMissing] = useState(false);
-  const [copied, setCopied] = useState<{ count: number; truncated: boolean } | 'failed' | null>(null);
+  const [copied, setCopied] = useState<{ count: number; truncated: boolean } | 'failed' | 'hidden' | null>(null);
   const isNarrow = useIsNarrow();
 
   useEffect(() => {
@@ -268,7 +270,7 @@ export function MTablePlotRoute() {
       });
       created.on('sortchange', ({ sort }) => {
         writeSort(sort);
-        setIsSorting(commands.getStateSnapshot().isOrdering);
+        setIsSorting(true);
       });
       created.on('rowschange', ({ rowCount }) => {
         setVisibleCount(rowCount);
@@ -280,7 +282,7 @@ export function MTablePlotRoute() {
         setHasOwnColumns(true);
       };
       created.on('columnlayoutchange', ({ layout }) => keepColumns(layout));
-      created.on('copy', (event) => setCopied(event.copied ? { count: event.rowCount, truncated: event.truncated } : 'failed'));
+      created.on('copy', (event) => setCopied(event.copied ? { count: event.rowCount, truncated: event.truncated } : event.rowCount === 0 ? 'hidden' : 'failed'));
       created.on('gesture', ({ gesture, point }) => {
         if (gesture === 'right-click' && point !== undefined) setMenu(commands.getCellAtPoint(point));
       });
@@ -363,8 +365,9 @@ export function MTablePlotRoute() {
     setFilters(NO_FILTERS);
   };
   const showAll = () => {
-    if (streaming !== null) streaming.setViewportFollowing(true);
-    zoomRef.current?.reset();
+    // Unlike other changes of the view, this one does not stop following new rows.
+    table?.commands.setViewport(HOME, 'fit');
+    streaming?.setViewportFollowing(true);
   };
   const clearSelection = () => {
     table?.commands.clearSelection();
@@ -394,7 +397,7 @@ export function MTablePlotRoute() {
                     <RideHistogram
                       column={column} group={group} key={column.key}
                       onReady={(plot) => setDrawnBy({ gpu: plot.getDiagnostics(), renderer: plot.renderer })}
-                      onSelect={selectRange} selected={selected}
+                      onSelect={selectRange} selected={rowCount <= MAX_MARKED_ROWS ? selected : NO_ROWS}
                     />
                   )))}
                 </div>
@@ -541,6 +544,7 @@ export function MTablePlotRoute() {
               <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
               <p className="histogram-fast-export-status" role="status">
                 {copied === null ? '' : copied === 'failed' ? t('The browser did not allow copying.')
+                  : copied === 'hidden' ? t('A filter or a zoom hides the selected rows.')
                   : copied.truncated ? t('Copied the first {$count :number} rows.', { count: copied.count })
                     : t('Copied {$count :number} rows. Paste them into a spreadsheet.', { count: copied.count })}
               </p>

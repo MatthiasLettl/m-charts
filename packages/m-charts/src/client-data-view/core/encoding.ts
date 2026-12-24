@@ -28,7 +28,8 @@ export function decodeClientField(values: ArrayLike<ClientDataValue>, encoding?:
       return typeof value === 'number' && encoding?.categories !== undefined ? categories.get(value) ?? null : value;
     }
     if (kind === 'datetime-ns') {
-      if (encoding?.epochNsValues !== undefined) return datetimeBigInt(encoding.epochNsValues[row]);
+      // An empty list only means that the encoded values are all there is.
+      if (encoding?.epochNsValues?.length) return datetimeBigInt(encoding.epochNsValues[row]);
       if (typeof value === 'number' && origin !== null) return origin + BigInt(Math.round(value * (encoding?.encodedScaleMs ?? 1) * 1_000_000));
       return datetimeBigInt(value);
     }

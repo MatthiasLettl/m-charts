@@ -45,7 +45,7 @@ export interface TableTextOptions {
 export interface TablePlotCommands {
   clearHover(): void;
   clearSelection(): TableSelectionEvent | null;
-  /** Copies the selected rows as text that spreadsheets understand, or the focused cell without a selection. */
+  /** Copies the visible selected rows as text that spreadsheets understand, or the focused cell without a selection. */
   copySelection(options?: TableTextOptions): Promise<boolean>;
   emitBrushEvent(event: TableBrushEvent): void;
   emitGesture(event: PlotGestureEvent): void;

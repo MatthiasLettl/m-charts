@@ -174,6 +174,20 @@ function scatter(
 function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: string): RowWork<SortKeys> {
   const { axis, values } = source;
   if (source.kind === 'categorical') return yield* createTextKeys(source, rowCount, locale);
+  const hasExactTimes = axis?.kind === 'datetime-ns' && Array.isArray(axis.epochNsValues) && axis.epochNsValues.length > 0;
+  if (source.kind === 'datetime-ns' && (hasExactTimes || !ArrayBuffer.isView(values)) && !(values instanceof BigInt64Array || values instanceof BigUint64Array)) {
+    // Encoded times can be too coarse for close ones. The exact ones are in the list.
+    const times = new BigInt64Array(rowCount);
+    const missing = new Uint8Array(rowCount);
+    for (let row = 0; row < rowCount; row += 1) {
+      const time = source.read(row) as bigint | null;
+      if (time === null) missing[row] = 1;
+      else times[row] = time;
+      if (row % (ROWS_PER_STEP >> 3) === 0) yield;
+    }
+    const keys: SortKeys = yield* createSortKeys({ ...source, axis: undefined, values: times as unknown as ArrayLike<ClientDataValue> }, rowCount);
+    return { ...keys, missing };
+  }
   const isPlain = axis === undefined || axis.kind === 'boolean' || axis.kind === 'datetime-ns' ||
     (axis.kind === 'numeric' && (axis.encodedScale ?? 1) === 1 && (axis.encodedOffset ?? 0) === 0);
   if (isPlain && source.kind !== 'boolean') {
@@ -184,9 +198,7 @@ function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: s
       for (let row = 0; row < rowCount; row += 1) low[row]! ^= SIGN;
       return { high: null, isOwned: true, low, missing: null };
     }
-    if (values instanceof Float32Array && !(source.kind === 'datetime-ns' && axis?.kind === 'datetime-ns' && Array.isArray(axis.epochNsValues))) {
-      return yield* createSingleKeys(values, rowCount);
-    }
+    if (values instanceof Float32Array) return yield* createSingleKeys(values, rowCount);
     if (values instanceof BigInt64Array || values instanceof BigUint64Array) {
       const words = new Uint32Array(values.buffer, values.byteOffset, rowCount * 2);
       const low = new Uint32Array(rowCount);
@@ -198,19 +210,6 @@ function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: s
       }
       return { high, isOwned: true, low, missing: null };
     }
-  }
-  if (source.kind === 'datetime-ns' && axis?.kind === 'datetime-ns' && values instanceof Float32Array && Array.isArray(axis.epochNsValues)) {
-    // Single precision is too coarse for close times. The exact ones are in the list.
-    const times = new BigInt64Array(rowCount);
-    const missing = new Uint8Array(rowCount);
-    for (let row = 0; row < rowCount; row += 1) {
-      const time = source.read(row) as bigint | null;
-      if (time === null) missing[row] = 1;
-      else times[row] = time;
-      if (row % (ROWS_PER_STEP >> 3) === 0) yield;
-    }
-    const keys: SortKeys = yield* createSortKeys({ ...source, axis: undefined, values: times as unknown as ArrayLike<ClientDataValue> }, rowCount);
-    return { ...keys, missing };
   }
   return yield* createNumberKeys(source.readNumber!, rowCount);
 }

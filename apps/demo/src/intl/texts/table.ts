@@ -94,6 +94,7 @@ export const getTableTexts = createTexts({
   'Fare per km': 'Preis pro km',
   'Fare per minute': 'Preis pro Minute',
   'Copied {$count :number} rows. Paste them into a spreadsheet.': '{$count :number} Zeilen kopiert. Füge sie in eine Tabellenkalkulation ein.',
+  'A filter or a zoom hides the selected rows.': 'Ein Filter oder ein Zoom blendet die ausgewählten Zeilen aus.',
   'Copied the first {$count :number} rows.': 'Die ersten {$count :number} Zeilen kopiert.',
   'Actions for {$value}': 'Aktionen für {$value}',
   'Only {$value}': 'Nur {$value}',

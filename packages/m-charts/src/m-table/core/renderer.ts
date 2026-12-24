@@ -33,6 +33,8 @@ export interface TableFrame {
   readonly fonts: TableFonts;
   readonly geometry: TableGeometry;
   readonly hoverRow: number;
+  /** Where a row is, or -1 while it is hidden. */
+  getPosition(row: number): number;
   readonly order: TableRowOrder;
   readonly rowColor: TableRowColor;
   readonly selected: RowMask | null;
@@ -323,8 +325,9 @@ export class TableRenderer {
       if (y >= 0 && y < bodyHeight) this.#fill(ACCENT_COLOR, 0, Math.min(y, bodyHeight - 2), bodyWidth, Math.max(2, frame.viewport.rowHeight));
     }
     for (const [row, color] of [[frame.hoverRow, theme.mutedTextColor], [frame.flash?.row ?? -1, ACCENT_COLOR]] as const) {
-      const line = row < 0 ? undefined : lines.find(({ from, to }) => to - from <= SAMPLES_PER_LINE && [...Array(to - from).keys()].some((index) => toRow(from + index) === row));
-      if (line !== undefined) this.#fill(color, 0, line.y, bodyWidth, Math.max(1, line.height));
+      const position = row < 0 ? -1 : frame.getPosition(row);
+      const line = position < 0 ? undefined : lines.find(({ from, to }) => position >= from && position < to);
+      if (line !== undefined) this.#fill(color, 0, Math.min(line.y, bodyHeight - 2), bodyWidth, Math.max(2, line.height));
     }
   }
 

@@ -25,17 +25,21 @@ export const spec: TablePlotSpec = {
 
 let plot: TablePlotInstance;
 let log: string[] = [];
+/** Rows of every order since the table opened. */
+let rowCounts: number[] = [];
 let others: { dispose(): void }[] = [];
 
 function listen() {
   log = [];
+  rowCounts = [];
+  plot.on('rowschange', ({ rowCount }) => rowCounts.push(rowCount));
   plot.on('viewportchange', ({ phase, reason }) => log.push(`${reason} ${phase}`));
   plot.on('selectionchange', ({ selectedCount, tool }) => log.push(`select ${selectedCount} ${tool}`));
   plot.on('sortchange', ({ sort, source }) => log.push(`sort ${sort.map(({ columnId, direction }) => `${columnId} ${direction}`).join(', ')} ${source}`));
   plot.on('columnlayoutchange', ({ columnId, phase, reason }) => log.push(`${reason} ${columnId} ${phase}`));
   plot.on('viewportundorequest', ({ source }) => log.push(`undo ${source}`));
   plot.on('gesture', ({ gesture, phase, plotId }) => log.push(`${gesture} ${phase} ${plotId}`));
-  plot.on('copy', ({ copied, rowCount }) => log.push(`copy ${rowCount} ${copied}`));
+  plot.on('copy', ({ copied, rowCount, truncated }) => log.push(`copy ${rowCount} ${copied}${truncated ? ' truncated' : ''}`));
 }
 
 type OpenOptions = Partial<TablePlotOptions> & { count?: number; extras?: boolean; gestures?: TableGestureMap; pageScroll?: boolean; preset?: TableGesturePreset };
@@ -78,6 +82,7 @@ export const update = async (options: Parameters<TablePlotInstance['update']>[0]
   plot.update(options);
   await settle();
 };
+export const replaceAll = (count: number) => update({ columns: createColumns(count), selectedSourceIndices: new Uint32Array() });
 export const updateColumns = (count: number) => update({ columns: createColumns(count) });
 
 type Commands = TablePlotInstance['commands'];
@@ -106,6 +111,67 @@ export const firstRows = async (count = 4) => {
   await settle();
   return Array.from({ length: count }, (_, position) => plot.commands.getSourceIndex(position));
 };
+
+export const takeRowCounts = () => rowCounts.splice(0);
+
+/** First and last marked pixel beside the scrollbar, or null without a mark. */
+export function readMarks(): readonly [number, number] | null {
+  const marks = host.querySelector<HTMLCanvasElement>('.table-plot-scrollbar-y canvas')!;
+  const { data } = marks.getContext('2d')!.getImageData(0, 0, 1, marks.height);
+  const marked = Array.from({ length: marks.height }, (_, y) => y).filter((y) => data[y * 4 + 3]! > 0);
+  return marked.length === 0 ? null : [marked[0]!, marked.at(-1)!];
+}
+
+/** Lines of the canvas whose color changes with `change`, as a share of the height. */
+export async function findChangedLines(change: () => unknown): Promise<readonly number[]> {
+  const { canvas } = plot;
+  const readLines = () => canvas.getContext('2d')!.getImageData(canvas.width - 40, 0, 1, canvas.height).data;
+  await settle();
+  const before = readLines();
+  change();
+  await settle();
+  const after = readLines();
+  return Array.from({ length: canvas.height }, (_, y) => y).filter((y) => [0, 1, 2, 3].some((at) => before[y * 4 + at] !== after[y * 4 + at])).map((y) => y / canvas.height);
+}
+export const findJump = (sourceIndex: number) => findChangedLines(() => plot.commands.scrollToRow({ sourceIndex }));
+
+/** Rows on the screen before the first sort of many rows is ready, and what a zoom reports while another one runs. */
+export async function openManyFiltered() {
+  const count = 4_000_000;
+  const columns = { values: { value: Float32Array.from({ length: count }, (_, row) => (row * 37) % 101) } };
+  const activeMask = new Uint32Array(Math.ceil(count / 32)).fill(0x5555_5555);
+  plot = await createTablePlot(host, { columns: { ...columns, activeMask }, sort: [{ columnId: 'value', direction: 'ascending' }] });
+  const first = { isOrdering: plot.commands.getStateSnapshot().isOrdering, rowCount: plot.commands.getLayout().rowCount };
+  while (plot.commands.getStateSnapshot().isOrdering) await settle();
+  plot.commands.setViewport({ top: 500 });
+  const zooms: { readonly rows: number; readonly top: number }[] = [];
+  plot.on('viewportchange', ({ reason, viewport }) => {
+    if (reason === 'rectangle-zoom') zooms.push({ rows: plot.commands.getLayout().rowCount, top: viewport.top });
+  });
+  plot.commands.zoomToRows({ from: 0, to: 199_999 });
+  // The sort overtakes the zoom, whose rows still have to be reported.
+  void plot.commands.setSort([{ columnId: 'value', direction: 'descending' }]);
+  while (plot.commands.getStateSnapshot().isOrdering) await settle();
+  return { first, top: plot.commands.getStateSnapshot().viewport.top, zooms };
+}
+
+/** Sorts by the names of categories, which can change while the codes stay. */
+export async function sortRenamedCategories() {
+  const values = { zone: Uint8Array.of(0, 1, 2) };
+  const createRenamed = (labels: readonly string[]): TableColumns => ({
+    axisByColumn: {
+      zone: {
+        categories: labels.map((label, encoded) => ({ encoded, label, value: label })), columnKey: 'zone', domain: { max: 2, min: 0 }, kind: 'categorical',
+        parameterName: 'zone', title: 'Zone',
+      },
+    },
+    values,
+  });
+  plot = await createTablePlot(host, { columns: createRenamed(['a', 'b', 'c']), sort: [{ columnId: 'zone', direction: 'ascending' }] });
+  const before = await firstRows(3);
+  await update({ columns: createRenamed(['c', 'b', 'a']) });
+  return [before, await firstRows(3)];
+}
 
 /** The color at a place of the host, read from the canvas. */
 export function pixel(x: number, y: number): readonly number[] {

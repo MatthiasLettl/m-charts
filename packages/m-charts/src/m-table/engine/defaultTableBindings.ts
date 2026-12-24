@@ -104,6 +104,7 @@ const CHART_GESTURES: Readonly<Record<string, unknown>> = {
   'meta+key:arrowright': move('last-column'),
   'meta+key:arrowup': move('first-row'),
   'meta+key:c': 'copy',
+  'meta+right-drag': { action: 'select', kind: 'append' },
   'meta+shift+click': { action: 'select', kind: 'append', range: true },
   'meta+wheel': 'zoom',
   'middle-click': 'undo',
@@ -780,8 +781,14 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
         return true;
       case 'reorder': {
         if (!isInHeader) return false;
-        const index = commands.getStateSnapshot().columnLayout.findIndex(({ id }) => id === focus.columnId);
-        commands.moveColumn({ columnId: focus.columnId!, index: Math.max(0, index + (action.by as number)) });
+        const { columnLayout } = commands.getStateSnapshot();
+        const start = columnLayout.findIndex(({ id }) => id === focus.columnId);
+        const by = action.by as number;
+        // Hidden columns and the ones on the other side of the pinned edge are no step.
+        const others = columnLayout.flatMap(({ hidden, pinned }, index) =>
+          !hidden && !!pinned === !!columnLayout[start]?.pinned && (index - start) * by > 0 ? [index] : []);
+        const index = by > 0 ? others[Math.min(by, others.length) - 1] : others.at(Math.max(by, -others.length));
+        if (index !== undefined) commands.moveColumn({ columnId: focus.columnId!, index });
         table.revealCell(-1, focus.columnId!);
         return true;
       }

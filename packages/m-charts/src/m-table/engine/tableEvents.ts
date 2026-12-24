@@ -71,8 +71,9 @@ export interface TableRowsChangeEvent {
 }
 
 export interface TableCopyEvent {
-  /** False when the browser did not allow it. */
+  /** False when the browser did not allow it, or when a filter or a zoom hides every selected row. */
   readonly copied: boolean;
+  /** Rows in the text, 0 when all of them are hidden. */
   readonly rowCount: number;
   /** The selection has more rows than one copy takes. */
   readonly truncated: boolean;

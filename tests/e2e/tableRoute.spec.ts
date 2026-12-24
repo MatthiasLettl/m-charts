@@ -76,6 +76,12 @@ test('a million rides zoom, select and copy, and the bars above filter and selec
   await page.getByLabel('Go to ride').fill('500000');
   await page.getByRole('button', { exact: true, name: 'Go' }).click();
   await expect(page.locator('[role=row]', { hasText: '500,000' }).first()).toBeAttached();
+  // Going back from a zoom returns to the ride.
+  await drag(page, await cell(page, 'driver', 2), await cell(page, 'driver', 6));
+  await expect.poll(() => visible(page)).toBe(5);
+  await page.mouse.click(...await cell(page, 'driver', 1), { button: 'middle' });
+  await expect.poll(() => visible(page)).toBe(1_000_000);
+  await expect(page.locator('[role=row]', { hasText: '500,000' }).first()).toBeAttached();
   await page.getByLabel('Go to ride').fill('1000001');
   await page.getByRole('button', { exact: true, name: 'Go' }).click();
   await expect(page.getByText('This ride is hidden')).toBeVisible();
@@ -142,6 +148,13 @@ test('live rides arrive at the end, and scrolling away stops following them', as
   await expect.poll(count, { timeout: 20_000 }).toBeGreaterThan(before);
   await page.getByTestId('table-reset-viewport').click();
   await expect.poll(async () => await count() - await newest(), { timeout: 20_000 }).toBeLessThan(200);
+  // The same button also ends a zoom, and still follows the rows that come next.
+  await drag(page, await cell(page, 'driver', 1), await cell(page, 'driver', 3));
+  await expect.poll(() => visible(page)).toBe(3);
+  await page.getByTestId('table-reset-viewport').click();
+  const resumed = await count();
+  await expect.poll(count, { timeout: 20_000 }).toBeGreaterThan(resumed);
+  await expect.poll(async () => await count() - await newest(), { timeout: 20_000 }).toBeLessThan(200);
 });
 
 test('a phone scrolls with a finger and keeps the page in its width', async ({ browser }) => {
@@ -160,5 +173,13 @@ test('a phone scrolls with a finger and keeps the page in its width', async ({ b
   await touch('touchEnd');
   await expect.poll(async () => Number(await firstRow())).toBeGreaterThan(before);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  // The wide handle for fingers leaves the button beside it alone.
+  const button = page.getByRole('button', { name: /^Filter /u }).first();
+  await button.scrollIntoViewIfNeeded();
+  const isOwn = await button.evaluate((element) => {
+    const { height, right, top } = element.getBoundingClientRect();
+    return element.contains(document.elementFromPoint(right - 1, top + height / 2));
+  });
+  expect(isOwn).toBe(true);
   await context.close();
 });

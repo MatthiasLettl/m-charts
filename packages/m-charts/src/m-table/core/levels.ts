@@ -120,6 +120,24 @@ function countMarked(counts: Uint8Array, order: Uint32Array | null, mask: RowMas
   }
 }
 
+/** How much of each pixel of a scrollbar is selected, from 0 to 1. */
+export function createSelectionMarks({ count: rowCount, order }: TableRowOrder, mask: RowMask, counts: Uint8Array, length: number): Float32Array {
+  const shares = new Float32Array(length);
+  const rowsPerMark = rowCount / length;
+  // Blocks that span several pixels are too coarse, and few rows are quick to read.
+  const isFine = rowsPerMark < BLOCK_ROWS;
+  const [step, itemCount] = isFine ? [1, rowCount] : [BLOCK_ROWS, counts.length];
+  const perMark = Math.max(step, rowsPerMark);
+  for (let index = 0; index < itemCount; index += 1) {
+    const count = !isFine ? counts[index]! : hasRow(mask, order === null ? index : order[index]!) ? 1 : 0;
+    if (count === 0) continue;
+    const from = Math.min(length - 1, Math.floor(index * step / rowsPerMark));
+    const to = isFine ? Math.max(from + 1, Math.min(length, Math.round((index + 1) / rowsPerMark))) : from + 1;
+    for (let mark = from; mark < to; mark += 1) shares[mark]! += count / perMark;
+  }
+  return shares.map((share) => Math.min(1, share));
+}
+
 /** The frequent values of a column, most frequent first. */
 export function findCategories(source: TableColumnSource, rows: readonly number[]): readonly unknown[] | null {
   const counts = new Map<unknown, number>();

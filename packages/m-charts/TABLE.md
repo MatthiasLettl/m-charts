@@ -218,13 +218,16 @@ sorted one.
 As for the other charts, the application keeps the earlier views:
 
 ```ts
-const views = [plot.commands.getStateSnapshot().viewport];
+const earlier: TableViewport[] = [];
+let current = plot.commands.getStateSnapshot().viewport;
 plot.on('viewportchange', ({ phase, reason, viewport }) => {
-  if (phase === 'commit' && (reason === 'rectangle-zoom' || reason === 'zoom')) views.push(viewport);
+  if (phase !== 'commit') return;
+  if (reason === 'rectangle-zoom' || reason === 'zoom') earlier.push(current);
+  current = viewport;
 });
 plot.on('viewportundorequest', () => {
-  if (views.length > 1) views.pop();
-  plot.commands.setViewport(views.at(-1)!);
+  const view = earlier.pop();
+  if (view !== undefined) plot.commands.setViewport(view);
 });
 ```
 
@@ -311,8 +314,9 @@ over them adds several. The table reports what is selected. Actions such as dele
 or export belong to your application.
 
 `copySelection()` copies the selected rows as text that spreadsheets understand, up
-to 100,000 rows. `headers: true` adds the names of the columns. `getSelectionText()`
-returns the text.
+to 100,000 rows. `headers: true` adds the names of the columns. Selected rows that
+a filter or a zoom hides stay selected, but are not copied. The event `copy` says
+how many rows there were. `getSelectionText()` returns the text.
 
 ## Filters and linked plots
 

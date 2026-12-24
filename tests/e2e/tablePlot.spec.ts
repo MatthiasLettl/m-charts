@@ -66,6 +66,10 @@ test('right drags, clicks and modifiers select rows', async ({ page }) => {
   await page.mouse.click(X.name, rowY(8));
   await page.keyboard.up('Control');
   expect((await read(page)).selected).toEqual([1, 3, 5, 6, 8]);
+  await page.keyboard.down('Meta');
+  await drag(page, [X.name, rowY(10)], [X.name, rowY(11)], 'right');
+  await page.keyboard.up('Meta');
+  expect((await read(page)).selected).toEqual([1, 3, 5, 6, 8, 10, 11]);
   await page.mouse.click(X.name, rowY(4));
   await page.keyboard.down('Shift');
   await page.mouse.click(X.name, rowY(7));
@@ -208,6 +212,16 @@ test('the keyboard reaches every cell and the header', async ({ page }) => {
   await page.keyboard.press('Alt+ArrowRight');
   await page.keyboard.press('Alt+Shift+ArrowRight');
   expect(await read(page)).toMatchObject({ columns: ['id', 'value', 'name', 'zone'], widths: { name: 216 } });
+  // A step goes past a hidden column, and not into the pinned ones.
+  await call(page, 'run', 'setColumnHidden', 'value', true);
+  await page.keyboard.press('Alt+Shift+ArrowLeft');
+  expect((await read(page)).columns).toEqual(['id', '(value)', 'name', 'zone']);
+  await call(page, 'run', 'setColumnHidden', 'value', false);
+  await call(page, 'run', 'setColumnHidden', 'zone', true);
+  await call(page, 'run', 'moveColumn', { columnId: 'name', index: 1 });
+  await call(page, 'run', 'moveColumn', { columnId: 'zone', index: 2 });
+  await page.keyboard.press('Alt+Shift+ArrowRight');
+  expect((await read(page)).columns).toEqual(['id', '(zone)', 'value', 'name']);
   await call(page, 'close');
 });
 
@@ -323,6 +337,51 @@ test('rows can be found, marked and updated', async ({ page }) => {
   await call(page, 'close');
 });
 
+test('marks show selected rows and jumps in every zoom', async ({ page }) => {
+  await call(page, 'open', { count: 100 });
+  await call(page, 'run', 'selectRows', { sourceIndices: [99] });
+  expect((await call(page, 'readMarks'))![0]).toBeGreaterThan(355);
+  await call(page, 'close');
+
+  // The marks also go when the selection and the rows change at once.
+  await call(page, 'open', { count: 5000 });
+  await call(page, 'run', 'selectRows', { from: 0, to: 4000 });
+  expect(await call(page, 'readMarks')).not.toBeNull();
+  await call(page, 'replaceAll', 4000);
+  expect(await call(page, 'readMarks')).toBeNull();
+  await call(page, 'close');
+
+  // A line of the overview stands for many rows here.
+  await call(page, 'open', { count: 100_000, sort: [{ columnId: 'id', direction: 'descending' }] });
+  await call(page, 'run', 'showOverview');
+  const lines = await call(page, 'findJump', 25_000);
+  expect(lines.length).toBeGreaterThanOrEqual(2);
+  for (const line of lines) expect(line).toBeCloseTo(0.75, 2);
+  await call(page, 'close');
+});
+
+test('a copy has the rows that show', async ({ page }) => {
+  await call(page, 'open');
+  await call(page, 'run', 'selectRows', { from: 0, to: 9 });
+  await call(page, 'run', 'zoomToRows', { from: 5, to: 30 });
+  await call(page, 'takeLog');
+  await call(page, 'run', 'copySelection');
+  await call(page, 'run', 'copySelection', { maxRows: 3 });
+  await call(page, 'run', 'fitRows');
+  await call(page, 'run', 'zoomToRows', { from: 20, to: 30 });
+  expect(await call(page, 'run', 'copySelection')).toBe(false);
+  expect((await call(page, 'takeLog')).filter((entry) => entry.startsWith('copy'))).toEqual(['copy 5 true', 'copy 3 true truncated', 'copy 0 false']);
+  expect((await page.evaluate(() => navigator.clipboard.readText())).split('\n').length).toBe(3);
+  await call(page, 'close');
+});
+
+test('a new order keeps the filter, the zoom and new names', async ({ page }) => {
+  expect(await call(page, 'openManyFiltered')).toEqual({ first: { isOrdering: true, rowCount: 2_000_000 }, top: 0, zooms: [{ rows: 200_000, top: 0 }] });
+  await call(page, 'close');
+  expect(await call(page, 'sortRenamedCategories')).toEqual([[0, 1, 2], [2, 1, 0]]);
+  await call(page, 'close');
+});
+
 test('many rows are sorted in the background', async ({ page }) => {
   await call(page, 'open', { count: 400_000 });
   await page.mouse.click(X.value, 18);
@@ -350,6 +409,14 @@ test('a stream appends rows and follows them until somebody scrolls', async ({ p
   expect(await read(page)).toMatchObject({ rowCount: 240, top: 117 });
   await call(page, 'resume');
   expect((await read(page)).top).toBe(227);
+  await call(page, 'feed', null);
+  await call(page, 'close');
+
+  // New rows that already are in order are there once.
+  await call(page, 'openStream', 'preserve', [{ columnId: 'id', direction: 'ascending' }]);
+  await call(page, 'takeRowCounts');
+  await call(page, 'feed', 10);
+  expect(new Set(await call(page, 'takeRowCounts'))).toEqual(new Set([50]));
   await call(page, 'feed', null);
   await call(page, 'close');
 

@@ -6,7 +6,7 @@ import {
 } from '../../packages/m-charts/src/m-table/core/columns.ts';
 import { createTableClientDataView, createTableViewReader, viewSources } from '../../packages/m-charts/src/m-table/core/clientView.ts';
 import { clampTableViewport, createTableGeometry, getBoxRange, getMinRowHeight } from '../../packages/m-charts/src/m-table/core/layout.ts';
-import { BLOCK_ROWS, countSelectedRows, createCategoryLevels, createNumberLevels, findCategories } from '../../packages/m-charts/src/m-table/core/levels.ts';
+import { BLOCK_ROWS, countSelectedRows, createCategoryLevels, createNumberLevels, createSelectionMarks, findCategories } from '../../packages/m-charts/src/m-table/core/levels.ts';
 import { createTableColumns } from '../../packages/m-charts/src/m-table/core/pointColumns.ts';
 import { getBarDomain, readRowColor } from '../../packages/m-charts/src/m-table/core/renderer.ts';
 import { createPositionMask, filterOrder, findPosition, hasRow, intersectMasks, resizeRowMask } from '../../packages/m-charts/src/m-table/core/rows.ts';
@@ -65,6 +65,18 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   // Rows that are in order need no memory for one.
   assert.equal(runNow(sortRows([{ isDescending: false, source: createColumnSource(Uint32Array.from(rows), count) }], count)), null);
   assert.equal(runNow(sortRows([], count)), null);
+
+  // Encoded times can be the same for times that are not. The list has the exact ones.
+  const origin = 1_700_000_000_000_000_000n;
+  const createTimes = (values: Float64Array | Uint32Array, exact: readonly string[]) => createColumnSource(values, 3, {
+    columnKey: 'time', datetimeOriginNs: String(origin), datetimeOriginNsBigInt: origin, domain: { max: 5, min: 5 }, epochNsValues: exact, kind: 'datetime-ns',
+    parameterName: 'time', title: 'Time',
+  });
+  const exact = [origin + 3n, origin + 1n, origin + 2n].map(String);
+  for (const values of [Uint32Array.of(5, 5, 5), Float64Array.of(5, 5, 5)]) {
+    assert.deepEqual(runNow(sortRows([{ isDescending: false, source: createTimes(values, exact) }], 3)), Uint32Array.of(1, 2, 0));
+    assert.equal(runNow(sortRows([{ isDescending: false, source: createTimes(values, []) }], 3)), null);
+  }
 }
 
 // Orders, filters and rows between two positions.
@@ -109,6 +121,14 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   assert.deepEqual([...codes.kind === 'categories' ? codes.levels[0]!.counts.subarray(0, 9) : []], [26, 26, 26, 25, 0, 0, 0, 0, 0]);
   const counts = runNow(countSelectedRows({ count, order: null }, createPositionMask({ count, order: null }, 100, 300, count)));
   assert.deepEqual([...counts.subarray(0, 4)], [28, 128, 44, 0]);
+  // Marks are at the rows, also when a block is higher than a pixel or a row is.
+  const markRow = (rowCount: number, row: number, length: number) => {
+    const all = { count: rowCount, order: null };
+    const mask = createPositionMask(all, row, row + 1, rowCount);
+    const marks = createSelectionMarks(all, mask, runNow(countSelectedRows(all, mask)), length);
+    return [...marks.keys()].filter((mark) => marks[mark]! > 0);
+  };
+  assert.deepEqual([markRow(100, 99, 600), markRow(100, 0, 200), markRow(10_000, 5_000, 100), markRow(1_000_000, 999_999, 100)], [[594, 595, 596, 597, 598, 599], [0, 1], [50], [99]]);
   const zones = createColumnSource(Array.from({ length: 100 }, (_, row) => (row % 10 === 0 ? 'b' : 'a')), 100);
   const rows = Array.from({ length: 100 }, (_, row) => row);
   assert.deepEqual(findCategories(zones, rows), ['a', 'b']);
@@ -218,6 +238,21 @@ assert.deepEqual(getBarDomain({ max: 5, min: 5 }, { domain: { max: 9, min: 1 }, 
   assert.deepEqual([...read(spec).columns.color as Uint32Array].map((color) => color.toString(16)), ['11', 'ff0000ff', '0', '44']);
   assert.throws(() => read({ columns: [{ key: 'other' }] }), /"other" is missing/u);
   assert.throws(() => createTableViewReader({ view }, { values: { value: [1] } })(spec), /4 rows for 1 rows/u);
+}
+
+// Encoded times without a list of exact ones stay readable in a view that changes other columns.
+{
+  const origin = 1_700_000_000_000_000_000n;
+  const columns: TableColumns = {
+    axisByColumn: {
+      time: {
+        columnKey: 'time', datetimeOriginNs: String(origin), datetimeOriginNsBigInt: origin, domain: { max: 5, min: 0 }, epochNsValues: [], kind: 'datetime-ns',
+        parameterName: 'time', title: 'Time',
+      },
+    },
+    values: { time: Float64Array.of(0, 5) },
+  };
+  assert.deepEqual([...Array.from(createTableClientDataView({ columns }).evaluate().fields.time!.values)], [origin, origin + 5_000_000n]);
 }
 
 // Work that somebody replaced ends without a result.
