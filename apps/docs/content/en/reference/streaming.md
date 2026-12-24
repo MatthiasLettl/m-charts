@@ -44,7 +44,7 @@ Automatic changes of the visible range emit the normal `viewportchange` with `re
 or `axisviewportchange` in parallel coordinates.
 
 `viewportPolicy` starts as `'preserve'` for tables, for maps with a `basemap`, and when you pass a
-`viewport`. Otherwise it is `'expand'`.
+`viewport`, or `axisViewports` for parallel coordinates. Otherwise it is `'expand'`.
 
 ## Helpers
 

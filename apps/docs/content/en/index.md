@@ -45,5 +45,5 @@ npm install @matthiaslettl/m-charts
 to your agent. The npm package contains the same file as `llms.md`, always in the version that you have installed.
 
 Every page is also available as plain Markdown. Use the button below its title, or replace the
-`/` at the end of its address with `.md`. [`llms.txt`](https://m-charts.matthiaslettl.com/docs/llms.txt) lists
+`/` at the end of its address with `.md`. For this start page, add `index.md`. [`llms.txt`](https://m-charts.matthiaslettl.com/docs/llms.txt) lists
 all of them.

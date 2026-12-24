@@ -76,6 +76,11 @@ export function createApiReader() {
   function describe(property: ts.Symbol): string {
     const declaration = property.declarations?.[0];
     if (!declaration) return checker.typeToString(checker.getTypeOfSymbol(property));
+    if (usesTypeParameter(declaration)) {
+      // `LineColumns` instead of the `Columns` that the shared type is written with.
+      return checker.typeToString(checker.getNonNullableType(checker.getTypeOfSymbol(property)), undefined,
+        ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.UseAliasDefinedOutsideCurrentScope);
+    }
     if (ts.isMethodSignature(declaration)) {
       const parameters = declaration.parameters.map((parameter) =>
         `${parameter.name.getText()}${parameter.questionToken ? '?' : ''}: ${parameter.type ? printType(parameter.type) : 'any'}`);
@@ -95,6 +100,11 @@ export function createApiReader() {
       return [...values, ...(isNullable ? ['null'] : [])].join(' | ');
     }
     return printType(node);
+  }
+
+  function usesTypeParameter(node: ts.Node): boolean {
+    return (ts.isTypeReferenceNode(node) && Boolean(checker.getTypeFromTypeNode(node).flags & ts.TypeFlags.TypeParameter))
+      || Boolean(ts.forEachChild(node, usesTypeParameter));
   }
 
   function printType(node: ts.TypeNode): string {

@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Zeig ein Diagramm nach den ersten Zeilen, füge weitere hinzu, während sie eintreffen, und folge den neuesten.
-source: c171ad1e261f
+source: fd484874467e
 ---
 
 Jedes Diagramm hat eine zweite Funktion für Daten, die nach und nach ankommen, etwa
@@ -75,5 +75,5 @@ Schema nennt sie.
 ## Was nicht geht, solange Zeilen ankommen
 
 Ein Live-Diagramm nimmt keine [Datenansicht](/guides/filter-and-style/) und keine Verknüpfung mit anderen
-Diagrammen. Ist alles geladen, liefert `plot.streaming.getColumns()` alle Zeilen. Leg damit ein normales
-Diagramm an, wenn du Filter brauchst.
+Diagrammen. Ist alles geladen, liefert `plot.streaming.getColumns()` alle Zeilen, bei parallelen
+Koordinaten `getBuffers()`. Leg damit ein normales Diagramm an, wenn du Filter brauchst.

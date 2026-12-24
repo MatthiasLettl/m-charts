@@ -124,8 +124,8 @@ still stop the page. Use
 
 The bindings listen on the parent of the host, so that tooltips next to it do not
 get in the way. For buttons over the chart, such as a legend, pass
-`inputElement: host`. The bindings then leave clicks on them alone. Maps and
-parallel coordinates listen on the host from the start.
+`inputElement: host`. The bindings then leave clicks on them alone. Maps,
+parallel coordinates and tables listen on the host from the start.
 
 ## Gestures
 

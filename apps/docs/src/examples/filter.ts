@@ -7,7 +7,7 @@ const count = 500_000;
 const distance = new Float32Array(count);
 const fare = new Float32Array(count);
 for (let row = 0; row < count; row += 1) {
-  distance[row] = -8 * Math.log(1 - Math.random());
+  distance[row] = 30 * Math.random() ** 2;
   fare[row] = 3 + distance[row]! * (1.6 + Math.random() * 1.6) + Math.random() * 6;
 }
 const columns = {

@@ -22,16 +22,22 @@ axes.update({ yTickCount: 4 }); // changes them later
 ```
 
 `createDefaultLineAxes`, `createDefaultHistogramAxes` and `createDefaultParallelAxes` work
-the same way. Their options are in the [reference](/reference/scatter/#axes). A map and a
-table need no axes.
+the same way. The reference lists the options for [scatter plots and lines](/reference/scatter/#axes),
+[histograms](/reference/histograms/#axes) and
+[parallel coordinates](/reference/parallel-coordinates/#axes). A map and a table need no axes.
 
 The axes take the text color of the page. To change parts, use the class names in your CSS,
 such as `scatter-fast-overlay-grid-line` or `scatter-fast-overlay-x-label`. Any rule of yours
 wins over the defaults.
 
 For axes of your own, leave out the default ones. `plot.commands.getLayout()` returns where
-each subplot lies. Draw again on `layoutchange`, and on `viewportrender`, which comes with
-every frame.
+each subplot lies. Draw again on `layoutchange`, and when the visible range changes:
+
+| Chart | Event |
+| --- | --- |
+| Scatter, lines | `viewportrender`, once for every frame |
+| Histogram | `viewportchange` |
+| Parallel coordinates | `axisviewportpreview` during a gesture, and `axisviewportchange` at its end |
 
 ## Categories and dates
 

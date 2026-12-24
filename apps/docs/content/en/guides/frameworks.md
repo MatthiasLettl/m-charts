@@ -143,6 +143,21 @@ well. A normal `ref` would wrap every array.
 [`$state.raw`](https://svelte.dev/docs/svelte/$state#$state.raw) is the right choice for the columns
 as well.
 
+## Subplots that come and go
+
+An update keeps the visible range, so a subplot with a new `id` has no Y range yet and stays
+empty. If your subplots change, pass their ranges in the same update. This replaces the
+update in the React component above:
+
+```ts subplots
+const { x, yByPlot } = plot.commands.getStateSnapshot().viewport;
+const full = createDefaultScatterViewport(calculateScatterDomain(columns, spec));
+// Subplots that were there before keep their range.
+plot.update({ columns, spec, viewport: { x, yByPlot: { ...full.yByPlot, ...yByPlot } } });
+```
+
+Lines work the same way with `createDefaultLineViewport` and `calculateLineDomain`.
+
 ## Server rendering
 
 Importing the library on a server is safe. Creating a chart needs a browser, so do it in an

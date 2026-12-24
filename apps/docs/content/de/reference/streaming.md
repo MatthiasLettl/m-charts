@@ -1,7 +1,7 @@
 ---
 title: Live-Daten
 description: Quellen, Optionen und die Steuerung von Diagrammen, die wachsen.
-source: ceecf953d369
+source: a4b030d18107
 ---
 
 Wie du sie nutzt, beschreibt [Live-Daten](/guides/streaming/).
@@ -45,7 +45,7 @@ Automatische Änderungen des sichtbaren Bereichs melden das normale `viewportcha
 `reason: 'stream'`, bei parallelen Koordinaten `axisviewportchange`.
 
 `viewportPolicy` ist anfangs `'preserve'` bei Tabellen, bei Karten mit `basemap` und wenn du einen
-`viewport` übergibst. Sonst ist es `'expand'`.
+`viewport` übergibst, bei parallelen Koordinaten `axisViewports`. Sonst ist es `'expand'`.
 
 ## Helfer
 

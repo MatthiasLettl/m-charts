@@ -143,5 +143,5 @@ the schema lists them.
 ## What does not work while rows arrive
 
 A live chart takes no [client data view](/guides/filter-and-style/) and no link to other
-charts. When loading is done, `plot.streaming.getColumns()` returns all rows. Create a
-normal chart with them if you need filters.
+charts. When loading is done, `plot.streaming.getColumns()` returns all rows, or `getBuffers()`
+for parallel coordinates. Create a normal chart with them if you need filters.

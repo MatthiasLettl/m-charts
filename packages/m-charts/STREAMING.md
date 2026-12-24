@@ -193,8 +193,8 @@ the schema lists them.
 ## What does not work while rows arrive
 
 A live chart takes no [client data view](CLIENT_DATA_VIEW.md#filters-calculated-fields-and-styles) and no link to other
-charts. When loading is done, `plot.streaming.getColumns()` returns all rows. Create a
-normal chart with them if you need filters.
+charts. When loading is done, `plot.streaming.getColumns()` returns all rows, or `getBuffers()`
+for parallel coordinates. Create a normal chart with them if you need filters.
 
 ## Live data
 
@@ -207,7 +207,7 @@ The functions with `Streaming` in their name take the options of the normal char
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `dataSource` (required) | `Source` | The rows and what to draw. |
+| `dataSource` (required) | `LineStreamSource` | The rows and what to draw. |
 | `viewportPolicy` | `'expand' \| 'preserve'` | Whether the view grows with the data. By default it does, unless you set a `viewport`. |
 | `pauseViewportFollowingOnInteraction` | `boolean` | Default true: following stops when someone zooms or pans. False leaves it to your application. |
 | `onStreamProgress` | `(progress: XyStreamProgress) => void` | Called after every batch. |
@@ -219,8 +219,8 @@ Scatter plots and lines:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `spec` (required) | `Spec` | What to draw, as for a chart without a stream. |
-| `batches` (required) | `AsyncIterable<Batch>` | Where the rows come from, for example an async generator. |
+| `spec` (required) | `LinePlotSpec` | What to draw, as for a chart without a stream. |
+| `batches` (required) | `AsyncIterable<LineStreamBatch>` | Where the rows come from, for example an async generator. |
 | `expectedCount` | `number` | Allocation hint only; streams may exceed it and grow geometrically. |
 | `initialCapacity` | `number` | Number of rows to reserve memory for at the start. |
 | `domain` | `XyDataDomain` | Prepared full-stream domain. Supplying it keeps the viewport stable. |
@@ -243,13 +243,13 @@ The others differ in what they know in advance:
 | --- | --- | --- |
 | `done` | `Promise<void>` | Resolves with the last batch. Rejects when the source fails or loading is stopped. |
 | `abort` | `(reason?: unknown) => void` | Stops loading and keeps the rows so far. |
-| `getColumns` | `() => Columns` | All rows so far. |
+| `getColumns` | `() => LineColumns` | All rows so far. |
 | `getProgress` | `() => XyStreamProgress` | Number of rows so far, the expected number, and whether loading is complete. |
-| `getBounds` | `() => Bounds` | The full range of the data so far. |
+| `getBounds` | `() => XyDataDomain` | The full range of the data so far. |
 | `getViewportFollowing` | `() => boolean` | Whether the visible range follows new rows. |
 | `fitViewport` | `() => void` | Fits once and pauses following. |
 | `setViewportFollowing` | `(following: boolean) => void` | Enabling immediately fits the latest bounds, then follows future growth. |
-| `on` | `TypedEmitter<StreamingViewportEvents<Bounds>>['on']` | Listens to an event. Returns a function that stops listening. |
+| `on` | `<K extends "boundschange" \| "followingchange">(type: K, handler: EventHandler<StreamingViewportEvents<XyDataDomain>[K]>) => Unsubscribe` | Listens to an event. Returns a function that stops listening. |
 
 For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 
@@ -262,7 +262,7 @@ Automatic changes of the visible range emit the normal `viewportchange` with `re
 or `axisviewportchange` in parallel coordinates.
 
 `viewportPolicy` starts as `'preserve'` for tables, for maps with a `basemap`, and when you pass a
-`viewport`. Otherwise it is `'expand'`.
+`viewport`, or `axisViewports` for parallel coordinates. Otherwise it is `'expand'`.
 
 ### Helpers
 

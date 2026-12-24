@@ -1,7 +1,7 @@
 ---
 title: Achsen, Tooltips und Linien
 description: Nutze die Standardachsen, formatiere ihre Werte, zeig Zeiten und Kategorien, und zeichne Tooltips und Linien darüber.
-source: 7e3dbd0e15ca
+source: d2dd00ef7cb7
 ---
 
 Die Bibliothek zeichnet die Daten und bietet Achsen an, die du ersetzen kannst. Tooltips, Legenden und
@@ -15,15 +15,23 @@ braucht.
 ::code{name="axes"}
 
 `createDefaultLineAxes`, `createDefaultHistogramAxes` und `createDefaultParallelAxes` funktionieren
-genauso. Ihre Optionen stehen in der [Referenz](/reference/scatter/#achsen). Eine Karte und eine Tabelle
-brauchen keine Achsen.
+genauso. Die Referenz nennt die Optionen für [Streudiagramme und Linien](/reference/scatter/#achsen),
+[Histogramme](/reference/histograms/#achsen) und
+[parallele Koordinaten](/reference/parallel-coordinates/#achsen). Eine Karte und eine Tabelle brauchen keine
+Achsen.
 
 Die Achsen nehmen die Textfarbe der Seite. Um Teile zu ändern, nutz in deinem CSS die Klassennamen, etwa
 `scatter-fast-overlay-grid-line` oder `scatter-fast-overlay-x-label`. Jede deiner Regeln geht den
 Standards vor.
 
 Für eigene Achsen lässt du die vorgegebenen weg. `plot.commands.getLayout()` liefert, wo jedes
-Teildiagramm liegt. Zeichne neu bei `layoutchange` und bei `viewportrender`, das mit jedem Bild kommt.
+Teildiagramm liegt. Zeichne neu bei `layoutchange` und wenn sich der sichtbare Bereich ändert:
+
+| Diagramm | Ereignis |
+| --- | --- |
+| Streudiagramm, Linien | `viewportrender`, einmal für jedes Bild |
+| Histogramm | `viewportchange` |
+| Parallele Koordinaten | `axisviewportpreview` während einer Geste und `axisviewportchange` an ihrem Ende |
 
 ## Kategorien und Zeiten
 

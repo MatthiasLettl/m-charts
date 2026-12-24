@@ -60,7 +60,7 @@ npm install @matthiaslettl/m-charts
 to your agent. The npm package contains the same file as `llms.md`, always in the version that you have installed.
 
 Every page is also available as plain Markdown. Use the button below its title, or replace the
-`/` at the end of its address with `.md`. [`llms.txt`](https://m-charts.matthiaslettl.com/docs/llms.txt) lists
+`/` at the end of its address with `.md`. For this start page, add `index.md`. [`llms.txt`](https://m-charts.matthiaslettl.com/docs/llms.txt) lists
 all of them.
 
 ---
@@ -2051,7 +2051,7 @@ const count = 500_000;
 const distance = new Float32Array(count);
 const fare = new Float32Array(count);
 for (let row = 0; row < count; row += 1) {
-  distance[row] = -8 * Math.log(1 - Math.random());
+  distance[row] = 30 * Math.random() ** 2;
   fare[row] = 3 + distance[row]! * (1.6 + Math.random() * 1.6) + Math.random() * 6;
 }
 const columns = {
@@ -2655,8 +2655,8 @@ still stop the page. Use
 
 The bindings listen on the parent of the host, so that tooltips next to it do not
 get in the way. For buttons over the chart, such as a legend, pass
-`inputElement: host`. The bindings then leave clicks on them alone. Maps and
-parallel coordinates listen on the host from the start.
+`inputElement: host`. The bindings then leave clicks on them alone. Maps,
+parallel coordinates and tables listen on the host from the start.
 
 ---
 
@@ -2855,8 +2855,8 @@ the schema lists them.
 ### What does not work while rows arrive
 
 A live chart takes no [client data view](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md) and no link to other
-charts. When loading is done, `plot.streaming.getColumns()` returns all rows. Create a
-normal chart with them if you need filters.
+charts. When loading is done, `plot.streaming.getColumns()` returns all rows, or `getBuffers()`
+for parallel coordinates. Create a normal chart with them if you need filters.
 
 ---
 
@@ -2948,16 +2948,22 @@ axes.update({ yTickCount: 4 }); // changes them later
 ```
 
 `createDefaultLineAxes`, `createDefaultHistogramAxes` and `createDefaultParallelAxes` work
-the same way. Their options are in the [reference](https://m-charts.matthiaslettl.com/docs/reference/scatter.md#axes). A map and a
-table need no axes.
+the same way. The reference lists the options for [scatter plots and lines](https://m-charts.matthiaslettl.com/docs/reference/scatter.md#axes),
+[histograms](https://m-charts.matthiaslettl.com/docs/reference/histograms.md#axes) and
+[parallel coordinates](https://m-charts.matthiaslettl.com/docs/reference/parallel-coordinates.md#axes). A map and a table need no axes.
 
 The axes take the text color of the page. To change parts, use the class names in your CSS,
 such as `scatter-fast-overlay-grid-line` or `scatter-fast-overlay-x-label`. Any rule of yours
 wins over the defaults.
 
 For axes of your own, leave out the default ones. `plot.commands.getLayout()` returns where
-each subplot lies. Draw again on `layoutchange`, and on `viewportrender`, which comes with
-every frame.
+each subplot lies. Draw again on `layoutchange`, and when the visible range changes:
+
+| Chart | Event |
+| --- | --- |
+| Scatter, lines | `viewportrender`, once for every frame |
+| Histogram | `viewportchange` |
+| Parallel coordinates | `axisviewportpreview` during a gesture, and `axisviewportchange` at its end |
 
 ### Categories and dates
 
@@ -3313,6 +3319,21 @@ well. A normal `ref` would wrap every array.
 
 [`$state.raw`](https://svelte.dev/docs/svelte/$state#$state.raw) is the right choice for the columns
 as well.
+
+### Subplots that come and go
+
+An update keeps the visible range, so a subplot with a new `id` has no Y range yet and stays
+empty. If your subplots change, pass their ranges in the same update. This replaces the
+update in the React component above:
+
+```ts
+const { x, yByPlot } = plot.commands.getStateSnapshot().viewport;
+const full = createDefaultScatterViewport(calculateScatterDomain(columns, spec));
+// Subplots that were there before keep their range.
+plot.update({ columns, spec, viewport: { x, yByPlot: { ...full.yByPlot, ...yByPlot } } });
+```
+
+Lines work the same way with `createDefaultLineViewport` and `calculateLineDomain`.
 
 ### Server rendering
 
@@ -4710,7 +4731,7 @@ Options of `createDefaultMapBindings`:
 | --- | --- | --- |
 | `asyncSelection` | `boolean` | Select without blocking the page, see `selectLassoAsync`. The `selectionchange` event then arrives after the gesture has ended. If the selection is dropped before that, a `brushcancel` event follows. |
 | `gestures` | `MapGestureMap` | What each mouse, keyboard and touch gesture does, on top of the preset. `'event'` only emits the `gesture` event, `false` turns a gesture off. |
-| `inputElement` | `HTMLElement` | Takes the gestures instead of the canvas. |
+| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the chart's host. |
 | `pageScroll` | `boolean` | Vertical swipes over the map scroll the page. One finger then drags sideways or after a hold. Default false: the map takes every swipe. |
 | `preset` | `'charts' \| 'maps'` | Default `charts`. |
 | `suppressContextMenu` | `boolean` | Prevents the browser's context menu over the chart. |
@@ -5740,7 +5761,7 @@ The functions with `Streaming` in their name take the options of the normal char
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `dataSource` (required) | `Source` | The rows and what to draw. |
+| `dataSource` (required) | `LineStreamSource` | The rows and what to draw. |
 | `viewportPolicy` | `'expand' \| 'preserve'` | Whether the view grows with the data. By default it does, unless you set a `viewport`. |
 | `pauseViewportFollowingOnInteraction` | `boolean` | Default true: following stops when someone zooms or pans. False leaves it to your application. |
 | `onStreamProgress` | `(progress: XyStreamProgress) => void` | Called after every batch. |
@@ -5752,8 +5773,8 @@ Scatter plots and lines:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `spec` (required) | `Spec` | What to draw, as for a chart without a stream. |
-| `batches` (required) | `AsyncIterable<Batch>` | Where the rows come from, for example an async generator. |
+| `spec` (required) | `LinePlotSpec` | What to draw, as for a chart without a stream. |
+| `batches` (required) | `AsyncIterable<LineStreamBatch>` | Where the rows come from, for example an async generator. |
 | `expectedCount` | `number` | Allocation hint only; streams may exceed it and grow geometrically. |
 | `initialCapacity` | `number` | Number of rows to reserve memory for at the start. |
 | `domain` | `XyDataDomain` | Prepared full-stream domain. Supplying it keeps the viewport stable. |
@@ -5776,13 +5797,13 @@ The others differ in what they know in advance:
 | --- | --- | --- |
 | `done` | `Promise<void>` | Resolves with the last batch. Rejects when the source fails or loading is stopped. |
 | `abort` | `(reason?: unknown) => void` | Stops loading and keeps the rows so far. |
-| `getColumns` | `() => Columns` | All rows so far. |
+| `getColumns` | `() => LineColumns` | All rows so far. |
 | `getProgress` | `() => XyStreamProgress` | Number of rows so far, the expected number, and whether loading is complete. |
-| `getBounds` | `() => Bounds` | The full range of the data so far. |
+| `getBounds` | `() => XyDataDomain` | The full range of the data so far. |
 | `getViewportFollowing` | `() => boolean` | Whether the visible range follows new rows. |
 | `fitViewport` | `() => void` | Fits once and pauses following. |
 | `setViewportFollowing` | `(following: boolean) => void` | Enabling immediately fits the latest bounds, then follows future growth. |
-| `on` | `TypedEmitter<StreamingViewportEvents<Bounds>>['on']` | Listens to an event. Returns a function that stops listening. |
+| `on` | `<K extends "boundschange" \| "followingchange">(type: K, handler: EventHandler<StreamingViewportEvents<XyDataDomain>[K]>) => Unsubscribe` | Listens to an event. Returns a function that stops listening. |
 
 For parallel coordinates, `getBuffers()` replaces `getColumns()`.
 
@@ -5795,7 +5816,7 @@ Automatic changes of the visible range emit the normal `viewportchange` with `re
 or `axisviewportchange` in parallel coordinates.
 
 `viewportPolicy` starts as `'preserve'` for tables, for maps with a `basemap`, and when you pass a
-`viewport`. Otherwise it is `'expand'`.
+`viewport`, or `axisViewports` for parallel coordinates. Otherwise it is `'expand'`.
 
 ### Helpers
 

@@ -53,6 +53,19 @@ test('the box appears while dragging, and a line can be moved', async ({ page })
   await expect(page.locator('.rectangle-zoom')).not.toBeAttached();
 });
 
+for (const name of ['first-chart', 'scatter', 'lines', 'histogram', 'filter', 'live', 'linked']) {
+  test(`example ${name} shows the data through the box while dragging`, async ({ page }) => {
+    await page.goto(`${BASE}/examples/${name}/`);
+    await expect(page.locator('body')).toHaveAttribute('data-ready', '');
+    const box = (await page.locator('canvas').first().boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.4, box.y + box.height * 0.3);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.6, { steps: 4 });
+    await expect(page.locator('.rectangle-zoom, .rectangle-selection')).toHaveCSS('fill', /^rgba\(.+, 0\.1/u);
+    await page.mouse.up();
+  });
+}
+
 test('selecting in one chart filters the others', async ({ page }) => {
   await page.goto(`${BASE}/examples/linked/`);
   await expect(page.locator('body')).toHaveAttribute('data-ready', '');

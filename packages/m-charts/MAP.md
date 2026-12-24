@@ -616,7 +616,7 @@ Options of `createDefaultMapBindings`:
 | --- | --- | --- |
 | `asyncSelection` | `boolean` | Select without blocking the page, see `selectLassoAsync`. The `selectionchange` event then arrives after the gesture has ended. If the selection is dropped before that, a `brushcancel` event follows. |
 | `gestures` | `MapGestureMap` | What each mouse, keyboard and touch gesture does, on top of the preset. `'event'` only emits the `gesture` event, `false` turns a gesture off. |
-| `inputElement` | `HTMLElement` | Takes the gestures instead of the canvas. |
+| `inputElement` | `HTMLElement` | Element that receives pointer, touch and keyboard input. Defaults to the chart's host. |
 | `pageScroll` | `boolean` | Vertical swipes over the map scroll the page. One finger then drags sideways or after a hold. Default false: the map takes every swipe. |
 | `preset` | `'charts' \| 'maps'` | Default `charts`. |
 | `suppressContextMenu` | `boolean` | Prevents the browser's context menu over the chart. |

@@ -74,4 +74,7 @@ const body = markup[`../../examples/${name}.html`] ?? '<div id="chart" style="he
   #error { color: #b42318; }
   :root[data-theme='dark'] #error { color: #fda4af; }
   button, input, select { font: inherit; }
+  /* What `drawOverlays` of the example "overlays" draws while dragging. */
+  .rectangle-zoom { fill: rgb(37 99 235 / 0.12); stroke: #2563eb; }
+  .rectangle-selection, .lasso { fill: rgb(13 148 136 / 0.16); stroke: #0d9488; }
 </style>
