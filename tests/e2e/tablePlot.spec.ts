@@ -387,7 +387,7 @@ test('a new order keeps the filter, the zoom and new names', async ({ page }) =>
   await call(page, 'close');
   expect(await call(page, 'sortRenamedCategories')).toEqual([[0, 1, 2], [2, 1, 0]]);
   await call(page, 'close');
-  expect(await call(page, 'refillRows')).toEqual({ after: [0, 1, 2], before: [2, 1, 0], copied: '3', hover: 40, position: 2, recreated: 0 });
+  expect(await call(page, 'refillRows')).toEqual({ after: [0, 1, 2], before: [2, 1, 0], copied: '3', hover: 40, position: 2, recreated: [0, 2] });
   await call(page, 'close');
 });
 
@@ -403,7 +403,7 @@ test('taking out a row leaves hidden rows selected', async ({ page }) => {
 });
 
 test('columns without a chosen width fit new values and fonts', async ({ page }) => {
-  expect(await call(page, 'refit')).toEqual({ error: 'Cannot sort by "other", which is not a column of the table.', fits: true, grows: true, text: 2 });
+  expect(await call(page, 'refit')).toEqual({ error: 'Cannot sort by "other", which is not a column of the table.', fits: true, grows: true, isLonger: true, least: 450, text: 2 });
   await call(page, 'close');
 });
 
@@ -475,8 +475,11 @@ test('a stream appends rows and follows them until somebody scrolls', async ({ p
   await call(page, 'close');
   expect(await call(page, 'streamLateEncoding')).toEqual([
     'Streamed table column "value" changed its encoding between batches.', 'Streamed table column "value" cannot use indexDisplay.', 'none',
+    'Streamed table column "value" changed its encoding between batches.',
   ]);
-  expect(await call(page, 'streamLateMarks')).toEqual({ marks: { copied: '45', hover: 45 }, rowCount: 260, showsAll: true, top: 0 });
+  expect(await call(page, 'streamLateMarks')).toEqual({
+    later: { hover: null, selected: ['45', '70'] }, marks: { copied: '45', hover: 45 }, rowCount: 260, showsAll: true, top: 0,
+  });
   await call(page, 'close');
   expect(await call(page, 'streamOtherEncoding')).toEqual({
     error: 'Streamed table column "zone" changed its encoding between batches.', isWider: true, rows: 2,

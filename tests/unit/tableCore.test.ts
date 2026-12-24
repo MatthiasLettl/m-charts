@@ -176,6 +176,9 @@ const resolve = (columns: TableColumns, spec: TablePlotSpec = createDefaultTable
   const doubles = resolve({ values: { double: Float64Array.of(10_000_000.25, 10_000_000.375), single: Float32Array.of(0.1, 1) } });
   assert.deepEqual(doubles.map(({ format }) => [format(0), format(1)]), [['10,000,000.250', '10,000,000.375'], ['0.1', '1.0']]);
   assert.deepEqual([0, 1].map(resolve({ values: { value: Float64Array.of(4_194_303.75, 4_194_304) } })[0]!.format), ['4,194,303.75', '4,194,304.00']);
+  // Calculated amounts keep their cents, although one of them is 34847.950000000004.
+  const amounts = resolve({ values: { amount: Float64Array.of(99.95, 3 * 2771.17, 41 * 849.95, 12.35, 150 * 89.99) } })[0]!;
+  assert.deepEqual([0, 1, 2, 3, 4].map(amounts.format), ['99.95', '8313.51', '34,847.95', '12.35', '13,498.50']);
   // Numbers between the samples keep their decimals too.
   const whole = Float64Array.from({ length: 10_000 }, (_, row) => row * 1000);
   whole.set([0.4, 2.5, 1 / 3, 0.0000015, 1_234_567.123456], 1);
@@ -267,6 +270,17 @@ assert.deepEqual(getBarDomain({ max: 5, min: 5 }, { domain: { max: 9, min: 1 }, 
     values: { time: Float64Array.of(0, 5) },
   };
   assert.deepEqual([...Array.from(createTableClientDataView({ columns }).evaluate().fields.time!.values)], [origin, origin + 5_000_000n]);
+  // Row numbers that stand for other values are filtered by what the table shows.
+  const sourceValues = Float32Array.of(20, 30);
+  const indexed: TableColumns = {
+    axisByColumn: { row: { columnKey: 'row', domain: { max: 1, min: 0 }, indexDisplay: { sourceValues }, kind: 'numeric', parameterName: 'row', title: 'Row' } },
+    values: { row: Float32Array.of(0, 1) },
+  };
+  const view = createTableClientDataView({ columns: indexed });
+  view.addFilter({ id: 'high', predicate: { field: 'row', op: 'gte', value: 25 } });
+  const indexedSpec = createDefaultTableSpec(indexed);
+  const shown = createTableViewReader({ view }, indexed)(indexedSpec);
+  assert.deepEqual([shown.activeMask[0], viewSources.get(shown.columns)!.row!.read(1)], [0b10, 30]);
 }
 
 // Work that somebody replaced ends without a result.

@@ -285,7 +285,7 @@ function isSameEncoding(before: XyEncodedAxis | undefined, next: XyEncodedAxis):
   if (before.kind === 'datetime-ns' && next.kind === 'datetime-ns') {
     return before.datetimeOriginNsBigInt === next.datetimeOriginNsBigInt && (before.encodedScaleMs ?? 1) === (next.encodedScaleMs ?? 1);
   }
-  if (!('categories' in before && 'categories' in next)) return false;
+  if (before.kind !== next.kind || !('categories' in before && 'categories' in next)) return false;
   const values = new Map(next.categories.map(({ encoded, value }) => [encoded, value]));
   return before.categories.every(({ encoded, value }) => values.get(encoded) === value);
 }

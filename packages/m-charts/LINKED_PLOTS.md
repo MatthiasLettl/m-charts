@@ -201,3 +201,8 @@ If the device is lost, all of its plots are affected.
 Measured times are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
 The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts for a million rows.
+
+The ways to combine selections (crossfilter, intersect, union and single) and the
+counts prepared in advance for instant previews follow ideas from
+[Mosaic](https://idl.uw.edu/mosaic/) by the UW Interactive Data Lab. The code of
+m-charts is its own.

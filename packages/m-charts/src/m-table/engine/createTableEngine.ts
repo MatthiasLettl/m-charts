@@ -129,7 +129,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   let positions: { readonly byRow: Map<number, number>; readonly order: TableRowOrder } = { byRow: new Map(), order };
 
   // An application can have filled the same array again since the last table.
-  if (columns.sourceIndex !== undefined && !viewSources.has(columns)) invalidateRows(columns.sourceIndex);
+  if (columns.sourceIndex !== undefined) invalidateRows(columns.sourceIndex);
 
   // Marks
   let selectedSourceIndices = options.selectedSourceIndices ?? EMPTY;
@@ -329,11 +329,14 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     return clamp(Math.ceil(width), column.minWidth, column.maxWidth);
   }
 
+  const getAutoWidth = (column: ResolvedTableColumn, rows?: readonly number[]) =>
+    Math.max(column.minWidth, Math.min(MAX_AUTO_WIDTH, getContentWidth(column, rows)));
+
   /** Follows new values and fonts, where nobody chose a width. `added` only makes the columns wider. */
   function fitAutoWidths(added?: readonly number[]): void {
     states = states.map((state) => {
       if (!autoWidths.has(state.id)) return state;
-      const width = Math.min(MAX_AUTO_WIDTH, getContentWidth(resolved.find(({ id }) => id === state.id)!, added));
+      const width = getAutoWidth(resolved.find(({ id }) => id === state.id)!, added);
       return { ...state, width: added === undefined ? width : Math.max(state.width, width) };
     });
   }
@@ -353,7 +356,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       return {
         // A stored layout has to say that a column is no longer pinned, or the spec would pin it again.
         ...((hidden ?? own?.hidden) && { hidden: true }), id, ...((isPinned || column.spec.pinned) && { pinned: isPinned }),
-        width: fixed === undefined ? Math.min(MAX_AUTO_WIDTH, getContentWidth(column)) : clamp(fixed, column.minWidth, column.maxWidth),
+        width: fixed === undefined ? getAutoWidth(column) : clamp(fixed, column.minWidth, column.maxWidth),
       };
     });
   }
@@ -714,11 +717,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   function commitHover(next: TableHoverEvent | null): void {
     const row = next === null ? -1 : toRow(next.point.sourceIndex);
+    hoveredIndex = next?.point.sourceIndex ?? null;
     if (row === hoverRow && next?.cell?.columnId === hover?.cell?.columnId && (next === null) === (hover === null)) return;
     hover = next;
     if (row !== hoverRow) requestRender();
     hoverRow = row;
-    hoveredIndex = next?.point.sourceIndex ?? null;
     optionsState.onHoverChange?.(next);
     emitter.emit('hoverchange', next);
   }
@@ -729,11 +732,12 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     requestRender();
   }
 
-  /** `rows` are the rows of this gesture, also the ones that a client view hides. */
+  /** `rows` are the rows of this gesture, also the ones that a client view hides. `late` are selected ones that a stream can still add. */
   function commitSelection(
-    rows: RowMask, kind: TableSelectionKind, tool: TableSelectionEvent['tool'], startedAt: number, keepsHidden = false,
+    rows: RowMask, kind: TableSelectionKind, tool: TableSelectionEvent['tool'], startedAt: number, keepsHidden = false, late = EMPTY,
   ): TableSelectionEvent {
-    const own = rowsToSourceIndices(rows, keepsHidden ? { sourceIndex: columns.sourceIndex } : columns);
+    const known = rowsToSourceIndices(rows, keepsHidden ? { sourceIndex: columns.sourceIndex } : columns);
+    const own = late.length === 0 ? known : mergeXySelectionSourceIndices(known, late);
     const isAppend = kind === 'append' && selectedSourceIndices.length > 0;
     const { sampleIds, selectedCount, sourceIndices } = createXySelectionState(
       { ids: columns.ids ?? [], sourceIndex: columns.sourceIndex }, isAppend ? mergeXySelectionSourceIndices(selectedSourceIndices, own) : own,
@@ -754,8 +758,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   function takeOut(rows: RowMask, tool: TableSelectionEvent['tool'], startedAt: number): TableSelectionEvent | null {
     const rest = getWholeSelection()?.map((word, index) => word & ~rows[index]!);
-    return rest === undefined || countRowMask(rest) === 0
-      ? commands.clearSelection() : commitSelection(rest, 'replace', tool, startedAt, !linkedSelections.has(instance));
+    const late = hasLateRows ? selectedSourceIndices.filter((index) => index >= rowCount) : EMPTY;
+    return rest === undefined || (countRowMask(rest) === 0 && late.length === 0)
+      ? commands.clearSelection() : commitSelection(rest, 'replace', tool, startedAt, !linkedSelections.has(instance), late);
   }
 
   function emitSelection(event: TableSelectionEvent): void {
@@ -1061,6 +1066,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       return old !== undefined && old.source.values === column.source.values && old.source.kind === column.source.kind && old.source.axis === column.source.axis
         ? { ...column, source: old.source } : column;
     });
+    // Large arrays must not stay in memory once no column uses them.
+    const sources = new Set(resolved.map(({ source }) => source));
+    for (const [id, { source }] of looks) if (!sources.has(source)) looks.delete(id);
+    if (sorted?.sources.some((source) => !sources.has(source))) sorted = null;
     if (rowCount < before.rowCount) order = clipOrder(order, rowCount);
     sort = sort.filter(({ columnId }) => resolved.some(({ id }) => id === columnId));
   }
@@ -1094,7 +1103,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (nextSpec !== before.spec || changes.columnLayout !== undefined) {
       states = resolveStates(changes.columnLayout?.map(completeState) ?? mergeStates(before.resolved), states);
     }
-    if (isRefilled || hasNewFont) fitAutoWidths();
+    // Another language or unit also needs other widths. Filters and sorts do not.
+    if (isRefilled || hasNewFont || nextSpec !== before.spec || optionsState.locale !== before.locale) fitAutoWidths();
     if (nextSelection !== undefined && nextSelection !== selectedSourceIndices) {
       if (!isVisibleLinkedRows(nextSelection) && !equalIndices(selectedSourceIndices, nextSelection)) {
         ownSelections.delete(instance);

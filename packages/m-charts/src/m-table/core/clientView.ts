@@ -4,7 +4,7 @@ import {
   createClientDataView, type ClientDataField, type ClientDataSet, type ClientDataView, type ClientDataViewEvaluation, type ClientDataViewState,
   type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
-import { createColumnSource, getColumnId, getColumnKey, getTableRowCount, NO_VALUES, type TableColumnSource } from './columns.js';
+import { createColumnSource, getColumnId, getColumnKey, getTableRowCount, NO_VALUES, resolveIndexDisplay, type TableColumnSource } from './columns.js';
 import type { TableColumns, TablePlotSpec } from './types.js';
 
 /** Decoded columns of larger tables would need too much memory. They decode a value when it is read. */
@@ -41,8 +41,8 @@ export function createTableClientDataSet(
 ): ClientDataSet {
   const rowCount = getTableRowCount(columns);
   const fields: Record<string, ClientDataField> = { ...extra };
-  for (const [key, values] of Object.entries(columns.values)) {
-    const axis = columns.axisByColumn?.[key];
+  for (const [key, own] of Object.entries(columns.values)) {
+    const { axis, values } = resolveIndexDisplay(own, columns.axisByColumn?.[key]);
     fields[key] ??= axis === undefined
       ? { kind: createColumnSource(values, rowCount).kind, values }
       : decodeClientField(values, axis as Parameters<typeof decodeClientField>[1], rowCount > MAX_DECODED_ROWS);
@@ -73,7 +73,8 @@ export function createTableViewReader({ fieldByKey, view }: TableClientViewBindi
       const field = evaluation.fields[name];
       if (field === undefined) throw new TypeError(`Client-view field "${name}" is missing.`);
       const own = columns.values[key];
-      const isUnchanged = own !== undefined && (field.values === own || originalClientValues(field) === own);
+      const shown = own && resolveIndexDisplay(own, columns.axisByColumn?.[key]).values;
+      const isUnchanged = own !== undefined && (field.values === shown || originalClientValues(field) === shown);
       return [getColumnId(column), isUnchanged
         ? createColumnSource(own, rowCount, columns.axisByColumn?.[key], kind) : createColumnSource(field.values, rowCount, undefined, kind ?? field.kind)];
     }));

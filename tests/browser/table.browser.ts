@@ -195,7 +195,13 @@ export async function refillRows() {
   // Another table with the same array must not use what the first one knew about it.
   sourceIndex.reverse();
   plot = await createTablePlot(host, { columns: { sourceIndex, values } });
-  return { after, before, copied, hover, position, recreated: plot.commands.getRowPosition(10) };
+  const recreated = [plot.commands.getRowPosition(10)];
+  await close();
+  sourceIndex.reverse();
+  const columns = { sourceIndex, values };
+  plot = await createTablePlot(host, { clientView: { view: createTableClientDataView({ columns }) }, columns });
+  recreated.push(plot.commands.getRowPosition(10));
+  return { after, before, copied, hover, position, recreated };
 }
 
 /** Takes one row out of a selection of three while a filter hides the last one. */
@@ -280,12 +286,16 @@ export async function streamOtherEncoding() {
 /** Batches that would change what the numbers before them mean. */
 export async function streamLateEncoding() {
   const axis = { columnKey: 'value', domain: { max: 1, min: 0 }, kind: 'numeric' as const, parameterName: 'value', title: 'Value' };
+  const yes = { ...axis, categories: [{ encoded: 3, label: 'Yes', value: 'yes' }] };
   const errors: string[] = [];
-  for (const change of [{ encodedScale: 100 }, { indexDisplay: { sourceValues: Float32Array.of(1) } }, {}]) {
+  for (const [first, second] of [
+    [undefined, { ...axis, encodedScale: 100 }], [undefined, { ...axis, indexDisplay: { sourceValues: Float32Array.of(1) } }], [undefined, axis],
+    [{ ...yes, kind: 'categorical' as const }, { ...yes, kind: 'boolean' as const }],
+  ] as const) {
     const batches = {
       async *[Symbol.asyncIterator]() {
-        yield { columns: { values: { value: Float32Array.of(3) } } };
-        yield { columns: { axisByColumn: { value: { ...axis, ...change } }, values: { value: Float32Array.of(4) } } };
+        yield { columns: { ...(first && { axisByColumn: { value: first } }), values: { value: Float32Array.of(3) } } };
+        yield { columns: { axisByColumn: { value: second }, values: { value: Float32Array.of(4) } } };
       },
     };
     const streamed = await createTableStreamingPlot(host, { dataSource: { batches } });
@@ -302,11 +312,16 @@ export async function streamLateMarks() {
   const { top } = plot.commands.getStateSnapshot().viewport;
   await feed(20);
   const marks = { copied: plot.commands.getSelectionText().split('\t')[0], hover: plot.commands.getStateSnapshot().hoverSourceIndex };
+  // Taking out a row keeps the ones that are still to come, and a cleared hover stays away.
+  await update({ hoverSourceIndex: 70, selectedSourceIndices: Uint32Array.of(3, 45, 70) });
+  plot.commands.clearHover();
+  plot.commands.toggleRow(3);
   plot.commands.showOverview();
   await feed(200);
   const { rowCount, viewport } = plot.commands.getStateSnapshot();
   const { bodyHeightCssPx } = plot.commands.getLayout();
-  return { marks, rowCount, showsAll: Math.round(bodyHeightCssPx / viewport.rowHeight) === rowCount, top };
+  const later = { hover: plot.commands.getStateSnapshot().hoverSourceIndex, selected: plot.commands.getSelectionText().split('\n').map((line) => line.split('\t')[0]) };
+  return { later, marks, rowCount, showsAll: Math.round(bodyHeightCssPx / viewport.rowHeight) === rowCount, top };
 }
 
 /** Automatic widths after new values and another font, and what stays after an error. */
@@ -325,13 +340,24 @@ export async function refit() {
   await update({ font: { size: 18 }, numberFont: { size: 18 } });
   const large = readWidths();
   const fits = isFitted();
+  await close();
+  // Another language, a longer format and a least width.
+  const zones = { values: { value: Float32Array.of(1, 2) } };
+  plot = await createTablePlot(host, { columns: zones, spec: { columns: [{ key: 'value', label: 'A' }] } });
+  const short = readWidths()[0]!;
+  const longSpec: TablePlotSpec = { columns: [{ format: (value) => `${String(value)} kilometers per hour`, key: 'value', label: 'Average speed' }] };
+  await update({ spec: longSpec });
+  const isLonger = readWidths()[0]! > short && isFitted();
+  await close();
+  plot = await createTablePlot(host, { columns: zones, spec: { columns: [{ key: 'value', minWidth: 450 }] } });
+  const least = readWidths()[0];
   let error = '';
   try {
     plot.update({ columns: { values: { name: ['a'], value: Float32Array.of(1) } }, sort: [{ columnId: 'other', direction: 'ascending' }] });
   } catch (reason) {
     error = (reason as Error).message;
   }
-  return { error, fits, grows: [0, 1].every((at) => empty[at]! < filled[at]! && filled[at]! < large[at]!), text: plot.commands.getLayout().rowCount };
+  return { error, fits, isLonger, least, grows: [0, 1].every((at) => empty[at]! < filled[at]! && filled[at]! < large[at]!), text: plot.commands.getLayout().rowCount };
 }
 
 /** Two clicks on the box of the header right after a change, before the counts for it are ready. */

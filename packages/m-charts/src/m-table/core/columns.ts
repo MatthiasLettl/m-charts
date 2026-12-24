@@ -137,6 +137,12 @@ export function createColumnSource(
   }, readNumber };
 }
 
+/** What a column shows. Row numbers on an axis stand for the values of another column. */
+export function resolveIndexDisplay(values: TableColumnValues, axis: XyEncodedAxis | undefined): { readonly axis?: XyEncodedAxis; readonly values: TableColumnValues } {
+  const shown = axis?.kind === 'numeric' ? axis.indexDisplay : undefined;
+  return shown === undefined ? { axis, values } : { axis: shown.sourceAxis, values: shown.sourceValues };
+}
+
 /** Rows that stand for a whole column, spread over all of it. */
 export function sampleRows(length: number, count = SAMPLE_ROWS): number[] {
   return length <= count
@@ -161,10 +167,11 @@ function createNumberFormat(source: TableColumnSource, locale: string): (row: nu
   const isHuge = largest >= 1e15 && typeof source.values[0] !== 'bigint';
   const isScientific = isTiny || isHuge;
   // Single precision has about seven digits, so 0.1 is stored as 0.10000000149.
-  const precision = source.values instanceof Float32Array ? 1.2e-7 : 0;
+  // Doubles have about sixteen, and lose the last ones when something calculates with them.
+  const precision = source.values instanceof Float32Array ? 1.2e-7 : 1e-14;
   const exact = isScientific ? null : findDecimals(numbers, precision);
   // The same for every row, so that the numbers line up.
-  const decimals = exact ?? (largest >= 1000 ? 1 : largest >= 100 ? 2 : largest >= 1 ? 3 : MAX_DECIMALS - 1);
+  const decimals = exact ?? (largest >= 100 ? 2 : largest >= 1 ? 3 : MAX_DECIMALS - 1);
   const create = (options: object) => new Intl.NumberFormat(locale, options);
   // Years and other short numbers stay without a separator.
   const createFixed = (most: number) => create({ maximumFractionDigits: most, minimumFractionDigits: decimals, useGrouping: 'min2' });
