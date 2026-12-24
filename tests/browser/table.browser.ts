@@ -184,24 +184,91 @@ export async function refillRows() {
   await update({ columns: { sourceIndex: Uint32Array.of(40, 41, 42), values } });
   plot.commands.setHoverSourceIndex(40);
   await update({ columns: { sourceIndex: Uint32Array.of(42, 41, 40), values } });
-  return { after, before, hover: plot.commands.getStateSnapshot().hoverSourceIndex };
+  const hover = plot.commands.getStateSnapshot().hoverSourceIndex;
+  const sourceIndex = Uint32Array.of(10, 11, 12);
+  await update({ columns: { sourceIndex, values }, selectedSourceIndices: Uint32Array.of(10), sort: [] });
+  sourceIndex.reverse();
+  await update({ columns: { sourceIndex, values } });
+  return { after, before, copied: plot.commands.getSelectionText(), hover, position: plot.commands.getRowPosition(10) };
 }
 
 /** Takes one row out of a selection of three while a filter hides the last one. */
 export async function toggleHidden() {
   const columns = createColumns();
   const view = createTableClientDataView({ columns });
-  await open({ clientView: { view }, columns });
+  await open({ checkboxes: true, clientView: { view }, columns });
   await run('selectRows', { sourceIndices: [0, 1, 2] });
   view.addFilter({ id: 'few', predicate: { field: 'id', op: 'lt', value: 2 } });
   await run('toggleRow', 0);
+  const boxes: number[][] = [];
+  for (let click = 0; click < 2; click += 1) {
+    host.querySelector<HTMLInputElement>('.table-plot-select-all input')!.click();
+    boxes.push((await read()).selected);
+  }
   view.removeFilter('few');
   const own = (await read()).selected;
   await close();
   const link = await openLinked(true);
   link.select([1, 2]);
   await run('toggleRow', 1);
-  return { linked: (await read()).selected, own };
+  return { boxes, linked: (await read()).selected, own };
+}
+
+/** A stored layout goes back to what it was, also for a column that is hidden or pinned by now. */
+export async function restoreLayout() {
+  await open();
+  const { columnLayout } = plot.commands.getStateSnapshot();
+  plot.commands.setColumnHidden('value', true);
+  plot.commands.setColumnPinned('zone', true);
+  await update({ columnLayout });
+  return plot.commands.getLayout().columns.map(({ columnId, isPinned }) => (isPinned ? `${columnId}!` : columnId));
+}
+
+/** Rows that arrive while many others are sorted, before the stream ends. */
+export async function streamDuringSort() {
+  let end = () => {};
+  const isEnded = new Promise<void>((done) => { end = done; });
+  const batches = {
+    async *[Symbol.asyncIterator]() {
+      yield { columns: { values: { value: Float32Array.from({ length: 2_000_000 }, (_, row) => 2_000_000 - row) } } };
+      yield { columns: { values: { value: Float32Array.of(0) } } };
+      await isEnded;
+    },
+  };
+  const streamed = await createTableStreamingPlot(host, { dataSource: { batches }, sort: [{ columnId: 'value', direction: 'ascending' }] });
+  plot = streamed;
+  while (streamed.streaming.getProgress().loadedCount < 2_000_001 || plot.commands.getStateSnapshot().isOrdering) await settle();
+  const rows = await firstRows(2);
+  end();
+  await streamed.streaming.done;
+  return rows;
+}
+
+/** Later batches with wider numbers, and one that means something else by the same codes. */
+export async function streamOtherEncoding() {
+  const createBatch = (first: number, value: string) => ({
+    columns: {
+      axisByColumn: {
+        zone: {
+          categories: [{ encoded: 0, label: value, value }], columnKey: 'zone', domain: { max: 1, min: 0 }, kind: 'categorical' as const, parameterName: 'zone', title: 'Zone',
+        },
+      },
+      values: { row: Uint32Array.of(first), zone: Uint8Array.of(0) },
+    },
+  });
+  const batches = {
+    async *[Symbol.asyncIterator]() {
+      yield createBatch(1, 'city');
+      yield createBatch(1_000_000_000, 'city');
+      yield createBatch(2, 'airport');
+    },
+  };
+  const streamed = await createTableStreamingPlot(host, { dataSource: { batches } });
+  plot = streamed;
+  const readWidth = () => plot.commands.getStateSnapshot().columnLayout[0]!.width!;
+  const before = readWidth();
+  const error = await streamed.streaming.done.then(() => null, (reason: Error) => reason.message);
+  return { error, isWider: readWidth() > before, rows: plot.commands.getLayout().rowCount };
 }
 
 /** Two times that are the same once they are encoded, each in a batch of its own. */

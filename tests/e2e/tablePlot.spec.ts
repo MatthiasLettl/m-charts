@@ -385,16 +385,18 @@ test('a new order keeps the filter, the zoom and new names', async ({ page }) =>
   await call(page, 'close');
   expect(await call(page, 'sortRenamedCategories')).toEqual([[0, 1, 2], [2, 1, 0]]);
   await call(page, 'close');
-  expect(await call(page, 'refillRows')).toEqual({ after: [0, 1, 2], before: [2, 1, 0], hover: 40 });
+  expect(await call(page, 'refillRows')).toEqual({ after: [0, 1, 2], before: [2, 1, 0], copied: '3', hover: 40, position: 2 });
   await call(page, 'close');
 });
 
 test('a column that somebody unpinned stays so on the next visits', async ({ page }) => {
   expect(await call(page, 'storeUnpinned')).toEqual([0, 0, 0]);
+  expect(await call(page, 'restoreLayout')).toEqual(['id!', 'name', 'value', 'zone']);
+  await call(page, 'close');
 });
 
 test('taking out a row leaves hidden rows selected', async ({ page }) => {
-  expect(await call(page, 'toggleHidden')).toEqual({ linked: [2], own: [1, 2] });
+  expect(await call(page, 'toggleHidden')).toEqual({ boxes: [[0, 1, 2], [2]], linked: [2], own: [2] });
   await call(page, 'close');
 });
 
@@ -445,11 +447,20 @@ test('a stream appends rows and follows them until somebody scrolls', async ({ p
   await call(page, 'run', 'zoomToRows', { from: 0, to: 4 });
   await call(page, 'resume');
   expect(await call(page, 'feed', 10)).toEqual({ following: true, loaded: 250 });
-  expect(await read(page)).toMatchObject({ rowCount: 250, top: 237, zoomed: null });
+  expect(await read(page)).toMatchObject({ rowCount: 250, rowHeight: ROW, top: 237, zoomed: null });
+  await call(page, 'run', 'zoomToRows', { from: 0, to: 199 });
+  await call(page, 'resume');
+  expect(await read(page)).toMatchObject({ rowHeight: ROW, top: 237, zoomed: null });
   await call(page, 'feed', null);
   await call(page, 'close');
 
   expect(await call(page, 'streamExactTimes')).toEqual([1, 0]);
+  await call(page, 'close');
+  expect(await call(page, 'streamDuringSort')).toEqual([2_000_000, 1_999_999]);
+  await call(page, 'close');
+  expect(await call(page, 'streamOtherEncoding')).toEqual({
+    error: 'Streamed table column "zone" changed its encoding between batches.', isWider: true, rows: 2,
+  });
   await call(page, 'close');
 
   // New rows that already are in order are there once.

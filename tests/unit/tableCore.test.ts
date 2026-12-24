@@ -165,7 +165,13 @@ const resolve = (columns: TableColumns, spec: TablePlotSpec = createDefaultTable
   const time = resolve(columns, { columns: [{ key: 'time' }] })[0]!;
   assert.deepEqual([time.label, time.unit, time.align, time.source.read(0)], ['Time', 'UTC', 'left', start + 90_000_000_000n]);
   assert.equal(createTimeFormat([1n])(1_000_001n), '1970-01-01 00:00:00.001000001');
-  assert.equal(createTimeFormat([0n])(-1n), '1969-12-31');
+  assert.equal(createTimeFormat([0n])(-1n), '1969-12-31 23:59:59.999999999');
+  // Rows between the samples keep what the samples do not need.
+  const day = 86_400_000_000_000n;
+  const formatTime = createTimeFormat([0n, day]);
+  assert.deepEqual([0n, day / 2n, day + 1_000_000_000n].map(formatTime), ['1970-01-01', '1970-01-01 12:00', '1970-01-02 00:00:01']);
+  const doubles = resolve({ values: { double: Float64Array.of(10_000_000.25, 10_000_000.375), single: Float32Array.of(0.1, 1) } });
+  assert.deepEqual(doubles.map(({ format }) => [format(0), format(1)]), [['10,000,000.250', '10,000,000.375'], ['0.1', '1.0']]);
 }
 
 // What a table does not accept, and columns without values

@@ -121,7 +121,6 @@ test('the header sorts and filters, a cell has a menu, and the link keeps the vi
   await page.getByRole('button', { name: 'All rows at a glance' }).click();
   await expect.poll(() => param(page, 'view')).toBe('overview');
   const link = new URL(page.url()).searchParams.toString();
-  await page.goto('about:blank');
   await open(page, link);
   await expect(page.getByRole('button', { name: 'Rows with text' })).toHaveAttribute('aria-pressed', 'true');
   expect(new URL(page.url()).searchParams.toString()).toContain('sort=fare.desc');

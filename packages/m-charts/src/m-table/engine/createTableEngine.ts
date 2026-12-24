@@ -8,7 +8,7 @@ import { installDefaultStyles } from '../../plot-engine/core/defaultStyles.js';
 import type { GesturePoint } from '../../plot-engine/core/gestures.js';
 import { rowsToSourceIndices } from '../../xy-plot/core/asyncSelection.js';
 import { createXySelectionState, mergeXySelectionSourceIndices } from '../../xy-plot/core/selection.js';
-import { findRow, resolveRowId } from '../../xy-plot/core/sourceSelection.js';
+import { findRow, invalidateRows, resolveRowId } from '../../xy-plot/core/sourceSelection.js';
 import { linkedSelections, ownSelections, selectionInputs } from '../../xy-plot/engine/selectionState.js';
 import type { XyRenderState } from '../../xy-plot/engine/state.js';
 import { viewSources } from '../core/clientView.js';
@@ -137,6 +137,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   let committedMask: RowMask | null = null;
   let hover: TableHoverEvent | null = null;
   let hoverRow = options.hoverSourceIndex == null ? -1 : toRow(options.hoverSourceIndex);
+  let hoveredIndex = options.hoverSourceIndex ?? null;
   let focus: Focus | null = null;
   let isFocusVisible = false;
   let brush: TableFrame['brush'] = null;
@@ -172,8 +173,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   Object.assign(overlayElement.style, { left: '0', overflow: 'hidden', pointerEvents: 'none', position: 'absolute' });
   const elements = createTableElements(document, idPrefix);
   const header = createTableHeader(document, idPrefix, () => {
-    if (getCheckedState() === 'all') commands.clearSelection();
-    else commands.selectAll();
+    // Rows that a filter or a zoom hides stay as they are.
+    const visible = createPositionMask(order, 0, order.count, rowCount);
+    if (getCheckedState() === 'all') takeOut(visible, 'programmatic', performance.now());
+    else {
+      commitSelection(visible, 'append', 'programmatic', performance.now());
+      checkedState = 'all';
+    }
     header.setChecked(getCheckedState());
   });
   const mirror = createTableMirror(document, idPrefix);
@@ -300,12 +306,15 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     return renderer?.measureText(text, font) ?? text.length * fallbackSize * 0.6;
   }
 
-  function getContentWidth(column: ResolvedTableColumn): number {
+  /** Row numbers and times are often widest at the end. */
+  const sampleOrder = () => [...sampleRows(order.count, WIDTH_SAMPLE_ROWS), ...(order.count > 0 ? [order.count - 1] : [])].map(getRow);
+
+  function getContentWidth(column: ResolvedTableColumn, rows = sampleOrder()): number {
     const { base } = fonts;
     if (column.spec.key === undefined) return clamp(Math.ceil(measure(column.label, toCssFont({ ...base, size: 12, weight: 600 }), 12)) + 24, 44, column.maxWidth);
     const label = measure(column.label + (column.unit === undefined ? '' : ` ${column.unit}`), toCssFont({ ...base, size: 12, weight: 600 }), 12);
     const font = getColumnFont(column, fonts);
-    const cells = sampleRows(order.count, WIDTH_SAMPLE_ROWS).map((position) => measure(column.format(getRow(position)), font, 13));
+    const cells = rows.map((row) => measure(column.format(row), font, 13));
     const slot = header.getSlot(column.id)?.offsetWidth ?? 0;
     const width = Math.max(label + HEADER_EXTRA_CSS_PX + slot, Math.max(0, ...cells) + 2 * CELL_PADDING + 4);
     return clamp(Math.ceil(width), column.minWidth, column.maxWidth);
@@ -478,7 +487,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     };
     if (sort.length === 0 || rowCount <= (readSortKeys().isKnown ? MAX_SYNC_FILTER_ROWS : MAX_SYNC_SORT_ROWS)) return Promise.resolve(apply(runNow(work)));
     setOrdering(true);
-    return runInSlices(work, () => !disposed && version === orderVersion).then((next) => next !== null && !disposed && version === orderVersion && apply(next));
+    return runInSlices(work, () => !disposed && version === orderVersion).then((next) => {
+      if (next === null || disposed || version !== orderVersion) return false;
+      apply(next);
+      // Rows that a stream added in the meantime wait at the end. One more pass sorts them in.
+      if (!disposed && version === orderVersion && sort.length > 0 && !readSortKeys().isKnown) void refreshOrder('data');
+      return true;
+    });
   }
 
   function setOrdering(next: boolean): void {
@@ -685,6 +700,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     hover = next;
     if (row !== hoverRow) requestRender();
     hoverRow = row;
+    hoveredIndex = next?.point.sourceIndex ?? null;
     optionsState.onHoverChange?.(next);
     emitter.emit('hoverchange', next);
   }
@@ -713,6 +729,15 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     ownSelections.add(instance);
     emitSelection(event);
     return event;
+  }
+
+  /** Also the selected rows that are hidden. */
+  const getWholeSelection = () => linkedSelections.has(instance) ? committedMask : selectedMask;
+
+  function takeOut(rows: RowMask, tool: TableSelectionEvent['tool'], startedAt: number): TableSelectionEvent | null {
+    const rest = getWholeSelection()?.map((word, index) => word & ~rows[index]!);
+    return rest === undefined || countRowMask(rest) === 0
+      ? commands.clearSelection() : commitSelection(rest, 'replace', tool, startedAt, !linkedSelections.has(instance));
   }
 
   function emitSelection(event: TableSelectionEvent): void {
@@ -911,7 +936,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     },
     setColumnLayout(next) {
       if (disposed) return;
-      states = resolveStates(next.map((state) => ({ hidden: false, pinned: false, ...state })), states);
+      states = resolveStates(next.map(completeState), states);
       emitColumnLayout(null, 'layout', 'commit');
     },
     setColumnPinned(columnId, pinned) {
@@ -952,12 +977,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (disposed || row < 0) return null;
       const startedAt = performance.now();
       const one = createRowMask([row], rowCount);
-      const isLinked = linkedSelections.has(instance);
-      const before = isLinked ? committedMask : selectedMask;
-      if (before === null || !hasRow(before, row)) return commitSelection(one, 'append', 'row', startedAt);
-      const rest = before.slice();
-      rest[row >>> 5]! ^= 1 << (row & 31);
-      return countRowMask(rest) === 0 ? commands.clearSelection() : commitSelection(rest, 'replace', 'row', startedAt, !isLinked);
+      const before = getWholeSelection();
+      return before === null || !hasRow(before, row) ? commitSelection(one, 'append', 'row', startedAt) : takeOut(one, 'row', startedAt);
     },
     toggleSort({ append = false, columnId, first = 'ascending', source }) {
       const current = sort.find((entry) => entry.columnId === columnId);
@@ -1026,7 +1047,6 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function update(changes: TablePlotUpdateOptions): void {
     if (disposed) return;
     const before = { columns, locale: optionsState.locale, resolved, rowCount, spec };
-    const hoveredIndex = hoverRow < 0 ? null : toSourceIndex(hoverRow);
     const nextColumns = changes.columns ?? columns;
     const hasOwnSpec = optionsState.spec !== undefined || changes.spec !== undefined;
     const nextSpec = changes.spec ?? (hasOwnSpec || changes.columns === undefined ? spec : createDefaultTableSpec(nextColumns));
@@ -1035,6 +1055,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     optionsState = { ...optionsState, ...Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)) };
     if ('theme' in changes) optionsState.theme = changes.theme;
     const isNewData = nextColumns !== columns || nextSpec !== spec || optionsState.locale !== before.locale;
+    // An application can fill the same arrays again. Those of a client view stay as they are.
+    const isRefilled = nextColumns !== columns && !viewSources.has(nextColumns);
+    if (isRefilled && nextColumns.sourceIndex !== undefined) invalidateRows(nextColumns.sourceIndex);
     if (isNewData) {
       try {
         applyData(nextColumns, nextSpec);
@@ -1047,7 +1070,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (changes.font !== undefined || changes.numberFont !== undefined) fonts = readFonts();
     if ('theme' in changes) theme = readTheme();
     if (nextSpec !== before.spec || changes.columnLayout !== undefined) {
-      states = resolveStates(changes.columnLayout ?? mergeStates(before.resolved), states);
+      states = resolveStates(changes.columnLayout?.map(completeState) ?? mergeStates(before.resolved), states);
     }
     if (nextSelection !== undefined && nextSelection !== selectedSourceIndices) {
       if (!isVisibleLinkedRows(nextSelection) && !equalIndices(selectedSourceIndices, nextSelection)) {
@@ -1055,9 +1078,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         committedMask = null;
       }
       setSelection(nextSelection, toMask(nextSelection));
-    } else if (before.rowCount !== rowCount || before.columns.sourceIndex !== columns.sourceIndex) setSelection(selectedSourceIndices, toMask(selectedSourceIndices));
+    } else if (before.rowCount !== rowCount || before.columns.sourceIndex !== columns.sourceIndex || (isRefilled && columns.sourceIndex !== undefined)) setSelection(selectedSourceIndices, toMask(selectedSourceIndices));
     if (hoverSourceIndex !== undefined) {
       hoverRow = hoverSourceIndex === null ? -1 : toRow(hoverSourceIndex);
+      hoveredIndex = hoverSourceIndex;
       hover = null;
     } else if (hoveredIndex !== null) hoverRow = toRow(hoveredIndex);
     layout();
@@ -1102,6 +1126,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (viewport.rows !== null) viewport = { ...viewport, rows: { ...viewport.rows, mask: resizeRowMask(viewport.rows.mask, rowCount) } };
       if (selectedMask !== null) selectedMask = resizeRowMask(selectedMask, rowCount);
       if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
+      const added = [...sampleRows(rowCount - from, 8).map((row) => from + row), rowCount - 1];
+      states = states.map((state) => autoWidths.has(state.id)
+        ? { ...state, width: Math.max(state.width, Math.min(MAX_AUTO_WIDTH, getContentWidth(resolved.find(({ id }) => id === state.id)!, added))) } : state);
       layout();
       if (sort.length === 0) {
         void refreshOrder('data');
@@ -1219,6 +1246,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   disposables.defer(() => document.fonts?.removeEventListener?.('loadingdone', refreshFonts));
   return instance;
 }
+
+/** Layouts leave out what is false. */
+const completeState = (state: TableColumnState): TableColumnState => ({ hidden: false, pinned: false, ...state });
 
 /** Leaves out rows that no longer exist until the new order is ready. */
 function clipOrder({ count, order }: TableRowOrder, rowCount: number): TableRowOrder {

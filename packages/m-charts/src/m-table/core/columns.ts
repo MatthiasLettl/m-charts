@@ -145,11 +145,12 @@ export function sampleRows(length: number, count = SAMPLE_ROWS): number[] {
 }
 
 /** Decimals that show the values of a column without noise, the same for every row. */
-function findDecimals(numbers: readonly number[]): number {
+function findDecimals(numbers: readonly number[], isSingle: boolean): number {
+  const precision = isSingle ? 1.2e-7 : 0;
   for (let decimals = 0; decimals <= MAX_DECIMALS; decimals += 1) {
     const factor = 10 ** decimals;
     // Single precision has about seven digits, so 0.1 is stored as 0.10000000149.
-    if (numbers.every((value) => Math.abs(Math.round(value * factor) / factor - value) <= Math.max(1e-12, Math.abs(value) * 1.2e-7))) return decimals;
+    if (numbers.every((value) => Math.abs(Math.round(value * factor) / factor - value) <= Math.max(1e-12, Math.abs(value) * precision))) return decimals;
   }
   const largest = numbers.reduce((max, value) => Math.max(max, Math.abs(value)), 0);
   return largest >= 1000 ? 1 : largest >= 100 ? 2 : largest >= 1 ? 3 : MAX_DECIMALS - 1;
@@ -161,7 +162,7 @@ function createNumberFormat(source: TableColumnSource, locale: string): (row: nu
   const isTiny = largest > 0 && largest < 1e-4;
   // Identifiers have many digits, and all of them count.
   const isHuge = largest >= 1e15 && typeof source.values[0] !== 'bigint';
-  const decimals = isTiny || isHuge ? 0 : findDecimals(numbers);
+  const decimals = isTiny || isHuge ? 0 : findDecimals(numbers, source.values instanceof Float32Array || numbers.every((value) => Math.fround(value) === value));
   const options = isTiny || isHuge
     ? { maximumFractionDigits: 3, notation: 'scientific' }
     // Years and other short numbers stay without a separator.
@@ -177,17 +178,24 @@ function createNumberFormat(source: TableColumnSource, locale: string): (row: nu
 
 const NS_PER_MS = 1_000_000n;
 
-/** A time in UTC, as short as the times of the column allow. */
+/** Length of a text that ends with the day, minute, second, millisecond or nanosecond. */
+const TIME_STEPS = [[10, 86_400_000n * NS_PER_MS], [16, 60_000n * NS_PER_MS], [19, 1000n * NS_PER_MS], [23, NS_PER_MS], [29, 1n]] as const;
+
+/** A time in UTC, as short as the times of the column allow. Times that the sample missed can be longer. */
 export function createTimeFormat(sample: readonly bigint[]): (time: bigint) => string {
-  const isMultiple = (step: bigint) => sample.every((time) => time % step === 0n);
-  const length = isMultiple(86_400_000n * NS_PER_MS) ? 10 : isMultiple(60_000n * NS_PER_MS) ? 16 : isMultiple(1000n * NS_PER_MS) ? 19 : 23;
-  const hasFractions = length === 23 && !isMultiple(NS_PER_MS);
+  const findStep = (times: readonly bigint[], from: number) => {
+    let index = from;
+    while (!times.every((time) => time % TIME_STEPS[index]![1] === 0n)) index += 1;
+    return index;
+  };
+  const shortest = findStep(sample, 0);
   return (time) => {
+    const [length] = TIME_STEPS[findStep([time], shortest)]!;
     const rest = ((time % NS_PER_MS) + NS_PER_MS) % NS_PER_MS;
     const date = new Date(Number((time - rest) / NS_PER_MS));
     if (Number.isNaN(date.getTime())) return String(time);
-    const text = date.toISOString().replace('T', ' ').slice(0, length);
-    return hasFractions ? text + String(rest).padStart(6, '0') : text;
+    const text = date.toISOString().replace('T', ' ').slice(0, Math.min(23, length));
+    return length === 29 ? text + String(rest).padStart(6, '0') : text;
   };
 }
 

@@ -308,8 +308,8 @@ filter or a zoom hides the row.
 `selectedSourceIndices` use the row numbers of the other charts. Marks beside the
 scrollbar show where the selected rows are.
 
-`checkboxes: true` adds a box before each row, and one in the header that selects
-all rows. The boxes show the same selection as the rows. A click adds a row, and a drag
+`checkboxes: true` adds a box before each row, and one in the header for all
+visible rows. The boxes show the same selection as the rows. A click adds a row, and a drag
 over them adds several. The table reports what is selected. Actions such as delete
 or export belong to your application.
 
@@ -353,7 +353,9 @@ await plot.streaming.done;
 Following pauses when somebody scrolls, and
 `plot.streaming.setViewportFollowing(true)` continues and ends a zoom, see [streaming viewport](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md).
 New rows join a sorted table in their place, so there is no newest end to follow.
-Batches leave hidden rows out, since a stream does not take an `activeMask`.
+Batches leave hidden rows out, since a stream does not take an `activeMask`. All of
+them encode a column in the same way, with the same origin and scale for times.
+Only new categories can join.
 
 ## Accessibility
 

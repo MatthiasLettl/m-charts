@@ -53,7 +53,8 @@ export async function createRowsTable(host: HTMLElement, setup: PlotSetup, kept?
   plot.on('viewportundorequest', zoom.undo);
   // The page merges selections of all charts, and then marks the rows here as well.
   plot.on('selectionchange', ({ sourceIndices }) => selection.commit({ id: 'table', rows: createRowMask(sourceIndices, table.rowCount) }, 'replace'));
-  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
+  // A click on a box must not lose the selected rows that a filter hides.
+  const unmark = selection.show((_, getAll) => plot.update({ selectedSourceIndices: getAll() }));
   return {
     connect: (link) => link.connect('table', plot, { filters: false }),
     dispose() {
