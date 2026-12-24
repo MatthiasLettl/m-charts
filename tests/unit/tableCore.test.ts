@@ -27,7 +27,7 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     // Too close for a double.
     bigints: pick<bigint | null>((value) => 9_007_199_254_740_992n + BigInt(Math.floor(value * 50)), null),
     // Ids of 64 bits without a sign.
-    bigids: pick<bigint | null>((value) => BigInt(Math.floor(value * 2 ** 32)) * 4_294_967_296n + BigInt(Math.floor(value * 1000)), null),
+    bigids: pick<bigint | null>((value) => (value < 0.1 ? 0n : 1n << 63n) + BigInt(Math.floor(value * 500)), null),
     boolean: pick<boolean | null>((value) => value > 0.5, null),
     byte: Uint8Array.from({ length: count }, () => random() * 6),
     date: pick<string | null>((value) => new Date(Math.floor(value * 1e12)).toISOString(), null),

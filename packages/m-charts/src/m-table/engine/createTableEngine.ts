@@ -126,7 +126,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   let isOrdering = false;
   /** Moves the view once its rows are ready, also when another order overtakes the one that asked for it. */
   const places = new Map<TableRowsChangeEvent['reason'], () => void>();
-  /** What an update asked for and only the rows that are still sorted in the background have room for. */
+  /** What an update asked for while rows are sorted in the background. The ones before can have no room for it. */
   let wanted: { rowHeight?: number; top?: number } = {};
   const isWaiting = () => places.size > 0 || wanted.rowHeight !== undefined || wanted.top !== undefined;
   /** Positions that are already known, since finding one can mean reading all rows. */
@@ -973,7 +973,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     },
     scrollBy({ phase = 'commit', rows = 0, xCssPx = 0, yCssPx = 0 }) {
       const before = viewport;
-      changeViewport({ left: before.left + xCssPx, top: before.top + rows + yCssPx / before.rowHeight }, 'scroll', phase);
+      const top = rows + yCssPx / before.rowHeight;
+      changeViewport({ ...(xCssPx !== 0 && { left: before.left + xCssPx }), ...(top !== 0 && { top: before.top + top }) }, 'scroll', phase);
       return !equalTableViewports(before, viewport);
     },
     scrollToRow({ align = 'nearest', highlight = true, sourceIndex }) {
@@ -1119,7 +1120,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   function update(changes: TablePlotUpdateOptions): void {
     if (disposed) return;
-    const before = { columns, isOverview, locale: optionsState.locale, order, resolved, rowCount, spec, viewport };
+    const before = { columns, isOverview, isWaiting: isWaiting(), knownViewport, locale: optionsState.locale, order, resolved, rowCount, spec, viewport };
     const nextColumns = changes.columns ?? columns;
     const hasOwnSpec = optionsState.spec !== undefined || changes.spec !== undefined;
     const nextSpec = changes.spec ?? (hasOwnSpec || changes.columns === undefined ? spec : createDefaultTableSpec(nextColumns));
@@ -1183,18 +1184,25 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         const next = { ...viewport, ...nextViewport, ...(rows !== undefined && { rows }) };
         // The overview goes on when an application passes back the height that it had.
         const asksHeight = nextViewport.rowHeight !== undefined && !(before.isOverview && nextViewport.rowHeight === before.viewport.rowHeight);
+        // Applications pass back what they know with every update. That must not end a zoom or a sort whose rows are not ready.
+        const asksFor = (isSame: (other: TableViewport) => boolean) => !isSame(before.viewport) && !(before.isWaiting && isSame(before.knownViewport));
+        const asksTop = asksFor(({ top }) => top === next.top);
+        const asksNewHeight = asksFor(({ rowHeight }) => rowHeight === next.rowHeight);
+        const asksRows = asksFor(({ rows: known }) => known?.mask === next.rows?.mask);
         // Only a view that turns out different is news.
         knownViewport = { ...knownViewport, ...nextViewport, rows: next.rows };
-        // A place of its own comes after a sort, which starts at the first row.
-        if (next.top !== before.viewport.top) places.delete('sort');
-        if (next.rows?.mask !== viewport.rows?.mask) {
+        if (asksTop) places.delete('sort');
+        if (asksTop || asksNewHeight || asksRows) places.delete('zoom');
+        if (before.isWaiting && !asksTop && !asksNewHeight && !asksRows) setView({ ...viewport, left: next.left }, false);
+        else if (next.rows?.mask !== viewport.rows?.mask) {
           viewport = { ...viewport, left: next.left, rows: next.rows };
-          wanted = { top: next.top, ...(asksHeight && { rowHeight: next.rowHeight }) };
+          wanted = { top: asksTop ? next.top : wanted.top ?? next.top, ...(asksHeight && { rowHeight: next.rowHeight }) };
           void refreshOrder('zoom');
         } else {
           setView(next, asksHeight);
-          if (isOrdering && nextViewport.top !== undefined) wanted.top = viewport.top < next.top ? next.top : undefined;
-          if (isOrdering && asksHeight) wanted.rowHeight = viewport.rowHeight > next.rowHeight ? next.rowHeight : undefined;
+          // The rows that are still sorted in the background can have more room.
+          if (isOrdering && asksNewHeight) wanted.rowHeight = next.rowHeight;
+          if (isOrdering && (asksTop || asksNewHeight)) wanted.top = asksTop ? next.top : wanted.top ?? next.top;
         }
       } else if (changes.rowHeight !== undefined && viewport.rowHeight === Math.max(MIN_TEXT_ROW_HEIGHT, previousOptions.rowHeight ?? DEFAULT_ROW_HEIGHT)) {
         viewport = { ...viewport, rowHeight: getNormalRowHeight() };

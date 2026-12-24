@@ -576,7 +576,39 @@ export async function changeWhileSorting() {
   void plot.commands.setSort([{ columnId: 'value', direction: 'descending' }]);
   plot.update({ viewport: { top: 60 } });
   await ready();
-  return { echoed, flat, later: readView()[2], merged };
+  const later = readView()[2];
+
+  // A zoom whose rows are not ready ends with a reset, but not with an application that passes back what it knows.
+  const isZoomed = () => plot.commands.getLayout().viewport.rows !== null;
+  const zooms: unknown[] = [];
+  for (const viewport of [{ rowHeight: 28, rows: null, top: 5000 }, { rowHeight: 28, top: 70 }, null]) {
+    plot.update({ viewport: { left: 0, rowHeight: 28, rows: null, top: 60 } });
+    await ready();
+    const known = plot.commands.getLayout().viewport;
+    void plot.commands.setSort([{ columnId: 'value', direction: plot.commands.getStateSnapshot().sort[0]?.direction === 'ascending' ? 'descending' : 'ascending' }]);
+    plot.commands.zoomToRows({ from: 0, to: 20_000 });
+    plot.update({ selectedSourceIndices: Uint32Array.of(2), viewport: viewport ?? known });
+    await ready();
+    zooms.push([isZoomed(), readView()[1]! < 1, readView()[2]]);
+  }
+  await close();
+
+  // Steps in any order, a scroll to the side, and a view that is passed back.
+  const steps: Record<string, () => void> = {
+    echo: () => plot.update({ viewport: plot.commands.getLayout().viewport }),
+    height: () => plot.update({ viewport: { rowHeight: 2 } }),
+    sideways: () => plot.commands.scrollBy({ xCssPx: 30 }),
+  };
+  const tops: Record<string, number> = {};
+  for (const [name, run] of Object.entries(steps)) {
+    plot = await createTablePlot(host, { columns: createMany(1000), sort, spec: { columns: [{ key: 'value', width: 900 }] } });
+    plot.update({ columns: createMany(400_000), viewport: { top: name === 'height' ? 900 : 5000 } });
+    run();
+    await ready();
+    tops[name] = readView()[2]!;
+    if (name !== 'sideways') await close();
+  }
+  return { echoed, flat, later, merged, tops, zooms };
 }
 
 /** The overview stays one when an application passes back its view together with a change that takes room. */

@@ -213,7 +213,7 @@ function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: s
 /** Null when a value is no whole number of 64 bits, with or without a sign. */
 function* createBigIntKeys(source: TableColumnSource, rowCount: number): RowWork<SortKeys | null> {
   let first = 0;
-  while (first < rowCount && source.read(first) === null) first += 1;
+  for (; first < rowCount && source.read(first) === null; first += 1) if (first % ROWS_PER_STEP === 0) yield;
   // Usual numbers are common here and need none of the memory.
   if (first === rowCount || typeof source.read(first) !== 'bigint') return null;
   for (const origin of [0n, 1n << 63n]) {

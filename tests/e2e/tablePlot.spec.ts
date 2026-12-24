@@ -435,7 +435,10 @@ test('an update reports the view that it ends with', async ({ page }) => {
   }
   expect(await call(page, 'updateManyWithPlace')).toEqual([5000, 5000, 7]);
   await call(page, 'close');
-  expect(await call(page, 'changeWhileSorting')).toEqual({ echoed: [0, 'sort 0'], flat: [30, 2, 9000], later: 60, merged: [30, 40, 5000] });
+  expect(await call(page, 'changeWhileSorting')).toEqual({
+    echoed: [0, 'sort 0'], flat: [30, 2, 9000], later: 60, merged: [30, 40, 5000], tops: { echo: 5000, height: 900, sideways: 5000 },
+    zooms: [[false, false, 5000], [true, false, 70], [true, true, 0]],
+  });
   await call(page, 'close');
   expect(await call(page, 'echoOverview')).toEqual({ withPlace: [true, true], withView: [true, true] });
   await call(page, 'close');
