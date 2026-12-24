@@ -128,6 +128,12 @@ test('the histogram keeps its selection in the language menu, and the language i
   await choose(page, 'Deutsch');
   await expect(page.getByRole('radio', { name: 'Deutsch' })).toBeHidden();
   await expect(count).toHaveText(selected);
+  await page.getByTestId('language-switch').click();
+  await page.getByRole('radio', { name: 'Deutsch' }).focus();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('radio', { name: 'Deutsch' })).toBeHidden();
+  await expect(count).toHaveText(selected);
 
   const before = page.url();
   await drag('left');

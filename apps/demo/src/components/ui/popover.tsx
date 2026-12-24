@@ -1,4 +1,4 @@
-import { useId, type ComponentProps, type KeyboardEvent, type ReactNode, type ToggleEvent } from 'react';
+import { useEffect, useId, type ComponentProps, type ReactNode, type ToggleEvent } from 'react';
 
 import { cn } from '../../lib/utils.ts';
 import { Button } from './button.tsx';
@@ -34,16 +34,21 @@ export function Popover({ children, content, contentClassName, ...button }: Omit
     // The panel would stay behind when the page moves on.
     window.addEventListener('scroll', () => { if (currentTarget.isConnected) currentTarget.hidePopover(); }, { once: true });
   };
-  // A chart on the page may use Escape as well. It must neither keep the panel open nor lose its selection.
-  const close = (event: KeyboardEvent) => {
-    const panel = document.getElementById(id);
-    if (event.key !== 'Escape' || panel?.matches(':popover-open') !== true) return;
-    event.preventDefault();
-    panel.hidePopover();
-  };
+  // A chart on the page may use Escape as well. It must neither keep the panel open nor lose its selection,
+  // wherever the focus is.
+  useEffect(() => {
+    const close = (event: KeyboardEvent) => {
+      const panel = document.getElementById(id);
+      if (event.key !== 'Escape' || panel?.matches(':popover-open') !== true) return;
+      event.preventDefault();
+      panel.hidePopover();
+    };
+    document.addEventListener('keydown', close, true);
+    return () => document.removeEventListener('keydown', close, true);
+  }, [id]);
   return (
     <>
-      <Button onKeyDown={close} popoverTarget={id} type="button" {...button}>{children}</Button>
+      <Button popoverTarget={id} type="button" {...button}>{children}</Button>
       <div
         className={cn(
           'fixed inset-auto m-0 max-w-[calc(100vw-0.75rem)] overflow-auto rounded-xl border border-border bg-popover p-3 text-sm text-foreground shadow-lg',
@@ -51,7 +56,6 @@ export function Popover({ children, content, contentClassName, ...button }: Omit
         )}
         id={id}
         onBeforeToggle={place}
-        onKeyDown={close}
         popover="auto"
       >
         {content}
