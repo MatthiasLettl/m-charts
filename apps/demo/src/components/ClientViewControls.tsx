@@ -113,7 +113,10 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
     finally { setPending(false); }
   }, [view, onApplied]);
   const upsertFilter = (filter: ClientDataViewState['filters'][number]) => {
-    const known = findRule(view.getFilters(), filter, ({ predicate }) => [predicate.op, 'field' in predicate && predicate.field]);
+    // Ranges and texts can change from click to click. The other buttons always add the same filter.
+    const known = findRule(view.getFilters(), filter, ({ predicate }) => (
+      predicate.op === 'between' || predicate.op === 'contains' ? [predicate.op, predicate.field] : [JSON.stringify(Object.entries(predicate).sort())]
+    ));
     if (known === undefined) view.addFilter({ ...filter, id: getRuleId(view, filter.id) });
     else view.updateFilter(known, { ...filter, id: known });
   };

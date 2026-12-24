@@ -234,6 +234,21 @@ test('rules of the panel reach the bars, and clearing the filters keeps the othe
   await expect(panel).toContainText('0 styles');
   await panel.getByTestId('client-filter-category').click();
   await expect(panel).toContainText('3 filters');
+  await importRules({ filters: [{ id: 'tip', predicate: { field: 'tip', op: 'gt', value: 5 } }] });
+  await expect(panel).toContainText('1 filter');
+  await panel.getByTestId('client-filter-boolean').click();
+  await expect(panel).toContainText('2 filters');
+  await panel.getByTestId('client-filter-boolean').click();
+  await expect(json).toContainText('tip-1');
+  await expect(json).not.toContainText('tip-2');
+  // A range changes its own filter.
+  await panel.getByTestId('client-filter-range').click();
+  await expect(panel).toContainText('3 filters');
+  await panel.getByLabel('Client filter maximum').fill('99');
+  await panel.getByTestId('client-filter-range').click();
+  await expect(json).toContainText('"max": 99');
+  await expect(panel).toContainText('3 filters');
+  await importRules({});
   // Colors of the other choice, such as those of the other theme, become the ones that fit here.
   await colors.getByRole('button', { exact: true, name: 'Text' }).click();
   await expect(panel).toContainText('1 style');
