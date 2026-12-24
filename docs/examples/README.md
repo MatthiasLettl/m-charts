@@ -32,6 +32,8 @@ src/vendor/m-charts/m-parallel/core
 src/vendor/m-charts/m-parallel/engine
 src/vendor/m-charts/m-parallel-webgpu/core
 src/vendor/m-charts/m-parallel-webgpu/engine
+src/vendor/m-charts/m-table/core
+src/vendor/m-charts/m-table/engine
 ```
 
 Each example imports from `./vendor/m-charts/...` as a placeholder. Rewrite the
@@ -54,6 +56,7 @@ Examples:
 - [Migrate histogram from WebGL2 to WebGPU](histogram-webgpu-migration.md)
 - [Parallel coordinates](parallel-source-copy.md)
 - [Migrate parallel coordinates from WebGL2 to WebGPU](parallel-webgpu-migration.md)
+- [Table](table-source-copy.md)
 
 ## Validation
 

@@ -11,7 +11,9 @@ engine for commands, bindings, overlays, events and row identities. Implement
 the rendering paths for WebGPU and WebGL2. Keep renderer-specific resource
 management and tuning inside each backend. Include the same interactions,
 resident pipeline and stream controls on both renderers of the chart's demo
-route, and offer framework-free default axes as an opt-in binding.
+route, and offer framework-free default axes as an opt-in binding. `m-table` is the
+exception: it draws text, which browsers do best on a normal canvas, so it has one
+renderer and no `renderer` option.
 
 Exercise the common contract on both backends in `rendererContracts.spec.ts`,
 including automatic startup failure, explicit choice and disposal. Add the

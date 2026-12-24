@@ -14,6 +14,7 @@ const MScatterPackageFixture = lazy(async () => ({ default: (await import('./rou
 const MScatterPlotRoute = lazy(async () => ({ default: (await import('./routes/MScatterPlotRoute.tsx')).MScatterPlotRoute }));
 const MLinePlotRoute = lazy(async () => ({ default: (await import('./routes/MLinePlotRoute.tsx')).MLinePlotRoute }));
 const MMapPlotRoute = lazy(async () => ({ default: (await import('./routes/MMapPlotRoute.tsx')).MMapPlotRoute }));
+const MTablePlotRoute = lazy(async () => ({ default: (await import('./routes/MTablePlotRoute.tsx')).MTablePlotRoute }));
 const MHistogramPackageFixture = lazy(async () => ({ default: (await import('./routes/MHistogramPackageFixture.tsx')).MHistogramPackageFixture }));
 const MHistogramPlotRoute = lazy(async () => ({ default: (await import('./routes/MHistogramPlotRoute.tsx')).MHistogramPlotRoute }));
 
@@ -89,6 +90,7 @@ export default function App() {
           <Route path="/m-map" element={<MMapPlotRoute />} />
           <Route path="/m-parallel" element={<MParallelPlotRoute />} />
           <Route path="/m-parallel-fixture" element={<MParallelPackageFixture />} />
+          <Route path="/m-table" element={<MTablePlotRoute />} />
           <Route path="/m-histogram" element={<MHistogramPlotRoute />} />
           <Route path="/m-histogram-fixture" element={<MHistogramPackageFixture />} />
           {/* Old links keep working. Earlier releases had a page for linked charts and one route per renderer. */}

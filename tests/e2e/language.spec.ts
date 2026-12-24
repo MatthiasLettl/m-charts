@@ -8,6 +8,7 @@ import { getMapTexts } from '../../apps/demo/src/intl/texts/map.ts';
 import { getOverviewTexts } from '../../apps/demo/src/intl/texts/overview.ts';
 import { getParallelTexts } from '../../apps/demo/src/intl/texts/parallel.ts';
 import { getScatterTexts } from '../../apps/demo/src/intl/texts/scatter.ts';
+import { getTableTexts } from '../../apps/demo/src/intl/texts/table.ts';
 import { answerMapTiles } from './basemapTiles.ts';
 
 // The language never follows the browser. Only the visitor changes it.
@@ -64,6 +65,7 @@ for (const [name, path, texts, axis] of [
   ['line chart', '/m-line?renderer=webgl2&points=10000', getLineTexts, null],
   ['map', '/m-map?renderer=webgl2&points=10000', getMapTexts, null],
   ['histogram', '/m-histogram?renderer=webgl2&points=10000&webgpuData=http', getHistogramTexts, ['Process phase', 'Prozessphase']],
+  ['table', '/m-table?points=1000000', getTableTexts, null],
   ['parallel coordinates', '/m-parallel?renderer=webgl2&points=10000&webgpuData=http', getParallelTexts, ['Process phase', 'Prozessphase']],
 ] as const) {
   test(`switching the language of the ${name} keeps the chart and its view`, async ({ page }) => {
@@ -81,14 +83,15 @@ for (const [name, path, texts, axis] of [
     await page.mouse.down();
     await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.3, { steps: 5 });
     await page.mouse.up();
-    // The explorer keeps its zoom out of the address, and starts its charts again with the names in the other language.
-    const isExplorer = name === 'explorer';
-    const expectView = async (reset: string) => {
-      if (isExplorer) await expect(page.getByRole('button', { name: reset }).first()).toBeVisible();
-      else await expect(canvas).toHaveAttribute('data-language-test', 'same');
+    // These pages keep the zoom out of the address. A drag over the bars above the table filters it.
+    const reset = name === 'explorer' ? ['Reset zoom', 'Zoom zurücksetzen'] as const : name === 'table' ? ['Clear all filters', 'Alle Filter entfernen'] as const : null;
+    const expectView = async (language: 0 | 1) => {
+      if (reset !== null) await expect(page.getByRole('button', { name: reset[language] }).first()).toBeVisible();
+      // The explorer starts its charts again with the names in the other language.
+      if (name !== 'explorer') await expect(canvas).toHaveAttribute('data-language-test', 'same');
       expect(view()).toBe(zoomed);
     };
-    if (isExplorer) await expect(page.getByRole('button', { name: 'Reset zoom' }).first()).toBeVisible();
+    if (reset !== null) await expect(page.getByRole('button', { name: reset[0] }).first()).toBeVisible();
     else await expect.poll(() => page.url()).not.toBe(before);
     const view = () => { const { searchParams } = new URL(page.url()); searchParams.delete('lang'); return searchParams.toString(); };
     const zoomed = view();
@@ -97,14 +100,14 @@ for (const [name, path, texts, axis] of [
     await choose(page, 'Deutsch');
     await expect(page.locator('html')).toHaveAttribute('lang', 'de');
     if (axis !== null) await expect(page.locator('main').getByText(axis[1], { exact: true }).first()).toBeAttached();
-    await expectView('Zoom zurücksetzen');
+    await expectView(1);
     await page.evaluate(() => { for (const details of document.querySelectorAll('details')) details.open = true; });
     await expect.poll(() => findEnglish(page, [getCommonTexts, texts])).toEqual([]);
     for (const link of await page.locator('a[href^="/"]:not([href^="//"])').all()) await expect(link).toHaveAttribute('href', /[?&]lang=de/u);
 
     await choose(page, 'English');
     if (axis !== null) await expect(page.locator('main').getByText(axis[0], { exact: true }).first()).toBeAttached();
-    await expectView('Reset zoom');
+    await expectView(0);
   });
 }
 

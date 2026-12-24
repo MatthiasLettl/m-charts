@@ -7,7 +7,7 @@ import {
   createParallelClientDataView, createParallelDomBrushHitTest, createParallelPlot, createParallelPlotBuffers,
   createScatterClientDataView, createScatterPlot,
   type DefaultScatterAxesOptions, type DefaultScatterBindingsOptions,
-  type HistogramPlotInstance, type LinePlotInstance, type MapPlotInstance, type MapViewport, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu,
+  type HistogramPlotInstance, type LinePlotInstance, type MapPlotInstance, type MapViewport, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu, type TablePlotInstance,
 } from '@matthiaslettl/m-charts';
 import { categoryDomain, formatTick, formatValue, getCategoryColors, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
 import type { ExplorerTexts } from '../../intl/texts/explorer.ts';
@@ -58,7 +58,7 @@ export interface ExplorerPlot<View = unknown> {
   forgetDetails(): void;
   /** What the visitor zoomed to. Undefined while everything is visible. */
   getView(): View | undefined;
-  readonly instance: HistogramPlotInstance | LinePlotInstance | MapPlotInstance | ParallelPlotInstance | ScatterPlotInstance;
+  readonly instance: HistogramPlotInstance | LinePlotInstance | MapPlotInstance | ParallelPlotInstance | ScatterPlotInstance | TablePlotInstance;
   resetZoom(): void;
   setControls(controls: Controls): void;
   setLook(look: Look): void;
@@ -71,7 +71,7 @@ const base = ({ renderer, sharedGpu, signal }: PlotSetup) =>
 const withUnit = ({ label, unit }: TableColumn) => (unit === undefined ? label : `${label} (${unit})`);
 
 /** Uses other bindings when the page changes what the pointer does. */
-function bindControls(controls: Controls, bind: (controls: Controls) => { dispose(): void }) {
+export function bindControls(controls: Controls, bind: (controls: Controls) => { dispose(): void }) {
   let current = controls;
   let bound = bind(controls);
   return (next: Controls) => {

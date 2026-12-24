@@ -16,10 +16,13 @@ export function trackZoom<View>(home: View, start: View, show: (view: View) => v
         onZoom(false);
         return;
       }
-      if (phase !== 'commit' || !['drag', 'navigator', 'rectangle-zoom', 'rotate', 'wheel'].includes(reason)) return;
+      // Scrolling a table or jumping to a row is no step. Going back returns to where the zoom began.
+      if (phase === 'commit' && ['programmatic', 'resize', 'rows', 'scroll', 'sort'].includes(reason)) current = view;
+      if (phase !== 'commit' || !['drag', 'navigator', 'rectangle-zoom', 'rotate', 'wheel', 'zoom'].includes(reason)) return;
       // Turning the wheel is one step, not one per notch.
-      const goesOn = reason === 'wheel' && performance.now() - wheelAt < 500;
-      wheelAt = reason === 'wheel' ? performance.now() : -Infinity;
+      const isWheel = reason === 'wheel' || reason === 'zoom';
+      const goesOn = isWheel && performance.now() - wheelAt < 500;
+      wheelAt = isWheel ? performance.now() : -Infinity;
       if (!goesOn) steps.push(current);
       current = view;
       onZoom(true);

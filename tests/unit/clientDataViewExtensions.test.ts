@@ -102,6 +102,12 @@ const histogram = createHistogramClientDataView({ columns: histogramColumns });
 histogram.addFilter({ id: 'time', predicate: { op: 'gte', field: 'time', value: '1700000000000000001' } });
 assert.deepEqual(Array.from(histogram.evaluate().activeSourceIndices), [1]);
 histogram.removeFilter('time');
+// Without an exact time, the encoded one counts.
+const partlyExact = createHistogramClientDataView({
+  columns: { ...histogramColumns, parameters: [{ ...timeParameter, epochNsValues: [undefined, '1700000000000000001'] as unknown as string[] }] },
+});
+partlyExact.addFilter({ id: 'time', predicate: { op: 'isValid', field: 'time' } });
+assert.deepEqual(Array.from(partlyExact.evaluate().activeSourceIndices), [0, 1]);
 histogram.addFilter({ id: 'A', predicate: { op: 'eq', field: 'phase', value: 'A' } });
 const h = evaluateHistogramClientView({ view: histogram }, histogramColumns);
 assert.equal(h.columns.valuesByParameter.phase, histogramColumns.valuesByParameter.phase);

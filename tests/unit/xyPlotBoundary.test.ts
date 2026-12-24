@@ -12,6 +12,7 @@ const allowed: Record<string, readonly string[]> = {
   'm-line-webgpu': ['m-line', 'xy-plot'],
   'm-map': ['xy-plot'],
   'm-map-webgpu': ['m-map', 'xy-plot'],
+  'm-table': ['xy-plot'],
 };
 
 for (const [folder, charts] of Object.entries(allowed)) {

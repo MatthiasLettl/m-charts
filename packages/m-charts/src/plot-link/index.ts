@@ -4,6 +4,7 @@ export {
   type LinkablePlot,
   type PlotLink,
   type PlotLinkChangeEvent,
+  type PlotLinkConnectOptions,
   type PlotLinkResolution,
   type PlotLinkRows,
   type PlotLinkSelectionKind,

@@ -1,0 +1,1462 @@
+import { createRowMask, countRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
+import {
+  addEventListenerDisposable, brushEventNameForPhase, createEmitter, createLatestRafScheduler, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
+} from '../../plot-engine/core/index.js';
+import { installDefaultStyles } from '../../plot-engine/core/defaultStyles.js';
+import type { GesturePoint } from '../../plot-engine/core/gestures.js';
+import { rowsToSourceIndices } from '../../xy-plot/core/asyncSelection.js';
+import { createXySelectionState, mergeXySelectionSourceIndices } from '../../xy-plot/core/selection.js';
+import { findRow, invalidateRows, resolveRowId } from '../../xy-plot/core/sourceSelection.js';
+import { linkedSelections, ownSelections, selectionInputs } from '../../xy-plot/engine/selectionState.js';
+import type { XyRenderState } from '../../xy-plot/engine/state.js';
+import { viewSources } from '../core/clientView.js';
+import {
+  createDefaultTableSpec, createTableSources, getTableRowCount, resolveTableColumns, sampleRows, type ResolvedTableColumn, type TableColumnSource,
+} from '../core/columns.js';
+import {
+  clamp, clampTableViewport, createTableGeometry, DEFAULT_ROW_HEIGHT, equalTableViewports, getBoxX, getMinRowHeight, MIN_TEXT_ROW_HEIGHT,
+  SCROLLBAR_SIZE, TABLE_PLOT_ID, type TableGeometry,
+} from '../core/layout.js';
+import {
+  countSelectedRows, createCategoryLevels, createNumberLevels, createSelectionMarks, findCategories, type TableColumnLevels,
+} from '../core/levels.js';
+import { CELL_PADDING, getCategoryCode, getColumnFont, TableRenderer, type TableColumnLook, type TableFrame } from '../core/renderer.js';
+import { createPositionMask, filterOrder, findPosition, hasRow, intersectMasks, resizeRowMask, type TableRowOrder } from '../core/rows.js';
+import { sortRows } from '../core/sort.js';
+import { DEFAULT_FONT_SIZE, DEFAULT_NUMBER_FAMILY, resolveTableTheme, toCssFont, type ResolvedTableTheme, type TableFonts } from '../core/theme.js';
+import type {
+  TableCell, TableColumns, TableColumnState, TableHoverEvent, TableMetricsEvent, TablePlotSpec, TableRowRef, TableRowSet, TableSelectionEvent,
+  TableSelectionKind, TableSort, TableViewport,
+} from '../core/types.js';
+import { ROWS_PER_STEP, runInSlices, runNow, type RowWork } from '../core/work.js';
+import { createTableElements } from './elements.js';
+import { createTableHeader, type TableHeader } from './header.js';
+import { createTableMirror } from './mirror.js';
+import { createTableScrollbar } from './scrollbars.js';
+import { TABLE_STYLES } from './styles.js';
+import type { TablePlotCommands, TableRowRequest } from './tableCommands.js';
+import type {
+  TableColumnLayoutChangeEvent, TableColumnPlace, TableEngineEvents, TableLayoutChangeEvent, TableLayoutSnapshot, TableRowsChangeEvent,
+  TableViewportChangePhase, TableViewportChangeReason,
+} from './tableEvents.js';
+import type { TableBinding, TableEngineOptions, TablePlotInstance, TablePlotUpdateOptions } from './types.js';
+
+const DEFAULT_HEADER_HEIGHT = 36;
+/** Up to this many rows a new order is ready at once. */
+const MAX_SYNC_SORT_ROWS = 200_000;
+const MAX_SYNC_FILTER_ROWS = 2_000_000;
+const MAX_AUTO_WIDTH = 320;
+const WIDTH_SAMPLE_ROWS = 100;
+const MAX_SAMPLE_LOOKUPS = 50;
+const HEADER_EXTRA_CSS_PX = 34;
+const FLASH_MS = 1600;
+const MIRROR_DELAY_MS = 150;
+const MAX_COPIED_ROWS = 100_000;
+const EMPTY = new Uint32Array(0);
+
+type SizedState = TableColumnState & { readonly width: number };
+type Focus = { readonly columnId: string | null; readonly position: number };
+
+/** What the default bindings and streams need on top of the commands. */
+export interface TableInternals {
+  readonly header: TableHeader;
+  append(columns: TableColumns): void;
+  /** The rows at these positions, also for a preview. The last position is not part of it. */
+  createPositionMask(from: number, to: number): RowMask;
+  finishAppend(): void;
+  /** -1 stands for the header. */
+  getFocus(): Focus | null;
+  getPositionAtPoint(yCssPx: number): number;
+  /** Whether a pointer is at the boxes before the first column. */
+  isCheckbox(event: MouseEvent): boolean;
+  /** Whether a target belongs to an element of a column with `render`. */
+  isElement(target: EventTarget | null): boolean;
+  /** Pinch and wheel go faster through many rows. */
+  getZoomSpeed(): number;
+  /** Scrolls until a cell is visible. */
+  revealCell(position: number, columnId: string): void;
+  selectPositions(from: number, to: number, kind: TableSelectionKind): TableSelectionEvent | null;
+  setBrush(brush: TableFrame['brush']): void;
+  /** All rows of a linked selection, also the ones that the other charts hide. */
+  setLinkedRows(rows: RowMask): void;
+  setFocus(focus: Focus | null, isVisible: boolean): void;
+  zoomToPositions(from: number, to: number): TableViewport | null;
+}
+
+const internals = new WeakMap<object, TableInternals>();
+let nextId = 1;
+
+/** @internal */
+export function getTableInternals(plot: object): TableInternals {
+  const found = internals.get(plot);
+  if (found === undefined) throw new Error('This plot is not a table.');
+  return found;
+}
+
+export function createTableEngine(hostElement: HTMLElement, options: TableEngineOptions): TablePlotInstance {
+  const document = hostElement.ownerDocument ?? globalThis.document;
+  if (!document) throw new Error('A table requires a DOM document.');
+  const emitter = createEmitter<TableEngineEvents>();
+  const disposables = new DisposableStack();
+  const bindingDisposables = new DisposableStack();
+  const idPrefix = `table-plot-${nextId++}`;
+
+  let optionsState: TableEngineOptions = { ...options };
+  let disposed = false;
+  let renderState: XyRenderState = 'idle';
+  let renderStateMessage: string | undefined;
+  let size = readSize();
+
+  // Data. `spec` and `columns` only change together with what is derived from them.
+  let { columns } = options;
+  let spec: TablePlotSpec = options.spec ?? createDefaultTableSpec(columns);
+  let rowCount = getTableRowCount(columns);
+  let resolved: readonly ResolvedTableColumn[] = resolveColumns();
+  let states: readonly SizedState[] = [];
+  /** Columns whose width still follows their content. */
+  const autoWidths = new Set<string>();
+
+  // Rows
+  let sort: readonly TableSort[] = checkSort(options.sort ?? []);
+  let order: TableRowOrder = { count: rowCount, order: null };
+  let sorted: { readonly key: string; readonly order: Uint32Array | null; readonly sources: readonly TableColumnSource[] } | null = null;
+  let orderVersion = 0;
+  let isOrdering = false;
+  /** Moves the view once its rows are ready, also when another order overtakes the one that asked for it. */
+  const places = new Map<TableRowsChangeEvent['reason'], () => void>();
+  /** What an update asked for while rows are sorted in the background. The ones before can have no room for it. */
+  let wanted: { rowHeight?: number; top?: number } = {};
+  const isWaiting = () => places.size > 0 || wanted.rowHeight !== undefined || wanted.top !== undefined;
+  /** Positions that are already known, since finding one can mean reading all rows. */
+  let positions: { readonly byRow: Map<number, number>; readonly order: TableRowOrder } = { byRow: new Map(), order };
+
+  // An application can have filled the same array again since the last table.
+  if (columns.sourceIndex !== undefined) invalidateRows(columns.sourceIndex);
+
+  // Marks
+  let selectedSourceIndices = options.selectedSourceIndices ?? EMPTY;
+  /** Whether a selection names rows that a stream can still add. */
+  let hasLateRows = false;
+  let isUpdating = false;
+  /** Whether all rows should fit, also when a few of them fit anyway. */
+  let isOverview = false;
+  let selectedMask: RowMask | null = toMask(selectedSourceIndices);
+  let selectedCounts: { readonly counts: Uint8Array; readonly mask: RowMask; readonly order: TableRowOrder; readonly total: number } | null = null;
+  let hasScrollbarMarks = false;
+  /** Also the selected rows that a client view hides. */
+  let committedMask: RowMask | null = null;
+  let hover: TableHoverEvent | null = null;
+  let hoverRow = options.hoverSourceIndex == null ? -1 : toRow(options.hoverSourceIndex);
+  let hoveredIndex = options.hoverSourceIndex ?? null;
+  let focus: Focus | null = null;
+  let isFocusVisible = false;
+  let brush: TableFrame['brush'] = null;
+  let flash: { readonly row: number; readonly startedAt: number } | null = null;
+
+  // What the overview knows about the columns.
+  const looks = new Map<string, { look: TableColumnLook; readonly source: TableColumnSource }>();
+  const levels = new Map<string, { readonly levels: TableColumnLevels | null; readonly order: TableRowOrder; readonly source: TableColumnSource }>();
+  let backgroundWork: Promise<void> | null = null;
+  const pendingWork = new Map<string, () => Promise<void>>();
+
+  // Elements
+  const previous = {
+    className: hostElement.className, position: hostElement.style.position, tabIndex: hostElement.getAttribute('tabindex'),
+  };
+  hostElement.classList.add(...(options.hostClassName ?? 'table-plot-host').split(/\s+/u).filter(Boolean));
+  if (hostElement.style.position === '' && (document.defaultView?.getComputedStyle(hostElement).position ?? 'static') === 'static') {
+    hostElement.style.position = 'relative';
+  }
+  if (previous.tabIndex === null) hostElement.tabIndex = 0;
+  const attributes: Record<string, string> = { 'aria-multiselectable': 'true', role: 'grid' };
+  for (const [name, value] of Object.entries(attributes)) hostElement.setAttribute(name, value);
+  if (options.defaultStyles !== false) disposables.defer(installDefaultStyles(hostElement, 'table', TABLE_STYLES));
+  const canvas = document.createElement('canvas');
+  canvas.className = options.canvasClassName ?? 'table-plot-canvas';
+  canvas.dataset.renderer = 'canvas2d-table';
+  canvas.dataset.testid = 'table-plot-canvas';
+  canvas.setAttribute('aria-hidden', 'true');
+  Object.assign(canvas.style, { display: 'block', left: '0', position: 'absolute', touchAction: 'var(--m-charts-touch-action, none)' });
+  const overlayElement = document.createElement('div');
+  overlayElement.className = options.overlayClassName ?? 'table-plot-overlay';
+  overlayElement.dataset.testid = 'table-plot-overlay';
+  Object.assign(overlayElement.style, { left: '0', overflow: 'hidden', pointerEvents: 'none', position: 'absolute' });
+  const elements = createTableElements(document, idPrefix);
+  const header = createTableHeader(document, idPrefix, () => {
+    // Rows that a filter or a zoom hides stay as they are.
+    const visible = createPositionMask(order, 0, order.count, rowCount);
+    // The count for the box can still be on its way.
+    const isAll = selectedMask !== null && visible.every((word, index) => (word & ~selectedMask![index]!) === 0);
+    if (isAll) takeOut(visible, 'programmatic', performance.now());
+    else {
+      commitSelection(visible, 'append', 'programmatic', performance.now());
+      checkedState = 'all';
+    }
+    header.setChecked(getCheckedState());
+  });
+  const mirror = createTableMirror(document, idPrefix);
+  const hasScrollbars = options.scrollbars !== false;
+  const scrollbars = hasScrollbars ? {
+    x: createTableScrollbar(document, 'x', (left, phase) => changeViewport({ left }, 'scroll', phase)),
+    y: createTableScrollbar(document, 'y', (top, phase) => changeViewport({ top }, 'scroll', phase)),
+  } : null;
+  hostElement.append(canvas, elements.element, header.element, overlayElement, ...(scrollbars === null ? [] : [scrollbars.y.element, scrollbars.x.element]), mirror.element);
+  let renderer: TableRenderer | null = null;
+  disposables.defer(() => {
+    bindingDisposables.dispose();
+    scrollbars?.x.dispose();
+    scrollbars?.y.dispose();
+    for (const element of [canvas, overlayElement, mirror.element]) element.remove();
+    header.dispose();
+    elements.dispose();
+    hostElement.className = previous.className;
+    hostElement.style.position = previous.position;
+    if (previous.tabIndex === null) hostElement.removeAttribute('tabindex');
+    for (const name of [...Object.keys(attributes), 'aria-activedescendant', 'aria-busy', 'aria-colcount', 'aria-label', 'aria-rowcount', 'data-ordering']) {
+      hostElement.removeAttribute(name);
+    }
+  });
+  let theme: ResolvedTableTheme = readTheme();
+  let fonts: TableFonts = readFonts();
+
+  function readSize() {
+    const rect = hostElement.getBoundingClientRect();
+    return { height: rect.height, width: rect.width };
+  }
+
+  function resolveColumns(): readonly ResolvedTableColumn[] {
+    const sources = viewSources.get(columns) ?? createTableSources(columns, spec);
+    return resolveTableColumns(columns, spec, sources, optionsState.locale ?? 'en');
+  }
+
+  function checkSort(next: readonly TableSort[]): readonly TableSort[] {
+    for (const { columnId, direction } of next) {
+      if (!resolved.some(({ id }) => id === columnId)) throw new TypeError(`Cannot sort by "${columnId}", which is not a column of the table.`);
+      if (direction !== 'ascending' && direction !== 'descending') throw new TypeError(`Unknown sort direction "${String(direction)}".`);
+    }
+    return next.filter(({ columnId }, index) => next.findIndex((other) => other.columnId === columnId) === index);
+  }
+
+  // Row numbers. A row is a place in `columns`, a source index is what other charts know.
+
+  function toRow(sourceIndex: number): number {
+    const row = columns.sourceIndex === undefined ? sourceIndex : findRow(columns.sourceIndex, sourceIndex);
+    return Number.isInteger(row) && row >= 0 && row < rowCount ? row : -1;
+  }
+  const toSourceIndex = (row: number) => columns.sourceIndex?.[row] ?? row;
+  const getRow = (position: number) => order.order === null ? position : order.order[position]!;
+
+  function toMask(sourceIndices: Uint32Array | readonly number[]): RowMask | null {
+    if (sourceIndices.length === 0) return null;
+    const mask = new Uint32Array(Math.ceil(rowCount / 32));
+    if (columns.sourceIndex === undefined) {
+      for (let index = 0; index < sourceIndices.length; index += 1) {
+        const row = sourceIndices[index]!;
+        if (row < rowCount) mask[row >>> 5]! |= 1 << (row & 31);
+        else hasLateRows = true;
+      }
+      return mask;
+    }
+    const selection = createSourceSelection(sourceIndices, rowCount);
+    for (let row = 0; row < rowCount; row += 1) if (selection.has(columns.sourceIndex[row]!)) mask[row >>> 5]! |= 1 << (row & 31);
+    return mask;
+  }
+
+  function getPosition(row: number): number {
+    const known = positions.order === order ? positions.byRow.get(row) : undefined;
+    return known ?? rememberPosition(row, findPosition(order, row));
+  }
+
+  function rememberPosition(row: number, position: number): number {
+    if (positions.order !== order || positions.byRow.size > 64) positions = { byRow: new Map(), order };
+    positions.byRow.set(row, position);
+    return position;
+  }
+
+  function describeRow(row: number, position = getPosition(row)): TableRowRef {
+    const sourceIndex = toSourceIndex(row);
+    const record = columns.recordIdentityBySourceIndex?.[sourceIndex];
+    return {
+      id: resolveRowId({ ids: columns.ids ?? [], sourceIndex: columns.sourceIndex }, sourceIndex) ?? String(sourceIndex), position, ...(record && { record }),
+      sourceIndex,
+    };
+  }
+
+  function describeCell(position: number, columnId: string): TableCell | null {
+    const box = geometry.boxes.find(({ column }) => column.id === columnId);
+    if (box === undefined || position < 0 || position >= order.count) return null;
+    const row = getRow(position);
+    return {
+      ...describeRow(row, position), columnId,
+      rect: {
+        heightCssPx: viewport.rowHeight, widthCssPx: box.width, xCssPx: getBoxX(box, geometry, viewport.left),
+        yCssPx: geometry.headerHeight + (position - viewport.top) * viewport.rowHeight,
+      },
+      text: box.column.format(row), value: box.column.source.read(row),
+    };
+  }
+
+  // Looks
+
+  function readTheme(): ResolvedTableTheme {
+    const color = document.defaultView?.getComputedStyle(hostElement).color ?? '';
+    const next = resolveTableTheme(optionsState.theme, color, isLightColor(optionsState.theme?.textColor ?? color, document));
+    header.element.style.setProperty('--table-plot-checkbox', next.selectionColor);
+    return next;
+  }
+
+  function readFonts(): TableFonts {
+    const family = document.defaultView?.getComputedStyle(hostElement).fontFamily || 'system-ui, sans-serif';
+    const { font, numberFont } = optionsState;
+    return { base: { family, size: DEFAULT_FONT_SIZE, ...font }, number: { family: DEFAULT_NUMBER_FAMILY, ...numberFont } };
+  }
+
+  const getNormalRowHeight = () => Math.max(MIN_TEXT_ROW_HEIGHT, optionsState.rowHeight ?? DEFAULT_ROW_HEIGHT);
+
+  // Columns
+
+  function measure(text: string, font: string, fallbackSize: number): number {
+    return renderer?.measureText(text, font) ?? text.length * fallbackSize * 0.6;
+  }
+
+  /** Row numbers and times are often widest at the end. */
+  const sampleEnds = (count: number) => [...sampleRows(count, WIDTH_SAMPLE_ROWS), ...(count > 0 ? [count - 1] : [])];
+
+  /** Of all rows by default, so that a filter or a sort does not move the columns. */
+  function getContentWidth(column: ResolvedTableColumn, rows: readonly number[] = sampleEnds(rowCount)): number {
+    const { base } = fonts;
+    if (column.spec.key === undefined) return clamp(Math.ceil(measure(column.label, toCssFont({ ...base, size: 12, weight: 600 }), 12)) + 24, 44, column.maxWidth);
+    const label = measure(column.label + (column.unit === undefined ? '' : ` ${column.unit}`), toCssFont({ ...base, size: 12, weight: 600 }), 12);
+    const font = getColumnFont(column, fonts);
+    const cells = rows.map((row) => measure(column.format(row), font, 13));
+    const slot = header.getSlot(column.id)?.offsetWidth ?? 0;
+    const width = Math.max(label + HEADER_EXTRA_CSS_PX + slot, Math.max(0, ...cells) + 2 * CELL_PADDING + 4);
+    return clamp(Math.ceil(width), column.minWidth, column.maxWidth);
+  }
+
+  const getAutoWidth = (column: ResolvedTableColumn, rows?: readonly number[]) =>
+    Math.max(column.minWidth, Math.min(MAX_AUTO_WIDTH, getContentWidth(column, rows)));
+
+  /** Follows new values and fonts, where nobody chose a width. `added` only makes the columns wider. */
+  function fitAutoWidths(added?: readonly number[]): void {
+    states = states.map((state) => {
+      if (!autoWidths.has(state.id)) return state;
+      const width = getAutoWidth(resolved.find(({ id }) => id === state.id)!, added);
+      return { ...state, width: added === undefined ? width : Math.max(state.width, width) };
+    });
+  }
+
+  /** Every column once: the requested ones first, then the others in the order of the spec. */
+  function resolveStates(requested: readonly TableColumnState[], known: readonly SizedState[]): readonly SizedState[] {
+    const byId = new Map(resolved.map((column) => [column.id, column]));
+    const listed = requested.filter(({ id }, index) => byId.has(id) && requested.findIndex((other) => other.id === id) === index);
+    const missing = resolved.filter(({ id }) => !listed.some((state) => state.id === id)).map(({ id }): TableColumnState => ({ id }));
+    return [...listed, ...missing].map(({ hidden, id, pinned, width }) => {
+      const column = byId.get(id)!;
+      const own = known.find((state) => state.id === id);
+      const fixed = width ?? own?.width ?? column.spec.width;
+      if (fixed === undefined) autoWidths.add(id);
+      else if (width !== undefined || own?.width === undefined) autoWidths.delete(id);
+      const isPinned = pinned ?? own?.pinned ?? column.spec.pinned ?? false;
+      return {
+        // A stored layout has to say that a column is no longer pinned, or the spec would pin it again.
+        ...((hidden ?? own?.hidden) && { hidden: true }), id, ...((isPinned || column.spec.pinned) && { pinned: isPinned }),
+        width: fixed === undefined ? getAutoWidth(column) : clamp(fixed, column.minWidth, column.maxWidth),
+      };
+    });
+  }
+
+  /** The columns stay as users left them. New ones get the place of the spec. */
+  function mergeStates(before: readonly ResolvedTableColumn[]): readonly TableColumnState[] {
+    const merged: TableColumnState[] = states.flatMap((state) => {
+      const column = resolved.find(({ id }) => id === state.id);
+      if (column === undefined) return [];
+      const { width } = column.spec;
+      const isNewWidth = width !== undefined && width !== before.find(({ id }) => id === state.id)?.spec.width;
+      return [{ ...state, width: isNewWidth ? width : undefined }];
+    });
+    resolved.forEach(({ id }, index) => {
+      if (!merged.some((state) => state.id === id)) merged.splice(index, 0, { id });
+    });
+    return merged;
+  }
+
+  function readGeometry(): TableGeometry {
+    const headerHeight = Math.max(0, optionsState.headerHeight ?? DEFAULT_HEADER_HEIGHT);
+    return createTableGeometry({
+      checkboxes: optionsState.checkboxes === true, columns: resolved, headerHeight, height: size.height, scrollbars: hasScrollbars, states, width: size.width,
+    });
+  }
+
+  function layout(): void {
+    geometry = readGeometry();
+    // A scrollbar or a higher header takes some of the height.
+    fitOverview();
+    const { bodyHeight, bodyWidth, boxes, checkboxWidth, hasHorizontalScrollbar, headerHeight } = geometry;
+    canvas.style.top = `${headerHeight}px`;
+    Object.assign(overlayElement.style, { height: `${bodyHeight}px`, top: `${headerHeight}px`, width: `${bodyWidth}px` });
+    renderer?.resize(bodyWidth, bodyHeight, getRatio());
+    header.layout(geometry, resolved, optionsState.selectAllLabel ?? 'Select all rows');
+    header.setSort(sort);
+    scrollbars?.y.layout({ height: bodyHeight, left: bodyWidth, top: headerHeight, width: SCROLLBAR_SIZE });
+    scrollbars?.x.layout(hasHorizontalScrollbar
+      ? { height: SCROLLBAR_SIZE, left: geometry.pinnedWidth, top: headerHeight + bodyHeight, width: bodyWidth - geometry.pinnedWidth } : null);
+    hostElement.setAttribute('aria-colcount', String(boxes.length + (checkboxWidth > 0 ? 1 : 0)));
+    hostElement.setAttribute('aria-label', optionsState.label ?? 'Table');
+  }
+
+  const getRatio = () => globalThis.devicePixelRatio || 1;
+  const getColumnLayout = (): readonly TableColumnState[] => states.map((state) => ({ ...state }));
+
+  function emitColumnLayout(columnId: string | null, reason: TableColumnLayoutChangeEvent['reason'], phase: TableColumnLayoutChangeEvent['phase']): void {
+    layout();
+    clampViewport('resize');
+    requestRender();
+    const event = { columnId, layout: getColumnLayout(), phase, reason };
+    optionsState.onColumnLayoutChange?.(event);
+    emitter.emit('columnlayoutchange', event);
+    emitLayoutChange('columns');
+  }
+
+  const changeState = (columnId: string, change: Partial<SizedState>): boolean => {
+    if (disposed || !states.some(({ id }) => id === columnId)) return false;
+    states = states.map((state) => state.id === columnId ? { ...state, ...change } : state);
+    return true;
+  };
+
+  // Viewport
+
+  const clampView = (next: TableViewport) => clampTableViewport(next, geometry, order.count, getNormalRowHeight());
+
+  const getOverviewHeight = () => getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight());
+
+  /** `asksHeight` says whether somebody chose the height of the rows, which can start or end the overview. */
+  function setView(next: TableViewport, asksHeight: boolean): void {
+    const height = getOverviewHeight();
+    if (asksHeight) isOverview = next.rowHeight === 0 || (geometry.bodyHeight > 0 && height < getNormalRowHeight() && next.rowHeight <= height * (1 + 1e-9));
+    viewport = clampView(isOverview ? { ...next, rowHeight: height } : next);
+  }
+
+  /** The overview keeps showing all rows, no matter how many there are and how much room they have. */
+  function fitOverview(): void {
+    if (isOverview) viewport = { ...viewport, rowHeight: getOverviewHeight() };
+  }
+
+  /** After fewer rows, a new size or other columns. */
+  function clampViewport(reason: TableViewportChangeReason): void {
+    viewport = clampView(viewport);
+    // A view that waits for its rows is reported once they show, and an update reports its result.
+    if (isUpdating || isWaiting() || equalTableViewports(knownViewport, viewport)) return;
+    emitViewport(reason, 'commit');
+  }
+
+  function emitViewport(reason: TableViewportChangeReason, phase: TableViewportChangePhase): void {
+    knownViewport = viewport;
+    optionsState.onViewportChange?.(viewport, reason, phase);
+    emitter.emit('viewportchange', { phase, reason, viewport });
+  }
+
+  function changeViewport(change: Partial<TableViewport>, reason: TableViewportChangeReason, phase: TableViewportChangePhase): void {
+    if (disposed) return;
+    const before = viewport;
+    const next = { ...viewport, ...change };
+    const hasOtherRows = next.rows?.mask !== before.rows?.mask;
+    if (hasOtherRows) {
+      viewport = { ...before, rows: next.rows };
+      wanted = {};
+      // The place belongs to the new rows, which can need a moment.
+      void refreshOrder('zoom', () => {
+        setView({ ...viewport, ...change, rows: viewport.rows }, change.rowHeight !== undefined);
+        emitViewport(reason, phase);
+      });
+      return;
+    }
+    // Somebody moved on before the rows for an earlier place were ready.
+    if (change.top !== undefined) wanted.top = undefined;
+    if (change.rowHeight !== undefined) wanted.rowHeight = undefined;
+    setView(next, change.rowHeight !== undefined);
+    requestRender();
+    if (phase === 'commit' || !equalTableViewports(before, viewport)) emitViewport(reason, phase);
+  }
+
+  // Order of the rows
+
+  function readSortKeys() {
+    const keys = sort.map(({ columnId, direction }) => ({ isDescending: direction === 'descending', source: resolved.find(({ id }) => id === columnId)!.source }));
+    const key = JSON.stringify([rowCount, optionsState.locale, keys.map(({ isDescending, source }) => [isDescending, source.kind])]);
+    // A source stays the same one while its values and their meaning do.
+    return { isKnown: sorted?.key === key && keys.every(({ source }, index) => sorted!.sources[index] === source), key, keys };
+  }
+
+  function* findOrder(mask: RowMask | null): RowWork<TableRowOrder> {
+    if (sort.length === 0) return yield* filterOrder(null, mask, rowCount);
+    const { isKnown, key, keys } = readSortKeys();
+    const count = rowCount;
+    if (!isKnown) {
+      const rows: Uint32Array | null = yield* sortRows(keys, count, optionsState.locale ?? 'en');
+      sorted = { key, order: rows, sources: keys.map(({ source }) => source) };
+    }
+    const found = yield* filterOrder(sorted!.order, mask, count);
+    // Rows that a stream added in the meantime wait at the end.
+    return mask === null && rowCount > count ? appendRows(found, count, rowCount) : found;
+  }
+
+  /** `place` moves the view before the new rows are drawn. */
+  function refreshOrder(reason: TableRowsChangeEvent['reason'], place?: () => void): Promise<boolean> {
+    const version = ++orderVersion;
+    if (place !== undefined) places.set(reason, place);
+    const startedAt = performance.now();
+    const work = findOrder(intersectMasks(columns.activeMask, viewport.rows?.mask));
+    const apply = (next: TableRowOrder) => {
+      order = next;
+      setOrdering(false);
+      levels.clear();
+      selectedCounts = null;
+      hostElement.setAttribute('aria-rowcount', String(order.count + 1));
+      if (focus !== null && focus.position >= order.count) focus = order.count === 0 ? null : { ...focus, position: order.count - 1 };
+      fitOverview();
+      const { rowHeight, top } = wanted;
+      wanted = {};
+      if (rowHeight !== undefined || top !== undefined) {
+        setView({ ...viewport, rowHeight: rowHeight ?? viewport.rowHeight, top: top ?? viewport.top }, rowHeight !== undefined);
+      }
+      for (const [key, run] of places) {
+        places.delete(key);
+        run();
+      }
+      clampViewport('rows');
+      requestRender();
+      emitMetrics({
+        at: performance.now(), detail: JSON.stringify({ reason }), durationMs: performance.now() - startedAt, phase: 'order', pointCount: order.count,
+      });
+      emitter.emit('rowschange', { reason, rowCount: order.count });
+      return true;
+    };
+    if (sort.length === 0 || rowCount <= (readSortKeys().isKnown ? MAX_SYNC_FILTER_ROWS : MAX_SYNC_SORT_ROWS)) return Promise.resolve(apply(runNow(work)));
+    setOrdering(true);
+    return runInSlices(work, () => !disposed && version === orderVersion).then((next) => {
+      if (next === null || disposed || version !== orderVersion) return false;
+      apply(next);
+      // Rows that a stream added in the meantime wait at the end. One more pass sorts them in.
+      if (!disposed && version === orderVersion && sort.length > 0 && !readSortKeys().isKnown) void refreshOrder('data');
+      return true;
+    });
+  }
+
+  function setOrdering(next: boolean): void {
+    isOrdering = next;
+    hostElement.toggleAttribute('data-ordering', next);
+    hostElement.setAttribute('aria-busy', String(next));
+  }
+
+  // Work for the overview, one column after the other
+
+  function schedule(key: string, run: () => Promise<void>): void {
+    pendingWork.set(key, run);
+    backgroundWork ??= (async () => {
+      // The frame that asked for it comes first.
+      await Promise.resolve();
+      for (const [next, start] of pendingWork) {
+        pendingWork.delete(next);
+        await start();
+        if (disposed) return;
+      }
+      backgroundWork = null;
+      requestRender();
+    })();
+  }
+
+  function getLook(column: ResolvedTableColumn): TableColumnLook {
+    const { id, source } = column;
+    const known = looks.get(id);
+    if (known?.source === source) return known.look;
+    const { readNumber } = source;
+    const rows = sampleRows(rowCount, 4096);
+    if (readNumber === null) {
+      const values = findCategories(source, rows);
+      const look = { categories: values && new Map(values.map((value, index) => [value, index])) };
+      looks.set(id, { look, source });
+      return look;
+    }
+    const entry = { look: { domain: findDomain(rows.map(readNumber)) }, source };
+    looks.set(id, entry);
+    if (rowCount > rows.length) {
+      schedule(`look-${id}`, async () => {
+        const domain = await runInSlices(readDomain(readNumber, rowCount), () => !disposed && looks.get(id) === entry, true);
+        if (domain !== null) entry.look = { domain };
+      });
+    }
+    return entry.look;
+  }
+
+  function getLevels(column: ResolvedTableColumn): TableColumnLevels | null {
+    const { id, source } = column;
+    const known = levels.get(id);
+    if (known?.source === source && known.order === order) return known.levels;
+    const { categories } = getLook(column);
+    const { readNumber } = source;
+    if (readNumber === null && categories == null) return null;
+    const rows = order;
+    levels.set(id, { levels: null, order: rows, source });
+    schedule(`levels-${id}`, async () => {
+      const isCurrent = () => !disposed && levels.get(id)?.source === source && order === rows;
+      if (!isCurrent()) return;
+      const next = await runInSlices(readNumber === null
+        ? createCategoryLevels(rows, (row) => getCategoryCode(source.values[row], categories!)) : createNumberLevels(rows, readNumber), isCurrent, true);
+      if (next === null) return;
+      levels.set(id, { levels: next, order: rows, source });
+      requestRender();
+    });
+    return null;
+  }
+
+  /** The last known state while many rows are still counted. */
+  let checkedState: 'all' | 'none' | 'some' = 'none';
+  function getCheckedState(): typeof checkedState {
+    if (selectedMask === null || order.count === 0) checkedState = 'none';
+    else if (selectedCounts?.mask === selectedMask && selectedCounts.order === order) {
+      const { total } = selectedCounts;
+      checkedState = total === 0 ? 'none' : total === order.count ? 'all' : 'some';
+    }
+    return checkedState;
+  }
+
+  /** Counts the selected rows for the overview and the marks at the scrollbar. */
+  function refreshSelectedCounts(): void {
+    if (selectedMask === null) {
+      if (hasScrollbarMarks) scrollbars?.y.drawMarks(null, theme.selectionColor);
+      hasScrollbarMarks = false;
+      selectedCounts = null;
+      return;
+    }
+    if (selectedCounts?.mask === selectedMask && selectedCounts.order === order) return;
+    const [mask, rows] = [selectedMask, order];
+    const apply = (counts: Uint8Array) => {
+      selectedCounts = { counts, mask, order: rows, total: sum(counts) };
+      drawScrollbarMarks();
+    };
+    if (rows.count <= MAX_SYNC_SORT_ROWS) {
+      apply(runNow(countSelectedRows(rows, mask)));
+      return;
+    }
+    if (pendingWork.has('selected')) return;
+    schedule('selected', async () => {
+      if (selectedMask === null) return;
+      const [latestMask, latestRows] = [selectedMask, order];
+      const counts = await runInSlices(countSelectedRows(latestRows, latestMask), () => !disposed && selectedMask === latestMask && order === latestRows, true);
+      if (counts === null) return;
+      selectedCounts = { counts, mask: latestMask, order: latestRows, total: sum(counts) };
+      drawScrollbarMarks();
+    });
+  }
+
+  function drawScrollbarMarks(): void {
+    if (scrollbars === null || selectedCounts === null) return;
+    const { counts, mask, order: rows } = selectedCounts;
+    scrollbars.y.drawMarks(createSelectionMarks(rows, mask, counts, Math.max(1, Math.round(geometry.bodyHeight))), theme.selectionColor);
+    hasScrollbarMarks = true;
+  }
+
+  // Drawing
+
+  const renderScheduler = createLatestRafScheduler<void>(() => draw());
+  disposables.add(renderScheduler);
+  let mirrorTimer: ReturnType<typeof setTimeout> | undefined;
+  disposables.defer(() => clearTimeout(mirrorTimer));
+
+  function requestRender(): void {
+    if (!disposed) renderScheduler.schedule();
+  }
+
+  function getPlaces(): readonly TableColumnPlace[] {
+    return geometry.boxes.map((box) => ({
+      columnId: box.column.id, isPinned: box.isPinned, widthCssPx: box.width, xCssPx: getBoxX(box, geometry, viewport.left),
+    }));
+  }
+
+  function draw(): void {
+    if (disposed || renderer === null) return;
+    const startedAt = performance.now();
+    refreshSelectedCounts();
+    const elapsed = flash === null ? FLASH_MS : startedAt - flash.startedAt;
+    if (elapsed >= FLASH_MS) flash = null;
+    header.scroll(viewport.left);
+    scrollbars?.y.update({ content: order.count, position: viewport.top, visible: geometry.bodyHeight / viewport.rowHeight });
+    scrollbars?.x.update({ content: geometry.contentWidth, position: viewport.left, visible: geometry.bodyWidth - geometry.pinnedWidth });
+    renderer.draw({
+      brush, columns, flash: flash && { row: flash.row, strength: 1 - elapsed / FLASH_MS },
+      focus: isFocusVisible && focus !== null && focus.position >= 0 ? focus : null, fonts, geometry, getLevels, getLook, getPosition, hoverRow, order,
+      rowColor: optionsState.rowColor ?? 'mark', selected: selectedMask, selectedCounts: selectedCounts?.order === order && selectedCounts.mask === selectedMask ? selectedCounts.counts : null,
+      theme, viewport,
+    });
+    elements.update({ describeRow, fonts, geometry, rowCount: order.count, toRow: getRow, viewport });
+    if (geometry.checkboxWidth > 0) header.setChecked(getCheckedState());
+    const durationMs = performance.now() - startedAt;
+    emitMetrics({ at: performance.now(), durationMs, phase: 'render', pointCount: order.count, selectedPointCount: selectedSourceIndices.length });
+    emitter.emit('viewportrender', { columns: getPlaces(), viewport });
+    if (flash !== null) requestRender();
+    clearTimeout(mirrorTimer);
+    mirrorTimer = setTimeout(updateMirror, MIRROR_DELAY_MS);
+  }
+
+  function updateMirror(): void {
+    if (disposed) return;
+    const first = Math.floor(viewport.top);
+    const id = mirror.update({
+      columns: geometry.boxes.map(({ column }) => column), columnStart: geometry.checkboxWidth > 0 ? 2 : 1, first, focus, getElementId: elements.getCellId,
+      isSelected: (row) => selectedMask !== null && hasRow(selectedMask, row),
+      last: Math.min(order.count, Math.ceil(viewport.top + geometry.bodyHeight / viewport.rowHeight)), rowCount: order.count, toRow: getRow,
+    });
+    const active = focus?.position === -1 && focus.columnId !== null ? header.getCell(focus.columnId)?.id ?? null : id;
+    if (active === null) hostElement.removeAttribute('aria-activedescendant');
+    else hostElement.setAttribute('aria-activedescendant', active);
+  }
+
+  // Events
+
+  function emitRenderState(state: XyRenderState, message?: string): void {
+    if (disposed || (renderState === state && renderStateMessage === message)) return;
+    renderState = state;
+    renderStateMessage = message;
+    emitter.emit('renderstate', { message, state });
+    emitter.emit('renderstatechange', { message, state });
+  }
+
+  function emitMetrics(metrics: TableMetricsEvent): void {
+    if (disposed) return;
+    optionsState.onMetrics?.(metrics);
+    emitter.emit('metrics', metrics);
+  }
+
+  function getLayout(): TableLayoutSnapshot {
+    return {
+      bodyHeightCssPx: geometry.bodyHeight, bodyWidthCssPx: geometry.bodyWidth, columns: getPlaces(), headerHeightCssPx: geometry.headerHeight,
+      heightCssPx: size.height, pinnedWidthCssPx: geometry.pinnedWidth, rowCount: order.count, viewport, widthCssPx: size.width,
+    };
+  }
+
+  function emitLayoutChange(reason: TableLayoutChangeEvent['reason']): void {
+    if (!disposed) emitter.emit('layoutchange', { layout: getLayout(), reason });
+  }
+
+  // Hover and selection
+
+  function commitHover(next: TableHoverEvent | null): void {
+    const row = next === null ? -1 : toRow(next.point.sourceIndex);
+    hoveredIndex = next?.point.sourceIndex ?? null;
+    if (row === hoverRow && next?.cell?.columnId === hover?.cell?.columnId && (next === null) === (hover === null)) return;
+    hover = next;
+    if (row !== hoverRow) requestRender();
+    hoverRow = row;
+    optionsState.onHoverChange?.(next);
+    emitter.emit('hoverchange', next);
+  }
+
+  function setSelection(sourceIndices: Uint32Array, mask: RowMask | null): void {
+    selectedSourceIndices = sourceIndices;
+    selectedMask = mask;
+    requestRender();
+  }
+
+  /** `rows` are the rows of this gesture, also the ones that a client view hides. `late` are selected ones that a stream can still add. */
+  function commitSelection(
+    rows: RowMask, kind: TableSelectionKind, tool: TableSelectionEvent['tool'], startedAt: number, keepsHidden = false, late: Uint32Array = EMPTY,
+  ): TableSelectionEvent {
+    const known = rowsToSourceIndices(rows, keepsHidden ? { sourceIndex: columns.sourceIndex } : columns);
+    const own = late.length === 0 ? known : mergeXySelectionSourceIndices(known, late);
+    const isAppend = kind === 'append' && selectedSourceIndices.length > 0;
+    const { selectedCount, sourceIndices } = createXySelectionState(
+      { ids: [], sourceIndex: columns.sourceIndex }, isAppend ? mergeXySelectionSourceIndices(selectedSourceIndices, own) : own,
+    );
+    // An application can also select rows that are not here, such as those of another page.
+    const sampleIds: string[] = [];
+    for (let index = 0; columns.ids !== undefined && index < Math.min(selectedCount, MAX_SAMPLE_LOOKUPS) && sampleIds.length < 5; index += 1) {
+      const id = resolveRowId({ ids: columns.ids, sourceIndex: columns.sourceIndex }, sourceIndices[index]!);
+      if (id !== undefined) sampleIds.push(id);
+    }
+    committedMask = kind === 'append' && committedMask !== null ? unite(committedMask, rows) : rows;
+    setSelection(sourceIndices, toMask(sourceIndices));
+    const event: TableSelectionEvent = {
+      durationMs: performance.now() - startedAt, kind, plotId: TABLE_PLOT_ID, sampleIds, selectedCount, sourceIndices, tool, viewport,
+    };
+    selectionInputs.set(event, { continues: ownSelections.has(instance), rows, sourceIndices: own });
+    ownSelections.add(instance);
+    emitSelection(event);
+    return event;
+  }
+
+  /** Also the selected rows that are hidden. */
+  const getWholeSelection = () => linkedSelections.has(instance) ? committedMask : selectedMask;
+
+  /** Selected rows that are not here, such as those of another page or later ones of a stream. */
+  function findAbsentSelection(): Uint32Array {
+    if (columns.sourceIndex === undefined) return hasLateRows ? selectedSourceIndices.filter((index) => index >= rowCount) : EMPTY;
+    // Links only select rows that are here.
+    if (linkedSelections.has(instance) || (selectedMask !== null && countRowMask(selectedMask) === selectedSourceIndices.length)) return EMPTY;
+    const here = createSourceSelection(columns.sourceIndex.subarray(0, rowCount), rowCount);
+    return selectedSourceIndices.filter((index) => !here.has(index));
+  }
+
+  function takeOut(rows: RowMask, tool: TableSelectionEvent['tool'], startedAt: number): TableSelectionEvent | null {
+    const rest = getWholeSelection()?.map((word, index) => word & ~rows[index]!);
+    const late = findAbsentSelection();
+    return rest === undefined || (countRowMask(rest) === 0 && late.length === 0)
+      ? commands.clearSelection() : commitSelection(rest, 'replace', tool, startedAt, !linkedSelections.has(instance), late);
+  }
+
+  function emitSelection(event: TableSelectionEvent): void {
+    optionsState.onSelectionChange?.(event);
+    emitter.emit('selectionchange', event);
+    emitMetrics({ at: performance.now(), durationMs: event.durationMs, phase: 'selection', selectedPointCount: event.selectedCount });
+  }
+
+  function toRowSet(request: TableRowRequest): TableRowSet {
+    if ('rows' in request) return resizeSet(request.rows);
+    const mask = 'sourceIndices' in request
+      ? toMask(request.sourceIndices) ?? createRowMask([], rowCount)
+      : createPositionMask(order, Math.floor(Math.min(request.from, request.to)), Math.floor(Math.max(request.from, request.to)) + 1, rowCount);
+    return { count: countRowMask(mask), mask };
+  }
+
+  /** The rows of a zoom are as high as they can be, up to their normal height. */
+  function getZoomHeight(count: number): number {
+    return clamp(geometry.bodyHeight / Math.max(1, count), 0, getNormalRowHeight());
+  }
+
+  function zoomToSet(rows: TableRowSet): TableViewport | null {
+    if (disposed || rows.count === 0) return null;
+    const startedAt = performance.now();
+    const place = { rowHeight: getZoomHeight(rows.count), rows, top: 0 };
+    changeViewport(place, 'rectangle-zoom', 'commit');
+    emitMetrics({
+      at: performance.now(), detail: JSON.stringify({ operation: 'rectangle-zoom', rowCount: rows.count }), durationMs: performance.now() - startedAt,
+      phase: 'interaction',
+    });
+    // The rows can still need a moment. The event reports when they show.
+    return isOrdering ? clampTableViewport({ ...viewport, ...place }, geometry, rows.count, getNormalRowHeight()) : viewport;
+  }
+
+  const getColumnAtPoint = ({ xCssPx }: GesturePoint): string | null => {
+    if (xCssPx < 0 || xCssPx >= geometry.bodyWidth) return null;
+    return geometry.boxes.find((box) => {
+      const x = getBoxX(box, geometry, viewport.left);
+      return xCssPx >= Math.max(x, box.isPinned ? 0 : geometry.pinnedWidth) && xCssPx < x + box.width;
+    })?.column.id ?? null;
+  };
+  const getPositionAtPoint = (yCssPx: number) => viewport.top + (yCssPx - geometry.headerHeight) / viewport.rowHeight;
+  const isInBody = ({ yCssPx }: GesturePoint) => yCssPx >= geometry.headerHeight && yCssPx < geometry.headerHeight + geometry.bodyHeight;
+
+  /** The selected rows that show, in their order. */
+  function readSelection({ headers = false, maxRows = MAX_COPIED_ROWS }: { readonly headers?: boolean; readonly maxRows?: number } = {}) {
+    const boxes = geometry.boxes.map(({ column }) => column).filter(({ spec: { key } }) => key !== undefined);
+    const lines: string[] = headers ? [boxes.map(({ label, unit }) => toCellText(unit === undefined ? label : `${label} (${unit})`)).join('\t')] : [];
+    let count = 0;
+    let isTruncated = false;
+    for (let position = 0; selectedMask !== null && position < order.count; position += 1) {
+      const row = getRow(position);
+      if (!hasRow(selectedMask, row)) continue;
+      if (count >= maxRows) {
+        isTruncated = true;
+        break;
+      }
+      lines.push(boxes.map((column) => toCellText(column.format(row))).join('\t'));
+      count += 1;
+    }
+    return { count, isTruncated, text: count === 0 ? '' : lines.join('\n') };
+  }
+
+  const commands: TablePlotCommands = {
+    clearHover: () => {
+      if (!disposed) commitHover(null);
+    },
+    clearSelection() {
+      if (disposed) return null;
+      ownSelections.delete(instance);
+      committedMask = null;
+      const event: TableSelectionEvent = {
+        durationMs: 0, kind: 'replace', plotId: TABLE_PLOT_ID, sampleIds: [], selectedCount: 0, sourceIndices: EMPTY, tool: 'programmatic', viewport,
+      };
+      if (selectedSourceIndices.length === 0 && !linkedSelections.has(instance)) return event;
+      setSelection(EMPTY, null);
+      selectionInputs.set(event, { continues: false, rows: createRowMask([], rowCount), sourceIndices: EMPTY });
+      emitSelection(event);
+      return event;
+    },
+    async copySelection(textOptions = {}) {
+      if (disposed) return false;
+      const cell = focus === null || focus.columnId === null ? null : describeCell(focus.position, focus.columnId);
+      const hasSelection = selectedSourceIndices.length > 0;
+      if (!hasSelection && cell === null) return false;
+      const { count, isTruncated, text } = hasSelection ? readSelection(textOptions) : { count: 1, isTruncated: false, text: cell!.text };
+      // A filter or a zoom can hide every selected row. What is in the clipboard stays there.
+      const copied = count > 0 && await writeClipboard(text, document);
+      if (!disposed) emitter.emit('copy', { copied, rowCount: count, truncated: isTruncated });
+      return copied;
+    },
+    emitBrushEvent(event) {
+      if (!disposed) emitter.emit(brushEventNameForPhase(event.phase), event as never);
+    },
+    emitGesture(event) {
+      if (!disposed) emitter.emit('gesture', event);
+    },
+    fitColumn(columnId) {
+      if (disposed) return;
+      for (const column of resolved) {
+        if (columnId !== undefined && column.id !== columnId) continue;
+        changeState(column.id, { width: getContentWidth(column, sampleEnds(order.count).map(getRow)) });
+        autoWidths.delete(column.id);
+      }
+      emitColumnLayout(columnId ?? null, 'fit', 'commit');
+    },
+    fitRows: () => changeViewport({ rowHeight: getNormalRowHeight(), rows: null, top: 0 }, 'fit', 'commit'),
+    getCanvas: () => canvas,
+    getCellAtPoint(point) {
+      const columnId = getColumnAtPoint(point);
+      return disposed || columnId === null || !isInBody(point) ? null : describeCell(Math.floor(getPositionAtPoint(point.yCssPx)), columnId);
+    },
+    getColumnAtPoint,
+    getHeaderSlot: header.getSlot,
+    getHostElement: () => hostElement,
+    getLayout,
+    getOverlayElement: () => overlayElement,
+    getRenderSnapshot: () => ({
+      canvas: { cssHeight: geometry.bodyHeight, cssWidth: geometry.bodyWidth, devicePixelRatio: getRatio(), height: canvas.height, width: canvas.width },
+      renderState, renderStateMessage,
+    }),
+    getRowPosition(sourceIndex) {
+      const row = toRow(sourceIndex);
+      return row < 0 ? -1 : getPosition(row);
+    },
+    getSelectionText: (textOptions) => readSelection(textOptions).text,
+    getSourceIndex: (position) => Number.isInteger(position) && position >= 0 && position < order.count ? toSourceIndex(getRow(position)) : null,
+    getStateSnapshot: () => ({
+      columnLayout: getColumnLayout(), focusedCell: focus === null || focus.columnId === null ? null : describeCell(focus.position, focus.columnId),
+      hoverSourceIndex: hoverRow < 0 ? null : toSourceIndex(hoverRow), isOrdering, render: commands.getRenderSnapshot(), rowCount: order.count,
+      selectedSourceIndices, sort, viewport,
+    }),
+    hoverAtPoint(point) {
+      if (disposed) return null;
+      const position = Math.floor(getPositionAtPoint(point.yCssPx));
+      if (!isInBody(point) || point.xCssPx < 0 || point.xCssPx >= geometry.bodyWidth || position >= order.count) {
+        commitHover(null);
+        return null;
+      }
+      const row = getRow(position);
+      rememberPosition(row, position);
+      const next: TableHoverEvent = { cell: commands.getCellAtPoint(point), point: describeRow(row, position), source: 'pointer' };
+      commitHover(next);
+      return next;
+    },
+    moveColumn({ columnId, index, phase = 'commit' }) {
+      const state = states.find(({ id }) => id === columnId);
+      if (disposed || state === undefined) return;
+      const others = states.filter((other) => other !== state);
+      others.splice(clamp(Math.round(index), 0, others.length), 0, state);
+      if (phase === 'preview' && others.every((other, at) => other === states[at])) return;
+      states = others;
+      emitColumnLayout(columnId, 'reorder', phase);
+    },
+    render() {
+      if (disposed) return;
+      theme = readTheme();
+      fonts = readFonts();
+      renderScheduler.cancel();
+      draw();
+    },
+    requestViewportUndo(source = 'command') {
+      if (!disposed) emitter.emit('viewportundorequest', { source });
+    },
+    resize() {
+      if (!disposed) resize(readSize());
+    },
+    scrollBy({ phase = 'commit', rows = 0, xCssPx = 0, yCssPx = 0 }) {
+      const before = viewport;
+      const top = rows + yCssPx / before.rowHeight;
+      changeViewport({ ...(xCssPx !== 0 && { left: before.left + xCssPx }), ...(top !== 0 && { top: before.top + top }) }, 'scroll', phase);
+      return !equalTableViewports(before, viewport);
+    },
+    scrollToRow({ align = 'nearest', highlight = true, sourceIndex }) {
+      const row = toRow(sourceIndex);
+      const position = row < 0 ? -1 : getPosition(row);
+      if (disposed || position < 0) return false;
+      const visible = geometry.bodyHeight / viewport.rowHeight;
+      const isVisible = position >= viewport.top && position + 1 <= viewport.top + visible;
+      if (highlight) flash = { row, startedAt: performance.now() };
+      if (align === 'start') changeViewport({ top: position }, 'programmatic', 'commit');
+      else if (align === 'center' || !isVisible) changeViewport({ top: position + 0.5 - visible / 2 }, 'programmatic', 'commit');
+      else requestRender();
+      return true;
+    },
+    selectAll() {
+      if (disposed) return null;
+      const event = commitSelection(createPositionMask(order, 0, order.count, rowCount), 'replace', 'programmatic', performance.now());
+      checkedState = 'all';
+      return event;
+    },
+    selectRows(request) {
+      return disposed ? null : commitSelection(toRowSet(request).mask, request.kind ?? 'replace', 'programmatic', performance.now());
+    },
+    setColumnHidden(columnId, hidden) {
+      if (changeState(columnId, { hidden })) emitColumnLayout(columnId, 'visibility', 'commit');
+    },
+    setColumnLayout(next) {
+      if (disposed) return;
+      states = resolveStates(next.map(completeState), states);
+      emitColumnLayout(null, 'layout', 'commit');
+    },
+    setColumnPinned(columnId, pinned) {
+      if (changeState(columnId, { pinned })) emitColumnLayout(columnId, 'pin', 'commit');
+    },
+    setColumnWidth({ columnId, phase = 'commit', width }) {
+      const column = resolved.find(({ id }) => id === columnId);
+      if (column === undefined || !Number.isFinite(width)) return;
+      if (!changeState(columnId, { width: clamp(Math.round(width), column.minWidth, column.maxWidth) })) return;
+      autoWidths.delete(columnId);
+      emitColumnLayout(columnId, 'resize', phase);
+    },
+    setHoverSourceIndex(sourceIndex) {
+      if (disposed) return;
+      const row = sourceIndex === null ? -1 : toRow(sourceIndex);
+      commitHover(row < 0 ? null : { cell: null, point: describeRow(row), source: 'programmatic' });
+    },
+    setSort(next, source = 'command') {
+      if (disposed) return Promise.resolve(false);
+      sort = checkSort(next);
+      header.setSort(sort);
+      const event = { sort, source };
+      optionsState.onSortChange?.(event);
+      emitter.emit('sortchange', event);
+      return refreshOrder('sort', () => {
+        if (viewport.top === 0) return;
+        viewport = { ...viewport, top: 0 };
+        emitViewport('sort', 'commit');
+      });
+    },
+    setViewport(next, reason = 'programmatic', phase = 'commit') {
+      const rows = next.rows && resizeSet(next.rows);
+      changeViewport({ ...next, ...(rows !== undefined && { rows }) }, reason, phase);
+    },
+    showOverview: () => changeViewport({ rowHeight: 0, top: 0 }, 'zoom', 'commit'),
+    toggleRow(sourceIndex) {
+      const row = toRow(sourceIndex);
+      if (disposed || row < 0) return null;
+      const startedAt = performance.now();
+      const one = createRowMask([row], rowCount);
+      const before = getWholeSelection();
+      return before === null || !hasRow(before, row) ? commitSelection(one, 'append', 'row', startedAt) : takeOut(one, 'row', startedAt);
+    },
+    toggleSort({ append = false, columnId, first = 'ascending', source }) {
+      const current = sort.find((entry) => entry.columnId === columnId);
+      const second = first === 'ascending' ? 'descending' : 'ascending';
+      const next = current === undefined ? first : current.direction === first ? second : null;
+      const others = append ? sort : [];
+      if (next === null) return commands.setSort(others.filter((entry) => entry.columnId !== columnId), source);
+      const entry: TableSort = { columnId, direction: next };
+      return commands.setSort(others.some((other) => other.columnId === columnId)
+        ? others.map((other) => other.columnId === columnId ? entry : other) : [...others, entry], source);
+    },
+    zoomRows({ phase = 'commit', scale, startViewport = viewport, yCssPx = geometry.headerHeight }) {
+      const offset = clamp(yCssPx - geometry.headerHeight, 0, geometry.bodyHeight);
+      const rowHeight = clamp(startViewport.rowHeight * scale, getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight()), getNormalRowHeight());
+      changeViewport({ rowHeight, top: startViewport.top + offset / startViewport.rowHeight - offset / rowHeight }, 'zoom', phase);
+      return viewport;
+    },
+    zoomToRows: (request) => zoomToSet(toRowSet(request)),
+  };
+
+  const resizeSet = (rows: TableRowSet): TableRowSet => {
+    const mask = resizeRowMask(rows.mask, rowCount);
+    return mask === rows.mask ? rows : { count: countRowMask(mask), mask };
+  };
+
+  const instance: TablePlotInstance = {
+    canvas, commands, hostElement, overlayElement,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      disposables.dispose();
+      emitter.clear();
+    },
+    on: (event, handler) => emitter.on(event, handler),
+    update,
+    use(binding: TableBinding) {
+      if (disposed) return toDisposable(() => {});
+      const attached = typeof binding === 'function' ? binding(instance) : binding.attach(instance);
+      const disposable: Disposable = !attached ? toDisposable(() => {}) : typeof attached === 'function' ? toDisposable(attached) : attached;
+      bindingDisposables.add(disposable);
+      return disposable;
+    },
+  };
+
+  /** Reads other data, or keeps the current one and explains what is wrong with it. */
+  function applyData(nextColumns: TableColumns, nextSpec: TablePlotSpec, nextSort: readonly TableSort[] = []): void {
+    const before = { columns, resolved, rowCount, spec };
+    columns = nextColumns;
+    spec = nextSpec;
+    rowCount = getTableRowCount(columns);
+    try {
+      resolved = resolveColumns();
+      checkSort(nextSort);
+    } catch (error) {
+      ({ columns, resolved, rowCount, spec } = before);
+      throw error;
+    }
+    // What is known about the values stays, unless an application passes columns. It can have filled the same arrays again.
+    const keepsValues = columns === before.columns || (viewSources.has(columns) && before.rowCount === rowCount);
+    resolved = resolved.map((column) => {
+      const old = keepsValues ? before.resolved.find(({ id }) => id === column.id) : undefined;
+      return old !== undefined && old.source.values === column.source.values && old.source.kind === column.source.kind && old.source.axis === column.source.axis
+        ? { ...column, source: old.source } : column;
+    });
+    // Large arrays must not stay in memory once no column uses them.
+    const sources = new Set(resolved.map(({ source }) => source));
+    for (const [id, { source }] of looks) if (!sources.has(source)) looks.delete(id);
+    if (sorted?.sources.some((source) => !sources.has(source))) sorted = null;
+    if (rowCount < before.rowCount) order = clipOrder(order, rowCount);
+    sort = sort.filter(({ columnId }) => resolved.some(({ id }) => id === columnId));
+  }
+
+  function update(changes: TablePlotUpdateOptions): void {
+    if (disposed) return;
+    const before = { columns, isOverview, isWaiting: isWaiting(), knownViewport, locale: optionsState.locale, order, resolved, rowCount, spec, viewport };
+    const nextColumns = changes.columns ?? columns;
+    const hasOwnSpec = optionsState.spec !== undefined || changes.spec !== undefined;
+    const nextSpec = changes.spec ?? (hasOwnSpec || changes.columns === undefined ? spec : createDefaultTableSpec(nextColumns));
+    const { hoverSourceIndex, selectedSourceIndices: nextSelection, viewport: nextViewport } = changes;
+    const previousOptions = optionsState;
+    optionsState = { ...optionsState, ...Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)) };
+    if ('theme' in changes) optionsState.theme = changes.theme;
+    const isNewData = nextColumns !== columns || nextSpec !== spec || optionsState.locale !== before.locale;
+    // An application can fill the same arrays again. Those of a client view stay as they are.
+    const isRefilled = nextColumns !== columns && !viewSources.has(nextColumns);
+    if (isRefilled && nextColumns.sourceIndex !== undefined) invalidateRows(nextColumns.sourceIndex);
+    try {
+      if (isNewData) applyData(nextColumns, nextSpec, changes.sort);
+      else checkSort(changes.sort ?? []);
+    } catch (error) {
+      optionsState = previousOptions;
+      throw error;
+    }
+    const endsZoom = before.rowCount !== rowCount && viewport.rows !== null;
+    if (endsZoom) {
+      isOverview = false;
+      viewport = { ...viewport, rowHeight: getNormalRowHeight(), rows: null };
+    }
+    const hasNewFont = changes.font !== undefined || changes.numberFont !== undefined;
+    if (hasNewFont) fonts = readFonts();
+    if ('theme' in changes) theme = readTheme();
+    if (nextSpec !== before.spec || changes.columnLayout !== undefined) {
+      states = resolveStates(changes.columnLayout?.map(completeState) ?? mergeStates(before.resolved), states);
+    }
+    // Another language, unit or formula also needs other widths. Filters and sorts do not.
+    const hasNewValues = isNewData && resolved.some(({ source }) => !before.resolved.some((column) => column.source === source));
+    if (hasNewValues || hasNewFont || nextSpec !== before.spec || optionsState.locale !== before.locale) fitAutoWidths();
+    if (nextSelection !== undefined && nextSelection !== selectedSourceIndices) {
+      if (!isVisibleLinkedRows(nextSelection) && !equalIndices(selectedSourceIndices, nextSelection)) {
+        ownSelections.delete(instance);
+        committedMask = null;
+      }
+      setSelection(nextSelection, toMask(nextSelection));
+    } else if (before.rowCount !== rowCount || before.columns.sourceIndex !== columns.sourceIndex || (isRefilled && columns.sourceIndex !== undefined)) {
+      // Without numbers of their own, rows that are gone can never come back.
+      const known = rowCount < before.rowCount && columns.sourceIndex === undefined ? selectedSourceIndices.filter((index) => index < rowCount) : selectedSourceIndices;
+      setSelection(known, toMask(known));
+      if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
+    }
+    if (hoverSourceIndex !== undefined) {
+      hoverRow = hoverSourceIndex === null ? -1 : toRow(hoverSourceIndex);
+      hoveredIndex = hoverSourceIndex;
+      hover = null;
+    } else if (hoveredIndex !== null) hoverRow = toRow(hoveredIndex);
+    layout();
+    if (changes.sort !== undefined) sort = checkSort(changes.sort);
+    header.setSort(sort);
+    const isFiltered = before.columns.activeMask !== columns.activeMask;
+    isUpdating = true;
+    try {
+      if (changes.sort !== undefined || isNewData) {
+        void refreshOrder(changes.sort !== undefined ? 'sort' : isFiltered && nextSpec === before.spec ? 'filter' : 'data');
+      }
+      if (nextViewport !== undefined) {
+        const rows = nextViewport.rows && resizeSet(nextViewport.rows);
+        const next = { ...viewport, ...nextViewport, ...(rows !== undefined && { rows }) };
+        // The overview goes on when an application passes back the height that it had.
+        const asksHeight = nextViewport.rowHeight !== undefined && !(before.isOverview && nextViewport.rowHeight === before.viewport.rowHeight);
+        // Applications pass back what they know with every update. That must not end a zoom or a sort whose rows are not ready.
+        const asksFor = (isSame: (other: TableViewport) => boolean) => !isSame(before.viewport) && !(before.isWaiting && isSame(before.knownViewport));
+        const asksTop = asksFor(({ top }) => top === next.top);
+        const asksNewHeight = asksFor(({ rowHeight }) => rowHeight === next.rowHeight);
+        const asksRows = asksFor(({ rows: known }) => known?.mask === next.rows?.mask);
+        // Only a view that turns out different is news, such as a zoom that the update does not mention.
+        knownViewport = { ...knownViewport, ...nextViewport, rows: nextViewport.rows === undefined ? knownViewport.rows : next.rows };
+        if (asksTop) places.delete('sort');
+        if (asksTop || asksNewHeight || asksRows) places.delete('zoom');
+        if (before.isWaiting && !asksTop && !asksNewHeight && !asksRows) setView({ ...viewport, left: next.left }, false);
+        else if (next.rows?.mask !== viewport.rows?.mask) {
+          viewport = { ...viewport, left: next.left, rows: next.rows };
+          wanted = { top: asksTop ? next.top : wanted.top ?? next.top, ...(asksHeight && { rowHeight: next.rowHeight }) };
+          void refreshOrder('zoom');
+        } else {
+          setView(next, asksHeight);
+          // The rows that are still sorted in the background can have more room.
+          if (isOrdering && asksHeight && asksNewHeight) wanted.rowHeight = next.rowHeight;
+          if (isOrdering && (asksTop || asksNewHeight)) wanted.top = asksTop ? next.top : wanted.top ?? next.top;
+        }
+      } else if (changes.rowHeight !== undefined && viewport.rowHeight === Math.max(MIN_TEXT_ROW_HEIGHT, previousOptions.rowHeight ?? DEFAULT_ROW_HEIGHT)) {
+        viewport = { ...viewport, rowHeight: getNormalRowHeight() };
+      }
+    } finally {
+      isUpdating = false;
+    }
+    clampViewport(endsZoom || order.count !== before.order.count ? 'rows' : nextViewport === undefined ? 'resize' : 'programmatic');
+    requestRender();
+    if (isNewData || hasNewFont || [changes.checkboxes, changes.columnLayout, changes.headerHeight, changes.rowHeight].some((change) => change !== undefined)) emitLayoutChange('update');
+  }
+
+  function resize(next: typeof size): void {
+    // A page hides the table, for example behind a tab. Its view stays as it is.
+    if (next.height <= 0 || next.width <= 0) return;
+    const wasHidden = geometry.bodyHeight <= 0;
+    size = next;
+    layout();
+    setView(viewport, wasHidden && !isOverview);
+    clampViewport('resize');
+    drawScrollbarMarks();
+    renderScheduler.cancel();
+    draw();
+    emitLayoutChange('resize');
+  }
+
+  internals.set(instance, {
+    append(next) {
+      if (disposed) return;
+      const from = rowCount;
+      applyData(next, optionsState.spec ?? createDefaultTableSpec(next));
+      optionsState = { ...optionsState, columns: next };
+      if (viewport.rows !== null) viewport = { ...viewport, rows: { ...viewport.rows, mask: resizeRowMask(viewport.rows.mask, rowCount) } };
+      if (hasLateRows) {
+        hasLateRows = false;
+        selectedMask = toMask(selectedSourceIndices);
+      } else if (selectedMask !== null) selectedMask = resizeRowMask(selectedMask, rowCount);
+      if (hoverRow < 0 && hoveredIndex !== null) hoverRow = toRow(hoveredIndex);
+      if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
+      fitAutoWidths([...sampleRows(rowCount - from, 8).map((row) => from + row), rowCount - 1]);
+      layout();
+      if (sort.length === 0) {
+        void refreshOrder('data');
+        return;
+      }
+      // New rows wait at the end. A sort for every batch would never end.
+      if (viewport.rows === null) order = appendRows(order, from, rowCount);
+      levels.clear();
+      hostElement.setAttribute('aria-rowcount', String(order.count + 1));
+      fitOverview();
+      clampViewport('rows');
+      requestRender();
+      emitter.emit('rowschange', { reason: 'data', rowCount: order.count });
+      if (!isOrdering) void refreshOrder('data');
+    },
+    createPositionMask: (from, to) => createPositionMask(order, from, to, rowCount),
+    finishAppend() {
+      if (!disposed && sort.length > 0) void refreshOrder('data');
+    },
+    getFocus: () => focus,
+    getPositionAtPoint,
+    getZoomSpeed: () => clamp(Math.log(getNormalRowHeight() / getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight())) / 3, 1, 4),
+    header,
+    isCheckbox: ({ clientX }) => geometry.checkboxWidth > 0 && clientX - hostElement.getBoundingClientRect().left < geometry.checkboxWidth,
+    isElement: (target) => elements.element.contains(target as Node | null),
+    revealCell(position, columnId) {
+      const visible = geometry.bodyHeight / viewport.rowHeight;
+      const top = position < 0 ? viewport.top : Math.min(position, Math.max(viewport.top, position + 1 - visible));
+      const box = geometry.boxes.find(({ column }) => column.id === columnId);
+      const width = geometry.bodyWidth - geometry.pinnedWidth;
+      const left = box === undefined || box.isPinned ? viewport.left : Math.min(box.offset, Math.max(viewport.left, box.offset + box.width - width));
+      if (top !== viewport.top || left !== viewport.left) changeViewport({ left, top }, 'scroll', 'commit');
+    },
+    selectPositions(from, to, kind) {
+      if (disposed) return null;
+      const startedAt = performance.now();
+      return commitSelection(createPositionMask(order, from, to, rowCount), kind, to - from === 1 ? 'row' : 'rows', startedAt);
+    },
+    setLinkedRows(rows) {
+      committedMask = rows;
+    },
+    setBrush(next) {
+      brush = next;
+      requestRender();
+    },
+    setFocus(next, isVisible) {
+      focus = next === null || order.count === 0 ? null : { ...next, position: clamp(next.position, -1, order.count - 1) };
+      isFocusVisible = isVisible;
+      header.setFocused(isVisible && focus?.position === -1 ? focus.columnId : null);
+      clearTimeout(mirrorTimer);
+      updateMirror();
+      requestRender();
+    },
+    zoomToPositions(from, to) {
+      const mask = createPositionMask(order, from, to, rowCount);
+      return zoomToSet({ count: Math.max(0, Math.min(order.count, to) - Math.max(0, from)), mask });
+    },
+  });
+
+  // First frame. The renderer comes first, since it measures the widths of the columns.
+  let geometry: TableGeometry = { bodyHeight: 0, bodyWidth: 0, boxes: [], checkboxWidth: 0, contentWidth: 0, hasHorizontalScrollbar: false, headerHeight: 0, pinnedWidth: 0 };
+  let viewport: TableViewport = { left: 0, rowHeight: getNormalRowHeight(), rows: options.viewport?.rows ? resizeSet(options.viewport.rows) : null, top: 0 };
+  /** The last view that the application knows. */
+  let knownViewport = viewport;
+  try {
+    renderer = new TableRenderer(canvas);
+  } catch (error) {
+    renderStateMessage = error instanceof Error ? error.message : String(error);
+    renderState = 'error';
+  }
+  // A first sort can take a moment. Until then only its order is missing, not the filter.
+  if (sort.length > 0) order = runNow(filterOrder(null, intersectMasks(columns.activeMask, viewport.rows?.mask), rowCount));
+  states = resolveStates(options.columnLayout ?? [], []);
+  layout();
+  hostElement.setAttribute('aria-rowcount', String(order.count + 1));
+  void refreshOrder('data');
+  setView({ ...viewport, ...options.viewport, rows: viewport.rows }, options.viewport?.rowHeight !== undefined);
+  knownViewport = viewport;
+  if (renderer !== null) {
+    disposables.add(createResizeLifecycle(hostElement, ({ cssSize }) => resize(cssSize)));
+    emitRenderState('ready');
+  }
+
+  // The browser would scroll the header or the elements on their own to show what gets the focus.
+  disposables.add(addEventListenerDisposable(hostElement, 'focusin', ({ target }) => {
+    if (!(target as Element).matches(':focus-visible')) return;
+    const cell = elements.findCell(target);
+    const columnId = cell?.columnId ?? header.find(target)?.columnId;
+    if (columnId !== undefined) internals.get(instance)!.revealCell(cell?.position ?? -1, columnId);
+  }));
+
+  const view = document.defaultView;
+  const refreshLooks = () => {
+    if (disposed) return;
+    theme = readTheme();
+    drawScrollbarMarks();
+    requestRender();
+  };
+  // Pages switch between light and dark without telling the table.
+  if (view !== null && typeof view.MutationObserver === 'function') {
+    const observer = new view.MutationObserver(refreshLooks);
+    for (const target of [document.documentElement, document.body, hostElement]) {
+      if (target) observer.observe(target, { attributeFilter: ['class', 'style', 'data-theme'], attributes: true });
+    }
+    disposables.defer(() => observer.disconnect());
+  }
+  const scheme = view?.matchMedia?.('(prefers-color-scheme: dark)');
+  scheme?.addEventListener?.('change', refreshLooks);
+  disposables.defer(() => scheme?.removeEventListener?.('change', refreshLooks));
+  const refreshFonts = () => {
+    if (disposed) return;
+    fonts = readFonts();
+    renderer?.fitter.clear();
+    fitAutoWidths();
+    layout();
+    clampViewport('resize');
+    requestRender();
+    emitLayoutChange('update');
+  };
+  document.fonts?.addEventListener?.('loadingdone', refreshFonts);
+  disposables.defer(() => document.fonts?.removeEventListener?.('loadingdone', refreshFonts));
+  return instance;
+}
+
+/** Layouts leave out what is false. */
+const completeState = (state: TableColumnState): TableColumnState => ({ hidden: false, pinned: false, ...state });
+
+/** Leaves out rows that no longer exist until the new order is ready. */
+function clipOrder({ count, order }: TableRowOrder, rowCount: number): TableRowOrder {
+  const rows = order?.filter((row) => row < rowCount) ?? null;
+  return { count: rows?.length ?? Math.min(count, rowCount), order: rows };
+}
+
+function appendRows({ count, order }: TableRowOrder, from: number, to: number): TableRowOrder {
+  if (order === null && count === from) return { count: to, order: null };
+  const next = new Uint32Array(count + to - from);
+  if (order === null) for (let row = 0; row < count; row += 1) next[row] = row;
+  else next.set(order);
+  for (let row = from; row < to; row += 1) next[count + row - from] = row;
+  return { count: next.length, order: next };
+}
+
+const sum = (counts: Uint8Array) => counts.reduce((total, count) => total + count, 0);
+
+function unite(left: RowMask, right: RowMask): RowMask {
+  const mask = left.slice();
+  for (let index = 0; index < mask.length; index += 1) mask[index]! |= right[index]!;
+  return mask;
+}
+
+function findDomain(values: readonly number[]): { readonly max: number; readonly min: number } {
+  let max = -Infinity;
+  let min = Infinity;
+  for (const value of values) {
+    if (!Number.isFinite(value)) continue;
+    max = Math.max(max, value);
+    min = Math.min(min, value);
+  }
+  return max < min ? { max: 1, min: 0 } : { max, min };
+}
+
+function* readDomain(read: (row: number) => number, rowCount: number): RowWork<{ readonly max: number; readonly min: number }> {
+  let max = -Infinity;
+  let min = Infinity;
+  for (let row = 0; row < rowCount; row += 1) {
+    if (row % ROWS_PER_STEP === 0) yield;
+    const value = read(row);
+    if (value > max && value < Infinity) max = value;
+    if (value < min && value > -Infinity) min = value;
+  }
+  return max < min ? { max: 1, min: 0 } : { max, min };
+}
+
+function equalIndices(left: Uint32Array, right: Uint32Array): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+/** Tabs and line breaks separate cells and rows, so texts that contain them need quotes. */
+function toCellText(text: string): string {
+  return /[\t\n\r"]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+/** Any CSS color, read back from a canvas. */
+function isLightColor(color: string, document: Document): boolean {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (context === null || color === '') return false;
+  context.fillStyle = color;
+  context.fillRect(0, 0, 1, 1);
+  const [red = 0, green = 0, blue = 0] = context.getImageData(0, 0, 1, 1).data;
+  return red * 0.299 + green * 0.587 + blue * 0.114 > 140;
+}
+
+async function writeClipboard(text: string, document: Document): Promise<boolean> {
+  try {
+    await document.defaultView!.navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Pages without HTTPS have no clipboard API.
+    const area = document.createElement('textarea');
+    const focused = document.activeElement as HTMLElement | null;
+    area.value = text;
+    Object.assign(area.style, { left: '-9999px', position: 'fixed' });
+    document.body.append(area);
+    area.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      area.remove();
+      focused?.focus?.({ preventScroll: true });
+    }
+  }
+}

@@ -28,7 +28,9 @@ export function decodeClientField(values: ArrayLike<ClientDataValue>, encoding?:
       return typeof value === 'number' && encoding?.categories !== undefined ? categories.get(value) ?? null : value;
     }
     if (kind === 'datetime-ns') {
-      if (encoding?.epochNsValues !== undefined) return datetimeBigInt(encoding.epochNsValues[row]);
+      // The encoded values are all there is without an exact one.
+      const exact = encoding?.epochNsValues?.[row];
+      if (exact) return datetimeBigInt(exact);
       if (typeof value === 'number' && origin !== null) return origin + BigInt(Math.round(value * (encoding?.encodedScaleMs ?? 1) * 1_000_000));
       return datetimeBigInt(value);
     }

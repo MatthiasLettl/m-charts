@@ -19,6 +19,8 @@ export interface Area {
   readonly id: string;
   /** The outline of a free shape. `x` and `y` are its bounds. */
   readonly points?: readonly { readonly x: number; readonly y: number }[];
+  /** Rows that somebody picked one by one or in the table, instead of values. */
+  readonly rows?: RowMask;
   readonly x?: Side;
   readonly y?: Side;
 }
@@ -45,8 +47,8 @@ export interface Selection {
   /** The visible selected rows. */
   getRows(): RowMask | null;
   preview(area: Area, kind: SelectionKind): void;
-  /** Marks the rows in a chart until the result is called. */
-  show(mark: (rows: Uint32Array) => void): () => void;
+  /** Marks the rows in a chart until the result is called. `getAll` also has the selected rows that the filters hide. */
+  show(mark: Mark): () => void;
   subscribe(listener: () => void): () => void;
 }
 
@@ -55,6 +57,7 @@ const MAX_PREVIEW_ROWS = { cpu: 20_000, gpu: 1_000_000 } as const;
 /** What clearing leaves, and it also ends a running drag. */
 export const NOTHING: SelectionState = { areas: [], count: null, isReplacing: false };
 const NO_ROWS = new Uint32Array(0);
+type Mark = (rows: Uint32Array, getAll: () => Uint32Array) => void;
 
 export function createSelection({ columns, link, rowCount }: {
   columns: readonly TableColumn[];
@@ -64,7 +67,7 @@ export function createSelection({ columns, link, rowCount }: {
   const byKey = new Map(columns.map((column) => [column.key, column.values]));
   const maxPreviewRows = MAX_PREVIEW_ROWS[drawsOnCpu() ? 'cpu' : 'gpu'];
   const listeners = new Set<() => void>();
-  const marks = new Set<(rows: Uint32Array) => void>();
+  const marks = new Set<Mark>();
   let state = NOTHING;
   /** Rows of the areas, no matter what is visible. */
   let selected: RowMask | null = null;
@@ -73,11 +76,12 @@ export function createSelection({ columns, link, rowCount }: {
   let shown: { mask: RowMask; rows: Uint32Array } | null = null;
   let frame = 0;
 
+  const getAll = () => marked === null ? NO_ROWS : link.getRowMask() === null ? shown!.rows : rowMaskToIndices(marked);
   const set = (next: SelectionState, mask: RowMask | null | undefined) => {
     if (mask !== undefined) {
       marked = mask;
       shown = mask === null ? null : hideFiltered(mask, link.getRowMask());
-      for (const mark of marks) mark(shown?.rows ?? NO_ROWS);
+      for (const mark of marks) mark(shown?.rows ?? NO_ROWS, getAll);
       state = next === NOTHING ? next : { ...next, count: shown === null ? null : shown.rows.length };
     } else state = next;
     for (const listener of listeners) listener();
@@ -133,7 +137,7 @@ export function createSelection({ columns, link, rowCount }: {
     },
     show(mark) {
       marks.add(mark);
-      if (shown !== null) mark(shown.rows);
+      if (shown !== null) mark(shown.rows, getAll);
       return () => marks.delete(mark);
     },
     subscribe(listener) {
@@ -153,7 +157,8 @@ function hideFiltered(mask: RowMask, visible: RowMask | null) {
   return { mask: both, rows: rowMaskToIndices(both) };
 }
 
-function findRows({ points, x, y }: Area, columns: ReadonlyMap<string, TableColumn['values']>, rowCount: number): RowMask {
+function findRows({ points, rows, x, y }: Area, columns: ReadonlyMap<string, TableColumn['values']>, rowCount: number): RowMask {
+  if (rows !== undefined) return rows;
   const mask = createRowMask([], rowCount) as Uint32Array;
   const xValues = x && columns.get(x.key)!;
   const yValues = y && columns.get(y.key)!;

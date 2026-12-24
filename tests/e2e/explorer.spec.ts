@@ -188,7 +188,7 @@ for (const renderer of RENDERERS) {
     for (const [mode, size] of [
       ['Bubbles', 'Bubble size'], ['Heat map', 'Cell size'], ['Lines', 'Line width'], ['Points', 'Point size'],
     ] as const) {
-      await page.getByRole('radio', { name: mode }).click();
+      await page.getByRole('radio', { exact: true, name: mode }).click();
       if (mode !== 'Points') await expectNewLook(mode);
       // Only points and lines have the colors of a column, so the legend moves to the chart that still does.
       await expect(panel(page, mode === 'Points' || mode === 'Lines' ? 'Fare by Distance' : 'All values').getByText('Airport')).toBeVisible();
@@ -231,7 +231,7 @@ test('the second sample starts with lines that select, filter and explain themse
   await expect(page.getByTestId('linked-count')).toHaveText('200,000 of 200,000 simulated readings');
   await ready(page);
   const name = 'Power by Time';
-  await expect(page.getByRole('radio', { name: 'Lines' })).toBeChecked();
+  await expect(page.getByRole('radio', { exact: true, name: 'Lines' })).toBeChecked();
 
   await page.keyboard.down('Shift');
   const [x, y] = await center(page, name);
@@ -251,7 +251,7 @@ test('the second sample starts with lines that select, filter and explain themse
   await ready(page);
   expect(await selected(page)).toBe(before);
   await expect(panel(page, name).getByRole('button', { name: 'Reset zoom' })).toBeVisible();
-  await page.getByRole('radio', { name: 'Lines' }).click();
+  await page.getByRole('radio', { exact: true, name: 'Lines' }).click();
   await ready(page);
   await page.getByRole('button', { name: 'Show only these' }).click();
   await expect.poll(() => matches(page)).toBe(before);
@@ -381,6 +381,54 @@ async function center(page: Page, name: string): Promise<[number, number]> {
   return [box.x + box.width * 0.45, box.y + box.height * 0.45];
 }
 
+test('the rows of the last panel also show as a table that selects, sorts and follows the filters', async ({ page }) => {
+  await page.setViewportSize({ height: 1300, width: 1280 });
+  await open(page);
+  const rows = panel(page, 'All values');
+  await rows.getByRole('radio', { name: 'Table' }).click();
+  const grid = rows.getByRole('grid');
+  await expect(grid).toHaveAttribute('aria-rowcount', '5001');
+  // The boxes come first.
+  await drag(page, 'All values', [0.3, 0.3], [0.3, 0.6], 'right');
+  await expect.poll(() => selected(page)).toBeGreaterThan(1);
+  const marked = await selected(page);
+  expect(await matches(page)).toBe(5000);
+  await page.getByRole('button', { name: 'Show only these' }).click();
+  await expect(grid).toHaveAttribute('aria-rowcount', String(marked + 1));
+  await page.getByRole('button', { name: 'Clear all' }).click();
+  await expect(grid).toHaveAttribute('aria-rowcount', '5001');
+
+  // A double click goes back one zoom step like everywhere, and leaves the selection alone.
+  await drag(page, 'All values', [0.3, 0.3], [0.3, 0.6], 'right');
+  await expect.poll(() => selected(page)).toBe(marked);
+  await drag(page, 'All values', [0.3, 0.3], [0.3, 0.6]);
+  await expect(grid).not.toHaveAttribute('aria-rowcount', '5001');
+  await page.mouse.dblclick(...await center(page, 'All values'));
+  await expect(grid).toHaveAttribute('aria-rowcount', '5001');
+  expect(await selected(page)).toBe(marked);
+  // So a single click shows details.
+  await page.mouse.click(...await center(page, 'All values'));
+  await expect(page.getByTestId('explorer-details')).toContainText('Row ');
+  expect(await selected(page)).toBe(marked);
+
+  // The other charts mark their rows here too.
+  await drag(page, 'Distributions', [0.35, 0.25], [0.5, 0.3], 'right');
+  await expect.poll(() => selected(page)).toBeGreaterThan(marked);
+  await rows.getByRole('columnheader').nth(2).click();
+  await expect(rows.locator('[aria-sort="ascending"]')).toHaveCount(1);
+  // The table keeps its order and place while the axes show.
+  await page.mouse.move(...await center(page, 'All values'));
+  await page.mouse.wheel(0, 2800);
+  const firstRow = () => rows.locator('.table-plot-mirror [role=row]').first().getAttribute('aria-rowindex');
+  await expect.poll(async () => Number(await firstRow())).toBeGreaterThan(50);
+  const first = await firstRow();
+  await rows.getByRole('radio', { name: 'Lines between axes' }).click();
+  await expect(grid).toHaveCount(0);
+  await rows.getByRole('radio', { name: 'Table' }).click();
+  await expect(rows.locator('[aria-sort="ascending"]')).toHaveCount(1);
+  await expect.poll(firstRow).toBe(first);
+});
+
 test('charts survive many changes of the color', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, { lostContexts: 0 });
@@ -455,7 +503,7 @@ for (const renderer of RENDERERS) {
     await expect(panel(page, 'height by time')).toBeVisible();
     await expect(page.getByLabel('Color', { exact: true })).toHaveValue('c1');
     // Values that follow each other in time start as lines.
-    await expect(page.getByRole('radio', { name: 'Lines' })).toBeChecked();
+    await expect(page.getByRole('radio', { exact: true, name: 'Lines' })).toBeChecked();
 
     // The first half of the time. The other charts count its rows.
     await drag(page, 'height by time', [0.15, 0.06], [0.57, 0.83], 'right');

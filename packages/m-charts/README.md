@@ -7,7 +7,7 @@
 drawing, binning, zooming, selecting and filtering. You style individual rows,
 assign gestures and decide how your app responds to events. It works with any
 framework or none, and draws scatter plots, lines, maps, histograms and
-parallel coordinates on WebGPU or WebGL2.
+parallel coordinates on WebGPU or WebGL2, and tables of the same rows.
 
 **[Live demo](https://m-charts.matthiaslettl.com)** · [GitHub](https://github.com/MatthiasLettl/m-charts) ·
 [npm](https://www.npmjs.com/package/@matthiaslettl/m-charts) ·
@@ -22,7 +22,7 @@ coding agent can build the rest: the package includes
 [an integration guide](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/llms.md)
 written for agents and people.
 
-The live demo shows every chart on both renderers with up to 25 million points,
+The live demo shows every chart with up to 25 million rows,
 and links them in an explorer for a million rows or your own CSV and Parquet
 files.
 <!-- /shared:intro -->
@@ -212,6 +212,29 @@ plot.use(createDefaultParallelAxes()); // optional; without it, pass your own br
 plot.on('selectionchange', ({ sourceIndices }) => console.log(sourceIndices));
 plot.commands.commitBrushIntervals({ speed: { min: 14, max: 20 } });
 ```
+
+### Table
+
+Rows and columns with the values of the other charts. See [Tables](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/TABLE.md).
+
+```ts
+import { createDefaultTableBindings, createTablePlot } from '@matthiaslettl/m-charts';
+
+const host = document.querySelector<HTMLElement>('#chart')!;
+const columns = {
+  ids: ['A', 'B', 'C'],
+  values: {
+    zone: ['Airport', 'Harbor', 'Airport'],
+    fare: new Float32Array([42.5, 12.8, 38]),
+  },
+};
+const plot = await createTablePlot(host, {
+  columns,
+  spec: { columns: [{ key: 'zone', label: 'Zone', pinned: true }, { key: 'fare', label: 'Fare', unit: '$', bar: true }] },
+});
+plot.use(createDefaultTableBindings());
+plot.on('selectionchange', ({ sourceIndices }) => console.log(sourceIndices));
+```
 <!-- /shared:quick-start -->
 
 ## Choose a renderer
@@ -248,6 +271,10 @@ independent creation option.
   tilted, with altitudes. Points, paths, rays and segments combine over the same
   rows. Below them lies a map of MapLibre GL JS, of another library, or none. The
   gestures are those of the other charts or those of usual maps.
+- [Tables](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/TABLE.md) that scroll and sort up to 25 million rows, with the
+  gestures, selection, filters and links of the charts. Zoom out until all rows fit,
+  and the text turns into bars and colors. Columns move, resize and stay in place,
+  and cells can hold elements of your own.
 - WebGL2 scatter, histogram, and parallel-coordinate engines. Above
   `directSegmentLimit`, WebGL2 parallel coordinates switch to the same
   pairwise density and exact-style representatives as WebGPU, so a renderer
@@ -326,6 +353,7 @@ independent creation option.
   require a secure context and a browser/device that can return a WebGPU
   adapter. WebGPU availability and device limits can differ from WebGL2 even in
   the same browser.
+- `m-table` draws on a normal canvas and needs neither of them.
 - All engines also depend on modern browser APIs such as typed arrays,
   `ResizeObserver`, and pointer events.
 <!-- /shared:browser-support -->
@@ -359,6 +387,7 @@ selection becomes a filter only when the host explicitly applies that action.
 | Map | `createMapClientDataView({ columns })` | Color, opacity, size, width, shape, rotation |
 | Parallel coordinates | `createParallelClientDataView({ buffers })` | Color, opacity |
 | Raw histogram | `createHistogramClientDataView({ columns })` | Color, opacity |
+| Table | `createTableClientDataView({ columns })` | Color, opacity |
 
 Pass the controller as `clientView: { view }` when creating the plot, then edit
 it through `view.addFilter(...)`, `view.addTransformation(...)`, and
@@ -461,6 +490,7 @@ the package notes:
 - [HISTOGRAM_WEBGPU.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/HISTOGRAM_WEBGPU.md)
 - [PARALLEL.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/PARALLEL.md)
 - [PARALLEL_WEBGPU.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/PARALLEL_WEBGPU.md)
+- [TABLE.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/TABLE.md)
 
 For the detailed integration reference, see
 [llms.md](https://github.com/MatthiasLettl/m-charts/blob/main/packages/m-charts/llms.md).
@@ -712,6 +742,8 @@ Scatter has optional worker controllers for aggregation and selection; see
 - [SCATTER.md](SCATTER.md): scatter data contract, interactions and exported names.
 - [SCATTER_WEBGPU.md](SCATTER_WEBGPU.md): WebGPU point, bubble, and heat-map scatter.
 - [LINE.md](LINE.md): lines and areas, series, gaps, looks and live data.
+- [MAP.md](MAP.md): maps with points, paths, rays and segments, basemaps and globes.
+- [TABLE.md](TABLE.md): tables, their columns, sorting, overview and live data.
 - [HISTOGRAM.md](HISTOGRAM.md): histogram data contract and exported names.
 - [HISTOGRAM_WEBGPU.md](HISTOGRAM_WEBGPU.md): WebGPU histogram, WASM aggregation,
   exact bars, and large-data contracts.

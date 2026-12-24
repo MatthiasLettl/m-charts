@@ -1,0 +1,636 @@
+import { resolve } from 'node:path';
+import { expect, test, type CDPSession, type Page } from '@playwright/test';
+
+import type * as Fixture from '../browser/table.browser.ts';
+
+const fixture = `/@fs${resolve('tests/browser/table.browser.ts')}`;
+const HEADER = 36;
+const ROW = 28;
+/** The middle of a row, and places in the columns. */
+const rowY = (position: number) => HEADER + (position + 0.5) * ROW;
+const X = { id: 40, name: 150, value: 330, zone: 450 };
+
+test.use({ hasTouch: true, permissions: ['clipboard-read', 'clipboard-write'], viewport: { height: 700, width: 800 } });
+let cdp: CDPSession;
+const errors: string[] = [];
+test.beforeEach(async ({ context, page }) => {
+  errors.length = 0;
+  page.on('pageerror', ({ message }) => errors.push(message));
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  cdp = await context.newCDPSession(page);
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+});
+test.afterEach(async ({ page }) => {
+  await expect(page.locator('#host > *')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+type Api = typeof Fixture;
+type Callable = { [K in keyof Api]: Api[K] extends (...args: never[]) => unknown ? K : never }[keyof Api];
+function call<K extends Callable>(page: Page, name: K, ...args: unknown[]): Promise<Awaited<ReturnType<Extract<Api[K], (...args: never[]) => unknown>>>> {
+  return page.evaluate(async ({ args, fixture, name }) => (await import(fixture))[name](...args), { args, fixture, name }) as never;
+}
+const read = (page: Page) => call(page, 'read');
+const drag = async (page: Page, from: [number, number], to: [number, number], button: 'left' | 'middle' | 'right' = 'left') => {
+  await page.mouse.move(...from);
+  await page.mouse.down({ button });
+  await page.mouse.move(...to, { steps: 6 });
+  await page.mouse.up({ button });
+};
+type Finger = readonly [x: number, y: number];
+const touch = (type: 'touchEnd' | 'touchMove' | 'touchStart', ...fingers: Finger[]) =>
+  cdp.send('Input.dispatchTouchEvent', { touchPoints: fingers.map(([x, y], id) => ({ id, x, y })), type });
+
+test('a left drag shows only its rows, a middle click goes back', async ({ page }) => {
+  await call(page, 'open');
+  await drag(page, [X.name, rowY(2)], [X.name, rowY(5)]);
+  expect(await read(page)).toMatchObject({ rowCount: 4, rowHeight: ROW, selected: [], zoomed: 4 });
+  expect(await call(page, 'firstRows', 5)).toEqual([2, 3, 4, 5, null]);
+  // The rows of a zoom stay the same ones in another order.
+  await call(page, 'run', 'setSort', [{ columnId: 'id', direction: 'descending' }]);
+  expect(await call(page, 'firstRows')).toEqual([5, 4, 3, 2]);
+  await page.mouse.click(X.name, rowY(1), { button: 'middle' });
+  expect(await call(page, 'takeLog')).toContain('undo pointer');
+  await call(page, 'run', 'fitRows');
+  expect(await read(page)).toMatchObject({ rowCount: 200, zoomed: null });
+  await call(page, 'close');
+});
+
+test('right drags, clicks and modifiers select rows', async ({ page }) => {
+  await call(page, 'open');
+  await drag(page, [X.name, rowY(1)], [X.name, rowY(3)], 'right');
+  expect((await read(page)).selected).toEqual([1, 2, 3]);
+  await page.keyboard.down('Control');
+  await drag(page, [X.name, rowY(6)], [X.name, rowY(5)], 'right');
+  await page.mouse.click(X.name, rowY(2));
+  await page.mouse.click(X.name, rowY(8));
+  await page.keyboard.up('Control');
+  expect((await read(page)).selected).toEqual([1, 3, 5, 6, 8]);
+  await page.keyboard.down('Meta');
+  await drag(page, [X.name, rowY(10)], [X.name, rowY(11)], 'right');
+  await page.keyboard.up('Meta');
+  expect((await read(page)).selected).toEqual([1, 3, 5, 6, 8, 10, 11]);
+  await page.mouse.click(X.name, rowY(4));
+  await page.keyboard.down('Shift');
+  await page.mouse.click(X.name, rowY(7));
+  await page.keyboard.up('Shift');
+  expect((await read(page)).selected).toEqual([4, 5, 6, 7]);
+  await page.keyboard.press('Escape');
+  expect((await read(page)).selected).toEqual([]);
+  await call(page, 'close');
+});
+
+test('the usual gestures of tables select with the left button', async ({ page }) => {
+  await call(page, 'open', { preset: 'tables' });
+  await drag(page, [X.name, rowY(1)], [X.name, rowY(3)]);
+  expect(await read(page)).toMatchObject({ rowCount: 200, selected: [1, 2, 3] });
+  await page.keyboard.down('Shift');
+  await drag(page, [X.name, rowY(1)], [X.name, rowY(3)]);
+  await page.keyboard.up('Shift');
+  expect((await read(page)).zoomed).toBe(3);
+  await call(page, 'close');
+});
+
+test('gestures can be assigned, and events name the column', async ({ page }) => {
+  await call(page, 'open', { gestures: { click: 'event', drag: 'scroll', 'right-click': 'event', 'right-drag': false } });
+  await page.mouse.click(X.zone, rowY(1));
+  await page.mouse.click(X.value, rowY(1), { button: 'right' });
+  expect(await call(page, 'takeLog')).toEqual(['click commit zone', 'right-click commit value']);
+  expect(await call(page, 'run', 'getCellAtPoint', { xCssPx: X.zone, yCssPx: rowY(1) })).toMatchObject({
+    columnId: 'zone', position: 1, rect: { heightCssPx: ROW, widthCssPx: 140, xCssPx: 400, yCssPx: HEADER + ROW }, sourceIndex: 1, text: 'suburbs',
+  });
+  await drag(page, [X.name, rowY(8)], [X.name, rowY(3)]);
+  expect((await read(page)).top).toBe(5);
+  await call(page, 'close');
+});
+
+test('the header sorts, moves and resizes columns', async ({ page }) => {
+  await call(page, 'open');
+  await page.mouse.click(X.zone, 18);
+  await page.keyboard.down('Shift');
+  await page.mouse.click(X.value, 18);
+  await page.mouse.click(X.value, 18);
+  await page.keyboard.up('Shift');
+  expect((await read(page)).sort).toEqual(['zone ascending', 'value descending']);
+  const [first] = await call(page, 'firstRows', 1);
+  expect(first! % 3).toBe(2);
+  await expect(page.locator('[data-column-id=zone]')).toHaveAttribute('aria-sort', 'ascending');
+  await page.mouse.click(X.zone, 18);
+  expect((await read(page)).sort).toEqual(['zone descending']);
+  await page.mouse.click(X.zone, 18);
+  expect((await read(page)).sort).toEqual([]);
+
+  await call(page, 'takeLog');
+  await drag(page, [400, 18], [450, 18]);
+  expect((await read(page)).widths.value).toBe(170);
+  expect((await call(page, 'takeLog')).at(-1)).toBe('resize value commit');
+  await page.mouse.dblclick(450, 18);
+  expect((await read(page)).widths.value).toBeLessThan(120);
+  await drag(page, [X.name, 18], [300, 18]);
+  expect((await read(page)).columns).toEqual(['id', 'value', 'name', 'zone']);
+  // A pinned column keeps its group.
+  await call(page, 'run', 'setColumnPinned', 'zone', true);
+  await drag(page, [X.id, 18], [600, 18]);
+  expect((await read(page)).columns[0]).toBe('id');
+  await call(page, 'run', 'setColumnHidden', 'value', true);
+  expect((await read(page)).columns).toEqual(['id', '(value)', 'name', 'zone']);
+  await call(page, 'close');
+});
+
+test('the wheel scrolls, and with Ctrl it flattens the rows down to an overview', async ({ page }) => {
+  await call(page, 'open', { count: 5000 });
+  await page.mouse.move(X.name, rowY(3));
+  await page.mouse.wheel(0, 280);
+  expect((await read(page)).top).toBe(10);
+  await page.keyboard.down('Control');
+  for (let step = 0; step < 30; step += 1) await page.mouse.wheel(0, 200);
+  await page.keyboard.up('Control');
+  const { rowHeight, top } = await read(page);
+  expect(rowHeight).toBeCloseTo(364 / 5000, 5);
+  expect(top).toBe(0);
+  // Every value has a bar, and most of them are longer than this.
+  expect((await call(page, 'pixel', 300, 200))[3]).toBeGreaterThan(0);
+  // A drag over the overview shows its rows with text again.
+  await drag(page, [X.name, HEADER + 100], [X.name, HEADER + 104]);
+  const zoomed = await read(page);
+  expect(zoomed.zoomed).toBeGreaterThan(40);
+  expect(zoomed.zoomed).toBeLessThan(100);
+  await call(page, 'close');
+});
+
+test('the page scrolls on at the last row', async ({ page }) => {
+  await page.evaluate(() => { document.body.style.height = '3000px'; });
+  await call(page, 'open', { count: 20 });
+  await page.mouse.move(X.name, rowY(3));
+  await page.mouse.wheel(0, 2000);
+  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  await page.waitForTimeout(350);
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(0);
+  await call(page, 'close');
+});
+
+test('a drag beyond the last visible row scrolls', async ({ page }) => {
+  await call(page, 'open');
+  await page.mouse.move(X.name, rowY(5));
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(X.name, 396, { steps: 5 });
+  await expect.poll(async () => (await read(page)).top).toBeGreaterThan(5);
+  await page.mouse.up({ button: 'right' });
+  const { selected } = await read(page);
+  expect(selected[0]).toBe(5);
+  expect(selected.length).toBeGreaterThan(12);
+  await call(page, 'close');
+});
+
+test('the keyboard reaches every cell and the header', async ({ page }) => {
+  await call(page, 'open');
+  await page.locator('#host').focus();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowRight');
+  expect((await read(page)).focus).toEqual([1, 'name']);
+  await page.waitForTimeout(200);
+  const active = await page.locator('#host').getAttribute('aria-activedescendant');
+  await expect(page.locator(`[id="${active}"]`)).toHaveText('Name 1');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('Shift+ArrowDown');
+  expect((await read(page)).selected).toEqual([1, 2, 3]);
+  await page.keyboard.press('Control+c');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('1\tName 1\t37\tsuburbs\n2\tName 2\t74\tairport\n3\tName 3\t10\tcity');
+  expect(await call(page, 'takeLog')).toContain('copy 3 true');
+  await page.keyboard.press('Space');
+  expect((await read(page)).selected).toEqual([1, 2]);
+  await page.keyboard.press('Control+a');
+  expect((await read(page)).selected.length).toBe(200);
+  await page.keyboard.press('End');
+  expect(await read(page)).toMatchObject({ focus: [199, 'name'], top: 187 });
+  await page.keyboard.press('Home');
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('Enter');
+  expect((await read(page)).sort).toEqual(['name ascending']);
+  await page.keyboard.press('Alt+ArrowRight');
+  await page.keyboard.press('Alt+Shift+ArrowRight');
+  expect(await read(page)).toMatchObject({ columns: ['id', 'value', 'name', 'zone'], widths: { name: 216 } });
+  // A step goes past a hidden column, and not into the pinned ones.
+  await call(page, 'run', 'setColumnHidden', 'value', true);
+  await page.keyboard.press('Alt+Shift+ArrowLeft');
+  expect((await read(page)).columns).toEqual(['id', '(value)', 'name', 'zone']);
+  await call(page, 'run', 'setColumnHidden', 'value', false);
+  await call(page, 'run', 'setColumnHidden', 'zone', true);
+  await call(page, 'run', 'moveColumn', { columnId: 'name', index: 1 });
+  await call(page, 'run', 'moveColumn', { columnId: 'zone', index: 2 });
+  await page.keyboard.press('Alt+Shift+ArrowRight');
+  expect((await read(page)).columns).toEqual(['id', '(zone)', 'value', 'name']);
+  await call(page, 'close');
+});
+
+test('fingers scroll, select, zoom and undo', async ({ page }) => {
+  await call(page, 'open', { count: 2000 });
+  await touch('touchStart', [X.name, 300]);
+  for (let step = 1; step <= 10; step += 1) await touch('touchMove', [X.name, 300 - step * 14]);
+  await page.waitForTimeout(120);
+  await touch('touchEnd');
+  expect((await read(page)).top).toBeGreaterThan(3);
+  await call(page, 'run', 'fitRows');
+  await touch('touchStart', [X.name, rowY(2)]);
+  await page.waitForTimeout(600);
+  for (let step = 1; step <= 4; step += 1) await touch('touchMove', [X.name, rowY(2) + step * 14]);
+  await touch('touchEnd');
+  expect((await read(page)).selected).toEqual([2, 3, 4]);
+  await touch('touchStart', [200, 100], [200, 300]);
+  for (let step = 1; step <= 8; step += 1) await touch('touchMove', [200, 100 + step * 10], [200, 300 - step * 10]);
+  await touch('touchEnd');
+  expect((await read(page)).rowHeight).toBeLessThan(10);
+  await call(page, 'takeLog');
+  for (let tap = 0; tap < 2; tap += 1) {
+    await touch('touchStart', [X.name, 200]);
+    await touch('touchEnd');
+  }
+  await expect.poll(() => call(page, 'takeLog')).toContain('undo pointer');
+  await call(page, 'close');
+});
+
+test('boxes, colors and elements of the application', async ({ page }) => {
+  await call(page, 'open', { extras: true });
+  // Boxes before the first column take one row in or out, also with a drag and Shift.
+  await page.mouse.click(20, rowY(1));
+  await page.mouse.click(20, rowY(4));
+  await page.keyboard.down('Shift');
+  await page.mouse.click(20, rowY(6));
+  await page.keyboard.up('Shift');
+  await page.mouse.click(20, rowY(5));
+  expect((await read(page)).selected).toEqual([1, 4, 6]);
+  const all = page.getByRole('checkbox', { name: 'Select all rows' });
+  expect(await all.evaluate((box: HTMLInputElement) => box.indeterminate)).toBe(true);
+  await all.click();
+  expect((await read(page)).selected.length).toBe(200);
+  await expect(all).toBeChecked();
+  await all.click();
+  expect((await read(page)).selected).toEqual([]);
+  await expect(all).not.toBeChecked();
+
+  // A stripe, a cell with its own color, a tint and colored text.
+  expect(await call(page, 'pixel', 2, rowY(0))).toEqual([255, 0, 0, 255]);
+  expect(await call(page, 'pixel', 2, rowY(1))).toEqual([0, 0, 0, 0]);
+  expect(await call(page, 'pixel', 370, rowY(1))).toEqual([0, 255, 0, 255]);
+  await call(page, 'update', { rowColor: 'background' });
+  const tint = await call(page, 'pixel', 700, rowY(0));
+  expect(tint[0]).toBe(255);
+  expect(tint[3]).toBeGreaterThan(20);
+  expect(tint[3]).toBeLessThan(80);
+
+  // Elements react by themselves, and scrolling fills only the ones of new rows.
+  await page.getByRole('button', { exact: true, name: 'i3' }).click();
+  expect(await call(page, 'takeLog')).toEqual(expect.arrayContaining(['info 3']));
+  expect((await read(page)).selected).toEqual([]);
+  const before = await page.evaluate(async (path) => ({ ...(await import(path)).renders }), fixture);
+  await call(page, 'run', 'scrollBy', { rows: 1 });
+  const after = await page.evaluate(async (path) => ({ ...(await import(path)).renders }), fixture);
+  expect(after.filled - before.filled).toBe(1);
+  await call(page, 'run', 'showOverview');
+  await expect(page.getByRole('button', { name: 'i3' })).toBeHidden();
+  await call(page, 'run', 'fitRows');
+  // They stay with their rows, and screen readers find them in the right one.
+  await expect(page.getByRole('button', { exact: true, name: 'i3' })).toBeVisible();
+  const owner = page.locator('[role=row][aria-rowindex="5"]');
+  await expect(owner).toContainText('Name 3');
+  await expect(page.locator(`[id="${await owner.getAttribute('aria-owns')}"]`)).toHaveText('i3');
+  // A finger on a button scrolls the table, and only a tap belongs to the button.
+  await call(page, 'takeLog');
+  await touch('touchStart', [150, rowY(8)]);
+  for (let step = 1; step <= 5; step += 1) await touch('touchMove', [150, rowY(8) - step * ROW]);
+  await page.waitForTimeout(100);
+  await touch('touchEnd');
+  expect((await read(page)).top).toBeGreaterThan(4);
+  expect(await call(page, 'takeLog')).not.toContainEqual(expect.stringContaining('info'));
+  await call(page, 'run', 'fitRows');
+  await page.touchscreen.tap(150, rowY(2));
+  expect(await call(page, 'takeLog')).toContain('info 2');
+  expect((await read(page)).selected).toEqual([]);
+  // Columns without values are not part of a copy, and cannot sort.
+  await call(page, 'run', 'selectRows', { from: 0, to: 0 });
+  expect(await call(page, 'run', 'getSelectionText', { headers: true })).toBe('id\tname\tvalue\tzone\n0\tName 0\t0\tcity');
+  await page.mouse.click(145, 18);
+  expect((await read(page)).sort).toEqual([]);
+  await call(page, 'close');
+  const { cleaned, filled } = await page.evaluate(async (path) => ({ ...(await import(path)).renders }), fixture);
+  expect(cleaned).toBe(filled);
+});
+
+test('rows can be found, marked and updated', async ({ page }) => {
+  await call(page, 'open', { count: 1000, sort: [{ columnId: 'id', direction: 'descending' }] });
+  expect(await call(page, 'run', 'scrollToRow', { align: 'center', sourceIndex: 500 })).toBe(true);
+  const { top } = await read(page);
+  expect(top).toBeGreaterThan(490);
+  expect(top).toBeLessThan(499);
+  expect(await call(page, 'run', 'getRowPosition', 500)).toBe(499);
+  await call(page, 'run', 'zoomToRows', { sourceIndices: [1, 2, 3] });
+  expect(await call(page, 'run', 'scrollToRow', { sourceIndex: 500 })).toBe(false);
+  // Fewer rows drop what no longer exists.
+  await call(page, 'run', 'selectRows', { sourceIndices: [1, 2] });
+  await call(page, 'run', 'fitRows');
+  await call(page, 'run', 'zoomToRows', { from: 0, to: 199 });
+  expect((await read(page)).rowHeight).toBeLessThan(14);
+  await call(page, 'takeLog');
+  await call(page, 'updateColumns', 1200);
+  expect(await call(page, 'takeLog')).toContain('rows commit');
+  expect(await read(page)).toMatchObject({ rowCount: 1200, rowHeight: ROW, zoomed: null });
+  await call(page, 'updateColumns', 2);
+  expect(await read(page)).toMatchObject({ rowCount: 2, sort: ['id descending'], zoomed: null });
+  expect(await call(page, 'firstRows')).toEqual([1, 0, null, null]);
+  await expect(call(page, 'update', { spec: { columns: [{ key: 'nope' }] } })).rejects.toThrow(/not in columns\.values/);
+  expect((await read(page)).rowCount).toBe(2);
+  await call(page, 'close');
+});
+
+test('marks show selected rows and jumps in every zoom', async ({ page }) => {
+  await call(page, 'open', { count: 100 });
+  await call(page, 'run', 'selectRows', { sourceIndices: [99] });
+  expect((await call(page, 'readMarks'))![0]).toBeGreaterThan(355);
+  await call(page, 'close');
+
+  // The marks also go when the selection and the rows change at once.
+  await call(page, 'open', { count: 5000 });
+  await call(page, 'run', 'selectRows', { from: 0, to: 4000 });
+  expect(await call(page, 'readMarks')).not.toBeNull();
+  await call(page, 'replaceAll', 4000);
+  expect(await call(page, 'readMarks')).toBeNull();
+  await call(page, 'close');
+
+  // A line of the overview stands for many rows here.
+  await call(page, 'open', { count: 100_000, sort: [{ columnId: 'id', direction: 'descending' }] });
+  await call(page, 'run', 'showOverview');
+  const lines = await call(page, 'findJump', 25_000);
+  expect(lines.length).toBeGreaterThanOrEqual(2);
+  for (const line of lines) expect(line).toBeCloseTo(0.75, 2);
+  await call(page, 'close');
+});
+
+test('a copy has the rows that show', async ({ page }) => {
+  await call(page, 'open');
+  await call(page, 'run', 'selectRows', { from: 0, to: 9 });
+  await call(page, 'run', 'zoomToRows', { from: 5, to: 30 });
+  await call(page, 'takeLog');
+  await call(page, 'run', 'copySelection');
+  await call(page, 'run', 'copySelection', { maxRows: 3 });
+  await call(page, 'run', 'fitRows');
+  await call(page, 'run', 'zoomToRows', { from: 20, to: 30 });
+  expect(await call(page, 'run', 'copySelection')).toBe(false);
+  expect((await call(page, 'takeLog')).filter((entry) => entry.startsWith('copy'))).toEqual(['copy 5 true', 'copy 3 true truncated', 'copy 0 false']);
+  expect((await page.evaluate(() => navigator.clipboard.readText())).split('\n').length).toBe(3);
+  await call(page, 'close');
+});
+
+test('a new order keeps the filter, the zoom and new names', async ({ page }) => {
+  expect(await call(page, 'openManyFiltered')).toEqual({ first: { isOrdering: true, rowCount: 2_000_000 }, isAsPromised: true, top: 0, zooms: [{ rows: 200_000, top: 0 }] });
+  await call(page, 'close');
+  expect(await call(page, 'sortRenamedCategories')).toEqual([[0, 1, 2], [2, 1, 0]]);
+  await call(page, 'close');
+  expect(await call(page, 'refillRows')).toEqual({ after: [0, 1, 2], before: [2, 1, 0], copied: '3', hover: 40, position: 2, recreated: [0, 2] });
+  await call(page, 'close');
+});
+
+test('a column that somebody unpinned stays so on the next visits', async ({ page }) => {
+  expect(await call(page, 'storeUnpinned')).toEqual([0, 0, 0]);
+  expect(await call(page, 'restoreLayout')).toEqual(['id!', 'name', 'value', 'zone']);
+  await call(page, 'close');
+});
+
+test('taking out a row leaves hidden rows selected', async ({ page }) => {
+  expect(await call(page, 'toggleHidden')).toEqual({ boxes: [[0, 1, 2], [2]], linked: [2], own: [2] });
+  await call(page, 'close');
+});
+
+test('columns without a chosen width fit new values and fonts', async ({ page }) => {
+  expect(await call(page, 'refit')).toEqual({ error: 'Cannot sort by "other", which is not a column of the table.', fits: true, grows: true, isLonger: true, least: 450, text: 2 });
+  await call(page, 'close');
+});
+
+test('widths follow formulas and new columns, but not filters', async ({ page }) => {
+  expect(await call(page, 'refitView')).toEqual({ grows: true, isStable: true, reasons: ['filter', 'data'], returned: 200 });
+  await call(page, 'close');
+});
+
+test('the selection stays usable when its rows are gone or on another page', async ({ page }) => {
+  expect(await call(page, 'deleteSelected')).toEqual({
+    all: [5, 10, 11, 12, 20], none: [5, 20], paged: { ids: ['b'], selected: [5, 11, 20] }, removed: { ids: ['r1', 'r2'], selected: [1, 2] }, untoggled: [5, 20],
+  });
+  await call(page, 'close');
+});
+
+for (const height of [400, 400.25, 400.75]) {
+  test(`the overview keeps its last row, its texts and all rows at a height of ${height}`, async ({ page }) => {
+    expect(await call(page, 'keepOverview', height)).toEqual({
+      afterFilter: true, afterHiding: true, afterReset: 28, few: 28, hasTexts: true, isLastMarked: true, isReported: [true, true, true], knowsSize: true,
+      started: { rowHeight: 4, top: 5000 }, withScrollbar: true,
+    });
+    await call(page, 'close');
+  });
+}
+
+test('an update reports the view that it ends with', async ({ page }) => {
+  for (const isControlled of [false, true]) {
+    expect(await call(page, 'updateWithPlace', isControlled)).toEqual([{ isKnown: true, top: 0 }, { isKnown: true, top: 50 }]);
+  }
+  expect(await call(page, 'updateManyWithPlace')).toEqual([5000, 5000, 7]);
+  await call(page, 'close');
+  expect(await call(page, 'changeWhileSorting')).toEqual({
+    echoed: [0, 'sort 0'], flat: [30, 2, 9000], later: 60, merged: [30, 40, 5000], overviewRows: 800_000, reported: [[true, true], [true, true]],
+    tops: { echo: 5000, height: 900, sideways: 5000 },
+    zooms: [[false, false, 5000], [true, false, 70], [true, true, 0]],
+  });
+  await call(page, 'close');
+  expect(await call(page, 'echoOverview')).toEqual({ withPlace: [true, true], withView: [true, true] });
+  await call(page, 'close');
+});
+
+test('a zoom with the wheel stays a step when scrolling follows, also over buttons in cells', async ({ page }) => {
+  await call(page, 'open', { extras: true });
+  const button = (await page.locator('.table-plot-element button').nth(3).boundingBox())!;
+  await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
+  await page.mouse.wheel(0, 280);
+  await expect.poll(async () => (await read(page)).top).toBe(10);
+  await call(page, 'takeLog');
+  // Both within the time that a wheel has to go on.
+  await page.locator('canvas').first().evaluate((canvas) => {
+    for (const ctrlKey of [true, false]) canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 200, clientY: 200, ctrlKey, deltaY: 60 }));
+  });
+  await page.waitForTimeout(250);
+  expect((await call(page, 'takeLog')).filter((entry) => entry.endsWith('commit'))).toEqual(['zoom commit', 'scroll commit']);
+
+  // Windows and Linux repeat a held key.
+  await page.locator('#host').focus();
+  await page.mouse.move(200, 200);
+  for (let notch = 0; notch < 6; notch += 1) {
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -30);
+  }
+  await page.keyboard.up('Control');
+  await page.waitForTimeout(250);
+  expect((await call(page, 'takeLog')).filter((entry) => entry.endsWith('commit'))).toEqual(['zoom commit']);
+
+  // The scrollbar at the right edge.
+  await page.mouse.move(200, 200);
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, 30);
+  await page.keyboard.up('Control');
+  await page.mouse.move(794, 300);
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.waitForTimeout(250);
+  expect((await call(page, 'takeLog')).filter((entry) => entry.endsWith('commit'))).toEqual(['zoom commit', 'scroll commit']);
+  await call(page, 'close');
+});
+
+test('a line of the overview shows the average of all its rows', async ({ page }) => {
+  expect(await call(page, 'averageLines')).toEqual({ colors: [1, 1], isHalf: true });
+  await call(page, 'close');
+});
+
+test('rows that a drag scrolls are reported once it ends', async ({ page }) => {
+  await call(page, 'open');
+  await page.mouse.move(X.name, rowY(3));
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(X.name, 398, { steps: 6 });
+  await expect.poll(async () => (await read(page)).top).toBeGreaterThan(3);
+  await page.mouse.up({ button: 'right' });
+  const log = await call(page, 'takeLog');
+  expect(log.filter((entry) => entry === 'scroll commit')).toHaveLength(1);
+  // A zoom starts from there.
+  await page.mouse.move(X.name, rowY(2));
+  await page.mouse.down();
+  await page.mouse.move(X.name, rowY(5), { steps: 3 });
+  await page.mouse.wheel(0, 280);
+  await page.mouse.up();
+  const zoomed = (await call(page, 'takeLog')).filter((entry) => entry.endsWith('commit'));
+  expect(zoomed).toEqual(['scroll commit', 'rectangle-zoom commit']);
+  await call(page, 'close');
+});
+
+test('a wheel for one direction ignores the other one', async ({ page }) => {
+  await page.locator('#host').evaluate((host) => { host.style.width = '360px'; });
+  await call(page, 'open', { gestures: { wheel: { action: 'scroll', axis: 'y' } } });
+  const { x, y } = (await page.locator('#host').boundingBox())!;
+  await page.mouse.move(x + 200, y + 200);
+  await page.mouse.wheel(90, 280);
+  await call(page, 'read');
+  expect((await call(page, 'run', 'getLayout')).viewport).toMatchObject({ left: 0, top: 10 });
+  await call(page, 'close');
+});
+
+test('the box in the header does not wait for the counts', async ({ page }) => {
+  expect(await call(page, 'clickHeaderBoxFast')).toEqual([200, 0]);
+  await call(page, 'close');
+});
+
+test('the focus brings its column into view, together with the rows', async ({ page }) => {
+  await page.locator('#host').evaluate((host) => { host.style.width = '360px'; });
+  await call(page, 'open');
+  await call(page, 'addHeaderButtons');
+  await page.getByRole('button', { name: 'filter value' }).focus();
+  await page.keyboard.press('Tab');
+  const button = page.getByRole('button', { name: 'filter zone' });
+  await expect(button).toBeFocused();
+  await call(page, 'read');
+  const { columns } = await call(page, 'run', 'getLayout');
+  const { xCssPx, widthCssPx } = columns.find(({ columnId }) => columnId === 'zone')!;
+  expect(xCssPx + widthCssPx).toBeLessThanOrEqual(360);
+  expect((await page.locator('[data-column-id="zone"]').boundingBox())!.x).toBeCloseTo(xCssPx, 0);
+  await call(page, 'close');
+});
+
+test('many rows are sorted in the background', async ({ page }) => {
+  await call(page, 'open', { count: 400_000 });
+  await page.mouse.click(X.value, 18);
+  await expect.poll(async () => (await read(page)).rowCount).toBe(400_000);
+  await expect(page.locator('#host')).toHaveAttribute('aria-busy', 'false');
+  // Equal values keep the order of the rows.
+  expect(await call(page, 'firstRows')).toEqual([0, 101, 202, 303]);
+  await call(page, 'close');
+});
+
+test('a link filters the table, or only marks its selection elsewhere', async ({ page }) => {
+  expect(await call(page, 'checkLink', true)).toEqual({ afterScatter: { count: 0, rows: 50, selected: 0 }, afterTable: { count: 10, rows: 200 } });
+  await call(page, 'close');
+  expect(await call(page, 'checkLink', false)).toEqual({ afterScatter: { count: 50, rows: 50, selected: 10 }, afterTable: { count: 200, rows: 200 } });
+  await call(page, 'close');
+});
+
+test('a stream still follows after a selection, another size or a hidden start', async ({ page }) => {
+  expect(await call(page, 'followOn')).toEqual({
+    afterEcho: [true, true], afterFullEcho: [true, true, true], afterOptions: true, afterResize: [true, true], afterSelection: [true, true], afterTab: [true, true], withLessRoom: true,
+  });
+  await call(page, 'feed', null);
+  await call(page, 'close');
+});
+
+test('a stream appends rows and follows them until somebody scrolls', async ({ page }) => {
+  await call(page, 'openStream', 'expand');
+  expect(await call(page, 'feed', 100)).toEqual({ following: true, loaded: 140 });
+  expect((await read(page)).top).toBe(127);
+  await page.mouse.move(X.name, rowY(3));
+  await page.mouse.wheel(0, -280);
+  expect(await call(page, 'feed', 100)).toEqual({ following: false, loaded: 240 });
+  expect(await read(page)).toMatchObject({ rowCount: 240, top: 117 });
+  await call(page, 'resume');
+  expect((await read(page)).top).toBe(227);
+  // A zoom has no new rows, so going on also ends it.
+  await call(page, 'run', 'zoomToRows', { from: 0, to: 4 });
+  await call(page, 'resume');
+  expect(await call(page, 'feed', 10)).toEqual({ following: true, loaded: 250 });
+  expect(await read(page)).toMatchObject({ rowCount: 250, rowHeight: ROW, top: 237, zoomed: null });
+  await call(page, 'run', 'zoomToRows', { from: 0, to: 199 });
+  await call(page, 'resume');
+  expect(await read(page)).toMatchObject({ rowHeight: ROW, top: 237, zoomed: null });
+  await call(page, 'run', 'showOverview');
+  await call(page, 'resume');
+  expect(await read(page)).toMatchObject({ rowHeight: ROW, top: 237 });
+  await call(page, 'feed', null);
+  await call(page, 'close');
+
+  expect(await call(page, 'streamExactTimes')).toEqual([1, 0]);
+  await call(page, 'close');
+  expect(await call(page, 'streamDuringSort')).toEqual([2_000_000, 1_999_999]);
+  await call(page, 'close');
+  expect(await call(page, 'streamLateEncoding')).toEqual([
+    'Streamed table column "value" changed its encoding between batches.', 'Streamed table column "value" cannot use indexDisplay.', 'none',
+    'Streamed table column "value" changed its encoding between batches.',
+  ]);
+  expect(await call(page, 'streamLateMarks')).toEqual({
+    later: { hover: null, selected: ['45', '70'] }, marks: { copied: '45', hover: 45 }, rowCount: 260, showsAll: true, top: 0,
+  });
+  await call(page, 'close');
+  expect(await call(page, 'streamOtherEncoding')).toEqual({
+    error: 'Streamed table column "zone" changed its encoding between batches.', isWider: true, rows: 2,
+  });
+  await call(page, 'close');
+
+  // New rows that already are in order are there once.
+  await call(page, 'openStream', 'preserve', [{ columnId: 'id', direction: 'ascending' }]);
+  await call(page, 'takeRowCounts');
+  await call(page, 'feed', 10);
+  expect(new Set(await call(page, 'takeRowCounts'))).toEqual(new Set([50]));
+  await call(page, 'feed', null);
+  await call(page, 'close');
+
+  // Sorted rows find their place, and the selection stays with its rows.
+  await call(page, 'openStream', 'preserve', [{ columnId: 'id', direction: 'descending' }]);
+  await call(page, 'run', 'selectRows', { sourceIndices: [39] });
+  await call(page, 'feed', 10);
+  await call(page, 'feed', null);
+  expect(await call(page, 'firstRows', 2)).toEqual([49, 48]);
+  expect((await read(page)).selected).toEqual([39]);
+  await call(page, 'close');
+});
+
+test('a table leaves nothing behind', async ({ page }) => {
+  const before = await call(page, 'leftovers');
+  await call(page, 'open', { extras: true });
+  await page.locator('#host').focus();
+  await page.keyboard.press('ArrowDown');
+  await call(page, 'close');
+  const after = await call(page, 'leftovers');
+  expect({ ...after, attributes: after.attributes.filter((name) => name !== 'class' && name !== 'style'), style: after.style || null })
+    .toEqual({ ...before, attributes: before.attributes.filter((name) => name !== 'class' && name !== 'style') });
+});

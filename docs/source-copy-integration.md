@@ -16,6 +16,7 @@ To copy the complete entry, keep these folders under one
   and `xy-plot`
 - `core` and `engine` from each of `m-scatter`, `m-line`, `m-map`, `m-histogram`
   and `m-parallel`, and `m-map/adapters`
+- `core`, `engine` and `adapters` from `m-table`
 - `core`, `engine` and `adapters` from each corresponding `m-*-webgpu` folder
 
 Include `@webgpu/types` before TypeScript 7.1. The embedded Rust
@@ -42,7 +43,7 @@ packages/m-charts/src/client-data-view -> src/vendor/m-charts/client-data-view
 ```
 
 The chart core exports import `client-data-view` even when no view is attached,
-including in WebGL2 integrations. Scatter plots, lines and maps also share `xy-plot`:
+including in WebGL2 integrations. Scatter plots, lines, maps and tables also share `xy-plot`:
 
 ```text
 packages/m-charts/src/xy-plot -> src/vendor/m-charts/xy-plot
@@ -67,6 +68,7 @@ as the default required source. Add `adapters`, scatter `workers`, or chart
 | Histogram WebGPU | The histogram `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-histogram-webgpu/core`, and `packages/m-charts/src/m-histogram-webgpu/engine` | Add `m-histogram-webgpu/adapters` for live typed batches and `@webgpu/types` before TypeScript 7.1. The shared `plot-engine` folder contains the embedded Rust aggregation binary. |
 | Parallel | `packages/m-charts/src/m-parallel/core`, `packages/m-charts/src/m-parallel/engine` | Add `adapters` for dataset helpers and `react` for the framework-free color-rule helpers. |
 | Parallel WebGPU | The parallel `core` and `engine` contract above, plus `packages/m-charts/src/plot-engine-webgpu`, `packages/m-charts/src/m-parallel-webgpu/core`, and `packages/m-charts/src/m-parallel-webgpu/engine` | Add `m-parallel-webgpu/adapters` for live typed batches and `@webgpu/types` before TypeScript 7.1. Both renderers support `createParallelWebgpuBuffers`. |
+| Table | `packages/m-charts/src/xy-plot`, `packages/m-charts/src/m-table/core`, `packages/m-charts/src/m-table/engine` | Add `m-table/adapters` for live typed batches. |
 
 All copied folders are framework-neutral. Despite their name, the `react`
 folders hold only color-rule helpers and need neither React nor JSX. Do not copy demo
@@ -100,6 +102,7 @@ src/vendor/m-charts/m-map
 src/vendor/m-charts/m-map-webgpu
 src/vendor/m-charts/m-histogram
 src/vendor/m-charts/m-histogram-webgpu
+src/vendor/m-charts/m-table
 src/vendor/m-charts/m-parallel
 src/vendor/m-charts/m-parallel-webgpu
 ```
@@ -527,6 +530,7 @@ These examples use the fixed WebGPU entry.
 | Map | `createMapClientDataView` from `m-map/core` | `createMapPlot` from `m-map-webgpu/engine` |
 | Parallel | `createParallelClientDataView` from `m-parallel/core` | `createParallelWebgpuPlot` from `m-parallel-webgpu/engine` |
 | Histogram | `createHistogramClientDataView` from `m-histogram/core` | `createHistogramWebgpuPlot` from `m-histogram-webgpu/engine` |
+| Table | `createTableClientDataView` from `m-table/core` | `createTablePlot` from `m-table/engine` |
 
 Import shared controller types and `createClientDataViewWorkerEvaluator` from
 `client-data-view/index.js`. Bundle `client-data-view/core/worker.ts` as a module
@@ -659,6 +663,8 @@ You can pass chart contracts directly or copy optional adapters:
 - Lines: pass `LineColumns`, `LinePlotSpec` and `LineViewport`. Scatter columns
   work as they are.
 - Map: pass `MapColumns` and `MapPlotSpec`, and optionally a `MapBasemap`.
+- Table: pass `TableColumns`, and optionally a `TablePlotSpec`. `createTableColumns`
+  turns the columns of a scatter plot, a line plot or a map into `TableColumns`.
 - Histogram: pass `HistogramColumns`, `HistogramPlotSpec`, optional
   `HistogramAggregationSet`, and `HistogramViewport`, or copy
   `m-histogram/adapters`.

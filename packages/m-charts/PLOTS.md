@@ -1,7 +1,7 @@
 # Choosing a renderer
 
 The framework-free `@matthiaslettl/m-charts` entry provides asynchronous factories for
-scatter plots, lines, maps, histograms and parallel coordinates. Use it when the application can
+scatter plots, lines, maps, histograms, parallel coordinates and tables. Use it when the application can
 await startup. Existing imports, including the short paths, `Fast` names and
 WebGPU-specific entries, keep their original signatures and renderer choice.
 No migration is required. Install with `npm install @matthiaslettl/m-charts`.
@@ -156,6 +156,29 @@ plot.on('selectionchange', ({ sourceIndices }) => console.log(sourceIndices));
 plot.commands.commitBrushIntervals({ speed: { min: 14, max: 20 } });
 ```
 
+### Table
+
+Rows and columns with the values of the other charts. See [Tables](TABLE.md).
+
+```ts
+import { createDefaultTableBindings, createTablePlot } from '@matthiaslettl/m-charts';
+
+const host = document.querySelector<HTMLElement>('#chart')!;
+const columns = {
+  ids: ['A', 'B', 'C'],
+  values: {
+    zone: ['Airport', 'Harbor', 'Airport'],
+    fare: new Float32Array([42.5, 12.8, 38]),
+  },
+};
+const plot = await createTablePlot(host, {
+  columns,
+  spec: { columns: [{ key: 'zone', label: 'Zone', pinned: true }, { key: 'fare', label: 'Fare', unit: '$', bar: true }] },
+});
+plot.use(createDefaultTableBindings());
+plot.on('selectionchange', ({ sourceIndices }) => console.log(sourceIndices));
+```
+
 ## Startup behavior
 
 | Creation option | Startup behavior |
@@ -193,6 +216,10 @@ factory of your own.
 | Map | `createMapPlot` | `columns`, `spec` | `createMapStreamingPlot` |
 | Histogram | `createHistogramPlot` | `columns` and `spec`, or pre-aggregated bars | `createHistogramStreamingPlot` |
 | Parallel | `createParallelPlot` | `buffers: createParallelPlotBuffers(columns)` | `createParallelStreamingPlot` |
+| Table | `createTablePlot` | `columns` | `createTableStreamingPlot` |
+
+A table draws text, which browsers do best on a normal canvas. It takes no
+`renderer`, `plot.renderer` is `'canvas2d'`, and it runs without WebGPU and WebGL2.
 
 Both renderers accept the same compact parallel buffers and switch to the same
 pairwise density for large inputs. `renderMode`, `binResolution`,
@@ -212,15 +239,17 @@ row occupies a texel in the selection mask. The maximum row count is
 - Create a resident view with `createScatterClientDataView({ columns })`,
   `createLineClientDataView({ columns })`,
   `createMapClientDataView({ columns })`,
-  `createHistogramClientDataView({ columns })` or
-  `createParallelClientDataView({ buffers })`. Attach it during creation.
+  `createHistogramClientDataView({ columns })`,
+  `createParallelClientDataView({ buffers })` or
+  `createTableClientDataView({ columns })`. Attach it during creation.
   Mutate filters, transformations and styles on the view. Original row
   identities survive these edits. Recreate plot and view to change the source.
   See [Client Data Views](CLIENT_DATA_VIEW.md).
 - For a stream pass `dataSource` with typed batches and matching metadata.
   Reuse the shapes from the [scatter](SCATTER_WEBGPU.md), [line](LINE.md#live-data),
   [map](MAP.md#live-data),
-  [histogram](HISTOGRAM_WEBGPU.md) and [parallel](PARALLEL_WEBGPU.md) guides.
+  [histogram](HISTOGRAM_WEBGPU.md), [parallel](PARALLEL_WEBGPU.md) and
+  [table](TABLE.md#live-data) guides.
   Parallel requires full-stream domains. Histogram streams require raw rows.
   A stream owns its growing source, so it cannot attach a resident view.
 - The first nonempty batch is retained during renderer selection. Fallback

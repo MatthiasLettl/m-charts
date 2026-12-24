@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import type { PlotLink } from '@matthiaslettl/m-charts';
+import { createRowMask, rowMaskToIndices, type PlotLink, type RowMask } from '@matthiaslettl/m-charts';
 import type { TableColumn } from '../../apps/demo/src/data/explorerTable.ts';
 import { createSelection } from '../../apps/demo/src/routes/explorer/selection.ts';
 
@@ -14,9 +14,9 @@ Object.assign(globalThis, {
 const nextFrame = () => { frame?.(0); frame = null; };
 const area = (max: number) => ({ id: 'scatter', x: { key: 'x', max, min: 0 } });
 
-function create(rowCount: number) {
+function create(rowCount: number, visible: RowMask | null = null) {
   const column = { key: 'x', values: Float64Array.from({ length: rowCount }, (_, row) => row) } as unknown as TableColumn;
-  const link = { getRowMask: () => null, on: () => () => {} } as unknown as PlotLink;
+  const link = { getRowMask: () => visible, on: () => () => {} } as unknown as PlotLink;
   const selection = createSelection({ columns: [column], link, rowCount });
   const marks: number[] = [];
   selection.show((rows) => { marks.push(rows.length); });
@@ -52,6 +52,28 @@ function create(rowCount: number) {
   selection.cancel();
   selection.cancel();
   assert.deepEqual(marks, [5, 0, 10, 5, 10]);
+}
+
+{
+  // The table picks rows instead of values. Areas of the charts add to them.
+  const { selection } = create(100);
+  selection.commit({ id: 'table', rows: createRowMask([3, 50, 99], 100) }, 'replace');
+  assert.equal(selection.get().count, 3);
+  selection.commit(area(9), 'append');
+  assert.equal(selection.get().count, 12);
+  selection.drop('scatter');
+  assert.deepEqual([...rowMaskToIndices(selection.getRows()!)], [3, 50, 99]);
+  selection.commit({ id: 'table', rows: createRowMask([], 100) }, 'replace');
+  assert.equal(selection.get().count, null);
+}
+
+{
+  // A filter hides selected rows from the charts. The table gets all of them, so that a click on one row keeps the others.
+  const { selection } = create(100, createRowMask([1, 2], 100));
+  const shown: number[][] = [];
+  selection.show((rows, getAll) => { shown.push([...rows], [...getAll()]); });
+  selection.commit(area(3), 'replace');
+  assert.deepEqual(shown, [[1, 2], [0, 1, 2, 3]]);
 }
 
 console.log('Explorer selection tests passed');

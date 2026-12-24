@@ -4,7 +4,8 @@
  * what you import.
  *
  * Where two modules export the same name, the root keeps the renderer-neutral
- * plots API (`createScatterPlot`, `createLinePlot`, `createMapPlot`, `createHistogramPlot`, `createParallelPlot`).
+ * plots API (`createScatterPlot`, `createLinePlot`, `createMapPlot`, `createHistogramPlot`, `createParallelPlot`,
+ * `createTablePlot`).
  * Renderer-specific versions stay reachable through the namespaces below and the
  * existing subpath entries.
  */
@@ -21,15 +22,17 @@ export * from './m-histogram/index.js';
 export * from './m-histogram-webgpu/index.js';
 export * from './m-parallel/index.js';
 export * from './m-parallel-webgpu/index.js';
+export * from './m-table/index.js';
 export * from './plots/index.js';
 
 // Resolve names that several modules export.
 export {
-  createHistogramPlot, createLinePlot, createMapPlot, createParallelPlot, createParallelPlotBuffers, createScatterPlot,
+  createHistogramPlot, createLinePlot, createMapPlot, createParallelPlot, createParallelPlotBuffers, createScatterPlot, createTablePlot,
+  createTableStreamingPlot,
 } from './plots/index.js';
 export type {
   HistogramPlotInstance, HistogramPlotOptions, LinePlotInstance, LinePlotOptions, MapPlotInstance, MapPlotOptions, ParallelPlotInstance,
-  ParallelPlotOptions, ScatterPlotInstance, ScatterPlotOptions,
+  ParallelPlotOptions, ScatterPlotInstance, ScatterPlotOptions, TablePlotInstance, TablePlotOptions,
 } from './plots/index.js';
 export { createFastScatterPlot } from './m-scatter/index.js';
 export { createParallelFastPlot } from './m-parallel/index.js';
@@ -49,3 +52,4 @@ export * as MParallel from './m-parallel/index.js';
 export * as MParallelWebgpu from './m-parallel-webgpu/index.js';
 export * as MHistogram from './m-histogram/index.js';
 export * as MHistogramWebgpu from './m-histogram-webgpu/index.js';
+export * as MTable from './m-table/index.js';

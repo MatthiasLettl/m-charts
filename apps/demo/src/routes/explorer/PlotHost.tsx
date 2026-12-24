@@ -33,12 +33,13 @@ export type CreatePlot<View> = (host: HTMLElement, setup: Omit<PlotSetup, 't'>, 
 const RESTORE_MS = 1000;
 
 /** One plot, created again whenever `create` or `colors` change, or when the browser drops it. */
-export function PlotHost<View>({ colors, columnsKey, controls, create, group, id, mode = 'points', onStep, resetSlot, steps }: {
+export function PlotHost<View>({ colors, columnsKey, controls, create, cursor = 'cursor-crosshair', group, id, mode = 'points', onStep, resetSlot, steps }: {
   colors: Uint8Array | null;
   /** The zoom and what was selected here stay as long as this does. */
   columnsKey: string;
   controls: Controls;
   create: CreatePlot<View>;
+  cursor?: string;
   group: PlotGroup;
   id: string;
   mode?: XyMode;
@@ -150,7 +151,7 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
   return (
     <div className="relative min-h-0 w-full flex-1">
       {/* The plots listen on the parent of their host, which must not hold the button. */}
-      <div className="size-full cursor-crosshair"><div className="size-full" ref={hostRef} /></div>
+      <div className={cn('size-full', cursor)}><div className="size-full" ref={hostRef} /></div>
       {boxes === null ? null : <Boxes boxes={boxes} />}
       {plot !== null ? null : (
         <p className="absolute inset-0 m-0 grid place-items-center p-4 text-center text-sm text-muted-foreground">

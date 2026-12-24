@@ -1,14 +1,16 @@
 import { createParallelWebgpuBuffers } from '../../packages/m-charts/src/m-parallel/core/index.js';
 import {
-  createHistogramPlot, createLinePlot, createMapPlot, createParallelPlot, createScatterPlot, type PlotRenderer,
+  createHistogramPlot, createLinePlot, createMapPlot, createParallelPlot, createScatterPlot, createTablePlot, type PlotRenderer,
 } from '../../packages/m-charts/src/plots/index.js';
 
 export interface InteractionRequest {
-  chart: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter';
+  chart: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
   /** Side length of the drag path relative to the data. */
   distance?: number;
   /** Number of series that a line chart or a map shares the rows between. A map with 0 draws points. */
   lines?: number;
+  /** What a table shows: only text, also a color for each row, also a column with buttons, or all rows at once. */
+  look?: 'colors' | 'elements' | 'overview' | 'text';
   renderer: PlotRenderer;
   rows: number;
   seconds?: number;
@@ -56,13 +58,74 @@ function createTracks(rows: number, tracks: number) {
   return { series, x, y };
 }
 
+const ZONES = ['City', 'Suburbs', 'Airport'];
+
+/** Eight columns with numbers, bars, times and names, which scroll or change the height of their rows. */
+async function mountTable(host: HTMLElement, { x, y }: { x: Float32Array; y: Float32Array }, rows: number, look: InteractionRequest['look'], shown: number[]) {
+  const id = Uint32Array.from({ length: rows }, (_, row) => row);
+  const zone = Uint8Array.from({ length: rows }, (_, row) => row * 7 % 3);
+  const color = look === 'colors' ? Uint32Array.from({ length: rows }, (_, row) => [0xffe07d25, 0xff3072f4, 0xff94b800][row % 3]!) : undefined;
+  const startedAt = performance.now();
+  const plot = await createTablePlot(host, {
+    checkboxes: true, rowColor: 'background',
+    columns: {
+      axisByColumn: {
+        time: {
+          columnKey: 'time', datetimeOriginNs: '1767225600000000000', datetimeOriginNsBigInt: 1_767_225_600_000_000_000n, domain: { max: rows, min: 0 },
+          encodedScaleMs: 1000, epochNsValues: [], kind: 'datetime-ns', parameterName: 'time', title: 'Time',
+        },
+        zone: {
+          categories: ZONES.map((value, encoded) => ({ encoded, label: value, value })), columnKey: 'zone', domain: { max: 2.5, min: -0.5 },
+          kind: 'categorical', parameterName: 'zone', title: 'Zone',
+        },
+      },
+      color, values: { a: y, b: x, c: y, d: x, id, time: id, zone },
+    },
+    spec: {
+      columns: [
+        { key: 'id', pinned: true },
+        ...(look === 'elements' ? [{
+          id: 'more', width: 60,
+          render(element: HTMLElement, { sourceIndex }: { sourceIndex: number }) {
+            const button = element.querySelector('button') ?? element.appendChild(document.createElement('button'));
+            button.textContent = String(sourceIndex % 100);
+          },
+        }] : []),
+        { key: 'time' }, { key: 'zone', width: 140 },
+        ...['a', 'b', 'c', 'd'].map((key) => ({ bar: true, key, width: 140 })),
+      ],
+    },
+  });
+  const startupMs = performance.now() - startedAt;
+  if (look === 'overview') plot.commands.showOverview();
+  plot.on('metrics', ({ phase }) => { if (phase === 'render') shown.push(performance.now()); });
+  const { rowHeight } = plot.commands.getLayout().viewport;
+  const visible = 760 / rowHeight;
+  // Up to 2,000 rows a second when it scrolls, and from all rows to a third of them in the overview.
+  const view = (offset: number) => (look === 'overview'
+    ? { rowHeight: rowHeight * (1 + offset * 10), top: rows * offset } : { top: Math.min(rows - visible, 7000 * offset) });
+  return {
+    commit: (offset: number) => plot.commands.setViewport(view(offset), 'scroll', 'commit'),
+    move: (offset: number) => plot.commands.setViewport(view(offset), 'scroll', 'preview'),
+    plot,
+    startupMs,
+    async sort() {
+      const before = performance.now();
+      await plot.commands.setSort([{ columnId: 'a', direction: 'descending' }]);
+      return Math.round(performance.now() - before);
+    },
+  };
+}
+
 /** Moves a view like a drag for some seconds and counts the frames that appear. */
-export async function measureInteraction({ chart, distance = 0.2, lines = 1, renderer, rows, seconds = 3 }: InteractionRequest) {
+export async function measureInteraction({ chart, distance = 0.2, lines = 1, look = 'text', renderer, rows, seconds = 3 }: InteractionRequest) {
   const host = document.querySelector<HTMLElement>('#host')!;
   const { x, y, series } = { series: undefined, ...(chart === 'map' ? createTracks(rows, lines || 10_000) : createColumns(rows)) };
-  const ids = new Array<string>(rows).fill('row');
+  // A table needs no names, and collecting garbage among so many values would take time.
+  const ids = chart === 'table' ? [] : new Array<string>(rows).fill('row');
   const shown: number[] = [];
   const mount = async () => {
+    if (chart === 'table') return mountTable(host, { x, y }, rows, look, shown);
     if (chart === 'line' || chart === 'scatter') {
       const create = (chart === 'line' ? createLinePlot : createScatterPlot) as typeof createScatterPlot;
       const plot = await create(host, {
@@ -117,14 +180,15 @@ export async function measureInteraction({ chart, distance = 0.2, lines = 1, ren
   };
 
   const startedAt = performance.now();
-  const { commit, move, plot } = await mount();
-  await plot.ready;
-  const startupMs = performance.now() - startedAt;
+  const mounted = await mount();
+  const { commit, move, plot } = mounted;
+  if ('ready' in plot) await plot.ready;
+  const startupMs = 'startupMs' in mounted ? mounted.startupMs : performance.now() - startedAt;
   const drain = async () => {
     const before = performance.now();
     if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
     for (const canvas of host.querySelectorAll('canvas')) {
-      const gl = plot.renderer === 'webgl2' ? canvas.getContext('webgl2') : null;
+      const gl = 'renderer' in plot && plot.renderer === 'webgl2' ? canvas.getContext('webgl2') : null;
       gl?.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
     }
     return performance.now() - before;
@@ -150,15 +214,16 @@ export async function measureInteraction({ chart, distance = 0.2, lines = 1, ren
     await frame();
     await drain();
     return {
-      chart, renderer: plot.renderer, rows, ...(chart === 'line' || chart === 'map' ? { lines } : {}),
+      chart, renderer: 'renderer' in plot ? plot.renderer : 'canvas2d', rows, ...(chart === 'table' ? { look } : {}), ...(chart === 'line' || chart === 'map' ? { lines } : {}),
       framesPerSecond: Math.round(frames.length / elapsed * 1000),
       browserFramesPerSecond: Math.round(ticks / elapsed * 1000),
       gapP95Ms: Math.round(gaps[Math.floor(gaps.length * 0.95)] ?? elapsed),
       drainMs: Math.round(drainMs),
       endMs: Math.round(performance.now() - committedAt),
       startupMs: Math.round(startupMs),
-      ...(plot.fallbackReason === undefined ? {} : { fallbackReason: plot.fallbackReason }),
-      diagnostics: plot.getDiagnostics(),
+      ...('sort' in mounted ? { sortMs: await mounted.sort() } : {}),
+      ...('fallbackReason' in plot && plot.fallbackReason !== undefined ? { fallbackReason: plot.fallbackReason } : {}),
+      ...('getDiagnostics' in plot ? { diagnostics: plot.getDiagnostics() } : {}),
     };
   } finally {
     plot.dispose();

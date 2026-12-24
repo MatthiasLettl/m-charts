@@ -4,6 +4,10 @@ export type {
   HistogramPlotInstance, HistogramPlotOptions, LinePlotInstance, LinePlotOptions, MapPlotInstance, MapPlotOptions,
   ParallelPlotDiagnostics, ParallelPlotInstance, ParallelPlotOptions, ScatterPlotInstance, ScatterPlotOptions,
 } from './factories.js';
+export { createTablePlot, createTableStreamingPlot } from './table.js';
+export type {
+  TablePlotInstance, TablePlotOptions, TableRendererInfo, TableStreamingPlotInstance, TableStreamingPlotOptions,
+} from './table.js';
 export type { PlotRenderer, RendererInfo, RendererOptions, ResolvedPlotRenderer } from './renderer.js';
 export type { PlotGestureEvent } from '../plot-engine/core/gestures.js';
 export type { AggregationBackend, ResolvedAggregationBackend } from '../plot-engine/core/aggregationWasm.js';
@@ -77,6 +81,19 @@ export {
 export type {
   ParallelAxisDomains, ParallelAxisViewports, ParallelBrushIntervals, ParallelBuffers, ParallelClientViewBinding, ParallelColumns,
 } from '../m-parallel/core/index.js';
+
+export { createDefaultTableBindings, TABLE_CHECKBOX_GESTURES, TABLE_GESTURES, TABLE_HEADER_GESTURES } from '../m-table/engine/index.js';
+export type {
+  DefaultTableBindingsOptions, TableBinding, TableBrushEvent, TableColumnLayoutChangeEvent, TableColumnPlace, TableCopyEvent, TableGestureMap,
+  TableGesturePreset, TableHeaderGestureMap, TableLayoutChangeEvent, TableLayoutSnapshot, TablePlotCommands, TableRowRequest,
+  TableRowsChangeEvent, TableSortChangeEvent, TableStateSnapshot, TableViewportChangeEvent, TableViewportRenderEvent,
+} from '../m-table/engine/index.js';
+export { createDefaultTableSpec, createTableClientDataSet, createTableClientDataView, createTableColumns } from '../m-table/core/index.js';
+export type {
+  TableAlign, TableCell, TableCellStyle, TableClientViewBinding, TableColumnKind, TableColumns, TableColumnSpec, TableColumnState, TableColumnValues,
+  TableElementCell, TableFont, TableHoverEvent, TablePlotSpec, TableRowColor, TableRowRef, TableRowSet, TableSelectionEvent, TableSort, TableTheme, TableViewport,
+} from '../m-table/core/index.js';
+export type { TableStreamBatch, TableStreamingController, TableStreamProgress, TableStreamSource } from '../m-table/adapters/index.js';
 export { createClientDataView, type ClientDataView } from '../client-data-view/index.js';
 
 export * from './streaming.js';

@@ -29,7 +29,9 @@ interface ChartFamily {
   readonly description: string;
   /** Whether a server can send its rows. */
   readonly hasServerStream?: false;
-  readonly id: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter';
+  /** Whether only the charts next to it use the renderer. */
+  readonly hasRenderer?: false;
+  readonly id: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
   /** For the million rows that WebGPU starts with. */
   readonly sample: Params;
   readonly title: string;
@@ -67,10 +69,16 @@ const FAMILIES = [
     description: 'Compare records across many axes with brushing, axis zoom, and hover inspection.',
     id: 'parallel', sample: PREPARED, title: 'Parallel coordinates', many: MULTIPLE_TABLES,
   },
+  {
+    description: 'Scroll, sort, and select every row, or flatten the rows until all of them fit on the screen.',
+    hasRenderer: false, hasServerStream: false, id: 'table', sample: MILLION, title: 'Table',
+    many: ['All rows at a glance', { sort: 'fare.desc', view: 'overview' }],
+  },
 ] as const satisfies readonly ChartFamily[];
 
 const OPEN = {
   histogram: 'Open histogram', line: 'Open lines', map: 'Open map', parallel: 'Open parallel coordinates', scatter: 'Open scatter',
+  table: 'Open table',
 } as const satisfies Record<ChartFamily['id'], string>;
 
 /** The chart pages, all opened with the same renderer. */
@@ -100,17 +108,17 @@ export function ChartGallery() {
           <p className="m-0 mt-3 text-base leading-relaxed text-pretty text-muted-foreground">
             {support === 'unavailable'
               ? t('WebGPU is not available in this browser, so the cards open the WebGL2 versions.')
-              : t('Every chart runs on WebGPU and WebGL2. Pick a renderer.')}
+              : t('Every chart runs on WebGPU and WebGL2. Only the table needs neither. Pick a renderer.')}
           </p>
         </div>
         <RendererChoice onChoose={choose} renderer={renderer} support={support} />
       </div>
-      {/* Two cards above three. */}
-      <div className="grid gap-5 lg:grid-cols-6 lg:[&>*]:col-span-2 lg:[&>:nth-child(-n+2)]:col-span-3">
+      <div className="grid gap-5 lg:grid-cols-3">
         {FAMILIES.map((family) => {
           const { description, id, many, sample } = family;
           const title = t(family.title);
-          const rows = renderer === 'webgpu' ? sample : {};
+          const rows = renderer === 'webgpu' || 'hasRenderer' in family ? sample : {};
+          const suffix = 'hasRenderer' in family ? null : RENDERER_LABEL[renderer];
           const variants: readonly Variant[] = [
             [t(many[0]), { ...rows, ...many[1] }],
             [t('Streaming'), { ...MILLION, webgpuData: 'stream-local' }],
@@ -139,7 +147,7 @@ export function ChartGallery() {
                 <h3 className="prototype-card-title m-0 text-lg leading-snug font-semibold tracking-tight" id={`chart-card-${id}`}>{title}</h3>
                 <p className="m-0 mt-1 text-[0.9375rem] leading-normal text-pretty text-muted-foreground">{t(description)}</p>
                 <div
-                  aria-label={t('{$chart} {$renderer} variants', { chart: title, renderer: RENDERER_LABEL[renderer] })}
+                  aria-label={suffix === null ? t('{$chart} variants', { chart: title }) : t('{$chart} {$renderer} variants', { chart: title, renderer: suffix })}
                   className="relative z-1 mt-4 mb-5 flex flex-wrap gap-x-4 gap-y-1.5 self-start text-sm"
                   role="group"
                 >
@@ -152,7 +160,7 @@ export function ChartGallery() {
                       key={label}
                       to={createTarget(id, values)}
                     >
-                      {label}<span className="sr-only"> ({title}, {RENDERER_LABEL[renderer]})</span>
+                      {label}<span className="sr-only"> ({[title, suffix].filter(Boolean).join(', ')})</span>
                     </Link>
                   ))}
                 </div>
@@ -161,7 +169,7 @@ export function ChartGallery() {
                   className={cn('mt-auto inline-flex items-center gap-1.5 self-start rounded-sm text-[0.9375rem] font-semibold text-foreground no-underline after:absolute after:inset-0', FOCUS_OUTLINE)}
                   to={createTarget(id, rows)}
                 >
-                  {t(OPEN[id])}<span className="sr-only"> ({RENDERER_LABEL[renderer]})</span>
+                  {t(OPEN[id])}{suffix === null ? null : <span className="sr-only"> ({suffix})</span>}
                   <ArrowRight aria-hidden="true" className="size-4 transition-transform duration-200 group-hover/card:translate-x-0.5 motion-reduce:transition-none" />
                 </Link>
               </div>

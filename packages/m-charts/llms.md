@@ -46,7 +46,7 @@ the [Map Reference](#map-reference). Fixed-renderer factories are
 advanced, synchronous APIs with `Fast*` names kept for compatibility. Reach them
 through the root namespaces, for example `MScatter.createScatterPlot` (WebGL2)
 and `MScatterWebgpu.createScatterPlot` (WebGPU). The older subpaths
-(`/plots`, `/m-scatter`, `/m-scatter-webgpu`, `/m-line`, `/m-map`, `/m-histogram`, `/m-parallel`,
+(`/plots`, `/m-scatter`, `/m-scatter-webgpu`, `/m-line`, `/m-map`, `/m-histogram`, `/m-parallel`, `/m-table`,
 `/plot-engine`, …) export the same modules and remain supported.
 
 The demo routes in `apps/demo` are integration examples, not the library API.
@@ -60,6 +60,8 @@ Import `createScatterPlot`, `createLinePlot`, `createMapPlot`, `createHistogramP
 entry exports `createScatterStreamingPlot`, `createLineStreamingPlot`,
 `createMapStreamingPlot`, `createHistogramStreamingPlot` and
 `createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
+`createTablePlot` and `createTableStreamingPlot` take no `renderer`: a table draws on a
+normal canvas.
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
 more batches. It also skips a software WebGPU adapter when WebGL2 runs on a GPU.
 Explicit renderer choices are strict. Read `plot.renderer`,
@@ -181,7 +183,9 @@ and [Client Data Views reference](CLIENT_DATA_VIEW.md).
   in every plot. Create one client view per plot, never a shared one.
 - Do not rebuild filters from `selectionchange` events yourself. Connect the
   plots and read `link.getCount()`, `getSelection(id)` and `getRowMask(id)`.
-- Feed tables, search fields and server results in with `setSelection(id, rows,
+- `link.connect(id, plot, { filters: false })` for a table whose selection only marks
+  rows. The other plots still filter it.
+- Feed search fields, server results and lists of your own in with `setSelection(id, rows,
   { kind })`. The id does not need a plot. Pass `keepEmpty: true` for searches and
   filters, or a search without hits shows every row. `null` removes the selection.
 - Do not call `view.setRowMask` on a linked view, since the link owns its mask.
@@ -226,6 +230,8 @@ packages/m-charts/src/m-parallel/core
 packages/m-charts/src/m-parallel/engine
 packages/m-charts/src/m-parallel-webgpu/core
 packages/m-charts/src/m-parallel-webgpu/engine
+packages/m-charts/src/m-table/core
+packages/m-charts/src/m-table/engine
 ```
 
 Optional package helpers live under visualization `adapters`, `react`,
@@ -646,7 +652,7 @@ Required reusable source groups:
 ```text
 packages/m-charts/src/plot-engine/core
 packages/m-charts/src/client-data-view
-packages/m-charts/src/xy-plot (scatter, lines and maps)
+packages/m-charts/src/xy-plot (scatter, lines, maps and tables)
 packages/m-charts/src/m-scatter/core
 packages/m-charts/src/m-scatter/engine
 packages/m-charts/src/m-line/core
@@ -658,6 +664,8 @@ packages/m-charts/src/m-histogram/core
 packages/m-charts/src/m-histogram/engine
 packages/m-charts/src/m-parallel/core
 packages/m-charts/src/m-parallel/engine
+packages/m-charts/src/m-table/core
+packages/m-charts/src/m-table/engine
 ```
 
 WebGPU scatter additionally requires:
@@ -2325,6 +2333,67 @@ plot.on('selectionchange', ({ sourceIndices }) => use(sourceIndices));
 - Fixed renderers: `MMap.createMapPlot` (WebGL2, synchronous) and
   `MMapWebgpu.createMapPlot`.
 
+## Table Reference
+
+Rows and columns with the values of the other charts. IDs, selection events, client
+views, links and streams are those of the scatter plot. Read [TABLE.md](TABLE.md) for
+the behavior.
+
+```ts
+import { createDefaultTableBindings, createTablePlot, type TableColumns, type TablePlotSpec } from '@matthiaslettl/m-charts';
+
+const columns: TableColumns = {
+  ids,
+  values: { zone, fare, pickup }, // typed arrays, or arrays of strings, numbers, booleans and null
+  axisByColumn, // what encoded numbers mean, the same as for a scatter plot
+  // color with colorFormat, opacity: one entry per row
+};
+const spec: TablePlotSpec = {
+  columns: [
+    { key: 'zone', label: 'Zone', pinned: true },
+    { key: 'fare', label: 'Fare', unit: '$', bar: true, format: (value) => Number(value).toFixed(2) },
+    { key: 'pickup', label: 'Pickup' },
+    { id: 'info', label: '', render: (element, { sourceIndex }) => fillInfoButton(element, sourceIndex) },
+  ],
+};
+const plot = await createTablePlot(host, { columns, spec, checkboxes: true, columnLayout: storedLayout, sort: storedSort });
+plot.use(createDefaultTableBindings({ preset: 'charts' })); // or 'tables', where a left drag selects
+plot.on('selectionchange', ({ sourceIndices }) => use(sourceIndices));
+plot.on('sortchange', ({ sort }) => store(sort));
+plot.on('columnlayoutchange', ({ layout, phase }) => { if (phase === 'commit') store(layout); });
+// Cleanup: plot.dispose().
+```
+
+- The host needs a height. There is no `renderer` option and no axes binding.
+- Columns: `key`, `id`, `label`, `unit`, `kind`, `align`, `format(value, row)`, `width`,
+  `minWidth`, `maxWidth`, `pinned`, `bar`, `domain`, `sortable`, `font`,
+  `cellStyle(value, row)`, `render(element, cell)`. `sourceIndex` is the row number
+  in `columns`, `position` the place in the table at the moment.
+- `render` recycles elements. Replace the content on every call, or return a cleanup.
+- Do not sort or filter `columns` in the application. Use `sort`, `setSort` and a client
+  view, so that row numbers stay the same in all charts.
+- Options besides the shared ones: `sort`, `columnLayout`, `rowHeight` (28),
+  `headerHeight` (36, `0` hides it), `checkboxes`, `rowColor: 'mark' | 'background' |
+  'text'`, `font`, `numberFont`, `locale`, `label`, `selectAllLabel`, `scrollbars`,
+  `defaultStyles`, and `theme` with CSS colors.
+- Viewport: `{ top, left, rowHeight, rows }`. `top` is a row position, `rows` the rows of a
+  zoom or `null`. Below a `rowHeight` of 14 the table shows bars and colors.
+- Commands besides the shared ones: `setSort`, `toggleSort`, `scrollToRow({ sourceIndex })`,
+  `scrollBy`, `selectRows({ from, to } | { sourceIndices } | { rows })`, `selectAll`,
+  `toggleRow`, `copySelection`, `getSelectionText`, `zoomToRows`, `zoomRows`, `showOverview`,
+  `fitRows`, `fitColumn`, `moveColumn`, `setColumnWidth`, `setColumnPinned`,
+  `setColumnHidden`, `setColumnLayout`, `getHeaderSlot(columnId)`, `getCellAtPoint(point)`,
+  `getRowPosition(sourceIndex)`, `getSourceIndex(position)`.
+- Events besides the shared ones: `sortchange`, `columnlayoutchange`, `rowschange`, `copy`,
+  `viewportrender` (once per drawn frame, for elements that follow rows or columns).
+- `viewportundorequest` is a request. The application keeps the earlier views and
+  answers with `setViewport`.
+- Context menus, column menus, quick filters, storage and export belong to the
+  application. Assign `'right-click': 'event'` and use `getCellAtPoint`.
+- There is no editing, grouping, pivot or loading of rows from a server.
+- `createTableColumns(columns)` turns scatter, line or map columns into those of a table.
+- Fixed factory: `MTable.createTablePlot`, which is synchronous.
+
 ## Histogram Reference
 
 Entry point (root import; `createHistogramPlot` is async and picks the renderer):
@@ -3490,7 +3559,8 @@ routes, route state, app data modules, and demo-only fixtures.
   mutations, read-only snapshots and isolated listener errors.
 - Lines: `createLineClientDataView({ columns, ... })` with the binding of scatter
   plots, `xField` and `yFieldByKey`. Maps: `createMapClientDataView({ columns, ... })`
-  with the same binding.
+  with the same binding. Tables: `createTableClientDataView({ columns, ... })` with
+  `fieldByKey`.
 - Parallel binding: `fieldByAxis`. Histogram binding: `fieldByParameter`.
   Additional fields must follow immutable source-row order. Helpers
   `createParallelClientDataSet`, `createHistogramClientDataSet`,

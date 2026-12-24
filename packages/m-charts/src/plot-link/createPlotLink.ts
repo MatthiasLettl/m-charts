@@ -58,13 +58,21 @@ export interface PlotLinkSelectionOptions {
   readonly kind?: PlotLinkSelectionKind;
 }
 
+export interface PlotLinkConnectOptions {
+  /**
+   * False when the selection of this plot only marks rows and should not hide
+   * them in the other plots. The others still filter this one. Defaults to true.
+   */
+  readonly filters?: boolean;
+}
+
 export interface PlotLink {
   /**
    * Link a plot under an id. Its selections become the link's selections, and
    * the link sets the row mask of its client view. Every plot needs its own
    * view. Dispose the result to unlink the plot.
    */
-  connect(id: string, plot: LinkablePlot): Disposable;
+  connect(id: string, plot: LinkablePlot, options?: PlotLinkConnectOptions): Disposable;
   /** Remove one selection, or all of them. */
   clear(id?: string): void;
   /** Drop a running preview. Committed selections stay as they are. */
@@ -344,7 +352,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     }
   }
 
-  function connect(id: string, plot: LinkablePlot): Disposable {
+  function connect(id: string, plot: LinkablePlot, { filters = true }: PlotLinkConnectOptions = {}): Disposable {
     assertActive();
     if (connections.has(id)) throw new TypeError(`A plot is already linked as "${id}".`);
     const adapter = getLinkAdapter(plot);
@@ -359,7 +367,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
         throw new TypeError(`"${other.id}" already uses this client view. Create one view per linked plot.`);
       }
     }
-    const existing = selections.has(id) ? null : adapter.getSelection();
+    const existing = !filters || selections.has(id) ? null : adapter.getSelection();
     const rows = existing?.rows();
     const selects = rows !== undefined && (existing!.keepEmpty === true || rows.some((word) => word !== 0));
     // Views can refuse rows. Ask them before anything changes.
@@ -376,13 +384,15 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
         if (current?.id === id) cancelPreview();
       },
       commit(gesture) {
-        if (!syncing) commit(id, applyKind(id, gesture.rows(), gesture.kind), gesture.keepEmpty);
+        if (filters && !syncing) commit(id, applyKind(id, gesture.rows(), gesture.kind), gesture.keepEmpty);
       },
       preview(gesture) {
-        if (!syncing) schedulePreview(id, gesture);
+        if (filters && !syncing) schedulePreview(id, gesture);
       },
       dispose: () => disconnect(connection, true),
-      start: (dimension) => prepare(id, dimension),
+      start(dimension) {
+        if (filters) prepare(id, dimension);
+      },
     });
     const connection: Connection = { adapter, applied: null, id, previewed: false, subscription };
     connections.set(id, connection);

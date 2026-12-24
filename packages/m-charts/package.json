@@ -1,7 +1,7 @@
 {
   "name": "@matthiaslettl/m-charts",
   "version": "1.2.0",
-  "description": "Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, lines, maps, histograms and parallel coordinates, with per-row styling, configurable gestures and typed events.",
+  "description": "Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, lines, maps, histograms, parallel coordinates and tables, with per-row styling, configurable gestures and typed events.",
   "type": "module",
   "license": "MIT",
   "repository": {
@@ -33,6 +33,8 @@
     "geospatial",
     "histogram",
     "parallel-coordinates",
+    "table",
+    "data-grid",
     "typescript"
   ],
   "sideEffects": [
@@ -101,6 +103,10 @@
       "types": "./dist/m-histogram-webgpu/index.d.ts",
       "import": "./dist/m-histogram-webgpu/index.js"
     },
+    "./m-table": {
+      "types": "./dist/m-table/index.d.ts",
+      "import": "./dist/m-table/index.js"
+    },
     "./scatter": {
       "types": "./dist/m-scatter/index.d.ts",
       "import": "./dist/m-scatter/index.js"
@@ -120,6 +126,10 @@
     "./histogram": {
       "types": "./dist/m-histogram/index.d.ts",
       "import": "./dist/m-histogram/index.js"
+    },
+    "./table": {
+      "types": "./dist/m-table/index.d.ts",
+      "import": "./dist/m-table/index.js"
     },
     "./webgpu-types": {
       "types@<6": "./types/webgpu.d.ts",
