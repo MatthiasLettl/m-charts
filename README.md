@@ -812,7 +812,8 @@ The demo routes are:
 - `/`: what m-charts does and what it leaves to the application, a way
   into the explorer, a first example, and one card per chart. One switch picks
   WebGPU or WebGL2 for all cards and starts with WebGPU when the browser supports
-  it. `scripts/capture-start-page.ts` takes the pictures of the page. The links to
+  it. `scripts/capture-start-page.ts` takes the pictures of the page in both
+  languages. The links to
   the 1M WebGPU scatter and parallel views add `?generate=auto`, which
   generates a missing 1M dataset right away (one-shot; removed from the URL
   once used) instead of showing the Generate step
@@ -871,12 +872,18 @@ The demo routes are:
   survive reload.
 - `?theme=light|dark` works on demo routes. Without it, the demo follows the
   light or dark mode of the device
+- `?lang=de` shows the demo in German. Without it, the demo is English
 
 Each single-chart route shows the plot beside an inspector: dataset and viewport
 controls and a short "How to interact" guide come first. The client data
 pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
 bar holds the renderer switch and links back to the overview, the
-repository, and the theme choice (system, light or dark).
+repository, the language, and the theme choice (system, light or dark).
+
+The English text in the code is also the key of its translation. The German texts
+are in `apps/demo/src/intl/texts`, one file per page, and `t('English text')` shows
+them with [`@ccssmnn/intl`](https://github.com/carlassmann/intl). TypeScript reports
+a text that has no translation.
 
 Generated demo data lives under `apps/demo/public/data/`, is ignored by git, and
 is not part of the reusable package source.

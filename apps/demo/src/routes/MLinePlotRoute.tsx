@@ -8,7 +8,7 @@ import {
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
-import { formatCount, formatTick } from '../data/explorerTable.ts';
+import { formatTick } from '../data/explorerTable.ts';
 import { createTurbineBatches, loadServerSource, loadTurbineColumns } from '../data/lineDemoData.ts';
 import { SCATTER_WEBGPU_DEMO_POINT_COUNTS } from '../data/scatterWebgpuDatasetStore.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
@@ -25,6 +25,9 @@ import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
 import { LegendRow, LineOverlays, type LegendEntry } from './line/LineOverlays.tsx';
 import { DEFAULT_LOOK, readLook, readView, writeFocus, writeLook, writeView, type LineLook } from './line/lineUrl.ts';
 import { Choice, Slider } from './RouteControls.tsx';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getLineTexts, type LineTexts } from '../intl/texts/line.ts';
+import { translateAll } from '../intl/translateAll.ts';
 
 type StreamKind = ReturnType<typeof parseStreamKind>;
 type LineZoom = ReturnType<typeof trackZoom<LineViewport>>;
@@ -109,9 +112,9 @@ function openRequest(change: (params: URLSearchParams) => void) {
   window.location.assign(next.href);
 }
 
-function createSpec({ turbines }: Request, themeMode: ThemeMode, hidden: ReadonlySet<string>): LinePlotSpec {
+function createSpec(t: LineTexts, { turbines }: Request, themeMode: ThemeMode, hidden: ReadonlySet<string>): LinePlotSpec {
   const { lineColors } = getLineTheme(themeMode);
-  return createTurbineSpec(turbines, lineColors, themeMode === 'dark' ? [161, 161, 170, 255] : [82, 82, 91, 255], hidden);
+  return createTurbineSpec(t, turbines, lineColors, themeMode === 'dark' ? [161, 161, 170, 255] : [82, 82, 91, 255], hidden);
 }
 
 const toPlotLook = ({ area, connectGaps, opacity, width }: LineLook) => ({
@@ -119,6 +122,7 @@ const toPlotLook = ({ area, connectGaps, opacity, width }: LineLook) => ({
 });
 
 export function MLinePlotRoute() {
+  const t = useTexts(getLineTexts);
   const [searchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
@@ -142,13 +146,17 @@ export function MLinePlotRoute() {
   const [loaded, setLoaded] = useState(0);
   const [streaming, setStreaming] = useState<StreamingViewportController<unknown> | null>(null);
   const [lastFrame, setLastFrame] = useState<{ detail?: string; drawCalls?: number; durationMs?: number } | null>(null);
-  const [note, setNote] = useState('');
+  /** How many rows the visitor copied. */
+  const [copied, setCopied] = useState<number | 'failed' | null>(null);
+  /** A stream keeps the colors and names it starts with, so another language starts it again. */
+  const [streamThemeMode, setStreamThemeMode] = useState(themeMode);
+  const streamTexts = streamKind === null ? null : t;
 
-  const spec = useMemo(() => createSpec(request, themeMode, hidden), [hidden, request, themeMode]);
+  const spec = useMemo(() => createSpec(t, request, themeMode, hidden), [hidden, request, t, themeMode]);
   const theme = useMemo(() => getLineTheme(themeMode), [themeMode]);
   /** What the next plot starts with, for example after a change of the renderer. */
-  const latest = useRef({ focus, look, selected, spec, theme });
-  useEffect(() => { latest.current = { focus, look, selected, spec, theme }; });
+  const latest = useRef({ focus, look, selected, spec, theme, themeMode });
+  useEffect(() => { latest.current = { focus, look, selected, spec, theme, themeMode }; });
 
   useEffect(() => {
     if (streamKind !== null) return;
@@ -188,7 +196,7 @@ export function MLinePlotRoute() {
     });
 
     async function createPlot(): Promise<LinePlotInstance> {
-      const { spec: startSpec } = latest.current;
+      const { spec: startSpec, themeMode: startThemeMode } = latest.current;
       const params = new URLSearchParams(window.location.search);
       if (streamKind === null) {
         const home = getHome(clientView!.view, columns!, startSpec);
@@ -196,7 +204,8 @@ export function MLinePlotRoute() {
           ...options(), clientView, columns: columns!, dataDomain: home, spec: startSpec, viewport: readView(params, home) ?? home,
         });
       }
-      const source = isServerStream ? await loadServerSource(signal)
+      setStreamThemeMode(startThemeMode);
+      const source = isServerStream ? await loadServerSource(signal, streamTexts!)
         : { batches: createTurbineBatches({ rows, turbines }, signal), expectedCount: rows, spec: startSpec };
       return createLineStreamingPlot(host!, {
         ...options(),
@@ -214,13 +223,6 @@ export function MLinePlotRoute() {
       plot = created;
       // Only on the plot itself, so that the buttons of the legend get their clicks.
       created.use(createDefaultLineBindings({ inputElement: host, suppressContextMenu: true }));
-      created.use(createDefaultLineAxes({
-        formatTick: ({ axis, label, plotId, value }) => {
-          if (isServerStream) return label;
-          const { x, yByPlot } = created.commands.getStateSnapshot().viewport;
-          return axis === 'x' ? formatTick(TIME_FORMAT, value, x) : formatTick(TURBINE_FORMATS.wind!, value, yByPlot[plotId] ?? { max: 1, min: 0 });
-        },
-      }));
       const controller = getStreamingViewport(created);
       if (controller === null) {
         const home = getHome(clientView!.view, columns!, latest.current.spec);
@@ -267,9 +269,20 @@ export function MLinePlotRoute() {
       setLoaded(0);
       setState({ status: 'loading' });
     };
-  }, [clientView, columns, isServerStream, renderer, rows, streamKind, turbines]);
+  }, [clientView, columns, isServerStream, renderer, rows, streamKind, streamTexts, turbines]);
 
   const plot = mounted?.plot ?? null;
+  useEffect(() => {
+    const axes = plot?.use(createDefaultLineAxes({
+      formatTick: ({ axis, label, plotId, value }) => {
+        if (isServerStream) return t.label(label);
+        const { x, yByPlot } = plot.commands.getStateSnapshot().viewport;
+        return axis === 'x' ? formatTick(TIME_FORMAT, value, x, t.locale)
+          : formatTick(TURBINE_FORMATS.wind!, value, yByPlot[plotId] ?? { max: 1, min: 0 }, t.locale);
+      },
+    }));
+    return () => axes?.dispose();
+  }, [isServerStream, plot, t]);
   // A stream keeps the spec it starts with.
   useEffect(() => {
     if (streamKind === null && plot !== null) plot.update({ dataDomain: getHome(clientView!.view, columns!, spec), spec });
@@ -307,7 +320,7 @@ export function MLinePlotRoute() {
   const clearSelection = () => {
     plot?.commands.clearSelection();
     setSelected(NO_ROWS);
-    setNote('');
+    setCopied(null);
   };
   const toggleLine = useCallback((key: string) => setHidden((current) => {
     const next = new Set(current);
@@ -316,9 +329,8 @@ export function MLinePlotRoute() {
   }), []);
 
   const overview = useMemo(() => (columns === undefined ? null : { path: createOverview(columns.y.wind!, turbines), x: TIME_FORMAT.domain }), [columns, turbines]);
-  const [firstThemeMode] = useState(themeMode);
-  const legendThemeMode = streamKind === null ? themeMode : firstThemeMode;
-  const legend = useMemo(() => createLegend(request, createSpec(request, legendThemeMode, new Set()), hidden), [hidden, legendThemeMode, request]);
+  const legendThemeMode = streamKind === null ? themeMode : streamThemeMode;
+  const legend = useMemo(() => createLegend(t, request, createSpec(t, request, legendThemeMode, new Set()), hidden), [hidden, legendThemeMode, request, t]);
   // The view of a stream fits its rows closely, which leaves no room on the chart.
   const legendRow = isServerStream ? null : streamKind !== null ? 'any' : turbines > 1 ? 'narrow' : null;
   const getExportColumns = () => columns ?? (plot !== null && 'streaming' in plot
@@ -329,14 +341,14 @@ export function MLinePlotRoute() {
     const text = createCsv(source, selected.subarray(0, MAX_EXPORT_ROWS));
     try {
       await navigator.clipboard.writeText(text);
-      setNote(selected.length > MAX_EXPORT_ROWS ? `Copied the first ${formatCount(MAX_EXPORT_ROWS)} rows as CSV.` : `Copied ${formatCount(selected.length)} rows as CSV.`);
+      setCopied(selected.length);
     } catch {
-      setNote('The browser did not allow copying.');
+      setCopied('failed');
     }
   };
   const rowCount = streamKind === null ? columns?.x.length ?? 0 : loaded;
   const isBusy = state.status === 'loading' && state.message === undefined;
-  const plots = createSpec(request, themeMode, new Set()).plots;
+  const plots = createSpec(t, request, themeMode, new Set()).plots;
 
   return (
     <main className="prototype-shell">
@@ -345,16 +357,16 @@ export function MLinePlotRoute() {
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={mounted?.renderer ?? null}
         title="m-line"
-        variant={isServerStream ? 'Server stream' : streamKind !== null ? 'Streaming' : turbines > 1 ? `${turbines} series` : 'One table'}
+        variant={isServerStream ? t('Server stream') : streamKind !== null ? t('Streaming') : turbines > 1 ? t('{$count :number} series', { count: turbines }) : t('One table')}
       />
       <section className="workspace">
         <div className="workspace-grid histogram-fast-workspace-grid">
-          <section aria-label="Line chart panel" className="parallel-main-panel">
+          <section aria-label={t('Line chart panel')} className="parallel-main-panel">
             <div className="chart-region">
               {legendRow === null ? null : <LegendRow legend={legend} width={legendRow} />}
               <div className="histogram-fast-chart-shell">
                 <div
-                  aria-label={isServerStream ? 'Line chart of a signal from a server' : 'Line charts of wind, power and temperature over a month'}
+                  aria-label={isServerStream ? t('Line chart of a signal from a server') : t('Line charts of wind, power and temperature over a month')}
                   className="histogram-fast-webgl-host"
                   data-record-count={rowCount}
                   data-render-state={state.status}
@@ -376,86 +388,86 @@ export function MLinePlotRoute() {
                     xFormat={isServerStream ? null : TIME_FORMAT}
                   />
                 )}
-                {isBusy ? <div className="histogram-fast-render-status" role="status">{`Loading ${formatCount(isServerStream ? 5000 : rows)} rows`}</div> : null}
-                {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message ?? 'The chart could not start.'}</div> : null}
+                {isBusy ? <div className="histogram-fast-render-status" role="status">{t('Loading {$count :number} rows', { count: isServerStream ? 5000 : rows })}</div> : null}
+                {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message ?? t('The chart could not start.')}</div> : null}
               </div>
             </div>
           </section>
           <aside className="control-panel">
             <section className="control-section">
-              <h2>Dataset</h2>
+              <h2>{t('Dataset')}</h2>
               <Choice
-                label="Dataset"
+                label={t('Dataset')}
                 onChange={(value) => openRequest((params) => {
                   params.delete('turbines');
                   params.delete('webgpuData');
                   if (value === 'fleet') params.set('turbines', String(FLEET_SIZE));
                   if (value === 'stream') params.set('webgpuData', 'stream-local');
                 })}
-                options={[['one', 'One turbine'], ['fleet', `${FLEET_SIZE} turbines`], ['stream', 'Streaming']]}
+                options={[['one', t('One turbine')], ['fleet', t('{$count :number} turbines', { count: FLEET_SIZE })], ['stream', t('Streaming')]]}
                 testId="line-dataset"
                 value={streamKind !== null ? 'stream' : turbines > 1 ? 'fleet' : 'one'}
               />
               {streamKind === null ? null : (
                 <Choice
-                  label="Streaming source"
+                  label={t('Streaming source')}
                   onChange={(value) => openRequest((params) => params.set('webgpuData', `stream-${value}`))}
-                  options={[['local', 'Browser local'], ['function', 'Server function']]}
+                  options={[['local', t('Browser local')], ['function', t('Server function')]]}
                   testId="line-stream-source"
                   value={streamKind}
                 />
               )}
-              {isServerStream ? <p className="compact-note">The stream that also feeds the scatter plot. It has 5,000 records.</p> : (
+              {isServerStream ? <p className="compact-note">{t('The stream that also feeds the scatter plot. It has 5,000 records.')}</p> : (
                 <Choice
-                  label="Rows"
+                  label={t('Rows')}
                   onChange={(value) => openRequest((params) => params.set('points', value))}
-                  options={SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((count) => [String(count), `${count / 1_000_000}M`])}
+                  options={SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((count) => [String(count), t.compact(count)])}
                   testId="line-rows"
                   value={String(rows)}
                 />
               )}
               <dl className="metrics-grid">
-                <div><dt>Rows</dt><dd data-testid="line-row-count">{rowCount === 0 ? 'loading' : formatCount(rowCount)}</dd></div>
-                <div><dt>Values</dt><dd>{rowCount === 0 ? 'loading' : formatCount(rowCount * (isServerStream ? 1 : turbines > 1 ? 3 : 5))}</dd></div>
+                <div><dt>{t('Rows')}</dt><dd data-testid="line-row-count">{rowCount === 0 ? t('loading') : t.number(rowCount)}</dd></div>
+                <div><dt>{t('Values')}</dt><dd>{rowCount === 0 ? t('loading') : t.number(rowCount * (isServerStream ? 1 : turbines > 1 ? 3 : 5))}</dd></div>
               </dl>
               <p className="compact-note">
                 {isServerStream ? null : turbines > 1
-                  ? 'Made-up measurements of a wind farm over one month.'
-                  : 'Made-up measurements of a wind turbine over one month.'}
+                  ? t('Made-up measurements of a wind farm over one month.')
+                  : t('Made-up measurements of a wind turbine over one month.')}
               </p>
             </section>
             <section className="control-section">
-              <h2>Display</h2>
+              <h2>{t('Display')}</h2>
               <Choice
-                label="Plot mode"
+                label={t('Plot mode')}
                 onChange={(value) => changeLook({ area: value === 'area' })}
-                options={[['line', 'Lines'], ['area', 'Areas']]}
+                options={[['line', t('Lines')], ['area', t('Areas')]]}
                 testId="line-mode"
                 value={look.area ? 'area' : 'line'}
               />
               <Slider
                 // The lines of the fleet have different widths.
-                format={(width) => turbines > 1 ? `${Math.round(width * 100)}%` : `${Number((width * 1.5).toFixed(2))} px`}
-                label="Line width" max={8} min={0.25} onChange={(width) => changeLook({ width })} step={0.25} value={look.width}
+                format={(width) => turbines > 1 ? t.number(width, { style: 'percent' }) : `${t.number(width * 1.5, { maximumFractionDigits: 2 })} px`}
+                label={t('Line width')} max={8} min={0.25} onChange={(width) => changeLook({ width })} step={0.25} value={look.width}
               />
               <Slider
-                format={(opacity) => `${Math.round(opacity * 100)}%`}
-                label="Opacity" max={1} min={0.1} onChange={(opacity) => changeLook({ opacity })} step={0.05} value={look.opacity}
+                format={(opacity) => t.number(opacity, { style: 'percent' })}
+                label={t('Opacity')} max={1} min={0.1} onChange={(opacity) => changeLook({ opacity })} step={0.05} value={look.opacity}
               />
               <label className="flex items-center gap-2 text-[0.8125rem] text-muted-foreground">
                 <input checked={look.connectGaps} onChange={({ target }) => changeLook({ connectGaps: target.checked })} type="checkbox" />
-                Connect lines across gaps
+                {t('Connect lines across gaps')}
               </label>
-              <button className="secondary-link" disabled={Object.entries(DEFAULT_LOOK).every(([key, value]) => look[key as keyof LineLook] === value)} onClick={() => setLook(DEFAULT_LOOK)} type="button">Reset display</button>
+              <button className="secondary-link" disabled={Object.entries(DEFAULT_LOOK).every(([key, value]) => look[key as keyof LineLook] === value)} onClick={() => setLook(DEFAULT_LOOK)} type="button">{t('Reset display')}</button>
             </section>
             <section className="control-section">
-              <h2>Viewport</h2>
+              <h2>{t('Viewport')}</h2>
               <div className="route-viewport-controls">
                 {isServerStream ? null : (
                   <div className="route-viewport-group">
-                    <span className="route-viewport-group-label">Subplot size</span>
-                    <div aria-label="Subplot size" className="route-focus-controls" role="group">
-                      {[{ id: null, label: 'All' }, ...plots].map(({ id, label }) => (
+                    <span className="route-viewport-group-label">{t('Subplot size')}</span>
+                    <div aria-label={t('Subplot size')} className="route-focus-controls" role="group">
+                      {[{ id: null, label: t('All') }, ...plots].map(({ id, label }) => (
                         <button aria-pressed={focus === id} className={focus === id ? 'is-active' : ''} key={label} onClick={() => setFocus(id)} type="button">
                           {label.replace(/ \(.*/u, '')}
                         </button>
@@ -467,20 +479,24 @@ export function MLinePlotRoute() {
                   className="secondary-link route-reset-button" data-testid="line-reset-viewport"
                   disabled={plot === null || (streaming === null && !isZoomed)} onClick={showAll} type="button"
                 >
-                  {streaming === null ? 'Reset viewport' : 'Show all / Resume following'}
+                  {streaming === null ? t('Reset viewport') : t('Show all / Resume following')}
                 </button>
               </div>
             </section>
             <StreamingViewportControls controller={streaming} />
-            <InteractionCheatSheet groups={SHORTCUT_GROUPS} tryItems={isServerStream ? [TOUCH_ITEM] : turbines > 1 ? FLEET_ITEMS : ONE_TURBINE_ITEMS} />
+            <InteractionCheatSheet groups={translateAll(SHORTCUT_GROUPS, t)} tryItems={translateAll(isServerStream ? [TOUCH_ITEM] : turbines > 1 ? FLEET_ITEMS : ONE_TURBINE_ITEMS, t)} />
             <section className="control-section">
-              <h2>Current selection</h2>
+              <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
-                <div><dt>Selected rows</dt><dd data-testid="line-selected-count">{selected.length === 0 ? 'none' : formatCount(selected.length)}</dd></div>
+                <div><dt>{t('Selected rows')}</dt><dd data-testid="line-selected-count">{selected.length === 0 ? t('none') : t.number(selected.length)}</dd></div>
               </dl>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">Copy selected rows</button>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">Clear selection</button>
-              <p className="histogram-fast-export-status" role="status">{note}</p>
+              <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>
+              <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
+              <p className="histogram-fast-export-status" role="status">
+                {copied === null ? '' : copied === 'failed' ? t('The browser did not allow copying.')
+                  : copied > MAX_EXPORT_ROWS ? t('Copied the first {$count :number} rows as CSV.', { count: MAX_EXPORT_ROWS })
+                    : t('Copied {$count :number} rows as CSV.', { count: copied })}
+              </p>
             </section>
             {clientView === undefined ? null : (
               <ClientViewControls
@@ -496,16 +512,16 @@ export function MLinePlotRoute() {
             )}
             <section className="control-section">
               <details className="control-disclosure route-advanced-diagnostics">
-                <summary><h2>Advanced diagnostics</h2></summary>
+                <summary><h2>{t('Advanced diagnostics')}</h2></summary>
                 <div className="control-disclosure-body">
                   <dl className="diagnostic-list">
-                    <div><dt>Renderer</dt><dd>{mounted?.renderer ?? 'pending'}</dd></div>
-                    <div><dt>GPU</dt><dd>{describeGpu(gpu)}</dd></div>
-                    <div><dt>State</dt><dd>{state.status}</dd></div>
-                    <div><dt>Lines</dt><dd>{plot === null ? 'pending' : plot.commands.getLines().length}</dd></div>
-                    <div><dt>Drawn points</dt><dd>{lastFrame?.detail === undefined ? 'pending' : formatCount((JSON.parse(lastFrame.detail) as { drawnPoints: number }).drawnPoints)}</dd></div>
-                    <div><dt>Draw calls</dt><dd>{lastFrame?.drawCalls ?? 'pending'}</dd></div>
-                    <div><dt>Time per frame on the CPU</dt><dd>{lastFrame?.durationMs === undefined ? 'pending' : `${lastFrame.durationMs.toFixed(1)} ms`}</dd></div>
+                    <div><dt>{t('Renderer')}</dt><dd>{mounted?.renderer ?? t('pending')}</dd></div>
+                    <div><dt>{t('GPU')}</dt><dd>{describeGpu(gpu, t)}</dd></div>
+                    <div><dt>{t('State')}</dt><dd>{t.known(state.status)}</dd></div>
+                    <div><dt>{t('Lines')}</dt><dd>{plot === null ? t('pending') : t.number(plot.commands.getLines().length)}</dd></div>
+                    <div><dt>{t('Drawn points')}</dt><dd>{lastFrame?.detail === undefined ? t('pending') : t.number((JSON.parse(lastFrame.detail) as { drawnPoints: number }).drawnPoints)}</dd></div>
+                    <div><dt>{t('Draw calls')}</dt><dd>{lastFrame?.drawCalls ?? t('pending')}</dd></div>
+                    <div><dt>{t('Time per frame on the CPU')}</dt><dd>{lastFrame?.durationMs === undefined ? t('pending') : `${t.fixed(lastFrame.durationMs, 1)} ms`}</dd></div>
                   </dl>
                 </div>
               </details>
@@ -527,10 +543,10 @@ function getHome(view: ReturnType<typeof createLineClientDataView>, columns: Lin
 }
 
 /** One entry per line that a visitor can turn off, or per color that stands for something. */
-function createLegend({ streamKind, turbines }: Request, { plots, series }: LinePlotSpec, hidden: ReadonlySet<string>): readonly LegendEntry[] {
+function createLegend(t: LineTexts, { streamKind, turbines }: Request, { plots, series }: LinePlotSpec, hidden: ReadonlySet<string>): readonly LegendEntry[] {
   if (turbines > 1) {
     const special = series!.slice(-3).map(({ color, label }) => ({ color: color!, dash: 'solid' as const, label: label!, plotId: plots[0]!.id }));
-    return [...special, { color: series![0]!.color!, dash: 'solid', label: `${turbines - special.length} other turbines`, plotId: plots[0]!.id }];
+    return [...special, { color: series![0]!.color!, dash: 'solid', label: t('{$count :number} other turbines', { count: turbines - special.length }), plotId: plots[0]!.id }];
   }
   return plots.flatMap(({ id, lines = [] }) => lines.map(({ color, dash = 'solid', label, yKey }) => {
     const others = lines.filter((line) => line.yKey !== yKey && !hidden.has(line.yKey));

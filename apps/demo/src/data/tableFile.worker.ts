@@ -1,9 +1,9 @@
-import { readTableFile, TableFileError, type ReadLimits, type TableFileData } from './readTableFile.ts';
+import { readTableFile, TableFileError, type ReadLimits, type TableFileData, type TableFileProblem } from './readTableFile.ts';
 
 export type TableFileReply =
   | { readonly data: TableFileData; readonly type: 'done' }
-  /** `message` is null for unexpected errors, which only the console shows. */
-  | { readonly message: string | null; readonly type: 'error' }
+  /** `problem` is null for unexpected errors, which only the console shows. */
+  | { readonly problem: TableFileProblem | null; readonly type: 'error' }
   | { readonly share: number; readonly type: 'progress' };
 
 const scope = self as unknown as {
@@ -22,6 +22,6 @@ scope.onmessage = async ({ data: { file, limits } }) => {
     scope.postMessage({ data, type: 'done' }, data.columns.map(({ values }) => values.buffer));
   } catch (error) {
     if (!(error instanceof TableFileError)) console.error(error);
-    scope.postMessage({ message: error instanceof TableFileError ? error.message : null, type: 'error' });
+    scope.postMessage({ problem: error instanceof TableFileError ? error.problem : null, type: 'error' });
   }
 };

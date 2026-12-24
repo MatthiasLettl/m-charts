@@ -4,6 +4,16 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+### Demo
+
+- The whole demo also speaks German. English stays the default; the button next to
+  the theme switches, and a chosen `?lang=de` stays in the URL and in its links.
+  Charts keep their data, zoom and selection. Documentation, code examples and
+  link previews stay English.
+- Escape closes an open menu on every page, also where the chart uses Escape.
+
 ## 1.2.0
 
 Maps are the fifth chart. Updating from 1.1.0 needs no code changes, since nothing

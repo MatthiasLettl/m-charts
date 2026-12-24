@@ -2,6 +2,8 @@ import { SlidersHorizontal } from 'lucide-react';
 
 import { Popover } from '../../components/ui/popover.tsx';
 import type { StepRange } from './looks.ts';
+import { useTexts } from '../../intl/LanguageProvider.tsx';
+import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
 /** What the wheel does, for fingers and for everyone who did not find it. */
 export function SizeControl({ hint, name, onChange, range, steps }: {
@@ -11,6 +13,7 @@ export function SizeControl({ hint, name, onChange, range, steps }: {
   range: StepRange;
   steps: number;
 }) {
+  const t = useTexts(getExplorerTexts);
   return (
     <Popover
       aria-label={name}
@@ -25,7 +28,7 @@ export function SizeControl({ hint, name, onChange, range, steps }: {
               onClick={() => onChange(0)}
               type="button"
             >
-              Reset
+              {t('Reset')}
             </button>
           </span>
           <input
@@ -42,7 +45,7 @@ export function SizeControl({ hint, name, onChange, range, steps }: {
       )}
       disabled={range === null}
       size="icon"
-      title={range === null ? 'One bar per value' : name}
+      title={range === null ? t('One bar per value') : name}
       variant="ghost"
     >
       <SlidersHorizontal aria-hidden="true" className="size-3.5" />

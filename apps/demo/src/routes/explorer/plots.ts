@@ -10,6 +10,7 @@ import {
   type HistogramPlotInstance, type LinePlotInstance, type MapPlotInstance, type MapViewport, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu,
 } from '@matthiaslettl/m-charts';
 import { categoryDomain, formatTick, formatValue, getCategoryColors, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
+import type { ExplorerTexts } from '../../intl/texts/explorer.ts';
 import type { DemoRenderer } from '../../state/demoRenderer.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { trackZoom } from '../../state/zoomSteps.ts';
@@ -44,6 +45,7 @@ export interface PlotSetup {
   readonly selection: Selection;
   readonly sharedGpu: SharedGpu;
   readonly signal: AbortSignal;
+  readonly t: ExplorerTexts;
   readonly table: ExplorerTable;
   readonly themeMode: ThemeMode;
 }
@@ -93,7 +95,7 @@ export type ParallelView = ReturnType<ParallelPlotInstance['commands']['getState
 /** Everything that a scatter plot and lines share: the zoom, the boxes, the selection and the details. */
 function finishXy(
   // TypeScript cannot call a union of both types.
-  plot: ScatterPlotInstance, host: HTMLElement, { controls, id, onBoxes, onDetails, onZoom, selection }: PlotSetup,
+  plot: ScatterPlotInstance, host: HTMLElement, { controls, id, onBoxes, onDetails, onZoom, selection, t }: PlotSetup,
   x: TableColumn, y: TableColumn, home: ScatterView, view: ScatterView | undefined,
   { createAxes, createBindings }: {
     createAxes: (options: DefaultScatterAxesOptions) => Parameters<ScatterPlotInstance['use']>[0];
@@ -118,7 +120,7 @@ function finishXy(
   plot.use(createAxes({
     formatTick({ axis, value }) {
       const { x: xRange, yByPlot } = plot.commands.getStateSnapshot().viewport;
-      return axis === 'x' ? formatTick(x, value, xRange) : formatTick(y, value, yByPlot.y ?? home.yByPlot.y!);
+      return axis === 'x' ? formatTick(x, value, xRange, t.locale) : formatTick(y, value, yByPlot.y ?? home.yByPlot.y!, t.locale);
     },
     // The panel names it right above the axis.
     yTitle: false,
@@ -195,7 +197,7 @@ export async function createScatter(
 export async function createLines(
   host: HTMLElement, setup: PlotSetup, x: TableColumn, y: TableColumn, series: TableColumn | null, view?: ScatterView,
 ): Promise<ExplorerPlot<ScatterView>> {
-  const { colors, ids, onStep, themeMode } = setup;
+  const { colors, ids, onStep, t, themeMode } = setup;
   const home = getHome(x, y);
   const columns = {
     axisByColumn: describeAxes(x, y), ids, x: x.values, xKey: 'x', y: { y: y.values },
@@ -214,7 +216,7 @@ export async function createLines(
     spec: {
       plots: [{ id: 'y', label: withUnit(y), yKey: 'y' }],
       ...(series === null ? {} : {
-        series: getCategoryColors(series).map((color, index) => ({ color: [...color, 255] as const, label: series.categories?.[index] ?? 'missing' })),
+        series: getCategoryColors(series).map((color, index) => ({ color: [...color, 255] as const, label: series.categories?.[index] ?? t('missing') })),
       }),
       xLabel: withUnit(x),
     },
@@ -238,7 +240,7 @@ export type MapView = ScatterView & { readonly map?: MapViewport };
 
 /** Longitude and latitude on a basemap. */
 export async function createMap(host: HTMLElement, setup: PlotSetup, x: TableColumn, y: TableColumn, view?: MapView): Promise<ExplorerPlot<MapView>> {
-  const { colors, controls, id, ids, onBoxes, onDetails, onStep, onZoom, selection, signal, table, themeMode } = setup;
+  const { colors, controls, id, ids, onBoxes, onDetails, onStep, onZoom, selection, signal, t, table, themeMode } = setup;
   const toDegrees = ({ origin = 0, values }: TableColumn) => (origin === 0 ? values : Float64Array.from(values, (value) => value + origin));
   const shift = ({ max, min }: Range, { origin = 0 }: TableColumn, limit: number, sign: -1 | 1) =>
     ({ max: Math.min(limit, max + origin * sign), min: Math.max(-limit, min + origin * sign) });
@@ -252,6 +254,7 @@ export async function createMap(host: HTMLElement, setup: PlotSetup, x: TableCol
   const getBasemap = (mode: ThemeMode) => ({ name: 'versatiles' as const, projection: 'mercator' as const, terrain: false, themeMode: mode });
   const start = view?.map ?? { center: { x: 0, y: 0 }, zoom: 0 };
   const map = await createBasemapMap(host, getBasemap(themeMode), start, signal);
+  map.getCanvas().setAttribute('aria-label', t('Map'));
   let plot: MapPlotInstance;
   try {
     signal.throwIfAborted();
@@ -367,7 +370,7 @@ const MAX_INTEGER_BARS = 60;
 const MAX_NAMED_INTEGERS = 13;
 
 /** Bars of whole numbers hold equally many of them. Uneven bars would look like a pattern in the data. */
-function fitIntegers(column: TableColumn) {
+function fitIntegers(column: TableColumn, locale: string) {
   const { origin = 0, values } = column;
   let [min, max] = [Infinity, -Infinity];
   for (const value of values) {
@@ -387,7 +390,7 @@ function fitIntegers(column: TableColumn) {
   let bars = Math.floor(MAX_INTEGER_BARS / steps);
   while (step % bars !== 0) bars -= 1;
   // Long numbers need more room.
-  const isLong = Math.max(...[start, end].map((value) => formatTick({ ...column, origin: 0 }, value, { max: end, min: start }).length)) > 7;
+  const isLong = Math.max(...[start, end].map((value) => formatTick({ ...column, origin: 0 }, value, { max: end, min: start }, locale).length)) > 7;
   const ticks = !isLong ? steps + 1 : steps % 2 === 0 ? 3 : 2;
   return { binSize: step / bars, domain: { max: end - origin, min: start - origin }, max, step, ticks };
 }
@@ -405,8 +408,9 @@ function createMeasure(host: HTMLElement): (text: string) => number {
 export async function createHistogram(
   host: HTMLElement, setup: PlotSetup, column: TableColumn, view?: Range,
 ): Promise<ExplorerPlot<Range>> {
-  const { controls, id, ids, look, onBoxes, onDetails, onStep, onZoom, selection, themeMode } = setup;
-  const integers = column.integer === true ? fitIntegers(column) : null;
+  const { controls, id, ids, look, onBoxes, onDetails, onStep, onZoom, selection, t, themeMode } = setup;
+  const format = (value: number) => formatValue(column, value, t.locale) ?? t('missing');
+  const integers = column.integer === true ? fitIntegers(column, t.locale) : null;
   const domain = integers?.domain ?? column.domain;
   const categories = column.kind === 'category' ? describeCategories('x', column).categories : integers?.categories;
   const parameters = [categories !== undefined
@@ -459,9 +463,9 @@ export async function createHistogram(
   let names: { labels: readonly string[]; place: string } = { labels: [], place: '' };
   const axes = createDefaultHistogramAxes({
     formatTick({ axis, label, rect, value }) {
-      if (axis === 'y') return label;
+      if (axis === 'y') return t.label(label);
       const range = plot.commands.getStateSnapshot().viewport.subplotById.x?.x ?? domain;
-      if (categories === undefined) return formatTick(column, value, range);
+      if (categories === undefined) return formatTick(column, value, range, t.locale);
       const barWidth = rect.widthCssPx / (range.max - range.min);
       const start = (domain.min - range.min) * barWidth;
       const place = `${barWidth} ${start}`;
@@ -489,9 +493,9 @@ export async function createHistogram(
     }
     const { bin, count } = hover.bin;
     const [low, high] = integers === null ? [bin.min, bin.max] : [Math.ceil(bin.min), bin.max === domain.max && integers.max === domain.max ? bin.max : Math.ceil(bin.max) - 1];
-    const range = column.kind === 'category' ? formatValue(column, Math.round(bin.center))
-      : integers !== null ? low === high ? formatValue(column, low) : `${formatValue(column, low)} to ${formatValue(column, high)}`
-        : `${formatTick(column, low, bin)} to ${formatTick(column, high, bin)}${column.unit === undefined ? '' : ` ${column.unit}`}`;
+    const range = column.kind === 'category' ? format(Math.round(bin.center))
+      : integers !== null ? low === high ? format(low) : t('{$from} to {$to}', { from: format(low), to: format(high) })
+        : `${t('{$from} to {$to}', { from: formatTick(column, low, bin, t.locale), to: formatTick(column, high, bin, t.locale) })}${column.unit === undefined ? '' : ` ${column.unit}`}`;
     onDetails({ column, count, range, type: 'bar' });
   });
   const fitHeight = () => show(plot.commands.getStateSnapshot().viewport.subplotById.x!.x);
@@ -535,7 +539,7 @@ function followDrags(plot: HistogramPlotInstance | MapPlotInstance | ScatterPlot
 export async function createParallel(
   host: HTMLElement, setup: PlotSetup, axes: readonly TableColumn[], view?: ParallelView,
 ): Promise<ExplorerPlot<ParallelView>> {
-  const { colors, controls, id, ids, look, onBoxes, onDetails, onStep, onZoom, selection, themeMode } = setup;
+  const { colors, controls, id, ids, look, onBoxes, onDetails, onStep, onZoom, selection, t, themeMode } = setup;
   const byKey = new Map(axes.map((column) => [column.key, column]));
   const buffers = createParallelPlotBuffers({
     axes: axes.map(({ categories, key, label }) => (categories === undefined
@@ -565,7 +569,7 @@ export async function createParallel(
     defaultStyles: false,
     formatTick(value, key) {
       const column = byKey.get(key)!;
-      const text = formatTick(column, value, column.domain);
+      const text = formatTick(column, value, column.domain, t.locale);
       return column.unit === undefined ? text : `${text} ${column.unit}`;
     },
     tickCount: 5,

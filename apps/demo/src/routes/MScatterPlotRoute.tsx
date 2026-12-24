@@ -105,7 +105,6 @@ import { useDemoRenderer, type DemoRenderer, type ResolvedDemoRenderer } from '.
 import {
   adaptMixedTablesForFastScatter,
   adaptScatterDatasetForFastScatter,
-  createDefaultScatterAxes,
   createDefaultScatterBindings,
   createFastScatterClientDataView,
   createScatterPlot,
@@ -190,6 +189,10 @@ import {
   type ScatterWebgpuPlotOptions,
 } from '@matthiaslettl/m-charts';
 import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getScatterTexts, type ScatterTexts } from '../intl/texts/scatter.ts';
+import { translateAll } from '../intl/translateAll.ts';
+import { attachTranslatedAxes } from '../intl/translatedAxes.ts';
 
 declare global {
   interface Window {
@@ -569,6 +572,7 @@ interface RendererMetricsState {
 }
 
 export function MScatterPlotRoute() {
+  const t = useTexts(getScatterTexts);
   const [searchParams, setSearchParams] = useSearchParams();
   const [requestedRenderer] = useDemoRenderer();
   const [resolvedRenderer, setResolvedRenderer] = useState<ResolvedDemoRenderer | null>(null);
@@ -1098,7 +1102,7 @@ export function MScatterPlotRoute() {
     referenceLineSequenceRef.current += 1;
     const sequence = referenceLineSequenceRef.current;
     const id = `demo-reference-${sequence}`;
-    const name = `Reference ${sequence}`;
+    const name = t('Reference {$number}', { number: String(sequence) });
     setReferenceLineRecords((current) => [
       ...current,
       {
@@ -1113,7 +1117,7 @@ export function MScatterPlotRoute() {
       },
     ]);
     openReferenceLineEditor({ id, isNew: true, name });
-  }, [openReferenceLineEditor, referenceLineAxisContext]);
+  }, [openReferenceLineEditor, referenceLineAxisContext, t]);
 
   const handleReferenceLineChange = useCallback((
     event: FastScatterReferenceLineChangeEvent,
@@ -2596,17 +2600,17 @@ export function MScatterPlotRoute() {
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={resolvedRenderer}
         title="m-scatter"
-        variant={describeRouteVariant({
+        variant={t(describeRouteVariant({
           streamKind: webgpuStreamKind,
           tableMode,
-        })}
+        }))}
       />
       <section
         className="workspace"
-        aria-label="m-scatter workspace"
+        aria-label={t('m-scatter workspace')}
       >
         <div className="workspace-grid scatter-fast-workspace-grid">
-          <section className="scatter-fast-chart-shell" aria-label="m-scatter chart shell"
+          <section className="scatter-fast-chart-shell" aria-label={t('m-scatter chart shell')}
             onPointerDownCapture={(event) => {
               selectionGesture.current = event.button === 2 && !event.shiftKey;
               selectionAnchor.current = null;
@@ -2618,8 +2622,8 @@ export function MScatterPlotRoute() {
             )}
             {capacityError !== null || datasetState.status === 'error' ? (
               <div className="workspace-placeholder" role="alert">
-                <h2>Scatter dataset unavailable</h2>
-                <p>{capacityError ?? (datasetState.status === 'error' ? datasetState.message : '')}</p>
+                <h2>{t('Scatter dataset unavailable')}</h2>
+                <p>{t.known(capacityError ?? (datasetState.status === 'error' ? datasetState.message : ''))}</p>
               </div>
             ) : (datasetState.status === 'missing' || datasetState.status === 'generating') ? (
               <WebgpuDatasetSetup
@@ -2635,7 +2639,7 @@ export function MScatterPlotRoute() {
               // An explicit switch waits for that renderer's size check. Auto skips
               // this, since its key changes once the renderer resolves.
               <div className="workspace-placeholder" role="status">
-                <p>Checking dataset size…</p>
+                <p>{t('Checking dataset size…')}</p>
               </div>
             ) : (
               <PlaceholderChartShell
@@ -2705,7 +2709,7 @@ export function MScatterPlotRoute() {
           </section>
           <aside
             className="control-panel"
-            aria-label="m-scatter diagnostics"
+            aria-label={t('m-scatter diagnostics')}
             data-table-mode={tableMode}
             data-webgpu-dataset-mode={webgpuDatasetMode}
             data-webgpu-stream-kind={webgpuStreamKind ?? 'none'}
@@ -3131,7 +3135,7 @@ export function MScatterPlotRoute() {
             data-testid="scatter-fast-route-diagnostics"
           >
             <section className="control-section">
-              <h2>Dataset</h2>
+              <h2>{t('Dataset')}</h2>
               <div className="scatter-webgpu-dataset-controls">
                 <DatasetControls
                   chart="scatter"
@@ -3147,18 +3151,18 @@ export function MScatterPlotRoute() {
                   className="control-disclosure scatter-webgpu-dataset-details"
                   data-testid="scatter-webgpu-dataset-details"
                 >
-                  <summary>Dataset details</summary>
+                  <summary>{t('Dataset details')}</summary>
                   <div className="control-disclosure-body">
                     <p className="compact-note">
                       {webgpuStreamKind === null
-                        ? 'Primary table size. The multiple-table demo adds a fixed 1,000-record secondary table with shared and secondary-only columns.'
+                        ? t('Primary table size. The multiple-table demo adds a fixed 1,000-record secondary table with shared and secondary-only columns.')
                         : webgpuStreamKind === 'function'
-                          ? 'A small Vercel Function sends one genuinely chunked JSON response. The browser decodes records incrementally into typed batches without calling response.json().'
-                          : 'Streaming uses the same renderer, axes, interaction bindings, and display modes. Browser-local batches use IndexedDB or the seeded worker; static HTTP batches arrive from small binary pages.'}
+                          ? t('A small Vercel Function sends one genuinely chunked JSON response. The browser decodes records incrementally into typed batches without calling response.json().')
+                          : t('Streaming uses the same renderer, axes, interaction bindings, and display modes. Browser-local batches use IndexedDB or the seeded worker; static HTTP batches arrive from small binary pages.')}
                     </p>
                     <p className="compact-note">
-                      {rendererBackend === 'webgpu' ? 'Denser views use a deterministic representative sample above one million points per subplot. ' : ''}
-                      Rectangle and lasso selection evaluate every source record.
+                      {rendererBackend === 'webgpu' ? `${t('Denser views use a deterministic representative sample above one million points per subplot.')} ` : ''}
+                      {t('Rectangle and lasso selection evaluate every source record.')}
                     </p>
                     {pagedDataset && webgpuStreamKind === null && !useHttpWebgpuDataset &&
                         datasetState.status === 'loaded' ? (
@@ -3168,7 +3172,7 @@ export function MScatterPlotRoute() {
                         onClick={() => void deleteWebgpuDataset()}
                         type="button"
                       >
-                        Delete local dataset
+                        {t('Delete local dataset')}
                       </button>
                     ) : null}
                   </div>
@@ -3180,50 +3184,50 @@ export function MScatterPlotRoute() {
                     data-testid="scatter-webgpu-stream-progress"
                   >
                     <div>
-                      <dt>Streamed</dt>
-                      <dd>{formatCount(streamProgress.loadedCount)}</dd>
+                      <dt>{t('Streamed')}</dt>
+                      <dd>{t.known(formatCount(streamProgress.loadedCount))}</dd>
                     </div>
                     <div>
-                      <dt>Capacity</dt>
-                      <dd>{formatCount(streamProgress.capacity)}</dd>
+                      <dt>{t('Capacity')}</dt>
+                      <dd>{t.known(formatCount(streamProgress.capacity))}</dd>
                     </div>
                   </dl>
                 ) : null}
               </div>
               <dl className="metrics-grid">
                 <div>
-                  <dt>Records</dt>
+                  <dt>{t('Records')}</dt>
                   <dd>
-                    {datasetState.status === 'loaded'
+                    {t.known(datasetState.status === 'loaded'
                       ? formatCount(
                           streamProgress?.loadedCount ?? plottedDataset?.columns.x.length ?? 0,
                         )
-                      : describePendingDataset(datasetState.status)}
+                      : describePendingDataset(datasetState.status))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Tables</dt>
+                  <dt>{t('Tables')}</dt>
                   <dd>
                     {datasetState.status === 'loaded'
-                      ? `${datasetState.tableMetadata?.tableCount ?? 1} (${tableMode})`
-                      : tableMode}
+                      ? `${datasetState.tableMetadata?.tableCount ?? 1} (${t(tableMode)})`
+                      : t(tableMode)}
                   </dd>
                 </div>
                 <div>
-                  <dt>Plots</dt>
-                  <dd>{plottedDataset?.spec.plots.length ?? 'pending'}</dd>
+                  <dt>{t('Plots')}</dt>
+                  <dd>{t.known(String(plottedDataset?.spec.plots.length ?? 'pending'))}</dd>
                 </div>
                 <div>
-                  <dt>Display</dt>
-                  <dd>{visualizationMode}</dd>
+                  <dt>{t('Display')}</dt>
+                  <dd>{t.known(visualizationMode)}</dd>
                 </div>
               </dl>
             </section>
             <section className="control-section scatter-fast-display-controls">
-              <h2>Display</h2>
+              <h2>{t('Display')}</h2>
               <div className="scatter-fast-control-stack">
                 <div className="scatter-fast-display-mode-control">
-                  <span id="scatter-fast-plot-mode-label">Plot mode</span>
+                  <span id="scatter-fast-plot-mode-label">{t('Plot mode')}</span>
                   <div
                     aria-labelledby="scatter-fast-plot-mode-label"
                     className="segmented-control scatter-fast-plot-mode-radio-group"
@@ -3248,7 +3252,7 @@ export function MScatterPlotRoute() {
                           type="radio"
                           value={option.value}
                         />
-                        <span>{option.label}</span>
+                        <span>{t.known(option.label)}</span>
                       </label>
                     ))}
                   </div>
@@ -3256,7 +3260,7 @@ export function MScatterPlotRoute() {
                 {visualizationMode !== 'points' ? (
                   <div className="scatter-fast-display-mode-control">
                     <span id="scatter-fast-aggregation-backend-label">
-                      Aggregation backend
+                      {t('Aggregation backend')}
                     </span>
                     <div
                       aria-labelledby="scatter-fast-aggregation-backend-label"
@@ -3280,7 +3284,7 @@ export function MScatterPlotRoute() {
                             type="radio"
                             value={option.value}
                           />
-                          <span>{option.label}</span>
+                          <span>{t.known(option.label)}</span>
                         </label>
                       ))}
                     </div>
@@ -3293,28 +3297,27 @@ export function MScatterPlotRoute() {
                     >
                       <span aria-hidden="true" />
                       {activeWebgpuAggregationBackend === null
-                        ? 'Starting aggregation…'
+                        ? t('Starting aggregation…')
                         : activeWebgpuAggregationBackend === 'rust-wasm'
-                          ? 'Running now: Rust/WASM'
+                          ? t('Running now: Rust/WASM')
                           : activeWebgpuAggregationBackend === 'typescript' &&
                               webgpuAggregationBackend !== 'typescript'
-                            ? 'Running now: TypeScript fallback'
+                            ? t('Running now: TypeScript fallback')
                             : activeWebgpuAggregationBackend === 'typescript'
-                              ? 'Running now: TypeScript'
-                              : 'Running now: external aggregation'}
+                              ? t('Running now: TypeScript')
+                              : t('Running now: external aggregation')}
                     </div>
                     <small className="compact-note">
-                      Auto and Rust/WASM prefer WebAssembly with an exact
-                      TypeScript fallback.
+                      {t('Auto and Rust/WASM prefer WebAssembly with an exact TypeScript fallback.')}
                     </small>
                   </div>
                 ) : null}
                 {visualizationMode === 'heatmap' ? (
                   <div className="scatter-fast-context-controls">
                     <label className="scatter-fast-heatmap-palette-control">
-                      <span>Palette</span>
+                      <span>{t('Palette')}</span>
                       <select
-                        aria-label="Heat-map color palette"
+                        aria-label={t('Heat-map color palette')}
                         data-testid="scatter-fast-heatmap-palette"
                         disabled={plottedDataset === null}
                         onChange={(event) =>
@@ -3328,13 +3331,13 @@ export function MScatterPlotRoute() {
                       >
                         {FAST_SCATTER_HEATMAP_PALETTES.map((palette) => (
                           <option key={palette} value={palette}>
-                            {formatHeatmapPaletteLabel(palette)}
+                            {t.known(formatHeatmapPaletteLabel(palette))}
                           </option>
                         ))}
                       </select>
                     </label>
                     <div
-                      aria-label="m-scatter heat-map bin size"
+                      aria-label={t('m-scatter heat-map bin size')}
                       className="scatter-fast-heatmap-bin-control"
                       data-active="true"
                       data-testid="scatter-fast-heatmap-bin-control"
@@ -3346,9 +3349,9 @@ export function MScatterPlotRoute() {
                         <span
                           className="scatter-fast-heatmap-bin-value"
                           data-testid="scatter-fast-heatmap-bin-size"
-                        >{`Heat ${formatHeatmapBinSizeLabel(heatmapBinSizePx)}`}</span>
+                        >{t('Heat {$size}', { size: formatHeatmapBinSizeLabel(heatmapBinSizePx) })}</span>
                         <input
-                          aria-label="Heat-map bin size"
+                          aria-label={t('Heat-map bin size')}
                           data-testid="scatter-fast-heatmap-bin-input"
                           disabled={plottedDataset === null}
                           max={MAX_FAST_SCATTER_HEATMAP_BIN_SIZE_PX}
@@ -3369,12 +3372,12 @@ export function MScatterPlotRoute() {
               </div>
             </section>
             <section className="control-section scatter-fast-view-controls">
-              <h2>Axes</h2>
+              <h2>{t('Axes')}</h2>
               <div className="scatter-fast-control-stack" data-testid="scatter-fast-toolbar">
                 <label className="scatter-fast-x-axis-control">
-                  <span>X axis</span>
+                  <span>{t('X axis')}</span>
                   <select
-                    aria-label="m-scatter x axis"
+                    aria-label={t('m-scatter x axis')}
                     data-testid="scatter-fast-x-axis"
                     disabled={
                       plottedDataset === null || xAxisOptions.length <= 1 ||
@@ -3385,38 +3388,38 @@ export function MScatterPlotRoute() {
                   >
                     {xAxisOptions.map((option) => (
                       <option key={option.key} value={option.key}>
-                        {option.label}
+                        {t.known(option.label)}
                       </option>
                     ))}
                   </select>
                 </label>
                 <div
-                  aria-label="m-scatter x mode"
+                  aria-label={t('m-scatter x mode')}
                   className="segmented-control axis-control"
                   role="group"
                 >
                   {(['value', 'index'] as const).map((option) => (
                     <button
-                      aria-label={option === 'value' ? 'X values' : 'X index'}
+                      aria-label={option === 'value' ? t('X values') : t('X index')}
                       className={xMode === option ? 'is-active' : ''}
                       disabled={plottedDataset === null || webgpuStreamKind !== null}
                       key={option}
                       onClick={() => updateXMode(option)}
                       type="button"
                     >
-                      <span>{option === 'value' ? 'X values' : 'X index'}</span>
+                      <span>{option === 'value' ? t('X values') : t('X index')}</span>
                     </button>
                   ))}
                 </div>
               </div>
             </section>
             <section className="control-section">
-              <h2>Viewport</h2>
+              <h2>{t('Viewport')}</h2>
               <div className="scatter-fast-viewport-controls">
                 <div className="scatter-fast-viewport-group">
-                  <span className="scatter-fast-viewport-group-label">Subplot size</span>
+                  <span className="scatter-fast-viewport-group-label">{t('Subplot size')}</span>
                   <div
-                    aria-label="m-scatter subplot size controls"
+                    aria-label={t('m-scatter subplot size controls')}
                     className="scatter-fast-focus-controls"
                   >
                     <button
@@ -3425,7 +3428,7 @@ export function MScatterPlotRoute() {
                       onClick={() => setFocusedPlotId(null)}
                       type="button"
                     >
-                      All
+                      {t('All')}
                     </button>
                     {plottedDataset !== null
                       ? plottedDataset.spec.plots.map((plot) => (
@@ -3440,7 +3443,7 @@ export function MScatterPlotRoute() {
                             }
                             type="button"
                           >
-                            {plot.label}
+                            {t.known(plot.label)}
                           </button>
                         ))
                       : null}
@@ -3449,7 +3452,7 @@ export function MScatterPlotRoute() {
                 <div className="scatter-fast-viewport-group">
                   <button
                     aria-label={datasetState.status === 'loaded' && datasetState.streaming !== undefined
-                      ? 'Show all / Resume following' : 'Reset viewport'}
+                      ? t('Show all / Resume following') : t('Reset viewport')}
                     className="secondary-link scatter-fast-reset-button"
                     data-testid="scatter-fast-reset-viewport"
                     disabled={
@@ -3461,7 +3464,7 @@ export function MScatterPlotRoute() {
                     type="button"
                   >
                     {datasetState.status === 'loaded' && datasetState.streaming !== undefined
-                      ? 'Show all / Resume following' : 'Reset viewport'}
+                      ? t('Show all / Resume following') : t('Reset viewport')}
                   </button>
                 </div>
               </div>
@@ -3474,7 +3477,7 @@ export function MScatterPlotRoute() {
               data-visible-reference-line-count={referenceLines.length}
             >
               <div className="scatter-reference-line-heading">
-                <h2>X reference lines</h2>
+                <h2>{t('X reference lines')}</h2>
                 {referenceLineRecords.length === 0 ? null : (
                   <button
                     className="secondary-link"
@@ -3482,13 +3485,13 @@ export function MScatterPlotRoute() {
                     onClick={clearReferenceLines}
                     type="button"
                   >
-                    Clear all
+                    {t('Clear all')}
                   </button>
                 )}
               </div>
               {referenceLineRecords.length === 0 ? (
                 <p className="compact-note">
-                  Alt/Option-double-click inside a subplot to add a draggable line.
+                  {t('Alt/Option-double-click inside a subplot to add a draggable line.')}
                 </p>
               ) : (
                 <ul className="scatter-reference-line-list">
@@ -3504,13 +3507,13 @@ export function MScatterPlotRoute() {
                           <strong>{record.label ?? record.id}</strong>
                           <span>
                             {line === undefined
-                              ? 'Hidden on current X axis'
-                              : formatRouteReferenceLineValue(plottedDataset, line.value)}
+                              ? t('Hidden on current X axis')
+                              : t.known(formatRouteReferenceLineValue(plottedDataset, line.value))}
                           </span>
                         </div>
                         <div className="scatter-reference-line-actions">
                           <button
-                            aria-label={`Rename ${record.label ?? record.id}`}
+                            aria-label={t('Rename {$name}', { name: record.label ?? record.id })}
                             className="secondary-link"
                             onClick={() => openReferenceLineEditor({
                               id: record.id,
@@ -3519,16 +3522,16 @@ export function MScatterPlotRoute() {
                             })}
                             type="button"
                           >
-                            Rename
+                            {t('Rename')}
                           </button>
                           <button
-                            aria-label={`Delete ${record.label ?? record.id}`}
+                            aria-label={t('Delete {$name}', { name: record.label ?? record.id })}
                             className="secondary-link danger-link"
                             data-testid="scatter-reference-line-delete"
                             onClick={() => removeReferenceLine(record.id)}
                             type="button"
                           >
-                            Delete
+                            {t('Delete')}
                           </button>
                         </div>
                       </li>
@@ -3538,39 +3541,39 @@ export function MScatterPlotRoute() {
               )}
             </section>
             <InteractionCheatSheet
-              groups={[...SCATTER_SHORTCUT_GROUPS, SCATTER_REFERENCE_LINE_SHORTCUT_GROUP]}
-              tryItems={SCATTER_TRY_THIS_ITEMS}
+              groups={translateAll([...SCATTER_SHORTCUT_GROUPS, SCATTER_REFERENCE_LINE_SHORTCUT_GROUP], t)}
+              tryItems={translateAll(SCATTER_TRY_THIS_ITEMS, t)}
             />
             <section className="control-section">
-              <h2>Current selection</h2>
+              <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
                 <div>
-                  <dt>Selected</dt>
-                  <dd>{formatMaybeCount(selectedState?.selectedCount)}</dd>
+                  <dt>{t('Selected')}</dt>
+                  <dd>{t.known(formatMaybeCount(selectedState?.selectedCount))}</dd>
                 </div>
                 {selectedState !== null && selectedState.selectedCount > 0 ? (
                   <div>
-                    <dt>Sample IDs</dt>
-                    <dd>{formatIdSample(selectedState.sampleIds)}</dd>
+                    <dt>{t('Sample IDs')}</dt>
+                    <dd>{t.known(formatIdSample(selectedState.sampleIds))}</dd>
                   </div>
                 ) : null}
               </dl>
               {selectedState === null ? (
-                <p className="compact-note">Selection state is loading.</p>
+                <p className="compact-note">{t('Selection state is loading.')}</p>
               ) : selectedState.selectedCount === 0 ? (
                 <p className="compact-note">
-                  Right-drag over points, or hold a finger and drag, to select records.
+                  {t('Right-drag over points, or hold a finger and drag, to select records.')}
                 </p>
               ) : (
                 <div className="button-row">
                   <button onClick={clearSelectedSourceIndices} type="button">
-                    Clear selection
+                    {t('Clear selection')}
                   </button>
                   <button onClick={handleCopySelectedIds} type="button">
-                    Copy selected IDs
+                    {t('Copy selected IDs')}
                   </button>
                   <button onClick={handleDownloadSelectedRecords} type="button">
-                    Download selected records
+                    {t('Download selected records')}
                   </button>
                 </div>
               )}
@@ -3584,11 +3587,11 @@ export function MScatterPlotRoute() {
                   visibleRows={clientViewEvaluation?.metrics.activeRowCount ?? 0}
                   pending={clientPending} error={clientMutationError} onReset={resetClientView}
                   filters={<>
-                      <p className="compact-note">Right-drag a selection to open keep-inside / keep-outside actions. Filters combine; remove a rule to restore rows. Choose original or transformed values for the numeric range.</p>
-                      <label>Filter values<select aria-label="Filter stage" value={clientFilterStage} onChange={(event) => setClientFilterStage(event.target.value as typeof clientFilterStage)}><option value="source">Before transformations</option><option value="transformed">After transformations</option></select></label>
+                      <p className="compact-note">{t('Right-drag a selection to open keep-inside / keep-outside actions. Filters combine; remove a rule to restore rows. Choose original or transformed values for the numeric range.')}</p>
+                      <label>{t('Filter values')}<select aria-label={t('Filter stage')} value={clientFilterStage} onChange={(event) => setClientFilterStage(event.target.value as typeof clientFilterStage)}><option value="source">{t('Before transformations')}</option><option value="transformed">{t('After transformations')}</option></select></label>
                       <div className="button-row scatter-client-view-actions">
                         <button data-testid="client-filter-range" onClick={applyClientRangeFilter} type="button">
-                          Middle numeric range
+                          {t('Middle numeric range')}
                         </button>
                         <button
                           data-testid="client-filter-category"
@@ -3596,7 +3599,7 @@ export function MScatterPlotRoute() {
                           onClick={applyClientCategoricalFilter}
                           type="button"
                         >
-                          Idle + Ramp phases
+                          {t('Idle + Ramp phases')}
                         </button>
                         <button
                           data-testid="client-filter-boolean"
@@ -3604,7 +3607,7 @@ export function MScatterPlotRoute() {
                           onClick={applyClientBooleanFilter}
                           type="button"
                         >
-                          Accepted only
+                          {t('Accepted only')}
                         </button>
                       </div>
                       <div className="button-row scatter-client-view-actions">
@@ -3615,7 +3618,7 @@ export function MScatterPlotRoute() {
                           title="Alt+I"
                           type="button"
                         >
-                          Keep inside · remove outside
+                          {t('Keep inside · remove outside')}
                         </button>
                         <button
                           data-testid="client-filter-selection-outside"
@@ -3624,12 +3627,12 @@ export function MScatterPlotRoute() {
                           title="Alt+O"
                           type="button"
                         >
-                          Keep outside · remove inside
+                          {t('Keep outside · remove inside')}
                         </button>
                       </div>
                       {clientView.dataset.fields.phase?.kind === 'categorical' && <div>
-                        <label>Contains text<input value={clientTextQuery} onChange={(event) => setClientTextQuery(event.target.value)} /></label>
-                        <button type="button" disabled={!clientTextQuery} onClick={() => { void upsertClientFilter({ id: 'demo-text', stage: clientFilterStage, predicate: { op: 'contains', field: 'phase', value: clientTextQuery, caseSensitive: false } }); }}>Keep matching text</button>
+                        <label>{t('Contains text')}<input value={clientTextQuery} onChange={(event) => setClientTextQuery(event.target.value)} /></label>
+                        <button type="button" disabled={!clientTextQuery} onClick={() => { void upsertClientFilter({ id: 'demo-text', stage: clientFilterStage, predicate: { op: 'contains', field: 'phase', value: clientTextQuery, caseSensitive: false } }); }}>{t('Keep matching text')}</button>
                       </div>}
                       <ClientViewItemList
                         items={clientViewState.filters}
@@ -3645,31 +3648,31 @@ export function MScatterPlotRoute() {
                       />
                   </>}
                   transformations={<>
-                      <p className="compact-note">Numeric axis: {clientViewNumericPlot?.yKey ?? 'unavailable'}. Applied in the order listed, between source and result filters.</p>
+                      <p className="compact-note">{t('Numeric axis: {$name}. Applied in the order listed, between source and result filters.', { name: clientViewNumericPlot?.yKey ?? t('unavailable') })}</p>
                       <div className="scatter-client-inputs">
-                        <label>Scale factor<input type="number" step="any" value={affineFactor} onChange={(event) => setAffineFactor(event.target.value)} /></label>
-                        <label>Offset<input type="number" step="any" value={affineOffset} onChange={(event) => setAffineOffset(event.target.value)} /></label>
+                        <label>{t('Scale factor')}<input type="number" step="any" value={affineFactor} onChange={(event) => setAffineFactor(event.target.value)} /></label>
+                        <label>{t('Offset')}<input type="number" step="any" value={affineOffset} onChange={(event) => setAffineOffset(event.target.value)} /></label>
                       </div>
-                      <p className="compact-note">y′ = y × {affineFactor || '?'} + ({affineOffset || '?'})</p>
-                      {!affineValid && <p role="alert" className="compact-note">Enter finite numbers for factor and offset.</p>}
-                      <button data-testid="client-transform-affine" disabled={!affineValid || clientViewNumericPlot === null} onClick={applyClientAffineTransformation} type="button">Apply linear transform</button>
-                      <label>Difference direction<select value={deltaDirection} onChange={(event) => setDeltaDirection(event.target.value as 'forward' | 'backward')}>
-                        <option value="forward">Forward: next − current</option><option value="backward">Backward: current − previous</option>
+                      <p className="compact-note">y′ = y × {t.label(affineFactor) || '?'} + ({t.label(affineOffset) || '?'})</p>
+                      {!affineValid && <p role="alert" className="compact-note">{t('Enter finite numbers for factor and offset.')}</p>}
+                      <button data-testid="client-transform-affine" disabled={!affineValid || clientViewNumericPlot === null} onClick={applyClientAffineTransformation} type="button">{t('Apply linear transform')}</button>
+                      <label>{t('Difference direction')}<select value={deltaDirection} onChange={(event) => setDeltaDirection(event.target.value as 'forward' | 'backward')}>
+                        <option value="forward">{t('Forward: next − current')}</option><option value="backward">{t('Backward: current − previous')}</option>
                       </select></label>
-                      <label>Missing neighbor<select value={deltaMissing} onChange={(event) => setDeltaMissing(event.target.value as 'null' | 'zero')}>
-                        <option value="null">Hide point (null)</option><option value="zero">Use zero</option>
+                      <label>{t('Missing neighbor')}<select value={deltaMissing} onChange={(event) => setDeltaMissing(event.target.value as 'null' | 'zero')}>
+                        <option value="null">{t('Hide point (null)')}</option><option value="zero">{t('Use zero')}</option>
                       </select></label>
-                      <label>Difference groups<select value={deltaPartition} onChange={(event) => setDeltaPartition(event.target.value)}>
-                        <option value="">All rows</option>
-                        {plottedDataset?.columns.y.phase !== undefined && <option value="phase">Within each phase</option>}
-                        {plottedDataset?.columns.y.accepted !== undefined && <option value="accepted">Within accepted / rejected</option>}
+                      <label>{t('Difference groups')}<select value={deltaPartition} onChange={(event) => setDeltaPartition(event.target.value)}>
+                        <option value="">{t('All rows')}</option>
+                        {plottedDataset?.columns.y.phase !== undefined && <option value="phase">{t('Within each phase')}</option>}
+                        {plottedDataset?.columns.y.accepted !== undefined && <option value="accepted">{t('Within accepted / rejected')}</option>}
                       </select></label>
-                      <p className="compact-note">Differences use visible rows ordered by {plottedDataset?.columns.xKey ?? 'x'}. To scale a delta, apply the difference first, then the linear transform. Updating a transform keeps its position.</p>
-                      <button data-testid="client-transform-delta" disabled={clientViewNumericPlot === null} onClick={applyClientDeltaTransformation} type="button">Apply difference</button>
-                      <label>Calculation<select aria-label="Client calculation" value={clientCalculation} onChange={(event) => setClientCalculation(event.target.value as typeof clientCalculation)}>
-                        <option value="abs">Absolute value</option><option value="log10">Logarithm (base 10)</option><option value="sqrt">Square root</option><option value="round">Round</option>
+                      <p className="compact-note">{t('Differences use visible rows ordered by {$name}. To scale a delta, apply the difference first, then the linear transform. Updating a transform keeps its position.', { name: plottedDataset?.columns.xKey ?? 'x' })}</p>
+                      <button data-testid="client-transform-delta" disabled={clientViewNumericPlot === null} onClick={applyClientDeltaTransformation} type="button">{t('Apply difference')}</button>
+                      <label>{t('Calculation')}<select aria-label={t('Client calculation')} value={clientCalculation} onChange={(event) => setClientCalculation(event.target.value as typeof clientCalculation)}>
+                        <option value="abs">{t('Absolute value')}</option><option value="log10">{t('Logarithm (base 10)')}</option><option value="sqrt">{t('Square root')}</option><option value="round">{t('Round')}</option>
                       </select></label>
-                      <button type="button" disabled={clientViewNumericPlot === null} onClick={applyClientCalculation}>Apply calculation</button>
+                      <button type="button" disabled={clientViewNumericPlot === null} onClick={applyClientCalculation}>{t('Apply calculation')}</button>
                       <ClientViewItemList
                         items={clientViewState.transformations}
                         onToggle={(id, enabled) => { void applyClientMutation(() => clientView.replaceState({ ...clientView.exportState(), transformations: clientView.getState().transformations.map((item) => item.id === id ? { ...item, enabled } : item) })).then((applied) => { if (applied) fitClientViewViewport(); }); }}
@@ -3685,9 +3688,9 @@ export function MScatterPlotRoute() {
                   </>}
                   styles={<>
                       <div>
-                        <p className="compact-note">Base styling</p>
+                        <p className="compact-note">{t('Base styling')}</p>
                         <div
-                          aria-label="Client pipeline base styling"
+                          aria-label={t('Client pipeline base styling')}
                           className="segmented-control"
                         >
                           <button
@@ -3697,7 +3700,7 @@ export function MScatterPlotRoute() {
                             onClick={() => setClientSourceStyleMode('preserve')}
                             type="button"
                           >
-                            Dataset styles
+                            {t('Dataset styles')}
                           </button>
                           <button
                             aria-pressed={clientViewState.sourceStyleMode === 'ignore'}
@@ -3706,36 +3709,36 @@ export function MScatterPlotRoute() {
                             onClick={() => setClientSourceStyleMode('ignore')}
                             type="button"
                           >
-                            Theme defaults
+                            {t('Theme defaults')}
                           </button>
                         </div>
                       </div>
-                      <fieldset className="scatter-client-channels"><legend>Compute channels</legend>
+                      <fieldset className="scatter-client-channels"><legend>{t('Compute channels')}</legend>
                         {(['color', 'opacity', 'size', 'shape', 'rotation'] as const).map((channel) => (
                           <label key={channel}><input type="checkbox" checked={styleChannels[channel]}
-                            onChange={(event) => setStyleChannels((previous) => ({ ...previous, [channel]: event.target.checked }))} />{channel}</label>
+                            onChange={(event) => setStyleChannels((previous) => ({ ...previous, [channel]: event.target.checked }))} />{t(channel)}</label>
                         ))}
                       </fieldset>
-                      <label>Color mapping<select value={styleColorMode} onChange={(event) => setStyleColorMode(event.target.value)}>
-                        <option value="category">Hashed category colors</option><option value="gradient">Numeric blue → orange gradient</option>
+                      <label>{t('Color mapping')}<select value={styleColorMode} onChange={(event) => setStyleColorMode(event.target.value)}>
+                        <option value="category">{t('Hashed category colors')}</option><option value="gradient">{t('Numeric blue → orange gradient')}</option>
                       </select></label>
-                      <label>Glyph shape<select value={styleShape} onChange={(event) => setStyleShape(event.target.value)}>
-                        <option value="all">All five shapes (row groups)</option><option value="0">Circle</option><option value="1">Rectangle</option><option value="2">Triangle</option><option value="3">Pin</option><option value="4">Arrow</option>
+                      <label>{t('Glyph shape')}<select value={styleShape} onChange={(event) => setStyleShape(event.target.value)}>
+                        <option value="all">{t('All five shapes (row groups)')}</option><option value="0">{t('Circle')}</option><option value="1">{t('Rectangle')}</option><option value="2">{t('Triangle')}</option><option value="3">{t('Pin')}</option><option value="4">{t('Arrow')}</option>
                       </select></label>
-                      <p className="compact-note">Size: 2–8 px. Rotation: −180° to 180°. Both follow the numeric value. Opacity: 100% for reference members, 52% otherwise. Use Inspect glyphs to zoom into a small region of the current data.</p>
-                      <p className="compact-note">Apply adds a rule over the selected base. Later matching rules override only the checked channels.</p>
+                      <p className="compact-note">{t('Size: 2–8 px. Rotation: −180° to 180°. Both follow the numeric value. Opacity: 100% for reference members, 52% otherwise. Use Inspect glyphs to zoom into a small region of the current data.')}</p>
+                      <p className="compact-note">{t('Apply adds a rule over the selected base. Later matching rules override only the checked channels.')}</p>
                       <div className="button-row scatter-client-view-actions">
                         <button
                           data-testid="client-style-preset"
                           onClick={applyClientStylePreset}
                           type="button"
                         >
-                          Use client-computed preset
+                          {t('Use client-computed preset')}
                         </button>
                       </div>
                       <button type="button" data-testid="client-style-inspect"
                         disabled={(clientViewEvaluation?.metrics.activeRowCount ?? 0) === 0}
-                        onClick={inspectClientGlyphs}>Inspect glyphs · zoom to 200 rows</button>
+                        onClick={inspectClientGlyphs}>{t('Inspect glyphs · zoom to 200 rows')}</button>
                       <ClientViewItemList
                         items={clientViewState.styles}
                         onToggle={(id, enabled) => { void applyClientMutation(() => clientView.replaceState({ ...clientView.exportState(), styles: clientView.getState().styles.map((item) => item.id === id ? { ...item, enabled } : item) })); }}
@@ -3758,381 +3761,384 @@ export function MScatterPlotRoute() {
             <section className="control-section scatter-fast-debug-panels">
               <details className="control-disclosure route-advanced-diagnostics">
                 <summary>
-                  <h2>Advanced diagnostics</h2>
+                  <h2>{t('Advanced diagnostics')}</h2>
                 </summary>
                 <div className="control-disclosure-body">
               <details
                 className="control-disclosure"
                 data-testid="scatter-fast-renderer-diagnostics"
               >
-                <summary>Renderer diagnostics</summary>
+                <summary>{t('Renderer diagnostics')}</summary>
                 <div className="control-disclosure-body">
               <dl className="diagnostic-list">
                 <div>
-                  <dt>Status</dt>
-                  <dd>{datasetState.status}</dd>
+                  <dt>{t('Status')}</dt>
+                  <dd>{t.known(datasetState.status)}</dd>
                 </div>
                 <div>
-                  <dt>Renderer</dt>
-                  <dd>{rendererBackend === 'webgpu' ? 'WebGPU points' : 'WebGL2 points'}</dd>
+                  <dt>{t('Renderer')}</dt>
+                  <dd>{t.known(rendererBackend === 'webgpu' ? 'WebGPU points' : 'WebGL2 points')}</dd>
                 </div>
                 <div>
-                  <dt>GPU</dt>
-                  <dd>{describeGpu(gpu)}</dd>
+                  <dt>{t('GPU')}</dt>
+                  <dd>{describeGpu(gpu, t)}</dd>
                 </div>
                 <div>
-                  <dt>Render mode</dt>
+                  <dt>{t('Render mode')}</dt>
                   <dd data-testid="scatter-fast-requested-rendering-mode">
-                    {renderMetricDetail?.renderPolicy?.requestedRenderingMode ??
-                      renderingMode}
+                    {t.known(renderMetricDetail?.renderPolicy?.requestedRenderingMode ??
+                      renderingMode)}
                   </dd>
                 </div>
                 <div>
-                  <dt>Effective render</dt>
+                  <dt>{t('Effective render')}</dt>
                   <dd data-testid="scatter-fast-effective-rendering-mode">
-                    {renderMetricDetail?.renderPolicy?.effectiveRenderingMode ??
-                      'pending'}
+                    {t.known(renderMetricDetail?.renderPolicy?.effectiveRenderingMode ??
+                      'pending')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Display mode</dt>
+                  <dt>{t('Display mode')}</dt>
                   <dd data-testid="scatter-fast-visualization-mode">
-                    {visualizationMode}
+                    {t.known(visualizationMode)}
                   </dd>
                 </div>
                 <div>
-                  <dt>Heat bins</dt>
+                  <dt>{t('Heat bins')}</dt>
                   <dd data-testid="scatter-fast-heatmap-bin-size-diagnostics">
-                    {formatHeatmapBinSizeLabel(heatmapBinSizePx)}
+                    {t.known(formatHeatmapBinSizeLabel(heatmapBinSizePx))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Aggregate status</dt>
+                  <dt>{t('Aggregate status')}</dt>
                   <dd data-testid="scatter-fast-aggregate-status">
-                    {visualizationMode === 'points'
+                    {t.known(visualizationMode === 'points'
                       ? 'points'
                       : renderMetricDetail?.aggregate === undefined
                         ? 'pending'
-                        : 'ready'}
+                        : 'ready')}
                   </dd>
                 </div>
                 <>
                   <div>
-                    <dt>Aggregate requested</dt>
+                    <dt>{t('Aggregate requested')}</dt>
                     <dd data-testid="scatter-fast-aggregate-backend-preference">
-                      {webgpuAggregationBackend}
+                      {t.known(webgpuAggregationBackend)}
                     </dd>
                   </div>
                   <div>
-                    <dt>Aggregate active</dt>
+                    <dt>{t('Aggregate active')}</dt>
                     <dd data-testid="scatter-fast-aggregate-backend-active">
-                      {renderMetricDetail?.aggregate?.backend ??
-                        (visualizationMode === 'points' ? 'not applicable' : 'pending')}
+                      {t.known(renderMetricDetail?.aggregate?.backend ??
+                        (visualizationMode === 'points' ? 'not applicable' : 'pending'))}
                     </dd>
                   </div>
                 </>
                 <div>
-                  <dt>Aggregate total</dt>
+                  <dt>{t('Aggregate total')}</dt>
                   <dd data-testid="scatter-fast-aggregate-count">
-                    {renderMetrics?.aggregateCount === undefined
+                    {t.known(renderMetrics?.aggregateCount === undefined
                       ? 'pending'
-                      : formatCount(renderMetrics.aggregateCount)}
+                      : formatCount(renderMetrics.aggregateCount))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Heatmap cells</dt>
+                  <dt>{t('Heatmap cells')}</dt>
                   <dd data-testid="scatter-fast-aggregate-cell-count">
                     {renderMetrics?.cellCount === undefined
-                      ? 'pending'
-                      : `${formatCount(renderMetrics.cellCount)} / ${formatCount(
+                      ? t('pending')
+                      : `${t.number(renderMetrics.cellCount)} / ${t.number(
                           renderMetrics.populatedCellCount ?? 0,
                         )}`}
                   </dd>
                 </div>
                 <div>
-                  <dt>Aggregate build</dt>
+                  <dt>{t('Aggregate build')}</dt>
                   <dd data-testid="scatter-fast-aggregate-build-ms">
-                    {formatDuration(renderMetricDetail?.aggregate?.aggregateBuildMs ?? null)}
+                    {t.known(formatDuration(renderMetricDetail?.aggregate?.aggregateBuildMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Aggregate upload</dt>
+                  <dt>{t('Aggregate upload')}</dt>
                   <dd data-testid="scatter-fast-aggregate-upload-bytes">
-                    {renderMetrics?.uploadBytes === undefined
+                    {t.known(renderMetrics?.uploadBytes === undefined
                       ? 'pending'
-                      : formatBytes(renderMetrics.uploadBytes)}
+                      : formatBytes(renderMetrics.uploadBytes))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Aggregate execution</dt>
+                  <dt>{t('Aggregate execution')}</dt>
                   <dd data-testid="scatter-fast-aggregate-worker-mode">
-                    {currentAggregateControllerMetrics?.mode ?? 'pending'}
+                    {t.known(currentAggregateControllerMetrics?.mode ?? 'pending')}
                     {' / '}
-                    {formatDuration(
+                    {t.known(formatDuration(
                       currentAggregateControllerMetrics?.transferMs ?? null,
-                    )}
+                    ))}
                   </dd>
                 </div>
                 <div>
-                  <dt>User size</dt>
+                  <dt>{t('User size')}</dt>
                   <dd data-testid="scatter-fast-user-point-size-scale">
-                    {formatPointSizeScaleLabel(pointSizeScale)}
+                    {t.known(formatPointSizeScaleLabel(pointSizeScale))}
                   </dd>
                 </div>
                 <div>
-                  <dt>User opacity</dt>
+                  <dt>{t('User opacity')}</dt>
                   <dd data-testid="scatter-fast-user-opacity-scale">
-                    {formatOpacityScaleLabel(opacityScale)}
+                    {t.known(formatOpacityScaleLabel(opacityScale))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Effective size</dt>
+                  <dt>{t('Effective size')}</dt>
                   <dd data-testid="scatter-fast-effective-point-size-scale">
-                    {renderMetricDetail?.renderPolicy?.effectivePointSizeScale ===
+                    {t.known(renderMetricDetail?.renderPolicy?.effectivePointSizeScale ===
                     undefined
                       ? 'pending'
                       : formatPointSizeScaleLabel(
                           renderMetricDetail.renderPolicy.effectivePointSizeScale,
-                        )}
+                        ))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Render state</dt>
-                  <dd>{rendererState.status}</dd>
+                  <dt>{t('Render state')}</dt>
+                  <dd>{t.known(rendererState.status)}</dd>
                 </div>
                 <div>
-                  <dt>Last redraw</dt>
-                  <dd>{formatDuration(renderMetrics?.durationMs ?? null)}</dd>
+                  <dt>{t('Last redraw')}</dt>
+                  <dd>{t.known(formatDuration(renderMetrics?.durationMs ?? null))}</dd>
                 </div>
                 <div>
-                  <dt>GPU timer</dt>
+                  <dt>{t('GPU timer')}</dt>
                   <dd data-testid="scatter-fast-gpu-timer">
-                    {formatGpuTimerState(rendererMetrics.setup?.gpuTimerSupported)}
+                    {t.known(formatGpuTimerState(rendererMetrics.setup?.gpuTimerSupported))}
                   </dd>
                 </div>
                 <div>
-                  <dt>GPU redraw</dt>
+                  <dt>{t('GPU redraw')}</dt>
                   <dd data-testid="scatter-fast-redraw-gpu">
-                    {formatDuration(rendererMetrics.redraw?.gpuDurationMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.redraw?.gpuDurationMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Draw calls</dt>
+                  <dt>{t('Draw calls')}</dt>
                   <dd data-testid="scatter-fast-draw-calls">
-                    {renderMetrics?.drawCalls ?? 'pending'}
+                    {t.known(String(renderMetrics?.drawCalls ?? 'pending'))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Subplots</dt>
+                  <dt>{t('Subplots')}</dt>
                   <dd data-testid="scatter-fast-subplot-count">
-                    {renderMetrics?.subplotCount ?? 'pending'}
+                    {t.known(String(renderMetrics?.subplotCount ?? 'pending'))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Source buffers</dt>
+                  <dt>{t('Source buffers')}</dt>
                   <dd data-testid="scatter-fast-source-buffers">
-                    {renderMetricDetail?.sharedSourceBuffers === true
+                    {t.known(renderMetricDetail?.sharedSourceBuffers === true
                       ? 'shared'
-                      : 'pending'}
+                      : 'pending')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Visible points</dt>
+                  <dt>{t('Visible points')}</dt>
                   <dd data-testid="scatter-fast-visible-points">
-                    {formatMaybeCount(renderMetrics?.visiblePointCount)}
+                    {t.known(formatMaybeCount(renderMetrics?.visiblePointCount))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Selected</dt>
+                  <dt>{t('Selected')}</dt>
                   <dd data-testid="scatter-fast-selected-count">
-                    {formatMaybeCount(selectedState?.selectedCount)}
+                    {t.known(formatMaybeCount(selectedState?.selectedCount))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Selection sample</dt>
+                  <dt>{t('Selection sample')}</dt>
                   <dd data-testid="scatter-fast-selected-id-sample">
-                    {selectedState === null
+                    {t.known(selectedState === null
                       ? 'pending'
-                      : formatIdSample(selectedState.sampleIds)}
+                      : formatIdSample(selectedState.sampleIds))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Record export</dt>
+                  <dt>{t('Record export')}</dt>
                   <dd data-testid="scatter-fast-selected-record-export">
                     {rendererMetrics.selectedRecordExport === null
-                      ? 'pending'
-                      : `${rendererMetrics.selectedRecordExport.mode} ${rendererMetrics.selectedRecordExport.status}: ${formatDuration(
-                          rendererMetrics.selectedRecordExport.durationMs,
-                        )}, ${formatCount(
-                          rendererMetrics.selectedRecordExport.recordCount,
-                        )} records`}
+                      ? t('pending')
+                      : t('{$mode}: {$duration}, {$count} records', {
+                          count: t.number(rendererMetrics.selectedRecordExport.recordCount),
+                          duration: t.known(formatDuration(rendererMetrics.selectedRecordExport.durationMs)),
+                          mode: `${rendererMetrics.selectedRecordExport.mode} ${t.known(rendererMetrics.selectedRecordExport.status)}`,
+                        })}
                   </dd>
                 </div>
                 <div>
-                  <dt>Selected overlay</dt>
+                  <dt>{t('Selected overlay')}</dt>
                   <dd data-testid="scatter-fast-selected-overlay-update">
-                    {formatDuration(rendererMetrics.selectedOverlay?.durationMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.selectedOverlay?.durationMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Selected mask</dt>
+                  <dt>{t('Selected mask')}</dt>
                   <dd data-testid="scatter-fast-selected-mask-update">
-                    {formatDuration(rendererMetrics.selectedOverlay?.maskBuildMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.selectedOverlay?.maskBuildMs ?? null))}
                     {' / '}
-                    {formatDuration(
+                    {t.known(formatDuration(
                       rendererMetrics.selectedOverlay?.maskGpuUploadMs ?? null,
-                    )}
+                    ))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Selection execution</dt>
+                  <dt>{t('Selection execution')}</dt>
                   <dd data-testid="scatter-fast-selection-worker-path">
                     {latestSelectionMetrics === null
-                      ? 'pending'
-                      : `${latestSelectionMetrics.mode}: ${formatDuration(
-                          latestSelectionMetrics.computeMs,
-                        )}, ${formatMaybeCount(
-                          latestSelectionMetrics.candidateCount,
-                        )} candidates`}
+                      ? t('pending')
+                      : t('{$mode}: {$duration}, {$count} candidates', {
+                          count: t.known(formatMaybeCount(latestSelectionMetrics.candidateCount)),
+                          duration: t.known(formatDuration(latestSelectionMetrics.computeMs)),
+                          mode: latestSelectionMetrics.mode,
+                        })}
                   </dd>
                 </div>
                 <div>
-                  <dt>Hover source</dt>
+                  <dt>{t('Hover source')}</dt>
                   <dd data-testid="scatter-fast-hover-source-index">
-                    {hoverSourceIndex === null ? 'none' : hoverSourceIndex}
+                    {hoverSourceIndex === null ? t('none') : hoverSourceIndex}
                   </dd>
                 </div>
                 <div>
-                  <dt>Hover overlay</dt>
+                  <dt>{t('Hover overlay')}</dt>
                   <dd data-testid="scatter-fast-hover-overlay-update">
-                    {formatDuration(rendererMetrics.hoverOverlay?.durationMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.hoverOverlay?.durationMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Hover lookup</dt>
+                  <dt>{t('Hover lookup')}</dt>
                   <dd data-testid="scatter-fast-hover-lookup">
                     {rendererMetrics.hoverLookup === null
-                      ? 'pending'
-                      : `${rendererMetrics.hoverLookup.source}: ${formatDuration(
-                          rendererMetrics.hoverLookup.durationMs,
-                        )}, ${rendererMetrics.hoverLookup.candidateCount} candidates`}
+                      ? t('pending')
+                      : t('{$mode}: {$duration}, {$count} candidates', {
+                          count: String(rendererMetrics.hoverLookup.candidateCount),
+                          duration: t.known(formatDuration(rendererMetrics.hoverLookup.durationMs)),
+                          mode: rendererMetrics.hoverLookup.source,
+                        })}
                   </dd>
                 </div>
                 <div>
-                  <dt>Measure active</dt>
+                  <dt>{t('Measure active')}</dt>
                   <dd data-testid="scatter-fast-measurement-active">
-                    {measurementInspection === null ? 'no' : 'yes'}
+                    {t.known(measurementInspection === null ? 'no' : 'yes')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Measure ref</dt>
+                  <dt>{t('Measure ref')}</dt>
                   <dd data-testid="scatter-fast-measurement-reference-source-index">
                     {measurementInspection === null
-                      ? 'none'
+                      ? t('none')
                       : measurementInspection.reference.sourceIndex}
                   </dd>
                 </div>
                 <div>
-                  <dt>Measure fields</dt>
+                  <dt>{t('Measure fields')}</dt>
                   <dd data-testid="scatter-fast-measurement-current-field-count">
                     {measurementFieldCount}
                   </dd>
                 </div>
                 <div>
-                  <dt>Measure timing</dt>
+                  <dt>{t('Measure timing')}</dt>
                   <dd data-testid="scatter-fast-measurement-update">
-                    {formatDuration(rendererMetrics.measurement?.durationMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.measurement?.durationMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Wheel zoom</dt>
+                  <dt>{t('Wheel zoom')}</dt>
                   <dd data-testid="scatter-fast-wheel-zoom-update">
-                    {formatDuration(rendererMetrics.wheelZoom?.durationMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.wheelZoom?.durationMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Rectangle zoom</dt>
+                  <dt>{t('Rectangle zoom')}</dt>
                   <dd data-testid="scatter-fast-rectangle-zoom-update">
-                    {formatDuration(rendererMetrics.rectangleZoom?.durationMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.rectangleZoom?.durationMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Rectangle select</dt>
+                  <dt>{t('Rectangle select')}</dt>
                   <dd data-testid="scatter-fast-rectangle-selection-update">
-                    {formatDuration(
+                    {t.known(formatDuration(
                       rendererMetrics.rectangleSelection?.durationMs ?? null,
-                    )}
+                    ))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Rect select path</dt>
+                  <dt>{t('Rect select path')}</dt>
                   <dd data-testid="scatter-fast-rectangle-selection-path">
-                    {formatSelectionPath(rendererMetrics.rectangleSelection)}
+                    {formatSelectionPath(rendererMetrics.rectangleSelection, t)}
                   </dd>
                 </div>
                 <div>
-                  <dt>Lasso select</dt>
+                  <dt>{t('Lasso select')}</dt>
                   <dd data-testid="scatter-fast-lasso-selection-update">
-                    {formatDuration(rendererMetrics.lassoSelection?.durationMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.lassoSelection?.durationMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Lasso path</dt>
+                  <dt>{t('Lasso path')}</dt>
                   <dd data-testid="scatter-fast-lasso-selection-path-metrics">
-                    {formatSelectionPath(rendererMetrics.lassoSelection)}
+                    {formatSelectionPath(rendererMetrics.lassoSelection, t)}
                   </dd>
                 </div>
                 <div>
-                  <dt>Drag pan</dt>
+                  <dt>{t('Drag pan')}</dt>
                   <dd data-testid="scatter-fast-drag-pan-update">
-                    {formatDuration(rendererMetrics.dragPan?.durationMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.dragPan?.durationMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Navigator</dt>
+                  <dt>{t('Navigator')}</dt>
                   <dd data-testid="scatter-fast-navigator-drag-update">
-                    {formatDuration(rendererMetrics.navigator?.durationMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.navigator?.durationMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Mode</dt>
-                  <dd>{effectiveMode}</dd>
+                  <dt>{t('Mode')}</dt>
+                  <dd>{t.known(effectiveMode)}</dd>
                 </div>
                 <div>
-                  <dt>Held mode</dt>
-                  <dd>{heldMode ?? 'none'}</dd>
+                  <dt>{t('Held mode')}</dt>
+                  <dd>{t.known(heldMode ?? 'none')}</dd>
                 </div>
                 <div>
-                  <dt>Axis</dt>
-                  <dd>{urlState?.axis ?? 'pending'}</dd>
+                  <dt>{t('Axis')}</dt>
+                  <dd>{t.known(urlState?.axis ?? 'pending')}</dd>
                 </div>
                 <div>
-                  <dt>Alpha policy</dt>
+                  <dt>{t('Alpha policy')}</dt>
                   <dd data-testid="scatter-fast-alpha-policy">
-                    {renderMetricDetail?.renderPolicy?.mode ?? 'pending'}
+                    {t.known(renderMetricDetail?.renderPolicy?.mode ?? 'pending')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Alpha scale</dt>
+                  <dt>{t('Alpha scale')}</dt>
                   <dd>
-                    {formatMaybeNumber(renderMetricDetail?.renderPolicy?.alphaScale)}
+                    {t.known(formatMaybeNumber(renderMetricDetail?.renderPolicy?.alphaScale))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Effective opacity</dt>
+                  <dt>{t('Effective opacity')}</dt>
                   <dd data-testid="scatter-fast-effective-opacity-scale">
-                    {formatMaybeNumber(
+                    {t.known(formatMaybeNumber(
                       renderMetricDetail?.renderPolicy?.effectiveOpacityScale,
-                    )}
+                    ))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Point density</dt>
+                  <dt>{t('Point density')}</dt>
                   <dd>
-                    {formatMaybeNumber(
-                      renderMetricDetail?.renderPolicy?.densityPointsPerPixel,
-                    )}
-                    {' pts/px'}
+                    {t('{$count} pts/px', {
+                      count: t.known(formatMaybeNumber(
+                        renderMetricDetail?.renderPolicy?.densityPointsPerPixel,
+                      )),
+                    })}
                   </dd>
                 </div>
               </dl>
@@ -4142,51 +4148,51 @@ export function MScatterPlotRoute() {
                 className="control-disclosure"
                 data-testid="scatter-fast-selection-diagnostics"
               >
-                <summary>Selection export</summary>
+                <summary>{t('Selection export')}</summary>
                 <div className="control-disclosure-body">
               <dl className="diagnostic-list">
                 <div>
-                  <dt>Selected</dt>
+                  <dt>{t('Selected')}</dt>
                   <dd data-testid="scatter-fast-selection-panel-count">
-                    {formatMaybeCount(selectedState?.selectedCount)}
+                    {t.known(formatMaybeCount(selectedState?.selectedCount))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Sample IDs</dt>
+                  <dt>{t('Sample IDs')}</dt>
                   <dd data-testid="scatter-fast-selection-panel-id-sample">
-                    {selectedState === null
+                    {t.known(selectedState === null
                       ? 'pending'
-                      : formatIdSample(selectedState.sampleIds)}
+                      : formatIdSample(selectedState.sampleIds))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Execution path</dt>
+                  <dt>{t('Execution path')}</dt>
                   <dd data-testid="scatter-fast-selection-panel-worker-path">
-                    {latestSelectionMetrics?.mode ?? 'pending'}
+                    {t.known(latestSelectionMetrics?.mode ?? 'pending')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Candidates</dt>
+                  <dt>{t('Candidates')}</dt>
                   <dd data-testid="scatter-fast-selection-panel-candidates">
-                    {formatMaybeCount(latestSelectionMetrics?.candidateCount)}
+                    {t.known(formatMaybeCount(latestSelectionMetrics?.candidateCount))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Compute / transfer</dt>
+                  <dt>{t('Compute / transfer')}</dt>
                   <dd data-testid="scatter-fast-selection-panel-worker-timing">
-                    {formatDuration(latestSelectionMetrics?.computeMs ?? null)}
+                    {t.known(formatDuration(latestSelectionMetrics?.computeMs ?? null))}
                     {' / '}
-                    {formatDuration(latestSelectionMetrics?.transferMs ?? null)}
+                    {t.known(formatDuration(latestSelectionMetrics?.transferMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Export</dt>
+                  <dt>{t('Export')}</dt>
                   <dd data-testid="scatter-fast-selection-panel-export">
                     {rendererMetrics.selectedRecordExport === null
-                      ? 'pending'
-                      : `${rendererMetrics.selectedRecordExport.status}, ${formatDuration(
+                      ? t('pending')
+                      : `${t.known(rendererMetrics.selectedRecordExport.status)}, ${t.known(formatDuration(
                           rendererMetrics.selectedRecordExport.durationMs,
-                        )}`}
+                        ))}`}
                   </dd>
                 </div>
               </dl>
@@ -4196,7 +4202,7 @@ export function MScatterPlotRoute() {
                 className="control-disclosure"
                 data-testid="scatter-fast-selection-filter-preview"
               >
-                <summary>Selection callback payload</summary>
+                <summary>{t('Selection callback payload')}</summary>
                 <div className="control-disclosure-body">
                   <pre className="compact-code-block">
                     <code>{selectionCallbackPreview}</code>
@@ -4207,11 +4213,11 @@ export function MScatterPlotRoute() {
                 className="control-disclosure"
                 data-testid="scatter-fast-dataset-diagnostics"
               >
-                <summary>Dataset diagnostics</summary>
+                <summary>{t('Dataset diagnostics')}</summary>
                 <div className="control-disclosure-body">
               <dl className="diagnostic-list">
                 <div>
-                  <dt>Source</dt>
+                  <dt>{t('Source')}</dt>
                   <dd>
                     {datasetState.status === 'loaded'
                       ? datasetState.sourceUrl
@@ -4219,109 +4225,109 @@ export function MScatterPlotRoute() {
                   </dd>
                 </div>
                 <div>
-                  <dt>Format</dt>
+                  <dt>{t('Format')}</dt>
                   <dd data-testid="scatter-fast-dataset-source-format">
-                    {datasetState.status === 'loaded'
+                    {t.known(datasetState.status === 'loaded'
                       ? datasetState.sourceFormat
-                      : 'pending'}
+                      : 'pending')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Table mode</dt>
-                  <dd data-testid="scatter-fast-table-mode">{tableMode}</dd>
+                  <dt>{t('Table mode')}</dt>
+                  <dd data-testid="scatter-fast-table-mode">{t.known(tableMode)}</dd>
                 </div>
                 <div>
-                  <dt>Table records</dt>
+                  <dt>{t('Table records')}</dt>
                   <dd data-testid="scatter-fast-table-record-counts">
-                    {datasetState.status === 'loaded'
+                    {t.known(datasetState.status === 'loaded'
                       ? formatScatterTableRecordCounts(
                           datasetState.tableMetadata?.tableRecordCounts,
                         )
-                      : 'none'}
+                      : 'none')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Records</dt>
+                  <dt>{t('Records')}</dt>
                   <dd data-testid="scatter-fast-dataset-record-count">
-                    {datasetState.status === 'loaded'
+                    {t.known(datasetState.status === 'loaded'
                       ? formatCount(
                           streamProgress?.loadedCount ?? plottedDataset?.columns.x.length ?? 0,
                         )
-                      : 'pending'}
+                      : 'pending')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Fetch</dt>
+                  <dt>{t('Fetch')}</dt>
                   <dd data-testid="scatter-fast-dataset-fetch-ms">
-                    {formatDuration(
+                    {t.known(formatDuration(
                       datasetState.status === 'loaded' ? datasetState.fetchMs : null,
-                    )}
+                    ))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Parse</dt>
+                  <dt>{t('Parse')}</dt>
                   <dd data-testid="scatter-fast-dataset-parse-ms">
-                    {formatDuration(
+                    {t.known(formatDuration(
                       datasetState.status === 'loaded' ? datasetState.parseMs : null,
-                    )}
+                    ))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Total load</dt>
+                  <dt>{t('Total load')}</dt>
                   <dd data-testid="scatter-fast-dataset-load-ms">
-                    {formatDuration(
+                    {t.known(formatDuration(
                       datasetState.status === 'loaded' ? datasetState.loadTimeMs : null,
-                    )}
+                    ))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Buffer build</dt>
+                  <dt>{t('Buffer build')}</dt>
                   <dd data-testid="scatter-fast-buffer-build-ms">
-                    {formatDuration(
+                    {t.known(formatDuration(
                       datasetState.status === 'loaded'
                         ? datasetState.bufferBuildMetrics.buildMs
                         : null,
-                    )}
+                    ))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Buffer memory</dt>
+                  <dt>{t('Buffer memory')}</dt>
                   <dd data-testid="scatter-fast-buffer-memory">
-                    {datasetState.status === 'loaded'
+                    {t.known(datasetState.status === 'loaded'
                       ? formatBytes(datasetState.bufferBuildMetrics.byteLength)
-                      : 'pending'}
+                      : 'pending')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Buffer rows / y</dt>
+                  <dt>{t('Buffer rows / y')}</dt>
                   <dd data-testid="scatter-fast-buffer-shape">
                     {datasetState.status === 'loaded'
-                      ? `${formatCount(
+                      ? `${t.number(
                           datasetState.bufferBuildMetrics.recordCount,
                         )} / ${datasetState.bufferBuildMetrics.yKeyCount}`
-                      : 'pending'}
+                      : t('pending')}
                   </dd>
                 </div>
                 <div>
-                  <dt>GPU upload</dt>
+                  <dt>{t('GPU upload')}</dt>
                   <dd data-testid="scatter-fast-upload-ms">
-                    {formatDuration(rendererMetrics.upload?.durationMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.upload?.durationMs ?? null))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Upload bytes</dt>
+                  <dt>{t('Upload bytes')}</dt>
                   <dd data-testid="scatter-fast-upload-bytes">
-                    {rendererMetrics.upload === null
+                    {t.known(rendererMetrics.upload === null
                       ? 'pending'
-                      : formatBytes(rendererMetrics.upload.uploadBytes)}
+                      : formatBytes(rendererMetrics.upload.uploadBytes))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Shader compile/link</dt>
+                  <dt>{t('Shader compile/link')}</dt>
                   <dd data-testid="scatter-fast-shader-ms">
-                    {formatDuration(rendererMetrics.setup?.shaderCompileMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.setup?.shaderCompileMs ?? null))}
                     {' / '}
-                    {formatDuration(rendererMetrics.setup?.linkMs ?? null)}
+                    {t.known(formatDuration(rendererMetrics.setup?.linkMs ?? null))}
                   </dd>
                 </div>
               </dl>
@@ -4331,17 +4337,17 @@ export function MScatterPlotRoute() {
                 className="control-disclosure"
                 data-testid="scatter-fast-viewport-diagnostics"
               >
-                <summary>Viewport ranges</summary>
+                <summary>{t('Viewport ranges')}</summary>
                 <div className="control-disclosure-body">
               <dl className="diagnostic-list">
                 <div>
                   <dt>X</dt>
-                  <dd>{formatRange(urlState?.viewport.x)}</dd>
+                  <dd>{t.known(formatRange(urlState?.viewport.x))}</dd>
                 </div>
                 {SCATTER_Y_ATTRIBUTES.map((attribute) => (
                   <div key={attribute}>
-                    <dt>{PLOT_LABELS[attribute]}</dt>
-                    <dd>{formatRange(urlState?.viewport[attribute])}</dd>
+                    <dt>{t(PLOT_LABELS[attribute])}</dt>
+                    <dd>{t.known(formatRange(urlState?.viewport[attribute]))}</dd>
                   </div>
                 ))}
               </dl>
@@ -4369,10 +4375,10 @@ export function MScatterPlotRoute() {
             role="dialog"
           >
             <h2 id="scatter-reference-line-dialog-title">
-              {referenceLineEditor.isNew ? 'Name reference line' : 'Rename reference line'}
+              {referenceLineEditor.isNew ? t('Name reference line') : t('Rename reference line')}
             </h2>
             <p>
-              The surrounding application owns this name and can persist it with the line ID.
+              {t('The surrounding application owns this name and can persist it with the line ID.')}
             </p>
             <form
               onSubmit={(event) => {
@@ -4388,7 +4394,7 @@ export function MScatterPlotRoute() {
               }}
             >
               <label>
-                <span>Name</span>
+                <span>{t('Name')}</span>
                 <input
                   autoFocus
                   data-testid="scatter-reference-line-name-input"
@@ -4402,13 +4408,13 @@ export function MScatterPlotRoute() {
                 />
               </label>
               <div className="button-row">
-                <button type="submit">Save</button>
+                <button type="submit">{t('Save')}</button>
                 <button
                   className="secondary-link"
                   onClick={cancelReferenceLineEditor}
                   type="button"
                 >
-                  Cancel
+                  {t('Cancel')}
                 </button>
               </div>
             </form>
@@ -6093,6 +6099,7 @@ function ClientSelectionMenu({ menu, onDismiss, onKeep }: {
   onDismiss: () => void;
   onKeep: (mode: 'inside' | 'outside') => void;
 }) {
+  const t = useTexts(getScatterTexts);
   const root = useRef<HTMLDivElement>(null);
   const dismiss = useRef(onDismiss);
   useEffect(() => { dismiss.current = onDismiss; }, [onDismiss]);
@@ -6125,14 +6132,14 @@ function ClientSelectionMenu({ menu, onDismiss, onKeep }: {
       window.removeEventListener('scroll', close, true);
     };
   }, [menu]);
-  return <div ref={root} role="dialog" aria-label="Selection filter actions"
+  return <div ref={root} role="dialog" aria-label={t('Selection filter actions')}
     className="scatter-client-selection-menu" data-testid="client-selection-menu"
     style={{ left: Math.max(8, Math.min(menu.x + 8, window.innerWidth - 288)),
       top: Math.max(8, Math.min(menu.y + 8, window.innerHeight - 190)) }}>
-    <strong>{formatCount(menu.selection.selectedCount)} selected rows</strong>
-    <button type="button" onClick={() => onKeep('inside')}>Keep inside · remove outside <kbd>Alt+I</kbd></button>
-    <button type="button" onClick={() => onKeep('outside')}>Keep outside · remove inside <kbd>Alt+O</kbd></button>
-    <button type="button" onClick={onDismiss}>Dismiss</button>
+    <strong>{t('{$count :number} selected rows', { count: menu.selection.selectedCount })}</strong>
+    <button type="button" onClick={() => onKeep('inside')}>{t('Keep inside · remove outside')} <kbd>Alt+I</kbd></button>
+    <button type="button" onClick={() => onKeep('outside')}>{t('Keep outside · remove inside')} <kbd>Alt+O</kbd></button>
+    <button type="button" onClick={onDismiss}>{t('Dismiss')}</button>
   </div>;
 }
 
@@ -7230,6 +7237,7 @@ function PlaceholderChartShell({
     columns?: FastScatterPointColumns,
   ) => void;
 }) {
+  const t = useTexts(getScatterTexts);
   // React's development profiler can enumerate every element of changed typed
   // array props. Read the current inputs without remounting a single-use stream.
   const { datasetState, plottedDataset, selectedSourceIndices, clientViewColumns, webgpuStreamingDisplayColumns } =
@@ -7415,6 +7423,11 @@ function PlaceholderChartShell({
     urlState?.axis,
     visualizationMode,
   ]);
+  const [axesPlot, setAxesPlot] = useState<ScatterPlotInstance | null>(null);
+  useEffect(() => {
+    const axes = axesPlot === null ? null : attachTranslatedAxes(axesPlot, t);
+    return () => axes?.dispose();
+  }, [axesPlot, t]);
   const latestEngineOptionsRef = useRef<ScatterPlotOptions | null>(null);
   const plotCreationDataset = webgpuStreamingSource === undefined ? plottedDataset : null;
   const latestEngineHandlersRef = useRef({
@@ -7531,7 +7544,7 @@ function PlaceholderChartShell({
       // Engine defaults add the WebGPU classes. Keep the WebGL2 test hooks.
       if (!webgpu) plot.canvas.classList.add('scatter-fast-webgl-canvas');
       plot.canvas.dataset.testid = webgpu ? 'scatter-fast-webgpu-canvas' : 'scatter-fast-webgl-canvas';
-      plot.use(createDefaultScatterAxes());
+      setAxesPlot(plot);
       plot.use(
         createDefaultScatterBindings({
           easterEgg: { sequence: 'future' },
@@ -7708,6 +7721,7 @@ function PlaceholderChartShell({
         if (plotRef.current === plot) {
           plotRef.current = null;
         }
+        setAxesPlot(null);
         onRendererResolved(null, null);
         plot.dispose();
       };
@@ -8031,7 +8045,7 @@ function PlaceholderChartShell({
     return (
       <div className="scatter-fast-render-shell">
         <div
-          aria-label="m-scatter plot interaction surface"
+          aria-label={t('m-scatter plot interaction surface')}
           aria-busy={plotPreparing ? true : undefined}
           className="fast-plot-interaction-surface"
           data-active-plot={activePlotId ?? 'none'}
@@ -8120,13 +8134,13 @@ function PlaceholderChartShell({
               data-testid="scatter-fast-render-error"
               role="alert"
             >
-              {engineRenderState.message}
+              {t.known(engineRenderState.message ?? '')}
             </span>
           ) : null}
           {plotPreparing ? (
             <PlotLoadingOverlay
-              detail={engineRenderState.message ?? 'Loading renderer and plot data'}
-              label="Preparing scatter plot"
+              detail={t.known(engineRenderState.message ?? 'Loading renderer and plot data')}
+              label={t('Preparing scatter plot')}
               testId="scatter-fast-plot-loading"
             />
           ) : null}
@@ -8150,7 +8164,7 @@ function PlaceholderChartShell({
     >
       <div className="scatter-fast-placeholder-copy">
         <p>
-          Preparing the scatter renderer…
+          {t('Preparing the scatter renderer…')}
         </p>
       </div>
     </div>
@@ -8197,6 +8211,7 @@ function WebgpuDatasetSetup({
   onSelectPointCount: (pointCount: number) => void;
   pointCount: number;
 }) {
+  const t = useTexts(getScatterTexts);
   const progress = datasetState.status === 'generating' && datasetState.pageCount > 0
     ? datasetState.completedPages / datasetState.pageCount
     : 0;
@@ -8215,27 +8230,26 @@ function WebgpuDatasetSetup({
       </span>
       {automatic ? (
         <>
-          <h2 id={headingId}>Preparing {formatCompactPointCount(pointCount)} points</h2>
+          <h2 id={headingId}>{t('Preparing {$count} points', { count: t.label(formatCompactPointCount(pointCount)) })}</h2>
           <p>
-            Generated once in this browser and kept for future visits. Nothing is uploaded.
+            {t('Generated once in this browser and kept for future visits. Nothing is uploaded.')}
           </p>
         </>
       ) : (
         <>
-          <h2>Generate the shared demo dataset</h2>
+          <h2>{t('Generate the shared demo dataset')}</h2>
           <p>
-            The data is generated in this browser and kept in IndexedDB for future visits.
-            Nothing is uploaded. The selected dataset uses about {formatBytes(pointCount * 8)}
-            {' '}of browser storage. In multiple-table mode, the build-generated 1,000-record
-            secondary table is added after the primary dataset loads.
+            {t('The data is generated in this browser and kept in IndexedDB for future visits. Nothing is uploaded. The selected dataset uses about {$size} of browser storage. In multiple-table mode, the build-generated 1,000-record secondary table is added after the primary dataset loads.', {
+              size: t.label(formatBytes(pointCount * 8)),
+            })}
           </p>
         </>
       )}
       {datasetState.status === 'missing' && datasetState.message !== undefined ? (
-        <p role="alert">{datasetState.message}</p>
+        <p role="alert">{t.known(datasetState.message)}</p>
       ) : null}
       <div
-        aria-label={`${rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2'} dataset size`}
+        aria-label={t('{$renderer} dataset size', { renderer: rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2' })}
         className="segmented-control"
         hidden={automatic}
         role="group"
@@ -8248,25 +8262,27 @@ function WebgpuDatasetSetup({
             onClick={() => onSelectPointCount(candidate)}
             type="button"
           >
-            {formatCompactPointCount(candidate)} points
+            {t('{$count} points', { count: t.label(formatCompactPointCount(candidate)) })}
           </button>
         ))}
       </div>
       {datasetState.status === 'generating' || automatic ? (
         <div aria-live="polite" className="scatter-webgpu-generation-progress" role="status">
           <progress
-            aria-label={automatic ? undefined : 'Dataset generation progress'}
+            aria-label={automatic ? undefined : t('Dataset generation progress')}
             aria-labelledby={automatic ? headingId : undefined}
             max={1}
             value={progress}
           />
           <span>
-            {formatCompactPointCount(Math.round(progress * pointCount))} of{' '}
-            {formatCompactPointCount(pointCount)} points
+            {t('{$done} of {$count} points', {
+              count: t.label(formatCompactPointCount(pointCount)),
+              done: t.label(formatCompactPointCount(Math.round(progress * pointCount))),
+            })}
           </span>
           {datasetState.status === 'generating' ? (
             <button className="secondary-link" onClick={onCancel} type="button">
-              Cancel
+              {t('Cancel')}
             </button>
           ) : null}
         </div>
@@ -8277,7 +8293,7 @@ function WebgpuDatasetSetup({
           onClick={onGenerate}
           type="button"
         >
-          Generate {formatCompactPointCount(pointCount)} points locally
+          {t('Generate {$count} points locally', { count: t.label(formatCompactPointCount(pointCount)) })}
         </button>
       )}
     </div>
@@ -8315,6 +8331,7 @@ function MScatterEngineOverlayLayer({
   viewport: FastScatterViewport;
   widthCssPx: number;
 }) {
+  const t = useTexts(getScatterTexts);
   const rectangleZoomOverlays = overlays.filter(
     (overlay) => overlay.kind === 'rectangle-zoom',
   );
@@ -8648,7 +8665,7 @@ function MScatterEngineOverlayLayer({
                   x={labelX}
                   y={labelY}
                 >
-                  {marker.label}
+                  {t.known(marker.label)}
                 </text>
               </g>
             );
@@ -8729,7 +8746,7 @@ function MScatterEngineOverlayLayer({
       )}
       {navigatorOverlay === undefined ? null : (
         <svg
-          aria-label="X overview navigator"
+          aria-label={t('X overview navigator')}
           className="scatter-fast-navigator x-navigator"
           data-domain-min={formatNavigatorAttr(navigatorOverlay.domain.min)}
           data-domain-max={formatNavigatorAttr(navigatorOverlay.domain.max)}
@@ -8838,8 +8855,8 @@ function MScatterEngineOverlayLayer({
           }}
         >
           <div className="scatter-fast-cursor-tooltip-header">
-            <strong>{tooltip.recordId}</strong>
-            <span>{tooltip.mode === 'measure' ? 'Measure' : 'Hover'}</span>
+            <strong>{t.known(tooltip.recordId)}</strong>
+            <span>{tooltip.mode === 'measure' ? t('Measure') : t('Hover')}</span>
           </div>
           <dl className="scatter-fast-cursor-tooltip-fields">
             {tooltip.fields.map((field) => (
@@ -8852,12 +8869,12 @@ function MScatterEngineOverlayLayer({
                 data-testid="scatter-fast-cursor-tooltip-field"
                 key={field.key}
               >
-                <dt>{field.label}</dt>
+                <dt>{t.known(field.label)}</dt>
                 <dd>
-                  {field.value}
+                  {t.known(field.value)}
                   {field.delta === undefined ? null : (
                     <span className="scatter-fast-cursor-tooltip-delta">
-                      {field.delta}
+                      {translateDelta(field.delta, t)}
                     </span>
                   )}
                 </dd>
@@ -8876,12 +8893,12 @@ function MScatterEngineOverlayLayer({
         >
           <div className="scatter-fast-cursor-tooltip-header">
             <strong>{referenceLineHover.line.label ?? referenceLineHover.id}</strong>
-            <span>Reference</span>
+            <span>{t('Reference')}</span>
           </div>
           <dl className="scatter-fast-cursor-tooltip-fields">
             <div data-active="true">
               <dt>X</dt>
-              <dd>{formatReferenceLineLabel(referenceLineHover.formattedValue)}</dd>
+              <dd>{t.known(formatReferenceLineLabel(referenceLineHover.formattedValue))}</dd>
             </div>
           </dl>
         </div>
@@ -9361,12 +9378,18 @@ function formatSelectionPath(
         transferMs: number;
       }
     | null,
+  t: ScatterTexts,
 ): string {
   if (metrics === null) {
-    return 'pending';
+    return t('pending');
   }
 
-  return `${metrics.mode}: compute ${metrics.computeMs.toFixed(1)} ms, transfer ${metrics.transferMs.toFixed(1)} ms, observable ${metrics.observableMs.toFixed(1)} ms`;
+  return t('{$mode}: compute {$compute} ms, transfer {$transfer} ms, observable {$observable} ms', {
+    compute: t.fixed(metrics.computeMs, 1),
+    mode: metrics.mode,
+    observable: t.fixed(metrics.observableMs, 1),
+    transfer: t.fixed(metrics.transferMs, 1),
+  });
 }
 
 function serializeFastScatterSelectionCallbackPreview(
@@ -9510,6 +9533,12 @@ function formatBytes(value: number): string {
   }
 
   return `${(value / (1024 * 1024)).toFixed(1)} MiB`;
+}
+
+/** Between categories, a difference reads `Idle -> Ramp` or `unchanged Idle`. */
+function translateDelta(delta: string, t: ScatterTexts): string {
+  const unchanged = /^unchanged (.+)$/u.exec(delta);
+  return unchanged === null ? delta.split(' -> ').map(t.known).join(' -> ') : t('unchanged {$value}', { value: t.known(unchanged[1]!) });
 }
 
 function formatRange(range: { min: number; max: number } | undefined): string {

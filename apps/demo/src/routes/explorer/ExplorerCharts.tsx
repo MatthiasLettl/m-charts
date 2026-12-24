@@ -4,7 +4,7 @@ import { createPlotLink, createSharedGpu } from '@matthiaslettl/m-charts';
 
 import { Popover } from '../../components/ui/popover.tsx';
 import {
-  createLegend, createRowColors, findPlaces, formatCount, formatTick, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
+  createLegend, createRowColors, findPlaces, formatTick, MAX_AXES, type ChartColumns, type ExplorerTable, type Range, type TableColumn,
 } from '../../data/explorerTable.ts';
 import { createLazyIndexedArray } from '../../data/identity.ts';
 import { cn } from '../../lib/utils.ts';
@@ -24,6 +24,8 @@ import { SelectionBar } from './SelectionBar.tsx';
 import { SizeControl } from './SizeControl.tsx';
 import { usePageScrolls } from './usePageScrolls.ts';
 import { createHistogram, createLines, createMap, createParallel, createScatter, type ExplorerPlot, type MapView, type ParallelView } from './plots.ts';
+import { useTexts } from '../../intl/LanguageProvider.tsx';
+import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
 /** A filter that belongs to the page. The link hides the other rows in all charts. */
 export interface QuickFilter {
@@ -68,6 +70,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   status: string | null;
   table: ExplorerTable;
 }) {
+  const t = useTexts(getExplorerTexts);
   const { columns, rowCount, rowsLabel } = table;
   const [link] = useState(() => createPlotLink({ rowCount }));
   const [selection] = useState(() => createSelection({ columns, link, rowCount }));
@@ -130,11 +133,11 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   const isMap = mode === 'map';
   const series = isLine && color?.kind === 'category' ? color : null;
   const createXyPlot = useCallback<CreatePlot<MapView>>((host, setup, kept) => {
-    if (isMap) return createMap(host, setup, x, y, kept);
+    if (isMap) return createMap(host, { ...setup, t }, x, y, kept);
     const view = kept && { x: kept.x, yByPlot: kept.yByPlot };
-    return isLine ? createLines(host, setup, x, y, series, view) : createScatter(host, setup, x, y, view);
-  }, [isLine, isMap, series, x, y]);
-  const createParallelPlot = useCallback<CreatePlot<ParallelView>>((host, setup, kept) => createParallel(host, setup, axes, kept), [axes]);
+    return isLine ? createLines(host, { ...setup, t }, x, y, series, view) : createScatter(host, { ...setup, t }, x, y, view);
+  }, [isLine, isMap, series, t, x, y]);
+  const createParallelPlot = useCallback<CreatePlot<ParallelView>>((host, setup, kept) => createParallel(host, { ...setup, t }, axes, kept), [axes, t]);
   const shown = [...new Set([y, x, ...(color === null ? [] : [color]), ...axes, ...charts.histograms.map((key) => byKey.get(key)!)])];
 
   const toggleQuickFilter = ({ column, id, test }: QuickFilter) => {
@@ -165,8 +168,8 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
     return {
       control: (
         <SizeControl
-          hint={pageScrolls ? `${ALT} + wheel on the chart does the same.` : 'The wheel on the chart does the same.'}
-          name={getStepName(id, mode)}
+          hint={pageScrolls ? t('{$key} + wheel on the chart does the same.', { key: ALT }) : t('The wheel on the chart does the same.')}
+          name={t(getStepName(id, mode))}
           onChange={change}
           range={range}
           steps={current}
@@ -195,8 +198,8 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
         // Next to the legend when there is no room for a name in the row above.
         className={cn(FILL_PHONE, 'max-sm:min-w-36')}
         columns={columns}
-        label="Color"
-        noneLabel="No color"
+        label={t('Color')}
+        noneLabel={t('No color')}
         onChange={(key) => onChartsChange({ ...charts, color: key })}
         value={charts.color}
       />
@@ -208,7 +211,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
       className={cn('flex min-h-0 flex-1 flex-col gap-3 p-3 sm:p-4', selectedCount !== null && 'max-lg:pb-20!')}
       data-charts={ready ? 'ready' : 'pending'}
     >
-      <h1 className="sr-only">Explore data with m-charts</h1>
+      <h1 className="sr-only">{t('Explore data with m-charts')}</h1>
       <div className="max-md:contents md:flex md:flex-wrap md:items-center md:gap-x-4 md:gap-y-2.5">
         <div className="flex items-baseline gap-x-1.5 text-lg tracking-tight max-md:text-base">
           {/* The hidden line keeps the room of the longest count, so that nothing next to it moves. */}
@@ -216,13 +219,13 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
             aria-live="polite"
             className="m-0 shrink-0 text-right whitespace-nowrap tabular-nums after:invisible after:block after:h-0 after:overflow-hidden after:font-semibold after:content-[attr(data-widest)]"
             data-testid="linked-count"
-            data-widest={status === null ? `${formatCount(rowCount)} of` : ''}
+            data-widest={status === null ? `${t.number(rowCount)} ${t('of')}` : ''}
           >
             {status !== null ? <span className="text-muted-foreground">{status}</span> : (
               <>
-                <strong className="font-semibold">{formatCount(matches)}</strong>
-                <span className="text-muted-foreground"> of</span>
-                <span className={size === null ? 'text-muted-foreground' : 'sr-only'}> {formatCount(rowCount)} {rowsLabel}</span>
+                <strong className="font-semibold">{t.number(matches)}</strong>
+                <span className="text-muted-foreground"> {t('of')}</span>
+                <span className={size === null ? 'text-muted-foreground' : 'sr-only'}> {t.number(rowCount)} {rowsLabel}</span>
               </>
             )}
           </p>
@@ -256,9 +259,9 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
           header={(
             <>
               <div className="flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground max-sm:w-full">
-                <ColumnSelect className={FILL_PHONE} columns={columns} label="Vertical axis" onChange={(key) => onChartsChange({ ...charts, y: key })} value={charts.y} />
-                by
-                <ColumnSelect className={FILL_PHONE} columns={columns} label="Horizontal axis" onChange={(key) => onChartsChange({ ...charts, x: key })} value={charts.x} />
+                <ColumnSelect className={FILL_PHONE} columns={columns} label={t('Vertical axis')} onChange={(key) => onChartsChange({ ...charts, y: key })} value={charts.y} />
+                {t('by')}
+                <ColumnSelect className={FILL_PHONE} columns={columns} label={t('Horizontal axis')} onChange={(key) => onChartsChange({ ...charts, x: key })} value={charts.x} />
               </div>
               <div className="flex items-center gap-1">
                 <ModeSwitch
@@ -274,12 +277,12 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
               {showsColor ? colorChoice : null}
             </>
           )}
-          label={`${y.label} by ${x.label}`}
+          label={t('{$y} by {$x}', { x: x.label, y: y.label })}
         >
           {isEmpty ? null : (
             <div
               className={cn('flex h-96 lg:h-full', isMap ? 'pt-1' : 'pr-2 pb-2')}
-              style={isMap ? undefined : { marginLeft: -getSpareRoom(y) }}
+              style={isMap ? undefined : { marginLeft: -getSpareRoom(y, t.locale) }}
             >
               <PlotHost
                 colors={colors}
@@ -295,7 +298,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
             </div>
           )}
         </Panel>
-        <Panel label="Distributions">
+        <Panel label={t('Distributions')}>
           <div className="flex h-[30rem] flex-col gap-1 pt-2 pr-2 pb-2 lg:h-full">
             {charts.histograms.map((key, index) => (
               <Histogram
@@ -317,7 +320,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
           header={(
             <>
               <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 max-sm:gap-x-2">
-                <h2 className="m-0 text-sm font-semibold">All values of a row</h2>
+                <h2 className="m-0 text-sm font-semibold">{t('All values of a row')}</h2>
                 {showsColor ? null : colorChoice}
               </div>
               {selectedCount === null ? null : (
@@ -333,18 +336,18 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
                   variant="outline"
                 >
                   <Columns3 aria-hidden="true" />
-                  Columns
+                  {t('Columns')}
                 </Popover>
               </div>
               {dragMode === 'zoom' ? null : (
                 // Here a drag scrolls the page.
                 <p className="m-0 hidden w-full text-xs text-muted-foreground max-sm:order-1 pointer-coarse:block">
-                  Hold an axis, then drag along it to select.
+                  {t('Hold an axis, then drag along it to select.')}
                 </p>
               )}
             </>
           )}
-          label="All values of a row"
+          label={t('All values of a row')}
         >
           {isEmpty ? null : (
             <div className={cn(
@@ -373,11 +376,11 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
 }
 
 /** Scatter plots keep room for long names next to the vertical axis. Short numbers can give most of it to the plot. */
-function getSpareRoom(column: TableColumn): number {
+function getSpareRoom(column: TableColumn, locale: string): number {
   if (column.kind === 'category' || column.kind === 'time') return 0;
   const { domain } = column;
   // Two more digits appear when zooming in.
-  const digits = 2 + Math.max(...[domain.min, domain.max].map((value) => formatTick(column, value, domain).length));
+  const digits = 2 + Math.max(...[domain.min, domain.max].map((value) => formatTick(column, value, domain, locale).length));
   return Math.min(48, Math.max(0, 88 - 7 * digits));
 }
 
@@ -415,12 +418,13 @@ function Histogram({ column, columns, controls, group, id, onChange, size }: {
   onChange: (key: string) => void;
   size: { readonly control: ReactNode; readonly onStep: (step: -1 | 1) => void; readonly steps: number };
 }) {
+  const t = useTexts(getExplorerTexts);
   const [resetSlot, setResetSlot] = useState<HTMLElement | null>(null);
-  const create = useCallback<CreatePlot<Range>>((host, setup, kept) => createHistogram(host, setup, column, kept), [column]);
+  const create = useCallback<CreatePlot<Range>>((host, setup, kept) => createHistogram(host, { ...setup, t }, column, kept), [column, t]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="relative z-1 flex items-center gap-1 px-3">
-        <ColumnSelect columns={columns} label={`Distribution ${Number(id.at(-1)) + 1}`} onChange={onChange} value={column.key} />
+        <ColumnSelect columns={columns} label={t('Distribution {$number}', { number: String(Number(id.at(-1)) + 1) })} onChange={onChange} value={column.key} />
         {size.control}
         <span className="ml-auto flex" ref={setResetSlot} />
       </div>
@@ -445,7 +449,8 @@ function Histogram({ column, columns, controls, group, id, onChange, size }: {
 }
 
 function Legend({ column }: { column: TableColumn }) {
-  const items = createLegend(column);
+  const t = useTexts(getExplorerTexts);
+  const items = createLegend(column, t.locale, (count) => t('{$count :number} more', { count }));
   if (column.kind !== 'category') {
     const [low, high] = items;
     return (
@@ -473,9 +478,10 @@ function AxisChoice({ axes, columns, onChange }: {
   columns: readonly TableColumn[];
   onChange: (axes: readonly string[]) => void;
 }) {
+  const t = useTexts(getExplorerTexts);
   return (
     <fieldset className="m-0 flex min-w-44 flex-col gap-0.5 border-0 p-0">
-      <legend className="mb-1.5 p-0 text-xs text-muted-foreground">Two to {MAX_AXES} columns</legend>
+      <legend className="mb-1.5 p-0 text-xs text-muted-foreground">{t('Two to {$count} columns', { count: String(MAX_AXES) })}</legend>
       {columns.map(({ key, label }) => {
         const checked = axes.includes(key);
         return (

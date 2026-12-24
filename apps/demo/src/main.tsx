@@ -5,13 +5,16 @@ import '@fontsource-variable/geist';
 import '@fontsource-variable/geist-mono';
 import App from './App.tsx';
 import './index.css';
+import { LanguageProvider } from './intl/LanguageProvider.tsx';
 import { ThemeModeProvider } from './theme/ThemeModeProvider.tsx';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
       <ThemeModeProvider>
-        <App />
+        <LanguageProvider>
+          <App />
+        </LanguageProvider>
       </ThemeModeProvider>
     </BrowserRouter>
   </StrictMode>,

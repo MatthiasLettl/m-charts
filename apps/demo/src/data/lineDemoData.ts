@@ -1,5 +1,6 @@
 import type { LineColumns, LineStreamSource } from '@matthiaslettl/m-charts';
 
+import type { LineTexts } from '../intl/texts/line.ts';
 import { createLazyIndexedArray } from './identity.ts';
 import { prepareScatterWebgpuDemoStream } from './scatterWebgpuStreaming.ts';
 import type { TurbineRequest, TurbineRows } from './windTurbines.ts';
@@ -50,7 +51,7 @@ export function createTurbineBatches(start: TurbineRequest, signal: AbortSignal)
 }
 
 /** The stream that also feeds the scatter plot. Only its signal has the shape of a line. */
-export async function loadServerSource(signal: AbortSignal): Promise<LineStreamSource> {
+export async function loadServerSource(signal: AbortSignal, t: LineTexts): Promise<LineStreamSource> {
   const { source } = await prepareScatterWebgpuDemoStream({ kind: 'function', pointCount: 0, signal });
   return {
     batches: {
@@ -61,6 +62,10 @@ export async function loadServerSource(signal: AbortSignal): Promise<LineStreamS
       },
     },
     expectedCount: source.expectedCount,
-    spec: { ...source.spec, plots: source.spec.plots.filter(({ yKey }) => yKey === 'signalValue') },
+    spec: {
+      ...source.spec,
+      plots: source.spec.plots.filter(({ yKey }) => yKey === 'signalValue').map((plot) => ({ ...plot, label: t.known(plot.label) })),
+      xLabel: t.known(source.spec.xLabel),
+    },
   };
 }

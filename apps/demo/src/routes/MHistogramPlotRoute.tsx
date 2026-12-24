@@ -73,6 +73,7 @@ import {
   isInteractionAxis,
   type InteractionAxis,
 } from '../state/viewSearchParams.ts';
+import { LANGUAGE_PARAM_NAME } from '../intl/language.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { createHistogramRendererTheme } from '../theme/plotTheme.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -85,6 +86,9 @@ import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, parseStreamKind, usesPagedDataset } from '../state/demoRouteMeta.ts';
 import { describeGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getHistogramTexts, type HistogramTexts } from '../intl/texts/histogram.ts';
+import { translateAll } from '../intl/translateAll.ts';
 
 const HISTOGRAM_MODE_PARAM = 'histMode';
 const HISTOGRAM_WEBGPU_POINT_COUNT_PARAM = 'points';
@@ -286,6 +290,7 @@ declare global {
 }
 
 export function MHistogramPlotRoute() {
+  const t = useTexts(getHistogramTexts);
   const [routerSearchParams, setRouterSearchParams] = useSearchParams();
   const [searchParams, setRouteSearchParams] = useState(
     () => new URLSearchParams(routerSearchParams),
@@ -398,7 +403,7 @@ export function MHistogramPlotRoute() {
   const [snapshot, setSnapshot] = useState<HistogramStateSnapshot | null>(null);
   const hover = snapshot?.hover ?? null;
   const [overlays, setOverlays] = useState<readonly HistogramOverlayDescriptor[]>([]);
-  const [exportStatus, setExportStatus] = useState<string>('No export yet.');
+  const [exportStatus, setExportStatus] = useState<string | { readonly copied: number } | { readonly downloaded: number }>('No export yet.');
   const [pendingBinSizeBySubplot, setPendingBinSizeBySubplot] = useState<
     Readonly<Record<HistogramSubplotId, PendingHistogramBinSizeState>>
   >({});
@@ -474,17 +479,20 @@ export function MHistogramPlotRoute() {
     setRouterSearchParamsRef.current = setRouterSearchParams;
   }, [setRouterSearchParams]);
 
-  // The renderer switch writes the router URL directly. Mirror it into the
-  // route's copy so later viewport writes keep the chosen renderer.
+  // The renderer and language switches write the router URL directly. Mirror them
+  // into the route's copy so links and later viewport writes keep the choice.
   const routerRendererParam = routerSearchParams.get('renderer');
+  const routerLanguageParam = routerSearchParams.get(LANGUAGE_PARAM_NAME);
   useEffect(() => {
-    if (searchParamsRef.current.get('renderer') === routerRendererParam) return;
     const next = new URLSearchParams(searchParamsRef.current);
-    if (routerRendererParam === null) next.delete('renderer');
-    else next.set('renderer', routerRendererParam);
+    for (const [name, value] of [['renderer', routerRendererParam], [LANGUAGE_PARAM_NAME, routerLanguageParam]] as const) {
+      if (value === null) next.delete(name);
+      else next.set(name, value);
+    }
+    if (next.toString() === searchParamsRef.current.toString()) return;
     searchParamsRef.current = next;
     setRouteSearchParams(next);
-  }, [routerRendererParam]);
+  }, [routerLanguageParam, routerRendererParam]);
 
   const cancelPendingViewportWrite = useCallback(() => {
     if (pendingViewportWriteRef.current !== 0) {
@@ -1034,7 +1042,6 @@ export function MHistogramPlotRoute() {
       ReturnType<typeof createHistogramStreamingPlot>
     > | null = null;
     let binding: { dispose(): void } | null = null;
-    let axes: { dispose(): void } | null = null;
     let subscriptions: Array<() => void> = [];
 
     const createAndAttachPlot = async () => {
@@ -1101,7 +1108,6 @@ export function MHistogramPlotRoute() {
         suppressContextMenu: true,
       }),
     );
-    axes = plot.use(createDefaultHistogramAxes());
     subscriptions = [
       plot.on('renderstatechange', (event) => {
         setRendererState({ message: event.message, status: event.state });
@@ -1358,7 +1364,6 @@ export function MHistogramPlotRoute() {
           sourceIndices: event?.sourceIndices ?? selectedRows,
         };
       }
-      axes?.dispose();
       binding?.dispose();
       for (const unsubscribe of subscriptions) {
         unsubscribe();
@@ -1395,6 +1400,14 @@ export function MHistogramPlotRoute() {
     recordRouteWrittenViewport,
     webgpuAggregationBackend,
   ]);
+
+  useEffect(() => {
+    const axes = plotRef.current?.use(createDefaultHistogramAxes({
+      formatTick: ({ label }) => t.known(label),
+      title: ({ parameter, parameterKey }) => t.known(`# ${formatHistogramAxisTitle(parameter, parameterKey)}`),
+    }));
+    return () => axes?.dispose();
+  }, [plotVersion, t]);
 
   const updatedPlotVersionRef = useRef(0);
   useEffect(() => {
@@ -1536,7 +1549,7 @@ export function MHistogramPlotRoute() {
 
   const diagnostics = useMemo(
     () =>
-      createDiagnostics({
+      createDiagnostics(t, {
         activeContinuousBinResolution,
         activeContinuousSubplotId,
         activeRequestedBinSize,
@@ -1558,6 +1571,7 @@ export function MHistogramPlotRoute() {
         plotDiagnostics,
       }),
     [
+      t,
       activeContinuousBinResolution,
       activeContinuousSubplotId,
       activeRequestedBinSize,
@@ -1878,7 +1892,7 @@ export function MHistogramPlotRoute() {
       return;
     }
     await navigator.clipboard?.writeText(exportResult.text);
-    setExportStatus(`Copied ${exportResult.count.toLocaleString('en-US')} selected IDs.`);
+    setExportStatus({ copied: exportResult.count });
   }, [datasetState, selection]);
 
   const handleDownloadSelectedRecords = useCallback(() => {
@@ -1904,9 +1918,7 @@ export function MHistogramPlotRoute() {
     anchor.download = 'histogram-fast-selected-records.ndjson';
     anchor.click();
     URL.revokeObjectURL(url);
-    setExportStatus(
-      `Downloaded ${exportResult.count.toLocaleString('en-US')} selected records.`,
-    );
+    setExportStatus({ downloaded: exportResult.count });
   }, [datasetState, selection]);
 
   return (
@@ -1916,15 +1928,15 @@ export function MHistogramPlotRoute() {
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={resolvedRenderer}
         title="m-histogram"
-        variant={describeRouteVariant({
+        variant={t(describeRouteVariant({
           barMode: histMode === 'bar',
           streamKind: webgpuStreamingKind,
           tableMode,
-        })}
+        }))}
       />
       <section className="workspace">
         <div className="workspace-grid histogram-fast-workspace-grid">
-          <section className="parallel-main-panel" aria-label="Histogram chart panel">
+          <section className="parallel-main-panel" aria-label={t('Histogram chart panel')}>
             <div className="chart-region">
               <div className="histogram-fast-chart-shell">
               <div
@@ -1983,14 +1995,14 @@ export function MHistogramPlotRoute() {
                 />
               ) : null}
               {datasetState.status === 'loading' ? (
-                <div className="histogram-fast-render-status">Loading histogram data</div>
+                <div className="histogram-fast-render-status">{t('Loading histogram data')}</div>
               ) : null}
               {datasetState.status === 'error' ? (
-                <div className="histogram-fast-render-error">{datasetState.message}</div>
+                <div className="histogram-fast-render-error">{t.known(datasetState.message)}</div>
               ) : null}
               {rendererState.status === 'error' ? (
                 <div className="histogram-fast-render-error">
-                  {rendererState.message ?? 'Histogram renderer error.'}
+                  {t.known(rendererState.message ?? 'Histogram renderer error.')}
                 </div>
               ) : null}
               </div>
@@ -1998,7 +2010,7 @@ export function MHistogramPlotRoute() {
           </section>
           <aside className="control-panel">
             <section className="control-section">
-              <h2>Dataset</h2>
+              <h2>{t('Dataset')}</h2>
               <div className="scatter-webgpu-dataset-controls">
                 <DatasetControls
                   chart="histogram"
@@ -2013,18 +2025,17 @@ export function MHistogramPlotRoute() {
                   className="control-disclosure scatter-webgpu-dataset-details"
                   data-testid="histogram-webgpu-dataset-details"
                 >
-                  <summary>Dataset details</summary>
+                  <summary>{t('Dataset details')}</summary>
                   <div className="control-disclosure-body">
                     <p className="compact-note">
                       {webgpuStreamingKind === 'function'
-                        ? 'The browser passes response.body to the incremental JSON-record decoder, maps each batch to histogram columns, and never materializes the complete HTTP payload first.'
+                        ? t('The browser passes response.body to the incremental JSON-record decoder, maps each batch to histogram columns, and never materializes the complete HTTP payload first.')
                         : webgpuStreaming
-                        ? 'Streaming uses the same renderer, axes, aggregation, and interactions. Batches come from the shared browser-local dataset; the seeded worker is used only when no stored copy exists.'
-                        : 'Includes process phase, acceptance, signal value, and the original record colors.'}
+                        ? t('Streaming uses the same renderer, axes, aggregation, and interactions. Batches come from the shared browser-local dataset; the seeded worker is used only when no stored copy exists.')
+                        : t('Includes process phase, acceptance, signal value, and the original record colors.')}
                     </p>
                     <p className="compact-note">
-                      Every selected record contributes to aggregation at every size.
-                      Multiple tables adds the same fixed 1,000-record secondary table.
+                      {t('Every selected record contributes to aggregation at every size. Multiple tables adds the same fixed 1,000-record secondary table.')}
                     </p>
                   </div>
                 </details>
@@ -2035,17 +2046,17 @@ export function MHistogramPlotRoute() {
                     data-testid="histogram-webgpu-stream-progress"
                   >
                     <div>
-                      <dt>Streamed</dt>
-                      <dd>{streamProgress.loadedCount.toLocaleString('en-US')}</dd>
+                      <dt>{t('Streamed')}</dt>
+                      <dd>{t.number(streamProgress.loadedCount)}</dd>
                     </div>
                     <div>
-                      <dt>Capacity</dt>
-                      <dd>{streamProgress.capacity.toLocaleString('en-US')}</dd>
+                      <dt>{t('Capacity')}</dt>
+                      <dd>{t.number(streamProgress.capacity)}</dd>
                     </div>
                   </dl>
                 ) : null}
                 <div className="scatter-fast-display-mode-control">
-                  <span id="histogram-webgpu-input-mode-label">Input mode</span>
+                  <span id="histogram-webgpu-input-mode-label">{t('Input mode')}</span>
                   <div
                     aria-labelledby="histogram-webgpu-input-mode-label"
                     className="segmented-control scatter-fast-plot-mode-radio-group histogram-webgpu-input-mode-control"
@@ -2053,8 +2064,8 @@ export function MHistogramPlotRoute() {
                     role="radiogroup"
                   >
                     {([
-                      { label: 'Raw records', value: 'histogram' },
-                      { label: 'Pre-aggregated bars', value: 'bar' },
+                      { label: t('Raw records'), value: 'histogram' },
+                      { label: t('Pre-aggregated bars'), value: 'bar' },
                     ] as const).map((option) => (
                       <label
                         className={histMode === option.value ? 'is-active' : undefined}
@@ -2074,7 +2085,7 @@ export function MHistogramPlotRoute() {
                 </div>
                 <div className="scatter-fast-display-mode-control">
                   <span id="histogram-webgpu-aggregation-backend-label">
-                    Aggregation backend
+                    {t('Aggregation backend')}
                   </span>
                   <div
                     aria-labelledby="histogram-webgpu-aggregation-backend-label"
@@ -2083,9 +2094,9 @@ export function MHistogramPlotRoute() {
                     role="radiogroup"
                   >
                     {([
-                      { label: 'Auto', value: 'auto' },
-                      { label: 'Rust/WASM', value: 'rust-wasm' },
-                      { label: 'TypeScript', value: 'typescript' },
+                      { label: t('Auto'), value: 'auto' },
+                      { label: t('Rust/WASM'), value: 'rust-wasm' },
+                      { label: t('TypeScript'), value: 'typescript' },
                     ] as const).map((option) => (
                       <label
                         className={
@@ -2117,55 +2128,54 @@ export function MHistogramPlotRoute() {
                   role="status"
                 >
                   {histMode === 'bar'
-                    ? 'pre-aggregated (bypassed)'
+                    ? t('pre-aggregated (bypassed)')
                     : aggregationBackendActive === 'rust-wasm'
-                      ? 'Running now: Rust/WASM'
+                      ? t('Running now: Rust/WASM')
                       : aggregationBackendActive === 'typescript'
-                        ? 'Running now: TypeScript'
-                        : 'Starting aggregation…'}
+                        ? t('Running now: TypeScript')
+                        : t('Starting aggregation…')}
                   {aggregationDiagnostics?.fallbackReason === undefined
                     ? null
                     : ` — ${aggregationDiagnostics.fallbackReason}`}
                 </div>
                 <small>
-                  Auto and Rust/WASM prefer WebAssembly with an exact TypeScript
-                  fallback.
+                  {t('Auto and Rust/WASM prefer WebAssembly with an exact TypeScript fallback.')}
                 </small>
               </div>
               <dl className="metrics-grid">
                 <div>
-                  <dt>Records</dt>
+                  <dt>{t('Records')}</dt>
                   <dd>
                     {datasetState.status === 'loaded'
-                      ? (streamProgress?.loadedCount ?? datasetState.metadata.recordCount).toLocaleString('en-US')
-                      : describePendingDataset(datasetState.status)}
+                      ? t.number(streamProgress?.loadedCount ?? datasetState.metadata.recordCount)
+                      : t(describePendingDataset(datasetState.status))}
                   </dd>
                 </div>
                 <div>
-                  <dt>Tables</dt>
-                  <dd>{histMode === 'bar' ? 'bar payload' : tableMode}</dd>
+                  <dt>{t('Tables')}</dt>
+                  <dd>{histMode === 'bar' ? t('bar payload') : t(tableMode)}</dd>
                 </div>
                 <div>
-                  <dt>Parameters</dt>
+                  <dt>{t('Parameters')}</dt>
                   <dd>
                     {datasetState.status === 'loaded'
-                      ? datasetState.spec.parameters.length.toLocaleString('en-US')
-                      : 'pending'}
+                      ? t.number(datasetState.spec.parameters.length)
+                      : t('pending')}
                   </dd>
                 </div>
                 <div>
-                  <dt>Render</dt>
-                  <dd>{rendererState.status}</dd>
+                  <dt>{t('Render')}</dt>
+                  <dd>{t.known(rendererState.status)}</dd>
                 </div>
               </dl>
             </section>
             <section className="control-section">
-              <h2>Viewport</h2>
+              <h2>{t('Viewport')}</h2>
               <div className="route-viewport-controls">
                 <div className="route-viewport-group">
-                  <span className="route-viewport-group-label">Subplot size</span>
+                  <span className="route-viewport-group-label">{t('Subplot size')}</span>
                   <div
-                    aria-label="m-histogram subplot size controls"
+                    aria-label={t('m-histogram subplot size controls')}
                     className="route-focus-controls"
                   >
                     <button
@@ -2174,7 +2184,7 @@ export function MHistogramPlotRoute() {
                       onClick={() => updateSearchParam(HISTOGRAM_FOCUSED_SUBPLOT_PARAM, null)}
                       type="button"
                     >
-                      All
+                      {t('All')}
                     </button>
                     {datasetState.status === 'loaded'
                       ? datasetState.spec.subplots.map((subplot) => (
@@ -2192,7 +2202,7 @@ export function MHistogramPlotRoute() {
                             }
                             type="button"
                           >
-                            {subplot.label}
+                            {t.known(subplot.label)}
                           </button>
                         ))
                       : null}
@@ -2201,7 +2211,7 @@ export function MHistogramPlotRoute() {
                 <div className="route-viewport-group">
                   <button
                     aria-label={datasetState.status === 'loaded' && datasetState.streamingSource !== undefined
-                      ? 'Show all / Resume following' : 'Reset viewport'}
+                      ? t('Show all / Resume following') : t('Reset viewport')}
                     className="secondary-link route-reset-button"
                     data-testid="histogram-fast-reset-viewport"
                     disabled={snapshot?.aggregation === undefined}
@@ -2209,27 +2219,27 @@ export function MHistogramPlotRoute() {
                     type="button"
                   >
                     {datasetState.status === 'loaded' && datasetState.streamingSource !== undefined
-                      ? 'Show all / Resume following' : 'Reset viewport'}
+                      ? t('Show all / Resume following') : t('Reset viewport')}
                   </button>
                 </div>
               </div>
             </section>
             <StreamingViewportControls controller={streamingViewport} />
             <InteractionCheatSheet
-              groups={HISTOGRAM_SHORTCUT_GROUPS}
-              tryItems={HISTOGRAM_TRY_THIS_ITEMS}
+              groups={translateAll(HISTOGRAM_SHORTCUT_GROUPS, t)}
+              tryItems={translateAll(HISTOGRAM_TRY_THIS_ITEMS, t)}
             />
             <section className="control-section">
-              <h2>Current selection</h2>
+              <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
                 <div>
-                  <dt>Selected bins</dt>
-                  <dd>{selection?.selectedBinCount.toLocaleString('en-US') ?? 'none'}</dd>
+                  <dt>{t('Selected bins')}</dt>
+                  <dd>{selection === null ? t('none') : t.number(selection.selectedBinCount)}</dd>
                 </div>
                 <div>
-                  <dt>Selected records</dt>
+                  <dt>{t('Selected records')}</dt>
                   <dd>
-                    {selection?.selectedSourceCount.toLocaleString('en-US') ?? 'none'}
+                    {selection === null ? t('none') : t.number(selection.selectedSourceCount)}
                   </dd>
                 </div>
               </dl>
@@ -2239,7 +2249,7 @@ export function MHistogramPlotRoute() {
                 onClick={handleCopySelectedIds}
                 type="button"
               >
-                Copy selected IDs
+                {t('Copy selected IDs')}
               </button>
               <button
                 className="secondary-link"
@@ -2247,7 +2257,7 @@ export function MHistogramPlotRoute() {
                 onClick={handleDownloadSelectedRecords}
                 type="button"
               >
-                Download selected records
+                {t('Download selected records')}
               </button>
               <button
                 className="secondary-link"
@@ -2255,9 +2265,11 @@ export function MHistogramPlotRoute() {
                 onClick={clearSelection}
                 type="button"
               >
-                Clear selection
+                {t('Clear selection')}
               </button>
-              <p className="histogram-fast-export-status">{exportStatus}</p>
+              <p className="histogram-fast-export-status">{typeof exportStatus === 'string' ? t.known(exportStatus)
+                : 'copied' in exportStatus ? t('Copied {$count :number} selected IDs.', { count: exportStatus.copied })
+                  : t('Downloaded {$count :number} selected records.', { count: exportStatus.downloaded })}</p>
             </section>
             {clientViewBinding && <ClientViewControls chart="histogram" view={clientViewBinding.view} selectedSourceIndices={selection?.sourceIndices ?? []}
               selectedCount={selection?.selectedSourceCount ?? 0}
@@ -2277,16 +2289,16 @@ export function MHistogramPlotRoute() {
             <section className="control-section">
               <details className="control-disclosure route-advanced-diagnostics">
                 <summary>
-                  <h2>Advanced diagnostics</h2>
+                  <h2>{t('Advanced diagnostics')}</h2>
                 </summary>
                 <div className="control-disclosure-body">
                   <details className="control-disclosure">
-                    <summary>Renderer and bin metrics</summary>
+                    <summary>{t('Renderer and bin metrics')}</summary>
                     <div className="control-disclosure-body">
                       <dl className="diagnostic-list">
                         {diagnostics.items.map(([label, value]) => (
                           <div key={label}>
-                            <dt>{label}</dt>
+                            <dt>{t.known(label)}</dt>
                             <dd>{value}</dd>
                           </div>
                         ))}
@@ -2294,7 +2306,7 @@ export function MHistogramPlotRoute() {
                     </div>
                   </details>
                   <details className="control-disclosure">
-                    <summary>Selection callback payload</summary>
+                    <summary>{t('Selection callback payload')}</summary>
                     <div className="control-disclosure-body">
                       <pre
                         className="compact-code-block"
@@ -2324,6 +2336,7 @@ function HistogramRouteOverlays(props: {
   spec: HistogramPlotSpec | null;
   snapshot: HistogramStateSnapshot;
 }) {
+  const t = useTexts(getHistogramTexts);
   const {
     hover,
     measurement,
@@ -2426,10 +2439,10 @@ function HistogramRouteOverlays(props: {
             }}
           >
             <span className="histogram-fast-bin-size-pending-badge">
-              {formatPendingBinSizeStatus(pendingState.status)}
+              {t(formatPendingBinSizeStatus(pendingState.status))}
             </span>
             <span className="histogram-fast-bin-size-pending-value">
-              {formatPendingBinSizeLabel(spec, subplotId, pendingState.binSize)}
+              {formatPendingBinSizeLabel(spec, subplotId, pendingState.binSize, t)}
             </span>
           </div>
         );
@@ -2442,12 +2455,12 @@ function HistogramRouteOverlays(props: {
           <strong>
             {spec === null
               ? measurement.reference.bin.subplotId
-              : resolveHistogramSubplotLabel(spec, measurement.reference.bin.subplotId)}
+              : t.known(resolveHistogramSubplotLabel(spec, measurement.reference.bin.subplotId))}
           </strong>
           <span>
-            {formatHistogramMeasurementSummary(spec, measurement)}
+            {formatHistogramMeasurementSummary(spec, measurement, t)}
           </span>
-          <span>{formatHistogramSourceSummary(measurement.reference.source)}</span>
+          <span>{formatHistogramSourceSummary(measurement.reference.source, t)}</span>
         </div>
       ) : hover !== null ? (
         <div
@@ -2457,18 +2470,18 @@ function HistogramRouteOverlays(props: {
           <strong>
             {spec === null
               ? hover.bin.bin.subplotId
-              : resolveHistogramSubplotLabel(spec, hover.bin.bin.subplotId)}
+              : t.known(resolveHistogramSubplotLabel(spec, hover.bin.bin.subplotId))}
           </strong>
           <span>
-            {formatHistogramBinRange(
+            {t.known(formatHistogramBinRange(
               spec === null
                 ? undefined
                 : resolveHistogramParameterForSubplot(spec, hover.bin.bin.subplotId),
               hover.bin.bin,
-            )}
+            ))}
           </span>
-          <span>{hover.bin.count.toLocaleString('en-US')} records</span>
-          <span>{formatHistogramSourceSummary(hover.bin.source)}</span>
+          <span>{t('{$count :number} records', { count: hover.bin.count })}</span>
+          <span>{formatHistogramSourceSummary(hover.bin.source, t)}</span>
         </div>
       ) : null}
     </>
@@ -2965,7 +2978,7 @@ function areNumbersApproximatelyEqual(left: number, right: number): boolean {
   return Math.abs(left - right) <= scale * 1e-6;
 }
 
-function createDiagnostics(input: {
+function createDiagnostics(t: HistogramTexts, input: {
   activeContinuousBinResolution: HistogramContinuousBinResolution | null;
   activeContinuousSubplotId: HistogramSubplotId | null;
   activeRequestedBinSize: number | null;
@@ -3089,24 +3102,28 @@ function createDiagnostics(input: {
 
   return {
     items: [
-      ['Render', `${input.rendererState.status}${input.rendererState.message ? `: ${input.rendererState.message}` : ''}`],
-      ['Records', recordCount.toLocaleString('en-US')],
-      ['Tables', input.histMode === 'bar' ? 'bar payload' : input.tableMode],
-      ['Parameters', parameterCount.toLocaleString('en-US')],
+      ['Render', `${t.known(input.rendererState.status)}${input.rendererState.message ? `: ${input.rendererState.message}` : ''}`],
+      ['Records', t.number(recordCount)],
+      ['Tables', input.histMode === 'bar' ? t('bar payload') : t(input.tableMode)],
+      ['Parameters', t.number(parameterCount)],
       [
         'Bin size',
         input.activeRequestedBinSize === null
-          ? 'n/a'
-          : `${input.activeContinuousSubplotId ?? 'active'} requested ${input.activeRequestedBinSize.toPrecision(4)}${
-              effectiveBinSize !== null
-              ? ` effective ${effectiveBinSize.toPrecision(4)}`
-              : ''
-            }`,
+          ? t('n/a')
+          : effectiveBinSize === null
+            ? t('{$name} requested {$size}', {
+                name: input.activeContinuousSubplotId ?? t('active'), size: t.label(input.activeRequestedBinSize.toPrecision(4)),
+              })
+            : t('{$name} requested {$size} effective {$actual}', {
+                actual: t.label(effectiveBinSize.toPrecision(4)),
+                name: input.activeContinuousSubplotId ?? t('active'),
+                size: t.label(input.activeRequestedBinSize.toPrecision(4)),
+              }),
       ],
       [
         'Bin update',
         pendingBinSizeEntries.length === 0
-          ? (binSizeStatus ?? 'idle')
+          ? t.known(binSizeStatus ?? 'idle')
           : pendingBinSizeEntries
               .map(
                 ([subplotId, pendingState]) =>
@@ -3117,47 +3134,47 @@ function createDiagnostics(input: {
       [
         'Visible bins',
         visibleBinCount === null
-          ? 'n/a'
+          ? t('n/a')
           : requestedVisibleBinCount === null
-            ? visibleBinCount.toLocaleString('en-US')
-            : `${visibleBinCount.toLocaleString('en-US')} effective / ${requestedVisibleBinCount.toLocaleString('en-US')} requested`,
+            ? t.number(visibleBinCount)
+            : t('{$actual :number} effective / {$requested :number} requested', { actual: visibleBinCount, requested: requestedVisibleBinCount }),
       ],
-      ['Bins', binCount.toLocaleString('en-US')],
-      ['Populated', populatedBinCount.toLocaleString('en-US')],
-      ['Stacks', stackSegmentCount.toLocaleString('en-US')],
-      ['Aggregate ms', formatOptionalMs(input.metrics?.aggregateBuildMs)],
+      ['Bins', t.number(binCount)],
+      ['Populated', t.number(populatedBinCount)],
+      ['Stacks', t.number(stackSegmentCount)],
+      ['Aggregate ms', formatOptionalMs(input.metrics?.aggregateBuildMs, t)],
       [
         'Indexed rows',
         input.aggregationDiagnostics === null
-          ? 'n/a'
-          : input.aggregationDiagnostics.indexedRowCount.toLocaleString('en-US'),
+          ? t('n/a')
+          : t.number(input.aggregationDiagnostics.indexedRowCount),
       ],
       [
         'Visited rows',
         input.aggregationDiagnostics === null
-          ? 'n/a'
-          : input.aggregationDiagnostics.lastVisitedRowCount.toLocaleString('en-US'),
+          ? t('n/a')
+          : t.number(input.aggregationDiagnostics.lastVisitedRowCount),
       ],
       [
         'Reused subplots',
         input.aggregationDiagnostics === null
-          ? 'n/a'
-          : input.aggregationDiagnostics.lastReusedSubplotCount.toLocaleString('en-US'),
+          ? t('n/a')
+          : t.number(input.aggregationDiagnostics.lastReusedSubplotCount),
       ],
       [
         'Renderer',
         input.plotDiagnostics === null
-          ? 'starting'
+          ? t('starting')
           : input.plotDiagnostics.fallbackReason === undefined
             ? input.plotDiagnostics.renderer
             : `${input.plotDiagnostics.renderer} (fallback: ${input.plotDiagnostics.fallbackReason})`,
       ],
-      ['GPU', describeGpu(input.plotDiagnostics)],
-      ['Render ms', input.metrics?.phase === 'render' ? formatOptionalMs(input.metrics.durationMs) : 'n/a'],
-      ['Selected', selectedCount.toLocaleString('en-US')],
-      ['Hover', input.hover === null ? 'none' : input.hover.bin.bin.subplotId],
-      ['Measure', input.measurement === null ? 'none' : 'active'],
-      ['Source index', sourceIndicesAvailable ? 'available' : 'aggregate only'],
+      ['GPU', describeGpu(input.plotDiagnostics, t)],
+      ['Render ms', input.metrics?.phase === 'render' ? formatOptionalMs(input.metrics.durationMs, t) : t('n/a')],
+      ['Selected', t.number(selectedCount)],
+      ['Hover', input.hover === null ? t('none') : input.hover.bin.bin.subplotId],
+      ['Measure', input.measurement === null ? t('none') : t('active')],
+      ['Source index', sourceIndicesAvailable ? t('available') : t('aggregate only')],
     ],
     routeState,
   };
@@ -3509,8 +3526,8 @@ function formatCompactNumber(value: number, threshold = 10_000): string {
   return formatter.format(value);
 }
 
-function formatOptionalMs(value: number | undefined): string {
-  return value === undefined ? 'n/a' : `${value.toFixed(2)} ms`;
+function formatOptionalMs(value: number | undefined, t: HistogramTexts): string {
+  return value === undefined ? t('n/a') : `${t.fixed(value, 2)} ms`;
 }
 
 function resolveHistogramParameterForSubplot(
@@ -3536,17 +3553,18 @@ function formatPendingBinSizeLabel(
   spec: HistogramPlotSpec | null,
   subplotId: string,
   binSize: number,
+  t: HistogramTexts,
 ): string {
   const parameter =
     spec === null ? undefined : resolveHistogramParameterForSubplot(spec, subplotId);
   const axisTitle =
     spec === null ? subplotId : formatHistogramAxisTitle(parameter, subplotId);
-  return `${axisTitle}: ${formatHistogramAxisValue(parameter, binSize)}`;
+  return `${t.known(axisTitle)}: ${t.known(formatHistogramAxisValue(parameter, binSize))}`;
 }
 
 function formatPendingBinSizeStatus(
   status: PendingHistogramBinSizeState['status'],
-): string {
+) {
   switch (status) {
     case 'queued':
       return 'Queued bin update';
@@ -3562,36 +3580,38 @@ function formatPendingBinSizeStatus(
 function formatHistogramMeasurementSummary(
   spec: HistogramPlotSpec | null,
   measurement: HistogramMeasurementEvent,
+  t: HistogramTexts,
 ): string {
   const parameter =
     spec === null
       ? undefined
       : resolveHistogramParameterForSubplot(spec, measurement.reference.bin.subplotId);
-  const referenceLabel = formatHistogramBinRange(parameter, measurement.reference.bin);
+  const referenceLabel = t.known(formatHistogramBinRange(parameter, measurement.reference.bin));
   if (measurement.current === null) {
-    return `Reference ${referenceLabel} with ${measurement.reference.count.toLocaleString('en-US')} records`;
+    return t('Reference {$range} with {$count :number} records', { count: measurement.reference.count, range: referenceLabel });
   }
-  const currentLabel = formatHistogramBinRange(parameter, measurement.current.bin);
+  const currentLabel = t.known(formatHistogramBinRange(parameter, measurement.current.bin));
   const comparison = compareHistogramMeasurementReferences(
     measurement.reference,
     measurement.current,
   );
-  return `${referenceLabel} (${measurement.reference.count.toLocaleString('en-US')}) → ${currentLabel} (${measurement.current.count.toLocaleString('en-US')}), ${formatHistogramMeasurementDeltaLabel(parameter, comparison, measurement)}`;
+  return `${referenceLabel} (${t.number(measurement.reference.count)}) → ${currentLabel} (${t.number(measurement.current.count)}), ${formatHistogramMeasurementDeltaLabel(parameter, comparison, measurement, t)}`;
 }
 
 function formatHistogramSourceSummary(
   source: HistogramHoverEvent['bin']['source'],
+  t: HistogramTexts,
 ): string {
   if (source === undefined) {
-    return 'Source n/a';
+    return t('Source n/a');
   }
   return [
-    source.datasetKey === undefined ? null : `dataset ${source.datasetKey}`,
-    source.tableKey === undefined ? null : `table ${source.tableKey}`,
-    source.fieldKey === undefined ? null : `field ${source.fieldKey}`,
+    source.datasetKey === undefined ? null : t('dataset {$name}', { name: source.datasetKey }),
+    source.tableKey === undefined ? null : t('table {$name}', { name: source.tableKey }),
+    source.fieldKey === undefined ? null : t('field {$name}', { name: source.fieldKey }),
   ]
     .filter((part): part is string => part !== null)
-    .join(', ') || 'Source n/a';
+    .join(', ') || t('Source n/a');
 }
 
 function resolveMeasurementTooltipAnchor(measurement: HistogramMeasurementEvent) {
@@ -3605,18 +3625,17 @@ function formatHistogramMeasurementDeltaLabel(
   parameter: HistogramPlotSpec['parameters'][number] | undefined,
   comparison: ReturnType<typeof compareHistogramMeasurementReferences>,
   measurement: HistogramMeasurementEvent,
+  t: HistogramTexts,
 ): string {
   const countDelta = comparison.countDelta;
   const countLabel =
-    countDelta === 0
-      ? 'count 0'
-      : `count ${countDelta > 0 ? '+' : ''}${countDelta.toLocaleString('en-US')}`;
+    t('count {$delta}', { delta: `${countDelta > 0 ? '+' : ''}${t.number(countDelta)}` });
   if (measurement.current?.bin.category !== undefined) {
     return countLabel;
   }
   const centerDelta = comparison.rangeCenterDelta;
-  const centerLabel = formatHistogramDeltaValue(parameter, centerDelta);
-  return `${countLabel}, center ${centerDelta > 0 ? '+' : ''}${centerLabel}`;
+  const centerLabel = t.known(formatHistogramDeltaValue(parameter, centerDelta));
+  return `${countLabel}, ${t('center {$delta}', { delta: `${centerDelta > 0 ? '+' : ''}${centerLabel}` })}`;
 }
 
 function formatHistogramDeltaValue(

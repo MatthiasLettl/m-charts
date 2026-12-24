@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type RefObject } from 'react';
 
-import { formatCount, formatValue, type ExplorerTable, type TableColumn } from '../../data/explorerTable.ts';
+import { formatValue, type ExplorerTable, type TableColumn } from '../../data/explorerTable.ts';
+import { useTexts } from '../../intl/LanguageProvider.tsx';
+import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 import type { DetailsStore } from './detailsStore.ts';
 
 const GAP = 14;
@@ -18,6 +20,7 @@ export function Details({ columns, selectionBarRef, store, table }: {
   store: DetailsStore;
   table: ExplorerTable;
 }) {
+  const t = useTexts(getExplorerTexts);
   const shown = useSyncExternalStore(store.subscribe, store.get);
   const panelRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -60,18 +63,18 @@ export function Details({ columns, selectionBarRef, store, table }: {
       {details.type === 'bar' ? (
         <>
           <p className="m-0 font-semibold">{details.range}</p>
-          <p className="m-0 text-muted-foreground">{formatCount(details.count)} {table.rowsLabel}</p>
+          <p className="m-0 text-muted-foreground">{t('{$count :number} {$rows}', { count: details.count, rows: table.rowsLabel })}</p>
         </>
       ) : (
         <>
           <p className="m-0 mb-1 font-semibold tabular-nums">
-            {details.count > 1 ? `One of ${formatCount(details.count)} ${table.rowsLabel} here` : `Row ${formatCount(details.row + 1)}`}
+            {details.count > 1 ? t('One of {$count :number} {$rows} here', { count: details.count, rows: table.rowsLabel }) : t('Row {$number :number}', { number: details.row + 1 })}
           </p>
           <dl className="m-0 grid grid-cols-[auto_auto] gap-x-3 gap-y-0.5">
             {columns.slice(0, MAX_VALUES).map((column) => (
               <div className="contents" key={column.key}>
                 <dt className="m-0 truncate text-muted-foreground">{column.label}</dt>
-                <dd className="m-0 truncate text-right font-medium tabular-nums">{formatValue(column, column.values[details.row]!)}</dd>
+                <dd className="m-0 truncate text-right font-medium tabular-nums">{formatValue(column, column.values[details.row]!, t.locale) ?? t('missing')}</dd>
               </div>
             ))}
           </dl>

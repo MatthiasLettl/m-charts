@@ -11,17 +11,20 @@ import { createThemeAwareTo } from '../../state/themeMode.ts';
 import { WEBGPU_AUTO_GENERATE_PARAM, WEBGPU_AUTO_GENERATE_VALUE } from '../../state/webgpuAutoGenerate.ts';
 import { useWebgpuSupport, type WebgpuSupport } from '../../state/webgpuSupport.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
+import { useTexts } from '../../intl/LanguageProvider.tsx';
+import { LinkText } from '../../intl/LinkText.tsx';
+import { getOverviewTexts, overviewLinkTexts } from '../../intl/texts/overview.ts';
 
 // scripts/capture-start-page.ts takes these pictures from the running charts.
 const PICTURES = import.meta.glob<string>('../../assets/card-*.webp', { eager: true, import: 'default' });
 
 const RENDERER_LABEL: Readonly<Record<OverviewRenderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
-const WEBGPU_STATUS: Readonly<Record<WebgpuSupport, string>> = {
+const WEBGPU_STATUS = {
   available: 'up to 25M rows', checking: 'checking…', unavailable: 'not available',
-};
+} as const satisfies Record<WebgpuSupport, string>;
 
 type Params = Readonly<Record<string, string>>;
-type Variant = readonly [label: string, params: Params];
+type Variant<Label extends string = string> = readonly [label: Label, params: Params];
 interface ChartFamily {
   readonly description: string;
   /** Whether a server can send its rows. */
@@ -38,8 +41,8 @@ interface ChartFamily {
 const MILLION = { points: '1000000' };
 // Prepares a missing dataset right away, so that every link lands on a chart.
 const PREPARED = { ...MILLION, [WEBGPU_AUTO_GENERATE_PARAM]: WEBGPU_AUTO_GENERATE_VALUE };
-const MULTIPLE_TABLES: Variant = ['Multiple tables', { tables: 'multi' }];
-const FAMILIES: readonly ChartFamily[] = [
+const MULTIPLE_TABLES = ['Multiple tables', { tables: 'multi' }] as const;
+const FAMILIES = [
   {
     description: 'Zoom, pan, lasso, and measure in point, bubble, and heat map views.',
     id: 'scatter', sample: PREPARED, title: 'Scatter', many: MULTIPLE_TABLES,
@@ -64,10 +67,15 @@ const FAMILIES: readonly ChartFamily[] = [
     description: 'Compare records across many axes with brushing, axis zoom, and hover inspection.',
     id: 'parallel', sample: PREPARED, title: 'Parallel coordinates', many: MULTIPLE_TABLES,
   },
-];
+] as const satisfies readonly ChartFamily[];
+
+const OPEN = {
+  histogram: 'Open histogram', line: 'Open lines', map: 'Open map', parallel: 'Open parallel coordinates', scatter: 'Open scatter',
+} as const satisfies Record<ChartFamily['id'], string>;
 
 /** The chart pages, all opened with the same renderer. */
 export function ChartGallery() {
+  const t = useTexts(getOverviewTexts);
   const { search } = useLocation();
   const { themeMode, themePreference } = useThemeMode();
   const support = useWebgpuSupport();
@@ -88,24 +96,26 @@ export function ChartGallery() {
     <section aria-labelledby="gallery-title" className="scroll-mt-20" id="chart-gallery">
       <div className="mb-8 flex flex-wrap items-end justify-between gap-x-12 gap-y-6">
         <div className="max-w-xl">
-          <h2 className="m-0 text-[1.75rem] leading-[1.15] font-semibold tracking-[-0.02em] sm:text-4xl" id="gallery-title">Chart gallery</h2>
+          <h2 className="m-0 text-[1.75rem] leading-[1.15] font-semibold tracking-[-0.02em] sm:text-4xl" id="gallery-title">{t('Chart gallery')}</h2>
           <p className="m-0 mt-3 text-base leading-relaxed text-pretty text-muted-foreground">
             {support === 'unavailable'
-              ? 'WebGPU is not available in this browser, so the cards open the WebGL2 versions.'
-              : 'Every chart runs on WebGPU and WebGL2. Pick a renderer.'}
+              ? t('WebGPU is not available in this browser, so the cards open the WebGL2 versions.')
+              : t('Every chart runs on WebGPU and WebGL2. Pick a renderer.')}
           </p>
         </div>
         <RendererChoice onChoose={choose} renderer={renderer} support={support} />
       </div>
       {/* Two cards above three. */}
       <div className="grid gap-5 lg:grid-cols-6 lg:[&>*]:col-span-2 lg:[&>:nth-child(-n+2)]:col-span-3">
-        {FAMILIES.map(({ description, hasServerStream = true, id, many, other, sample, title }) => {
+        {FAMILIES.map((family) => {
+          const { description, id, many, sample } = family;
+          const title = t(family.title);
           const rows = renderer === 'webgpu' ? sample : {};
           const variants: readonly Variant[] = [
-            [many[0], { ...rows, ...many[1] }],
-            ['Streaming', { ...MILLION, webgpuData: 'stream-local' }],
-            ...(hasServerStream ? [['Server stream', { webgpuData: 'stream-function' }] as const] : []),
-            ...(other === undefined ? [] : [other]),
+            [t(many[0]), { ...rows, ...many[1] }],
+            [t('Streaming'), { ...MILLION, webgpuData: 'stream-local' }],
+            ...('hasServerStream' in family ? [] : [[t('Server stream'), { webgpuData: 'stream-function' }] as const]),
+            ...('other' in family ? [[t(family.other[0]), family.other[1]] as const] : []),
           ];
           return (
             <article
@@ -127,9 +137,9 @@ export function ChartGallery() {
               </div>
               <div className="flex min-w-0 flex-1 flex-col p-5">
                 <h3 className="prototype-card-title m-0 text-lg leading-snug font-semibold tracking-tight" id={`chart-card-${id}`}>{title}</h3>
-                <p className="m-0 mt-1 text-[0.9375rem] leading-normal text-pretty text-muted-foreground">{description}</p>
+                <p className="m-0 mt-1 text-[0.9375rem] leading-normal text-pretty text-muted-foreground">{t(description)}</p>
                 <div
-                  aria-label={`${title} ${RENDERER_LABEL[renderer]} variants`}
+                  aria-label={t('{$chart} {$renderer} variants', { chart: title, renderer: RENDERER_LABEL[renderer] })}
                   className="relative z-1 mt-4 mb-5 flex flex-wrap gap-x-4 gap-y-1.5 self-start text-sm"
                   role="group"
                 >
@@ -151,7 +161,7 @@ export function ChartGallery() {
                   className={cn('mt-auto inline-flex items-center gap-1.5 self-start rounded-sm text-[0.9375rem] font-semibold text-foreground no-underline after:absolute after:inset-0', FOCUS_OUTLINE)}
                   to={createTarget(id, rows)}
                 >
-                  Open {title.toLowerCase()}<span className="sr-only"> ({RENDERER_LABEL[renderer]})</span>
+                  {t(OPEN[id])}<span className="sr-only"> ({RENDERER_LABEL[renderer]})</span>
                   <ArrowRight aria-hidden="true" className="size-4 transition-transform duration-200 group-hover/card:translate-x-0.5 motion-reduce:transition-none" />
                 </Link>
               </div>
@@ -160,8 +170,11 @@ export function ChartGallery() {
         })}
       </div>
       <p className="m-0 mt-5 max-w-3xl text-sm leading-relaxed text-pretty text-muted-foreground">
-        When a view gets too dense, a chart can draw a sample or the density instead of single rows. Selections still use all rows. The picture
-        of the map uses data from <a className={cn('rounded-sm underline decoration-border-strong underline-offset-4 hover:text-foreground', FOCUS_OUTLINE)} href="https://www.openstreetmap.org/copyright" rel="noreferrer" target="_blank">OpenStreetMap</a>.
+        <LinkText
+          german={overviewLinkTexts}
+          link={({ children }) => <a className={cn('rounded-sm underline decoration-border-strong underline-offset-4 hover:text-foreground', FOCUS_OUTLINE)} href="https://www.openstreetmap.org/copyright" rel="noreferrer" target="_blank">{children}</a>}
+          text="When a view gets too dense, a chart can draw a sample or the density instead of single rows. Selections still use all rows. The picture of the map uses data from {#link}OpenStreetMap{/link}."
+        />
       </p>
     </section>
   );
@@ -172,10 +185,11 @@ function RendererChoice({ onChoose, renderer, support }: {
   renderer: OverviewRenderer;
   support: WebgpuSupport;
 }) {
+  const t = useTexts(getOverviewTexts);
   const id = useId();
   return (
     <SegmentedControl
-      aria-label="Renderer"
+      aria-label={t('Renderer')}
       className="w-full max-w-80"
       onValueChange={(value) => onChoose(value as OverviewRenderer)}
       value={renderer}
@@ -191,7 +205,7 @@ function RendererChoice({ onChoose, renderer, support }: {
           value={value}
         >
           <span className="text-[0.8125rem] font-semibold">{RENDERER_LABEL[value]}</span>
-          <span id={`${id}-${value}`}>{value === 'webgpu' ? WEBGPU_STATUS[support] : 'in every browser'}</span>
+          <span id={`${id}-${value}`}>{value === 'webgpu' ? t(WEBGPU_STATUS[support]) : t('in every browser')}</span>
         </SegmentedControlItem>
       ))}
     </SegmentedControl>

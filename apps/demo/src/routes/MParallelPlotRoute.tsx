@@ -124,6 +124,10 @@ import {
   generateAndStoreScatterWebgpuDataset,
 } from '../data/scatterWebgpuDatasetStore.ts';
 import { useWebgpuAutoGenerate } from '../state/webgpuAutoGenerate.ts';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getParallelTexts, type ParallelTexts } from '../intl/texts/parallel.ts';
+import { translateAll } from '../intl/translateAll.ts';
+import { LOCALES } from '../intl/language.ts';
 
 type ParallelFastDatasetLoadState =
   | { status: 'loading' }
@@ -374,6 +378,7 @@ const PARALLEL_STARTUP_OPTION_KEYS = [
 ] as const;
 
 export function MParallelPlotRoute() {
+  const t = useTexts(getParallelTexts);
   const location = useLocation();
   const [renderer] = useDemoRenderer();
   // The plot resolves Auto when it starts. Null while no plot is mounted.
@@ -1385,7 +1390,7 @@ export function MParallelPlotRoute() {
 
   return (
     <main
-      aria-label="High-performance parallel coordinate workspace"
+      aria-label={t('High-performance parallel coordinate workspace')}
       className="prototype-shell parallel-prototype-shell parallel-fast-prototype-shell"
     >
       <DemoTopBar
@@ -1393,14 +1398,14 @@ export function MParallelPlotRoute() {
         overviewTo={createThemeAwareTo('/', location.search, themePreference)}
         renderer={resolvedRenderer}
         title="m-parallel"
-        variant={describeRouteVariant({
+        variant={t(describeRouteVariant({
           streamKind: webgpuStreamingKind,
           tableMode,
-        })}
+        }))}
       />
       <section className="workspace">
         <div className="workspace-grid parallel-workspace-grid">
-          <section className="parallel-main-panel" aria-label="Parallel fast chart panel">
+          <section className="parallel-main-panel" aria-label={t('Parallel fast chart panel')}>
             {datasetState.status === 'missing' ||
             datasetState.status === 'generating' ? (
               <ParallelWebgpuDatasetSetup
@@ -1415,12 +1420,12 @@ export function MParallelPlotRoute() {
             ) : null}
             {datasetState.status === 'loading' ? (
               <div className="workspace-placeholder" role="status">
-                Loading parallel dataset...
+                {t('Loading parallel dataset...')}
               </div>
             ) : null}
             {datasetState.status === 'error' ? (
               <div className="workspace-placeholder lc-status-error" role="alert">
-                {datasetState.message}
+                {t.known(datasetState.message)}
               </div>
             ) : null}
             {datasetState.status === 'loaded' && webglCapacityError !== null ? (
@@ -1432,17 +1437,17 @@ export function MParallelPlotRoute() {
               <>
                 {bufferState.status === 'building' || bufferState.status === 'idle' ? (
                   <div className="workspace-placeholder" role="status">
-                    Building parallel render buffers...
+                    {t('Building parallel render buffers...')}
                   </div>
                 ) : null}
                 {bufferState.status === 'error' ? (
                   <div className="workspace-placeholder lc-status-error" role="alert">
-                    {bufferState.message}
+                    {t.known(bufferState.message)}
                   </div>
                 ) : null}
                 {readyBuffers !== null ? (
                   <div
-                    aria-label="m-parallel plot interaction surface"
+                    aria-label={t('m-parallel plot interaction surface')}
                     className="fast-plot-interaction-surface"
                     data-interaction-active={plotInteractionActive ? 'true' : 'false'}
                     data-interaction-focused={
@@ -1537,11 +1542,11 @@ export function MParallelPlotRoute() {
             ) : null}
           </section>
           <aside
-            aria-label="Parallel fast diagnostics"
+            aria-label={t('Parallel fast diagnostics')}
             className="control-panel parallel-control-panel"
           >
             <section className="control-section">
-              <h2>Dataset</h2>
+              <h2>{t('Dataset')}</h2>
               <div className="scatter-webgpu-dataset-controls">
                 <DatasetControls
                   chart="parallel"
@@ -1556,19 +1561,17 @@ export function MParallelPlotRoute() {
                   className="control-disclosure scatter-webgpu-dataset-details"
                   data-testid="parallel-webgpu-dataset-details"
                 >
-                  <summary>Dataset details</summary>
+                  <summary>{t('Dataset details')}</summary>
                   <div className="control-disclosure-body">
                     <p className="compact-note">
                       {webgpuStreamingKind === 'function'
-                        ? 'The browser decodes the JSON response in batches and draws each batch as it arrives.'
+                        ? t('The browser decodes the JSON response in batches and draws each batch as it arrives.')
                         : webgpuStreaming
-                        ? 'You can zoom, brush and inspect the rows already loaded while the remaining batches arrive.'
-                        : 'Includes the original record colors from the shared dataset.'}
+                        ? t('You can zoom, brush and inspect the rows already loaded while the remaining batches arrive.')
+                        : t('Includes the original record colors from the shared dataset.')}
                     </p>
                     <p className="compact-note">
-                      Exact hover and axis brush selection resolve against the
-                      complete source data.
-                      Multiple tables adds a second table of 1,000 records.
+                      {t('Exact hover and axis brush selection resolve against the complete source data. Multiple tables adds a second table of 1,000 records.')}
                     </p>
                     {pagedDataset && datasetState.status === 'loaded' && webgpuManifestUrl === undefined && !webgpuStreaming ? (
                       <button
@@ -1577,7 +1580,7 @@ export function MParallelPlotRoute() {
                         onClick={() => void deleteWebgpuDataset()}
                         type="button"
                       >
-                        Delete local dataset
+                        {t('Delete local dataset')}
                       </button>
                     ) : null}
                   </div>
@@ -1589,12 +1592,12 @@ export function MParallelPlotRoute() {
                     data-testid="parallel-webgpu-stream-progress"
                   >
                     <div>
-                      <dt>Streamed</dt>
-                      <dd>{streamProgress.loadedCount.toLocaleString('en-US')}</dd>
+                      <dt>{t('Streamed')}</dt>
+                      <dd>{t.number(streamProgress.loadedCount)}</dd>
                     </div>
                     <div>
-                      <dt>Capacity</dt>
-                      <dd>{streamProgress.capacity.toLocaleString('en-US')}</dd>
+                      <dt>{t('Capacity')}</dt>
+                      <dd>{t.number(streamProgress.capacity)}</dd>
                     </div>
                   </dl>
                 ) : null}
@@ -1610,7 +1613,7 @@ export function MParallelPlotRoute() {
                 />
                 <MetricTerm
                   label="Tables"
-                  value={datasetPending ? tableMode : `${tableMetadata.tableCount} (${tableMode})`}
+                  value={datasetPending ? tableMode : `${tableMetadata.tableCount} (${t(tableMode)})`}
                 />
                 <MetricTerm
                   label="Parameters"
@@ -1622,7 +1625,7 @@ export function MParallelPlotRoute() {
               </dl>
             </section>
             <section className="control-section">
-              <h2>Viewport</h2>
+              <h2>{t('Viewport')}</h2>
               <div className="route-viewport-controls">
                 <div className="route-viewport-group">
                   <span
@@ -1630,34 +1633,34 @@ export function MParallelPlotRoute() {
                     data-testid="parallel-viewport-status"
                   >
                     {adjustedAxisCount === 0
-                      ? 'All axes at full range'
-                      : `${adjustedAxisCount} ${
-                          adjustedAxisCount === 1 ? 'axis' : 'axes'
-                        } adjusted`}
+                      ? t('All axes at full range')
+                      : adjustedAxisCount === 1
+                        ? t('1 axis adjusted')
+                        : t('{$count :number} axes adjusted', { count: adjustedAxisCount })}
                   </span>
                   <button
-                    aria-label={webgpuStreamingSource !== undefined ? 'Show all / Resume following' : 'Reset viewport'}
+                    aria-label={webgpuStreamingSource !== undefined ? t('Show all / Resume following') : t('Reset viewport')}
                     className="secondary-link route-reset-button"
                     data-testid="parallel-reset-viewport"
                     disabled={adjustedAxisCount === 0 && webgpuStreamingSource === undefined}
                     onClick={() => chartHandleRef.current?.resetAxisViewports()}
                     type="button"
                   >
-                    {webgpuStreamingSource !== undefined ? 'Show all / Resume following' : 'Reset viewport'}
+                    {webgpuStreamingSource !== undefined ? t('Show all / Resume following') : t('Reset viewport')}
                   </button>
                 </div>
               </div>
             </section>
             <StreamingViewportControls controller={streamingViewport} />
             <InteractionCheatSheet
-              groups={PARALLEL_SHORTCUT_GROUPS}
-              tryItems={PARALLEL_TRY_THIS_ITEMS}
+              groups={translateAll(PARALLEL_SHORTCUT_GROUPS, t)}
+              tryItems={translateAll(PARALLEL_TRY_THIS_ITEMS, t)}
             />
             <section className="control-section">
-              <h2>Current selection</h2>
-              {renderParallelBrushBounds(selectionState.activeBrushes, readyBuffers)}
+              <h2>{t('Current selection')}</h2>
+              {renderParallelBrushBounds(selectionState.activeBrushes, readyBuffers, t)}
               <dl
-                aria-label="Parallel fast selected records"
+                aria-label={t('Parallel fast selected records')}
                 className="selection-grid"
                 data-active-brush-count={selectionState.activeBrushes.length}
                 data-selected-count={selectionState.selectedCount}
@@ -1678,7 +1681,7 @@ export function MParallelPlotRoute() {
                   value={selectionState.activeBrushes.length.toLocaleString('en-US')}
                 />
                 {selectionState.selectionFreshness === 'stale' ? (
-                  <MetricTerm label="State" value="pending exact result" />
+                  <MetricTerm label="State" value={'pending exact result'} />
                 ) : null}
                 {selectionState.selectedSampleIds.length > 0 ? (
                   <MetricTerm
@@ -1693,14 +1696,14 @@ export function MParallelPlotRoute() {
                   onClick={handleClearSelection}
                   type="button"
                 >
-                  Clear selection
+                  {t('Clear selection')}
                 </button>
                 <button
                   disabled={selectionState.selectedCount === 0}
                   onClick={handleExportSelectedIds}
                   type="button"
                 >
-                  Export selected records
+                  {t('Export selected records')}
                 </button>
               </div>
             </section>
@@ -1716,11 +1719,11 @@ export function MParallelPlotRoute() {
             <section className="control-section">
               <details className="control-disclosure route-advanced-diagnostics">
                 <summary>
-                  <h2>Advanced diagnostics</h2>
+                  <h2>{t('Advanced diagnostics')}</h2>
                 </summary>
                 <div className="control-disclosure-body">
                   <details className="control-disclosure">
-                    <summary>Selection callback payload</summary>
+                    <summary>{t('Selection callback payload')}</summary>
                     <div className="control-disclosure-body">
                       <pre
                         className="compact-code-block"
@@ -1733,7 +1736,7 @@ export function MParallelPlotRoute() {
                           className="compact-note"
                           data-testid="parallel-fast-selection-log"
                         >
-                          No brush callbacks yet.
+                          {t('No brush callbacks yet.')}
                         </p>
                       ) : (
                         <ol
@@ -1748,10 +1751,10 @@ export function MParallelPlotRoute() {
                     </div>
                   </details>
                   <details className="control-disclosure">
-                    <summary>Renderer and route metrics</summary>
+                    <summary>{t('Renderer and route metrics')}</summary>
                     <div className="control-disclosure-body">
                       <dl
-                        aria-label="Parallel fast route diagnostics"
+                        aria-label={t('Parallel fast route diagnostics')}
                         className="metrics-grid"
                         data-brush-compute-ms={diagnostics.brushComputeMs ?? 'n/a'}
                         data-buffer-build-ms={diagnostics.bufferBuildMs ?? 'n/a'}
@@ -1870,7 +1873,7 @@ export function MParallelPlotRoute() {
                       value={formatNullableDuration(diagnostics.rendererSetupMs)}
                     />
                     <MetricTerm label="Renderer" value={formatRendererKind(resolvedRenderer, diagnostics.densityMode)} />
-                    <MetricTerm label="GPU" value={describeGpu(gpu)} />
+                    <MetricTerm label="GPU" value={describeGpu(gpu, t)} />
                     <MetricTerm label="Density mode" value={diagnostics.densityMode} />
                     <MetricTerm label="Blend mode" value={diagnostics.densityBlendMode} />
                     <MetricTerm
@@ -2065,6 +2068,7 @@ function MParallelEngineChart({
     buffers: ParallelBuffers,
   ) => void;
 }) {
+  const t = useTexts(getParallelTexts);
   // React's development profiler walks changed props. Keep the potentially
   // million-row hit list in the inspection and overlay snapshots.
   const inspection = getInspection();
@@ -2072,6 +2076,20 @@ function MParallelEngineChart({
   const shellRef = useRef<HTMLDivElement | null>(null);
   const pendingBrushCommitSourceRef = useRef<string | null>(null);
   const plotRef = useRef<ParallelPlotInstance | null>(null);
+  // The demo stylesheet styles every axis class, so skip the package defaults.
+  const [axes] = useState(() => createDefaultParallelAxes({ defaultStyles: false }));
+  useEffect(() => {
+    // The built-in labels are English, and shorter where a tick has no room.
+    axes.update(t.locale === LOCALES.en ? { formatTick: undefined, title: undefined } : {
+      formatTick: (value, axis, metadata) => {
+        const label = formatParallelFastAxisValue(metadata, value);
+        if (metadata?.kind !== 'datetime-ns') return t.known(label);
+        const viewport = plotRef.current?.commands.getStateSnapshot().axisViewports[axis];
+        return shortenTimestamp(label, viewport == null ? Infinity : viewport.max - viewport.min);
+      },
+      title: (axis, metadata) => t.known(metadata?.label ?? axis),
+    });
+  }, [axes, t]);
   const latestEngineOptionsRef = useRef({
     axisViewports,
     brushIntervals,
@@ -2285,8 +2303,7 @@ function MParallelEngineChart({
       const inputElement =
         shell.parentElement instanceof HTMLElement ? shell.parentElement : shell;
       // Package axes draw the guides and brushes that the DOM hit test reads.
-      // The demo stylesheet styles every axis class, so skip the package defaults.
-      plot.use(createDefaultParallelAxes({ defaultStyles: false }));
+      plot.use(axes);
       plot.use(
         createDefaultParallelBindings({
           brushHitTest: createParallelDomBrushHitTest(),
@@ -2398,6 +2415,7 @@ function MParallelEngineChart({
       onStreamingViewportReady(null);
     };
   }, [
+    axes,
     clientView,
     onHandleChange,
     onRendererResolved,
@@ -2449,8 +2467,8 @@ function MParallelEngineChart({
     <div
       ref={shellRef}
       aria-label={resolvedRenderer === null
-        ? 'Parallel fast chart'
-        : `Parallel fast ${resolvedRenderer === 'webgpu' ? 'WebGPU' : 'WebGL2'} chart`}
+        ? t('Parallel fast chart')
+        : t('Parallel fast {$name} chart', { name: resolvedRenderer === 'webgpu' ? 'WebGPU' : 'WebGL2' })}
       aria-busy={plotPreparing ? true : undefined}
       className="parallel-fast-chart-shell"
       data-plot-ready={plotReadyForInteraction ? 'true' : 'false'}
@@ -2460,10 +2478,10 @@ function MParallelEngineChart({
         ref={hostRef}
         aria-label={
           resolvedRenderer === null
-            ? 'Parallel renderer'
+            ? t('Parallel renderer')
             : resolvedRenderer === 'webgpu'
-              ? 'WebGPU density parallel renderer'
-              : 'WebGL2 parallel renderer'
+              ? t('WebGPU density parallel renderer')
+              : t('WebGL2 parallel renderer')
         }
         className="parallel-fast-chart-host"
         data-axis-count={buffers.axisCount}
@@ -2519,14 +2537,14 @@ function MParallelEngineChart({
       />
       {plotPreparing ? (
         <PlotLoadingOverlay
-          detail={renderState.message ?? 'Loading renderer and plot data'}
-          label="Preparing parallel plot"
+          detail={t.known(renderState.message ?? 'Loading renderer and plot data')}
+          label={t('Preparing parallel plot')}
           testId="parallel-fast-plot-loading"
         />
       ) : null}
       {renderState.status === 'error' ? (
         <div className="lc-status lc-status-error" role="alert">
-          {renderState.message}
+          {t.known(renderState.message ?? '')}
         </div>
       ) : null}
       {inspectionOverlay}
@@ -2566,6 +2584,7 @@ function MParallelInspectionOverlay({
   buffers: ParallelBuffers;
   getOverlays: () => readonly ParallelFastOverlayDescriptor[];
 }) {
+  const t = useTexts(getParallelTexts);
   // The package axes draw guides, ticks and brushes. The demo adds only the
   // inspection markers on top, aligned to the same plot rectangle.
   const inspection =
@@ -2573,7 +2592,7 @@ function MParallelInspectionOverlay({
   if (inspection === null) return null;
   return (
     <div className="parallel-fast-inspection-overlay" data-testid="parallel-fast-inspection-overlay">
-      {renderParallelInspectionMarkers(axisViewports, buffers, inspection)}
+      {renderParallelInspectionMarkers(axisViewports, buffers, inspection, t)}
     </div>
   );
 }
@@ -2591,12 +2610,14 @@ function renderParallelInspectionMarkers(
   axisViewports: ParallelAxisViewports,
   buffers: ParallelBuffers,
   inspection: ParallelFastInspectionState,
+  t: ParallelTexts,
 ) {
   const matchCount = inspection.sourceIndices?.length ?? 1;
   const axisLabels = matchCount > 1 ? [] : getParallelFastInspectionAxisLabels(
     axisViewports,
     buffers,
     inspection,
+    t,
   );
   const leftPercent =
     buffers.axisCount <= 1
@@ -2614,8 +2635,8 @@ function renderParallelInspectionMarkers(
           data-testid="parallel-fast-inspection-count"
           role="status"
         >
-          {matchCount.toLocaleString('en-US')} {matchCount === 1 ? 'record' : 'records'} here
-          <span>Within {inspection.hitRadiusPx ?? 3} px of pointer</span>
+          {matchCount === 1 ? t('1 record here') : t('{$count :number} records here', { count: matchCount })}
+          <span>{t('Within {$radius} px of pointer', { radius: String(inspection.hitRadiusPx ?? 3) })}</span>
         </div>
       ) : null}
       <div
@@ -2695,6 +2716,7 @@ function getParallelFastInspectionAxisLabels(
   axisViewports: ParallelAxisViewports,
   buffers: ParallelBuffers,
   inspection: ParallelFastInspectionState,
+  t: ParallelTexts,
 ): ParallelFastInspectionAxisLabel[] {
   const formatterBuffers = buffers as ParallelFastInspectionFormatterBuffers;
   const labels = buffers.axisOrder
@@ -2711,23 +2733,23 @@ function getParallelFastInspectionAxisLabels(
       }
 
       const axisMetadata = formatterBuffers.axisMetadataByAxis?.[axis];
-      const formattedValue = formatParallelFastRecordAxisValue(
+      const formattedValue = t.known(formatParallelFastRecordAxisValue(
         formatterBuffers,
         axis,
         inspection.recordIndex,
-      );
+      ));
       const valueText =
         normalizedValue === PARALLEL_BELOW_VIEWPORT_ROUTE_NORMALIZED_Y
-          ? `Below range: ${formattedValue}`
+          ? t('Below range: {$value}', { value: formattedValue })
           : normalizedValue === PARALLEL_ABOVE_VIEWPORT_ROUTE_NORMALIZED_Y
-            ? `Above range: ${formattedValue}`
+            ? t('Above range: {$value}', { value: formattedValue })
             : formattedValue;
 
       return {
         axis,
         axisIndex,
         axisKind: axisMetadata?.kind ?? 'numeric',
-        axisLabel: axisMetadata?.label ?? axis,
+        axisLabel: t.known(axisMetadata?.label ?? axis),
         isActive: axis === inspection.activeAxis,
         labelTopPercent: parallelNormalizedValueToTopPercent(normalizedValue),
         markerLeftPercent:
@@ -2889,9 +2911,16 @@ function applyParallelFastInspectionLabelLayout(
 }
 
 // Keep million-row buffers out of React's development prop comparisons.
+/** `2024-06-01T13:53:19.918Z` as short as the English axis shows it. */
+function shortenTimestamp(timestamp: string, spanMs: number): string {
+  if (spanMs >= 86_400_000) return timestamp.slice(5, 16).replace('T', ' ');
+  return timestamp.slice(11, spanMs >= 3_600_000 ? 16 : spanMs >= 10_000 ? 19 : 23);
+}
+
 function renderParallelBrushBounds(
   activeBrushes: readonly ParallelActiveBrushInterval[],
   buffers: ParallelBuffers | null,
+  t: ParallelTexts,
 ) {
   const brushSummary =
     activeBrushes.length === 0
@@ -2915,14 +2944,14 @@ function renderParallelBrushBounds(
         data-brush-summary="none"
         data-testid="parallel-fast-brush-bounds"
       >
-        No active brushes.
+        {t('No active brushes.')}
       </p>
     );
   }
 
   return (
     <dl
-      aria-label="Parallel fast active brush bounds"
+      aria-label={t('Parallel fast active brush bounds')}
       className="parallel-fast-brush-bounds"
       data-active-brush-count={activeBrushes.length}
       data-brush-summary={brushSummary}
@@ -2946,14 +2975,14 @@ function renderParallelBrushBounds(
             data-testid="parallel-fast-brush-bound"
             key={`${brush.parameter}-${brush.axisRangeIndex}`}
           >
-            <dt>{brush.parameter}</dt>
+            <dt>{t.known(getAxisMetadata(buffers, brush.parameter)?.label ?? brush.parameter)}</dt>
             <dd>
               <span data-testid="parallel-fast-brush-bound-min">
-                {formattedMin}
+                {t.known(formattedMin)}
               </span>
-              <span aria-hidden="true"> to </span>
+              <span aria-hidden="true"> {t('to')} </span>
               <span data-testid="parallel-fast-brush-bound-max">
-                {formattedMax}
+                {t.known(formattedMax)}
               </span>
             </dd>
           </div>
@@ -3029,11 +3058,13 @@ function getParallelFastDatasetOverrideUrl(search: string): string | null {
   return new URLSearchParams(search).get('__e2eParallelFastDataset');
 }
 
+/** Takes labels and numbers in English. */
 function MetricTerm({ label, value }: { label: string; value: number | string }) {
+  const t = useTexts(getParallelTexts);
   return (
     <div>
-      <dt>{label}</dt>
-      <dd>{typeof value === 'number' ? value.toLocaleString('en-US') : value}</dd>
+      <dt>{t.known(label)}</dt>
+      <dd>{typeof value === 'number' ? t.number(value) : t.known(value)}</dd>
     </div>
   );
 }
@@ -3360,6 +3391,7 @@ function ParallelWebgpuDatasetSetup({
   onSelectPointCount: (pointCount: number) => void;
   pointCount: number;
 }) {
+  const t = useTexts(getParallelTexts);
   const progress = datasetState.status === 'generating' && datasetState.pageCount > 0
     ? datasetState.completedPages / datasetState.pageCount
     : 0;
@@ -3378,18 +3410,18 @@ function ParallelWebgpuDatasetSetup({
       </span>
       {automatic ? (
         <>
-          <h2 id={headingId}>Preparing {formatCompactParallelPointCount(pointCount)} rows</h2>
+          <h2 id={headingId}>{t('Preparing {$count} rows', { count: t.label(formatCompactParallelPointCount(pointCount)) })}</h2>
           <p>
-            Generated once in this browser and kept for future visits. Nothing is uploaded.
+            {t('Generated once in this browser and kept for future visits. Nothing is uploaded.')}
           </p>
         </>
       ) : (
         <>
-          <h2>Generate the shared demo dataset</h2>
+          <h2>{t('Generate the shared demo dataset')}</h2>
           <p>
-            The shared scatter, histogram, and parallel dataset is generated in this
-            browser and retained in IndexedDB. Nothing is uploaded. It uses about{' '}
-            {formatParallelBytes(pointCount * 8)} of browser storage.
+            {t('The shared scatter, histogram, and parallel dataset is generated in this browser and retained in IndexedDB. Nothing is uploaded. It uses about {$size} of browser storage.', {
+              size: t.label(formatParallelBytes(pointCount * 8)),
+            })}
           </p>
         </>
       )}
@@ -3397,7 +3429,7 @@ function ParallelWebgpuDatasetSetup({
         <p role="alert">{datasetState.message}</p>
       ) : null}
       <div
-        aria-label={`${rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2'} parallel dataset size`}
+        aria-label={t('{$chart} dataset size', { chart: `${rendererBackend === 'webgpu' ? 'WebGPU' : 'WebGL2'} ${t('parallel')}` })}
         className="segmented-control"
         hidden={automatic}
       >
@@ -3409,7 +3441,7 @@ function ParallelWebgpuDatasetSetup({
             onClick={() => onSelectPointCount(candidate)}
             type="button"
           >
-            {formatCompactParallelPointCount(candidate)} rows
+            {t('{$count} rows', { count: t.label(formatCompactParallelPointCount(candidate)) })}
           </button>
         ))}
       </div>
@@ -3420,18 +3452,20 @@ function ParallelWebgpuDatasetSetup({
           role="status"
         >
           <progress
-            aria-label={automatic ? undefined : 'Dataset generation progress'}
+            aria-label={automatic ? undefined : t('Dataset generation progress')}
             aria-labelledby={automatic ? headingId : undefined}
             max={1}
             value={progress}
           />
           <span>
-            {formatCompactParallelPointCount(Math.round(progress * pointCount))} of{' '}
-            {formatCompactParallelPointCount(pointCount)} rows
+            {t('{$done} of {$total} rows', {
+              done: t.label(formatCompactParallelPointCount(Math.round(progress * pointCount))),
+              total: t.label(formatCompactParallelPointCount(pointCount)),
+            })}
           </span>
           {datasetState.status === 'generating' ? (
             <button className="secondary-link" onClick={onCancel} type="button">
-              Cancel
+              {t('Cancel')}
             </button>
           ) : null}
         </div>
@@ -3442,7 +3476,7 @@ function ParallelWebgpuDatasetSetup({
           onClick={onGenerate}
           type="button"
         >
-          Generate {formatCompactParallelPointCount(pointCount)} rows locally
+          {t('Generate {$count} rows locally', { count: t.label(formatCompactParallelPointCount(pointCount)) })}
         </button>
       )}
     </div>

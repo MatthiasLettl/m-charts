@@ -3,11 +3,14 @@ import { Link } from 'react-router-dom';
 
 import { cn, FOCUS_OUTLINE } from '../../lib/utils.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
+import type { Language } from '../../intl/language.ts';
+import { useLanguage, useTexts } from '../../intl/LanguageProvider.tsx';
+import { getOverviewTexts } from '../../intl/texts/overview.ts';
 
 // scripts/capture-start-page.ts takes these pictures from the running explorer.
 const PICTURES = import.meta.glob<string>('../../assets/tour-*.webp', { eager: true, import: 'default' });
-const picture = (step: number, size: 'desktop' | 'phone' | 'tablet', theme: string) =>
-  PICTURES[`../../assets/tour-${step + 1}-${size}-${theme}.webp`];
+const picture = (language: Language, step: number, size: 'desktop' | 'phone' | 'tablet', theme: string) =>
+  PICTURES[`../../assets/tour-${language}-${step + 1}-${size}-${theme}.webp`];
 
 const STEPS = [
   { label: 'All rides', text: 'A million simulated taxi rides in linked charts.' },
@@ -24,6 +27,8 @@ const wantsNoMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)'
  * visitor picks a step. Without motion or the later pictures the first one stays, and every step can be picked.
  */
 export function ExplorerTour({ explorerTo }: { explorerTo: string }) {
+  const t = useTexts(getOverviewTexts);
+  const { language } = useLanguage();
   const { themeMode } = useThemeMode();
   const [step, setStep] = useState(0);
   const [plays, setPlays] = useState(true);
@@ -64,7 +69,7 @@ export function ExplorerTour({ explorerTo }: { explorerTo: string }) {
   return (
     <figure className="m-0">
       {/* The steps sit on an axis, and the current one is selected like a range in a chart. */}
-      <div aria-label="Steps" className="relative grid grid-cols-3 border-t border-border-strong" role="group">
+      <div aria-label={t('Steps')} className="relative grid grid-cols-3 border-t border-border-strong" role="group">
         <span
           aria-hidden="true"
           className="absolute -top-0.5 left-0 h-[3px] w-1/3 bg-selection transition-transform duration-300 ease-out motion-reduce:transition-none"
@@ -86,20 +91,20 @@ export function ExplorerTour({ explorerTo }: { explorerTo: string }) {
             type="button"
           >
             <span className="text-sm leading-snug font-semibold text-muted-foreground transition-colors group-hover/step:text-foreground group-aria-pressed/step:text-foreground sm:text-base">
-              {label}
+              {t(label)}
             </span>
-            <span className="text-sm leading-normal font-normal text-pretty text-muted-foreground max-sm:hidden">{text}</span>
+            <span className="text-sm leading-normal font-normal text-pretty text-muted-foreground max-sm:hidden">{t(text)}</span>
           </button>
         ))}
       </div>
       {/* Phones show one text at a time. Each keeps its place, so the page never moves. */}
       <div className="grid pb-4 text-sm leading-normal text-muted-foreground sm:hidden">
         {STEPS.map(({ label, text }, index) => (
-          <p aria-hidden={index !== step} className={cn('m-0 [grid-area:1/1]', index !== step && 'invisible')} key={label}>{text}</p>
+          <p aria-hidden={index !== step} className={cn('m-0 [grid-area:1/1]', index !== step && 'invisible')} key={label}>{t(text)}</p>
         ))}
       </div>
       <Link
-        aria-label="The explorer: linked charts of a million rides"
+        aria-label={t('The explorer: linked charts of a million rides')}
         className={cn(
           'relative block aspect-[780/1092] overflow-hidden rounded-xl border border-border bg-background shadow-lg transition-colors hover:border-border-strong sm:aspect-[2048/1155] lg:aspect-[2560/1606]',
           FOCUS_OUTLINE,
@@ -109,8 +114,8 @@ export function ExplorerTour({ explorerTo }: { explorerTo: string }) {
       >
         {STEPS.map(({ label }, index) => (index > 0 && !loaded.has(0) ? null : (
           <picture key={label}>
-            <source media="(max-width: 639px)" srcSet={picture(index, 'phone', themeMode)} />
-            <source media="(max-width: 1023px)" srcSet={picture(index, 'tablet', themeMode)} />
+            <source media="(max-width: 639px)" srcSet={picture(language, index, 'phone', themeMode)} />
+            <source media="(max-width: 1023px)" srcSet={picture(language, index, 'tablet', themeMode)} />
             <img
               alt=""
               className={cn(
@@ -120,13 +125,13 @@ export function ExplorerTour({ explorerTo }: { explorerTo: string }) {
               )}
               fetchPriority={index === 0 ? 'high' : 'low'}
               onLoad={() => setLoaded((before) => (before.has(index) ? before : new Set([...before, index])))}
-              src={picture(index, 'desktop', themeMode)}
+              src={picture(language, index, 'desktop', themeMode)}
             />
           </picture>
         )))}
       </Link>
       <figcaption className="mt-3 text-sm text-muted-foreground">
-        The explorer: select in one chart and the others follow. It also opens your own CSV and Parquet files.
+        {t('The explorer: select in one chart and the others follow. It also opens your own CSV and Parquet files.')}
       </figcaption>
     </figure>
   );

@@ -33,7 +33,23 @@ export interface TableFileData extends ReadNotes {
   readonly totalRows: number | null;
 }
 
-export class TableFileError extends Error {}
+/** What the page tells about a file that it cannot open. */
+export type TableFileProblem =
+  | 'Every row of this file has more cells than its header.'
+  | 'Save the spreadsheet as CSV first. This page opens CSV and Parquet files.'
+  | 'This file has no columns with numbers, dates or a few repeated values.'
+  | 'This file has no rows.'
+  | 'This file is empty.'
+  | 'This file only has nested columns.'
+  | 'This is not a CSV or Parquet file.';
+
+export class TableFileError extends Error {
+  readonly problem: TableFileProblem;
+  constructor(problem: TableFileProblem) {
+    super(problem);
+    this.problem = problem;
+  }
+}
 
 const SAMPLE_SIZE = 2000;
 const MAX_SAMPLE_SIZE = 200_000;
