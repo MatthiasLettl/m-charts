@@ -1,7 +1,7 @@
 ---
 title: Gesten
 description: Alle Namen, Aktionen, Einstellungen und Standards der Gesten.
-source: 8d19c310457f
+source: 9fd5c6e2790a
 ---
 
 Wie du sie nutzt, beschreibt [Gesten](/guides/gestures/). Was diese Seite über Streudiagramme sagt, gilt auch
@@ -87,6 +87,7 @@ eines Streudiagramms, außer hier:
 | --- | --- | --- |
 | `drag` | `zoom` | `pan` |
 | `shift+drag` | aus | `zoom` |
+| `alt+shift+drag` | `zoom` | aus |
 | `ctrl+drag` | `rotate` | `rotate` |
 | `middle-drag` | `pan` | `rotate` |
 | `wheel` | `adjust` | `zoom` |

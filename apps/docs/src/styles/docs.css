@@ -76,6 +76,13 @@ starlight-theme-select label { --sl-select-width: 7.25em !important; }
   text-decoration: none;
 }
 
+/* On phones, the copy button lies over the code. */
+@media (max-width: 40rem) {
+  .sl-markdown-content .expressive-code { --ec-codeFontSize: 0.75rem; }
+  .sl-markdown-content .expressive-code .copy button { opacity: 1; }
+  .sl-markdown-content .expressive-code pre > code { padding-inline-end: 3.25rem; }
+}
+
 /* Names and types break anywhere, so that a table never needs to scroll sideways. */
 .api table { display: table; table-layout: fixed; width: 100%; }
 .api th:nth-child(1) { width: 27%; }

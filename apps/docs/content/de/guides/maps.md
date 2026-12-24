@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: 8257f06733a3
+source: 2b00a9f36882
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -71,9 +71,9 @@ Zeilen. Eine Auswahl markiert eine Zeile also in jeder davon.
 
 ::code{name="layers"}
 
-Winkel sind Grad im Uhrzeigersinn ab Norden. Jede Ebene kann `color`, `opacity`, `label` und `visible`
-setzen, dazu eine `id`, die sie braucht, wenn zwei Ebenen dieselbe Art haben. `xKey` nimmt den
-Längengrad aus einer Spalte in `y` statt aus `x`.
+Winkel sind Grad im Uhrzeigersinn ab Norden. Jede Ebene kann `color`, `opacity`, `label`, `visible` und
+eine `id` setzen. Ohne eigene ist ihre Art die ID, und eine zweite Ebene dieser Art bekommt `point-2`.
+`xKey` nimmt den Längengrad aus einer Spalte in `y` statt aus `x`.
 
 | Aussehen | Ebene | Reihe (`spec.series`) | Zeile (`columns`) | Für alle |
 | --- | --- | --- | --- | --- |
@@ -84,8 +84,8 @@ Längengrad aus einer Spalte in `y` statt aus `x`.
 | Strichmuster | `dash` | `dash` | | |
 | Form | `shape` | | `shape` | |
 
-Eine Zeile geht ihrer Reihe vor, und eine Reihe der Ebene. `rowStyles: false` lässt die Zeilen außer
-Acht. Die Standardfarben sind für helle Karten gewählt. Auf dunklen übergibst du
+Eine Zeile geht ihrer Reihe vor, und eine Reihe der Ebene. Nur die Deckkraft wird multipliziert.
+`rowStyles: false` lässt die Zeilen außer Acht. Die Standardfarben sind für helle Karten gewählt. Auf dunklen übergibst du
 `theme: { layerColors: DEFAULT_MAP_COLORS_DARK }`.
 
 Wege und Verbindungen sind auf der flachen Karte gerade. Sie nehmen den kürzeren Weg um die Erde, auch

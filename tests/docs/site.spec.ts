@@ -127,6 +127,7 @@ test('finds a page with the keyboard, in its language', async ({ page }) => {
   await page.keyboard.press('ControlOrMeta+k');
   await page.getByRole('textbox', { name: 'Suchen' }).fill('Mausrad');
   await expect(page.locator('.pagefind-ui__result-link').first()).toHaveAttribute('href', /^\/docs\/de\//u);
+  await expect(page.locator('.pagefind-ui__message')).toHaveText(/^\d+ Ergebnisse? für „Mausrad“$/u);
 });
 
 test('the wheel scrolls the page past a chart until someone clicks it', async ({ page }) => {

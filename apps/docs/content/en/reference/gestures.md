@@ -90,6 +90,7 @@ the defaults of a scatter plot, except for these:
 | --- | --- | --- |
 | `drag` | `zoom` | `pan` |
 | `shift+drag` | off | `zoom` |
+| `alt+shift+drag` | `zoom` | off |
 | `ctrl+drag` | `rotate` | `rotate` |
 | `middle-drag` | `pan` | `rotate` |
 | `wheel` | `adjust` | `zoom` |

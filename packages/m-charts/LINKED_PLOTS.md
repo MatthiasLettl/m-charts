@@ -74,8 +74,7 @@ document.querySelector('#clear')!.addEventListener('click', () => link.clear());
 showCount();
 ```
 
-Drag with the right button over the bars or the points. `Esc` clears the selection of
-a chart.
+Drag with the right button over the bars or the points. "Show all" clears the selections.
 
 ## Link charts
 

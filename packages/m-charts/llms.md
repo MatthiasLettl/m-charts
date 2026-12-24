@@ -940,7 +940,7 @@ so a selection marks a row in each of them.
 | `segment` | A line from each row to another place, for example from origin to destination. | `yKey`, `endXKey`, `endYKey` |
 
 ```ts
-const spec = {
+const spec: MapPlotSpec = {
   layers: [
     { type: 'line', yKey: 'latitude', width: 1.5, opacity: 0.6 },
     { type: 'ray', yKey: 'latitude', angleKey: 'heading', length: 500, dash: 'dashed' },
@@ -951,7 +951,8 @@ const spec = {
 ```
 
 Angles are degrees clockwise from north. Each layer can set `color`, `opacity`,
-`label`, `visible` and an `id`, which it needs if two layers have the same type.
+`label`, `visible` and an `id`. Without one, its type is the id, and a second layer of
+that type gets `point-2`.
 `xKey` takes the longitude from a column in `y` instead of `x`.
 
 | Look | Layer | Series (`spec.series`) | Row (`columns`) | For all |
@@ -963,7 +964,7 @@ Angles are degrees clockwise from north. Each layer can set `color`, `opacity`,
 | Line type | `dash` | `dash` | | |
 | Shape | `shape` | | `shape` | |
 
-A row wins over its series, and a series over the layer. `rowStyles: false`
+A row wins over its series, and a series over the layer. Only opacities multiply. `rowStyles: false`
 ignores the rows. The default colors are chosen for light maps. Pass
 `theme: { layerColors: DEFAULT_MAP_COLORS_DARK }` on dark ones.
 
@@ -2354,8 +2355,7 @@ document.querySelector('#clear')!.addEventListener('click', () => link.clear());
 showCount();
 ```
 
-Drag with the right button over the bars or the points. `Esc` clears the selection of
-a chart.
+Drag with the right button over the bars or the points. "Show all" clears the selections.
 
 ### Link charts
 
@@ -2891,8 +2891,8 @@ import {
 } from '@matthiaslettl/m-charts';
 import { drawOverlays } from './parts/drawOverlays.ts';
 
-// A day of temperatures, one value per second.
-const count = 86_400;
+// A day of temperatures, one value per second, from midnight to midnight.
+const count = 86_401;
 const start = Date.UTC(2026, 5, 1);
 const time = Float64Array.from({ length: count }, (_, row) => start + row * 1000);
 let noise = 0;
@@ -3808,7 +3808,8 @@ details, an export or a request to your server.
 ### Selections cover all rows
 
 A rectangle or lasso selects every row in it, including those that lie below others or are
-not drawn at the current zoom. The number in `selectedCount` is therefore exact.
+not drawn at the current zoom. The number in `selectedCount` is therefore exact. Histograms
+call it `selectedSourceCount`.
 
 Three details matter with many rows:
 
@@ -3831,13 +3832,14 @@ plot.on('selectionchange', ({ filters }) => {
 ```
 
 If your columns carry the names of their source, in `source` fields of the columns and axes,
-the conditions contain them as well.
+the conditions contain them as well. Tables have no `filters`, since people pick single rows there.
 
 ### Rows from several tables
 
 If one chart shows rows from several tables, give it `tableBySourceIndex`, or
-`recordIdentityBySourceIndex` with a table and a key per row. Events then return them for the
-rows they concern, and you do not need a separate lookup.
+`recordIdentityBySourceIndex` with a table and a key per row. In scatter plots, lines and maps,
+`point.record` of `hoverchange` then holds both. For a selection, look up its `sourceIndices` in
+the same lists.
 
 ### Your state wins
 
@@ -3851,8 +3853,8 @@ plot.commands.clearSelection(); // emits `selectionchange`
 ```
 
 Parallel coordinates are the exception. There, `update` with `selectedSourceIndices`,
-`brushIntervals` or `axisViewports` emits the events with `source: 'command'`. If you pass state
-back to such a chart, skip these events.
+`brushIntervals`, `axisViewports` or new `buffers` emits the events with `source: 'command'`. If
+your app owns the selection and passes it with `update`, ignore the event that answers it.
 
 ---
 
@@ -5702,6 +5704,7 @@ the defaults of a scatter plot, except for these:
 | --- | --- | --- |
 | `drag` | `zoom` | `pan` |
 | `shift+drag` | off | `zoom` |
+| `alt+shift+drag` | `zoom` | off |
 | `ctrl+drag` | `rotate` | `rotate` |
 | `middle-drag` | `pan` | `rotate` |
 | `wheel` | `adjust` | `zoom` |

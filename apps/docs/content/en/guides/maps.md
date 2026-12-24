@@ -86,7 +86,7 @@ so a selection marks a row in each of them.
 | `segment` | A line from each row to another place, for example from origin to destination. | `yKey`, `endXKey`, `endYKey` |
 
 ```ts layers
-const spec = {
+const spec: MapPlotSpec = {
   layers: [
     { type: 'line', yKey: 'latitude', width: 1.5, opacity: 0.6 },
     { type: 'ray', yKey: 'latitude', angleKey: 'heading', length: 500, dash: 'dashed' },
@@ -97,7 +97,8 @@ const spec = {
 ```
 
 Angles are degrees clockwise from north. Each layer can set `color`, `opacity`,
-`label`, `visible` and an `id`, which it needs if two layers have the same type.
+`label`, `visible` and an `id`. Without one, its type is the id, and a second layer of
+that type gets `point-2`.
 `xKey` takes the longitude from a column in `y` instead of `x`.
 
 | Look | Layer | Series (`spec.series`) | Row (`columns`) | For all |
@@ -109,7 +110,7 @@ Angles are degrees clockwise from north. Each layer can set `color`, `opacity`,
 | Line type | `dash` | `dash` | | |
 | Shape | `shape` | | `shape` | |
 
-A row wins over its series, and a series over the layer. `rowStyles: false`
+A row wins over its series, and a series over the layer. Only opacities multiply. `rowStyles: false`
 ignores the rows. The default colors are chosen for light maps. Pass
 `theme: { layerColors: DEFAULT_MAP_COLORS_DARK }` on dark ones.
 

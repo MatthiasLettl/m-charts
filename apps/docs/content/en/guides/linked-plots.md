@@ -8,8 +8,7 @@ and tables that show the same rows. A selection in one filters the others.
 
 ::example{name="linked" height="520"}
 
-Drag with the right button over the bars or the points. `Esc` clears the selection of
-a chart.
+Drag with the right button over the bars or the points. "Show all" clears the selections.
 
 ## Link charts
 

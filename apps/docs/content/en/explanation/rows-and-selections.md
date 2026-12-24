@@ -42,7 +42,8 @@ details, an export or a request to your server.
 ## Selections cover all rows
 
 A rectangle or lasso selects every row in it, including those that lie below others or are
-not drawn at the current zoom. The number in `selectedCount` is therefore exact.
+not drawn at the current zoom. The number in `selectedCount` is therefore exact. Histograms
+call it `selectedSourceCount`.
 
 Three details matter with many rows:
 
@@ -65,13 +66,14 @@ plot.on('selectionchange', ({ filters }) => {
 ```
 
 If your columns carry the names of their source, in `source` fields of the columns and axes,
-the conditions contain them as well.
+the conditions contain them as well. Tables have no `filters`, since people pick single rows there.
 
 ## Rows from several tables
 
 If one chart shows rows from several tables, give it `tableBySourceIndex`, or
-`recordIdentityBySourceIndex` with a table and a key per row. Events then return them for the
-rows they concern, and you do not need a separate lookup.
+`recordIdentityBySourceIndex` with a table and a key per row. In scatter plots, lines and maps,
+`point.record` of `hoverchange` then holds both. For a selection, look up its `sourceIndices` in
+the same lists.
 
 ## Your state wins
 
@@ -85,5 +87,5 @@ plot.commands.clearSelection(); // emits `selectionchange`
 ```
 
 Parallel coordinates are the exception. There, `update` with `selectedSourceIndices`,
-`brushIntervals` or `axisViewports` emits the events with `source: 'command'`. If you pass state
-back to such a chart, skip these events.
+`brushIntervals`, `axisViewports` or new `buffers` emits the events with `source: 'command'`. If
+your app owns the selection and passes it with `update`, ignore the event that answers it.

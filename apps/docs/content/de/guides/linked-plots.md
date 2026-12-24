@@ -1,7 +1,7 @@
 ---
 title: Verknüpfte Diagramme
 description: Lass eine Auswahl in einem Diagramm alle anderen filtern, mit Vorschau beim Ziehen und einer gemeinsam genutzten Grafikkarte.
-source: aa46c410ec54
+source: 7f08786c0775
 ---
 
 `createPlotLink` verbindet Streudiagramme, Linien, Karten, Histogramme, parallele Koordinaten und
@@ -9,7 +9,7 @@ Tabellen, die dieselben Zeilen zeigen. Eine Auswahl in einem filtert die anderen
 
 ::example{name="linked" height="520"}
 
-Zieh mit der rechten Taste über die Balken oder die Punkte. `Esc` hebt die Auswahl eines Diagramms auf.
+Zieh mit der rechten Taste über die Balken oder die Punkte. „Show all“ hebt die Auswahl auf.
 
 ## Diagramme verknüpfen
 

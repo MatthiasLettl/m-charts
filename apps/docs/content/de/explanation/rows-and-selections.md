@@ -1,7 +1,7 @@
 ---
 title: Zeilen und Auswahl
 description: Wie Zeilen über Filter und neue Daten hinweg dieselben bleiben, und was dir ein Auswahl-Ereignis sagt.
-source: 402a806650c3
+source: dd922bcae2c5
 ---
 
 ## Die Zeilennummer
@@ -39,6 +39,7 @@ mit Details, ein Export oder eine Anfrage an deinen Server.
 
 Ein Rechteck oder Lasso wählt jede Zeile darin aus, auch solche, die unter anderen liegen oder in
 dieser Zoomstufe gar nicht gezeichnet werden. Die Zahl in `selectedCount` ist also genau.
+Bei Histogrammen heißt sie `selectedSourceCount`.
 
 Bei vielen Zeilen kommt es auf drei Einzelheiten an:
 
@@ -57,13 +58,14 @@ schickst du an einen Server, der mehr Zeilen hat als der Browser:
 ::code{name="conditions"}
 
 Tragen deine Spalten in den Feldern `source` von Spalten und Achsen die Namen ihrer Quelle, stehen
-sie auch in den Bedingungen.
+sie auch in den Bedingungen. Tabellen haben keine `filters`, denn dort wählt man einzelne Zeilen.
 
 ## Zeilen aus mehreren Tabellen
 
 Zeigt ein Diagramm Zeilen aus mehreren Tabellen, gib ihm `tableBySourceIndex`, oder
-`recordIdentityBySourceIndex` mit einer Tabelle und einem Schlüssel pro Zeile. Ereignisse liefern sie
-dann für die betroffenen Zeilen mit, und du musst nichts nachschlagen.
+`recordIdentityBySourceIndex` mit einer Tabelle und einem Schlüssel pro Zeile. Bei Streudiagrammen,
+Linien und Karten enthält `point.record` von `hoverchange` dann beides. Bei einer Auswahl schlägst du
+ihre `sourceIndices` in denselben Listen nach.
 
 ## Dein Zustand gewinnt
 
@@ -73,5 +75,5 @@ ein Befehl meldet ein Ereignis. So dreht sich Zustand, den du zurückgibst, nich
 ::code{name="silent"}
 
 Parallele Koordinaten sind die Ausnahme. Dort meldet `update` mit `selectedSourceIndices`,
-`brushIntervals` oder `axisViewports` die Ereignisse mit `source: 'command'`. Gibst du einem solchen
-Diagramm Zustand zurück, überspring diese Ereignisse.
+`brushIntervals`, `axisViewports` oder neuen `buffers` die Ereignisse mit `source: 'command'`. Gehört
+die Auswahl deiner App und übergibst du sie mit `update`, ignorier das Ereignis, das darauf antwortet.

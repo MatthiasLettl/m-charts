@@ -3,8 +3,8 @@ import {
 } from '@matthiaslettl/m-charts';
 import { drawOverlays } from './parts/drawOverlays.ts';
 
-// A day of temperatures, one value per second.
-const count = 86_400;
+// A day of temperatures, one value per second, from midnight to midnight.
+const count = 86_401;
 const start = Date.UTC(2026, 5, 1);
 const time = Float64Array.from({ length: count }, (_, row) => start + row * 1000);
 let noise = 0;
