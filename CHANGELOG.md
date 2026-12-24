@@ -4,7 +4,7 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.3.0
 
 Tables join the charts. Updating from 1.2.0 needs no code changes, since nothing was
 removed or renamed.
@@ -39,7 +39,6 @@ removed or renamed.
 - A page for tables at `/m-table` with 1, 10 or 25 million made-up taxi rides,
   histograms that filter and select, a menu for cells, and rows that arrive live.
 - The explorer shows the rows of its charts as a table.
-
 - The whole demo also speaks German. English stays the default; the button next to
   the theme switches, and a chosen `?lang=de` stays in the URL and in its links.
   Charts keep their data, zoom and selection. Documentation, code examples and
