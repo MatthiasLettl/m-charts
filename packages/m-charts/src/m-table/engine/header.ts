@@ -46,6 +46,8 @@ export function createTableHeader(document: Document, idPrefix: string, toggleAl
   const viewport = create('table-plot-header-scroll', element);
   const scrolled = create('table-plot-header-content', viewport);
   for (const part of [pinned, viewport]) Object.assign(part.style, { bottom: '0', overflow: 'hidden', position: 'absolute', top: '0' });
+  // Unlike hidden, this keeps the browser from scrolling to a button with the focus.
+  for (const part of [element, pinned, viewport]) part.style.overflow = 'clip';
   Object.assign(scrolled.style, { bottom: '0', position: 'absolute', top: '0', width: '100%' });
   for (const part of [pinned, viewport, scrolled]) part.setAttribute('role', 'presentation');
   const selectAll = document.createElement('label');

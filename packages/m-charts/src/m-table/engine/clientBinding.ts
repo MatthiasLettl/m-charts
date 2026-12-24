@@ -60,6 +60,7 @@ export function prepareTableBinding(options: TablePlotOptions): {
       plot.use(() => view.on('change', () => refresh()));
       registerTableLink(plot, columns, view, rowCount, (rows) => {
         highlight = rows;
+        if (rows !== null) getTableInternals(plot).setLinkedRows(rows);
         setLinkedSelection(plot, rows !== null);
       });
     },

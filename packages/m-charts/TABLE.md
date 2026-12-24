@@ -351,7 +351,7 @@ await plot.streaming.done;
 ```
 
 Following pauses when somebody scrolls, and
-`plot.streaming.setViewportFollowing(true)` continues, see [streaming viewport](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md).
+`plot.streaming.setViewportFollowing(true)` continues and ends a zoom, see [streaming viewport](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md).
 New rows join a sorted table in their place, so there is no newest end to follow.
 Batches leave hidden rows out, since a stream does not take an `activeMask`.
 

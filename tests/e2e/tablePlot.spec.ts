@@ -329,6 +329,11 @@ test('rows can be found, marked and updated', async ({ page }) => {
   expect(await call(page, 'run', 'scrollToRow', { sourceIndex: 500 })).toBe(false);
   // Fewer rows drop what no longer exists.
   await call(page, 'run', 'selectRows', { sourceIndices: [1, 2] });
+  await call(page, 'run', 'fitRows');
+  await call(page, 'run', 'zoomToRows', { from: 0, to: 199 });
+  expect((await read(page)).rowHeight).toBeLessThan(14);
+  await call(page, 'updateColumns', 1200);
+  expect(await read(page)).toMatchObject({ rowCount: 1200, rowHeight: ROW, zoomed: null });
   await call(page, 'updateColumns', 2);
   expect(await read(page)).toMatchObject({ rowCount: 2, sort: ['id descending'], zoomed: null });
   expect(await call(page, 'firstRows')).toEqual([1, 0, null, null]);
@@ -376,9 +381,36 @@ test('a copy has the rows that show', async ({ page }) => {
 });
 
 test('a new order keeps the filter, the zoom and new names', async ({ page }) => {
-  expect(await call(page, 'openManyFiltered')).toEqual({ first: { isOrdering: true, rowCount: 2_000_000 }, top: 0, zooms: [{ rows: 200_000, top: 0 }] });
+  expect(await call(page, 'openManyFiltered')).toEqual({ first: { isOrdering: true, rowCount: 2_000_000 }, isAsPromised: true, top: 0, zooms: [{ rows: 200_000, top: 0 }] });
   await call(page, 'close');
   expect(await call(page, 'sortRenamedCategories')).toEqual([[0, 1, 2], [2, 1, 0]]);
+  await call(page, 'close');
+  expect(await call(page, 'refillRows')).toEqual({ after: [0, 1, 2], before: [2, 1, 0], hover: 40 });
+  await call(page, 'close');
+});
+
+test('a column that somebody unpinned stays so on the next visits', async ({ page }) => {
+  expect(await call(page, 'storeUnpinned')).toEqual([0, 0, 0]);
+});
+
+test('taking out a row leaves hidden rows selected', async ({ page }) => {
+  expect(await call(page, 'toggleHidden')).toEqual({ linked: [2], own: [1, 2] });
+  await call(page, 'close');
+});
+
+test('the focus brings its column into view, together with the rows', async ({ page }) => {
+  await page.locator('#host').evaluate((host) => { host.style.width = '360px'; });
+  await call(page, 'open');
+  await call(page, 'addHeaderButtons');
+  await page.getByRole('button', { name: 'filter value' }).focus();
+  await page.keyboard.press('Tab');
+  const button = page.getByRole('button', { name: 'filter zone' });
+  await expect(button).toBeFocused();
+  await call(page, 'read');
+  const { columns } = await call(page, 'run', 'getLayout');
+  const { xCssPx, widthCssPx } = columns.find(({ columnId }) => columnId === 'zone')!;
+  expect(xCssPx + widthCssPx).toBeLessThanOrEqual(360);
+  expect((await page.locator('[data-column-id="zone"]').boundingBox())!.x).toBeCloseTo(xCssPx, 0);
   await call(page, 'close');
 });
 
@@ -409,7 +441,15 @@ test('a stream appends rows and follows them until somebody scrolls', async ({ p
   expect(await read(page)).toMatchObject({ rowCount: 240, top: 117 });
   await call(page, 'resume');
   expect((await read(page)).top).toBe(227);
+  // A zoom has no new rows, so going on also ends it.
+  await call(page, 'run', 'zoomToRows', { from: 0, to: 4 });
+  await call(page, 'resume');
+  expect(await call(page, 'feed', 10)).toEqual({ following: true, loaded: 250 });
+  expect(await read(page)).toMatchObject({ rowCount: 250, top: 237, zoomed: null });
   await call(page, 'feed', null);
+  await call(page, 'close');
+
+  expect(await call(page, 'streamExactTimes')).toEqual([1, 0]);
   await call(page, 'close');
 
   // New rows that already are in order are there once.

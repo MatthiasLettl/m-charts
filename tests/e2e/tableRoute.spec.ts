@@ -166,8 +166,8 @@ test('a phone scrolls with a finger and keeps the page in its width', async ({ b
   const firstRow = () => page.locator('[role=row][aria-rowindex]').nth(1).getAttribute('aria-rowindex');
   await page.locator('[role=row][aria-rowindex]').nth(1).waitFor({ state: 'attached' });
   const before = Number(await firstRow());
-  const touch = (type: 'touchEnd' | 'touchMove' | 'touchStart', y?: number) =>
-    cdp.send('Input.dispatchTouchEvent', { touchPoints: y === undefined ? [] : [{ x: box.x + 150, y }], type });
+  const touch = (type: 'touchEnd' | 'touchMove' | 'touchStart', y?: number, x = box.x + 150) =>
+    cdp.send('Input.dispatchTouchEvent', { touchPoints: y === undefined ? [] : [{ x, y }], type });
   await touch('touchStart', box.y + 250);
   for (let step = 1; step <= 8; step += 1) await touch('touchMove', box.y + 250 - step * 20);
   await touch('touchEnd');
@@ -175,7 +175,10 @@ test('a phone scrolls with a finger and keeps the page in its width', async ({ b
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   // The wide handle for fingers leaves the button beside it alone.
   const button = page.getByRole('button', { name: /^Filter /u }).first();
-  await button.scrollIntoViewIfNeeded();
+  await touch('touchStart', box.y + 250, box.x + 340);
+  for (let step = 1; step <= 8; step += 1) await touch('touchMove', box.y + 250, box.x + 340 - step * 25);
+  await touch('touchEnd');
+  await expect.poll(async () => (await button.boundingBox())!.x).toBeLessThan(330);
   const isOwn = await button.evaluate((element) => {
     const { height, right, top } = element.getBoundingClientRect();
     return element.contains(document.elementFromPoint(right - 1, top + height / 2));

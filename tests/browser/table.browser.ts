@@ -148,11 +148,90 @@ export async function openManyFiltered() {
   plot.on('viewportchange', ({ reason, viewport }) => {
     if (reason === 'rectangle-zoom') zooms.push({ rows: plot.commands.getLayout().rowCount, top: viewport.top });
   });
-  plot.commands.zoomToRows({ from: 0, to: 199_999 });
+  const target = plot.commands.zoomToRows({ from: 0, to: 199_999 })!;
   // The sort overtakes the zoom, whose rows still have to be reported.
   void plot.commands.setSort([{ columnId: 'value', direction: 'descending' }]);
   while (plot.commands.getStateSnapshot().isOrdering) await settle();
-  return { first, top: plot.commands.getStateSnapshot().viewport.top, zooms };
+  const { rowHeight, top } = plot.commands.getStateSnapshot().viewport;
+  return { first, isAsPromised: target.top === top && Math.abs(target.rowHeight - rowHeight) < 1e-9, top, zooms };
+}
+
+/** What a page stores, over two visits with a change in each. */
+export async function storeUnpinned() {
+  let stored: TablePlotOptions['columnLayout'];
+  const visit = async (change: () => void) => {
+    await open({ columnLayout: stored });
+    plot.on('columnlayoutchange', ({ layout }) => { stored = layout; });
+    change();
+    const { pinnedWidthCssPx } = plot.commands.getLayout();
+    await close();
+    return pinnedWidthCssPx;
+  };
+  return [
+    await visit(() => plot.commands.setColumnPinned('id', false)), await visit(() => plot.commands.setColumnWidth({ columnId: 'zone', width: 90 })),
+    await visit(() => undefined),
+  ];
+}
+
+/** An application can fill the same arrays again, or change which row has which number. */
+export async function refillRows() {
+  const values = { value: Float32Array.of(3, 2, 1) };
+  plot = await createTablePlot(host, { columns: { values }, sort: [{ columnId: 'value', direction: 'ascending' }] });
+  const before = await firstRows(3);
+  values.value.set([1, 2, 3]);
+  await update({ columns: { values } });
+  const after = await firstRows(3);
+  await update({ columns: { sourceIndex: Uint32Array.of(40, 41, 42), values } });
+  plot.commands.setHoverSourceIndex(40);
+  await update({ columns: { sourceIndex: Uint32Array.of(42, 41, 40), values } });
+  return { after, before, hover: plot.commands.getStateSnapshot().hoverSourceIndex };
+}
+
+/** Takes one row out of a selection of three while a filter hides the last one. */
+export async function toggleHidden() {
+  const columns = createColumns();
+  const view = createTableClientDataView({ columns });
+  await open({ clientView: { view }, columns });
+  await run('selectRows', { sourceIndices: [0, 1, 2] });
+  view.addFilter({ id: 'few', predicate: { field: 'id', op: 'lt', value: 2 } });
+  await run('toggleRow', 0);
+  view.removeFilter('few');
+  const own = (await read()).selected;
+  await close();
+  const link = await openLinked(true);
+  link.select([1, 2]);
+  await run('toggleRow', 1);
+  return { linked: (await read()).selected, own };
+}
+
+/** Two times that are the same once they are encoded, each in a batch of its own. */
+export async function streamExactTimes() {
+  const origin = 1_700_000_000_000_000_000n;
+  const createBatch = (time: bigint) => ({
+    columns: {
+      axisByColumn: {
+        time: {
+          columnKey: 'time', datetimeOriginNs: String(origin), datetimeOriginNsBigInt: origin, domain: { max: 1, min: 0 }, epochNsValues: [String(time)],
+          kind: 'datetime-ns' as const, parameterName: 'time', title: 'Time',
+        },
+      },
+      values: { time: Float32Array.of(0) },
+    },
+  });
+  const batches = { async *[Symbol.asyncIterator]() { yield* [createBatch(origin + 2n), createBatch(origin + 1n)]; } };
+  const streamed = await createTableStreamingPlot(host, { dataSource: { batches }, sort: [{ columnId: 'time', direction: 'ascending' }] });
+  plot = streamed;
+  await streamed.streaming.done;
+  return firstRows(2);
+}
+
+/** A button in the slot of every column, for the keyboard. */
+export function addHeaderButtons() {
+  for (const { key } of spec.columns) {
+    const button = document.createElement('button');
+    button.textContent = `filter ${key}`;
+    plot.commands.getHeaderSlot(key!)!.append(button);
+  }
 }
 
 /** Sorts by the names of categories, which can change while the codes stay. */
@@ -215,6 +294,7 @@ export async function openLinked(filters: boolean) {
   others = [{ dispose: () => link.dispose() }, scatter];
   return {
     count: () => link.getCount(),
+    select: (rows: readonly number[]) => link.setSelection('table', rows),
     selectScatter: async (from: number, to: number) => {
       scatter.commands.selectRectangle({ bounds: { x: { max: to, min: from }, y: { max: 200, min: -1 }, yKey: 'value' }, plotId: 'value' } as never);
       await settle(150);

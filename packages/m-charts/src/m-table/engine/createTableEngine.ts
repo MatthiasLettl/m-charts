@@ -2,7 +2,7 @@ import { createRowMask, countRowMask, type RowMask } from '../../client-data-vie
 import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import {
-  brushEventNameForPhase, createEmitter, createLatestRafScheduler, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
+  addEventListenerDisposable, brushEventNameForPhase, createEmitter, createLatestRafScheduler, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
 } from '../../plot-engine/core/index.js';
 import { installDefaultStyles } from '../../plot-engine/core/defaultStyles.js';
 import type { GesturePoint } from '../../plot-engine/core/gestures.js';
@@ -78,6 +78,8 @@ export interface TableInternals {
   revealCell(position: number, columnId: string): void;
   selectPositions(from: number, to: number, kind: TableSelectionKind): TableSelectionEvent | null;
   setBrush(brush: TableFrame['brush']): void;
+  /** All rows of a linked selection, also the ones that the other charts hide. */
+  setLinkedRows(rows: RowMask): void;
   setFocus(focus: Focus | null, isVisible: boolean): void;
   zoomToPositions(from: number, to: number): TableViewport | null;
 }
@@ -320,8 +322,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       const fixed = width ?? own?.width ?? column.spec.width;
       if (fixed === undefined) autoWidths.add(id);
       else if (width !== undefined) autoWidths.delete(id);
+      const isPinned = pinned ?? own?.pinned ?? column.spec.pinned ?? false;
       return {
-        ...((hidden ?? own?.hidden) && { hidden: true }), id, ...((pinned ?? own?.pinned ?? column.spec.pinned) && { pinned: true }),
+        // A stored layout has to say that a column is no longer pinned, or the spec would pin it again.
+        ...((hidden ?? own?.hidden) && { hidden: true }), id, ...((isPinned || column.spec.pinned) && { pinned: isPinned }),
         width: fixed === undefined ? Math.min(MAX_AUTO_WIDTH, getContentWidth(column)) : clamp(fixed, column.minWidth, column.maxWidth),
       };
     });
@@ -692,8 +696,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   /** `rows` are the rows of this gesture, also the ones that a client view hides. */
-  function commitSelection(rows: RowMask, kind: TableSelectionKind, tool: TableSelectionEvent['tool'], startedAt: number): TableSelectionEvent {
-    const own = rowsToSourceIndices(rows, columns);
+  function commitSelection(
+    rows: RowMask, kind: TableSelectionKind, tool: TableSelectionEvent['tool'], startedAt: number, keepsHidden = false,
+  ): TableSelectionEvent {
+    const own = rowsToSourceIndices(rows, keepsHidden ? { sourceIndex: columns.sourceIndex } : columns);
     const isAppend = kind === 'append' && selectedSourceIndices.length > 0;
     const { sampleIds, selectedCount, sourceIndices } = createXySelectionState(
       { ids: columns.ids ?? [], sourceIndex: columns.sourceIndex }, isAppend ? mergeXySelectionSourceIndices(selectedSourceIndices, own) : own,
@@ -731,12 +737,14 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function zoomToSet(rows: TableRowSet): TableViewport | null {
     if (disposed || rows.count === 0) return null;
     const startedAt = performance.now();
-    changeViewport({ rowHeight: getZoomHeight(rows.count), rows, top: 0 }, 'rectangle-zoom', 'commit');
+    const place = { rowHeight: getZoomHeight(rows.count), rows, top: 0 };
+    changeViewport(place, 'rectangle-zoom', 'commit');
     emitMetrics({
       at: performance.now(), detail: JSON.stringify({ operation: 'rectangle-zoom', rowCount: rows.count }), durationMs: performance.now() - startedAt,
       phase: 'interaction',
     });
-    return viewport;
+    // The rows can still need a moment. The event reports when they show.
+    return isOrdering ? clampTableViewport({ ...viewport, ...place }, geometry, rows.count, getNormalRowHeight()) : viewport;
   }
 
   const getColumnAtPoint = ({ xCssPx }: GesturePoint): string | null => {
@@ -944,11 +952,12 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (disposed || row < 0) return null;
       const startedAt = performance.now();
       const one = createRowMask([row], rowCount);
-      const before = linkedSelections.has(instance) ? committedMask : selectedMask;
+      const isLinked = linkedSelections.has(instance);
+      const before = isLinked ? committedMask : selectedMask;
       if (before === null || !hasRow(before, row)) return commitSelection(one, 'append', 'row', startedAt);
       const rest = before.slice();
       rest[row >>> 5]! ^= 1 << (row & 31);
-      return countRowMask(rest) === 0 ? commands.clearSelection() : commitSelection(rest, 'replace', 'row', startedAt);
+      return countRowMask(rest) === 0 ? commands.clearSelection() : commitSelection(rest, 'replace', 'row', startedAt, !isLinked);
     },
     toggleSort({ append = false, columnId, first = 'ascending', source }) {
       const current = sort.find((entry) => entry.columnId === columnId);
@@ -1003,9 +1012,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       ({ columns, resolved, rowCount, spec } = before);
       throw error;
     }
-    // Columns with the same values keep what is known about them.
+    // What is known about the values stays, unless an application passes columns. It can have filled the same arrays again.
+    const keepsValues = columns === before.columns || (viewSources.has(columns) && before.rowCount === rowCount);
     resolved = resolved.map((column) => {
-      const old = before.rowCount === rowCount ? before.resolved.find(({ id }) => id === column.id) : undefined;
+      const old = keepsValues ? before.resolved.find(({ id }) => id === column.id) : undefined;
       return old !== undefined && old.source.values === column.source.values && old.source.kind === column.source.kind && old.source.axis === column.source.axis
         ? { ...column, source: old.source } : column;
     });
@@ -1016,6 +1026,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function update(changes: TablePlotUpdateOptions): void {
     if (disposed) return;
     const before = { columns, locale: optionsState.locale, resolved, rowCount, spec };
+    const hoveredIndex = hoverRow < 0 ? null : toSourceIndex(hoverRow);
     const nextColumns = changes.columns ?? columns;
     const hasOwnSpec = optionsState.spec !== undefined || changes.spec !== undefined;
     const nextSpec = changes.spec ?? (hasOwnSpec || changes.columns === undefined ? spec : createDefaultTableSpec(nextColumns));
@@ -1031,7 +1042,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         optionsState = previousOptions;
         throw error;
       }
-      if (before.rowCount !== rowCount && viewport.rows !== null) viewport = { ...viewport, rows: null };
+      if (before.rowCount !== rowCount && viewport.rows !== null) viewport = { ...viewport, rowHeight: getNormalRowHeight(), rows: null };
     }
     if (changes.font !== undefined || changes.numberFont !== undefined) fonts = readFonts();
     if ('theme' in changes) theme = readTheme();
@@ -1048,7 +1059,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (hoverSourceIndex !== undefined) {
       hoverRow = hoverSourceIndex === null ? -1 : toRow(hoverSourceIndex);
       hover = null;
-    }
+    } else if (hoveredIndex !== null) hoverRow = toRow(hoveredIndex);
     layout();
     if (changes.sort !== undefined) sort = checkSort(changes.sort);
     header.setSort(sort);
@@ -1126,6 +1137,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       const startedAt = performance.now();
       return commitSelection(createPositionMask(order, from, to, rowCount), kind, to - from === 1 ? 'row' : 'rows', startedAt);
     },
+    setLinkedRows(rows) {
+      committedMask = rows;
+    },
     setBrush(next) {
       brush = next;
       requestRender();
@@ -1157,12 +1171,21 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   if (sort.length > 0) order = runNow(filterOrder(null, intersectMasks(columns.activeMask, viewport.rows?.mask), rowCount));
   states = resolveStates(options.columnLayout ?? [], []);
   layout();
-  void refreshOrder('data', () => { viewport = { ...viewport, ...options.viewport, rows: viewport.rows }; });
+  hostElement.setAttribute('aria-rowcount', String(order.count + 1));
+  void refreshOrder('data');
   viewport = clampView({ ...viewport, ...options.viewport });
   if (renderer !== null) {
     disposables.add(createResizeLifecycle(hostElement, ({ cssSize }) => resize(cssSize)));
     emitRenderState('ready');
   }
+
+  // The browser would scroll the header or the elements on their own to show what gets the focus.
+  disposables.add(addEventListenerDisposable(hostElement, 'focusin', ({ target }) => {
+    if (!(target as Element).matches(':focus-visible')) return;
+    const cell = elements.findCell(target);
+    const columnId = cell?.columnId ?? header.find(target)?.columnId;
+    if (columnId !== undefined) internals.get(instance)!.revealCell(cell?.position ?? -1, columnId);
+  }));
 
   const view = document.defaultView;
   const refreshLooks = () => {

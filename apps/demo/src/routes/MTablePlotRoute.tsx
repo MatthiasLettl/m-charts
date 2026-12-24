@@ -293,6 +293,7 @@ export function MTablePlotRoute() {
       });
       group?.link.connect('table', created, { filters: false });
       setVisibleCount(commands.getLayout().rowCount);
+      setIsSorting(commands.getStateSnapshot().isOrdering);
       setStreaming(getStreamingViewport(created));
       setTable(created);
       if (readIsOverview(params)) commands.showOverview();

@@ -30,6 +30,8 @@ export interface TableElementsState {
 export interface TableElements {
   readonly element: HTMLDivElement;
   dispose(): void;
+  /** The cell that an element of the application is in. */
+  findCell(target: EventTarget | null): { readonly columnId: string; readonly position: number } | null;
   /** The id of the element at a cell, or null for a cell that is only drawn. */
   getCellId(columnId: string, position: number): string | null;
   update(state: TableElementsState): void;
@@ -46,7 +48,11 @@ export function createTableElements(document: Document, idPrefix: string): Table
   const element = create('table-plot-elements');
   const pinned = create('table-plot-elements-pinned', element);
   const scrolled = create('table-plot-elements-scroll', element);
-  for (const part of [element, pinned, scrolled]) Object.assign(part.style, { overflow: 'hidden', pointerEvents: 'none', position: 'absolute' });
+  for (const part of [element, pinned, scrolled]) {
+    Object.assign(part.style, { overflow: 'hidden', pointerEvents: 'none', position: 'absolute' });
+    // Unlike hidden, this keeps the browser from scrolling to an element with the focus.
+    part.style.overflow = 'clip';
+  }
   Object.assign(element.style, { left: '0', touchAction: 'var(--m-charts-touch-action, none)' });
   Object.assign(pinned.style, { bottom: '0', left: '0', top: '0' });
   Object.assign(scrolled.style, { bottom: '0', top: '0' });
@@ -76,6 +82,12 @@ export function createTableElements(document: Document, idPrefix: string): Table
     dispose() {
       for (const [id, column] of columns) remove(id, column);
       element.remove();
+    },
+    findCell(target) {
+      for (const [columnId, { cells }] of columns) {
+        for (const { element: own, position } of cells.values()) if (own.contains(target as Node | null)) return { columnId, position };
+      }
+      return null;
     },
     getCellId(columnId, position) {
       const { cells } = columns.get(columnId) ?? {};

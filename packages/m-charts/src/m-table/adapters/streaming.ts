@@ -104,7 +104,8 @@ export async function mountTableStream<T extends TablePlotInstance>(
   const tracking = createStreamingViewportController<number>({
     apply(rowCount, reason) {
       // Sorted rows arrive anywhere, so there is no newest end to follow.
-      if (plot.commands.getStateSnapshot().sort.length === 0) plot.commands.setViewport({ top: rowCount }, reason);
+      // Resuming also ends a zoom, whose rows never get new ones.
+      if (plot.commands.getStateSnapshot().sort.length === 0) plot.commands.setViewport({ ...(reason === 'fit' && { rows: null }), top: rowCount }, reason);
     },
     bounds: storage.rowCount,
     equal: (left, right) => left === right,
@@ -188,6 +189,8 @@ class TableStreamStorage {
   private axisByColumn: TableColumns['axisByColumn'];
   /** Values that every row has, by the name of the column and with the numbers per row. */
   private readonly columns = new Map<string, { perRow: number; values: StreamValues }>();
+  /** Exact times by the name of the column, with empty texts for batches that only have encoded ones. */
+  private readonly exactTimes = new Map<string, string[]>();
   private readonly colorFormat: TableColumns['colorFormat'];
 
   constructor({ columns }: TableStreamBatch, capacity: number) {
@@ -225,6 +228,13 @@ class TableStreamStorage {
     }
     // A later batch can know more categories.
     if (columns.axisByColumn !== undefined) this.axisByColumn = columns.axisByColumn;
+    for (const [key, axis] of Object.entries(columns.axisByColumn ?? {})) {
+      if (axis.kind !== 'datetime-ns' || !(axis.epochNsValues?.length > 0)) continue;
+      const times = this.exactTimes.get(key) ?? [];
+      this.exactTimes.set(key, times);
+      while (times.length < this.rowCount) times.push('');
+      for (let row = 0; row < count; row += 1) times.push(axis.epochNsValues[row] ?? '');
+    }
     this.rowCount += count;
   }
 
@@ -236,9 +246,8 @@ class TableStreamStorage {
       if (name.startsWith(VALUE)) values[name.slice(VALUE.length)] = shown as TableColumnValues;
       else named[name] = shown;
     }
-    // The texts of exact times only cover one batch. The encoded values know them too.
     const axisByColumn = this.axisByColumn && Object.fromEntries(Object.entries(this.axisByColumn).map(([key, axis]) =>
-      [key, axis.kind === 'datetime-ns' ? { ...axis, epochNsValues: undefined } : axis]));
+      [key, axis.kind === 'datetime-ns' ? { ...axis, epochNsValues: this.exactTimes.get(key) ?? [] } : axis]));
     return { ...named, ...(axisByColumn && { axisByColumn }), colorFormat: this.colorFormat, rowCount: this.rowCount, values } as TableColumns;
   }
 
