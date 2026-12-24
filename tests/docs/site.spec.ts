@@ -141,6 +141,8 @@ for (const width of [320, 390, 820, 1440]) {
       const menu = (await page.locator('.header-menu:popover-open').boundingBox())!;
       expect(menu.x).toBeGreaterThanOrEqual(0);
       expect(menu.x + menu.width).toBeLessThanOrEqual(width);
+      const button = (await page.getByRole('button', { name }).boundingBox())!;
+      if (width > 320) expect(Math.abs(menu.x + menu.width - button.x - button.width)).toBeLessThan(1);
     }
     await page.keyboard.press('Escape');
     if (width < 800) await page.getByRole('button', { exact: true, name: 'Menü' }).click();

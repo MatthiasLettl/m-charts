@@ -26,7 +26,8 @@ const { id, label, value } = Astro.props;
       if (event.newState !== 'open') return;
       const { bottom, right } = button.getBoundingClientRect();
       menu.style.top = `${bottom + GAP}px`;
-      // Without a layout, the menu has no width yet.
+      // The browser has not laid out the menu yet. It takes the room to its right.
+      menu.style.left = '0';
       menu.style.display = 'block';
       menu.style.left = `${Math.max(GAP, right - menu.offsetWidth)}px`;
       menu.style.display = '';
