@@ -48,6 +48,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
   const hostRef = useRef<HTMLDivElement>(null);
   const [plot, setPlot] = useState<HistogramPlotInstance | null>(null);
   const [isFiltered, setIsFiltered] = useState(false);
+  const [rowCount, setRowCount] = useState(rides[key].length);
   const [drag, setDrag] = useState<DragBox | null>(null);
   const latest = useRef({ onReady, onSelect, themeMode });
   useEffect(() => { latest.current = { onReady, onSelect, themeMode }; });
@@ -61,8 +62,9 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
     const values = rides[key];
     const parameters = [{ domain: { max, min: 0 }, key, kind: 'numeric' as const, label }];
     const columns = { ids: createLazyIndexedArray(values.length, String), parameters, valuesByParameter: { [key]: values } };
+    const view = createHistogramClientDataView({ columns });
     createHistogramPlot(host, {
-      clientView: { view: createHistogramClientDataView({ columns }) }, columns, renderer, sharedGpu, signal: creation.signal,
+      clientView: { view }, columns, renderer, sharedGpu, signal: creation.signal,
       spec: { mode: 'histogram', parameters, subplots: [{ id: key, label, parameterKey: key }] }, theme: getTheme(latest.current.themeMode),
     }).then((next) => {
       if (creation.signal.aborted) {
@@ -92,6 +94,15 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
           });
         }
       });
+      const home = next.commands.getStateSnapshot().viewport.subplotById[key]!;
+      // The bars keep their scale, so that a filter shows how much is left. Below about a pixel nothing would show.
+      view.on('change', () => {
+        setRowCount(view.evaluate().metrics.activeRowCount);
+        const highest = next.commands.getRenderSnapshot().aggregation.subplots[0]!.bins.reduce((max, { totalCount }) => Math.max(max, totalCount), 0);
+        const y = highest > 0 && highest < home.y.max * 0.015 ? { max: highest * 1.1, min: 0 } : home.y;
+        const shown = next.commands.getStateSnapshot().viewport.subplotById[key]!;
+        if (shown.y.max !== y.max) next.commands.setViewport({ subplotById: { [key]: { ...shown, y } } });
+      });
       link.connect(key, next);
       setPlot(next);
       latest.current.onReady(next);
@@ -111,7 +122,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
   useEffect(() => {
     const axes = plot?.use(createDefaultHistogramAxes({
       // The bars are centered at round numbers, so the axis begins half a bar before zero.
-      formatTick: ({ axis, value }) => (axis === 'y' ? (value === 0 ? '0' : t.compact(value)) : t.number(Math.abs(Math.round(value / 5) * 5))), title: false, xTickCount: 3, yTickCount: 2,
+      formatTick: ({ axis, value }) => (axis === 'y' ? (value < 1000 ? t.number(Math.round(value)) : t.compact(value)) : t.number(Math.abs(Math.round(value / 5) * 5))), title: false, xTickCount: 3, yTickCount: 2,
     }));
     return () => axes?.dispose();
   }, [plot, t]);
@@ -133,7 +144,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
       </div>
       {/* The plot keeps more room free around its bars than the short labels here need. */}
       <div className="relative -mt-1.5 -mb-3.5 -ml-8 h-28">
-        <div className="relative h-full w-full" data-filtered={isFiltered} data-testid={`table-histogram-${key}`} ref={hostRef} />
+        <div className="relative h-full w-full" data-filtered={isFiltered} data-row-count={rowCount} data-testid={`table-histogram-${key}`} ref={hostRef} />
         {drag === null ? null : (
           <div
             className={cn('pointer-events-none absolute border-[1.5px]', drag.isRight ? 'border-selection bg-selection/15' : 'border-zoom bg-zoom/12')}

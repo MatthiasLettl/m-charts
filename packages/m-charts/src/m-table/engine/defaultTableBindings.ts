@@ -14,11 +14,13 @@ import { getTableInternals } from './createTableEngine.js';
 import type { TableBinding, TablePlotInstance } from './types.js';
 
 /**
- * `zoom` shows only the rows of the drag. `brush` only reports them with the
- * brush events. `scroll` moves the rows and columns with the pointer.
+ * `zoom` fills the height with the rows of the drag, and the others stay above
+ * and below. `isolate` hides the others until the zoom is undone. `brush` only
+ * reports the rows with the brush events. `scroll` moves the rows and columns
+ * with the pointer.
  */
 export type TableDragAction =
-  | 'brush' | 'scroll' | 'select' | 'zoom'
+  | 'brush' | 'isolate' | 'scroll' | 'select' | 'zoom'
   | { readonly action: 'select'; readonly kind?: TableSelectionKind };
 /** `range` selects everything between the last clicked row and this one. */
 export type TablePressAction =
@@ -187,7 +189,7 @@ interface DragBase {
 }
 
 interface RowsDrag extends DragBase {
-  readonly action: 'brush' | 'select' | 'zoom';
+  readonly action: 'brush' | 'isolate' | 'select' | 'zoom';
   readonly anchor: number;
   readonly kind: 'rows';
   readonly selectionKind: TableSelectionKind;
@@ -281,7 +283,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
       cssGeometry: {
         rect: { heightCssPx: Math.max(0, to - from), widthCssPx: bodyWidthCssPx, xCssPx: 0, yCssPx: headerHeightCssPx + from }, shape: 'rectangle',
       },
-      defaultAction: rows.action === 'brush' ? 'none' : rows.action, modifiers: snapshotBrushModifiers(event.modifiers), phase, range,
+      defaultAction: rows.action === 'brush' ? 'none' : rows.action === 'isolate' ? 'zoom' : rows.action, modifiers: snapshotBrushModifiers(event.modifiers), phase, range,
       ...(rows.action === 'select' && { selectionKind: rows.selectionKind }), shape: 'rectangle', source: 'pointer', target: { plotId: TABLE_PLOT_ID },
     });
   };
@@ -373,6 +375,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     const base = { pointerId, x, y };
     switch (action.action) {
       case 'brush':
+      case 'isolate':
       case 'select':
       case 'zoom': {
         if (!isRows(zone) || commands.getLayout().rowCount === 0) return null;
@@ -415,12 +418,13 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     const { max, min } = getRange(rows, event.host.y);
     // A held finger that did not move takes its row.
     const isReleased = event.type === 'pointerup' || event.originalEvent.type === 'pointerup';
-    if (!isReleased || (rows.action === 'zoom' && max === min)) {
+    if (!isReleased || (max === min && (rows.action === 'isolate' || rows.action === 'zoom'))) {
       emitBrush(rows, 'cancel', event);
       return;
     }
     emitBrush(rows, 'commit', event);
     if (rows.action === 'zoom') table.zoomToPositions(min, max + 1);
+    else if (rows.action === 'isolate') table.isolatePositions(min, max + 1);
     else if (rows.action === 'select') {
       anchorSourceIndex = commands.getSourceIndex(rows.anchor);
       table.setFocus({ columnId: getPlotId(event) ?? table.getFocus()?.columnId ?? null, position: getPosition(event.host.y) }, false);

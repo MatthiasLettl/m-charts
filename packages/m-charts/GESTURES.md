@@ -237,15 +237,16 @@ the defaults of a scatter plot, except for these:
 
 | Gesture | Actions in the rows |
 | --- | --- |
-| Drag | `zoom`, `select`, `scroll`, `brush` |
+| Drag | `zoom`, `isolate`, `select`, `scroll`, `brush` |
 | Press | `select`, `inspect`, `undo`, `clear` |
 | `wheel` | `scroll`, `zoom` |
 | `touch-pinch` | `zoom` |
 | `move` | `inspect` |
 | Key | `move`, `toggle`, `select-all`, `copy`, `undo`, `clear`, and `sort`, `resize`, `reorder` with the focus in the header |
 
-- `zoom` with a drag shows only these rows. With a wheel or a pinch it changes the height
-  of the rows.
+- `zoom` with a drag fills the height with these rows, and the others stay above and below.
+  With a wheel or a pinch it changes the height of the rows.
+- `isolate` shows only these rows until the zoom is undone.
 - `select` with a press takes `kind: 'replace' | 'append' | 'toggle'` and `range: true`,
   which selects from the last clicked row up to this one.
 - `scroll` with a wheel takes `axis: 'x' | 'y'`.

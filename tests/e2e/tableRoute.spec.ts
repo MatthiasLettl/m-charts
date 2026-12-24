@@ -28,6 +28,9 @@ async function cell(page: Page, columnId: string, row: number): Promise<[number,
   const column = (await page.locator(`[data-column-id="${columnId}"]`).boundingBox())!;
   return [column.x + column.width / 2, host.y + HEADER + ROW * (row + 0.5)];
 }
+/** Without a sort or a filter. The header is the first row. */
+const rowOf = (page: Page, ride: number) => page.locator(`[role=row][aria-rowindex="${ride + 1}"]`);
+const firstRide = async (page: Page) => Number(await page.locator('[role=row][aria-rowindex]').nth(1).getAttribute('aria-rowindex')) - 1;
 async function drag(page: Page, from: readonly [number, number], to: readonly [number, number], button: 'left' | 'right' = 'left') {
   await page.mouse.move(...from);
   await page.mouse.down({ button });
@@ -53,11 +56,13 @@ test('a million rides zoom, select and copy, and the bars above filter and selec
   await expect(page.getByTestId('renderer-switch')).toHaveAttribute('data-resolved-renderer', 'webgl2');
 
   // As in the charts, a left drag looks closer and a middle click goes back.
+  await expect(rowOf(page, 1)).toBeAttached();
   await drag(page, await cell(page, 'driver', 2), await cell(page, 'driver', 6));
-  await expect.poll(() => visible(page)).toBe(5);
-  await expect(page.getByText('Only the zoomed rows')).toBeVisible();
+  await expect(rowOf(page, 1)).toHaveCount(0);
+  await expect(rowOf(page, 3)).toBeAttached();
+  expect(await visible(page)).toBe(1_000_000);
   await page.mouse.click(...await cell(page, 'driver', 1), { button: 'middle' });
-  await expect.poll(() => visible(page)).toBe(1_000_000);
+  await expect(rowOf(page, 1)).toBeAttached();
 
   await drag(page, await cell(page, 'driver', 1), await cell(page, 'driver', 3), 'right');
   await expect.poll(() => selected(page)).toBe(3);
@@ -80,13 +85,14 @@ test('a million rides zoom, select and copy, and the bars above filter and selec
 
   await page.getByLabel('Go to ride').fill('500000');
   await page.getByRole('button', { exact: true, name: 'Go' }).click();
-  await expect(page.locator('[role=row]', { hasText: '500,000' }).first()).toBeAttached();
+  await expect(rowOf(page, 500_000)).toBeAttached();
   // Going back from a zoom returns to the ride.
+  const first = await firstRide(page);
   await drag(page, await cell(page, 'driver', 2), await cell(page, 'driver', 6));
-  await expect.poll(() => visible(page)).toBe(5);
+  await expect.poll(() => firstRide(page)).toBeGreaterThan(first);
   await page.mouse.click(...await cell(page, 'driver', 1), { button: 'middle' });
-  await expect.poll(() => visible(page)).toBe(1_000_000);
-  await expect(page.locator('[role=row]', { hasText: '500,000' }).first()).toBeAttached();
+  await expect.poll(() => firstRide(page)).toBe(first);
+  await expect(rowOf(page, 500_000)).toBeAttached();
   await page.getByLabel('Go to ride').fill('1000001');
   await page.getByRole('button', { exact: true, name: 'Go' }).click();
   await expect(page.getByText('This ride is hidden')).toBeVisible();
@@ -136,6 +142,72 @@ test('the header sorts and filters, a cell has a menu, and the link keeps the vi
   expect(param(page, 'view')).toBeNull();
 });
 
+test('rules of the panel reach the bars, and clearing the filters keeps the other rules', async ({ page }) => {
+  test.setTimeout(90_000);
+  await open(page, '');
+  const panel = page.getByTestId('client-view-panel');
+  const colors = page.getByTestId('table-row-color');
+  const isPressed = (name: string) => expect(colors.getByRole('button', { exact: true, name })).toHaveAttribute('aria-pressed', 'true');
+  /** Rows that the bars of the fares count. */
+  const inBars = async () => Number(await page.getByTestId('table-histogram-fare').getAttribute('data-row-count'));
+  await panel.getByText('Client data pipeline').click();
+  await panel.getByTestId('client-filter-category').click();
+  await expect.poll(() => visible(page)).toBeLessThan(200_000);
+  const airport = await visible(page);
+  await expect.poll(inBars).toBe(airport);
+  // Filters of the page and of the panel combine.
+  await dragBars(page, 'distance', 0.5, 0.6, 'left');
+  await expect.poll(() => visible(page)).toBeLessThan(airport);
+  await panel.getByText('Transformations', { exact: true }).click();
+  await panel.getByTestId('client-transform-affine').click();
+  await expect(panel).toContainText('linear-distance');
+  await page.getByRole('button', { name: 'Clear all filters' }).click();
+  await expect.poll(() => visible(page)).toBe(1_000_000);
+  await expect.poll(inBars).toBe(1_000_000);
+  await expect(panel).toContainText('linear-distance');
+  await expect(panel).toContainText('0 filters');
+
+  // A style of the panel is not the colors of the zones.
+  await panel.getByText('Styles', { exact: true }).click();
+  await panel.getByTestId('client-style-preset').click();
+  await expect(panel).toContainText('1 style');
+  await isPressed('Off');
+  await colors.getByRole('button', { exact: true, name: 'Background' }).click();
+  await expect(panel).toContainText('2 styles');
+  await colors.getByRole('button', { exact: true, name: 'Off' }).click();
+  await expect(panel).toContainText('1 style');
+  await colors.getByRole('button', { exact: true, name: 'Background' }).click();
+  await panel.getByTestId('client-view-reset').click();
+  await expect(panel).toContainText('0 styles');
+  await isPressed('Off');
+  await panel.getByText('Pipeline diagnostics and state').click();
+  const state = JSON.parse(await page.evaluate(() => document.querySelector('[data-testid=client-view-state-json]')!.textContent!)) as Record<string, unknown>;
+  const styles = [{ channels: { color: { op: 'constant', value: '#ff0000' } }, id: 'zone' }];
+  await panel.getByLabel('Import client state JSON').fill(JSON.stringify({ ...state, styles }));
+  await panel.getByRole('button', { name: 'Import state' }).click();
+  await isPressed('Stripe');
+});
+
+test('only the selected rows stay, also in the bars', async ({ page }) => {
+  await open(page, '');
+  const keep = page.getByRole('button', { name: 'Only selected rows' });
+  await expect(keep).toBeDisabled();
+  await drag(page, await cell(page, 'driver', 1), await cell(page, 'driver', 3), 'right');
+  await expect.poll(() => selected(page)).toBe(3);
+  await keep.click();
+  await expect.poll(() => visible(page)).toBe(3);
+  await expect(page.getByTestId('table-histogram-fare')).toHaveAttribute('data-row-count', '3');
+  await expect.poll(() => selected(page)).toBe(0);
+  await page.getByRole('button', { name: 'Rows you picked' }).click();
+  await expect.poll(() => visible(page)).toBe(1_000_000);
+  await drag(page, await cell(page, 'driver', 1), await cell(page, 'driver', 3), 'right');
+  await keep.click();
+  await expect.poll(() => visible(page)).toBe(3);
+  await page.getByRole('button', { name: 'Clear all filters' }).click();
+  await expect.poll(() => visible(page)).toBe(1_000_000);
+  await expect(page.getByRole('button', { name: 'Rows you picked' })).toHaveCount(0);
+});
+
 test('live rides arrive at the end, and scrolling away stops following them', async ({ page }) => {
   test.setTimeout(90_000);
   await open(page, 'webgpuData=stream-local');
@@ -154,7 +226,6 @@ test('live rides arrive at the end, and scrolling away stops following them', as
   await expect.poll(async () => await count() - await newest(), { timeout: 20_000 }).toBeLessThan(200);
   // The same button also ends a zoom, and still follows the rows that come next.
   await drag(page, await cell(page, 'driver', 1), await cell(page, 'driver', 3));
-  await expect.poll(() => visible(page)).toBe(3);
   await page.getByTestId('table-reset-viewport').click();
   const resumed = await count();
   await expect.poll(count, { timeout: 20_000 }).toBeGreaterThan(resumed);

@@ -1,10 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  countRowMask, createDefaultTableBindings, createPlotLink, createSharedGpu, createTableClientDataView, createTablePlot, createTableStreamingPlot,
-  type ClientDataViewInstance, type StreamingViewportController, type TableCell, type TableColumnState, type TableGesturePreset, type TablePlotInstance, type TableViewport,
+  countRowMask, createDefaultTableBindings, createPlotLink, createRowMask, createSharedGpu, createTablePlot, createTableStreamingPlot,
+  type ClientDataViewInstance, type RowMask, type StreamingViewportController, type TableCell, type TableColumnState, type TableGesturePreset, type TablePlotInstance, type TableViewport,
 } from '@matthiaslettl/m-charts';
 
+import { ClientViewControls, type ClientPipelineAction } from '../components/ClientViewControls.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
 import { Button } from '../components/ui/button.tsx';
 import { RIDE_DRIVERS, RIDE_ZONES, type RideRows } from '../data/rideTable.ts';
@@ -27,6 +29,7 @@ import { HISTOGRAMS, NO_FILTERS, type RideFilters } from './table/rideFilters.ts
 import { RideHistogram, type HistogramGroup } from './table/RideHistograms.tsx';
 import { RideInfo } from './table/RideInfo.tsx';
 import { createInfoRenderer, type RideInfoTarget, type RideNumbers } from './table/rideInfoButton.ts';
+import { createRideView } from './table/rideView.ts';
 import {
   readCheckboxes, readColumns, readGestures, readIsOverview, readRowColor, readSort, ROW_COLORS, writeCheckboxes, writeColumns, writeGestures, writeIsOverview,
   writeRowColor, writeSort,
@@ -70,7 +73,7 @@ const SHORTCUT_GROUPS = {
       items: [
         { action: 'Scroll', keys: ['Wheel'] },
         { action: 'Scroll sideways', keys: ['Shift', 'Wheel'] },
-        { action: 'Show only some rows', keys: ['Left drag'] },
+        { action: 'Zoom into rows', keys: ['Left drag'] },
         { action: 'Flatter or higher rows', keys: ['Ctrl', 'Wheel'] },
         { action: 'Undo a zoom', keys: ['Middle click'] },
       ],
@@ -95,7 +98,7 @@ const SHORTCUT_GROUPS = {
       items: [
         { action: 'Scroll', keys: ['Wheel'] },
         { action: 'Scroll sideways', keys: ['Shift', 'Wheel'] },
-        { action: 'Show only some rows', keys: ['Shift', 'Left drag'] },
+        { action: 'Zoom into rows', keys: ['Shift', 'Left drag'] },
         { action: 'Flatter or higher rows', keys: ['Ctrl', 'Wheel'] },
         { action: 'Undo a zoom', keys: ['Middle click'] },
       ],
@@ -125,7 +128,7 @@ const TOUCH_ITEM = {
 } as const;
 const TRY_ITEMS = [
   OVERVIEW_ITEM,
-  { detail: 'Drag over some rows with the left button. The table then shows only these. A middle click goes back.', label: 'Look closer' },
+  { detail: 'Drag over some rows with the left button. They fill the height, and the others stay above and below. A middle click goes back.', label: 'Look closer' },
   { detail: 'Drag over the bars above the table with the left button to keep only these rides, or with the right button to select them.', label: 'Filter with the bars' },
   TOUCH_ITEM,
 ] as const;
@@ -134,6 +137,9 @@ const LIVE_ITEMS = [
   OVERVIEW_ITEM,
   TOUCH_ITEM,
 ] as const;
+
+/** The page draws again with every frame of the table, and the panel need not. */
+const DataPanel = memo(ClientViewControls);
 
 interface Request { readonly isLive: boolean; readonly rows: number }
 interface Drawn { readonly orderMs?: number; readonly renderMs?: number }
@@ -159,8 +165,12 @@ function createMask(values: ArrayLike<number>, test: (value: number) => boolean)
   return mask;
 }
 
+const hasZoneColors = (view: ClientDataViewInstance) => view.getStyles().some(({ enabled, id }) => id === 'zone' && enabled !== false);
+
 export function MTablePlotRoute() {
   const t = useTexts(getTableTexts);
+  // The rules of the panel belong to the view of the data and outlive a change of the language.
+  const [firstTexts] = useState(() => t);
   const [searchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
@@ -177,11 +187,12 @@ export function MTablePlotRoute() {
   const [rowColor, setRowColor] = useState<RowColorChoice>(() => readRowColor(searchParams));
   const [info, setInfo] = useState<{ numbers: RideNumbers; target: RideInfoTarget } | null>(null);
   const [filters, setFilters] = useState<RideFilters>(NO_FILTERS);
+  /** What the button "Only selected rows" keeps. */
+  const [keptRows, setKeptRows] = useState<RowMask | null>(null);
   const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
   const [visibleCount, setVisibleCount] = useState(0);
   const [rowHeight, setRowHeight] = useState(ROW_HEIGHT);
   const [isZoomed, setIsZoomed] = useState(false);
-  const [hasRowZoom, setHasRowZoom] = useState(false);
   const [isSorting, setIsSorting] = useState(false);
   const [isFiltered, setIsFiltered] = useState(false);
   const [hasOwnColumns, setHasOwnColumns] = useState(() => searchParams.has('columns'));
@@ -209,7 +220,8 @@ export function MTablePlotRoute() {
   const group = useMemo<HistogramGroup | null>(() => (rides === null ? null : {
     link: createPlotLink({ rowCount: rides.ride.length }), renderer, rides, sharedGpu: createSharedGpu(),
   }), [renderer, rides]);
-  const view = useMemo<ClientDataViewInstance | null>(() => (rides === null ? null : createTableClientDataView({ columns: createRideColumns(rides, t) })), [rides, t]);
+  const rideView = useMemo(() => (rides === null ? null : createRideView(createRideColumns(rides, firstTexts))), [firstTexts, rides]);
+  const view = rideView?.view ?? null;
   const latest = useRef({ checkboxes, rowColor, selected, themeMode });
   useEffect(() => { latest.current = { checkboxes, rowColor, selected, themeMode }; });
 
@@ -259,7 +271,6 @@ export function MTablePlotRoute() {
         zoomRef.current?.change(event, event.viewport);
         setRowHeight(event.viewport.rowHeight);
         if (event.phase === 'commit') writeIsOverview(event.viewport.rowHeight < TEXT_ROW_HEIGHT);
-        setHasRowZoom(event.viewport.rows !== null);
         setMenu(null);
         setInfo(null);
       });
@@ -326,18 +337,21 @@ export function MTablePlotRoute() {
   // The colors belong to the view of the data, so every chart with this view would show them.
   useEffect(() => {
     writeRowColor(rowColor);
-    if (view === null || table === null) return;
-    const isColored = view.getStyles().length > 0;
+    if (view === null) return;
     if (rowColor === 'none') {
-      if (isColored) view.removeStyle('zone');
+      if (hasZoneColors(view)) void view.batchAsync(() => view.removeStyle('zone'));
       return;
     }
     const values = ZONE_COLORS[rowColor !== 'text' ? 'fill' : themeMode === 'dark' ? 'textOnDark' : 'textOnLight'];
     const style = { channels: { color: { field: 'zone', op: 'categorical', values } }, id: 'zone' } as const;
-    if (isColored) view.updateStyle('zone', style);
-    else view.addStyle(style);
-    table.update({ rowColor });
+    void view.batchAsync(() => (view.getStyles().some(({ id }) => id === 'zone') ? view.updateStyle('zone', style) : view.addStyle(style)));
+    table?.update({ rowColor });
   }, [rowColor, table, themeMode, view]);
+  // The panel can remove the colors, switch them off or bring them back.
+  useEffect(() => view?.on('change', () => {
+    const isColored = hasZoneColors(view);
+    setRowColor((before) => (!isColored ? 'none' : before === 'none' ? 'mark' : before));
+  }), [view]);
 
   // Filters of this page join the ones of the bars.
   const { driver, zones } = filters;
@@ -351,6 +365,20 @@ export function MTablePlotRoute() {
     const matches = RIDE_DRIVERS.map((name) => name.toLocaleLowerCase(t.locale).includes(text));
     group.link.setSelection('driver', text === '' ? null : { mask: createMask(group.rides.driver, (code) => matches[code]!) }, { keepEmpty: true });
   }, [driver, group, t]);
+  useEffect(() => { group?.link.setSelection('rows', keptRows === null ? null : { mask: keptRows }, { keepEmpty: true }); }, [group, keptRows]);
+  // The bars know nothing about the filters of the panel, so they join the link too.
+  useEffect(() => {
+    if (group === null || rideView === null) return;
+    let isShared = false;
+    const share = () => {
+      const mask = rideView.getFilteredRows();
+      if (mask !== null || isShared) group.link.setSelection('panel', mask === null ? null : { mask }, { keepEmpty: true });
+      isShared = mask !== null;
+    };
+    share();
+    // The link itself only replaces the rows. Everything else changes the state as a whole.
+    return rideView.view.on('change', ({ target }) => { if (target === 'state') share(); });
+  }, [group, rideView]);
   useEffect(() => group?.link.on('change', () => setIsFiltered(group.link.getRowMask() !== null)), [group]);
 
   const selectRange = useCallback((values: Float32Array, { max, min }: { readonly max: number; readonly min: number }, isAppended: boolean) => {
@@ -364,16 +392,21 @@ export function MTablePlotRoute() {
   const clearFilters = () => {
     for (const { key } of HISTOGRAMS) group?.link.clear(key);
     setFilters(NO_FILTERS);
+    setKeptRows(null);
+    if (view !== null && view.getFilters().length > 0) void view.replaceStateAsync({ ...view.exportState(), filters: [] });
   };
   const showAll = () => {
     // Unlike other changes of the view, this one does not stop following new rows.
     table?.commands.setViewport(HOME, 'fit');
     streaming?.setViewportFollowing(true);
   };
-  const clearSelection = () => {
+  const clearSelection = useCallback(() => {
     table?.commands.clearSelection();
     setCopied(null);
-  };
+  }, [table]);
+  const finishRule = useCallback((action: ClientPipelineAction) => {
+    if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
+  }, [clearSelection]);
   const homeColumns = createRideSpec(t, () => undefined, () => '').columns;
   const rowCount = isLive ? loaded : rides?.ride.length ?? 0;
   const isOverview = rowHeight < TEXT_ROW_HEIGHT;
@@ -408,7 +441,23 @@ export function MTablePlotRoute() {
                   {rowCount === 0 ? t('Loading {$count :number} rows', { count: rows }) : t('{$count :number} of {$total :number} rides', { count: visibleCount, total: rowCount })}
                 </p>
                 {isSorting ? <span className="text-muted-foreground" role="status">{t('Sorting…')}</span> : null}
-                {hasRowZoom ? <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">{t('Only the zoomed rows')}</span> : null}
+                {isLive ? null : (
+                  <Button
+                    className="h-7 px-2.5" disabled={selected.length === 0}
+                    onClick={() => {
+                      setKeptRows(createRowMask(selected, rowCount));
+                      clearSelection();
+                    }}
+                    size="sm" variant="outline"
+                  >
+                    {t('Only selected rows')}
+                  </Button>
+                )}
+                {keptRows === null ? null : (
+                  <Button className="h-7 gap-1 bg-muted px-2" onClick={() => setKeptRows(null)} size="sm" title={t('Remove filter')} variant="ghost">
+                    {t('Rows you picked')}<X aria-hidden="true" />
+                  </Button>
+                )}
                 {isFiltered ? <Button className="h-7 px-2" onClick={clearFilters} size="sm" variant="ghost">{t('Clear all filters')}</Button> : null}
                 <Button
                   aria-pressed={isOverview} className="ml-auto h-7 px-2.5 aria-pressed:border-primary" disabled={table === null}
@@ -518,7 +567,7 @@ export function MTablePlotRoute() {
                   />
                   <Button disabled={table === null || goTo === ''} type="submit" variant="outline">{t('Go')}</Button>
                 </span>
-                <p className="m-0 text-xs text-muted-foreground" role="status">{isMissing ? t('This ride is hidden by a filter or a zoom, or it does not exist.') : null}</p>
+                <p className="m-0 text-xs text-muted-foreground" role="status">{isMissing ? t('This ride is hidden by a filter, or it does not exist.') : null}</p>
               </form>
               <button
                 className="secondary-link route-reset-button" data-testid="table-reset-viewport"
@@ -552,11 +601,12 @@ export function MTablePlotRoute() {
               <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
               <p className="histogram-fast-export-status" role="status">
                 {copied === null ? '' : copied === 'failed' ? t('The browser did not allow copying.')
-                  : copied === 'hidden' ? t('A filter or a zoom hides the selected rows.')
+                  : copied === 'hidden' ? t('A filter hides the selected rows.')
                   : copied.truncated ? t('Copied the first {$count :number} rows.', { count: copied.count })
                     : t('Copied {$count :number} rows. Paste them into a spreadsheet.', { count: copied.count })}
               </p>
             </section>
+            {view === null ? null : <DataPanel chart="table" onApplied={finishRule} selectedSourceIndices={selected} view={view} />}
             <section className="control-section">
               <details className="control-disclosure route-advanced-diagnostics">
                 <summary><h2>{t('Advanced diagnostics')}</h2></summary>

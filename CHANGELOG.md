@@ -6,7 +6,31 @@ should remain unchanged.
 
 ## Unreleased
 
-Only documentation. The code of the library did not change.
+A drag over rows of a table now zooms like in the charts. Updating from 1.3.0 needs no
+code changes, since nothing was removed or renamed.
+
+### Changed
+
+- A drag over rows of a table, or with `Shift` in the preset `tables`, fills the height with
+  these rows. The others stay above and below, and you can scroll to them. Before, they were
+  hidden until the zoom was undone. `gestures: { drag: 'isolate' }` brings that back, and
+  `zoomToRows` works as before.
+
+### New
+
+- The action `isolate` for drags over the rows of a table.
+
+### Fixed
+
+- A straight drag along the axis of a histogram selects its bars. Before, a drag less than
+  4 pixels high did nothing.
+
+### Demo
+
+- The table has the panel for filters, transformations and styles of the other charts. Its
+  filters also apply to the bars above the table.
+- `Only selected rows` keeps the selected rows as a filter, also in the bars.
+- `Clear all filters` removes every filter of the page and keeps transformations and styles.
 
 ### Documentation
 

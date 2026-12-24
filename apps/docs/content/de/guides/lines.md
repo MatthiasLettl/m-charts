@@ -1,7 +1,7 @@
 ---
 title: Linien und Flächen
 description: Zeichne Zeitreihen mit Millionen Zeilen, mehrere Linien pro Diagramm, Lücken, Strichmuster und gefüllte Flächen.
-source: 3c1e7a86ff7c
+source: 401a3227ac07
 ---
 
 `createLinePlot` zeichnet Linien über einer gemeinsamen X-Achse. Spalten, Gesten, Befehle und
@@ -41,6 +41,11 @@ Linien ohne Farbe nehmen die nächste aus `theme.lineColors`. Auf dunklem Hinter
 
 Eine Linie, die alle paar Pixel auf und ab springt, wird durchgezogen gezeichnet. Ihr Strichmuster
 kommt beim Hineinzoomen zurück.
+
+Für Farben nach einer Regel nimmst du eine [Datenansicht](/guides/filter-and-style/). So wird die Linie
+rot, wo die Last hoch ist:
+
+::code{name="style"}
 
 ## Flächen
 
