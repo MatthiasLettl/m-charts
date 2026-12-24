@@ -19,7 +19,7 @@ const EXPLORER_PREVIEW = {
 /** Every page by path. The build writes one HTML file per entry and a sitemap. */
 export const PAGES: Readonly<Record<string, PageMeta>> = {
   '/': {
-    description: 'Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, lines, histograms and parallel coordinates, with per-row styling, configurable gestures and typed events.',
+    description: 'Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, lines, maps, histograms and parallel coordinates, with per-row styling, configurable gestures and typed events.',
     preview: EXPLORER_PREVIEW,
     title: 'm-charts — WebGL2 & WebGPU charts',
   },
@@ -43,6 +43,11 @@ export const PAGES: Readonly<Record<string, PageMeta>> = {
     description: 'Try an interactive line chart on WebGL2 or WebGPU: zoom, hover, and select among millions of measurements in the browser, with every spike visible.',
     preview: { alt: 'm-charts: power of three wind turbines as lines, with every spike visible.', image: '/preview-line.jpg' },
     title: 'Line chart (WebGL2 & WebGPU) — m-charts',
+  },
+  '/m-map': {
+    description: 'Try an interactive map on WebGL2 or WebGPU: millions of positions and paths, flat, on a globe or over mountains in 3D, in the browser.',
+    preview: { alt: 'm-charts: a million positions of flights over Europe as paths on a map, colored by altitude.', image: '/preview-map.jpg' },
+    title: 'Map (WebGL2 & WebGPU) — m-charts',
   },
   '/m-parallel': {
     description: 'Try interactive parallel coordinates on WebGL2 or WebGPU: brush, zoom, and compare millions of records across many axes in the browser.',

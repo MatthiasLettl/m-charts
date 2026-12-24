@@ -1,8 +1,9 @@
 import {
   createDefaultHistogramBindings, createDefaultParallelAxes, createDefaultParallelBindings, createDefaultScatterBindings,
-  createDefaultLineBindings, createHistogramPlot, createLinePlot, createParallelClientDataView, createParallelDomBrushHitTest, createParallelPlot,
+  createDefaultLineBindings, createDefaultMapBindings, createHistogramPlot, createLinePlot, createMapPlot, createParallelClientDataView,
+  createParallelDomBrushHitTest, createParallelPlot,
   createParallelPlotBuffers, createScatterPlot,
-  type HistogramGestureMap, type ParallelGestureMap, type PlotGestureEvent, type ScatterGestureMap,
+  type HistogramGestureMap, type MapGestureMap, type ParallelGestureMap, type PlotGestureEvent, type ScatterGestureMap,
 } from '@matthiaslettl/m-charts/plots';
 
 const host = document.getElementById('host')!;
@@ -13,7 +14,7 @@ const x = Float32Array.from(grid, (point) => point.x);
 const y = Float32Array.from(grid, (point) => point.y);
 const domain = { max: 1, min: 0 };
 
-export type Kind = 'histogram' | 'line' | 'parallel' | 'scatter';
+export type Kind = 'histogram' | 'line' | 'map' | 'parallel' | 'scatter';
 interface Options {
   gestures?: HistogramGestureMap & ParallelGestureMap & ScatterGestureMap;
   pageScroll?: boolean;
@@ -77,6 +78,22 @@ export async function open(kind: Kind, options: Options = {}): Promise<void> {
     plot.on('viewportchange', ({ phase }) => log.push(`view ${phase}`));
     plot.on('brushcancel', () => log.push('cancel'));
     view = () => plot.commands.getStateSnapshot().viewport.subplotById.x!;
+    dispose = () => plot.dispose();
+  } else if (kind === 'map') {
+    const plot = await createMapPlot(host, {
+      columns: { ids, x, y: { y } }, renderer, spec: { layers: [{ type: 'point', yKey: 'y' }] }, viewport: { x: domain, y: domain },
+    });
+    plot.use(createDefaultMapBindings({ ...options, gestures: options.gestures as MapGestureMap }));
+    plot.on('gesture', report);
+    plot.on('hoverchange', (hover) => log.push(hover === null ? 'hide' : 'show'));
+    plot.on('selectionchange', ({ selectedCount }) => log.push(`select ${selectedCount > 0}`));
+    plot.on('viewportundorequest', () => log.push('undo'));
+    plot.on('brushcommit', ({ cssGeometry, defaultAction }) => {
+      if (defaultAction === 'select') log.push(String(cssGeometry?.shape));
+    });
+    plot.on('viewportchange', ({ phase }) => log.push(`view ${phase}`));
+    plot.on('brushcancel', () => log.push('cancel'));
+    view = () => plot.commands.getVisibleBounds()!;
     dispose = () => plot.dispose();
   } else {
     const buffers = createParallelPlotBuffers({ axisOrder: ['x', 'y'], ids, valuesByAxis: { x, y } });

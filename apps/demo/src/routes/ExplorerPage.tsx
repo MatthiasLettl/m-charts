@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
-import { formatCount, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
+import { findPlaces, formatCount, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
 import { isSmallDevice, loadSampleTable, loadTableFile, TableReadError, type FileTable } from '../data/loadTable.ts';
 import { createSampleTable, SAMPLE_CHARTS, type SampleId } from '../data/sampleTables.ts';
 import { useDemoRenderer } from '../state/demoRenderer.ts';
@@ -15,9 +15,17 @@ import type { XyMode } from './explorer/looks.ts';
 
 const ROW_COUNTS = [200_000, 1_000_000, 5_000_000] as const;
 
-const SAMPLE_IDS: readonly SampleId[] = ['rides', 'wind'];
+const SAMPLE_IDS: readonly SampleId[] = ['rides', 'wind', 'flights'];
 /** App logic that no chart knows about. */
 const SAMPLES: Readonly<Record<SampleId, { readonly filters: readonly QuickFilter[]; readonly mode: XyMode }>> = {
+  flights: {
+    filters: [
+      { column: 'altitude', id: 'low', label: 'Below 3 km', test: (altitude) => altitude < 3000 },
+      { column: 'speed', id: 'fast', label: 'Over 850 km/h', test: (speed) => speed > 850 },
+      { column: 'latitude', id: 'arctic', label: 'North of the Arctic Circle', test: (latitude) => latitude > 66.57 },
+    ],
+    mode: 'map',
+  },
   rides: {
     filters: [
       { column: 'hour', id: 'night', label: 'Night rides', test: (hour) => hour >= 22 || hour < 5 },
@@ -39,7 +47,9 @@ const NO_FILTERS: readonly QuickFilter[] = [];
 /** Without types Android asks for the camera. With them iPhones gray out Parquet files, a type they do not know. */
 const FILE_TYPES = /Android/u.test(navigator.userAgent) ? 'text/*,application/*' : undefined;
 /** Lay out the page while the first rows are on their way. */
-const EMPTY: Readonly<Record<SampleId, ExplorerTable>> = { rides: createSampleTable('rides', 0), wind: createSampleTable('wind', 0) };
+const EMPTY: Readonly<Record<SampleId, ExplorerTable>> = {
+  flights: createSampleTable('flights', 0), rides: createSampleTable('rides', 0), wind: createSampleTable('wind', 0),
+};
 
 interface Opened { readonly charts: ChartColumns; readonly id: number; readonly mode: XyMode; readonly table: FileTable }
 interface Sample { readonly id: SampleId; readonly table: ExplorerTable }
@@ -53,7 +63,7 @@ export function ExplorerPage() {
   const [defaultCount] = useState(() => (isSmallDevice() ? ROW_COUNTS[0] : ROW_COUNTS[1]));
   const points = Number(searchParams.get('points'));
   const rowCount = Number.isInteger(points) && points > 0 && points <= ROW_COUNTS[2] ? points : defaultCount;
-  const sampleId: SampleId = searchParams.get('sample') === 'wind' ? 'wind' : 'rides';
+  const sampleId = SAMPLE_IDS.find((id) => id === searchParams.get('sample')) ?? 'rides';
 
   const [loaded, setLoaded] = useState<Sample>({ id: sampleId, table: EMPTY[sampleId] });
   const [sampleFailed, setSampleFailed] = useState(false);
@@ -280,6 +290,8 @@ function FileNotes({ table }: { table: FileTable }) {
     ambiguousDates.length === 0 ? null : `Dates such as 1/2/2024 were read as month/day in: ${listNames(ambiguousDates)}.`,
     number === undefined ? null
       : `Numbers such as ${number.text} were read as ${number.value} in: ${listNames(ambiguousNumbers.map(({ label }) => label))}.`,
+    findPlaces(table.columns) === null ? null
+      : 'Choose Map to see the places on a map. Its background loads from VersaTiles, which learns the area you look at but none of your rows.',
   ].filter((note) => note !== null);
   return (
     <p className="m-0 text-sm text-muted-foreground" data-testid="explorer-file">

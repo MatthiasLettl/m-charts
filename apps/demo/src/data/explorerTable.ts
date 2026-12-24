@@ -230,14 +230,39 @@ function isRowNumber({ integer, kind, values }: TableColumn): boolean {
   return true;
 }
 
+export interface PlaceColumns { readonly x: string; readonly y: string }
+
+const LONGITUDE = /^(?:lon|lng|long|longitude|laengengrad|längengrad)$/u;
+const LATITUDE = /^(?:lat|latitude|breitengrad)$/u;
+
+/** Longitude and latitude in degrees, by the names and the values of the columns. */
+export function findPlaces(columns: readonly TableColumn[]): PlaceColumns | null {
+  const find = (names: RegExp, limit: number) => columns.flatMap((column) => {
+    if (column.kind !== 'number') return [];
+    const words = column.label.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+    const at = words.findIndex((word) => names.test(word));
+    const { origin = 0, values } = column;
+    if (at < 0 || !values.every((value) => Number.isNaN(value) || Math.abs(value + origin) <= limit)) return [];
+    // A table can have more than one pair, such as a start and an end.
+    return [{ key: column.key, rest: words.filter((_, index) => index !== at).join(' ') }];
+  });
+  const latitudes = find(LATITUDE, 90);
+  for (const { key, rest } of find(LONGITUDE, 180)) {
+    const latitude = latitudes.find((other) => other.rest === rest);
+    if (latitude !== undefined) return { x: key, y: latitude.key };
+  }
+  return null;
+}
+
 export function suggestCharts({ columns }: ExplorerTable): ChartColumns {
   const useful = columns.filter((column) => !isRowNumber(column));
   const ordered = [...useful, ...columns.filter((column) => !useful.includes(column))];
   const times = useful.filter(({ kind }) => kind === 'time');
   const numbers = ordered.filter(({ kind }) => kind === 'number');
   const spread = [...times, ...numbers, ...ordered];
-  const x = spread[0]!;
-  const y = [...numbers, ...spread].find((column) => column !== x) ?? x;
+  const places = findPlaces(columns);
+  const x = columns.find(({ key }) => key === places?.x) ?? spread[0]!;
+  const y = columns.find(({ key }) => key === places?.y) ?? [...numbers, ...spread].find((column) => column !== x) ?? x;
   const color = useful.find(({ categories, kind }) =>
     kind === 'category' && categories!.length > 1 && categories!.length <= CATEGORY_COLORS.length);
   // First what the scatter plot does not show yet.

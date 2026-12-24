@@ -9,6 +9,7 @@ import {
   PARALLEL_AXIS_MAX_DISPLAY_VALUE,
   PARALLEL_AXIS_MIN_DISPLAY_VALUE,
 } from '../../packages/m-charts/src/m-parallel/core/index.ts';
+import { answerMapTiles } from './basemapTiles.ts';
 import { chooseTheme } from './theme.ts';
 
 const dataDir = 'apps/demo/public/data';
@@ -168,9 +169,11 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
     expect(response.headers()['content-type'], asset).toContain(type);
   }
 
+  await answerMapTiles(page);
   for (const [path, title, canonicalPath = path] of [
     ['/m-scatter', 'Scatter plot'],
     ['/m-line', 'Line chart'],
+    ['/m-map', 'Map'],
     ['/m-histogram', 'Histogram'],
     ['/explorer', 'Explorer'],
     ['/linked', 'Explorer', '/explorer'],
@@ -208,6 +211,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
   await expect(page.locator('.prototype-card-title')).toHaveText([
     'Scatter',
     'Lines',
+    'Map',
     'Histogram',
     'Parallel coordinates',
   ]);
@@ -218,7 +222,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     card(chart).getByRole('group', { name: `${title} ${renderer} variants` });
 
   // WebGPU leads when the browser supports it.
-  for (const chart of ['scatter', 'line', 'histogram', 'parallel']) {
+  for (const chart of ['scatter', 'line', 'map', 'histogram', 'parallel']) {
     await expect(card(chart)).toHaveAttribute('data-renderer', 'webgpu');
   }
   await expect(renderer('WebGPU')).toBeEnabled();
@@ -262,6 +266,16 @@ test('overview links only custom plot routes and preserves theme', async ({ page
       ],
     ],
     [
+      'map',
+      'Map',
+      '/m-map?renderer=webgpu&points=1000000&theme=dark',
+      [
+        ['Globe', '/m-map?renderer=webgpu&points=1000000&projection=globe&theme=dark'],
+        ['Streaming', '/m-map?renderer=webgpu&points=1000000&webgpuData=stream-local&theme=dark'],
+        ['Zurich in 3D', '/m-map?renderer=webgpu&basemap=satellite&heights=real&layers=paths%2Cpositions&map=8.6%2C47.3%2C10%2C168%2C76&terrain=true&theme=dark'],
+      ],
+    ],
+    [
       'histogram',
       'Histogram',
       '/m-histogram?renderer=webgpu&points=1000000&theme=dark',
@@ -301,7 +315,7 @@ test('overview links only custom plot routes and preserves theme', async ({ page
 
   // WebGL2 stays one click away, for all cards at once, and keeps the overview search params.
   await renderer('WebGL2').click();
-  for (const chart of ['scatter', 'line', 'histogram', 'parallel']) await expect(card(chart)).toHaveAttribute('data-renderer', 'webgl2');
+  for (const chart of ['scatter', 'line', 'map', 'histogram', 'parallel']) await expect(card(chart)).toHaveAttribute('data-renderer', 'webgl2');
   await expect(
     variants('histogram', 'Histogram', 'WebGL2').getByRole('link', { name: 'Multiple tables' }),
   ).toHaveAttribute('href', '/m-histogram?renderer=webgl2&tables=multi&theme=dark');

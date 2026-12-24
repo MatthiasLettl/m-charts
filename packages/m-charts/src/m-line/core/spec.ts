@@ -1,5 +1,6 @@
 import { calculateXyDomain, createPaddedXyDomainRange, observedRange, type XyDataDomain } from '../../xy-plot/core/transforms.js';
 import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
+import { SERIES_COLORS, SERIES_COLORS_DARK } from '../../xy-plot/core/seriesColors.js';
 import type { XyPlotSpec, XyRange, XySubplotSpec } from '../../xy-plot/core/types.js';
 import type { LineColor, LineColumns, LineDash, LinePlotSpec, LineSeriesSpec, LineSpec, LineStyle } from './types.js';
 
@@ -14,20 +15,10 @@ export interface ResolvedLinePlotSpec extends XyPlotSpec {
   readonly series?: readonly LineSeriesSpec[];
 }
 
-/**
- * Eight colors that people with color vision deficiencies can tell apart from
- * their neighbors, for light backgrounds.
- */
-export const DEFAULT_LINE_COLORS: readonly LineColor[] = [
-  [37, 125, 224, 255], [244, 114, 48, 255], [0, 184, 148, 255], [242, 166, 0, 255],
-  [238, 127, 172, 255], [0, 138, 23, 255], [106, 76, 226, 255], [236, 70, 71, 255],
-];
-
+/** Series colors for light backgrounds. */
+export const DEFAULT_LINE_COLORS: readonly LineColor[] = SERIES_COLORS;
 /** The same colors for dark backgrounds. */
-export const DEFAULT_LINE_COLORS_DARK: readonly LineColor[] = [
-  [51, 140, 237, 255], [231, 102, 36, 255], [0, 168, 136, 255], [210, 142, 5, 255],
-  [226, 77, 139, 255], [10, 172, 35, 255], [152, 135, 239, 255], [235, 98, 99, 255],
-];
+export const DEFAULT_LINE_COLORS_DARK: readonly LineColor[] = SERIES_COLORS_DARK;
 
 export const DEFAULT_LINE_WIDTH_CSS_PX = 1.5;
 

@@ -5,7 +5,7 @@ import { createLinkHistory, hasPositionalRows, registerLinkAdapter, type LinkGes
 import {
   selectXySourceIndicesInBounds, selectXySourceIndicesInPolygon, type XyColumns, type XySelectionEvent,
 } from '../core/index.js';
-import { getSelectionInput, hasOwnSelection } from './createXyEngine.js';
+import { getSelectionInput, hasOwnSelection } from './selectionState.js';
 import type { XyBrushEvent } from './events.js';
 import type { XyPlotInstance } from './types.js';
 

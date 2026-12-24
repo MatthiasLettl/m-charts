@@ -1,3 +1,4 @@
+import { installDefaultStyles } from '../../plot-engine/core/defaultStyles.js';
 import type { Disposable } from '../../plot-engine/core/index.js';
 import {
   createParallelFastAxisTicks,
@@ -122,7 +123,7 @@ function mountDefaultParallelAxes(
   const document = host.ownerDocument;
   const root = document.createElement('div');
   const axes = new Map<ParallelParameter, AxisNodes>();
-  let releaseStyles = options.defaultStyles === false ? null : installDefaultStyles(host);
+  let releaseStyles = options.defaultStyles === false ? null : installDefaultStyles(host, 'parallel-axes', DEFAULT_STYLES);
   let brushIntervals = readBrushIntervals(plot);
   let disposed = false;
 
@@ -222,7 +223,7 @@ function mountDefaultParallelAxes(
     update(nextOptions) {
       if (disposed) return;
       const wantsStyles = nextOptions.defaultStyles !== false;
-      if (wantsStyles && releaseStyles === null) releaseStyles = installDefaultStyles(host);
+      if (wantsStyles && releaseStyles === null) releaseStyles = installDefaultStyles(host, 'parallel-axes', DEFAULT_STYLES);
       if (!wantsStyles && releaseStyles !== null) {
         releaseStyles();
         releaseStyles = null;
@@ -659,48 +660,3 @@ const DEFAULT_STYLES = `
 :where(.parallel-fast-axis-defaults .parallel-fast-axis-range-reset)::after{content:"";position:absolute;inset:-.75rem -.5rem}
 }
 `;
-
-const installedStyles = new WeakMap<Node, { count: number; remove: () => void }>();
-
-function installDefaultStyles(host: HTMLElement): () => void {
-  const root = typeof host.getRootNode === 'function' ? host.getRootNode() : host.ownerDocument;
-  const target = root as (Document | ShadowRoot) & { adoptedStyleSheets?: CSSStyleSheet[] };
-  let entry = installedStyles.get(target);
-  if (entry === undefined) {
-    let remove: () => void = () => undefined;
-    const SheetCtor = (host.ownerDocument.defaultView ?? globalThis).CSSStyleSheet;
-    if (Array.isArray(target.adoptedStyleSheets) && typeof SheetCtor === 'function' &&
-        typeof SheetCtor.prototype.replaceSync === 'function') {
-      // Constructed sheets avoid inline <style> elements, which strict CSPs block.
-      const sheet = new SheetCtor();
-      sheet.replaceSync(DEFAULT_STYLES);
-      target.adoptedStyleSheets = [sheet, ...target.adoptedStyleSheets];
-      remove = () => {
-        target.adoptedStyleSheets = target.adoptedStyleSheets!.filter((item) => item !== sheet);
-      };
-    } else {
-      const parent = 'head' in target && target.head ? target.head : target;
-      if (typeof (parent as ParentNode).prepend === 'function') {
-        const style = host.ownerDocument.createElement('style');
-        style.setAttribute('data-m-charts', 'parallel-axes');
-        style.textContent = DEFAULT_STYLES;
-        (parent as ParentNode).prepend(style);
-        remove = () => style.remove();
-      }
-    }
-    entry = { count: 0, remove };
-    installedStyles.set(target, entry);
-  }
-  entry.count += 1;
-  const installed = entry;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    installed.count -= 1;
-    if (installed.count === 0) {
-      installed.remove();
-      installedStyles.delete(target);
-    }
-  };
-}

@@ -24,7 +24,9 @@ type Params = Readonly<Record<string, string>>;
 type Variant = readonly [label: string, params: Params];
 interface ChartFamily {
   readonly description: string;
-  readonly id: 'histogram' | 'line' | 'parallel' | 'scatter';
+  /** Whether a server can send its rows. */
+  readonly hasServerStream?: false;
+  readonly id: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter';
   /** For the million rows that WebGPU starts with. */
   readonly sample: Params;
   readonly title: string;
@@ -46,6 +48,12 @@ const FAMILIES: readonly ChartFamily[] = [
     description: 'Follow values over time as lines or areas. Single peaks stay visible at every zoom.',
     id: 'line', sample: MILLION, title: 'Lines',
     many: ['50 turbines', { turbines: '50' }], other: ['Areas', { viz: 'area' }],
+  },
+  {
+    description: 'Positions, paths, and directions on any map: flat, as a globe, or over mountains.',
+    hasServerStream: false, id: 'map', sample: MILLION, title: 'Map',
+    many: ['Globe', { projection: 'globe' }],
+    other: ['Zurich in 3D', { basemap: 'satellite', heights: 'real', layers: 'paths,positions', map: '8.6,47.3,10,168,76', terrain: 'true' }],
   },
   {
     description: 'Stacked distributions with bin-size control, selection, and pre-aggregated input.',
@@ -89,13 +97,14 @@ export function ChartGallery() {
         </div>
         <RendererChoice onChoose={choose} renderer={renderer} support={support} />
       </div>
-      <div className="grid gap-5 lg:grid-cols-2">
-        {FAMILIES.map(({ description, id, many, other, sample, title }) => {
+      {/* Two cards above three. */}
+      <div className="grid gap-5 lg:grid-cols-6 lg:[&>*]:col-span-2 lg:[&>:nth-child(-n+2)]:col-span-3">
+        {FAMILIES.map(({ description, hasServerStream = true, id, many, other, sample, title }) => {
           const rows = renderer === 'webgpu' ? sample : {};
           const variants: readonly Variant[] = [
             [many[0], { ...rows, ...many[1] }],
             ['Streaming', { ...MILLION, webgpuData: 'stream-local' }],
-            ['Server stream', { webgpuData: 'stream-function' }],
+            ...(hasServerStream ? [['Server stream', { webgpuData: 'stream-function' }] as const] : []),
             ...(other === undefined ? [] : [other]),
           ];
           return (
@@ -151,7 +160,8 @@ export function ChartGallery() {
         })}
       </div>
       <p className="m-0 mt-5 max-w-3xl text-sm leading-relaxed text-pretty text-muted-foreground">
-        When a view gets too dense, a chart can draw a sample or the density instead of single rows. Selections still use all rows.
+        When a view gets too dense, a chart can draw a sample or the density instead of single rows. Selections still use all rows. The picture
+        of the map uses data from <a className={cn('rounded-sm underline decoration-border-strong underline-offset-4 hover:text-foreground', FOCUS_OUTLINE)} href="https://www.openstreetmap.org/copyright" rel="noreferrer" target="_blank">OpenStreetMap</a>.
       </p>
     </section>
   );

@@ -11,7 +11,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
   selectedCount?: number;
   resolveSelectedSourceIndices?: () => ArrayLike<number>;
   onApplied?: (action: ClientPipelineAction) => void;
-  chart: 'histogram' | 'line' | 'parallel';
+  chart: 'histogram' | 'line' | 'map' | 'parallel';
   sourceDomains?: Readonly<Record<string, { min: number; max: number }>>;
   transformedDomains?: Readonly<Record<string, { min: number; max: number }>>;
   uploads?: { sourceUploadBytes: number; viewUploadBytes: number };
@@ -119,7 +119,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
       {numericFields.map((key) => <option key={key}>{key}</option>)}
     </select></label>}
     filters={<>
-      <p className="compact-note">{{ histogram: 'Select bins', line: 'Select rows', parallel: 'Brush an axis or select lines' }[chart]} to keep inside or outside rows. Filters combine; remove a rule to restore rows. Source filters → transformations → result filters → styles.</p>
+      <p className="compact-note">{{ histogram: 'Select bins', line: 'Select rows', map: 'Select rows', parallel: 'Brush an axis or select lines' }[chart]} to keep inside or outside rows. Filters combine; remove a rule to restore rows. Source filters → transformations → result filters → styles.</p>
       <label>Filter values<select aria-label="Filter stage" value={filterStage} onChange={(e) => setFilterStage(e.target.value as typeof filterStage)}><option value="source">Before transformations</option><option value="transformed">After transformations</option></select></label>
       <div className="scatter-client-inputs">
         <label>Minimum<input type="number" step="any" aria-label="Client filter minimum" value={min} onChange={(e) => setMin(e.target.value)} /></label>
@@ -181,6 +181,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
       <p className="compact-note">{{
         histogram: 'Color and opacity style source rows before they are grouped into bin stacks.',
         line: 'Color and opacity style each line from a source row to the next one.',
+        map: 'Color and opacity style the point and the line of each source row.',
         parallel: 'Color and opacity style the lines for each source row.',
       }[chart]} Apply adds a rule over the selected base. Later matching rules override only the checked channels.</p>
       <button type="button" data-testid="client-style-preset" disabled={!colorEnabled && !opacityEnabled} onClick={() => apply(() => {

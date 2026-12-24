@@ -158,8 +158,8 @@ function getOutlineTolerance(points: readonly Point[], { cellHeight, cellWidth }
   return 2 * distance / Math.min(cellWidth, cellHeight);
 }
 
-/** Unlike timers, messages are not delayed in nested calls or background tabs. */
-function yieldToPage(): Promise<void> {
+/** @internal Unlike timers, messages are not delayed in nested calls or background tabs. */
+export function yieldToPage(): Promise<void> {
   return new Promise((resolve) => {
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = () => {

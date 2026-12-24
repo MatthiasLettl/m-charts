@@ -2,9 +2,9 @@
 
 This file is the detailed integration reference for agents and humans using the
 `m-charts` package in another application. It documents the reusable WebGL2 and
-WebGPU plot library in this repository. WebGL2 powers scatter, line, histogram,
+WebGPU plot library in this repository. WebGL2 powers scatter, line, map, histogram,
 and parallel-coordinate engines; WebGPU is an alternative point, bubble, and
-heat-map scatter renderer, line renderer, histogram renderer, and
+heat-map scatter renderer, line renderer, map renderer, histogram renderer, and
 pairwise-density parallel renderer over the same respective public contracts.
 
 Install the package with `npm install @matthiaslettl/m-charts`. It is ESM-only,
@@ -41,11 +41,12 @@ plot.use(createDefaultScatterAxes()); // optional; omit it to draw your own axes
 ```
 
 Lines, histogram and parallel follow the same pattern; see the
-[Line Reference](#line-reference) for lines. Fixed-renderer factories are
+[Line Reference](#line-reference) for lines. Maps have a camera instead of axes, see
+the [Map Reference](#map-reference). Fixed-renderer factories are
 advanced, synchronous APIs with `Fast*` names kept for compatibility. Reach them
 through the root namespaces, for example `MScatter.createScatterPlot` (WebGL2)
 and `MScatterWebgpu.createScatterPlot` (WebGPU). The older subpaths
-(`/plots`, `/m-scatter`, `/m-scatter-webgpu`, `/m-line`, `/m-histogram`, `/m-parallel`,
+(`/plots`, `/m-scatter`, `/m-scatter-webgpu`, `/m-line`, `/m-map`, `/m-histogram`, `/m-parallel`,
 `/plot-engine`, …) export the same modules and remain supported.
 
 The demo routes in `apps/demo` are integration examples, not the library API.
@@ -54,10 +55,10 @@ generated data loading, and host-specific product policy.
 
 ## Automatic renderer selection
 
-Import `createScatterPlot`, `createLinePlot`, `createHistogramPlot` or
+Import `createScatterPlot`, `createLinePlot`, `createMapPlot`, `createHistogramPlot` or
 `createParallelPlot` from `@matthiaslettl/m-charts` and await creation. The same
 entry exports `createScatterStreamingPlot`, `createLineStreamingPlot`,
-`createHistogramStreamingPlot` and
+`createMapStreamingPlot`, `createHistogramStreamingPlot` and
 `createParallelStreamingPlot`. Each accepts `renderer: 'auto' | 'webgpu' | 'webgl2'`.
 The default `auto` retries failed WebGPU startup on WebGL2 before consuming
 more batches. It also skips a software WebGPU adapter when WebGL2 runs on a GPU.
@@ -212,6 +213,11 @@ packages/m-charts/src/m-line/core
 packages/m-charts/src/m-line/engine
 packages/m-charts/src/m-line-webgpu/core
 packages/m-charts/src/m-line-webgpu/engine
+packages/m-charts/src/m-map/core
+packages/m-charts/src/m-map/engine
+packages/m-charts/src/m-map/adapters
+packages/m-charts/src/m-map-webgpu/core
+packages/m-charts/src/m-map-webgpu/engine
 packages/m-charts/src/m-histogram/core
 packages/m-charts/src/m-histogram/engine
 packages/m-charts/src/m-histogram-webgpu/core
@@ -592,7 +598,8 @@ The custom plot packages use three layers.
    lifecycle, support diagnostics, limit snapshots, and timestamp profiling.
 
    `packages/m-charts/src/xy-plot` is the engine of charts with an X and a Y
-   axis. Scatter plots and lines add their own drawing and hover to it.
+   axis. Scatter plots and lines add their own drawing and hover to it. Maps have
+   an engine of their own and take selection, client views and streams from it.
 
 2. `packages/m-charts/src/<viz>/core`
    Framework-free visualization logic: typed input contracts, typed-array buffer
@@ -639,11 +646,14 @@ Required reusable source groups:
 ```text
 packages/m-charts/src/plot-engine/core
 packages/m-charts/src/client-data-view
-packages/m-charts/src/xy-plot (scatter and lines)
+packages/m-charts/src/xy-plot (scatter, lines and maps)
 packages/m-charts/src/m-scatter/core
 packages/m-charts/src/m-scatter/engine
 packages/m-charts/src/m-line/core
 packages/m-charts/src/m-line/engine
+packages/m-charts/src/m-map/core
+packages/m-charts/src/m-map/engine
+packages/m-charts/src/m-map/adapters (only for MapLibre)
 packages/m-charts/src/m-histogram/core
 packages/m-charts/src/m-histogram/engine
 packages/m-charts/src/m-parallel/core
@@ -961,6 +971,10 @@ Scatter:
 
 Lines: as scatter, except that the plain wheel emits `linewidthadjustrequest` and
 the inspection reports every line at the pointer.
+
+Map: as scatter, except that zooming always keeps one scale, the plain wheel emits
+`sizeadjustrequest`, `Ctrl` + drag turns and tilts, and `N` turns north to the top.
+`preset: 'maps'` gives a drag that moves and a wheel that zooms.
 
 Histogram:
 
@@ -2242,6 +2256,75 @@ plot.on('hoverchange', (hover) => render(hover?.values ?? []));
 - Fixed renderers: `MLine.createLinePlot` (WebGL2, synchronous) and
   `MLineWebgpu.createLinePlot`.
 
+## Map Reference
+
+Points, paths, rays and segments over longitude and latitude. Columns, IDs,
+selection events, client views and streams are those of the scatter plot. Read
+[MAP.md](MAP.md) for the behavior.
+
+```ts
+import {
+  createDefaultMapBindings, createDefaultMapOverlays, createMapLibreBasemap, createMapPlot, stepMapSizeScale,
+  type MapColumns, type MapPlotSpec,
+} from '@matthiaslettl/m-charts';
+import { Map } from 'maplibre-gl'; // a dependency of the application, only with a basemap
+
+const columns: MapColumns = {
+  ids, x: longitude, // degrees, Float64Array
+  y: { latitude, altitude, heading },
+  // series: Uint16Array, one path per code; color, opacity, size, shape, width per row
+};
+const spec: MapPlotSpec = {
+  layers: [ // from back to front
+    { type: 'line', yKey: 'latitude', altitudeKey: 'altitude', width: 1.5 },
+    { type: 'point', yKey: 'latitude', altitudeKey: 'altitude', angleKey: 'heading', shape: 'arrow' },
+  ],
+};
+const map = new Map({ container: host, interactive: false, style, center: [8, 47], zoom: 6 });
+const plot = await createMapPlot(host, { basemap: createMapLibreBasemap(map), columns, spec });
+plot.use(createDefaultMapBindings({ preset: 'charts' })); // or 'maps'
+plot.use(createDefaultMapOverlays());
+plot.on('sizeadjustrequest', ({ delta, sizeScale }) => plot.update({ sizeScale: stepMapSizeScale(sizeScale, delta) }));
+plot.on('hoverchange', (hover) => render(hover?.point, hover?.stackCount));
+plot.on('selectionchange', ({ sourceIndices }) => use(sourceIndices));
+// Cleanup: plot.dispose(), then map.remove().
+```
+
+- Layers: `point` (`size`, `shape`, `angleKey`), `line` (`connectGaps`), `ray`
+  (`angleKey`, `length` or `lengthKey` in meters), `segment` (`endXKey`, `endYKey`,
+  `endAltitudeKey`). All take `xKey`, `yKey`, `altitudeKey`, `color`, `opacity`,
+  `rowStyles`, `visible`, `id`, `label`, and strokes also `width` and `dash`.
+  Layers of the same type need an `id`.
+- Do not sort rows by position, and do not sample or simplify them. A `line` layer
+  connects the rows of a series in table order. A row without a finite position,
+  or hidden by a filter, leaves a gap.
+- Viewport: `{ center: { x, y }, zoom, bearing?, pitch? }` with the zoom of MapLibre
+  (512 px tiles), or bounds `{ x: { min, max }, y: { min, max } }` where `x.max` is above
+  180 across the 180th meridian. There is no `axisMode` and no default axes.
+- Options besides the shared ones: `basemap` (creation only), `projection:
+  'mercator' | 'globe'` (without a basemap), `markers`, `minZoom`, `maxZoom`,
+  `sizeScale`, `opacityScale`, and `theme` with `layerColors` (0 to 255),
+  `backgroundColor`, `hoverColor`, `selectedOverlayColor` (0 to 1).
+- Commands besides the shared ones: `fitBounds(bounds?, { padding, maxZoom, durationMs })`
+  (`bounds.altitude` in meters keeps the view above high marks, and `getDataBounds()` has it),
+  `getDataBounds()`, `getVisibleBounds()`, `project(position, altitude?)`,
+  `unproject(x, y)`, `moveViewport(...)`, `centerRow({ sourceIndex })`, `getLegend()`,
+  `setMarkers(...)`, `requestSizeAdjust({ delta })`. `setMeasurement(measurement, pointer?)`
+  takes the CSS pixel of the pointer, for a view with several copies of the world.
+- Events besides the shared ones: `viewportrender` (once per drawn frame, for HTML
+  above the map), `markerchange`, `sizeadjustrequest`.
+- `viewportundorequest` is a request. The application keeps the earlier views and
+  answers with `setViewport`.
+- The plot draws above the whole basemap. Terrain and buildings never hide it. With
+  terrain, pass altitudes above sea level.
+- The library loads no tiles. The application chooses the service, shows its
+  attribution, and tells visitors if their data gives away a private area.
+- `createMapClientDataView({ columns })`, `createMapStreamingPlot(host, { dataSource })`
+  and `createPlotLink` work as for the other charts.
+- There are no heat maps, clusters, filled areas or great circles.
+- Fixed renderers: `MMap.createMapPlot` (WebGL2, synchronous) and
+  `MMapWebgpu.createMapPlot`.
+
 ## Histogram Reference
 
 Entry point (root import; `createHistogramPlot` is async and picks the renderer):
@@ -3352,6 +3435,8 @@ interpret it.
   index with `createFastScatterHoverIndex(columns, { yKeys })` and pass it as
   `hoverIndex`. It remains valid across zoom/pan and preserves synchronous
   `hoverAtPoint` results; omitting it uses the sorted-X fallback.
+- Maps need no preparation either. Rows of one path that follow each other in the
+  table start faster.
 - Lines need no preparation at any size. Rows sorted by X, also within each
   series, start faster.
 - Histogram raw continuous bin-size changes should be debounced and can defer
@@ -3404,7 +3489,8 @@ routes, route state, app data modules, and demo-only fixtures.
   predicates, generic calculations, affine and grouped/ordered differences; transactional JSON state
   mutations, read-only snapshots and isolated listener errors.
 - Lines: `createLineClientDataView({ columns, ... })` with the binding of scatter
-  plots, `xField` and `yFieldByKey`.
+  plots, `xField` and `yFieldByKey`. Maps: `createMapClientDataView({ columns, ... })`
+  with the same binding.
 - Parallel binding: `fieldByAxis`. Histogram binding: `fieldByParameter`.
   Additional fields must follow immutable source-row order. Helpers
   `createParallelClientDataSet`, `createHistogramClientDataSet`,

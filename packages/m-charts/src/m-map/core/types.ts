@@ -1,0 +1,228 @@
+import type {
+  XyCanvasPoint, XyColumns, XyMetricsEvent, XyPointRef, XyRange, XySelectionDimension, XySelectionKind, XySelectionSource,
+} from '../../xy-plot/core/types.js';
+
+/** Red, green, blue and alpha from 0 to 255, like the color column of a row. */
+export type MapColor = readonly [number, number, number, number];
+export type MapDash = 'solid' | 'dashed' | 'dotted' | 'dash-dot';
+/** The point shapes of a scatter plot. */
+export type MapShape = 'circle' | 'square' | 'triangle' | 'pin' | 'arrow';
+export type MapProjection = 'mercator' | 'globe';
+
+/** Longitude `x` and latitude `y` in degrees. */
+export interface MapPosition {
+  readonly x: number;
+  readonly y: number;
+}
+
+export interface MapViewport {
+  /** Compass direction at the top in degrees. Default 0, north. */
+  readonly bearing?: number;
+  readonly center: MapPosition;
+  /** Tilt from 0, straight down, to 85 degrees. Default 0. */
+  readonly pitch?: number;
+  /** At 0 the world is 512 CSS pixels wide. Every step doubles it. */
+  readonly zoom: number;
+}
+
+export type ResolvedMapViewport = Required<MapViewport>;
+
+/** Longitudes and latitudes. `x.max` is above 180 for an area that crosses the antimeridian. */
+export interface MapBounds {
+  /** Height of the highest mark in meters. A view that fits this area stays above it. */
+  readonly altitude?: number;
+  readonly x: XyRange;
+  readonly y: XyRange;
+}
+
+interface MapLayerBase {
+  /** Column in `columns.y` with the height above the ground in meters. */
+  readonly altitudeKey?: string;
+  /** For rows without a color of their own. Defaults to the next color of `theme.layerColors`. */
+  readonly color?: MapColor;
+  /** Defaults to the type of the layer. */
+  readonly id?: string;
+  readonly label?: string;
+  /** From 0 to 1. */
+  readonly opacity?: number;
+  /** False ignores the colors, opacities, sizes and shapes of the rows. Default true. */
+  readonly rowStyles?: boolean;
+  /** Default true. */
+  readonly visible?: boolean;
+  /** Column in `columns.y` with the longitude. Defaults to `columns.x`. */
+  readonly xKey?: string;
+  /** Column in `columns.y` with the latitude. */
+  readonly yKey: string;
+}
+
+interface MapStroke {
+  readonly dash?: MapDash;
+  /** In CSS pixels. Default 2. */
+  readonly width?: number;
+}
+
+/** One point per row. */
+export interface MapPointLayer extends MapLayerBase {
+  readonly type: 'point';
+  /** Column with a direction in degrees clockwise from north. It turns the shape together with the map. */
+  readonly angleKey?: string;
+  readonly shape?: MapShape;
+  /** Radius in CSS pixels. Default 4. */
+  readonly size?: number;
+}
+
+/** Connects the rows in their order, one path per series. A row without a position leaves a gap. */
+export interface MapLineLayer extends MapLayerBase, MapStroke {
+  readonly type: 'line';
+  /** Draws across missing and filtered rows. Default false. */
+  readonly connectGaps?: boolean;
+}
+
+/** From the position of a row into a direction, for example a bearing or a line of sight. */
+export interface MapRayLayer extends MapLayerBase, MapStroke {
+  readonly type: 'ray';
+  /** Column with the direction in degrees clockwise from north. */
+  readonly angleKey: string;
+  /** In meters, for rows without a value in `lengthKey`. Default 1000. */
+  readonly length?: number;
+  /** Column with the length in meters. */
+  readonly lengthKey?: string;
+}
+
+/** From the position of a row to another one, for example from origin to destination. */
+export interface MapSegmentLayer extends MapLayerBase, MapStroke {
+  readonly type: 'segment';
+  readonly endAltitudeKey?: string;
+  readonly endXKey: string;
+  readonly endYKey: string;
+}
+
+export type MapLayerSpec = MapLineLayer | MapPointLayer | MapRayLayer | MapSegmentLayer;
+export type MapLayerType = MapLayerSpec['type'];
+
+/** Looks of one series. Wins over the looks of a layer. */
+export interface MapSeriesSpec extends MapStroke {
+  readonly color?: MapColor;
+  readonly label?: string;
+  readonly opacity?: number;
+}
+
+export interface MapPlotSpec {
+  /** From back to front. */
+  readonly layers: readonly MapLayerSpec[];
+  /** Looks and labels by the codes in `columns.series`. */
+  readonly series?: readonly MapSeriesSpec[];
+}
+
+/**
+ * The columns of a scatter plot, plus `series` and `width`. `x` is the longitude.
+ * `y` holds the latitude and every other number that a layer reads.
+ */
+export interface MapColumns extends Omit<XyColumns, 'xOrder'> {
+  /** Path of each row from 0. */
+  readonly series?: Uint8Array | Uint16Array | Uint32Array;
+  /** Width of lines, rays and segments per row in CSS pixels. 0 keeps the width of the layer. */
+  readonly width?: Float32Array;
+}
+
+/** `selectedOverlayColor`, `hoverColor` and `backgroundColor` have channels from 0 to 1. */
+export interface MapTheme {
+  /** Transparent by default, so that the basemap or the page shows. */
+  readonly backgroundColor?: readonly [number, number, number, number];
+  readonly hoverColor?: readonly [number, number, number, number];
+  readonly layerColors?: readonly MapColor[];
+  readonly selectedOverlayColor?: readonly [number, number, number, number];
+}
+
+/** What draws the same way on both renderers. */
+export interface MapLooks {
+  /** Multiplies every opacity. Default 1. */
+  opacityScale?: number;
+  /** Without a basemap. A basemap brings its own projection. Default `mercator`. */
+  projection?: MapProjection;
+  /** Multiplies the size of points and the width of lines. Default 1. */
+  sizeScale?: number;
+  theme?: MapTheme;
+}
+
+/** One layer, or one series of it, for a legend. */
+export interface MapLegendItem {
+  readonly color: MapColor;
+  readonly label: string;
+  readonly layerId: string;
+  /** Code from `columns.series`. */
+  readonly series?: number;
+  readonly type: MapLayerType;
+}
+
+export interface MapPointRef extends XyPointRef {
+  /** In meters, from the altitude column of the layer. */
+  readonly altitude?: number;
+}
+
+export interface MapHoverEvent {
+  /** Rows close to the pointer that were compared. */
+  readonly candidateCount: number;
+  readonly canvasPoint: XyCanvasPoint;
+  readonly distancePx: number;
+  readonly durationMs: number;
+  readonly layerId: string;
+  readonly layerType: MapLayerType;
+  readonly pinned: boolean;
+  /** `plotId` is always `map`. */
+  readonly point: MapPointRef;
+  readonly source: 'measure' | 'programmatic' | 'shift-hover';
+  readonly sourcePointIndex: number;
+  /** Points of the layer at the same pixel, including this one. */
+  readonly stackCount: number;
+}
+
+/** One end of a measured distance: a row, or a free position. */
+export interface MapMeasurementReference extends MapPosition {
+  readonly point?: MapPointRef;
+}
+
+export interface MapMeasurementEvent {
+  /** Initial direction in degrees clockwise from north. */
+  readonly bearingDegrees: number;
+  readonly current: MapMeasurementReference;
+  /** Along the ground, on a sphere. */
+  readonly distanceMeters: number;
+  readonly reference: MapMeasurementReference;
+}
+
+export interface MapSelectionFilter {
+  readonly dimensions: readonly XySelectionDimension[];
+  readonly parameterKey: string;
+  readonly plotId: string;
+  /** Outline in degrees, also of a rectangle, since a turned or tilted map does not follow the longitudes. */
+  readonly points: readonly MapPosition[];
+  readonly ranges: { readonly parameter: XyRange; readonly x: XyRange; readonly y: XyRange };
+  readonly shape: 'lasso' | 'rectangle';
+  readonly source?: XySelectionSource;
+  readonly xKey: string;
+  readonly yKey: string;
+}
+
+export interface MapSelectionEvent {
+  readonly durationMs: number;
+  readonly filters: readonly MapSelectionFilter[];
+  readonly kind: XySelectionKind;
+  readonly plotId: string;
+  readonly sampleIds: readonly string[];
+  readonly selectedCount: number;
+  readonly sourceIndices: Uint32Array;
+  readonly tool: 'lasso' | 'programmatic' | 'rectangle';
+  readonly viewport: ResolvedMapViewport;
+}
+
+/** A place that the application marks, for example with a pin. The application owns the list. */
+export interface MapMarker extends MapPosition {
+  readonly color?: MapColor;
+  /** Lets users drag the marker, see `markerchange`. */
+  readonly draggable?: boolean;
+  readonly id: string;
+  readonly label?: string;
+}
+
+export type MapMetricsEvent = XyMetricsEvent;

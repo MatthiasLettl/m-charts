@@ -19,6 +19,8 @@ export interface TouchPinch {
   readonly center: Point;
   /** False until a finger moved. */
   readonly moved: boolean;
+  /** Degrees that the fingers turned clockwise since the start, from -180 to 180. */
+  readonly rotation: number;
   readonly scale: number;
   readonly startCenter: Point;
 }
@@ -64,7 +66,7 @@ export function createTouchGestures(
   let mode: 'drag' | 'held' | 'idle' | 'pending' | 'pinch' = 'idle';
   let start: NormalizedPointerEvent | null = null;
   let onObject = false;
-  let pinchStart: { center: Point; distance: number } | null = null;
+  let pinchStart: { angle: number; center: Point; distance: number } | null = null;
   let pinched = false;
   let holdTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   let lastTap: NormalizedPointerEvent | null = null;
@@ -86,14 +88,20 @@ export function createTouchGestures(
   const measure = () => {
     const [first, second] = [...fingers.values()].map(({ host }) => host) as [Point, Point];
     return {
+      angle: Math.atan2(second.y - first.y, second.x - first.x) * 180 / Math.PI,
       center: { x: (first.x + second.x) / 2, y: (first.y + second.y) / 2 },
       distance: Math.max(MIN_FINGER_DISTANCE_CSS_PX, distance(first, second)),
     };
   };
   const readPinch = (): TouchPinch => {
     const current = measure();
+    const turned = current.angle - pinchStart!.angle;
     return {
-      center: current.center, moved: pinched, scale: current.distance / pinchStart!.distance, startCenter: pinchStart!.center,
+      center: current.center,
+      moved: pinched,
+      rotation: turned - 360 * Math.round(turned / 360),
+      scale: current.distance / pinchStart!.distance,
+      startCenter: pinchStart!.center,
     };
   };
   const pinchPreview = createLatestRafScheduler<NormalizedPointerEvent>((event) => {

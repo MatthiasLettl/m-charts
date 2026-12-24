@@ -3,6 +3,7 @@ import type { LineColumns, LineStreamSource } from '@matthiaslettl/m-charts';
 import { createLazyIndexedArray } from './identity.ts';
 import { prepareScatterWebgpuDemoStream } from './scatterWebgpuStreaming.ts';
 import type { TurbineRequest, TurbineRows } from './windTurbines.ts';
+import { createRowWorker } from './workerRows.ts';
 
 // Small enough that a batch never takes longer than a frame.
 const BATCH_ROWS = 65_536;
@@ -10,22 +11,7 @@ const createId = (row: number) => `row-${row + 1}`;
 
 function createTurbineWorker(signal: AbortSignal) {
   signal.throwIfAborted();
-  const worker = new Worker(new URL('./windTurbines.worker.ts', import.meta.url), { type: 'module' });
-  let fail: (reason: unknown) => void = () => {};
-  signal.addEventListener('abort', () => {
-    worker.terminate();
-    fail(signal.reason);
-  }, { once: true });
-  return {
-    ask: (message: { count: number; start?: TurbineRequest }) => new Promise<TurbineRows | null>((resolve, reject) => {
-      signal.throwIfAborted();
-      fail = reject;
-      worker.onmessage = ({ data }: MessageEvent<TurbineRows | null>) => resolve(data);
-      worker.onerror = ({ message: text }) => reject(new Error(text || 'The worker that makes the measurements stopped.'));
-      worker.postMessage(message);
-    }),
-    stop: () => worker.terminate(),
-  };
+  return createRowWorker<TurbineRequest, TurbineRows>(new Worker(new URL('./windTurbines.worker.ts', import.meta.url), { type: 'module' }), signal);
 }
 
 const toColumns = ({ series, time, y }: TurbineRows, firstRow: number): LineColumns => ({

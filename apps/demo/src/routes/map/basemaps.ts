@@ -1,0 +1,125 @@
+import type { Map as MapLibreMap, RasterDEMSourceSpecification, RasterSourceSpecification, StyleSpecification } from 'maplibre-gl';
+import type { MapProjection, MapViewport } from '@matthiaslettl/m-charts';
+
+import type { ThemeMode } from '../../state/themeMode.ts';
+
+export type BasemapName = 'none' | 'openfreemap' | 'satellite' | 'versatiles';
+
+const GRAY_DARK = 'https://tiles.versatiles.org/assets/styles/gray-dark/style.json';
+/** Free tiles that need no key. The styles name their sources on the map. */
+const STYLES: Readonly<Record<Exclude<BasemapName, 'none'>, Readonly<Record<ThemeMode, string>>>> = {
+  openfreemap: { dark: 'https://tiles.openfreemap.org/styles/dark', light: 'https://tiles.openfreemap.org/styles/positron' },
+  // Bright names over the pictures.
+  satellite: { dark: GRAY_DARK, light: GRAY_DARK },
+  versatiles: { dark: GRAY_DARK, light: 'https://tiles.versatiles.org/assets/styles/gray/style.json' },
+};
+
+/** Satellite pictures of the world, and sharper ones from planes in much of Europe. All of them are open data. */
+const PICTURES: RasterSourceSpecification = {
+  attribution: '<a href="https://versatiles.org/sources/" target="_blank" rel="noreferrer">Copernicus Sentinel-2 and other open pictures from VersaTiles</a>',
+  maxzoom: 19, tiles: ['https://tiles.versatiles.org/tiles/satellite-raster/{z}/{x}/{y}'], tileSize: 512, type: 'raster',
+};
+
+/** Heights of the ground for shaded relief and mountains in 3D. */
+const HEIGHTS: RasterDEMSourceSpecification = {
+  attribution: '<a href="https://mapterhorn.com/attribution" target="_blank" rel="noreferrer">© Mapterhorn</a>',
+  encoding: 'terrarium', maxzoom: 12, tiles: ['https://tiles.versatiles.org/tiles/elevation-raster/{z}/{x}/{y}'], tileSize: 512, type: 'raster-dem',
+};
+
+export interface BasemapLook {
+  readonly name: BasemapName;
+  readonly projection: MapProjection;
+  readonly terrain: boolean;
+  readonly themeMode: ThemeMode;
+}
+
+const VERSATILES = '<a href="https://versatiles.org" target="_blank" rel="noreferrer">VersaTiles</a>';
+
+const shownStyles = new WeakMap<MapLibreMap, string>();
+/** The projection that a style gets once it has loaded. */
+const projections = new WeakMap<MapLibreMap, MapProjection>();
+
+/** The style of the names with pictures instead of drawn land. */
+function addPictures(style: StyleSpecification): StyleSpecification {
+  return {
+    ...style,
+    layers: [{ id: 'pictures', source: 'pictures', type: 'raster' }, ...style.layers.filter(({ id }) => /^label-(boundary|place-(capital|city|statecapital|town))/.test(id))],
+    sky: { 'fog-color': '#c3d3e2', 'horizon-color': '#dbe6f0', 'sky-color': '#5b8fc7' },
+    sources: { ...style.sources, pictures: PICTURES },
+  };
+}
+
+/** Names the provider next to its sources. */
+function addCredit(style: StyleSpecification): StyleSpecification {
+  const sources = Object.entries(style.sources).map(([name, source]) => [
+    name, 'attribution' in source ? { ...source, attribution: `${VERSATILES} ${source.attribution}` } : source,
+  ]);
+  return { ...style, sources: Object.fromEntries(sources) as StyleSpecification['sources'] };
+}
+
+function addTerrain(style: StyleSpecification, themeMode: ThemeMode): StyleSpecification {
+  const sources: StyleSpecification['sources'] = { ...style.sources, ground: HEIGHTS };
+  const terrain = { exaggeration: 1, source: 'ground' };
+  // Pictures already show light and shadow.
+  if (sources.pictures !== undefined) return { ...style, sources, terrain };
+  // Below the names of places, so that they stay readable.
+  const firstLabel = style.layers.findIndex(({ type }) => type === 'symbol');
+  const at = firstLabel < 0 ? style.layers.length : firstLabel;
+  return {
+    ...style,
+    layers: [...style.layers.slice(0, at), {
+      id: 'relief',
+      paint: {
+        'hillshade-exaggeration': 0.35,
+        'hillshade-highlight-color': themeMode === 'dark' ? '#52525b' : '#ffffff',
+        'hillshade-shadow-color': themeMode === 'dark' ? '#000000' : '#52525b',
+      },
+      source: 'relief', type: 'hillshade',
+    }, ...style.layers.slice(at)],
+    sky: themeMode === 'dark'
+      ? { 'fog-color': '#18181b', 'horizon-color': '#27272a', 'sky-color': '#09090b' }
+      : { 'fog-color': '#f4f4f5', 'horizon-color': '#ffffff', 'sky-color': '#cbdcf0' },
+    // MapLibre asks for one source for each use.
+    sources: { ...sources, relief: HEIGHTS },
+    terrain,
+  };
+}
+
+/** Another provider, theme or projection on the same map. */
+export function showStyle(map: MapLibreMap, { name, projection, terrain, themeMode }: BasemapLook): void {
+  if (name === 'none') return;
+  projections.set(map, projection);
+  const url = STYLES[name][themeMode];
+  const key = `${name} ${url} ${terrain}`;
+  if (shownStyles.get(map) !== key) {
+    shownStyles.set(map, key);
+    map.setStyle(url, {
+      diff: false,
+      transformStyle: (_previous, next) => {
+        // Some styles bring their own projection.
+        let style: StyleSpecification = { ...next, projection: { type: projections.get(map)! } };
+        if (name !== 'openfreemap') style = addCredit(style);
+        if (name === 'satellite') style = addPictures(style);
+        return terrain ? addTerrain(style, themeMode) : style;
+      },
+    });
+  } else if (map.getStyle() !== undefined) map.setProjection({ type: projection });
+}
+
+/** MapLibre loads only with the first map that shows. The plot has its own gestures, so the map brings none. */
+export async function createBasemapMap(
+  container: HTMLElement, look: BasemapLook, { bearing = 0, center, pitch = 0, zoom }: MapViewport, signal: AbortSignal,
+): Promise<MapLibreMap> {
+  const [{ AttributionControl, Map, setWorkerUrl }, { default: workerUrl }] = await Promise.all([
+    import('maplibre-gl'), import('maplibre-gl/dist/maplibre-gl-worker.mjs?url'), import('maplibre-gl/dist/maplibre-gl.css'),
+  ]);
+  // Removing a map would take the styles of the next one in the same element with it.
+  signal.throwIfAborted();
+  setWorkerUrl(workerUrl);
+  const map = new Map({
+    attributionControl: false, bearing, center: [center.x, center.y], container, interactive: false, maxPitch: 85, pitch, zoom,
+  });
+  map.addControl(new AttributionControl({ compact: false }));
+  showStyle(map, look);
+  return map;
+}

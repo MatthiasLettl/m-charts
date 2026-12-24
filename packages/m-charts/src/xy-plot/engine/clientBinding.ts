@@ -4,7 +4,7 @@ import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { boundColumns, retainColumnIndexes } from '../core/columnCache.js';
 import type { XyClientViewBinding, XyClientViewEvaluation } from '../core/clientView.js';
 import type { XyColumns } from '../core/index.js';
-import { setLinkedSelection } from './createXyEngine.js';
+import { setLinkedSelection } from './selectionState.js';
 import { registerXyLink, type XyLinkShape } from './linkAdapter.js';
 import type { XyEngineOptions, XyPlotInstance } from './types.js';
 

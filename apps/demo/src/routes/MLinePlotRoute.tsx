@@ -24,6 +24,7 @@ import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { DemoTopBar, InteractionCheatSheet } from './DemoRouteChrome.tsx';
 import { LegendRow, LineOverlays, type LegendEntry } from './line/LineOverlays.tsx';
 import { DEFAULT_LOOK, readLook, readView, writeFocus, writeLook, writeView, type LineLook } from './line/lineUrl.ts';
+import { Choice, Slider } from './RouteControls.tsx';
 
 type StreamKind = ReturnType<typeof parseStreamKind>;
 type LineZoom = ReturnType<typeof trackZoom<LineViewport>>;
@@ -562,45 +563,4 @@ function createCsv({ ids, series, x, y }: LineColumns, rows: Uint32Array): strin
     ids[row], x[row], ...(series === undefined ? [] : [series[row]]), ...keys.map((key) => y[key]![row]),
   ].join(','));
   return [['id', 'time', ...(series === undefined ? [] : ['turbine']), ...keys].join(','), ...lines].join('\n');
-}
-
-function Choice({ label, onChange, options, testId, value }: {
-  label: string;
-  onChange: (value: string) => void;
-  options: readonly (readonly [value: string, label: string])[];
-  testId: string;
-  value: string;
-}) {
-  return (
-    <div aria-label={label} className="segmented-control dataset-size-control" data-testid={testId} role="group">
-      {options.map(([option, text]) => (
-        <button
-          aria-pressed={option === value} className={option === value ? 'is-active' : undefined} key={option}
-          onClick={() => { if (option !== value) onChange(option); }} type="button"
-        >
-          {text}
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function Slider({ format, label, max, min, onChange, step, value }: {
-  format: (value: number) => string;
-  label: string;
-  max: number;
-  min: number;
-  onChange: (value: number) => void;
-  step: number;
-  value: number;
-}) {
-  return (
-    <label className="grid gap-1 text-[0.8125rem] text-muted-foreground">
-      <span className="flex justify-between">{label}<span className="text-foreground tabular-nums">{format(value)}</span></span>
-      <input
-        aria-label={label} className="m-0 w-full accent-foreground pointer-coarse:h-9" max={max} min={min}
-        onChange={({ target }) => onChange(Number(target.value))} step={step} type="range" value={value}
-      />
-    </label>
-  );
 }

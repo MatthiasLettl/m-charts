@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 const fixture = `/@fs${resolve('tests/browser/rendererContracts.browser.ts')}`;
 const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
-const charts = ['scatter', 'line', 'histogram', 'parallel'] as const;
+const charts = ['scatter', 'line', 'map', 'histogram', 'parallel'] as const;
 /** Lines need no aggregation. */
 const aggregatedCharts = ['scatter', 'histogram', 'parallel'] as const;
 const errors = new WeakMap<Page, string[]>();
@@ -505,7 +505,7 @@ test('disposed WebGL2 plots free their contexts, so that visible plots keep thei
     visible.dispose();
     return { contextEvents, freed: kept.length, kept: kept.filter(Boolean).length, visibleLost };
   }, { fixture, charts });
-  expect(result).toEqual({ contextEvents: 0, freed: 100, kept: 0, visibleLost: false });
+  expect(result).toEqual({ contextEvents: 0, freed: 120, kept: 0, visibleLost: false });
 });
 
 test('legacy scatter retains its complete bubble colors and owned memberships across redraws', async ({ page }) => {

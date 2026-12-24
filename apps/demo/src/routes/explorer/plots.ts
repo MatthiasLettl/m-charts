@@ -3,22 +3,24 @@ import {
   createDefaultParallelAxes, createDefaultParallelBindings, createDefaultScatterAxes, createDefaultScatterBindings,
   createDefaultLineAxes, createDefaultLineBindings, createHistogramClientDataView, createHistogramPlot,
   createLineClientDataView, createLinePlot,
+  createDefaultMapBindings, createMapClientDataView, createMapLibreBasemap, createMapPlot,
   createParallelClientDataView, createParallelDomBrushHitTest, createParallelPlot, createParallelPlotBuffers,
   createScatterClientDataView, createScatterPlot,
   type DefaultScatterAxesOptions, type DefaultScatterBindingsOptions,
-  type HistogramPlotInstance, type LinePlotInstance, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu,
+  type HistogramPlotInstance, type LinePlotInstance, type MapPlotInstance, type MapViewport, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu,
 } from '@matthiaslettl/m-charts';
 import { categoryDomain, formatTick, formatValue, getCategoryColors, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
 import type { DemoRenderer } from '../../state/demoRenderer.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { trackZoom } from '../../state/zoomSteps.ts';
-import { createHistogramRendererTheme, getFastScatterTheme, getLineTheme, getParallelFastTheme } from '../../theme/plotTheme.ts';
+import { createHistogramRendererTheme, getFastScatterTheme, getLineTheme, getMapTheme, getParallelFastTheme } from '../../theme/plotTheme.ts';
+import { createBasemapMap, showStyle } from '../map/basemaps.ts';
 import { fitBarNames } from './barNames.ts';
 import { createDragBoxes, type DragBoxes } from './dragBoxes.ts';
-import { getHistogramOptions, getParallelOptions, getScatterOptions, type Controls } from './gestures.ts';
+import { getHistogramOptions, getMapOptions, getParallelOptions, getScatterOptions, type Controls } from './gestures.ts';
 import { isLassoKeyHeld, watchLassoKey } from './lassoKey.ts';
 import { getBarWidths, getIntegerBarWidths, getPointScale, scale, STEPS, type Look, type StepRange } from './looks.ts';
-import { getHistogramPlaces, getParallelPlaces, getScatterPlaces } from './places.ts';
+import { getHistogramPlaces, getMapPlaces, getParallelPlaces, getScatterPlaces } from './places.ts';
 import type { Selection } from './selection.ts';
 
 /** What the pointer shows: single rows, or one bar. */
@@ -54,7 +56,7 @@ export interface ExplorerPlot<View = unknown> {
   forgetDetails(): void;
   /** What the visitor zoomed to. Undefined while everything is visible. */
   getView(): View | undefined;
-  readonly instance: HistogramPlotInstance | LinePlotInstance | ParallelPlotInstance | ScatterPlotInstance;
+  readonly instance: HistogramPlotInstance | LinePlotInstance | MapPlotInstance | ParallelPlotInstance | ScatterPlotInstance;
   resetZoom(): void;
   setControls(controls: Controls): void;
   setLook(look: Look): void;
@@ -165,8 +167,8 @@ export async function createScatter(
     // The density of many points has no size. Another size shows a sample of the points instead.
     overviewMode: steps === 0 ? 'density' as const : 'points' as const,
     ...(mode === 'heatmap' ? { heatmapBinSizePx: scale(CELL_PX, steps) } : { pointSizeScale: scale(mode === 'points' ? getPointScale(table.rowCount) : 1, steps) }),
-    // The page is about to replace this plot by lines.
-    visualizationMode: mode === 'line' ? 'points' as const : mode,
+    // The page is about to replace this plot by lines or a map.
+    visualizationMode: mode === 'line' || mode === 'map' ? 'points' as const : mode,
   });
   const plot = await createScatterPlot(host, {
     ...base(setup),
@@ -230,6 +232,101 @@ export async function createLines(
     setTheme: (mode) => plot.update({ theme: getExplorerLineTheme(mode) }),
   };
 }
+
+/** The same area as in the other ways to draw the two columns, and how the visitor turned the map. */
+export type MapView = ScatterView & { readonly map?: MapViewport };
+
+/** Longitude and latitude on a basemap. */
+export async function createMap(host: HTMLElement, setup: PlotSetup, x: TableColumn, y: TableColumn, view?: MapView): Promise<ExplorerPlot<MapView>> {
+  const { colors, controls, id, ids, onBoxes, onDetails, onStep, onZoom, selection, signal, table, themeMode } = setup;
+  const toDegrees = ({ origin = 0, values }: TableColumn) => (origin === 0 ? values : Float64Array.from(values, (value) => value + origin));
+  const shift = ({ max, min }: Range, { origin = 0 }: TableColumn, limit: number, sign: -1 | 1) =>
+    ({ max: Math.min(limit, max + origin * sign), min: Math.max(-limit, min + origin * sign) });
+  const columns = {
+    ids, x: toDegrees(x), xKey: 'x', y: { y: toDegrees(y) },
+    ...(colors === null ? {} : { color: colors, colorFormat: 'rgba8' as const }),
+  };
+  const readLook = ({ steps }: Look) => ({
+    opacityScale: table.rowCount > 500_000 ? 0.4 : table.rowCount > 20_000 ? 0.5 : 0.8, sizeScale: scale(getPointScale(table.rowCount) / 2, steps),
+  });
+  const getBasemap = (mode: ThemeMode) => ({ name: 'versatiles' as const, projection: 'mercator' as const, terrain: false, themeMode: mode });
+  const start = view?.map ?? { center: { x: 0, y: 0 }, zoom: 0 };
+  const map = await createBasemapMap(host, getBasemap(themeMode), start, signal);
+  let plot: MapPlotInstance;
+  try {
+    signal.throwIfAborted();
+    plot = await createMapPlot(host, {
+      ...base(setup),
+      basemap: createMapLibreBasemap(map),
+      clientView: { view: createMapClientDataView({ columns }) },
+      columns,
+      ...readLook(setup.look),
+      spec: { layers: [{ color: mapPointColor(themeMode), type: 'point', yKey: 'y' }] },
+      theme: getMapTheme(themeMode),
+      viewport: start,
+    });
+  } catch (error) {
+    map.remove();
+    throw error;
+  }
+  const { commands } = plot;
+  const home = commands.fitBounds() ?? start;
+  if (view?.map !== undefined) commands.setViewport(view.map, 'programmatic');
+  else if (view !== undefined) commands.fitBounds({ x: shift(view.x, x, 180, 1), y: shift(view.yByPlot.y!, y, 85, 1) }, { padding: 0 });
+  const zoom = trackZoom<MapViewport>(
+    home, view === undefined ? home : commands.getStateSnapshot().viewport,
+    (next) => commands.setViewport(next, 'programmatic', 'commit', { durationMs: MAP_MOVE_MS }), onZoom,
+  );
+  const boxes = createDragBoxes({ id, isLasso: isLassoKeyHeld, onChange: onBoxes, places: getMapPlaces(plot, id, x, y), selection });
+  plot.on('viewportchange', (event) => {
+    zoom.change(event, event.viewport);
+    boxes.move();
+  });
+  plot.on('viewportundorequest', zoom.undo);
+  plot.on('layoutchange', boxes.move);
+  plot.on('sizeadjustrequest', ({ delta }) => onStep(delta < 0 ? -1 : 1));
+  plot.on('hoverchange', (hover) => {
+    onDetails(hover === null ? null : { count: hover.stackCount, row: hover.point.sourceIndex, type: 'rows' });
+  });
+  followDrags(plot, boxes);
+  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
+  const setMapControls = bindControls(controls, (next) => plot.use(createDefaultMapBindings(getMapOptions(next))));
+  let latest = controls;
+  const applyControls = () => setMapControls(isLassoKeyHeld() ? { ...latest, drag: 'select' } : latest);
+  const stopLassoKey = watchLassoKey(host, applyControls);
+  return {
+    connect: (link) => link.connect(id, plot),
+    dispose() {
+      stopLassoKey();
+      unmark();
+      boxes.dispose();
+      plot.dispose();
+      map.remove();
+    },
+    forgetDetails: () => commands.clearHover(),
+    getView() {
+      const current = zoom.get();
+      const bounds = current && commands.getVisibleBounds();
+      return bounds ? { map: current, x: shift(bounds.x, x, 180, -1), yByPlot: { y: shift(bounds.y, y, 90, -1) } } : undefined;
+    },
+    instance: plot,
+    resetZoom: zoom.reset,
+    setControls(next) {
+      latest = next;
+      applyControls();
+    },
+    setLook: (look) => plot.update(readLook(look)),
+    setTheme(mode) {
+      showStyle(map, getBasemap(mode));
+      plot.update({ spec: { layers: [{ color: mapPointColor(mode), type: 'point', yKey: 'y' }] }, theme: getMapTheme(mode) });
+    },
+    steps: STEPS,
+  };
+}
+
+const MAP_MOVE_MS = 300;
+/** Without a color column a map looks like the points. */
+const mapPointColor = (mode: ThemeMode) => (mode === 'dark' ? [96, 165, 250, 255] as const : [37, 99, 235, 255] as const);
 
 const describeCategories = (columnKey: string, { categories = [], domain, label }: TableColumn) => ({
   categories: categories.map((name, encoded) => ({ encoded, label: name, value: name })),
@@ -428,7 +525,7 @@ export async function createHistogram(
 
 type Boxes = ReturnType<typeof createDragBoxes>;
 
-function followDrags(plot: HistogramPlotInstance | ScatterPlotInstance, boxes: Boxes): void {
+function followDrags(plot: HistogramPlotInstance | MapPlotInstance | ScatterPlotInstance, boxes: Boxes): void {
   // Both plots have the same events, but TypeScript cannot call a union of their types.
   const events = plot as Pick<ScatterPlotInstance, 'on'>;
   for (const name of ['brushstart', 'brushpreview', 'brushcommit', 'brushcancel'] as const) events.on(name, boxes.zoom);

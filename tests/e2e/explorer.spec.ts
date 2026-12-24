@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 
+import { answerMapTiles } from './basemapTiles.ts';
+
 const RENDERERS = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1' ? ['webgl2', 'webgpu'] as const : ['webgl2'] as const;
 const PARQUET = new URL('../unit/fixtures/table.parquet', import.meta.url).pathname;
 
@@ -256,6 +258,82 @@ test('the second sample starts with lines that select, filter and explain themse
   await page.getByRole('button', { name: 'Clear all' }).click();
   await page.getByRole('button', { name: 'Hot gearbox' }).click();
   await expect.poll(() => matches(page)).toBeLessThan(100_000);
+});
+
+test('flights start on a map that zooms, selects and filters with the other charts', async ({ page }) => {
+  await answerMapTiles(page);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await open(page, '/explorer?renderer=webgl2&sample=flights&points=200000');
+  const name = 'Latitude by Longitude';
+  await expect(page.getByRole('radio', { exact: true, name: 'Map' })).toBeChecked();
+  await expect(panel(page, name).locator('.maplibregl-ctrl-attrib')).toContainText('OpenStreetMap');
+
+  await drag(page, name, [0.4, 0.2], [0.65, 0.5], 'left');
+  await expect(panel(page, name).getByRole('button', { name: 'Reset zoom' })).toBeVisible();
+  await page.waitForTimeout(600);
+  await drag(page, name, [0.3, 0.3], [0.7, 0.7], 'right');
+  await expect.poll(() => selected(page)).toBeGreaterThan(1000);
+  const before = await selected(page);
+  expect(before).toBeLessThan(150_000);
+
+  // Points have the same columns and rows, and other columns have no place on a map.
+  await page.getByRole('radio', { name: 'Points' }).click();
+  await ready(page);
+  expect(await selected(page)).toBe(before);
+  await expect(panel(page, name).getByRole('button', { name: 'Reset zoom' })).toBeVisible();
+  await page.getByRole('radio', { exact: true, name: 'Map' }).click();
+  await ready(page);
+  expect(await selected(page)).toBe(before);
+  await page.getByRole('button', { name: 'Show only these' }).click();
+  await expect.poll(() => matches(page)).toBe(before);
+  await page.getByRole('button', { name: 'Clear all' }).click();
+  await page.getByRole('button', { name: 'Below 3 km' }).click();
+  await expect.poll(() => matches(page)).toBeLessThan(100_000);
+  await page.getByLabel('Horizontal axis').selectOption('altitude');
+  await ready(page);
+  await expect(page.getByRole('radio', { name: 'Points' })).toBeChecked();
+  // The map goes back to its columns.
+  await page.getByRole('radio', { exact: true, name: 'Map' }).click();
+  await ready(page);
+  await expect(panel(page, name)).toBeVisible();
+});
+
+test('a map selects across the antimeridian, with the box below the pointer', async ({ page }) => {
+  await answerMapTiles(page);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await open(page, '/explorer?renderer=webgl2&sample=flights&points=200000');
+  const name = 'Latitude by Longitude';
+  // The page starts with more than one copy of the world, and this drag covers the edge of one.
+  await drag(page, name, [0.05, 0.3], [0.35, 0.6], 'right');
+  await expect.poll(() => selected(page)).toBeGreaterThan(1000);
+  const before = await selected(page);
+  const host = (await panel(page, name).locator('canvas').first().boundingBox())!;
+  const boxes = await panel(page, name).getByTestId('explorer-box-selected').all();
+  const places = await Promise.all(boxes.map((box) => box.boundingBox()));
+  expect(places.some((place) => Math.abs(place!.x - host.x - host.width * 0.05) < 4 && Math.abs(place!.width - host.width * 0.3) < 8)).toBe(true);
+  await page.keyboard.press('Escape');
+  await drag(page, name, [0.35, 0.6], [0.05, 0.3], 'right');
+  await expect.poll(() => selected(page)).toBe(before);
+});
+
+test('a file with places shows them as points first and on a map when asked', async ({ page }) => {
+  const asked = await answerMapTiles(page);
+  await page.setViewportSize({ height: 900, width: 1280 });
+  await open(page);
+  await openFile(page, {
+    buffer: Buffer.from(['city,lat,lon', 'Zurich,47.37,8.54', 'Oslo,59.91,10.75', 'Lima,-12.05,-77.04'].join('\n')),
+    mimeType: 'text/csv', name: 'cities.csv',
+  });
+  await expect(page.getByTestId('explorer-file')).toContainText('Choose Map to see the places on a map.');
+  await ready(page);
+  await expect(page.getByRole('radio', { name: 'Points' })).toBeChecked();
+  expect(asked).toEqual([]);
+  await page.getByRole('radio', { exact: true, name: 'Map' }).click();
+  await ready(page);
+  await expect(panel(page, 'lat by lon').locator('.maplibregl-canvas')).toBeVisible();
+  await expect.poll(() => asked.length).toBeGreaterThan(0);
+  await drag(page, 'lat by lon', [0.02, 0.02], [0.98, 0.98], 'right');
+  await expect.poll(() => selected(page)).toBe(3);
 });
 
 test('every chart shows the chosen columns, zooms back and tells details', async ({ page }) => {

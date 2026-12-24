@@ -91,6 +91,8 @@ export function evaluateXyClientView(
   defaultPointColor: readonly [number, number, number, number] = [0, 0, 0, 255],
   /** Size of the rows that no style changes. */
   defaultSize = 4,
+  /** False for charts that never look rows up by their X value. */
+  isXOrdered = true,
 ): XyClientViewEvaluation {
   const evaluation = binding.view.evaluate();
   if (evaluation.metrics.rowCount !== sourceColumns.x.length) {
@@ -127,10 +129,11 @@ export function evaluateXyClientView(
       y[yKey] = project(yKey, field, sourceValues);
       if (field.values !== sourceValues && originalClientValues(field) !== sourceValues) (transformedYKeys as Set<string>).add(yKey);
     }
+    const x = project(sourceColumns.xKey ?? 'x', xField, sourceColumns.x);
+    coordinates = Object.assign({ ...sourceColumns, x, y }, { axisByColumn });
     // Always establish sorted display order, including an unchanged unsorted
     // source. Source indices/IDs and source buffers keep their original order.
-    const x = project(sourceColumns.xKey ?? 'x', xField, sourceColumns.x);
-    coordinates = withProjectedXOrder(Object.assign({ ...sourceColumns, x, y }, { axisByColumn }));
+    if (isXOrdered) coordinates = withProjectedXOrder(coordinates);
   }
   const sourceStyleMode = binding.view.getState().sourceStyleMode ?? 'preserve';
   const fallbackColor = ((defaultPointColor[0] << 24) | (defaultPointColor[1] << 16) |

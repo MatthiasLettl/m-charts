@@ -26,16 +26,16 @@ const HISTOGRAM_MARGIN: Margin = { bottom: 28, left: 96, right: 12, top: 6 };
 const browser = await chromium.launch({ args: ['--enable-unsafe-webgpu'], channel: 'chromium' });
 const encoder = await browser.newPage();
 
-async function save(page: Page, name: string, clip: Box): Promise<void> {
+async function save(page: Page, name: string, clip: Box, quality = 0.82): Promise<void> {
   const png = await page.screenshot({ clip });
-  const webp = await encoder.evaluate(async (source) => {
+  const webp = await encoder.evaluate(async ({ quality: level, source }) => {
     const image = new Image();
     image.src = source;
     await image.decode();
     const canvas = Object.assign(document.createElement('canvas'), { height: image.height, width: image.width });
     canvas.getContext('2d')!.drawImage(image, 0, 0);
-    return canvas.toDataURL('image/webp', 0.82);
-  }, `data:image/png;base64,${png.toString('base64')}`);
+    return canvas.toDataURL('image/webp', level);
+  }, { quality, source: `data:image/png;base64,${png.toString('base64')}` });
   const bytes = Buffer.from(webp.slice(webp.indexOf(',') + 1), 'base64');
   await writeFile(new URL(`${name}.webp`, assets), bytes);
   console.log(`${name}: ${Math.round(clip.width * 2)} x ${Math.round(clip.height * 2)}, ${Math.round(bytes.length / 1000)} KB`);
@@ -104,8 +104,19 @@ function cut({ height, width, x, y }: Box, aspect = 16 / 9): Box {
 const LABELS = '[class^="parallel-fast-axis-label"], [class^="parallel-fast-axis-value"], [class^="parallel-fast-axis-tick"], [class*="overlay-x-label"], [class*="overlay-y-label"], [class*="axis-title"], [aria-label="Power by Time"] button';
 const hideLabels = (page: Page) => page.addStyleTag({ content: `${LABELS} { visibility: hidden !important }` });
 
+/** Flights over a part of the map. The page names the sources of the map next to the picture. */
+async function openMap(page: Page, view: string): Promise<Locator> {
+  await page.goto(`${base}/m-map?renderer=webgpu&points=1000000&map=${view}`);
+  const plot = page.getByTestId('map-route-host');
+  await page.locator('[data-testid="map-route-host"][data-render-state="ready"]').waitFor({ timeout: 60_000 });
+  await page.addStyleTag({ content: '[data-testid="map-legend"], [data-testid="map-gestures"], .maplibregl-control-container { visibility: hidden !important }' });
+  // The tiles of the map.
+  await page.waitForTimeout(5000);
+  return plot;
+}
+
 /** One plot for each card, without labels. */
-async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 'line' | 'parallel' | 'scatter'): Promise<void> {
+async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter'): Promise<void> {
   const page = await browser.newPage({
     colorScheme: theme, deviceScaleFactor: 2, viewport: chart === 'parallel' ? { height: 1800, width: 820 } : { height: 790, width: 1120 },
   });
@@ -121,6 +132,8 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
     await page.locator('main[data-charts="ready"]').waitFor({ timeout: 60_000 });
     plot = page.getByRole('region', { name: 'Power by Time' }).locator('canvas').first();
     await drag(page, plot, SCATTER_MARGIN, [0.05, 0.5], [0.38, 0.52], 'left');
+  } else if (chart === 'map') {
+    plot = await openMap(page, '10,46,3.2');
   } else {
     await page.goto(`${base}/m-${chart}?renderer=webgpu&points=1000000&generate=auto`);
     plot = page.locator(chart === 'scatter' ? '[data-testid="scatter-fast-hit-region"]' : '.histogram-fast-engine-overlay').last();
@@ -133,7 +146,8 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
   // The large histogram is the last of three.
   const area = chart === 'histogram' ? { height: box.height * 0.5, width: box.width * 0.83, x: box.x + box.width * 0.14, y: box.y + box.height * 0.42 }
     : chart === 'line' ? inside(box, SCATTER_MARGIN) : box;
-  await save(page, `card-${chart}-${theme}`, cut(area));
+  // Thin lines everywhere make the file of the map large.
+  await save(page, `card-${chart}-${theme}`, cut(area), chart === 'map' ? 0.4 : undefined);
   await page.close();
 }
 
@@ -198,6 +212,12 @@ const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture
     await page.close();
     return [[picture]];
   },
+  async map() {
+    const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, viewport: { height: 860, width: 1660 } });
+    const picture = await take(page, await boxOf(await openMap(page, '9,48.5,4')), PANEL.width, PANEL.height);
+    await page.close();
+    return [[picture]];
+  },
   async parallel() {
     const page = await openExplorer('rides', { height: 1400, width: 1000 });
     const picture = await take(page, await boxOf(page.getByRole('region', { name: 'All values of a row' }).locator('canvas').first()), PANEL.width, PANEL.height);
@@ -213,7 +233,7 @@ const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture
 };
 
 /** Logo, headline and address above the plots, in the size that messengers and social networks ask for. */
-async function capturePreview(name: string, headline: string): Promise<void> {
+async function capturePreview(name: string, headline: string, credit = ''): Promise<void> {
   const columns = await PREVIEWS[name]!();
   const read = async (path: string) => (await readFile(new URL(path, demo))).toString('base64');
   const [logo, sans, mono] = await Promise.all([
@@ -235,14 +255,16 @@ async function capturePreview(name: string, headline: string): Promise<void> {
     address span { color: #a1a1aa; display: block }
     p { font-size: 34px; font-weight: 400; letter-spacing: -0.02em; line-height: 44px; margin: 14px 0 20px; color: #d4d4d8 }
     p strong { color: #fafafa; font-weight: 650 }
-    main { display: flex; gap: ${PANEL_GAP}px }
+    main { display: flex; gap: ${PANEL_GAP}px; position: relative }
+    small { background: #09090bcc; border-radius: 6px; bottom: 12px; color: #d4d4d8; font-size: 15px; padding: 2px 8px; position: absolute; right: 12px }
+    small:empty { display: none }
     main div { display: grid; gap: ${PANEL_GAP}px }
     main img { border: 1px solid #27272a; border-radius: 16px; display: block }
   </style>
   <header><img src="data:image/svg+xml;base64,${logo}"><b>m-charts</b><address>m-charts.matthiaslettl.com<span>npm i @matthiaslettl/m-charts</span></address></header>
   <p>${headline}</p>
   <main>${columns.map((pictures) => `<div>${pictures.map(({ height, source, width }) =>
-    `<img height="${height}" src="${source}" width="${width}">`).join('')}</div>`).join('')}</main>`);
+    `<img height="${height}" src="${source}" width="${width}">`).join('')}</div>`).join('')}<small>${credit}</small></main>`);
   await page.evaluate(() => document.fonts.ready);
   // Some messengers skip pictures above 300 KB.
   const picture = await page.screenshot({ quality: 88, type: 'jpeg' });
@@ -254,13 +276,14 @@ async function capturePreview(name: string, headline: string): Promise<void> {
 const only = process.argv[3];
 for (const theme of THEMES) {
   if (only === undefined || only === 'tour') await Promise.all((['desktop', 'tablet', 'phone'] as const).map((size) => captureTour(theme, size)));
-  if (only === undefined || only === 'cards') await Promise.all((['scatter', 'line', 'histogram', 'parallel'] as const).map((chart) => captureCard(theme, chart)));
+  if (only === undefined || only === 'cards') await Promise.all((['scatter', 'line', 'map', 'histogram', 'parallel'] as const).map((chart) => captureCard(theme, chart)));
 }
 if (only === undefined || only === 'previews') {
   await Promise.all([
     capturePreview('explorer', '<strong>Explore millions of rows</strong> without giving up control'),
     capturePreview('histogram', '<strong>Histograms</strong> over millions of rows'),
     capturePreview('line', '<strong>Lines and areas</strong> that keep every spike'),
+    capturePreview('map', '<strong>Maps</strong> with millions of positions and paths', '© OpenStreetMap, VersaTiles'),
     capturePreview('parallel', '<strong>Parallel coordinates</strong> for millions of rows'),
     capturePreview('scatter', '<strong>Scatter plots</strong> with millions of points'),
   ]);

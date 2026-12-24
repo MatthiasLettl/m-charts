@@ -1,4 +1,4 @@
-import { DEFAULT_LINE_COLORS, DEFAULT_LINE_COLORS_DARK, type HistogramRendererTheme } from '@matthiaslettl/m-charts';
+import { DEFAULT_LINE_COLORS, DEFAULT_LINE_COLORS_DARK, type HistogramRendererTheme, type MapTheme } from '@matthiaslettl/m-charts';
 
 import type { ThemeMode } from '../state/themeMode.ts';
 
@@ -177,6 +177,14 @@ export function getLineTheme(themeMode: ThemeMode) {
     lineColors: dark ? DEFAULT_LINE_COLORS_DARK : DEFAULT_LINE_COLORS,
     selectedOverlayColor: getCommittedSelectionOverlayColor(themeMode),
     subplotBackgroundColor: rgbaToUnitTuple(plotTheme.subplotBackgroundRgba),
+  };
+}
+
+/** The map below brings the background. */
+export function getMapTheme(themeMode: ThemeMode): MapTheme {
+  return {
+    hoverColor: themeMode === 'dark' ? [1, 1, 1, 0.95] : [0.07, 0.07, 0.1, 0.95],
+    selectedOverlayColor: getCommittedSelectionOverlayColor(themeMode),
   };
 }
 

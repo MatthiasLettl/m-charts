@@ -4,7 +4,7 @@ import { expect, test, type CDPSession, type Page } from '@playwright/test';
 import type { Kind } from '../browser/gestures.browser.ts';
 
 const fixture = `/@fs${resolve('tests/browser/gestures.browser.ts')}`;
-const kinds: readonly Kind[] = ['scatter', 'line', 'histogram', 'parallel'];
+const kinds: readonly Kind[] = ['scatter', 'line', 'map', 'histogram', 'parallel'];
 type Point = readonly [number, number];
 
 test.use({ hasTouch: true, viewport: { height: 600, width: 800 } });
@@ -15,6 +15,8 @@ test.beforeEach(async ({ context, page }) => {
   errors.length = 0;
   page.on('pageerror', (error) => errors.push(error.message));
   cdp = await context.newCDPSession(page);
+  // A map animates a zoom otherwise.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
 });
 test.afterEach(async ({ page }) => {
@@ -109,7 +111,7 @@ for (const kind of kinds) {
       },
     });
     const before = await read(page);
-    const id = kind === 'scatter' || kind === 'line' ? 'y' : 'x';
+    const id = kind === 'scatter' || kind === 'line' ? 'y' : kind === 'map' ? 'map' : 'x';
 
     await page.mouse.click(300, 200);
     expect((await read(page)).events).toEqual([`drag start ${id}`, `drag cancel ${id}`, `click commit ${id}`]);

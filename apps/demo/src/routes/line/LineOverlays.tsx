@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import {
   formatFastScatterColumnValueForDisplay,
   type LineColor, type LineHoverEvent, type LineHoverValue, type LineLegendItem, type LinePlotInstance,
@@ -6,6 +6,7 @@ import {
 
 import { formatValue, type TableColumn } from '../../data/explorerTable.ts';
 import { cn, FOCUS_OUTLINE } from '../../lib/utils.ts';
+import { Tooltip, Value } from '../PlotTooltip.tsx';
 
 type Overlay = ReturnType<LinePlotInstance['commands']['getOverlays']>[number];
 type Layout = ReturnType<LinePlotInstance['commands']['getLayout']>;
@@ -110,7 +111,7 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
         );
       })}
       {measurement?.current != null ? (
-        <Tooltip layout={layout} place={measurement.current.canvasPoint ?? { canvasX: 0, canvasY: 0 }} title="Difference">
+        <Tooltip layout={layout} place={measurement.current.canvasPoint ?? { canvasX: 0, canvasY: 0 }} testId="line-tooltip" title="Difference">
           <Value label="Time" value={formatDuration(measurement.current.x - measurement.reference.x)} />
           {isComparable ? (
             <Value
@@ -122,8 +123,9 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
       ) : hover === null ? null : (
         <Tooltip
           layout={layout}
-          lineName={hover.line.series === undefined ? undefined : hover.line.label}
           place={hover.line.canvasPoint}
+          subtitle={hover.line.series === undefined ? undefined : hover.line.label}
+          testId="line-tooltip"
           title={xFormat !== null ? formatValue(xFormat, Math.round(hover.line.x)) : formatFastScatterColumnValueForDisplay({
             axis: layout.axisByColumn?.[layout.xKey ?? ''], encodedValue: hover.line.x, sourceIndex: hover.line.sourceIndex,
           }).label}
@@ -200,42 +202,6 @@ function LegendItem({ entry: { color, dash, hidden = false, key, label }, onTogg
       <span className={cn('inline-flex', hidden && 'opacity-30')}><Swatch color={color} dash={dash} /></span>
       {label}
     </button>
-  );
-}
-
-function Tooltip({ children, layout: { heightCssPx, widthCssPx }, lineName, place: { canvasX, canvasY }, title }: {
-  children: ReactNode;
-  layout: Layout;
-  lineName?: string | undefined;
-  place: { readonly canvasX: number; readonly canvasY: number };
-  title: string;
-}) {
-  // Away from the nearer edge. Percentages are the size of the details themselves.
-  const x = canvasX < widthCssPx / 2 ? `${canvasX + 14}px` : `${canvasX - 14}px - 100%`;
-  const y = canvasY < heightCssPx / 2 ? `${canvasY + 10}px` : `${canvasY - 10}px - 100%`;
-  return (
-    <div
-      className="pointer-events-none absolute top-0 left-0 z-4 w-max max-w-64 rounded-lg border border-border bg-popover px-3 py-2 text-xs text-foreground shadow-lg"
-      data-testid="line-tooltip"
-      role="status"
-      style={{ transform: `translate(clamp(8px, ${x}, ${widthCssPx - 8}px - 100%), clamp(8px, ${y}, ${heightCssPx - 8}px - 100%))` }}
-    >
-      <p className="m-0 mb-1 font-semibold tabular-nums">{title}</p>
-      {lineName === undefined ? null : <p className="m-0 mb-1 font-medium">{lineName}</p>}
-      <dl className="m-0 grid grid-cols-[auto_auto] gap-x-4 gap-y-0.5">{children}</dl>
-    </div>
-  );
-}
-
-function Value({ color, isActive = false, label, value }: { color?: LineColor; isActive?: boolean; label: string; value: string }) {
-  return (
-    <div className="contents">
-      <dt className={cn('m-0 flex items-center gap-1.5', isActive ? 'font-semibold' : 'text-muted-foreground')}>
-        {color === undefined ? null : <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ background: css(color) }} />}
-        {label}
-      </dt>
-      <dd className={cn('m-0 text-right tabular-nums', isActive ? 'font-semibold' : 'font-medium')}>{value}</dd>
-    </div>
   );
 }
 

@@ -1,0 +1,79 @@
+/**
+ * Data for the GPU. A renderer uploads all of it when `version` changes, and
+ * only the new end when `length` grows.
+ */
+export interface MapBuffer {
+  data: Float32Array | Uint32Array | Uint8Array;
+  /** Used values of `data`. */
+  length: number;
+  version: number;
+}
+
+let nextVersion = 1;
+
+export const createMapBuffer = (data: MapBuffer['data'], length = data.length): MapBuffer =>
+  ({ data, length, version: nextVersion++ });
+
+/** A buffer that a renderer has never seen. */
+export function touchMapBuffer(buffer: MapBuffer): void {
+  buffer.version = nextVersion++;
+}
+
+/** X, Y, color, style, distance along the pattern, and height as a float. */
+export const STROKE_WORDS = 6;
+/** Style of a stroke: 13 bits width in 1/32 pixel, 2 bits dash, 16 bits place among the paths of the layer. */
+export const WIDTH_STEPS_PER_PX = 32;
+const MAX_WIDTH = 8191;
+
+export const packStrokeStyle = (widthCssPx: number, dash: number, rank: number): number =>
+  (Math.min(MAX_WIDTH, Math.max(1, Math.round(widthCssPx * WIDTH_STEPS_PER_PX))) | dash << 13 | (rank & 0xffff) << 16) >>> 0;
+
+/** Style of a point: 12 bits radius in 1/16 pixel, 3 bits shape, 1 bit turns with the map, 16 bits angle. */
+export const packPointStyle = (radiusCssPx: number, shape: number, radians: number, turnsWithMap: boolean): number => {
+  const turns = radians / (2 * Math.PI);
+  const angle = Number.isFinite(turns) ? Math.floor((turns - Math.floor(turns)) * 65_536) & 0xffff : 0;
+  return (Math.min(4095, Math.max(0, Math.round(radiusCssPx * 16))) | (shape & 7) << 12 | Number(turnsWithMap) << 15 | angle << 16) >>> 0;
+};
+
+/** Points of strokes that grow as needed. A width of 0 ends a stroke at this point. */
+export class StrokePoints {
+  count = 0;
+  /** Steps to the east or west of the longest stroke. */
+  maxWay = 0;
+  words = new Uint32Array(1024 * STROKE_WORDS);
+  floats = new Float32Array(this.words.buffer);
+
+  clear(): void {
+    this.count = 0;
+    this.maxWay = 0;
+  }
+
+  add(x: number, y: number, color: number, style: number, distance: number, altitude: number): void {
+    const at = this.count * STROKE_WORDS;
+    if (at + STROKE_WORDS > this.words.length) this.grow();
+    const { words } = this;
+    if (at > 0 && (words[at - STROKE_WORDS + 3]! & 0x1fff) !== 0) {
+      const way = Math.abs((x - words[at - STROKE_WORDS]!) | 0);
+      if (way > this.maxWay) this.maxWay = way;
+    }
+    words[at] = x;
+    words[at + 1] = y;
+    words[at + 2] = color;
+    words[at + 3] = style;
+    words[at + 4] = distance;
+    this.floats[at + 5] = altitude;
+    this.count += 1;
+  }
+
+  /** Ends the stroke at the last point. */
+  end(): void {
+    if (this.count > 0) this.words[(this.count - 1) * STROKE_WORDS + 3]! &= ~0x1fff;
+  }
+
+  private grow(): void {
+    const words = new Uint32Array(this.words.length * 2);
+    words.set(this.words);
+    this.words = words;
+    this.floats = new Float32Array(words.buffer);
+  }
+}
