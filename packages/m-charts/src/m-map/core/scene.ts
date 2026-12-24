@@ -6,10 +6,10 @@ import { createMapBuffer, STROKE_WORDS, StrokePoints, touchMapBuffer, type MapBu
 import { MapCamera, type MapCameraState } from './camera.js';
 import { encodePositions, getWorldCopies, toAltitude, WORLD_UNITS, type MapPositions } from './mercator.js';
 import { PathDetail } from './pathDetail.js';
-import { createNextRow, createPathRows, PathLevelBuilder, PathSample, STROKE_START, type PathLevel, type PathRows, type PathSource } from './pathRows.js';
+import { createNextRow, createPathRows, hidesPaths, PathLevelBuilder, PathSample, STROKE_START, type PathLevel, type PathRows, type PathSource } from './pathRows.js';
 import { PointOrder } from './pointOrder.js';
 import { RowLooks } from './rowLooks.js';
-import { BLOCK_ROWS, createBlockTest } from './spatialOrder.js';
+import { BLOCK_ROWS, createBlockTest, pickInGroup } from './spatialOrder.js';
 import { countSeries, DEFAULT_MAP_THEME, type ResolvedMapLayer, type ResolvedMapSpec } from './spec.js';
 import { createStrokeEnds, getPieceUnits, StrokeTrace, type StrokeEnds } from './strokeTrace.js';
 import type { MapColumns, MapLooks, MapRayLayer, MapTheme } from './types.js';
@@ -174,7 +174,7 @@ export class MapScene {
   private readonly endsByPositions = new WeakMap<Uint32Array, { count: number; key: string; ends: StrokeEnds; sources: readonly unknown[] }[]>();
   private readonly endOrders = new WeakMap<StrokeEnds, PointOrder>();
   private hover: Highlight | null = null;
-  private hoverScale = -1;
+  private hoverScale = '';
   private layers: LayerState[] | null = null;
   private readonly orders = new Map<string, CachedOrder>();
   private paths: PathRows | null = null;
@@ -185,7 +185,7 @@ export class MapScene {
   private selectedMask: RowMask | null = null;
   private selection: Highlight | null = null;
   private selectionDetails: readonly (PathDetail | null)[] = [];
-  private selectionScale = -1;
+  private selectionScale = '';
   private seriesCount = 0;
   private state: MapCameraState;
   private readonly trace = new StrokeTrace();
@@ -287,7 +287,7 @@ export class MapScene {
     }
     const { opacityScale: opacity = 1 } = this.options;
     // Strokes follow the surface of a globe.
-    const hoverScale = camera.globeness > 0 ? this.getShift() : -1;
+    const hoverScale = this.getScaleKey(false);
     if (hoverScale !== this.hoverScale) this.hover = null;
     this.hoverScale = hoverScale;
     parts.push(...[...this.getSelection(isPreview).parts, ...(this.hover ??= this.createHover()).parts]
@@ -574,6 +574,12 @@ export class MapScene {
     return Math.min(30, Math.max(0, shift - shift % 2));
   }
 
+  /** Changes with the geometry of outlined strokes. Only large selections depend on the scale of a flat map. */
+  private getScaleKey(isLarge: boolean): string {
+    const isGlobe = this.camera.globeness > 0;
+    return isGlobe || isLarge ? `${isGlobe ? 'globe' : 'flat'} ${this.getShift()}` : 'flat';
+  }
+
   private getStrokeImage(state: LayerState, isPreview: boolean): StrokeImage {
     const { camera } = this;
     const startedAt = performance.now();
@@ -652,14 +658,25 @@ export class MapScene {
     }
     // More detail again when the last view had room for it. Finding out costs as much as the view itself.
     if (mask === undefined && state.image !== null && state.image.count < MAX_STROKE_POINTS / 3) state.coarseness = Math.max(1, state.coarseness / 2);
-    for (;; state.coarseness *= 2) {
+    // The squares can grow until they would hide short paths.
+    const maxCoarseness = 2 ** (this.getSample(state).findShift(null, 0, 0, shift, Math.min(30, shift + 8), 0) - shift);
+    state.coarseness = Math.min(maxCoarseness, state.coarseness);
+    for (let thinning = 1; ;) {
       const detail = new PathDetail(this.camera, this.pixelRatio, state.coarseness);
+      const canReduce = state.coarseness < maxCoarseness;
+      const limit = canReduce ? MAX_STROKE_POINTS : MAX_BUFFER_POINTS;
+      const isLeftOut = createThinning(thinning);
+      let place = 0;
+      let isOpen = false;
       out.clear();
       const isComplete = detail.visit(levels, state.order.positions, mask, (row, hasNext) => {
-        this.addPoint(state, out, row, hasNext);
-        return out.count < MAX_STROKE_POINTS || state.coarseness >= 256;
+        if (thinning === 1 || !isLeftOut(place++, !isOpen, !hasNext)) this.addPoint(state, out, row, hasNext);
+        isOpen = hasNext;
+        return out.count < limit;
       });
       if (isComplete) return detail;
+      if (canReduce) state.coarseness *= 2;
+      else thinning *= 2;
     }
   }
 
@@ -676,24 +693,27 @@ export class MapScene {
     let thinning = 1;
     for (let step = shift; ;) {
       out.clear();
+      const isLeftOut = createThinning(thinning);
       const level = this.getPathLevel(state, step);
       const isVisible = createBlockTest(level.blocks, area, camera.originX, camera.originY);
       // Rather a slow frame than one that waits for another scale of a large table.
-      const canReduce = step < shift + 8 && step < 30 && (this.rowCount <= MAX_SCALE_ROWS || this.findLevel(state, step + 2) !== undefined);
+      const coarser = step >= Math.min(30, this.getShift() + 8) ? undefined
+        : this.rowCount <= MAX_SCALE_ROWS ? this.getPathLevel(state, step + 2) : this.findLevel(state, step + 2);
+      const canReduce = coarser !== undefined && !hidesPaths(level.lines, coarser.lines, level.count);
       const limit = canReduce ? maxPoints : MAX_BUFFER_POINTS;
-      const isLeftOut = createThinning(level, thinning);
       for (let block = 0; block * BLOCK_ROWS < level.count && out.count <= limit; block += 1) {
         if (!isVisible(block)) continue;
         const end = Math.min(level.count, (block + 1) * BLOCK_ROWS);
+        const isLast = (index: number) => index + 1 === level.count || level.rows[index + 1]! >= STROKE_START;
         for (let index = block * BLOCK_ROWS; index < end; index += 1) {
-          if (thinning > 1 && isLeftOut(index)) continue;
           const entry = level.rows[index]!;
+          if (thinning > 1 && isLeftOut(index, entry >= STROKE_START, isLast(index))) continue;
           const row = entry & ~STROKE_START;
           if (mask !== undefined && (mask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
           let after = index + 1;
           const next = after < level.count && level.rows[after]! < STROKE_START ? level.rows[after]! : -1;
           if (next >= 0) {
-            while (thinning > 1 && isLeftOut(after)) after += 1;
+            while (thinning > 1 && isLeftOut(after, false, isLast(after))) after += 1;
             const nextRow = level.rows[after]!;
             this.addPoint(state, out, row, true);
             if (units !== Infinity) this.addPieces(state, out, row, nextRow, units);
@@ -750,7 +770,7 @@ export class MapScene {
     if (this.rowCount < MIN_PREPARED_ROWS) return shift;
     const { originX, originY } = this.camera;
     const sample = this.getSample(state);
-    // Squares that are much larger would hide short paths. Too many rows are thinned out instead.
+    // What is still too much is thinned out.
     return sample.findShift(area, originX, originY, shift, Math.min(30, shift + 8), maxPoints);
   }
 
@@ -882,7 +902,7 @@ export class MapScene {
     for (let index = 0; index < runs.length; index += 2) {
       const [start, count] = [runs[index]!, runs[index + 1]!];
       for (let offset = 0; offset < count; offset += step) {
-        const row = order[start + offset]!;
+        const row = order[start + Math.min(count - 1, offset + pickInGroup(offset / step, step))]!;
         if (this.isRowActive(row)) this.addStroke(state, out, row, pieceUnits);
         if (out.count > limit) return seen + offset + 1;
       }
@@ -925,7 +945,7 @@ export class MapScene {
     if (selectedSourceIndices === undefined || selectedSourceIndices.length === 0) return { parts: [], window: null };
     const last = this.selection;
     const isLarge = selectedSourceIndices.length > MAX_HIGHLIGHTS;
-    const scaleKey = isLarge || camera.globeness > 0 ? this.getShift() : -1;
+    const scaleKey = this.getScaleKey(isLarge);
     const details = isLarge ? this.getLayers().map(({ image }) => image?.detail ?? null) : [];
     if (last !== null && details.every((detail, index) => detail === (this.selectionDetails[index] ?? null)) && this.selectionScale === scaleKey &&
         (last.window === null || containsArea(last.window, this.getArea(0), camera))) return last;
@@ -960,7 +980,7 @@ export class MapScene {
         }
         const shift = this.getKnownShift(state, state.levelShift, false);
         // Not the last word until the scale is ready.
-        if (shift !== state.levelShift) this.selectionScale = NaN;
+        if (shift !== state.levelShift) this.selectionScale = '';
         this.addPaths(state, points, area, pieceUnits, shift, MAX_STROKE_POINTS, mask);
         return this.createStrokeHighlight(state, points, halo, SELECTION_HALO_CSS_PX);
       }
@@ -1037,7 +1057,9 @@ export class MapScene {
       };
       for (let step = 1; ; step *= 2) {
         points.clear();
-        for (let index = 0; index < marks.length && points.count <= MAX_BUFFER_POINTS; index += step) add(marks[index]!);
+        for (let group = 0; group * step < marks.length && points.count <= MAX_BUFFER_POINTS; group += 1) {
+          add(marks[Math.min(marks.length - 1, group * step + pickInGroup(group, step))]!);
+        }
         if (points.count <= MAX_BUFFER_POINTS) break;
       }
       return this.createStrokeHighlight(state, points, haloColor, haloPx);
@@ -1052,16 +1074,14 @@ export class MapScene {
   }
 }
 
-/** Every path keeps its ends and every nth row, up to every 64th. After that there are fewer paths. */
-function createThinning({ count, rows }: PathLevel, thinning: number): (index: number) => boolean {
+/** Every path keeps its ends and one row of every group of up to 64. After that there are fewer paths. */
+function createThinning(thinning: number): (place: number, isStart: boolean, isEnd: boolean) => boolean {
   const everyRow = Math.min(64, thinning);
   const everyPath = thinning / everyRow;
   let isPathLeftOut = false;
-  return (index) => {
-    const isStart = rows[index]! >= STROKE_START;
-    // Spread over the table without a pattern.
-    if (isStart) isPathLeftOut = (Math.imul(index, 0x9e37_79b1) >>> 0) / 2 ** 32 * everyPath >= 1;
-    return isPathLeftOut || (!isStart && index % everyRow !== 0 && index + 1 < count && rows[index + 1]! < STROKE_START);
+  return (place, isStart, isEnd) => {
+    if (isStart) isPathLeftOut = pickInGroup(place, everyPath) !== 0;
+    return isPathLeftOut || (!isStart && !isEnd && place % everyRow !== pickInGroup(Math.floor(place / everyRow), everyRow));
   };
 }
 

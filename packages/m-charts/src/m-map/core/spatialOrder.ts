@@ -55,6 +55,13 @@ export function createSpatialOrder({ count, valid, x, y }: MapPositions): Uint32
   return order;
 }
 
+/**
+ * A place from 0 to `size - 1` inside of the group of rows with this number. A
+ * sample with the same place in every group would miss or only show data that
+ * repeats, such as the way back of a path or every second row of a filter.
+ */
+export const pickInGroup = (group: number, size: number): number => Math.floor((Math.imul(group, 0x9e37_79b1) >>> 0) / 2 ** 32 * size);
+
 /** Puts a zero in front of each of the lower 16 bits. */
 function spread(value: number): number {
   let bits = value & 0xffff;

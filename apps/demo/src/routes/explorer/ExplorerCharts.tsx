@@ -190,9 +190,10 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   const colorChoice = (
     // Phones show the legend below everything else.
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground max-sm:contents">
-      {color === null ? null : <div className="max-sm:order-1 max-sm:w-full"><Legend column={color} /></div>}
+      {color === null ? null : <div className="max-sm:order-1"><Legend column={color} /></div>}
       <ColumnSelect<string | null>
-        className={FILL_PHONE}
+        // Next to the legend when there is no room for a name in the row above.
+        className={cn(FILL_PHONE, 'max-sm:min-w-36')}
         columns={columns}
         label="Color"
         noneLabel="No color"

@@ -96,7 +96,8 @@ gets none of your rows.
 | `sourceIndex`, `activeMask`, `recordIdentityBySourceIndex` and the other scatter columns | As in the [scatter plot](SCATTER.md#data-contract). |
 
 Use `Float64Array` for positions if meters matter: a `Float32Array` is off by up to
-1 m near the 180th meridian. The plot keeps positions exact to a centimeter.
+1 m near the 180th meridian. The plot keeps positions exact to a centimeter,
+except in the last 200 m before the edge of the flat map.
 
 A row without a finite longitude or latitude is not drawn and interrupts its path.
 The flat map ends at 85.05° north and south, so rows closer to the poles are drawn there.
@@ -211,7 +212,9 @@ Mountains and buildings never hide your data, since the plot lies above the map.
   row again. Hover and selection always use all rows.
 - **Paths.** Rows that are less than a pixel away from the one before are left
   out, since nobody could see them. The plot prepares these levels while it is idle.
-  Until one is ready you see a coarser one for a moment.
+  Until one is ready you see a coarser one for a moment. Above about 1 million
+  visible rows, corners of a few pixels are left out as well, and above 4 million
+  you see an even sample of the rows and of very short paths.
 - **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
   and fewer when they are long curves or cross a globe. Above that, the plot draws
   an even sample as for points. Hover and selection use all rows here too.

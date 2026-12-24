@@ -220,6 +220,20 @@ for (const bearing of [0, 25, 60, 140]) for (const y of [60, 70, -78]) for (cons
   }
 }
 
+// Also of a tilted globe on its way to a flat map.
+for (const zoom of [11.05, 11.1, 11.3, 11.6, 11.9]) for (const pitch of [60, 67, 69, 75, 80]) for (const bearing of [0, 30, 135]) for (const y of [0, 48, -70]) {
+  const camera = new MapCamera({ projection: 'globe', viewport: { bearing, center: { x: 0, y }, pitch, zoom } }, 1200, 800);
+  const bounds = getVisibleMapBounds(camera)!;
+  const top = Math.max(0, camera.horizonY);
+  for (let place = 0; place < 2000; place += 1) {
+    const ground = camera.unprojectPosition(place * 37 % 1201, top + place * 0.17 % (800 - top));
+    if (ground === null) continue;
+    const isInside = ground.y <= bounds.y.max && ground.y >= bounds.y.min &&
+      [0, 360, -360].some((turn) => ground.x + turn >= bounds.x.min && ground.x + turn <= bounds.x.max);
+    assert.ok(isInside, JSON.stringify({ bearing, bounds, ground, pitch, y, zoom }));
+  }
+}
+
 // A flat map shows the last meters before its edge at their place.
 {
   const camera = new MapCamera({ viewport: { center: { x: 20, y: 85.05 }, zoom: 16 } }, 1000, 700);

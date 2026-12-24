@@ -245,6 +245,8 @@ export function getVisibleMapBounds(camera: MapCamera): MapBounds | null {
   const { height, horizonY, width } = camera;
   const top = Math.max(0, horizonY);
   if (top >= height) return null;
+  // Between a globe and a flat map, the ground next to the horizon can be anywhere.
+  if (top > 0 && camera.globeness > 0 && camera.globeness < 1) return { x: { max: 180, min: -180 }, y: { max: 90, min: -90 } };
   const area = getGroundInRectangle(camera, { height: height - top, width, x: 0, y: top }, 0, 0, 64);
   if (area === null) return camera.globeness > 0 ? getHemisphereBounds(camera) : null;
   // Only a globe has a ground beyond the edge of Web Mercator.

@@ -244,6 +244,68 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape))], [1]);
 }
 
+// A sample does not follow patterns of the table: a filter of every second row, and a path that goes back and forth.
+{
+  const total = 7_000_000;
+  const places = { x: new Float64Array(total), y: { lat: new Float64Array(total) } };
+  for (let row = 0; row < total; row += 1) {
+    const place = row >>> 1;
+    places.x[row] = place % 2000 / 10 - 100;
+    places.y.lat[row] = Math.floor(place / 2000) / 20 - 45;
+  }
+  const activeMask = new Uint32Array(Math.ceil(total / 32)).fill(0xaaaa_aaaa);
+  const scene = createScene(points, { viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, { ...places, activeMask, ids: [] });
+  const { flags, runs, weight } = scene.getFrame(false).parts[0] as MapPointPart;
+  let visible = 0;
+  for (let index = 0; index < runs.length; index += 2) {
+    for (let at = runs[index]!; at < runs[index]! + runs[index + 1]!; at += 1) visible += flags!.data[at >>> 5]! >>> (at & 31) & 1;
+  }
+  assert.ok(weight === 2 && Math.abs(visible * weight / (total / 2) - 1) < 0.05, `${visible} ${weight}`);
+}
+for (const pitch of [0, 80]) {
+  const total = 5_000_000;
+  const data: MapColumns = {
+    ids: [], x: Float64Array.from({ length: total }, (_, row) => row % 2 * 2 - 1), y: { lat: new Float64Array(total).fill(0.5) },
+  };
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, pitch, zoom: 6 } }, data);
+  const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
+  let ways = 0;
+  for (let index = 1; index < count; index += 1) ways += Number(words[index * 6] !== words[index * 6 - 6]);
+  assert.ok(count <= 4_000_000 && ways > count / 4, `${pitch} ${count} ${ways}`);
+}
+
+// Many short paths stay strokes. Larger squares would make dots of them.
+{
+  const paths = 600_000;
+  const x = new Float64Array(paths * 3).fill(NaN);
+  const lat = new Float64Array(paths * 3);
+  for (let path = 0; path < paths; path += 1) {
+    x[path * 3] = path % 1000 / 1000 * 340 - 175;
+    x[path * 3 + 1] = x[path * 3]! + 5;
+    lat.fill(Math.floor(path / 1000) / 5 - 60, path * 3, path * 3 + 3);
+  }
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, { ids: [], x, y: { lat } });
+  const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
+  let ways = 0;
+  for (let index = 1; index < count; index += 1) ways += Number((words[index * 6 - 3]! & 0x1fff) !== 0 && words[index * 6] !== words[index * 6 - 6]);
+  assert.equal(ways, paths);
+}
+
+// The outlines of a large selection follow a change to a globe.
+{
+  const total = 250_001;
+  const data: MapColumns = {
+    ids: [], x: new Float64Array(total).fill(-60),
+    y: { endLat: new Float64Array(total), endLon: new Float64Array(total).fill(60), lat: Float64Array.from({ length: total }, (_, row) => row / total) },
+  };
+  const view = { center: { x: 0, y: 0 }, zoom: 3 };
+  const scene = createScene({ layers: [{ endXKey: 'endLon', endYKey: 'endLat', type: 'segment', yKey: 'lat' }] }, { viewport: view }, data);
+  scene.update({ selectedSourceIndices: Uint32Array.from({ length: total }, (_, row) => row) });
+  const before = (scene.getFrame(false).parts[1] as MapStrokePart).count;
+  scene.setCamera({ projection: 'globe', viewport: view });
+  assert.ok((scene.getFrame(false).parts[1] as MapStrokePart).count > before * 4);
+}
+
 // The outline of a hovered route follows a change to a globe.
 {
   const data: MapColumns = { ids: [], x: Float64Array.of(-60), y: { endLat: Float64Array.of(30), endLon: Float64Array.of(60), lat: Float64Array.of(30) } };

@@ -1,7 +1,7 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { createMapBuffer, touchMapBuffer, type MapBuffer } from './buffers.js';
 import { encodePositions, type MapPositions } from './mercator.js';
-import { BLOCK_ROWS, createBlocks, createBlockTest, createSpatialOrder, type Blocks } from './spatialOrder.js';
+import { BLOCK_ROWS, createBlocks, createBlockTest, createSpatialOrder, pickInGroup, type Blocks } from './spatialOrder.js';
 import type { UnitArea } from './viewport.js';
 
 /** The coarsest sample has every 64th row. */
@@ -183,12 +183,21 @@ export class PointOrder {
       this.starts = new Array<number>(MAX_STEPS + 1).fill(at);
     }
     const sorted = isSmall ? [] : createSpatialOrder(positions);
-    for (let steps = MAX_STEPS; steps >= 0 && !isSmall; steps -= 1) {
-      const step = 2 ** steps;
-      // The coarsest sample first, then only the rows that the next one adds.
-      const isFirst = steps === MAX_STEPS;
-      for (let index = isFirst ? 0 : step; index < sorted.length; index += isFirst ? step : step * 2) this.rowOrder[at++] = sorted[index]!;
-      this.starts.push(at);
+    if (!isSmall) {
+      // The coarsest sample first, then only the rows that the next one adds. Of every two rows one is part of the next coarser sample.
+      const sizes = Array.from({ length: MAX_STEPS + 2 }, (_, steps) => (steps > MAX_STEPS ? 0 : Math.ceil(sorted.length / 2 ** steps)));
+      const next = sizes.slice(1);
+      for (let index = 0; index < sorted.length; index += 1) {
+        let steps = 0;
+        for (let place = index; steps < MAX_STEPS; steps += 1) {
+          const isAlone = (place ^ 1) >= sizes[steps]!;
+          if (!isAlone && (place & 1) !== pickInGroup(place >>> 1, 2)) break;
+          place >>>= 1;
+        }
+        this.rowOrder[next[steps]!++] = sorted[index]!;
+      }
+      at = sorted.length;
+      this.starts = sizes.slice(0, -1).reverse();
     }
     this.count = at;
     const words = new Uint32Array(positions.x.length * 2);

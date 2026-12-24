@@ -48,11 +48,16 @@ const isSameSquare = (
 const HEIGHT_STEPS = Float64Array.from({ length: 1024 }, (_, index) =>
   Math.cosh((0.5 - (index + 0.5) / 1024) * 2 * Math.PI) * WORLD_UNITS / EARTH_CIRCUMFERENCE_METERS);
 
+/** Whether a coarser level makes dots of many strokes. Then it hides short paths instead of corners. */
+export const hidesPaths = (lines: number, coarserLines: number, rows: number): boolean => lines - coarserLines > rows / 20;
+
 /** The rows that a path needs at one scale. */
 export interface PathLevel {
   /** Bounds of every `BLOCK_ROWS` rows with the way to the next one. */
   readonly blocks: Blocks;
   readonly count: number;
+  /** Strokes with more than one row. */
+  lines: number;
   /** Rows, with `STROKE_START` where a stroke starts. */
   readonly rows: Uint32Array;
   readonly shift: number;
@@ -164,7 +169,7 @@ export class PathLevelBuilder {
       next[path] = total;
       total += size;
     }
-    this.level = { blocks: new Uint32Array(Math.ceil(total / BLOCK_ROWS) * 4), count: total, rows: new Uint32Array(total), shift };
+    this.level = { blocks: new Uint32Array(Math.ceil(total / BLOCK_ROWS) * 4), count: total, lines: 0, rows: new Uint32Array(total), shift };
     this.x = new Uint32Array(total);
     this.y = new Uint32Array(total);
     this.position = 0;
@@ -198,7 +203,8 @@ export class PathLevelBuilder {
 
   /** Bounds of the blocks, with the way from each row to the next one. */
   private measure(maxRows: number): boolean {
-    const { blocks, count, rows } = this.level!;
+    const { level } = this;
+    const { blocks, count, rows } = level!;
     const x = this.x!;
     const y = this.y!;
     const total = blocks.length / 4;
@@ -206,6 +212,9 @@ export class PathLevelBuilder {
     for (let block = this.position; block < lastBlock; block += 1) {
       const start = block * BLOCK_ROWS;
       let end = Math.min(count, start + BLOCK_ROWS);
+      for (let index = start; index < end; index += 1) {
+        if (rows[index]! >= STROKE_START && index + 1 < count && rows[index + 1]! < STROKE_START) level!.lines += 1;
+      }
       // A stroke that starts in the next block is not part of this one.
       if (end < count && rows[end]! < STROKE_START) end += 1;
       let minX = 0xffff_ffff;
@@ -245,6 +254,8 @@ export class PathSample {
   private readonly places: Uint32Array;
   /** One bit for every second shift at which a row stays. */
   private readonly stays: Uint16Array;
+  /** The same for first rows of strokes with more than one row. */
+  private readonly lines: Uint16Array;
   private readonly count: number;
   private readonly weight: number;
 
@@ -252,6 +263,8 @@ export class PathSample {
     const chunks = Math.min(SAMPLE_CHUNKS, Math.ceil(rowCount / CHUNK_ROWS));
     this.places = new Uint32Array(chunks * CHUNK_ROWS * 4);
     this.stays = new Uint16Array(chunks * CHUNK_ROWS);
+    this.lines = new Uint16Array(chunks * CHUNK_ROWS);
+    const firstRows = new Uint32Array(SAMPLE_SHIFTS);
     const lastX = new Uint32Array(SAMPLE_SHIFTS);
     const lastY = new Uint32Array(SAMPLE_SHIFTS);
     const lastHeight = new Float64Array(SAMPLE_SHIFTS);
@@ -290,6 +303,8 @@ export class PathSample {
             (!isStart || (dots & flag) !== 0)) continue;
           // Whether the first row of a piece stays depends on the row before it.
           if (hasLast || isStart || shift === 0) stays |= flag;
+          if (isStart) firstRows[index] = count;
+          else if ((dots & flag) !== 0) this.lines[firstRows[index]!]! |= flag;
           dots = isStart ? dots | flag : dots & ~flag;
           nextStarts &= ~flag;
           lastX[index] = px;
@@ -305,21 +320,23 @@ export class PathSample {
     this.weight = seen === 0 ? 1 : rowCount / seen;
   }
 
-  /** The finest shift from `shift` to `maxShift` with up to `maxRows` rows in an area. */
+  /** The finest shift from `shift` to `maxShift` with up to `maxRows` rows in an area, but none that hides short paths. */
   findShift(area: Area | null, originX: number, originY: number, shift: number, maxShift: number, maxRows: number): number {
     const counts = this.countRows(area, originX, originY);
+    const lines = this.countRows(area, originX, originY, this.lines);
     let found = shift;
-    while (found < maxShift && counts[found >>> 1]! > maxRows) found += 2;
+    while (found < maxShift && counts[found >>> 1]! > maxRows &&
+      !hidesPaths(lines[shift >>> 1]!, lines[(found >>> 1) + 1]!, counts[found >>> 1]!)) found += 2;
     return found;
   }
 
   /** Rows of the levels with a shift of 0, 2, 4 and so on. */
-  countRows(area: Area | null, originX: number, originY: number): readonly number[] {
+  countRows(area: Area | null, originX: number, originY: number, bits = this.stays): readonly number[] {
     const isVisible = createBlockTest(this.places, area, originX, originY);
     const counts = new Array<number>(SAMPLE_SHIFTS).fill(0);
     for (let row = 0; row < this.count; row += 1) {
       if (!isVisible(row)) continue;
-      const stays = this.stays[row]!;
+      const stays = bits[row]!;
       for (let index = 0; index < SAMPLE_SHIFTS; index += 1) counts[index]! += stays >>> index & 1;
     }
     return counts.map((count) => count * this.weight);
