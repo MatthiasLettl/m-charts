@@ -433,6 +433,8 @@ test('an update reports the view that it ends with', async ({ page }) => {
   for (const isControlled of [false, true]) {
     expect(await call(page, 'updateWithPlace', isControlled)).toEqual([{ isKnown: true, top: 0 }, { isKnown: true, top: 50 }]);
   }
+  expect(await call(page, 'updateManyWithPlace')).toEqual([5000, 5000, 7]);
+  await call(page, 'close');
   expect(await call(page, 'echoOverview')).toEqual({ withPlace: [true, true], withView: [true, true] });
   await call(page, 'close');
 });
@@ -448,6 +450,28 @@ test('a zoom with the wheel stays a step when scrolling follows, also over butto
   await page.locator('canvas').first().evaluate((canvas) => {
     for (const ctrlKey of [true, false]) canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 200, clientY: 200, ctrlKey, deltaY: 60 }));
   });
+  await page.waitForTimeout(250);
+  expect((await call(page, 'takeLog')).filter((entry) => entry.endsWith('commit'))).toEqual(['zoom commit', 'scroll commit']);
+
+  // Windows and Linux repeat a held key.
+  await page.locator('#host').focus();
+  await page.mouse.move(200, 200);
+  for (let notch = 0; notch < 6; notch += 1) {
+    await page.keyboard.down('Control');
+    await page.mouse.wheel(0, -30);
+  }
+  await page.keyboard.up('Control');
+  await page.waitForTimeout(250);
+  expect((await call(page, 'takeLog')).filter((entry) => entry.endsWith('commit'))).toEqual(['zoom commit']);
+
+  // The scrollbar at the right edge.
+  await page.mouse.move(200, 200);
+  await page.keyboard.down('Control');
+  await page.mouse.wheel(0, 30);
+  await page.keyboard.up('Control');
+  await page.mouse.move(794, 300);
+  await page.mouse.down();
+  await page.mouse.up();
   await page.waitForTimeout(250);
   expect((await call(page, 'takeLog')).filter((entry) => entry.endsWith('commit'))).toEqual(['zoom commit', 'scroll commit']);
   await call(page, 'close');
@@ -529,7 +553,7 @@ test('a link filters the table, or only marks its selection elsewhere', async ({
 
 test('a stream still follows after a selection, another size or a hidden start', async ({ page }) => {
   expect(await call(page, 'followOn')).toEqual({
-    afterEcho: [true, true], afterResize: [true, true], afterSelection: [true, true], afterTab: [true, true], withLessRoom: true,
+    afterEcho: [true, true], afterFullEcho: [true, true, true], afterOptions: true, afterResize: [true, true], afterSelection: [true, true], afterTab: [true, true], withLessRoom: true,
   });
   await call(page, 'feed', null);
   await call(page, 'close');

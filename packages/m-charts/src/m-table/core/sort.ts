@@ -177,16 +177,8 @@ function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: s
   const hasExactTimes = axis?.kind === 'datetime-ns' && Array.isArray(axis.epochNsValues) && axis.epochNsValues.length > 0;
   if (source.kind === 'datetime-ns' && (hasExactTimes || !ArrayBuffer.isView(values)) && !(values instanceof BigInt64Array || values instanceof BigUint64Array)) {
     // Encoded times can be too coarse for close ones. The exact ones are in the list.
-    const times = new BigInt64Array(rowCount);
-    const missing = new Uint8Array(rowCount);
-    for (let row = 0; row < rowCount; row += 1) {
-      const time = source.read(row) as bigint | null;
-      if (time === null) missing[row] = 1;
-      else times[row] = time;
-      if (row % (ROWS_PER_STEP >> 3) === 0) yield;
-    }
-    const keys: SortKeys = yield* createSortKeys({ ...source, axis: undefined, values: times as unknown as ArrayLike<ClientDataValue> }, rowCount);
-    return { ...keys, missing };
+    const keys = yield* createBigIntKeys(source, rowCount);
+    if (keys !== null) return keys;
   }
   const isPlain = axis === undefined || axis.kind === 'boolean' || axis.kind === 'datetime-ns' ||
     (axis.kind === 'numeric' && (axis.encodedScale ?? 1) === 1 && (axis.encodedOffset ?? 0) === 0);
@@ -211,7 +203,26 @@ function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: s
       return { high, isOwned: true, low, missing: null };
     }
   }
+  if (isPlain && source.kind === 'numeric' && Array.isArray(values)) {
+    const keys = yield* createBigIntKeys(source, rowCount);
+    if (keys !== null) return keys;
+  }
   return yield* createNumberKeys(source.readNumber!, rowCount);
+}
+
+/** Null when a value is no whole number of 64 bits. */
+function* createBigIntKeys(source: TableColumnSource, rowCount: number): RowWork<SortKeys | null> {
+  const numbers = new BigInt64Array(rowCount);
+  const missing = new Uint8Array(rowCount);
+  for (let row = 0; row < rowCount; row += 1) {
+    const value = source.read(row);
+    if (value === null) missing[row] = 1;
+    else if (typeof value === 'bigint' && BigInt.asIntN(64, value) === value) numbers[row] = value;
+    else return null;
+    if (row % (ROWS_PER_STEP >> 3) === 0) yield;
+  }
+  const keys: SortKeys = yield* createSortKeys({ ...source, axis: undefined, values: numbers as unknown as ArrayLike<ClientDataValue> }, rowCount);
+  return { ...keys, missing };
 }
 
 function splitWords(words: Uint32Array, low: Uint32Array, high: Uint32Array, sign: number, from: number, to: number): void {

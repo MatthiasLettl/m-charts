@@ -358,6 +358,12 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     flingFrame = requestAnimationFrame(step);
   };
 
+  // What moved the rows before ends with every press, also on a scrollbar or in the header.
+  disposables.add(addEventListenerDisposable(hostElement, 'pointerdown', () => {
+    stopFling();
+    commitMove();
+  }, { capture: true }));
+
   // Drags
 
   const startDrag = (event: NormalizedPointerEvent, gesture: string, action: ResolvedGestureAction | null, zone: Zone): TableDrag | null => {
@@ -547,8 +553,6 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
 
   const press = (event: NormalizedPointerEvent, zone: Zone) => {
     if (drag !== null) return;
-    stopFling();
-    commitMove();
     // A click needs no outline that says where the keyboard is.
     hostElement.toggleAttribute('data-pointer-focus', true);
     hostElement.focus({ preventScroll: true });
@@ -685,7 +689,6 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   const pinch = (phase: 'commit' | 'preview' | 'start', touch: TouchPinch, event: NormalizedPointerEvent) => {
     const { center, moved, scale, startCenter } = touch;
     if (phase === 'start') {
-      commitMove();
       pinchAction = rowGestures('touch-pinch', event.modifiers);
       pinchViewport = getViewport();
       if (changesPlot(pinchAction)) hideHover();
@@ -840,10 +843,10 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   input.on('key', (event) => {
     // Fields and buttons in the header keep their keys.
     if (event.type !== 'keydown' || event.defaultPrevented || event.originalEvent.target !== hostElement) return;
-    commitMove();
     hostElement.removeAttribute('data-pointer-focus');
     const pressed = rowGestures.key(event, true);
     if (pressed === null || (event.repeat && pressed.action.action !== 'move' && pressed.action.action !== 'resize')) return;
+    commitMove();
     if (runKey(pressed.action, pressed.gesture, event)) consumeNativeInteraction(event.originalEvent);
   });
   input.on('blur', () => {

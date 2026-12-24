@@ -511,6 +511,29 @@ export async function updateWithPlace(isControlled: boolean) {
   return results;
 }
 
+/** A place for rows that are still sorted in the background, after a filter and after a zoom, and when somebody scrolls first. */
+export async function updateManyWithPlace() {
+  const createMany = (count: number): TableColumns => ({ values: { value: Float32Array.from({ length: count }, (_, row) => (row * 37) % 10_007) } });
+  const sort = [{ columnId: 'value', direction: 'ascending' }] as const;
+  const ready = async () => { while (plot.commands.getStateSnapshot().isOrdering) await settle(); };
+  const tops: number[] = [];
+  for (const prepare of [() => {}, () => plot.commands.zoomToRows({ from: 0, to: 3 })]) {
+    plot = await createTablePlot(host, { columns: createMany(1000), sort });
+    prepare();
+    // The application knows the place that it passed, so any report would be a wrong one.
+    plot.on('viewportchange', ({ viewport }) => tops.push(-viewport.top));
+    plot.update({ columns: createMany(400_000), viewport: { rows: null, top: 5000 } });
+    await ready();
+    tops.push(plot.commands.getLayout().viewport.top);
+    await close();
+  }
+  plot = await createTablePlot(host, { columns: createMany(1000), sort });
+  plot.update({ columns: createMany(400_000), viewport: { top: 5000 } });
+  plot.commands.setViewport({ top: 7 }, 'scroll');
+  await ready();
+  return [...tops, plot.commands.getLayout().viewport.top];
+}
+
 /** The overview stays one when an application passes back its view together with a change that takes room. */
 export async function echoOverview() {
   plot = await createTablePlot(host, { columns: createColumns(500), spec: { columns: [{ key: 'id', width: 780 }] } });
@@ -540,6 +563,17 @@ export async function followOn() {
   const afterSelection = await check();
   await update({ viewport: plot.commands.getStateSnapshot().viewport });
   const afterEcho = await check();
+  // An application that passes back everything it has must not go around in circles.
+  let echoes = 0;
+  const stop = plot.on('viewportchange', ({ viewport }) => {
+    echoes += 1;
+    if (echoes < 20) plot.update({ columnLayout: plot.commands.getStateSnapshot().columnLayout, headerHeight: 36, viewport });
+  });
+  const afterFullEcho = [...await check(), echoes < 5];
+  stop();
+  await update({ checkboxes: true, rowHeight: 40 });
+  const afterOptions = isAtEnd();
+  await update({ checkboxes: false, rowHeight: 28 });
   host.style.height = '460px';
   await settle();
   const afterResize = await check();
@@ -553,7 +587,7 @@ export async function followOn() {
   await openStream('expand');
   host.style.display = '';
   await settle();
-  return { afterEcho, afterResize, afterSelection, afterTab: await check(), withLessRoom };
+  return { afterEcho, afterFullEcho, afterOptions, afterResize, afterSelection, afterTab: await check(), withLessRoom };
 }
 
 /** Two clicks on the box of the header right after a change, before the counts for it are ready. */

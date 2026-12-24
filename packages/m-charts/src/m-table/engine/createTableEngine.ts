@@ -469,6 +469,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       });
       return;
     }
+    // Somebody moved on before the rows for an earlier place were ready.
+    places.delete('data');
     setView(next, change.rowHeight !== undefined);
     requestRender();
     if (phase === 'commit' || !equalTableViewports(before, viewport)) emitViewport(reason, phase);
@@ -1176,7 +1178,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         if (next.rows?.mask !== viewport.rows?.mask) {
           viewport = { ...viewport, rows: next.rows };
           void refreshOrder('zoom', () => setView({ ...next, rows: viewport.rows }, asksHeight));
-        } else setView(next, asksHeight);
+        } else {
+          // Rows that are still sorted in the background can have room for this place.
+          if (isOrdering) places.set('data', () => setView({ ...next, rows: viewport.rows }, asksHeight));
+          setView(next, asksHeight);
+        }
       } else if (changes.rowHeight !== undefined && viewport.rowHeight === Math.max(MIN_TEXT_ROW_HEIGHT, previousOptions.rowHeight ?? DEFAULT_ROW_HEIGHT)) {
         viewport = { ...viewport, rowHeight: getNormalRowHeight() };
       }
@@ -1185,7 +1191,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     }
     clampViewport(endsZoom || order.count !== before.order.count ? 'rows' : nextViewport === undefined ? 'resize' : 'programmatic');
     requestRender();
-    if (isNewData || changes.columnLayout !== undefined || changes.headerHeight !== undefined || hasNewFont) emitLayoutChange('update');
+    if (isNewData || hasNewFont || [changes.checkboxes, changes.columnLayout, changes.headerHeight, changes.rowHeight].some((change) => change !== undefined)) emitLayoutChange('update');
   }
 
   function resize(next: typeof size): void {
@@ -1333,6 +1339,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     layout();
     clampViewport('resize');
     requestRender();
+    emitLayoutChange('update');
   };
   document.fonts?.addEventListener?.('loadingdone', refreshFonts);
   disposables.defer(() => document.fonts?.removeEventListener?.('loadingdone', refreshFonts));

@@ -117,8 +117,9 @@ export async function mountTableStream<T extends TablePlotInstance>(
     following: viewportPolicy === 'expand',
   });
   // With less room the newest rows would wait below until the next batch.
-  const keepNewest = plot.on('layoutchange', () => {
-    if (tracking.controller.getViewportFollowing() && hasNewestEnd()) plot.commands.setViewport({ top: storage.rowCount }, 'stream');
+  const keepNewest = plot.on('layoutchange', ({ layout: { bodyHeightCssPx, rowCount, viewport } }) => {
+    const isBelow = viewport.top + bodyHeightCssPx / viewport.rowHeight < rowCount - 0.01;
+    if (isBelow && tracking.controller.getViewportFollowing() && hasNewestEnd()) plot.commands.setViewport({ top: storage.rowCount }, 'stream');
   });
   const stops = pauseViewportFollowingOnInteraction ? [
     keepNewest,
