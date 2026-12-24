@@ -128,8 +128,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   /** Positions that are already known, since finding one can mean reading all rows. */
   let positions: { readonly byRow: Map<number, number>; readonly order: TableRowOrder } = { byRow: new Map(), order };
 
+  // An application can have filled the same array again since the last table.
+  if (columns.sourceIndex !== undefined && !viewSources.has(columns)) invalidateRows(columns.sourceIndex);
+
   // Marks
   let selectedSourceIndices = options.selectedSourceIndices ?? EMPTY;
+  /** Whether a selection names rows that a stream can still add. */
+  let hasLateRows = false;
   let selectedMask: RowMask | null = toMask(selectedSourceIndices);
   let selectedCounts: { readonly counts: Uint8Array; readonly mask: RowMask; readonly order: TableRowOrder; readonly total: number } | null = null;
   let hasScrollbarMarks = false;
@@ -175,7 +180,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   const header = createTableHeader(document, idPrefix, () => {
     // Rows that a filter or a zoom hides stay as they are.
     const visible = createPositionMask(order, 0, order.count, rowCount);
-    if (getCheckedState() === 'all') takeOut(visible, 'programmatic', performance.now());
+    // The count for the box can still be on its way.
+    const isAll = selectedMask !== null && visible.every((word, index) => (word & ~selectedMask![index]!) === 0);
+    if (isAll) takeOut(visible, 'programmatic', performance.now());
     else {
       commitSelection(visible, 'append', 'programmatic', performance.now());
       checkedState = 'all';
@@ -241,6 +248,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       for (let index = 0; index < sourceIndices.length; index += 1) {
         const row = sourceIndices[index]!;
         if (row < rowCount) mask[row >>> 5]! |= 1 << (row & 31);
+        else hasLateRows = true;
       }
       return mask;
     }
@@ -307,9 +315,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   /** Row numbers and times are often widest at the end. */
-  const sampleOrder = () => [...sampleRows(order.count, WIDTH_SAMPLE_ROWS), ...(order.count > 0 ? [order.count - 1] : [])].map(getRow);
+  const sampleEnds = (count: number) => [...sampleRows(count, WIDTH_SAMPLE_ROWS), ...(count > 0 ? [count - 1] : [])];
 
-  function getContentWidth(column: ResolvedTableColumn, rows = sampleOrder()): number {
+  /** Of all rows by default, so that a filter or a sort does not move the columns. */
+  function getContentWidth(column: ResolvedTableColumn, rows: readonly number[] = sampleEnds(rowCount)): number {
     const { base } = fonts;
     if (column.spec.key === undefined) return clamp(Math.ceil(measure(column.label, toCssFont({ ...base, size: 12, weight: 600 }), 12)) + 24, 44, column.maxWidth);
     const label = measure(column.label + (column.unit === undefined ? '' : ` ${column.unit}`), toCssFont({ ...base, size: 12, weight: 600 }), 12);
@@ -318,6 +327,15 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const slot = header.getSlot(column.id)?.offsetWidth ?? 0;
     const width = Math.max(label + HEADER_EXTRA_CSS_PX + slot, Math.max(0, ...cells) + 2 * CELL_PADDING + 4);
     return clamp(Math.ceil(width), column.minWidth, column.maxWidth);
+  }
+
+  /** Follows new values and fonts, where nobody chose a width. `added` only makes the columns wider. */
+  function fitAutoWidths(added?: readonly number[]): void {
+    states = states.map((state) => {
+      if (!autoWidths.has(state.id)) return state;
+      const width = Math.min(MAX_AUTO_WIDTH, getContentWidth(resolved.find(({ id }) => id === state.id)!, added));
+      return { ...state, width: added === undefined ? width : Math.max(state.width, width) };
+    });
   }
 
   /** Every column once: the requested ones first, then the others in the order of the spec. */
@@ -747,7 +765,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   function toRowSet(request: TableRowRequest): TableRowSet {
-    if ('rows' in request) return { ...request.rows, mask: resizeRowMask(request.rows.mask, rowCount) };
+    if ('rows' in request) return resizeSet(request.rows);
     const mask = 'sourceIndices' in request
       ? toMask(request.sourceIndices) ?? createRowMask([], rowCount)
       : createPositionMask(order, Math.floor(Math.min(request.from, request.to)), Math.floor(Math.max(request.from, request.to)) + 1, rowCount);
@@ -839,7 +857,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       if (disposed) return;
       for (const column of resolved) {
         if (columnId !== undefined && column.id !== columnId) continue;
-        changeState(column.id, { width: getContentWidth(column) });
+        changeState(column.id, { width: getContentWidth(column, sampleEnds(order.count).map(getRow)) });
         autoWidths.delete(column.id);
       }
       emitColumnLayout(columnId ?? null, 'fit', 'commit');
@@ -999,8 +1017,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     zoomToRows: (request) => zoomToSet(toRowSet(request)),
   };
 
-  const resizeSet = (rows: TableRowSet): TableRowSet =>
-    rows.mask.length === Math.ceil(rowCount / 32) ? rows : { ...rows, mask: resizeRowMask(rows.mask, rowCount) };
+  const resizeSet = (rows: TableRowSet): TableRowSet => {
+    const mask = resizeRowMask(rows.mask, rowCount);
+    return mask === rows.mask ? rows : { count: countRowMask(mask), mask };
+  };
 
   const instance: TablePlotInstance = {
     canvas, commands, hostElement, overlayElement,
@@ -1022,13 +1042,14 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   };
 
   /** Reads other data, or keeps the current one and explains what is wrong with it. */
-  function applyData(nextColumns: TableColumns, nextSpec: TablePlotSpec): void {
+  function applyData(nextColumns: TableColumns, nextSpec: TablePlotSpec, nextSort: readonly TableSort[] = []): void {
     const before = { columns, resolved, rowCount, spec };
     columns = nextColumns;
     spec = nextSpec;
     rowCount = getTableRowCount(columns);
     try {
       resolved = resolveColumns();
+      checkSort(nextSort);
     } catch (error) {
       ({ columns, resolved, rowCount, spec } = before);
       throw error;
@@ -1058,20 +1079,22 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     // An application can fill the same arrays again. Those of a client view stay as they are.
     const isRefilled = nextColumns !== columns && !viewSources.has(nextColumns);
     if (isRefilled && nextColumns.sourceIndex !== undefined) invalidateRows(nextColumns.sourceIndex);
-    if (isNewData) {
-      try {
-        applyData(nextColumns, nextSpec);
-      } catch (error) {
-        optionsState = previousOptions;
-        throw error;
-      }
-      if (before.rowCount !== rowCount && viewport.rows !== null) viewport = { ...viewport, rowHeight: getNormalRowHeight(), rows: null };
+    try {
+      if (isNewData) applyData(nextColumns, nextSpec, changes.sort);
+      else checkSort(changes.sort ?? []);
+    } catch (error) {
+      optionsState = previousOptions;
+      throw error;
     }
-    if (changes.font !== undefined || changes.numberFont !== undefined) fonts = readFonts();
+    const endsZoom = before.rowCount !== rowCount && viewport.rows !== null;
+    if (endsZoom) viewport = { ...viewport, rowHeight: getNormalRowHeight(), rows: null };
+    const hasNewFont = changes.font !== undefined || changes.numberFont !== undefined;
+    if (hasNewFont) fonts = readFonts();
     if ('theme' in changes) theme = readTheme();
     if (nextSpec !== before.spec || changes.columnLayout !== undefined) {
       states = resolveStates(changes.columnLayout?.map(completeState) ?? mergeStates(before.resolved), states);
     }
+    if (isRefilled || hasNewFont) fitAutoWidths();
     if (nextSelection !== undefined && nextSelection !== selectedSourceIndices) {
       if (!isVisibleLinkedRows(nextSelection) && !equalIndices(selectedSourceIndices, nextSelection)) {
         ownSelections.delete(instance);
@@ -1102,8 +1125,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       viewport = { ...viewport, rowHeight: getNormalRowHeight() };
     }
     clampViewport('programmatic');
+    if (endsZoom && nextViewport === undefined) emitViewport('rows', 'commit');
     requestRender();
-    if (isNewData || changes.columnLayout !== undefined || changes.headerHeight !== undefined) emitLayoutChange('update');
+    if (isNewData || changes.columnLayout !== undefined || changes.headerHeight !== undefined || hasNewFont) emitLayoutChange('update');
   }
 
   function resize(next: typeof size): void {
@@ -1124,19 +1148,25 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       applyData(next, optionsState.spec ?? createDefaultTableSpec(next));
       optionsState = { ...optionsState, columns: next };
       if (viewport.rows !== null) viewport = { ...viewport, rows: { ...viewport.rows, mask: resizeRowMask(viewport.rows.mask, rowCount) } };
-      if (selectedMask !== null) selectedMask = resizeRowMask(selectedMask, rowCount);
+      if (hasLateRows) {
+        hasLateRows = false;
+        selectedMask = toMask(selectedSourceIndices);
+      } else if (selectedMask !== null) selectedMask = resizeRowMask(selectedMask, rowCount);
+      if (hoverRow < 0 && hoveredIndex !== null) hoverRow = toRow(hoveredIndex);
       if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
-      const added = [...sampleRows(rowCount - from, 8).map((row) => from + row), rowCount - 1];
-      states = states.map((state) => autoWidths.has(state.id)
-        ? { ...state, width: Math.max(state.width, Math.min(MAX_AUTO_WIDTH, getContentWidth(resolved.find(({ id }) => id === state.id)!, added))) } : state);
+      fitAutoWidths([...sampleRows(rowCount - from, 8).map((row) => from + row), rowCount - 1]);
       layout();
       if (sort.length === 0) {
         void refreshOrder('data');
         return;
       }
       // New rows wait at the end. A sort for every batch would never end.
+      const wasOverview = isOverview();
       if (viewport.rows === null) order = appendRows(order, from, rowCount);
       levels.clear();
+      hostElement.setAttribute('aria-rowcount', String(order.count + 1));
+      if (wasOverview) viewport = { ...viewport, rowHeight: 0 };
+      clampViewport('rows');
       requestRender();
       emitter.emit('rowschange', { reason: 'data', rowCount: order.count });
       if (!isOrdering) void refreshOrder('data');
@@ -1187,7 +1217,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   // First frame. The renderer comes first, since it measures the widths of the columns.
   let geometry: TableGeometry = { bodyHeight: 0, bodyWidth: 0, boxes: [], checkboxWidth: 0, contentWidth: 0, hasHorizontalScrollbar: false, headerHeight: 0, pinnedWidth: 0 };
-  let viewport: TableViewport = { left: 0, rowHeight: getNormalRowHeight(), rows: options.viewport?.rows ?? null, top: 0 };
+  let viewport: TableViewport = { left: 0, rowHeight: getNormalRowHeight(), rows: options.viewport?.rows ? resizeSet(options.viewport.rows) : null, top: 0 };
   try {
     renderer = new TableRenderer(canvas);
   } catch (error) {
@@ -1200,7 +1230,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   layout();
   hostElement.setAttribute('aria-rowcount', String(order.count + 1));
   void refreshOrder('data');
-  viewport = clampView({ ...viewport, ...options.viewport });
+  viewport = clampView({ ...viewport, ...options.viewport, rows: viewport.rows });
   if (renderer !== null) {
     disposables.add(createResizeLifecycle(hostElement, ({ cssSize }) => resize(cssSize)));
     emitRenderState('ready');
@@ -1236,8 +1266,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (disposed) return;
     fonts = readFonts();
     renderer?.fitter.clear();
-    states = states.map((state) => autoWidths.has(state.id)
-      ? { ...state, width: Math.min(MAX_AUTO_WIDTH, getContentWidth(resolved.find(({ id }) => id === state.id)!)) } : state);
+    fitAutoWidths();
     layout();
     clampViewport('programmatic');
     requestRender();

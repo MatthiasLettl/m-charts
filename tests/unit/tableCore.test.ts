@@ -99,6 +99,9 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   assert.equal(countRowMask(intersectMasks(even, createPositionMask({ count: 100, order: null }, 0, 10, 100))!), 5);
   assert.equal(intersectMasks(null, undefined), null);
   assert.equal(countRowMask(resizeRowMask(even, 200)), 50);
+  // The word of the last row can lose rows without getting shorter.
+  assert.deepEqual([...resizeRowMask(Uint32Array.of(0b1101), 3)], [0b101]);
+  assert.deepEqual([...resizeRowMask(Uint32Array.of(0xffff_ffff), 32)], [0xffff_ffff]);
 }
 
 // The overview shows the same averages and shares as reading every row.
@@ -172,6 +175,11 @@ const resolve = (columns: TableColumns, spec: TablePlotSpec = createDefaultTable
   assert.deepEqual([0n, day / 2n, day + 1_000_000_000n].map(formatTime), ['1970-01-01', '1970-01-01 12:00', '1970-01-02 00:00:01']);
   const doubles = resolve({ values: { double: Float64Array.of(10_000_000.25, 10_000_000.375), single: Float32Array.of(0.1, 1) } });
   assert.deepEqual(doubles.map(({ format }) => [format(0), format(1)]), [['10,000,000.250', '10,000,000.375'], ['0.1', '1.0']]);
+  assert.deepEqual([0, 1].map(resolve({ values: { value: Float64Array.of(4_194_303.75, 4_194_304) } })[0]!.format), ['4,194,303.75', '4,194,304.00']);
+  // Numbers between the samples keep their decimals too.
+  const whole = Float64Array.from({ length: 10_000 }, (_, row) => row * 1000);
+  whole.set([0.4, 2.5, 1 / 3, 0.0000015, 1_234_567.123456], 1);
+  assert.deepEqual([0, 1, 2, 3, 4, 5, 6].map(resolve({ values: { whole } })[0]!.format), ['0', '0.4', '2.5', '0.333333', '0.0000015', '1,234,567.123456', '6000']);
 }
 
 // What a table does not accept, and columns without values

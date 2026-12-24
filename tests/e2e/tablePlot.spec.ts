@@ -332,7 +332,9 @@ test('rows can be found, marked and updated', async ({ page }) => {
   await call(page, 'run', 'fitRows');
   await call(page, 'run', 'zoomToRows', { from: 0, to: 199 });
   expect((await read(page)).rowHeight).toBeLessThan(14);
+  await call(page, 'takeLog');
   await call(page, 'updateColumns', 1200);
+  expect(await call(page, 'takeLog')).toContain('rows commit');
   expect(await read(page)).toMatchObject({ rowCount: 1200, rowHeight: ROW, zoomed: null });
   await call(page, 'updateColumns', 2);
   expect(await read(page)).toMatchObject({ rowCount: 2, sort: ['id descending'], zoomed: null });
@@ -385,7 +387,7 @@ test('a new order keeps the filter, the zoom and new names', async ({ page }) =>
   await call(page, 'close');
   expect(await call(page, 'sortRenamedCategories')).toEqual([[0, 1, 2], [2, 1, 0]]);
   await call(page, 'close');
-  expect(await call(page, 'refillRows')).toEqual({ after: [0, 1, 2], before: [2, 1, 0], copied: '3', hover: 40, position: 2 });
+  expect(await call(page, 'refillRows')).toEqual({ after: [0, 1, 2], before: [2, 1, 0], copied: '3', hover: 40, position: 2, recreated: 0 });
   await call(page, 'close');
 });
 
@@ -397,6 +399,16 @@ test('a column that somebody unpinned stays so on the next visits', async ({ pag
 
 test('taking out a row leaves hidden rows selected', async ({ page }) => {
   expect(await call(page, 'toggleHidden')).toEqual({ boxes: [[0, 1, 2], [2]], linked: [2], own: [2] });
+  await call(page, 'close');
+});
+
+test('columns without a chosen width fit new values and fonts', async ({ page }) => {
+  expect(await call(page, 'refit')).toEqual({ error: 'Cannot sort by "other", which is not a column of the table.', fits: true, grows: true, text: 2 });
+  await call(page, 'close');
+});
+
+test('the box in the header does not wait for the counts', async ({ page }) => {
+  expect(await call(page, 'clickHeaderBoxFast')).toEqual([200, 0]);
   await call(page, 'close');
 });
 
@@ -451,12 +463,20 @@ test('a stream appends rows and follows them until somebody scrolls', async ({ p
   await call(page, 'run', 'zoomToRows', { from: 0, to: 199 });
   await call(page, 'resume');
   expect(await read(page)).toMatchObject({ rowHeight: ROW, top: 237, zoomed: null });
+  await call(page, 'run', 'showOverview');
+  await call(page, 'resume');
+  expect(await read(page)).toMatchObject({ rowHeight: ROW, top: 237 });
   await call(page, 'feed', null);
   await call(page, 'close');
 
   expect(await call(page, 'streamExactTimes')).toEqual([1, 0]);
   await call(page, 'close');
   expect(await call(page, 'streamDuringSort')).toEqual([2_000_000, 1_999_999]);
+  await call(page, 'close');
+  expect(await call(page, 'streamLateEncoding')).toEqual([
+    'Streamed table column "value" changed its encoding between batches.', 'Streamed table column "value" cannot use indexDisplay.', 'none',
+  ]);
+  expect(await call(page, 'streamLateMarks')).toEqual({ marks: { copied: '45', hover: 45 }, rowCount: 260, showsAll: true, top: 0 });
   await call(page, 'close');
   expect(await call(page, 'streamOtherEncoding')).toEqual({
     error: 'Streamed table column "zone" changed its encoding between batches.', isWider: true, rows: 2,

@@ -104,11 +104,11 @@ export async function mountTableStream<T extends TablePlotInstance>(
   let isDisposed = false;
   const tracking = createStreamingViewportController<number>({
     apply(rowCount, reason) {
-      const { sort, viewport } = plot.commands.getStateSnapshot();
-      // Resuming also ends a zoom, whose rows never get new ones.
-      if (reason === 'fit' && viewport.rows !== null) plot.commands.fitRows();
       // Sorted rows arrive anywhere, so there is no newest end to follow.
-      if (sort.length === 0) plot.commands.setViewport({ top: rowCount }, reason);
+      const newest = plot.commands.getStateSnapshot().sort.length === 0 && { top: rowCount };
+      // Resuming also ends a zoom, whose rows never get new ones, and makes the rows as high as usual.
+      if (reason === 'fit') plot.commands.setViewport({ rowHeight: Number.MAX_VALUE, rows: null, ...newest }, reason);
+      else if (newest) plot.commands.setViewport(newest, reason);
     },
     bounds: storage.rowCount,
     equal: (left, right) => left === right,
@@ -120,7 +120,7 @@ export async function mountTableStream<T extends TablePlotInstance>(
       if (reason !== 'stream' && reason !== 'fit' && reason !== 'rows') tracking.pause();
     }),
   ] : [];
-  if (viewportPolicy === 'expand') plot.commands.setViewport({ top: storage.rowCount }, 'stream');
+  if (viewportPolicy === 'expand' && plot.commands.getStateSnapshot().sort.length === 0) plot.commands.setViewport({ top: storage.rowCount }, 'stream');
 
   const done = (async () => {
     try {
@@ -224,12 +224,13 @@ class TableStreamStorage {
       if (sourceIndex![row] !== this.rowCount + row) throw new Error('Streamed table sourceIndex values must be contiguous source order.');
     }
     for (const [key, axis] of Object.entries(columns.axisByColumn ?? {})) {
-      const before = this.axisByColumn?.[key];
+      // Its values belong to the rows of one batch.
+      if (axis.kind === 'numeric' && axis.indexDisplay !== undefined) throw new Error(`Streamed table column "${key}" cannot use indexDisplay.`);
       const values = this.columns.get(VALUE + key)?.values;
-      if (before === undefined || values === undefined || isSameEncoding(before, axis)) continue;
-      // The first time of a column can come late. Nothing uses the encoding before.
+      if (values === undefined || isSameEncoding(this.axisByColumn?.[key], axis)) continue;
+      // The first time of a column can come late. Only numbers use an encoding.
       for (let row = 0; row < this.rowCount; row += 1) {
-        if (values[row] != null && !Number.isNaN(values[row])) throw new Error(`Streamed table column "${key}" changed its encoding between batches.`);
+        if (typeof values[row] === 'number' && !Number.isNaN(values[row])) throw new Error(`Streamed table column "${key}" changed its encoding between batches.`);
       }
     }
     this.reserve(this.rowCount + count);
@@ -276,10 +277,11 @@ class TableStreamStorage {
 }
 
 /** Whether the values before still mean the same. A later batch can know more categories. */
-function isSameEncoding(before: XyEncodedAxis, next: XyEncodedAxis): boolean {
-  if (before.kind === 'numeric' && next.kind === 'numeric') {
-    return (before.encodedScale ?? 1) === (next.encodedScale ?? 1) && (before.encodedOffset ?? 0) === (next.encodedOffset ?? 0);
+function isSameEncoding(before: XyEncodedAxis | undefined, next: XyEncodedAxis): boolean {
+  if (next.kind === 'numeric' && (before === undefined || before.kind === 'numeric')) {
+    return (before?.encodedScale ?? 1) === (next.encodedScale ?? 1) && (before?.encodedOffset ?? 0) === (next.encodedOffset ?? 0);
   }
+  if (before === undefined) return false;
   if (before.kind === 'datetime-ns' && next.kind === 'datetime-ns') {
     return before.datetimeOriginNsBigInt === next.datetimeOriginNsBigInt && (before.encodedScaleMs ?? 1) === (next.encodedScaleMs ?? 1);
   }

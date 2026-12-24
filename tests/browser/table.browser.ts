@@ -189,7 +189,13 @@ export async function refillRows() {
   await update({ columns: { sourceIndex, values }, selectedSourceIndices: Uint32Array.of(10), sort: [] });
   sourceIndex.reverse();
   await update({ columns: { sourceIndex, values } });
-  return { after, before, copied: plot.commands.getSelectionText(), hover, position: plot.commands.getRowPosition(10) };
+  const copied = plot.commands.getSelectionText();
+  const position = plot.commands.getRowPosition(10);
+  await close();
+  // Another table with the same array must not use what the first one knew about it.
+  sourceIndex.reverse();
+  plot = await createTablePlot(host, { columns: { sourceIndex, values } });
+  return { after, before, copied, hover, position, recreated: plot.commands.getRowPosition(10) };
 }
 
 /** Takes one row out of a selection of three while a filter hides the last one. */
@@ -269,6 +275,76 @@ export async function streamOtherEncoding() {
   const before = readWidth();
   const error = await streamed.streaming.done.then(() => null, (reason: Error) => reason.message);
   return { error, isWider: readWidth() > before, rows: plot.commands.getLayout().rowCount };
+}
+
+/** Batches that would change what the numbers before them mean. */
+export async function streamLateEncoding() {
+  const axis = { columnKey: 'value', domain: { max: 1, min: 0 }, kind: 'numeric' as const, parameterName: 'value', title: 'Value' };
+  const errors: string[] = [];
+  for (const change of [{ encodedScale: 100 }, { indexDisplay: { sourceValues: Float32Array.of(1) } }, {}]) {
+    const batches = {
+      async *[Symbol.asyncIterator]() {
+        yield { columns: { values: { value: Float32Array.of(3) } } };
+        yield { columns: { axisByColumn: { value: { ...axis, ...change } }, values: { value: Float32Array.of(4) } } };
+      },
+    };
+    const streamed = await createTableStreamingPlot(host, { dataSource: { batches } });
+    plot = streamed;
+    errors.push(await streamed.streaming.done.then(() => 'none', (reason: Error) => reason.message));
+    await close();
+  }
+  return errors;
+}
+
+/** Marks for a row that only comes with a later batch, and the overview of a sorted stream. */
+export async function streamLateMarks() {
+  await openStream('expand', [{ columnId: 'id', direction: 'ascending' }], { hoverSourceIndex: 45, selectedSourceIndices: Uint32Array.of(45) });
+  const { top } = plot.commands.getStateSnapshot().viewport;
+  await feed(20);
+  const marks = { copied: plot.commands.getSelectionText().split('\t')[0], hover: plot.commands.getStateSnapshot().hoverSourceIndex };
+  plot.commands.showOverview();
+  await feed(200);
+  const { rowCount, viewport } = plot.commands.getStateSnapshot();
+  const { bodyHeightCssPx } = plot.commands.getLayout();
+  return { marks, rowCount, showsAll: Math.round(bodyHeightCssPx / viewport.rowHeight) === rowCount, top };
+}
+
+/** Automatic widths after new values and another font, and what stays after an error. */
+export async function refit() {
+  plot = await createTablePlot(host, { columns: { values: { name: [], value: new Float32Array() } } });
+  const readWidths = () => plot.commands.getStateSnapshot().columnLayout.map(({ width }) => width!);
+  const isFitted = () => {
+    const before = readWidths();
+    plot.commands.fitColumn();
+    return before.every((width, index) => width === readWidths()[index]);
+  };
+  const values = { name: ['a long name of somebody', 'b'], value: Float32Array.of(1_234_567, 2) };
+  const empty = readWidths();
+  await update({ columns: { values } });
+  const filled = readWidths();
+  await update({ font: { size: 18 }, numberFont: { size: 18 } });
+  const large = readWidths();
+  const fits = isFitted();
+  let error = '';
+  try {
+    plot.update({ columns: { values: { name: ['a'], value: Float32Array.of(1) } }, sort: [{ columnId: 'other', direction: 'ascending' }] });
+  } catch (reason) {
+    error = (reason as Error).message;
+  }
+  return { error, fits, grows: [0, 1].every((at) => empty[at]! < filled[at]! && filled[at]! < large[at]!), text: plot.commands.getLayout().rowCount };
+}
+
+/** Two clicks on the box of the header right after a change, before the counts for it are ready. */
+export async function clickHeaderBoxFast() {
+  await open({ checkboxes: true });
+  const box = host.querySelector<HTMLInputElement>('.table-plot-select-all input')!;
+  box.click();
+  await settle();
+  plot.commands.toggleRow(0);
+  box.click();
+  const all = plot.commands.getStateSnapshot().selectedSourceIndices.length;
+  box.click();
+  return [all, plot.commands.getStateSnapshot().selectedSourceIndices.length];
 }
 
 /** Two times that are the same once they are encoded, each in a batch of its own. */
@@ -381,7 +457,7 @@ export async function checkLink(filters: boolean) {
 // Streams
 
 let push: ((count: number | null) => void) | null = null;
-export async function openStream(viewportPolicy: 'expand' | 'preserve', sort?: TablePlotOptions['sort']) {
+export async function openStream(viewportPolicy: 'expand' | 'preserve', sort?: TablePlotOptions['sort'], options: Partial<TablePlotOptions> = {}) {
   const queue: (number | null)[] = [40];
   let wake = () => {};
   push = (count) => {
@@ -400,7 +476,7 @@ export async function openStream(viewportPolicy: 'expand' | 'preserve', sort?: T
       }
     },
   };
-  plot = await createTableStreamingPlot(host, { dataSource: { batches, spec }, viewportPolicy, ...(sort && { sort }) });
+  plot = await createTableStreamingPlot(host, { dataSource: { batches, spec }, viewportPolicy, ...(sort && { sort }), ...options } as Parameters<typeof createTableStreamingPlot>[1]);
   plot.use(createDefaultTableBindings());
   listen();
   await settle();

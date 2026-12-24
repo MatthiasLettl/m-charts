@@ -68,9 +68,12 @@ export function createPositionMask({ count, order }: TableRowOrder, from: number
 /** Fits a mask to another number of rows. New rows are not marked. */
 export function resizeRowMask(mask: RowMask, rowCount: number): RowMask {
   const length = rowMaskLength(rowCount);
-  if (mask.length === length) return mask;
+  // The last word can also have rows that no longer exist.
+  const last = (rowCount & 31) === 0 ? 0xffff_ffff : 2 ** (rowCount & 31) - 1;
+  if (mask.length === length && (length === 0 || (mask[length - 1]! & ~last) === 0)) return mask;
   const next = new Uint32Array(length);
   next.set(mask.subarray(0, length));
+  if (length > 0) next[length - 1]! &= last;
   return next;
 }
 
