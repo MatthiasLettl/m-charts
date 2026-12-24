@@ -21,12 +21,17 @@ const OPTIONS = [
 </HeaderMenu>
 
 <script>
+  import { BASE, SITE_URL } from '../../pages.ts';
+
   // ThemeProvider.astro reads the same key before the first paint.
   const KEY = 'starlight-theme';
   const root = document.documentElement;
   const deviceIsLight = matchMedia('(prefers-color-scheme: light)');
   const button = document.querySelector<HTMLElement>('[popovertarget="theme-menu"]')!;
   const inputs = [...document.querySelectorAll<HTMLInputElement>('#theme-menu input')];
+
+  const demoLinks = [...document.querySelectorAll<HTMLAnchorElement>(`[data-demo-link], main a[href^="${SITE_URL}/"]`)]
+    .filter(({ pathname }) => !pathname.startsWith(`${BASE}/`));
 
   function show(choice: string): void {
     root.dataset.themeChoice = choice;
@@ -37,11 +42,12 @@ const OPTIONS = [
       button.title = `${button.dataset.menuLabel}: ${input.parentElement!.textContent.trim()}`;
       button.ariaLabel = button.title;
     }
-    for (const link of document.querySelectorAll<HTMLAnchorElement>('[data-demo-link]')) {
+    for (const link of demoLinks) {
       const url = new URL(link.href);
+      if (root.lang === 'de') url.searchParams.set('lang', 'de');
       if (choice === 'auto') url.searchParams.delete('theme');
       else url.searchParams.set('theme', choice);
-      link.href = `${url.pathname}${url.search}`;
+      link.href = url.origin === location.origin ? `${url.pathname}${url.search}${url.hash}` : url.href;
     }
   }
 

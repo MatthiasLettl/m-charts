@@ -170,6 +170,13 @@ test('keeps the theme from and to the demo, and on the next page', async ({ page
   await expect(page.getByRole('link', { name: 'Live demo' })).toHaveAttribute('href', '/');
 });
 
+test('links to the demo in the text keep the language and the theme too', async ({ page }) => {
+  await page.goto(`${pageUrl('de', 'guides/tables')}?theme=dark`);
+  const links = page.locator('main a[href*="/m-table"]');
+  await expect(links.first()).toHaveAttribute('href', /\/m-table\?lang=de&theme=dark$/u);
+  await expect(page.locator('main a[href*="/docs/"][href*="theme="]')).toHaveCount(0);
+});
+
 test('a menu of the header closes when the keyboard leaves it, and stays out of print', async ({ page }) => {
   await page.setViewportSize({ height: 800, width: 390 });
   await page.goto(pageUrl('en', 'guides/scatter'));
@@ -187,7 +194,7 @@ test('a menu of the header closes when the keyboard leaves it, and stays out of 
   await expect(page.locator('.menu-toggle')).toBeFocused();
   await button.click();
   await page.emulateMedia({ media: 'print' });
-  for (const hidden of [menu, button, page.locator('.menu-toggle'), page.getByRole('link', { name: 'm-charts on GitHub' })]) await expect(hidden).toBeHidden();
+  for (const hidden of [menu, button, page.locator('.menu-toggle'), page.getByRole('link', { name: 'm-charts on GitHub' }), page.locator('.page-actions')]) await expect(hidden).toBeHidden();
   await expect(page.locator('.site-title')).toBeVisible();
 });
 

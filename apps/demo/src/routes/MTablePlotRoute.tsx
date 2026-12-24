@@ -231,6 +231,8 @@ export function MTablePlotRoute() {
   }), [renderer, rides]);
   const rideView = useMemo(() => (rides === null ? null : createRideView(createRideColumns(rides, firstTexts))), [firstTexts, rides]);
   const view = rideView?.view ?? null;
+  // An import can bring the colors of the other theme or of another choice.
+  const [importCount, setImportCount] = useState(0);
   const lastColor = useRef<RowColorChoice>(rowColor === 'none' ? 'mark' : rowColor);
   const latest = useRef({ checkboxes, rowColor, selected, themeMode });
   useEffect(() => { latest.current = { checkboxes, rowColor, selected, themeMode }; });
@@ -249,7 +251,9 @@ export function MTablePlotRoute() {
         return;
       }
       const values = rides ?? (plot as Awaited<ReturnType<typeof createTableStreamingPlot>>).streaming.getColumns().values as unknown as RideRows;
-      const read = (key: keyof RideNumbers) => values[key][target.row]!;
+      // The numbers of the table, with the transformations of the panel.
+      const fields = view?.evaluate().fields;
+      const read = (key: keyof RideNumbers) => Number((fields?.[key]?.values ?? values[key])[target.row]);
       setInfo({ numbers: { distance: read('distance'), duration: read('duration'), fare: read('fare') }, target });
     };
     const spec = createRideSpec(t, createInfoRenderer(t, showInfo), () => (latest.current.themeMode === 'dark' ? '#94a3b8' : '#64748b'));
@@ -369,7 +373,7 @@ export function MTablePlotRoute() {
     }
     lastColor.current = rowColor;
     table?.update({ rowColor });
-  }, [rowColor, table, themeMode, view]);
+  }, [importCount, rowColor, table, themeMode, view]);
   // The panel can remove the colors, switch them off or bring them back.
   useEffect(() => view?.on('change', () => {
     const isColored = hasZoneColors(view);
@@ -429,6 +433,7 @@ export function MTablePlotRoute() {
   }, [table]);
   const finishRule = useCallback((action: ClientPipelineAction) => {
     if (action === 'reset' || action === 'selection' || action === 'import') clearSelection();
+    if (action === 'import') setImportCount((count) => count + 1);
   }, [clearSelection]);
   const homeColumns = createRideSpec(t, () => undefined, () => '').columns;
   const rowCount = isLive ? loaded : rides?.ride.length ?? 0;

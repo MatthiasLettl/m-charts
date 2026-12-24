@@ -243,6 +243,6 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
     </>}
     diagnostics={<ClientPipelineState view={view} state={state} metrics={evaluation.metrics}
       filename={`${chart}-client-view.json`} uploads={uploads}
-      onImport={(json) => { void apply(() => view.replaceState(JSON.parse(json) as ClientDataViewState), 'import'); }} />}
+      onImport={(json) => { void apply(() => { view.replaceState(JSON.parse(json) as ClientDataViewState); ownIds.current.clear(); }, 'import'); }} />}
   />;
 }

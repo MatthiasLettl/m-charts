@@ -7,7 +7,7 @@ interface Props {
 const isGerman = Astro.locals.starlightRoute.lang === 'de';
 ---
 
-{/* To the demo in the same language. ThemeMenu.astro adds the theme. */}
+{/* To the demo in the same language. ThemeMenu.astro adds the theme, and both to the links in the text. */}
 <a href={isGerman ? '/?lang=de' : '/'} class={Astro.props.place} data-demo-link>{isGerman ? 'Live-Demo' : 'Live demo'}</a>
 
 <style>
