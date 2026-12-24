@@ -429,10 +429,18 @@ export async function keepOverview(height: number) {
   };
   const heights: number[] = [];
   plot.on('viewportchange', ({ viewport }) => heights.push(viewport.rowHeight));
-  await update({ checkboxes: true });
+  // The application hears of each new height, once.
+  const reports = async (changes: Parameters<typeof update>[0]) => {
+    heights.length = 0;
+    await update(changes);
+    return showsAll() && heights.length === 1 && heights[0] === plot.commands.getLayout().viewport.rowHeight;
+  };
+  const isReported = [
+    await reports({ spec: { columns: [{ key: 'id', width: 400 }, { bar: true, key: 'value', width: 450 }] } }),
+    await reports({ spec: { columns: [{ key: 'id', width: 400 }, { bar: true, key: 'value', width: 385 }] } }),
+    await reports({ checkboxes: true }),
+  ];
   const withScrollbar = showsAll();
-  // The application hears of the new height, once.
-  const isReported = heights.length === 1 && heights[0] === plot.commands.getLayout().viewport.rowHeight;
   host.style.display = 'none';
   await settle();
   host.style.display = '';
@@ -465,6 +473,45 @@ export async function keepOverview(height: number) {
   await settle();
   const knowsSize = known === plot.commands.getLayout().viewport && known.top < count - (height + 50) / 4 + 9;
   return { afterFilter, afterHiding, afterReset, few, hasTexts, isLastMarked: marked.length > 0, isReported, knowsSize, started: { rowHeight, top }, withScrollbar };
+}
+
+/** Whether a line of the overview shows the average of all its rows, here half of them with the largest value. */
+export async function averageLines() {
+  plot = await createTablePlot(host, { columns: { values: { value: new Float32Array(1) } }, spec: { columns: [{ bar: true, key: 'value', width: 400 }] } });
+  const count = plot.canvas.height * 16;
+  await update({ columns: { values: { value: Float32Array.from({ length: count }, (_, row) => (row + 1) % 2) } } });
+  plot.commands.showOverview();
+  await settle(300);
+  const read = (share: number) => {
+    const { data } = plot.canvas.getContext('2d')!.getImageData(Math.round(400 * share), 0, 1, plot.canvas.height);
+    return new Set(new Uint32Array(data.buffer));
+  };
+  const [solid, light] = [read(0.25), read(0.75)];
+  return { colors: [solid.size, light.size], isHalf: [...solid][0] !== [...light][0] };
+}
+
+/** What following survives: a selection, an application that passes the view back, more room and a start behind a tab. */
+export async function followOn() {
+  await openStream('expand');
+  const isAtEnd = () => {
+    const { bodyHeightCssPx, rowCount, viewport } = plot.commands.getLayout();
+    return Math.abs(viewport.top + bodyHeightCssPx / viewport.rowHeight - rowCount) < 0.01;
+  };
+  const check = async () => [(await feed(20)).following, isAtEnd()];
+  plot.commands.emitBrushEvent({ defaultAction: 'select', phase: 'start' } as never);
+  const afterSelection = await check();
+  await update({ viewport: plot.commands.getStateSnapshot().viewport });
+  const afterEcho = await check();
+  host.style.height = '460px';
+  await settle();
+  const afterResize = await check();
+  await feed(null);
+  await close();
+  host.style.display = 'none';
+  await openStream('expand');
+  host.style.display = '';
+  await settle();
+  return { afterEcho, afterResize, afterSelection, afterTab: await check() };
 }
 
 /** Two clicks on the box of the header right after a change, before the counts for it are ready. */

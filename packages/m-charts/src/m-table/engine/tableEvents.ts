@@ -7,9 +7,10 @@ import type {
 export type TableViewportChangePhase = 'commit' | 'preview';
 /**
  * `zoom` for another row height, `rectangle-zoom` for rows that a drag picked and
- * `rows` when a filter leaves fewer rows than before.
+ * `rows` when a filter leaves fewer rows than before and `resize` when the table,
+ * its header or its columns change their size.
  */
-export type TableViewportChangeReason = 'fit' | 'programmatic' | 'rectangle-zoom' | 'rows' | 'scroll' | 'sort' | 'stream' | 'zoom';
+export type TableViewportChangeReason = 'fit' | 'programmatic' | 'rectangle-zoom' | 'resize' | 'rows' | 'scroll' | 'sort' | 'stream' | 'zoom';
 
 export interface TableViewportChangeEvent {
   readonly phase: TableViewportChangePhase;

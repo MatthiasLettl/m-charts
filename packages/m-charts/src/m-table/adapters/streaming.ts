@@ -3,6 +3,7 @@ import { createStreamingViewportController, type StreamingViewportController } f
 import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
 import { throwIfAborted, validateStreamCountHint, yieldToBrowser, type XyStreamProgress } from '../../xy-plot/engine/streaming.js';
 import { getTableRowCount } from '../core/columns.js';
+import { equalTableViewports } from '../core/layout.js';
 import type { TableColumns, TableColumnValues, TablePlotSpec } from '../core/types.js';
 import { getTableInternals } from '../engine/createTableEngine.js';
 import { createTablePlot } from '../engine/createTablePlot.js';
@@ -115,9 +116,11 @@ export async function mountTableStream<T extends TablePlotInstance>(
     following: viewportPolicy === 'expand',
   });
   const stops = pauseViewportFollowingOnInteraction ? [
-    plot.on('brushstart', () => tracking.pause()),
+    plot.on('brushstart', ({ defaultAction }) => {
+      if (defaultAction === 'zoom') tracking.pause();
+    }),
     plot.on('viewportchange', ({ reason }) => {
-      if (reason !== 'stream' && reason !== 'fit' && reason !== 'rows') tracking.pause();
+      if (!['fit', 'resize', 'rows', 'stream'].includes(reason)) tracking.pause();
     }),
   ] : [];
   if (viewportPolicy === 'expand' && plot.commands.getStateSnapshot().sort.length === 0) plot.commands.setViewport({ top: storage.rowCount }, 'stream');
@@ -174,7 +177,8 @@ export async function mountTableStream<T extends TablePlotInstance>(
       if (changes.columns !== undefined || changes.spec !== undefined) {
         throw new Error('A streamed table owns columns and spec through dataSource.');
       }
-      if (changes.viewport !== undefined && pauseViewportFollowingOnInteraction) tracking.pause();
+      const { viewport } = plot.commands.getStateSnapshot();
+      if (pauseViewportFollowingOnInteraction && !equalTableViewports({ ...viewport, ...changes.viewport }, viewport)) tracking.pause();
       update(changes);
     },
   });

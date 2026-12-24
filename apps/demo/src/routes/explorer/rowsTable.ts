@@ -15,7 +15,8 @@ const NS_PER_MS = 1_000_000n;
 export interface TableView {
   readonly layout: readonly TableColumnState[];
   readonly sort: readonly TableSort[];
-  readonly viewport: TableViewport | undefined;
+  readonly isZoomed: boolean;
+  readonly viewport: TableViewport;
 }
 /** The table and the parallel coordinates take turns. Each keeps the view of the other one. */
 export interface RowsView {
@@ -45,10 +46,12 @@ export async function createRowsTable(host: HTMLElement, setup: PlotSetup, kept?
   const plot = await createTablePlot(host, {
     checkboxes: true, clientView: { view: createTableClientDataView({ columns }) }, columnLayout: before?.layout ?? [], columns,
     label: t('All values of a row'), locale: t.locale, selectAllLabel: t('Select all rows'), signal, sort: before?.sort ?? [],
-    ...(before?.viewport && { viewport: before.viewport }),
+    ...(before && { viewport: before.viewport }),
   });
   const { commands } = plot;
-  const zoom = trackZoom<TableViewport>(HOME, before?.viewport ?? HOME, (view) => commands.setViewport(view), onZoom);
+  const zoom = trackZoom<TableViewport>(HOME, before?.isZoomed ? before.viewport : HOME, (view) => commands.setViewport(view), onZoom);
+  // Scrolling is no zoom step, but the next one starts from there.
+  zoom.change({ phase: 'commit', reason: 'scroll' }, commands.getStateSnapshot().viewport);
   plot.on('viewportchange', (event) => zoom.change(event, event.viewport));
   plot.on('viewportundorequest', zoom.undo);
   plot.on('hoverchange', (hover) => onDetails(hover === null ? null : { count: 1, row: hover.point.sourceIndex, type: 'rows' }));
@@ -64,8 +67,8 @@ export async function createRowsTable(host: HTMLElement, setup: PlotSetup, kept?
     },
     forgetDetails: () => commands.clearHover(),
     getView() {
-      const { columnLayout, sort } = commands.getStateSnapshot();
-      return { ...kept, table: { layout: columnLayout, sort, viewport: zoom.get() } };
+      const { columnLayout, sort, viewport } = commands.getStateSnapshot();
+      return { ...kept, table: { isZoomed: zoom.get() !== undefined, layout: columnLayout, sort, viewport } };
     },
     instance: plot,
     resetZoom: zoom.reset,

@@ -416,11 +416,17 @@ test('the rows of the last panel also show as a table that selects, sorts and fo
   await expect.poll(() => selected(page)).toBeGreaterThan(marked);
   await rows.getByRole('columnheader').nth(2).click();
   await expect(rows.locator('[aria-sort="ascending"]')).toHaveCount(1);
-  // The table keeps its order while the axes show.
+  // The table keeps its order and place while the axes show.
+  await page.mouse.move(...await center(page, 'All values'));
+  await page.mouse.wheel(0, 2800);
+  const firstRow = () => rows.locator('.table-plot-mirror [role=row]').first().getAttribute('aria-rowindex');
+  await expect.poll(async () => Number(await firstRow())).toBeGreaterThan(50);
+  const first = await firstRow();
   await rows.getByRole('radio', { name: 'Lines between axes' }).click();
   await expect(grid).toHaveCount(0);
   await rows.getByRole('radio', { name: 'Table' }).click();
   await expect(rows.locator('[aria-sort="ascending"]')).toHaveCount(1);
+  await expect.poll(firstRow).toBe(first);
 });
 
 test('charts survive many changes of the color', async ({ page }) => {

@@ -298,6 +298,12 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     edgeEvent = null;
   };
   disposables.defer(stopEdgeScroll);
+  /** What moved the rows during a drag, until the application knows the result. */
+  let movedBy: 'scroll' | 'zoom' | null = null;
+  const commitMove = () => {
+    if (movedBy !== null) commands.setViewport({}, movedBy, 'commit');
+    movedBy = null;
+  };
   const scrollAtEdge = (event: NormalizedPointerEvent) => {
     edgeEvent = event;
     if (edgeFrame !== 0) return;
@@ -311,6 +317,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
       // The start of a drag near the edge is no wish to scroll.
       const distance = below > 0 && y > drag.y ? below : above > 0 && y < drag.y ? -above : 0;
       if (distance === 0 || !commands.scrollBy({ phase: 'preview', yCssPx: distance * 0.6 })) return;
+      movedBy ??= 'scroll';
       showRows(drag, edgeEvent);
       emitBrush(drag, 'preview', edgeEvent);
       edgeFrame = requestAnimationFrame(step);
@@ -392,6 +399,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
 
   const finishRows = (rows: RowsDrag, event: NormalizedPointerEvent) => {
     stopEdgeScroll();
+    commitMove();
     table.setBrush(null);
     const { max, min } = getRange(rows, event.host.y);
     // A held finger that did not move takes its row.
@@ -653,6 +661,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     if (isMoved) consumedAt = event.timeStamp;
     consumeNativeInteraction(event.originalEvent);
     if (drag?.kind === 'rows') {
+      movedBy = action.action === 'zoom' ? 'zoom' : movedBy ?? 'scroll';
       showRows(drag, lastPointer ?? { ...event, button: 0, buttons: 0, pointerId: 0, pointerType: 'mouse', type: 'pointermove' });
       return;
     }

@@ -342,6 +342,7 @@ export class TableRenderer {
     const context = this.#context;
     const toX = createBarScale(domain, spec, area.x, area.width);
     const paths = { negative: new Path2D(), positive: new Path2D(), range: new Path2D() };
+    const readNumber = source.readNumber!;
     for (const { from, height, to, y } of lines) {
       let count = 0;
       let max = -Infinity;
@@ -357,13 +358,14 @@ export class TableRenderer {
           min = Math.min(min, level.min[block]!);
         }
       } else {
-        for (const position of samplePositions(from, to)) {
-          const value = source.readNumber!(toRow(position));
+        const step = getStep(from, to);
+        for (let position = from + step / 2; position < to; position += step) {
+          const value = readNumber(toRow(Math.floor(position)));
           if (Number.isNaN(value)) continue;
           count += 1;
           sum += value;
-          max = Math.max(max, value);
-          min = Math.min(min, value);
+          if (value > max) max = value;
+          if (value < min) min = value;
         }
       }
       if (count === 0) continue;
@@ -398,8 +400,9 @@ export class TableRenderer {
         }
         for (const size of counts) count += size;
       } else {
-        for (const position of samplePositions(from, to)) {
-          const code = getCategoryCode(source.values[toRow(position)], categories);
+        const step = getStep(from, to);
+        for (let position = from + step / 2; position < to; position += step) {
+          const code = getCategoryCode(source.values[toRow(Math.floor(position))], categories);
           if (code < 0) continue;
           counts[code]! += 1;
           count += 1;
@@ -480,10 +483,8 @@ export function getCategoryCode(value: unknown, categories: ReadonlyMap<unknown,
   return categories.get(value) ?? (value == null || Number.isNaN(value) ? -1 : MAX_CATEGORIES);
 }
 
-function samplePositions(from: number, to: number): readonly number[] {
-  const count = Math.min(SAMPLES_PER_LINE, to - from);
-  return Array.from({ length: count }, (_, index) => Math.floor(from + (index + 0.5) * (to - from) / count));
-}
+/** The steps to read every row of a line, or some of them while the counts for longer lines are not ready. */
+const getStep = (from: number, to: number): number => to - from <= BLOCK_ROWS ? 1 : (to - from) / SAMPLES_PER_LINE;
 
 function getSelectedShare(from: number, to: number, selected: RowMask, counts: Uint8Array | null, toRow: (position: number) => number): number {
   let count = 0;
@@ -491,10 +492,9 @@ function getSelectedShare(from: number, to: number, selected: RowMask, counts: U
     for (let block = from / BLOCK_ROWS, end = to / BLOCK_ROWS; block < end; block += 1) count += counts[block]!;
     return count / (to - from);
   }
-  const positions = to - from <= BLOCK_ROWS ? null : samplePositions(from, to);
-  if (positions === null) for (let position = from; position < to; position += 1) count += hasRow(selected, toRow(position)) ? 1 : 0;
-  else for (const position of positions) count += hasRow(selected, toRow(position)) ? 1 : 0;
-  return count / (positions?.length ?? to - from);
+  const step = getStep(from, to);
+  for (let position = from + step / 2; position < to; position += step) if (hasRow(selected, toRow(Math.floor(position)))) count += 1;
+  return count * step / (to - from);
 }
 
 /** Null for a row without a color of its own. */

@@ -422,12 +422,37 @@ test('the selection stays usable when its rows are gone or on another page', asy
 for (const height of [400, 400.25, 400.75]) {
   test(`the overview keeps its last row, its texts and all rows at a height of ${height}`, async ({ page }) => {
     expect(await call(page, 'keepOverview', height)).toEqual({
-      afterFilter: true, afterHiding: true, afterReset: 28, few: 28, hasTexts: true, isLastMarked: true, isReported: true, knowsSize: true,
+      afterFilter: true, afterHiding: true, afterReset: 28, few: 28, hasTexts: true, isLastMarked: true, isReported: [true, true, true], knowsSize: true,
       started: { rowHeight: 4, top: 5000 }, withScrollbar: true,
     });
     await call(page, 'close');
   });
 }
+
+test('a line of the overview shows the average of all its rows', async ({ page }) => {
+  expect(await call(page, 'averageLines')).toEqual({ colors: [1, 1], isHalf: true });
+  await call(page, 'close');
+});
+
+test('rows that a drag scrolls are reported once it ends', async ({ page }) => {
+  await call(page, 'open');
+  await page.mouse.move(X.name, rowY(3));
+  await page.mouse.down({ button: 'right' });
+  await page.mouse.move(X.name, 398, { steps: 6 });
+  await expect.poll(async () => (await read(page)).top).toBeGreaterThan(3);
+  await page.mouse.up({ button: 'right' });
+  const log = await call(page, 'takeLog');
+  expect(log.filter((entry) => entry === 'scroll commit')).toHaveLength(1);
+  // A zoom starts from there.
+  await page.mouse.move(X.name, rowY(2));
+  await page.mouse.down();
+  await page.mouse.move(X.name, rowY(5), { steps: 3 });
+  await page.mouse.wheel(0, 280);
+  await page.mouse.up();
+  const zoomed = (await call(page, 'takeLog')).filter((entry) => entry.endsWith('commit'));
+  expect(zoomed).toEqual(['scroll commit', 'rectangle-zoom commit']);
+  await call(page, 'close');
+});
 
 test('a wheel for one direction ignores the other one', async ({ page }) => {
   await page.locator('#host').evaluate((host) => { host.style.width = '360px'; });
@@ -475,6 +500,14 @@ test('a link filters the table, or only marks its selection elsewhere', async ({
   expect(await call(page, 'checkLink', true)).toEqual({ afterScatter: { count: 0, rows: 50, selected: 0 }, afterTable: { count: 10, rows: 200 } });
   await call(page, 'close');
   expect(await call(page, 'checkLink', false)).toEqual({ afterScatter: { count: 50, rows: 50, selected: 10 }, afterTable: { count: 200, rows: 200 } });
+  await call(page, 'close');
+});
+
+test('a stream still follows after a selection, another size or a hidden start', async ({ page }) => {
+  expect(await call(page, 'followOn')).toEqual({
+    afterEcho: [true, true], afterResize: [true, true], afterSelection: [true, true], afterTab: [true, true],
+  });
+  await call(page, 'feed', null);
   await call(page, 'close');
 });
 

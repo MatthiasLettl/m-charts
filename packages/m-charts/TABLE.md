@@ -233,7 +233,9 @@ plot.on('viewportundorequest', () => {
 ```
 
 A viewport has `top`, the position of the first visible row, `left` in pixels,
-`rowHeight`, and `rows`, the rows of a zoom or `null`.
+`rowHeight`, and `rows`, the rows of a zoom or `null`. A `rowHeight` of 0 shows all
+rows at once, no matter how many there are later. Store it instead of the current
+height when a view should come back as the overview.
 
 ## Gestures
 
@@ -351,7 +353,7 @@ plot.use(createDefaultTableBindings());
 await plot.streaming.done;
 ```
 
-Following pauses when somebody scrolls, and
+Following pauses when somebody scrolls or zooms, not for a selection, and
 `plot.streaming.setViewportFollowing(true)` continues and goes back to rows of normal height, see [streaming viewport](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md).
 New rows join a sorted table in their place, so there is no newest end to follow.
 Batches leave hidden rows out, since a stream does not take an `activeMask`. All of

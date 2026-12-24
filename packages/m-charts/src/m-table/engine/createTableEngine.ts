@@ -407,9 +407,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   const getColumnLayout = (): readonly TableColumnState[] => states.map((state) => ({ ...state }));
 
   function emitColumnLayout(columnId: string | null, reason: TableColumnLayoutChangeEvent['reason'], phase: TableColumnLayoutChangeEvent['phase']): void {
-    const before = viewport;
     layout();
-    clampViewport('programmatic', before);
+    clampViewport('resize');
     requestRender();
     const event = { columnId, layout: getColumnLayout(), phase, reason };
     optionsState.onColumnLayoutChange?.(event);
@@ -441,14 +440,16 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (isOverview) viewport = { ...viewport, rowHeight: getOverviewHeight() };
   }
 
-  /** After fewer rows, a new size or other columns. `before` is the last view that the application knows. */
-  function clampViewport(reason: TableViewportChangeReason, before = viewport): void {
+  /** After fewer rows, a new size or other columns. */
+  function clampViewport(reason: TableViewportChangeReason): void {
     viewport = clampView(viewport);
-    if (equalTableViewports(before, viewport)) return;
+    // A view that waits for its rows is reported once they show.
+    if (places.size > 0 || equalTableViewports(knownViewport, viewport)) return;
     emitViewport(reason, 'commit');
   }
 
   function emitViewport(reason: TableViewportChangeReason, phase: TableViewportChangePhase): void {
+    knownViewport = viewport;
     optionsState.onViewportChange?.(viewport, reason, phase);
     emitter.emit('viewportchange', { phase, reason, viewport });
   }
@@ -501,7 +502,6 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const startedAt = performance.now();
     const work = findOrder(intersectMasks(columns.activeMask, viewport.rows?.mask));
     const apply = (next: TableRowOrder) => {
-      const before = viewport;
       order = next;
       setOrdering(false);
       levels.clear();
@@ -509,12 +509,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       hostElement.setAttribute('aria-rowcount', String(order.count + 1));
       if (focus !== null && focus.position >= order.count) focus = order.count === 0 ? null : { ...focus, position: order.count - 1 };
       fitOverview();
-      const fitted = viewport;
       for (const [key, run] of places) {
         places.delete(key);
         run();
       }
-      clampViewport('rows', viewport === fitted ? before : viewport);
+      clampViewport('rows');
       requestRender();
       emitMetrics({
         at: performance.now(), detail: JSON.stringify({ reason }), durationMs: performance.now() - startedAt, phase: 'order', pointCount: order.count,
@@ -1157,9 +1156,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       hoveredIndex = hoverSourceIndex;
       hover = null;
     } else if (hoveredIndex !== null) hoverRow = toRow(hoveredIndex);
-    const beforeLayout = viewport;
     layout();
-    const laidOut = viewport;
     if (changes.sort !== undefined) sort = checkSort(changes.sort);
     header.setSort(sort);
     const isFiltered = before.columns.activeMask !== columns.activeMask;
@@ -1171,14 +1168,19 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       const next = { ...viewport, ...nextViewport, ...(rows !== undefined && { rows }) };
       if (next.rows?.mask !== viewport.rows?.mask) {
         viewport = { ...viewport, rows: next.rows };
-        void refreshOrder('zoom', () => setView({ ...next, rows: viewport.rows }, next.rowHeight !== before.viewport.rowHeight));
-      } else setView(next, next.rowHeight !== viewport.rowHeight);
+        void refreshOrder('zoom', () => {
+          setView({ ...next, rows: viewport.rows }, next.rowHeight !== before.viewport.rowHeight);
+          knownViewport = viewport;
+        });
+      } else {
+        setView(next, next.rowHeight !== viewport.rowHeight);
+        // The application passed this view itself.
+        knownViewport = viewport;
+      }
     } else if (changes.rowHeight !== undefined && viewport.rowHeight === Math.max(MIN_TEXT_ROW_HEIGHT, previousOptions.rowHeight ?? DEFAULT_ROW_HEIGHT)) {
       viewport = { ...viewport, rowHeight: getNormalRowHeight() };
     }
-    // The application already knows a view that it passed itself.
-    clampViewport('programmatic', viewport === laidOut && !endsZoom ? beforeLayout : viewport);
-    if (endsZoom && nextViewport === undefined) emitViewport('rows', 'commit');
+    clampViewport(endsZoom ? 'rows' : 'resize');
     requestRender();
     if (isNewData || changes.columnLayout !== undefined || changes.headerHeight !== undefined || hasNewFont) emitLayoutChange('update');
   }
@@ -1186,12 +1188,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function resize(next: typeof size): void {
     // A page hides the table, for example behind a tab. Its view stays as it is.
     if (next.height <= 0 || next.width <= 0) return;
-    const before = viewport;
     const wasHidden = geometry.bodyHeight <= 0;
     size = next;
     layout();
     setView(viewport, wasHidden && !isOverview);
-    clampViewport('programmatic', before);
+    clampViewport('resize');
     drawScrollbarMarks();
     renderScheduler.cancel();
     draw();
@@ -1218,12 +1219,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         return;
       }
       // New rows wait at the end. A sort for every batch would never end.
-      const before = viewport;
       if (viewport.rows === null) order = appendRows(order, from, rowCount);
       levels.clear();
       hostElement.setAttribute('aria-rowcount', String(order.count + 1));
       fitOverview();
-      clampViewport('rows', before);
+      clampViewport('rows');
       requestRender();
       emitter.emit('rowschange', { reason: 'data', rowCount: order.count });
       if (!isOrdering) void refreshOrder('data');
@@ -1275,6 +1275,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   // First frame. The renderer comes first, since it measures the widths of the columns.
   let geometry: TableGeometry = { bodyHeight: 0, bodyWidth: 0, boxes: [], checkboxWidth: 0, contentWidth: 0, hasHorizontalScrollbar: false, headerHeight: 0, pinnedWidth: 0 };
   let viewport: TableViewport = { left: 0, rowHeight: getNormalRowHeight(), rows: options.viewport?.rows ? resizeSet(options.viewport.rows) : null, top: 0 };
+  /** The last view that the application knows. */
+  let knownViewport = viewport;
   try {
     renderer = new TableRenderer(canvas);
   } catch (error) {
@@ -1288,6 +1290,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   hostElement.setAttribute('aria-rowcount', String(order.count + 1));
   void refreshOrder('data');
   setView({ ...viewport, ...options.viewport, rows: viewport.rows }, options.viewport?.rowHeight !== undefined);
+  knownViewport = viewport;
   if (renderer !== null) {
     disposables.add(createResizeLifecycle(hostElement, ({ cssSize }) => resize(cssSize)));
     emitRenderState('ready');
@@ -1324,9 +1327,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     fonts = readFonts();
     renderer?.fitter.clear();
     fitAutoWidths();
-    const before = viewport;
     layout();
-    clampViewport('programmatic', before);
+    clampViewport('resize');
     requestRender();
   };
   document.fonts?.addEventListener?.('loadingdone', refreshFonts);
