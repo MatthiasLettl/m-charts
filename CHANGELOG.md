@@ -13,6 +13,8 @@ should remain unchanged.
   Charts keep their data, zoom and selection. Documentation, code examples and
   link previews stay English.
 - Escape closes an open menu on every page, also where the chart uses Escape.
+- A scatter plot that follows a live stream no longer stops following when rows
+  arrive faster than the page updates its URL. Undo right after a zoom works too.
 
 ## 1.2.0
 
