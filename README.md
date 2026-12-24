@@ -917,7 +917,7 @@ controls and a short "How to interact" guide come first. The client data
 pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
 bar holds the renderer switch and links back to the overview, the
 repository, the language, and the theme choice (system, light or dark). On
-`/m-table` the switch is next to the plot, since it only changes the histograms.
+`/m-table` the switch is in the inspector and selects the renderer of the histograms.
 
 The English text in the code is also the key of its translation. The German texts
 are in `apps/demo/src/intl/texts`, one file per page, and `t('English text')` shows

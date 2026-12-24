@@ -65,7 +65,6 @@ export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTo
           {renderer === 'canvas2d' ? (
             <span
               className="shrink-0 rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground/75"
-              data-testid="renderer-canvas2d"
               title={t('The table needs neither WebGPU nor WebGL2')}
             >
               Canvas 2D
