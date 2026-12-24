@@ -28,6 +28,7 @@ export type PlotLinkRows = Uint32Array | readonly number[] | { readonly mask: Ro
 export interface CreatePlotLinkOptions {
   /** Defaults to `crossfilter`. */
   readonly resolve?: PlotLinkResolution;
+  /** Number of rows that all linked charts share. */
   readonly rowCount: number;
   /**
    * While a gesture is running, plots that draw single rows follow it up to
@@ -77,6 +78,7 @@ export interface PlotLink {
   clear(id?: string): void;
   /** Drop a running preview. Committed selections stay as they are. */
   cancelPreview(): void;
+  /** Disconnects all charts and clears the link. */
   dispose(): void;
   /** Number of rows that match, see `getRowMask`. */
   getCount(id?: string): number;
@@ -87,6 +89,7 @@ export interface PlotLink {
    * Without an id this combines all selections.
    */
   getRowMask(id?: string): RowMask | null;
+  /** Calls the listener after every change. Returns a function that stops listening. */
   on(type: 'change', listener: (event: PlotLinkChangeEvent) => void): Unsubscribe;
   /**
    * Prepare instant previews before a gesture starts, for example when a view

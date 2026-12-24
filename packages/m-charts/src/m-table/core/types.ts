@@ -23,14 +23,19 @@ export interface TableColumns {
   readonly axisByColumn?: Readonly<Record<string, XyEncodedAxis>>;
   /** Shown as a mark at the start of each row, or as `rowColor` says. Transparent colors leave a row as it is. */
   readonly color?: XyColorArray;
+  /** `'rgba8'` for four bytes per row, `'rgba32'` for one packed `Uint32` per row. */
   readonly colorFormat?: 'rgba8' | 'rgba32';
+  /** One stable id per row. The row number is used without it. */
   readonly ids?: readonly string[];
   /** From 0 to 1. Rows below 1 fade. */
   readonly opacity?: Float32Array;
+  /** Your own record keys per source row, for looking up the original records. */
   readonly recordIdentityBySourceIndex?: readonly XyRecordIdentity[];
   /** Defaults to the length of the first column. */
   readonly rowCount?: number;
+  /** Source row of each entry, when the columns are a subset or in another order. */
   readonly sourceIndex?: Uint32Array;
+  /** The values of each column, one per row. */
   readonly values: Readonly<Record<string, TableColumnValues>>;
 }
 
@@ -85,6 +90,7 @@ export interface TableColumnSpec {
   readonly kind?: TableColumnKind;
   /** Defaults to the title in `axisByColumn` or to `key`. */
   readonly label?: string;
+  /** Largest width the user can drag to, in CSS pixels. */
   readonly maxWidth?: number;
   /** Default 48. */
   readonly minWidth?: number;
@@ -107,6 +113,7 @@ export interface TableColumnSpec {
 }
 
 export interface TablePlotSpec {
+  /** The columns to show, from left to right. */
   readonly columns: readonly TableColumnSpec[];
 }
 
@@ -147,16 +154,21 @@ export interface TableViewport {
 export interface TableTheme {
   /** Transparent by default. */
   readonly backgroundColor?: string;
+  /** Color of data bars. */
   readonly barColor?: string;
   /** For the most frequent values of a column in the overview. */
   readonly categoryColors?: readonly string[];
+  /** Color of the hovered item. */
   readonly hoverColor?: string;
+  /** Color of the lines between rows and columns. */
   readonly lineColor?: string;
+  /** Color of the header text and of empty values. */
   readonly mutedTextColor?: string;
   /** Bars below zero. */
   readonly negativeBarColor?: string;
   /** For selected rows, ticked boxes and drags that select. */
   readonly selectionColor?: string;
+  /** Color of the text. */
   readonly textColor?: string;
 }
 
@@ -187,22 +199,30 @@ export interface TableCell extends TableRowRef {
 export interface TableHoverEvent {
   /** Null next to the columns and for a row that a command hovers. */
   readonly cell: TableCell | null;
+  /** The hovered row with its id and position. */
   readonly point: TableRowRef;
+  /** Whether the pointer, the keyboard or your code caused it. */
   readonly source: 'pointer' | 'programmatic';
 }
 
 export type TableSelectionKind = XySelectionKind;
 
 export interface TableSelectionEvent {
+  /** Time the lookup took. */
   readonly durationMs: number;
+  /** How the new rows were combined with the previous selection. */
   readonly kind: TableSelectionKind;
   /** Always `table`. */
   readonly plotId: string;
+  /** Ids of the first selected rows. */
   readonly sampleIds: readonly string[];
+  /** Number of selected rows. */
   readonly selectedCount: number;
+  /** Source rows of the selection. */
   readonly sourceIndices: Uint32Array;
   /** `rows` for rows that follow each other in the table, `row` for a single one. */
   readonly tool: 'programmatic' | 'row' | 'rows';
+  /** The visible range at that moment. */
   readonly viewport: TableViewport;
 }
 

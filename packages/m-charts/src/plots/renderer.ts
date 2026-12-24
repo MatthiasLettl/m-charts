@@ -18,9 +18,13 @@ export interface RendererOptions {
 }
 
 export interface RendererInfo {
+  /** The renderer in use. */
   readonly renderer: ResolvedPlotRenderer;
+  /** Why WebGL2 is used although WebGPU was preferred. */
   readonly fallbackReason?: string;
+  /** Resolves once the chart shows data and reacts to input. */
   readonly interactive: Promise<void>;
+  /** Resolves once the final renderer has drawn. */
   readonly ready: Promise<void>;
   /**
    * Read after a computation, since the backend may depend on the input. `gpu`

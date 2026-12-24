@@ -153,15 +153,23 @@ export interface FastScatterAggregationExecutionResult {
 }
 
 export interface FastScatterTheme {
+  /** Multiplies the opacity of all points. */
   alphaScaleMultiplier?: number;
+  /** Background of the whole chart, as RGBA with channels from 0 to 1. */
   backgroundColor: readonly [number, number, number, number];
+  /** Color of the circles in the bubble view, as RGBA from 0 to 255. */
   bubbleColor?: readonly [number, number, number, number];
+  /** How far point colors move towards `colorMixColor`, from 0 to 1. */
   colorMixAmount?: number;
+  /** Color that all point colors are mixed with, as RGB from 0 to 255. */
   colorMixColor?: readonly [number, number, number];
+  /** Color of points without their own, as RGBA from 0 to 255. */
   defaultPointColor: readonly [number, number, number, number];
+  /** Color of selected rows, as RGBA with channels from 0 to 1. */
   selectedOverlayColor: readonly [number, number, number, number];
   /** How much larger the mark of a selected point is than the point, from 0 (its size) to 1. Default 1. */
   selectedPointGrowth?: number;
+  /** Background of each subplot, as RGBA with channels from 0 to 1. */
   subplotBackgroundColor: readonly [number, number, number, number];
 }
 
@@ -196,6 +204,7 @@ export interface FastScatterHoverIndexSet {
 }
 
 export interface FastScatterHoverEvent extends XyHoverEvent {
+  /** The hovered bubble or heatmap cell, when counts are shown. */
   aggregate?: {
     axis?: {
       readonly x: FastScatterAggregateAxisRange;
@@ -251,15 +260,23 @@ export interface FastScatterEasterEggPlaybackOptions {
 }
 
 export interface FastScatterControllerOptions {
+  /** The data. Columns are used as they are and must not be changed afterwards. */
   columns: FastScatterPointColumns;
+  /** A lookup grid you built ahead of time. The chart builds its own without it. */
   hoverIndex?: FastScatterHoverIndexSet | null;
+  /** Shows only this subplot. */
   focusedPlotId?: string | null;
   /** Height reserved below the plots for the navigator, in CSS pixels. Defaults to 36. */
   navigatorCssPx?: number;
+  /** What to draw: subplots, axes and layers. */
   spec: FastScatterPlotSpec;
+  /** Visible x range and the y range of each subplot. */
   viewport: FastScatterViewport;
+  /** What dragging does. */
   mode: FastScatterInteractionMode;
+  /** Axes that pan and zoom act on. */
   axisMode: FastScatterAxisMode;
+  /** How overlapping points are combined. */
   renderingMode?: FastScatterRenderingMode;
   /**
    * What a plot shows while more than a million points are visible. `density`
@@ -267,25 +284,40 @@ export interface FastScatterControllerOptions {
    * Defaults to `points`.
    */
   overviewMode?: FastScatterOverviewMode;
+  /** Multiplies the opacity of all points. */
   opacityScale?: number;
+  /** Multiplies the size of all points. */
   pointSizeScale?: number;
+  /** Colors of the background, points and selection. */
   theme?: FastScatterTheme;
+  /** Draws every point, counts in bubbles, or counts in a heatmap. */
   visualizationMode?: FastScatterVisualizationMode;
+  /** Size of a heatmap cell in CSS pixels. */
   heatmapBinSizePx?: number;
+  /** Colors of the heatmap. */
   heatmapPalette?: FastScatterHeatmapPalette;
+  /** Counts you computed yourself for the heatmap or bubbles. */
   aggregation?: FastScatterAggregationSet | null;
+  /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array;
+  /** Source row shown as hovered. */
   hoverSourceIndex?: number | null;
+  /** Called with every `viewportchange`. */
   onViewportChange?: (
     viewport: FastScatterViewport,
     reason: FastScatterViewportChangeReason,
     phase: FastScatterViewportChangePhase,
   ) => void;
+  /** Called with every `selectionchange`. */
   onSelectionChange?: (selection: FastScatterSelectionEvent) => void;
+  /** Called with every `hoverchange`. */
   onHoverChange?: (hover: FastScatterHoverEvent | null) => void;
+  /** Called with every `measurementchange`. */
   onMeasurementChange?: (measurement: FastScatterMeasurementEvent | null) => void;
+  /** Called with every `metrics`. */
   onMetrics?: (metrics: FastScatterMetricsEvent) => void;
   /** @internal Renderer hook: called after a frame for `viewport` was submitted to the canvas. */
+  /** Called with every `viewportrender`. */
   onViewportRender?: (viewport: FastScatterViewport) => void;
 }
 

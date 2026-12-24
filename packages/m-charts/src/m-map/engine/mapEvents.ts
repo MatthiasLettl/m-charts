@@ -83,27 +83,47 @@ export interface MapMarkerChangeEvent {
 }
 
 export interface MapEngineEvents {
+  /** A drag was cancelled. The selection stays as it was. */
   brushcancel: MapBrushEvent & { phase: 'cancel' };
+  /** A drag ended. */
   brushcommit: MapBrushEvent & { phase: 'commit' };
+  /** A drag moved. */
   brushpreview: MapBrushEvent & { phase: 'preview' };
+  /** A drag started. */
   brushstart: MapBrushEvent & { phase: 'start' };
+  /** The browser took the graphics context away. The chart restores itself. */
   contextlost: XyContextEvent;
+  /** The graphics context is back and the chart was drawn again. */
   contextrestored: XyContextEvent;
+  /** The mouse cursor over the chart changed. */
   cursorchange: MapCursorChangeEvent;
   /** Gestures that the default bindings map to `'event'`. */
   gesture: PlotGestureEvent;
+  /** Another row is hovered, or none (`null`). */
   hoverchange: MapHoverEvent | null;
+  /** The size or position of the chart's areas changed. */
   layoutchange: MapLayoutChangeEvent;
+  /** A marker is being moved or was moved. */
   markerchange: MapMarkerChangeEvent;
+  /** The measurement changed or was removed (`null`). */
   measurementchange: MapMeasurementEvent | null;
+  /** Timings of the last draw, for diagnostics. */
   metrics: MapMetricsEvent;
+  /** The overlays changed. */
   overlaychange: MapOverlayChangeEvent;
+  /** Same as `renderstatechange`. */
   renderstate: XyRenderStateEvent;
+  /** Drawing started, finished or failed. */
   renderstatechange: XyRenderStateEvent;
+  /** The selected rows changed. */
   selectionchange: MapSelectionEvent;
+  /** The user asked for larger or smaller points. */
   sizeadjustrequest: MapSizeAdjustRequestEvent;
+  /** The visible range changed, by the user or by a command. */
   viewportchange: MapViewportChangeEvent;
+  /** A frame with a new visible range was drawn. Keep your own HTML in sync with it. */
   viewportrender: MapViewportRenderEvent;
+  /** The user asked to go back to the previous range. */
   viewportundorequest: XyViewportUndoRequestEvent;
 }
 

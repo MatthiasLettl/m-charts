@@ -66,6 +66,7 @@ export interface DefaultTableBindingsOptions {
   pageScroll?: boolean;
   /** Default `charts`. */
   preset?: TableGesturePreset;
+  /** Prevents the browser's context menu over the chart. */
   suppressContextMenu?: boolean;
 }
 

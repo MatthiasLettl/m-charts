@@ -47,28 +47,46 @@ export interface XySelectionSource {
 }
 
 export interface XyViewport {
+  /** Visible x range, shared by all subplots. */
   x: XyRange;
+  /** Visible y range of each subplot, by its id. */
   yByPlot: Readonly<Record<string, XyRange>>;
 }
 
 export interface XyColumns {
   /** Optional visibility bits in source row order. */
   readonly activeMask?: Uint32Array;
+  /** One stable id per row. */
   ids: readonly string[];
+  /** The x values, one per row. */
   x: XyTypedNumericArray;
+  /** Name of the x column, returned with selections and hovers. */
   xKey?: string;
+  /** Row numbers sorted by x, if you already have them. Saves sorting unsorted data. */
   xOrder?: Uint32Array;
+  /** The y columns by key, each with one value per row. */
   y: Readonly<Record<string, XyTypedNumericArray>>;
+  /** One color per row. */
   color?: XyColorArray;
+  /** `'rgba8'` for four bytes per row, `'rgba32'` for one packed `Uint32` per row. */
   colorFormat?: 'rgba8' | 'rgba32';
+  /** One opacity per row, from 0 to 1. */
   opacity?: Float32Array;
+  /** One point size per row, in CSS pixels. */
   size?: Float32Array;
+  /** One rotation per row, in radians. Same as `rotationRadians`. */
   rotation?: Float32Array;
+  /** One rotation per row, in degrees. */
   rotationDegrees?: Float32Array;
+  /** One rotation per row, in radians. */
   rotationRadians?: Float32Array;
+  /** One shape number per row, see `FAST_SCATTER_SHAPE_CODES`. */
   shape?: Uint8Array;
+  /** Your own record keys per source row, for looking up the original records. */
   recordIdentityBySourceIndex?: readonly XyRecordIdentity[];
+  /** Source row of each entry, when the columns are a subset or in another order. */
   sourceIndex?: Uint32Array;
+  /** Name of the table each source row came from. */
   tableBySourceIndex?: readonly string[];
 }
 
@@ -117,13 +135,18 @@ export interface XyDatetimeNsPointAxisMetadata
 }
 
 export interface XyPlotSpec {
+  /** Label of the shared x axis. */
   xLabel: string;
+  /** One entry per subplot, stacked from top to bottom. */
   plots: readonly XySubplotSpec[];
 }
 
 export interface XySubplotSpec {
+  /** Unique id of the subplot. */
   id: string;
+  /** Label of its y axis. */
   label: string;
+  /** Column in `columns.y` to draw. */
   yKey: string;
 }
 
@@ -143,14 +166,23 @@ export interface XyCanvasPoint {
 }
 
 export interface XySelectionEvent {
+  /** The drawn shape as a filter, for repeating the selection elsewhere. */
   filters: readonly XySelectionFilter[];
+  /** Source rows of the selection. */
   sourceIndices: Uint32Array;
+  /** Number of selected rows. */
   selectedCount: number;
+  /** How the new rows were combined with the previous selection. */
   kind: XySelectionKind;
+  /** The tool that made the selection. */
   tool: XySelectionTool;
+  /** Time the lookup took. */
   durationMs?: number;
+  /** Id of the subplot it happened in. */
   plotId?: string;
+  /** Ids of the first selected rows. */
   sampleIds?: readonly string[];
+  /** The visible range at that moment. */
   viewport: XyViewport;
 }
 
@@ -187,13 +219,21 @@ export interface XySelectionCategoryValue {
 }
 
 export interface XyHoverEvent {
+  /** The hovered row with its id, values and subplot. */
   point: XyPointRef;
+  /** Position in the canvas, in CSS pixels. */
   canvasPoint: XyCanvasPoint;
+  /** Number of items that were compared. */
   candidateCount: number;
+  /** Distance from the pointer in CSS pixels. */
   distancePx: number;
+  /** Time the lookup took. */
   durationMs: number;
+  /** Whether the hover stays when the pointer leaves. */
   pinned: boolean;
+  /** Whether the pointer, the keyboard or your code caused it. */
   source: 'measure' | 'programmatic' | 'shift-hover';
+  /** Position of the row in the columns. */
   sourcePointIndex: number;
 }
 

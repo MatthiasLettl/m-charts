@@ -8,27 +8,35 @@ import type {
 import type { FastScatterRenderSnapshot, FastScatterStateSnapshot } from './scatterState.js';
 
 export interface FastScatterPlotCommands extends XyPlotCommands {
+  /** The counts behind the heatmap or bubbles, or `null`. */
   getAggregation(): FastScatterAggregationSet | null;
+  /** Plays the hidden animation. Returns whether it started. */
   playEasterEgg(options?: FastScatterEasterEggPlaybackOptions): boolean;
+  /** Emits `heatmapbinsizeadjustrequest`. Your app sets the new cell size. */
   requestHeatmapBinSizeAdjust(request: {
     delta: number;
     heatmapBinSizePx?: number;
     palette?: FastScatterHeatmapPalette;
     source?: 'command' | 'keyboard' | 'wheel';
   }): void;
+  /** Emits `pointsizeadjustrequest`. Your app sets the new point size. */
   requestPointSizeAdjust(request: {
     delta: number;
     mode?: FastScatterVisualizationMode;
     pointSizeScale?: number;
     source?: 'command' | 'keyboard' | 'wheel';
   }): void;
+  /** What the last frame drew: viewport, sizes and render state. */
   getRenderSnapshot(): FastScatterRenderSnapshot;
+  /** The current state: viewport, selection, hover and options. */
   getStateSnapshot(): FastScatterStateSnapshot;
+  /** Finds the row at a point, shows it as hovered and emits `hoverchange`. */
   hoverAtPoint(request: {
     pointerCssX: number;
     pointerCssY: number;
     source: Exclude<FastScatterHoverEvent['source'], 'programmatic'>;
   }): FastScatterHoverEvent | null;
+  /** Shows a measurement, or removes it with `null`. */
   setMeasurement(measurement: FastScatterMeasurementEvent | null): void;
   /** Selects before it returns. The page waits meanwhile, see `selectLassoAsync`. */
   selectLasso(request: FastScatterLassoSelectionRequest): FastScatterSelectionEvent | null;

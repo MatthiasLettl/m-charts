@@ -92,26 +92,45 @@ export interface HistogramContextEvent {
 }
 
 export interface HistogramEngineEvents {
+  /** Another subplot became active. */
   activeplotchange: HistogramActivePlotChangeEvent;
+  /** The user asked for larger or smaller bins. */
   binsizeadjustrequest: HistogramBinSizeAdjustRequestEvent;
+  /** A drag was cancelled. The selection stays as it was. */
   brushcancel: HistogramBrushEvent & { phase: 'cancel' };
+  /** A drag ended. */
   brushcommit: HistogramBrushEvent & { phase: 'commit' };
+  /** A drag moved. */
   brushpreview: HistogramBrushEvent & { phase: 'preview' };
+  /** A drag started. */
   brushstart: HistogramBrushEvent & { phase: 'start' };
+  /** The browser took the graphics context away. The chart restores itself. */
   contextlost: HistogramContextEvent;
+  /** The graphics context is back and the chart was drawn again. */
   contextrestored: HistogramContextEvent;
+  /** The mouse cursor over the chart changed. */
   cursorchange: HistogramCursorChangeEvent;
   /** Gestures that the default bindings map to `'event'`. */
   gesture: PlotGestureEvent;
+  /** Another bar is hovered, or none (`null`). */
   hoverchange: HistogramHoverEvent | null;
+  /** The size or position of the chart's areas changed. */
   layoutchange: HistogramLayoutChangeEvent;
+  /** The measurement changed or was removed (`null`). */
   measurementchange: HistogramMeasurementEvent | null;
+  /** Timings of the last draw, for diagnostics. */
   metrics: HistogramMetricsEvent;
+  /** The overlays changed. */
   overlaychange: HistogramOverlayChangeEvent;
+  /** Same as `renderstatechange`. */
   renderstate: HistogramRenderStateEvent;
+  /** Drawing started, finished or failed. */
   renderstatechange: HistogramRenderStateEvent;
+  /** The selected rows changed. */
   selectionchange: HistogramSelectionEvent;
+  /** The visible range changed, by the user or by a command. */
   viewportchange: HistogramViewportChangeEvent;
+  /** The user asked to go back to the previous range. */
   viewportundorequest: HistogramViewportUndoRequestEvent;
 }
 

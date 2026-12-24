@@ -8,14 +8,18 @@ import type { LinePlotCommands } from './lineCommands.js';
 import type { LineEngineEventName, LineEngineEvents } from './lineEvents.js';
 
 export interface LineEngineOptions extends LineLooks, Omit<XyEngineOptions, 'columns' | 'onHoverChange' | 'spec'> {
+  /** The data. Columns are used as they are and must not be changed afterwards. */
   columns: LineColumns;
+  /** Called with every `hoverchange`. */
   onHoverChange?: (hover: LineHoverEvent | null) => void;
+  /** What to draw: subplots, axes and layers. */
   spec: LinePlotSpec;
 }
 
 export interface LinePlotOptions extends LineEngineOptions {
   /** Creation-only pipeline over resident source rows. */
   clientView?: LineClientViewBinding;
+  /** Keeps the last frame readable, for example for screenshots. Costs speed. */
   preserveDrawingBuffer?: boolean;
 }
 

@@ -19,6 +19,7 @@ export type {
 } from '../../xy-plot/engine/bindings.js';
 
 export interface DefaultScatterBindingsOptions extends DefaultXyBindingsOptions {
+  /** Settings of the hidden animation. `false` turns it off. */
   easterEgg?: false | ScatterEasterEggBindingOptions;
 }
 

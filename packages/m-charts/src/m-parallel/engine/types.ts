@@ -112,26 +112,40 @@ export interface ParallelFastPlotOptions {
   aggregationBackend?: AggregationBackend;
   /** Creation-only pipeline over resident source rows. */
   clientView?: ParallelClientViewBinding;
+  /** Visible range per axis. An axis without one shows all of its data. */
   axisViewports?: ParallelAxisViewports;
+  /** CSS class of the canvas with the lines. */
   baseCanvasClassName?: string;
+  /** Accessible name of the canvas with the lines. */
   baseCanvasLabel?: string;
   baseCanvasRenderer?: string;
   /** Pairwise screen-bin resolution of the density modes. Creation-only. */
   binResolution?: number;
+  /** The data, prepared with `buildParallelBuffersFromColumns`. */
   buffers: ParallelBuffers;
   /** Maximum directly rendered adjacent-axis segments before `auto` switches to hybrid. Creation-only. */
   directSegmentLimit?: number;
+  /** Behaves as if WebGL2 were missing, to test your fallback. */
   forceWebglUnavailable?: boolean;
+  /** CSS class of the element the chart creates. */
   hostClassName?: string;
+  /** CSS class of the canvas with the hovered line. */
   hoverCanvasClassName?: string;
   hoverVisualMode?: 'canvas2d-hover-overlay' | 'webgl2-hover-overlay-canvas';
   hoverRendererFactory?: ParallelFastHoverRendererFactory;
+  /** Multiplies the opacity of all lines. */
   lineOpacityScale?: number;
+  /** Called with every `metrics`. */
   onMetrics?: (event: ParallelFastRendererMetricsEvent) => void;
+  /** Keeps the last frame readable, for example for screenshots. Costs speed. */
   preserveDrawingBuffer?: boolean;
+  /** Selected ranges per axis. */
   brushIntervals?: ParallelBrushIntervals;
+  /** Row shown in detail. */
   inspection?: ParallelFastInspectionState | null;
+  /** Highlights `preselectedSourceIndices`. */
   preselectedOverlayEnabled?: boolean;
+  /** Source rows to highlight before the user filters. */
   preselectedSourceIndices?: Uint32Array;
   rendererFactory?: ParallelFastRendererFactory;
   rendererKind?: ParallelFastRendererKind;
@@ -139,11 +153,14 @@ export interface ParallelFastPlotOptions {
   renderMode?: ParallelRenderMode;
   /** Maximum exact-style records overlaid in hybrid mode. Creation-only. */
   representativeRecordLimit?: number;
+  /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array;
+  /** Waits this long before drawing a new selection, so fast changes are drawn once. */
   selectedVisualUpdateDelayMs?: number;
   skipWebglContextLifecycle?: boolean;
   /** Defers initial brush selection until an asynchronous renderer is ready. */
   deferSelectionUntilRenderer?: boolean;
+  /** Colors of the background, lines and selection. */
   theme?: ParallelFastTheme;
 }
 

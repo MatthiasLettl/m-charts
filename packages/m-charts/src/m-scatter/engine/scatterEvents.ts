@@ -18,10 +18,15 @@ export interface FastScatterHeatmapBinSizeAdjustRequestEvent {
 }
 
 export interface FastScatterEngineEvents extends XyEngineEvents {
+  /** The user asked for larger or smaller heatmap cells. */
   heatmapbinsizeadjustrequest: FastScatterHeatmapBinSizeAdjustRequestEvent;
+  /** Another row is hovered, or none (`null`). */
   hoverchange: FastScatterHoverEvent | null;
+  /** The measurement changed or was removed (`null`). */
   measurementchange: FastScatterMeasurementEvent | null;
+  /** Timings of the last draw, for diagnostics. */
   metrics: FastScatterMetricsEvent;
+  /** The user asked for larger or smaller points. */
   pointsizeadjustrequest: FastScatterPointSizeAdjustRequestEvent;
 }
 

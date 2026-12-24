@@ -231,25 +231,43 @@ export interface ParallelFastDisposeEvent {
 }
 
 export interface ParallelFastEngineEvents {
+  /** The visible range of an axis changed. */
   axisviewportchange: ParallelFastAxisViewportChangeEvent;
+  /** The visible range of an axis changes while the user drags. */
   axisviewportpreview: ParallelFastAxisViewportChangeEvent;
+  /** The browser took the graphics context away. The chart restores itself. */
   contextlost: ParallelFastContextEvent;
+  /** The graphics context is back and the chart was drawn again. */
   contextrestored: ParallelFastContextEvent;
+  /** The chart was removed. */
   dispose: ParallelFastDisposeEvent;
+  /** A drag was cancelled. The selection stays as it was. */
   brushcancel: ParallelFastBrushCancelEvent;
+  /** The ranges on the axes changed. */
   brushchange: ParallelFastBrushEvent;
+  /** A drag ended. */
   brushcommit: ParallelFastBrushEvent & { phase: 'commit' };
+  /** A drag moved. */
   brushpreview: ParallelFastBrushEvent;
+  /** The hovered line was drawn or removed. */
   hovervisualchange: ParallelFastHoverVisualChangeEvent;
   /** Gestures that the default bindings map to `'event'`. */
   gesture: PlotGestureEvent;
+  /** The row shown in detail changed. */
   inspectionchange: ParallelFastInspectionChangeEvent;
+  /** The size or position of the chart's areas changed. */
   layoutchange: ParallelFastLayoutChangeEvent;
+  /** The user asked for stronger or fainter lines. */
   lineopacityadjustrequest: ParallelFastLineOpacityAdjustRequestEvent;
+  /** Timings of the last draw, for diagnostics. */
   metrics: ParallelFastRendererMetricsEvent;
+  /** The overlays changed. */
   overlaychange: ParallelFastOverlayChangeEvent;
+  /** Same as `renderstatechange`. */
   renderstate: ParallelFastRenderStateEvent;
+  /** Drawing started, finished or failed. */
   renderstatechange: ParallelFastRenderStateEvent;
+  /** The selected rows changed. */
   selectionchange: ParallelFastSelectionChangeEvent;
 }
 

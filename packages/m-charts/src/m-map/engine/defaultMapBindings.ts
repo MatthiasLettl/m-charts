@@ -64,6 +64,7 @@ export interface DefaultMapBindingsOptions {
   pageScroll?: boolean;
   /** Default `charts`. */
   preset?: MapGesturePreset;
+  /** Prevents the browser's context menu over the chart. */
   suppressContextMenu?: boolean;
 }
 

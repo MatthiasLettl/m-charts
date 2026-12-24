@@ -62,29 +62,45 @@ export interface HistogramCategorySpec {
 }
 
 export interface HistogramParameterSpec {
+  /** The categories in the order of their bars, with the number stored in the column. */
   readonly categories?: readonly HistogramCategorySpec[];
+  /** Time that the stored values count from, in nanoseconds since 1970. */
   readonly datetimeOriginNs?: string;
   /** Lossless semantic values when the column stores millisecond offsets. */
   readonly epochNsValues?: readonly string[];
+  /** Milliseconds per stored unit of a time column. */
   readonly encodedScaleMs?: number;
+  /** Smallest and largest value to show. Read from the data without it. */
   readonly domain?: HistogramRange;
+  /** Column key. */
   readonly key: HistogramParameterKey;
+  /** How the values are read: as numbers, categories, booleans or times. */
   readonly kind: HistogramParameterKind;
+  /** Name shown to the user. */
   readonly label: string;
+  /** Where the column comes from. Returned with selections. */
   readonly source?: HistogramSelectionSource;
+  /** Names of the tables that have this column. */
   readonly sourceTables?: readonly HistogramTableKey[];
+  /** Unit shown after the label. */
   readonly unit?: string;
 }
 
 export interface HistogramSubplotSpec {
+  /** Unique id of the subplot. */
   readonly id: HistogramSubplotId;
+  /** Label of the subplot. */
   readonly label: string;
+  /** The parameter it shows. */
   readonly parameterKey: HistogramParameterKey;
 }
 
 export interface HistogramPlotSpec {
+  /** `'histogram'` groups numbers into bins, `'bar'` draws one bar per category. */
   readonly mode: HistogramDataMode;
+  /** The columns that can be shown, with their kind, label and unit. */
   readonly parameters: readonly HistogramParameterSpec[];
+  /** One entry per subplot, stacked from top to bottom. */
   readonly subplots: readonly HistogramSubplotSpec[];
 }
 
@@ -94,6 +110,7 @@ export interface HistogramSubplotViewport {
 }
 
 export interface HistogramViewport {
+  /** Visible x and y range of each subplot. */
   readonly subplotById: Readonly<Record<HistogramSubplotId, HistogramSubplotViewport>>;
 }
 
@@ -115,24 +132,38 @@ export interface HistogramRecordIdentity {
 export interface HistogramColumns {
   /** Optional row visibility bitset; source columns and indexes remain immutable. */
   readonly activeMask?: Uint32Array;
+  /** One color per row, used to split the bars. */
   readonly color?: HistogramColorArray;
+  /** `'rgba8'` for four bytes per row, `'rgba32'` for one packed `Uint32` per row. */
   readonly colorFormat?: HistogramColorFormat;
+  /** Extra columns to show in your own details view. */
   readonly displayFields?: readonly HistogramDisplayField[];
+  /** One stable id per row. */
   readonly ids: readonly string[];
+  /** Column descriptions, when they are not part of the spec. */
   readonly parameters?: readonly HistogramParameterSpec[];
+  /** Your own record keys per source row, for looking up the original records. */
   readonly recordIdentityBySourceIndex?: readonly HistogramRecordIdentity[];
+  /** Source row of each entry, when the columns are a subset or in another order. */
   readonly sourceIndex?: HistogramSourceIndexArray;
+  /** Name of the table each source row came from. */
   readonly tableBySourceIndex?: readonly HistogramTableKey[];
+  /** The values of each parameter, one per row. */
   readonly valuesByParameter: Readonly<
     Record<HistogramParameterKey, HistogramValueColumn>
   >;
 }
 
 export interface HistogramBinSizeState {
+  /** Whether the size was raised, lowered or set. */
   readonly adjustment?: HistogramBinSizeAdjustment;
+  /** Width of a bin in the unit of the values. */
   readonly binSize: number;
+  /** `'continuous'` for numbers and times, `'fixed-category'` for one bar per category. */
   readonly mode: HistogramBinSizeMode;
+  /** The parameter it belongs to. */
   readonly parameterKey: HistogramParameterKey;
+  /** The subplot it belongs to. */
   readonly subplotId: HistogramSubplotId;
 }
 
@@ -266,11 +297,17 @@ export interface HistogramBinRef {
 }
 
 export interface HistogramHoverEvent {
+  /** The hovered bar with its range and count. */
   readonly bin: HistogramBinRef;
+  /** Position in the canvas, in CSS pixels. */
   readonly canvasPoint: HistogramCanvasPoint;
+  /** Number of items that were compared. */
   readonly candidateCount: number;
+  /** Time the lookup took. */
   readonly durationMs: number;
+  /** Whether the hover stays when the pointer leaves. */
   readonly pinned: boolean;
+  /** Whether the pointer, the keyboard or your code caused it. */
   readonly source: 'measure' | 'programmatic' | 'shift-hover';
 }
 
@@ -284,18 +321,31 @@ export interface HistogramMeasurementEvent {
 }
 
 export interface HistogramSelectionEvent {
+  /** The selected bars. */
   readonly binDescriptors: readonly HistogramBinDescriptor[];
+  /** Time the lookup took. */
   readonly durationMs?: number;
+  /** The selected bars as filters, for repeating the selection elsewhere. */
   readonly filters: readonly HistogramSelectionFilter[];
+  /** How the new rows were combined with the previous selection. */
   readonly kind: HistogramSelectionKind;
+  /** Ids of the first selected rows. */
   readonly sampleIds?: readonly string[];
+  /** Number of selected bars. */
   readonly selectedBinCount: number;
+  /** Number of rows in the selected bars. */
   readonly selectedSourceCount: number;
+  /** Source rows of the selection. */
   readonly sourceIndices: HistogramSourceIndexArray;
+  /** Whether `sourceIndices` lists the rows. */
   readonly sourceIndicesAvailable: boolean;
+  /** Whether `sourceIndices` is ready, still being computed or not possible. */
   readonly sourceIndicesStatus?: HistogramSourceIndicesStatus;
+  /** Id of the subplot it happened in. */
   readonly subplotId?: HistogramSubplotId;
+  /** The tool that made the selection. */
   readonly tool: HistogramSelectionTool;
+  /** The visible range at that moment. */
   readonly viewport: HistogramViewport;
 }
 

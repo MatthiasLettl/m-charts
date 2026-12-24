@@ -19,12 +19,19 @@ export type HistogramRendererColor = readonly [
 ];
 
 export interface HistogramRendererTheme {
+  /** Background of the whole chart, as RGBA with channels from 0 to 1. */
   readonly backgroundColor?: HistogramRendererColor;
+  /** Color of bars without their own, with channels from 0 to 1. */
   readonly defaultBarColor?: HistogramRendererColor;
+  /** Color of the grid lines, with channels from 0 to 1. */
   readonly gridLineColor?: HistogramRendererColor;
+  /** Color over the hovered bar, with channels from 0 to 1. */
   readonly hoverOverlayColor?: HistogramRendererColor;
+  /** Color of the marks for bars outside the visible range, with channels from 0 to 1. */
   readonly outOfRangeMarkerColor?: HistogramRendererColor;
+  /** Color of selected rows, as RGBA with channels from 0 to 1. */
   readonly selectedOverlayColor?: HistogramRendererColor;
+  /** Background of each subplot, as RGBA with channels from 0 to 1. */
   readonly subplotBackgroundColor?: HistogramRendererColor;
 }
 

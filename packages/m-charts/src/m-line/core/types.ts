@@ -14,6 +14,7 @@ export type LineColor = readonly [number, number, number, number];
 export interface LineStyle {
   /** Defaults to the next color of `theme.lineColors`. */
   readonly color?: LineColor;
+  /** Solid, dashed or dotted. */
   readonly dash?: LineDash;
   /** From 0 to 1. */
   readonly opacity?: number;
@@ -25,7 +26,9 @@ export interface LineStyle {
 export interface LineSpec extends LineStyle {
   /** Defaults to `yKey`. */
   readonly id?: string;
+  /** Name in legends and tooltips. */
   readonly label?: string;
+  /** Column in `columns.y` to draw. */
   readonly yKey: string;
 }
 
@@ -36,13 +39,24 @@ export interface LineSeriesSpec extends LineStyle {
 
 /** Either `lines`, or a `yKey` alone for a single line. */
 export type LineSubplotSpec =
-  | { readonly id: string; readonly label: string; readonly lines: readonly LineSpec[]; readonly yKey?: string }
+  | {
+      /** Unique id of the subplot. */
+      readonly id: string;
+      /** Label of its y axis. */
+      readonly label: string;
+      /** The lines of this subplot. */
+      readonly lines: readonly LineSpec[];
+      /** Column in `columns.y` to draw as a single line, instead of `lines`. */
+      readonly yKey?: string;
+    }
   | { readonly id: string; readonly label: string; readonly lines?: undefined; readonly yKey: string };
 
 export interface LinePlotSpec {
+  /** One entry per subplot, stacked from top to bottom. */
   readonly plots: readonly LineSubplotSpec[];
   /** Looks and labels by the codes in `columns.series`. */
   readonly series?: readonly LineSeriesSpec[];
+  /** Label of the shared x axis. */
   readonly xLabel: string;
 }
 
@@ -59,11 +73,15 @@ export interface LineColumns extends Omit<XyColumns, 'rotation' | 'rotationDegre
 
 /** Backgrounds, selection and guide have channels from 0 to 1, line colors from 0 to 255. */
 export interface LineTheme {
+  /** Background of the whole chart, as RGBA with channels from 0 to 1. */
   readonly backgroundColor?: readonly [number, number, number, number];
   /** Vertical line at the hovered position. Alpha 0 hides it. */
   readonly hoverGuideColor?: readonly [number, number, number, number];
+  /** Colors of the lines, in order. They repeat when there are more lines. */
   readonly lineColors?: readonly LineColor[];
+  /** Color of selected rows, as RGBA with channels from 0 to 1. */
   readonly selectedOverlayColor?: readonly [number, number, number, number];
+  /** Background of each subplot, as RGBA with channels from 0 to 1. */
   readonly subplotBackgroundColor?: readonly [number, number, number, number];
 }
 
@@ -79,7 +97,9 @@ export interface LineLooks {
   lineWidthScale?: number;
   /** Multiplies every opacity. Default 1. */
   opacityScale?: number;
+  /** Colors of the background, lines and selection. */
   theme?: LineTheme;
+  /** `'line'` draws lines, `'area'` also fills the space below them. */
   visualizationMode?: LineVisualizationMode;
 }
 
