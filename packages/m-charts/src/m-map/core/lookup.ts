@@ -110,12 +110,19 @@ function getPointerArea(
   camera: MapCamera, x: number, y: number, margin: number, [lowest, highest]: readonly [number, number], isMoved = false,
 ): UnitArea | null {
   let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
+  const add = (place: { readonly x: number; readonly y: number }) => {
+    const placeY = camera.toRowY(place.y);
+    minX = Math.min(minX, place.x);
+    maxX = Math.max(maxX, place.x);
+    minY = Math.min(minY, placeY);
+    maxY = Math.max(maxY, placeY);
+  };
   for (const [end, other] of lowest === highest ? [[lowest, lowest]] as const : [[lowest, highest], [highest, lowest]] as const) {
     let altitude = end;
     let middle = camera.unproject(x, y, altitude);
     if (middle === null) {
-      middle = camera.unproject(x, y, altitude = other);
-      if (middle === null) {
+      const far = middle = camera.unproject(x, y, altitude = other);
+      if (far === null || middle === null) {
         // Next to the horizon marks can still be close enough.
         const step = EDGES.find(([dx, dy]) => camera.unproject(x + dx * margin, y + dy * margin, highest) !== null);
         return step === undefined || isMoved ? null
@@ -128,19 +135,17 @@ function getPointerArea(
         if (position === null) hidden = between;
         else [altitude, middle] = [between, position];
       }
+      // Over the horizon of a globe it goes down and up again.
+      if (end === lowest && camera.globeness > 0) add({ x: 2 * middle.x - far.x, y: 2 * middle.y - far.y });
     }
     for (const [dx, dy] of [[-margin, -margin], [margin, -margin], [margin, margin], [-margin, margin]] as const) {
       let corner = camera.unproject(x + dx, y + dy, altitude);
       if (corner === null) {
         // Next to the horizon the ground is stretched a lot in one direction only.
-        const other = camera.unproject(x - dx, y - dy, altitude);
-        corner = other === null ? middle : { x: middle.x + (middle.x - other.x) * 16, y: middle.y + (middle.y - other.y) * 16 };
+        const opposite = camera.unproject(x - dx, y - dy, altitude);
+        corner = opposite === null ? middle : { x: middle.x + (middle.x - opposite.x) * 16, y: middle.y + (middle.y - opposite.y) * 16 };
       }
-      const cornerY = camera.toRowY(corner.y);
-      minX = Math.min(minX, corner.x);
-      maxX = Math.max(maxX, corner.x);
-      minY = Math.min(minY, cornerY);
-      maxY = Math.max(maxY, cornerY);
+      add(corner);
     }
   }
   if (camera.globeness > 0 && maxX - minX > WORLD_UNITS / 2) [minX, maxX] = [-WORLD_UNITS / 2, WORLD_UNITS / 2];
@@ -160,7 +165,7 @@ function findPoint(
   const { length, order: rows, positions } = order;
   const isVisible = createBlockTest(order.getBlocks(), area, camera.originX, camera.originY);
   const clip = new Float64Array(4);
-  // More than one where two copies of the world meet.
+  // More than one where copies of the world meet, and next to the horizon.
   const shifts = getWorldCopies(area.minX, area.maxX).map((copy) => copy * WORLD_UNITS);
   // Positions of the candidates, to count the ones at the same pixel.
   const seen: number[] = [];
@@ -174,27 +179,25 @@ function findPoint(
       const row = rows[position]!;
       const dy = positions.y[row]! - camera.originY;
       if (dy < area.minY || dy > area.maxY) continue;
-      let dx = (positions.x[row]! - camera.originX) | 0;
+      const closest = (positions.x[row]! - camera.originX) | 0;
       for (const shift of shifts) {
-        if (dx + shift < area.minX || dx + shift > area.maxX) continue;
-        dx += shift;
-        break;
+        const dx = closest + shift;
+        if (dx < area.minX || dx > area.maxX || !scene.isRowActive(row)) continue;
+        camera.toClip(dx, dy, toAltitude(altitude, row), clip);
+        if (clip[2]! < camera.near || clip[3]! < 0) continue;
+        const px = (clip[0]! / clip[2]! + 1) * camera.width / 2;
+        const py = (1 - clip[1]! / clip[2]!) * camera.height / 2;
+        seen.push(px, py);
+        const radius = looks.getRadius(row) * sizeScale;
+        const centerY = looks.getShape(row) === PIN ? py - radius : py;
+        const centerDistance = Math.hypot(px - x, centerY - y);
+        const distance = Math.max(0, centerDistance - radius);
+        if (distance > reach || (best !== null && (distance > best.distance ||
+            (distance === best.distance && centerDistance > best.centerDistance)))) continue;
+        best = { canvasX: px, canvasY: centerY, centerDistance, distance, row };
+        anchorX = px;
+        anchorY = py;
       }
-      if (dx < area.minX || dx > area.maxX || !scene.isRowActive(row)) continue;
-      camera.toClip(dx, dy, toAltitude(altitude, row), clip);
-      if (clip[2]! < camera.near || clip[3]! < 0) continue;
-      const px = (clip[0]! / clip[2]! + 1) * camera.width / 2;
-      const py = (1 - clip[1]! / clip[2]!) * camera.height / 2;
-      seen.push(px, py);
-      const radius = looks.getRadius(row) * sizeScale;
-      const centerY = looks.getShape(row) === PIN ? py - radius : py;
-      const centerDistance = Math.hypot(px - x, centerY - y);
-      const distance = Math.max(0, centerDistance - radius);
-      if (distance > reach || (best !== null && (distance > best.distance ||
-          (distance === best.distance && centerDistance > best.centerDistance)))) continue;
-      best = { canvasX: px, canvasY: centerY, centerDistance, distance, row };
-      anchorX = px;
-      anchorY = py;
     }
   }
   if (best === null) return { count: seen.length / 2, hit: null };

@@ -406,7 +406,8 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   function refreshOverlays(isForced = false): void {
     if (!isForced && equalMapCameras(overlayCamera, cameraState)) return;
     // Marks of rows are where the renderer draws them, which can wait for a frame of the basemap.
-    overlayCamera = equalMapCameras(sentCamera, cameraState) ? cameraState : null;
+    // A gesture shows fewer of them.
+    overlayCamera = !isPreview && equalMapCameras(sentCamera, cameraState) ? cameraState : null;
     replaceOverlays(['marker', 'measurement-guide', 'out-of-range-markers', 'point-marker'], [
       ...getMeasurementOverlay(), ...getPointMarkerOverlays(), ...getOutOfRangeOverlay(), ...getMarkerOverlays(),
     ]);
@@ -866,6 +867,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     const view = viewport === undefined ? null : resolveView(viewport);
     if (view !== null) {
       stopAnimation?.();
+      pendingFit = null;
       applyView(view, 'commit');
     } else if (basemap === undefined && projection !== previous.projection) applyView(getViewport(), 'commit');
     if (columns !== undefined || spec !== undefined || nextMarkers !== undefined || selectedSourceIndices !== undefined) refreshOverlays(true);

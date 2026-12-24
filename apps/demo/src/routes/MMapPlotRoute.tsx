@@ -158,7 +158,11 @@ export function MMapPlotRoute() {
   const [mounted, setMounted] = useState<Mounted | null>(null);
   const [gpu, setGpu] = useState<DemoGpu | null>(null);
   const [state, setState] = useState<{ message?: string; status: string }>({ status: 'loading' });
-  const [look, setLook] = useState(() => readLook(searchParams));
+  const [look, setLook] = useState(() => {
+    const start = readLook(searchParams);
+    // A stream cannot show a layer later.
+    return isStream && start.layers.length === 0 ? { ...start, layers: DEFAULT_LOOK.layers } : start;
+  });
   const [markers, setMarkers] = useState<readonly MapMarker[]>([]);
   const [selected, setSelected] = useState<Uint32Array>(NO_ROWS);
   const [isZoomed, setIsZoomed] = useState(false);
@@ -213,9 +217,7 @@ export function MMapPlotRoute() {
       const home = getHome(host!, startLook.projection);
       const viewport = readView(new URLSearchParams(window.location.search)) ?? home;
       if (hasBasemap) {
-        const created = await createBasemapMap(host!, { name: startLook.basemap, projection: startLook.projection, terrain: startLook.terrain, themeMode: startMode }, viewport);
-        if (signal.aborted) created.remove();
-        signal.throwIfAborted();
+        const created = await createBasemapMap(host!, { name: startLook.basemap, projection: startLook.projection, terrain: startLook.terrain, themeMode: startMode }, viewport, signal);
         map = created;
         // Without tiles the data still shows.
         map.on('error', ({ error }) => {

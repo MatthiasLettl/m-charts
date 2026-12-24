@@ -29,6 +29,8 @@ export type ResolvedMapViewport = Required<MapViewport>;
 
 /** Longitudes and latitudes. `x.max` is above 180 for an area that crosses the antimeridian. */
 export interface MapBounds {
+  /** Height of the highest mark in meters. A view that fits this area stays above it. */
+  readonly altitude?: number;
   readonly x: XyRange;
   readonly y: XyRange;
 }

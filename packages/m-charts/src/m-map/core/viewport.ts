@@ -1,5 +1,7 @@
-import { GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewport, TILE_SIZE_CSS_PX, type MapCameraState } from './camera.js';
-import { clampLatitude, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude } from './mercator.js';
+import { FIELD_OF_VIEW, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewport, TILE_SIZE_CSS_PX, type MapCameraState } from './camera.js';
+import {
+  clampLatitude, EARTH_CIRCUMFERENCE_METERS, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude,
+} from './mercator.js';
 import type { MapBounds, MapColumns, MapPlotSpec, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
 
 export const DEFAULT_MIN_ZOOM = 0;
@@ -68,7 +70,18 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
   }
   const min = lows[start]!;
   const max = highs[end]!;
-  return { x: { max: max < min ? max + 360 : max, min }, y: { max: maxY, min: minY } };
+  let altitude = 0;
+  for (const layer of spec.layers) {
+    if (layer.visible === false) continue;
+    for (const key of [layer.altitudeKey, layer.type === 'segment' ? layer.endAltitudeKey : undefined]) {
+      const values = key === undefined ? undefined : columns.y[key];
+      for (let row = 0; row < (values?.length ?? 0); row += 1) {
+        const value = values![row]!;
+        if (value > altitude && value < Infinity && (activeMask === undefined || (activeMask[row >>> 5]! >>> (row & 31) & 1) === 1)) altitude = value;
+      }
+    }
+  }
+  return { ...(altitude > 0 && { altitude }), x: { max: max < min ? max + 360 : max, min }, y: { max: maxY, min: minY } };
 }
 
 /** The closest view that shows all of `bounds`. */
@@ -92,9 +105,13 @@ export function fitMapBounds(
     Math.max(1, width - 2 * inset) / Math.max(right - left, 1e-9),
     Math.max(1, height - 2 * inset) / Math.max(bottom - top, 1e-9),
   );
-  const zoom = Math.log2(scale * WORLD_UNITS / TILE_SIZE_CSS_PX);
+  const center = { x: unitsToLon((left + right) / 2), y: unitsToLat((top + bottom) / 2) };
+  // Marks look farther apart the closer they are to the camera, which stays twice as high as they are.
+  const heightUnits = (bounds.altitude ?? 0) * WORLD_UNITS / EARTH_CIRCUMFERENCE_METERS / Math.cos(center.y * DEGREES);
+  const nearness = heightUnits / (height / 2 / Math.tan(FIELD_OF_VIEW / 2));
+  const zoom = Math.log2(WORLD_UNITS / TILE_SIZE_CSS_PX / Math.max(1 / scale + nearness, 2 * nearness));
   const viewport = resolveMapViewport({
-    center: { x: unitsToLon((left + right) / 2), y: unitsToLat((top + bottom) / 2) },
+    center,
     zoom: Math.min(maxZoom, Math.max(minZoom, zoom)),
   });
   return projection === 'globe' ? fitGlobe(viewport, bounds, { height, width }, inset, minZoom) : viewport;

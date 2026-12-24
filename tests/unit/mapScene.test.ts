@@ -11,6 +11,7 @@ import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts
 import { MapScene, type MapPointPart, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { selectMapRows, selectMapRowsAsync } from '../../packages/m-charts/src/m-map/core/selection.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
+import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 import type { MapColumns, MapPlotSpec } from '../../packages/m-charts/src/m-map/core/types.ts';
 import { boundColumns } from '../../packages/m-charts/src/xy-plot/core/columnCache.ts';
 import type { XyColumns } from '../../packages/m-charts/src/xy-plot/core/types.ts';
@@ -453,6 +454,35 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
   assert.ok(runs[0]! <= order.order.indexOf(102) && runs[0]! + runs[1]! > order.order.indexOf(102));
 }
 
+// The area of all rows contains the ones on its edge.
+for (const type of ['point', 'line'] as const) {
+  const data: MapColumns = { ids: [], x: Float64Array.of(8.54, 7.45, 9.19, -0.13), y: { lat: Float64Array.of(47.37, 46.95, 45.46, 51.51) } };
+  const spec: MapPlotSpec = { layers: [{ type, yKey: 'lat' }] };
+  const { x, y } = calculateMapDomain(data, spec)!;
+  const corners = [{ x: x.min, y: y.max }, { x: x.max, y: y.max }, { x: x.max, y: y.min }, { x: x.min, y: y.min }];
+  const scene = createScene(spec, cameras.flat!, data);
+  assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, { kind: 'ground', points: corners }))], [0, 1, 2, 3]);
+}
+
+// Next to the horizon a pixel shows several copies of the world, and every one of them can be hovered.
+{
+  const total = 20_000;
+  const data: MapColumns = {
+    ids: [], x: Float64Array.from({ length: total }, () => 8 + (random() - 0.5) * 160), y: { lat: Float64Array.from({ length: total }, () => random() * 80) },
+  };
+  for (const bearing of [0, 230, 300]) {
+    const scene = createScene(points, { viewport: { bearing, center: { x: 8, y: 47 }, pitch: 76, zoom: 8 } }, data);
+    let seen = 0;
+    for (let row = 0; row < total; row += 1) {
+      const { visible, x, y } = scene.camera.projectPosition({ x: data.x[row]!, y: data.y.lat![row]! });
+      if (!visible || x < 0 || x > 800 || y < 0 || y > 600) continue;
+      seen += 1;
+      assert.ok(lookupMapRow(scene, data, { source: 'shift-hover', x, y })!.distancePx < 0.01, `row ${row} at ${x}, ${y}`);
+    }
+    assert.ok(seen > 200, `${seen} rows in view`);
+  }
+}
+
 // Marks above the camera or behind the horizon of the ground can be found.
 {
   const data: MapColumns = {
@@ -470,6 +500,25 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
     }
     assert.equal(lookupMapRow(scene, data, { source: 'shift-hover', x: 100, y: 5 }), null);
   }
+}
+
+// On a globe the line of sight to high marks goes over the horizon.
+{
+  const total = 3000;
+  const data: MapColumns = {
+    ids: [], x: Float64Array.from({ length: total }, () => 8 + (random() - 0.5) * 6),
+    y: { height: Float64Array.from({ length: total }, () => random() * 12_000), lat: Float64Array.from({ length: total }, () => 44 + random() * 8) },
+  };
+  const view: MapCameraState = { projection: 'globe', viewport: { bearing: 20, center: { x: 8, y: 47 }, pitch: 85, zoom: 9 } };
+  const scene = createScene({ layers: [{ altitudeKey: 'height', type: 'point', yKey: 'lat' }] }, view, data);
+  let seen = 0;
+  for (let row = 0; row < total; row += 1) {
+    const { visible, x, y } = scene.camera.projectPosition({ x: data.x[row]!, y: data.y.lat![row]! }, data.y.height![row]);
+    if (!visible || x < 0 || x > 800 || y < 0 || y > 600) continue;
+    seen += 1;
+    assert.ok(lookupMapRow(scene, data, { source: 'shift-hover', x, y })!.distancePx < 0.01, `row ${row} at ${x}, ${y}`);
+  }
+  assert.ok(seen > 200, `${seen} rows in view`);
 }
 
 // Marks across the antimeridian belong together.

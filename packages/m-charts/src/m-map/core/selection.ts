@@ -157,7 +157,9 @@ function createGroundTest(points: readonly MapPosition[], columns: MapColumns): 
   const center = Math.floor(lonToUnits((Math.min(...longitudes) + Math.max(...longitudes)) / 2));
   const originX = center >>> 0;
   const originY = Math.floor(latToRowUnits(points[0]!.y));
-  return createUnitTest(points.map(({ x, y }) => ({ x: lonToUnits(x) - center, y: latToRowUnits(y) - originY })), originX, originY, columns);
+  // Whole steps like the rows, so that a row on the edge is inside.
+  const outline = points.map(({ x, y }) => ({ x: Math.floor(lonToUnits(x)) - center, y: Math.floor(latToRowUnits(y)) - originY }));
+  return createUnitTest(outline, originX, originY, columns);
 }
 
 function createUnitTest(outline: readonly Point[], originX: number, originY: number, columns: MapColumns): ShapeTest {

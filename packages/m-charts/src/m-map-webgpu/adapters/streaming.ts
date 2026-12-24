@@ -219,17 +219,19 @@ function readRotation(batch: XyStreamBatch): XyStreamBatch {
 }
 
 const equalMapBounds = (left: MapBounds, right: MapBounds) =>
-  left.x.min === right.x.min && left.x.max === right.x.max && left.y.min === right.y.min && left.y.max === right.y.max;
+  left.altitude === right.altitude && left.x.min === right.x.min && left.x.max === right.x.max && left.y.min === right.y.min && left.y.max === right.y.max;
 
 /** Longitudes form a circle, so the second area moves to where both together stay smallest. */
 function mergeMapBounds(left: MapBounds | null, right: MapBounds | null): MapBounds | null {
   if (left === null || right === null) return left ?? right;
+  const altitude = Math.max(left.altitude ?? 0, right.altitude ?? 0);
+  const shared = { ...(altitude > 0 && { altitude }), y: mergeRange(left.y, right.y) };
   const [x] = [0, -360, 360]
     .map((shift) => ({ max: Math.max(left.x.max, right.x.max + shift), min: Math.min(left.x.min, right.x.min + shift) }))
     .sort((first, second) => first.max - first.min - (second.max - second.min));
-  if (x!.max - x!.min >= 360) return { x: { max: 180, min: -180 }, y: mergeRange(left.y, right.y) };
+  if (x!.max - x!.min >= 360) return { ...shared, x: { max: 180, min: -180 } };
   const offset = x!.min < -180 ? 360 : x!.min >= 180 ? -360 : 0;
-  return { x: { max: x!.max + offset, min: x!.min + offset }, y: mergeRange(left.y, right.y) };
+  return { ...shared, x: { max: x!.max + offset, min: x!.min + offset } };
 }
 
 const mergeRange = (left: MapBounds['y'], right: MapBounds['y']) => ({ max: Math.max(left.max, right.max), min: Math.min(left.min, right.min) });

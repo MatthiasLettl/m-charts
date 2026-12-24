@@ -197,7 +197,8 @@ globe shows places beyond 85 degrees north and south. A flat map ends there.
 
 `altitudeKey` names a column with meters. A row then stands above its place on the
 ground, which shows once the map is tilted. `segment` layers also take
-`endAltitudeKey`.
+`endAltitudeKey`. A view that fits all rows stays above the highest of them. For
+an area of your own, add its `altitude` in meters to the bounds.
 
 MapLibre can show mountains with
 [`setTerrain`](https://maplibre.org/maplibre-gl-js/docs/API/classes/Map/#setterrain).

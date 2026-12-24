@@ -128,6 +128,19 @@ for (const [name, state] of Object.entries(states)) {
   assert.ok(way.zoom > viewport.zoom && way.zoom < camera.viewport.zoom);
 }
 
+// A view of all rows stays above the highest one, however close they are to each other.
+for (const width of [0, 0.01, 3]) for (const projection of ['mercator', 'globe'] as const) {
+  const x = Float64Array.of(8.54, 8.54 + width);
+  const data = { ids: [], x, y: { height: Float64Array.of(10_000, 500), lat: Float64Array.of(47.38, 47.38 + width / 2) } };
+  const domain = calculateMapDomain(data, { layers: [{ altitudeKey: 'height', type: 'point', yKey: 'lat' }] })!;
+  assert.equal(domain.altitude, 10_000);
+  const fitted = new MapCamera({ projection, viewport: fitMapBounds(domain, { height: 600, width: 800 }, { projection }) }, 800, 600);
+  for (let row = 0; row < 2; row += 1) {
+    const place = fitted.projectPosition({ x: x[row]!, y: data.y.lat[row]! }, data.y.height[row]);
+    assert.ok(place.visible && place.x >= 31 && place.x <= 769 && place.y >= 31 && place.y <= 569, JSON.stringify({ place, projection, width }));
+  }
+}
+
 // An area can cross the antimeridian.
 {
   const domain = calculateMapDomain(

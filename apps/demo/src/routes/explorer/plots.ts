@@ -251,7 +251,7 @@ export async function createMap(host: HTMLElement, setup: PlotSetup, x: TableCol
   });
   const getBasemap = (mode: ThemeMode) => ({ name: 'versatiles' as const, projection: 'mercator' as const, terrain: false, themeMode: mode });
   const start = view?.map ?? { center: { x: 0, y: 0 }, zoom: 0 };
-  const map = await createBasemapMap(host, getBasemap(themeMode), start);
+  const map = await createBasemapMap(host, getBasemap(themeMode), start, signal);
   let plot: MapPlotInstance;
   try {
     signal.throwIfAborted();

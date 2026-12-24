@@ -123,6 +123,10 @@ for (const renderer of RENDERERS) {
     });
   });
 
+  test(`${renderer} keeps a view for a hidden host and shows many arrows again after a gesture`, async ({ page }) => {
+    expect(await call(page, 'openHidden', renderer)).toEqual({ after: true, during: false, x: 40 });
+  });
+
   test(`${renderer} filters its rows and links them with a scatter plot`, async ({ page }) => {
     const { area, matches, shown } = await call(page, 'openLinked', renderer);
     expect(matches).toBeGreaterThan(20);

@@ -125,6 +125,30 @@ export async function openWithBasemap(renderer: ResolvedPlotRenderer) {
   return { detached: handlers === null, drawn, first, marked, moved: [moved.events, moved.viewport.zoom], own: [own.events, own.viewport.zoom], updated };
 }
 
+/** Many selected rows outside of the view, in a host that shows up later. */
+export async function openHidden(renderer: ResolvedPlotRenderer) {
+  const total = 6000;
+  const columns = { ids: [], x: Float64Array.from({ length: total }, (_, row) => row / total), y: { lat: new Float64Array(total) } };
+  const { height } = host.style;
+  host.style.height = '0';
+  await open(renderer, { columns, selectedSourceIndices: Uint32Array.from({ length: total }, (_, row) => row), spec: { layers: [{ type: 'point', yKey: 'lat' }] }, viewport: undefined });
+  const away: MapViewport = { center: { x: 40, y: 0 }, zoom: 5 };
+  plot.update({ viewport: away });
+  host.style.height = height;
+  await settle(120);
+  const { x } = plot.commands.getStateSnapshot().viewport.center;
+  const hasArrows = () => plot.commands.getStateSnapshot().overlays.some(({ kind }) => kind === 'out-of-range-markers');
+  const moved = { ...away, center: { x: 41, y: 0 } };
+  plot.commands.setViewport(moved, 'drag', 'preview');
+  await settle();
+  const during = hasArrows();
+  plot.commands.setViewport(moved, 'drag', 'commit');
+  await settle();
+  const after = hasArrows();
+  close();
+  return { after, during, x };
+}
+
 /** A map and a scatter plot over the same rows with a filter. */
 export async function openLinked(renderer: ResolvedPlotRenderer) {
   const second = document.createElement('div');

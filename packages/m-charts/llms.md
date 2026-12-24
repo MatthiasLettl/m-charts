@@ -2305,7 +2305,8 @@ plot.on('selectionchange', ({ sourceIndices }) => use(sourceIndices));
   'mercator' | 'globe'` (without a basemap), `markers`, `minZoom`, `maxZoom`,
   `sizeScale`, `opacityScale`, and `theme` with `layerColors` (0 to 255),
   `backgroundColor`, `hoverColor`, `selectedOverlayColor` (0 to 1).
-- Commands besides the shared ones: `fitBounds(bounds?, { padding, maxZoom, durationMs })`,
+- Commands besides the shared ones: `fitBounds(bounds?, { padding, maxZoom, durationMs })`
+  (`bounds.altitude` in meters keeps the view above high marks, and `getDataBounds()` has it),
   `getDataBounds()`, `getVisibleBounds()`, `project(position, altitude?)`,
   `unproject(x, y)`, `moveViewport(...)`, `centerRow({ sourceIndex })`, `getLegend()`,
   `setMarkers(...)`, `requestSizeAdjust({ delta })`. `setMeasurement(measurement, pointer?)`
