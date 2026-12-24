@@ -42,7 +42,7 @@ const NAMES: Readonly<Record<string, string>> = {
   map: `${LIBRARY}.MapPlotInstance`,
   myMap: 'any',
   newDurations: 'Float32Array',
-  newFares: 'Float32Array',
+  newPressure: 'Float32Array',
   openDetails: '(row: number) => void',
   openMenu: '(rect: unknown, column: string, row: number) => void',
   openRow: '(row: number) => void',

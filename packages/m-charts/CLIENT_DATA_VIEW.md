@@ -145,7 +145,7 @@ view.addTransformation({
 ```ts
 view.addTransformation({
   id: 'change', op: 'difference', input: 'fare', output: 'change', direction: 'backward',
-  orderBy: 'time', partitionBy: ['driver'], missingValue: 'null',
+  orderBy: 'distance', partitionBy: ['driver'], missingValue: 'null',
 });
 ```
 

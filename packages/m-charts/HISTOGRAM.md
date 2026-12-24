@@ -68,7 +68,9 @@ of a column, pass it as `domain`, which saves a scan.
 For new data, pass a new `columns` object:
 
 ```ts
-plot.update({ columns: { ...columns, valuesByParameter: { duration: newDurations } } });
+plot.update({
+  columns: { ...columns, valuesByParameter: { ...columns.valuesByParameter, duration: newDurations } },
+});
 ```
 
 ## Bar width
@@ -160,8 +162,9 @@ keep a tooltip open.
 ## What to expect with many rows
 
 - All rows count, always. A histogram never works with a sample.
-- Numbers in typed arrays go through WebAssembly. Text values and other arrays use
-  JavaScript, which is slower and gives the same bars.
+- WebAssembly counts if every parameter has a `domain` and a typed array, with categories
+  numbered from 0. Otherwise JavaScript does, which is slower and gives the same bars.
+  `plot.getDiagnostics().aggregationBackend` tells which one worked.
 - Zooming out or making bars wider reuses the sorted values from the first count.
 
 ## Histograms and bars

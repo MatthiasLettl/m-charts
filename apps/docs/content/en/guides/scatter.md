@@ -26,7 +26,7 @@ The chart reads your arrays and never changes them. For new data, pass a new
 `columns` object, even if it holds the same arrays:
 
 ```ts update
-plot.update({ columns: { ...columns, y: { fare: newFares } } });
+plot.update({ columns: { ...columns, y: { ...columns.y, pressure: newPressure } } });
 ```
 
 For names, categories and times on an axis, see
@@ -80,7 +80,9 @@ The visible range is the `viewport`: one X range, and one Y range per subplot.
 Set it with a command, and listen to `viewportchange` to store it:
 
 ```ts viewport
-plot.commands.setViewport({ x: { min: 0, max: 10 }, yByPlot: { fare: { min: 0, max: 50 } } });
+plot.commands.setViewport({
+  x: { min: 0, max: 50 }, yByPlot: { pressure: { min: 4, max: 8 }, temperature: { min: 50, max: 70 } },
+});
 plot.on('viewportchange', ({ viewport, phase }) => {
   if (phase === 'commit') saveRange(viewport);
 });

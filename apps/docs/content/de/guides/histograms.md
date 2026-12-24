@@ -1,7 +1,7 @@
 ---
 title: Histogramme und Balken
 description: Zähle Millionen Werte in Balken, wähle Balken aus, um ihre Zeilen zu bekommen, oder zeig Balken, die du selbst gezählt hast.
-source: cebc8ffe4e1a
+source: 165449ea9fbb
 ---
 
 `createHistogramPlot` zählt deine Zeilen in Balken. Es zählt neu, sobald jemand zoomt oder die
@@ -80,6 +80,7 @@ offen hältst.
 ## Was dich bei vielen Zeilen erwartet
 
 - Es zählen immer alle Zeilen. Ein Histogramm arbeitet nie mit einer Stichprobe.
-- Zahlen in typisierten Arrays zählt WebAssembly. Texte und andere Arrays zählt JavaScript, langsamer
-  und mit denselben Balken.
+- WebAssembly zählt, wenn jeder Parameter eine `domain` und ein typisiertes Array hat und Kategorien ab 0
+  nummeriert sind. Sonst zählt JavaScript, langsamer und mit denselben Balken.
+  `plot.getDiagnostics().aggregationBackend` sagt dir, wer gezählt hat.
 - Herauszoomen und breitere Balken nutzen die sortierten Werte vom ersten Zählen wieder.

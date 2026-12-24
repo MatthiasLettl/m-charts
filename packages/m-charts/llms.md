@@ -528,7 +528,7 @@ The chart reads your arrays and never changes them. For new data, pass a new
 `columns` object, even if it holds the same arrays:
 
 ```ts
-plot.update({ columns: { ...columns, y: { fare: newFares } } });
+plot.update({ columns: { ...columns, y: { ...columns.y, pressure: newPressure } } });
 ```
 
 For names, categories and times on an axis, see
@@ -582,7 +582,9 @@ The visible range is the `viewport`: one X range, and one Y range per subplot.
 Set it with a command, and listen to `viewportchange` to store it:
 
 ```ts
-plot.commands.setViewport({ x: { min: 0, max: 10 }, yByPlot: { fare: { min: 0, max: 50 } } });
+plot.commands.setViewport({
+  x: { min: 0, max: 50 }, yByPlot: { pressure: { min: 4, max: 8 }, temperature: { min: 50, max: 70 } },
+});
 plot.on('viewportchange', ({ viewport, phase }) => {
   if (phase === 'commit') saveRange(viewport);
 });
@@ -1271,7 +1273,9 @@ of a column, pass it as `domain`, which saves a scan.
 For new data, pass a new `columns` object:
 
 ```ts
-plot.update({ columns: { ...columns, valuesByParameter: { duration: newDurations } } });
+plot.update({
+  columns: { ...columns, valuesByParameter: { ...columns.valuesByParameter, duration: newDurations } },
+});
 ```
 
 ### Bar width
@@ -1363,8 +1367,9 @@ keep a tooltip open.
 ### What to expect with many rows
 
 - All rows count, always. A histogram never works with a sample.
-- Numbers in typed arrays go through WebAssembly. Text values and other arrays use
-  JavaScript, which is slower and gives the same bars.
+- WebAssembly counts if every parameter has a `domain` and a typed array, with categories
+  numbered from 0. Otherwise JavaScript does, which is slower and gives the same bars.
+  `plot.getDiagnostics().aggregationBackend` tells which one worked.
 - Zooming out or making bars wider reuses the sorted values from the first count.
 
 ---
@@ -2177,7 +2182,7 @@ view.addTransformation({
 ```ts
 view.addTransformation({
   id: 'change', op: 'difference', input: 'fare', output: 'change', direction: 'backward',
-  orderBy: 'time', partitionBy: ['driver'], missingValue: 'null',
+  orderBy: 'distance', partitionBy: ['driver'], missingValue: 'null',
 });
 ```
 
@@ -3457,9 +3462,17 @@ A client data view exports all of its rules as JSON:
 save(view.exportState());
 ```
 
-See [Save and restore](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md#save-and-restore). A linked group of charts
-is restored with one selection per chart: `link.getSelection('scatter')` and
-`link.setSelection('scatter', rows)`.
+See [Save and restore](https://m-charts.matthiaslettl.com/docs/guides/filter-and-style.md#save-and-restore).
+
+A linked group of charts is restored with one selection per chart:
+
+```ts
+const rows = link.getSelection('scatter'); // null without a selection
+save(rows && Array.from(rows));
+
+// `keepEmpty` also restores a selection that no row matches.
+const restore = (saved: number[] | null) => link.setSelection('scatter', saved, { keepEmpty: true });
+```
 
 ### As an image
 
@@ -3468,6 +3481,7 @@ your app. This gives you the data layer as a picture:
 
 ```ts
 plot.commands.render();
+await new Promise(requestAnimationFrame); // some charts draw on the next frame
 const picture = document.createElement('canvas');
 const canvas = plot.commands.getCanvas();
 picture.width = canvas.width;

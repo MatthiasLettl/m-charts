@@ -91,9 +91,17 @@ A client data view exports all of its rules as JSON:
 save(view.exportState());
 ```
 
-See [Save and restore](/guides/filter-and-style/#save-and-restore). A linked group of charts
-is restored with one selection per chart: `link.getSelection('scatter')` and
-`link.setSelection('scatter', rows)`.
+See [Save and restore](/guides/filter-and-style/#save-and-restore).
+
+A linked group of charts is restored with one selection per chart:
+
+```ts linked
+const rows = link.getSelection('scatter'); // null without a selection
+save(rows && Array.from(rows));
+
+// `keepEmpty` also restores a selection that no row matches.
+const restore = (saved: number[] | null) => link.setSelection('scatter', saved, { keepEmpty: true });
+```
 
 ## As an image
 
@@ -102,6 +110,7 @@ your app. This gives you the data layer as a picture:
 
 ```ts image
 plot.commands.render();
+await new Promise(requestAnimationFrame); // some charts draw on the next frame
 const picture = document.createElement('canvas');
 const canvas = plot.commands.getCanvas();
 picture.width = canvas.width;

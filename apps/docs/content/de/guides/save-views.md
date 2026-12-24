@@ -1,7 +1,7 @@
 ---
 title: Ansichten speichern und teilen
 description: Behalte Zoom, Auswahl und Filter in der Adresse oder einer Datenbank, und biete Rückgängig an.
-source: 699bda00dff7
+source: d60ff8890cbf
 ---
 
 Ein Diagramm führt keinen Verlauf und schreibt keine Adresse. Es meldet jede Änderung, und deine App
@@ -58,9 +58,13 @@ Eine Datenansicht gibt alle ihre Regeln als JSON aus:
 ::code{name="filters"}
 
 Mehr dazu unter
-[Speichern und wiederherstellen](/guides/filter-and-style/#speichern-und-wiederherstellen). Eine
-verknüpfte Gruppe von Diagrammen stellst du mit einer Auswahl pro Diagramm wieder her:
-`link.getSelection('scatter')` und `link.setSelection('scatter', rows)`.
+[Speichern und wiederherstellen](/guides/filter-and-style/#speichern-und-wiederherstellen).
+
+Eine verknüpfte Gruppe von Diagrammen stellst du mit einer Auswahl pro Diagramm wieder her:
+
+::code{name="linked"}
+
+`keepEmpty` stellt auch eine Auswahl wieder her, zu der keine Zeile passt.
 
 ## Als Bild
 
