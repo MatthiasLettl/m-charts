@@ -214,7 +214,7 @@ Mountains and buildings never hide your data, since the plot lies above the map.
   out, since nobody could see them. The plot prepares these levels while it is idle.
   Until one is ready you see a coarser one for a moment. Above about 1 million
   visible rows, corners of a few pixels are left out as well, and above 4 million
-  you see an even sample of the rows and of very short paths.
+  or when many paths are very short, you see an even sample of the ways between rows.
 - **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
   and fewer when they are long curves or cross a globe. Above that, the plot draws
   an even sample as for points. Hover and selection use all rows here too.

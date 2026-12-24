@@ -9,7 +9,7 @@ import { PathDetail } from './pathDetail.js';
 import { createNextRow, createPathRows, hidesPaths, PathLevelBuilder, PathSample, STROKE_START, type PathLevel, type PathRows, type PathSource } from './pathRows.js';
 import { PointOrder } from './pointOrder.js';
 import { RowLooks } from './rowLooks.js';
-import { BLOCK_ROWS, createBlockTest, pickInGroup } from './spatialOrder.js';
+import { BLOCK_ROWS, createBlockTest, createWayTest, isInSample, pickInGroup } from './spatialOrder.js';
 import { countSeries, DEFAULT_MAP_THEME, type ResolvedMapLayer, type ResolvedMapSpec } from './spec.js';
 import { createStrokeEnds, getPieceUnits, StrokeTrace, type StrokeEnds } from './strokeTrace.js';
 import type { MapColumns, MapLooks, MapRayLayer, MapTheme } from './types.js';
@@ -21,6 +21,8 @@ const MIN_PREVIEW_POINTS = 125_000;
 const MAX_STROKE_POINTS = 1_000_000;
 /** More of them can exceed a buffer of the GPU. Then an even sample is better than nothing. */
 const MAX_BUFFER_POINTS = 4_000_000;
+/** One of how many ways of a path to look at, to tell how many of them have room. */
+const ESTIMATE_WAYS = 64;
 /** Curved strokes and strokes on a globe have many points each. */
 const CURVE_BUDGET = 4;
 /** The first scale of a view up to the horizon, which finer ones follow near the camera. */
@@ -613,10 +615,13 @@ export class MapScene {
       state.levelShift = wanted;
       state.neededShifts = isDetailed ? this.getHorizonShifts(state, shift) : [wanted];
     }
-    const detail = isDetailed ? this.addDetailedPaths(state, points, shift) : null;
-    const reduction = isDetailed ? 0 : isPath
-      ? this.addPaths(state, points, area, pieceUnits, known, limit) - shift : this.addStrokes(state, points, area, pieceUnits, limit) - 1;
-    const isReduced = isDetailed ? !this.isLayerReady(state, shift) : isPreview ? reduction > 0 : known !== wanted;
+    const { detail, isThinned } = isDetailed ? this.addDetailedPaths(state, points, shift, isPreview) : { detail: null, isThinned: false };
+    let reduction = 0;
+    if (isPath && !isDetailed) {
+      const drawn = this.addPaths(state, points, area, pieceUnits, known, limit);
+      reduction = drawn.shift - shift + drawn.thinning - 1;
+    } else if (!isPath) reduction = this.addStrokes(state, points, area, pieceUnits, limit) - 1;
+    const isReduced = isDetailed ? (isPreview && isThinned) || !this.isLayerReady(state, shift) : isPreview ? reduction > 0 : known !== wanted;
     this.isCoarse ||= isReduced;
     const buffer = last?.buffer ?? createMapBuffer(points.words, 0);
     buffer.data = points.words;
@@ -627,7 +632,8 @@ export class MapScene {
       weight: isPath ? 1 : reduction + 1,
     };
     state.preparedAt = performance.now();
-    state.prepareMs = state.preparedAt - startedAt;
+    // A view at rest has more points than the ones on the way.
+    if (isPreview) state.prepareMs = state.preparedAt - startedAt;
     return state.image;
   }
 
@@ -649,87 +655,124 @@ export class MapScene {
   }
 
   /** Rows for a view up to the horizon, with as much detail as there are levels. With a mask only the ways that start at its rows. */
-  private addDetailedPaths(state: LayerState, out: StrokePoints, shift: number, mask?: RowMask): PathDetail {
+  private addDetailedPaths(
+    state: LayerState, out: StrokePoints, shift: number, isPreview: boolean, mask?: RowMask,
+  ): { readonly detail: PathDetail; readonly isThinned: boolean } {
     const [first, ...finer] = this.getHorizonShifts(state, shift);
     const levels = [this.getPathLevel(state, first!)];
     for (const step of finer) {
       const level = this.rowCount <= MAX_SCALE_ROWS ? this.getPathLevel(state, step) : this.findLevel(state, step);
       if (level !== undefined) levels.push(level);
     }
-    // More detail again when the last view had room for it. Finding out costs as much as the view itself.
-    if (mask === undefined && state.image !== null && state.image.count < MAX_STROKE_POINTS / 3) state.coarseness = Math.max(1, state.coarseness / 2);
-    // The squares can grow until they would hide short paths.
+    // The squares can grow until they would hide short paths. After that there are fewer ways between rows.
     const maxCoarseness = 2 ** (this.getSample(state).findShift(null, 0, 0, shift, Math.min(30, shift + 8), 0) - shift);
-    state.coarseness = Math.min(maxCoarseness, state.coarseness);
-    for (let thinning = 1; ;) {
-      const detail = new PathDetail(this.camera, this.pixelRatio, state.coarseness);
-      const canReduce = state.coarseness < maxCoarseness;
-      const limit = canReduce ? MAX_STROKE_POINTS : MAX_BUFFER_POINTS;
-      const isLeftOut = createThinning(thinning);
-      let place = 0;
-      let isOpen = false;
+    let coarseness = Math.min(maxCoarseness, state.coarseness);
+    // More detail again when the last view had room for it. Finding out costs as much as the view itself.
+    if (!isPreview && mask === undefined && state.image !== null && state.image.count < MAX_STROKE_POINTS / 3) coarseness = Math.max(1, coarseness / 2);
+    const { positions } = state.order;
+    const last = levels.length - 1;
+    // Ways of a level with many rows are short enough to leave some of them out as a whole.
+    let depth = levels.findIndex(({ count }) => count >= MAX_STROKE_POINTS);
+    if (depth < 0) depth = last;
+    for (let thinning = 0; ;) {
+      const detail = new PathDetail(this.camera, this.pixelRatio, coarseness);
+      // Fewer ways are ready sooner than larger squares, which take several tries.
+      const canReduce = !isPreview && coarseness < maxCoarseness;
+      const limit = canReduce ? MAX_STROKE_POINTS : (isPreview ? MAX_PREVIEW_STROKE_POINTS : MAX_STROKE_POINTS) * CURVE_BUDGET;
+      if (!canReduce && thinning === 0) {
+        // A few ways tell how many of them have room.
+        let [rows, cuts] = [0, 0];
+        detail.visit(levels, positions, mask, { depth, size: ESTIMATE_WAYS }, (_row, _hasNext, isCut = false) => {
+          if (isCut) cuts += 1;
+          else rows += 1;
+          return true;
+        });
+        thinning = rows * ESTIMATE_WAYS <= limit * 0.95 ? 1 : Math.max(2, Math.ceil((rows + cuts) * ESTIMATE_WAYS / limit * 1.05));
+      }
       out.clear();
-      const isComplete = detail.visit(levels, state.order.positions, mask, (row, hasNext) => {
-        if (thinning === 1 || !isLeftOut(place++, !isOpen, !hasNext)) this.addPoint(state, out, row, hasNext);
-        isOpen = hasNext;
+      const isComplete = detail.visit(levels, positions, mask, { depth, size: Math.max(1, thinning) }, (row, hasNext) => {
+        this.addPoint(state, out, row, hasNext);
         return out.count < limit;
       });
-      if (isComplete) return detail;
-      if (canReduce) state.coarseness *= 2;
-      else thinning *= 2;
+      if (isComplete) {
+        if (mask === undefined) state.coarseness = coarseness;
+        return { detail, isThinned: thinning > 1 };
+      }
+      if (canReduce) coarseness *= 2;
+      else {
+        thinning = Math.max(2, Math.ceil(thinning * 1.5));
+        depth = last;
+      }
     }
   }
 
   /**
    * Draws the rows of a scale, or of a coarser one when that adds too many
-   * strokes for one frame, and returns the scale. With a mask only the ways
-   * that start at its rows.
+   * strokes for one frame. If that would hide short paths, it draws a sample of
+   * the ways between rows. With a mask only the ways that start at its rows.
    */
   private addPaths(
     state: LayerState, out: StrokePoints, area: UnitArea | null, pieceUnits: number, shift: number, maxPoints: number, mask?: RowMask,
-  ): number {
+  ): { readonly shift: number; readonly thinning: number } {
     const { camera } = this;
+    const { positions } = state.order;
     let units = pieceUnits;
     let thinning = 1;
     for (let step = shift; ;) {
       out.clear();
-      const isLeftOut = createThinning(thinning);
       const level = this.getPathLevel(state, step);
       const isVisible = createBlockTest(level.blocks, area, camera.originX, camera.originY);
       // Rather a slow frame than one that waits for another scale of a large table.
       const coarser = step >= Math.min(30, this.getShift() + 8) ? undefined
         : this.rowCount <= MAX_SCALE_ROWS ? this.getPathLevel(state, step + 2) : this.findLevel(state, step + 2);
       const canReduce = coarser !== undefined && !hidesPaths(level.lines, coarser.lines, level.count);
-      const limit = canReduce ? maxPoints : MAX_BUFFER_POINTS;
-      for (let block = 0; block * BLOCK_ROWS < level.count && out.count <= limit; block += 1) {
-        if (!isVisible(block)) continue;
+      const limit = canReduce ? maxPoints : maxPoints * CURVE_BUDGET;
+      const visible: number[] = [];
+      for (let block = 0; block * BLOCK_ROWS < level.count; block += 1) if (isVisible(block)) visible.push(block);
+      // Neighbors in the table can be far away from each other, so the blocks of many short paths can cover the world.
+      const isWayVisible = visible.length * BLOCK_ROWS > maxPoints ? createWayTest(positions, area, camera.originX, camera.originY) : () => true;
+      const isDrawn = (row: number, next: number): boolean => isInSample(row, thinning) &&
+        (mask === undefined || (mask[row >>> 5]! >>> (row & 31) & 1) === 1) && isWayVisible(row, next);
+      const visit = (block: number, add: (row: number, next: number, isStart: boolean) => void) => {
         const end = Math.min(level.count, (block + 1) * BLOCK_ROWS);
-        const isLast = (index: number) => index + 1 === level.count || level.rows[index + 1]! >= STROKE_START;
         for (let index = block * BLOCK_ROWS; index < end; index += 1) {
           const entry = level.rows[index]!;
-          if (thinning > 1 && isLeftOut(index, entry >= STROKE_START, isLast(index))) continue;
-          const row = entry & ~STROKE_START;
-          if (mask !== undefined && (mask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
-          let after = index + 1;
-          const next = after < level.count && level.rows[after]! < STROKE_START ? level.rows[after]! : -1;
-          if (next >= 0) {
-            while (thinning > 1 && isLeftOut(after, false, isLast(after))) after += 1;
-            const nextRow = level.rows[after]!;
-            this.addPoint(state, out, row, true);
-            if (units !== Infinity) this.addPieces(state, out, row, nextRow, units);
-            if (after >= end || mask !== undefined) this.addPoint(state, out, nextRow, false);
-          } else {
-            // A path of one point is a dot.
-            if (entry >= STROKE_START) this.addPoint(state, out, row, true);
-            this.addPoint(state, out, row, false);
-          }
+          add(entry & ~STROKE_START, index + 1 < level.count && level.rows[index + 1]! < STROKE_START ? level.rows[index + 1]! : -1, entry >= STROKE_START);
+        }
+      };
+      if (!canReduce && thinning === 1 && visible.length * BLOCK_ROWS > limit) {
+        let total = 0;
+        for (const block of visible) visit(block, (row, next) => { total += Number(isDrawn(row, next < 0 ? row : next)); });
+        if (total > limit) {
+          units = Infinity;
+          thinning = getThinning(total, limit);
         }
       }
-      if (out.count <= limit) return step;
+      let seen = 0;
+      for (; seen < visible.length && out.count <= limit; seen += 1) {
+        let last = -1;
+        visit(visible[seen]!, (row, next, isStart) => {
+          if (next >= 0 && isDrawn(row, next)) {
+            this.addPoint(state, out, row, true);
+            if (units !== Infinity) this.addPieces(state, out, row, next, units);
+            last = next;
+            return;
+          }
+          if (last >= 0) this.addPoint(state, out, last, false);
+          else if (next < 0 && isStart && isDrawn(row, row)) {
+            // A path of one point is a dot.
+            this.addPoint(state, out, row, true);
+            this.addPoint(state, out, row, false);
+          }
+          last = -1;
+        });
+        if (last >= 0) this.addPoint(state, out, last, false);
+      }
+      if (out.count <= limit) return { shift: step, thinning };
       if (canReduce) step += 2;
-      // First longer pieces of the curves on a globe, then fewer rows.
+      // First longer pieces of the curves on a globe, then fewer ways.
       else if (units !== Infinity) units = units > WORLD_UNITS / 8 ? Infinity : units * 4;
-      else thinning *= 2;
+      else thinning = getThinning(limit * visible.length / seen, limit, thinning);
     }
   }
 
@@ -975,7 +1018,7 @@ export class MapScene {
         const points = new StrokePoints();
         // The same rows as the path itself.
         if (state.image !== null && state.image.detail !== null) {
-          this.addDetailedPaths(state, points, this.getShift(), mask);
+          this.addDetailedPaths(state, points, this.getShift(), false, mask);
           return this.createStrokeHighlight(state, points, halo, SELECTION_HALO_CSS_PX);
         }
         const shift = this.getKnownShift(state, state.levelShift, false);
@@ -994,7 +1037,7 @@ export class MapScene {
       }
       // A sample is as good as all of them when they cover the screen.
       const step = Math.ceil(rows.length / MAX_HIGHLIGHTS);
-      return this.createHighlight(state, step <= 1 ? rows : rows.filter((_, index) => index % step === 0), halo, SELECTION_HALO_CSS_PX);
+      return this.createHighlight(state, rows.filter((_, index) => isInSample(index, step)), halo, SELECTION_HALO_CSS_PX);
     });
     return this.selection = { parts, window: { area, originX: camera.originX, originY: camera.originY } };
   }
@@ -1049,8 +1092,9 @@ export class MapScene {
           this.addStroke(state, points, row, pieceUnits);
           return;
         }
-        const next = getNext(row);
-        if (next < 0) return;
+        // Nothing follows the end of a path or a single point.
+        const nextRow = getNext(row);
+        const next = nextRow < 0 ? row : nextRow;
         this.addPoint(state, points, row, true);
         if (pieceUnits !== Infinity) this.addPieces(state, points, row, next, pieceUnits);
         this.addPoint(state, points, next, false);
@@ -1074,16 +1118,8 @@ export class MapScene {
   }
 }
 
-/** Every path keeps its ends and one row of every group of up to 64. After that there are fewer paths. */
-function createThinning(thinning: number): (place: number, isStart: boolean, isEnd: boolean) => boolean {
-  const everyRow = Math.min(64, thinning);
-  const everyPath = thinning / everyRow;
-  let isPathLeftOut = false;
-  return (place, isStart, isEnd) => {
-    if (isStart) isPathLeftOut = pickInGroup(place, everyPath) !== 0;
-    return isPathLeftOut || (!isStart && !isEnd && place % everyRow !== pickInGroup(Math.floor(place / everyRow), everyRow));
-  };
-}
+/** One of how many ways between rows has room, with two points for each of them. */
+const getThinning = (points: number, limit: number, last = 1): number => Math.max(last + 1, Math.ceil(points * 2 / limit * 1.02));
 
 const clampUnits = (units: number) => Math.min(WORLD_UNITS - 1, Math.max(0, units));
 

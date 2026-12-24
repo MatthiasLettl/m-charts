@@ -60,7 +60,14 @@ export function createSpatialOrder({ count, valid, x, y }: MapPositions): Uint32
  * sample with the same place in every group would miss or only show data that
  * repeats, such as the way back of a path or every second row of a filter.
  */
-export const pickInGroup = (group: number, size: number): number => Math.floor((Math.imul(group, 0x9e37_79b1) >>> 0) / 2 ** 32 * size);
+export function pickInGroup(group: number, size: number): number {
+  let bits = Math.imul(group ^ group >>> 16, 0x045d_9f3b);
+  bits = Math.imul(bits ^ bits >>> 16, 0x045d_9f3b);
+  return Math.floor(((bits ^ bits >>> 16) >>> 0) / 2 ** 32 * size);
+}
+
+/** Whether a sample of one row of every `size` rows has this one. */
+export const isInSample = (row: number, size: number): boolean => size === 1 || row % size === pickInGroup(Math.floor(row / size), size);
 
 /** Puts a zero in front of each of the lower 16 bits. */
 function spread(value: number): number {
@@ -142,5 +149,20 @@ export function createBlockTest(blocks: Blocks, area: Area | null, originX: numb
     const maxX = blocks[at + 1]!;
     return blocks[at + 2]! <= bottom && blocks[at + 3]! >= top && minX <= maxX &&
       ((minX <= end && maxX >= start) || (minX + world <= end));
+  };
+}
+
+/** Whether a way between two rows can be inside of an area. */
+export function createWayTest({ x, y }: MapPositions, area: Area | null, originX: number, originY: number): (row: number, next: number) => boolean {
+  const way = new Uint32Array(4);
+  const isVisible = createBlockTest(way, area, originX, originY);
+  return (row, next) => {
+    const [fromX, toX, fromY, toY] = [x[row]!, x[next]!, y[row]!, y[next]!];
+    const isAround = Math.abs(fromX - toX) > 0x8000_0000;
+    way[0] = isAround ? 0 : Math.min(fromX, toX);
+    way[1] = isAround ? 0xffff_ffff : Math.max(fromX, toX);
+    way[2] = Math.min(fromY, toY);
+    way[3] = Math.max(fromY, toY);
+    return isVisible(0);
   };
 }

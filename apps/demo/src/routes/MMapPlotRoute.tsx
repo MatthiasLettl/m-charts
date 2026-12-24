@@ -327,6 +327,7 @@ export function MMapPlotRoute() {
     if (isHome) plot.commands.setViewport(home, 'programmatic');
   };
   const showApproach = () => {
+    if (projection !== 'mercator') changeProjection('mercator');
     changeLook({ basemap: 'satellite', heights: 'real', layers: ['paths', 'positions'], projection: 'mercator', terrain: true });
     // Without a basemap, the next plot starts there.
     if (!hasBasemap) writeView(APPROACH_VIEW);

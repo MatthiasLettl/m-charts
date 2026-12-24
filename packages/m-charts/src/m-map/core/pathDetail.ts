@@ -2,6 +2,7 @@ import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { FIELD_OF_VIEW, type MapCamera } from './camera.js';
 import type { MapPositions } from './mercator.js';
 import { STROKE_START, type PathLevel } from './pathRows.js';
+import { pickInGroup } from './spatialOrder.js';
 
 const DEGREES = Math.PI / 180;
 /** Squares of this many device pixels are fine at the center of the view. */
@@ -77,20 +78,30 @@ export class PathDetail {
 
   /**
    * Visits the rows to draw, from coarse levels to finer ones where the squares
-   * of a level are too large. The levels start with the coarsest.
+   * of a level are too large. The levels start with the coarsest. A sample only
+   * visits one of `size` ways between the rows of a level, with all rows on it.
    */
   visit(
-    levels: readonly PathLevel[], { x, y }: MapPositions, mask: RowMask | undefined,
-    /** `hasNext` draws the way to the row of the next call. */
-    add: (row: number, hasNext: boolean) => boolean,
+    levels: readonly PathLevel[], { x, y }: MapPositions, mask: RowMask | undefined, sample: PathWaySample,
+    /** `hasNext` draws the way to the row of the next call. `isCut` ends a way that only the sample leaves there. */
+    add: (row: number, hasNext: boolean, isCut?: boolean) => boolean,
   ): boolean {
     const { originX, originY } = this;
     let isOpen = false;
+    const cut = (row: number): boolean => {
+      if (!isOpen) return true;
+      isOpen = false;
+      return add(row, false, true);
+    };
     const visitLevel = (depth: number, from: number, to: number): boolean => {
       const { count, rows, shift } = levels[depth]!;
       const inner = depth + 1 < levels.length ? getInnerRows(levels[depth]!, levels[depth + 1]!) : null;
       const size = 2 ** shift;
-      for (let index = from; index < to; index += 1) {
+      const step = depth === sample.depth ? sample.size : 1;
+      if (step > 1 && from < count && !cut(rows[from]! % STROKE_START)) return false;
+      for (let place = step === 1 ? from : Math.floor(from / step); place * step < to; place += 1) {
+        const index = step === 1 ? place : place * step + pickInGroup(place, step);
+        if (index < from || index >= to) continue;
         const entry = rows[index]!;
         const row = entry >= STROKE_START ? entry - STROKE_START : entry;
         const nextRow = index + 1 < count && rows[index + 1]! < STROKE_START ? rows[index + 1]! : -1;
@@ -106,12 +117,10 @@ export class PathDetail {
         const square = this.getSquare(
           fromX + (centerX + wayX) / 2, fromY + (centerY + wayY) / 2, Math.hypot(wayX - centerX, wayY - centerY) / 2 + size * 0.71,
         );
+        const isVisible = square >= 0 && (mask === undefined || (mask[row >>> 5]! >>> (row & 31) & 1) === 1);
         if (square >= 0 && inner !== null && square < size) {
           if (!visitLevel(depth + 1, inner[index]!, inner[index + 1]!)) return false;
-          continue;
-        }
-        const isVisible = square >= 0 && (mask === undefined || (mask[row >>> 5]! >>> (row & 31) & 1) === 1);
-        if (nextRow >= 0 && isVisible) {
+        } else if (nextRow >= 0 && isVisible) {
           isOpen = true;
           if (!add(row, true)) return false;
         } else if (isOpen) {
@@ -121,11 +130,18 @@ export class PathDetail {
           // A path of one point is a dot.
           if (!add(row, true) || !add(row, false)) return false;
         }
+        if (step > 1 && nextRow >= 0 && !cut(nextRow)) return false;
       }
       return true;
     };
     return visitLevel(0, 0, levels[0]!.count);
   }
+}
+
+/** Which ways of a view up to the horizon to visit: one of `size` in the level with this index. */
+export interface PathWaySample {
+  readonly depth: number;
+  readonly size: number;
 }
 
 const innerRows = new WeakMap<PathLevel, Map<PathLevel, Uint32Array>>();

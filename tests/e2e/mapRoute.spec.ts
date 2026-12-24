@@ -96,6 +96,16 @@ for (const renderer of RENDERERS) {
     await open(page, `renderer=${renderer}`);
     await map(page).locator('canvas').last().evaluate((canvas) => { canvas.dataset.kept = 'yes'; });
     const kept = page.locator('[data-kept="yes"]');
+    const zoomToMiddle = async () => {
+      // The last step can still be moving.
+      await page.waitForTimeout(600);
+      await drag(page, [0.4, 0.4], [0.6, 0.6], 'left');
+      await expect.poll(() => view(page)).not.toBeNull();
+      await page.waitForTimeout(600);
+      return view(page);
+    };
+    const flat = await zoomToMiddle();
+    await page.getByTestId('map-reset-viewport').click();
 
     await page.getByTestId('map-approach').click();
     await expect.poll(() => view(page)).toEqual([8.6, 47.3, 10, 168, 76]);
@@ -108,6 +118,15 @@ for (const renderer of RENDERERS) {
 
     await choose(page, 'map-basemap', 'OpenFreeMap');
     await expect.poll(() => tiles.get(page)!.some((url) => url.includes('openfreemap'))).toBe(true);
+    await page.getByTestId('map-reset-viewport').click();
+    await choose(page, 'map-projection', 'Globe');
+    await expect.poll(() => param(page, 'projection')).toBe('globe');
+    // The approach shows a flat map, and so does the world after it. A globe has another zoom.
+    await page.getByTestId('map-approach').click();
+    await expect.poll(() => view(page)).toEqual([8.6, 47.3, 10, 168, 76]);
+    await page.getByTestId('map-reset-viewport').click();
+    await expect.poll(() => view(page)).toBeNull();
+    expect(await zoomToMiddle()).toEqual(flat);
     await page.getByTestId('map-reset-viewport').click();
     await choose(page, 'map-projection', 'Globe');
     await expect.poll(() => param(page, 'projection')).toBe('globe');

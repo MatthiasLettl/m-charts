@@ -217,10 +217,9 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   assert.ok(sizes.length === 3 && sizes.every((size) => size > 1_000_000 && size <= 4_000_000), sizes.join());
 }
 
-// Paths that no scale makes short enough keep their ends and lose rows everywhere, not only at the end of the table.
+// Paths that no scale makes short enough lose ways everywhere, not only at the end of the table.
 {
   const total = 8_500_000;
-  const last = total - 1;
   const data: MapColumns = {
     ids: [], x: Float64Array.from({ length: total }, (_, row) => (row < 8_300_000 ? row % 2 * 2 - 1 : 20 + row % 2)),
     y: { lat: new Float64Array(total).fill(0.5) },
@@ -229,7 +228,7 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   scene.setCamera({ viewport: { center: { x: 10, y: 0 }, zoom: 5 } });
   const part = scene.getFrame(false).parts[0] as MapStrokePart;
   assert.ok(part.count > 1_000_000 && part.count <= 4_000_000, `${part.count}`);
-  assert.ok(Math.abs(unitsToLon(part.points.data[(part.count - 1) * 6]!) - data.x[last]!) < 1e-6);
+  assert.ok(unitsToLon(part.points.data[(part.count - 1) * 6]!) > 19.99);
 }
 
 // A selection keeps the view that it started with. A rectangle around a globe has no outline on the ground.
@@ -272,6 +271,59 @@ for (const pitch of [0, 80]) {
   let ways = 0;
   for (let index = 1; index < count; index += 1) ways += Number(words[index * 6] !== words[index * 6 - 6]);
   assert.ok(count <= 4_000_000 && ways > count / 4, `${pitch} ${count} ${ways}`);
+}
+
+// A sample of a path only has ways that exist, also in the outlines of its selected rows.
+for (const pitch of [0, 80]) {
+  const total = 5_000_000;
+  const data: MapColumns = {
+    ids: [], x: Float64Array.from({ length: total }, (_, row) => ((row + 1) % 4 < 2 ? -1 : 1)),
+    y: { lat: Float64Array.from({ length: total }, (_, row) => (row % 4 < 2 ? -1 : 1)) },
+  };
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, pitch, zoom: 6 } }, data);
+  scene.update({ selectedSourceIndices: Uint32Array.from({ length: total }, (_, row) => row) });
+  const { parts } = scene.getFrame(false);
+  assert.equal(parts.length % 3, 0);
+  // The renderer repeats the same parts for other copies of the world.
+  for (const { count, points: { data: words } } of parts.slice(0, 2).concat(parts.slice(-1)) as readonly MapStrokePart[]) {
+    let ways = 0;
+    let diagonals = 0;
+    for (let at = 6; at < count * 6; at += 6) {
+      if ((words[at - 3]! & 0x1fff) === 0) continue;
+      ways += 1;
+      diagonals += Number(words[at] !== words[at - 6] && words[at + 1] !== words[at - 5]);
+    }
+    assert.ok(count <= 4_000_000 && ways > 1_000_000 && diagonals === 0, `${pitch} ${count} ${ways} ${diagonals}`);
+  }
+}
+
+// Paths in any order of the table: a small view has room for all of its ways.
+{
+  const total = 9_000_000;
+  const x = new Float64Array(total).fill(NaN);
+  const lat = new Float64Array(total);
+  let expected = 0;
+  for (let row = 0; row < total; row += 3) {
+    x[row] = row * 0.618_033_988_7 % 340 - 170;
+    x[row + 1] = x[row]! + 0.01;
+    lat.fill(row * 0.414_213_562_4 % 120 - 60, row, row + 3);
+    expected += Number(Math.abs(x[row]!) < 4 && Math.abs(lat[row]!) < 4);
+  }
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, zoom: 6 } }, { ids: [], x, y: { lat } });
+  const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
+  let ways = 0;
+  for (let index = 0; index < count; index += 1) {
+    ways += Number((words[index * 6 + 3]! & 0x1fff) !== 0 && Math.abs(unitsToLon(words[index * 6]!)) < 4 && Math.abs(unitsToLat(words[index * 6 + 1]!)) < 4);
+  }
+  assert.ok(Math.abs(ways - expected) <= 2 && count < expected * 8, `${ways} ${expected} ${count}`);
+}
+
+// A row that a filter leaves alone is a dot, and has an outline like one.
+{
+  const data: MapColumns = { activeMask: Uint32Array.of(0b101), ids: [], x: Float64Array.of(1, 2, 3), y: { lat: Float64Array.of(0, 0, 0) } };
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 2, y: 0 }, zoom: 5 } }, data);
+  scene.update({ hoverSourceIndex: 0, selectedSourceIndices: Uint32Array.of(2) });
+  assert.equal(scene.getFrame(false).parts.length, 5);
 }
 
 // Many short paths stay strokes. Larger squares would make dots of them.
@@ -424,7 +476,7 @@ for (const pitch of [0, 80]) {
   const camera = new MapCamera({ viewport: { bearing: 45, center: { x: unitsToLon(x[0]!), y: unitsToLat(y[0]!) }, pitch: 80, zoom: 11 } }, 800, 600);
   const detail = new PathDetail(camera, 1, 1);
   const drawn: number[] = [];
-  assert.ok(detail.visit(levels, source.positions, undefined, (row) => drawn.push(row) > 0));
+  assert.ok(detail.visit(levels, source.positions, undefined, { depth: 0, size: 1 }, (row) => drawn.push(row) > 0));
   assert.deepEqual(drawn, [...new Set(drawn)].sort((left, right) => left - right));
   assert.deepEqual(drawn.slice(0, 50), Array.from({ length: 50 }, (_, row) => row));
   // The last rows are in the same large square.
