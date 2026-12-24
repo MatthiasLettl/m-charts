@@ -7585,6 +7585,9 @@ function PlaceholderChartShell({
         plot.commands.setReferenceLines(latestOptions.referenceLines ?? []);
       }
 
+      if (webgpuStreamingSource !== undefined) {
+        reportedViewportsRef.current = [plot.commands.getStateSnapshot().viewport];
+      }
       const subscriptions = [
         plot.on('viewportchange', ({ phase, reason, viewport }) => {
           if (webgpuStreamingSource !== undefined && phase === 'commit') {

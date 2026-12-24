@@ -76,10 +76,22 @@ function registerViewportTests(renderer: string) {
     await page.mouse.down();
     await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.85, { steps: 5 });
     await page.mouse.up();
-    await expect.poll(() => new URL(page.url()).searchParams.get('xMax')).not.toBe(followed);
+    // Do not wait for the URL.
+    expect(String(await page.evaluate(() => window.__scatterFastRouteStateTestHook!.getFastViewport()!.x.max))).not.toBe(followed);
     await page.keyboard.press('q');
     await expect.poll(() => new URL(page.url()).searchParams.get('xMax')).toBe(followed);
     await expect.poll(async () => String(await page.evaluate(() => window.__scatterFastRouteStateTestHook!.getFastViewport()!.x.max))).toBe(followed);
+  });
+
+  test('scatter resumes following from a zoomed URL while a subplot has the focus', async ({ page }) => {
+    await page.goto(`/m-scatter?renderer=${renderer.toLowerCase()}&points=1000000&webgpuData=${stream}&__e2eStreamUnknownDomain=1&__e2eScatterFastRouteStateHook=1&xMin=100000&xMax=200000`);
+    const controls = page.getByTestId('streaming-viewport-controls');
+    await expect(controls).toHaveAttribute('data-following', 'false');
+    await page.evaluate(() => window.__scatterFastRouteStateTestHook!.setFocusedPlot('signal'));
+    await expect.poll(() => page.evaluate(() => window.__scatterFastRouteStateTestHook!.getFocusedPlotId())).toBe('signal');
+    await page.getByRole('button', { name: 'Show all / Resume following', exact: true }).click();
+    await expect.poll(() => Number(new URL(page.url()).searchParams.get('xMax'))).toBeGreaterThan(200_000);
+    await expect(controls).toHaveAttribute('data-following', 'true');
   });
 
   test('histogram dismisses a stale tooltip when a stream grows under a stationary pointer', async ({ page }) => {
