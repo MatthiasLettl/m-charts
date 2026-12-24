@@ -120,10 +120,10 @@ modules.
 Update documentation when the public API, interactions, commands, events,
 validation commands, routes, or migration behavior changes:
 
-- Root `README.md` for high-level architecture and navigation.
-- `packages/m-charts/llms.md` for detailed integration guidance.
-- A package note such as `packages/m-charts/<VIZ>.md` for chart-specific data,
-  interactions, commands, events, overlays, and performance notes.
+- A guide and a reference page in `apps/docs/content/en` and `apps/docs/content/de`, listed
+  in `apps/docs/pages.ts`, with a running example in `apps/docs/src/examples`.
+  [Documentation](development.md#documentation) describes how.
+- The table of charts in `README.md` and `packages/m-charts/README.md`.
 - `CHANGELOG.md` for notable public changes.
 
 Use the narrowest useful check while iterating, then run broader validation for
@@ -133,6 +133,7 @@ shared behavior:
 pnpm typecheck
 pnpm lint
 pnpm test:unit
+pnpm docs:check
 pnpm test:e2e
 pnpm build
 ```

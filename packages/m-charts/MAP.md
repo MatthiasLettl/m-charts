@@ -1,50 +1,49 @@
+<!-- Generated from apps/docs/content/en by `pnpm docs:generate`. Edit the pages there. -->
+
 # Maps
 
-`createMapPlot` draws points, paths, rays and segments over longitude and
-latitude, on WebGPU or WebGL2. It has the data format, gestures, commands and
-events of the [scatter plot](SCATTER.md), and shows them flat or as a globe,
-turned and tilted.
-
-The plot draws your data. The map below it comes from a library of your choice,
-or stays empty.
-
-- [Draw positions](#draw-positions)
-- [Put a map below](#put-a-map-below)
-- [Data](#data)
-- [Layers](#layers)
-- [View](#view)
-- [Globe, tilt, altitude and terrain](#globe-tilt-altitude-and-terrain)
-- [Many rows](#many-rows)
-- [Gestures](#gestures)
-- [Hover, selection and measuring](#hover-selection-and-measuring)
-- [Pins, legend and overlays](#pins-legend-and-overlays)
-- [Filters and linked plots](#filters-and-linked-plots)
-- [Live data](#live-data)
-- [Use another map library](#use-another-map-library)
-- [Options](#options)
-- [Fixed renderers and source copies](#fixed-renderers-and-source-copies)
-
-## Draw positions
+`createMapPlot` draws points, paths, rays and segments over longitude and latitude.
+It has the data format, gestures, commands and events of the
+[scatter plot](SCATTER.md), and shows them flat or as a globe, turned and
+tilted.
 
 ```ts
 import { createDefaultMapBindings, createDefaultMapOverlays, createMapPlot } from '@matthiaslettl/m-charts';
 
-const host = document.querySelector<HTMLElement>('#chart')!;
+// 60 ships with 5,000 positions each, somewhere on the Atlantic.
+const ships = 60;
+const positions = 5000;
+const count = ships * positions;
+const longitude = new Float64Array(count);
+const latitude = new Float64Array(count);
+const series = new Uint16Array(count);
+for (let ship = 0; ship < ships; ship += 1) {
+  let heading = Math.random() * 2 * Math.PI;
+  let x = -60 + Math.random() * 40;
+  let y = 15 + Math.random() * 35;
+  for (let step = 0; step < positions; step += 1) {
+    heading += (Math.random() - 0.5) * 0.15;
+    x += Math.cos(heading) * 0.01;
+    y += Math.sin(heading) * 0.008;
+    const row = ship * positions + step;
+    longitude[row] = x;
+    latitude[row] = y;
+    series[row] = ship;
+  }
+}
+
 const columns = {
-  ids: ['A', 'B', 'C', 'D'],
-  x: new Float64Array([8.54, 8.31, 7.44, 6.14]), // longitude
-  y: { latitude: new Float64Array([47.38, 47.05, 46.95, 46.2]) },
+  ids: Array.from({ length: count }, (_, row) => `position-${row}`), x: longitude, y: { latitude }, series,
 };
-const plot = await createMapPlot(host, {
-  columns,
-  spec: { layers: [{ type: 'line', yKey: 'latitude' }, { type: 'point', yKey: 'latitude' }] },
+const plot = await createMapPlot(document.querySelector<HTMLElement>('#chart')!, {
+  columns, spec: { layers: [{ type: 'line', yKey: 'latitude', width: 1.5 }] },
 });
-plot.use(createDefaultMapBindings());
-plot.use(createDefaultMapOverlays()); // drag boxes, distances and pins
+plot.use(createDefaultMapBindings({ preset: 'maps' }));
+plot.use(createDefaultMapOverlays());
 ```
 
-Without `viewport` the plot shows all rows. Startup, fallback and `renderer`
-work as in [Choosing a renderer](PLOTS.md).
+The chart draws your data. The map below it comes from a library of your choice, or
+stays empty as in this example. Without `viewport` the chart shows all rows.
 
 ## Put a map below
 
@@ -93,14 +92,15 @@ gets none of your rows.
 | `y` | Latitude in degrees, and every other number that a layer reads, one array per key. |
 | `series` | Optional codes from 0 to 65,535. Rows with the same code form one path. |
 | `color` with `colorFormat`, `opacity`, `size`, `shape`, `rotation`, `width` | Optional looks of single rows. |
-| `sourceIndex`, `activeMask`, `recordIdentityBySourceIndex` and the other scatter columns | As in the [scatter plot](SCATTER.md#data-contract). |
+| `sourceIndex`, `activeMask`, `recordIdentityBySourceIndex` and the other scatter columns | As in the [scatter plot](SCATTER.md#data). |
 
 Use `Float64Array` for positions if meters matter: a `Float32Array` is off by up to
 1 m near the 180th meridian. The plot keeps positions exact to a centimeter,
 except in the last 200 m before the edge of the flat map.
 
 A row without a finite longitude or latitude is not drawn and interrupts its path.
-The flat map ends at 85.05° north and south, so rows closer to the poles are drawn there.
+The flat map ends at [85.05° north and south](https://wiki.openstreetmap.org/wiki/Slippy_map_tilenames),
+so rows closer to the poles are drawn there.
 
 For new data pass a new `columns` object to `plot.update({ columns })`, even if
 it holds the same arrays.
@@ -221,13 +221,13 @@ Mountains and buildings never hide your data, since the plot lies above the map.
   an even sample as for points. Hover and selection use all rows here too.
 - **While the view moves,** it draws fewer points if the computer needs that.
 
-[docs/benchmarks.md](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps)
-has measurements up to 25 million rows.
+The [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps)
+have measurements up to 25 million rows.
 
 ## Gestures
 
 There are two sets of gestures. Both have the same actions, and you can change
-each gesture. [GESTURES.md](GESTURES.md) explains how.
+each gesture. [Gestures](GESTURES.md) explains how.
 
 ```ts
 plot.use(createDefaultMapBindings()); // like the other charts
@@ -309,7 +309,7 @@ every series in it.
 ## Filters and linked plots
 
 `createMapClientDataView({ columns })` filters, transforms and styles resident
-rows, as described in [Client Data Views](CLIENT_DATA_VIEW.md). `series` is a
+rows, as described in [Filters, calculated fields and styles](CLIENT_DATA_VIEW.md). `series` is a
 field of its own. The `size` channel sets the radius of points, or the width of
 lines on a map without a `point` layer.
 
@@ -324,19 +324,19 @@ path across. The arrays of the view must not change while it is attached.
 
 With a view, `createPlotLink` connects the map to the other charts of the same
 rows: select an area on the map, and a histogram shows only its rows. See
-[LINKED_PLOTS.md](LINKED_PLOTS.md). `sharedGpu` shares one GPU device between them.
+[Linked plots](LINKED_PLOTS.md). `sharedGpu` shares one GPU device between them.
 
 ## Live data
 
 `createMapStreamingPlot` shows the first batch at once and appends the rest. It
-takes the batches of a [scatter stream](SCATTER_WEBGPU.md#streaming-sources) with
+takes the batches of a [scatter stream](STREAMING.md) with
 the spec of a map:
 
 ```ts
 import { createDefaultMapBindings, createMapStreamingPlot } from '@matthiaslettl/m-charts';
 
 const plot = await createMapStreamingPlot(host, {
-  dataSource: { batches, expectedCount, spec }, // batches yield { columns }
+  dataSource: { batches: receive(), spec }, // each batch is { columns }
 });
 plot.use(createDefaultMapBindings());
 await plot.streaming.done;
@@ -345,7 +345,7 @@ await plot.streaming.done;
 Batches leave hidden rows out, since a stream does not take an `activeMask`.
 Without a `viewport` and a `basemap` the view grows with the rows. Otherwise it
 stays, and `viewportPolicy: 'expand'` lets it follow, see
-[streaming viewport](https://github.com/MatthiasLettl/m-charts/blob/main/docs/streaming-viewport.md).
+[streaming viewport](STREAMING.md#follow-new-rows).
 
 ## Use another map library
 
@@ -372,36 +372,259 @@ subtract 1. A map with a camera of its own, such as a globe, also passes its
 matrices in `getCamera`, see the types `MapCameraState` and `MapGlobeMatrices`.
 A few lines of your own, such as an SVG of coastlines, work the same way.
 
-## Options
+## Not included
 
-`createMapPlot` needs `columns` and `spec`. The options below can also change
-with `plot.update`:
+There are no heatmaps, clusters or filled areas on maps yet.
 
-| Option | Default | Effect |
+## Maps
+
+How to use them is described in [Maps](#maps).
+
+### Options
+
+| Name | Type | Meaning |
 | --- | --- | --- |
-| `viewport` | all rows, or the view of the basemap | A view or bounds. |
-| `minZoom`, `maxZoom` | `0`, `22`, or those of the basemap | Limits of the zoom. A small chart shows the whole world below 0. |
-| `projection` | `'mercator'` | `'globe'`. Without a basemap. |
-| `sizeScale` | `1` | Multiplies the size of points and the width of lines. |
-| `opacityScale` | `1` | Multiplies all opacities. |
-| `markers` | none | Pins. |
-| `mode` | `'select'` | `'lasso'` lets every selection gesture draw a free shape. |
-| `theme` | light | `layerColors` from 0 to 255, `backgroundColor` (transparent), `selectedOverlayColor` and `hoverColor` from 0 to 1. |
-| `selectedSourceIndices`, `hoverSourceIndex` | none | As in the scatter plot. |
+| `columns` (required) | `MapColumns` | The data. Columns are used as they are and must not be changed afterwards. |
+| `spec` (required) | `MapPlotSpec` | What to draw: subplots, axes and layers. |
+| `renderer` | `'auto' \| 'webgpu' \| 'webgl2'` | Defaults to WebGPU. WebGL2 takes over when WebGPU cannot start, or when only WebGL2 runs on a GPU. Explicit choices are strict. |
+| `signal` | `AbortSignal` | Cancels pending creation. Streaming plots continue to observe it while loading. |
+| `requestTimestampQuery` | `boolean` | Requests optional GPU timestamp-query support. Creation-only. |
+| `sharedGpu` | `SharedGpu` | Share one GPU device with other plots. Creation-only. |
+| `clientView` | `MapClientViewBinding` | Creation-only pipeline over resident source rows. |
+| `preserveDrawingBuffer` | `boolean` | Keeps the pixels for `toDataURL()`. WebGL2 only. |
+| `canvasClassName` | `string` | CSS class of the canvas. |
+| `canvasLabel` | `string` | Accessible name of the canvas. |
+| `hostClassName` | `string` | CSS class of the element the chart creates. |
+| `overlayClassName` | `string` | CSS class of the overlay element. |
+| `viewport` | `MapBounds \| MapViewport` | The view of the basemap by default, or all rows without a basemap. |
+| `mode` | `'select' \| 'lasso'` | What a selection gesture draws. Default `select`, a rectangle. |
+| `opacityScale` | `number` | Multiplies every opacity. Default 1. |
+| `theme` | `MapTheme` | Colors of the layers, selection and hover. |
+| `selectedSourceIndices` | `Uint32Array` | Source rows shown as selected. |
+| `hoverSourceIndex` | `number \| null` | Source row shown as hovered. |
+| `onViewportChange` | `(viewport: ResolvedMapViewport, reason: MapViewportChangeReason, phase: MapViewportChangePhase) => void` | Called with every `viewportchange`. |
+| `onSelectionChange` | `(selection: MapSelectionEvent) => void` | Called with every `selectionchange`. |
+| `onHoverChange` | `(hover: MapHoverEvent \| null) => void` | Called with every `hoverchange`. |
+| `onMeasurementChange` | `(measurement: MapMeasurementEvent \| null) => void` | Called with every `measurementchange`. |
+| `onMetrics` | `(metrics: MapMetricsEvent) => void` | Called with every `metrics`. |
+| `basemap` | `MapBasemap` | A map below the data, see `createMapLibreBasemap`. Creation-only. Empty by default. |
+| `markers` | `MapMarker[]` | Places with a pin above the data. |
+| `maxZoom` | `number` | Default 22, or the limit of the basemap. |
+| `minZoom` | `number` | Default 0, or the limit of the basemap. |
+| `onMarkerChange` | `(event: MapMarkerChangeEvent) => void` | Called with every `markerchange`. |
+| `projection` | `'mercator' \| 'globe'` | Without a basemap. A basemap brings its own projection. Default `mercator`. |
+| `sizeScale` | `number` | Multiplies the size of points and the width of lines. Default 1. |
 
-`basemap`, `clientView`, `sharedGpu`, `renderer` and `signal` are fixed at creation.
+### Spec
 
-There are no heat maps, clusters or filled areas yet.
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `layers` (required) | `MapLayerSpec[]` | From back to front. |
+| `series` | `MapSeriesSpec[]` | Looks and labels by the codes in `columns.series`. |
 
-## Fixed renderers and source copies
+A layer in `layers`. Which fields apply depends on its `type`:
 
-`@matthiaslettl/m-charts/m-map` has the synchronous WebGL2 factory and
-`@matthiaslettl/m-charts/m-map-webgpu` the WebGPU one, both named
-`createMapPlot`. WebGPU plots also have `interactive`, `ready`,
-`waitForGpuIdle()` and `getWebgpuDiagnostics()`. From the package root they are
-`MMap.createMapPlot` and `MMapWebgpu.createMapPlot`.
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `type` (required) | `'line'` | Joins the rows of each path with a line. |
+| `yKey` (required) | `string` | Column in `columns.y` with the latitude. |
+| `endXKey` (required) | `string` | Column with the longitude of the end. |
+| `endYKey` (required) | `string` | Column with the latitude of the end. |
+| `connectGaps` | `boolean` | Draws across missing and filtered rows. Default false. |
+| `altitudeKey` | `string` | Column in `columns.y` with the height above the ground in meters. |
+| `color` | `MapColor` | For rows without a color of their own. Defaults to the next color of `theme.layerColors`. |
+| `id` | `string` | Defaults to the type of the layer. |
+| `label` | `string` | Name in legends and tooltips. |
+| `opacity` | `number` | From 0 to 1. |
+| `rowStyles` | `boolean` | False ignores the colors, opacities, sizes and shapes of the rows. Default true. |
+| `visible` | `boolean` | Default true. |
+| `xKey` | `string` | Column in `columns.y` with the longitude. Defaults to `columns.x`. |
+| `dash` | `'solid' \| 'dashed' \| 'dotted' \| 'dash-dot'` | Pattern of the line. Default `solid`. |
+| `width` | `number` | In CSS pixels. Default 2. |
+| `angleKey` | `string` | Column with a direction in degrees clockwise from north. It turns the shape together with the map. |
+| `shape` | `'circle' \| 'square' \| 'triangle' \| 'pin' \| 'arrow'` | Shape of all points without their own. Default `circle`. |
+| `size` | `number` | Radius in CSS pixels. Default 4. |
+| `length` | `number` | In meters, for rows without a value in `lengthKey`. Default 1000. |
+| `lengthKey` | `string` | Column with the length in meters. |
+| `endAltitudeKey` | `string` | Column with the altitude of the end in meters. |
 
-To copy the source, take `plot-engine`, `client-data-view`, `xy-plot`,
-`m-map/core` and `m-map/engine`, and `m-map/adapters` for MapLibre. Add
-`plot-engine-webgpu`, `m-map-webgpu/core` and `m-map-webgpu/engine` for WebGPU,
-and `m-map-webgpu/adapters` for streams.
+### Columns
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `x` (required) | `XyTypedNumericArray` | The x values, one per row. |
+| `y` (required) | `Readonly<Record<string, XyTypedNumericArray>>` | The y columns by key, each with one value per row. |
+| `ids` (required) | `string[]` | One stable id per row. |
+| `series` | `Uint8Array \| Uint16Array \| Uint32Array` | Path of each row from 0. |
+| `width` | `Float32Array` | Width of lines, rays and segments per row in CSS pixels. 0 keeps the width of the layer. |
+| `rotation` | `Float32Array` | One rotation per row, in radians. Same as `rotationRadians`. |
+| `rotationDegrees` | `Float32Array` | One rotation per row, in degrees. |
+| `rotationRadians` | `Float32Array` | One rotation per row, in radians. |
+| `shape` | `Uint8Array` | One shape number per row, see `FAST_SCATTER_SHAPE_CODES`. |
+| `size` | `Float32Array` | One point size per row, in CSS pixels. |
+| `activeMask` | `Uint32Array` | Optional visibility bits in source row order. |
+| `xKey` | `string` | Name of the x column, returned with selections and hovers. |
+| `color` | `XyColorArray` | One color per row. |
+| `colorFormat` | `'rgba8' \| 'rgba32'` | `'rgba8'` for four bytes per row, `'rgba32'` for one packed `Uint32` per row. |
+| `opacity` | `Float32Array` | One opacity per row, from 0 to 1. |
+| `recordIdentityBySourceIndex` | `XyRecordIdentity[]` | Your own record keys per source row, for looking up the original records. |
+| `sourceIndex` | `Uint32Array` | Source row of each entry, when the columns are a subset or in another order. |
+| `tableBySourceIndex` | `string[]` | Name of the table each source row came from. |
+
+### Viewport
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `center` (required) | `MapPosition` | Longitude and latitude in the middle of the map. |
+| `zoom` (required) | `number` | At 0 the world is 512 CSS pixels wide. Every step doubles it. |
+| `bearing` | `number` | Compass direction at the top in degrees. Default 0, north. |
+| `pitch` | `number` | Tilt from 0, straight down, to 85 degrees. Default 0. |
+
+### Markers
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `id` (required) | `string` | Unique id of the marker. |
+| `x` (required) | `number` | Longitude, from -180 to 180. |
+| `y` (required) | `number` | Latitude, from -90 to 90. |
+| `color` | `MapColor` | Color of the marker. |
+| `draggable` | `boolean` | Lets users drag the marker, see `markerchange`. |
+| `label` | `string` | Text next to the marker. |
+
+### Commands
+
+| Command | Type | What it does |
+| --- | --- | --- |
+| `centerRow` | `(request: MapAnimationOptions & { sourceIndex: number }) => ResolvedMapViewport \| null` | Moves a row to the middle without changing the scale. Null for a row without a position. |
+| `clearHover` | `(reason?: CommandReason) => void` | Removes the hover and emits `hoverchange` with `null`. |
+| `clearOverlays` | `(kind?: MapOverlayKind) => void` | Removes all overlays, or only those of one kind. |
+| `clearPointMarkers` | `() => void` | Removes all pinned points. |
+| `clearSelection` | `(kind?: XySelectionKind) => MapSelectionEvent \| null` | Clears the selection and emits `selectionchange`. |
+| `emitBrushEvent` | `(event: MapBrushEvent) => void` | Emits a brush event. Custom bindings use it to report a drag. |
+| `emitGesture` | `(event: PlotGestureEvent) => void` | Emits `gesture`. The default bindings call it for gestures mapped to `'event'`. |
+| `fitBounds` | `(bounds?: MapBounds \| null, options?: MapFitOptions) => ResolvedMapViewport \| null` | Shows an area, or all rows without one. Null while there is nothing to show. |
+| `getCanvas` | `() => HTMLCanvasElement` | The canvas the chart draws on. |
+| `getDataBounds` | `() => MapBounds \| null` | The area of all visible positions. Null without any. |
+| `getHostElement` | `() => HTMLElement` | The element the chart was created in. |
+| `getLayout` | `() => MapLayoutSnapshot` | Current size and position of the map, in CSS pixels. |
+| `getLegend` | `() => MapLegendItem[]` | Label and color of every layer, or of every series in it. |
+| `getMarkers` | `() => MapMarker[]` | The markers set with `setMarkers`. |
+| `getOverlayElement` | `() => HTMLDivElement` | The element above the canvas for your own HTML. |
+| `getOverlays` | `() => MapOverlayDescriptor[]` | The overlays set with `setOverlays`. |
+| `getRenderSnapshot` | `() => MapRenderSnapshot` | What the last frame drew: viewport, sizes and render state. |
+| `getStateSnapshot` | `() => MapStateSnapshot` | The current state: viewport, selection, hover and options. |
+| `getVisibleBounds` | `() => MapBounds \| null` | The visible area, for example to load only its data. Null while only the sky is visible. |
+| `hoverAtPoint` | `(request: { pointerCssX: number; pointerCssY: number; source: Exclude<MapHoverEvent['source'], 'programmatic'> }) => MapHoverEvent \| null` | Finds the row at a point, shows it as hovered and emits `hoverchange`. |
+| `moveViewport` | `(move: MapViewportMove) => ResolvedMapViewport \| null` | Changes position, scale, direction and tilt in one step, like two fingers do. |
+| `panFromDrag` | `(request: { currentPointerCssX: number; currentPointerCssY: number; startPointerCssX: number; startPointerCssY: number; startViewport: MapViewport }) => ResolvedMapViewport \| null` | Moves the visible range by a drag, starting from the range at its start. |
+| `project` | `(position: MapPosition, altitudeMeters?: number) => { visible: boolean; xCssPx: number; yCssPx: number }` | Place of a position on the screen. `visible` is false behind the globe and the camera. |
+| `render` | `() => void` | Draws now instead of on the next frame. |
+| `requestSizeAdjust` | `(request: Pick<MapSizeAdjustRequestEvent, 'delta'> & Partial<MapSizeAdjustRequestEvent>) => void` | Emits `sizeadjustrequest`. |
+| `requestViewportUndo` | `(source?: 'command' \| 'keyboard' \| 'pointer') => void` | Emits `viewportundorequest`. The application keeps the earlier views. |
+| `resize` | `() => void` | Measures the host again. Size changes are normally noticed on their own. |
+| `rotateFromDrag` | `(request: { currentPointerCssX: number; currentPointerCssY: number; startPointerCssX: number; startPointerCssY: number; startViewport: MapViewport }) => ResolvedMapViewport \| null` | Sideways turns the map around its center, up and down tilts it. |
+| `selectLasso` | `(request: MapLassoSelectionRequest) => MapSelectionEvent \| null` | Selects before it returns. The page waits meanwhile, see `selectLassoAsync`. |
+| `selectLassoAsync` | `(request: MapLassoSelectionRequest & { signal?: AbortSignal }) => Promise<MapSelectionEvent \| null>` | Selects the same rows as `selectLasso` without blocking the page. Resolves with null and leaves the current selection alone when `signal` aborts, or when the selection changes in another way or the plot is disposed before the rows are known. |
+| `selectRectangle` | `(request: MapRectangleSelectionRequest) => MapSelectionEvent \| null` | Selects before it returns. The page waits meanwhile, see `selectRectangleAsync`. |
+| `selectRectangleAsync` | `(request: MapRectangleSelectionRequest & { signal?: AbortSignal }) => Promise<MapSelectionEvent \| null>` | Like `selectLassoAsync`, for a rectangle. |
+| `setCursorState` | `(cursor: MapCursorState, reason?: CommandReason) => void` | Sets the mouse cursor over the chart. |
+| `setHoverSourceIndex` | `(sourceIndex: number \| null) => void` | Shows a source row as hovered, or none with `null`. |
+| `setMarkerPosition` | `(request: { emit?: boolean; id: string; phase?: MapMarkerChangeEvent['phase']; position: MapPosition; previousPosition?: MapPosition; source?: MapMarkerChangeEvent['source'] }) => boolean` | Moves a marker until the application sets its markers again. |
+| `setMarkers` | `(markers: MapMarker[]) => void` | Replaces the markers. |
+| `setMeasurement` | `(measurement: MapMeasurementEvent \| null, pointer?: { x: number; y: number }) => void` | Shows a distance. `pointer` in CSS pixels tells which copy of the world it is on, when there is more than one. |
+| `setOverlays` | `(overlays: MapOverlayDescriptor[], reason?: 'replace' \| 'set') => void` | Replaces your overlays, such as lines, regions and labels. |
+| `setViewport` | `(viewport: MapBounds \| MapViewport, reason?: MapViewportChangeReason, phase?: MapViewportChangePhase, options?: MapAnimationOptions) => void` | An animated change ends with one `commit`. |
+| `togglePointMarker` | `(request: { sourceIndex: number }) => boolean` | Pins a row, or removes its pin. Returns whether it is pinned now. |
+| `unproject` | `(xCssPx: number, yCssPx: number) => MapPosition \| null` | The place below a point of the screen. Null in the sky and next to the globe. |
+| `zoomAtPointer` | `(request: { deltaMode: number; deltaY: number; phase?: MapViewportChangePhase; pointerCssX: number; pointerCssY: number }) => ResolvedMapViewport \| null` | Zooms by a wheel step around a point. |
+| `zoomToRectangle` | `(request: MapAnimationOptions & { currentPointerCssX: number; currentPointerCssY: number; startPointerCssX: number; startPointerCssY: number }) => ResolvedMapViewport \| null` | Shows a rectangle of the screen as large as possible. Null when it is too small. |
+
+### Events
+
+| Event | Payload | When |
+| --- | --- | --- |
+| `brushcancel` | `MapBrushEvent & { phase: 'cancel' }` | A drag was cancelled. The selection stays as it was. |
+| `brushcommit` | `MapBrushEvent & { phase: 'commit' }` | A drag ended. |
+| `brushpreview` | `MapBrushEvent & { phase: 'preview' }` | A drag moved. |
+| `brushstart` | `MapBrushEvent & { phase: 'start' }` | A drag started. |
+| `contextlost` | `XyContextEvent` | The browser took the graphics context away. The chart restores itself. |
+| `contextrestored` | `XyContextEvent` | The graphics context is back and the chart was drawn again. |
+| `cursorchange` | `MapCursorChangeEvent` | The mouse cursor over the chart changed. |
+| `gesture` | `PlotGestureEvent` | Gestures that the default bindings map to `'event'`. |
+| `hoverchange` | `MapHoverEvent \| null` | Another row is hovered, or none (`null`). |
+| `layoutchange` | `MapLayoutChangeEvent` | The size or position of the chart's areas changed. |
+| `markerchange` | `MapMarkerChangeEvent` | A marker is being moved or was moved. |
+| `measurementchange` | `MapMeasurementEvent \| null` | The measurement changed or was removed (`null`). |
+| `metrics` | `MapMetricsEvent` | Timings of the last draw, for diagnostics. |
+| `overlaychange` | `MapOverlayChangeEvent` | The overlays changed. |
+| `renderstate` | `XyRenderStateEvent` | Same as `renderstatechange`. |
+| `renderstatechange` | `XyRenderStateEvent` | Drawing started, finished or failed. |
+| `selectionchange` | `MapSelectionEvent` | The selected rows changed. |
+| `sizeadjustrequest` | `MapSizeAdjustRequestEvent` | The user asked for larger or smaller points. |
+| `viewportchange` | `MapViewportChangeEvent` | The visible range changed, by the user or by a command. |
+| `viewportrender` | `MapViewportRenderEvent` | A frame with a new visible range was drawn. Keep your own HTML in sync with it. |
+| `viewportundorequest` | `XyViewportUndoRequestEvent` | The user asked to go back to the previous range. |
+
+The payload of `selectionchange`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `durationMs` | `number` | Time the lookup took. |
+| `filters` | `MapSelectionFilter[]` | The drawn shape as a filter, for repeating the selection elsewhere. |
+| `kind` | `'replace' \| 'append'` | How the new rows were combined with the previous selection. |
+| `plotId` | `string` | Id of the subplot it happened in. |
+| `sampleIds` | `string[]` | Ids of the first selected rows. |
+| `selectedCount` | `number` | Number of selected rows. |
+| `sourceIndices` | `Uint32Array` | Source rows of the selection. |
+| `tool` | `'lasso' \| 'rectangle' \| 'programmatic'` | The tool that made the selection. |
+| `viewport` | `ResolvedMapViewport` | The visible range at that moment. |
+
+The payload of `hoverchange`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `candidateCount` | `number` | Rows close to the pointer that were compared. |
+| `canvasPoint` | `XyCanvasPoint` | Position in the canvas, in CSS pixels. |
+| `distancePx` | `number` | Distance from the pointer in CSS pixels. |
+| `durationMs` | `number` | Time the lookup took. |
+| `layerId` | `string` | Id of the hovered layer. |
+| `layerType` | `'line' \| 'point' \| 'ray' \| 'segment'` | Type of the hovered layer. |
+| `pinned` | `boolean` | Whether the hover stays when the pointer leaves. |
+| `point` | `MapPointRef` | `plotId` is always `map`. |
+| `source` | `'measure' \| 'programmatic' \| 'shift-hover'` | Whether the pointer, the keyboard or your code caused it. |
+| `sourcePointIndex` | `number` | Position of the row in the columns. |
+| `stackCount` | `number` | Points of the layer at the same pixel, including this one. |
+
+### Theme
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `backgroundColor` | `[number, number, number, number]` | Transparent by default, so that the basemap or the page shows. |
+| `hoverColor` | `[number, number, number, number]` | Color of the hovered item. |
+| `layerColors` | `MapColor[]` | Colors of the layers, in order. They repeat when there are more layers. |
+| `selectedOverlayColor` | `[number, number, number, number]` | Color of selected rows, as RGBA with channels from 0 to 1. |
+
+### Gestures
+
+Options of `createDefaultMapBindings`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `asyncSelection` | `boolean` | Select without blocking the page, see `selectLassoAsync`. The `selectionchange` event then arrives after the gesture has ended. If the selection is dropped before that, a `brushcancel` event follows. |
+| `gestures` | `MapGestureMap` | What each mouse, keyboard and touch gesture does, on top of the preset. `'event'` only emits the `gesture` event, `false` turns a gesture off. |
+| `inputElement` | `HTMLElement` | Takes the gestures instead of the canvas. |
+| `pageScroll` | `boolean` | Vertical swipes over the map scroll the page. One finger then drags sideways or after a hold. Default false: the map takes every swipe. |
+| `preset` | `'charts' \| 'maps'` | Default `charts`. |
+| `suppressContextMenu` | `boolean` | Prevents the browser's context menu over the chart. |
+
+### Overlays
+
+Options of `createDefaultMapOverlays`, which draws boxes, distances and pins:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `defaultStyles` | `boolean` | False leaves all looks to the class names. They start with `map-plot-`. |
+| `formatMeasurement` | `(measurement: MapMeasurementEvent) => string` | Text next to a measured distance. By default like `12.4 km · 243°`. |
+| `kinds` | `MapOverlayKind[]` | What to draw. Everything by default. The application can draw the rest from `overlaychange`. |
+
+All of its class names start with `map-plot-`.

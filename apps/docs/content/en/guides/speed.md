@@ -1,0 +1,93 @@
+---
+title: Speed
+description: What makes a chart fast or slow, how many rows are realistic, and how to find the cause when it stutters.
+---
+
+With the defaults, a million rows feel instant on any computer of the last years, and 10 to
+25 million work on a good one. This page is for the cases where that is not enough.
+
+## How many rows
+
+| | Realistic |
+| --- | --- |
+| Phones | 1 million |
+| Office laptops without a graphics card | 1 to 3 million |
+| Current laptops and desktop computers | 10 to 25 million |
+
+Two numbers decide. **Memory:** each row takes 4 bytes per `Float32` column in your page, and
+about the same on the graphics card. **Pixels:** a large window on a high-resolution screen
+costs more than more rows do. Measured numbers are in the
+[benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
+
+## Is the graphics card used at all?
+
+This is the most common reason for slow charts on otherwise good computers: remote desktops,
+virtual machines and some company laptops draw with the processor.
+
+```ts software
+const { gpu, renderer, software } = plot.getDiagnostics();
+if (software) element.textContent = 'Your browser draws without a graphics card. Large data will be slow.';
+console.log(renderer, gpu);
+```
+
+In Chrome and Edge, `chrome://gpu` shows the same. Often the setting "Use graphics
+acceleration when available" is off.
+
+## Create once, then update
+
+- Keep the chart and call `plot.update(…)`. Creating one again uploads everything again.
+- Pass a new `columns` object only when values changed. For looks and filters, use a
+  [client data view](/guides/filter-and-style/).
+- Hide a chart with CSS instead of removing it, if it comes back soon.
+
+## Prepare the data
+
+- **Sort by X.** Scatter plots and lines start faster then.
+- **Use `Float32Array`** where seven digits are enough.
+- **Pass what you know.** `dataDomain` in scatter plots and lines and `domain` in histograms
+  each save a scan over all rows.
+- **Prepare in a worker,** so that the page stays usable while loading. See
+  [Large files](/guides/loading-data/#large-files).
+
+## Memory
+
+Text needs the most. A million ids are around 50 MB, while a million numbers are 4 MB. For
+many millions of rows, let the ids be created when they are read:
+
+```ts ids
+const count = 10_000_000;
+const ids = new Proxy([] as string[], {
+  get: (target, key) => key === 'length' ? count
+    : typeof key === 'string' && /^\d+$/u.test(key) ? `row-${key}` : Reflect.get(target, key),
+});
+```
+
+Tables need no `ids` at all. For several WebGPU charts of the same rows, share the graphics
+memory with [one device](/guides/linked-plots/#share-one-gpu-device).
+
+`plot.dispose()` frees the memory of the graphics card at once. Without it, a browser may
+keep it for long.
+
+## Your own code in the way
+
+If the picture stutters and `software` is `false`, the reason is often in the app:
+
+- **Work in `viewportchange` or `hoverchange`.** They fire many times per second. Skip
+  `phase: 'preview'`, or wait for the next frame.
+- **State in a framework.** Setting state on every hover draws the whole page again. Write
+  the tooltip directly into its element.
+- **Large selections.** `sourceIndices` can hold millions of rows. Create objects only for the
+  rows that you show.
+
+The performance panel of the browser tells the two apart. In Chrome, long yellow blocks
+[are JavaScript](https://developer.chrome.com/docs/devtools/performance/reference).
+
+## Settings that help on slow computers
+
+- `visualizationMode: 'heatmap'` or `overviewMode: 'density'` in scatter plots.
+- Fewer rows for phones. The number of processor cores in
+  [`navigator.hardwareConcurrency`](https://developer.mozilla.org/en-US/docs/Web/API/Navigator/hardwareConcurrency)
+  and the width of the screen are good enough signs.
+
+`renderer: 'webgl2'` is worth a try as well. Which one is faster depends on the browser and
+the driver, see [WebGPU and WebGL2](/explanation/renderers/).

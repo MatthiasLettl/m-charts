@@ -4,7 +4,7 @@ import { Link, useLocation } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
 import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
-import { DOCS_URL, REPOSITORY_URL } from '../state/demoRouteMeta.ts';
+import { getDocsUrl, REPOSITORY_URL } from '../state/demoRouteMeta.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { ThemeModeSwitch } from '../theme/ThemeModeSwitch.tsx';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -12,13 +12,12 @@ import { BrandLink, GithubMark } from './DemoRouteChrome.tsx';
 import { ChartGallery } from './overview/ChartGallery.tsx';
 import { ExplorerTour } from './overview/ExplorerTour.tsx';
 import { QuickStart } from './overview/QuickStart.tsx';
-import { useTexts } from '../intl/LanguageProvider.tsx';
+import { useLanguage, useTexts } from '../intl/LanguageProvider.tsx';
 import { LanguageSwitch } from '../intl/LanguageSwitch.tsx';
 import { LinkText } from '../intl/LinkText.tsx';
 import { getOverviewTexts, overviewLinkTexts } from '../intl/texts/overview.ts';
 
 const NPM_URL = 'https://www.npmjs.com/package/@matthiaslettl/m-charts';
-const GUIDE_URL = `${REPOSITORY_URL}/blob/main/packages/m-charts/llms.md`;
 const INLINE_LINK = cn(
   'rounded-sm font-medium whitespace-nowrap text-foreground underline decoration-border-strong underline-offset-4 hover:decoration-foreground',
   FOCUS_OUTLINE,
@@ -52,6 +51,7 @@ const ROLES = [
 
 export function OverviewPage() {
   const t = useTexts(getOverviewTexts);
+  const { language } = useLanguage();
   const { search } = useLocation();
   const { themePreference } = useThemeMode();
   const explorerTo = createThemeAwareTo('/explorer', search, themePreference, { preserveKeys: ['renderer'] });
@@ -62,9 +62,9 @@ export function OverviewPage() {
         <div className={cn(WIDTH, 'flex h-14 items-center justify-between')}>
           <BrandLink to={createThemeAwareTo('/', search, themePreference)} />
           <nav aria-label={t('Site')} className="-mr-2 flex items-center gap-0.5">
-            <Button asChild size="sm" variant="ghost"><Link to={explorerTo}>{t('Explorer')}</Link></Button>
-            <Button asChild className="max-sm:hidden" size="sm" variant="ghost">
-              <a href={DOCS_URL} rel="noreferrer" target="_blank">{t('Docs')}</a>
+            <Button asChild className="max-sm:hidden" size="sm" variant="ghost"><Link to={explorerTo}>{t('Explorer')}</Link></Button>
+            <Button asChild size="sm" variant="ghost">
+              <a href={getDocsUrl(language)} rel="noreferrer" target="_blank">{t('Docs')}</a>
             </Button>
             <Button asChild size="sm" variant="ghost">
               <a aria-label={t('m-charts on GitHub')} href={REPOSITORY_URL} rel="noreferrer" target="_blank">
@@ -145,8 +145,8 @@ export function OverviewPage() {
           text={(
             <LinkText
               german={overviewLinkTexts}
-              link={({ children }) => <a className={INLINE_LINK} href={GUIDE_URL} rel="noreferrer" target="_blank">{children}</a>}
-              text="m-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest: the package includes {#link}an integration guide{/link} written for agents and people."
+              link={({ children }) => <a className={INLINE_LINK} href={getDocsUrl(language)} rel="noreferrer" target="_blank">{children}</a>}
+              text="m-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest: {#link}the documentation{/link} also comes as a single file for it."
             />
           )}
           title={t('Start with your own rows')}
@@ -164,7 +164,7 @@ export function OverviewPage() {
         <div className={cn(WIDTH, 'flex flex-wrap items-center justify-between gap-x-8 gap-y-3 py-8 text-sm text-muted-foreground')}>
           <span>m-charts · MIT</span>
           <nav aria-label={t('More')} className="-mx-2 flex flex-wrap">
-            {([[t('Docs'), DOCS_URL], ['npm', NPM_URL], [t('Source on GitHub'), REPOSITORY_URL]] as const).map(([label, url]) => (
+            {([[t('Docs'), getDocsUrl(language)], ['npm', NPM_URL], [t('Source on GitHub'), REPOSITORY_URL]] as const).map(([label, url]) => (
               <a className={cn('rounded-sm px-2 py-1 no-underline hover:text-foreground', FOCUS_OUTLINE)} href={url} key={label} rel="noreferrer" target="_blank">
                 {label}
               </a>

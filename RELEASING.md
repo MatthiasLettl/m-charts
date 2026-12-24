@@ -71,7 +71,10 @@ npm, so the first version is published by hand.
    ```sh
    cd packages/m-charts
    npm version 1.1.0 --no-git-tag-version
+   pnpm -w docs:generate
    ```
+
+   The last command writes the version into `llms.md`, the documentation in one file.
 
 2. Merge it after CI passes.
 3. Tag the merge commit on `main` and push the tag:

@@ -1,0 +1,14 @@
+---
+const { lang, siteTitleHref } = Astro.locals.starlightRoute;
+---
+
+<a href={siteTitleHref} class="site-title">
+  <img src="/docs/favicon.svg" alt="" width="28" height="28" />
+  <span>m-charts</span>
+  <span class="section">{lang === 'de' ? 'Doku' : 'Docs'}</span>
+</a>
+
+<style>
+  .site-title { align-items: center; color: var(--sl-color-white); display: flex; font-weight: 600; gap: 0.6rem; text-decoration: none; }
+  .section { color: var(--sl-color-gray-3); font-weight: 400; }
+</style>

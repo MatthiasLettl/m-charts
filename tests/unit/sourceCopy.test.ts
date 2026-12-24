@@ -17,7 +17,7 @@ function checkCopy(label: string, folders: string[], entries: string[], gpu: boo
   const exists = host.fileExists;
   host.fileExists = (file) => {
     const path = relative(src, file);
-    if (!path.startsWith('../') && !folders.some((folder) => path.startsWith(folder + '/'))) return false;
+    if (!path.startsWith('../') && !folders.some((folder) => path === folder || path.startsWith(folder + '/'))) return false;
     return exists(file);
   };
   const files = entries.map((entry) => resolve(src, entry, 'index.ts'));
@@ -30,7 +30,7 @@ function checkCopy(label: string, folders: string[], entries: string[], gpu: boo
   const program = ts.createProgram(files, options, host);
   const diagnostics = ts.getPreEmitDiagnostics(program);
   assert.equal(diagnostics.length, 0, label + '\n' + ts.formatDiagnostics(diagnostics, host));
-  assert.deepEqual(program.getSourceFiles().filter((file) => /\/(@types\/)?react\//.test(file.fileName))
+  assert.deepEqual(program.getSourceFiles().filter((file) => /node_modules\/(@types\/)?react\//.test(file.fileName))
     .map((file) => file.fileName), [], label);
 }
 
@@ -46,13 +46,13 @@ for (const name of ['scatter', 'line', 'map', 'parallel', 'histogram']) {
 }
 plots.push('m-table');
 checkCopy('table', [...shared, 'xy-plot', 'm-table/core', 'm-table/engine'], ['m-table/core', 'm-table/engine'], false);
-const guide = readFileSync(resolve(src, '../PLOTS.md'), 'utf8');
-const examples = Array.from(guide.matchAll(/```ts\n([\s\S]*?)```/g), (match) =>
-  match[1]!.replace(/'@matthiaslettl\/m-charts(\/plots)?'/g, "'./plots/index.js'"));
-for (const name of ['Scatter', 'Line', 'Map', 'Histogram', 'Parallel', 'Table']) {
-  assert.ok(examples.some((code) => code.includes(`await create${name}Plot(`)), `Missing ${name} example`);
-}
-checkCopy('renderer-neutral plots', plots, ['plots'], true, examples);
+checkCopy('renderer-neutral plots', plots, ['plots'], true);
+
+// The whole folder with its index.ts, used by the examples of the documentation.
+const examples = ['scatter', 'lines', 'map', 'histogram', 'parallel', 'table'].map((name) =>
+  readFileSync(resolve('apps/docs/src/examples', `${name}.ts`), 'utf8')
+    .replace("'@matthiaslettl/m-charts'", "'./index.js'"));
+checkCopy('everything', readdirSync(src), ['.'], true, examples);
 
 // TypeScript 6 has the WebGPU types in its DOM library, TypeScript 5 does not.
 for (const folder of [...shared, 'xy-plot', 'm-scatter', 'm-line', 'm-map', 'm-parallel', 'm-histogram', 'm-table']) {

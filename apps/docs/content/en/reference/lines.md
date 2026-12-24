@@ -1,0 +1,59 @@
+---
+title: Lines and areas
+description: Every option, command and event of a line chart.
+---
+
+How to use them is described in [Lines and areas](/guides/lines/).
+
+## Options
+
+::api{name="LinePlotOptions"}
+
+## Spec
+
+::api{name="LinePlotSpec"}
+
+A subplot in `plots`:
+
+::api{name="LineSubplotSpec"}
+
+A line in `lines`:
+
+::api{name="LineSpec"}
+
+## Columns
+
+::api{name="LineColumns"}
+
+## Commands
+
+::api{name="LinePlotCommands"}
+
+## Events
+
+::api{name="LineEngineEvents"}
+
+The payload of `hoverchange`:
+
+::api{name="LineHoverEvent"}
+
+The payload of `selectionchange` is that of [scatter plots](/reference/scatter/#events).
+
+## Theme
+
+::api{name="LineTheme"}
+
+## Gestures and axes
+
+`createDefaultLineBindings` and `createDefaultLineAxes` take the options of a scatter plot, see
+[Gestures](/reference/scatter/#gestures) and [Axes](/reference/scatter/#axes) there. The class names
+are the same as well.
+
+## Helpers
+
+| Function | Result |
+| --- | --- |
+| `calculateLineDomain(columns, spec)` | Smallest and largest values, for `dataDomain` |
+| `createDefaultLineViewport(domain)` | A visible range with a small margin |
+| `createLineClientDataView(options)` | A [client data view](/reference/client-data-view/) |
+| `DEFAULT_LINE_COLORS`, `DEFAULT_LINE_COLORS_DARK` | Colors for light and dark pages |

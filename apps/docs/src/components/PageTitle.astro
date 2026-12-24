@@ -1,0 +1,57 @@
+---
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+import { markdownUrl } from '../../pages.ts';
+
+const { entry, lang } = Astro.locals.starlightRoute;
+const language = lang === 'de' ? 'de' : 'en';
+const slug = entry.id.replace(/^de(\/|$)/u, '') || 'index';
+const url = markdownUrl(language, slug);
+const text = language === 'de'
+  ? { copied: 'Kopiert', copy: 'Seite als Markdown kopieren', failed: 'Kopieren ging nicht', open: 'Markdown öffnen' }
+  : { copied: 'Copied', copy: 'Copy page as Markdown', failed: 'Could not copy', open: 'Open Markdown' };
+---
+
+<Default><slot /></Default>
+<p class="description">{entry.data.description}</p>
+<div class="page-actions print:hidden" data-pagefind-ignore>
+  <button type="button" data-copy-page={url} data-copied={text.copied} data-failed={text.failed}>
+    <span aria-live="polite">{text.copy}</span>
+  </button>
+  <a href={url}>{text.open}</a>
+</div>
+
+<script>
+  for (const button of document.querySelectorAll<HTMLButtonElement>('[data-copy-page]')) {
+    const label = button.querySelector('span')!;
+    const idle = label.textContent;
+    let timer = 0;
+    button.addEventListener('click', async () => {
+      const { copied, copyPage, failed } = button.dataset;
+      // Safari only allows copying that starts within the click, so it gets a promise of the text.
+      const text = fetch(copyPage!).then(async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return new Blob([await response.text()], { type: 'text/plain' });
+      });
+      let message = copied!;
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text })]);
+      } catch {
+        message = failed!;
+      }
+      label.textContent = message;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { label.textContent = idle; }, 2000);
+    });
+  }
+</script>
+
+<style>
+  .description { color: var(--sl-color-gray-3); font-size: var(--sl-text-lg); margin-top: 0.5rem; }
+  .page-actions { align-items: center; display: flex; flex-wrap: wrap; font-size: var(--sl-text-sm); gap: 0.5rem 1rem; margin-top: 1rem; }
+  button {
+    background: var(--sl-color-bg); border: 1px solid var(--sl-color-gray-5); border-radius: 0.5rem; color: var(--sl-color-gray-1);
+    cursor: pointer; font: inherit; min-height: 2.25rem; padding: 0.25rem 0.75rem;
+  }
+  button:hover { background: var(--sl-color-gray-6); }
+  a { color: var(--sl-color-gray-2); padding-block: 0.4rem; }
+</style>

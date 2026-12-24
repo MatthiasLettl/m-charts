@@ -24,15 +24,19 @@ export interface XyStreamBatch<Columns = XyColumns> {
 }
 
 export interface XyStreamSource<Batch = XyStreamBatch, Spec = XyPlotSpec> {
+  /** Where the rows come from, for example an async generator. */
   readonly batches: AsyncIterable<Batch>;
   /** Allocation hint only; streams may exceed it and grow geometrically. */
   readonly expectedCount?: number;
+  /** Number of rows to reserve memory for at the start. */
   readonly initialCapacity?: number;
   /** Prepared full-stream domain. Supplying it keeps the viewport stable. */
   readonly domain?: XyDataDomain;
   /** Optional lazy global ID resolver, avoiding materialized ID strings. */
   readonly idAt?: (sourceIndex: number) => string;
+  /** Largest size in `packedStyles`. */
   readonly maxPointSize?: number;
+  /** What to draw, as for a chart without a stream. */
   readonly spec: Spec;
 }
 
@@ -44,20 +48,29 @@ export interface XyStreamProgress {
 }
 
 export interface XyStreamingController<Columns = XyColumns> extends StreamingViewportController<XyDataDomain> {
+  /** Resolves with the last batch. Rejects when the source fails or loading is stopped. */
   readonly done: Promise<void>;
+  /** Stops loading and keeps the rows so far. */
   abort(reason?: unknown): void;
+  /** All rows so far. */
   getColumns(): Columns;
+  /** Number of rows so far, the expected number, and whether loading is complete. */
   getProgress(): XyStreamProgress;
 }
 
 /** Options that the stream adds to the ones of a plot. */
 export interface XyStreamOptions<Source = XyStreamSource> {
+  /** The rows and what to draw. */
   readonly dataSource: Source;
+  /** Called after every batch. */
   readonly onStreamProgress?: (progress: XyStreamProgress) => void;
+  /** Stops loading when it is aborted. */
   readonly signal?: AbortSignal;
+  /** The visible range at the start. The full range of the first batch without it. */
   readonly viewport?: XyViewport;
+  /** Whether the view grows with the data. By default it does, unless you set a `viewport`. */
   readonly viewportPolicy?: 'expand' | 'preserve';
-  /** Disable the default pause binding when the application owns interaction policy. */
+  /** Default true: following stops when someone zooms or pans. False leaves it to your application. */
   readonly pauseViewportFollowingOnInteraction?: boolean;
 }
 

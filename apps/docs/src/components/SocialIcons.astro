@@ -1,0 +1,13 @@
+---
+import Default from '@astrojs/starlight/components/SocialIcons.astro';
+
+const label = Astro.locals.starlightRoute.lang === 'de' ? 'Live-Demo' : 'Live demo';
+---
+
+<a href="/" class="demo">{label}</a>
+<Default><slot /></Default>
+
+<style>
+  .demo { color: var(--sl-color-gray-2); font-size: var(--sl-text-sm); text-decoration: none; white-space: nowrap; }
+  .demo:hover { color: var(--sl-color-white); text-decoration: underline; }
+</style>

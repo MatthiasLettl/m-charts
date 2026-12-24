@@ -60,6 +60,7 @@ interface MapLayerBase {
 }
 
 interface MapStroke {
+  /** Pattern of the line. Default `solid`. */
   readonly dash?: MapDash;
   /** In CSS pixels. Default 2. */
   readonly width?: number;
@@ -70,6 +71,7 @@ export interface MapPointLayer extends MapLayerBase {
   readonly type: 'point';
   /** Column with a direction in degrees clockwise from north. It turns the shape together with the map. */
   readonly angleKey?: string;
+  /** Shape of all points without their own. Default `circle`. */
   readonly shape?: MapShape;
   /** Radius in CSS pixels. Default 4. */
   readonly size?: number;
@@ -97,8 +99,11 @@ export interface MapRayLayer extends MapLayerBase, MapStroke {
 /** From the position of a row to another one, for example from origin to destination. */
 export interface MapSegmentLayer extends MapLayerBase, MapStroke {
   readonly type: 'segment';
+  /** Column with the altitude of the end in meters. */
   readonly endAltitudeKey?: string;
+  /** Column with the longitude of the end. */
   readonly endXKey: string;
+  /** Column with the latitude of the end. */
   readonly endYKey: string;
 }
 

@@ -1,0 +1,60 @@
+---
+title: Linien und Flächen
+description: Jede Option, jeder Befehl und jedes Ereignis eines Liniendiagramms.
+source: 72257ecfa4db
+---
+
+Wie du sie nutzt, beschreibt [Linien und Flächen](/guides/lines/).
+
+## Optionen
+
+::api{name="LinePlotOptions"}
+
+## Spec
+
+::api{name="LinePlotSpec"}
+
+Ein Teildiagramm in `plots`:
+
+::api{name="LineSubplotSpec"}
+
+Eine Linie in `lines`:
+
+::api{name="LineSpec"}
+
+## Spalten
+
+::api{name="LineColumns"}
+
+## Befehle
+
+::api{name="LinePlotCommands"}
+
+## Ereignisse
+
+::api{name="LineEngineEvents"}
+
+Der Inhalt von `hoverchange`:
+
+::api{name="LineHoverEvent"}
+
+Der Inhalt von `selectionchange` ist der eines [Streudiagramms](/reference/scatter/#ereignisse).
+
+## Theme
+
+::api{name="LineTheme"}
+
+## Gesten und Achsen
+
+`createDefaultLineBindings` und `createDefaultLineAxes` nehmen die Optionen eines Streudiagramms, siehe dort
+[Gesten](/reference/scatter/#gesten) und [Achsen](/reference/scatter/#achsen). Auch die Klassennamen sind
+dieselben.
+
+## Helfer
+
+| Funktion | Ergebnis |
+| --- | --- |
+| `calculateLineDomain(columns, spec)` | Kleinste und größte Werte, für `dataDomain` |
+| `createDefaultLineViewport(domain)` | Ein sichtbarer Bereich mit etwas Rand |
+| `createLineClientDataView(options)` | Eine [Datenansicht](/reference/client-data-view/) |
+| `DEFAULT_LINE_COLORS`, `DEFAULT_LINE_COLORS_DARK` | Farben für helle und dunkle Seiten |

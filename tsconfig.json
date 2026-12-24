@@ -3,6 +3,7 @@
   "references": [
     { "path": "./packages/m-charts" },
     { "path": "./apps/demo" },
+    { "path": "./apps/docs" },
     { "path": "./tsconfig.node.json" }
   ]
 }

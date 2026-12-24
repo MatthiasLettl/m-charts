@@ -14,3 +14,10 @@ packages/m-charts-wasm/target/
 apps/demo/public/data/*
 !apps/demo/public/data/.gitkeep
 notes.md
+# Written by `pnpm docs:generate`
+apps/docs/.astro/
+apps/docs/.code/
+apps/docs/.generated.json
+apps/docs/public/**/*.md
+apps/docs/public/llms*.txt
+apps/docs/src/content/docs/

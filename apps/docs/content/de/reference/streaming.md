@@ -1,0 +1,52 @@
+---
+title: Live-Daten
+description: Quellen, Optionen und die Steuerung von Diagrammen, die wachsen.
+source: a4c0b3a4be74
+---
+
+Wie du sie nutzt, beschreibt [Live-Daten](/guides/streaming/).
+
+## Optionen
+
+Die Funktionen mit `Streaming` im Namen nehmen die Optionen des normalen Diagramms, ohne `columns`, `spec`,
+`dataDomain` und `clientView`, und dazu:
+
+::api{name="LineStreamingPlotOptions" only="dataSource,viewportPolicy,pauseViewportFollowingOnInteraction,onStreamProgress,signal"}
+
+## Die Quelle
+
+Streudiagramme und Linien:
+
+::api{name="LineStreamSource"}
+
+Die anderen unterscheiden sich darin, was sie im Voraus wissen:
+
+| Diagramm | Felder |
+| --- | --- |
+| Karte | Wie oben, ohne `domain` |
+| Histogramm | `batches`, `spec`, `expectedCount`, `initialCapacity` |
+| Parallele Koordinaten | `batches`, `domainsByAxis`, `expectedCount`, `initialCapacity`, `missingValueCountByAxis` |
+| Tabelle | `batches`, `spec`, `expectedCount`, `initialCapacity` |
+
+## Die Steuerung
+
+`plot.streaming` steuert das Laden und den sichtbaren Bereich:
+
+::api{name="LineStreamingController"}
+
+Bei parallelen Koordinaten ersetzt `getBuffers()` die Methode `getColumns()`.
+
+| Ereignis von `plot.streaming` | Inhalt |
+| --- | --- |
+| `boundschange` | `bounds`, der ganze Bereich der bisherigen Daten |
+| `followingchange` | `following`, und `reason`: `'interaction'` oder `'command'` |
+
+Automatische Änderungen des sichtbaren Bereichs melden das normale `viewportchange` mit
+`reason: 'stream'`.
+
+## Helfer
+
+| Funktion | Ergebnis |
+| --- | --- |
+| `createScatterJsonRecordBatchSource(stream, { schema })` | Pakete von Zeilen aus `{ "records": [ … ] }` |
+| `createScatterStreamSourceFromRecordBatches(batches)` | Eine Quelle für `createScatterStreamingPlot` |

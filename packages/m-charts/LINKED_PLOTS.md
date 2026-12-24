@@ -1,59 +1,92 @@
+<!-- Generated from apps/docs/content/en by `pnpm docs:generate`. Edit the pages there. -->
+
 # Linked plots
 
-`createPlotLink` connects scatter plots, lines, maps, histograms, parallel
-coordinates and tables that show the same rows. A selection in one plot filters the others.
+`createPlotLink` connects scatter plots, lines, maps, histograms, parallel coordinates
+and tables that show the same rows. A selection in one filters the others.
 
-- [Link plots](#link-plots)
-- [How selections combine](#how-selections-combine)
-- [Select from your application](#select-from-your-application)
-- [Previews](#previews)
-- [Select without blocking the page](#select-without-blocking-the-page)
-- [Share one GPU device](#share-one-gpu-device)
-- [What the link does and what stays in your application](#what-the-link-does-and-what-stays-in-your-application)
-
-## Link plots
-
-Row `i` must be the same record in every plot. Give each plot its own client
-view: the link filters through it, next to the filters you set yourself.
+The box while dragging [needs a few more lines](https://m-charts.matthiaslettl.com/docs/guides/axes-and-overlays/#the-box-while-dragging).
 
 ```ts
 import {
-  createDefaultHistogramBindings, createDefaultScatterBindings, createHistogramClientDataView, createHistogramPlot,
-  createPlotLink, createScatterClientDataView, createScatterPlot,
+  calculateScatterDomain, createDefaultHistogramAxes, createDefaultHistogramBindings, createDefaultScatterAxes,
+  createDefaultScatterBindings, createDefaultScatterViewport, createDefaultTableBindings, createHistogramClientDataView,
+  createHistogramPlot, createPlotLink, createScatterClientDataView, createScatterPlot, createTableClientDataView,
+  createTableColumns, createTablePlot,
 } from '@matthiaslettl/m-charts';
 
-const ids = ['A', 'B', 'C', 'D'];
-const price = new Float32Array([4, 9, 14, 30]);
-const weight = new Float32Array([0.2, 0.5, 0.9, 2]);
+// 200,000 taxi rides. Row 5 is the same ride in all three charts.
+const count = 200_000;
+const ids = Array.from({ length: count }, (_, row) => `ride-${row}`);
+const distance = new Float32Array(count);
+const fare = new Float32Array(count);
+const hour = new Float32Array(count);
+for (let row = 0; row < count; row += 1) {
+  hour[row] = (15 + (Math.random() + Math.random() + Math.random() - 1.5) * 10 + 24) % 24;
+  distance[row] = -8 * Math.log(1 - Math.random());
+  fare[row] = 3 + distance[row]! * (hour[row]! < 6 ? 3 : 2) + Math.random() * 6;
+}
 
-const points = { ids, x: weight, y: { price } };
+const points = { ids, x: distance, xKey: 'distance', y: { fare, hour } };
+const scatterSpec = { xLabel: 'Distance in km', plots: [{ id: 'fare', label: 'Fare in $', yKey: 'fare' }] };
+const dataDomain = calculateScatterDomain(points, scatterSpec);
 const scatter = await createScatterPlot(document.querySelector<HTMLElement>('#scatter')!, {
-  axisMode: 'xy', clientView: { view: createScatterClientDataView({ columns: points }) }, columns: points, mode: 'select',
-  spec: { plots: [{ id: 'price', label: 'Price', yKey: 'price' }], xLabel: 'Weight' },
-  viewport: { x: { max: 2, min: 0 }, yByPlot: { price: { max: 30, min: 0 } } },
-});
-const parameters = [{ domain: { max: 30, min: 0 }, key: 'price', kind: 'numeric' as const, label: 'Price' }];
-const bars = { ids, parameters, valuesByParameter: { price } };
-const histogram = await createHistogramPlot(document.querySelector<HTMLElement>('#histogram')!, {
-  clientView: { view: createHistogramClientDataView({ columns: bars }) }, columns: bars,
-  spec: { mode: 'histogram', parameters, subplots: [{ id: 'price', label: 'Price', parameterKey: 'price' }] },
+  clientView: { view: createScatterClientDataView({ columns: points }) }, columns: points, spec: scatterSpec, dataDomain,
+  viewport: createDefaultScatterViewport(dataDomain), mode: 'zoom', axisMode: 'xy',
 });
 scatter.use(createDefaultScatterBindings());
-histogram.use(createDefaultHistogramBindings());
+scatter.use(createDefaultScatterAxes());
 
-const link = createPlotLink({ rowCount: ids.length });
+const parameters = [{ key: 'hour', kind: 'numeric' as const, label: 'Hour', domain: { min: 0, max: 24 } }];
+const bars = { ids, parameters, valuesByParameter: { hour } };
+const histogram = await createHistogramPlot(document.querySelector<HTMLElement>('#histogram')!, {
+  clientView: { view: createHistogramClientDataView({ columns: bars }) }, columns: bars,
+  spec: { mode: 'histogram', parameters, subplots: [{ id: 'hour', label: 'Hour', parameterKey: 'hour' }] },
+  binSizes: [{ binSize: 1, mode: 'continuous', parameterKey: 'hour', subplotId: 'hour' }],
+});
+histogram.use(createDefaultHistogramBindings());
+histogram.use(createDefaultHistogramAxes());
+
+const rows = createTableColumns(points);
+const table = await createTablePlot(document.querySelector<HTMLElement>('#table')!, {
+  clientView: { view: createTableClientDataView({ columns: rows }) }, columns: rows,
+});
+table.use(createDefaultTableBindings());
+
+const link = createPlotLink({ rowCount: count });
+link.connect('scatter', scatter);
+link.connect('histogram', histogram);
+link.connect('table', table);
+const showCount = () => {
+  document.querySelector('#count')!.textContent = `${link.getCount().toLocaleString('en')} of ${count.toLocaleString('en')} rides`;
+};
+link.on('change', showCount);
+document.querySelector('#clear')!.addEventListener('click', () => link.clear());
+showCount();
+```
+
+Drag with the right button over the bars or the points. `Esc` clears the selection of
+a chart.
+
+## Link charts
+
+Row `i` must be the same record in every chart. Give each chart its own client view.
+The link filters through it, next to the filters you set yourself:
+
+```ts
+const link = createPlotLink({ rowCount: columns.ids.length });
 link.connect('scatter', scatter);
 link.connect('histogram', histogram);
 link.on('change', () => console.log(`${link.getCount()} rows match`));
 ```
 
-`connect` returns a disposable that unlinks the plot. Disposing a plot unlinks
-it too. Both also remove its selection. `connect` throws for plots without a
-client view, with another number of rows, with a `sourceIndex` column that
-reorders the rows, for streaming plots and for pre-aggregated bars. It also
-throws when a `validateWith` check of a view refuses the rows, and then changes
-nothing. When a check refuses a later selection, that call throws, while the
-selection counts and the other plots follow it.
+`connect` returns a disposable that unlinks the chart. Disposing a chart unlinks it
+too. Both also remove its selection.
+
+`connect` throws for charts without a client view, with another number of rows, with a
+`sourceIndex` column that reorders the rows, for live streams and for bars that were
+counted before. It also throws when a `validateWith` check of a view refuses the rows,
+and then changes nothing.
 
 ## How selections combine
 
@@ -204,5 +237,63 @@ The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts 
 
 The ways to combine selections (crossfilter, intersect, union and single) and the
 counts prepared in advance for instant previews follow ideas from
-[Mosaic](https://idl.uw.edu/mosaic/) by the UW Interactive Data Lab. The code of
-m-charts is its own.
+[Mosaic](https://idl.uw.edu/mosaic/) by the UW Interactive Data Lab. Such counts are also
+described in [Falcon](https://doi.org/10.1145/3290605.3300924) by Dominik Moritz, Bill Howe
+and Jeffrey Heer (2019). The code of m-charts is its own.
+
+## Linked plots
+
+How to use it is described in [Linked plots](#linked-plots).
+
+### Create
+
+`createPlotLink(options)`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `rowCount` (required) | `number` | Number of rows that all linked charts share. |
+| `resolve` | `'crossfilter' \| 'intersect' \| 'single' \| 'union'` | Defaults to `crossfilter`. |
+| `previewRowLimit` | `number` | While a gesture is running, plots that draw single rows follow it up to this many rows. Above it they change when the gesture ends. Histograms follow ranges on one column at any size. Defaults to 1,000,000. |
+
+### Methods
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `connect` | `(id: string, plot: LinkablePlot, options?: PlotLinkConnectOptions) => Disposable` | Link a plot under an id. Its selections become the link's selections, and the link sets the row mask of its client view. Every plot needs its own view. Dispose the result to unlink the plot. |
+| `clear` | `(id?: string) => void` | Remove one selection, or all of them. |
+| `cancelPreview` | `() => void` | Drop a running preview. Committed selections stay as they are. |
+| `dispose` | `() => void` | Disconnects all charts and clears the link. |
+| `getCount` | `(id?: string) => number` | Number of rows that match, see `getRowMask`. |
+| `getSelection` | `(id: string) => Uint32Array \| null` | The rows of one selection, or null when there is none. |
+| `getRowMask` | `(id?: string) => RowMask \| null` | The rows a plot shows because of the link, or null without a restriction. Without an id this combines all selections. |
+| `on` | `(type: 'change', listener: (event: PlotLinkChangeEvent) => void) => Unsubscribe` | Calls the listener after every change. Returns a function that stops listening. |
+| `prepare` | `(id: string, dimension?: string) => void` | Prepare instant previews before a gesture starts, for example when a view becomes visible. A gesture prepares them itself otherwise. `dimension` is a histogram subplot id or a parallel axis and defaults to all of the plot. |
+| `preview` | `(id: string, rows: PlotLinkRows, options?: PlotLinkSelectionOptions) => void` | Show rows as if they were selected, until a selection with this id or `cancelPreview()`. |
+| `setSelection` | `(id: string, rows: PlotLinkRows \| null, options?: PlotLinkSelectionOptions) => void` | Select rows from application code. The id can name a linked plot or any other source, such as a table or a form. An empty result removes the selection, unless `keepEmpty` is set. |
+
+Options of `connect`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `filters` | `boolean` | False when the selection of this plot only marks rows and should not hide them in the other plots. The others still filter this one. Defaults to true. |
+
+Options of `setSelection`:
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `keepEmpty` | `boolean` | Whether a result without rows still counts and hides every row, for example for a search without hits. By default it removes the selection. |
+| `kind` | `'replace' \| 'append' \| 'intersect' \| 'subtract'` | How the rows combine with the selection of the same id. `replace` by default. |
+
+### The event `change`
+
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `id` | `string \| null` | The changed selection, or null when several changed at once, for example with `single`. |
+
+### Masks
+
+| Function | Result |
+| --- | --- |
+| `createRowMask(rows, rowCount)` | One bit per row |
+| `countRowMask(mask)` | How many rows are marked |
+| `rowMaskToIndices(mask)` | Their row numbers |

@@ -1,0 +1,85 @@
+---
+title: Histogramme und Balken
+description: Zähle Millionen Werte in Balken, wähle Balken aus, um ihre Zeilen zu bekommen, oder zeig Balken, die du selbst gezählt hast.
+source: cebc8ffe4e1a
+---
+
+`createHistogramPlot` zählt deine Zeilen in Balken. Es zählt neu, sobald jemand zoomt oder die
+Balkenbreite ändert. So passen die Balken immer zum sichtbaren Bereich.
+
+::example{name="histogram"}
+
+## Daten
+
+Ein Histogramm hat eigene Namen für die Teile eines Diagramms. Ein **Parameter** ist eine Spalte, die
+gezählt werden kann, und ein **Teildiagramm** zeigt einen davon:
+
+| Teil | Bedeutung |
+| --- | --- |
+| `columns.ids` | Eine feste ID pro Zeile. |
+| `columns.valuesByParameter` | Ein Array pro Schlüssel eines Parameters. |
+| `spec.parameters` | Schlüssel, Art, Name, Einheit und bei Kategorien deren Namen. |
+| `spec.subplots` | Was gezeigt wird, von oben nach unten. |
+| `binSizes` | Die Balkenbreiten. Ohne sie wählt das Diagramm selbst. |
+
+Ein Parameter ist `numeric`, `categorical`, `boolean` oder `datetime-ns`. Kategorien kommen als
+Zahlen, und `categories` benennt sie, wie im Beispiel oben. Kennst du den Wertebereich einer Spalte,
+übergib ihn als `domain`. Das spart einen Durchlauf.
+
+Für neue Daten übergibst du ein neues `columns`-Objekt:
+
+::code{name="update"}
+
+## Balkenbreite
+
+Das Mausrad fragt standardmäßig nach einer anderen Breite, und deine App entscheidet:
+
+::code{name="width"}
+
+Der Zoom bleibt, nur die Achse mit den Anzahlen passt sich an. Für eine gemeinsame Breite in allen
+Teildiagrammen eines Parameters übergibst du `subplotId: ''`. Eine Breite für ein bestimmtes
+Teildiagramm geht ihr vor.
+
+## Auswahl
+
+Zieh mit der rechten Taste, um Balken auszuwählen. Das Ereignis enthält die Balken und, sobald sie
+gesucht sind, die Zeilen darin:
+
+::code{name="selection"}
+
+Die Suche ändert nichts auf dem Bildschirm und meldet die Zeilen in einem zweiten `selectionchange`.
+Ausgewählt sind Zeilen, nicht Balken: Nach einem Zoom markiert das Diagramm dieselben Zeilen in den
+neuen Balken. Zeilen, die später im selben Balken ankommen, sind nicht ausgewählt.
+
+`plot.commands.selectBins(...)` wählt aus deinem eigenen Code aus.
+
+## Farben in den Balken
+
+`columns.color` teilt jeden Balken nach der Farbe seiner Zeilen auf. Für Farben nach einer Regel nimmst
+du eine [Datenansicht](/guides/filter-and-style/):
+
+::code{name="colors"}
+
+## Balken, die du selbst gezählt hast
+
+Hat deine Datenbank schon gezählt, übergib die Balken. Das Diagramm zählt dann nicht mehr:
+
+::code{name="bars"}
+
+Solche Balken kennen keine Zeilen. Eine Auswahl enthält die Balken und einen Filter für deinen
+Server, und im Browser lässt sich nicht filtern.
+
+## Hover
+
+::code{name="hover"}
+
+Nach neuen Daten oder einem Filter hebt das Diagramm den Hover ohne Ereignis auf, denn derselbe Balken
+meint vielleicht andere Zeilen. Lies `plot.commands.getStateSnapshot().hover`, wenn du einen Tooltip
+offen hältst.
+
+## Was dich bei vielen Zeilen erwartet
+
+- Es zählen immer alle Zeilen. Ein Histogramm arbeitet nie mit einer Stichprobe.
+- Zahlen in typisierten Arrays zählt WebAssembly. Texte und andere Arrays zählt JavaScript, langsamer
+  und mit denselben Balken.
+- Herauszoomen und breitere Balken nutzen die sortierten Werte vom ersten Zählen wieder.

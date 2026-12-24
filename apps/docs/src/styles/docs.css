@@ -1,0 +1,94 @@
+/* The zinc colors of the demo, see apps/demo/src/styles.css. */
+:root {
+  --sl-font: 'Geist Variable';
+  --sl-font-mono: 'Geist Mono Variable';
+  --sl-content-width: 48rem;
+  --sl-text-h1: 2rem;
+  --sl-text-h2: 1.5rem;
+  --sl-text-h3: 1.2rem;
+  --sl-text-h4: 1rem;
+  --sl-line-height: 1.7;
+  --sl-color-white: #fafafa;
+  --sl-color-gray-1: #e4e4e7;
+  --sl-color-gray-2: #c8c8cf;
+  --sl-color-gray-3: #a1a1aa;
+  --sl-color-gray-4: #71717a;
+  --sl-color-gray-5: #2e2e33;
+  --sl-color-gray-6: #18181b;
+  --sl-color-black: #09090b;
+  --sl-color-accent-low: #1e1b4b;
+  --sl-color-accent: #6366f1;
+  --sl-color-accent-high: #a5b4fc;
+  --sl-color-bg-nav: #09090b;
+  --sl-color-bg-sidebar: #09090b;
+  --code-background: #111113;
+}
+:root[data-theme='light'] {
+  --sl-color-white: #09090b;
+  --sl-color-gray-1: #18181b;
+  --sl-color-gray-2: #3f3f46;
+  --sl-color-gray-3: #52525b;
+  --sl-color-gray-4: #71717a;
+  --sl-color-gray-5: #d4d4d8;
+  --sl-color-gray-6: #e4e4e7;
+  --sl-color-gray-7: #f4f4f5;
+  --sl-color-black: #ffffff;
+  --sl-color-accent-low: #e0e7ff;
+  --sl-color-accent: #4f46e5;
+  --sl-color-accent-high: #3730a3;
+  --sl-color-bg-nav: #ffffff;
+  --sl-color-bg-sidebar: #fafafa;
+  --code-background: #fafafa;
+}
+
+h1 { text-wrap: balance; }
+/* Room for the German "System". */
+starlight-theme-select label { --sl-select-width: 7.25em !important; }
+
+.example { margin-top: 1.5rem; }
+.example iframe {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.625rem;
+  display: block;
+  width: 100%;
+}
+.example a { display: inline-block; font-size: var(--sl-text-sm); margin-top: 0.4rem; }
+
+.download {
+  border: 1px solid var(--sl-color-gray-5);
+  border-radius: 0.75rem;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  justify-content: space-between;
+  align-items: center;
+  padding: 1.25rem;
+}
+.download p { margin: 0; }
+.download small { color: var(--sl-color-gray-3); display: block; }
+.download a {
+  background: var(--sl-color-white);
+  border-radius: 0.5rem;
+  color: var(--sl-color-black);
+  font-weight: 500;
+  margin: 0;
+  padding: 0.6rem 1rem;
+  text-decoration: none;
+}
+
+/* Names and types break anywhere, so that a table never needs to scroll sideways. */
+.api table { display: table; table-layout: fixed; width: 100%; }
+.api th:nth-child(1) { width: 27%; }
+.api th:nth-child(2) { width: 33%; }
+.api td { overflow-wrap: anywhere; vertical-align: top; }
+.api td:first-child, .api th:first-child { padding-inline-start: 0; }
+.api code { background: none; padding: 0; }
+.api td:first-child code { color: var(--sl-color-white); font-weight: 600; }
+.api td:nth-child(2) code { color: var(--sl-color-gray-3); }
+
+@media (max-width: 40rem) {
+  .api table, .api tbody, .api tr, .api td { display: block; width: auto; }
+  .api thead { display: none; }
+  .api tr { border-bottom: 1px solid var(--sl-color-gray-5); padding-block: 0.75rem; }
+  .api td { border: 0; padding: 0.1rem 0; }
+}
