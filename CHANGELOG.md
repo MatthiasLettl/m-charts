@@ -4,7 +4,7 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
-## Unreleased
+## 1.2.0
 
 Maps are the fifth chart. Updating from 1.1.0 needs no code changes, since nothing
 was removed or renamed.
@@ -36,8 +36,8 @@ was removed or renamed.
   and a view without any map service.
 - The explorer shows tables with longitudes and latitudes on a map, and has a third
   sample with flights.
-- Demo: links to a page show a picture of its own chart, and links to the start
-  page and the explorer show the explorer.
+- Links to a page show a picture of its own chart, and links to the start page and
+  the explorer show the explorer.
 
 ## 1.1.0
 
