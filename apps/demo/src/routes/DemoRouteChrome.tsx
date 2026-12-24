@@ -21,8 +21,8 @@ interface DemoTopBarProps {
   /** GPU of the mounted plot, or null while it starts. */
   gpu: DemoGpu | null;
   overviewTo: string;
-  /** Renderer the mounted plot uses, or null while it starts. */
-  renderer: ResolvedDemoRenderer | null;
+  /** Renderer the mounted plot uses, or null while it starts. A table has no choice, since it always draws on a 2D canvas. */
+  renderer: ResolvedDemoRenderer | 'canvas2d' | null;
   title: string;
   variant?: string;
 }
@@ -51,12 +51,25 @@ export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTo
           <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[700px]:hidden">
             /
           </span>
-          <h1 className="app-topbar-title m-0 min-w-0 truncate min-[521px]:shrink-0 max-[430px]:sr-only max-[520px]:text-[0.8125rem] text-[0.9375rem] font-semibold tracking-tight text-foreground">
+          <h1
+            className={cn(
+              'app-topbar-title m-0 min-w-0 truncate min-[521px]:shrink-0 max-[520px]:text-[0.8125rem] text-[0.9375rem] font-semibold tracking-tight text-foreground',
+              // The switch needs the room on a phone.
+              renderer !== 'canvas2d' && 'max-[430px]:sr-only',
+            )}
+          >
             <span className="max-[520px]:hidden">{title}</span>
             {/* Narrow bars drop the "m-" prefix so the chart name fits next to the switch. */}
             <span className="hidden max-[520px]:inline">{title.replace(/^m-/, '')}</span>
           </h1>
-          <RendererSwitch resolved={renderer} />
+          {renderer === 'canvas2d' ? (
+            <span
+              className="shrink-0 rounded-full border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground/75"
+              title={t('The table needs neither WebGPU nor WebGL2')}
+            >
+              Canvas 2D
+            </span>
+          ) : <RendererSwitch resolved={renderer} />}
           <GpuBadge info={gpu} />
           {variant === undefined ? null : (
             <>
@@ -139,7 +152,7 @@ const RENDERER_LABEL: Readonly<Record<DemoRenderer, string>> = {
 };
 
 /** Picks the renderer through the `renderer` URL parameter. The plot keeps its data. */
-export function RendererSwitch({ resolved }: { resolved: ResolvedDemoRenderer | null }) {
+export function RendererSwitch({ className, resolved }: { className?: string; resolved: ResolvedDemoRenderer | null }) {
   const t = useTexts(getCommonTexts);
   const [renderer, setRenderer] = useDemoRenderer();
   const webgpuSupport = useWebgpuSupport();
@@ -147,7 +160,7 @@ export function RendererSwitch({ resolved }: { resolved: ResolvedDemoRenderer | 
   return (
     <SegmentedControl
       aria-label={t('Renderer')}
-      className="shrink-0 gap-0.5 p-0.5"
+      className={cn('shrink-0 gap-0.5 p-0.5', className)}
       data-resolved-renderer={resolved ?? undefined}
       data-testid="renderer-switch"
       onValueChange={(value) => {

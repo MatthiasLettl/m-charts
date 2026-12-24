@@ -891,7 +891,7 @@ The demo routes are:
     `?terrain=true`, `?heights=ground|real|raised` and `?gestures=charts|maps` set the
     look, and `?map=` holds longitude, latitude, zoom, bearing and pitch. With
     `basemap=none` the page asks no map service for anything.
-  - `/m-table` makes its taxi rides in a worker and has two histograms above the table
+  - `/m-table` makes its taxi rides in a worker and has histograms above the table
     that filter it with a left drag and select rows with a right drag. `?sort=`,
     `?columns=`, `?gestures=charts|tables`, `?rowColor=mark|background|text`,
     `?checkboxes=off` and `?view=overview` set its look, and `?webgpuData=stream-local`
@@ -916,7 +916,8 @@ Each single-chart route shows the plot beside an inspector: dataset and viewport
 controls and a short "How to interact" guide come first. The client data
 pipeline, advanced gestures, and diagnostics stay collapsed until opened. A top
 bar holds the renderer switch and links back to the overview, the
-repository, the language, and the theme choice (system, light or dark).
+repository, the language, and the theme choice (system, light or dark). On
+`/m-table` the switch is in the inspector and selects the renderer of the histograms.
 
 The English text in the code is also the key of its translation. The German texts
 are in `apps/demo/src/intl/texts`, one file per page, and `t('English text')` shows

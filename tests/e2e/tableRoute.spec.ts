@@ -46,6 +46,11 @@ test('a million rides zoom, select and copy, and the bars above filter and selec
   await open(page, '');
   await expect(table(page)).toHaveAttribute('data-record-count', '1000000');
   await expect(page.getByTestId('table-visible-count')).toHaveText('1,000,000 of 1,000,000 rides');
+  // The table has no choice of a renderer. The switch belongs to the histograms.
+  const topBar = page.locator('.app-topbar');
+  await expect(topBar.getByText('Canvas 2D')).toBeVisible();
+  await expect(topBar.getByTestId('renderer-switch')).toHaveCount(0);
+  await expect(page.getByTestId('renderer-switch')).toHaveAttribute('data-resolved-renderer', 'webgl2');
 
   // As in the charts, a left drag looks closer and a middle click goes back.
   await drag(page, await cell(page, 'driver', 2), await cell(page, 'driver', 6));
