@@ -149,11 +149,11 @@ pnpm benchmark:interaction --charts table --looks text,colors,elements,overview 
 
 | Table | Text | Colors for rows and cells | Column with elements | Overview |
 | --- | ---: | ---: | ---: | ---: |
-| M4 Pro, Chromium, 1M to 25M rows | 120 | 120 | 120 | 119 |
-| M4 Pro, Firefox, 25M rows | 120 | 120 | 119 | 98 |
+| M4 Pro, Chromium, 1M to 25M rows | 120 | 120 | 120 | 120 |
+| M4 Pro, Firefox, 25M rows | 120 | 120 | 119 | 106 |
 | M4 Pro, WebKit, 25M rows | 60 | 60 | 60 | 60 |
-| Intel HD 520, Chromium, 10M rows | 60 | 60 | 60 | 53 |
-| Intel HD 520, Firefox, 10M rows | 60 | 60 | 60 | 42 |
+| Intel HD 520, Chromium, 10M rows | 60 | 60 | 60 | 59 |
+| Intel HD 520, Firefox, 10M rows | 60 | 60 | 60 | 48 |
 
 120, and 60 in WebKit and on the Linux computer, are the limits of the browsers. The
 overview prepares its summaries during these three seconds and is faster afterwards.
