@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: 2b00a9f36882
+source: 108e77532872
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -72,7 +72,8 @@ Zeilen. Eine Auswahl markiert eine Zeile also in jeder davon.
 ::code{name="layers"}
 
 Winkel sind Grad im Uhrzeigersinn ab Norden. Jede Ebene kann `color`, `opacity`, `label`, `visible` und
-eine `id` setzen. Ohne eigene ist ihre Art die ID, und eine zweite Ebene dieser Art bekommt `point-2`.
+eine `id` setzen. Ohne eigene ist ihre Art die ID, und weitere Ebenen dieser Art
+bekommen eine Nummer, etwa `point-2`.
 `xKey` nimmt den Längengrad aus einer Spalte in `y` statt aus `x`.
 
 | Aussehen | Ebene | Reihe (`spec.series`) | Zeile (`columns`) | Für alle |

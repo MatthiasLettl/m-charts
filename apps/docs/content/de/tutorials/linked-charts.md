@@ -1,7 +1,7 @@
 ---
 title: Ein verknüpftes Dashboard
 description: Stell ein Streudiagramm, ein Histogramm und eine Tabelle nebeneinander und lass eine Auswahl in einem die anderen filtern.
-source: 567d84ad819a
+source: 4b82492714ef
 ---
 
 In dieser Anleitung baust du ein kleines Dashboard für 200.000 Taxifahrten. Wählst du im Histogramm
@@ -11,7 +11,7 @@ etwa 15 Minuten. [Dein erstes Diagramm](/tutorials/first-chart/) solltest du vor
 ::example{name="linked" height="620"}
 
 Probier es aus: Zieh mit der rechten Taste über einige Balken des Histogramms. Auf dem Handy hältst
-du einen Finger kurz auf dem Diagramm und ziehst dann. `Esc` oder der Knopf beendet die Auswahl.
+du einen Finger kurz auf dem Diagramm und ziehst dann. „Show all“ beendet die Auswahl.
 
 Der Code oben ist vollständig. Das sind seine Schritte:
 

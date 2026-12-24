@@ -133,8 +133,8 @@ const spec: MapPlotSpec = {
 ```
 
 Angles are degrees clockwise from north. Each layer can set `color`, `opacity`,
-`label`, `visible` and an `id`. Without one, its type is the id, and a second layer of
-that type gets `point-2`.
+`label`, `visible` and an `id`. Without one, its type is the id, and further layers of
+that type get a number, such as `point-2`.
 `xKey` takes the longitude from a column in `y` instead of `x`.
 
 | Look | Layer | Series (`spec.series`) | Row (`columns`) | For all |

@@ -66,7 +66,7 @@ plot.on('selectionchange', ({ filters }) => {
 ```
 
 If your columns carry the names of their source, in `source` fields of the columns and axes,
-the conditions contain them as well. Tables have no `filters`, since people pick single rows there.
+the conditions contain them as well. Tables have no `filters`, since their selection is a list of rows.
 
 ## Rows from several tables
 

@@ -45,7 +45,7 @@ A table draws text on a normal canvas. It needs neither, takes no `renderer`, an
 | Page | Only [over HTTPS and on `localhost`](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) | Any |
 | Scatter plot above a million visible points | A selection of a million | All, as soon as the view stands still |
 | Several charts | Can [share one device](/guides/linked-plots/#share-one-gpu-device) and their columns | Each has its own |
-| Rectangles and lassos in the background | On the graphics card | In slices on the processor |
+| Rectangles and lassos in the background | On the graphics card in scatter plots from 100,000 rows on | In slices on the processor |
 | Largest number of rows | Depends on the memory | Also on the largest texture, usually above 200 million |
 
 Lines, maps, histograms and parallel coordinates look the same. Smoothed edges can differ

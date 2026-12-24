@@ -274,7 +274,7 @@ showCount();
 ```
 
 Try it: drag with the right button over some bars of the histogram. On a phone, hold a
-finger on the chart for a moment, then drag. `Esc` or the button ends the selection.
+finger on the chart for a moment, then drag. "Show all" ends the selection.
 
 The code above is complete. These are its steps:
 
@@ -951,8 +951,8 @@ const spec: MapPlotSpec = {
 ```
 
 Angles are degrees clockwise from north. Each layer can set `color`, `opacity`,
-`label`, `visible` and an `id`. Without one, its type is the id, and a second layer of
-that type gets `point-2`.
+`label`, `visible` and an `id`. Without one, its type is the id, and further layers of
+that type get a number, such as `point-2`.
 `xKey` takes the longitude from a column in `y` instead of `x`.
 
 | Look | Layer | Series (`spec.series`) | Row (`columns`) | For all |
@@ -3395,6 +3395,19 @@ you read from a URL, since anyone can write it.
 | Map | `viewportchange` | `commands.setViewport(viewport)` |
 | Parallel coordinates | `axisviewportchange` | `commands.setAxisViewports(ranges)` |
 
+A table that is zoomed into some of its rows keeps them in `viewport.rows`, with one bit per row.
+That is too long for a URL, and JSON loses the type of the array. Convert it when you store such a
+view elsewhere:
+
+```ts
+const { rows, ...view } = table.commands.getStateSnapshot().viewport;
+save({ ...view, rows: rows && { count: rows.count, mask: Array.from(rows.mask) } });
+
+const restore = (saved: TableViewport) => table.commands.setViewport({
+  ...saved, rows: saved.rows && { count: saved.rows.count, mask: new Uint32Array(saved.rows.mask) },
+});
+```
+
 ### Undo
 
 The middle mouse button, `Q` and a double tap ask for the previous view:
@@ -3729,7 +3742,7 @@ A table draws text on a normal canvas. It needs neither, takes no `renderer`, an
 | Page | Only [over HTTPS and on `localhost`](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) | Any |
 | Scatter plot above a million visible points | A selection of a million | All, as soon as the view stands still |
 | Several charts | Can [share one device](https://m-charts.matthiaslettl.com/docs/guides/linked-plots.md#share-one-gpu-device) and their columns | Each has its own |
-| Rectangles and lassos in the background | On the graphics card | In slices on the processor |
+| Rectangles and lassos in the background | On the graphics card in scatter plots from 100,000 rows on | In slices on the processor |
 | Largest number of rows | Depends on the memory | Also on the largest texture, usually above 200 million |
 
 Lines, maps, histograms and parallel coordinates look the same. Smoothed edges can differ
@@ -3832,7 +3845,7 @@ plot.on('selectionchange', ({ filters }) => {
 ```
 
 If your columns carry the names of their source, in `source` fields of the columns and axes,
-the conditions contain them as well. Tables have no `filters`, since people pick single rows there.
+the conditions contain them as well. Tables have no `filters`, since their selection is a list of rows.
 
 ### Rows from several tables
 
@@ -4432,7 +4445,7 @@ A line in `lines`:
 | `dragNavigator` | `(request: { currentPointerCssX: number; edge: 'max' \| 'min' \| null; startPointerCssX: number; startWindow: XyRange; updateCount?: number; widthCssPx: number }) => XyRange \| null` | Moves or resizes the visible range by a drag in the navigator. |
 | `setMeasurement` | `(measurement: XyMeasurementEvent \| null) => void` | Shows a measurement, or removes it with `null`. |
 | `selectLasso` | `(request: XyLassoSelectionRequest) => XySelectionEvent \| null` | Selects before it returns. The page waits meanwhile, see `selectLassoAsync`. |
-| `selectLassoAsync` | `(request: XyLassoSelectionRequest & { signal?: AbortSignal }) => Promise<XySelectionEvent \| null>` | Selects the same rows as `selectLasso` without blocking the page, on the GPU with the WebGPU renderer. Resolves with null and leaves the current selection alone when `signal` aborts, or when the selection changes in another way or the plot is disposed before the rows are known. |
+| `selectLassoAsync` | `(request: XyLassoSelectionRequest & { signal?: AbortSignal }) => Promise<XySelectionEvent \| null>` | Selects the same rows as `selectLasso` without blocking the page. Large scatter plots use the GPU for it with WebGPU. Resolves with null and leaves the current selection alone when `signal` aborts, or when the selection changes in another way or the plot is disposed before the rows are known. |
 | `selectRectangle` | `(request: XyRectangleSelectionRequest) => XySelectionEvent \| null` | Selects before it returns. The page waits meanwhile, see `selectRectangleAsync`. |
 | `selectRectangleAsync` | `(request: XyRectangleSelectionRequest & { signal?: AbortSignal }) => Promise<XySelectionEvent \| null>` | Like `selectLassoAsync`, for a rectangle in data coordinates. |
 | `zoomToRectangle` | `(request: { axisMode: XyAxisMode; axisModeStrategy?: XyRectangleZoomAxisModeStrategy; currentPointerCssX: number; currentPointerCssY: number; plotRect: XyPlotRect; startPointerCssX: number; startPointerCssY: number; startedAt?: number }) => XyRectangleZoomResult \| null` | Zooms to a dragged rectangle. |

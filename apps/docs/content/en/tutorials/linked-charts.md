@@ -11,7 +11,7 @@ It takes about 15 minutes, and you should have done
 ::example{name="linked" height="620"}
 
 Try it: drag with the right button over some bars of the histogram. On a phone, hold a
-finger on the chart for a moment, then drag. `Esc` or the button ends the selection.
+finger on the chart for a moment, then drag. "Show all" ends the selection.
 
 The code above is complete. These are its steps:
 

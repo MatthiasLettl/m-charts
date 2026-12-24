@@ -29,6 +29,19 @@ you read from a URL, since anyone can write it.
 | Map | `viewportchange` | `commands.setViewport(viewport)` |
 | Parallel coordinates | `axisviewportchange` | `commands.setAxisViewports(ranges)` |
 
+A table that is zoomed into some of its rows keeps them in `viewport.rows`, with one bit per row.
+That is too long for a URL, and JSON loses the type of the array. Convert it when you store such a
+view elsewhere:
+
+```ts table-view
+const { rows, ...view } = table.commands.getStateSnapshot().viewport;
+save({ ...view, rows: rows && { count: rows.count, mask: Array.from(rows.mask) } });
+
+const restore = (saved: TableViewport) => table.commands.setViewport({
+  ...saved, rows: saved.rows && { count: saved.rows.count, mask: new Uint32Array(saved.rows.mask) },
+});
+```
+
 ## Undo
 
 The middle mouse button, `Q` and a double tap ask for the previous view:

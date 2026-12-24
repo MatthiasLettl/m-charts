@@ -168,8 +168,8 @@ export interface XyPlotCommands {
   /** Selects before it returns. The page waits meanwhile, see `selectLassoAsync`. */
   selectLasso(request: XyLassoSelectionRequest): XySelectionEvent | null;
   /**
-   * Selects the same rows as `selectLasso` without blocking the page, on the
-   * GPU with the WebGPU renderer. Resolves with null and leaves the current
+   * Selects the same rows as `selectLasso` without blocking the page. Large
+   * scatter plots use the GPU for it with WebGPU. Resolves with null and leaves the current
    * selection alone when `signal` aborts, or when the selection changes in
    * another way or the plot is disposed before the rows are known.
    */

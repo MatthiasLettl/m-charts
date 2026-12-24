@@ -1,7 +1,7 @@
 ---
 title: WebGPU und WebGL2
 description: Auf welchem Weg ein Diagramm zeichnet, wie es sich entscheidet, und wann du selbst entscheiden solltest.
-source: 9eb0954a53b4
+source: 7ddcd91d4c2d
 ---
 
 Browser bieten zwei Wege zur Grafikkarte.
@@ -43,7 +43,7 @@ Eine Tabelle zeichnet Text auf ein normales Canvas. Sie braucht keines von beide
 | Seite | Nur [über HTTPS und auf `localhost`](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) | Jede |
 | Streudiagramm mit über einer Million sichtbaren Punkten | Eine Stichprobe von einer Million | Alle, sobald die Ansicht stillsteht |
 | Mehrere Diagramme | Können sich [ein Gerät](/guides/linked-plots/#eine-grafikkarte-gemeinsam-nutzen) und ihre Spalten teilen | Jedes hat ein eigenes |
-| Rechtecke und Lassos im Hintergrund | Auf der Grafikkarte | In kleinen Schritten auf dem Prozessor |
+| Rechtecke und Lassos im Hintergrund | Auf der Grafikkarte, bei Streudiagrammen ab 100.000 Zeilen | In kleinen Schritten auf dem Prozessor |
 | Größte Zahl an Zeilen | Hängt vom Speicher ab | Auch von der größten Textur, meist über 200 Millionen |
 
 Linien, Karten, Histogramme und parallele Koordinaten sehen gleich aus. Geglättete Kanten können

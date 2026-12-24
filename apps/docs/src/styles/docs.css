@@ -79,7 +79,7 @@ starlight-theme-select label { --sl-select-width: 7.25em !important; }
 /* On phones, the copy button lies over the code. */
 @media (max-width: 40rem) {
   .sl-markdown-content .expressive-code { --ec-codeFontSize: 0.75rem; }
-  .sl-markdown-content .expressive-code .copy button { opacity: 1; }
+  .sl-markdown-content .expressive-code .copy button { height: 2rem; opacity: 1; width: 2rem; }
   .sl-markdown-content .expressive-code pre > code { padding-inline-end: 3.25rem; }
 }
 

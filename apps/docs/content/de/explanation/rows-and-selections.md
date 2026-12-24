@@ -1,7 +1,7 @@
 ---
 title: Zeilen und Auswahl
 description: Wie Zeilen über Filter und neue Daten hinweg dieselben bleiben, und was dir ein Auswahl-Ereignis sagt.
-source: dd922bcae2c5
+source: 9e83245a1cca
 ---
 
 ## Die Zeilennummer
@@ -58,7 +58,7 @@ schickst du an einen Server, der mehr Zeilen hat als der Browser:
 ::code{name="conditions"}
 
 Tragen deine Spalten in den Feldern `source` von Spalten und Achsen die Namen ihrer Quelle, stehen
-sie auch in den Bedingungen. Tabellen haben keine `filters`, denn dort wählt man einzelne Zeilen.
+sie auch in den Bedingungen. Tabellen haben keine `filters`, denn ihre Auswahl ist eine Liste von Zeilen.
 
 ## Zeilen aus mehreren Tabellen
 

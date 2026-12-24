@@ -1,7 +1,7 @@
 ---
 title: Ansichten speichern und teilen
 description: Behalte Zoom, Auswahl und Filter in der Adresse oder einer Datenbank, und biete Rückgängig an.
-source: 9222fb0337f0
+source: 699bda00dff7
 ---
 
 Ein Diagramm führt keinen Verlauf und schreibt keine Adresse. Es meldet jede Änderung, und deine App
@@ -20,6 +20,12 @@ du aus einer Adresse liest, denn jeder kann sie schreiben.
 | Streudiagramm, Linien, Histogramm, Tabelle | `viewportchange` | `commands.setViewport(viewport)` |
 | Karte | `viewportchange` | `commands.setViewport(viewport)` |
 | Parallele Koordinaten | `axisviewportchange` | `commands.setAxisViewports(ranges)` |
+
+Eine Tabelle, die auf einen Teil ihrer Zeilen gezoomt ist, merkt sie sich in `viewport.rows`, mit einem Bit
+pro Zeile. Das ist zu lang für eine Adresse, und JSON verliert den Typ des Arrays. Wandle es um, wenn du so
+eine Ansicht woanders speicherst:
+
+::code{name="table-view"}
 
 ## Rückgängig
 
