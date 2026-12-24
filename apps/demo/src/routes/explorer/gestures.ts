@@ -67,10 +67,10 @@ export function getParallelOptions({ drag: mode, wheel }: Controls): DefaultPara
   return { gestures, pageScroll };
 }
 
-/** The wheel and fingers scroll the rows here. A click selects one, since all of its values are already visible. */
+/** The wheel and fingers scroll the rows here. Their boxes and the usual keys with a click select single ones. */
 export function getTableOptions({ drag: mode }: Controls): DefaultTableBindingsOptions {
   const append = { action: 'select', kind: 'append' } as const;
   return {
-    gestures: { 'double-click': 'undo', drag: mode, 'key:escape': false, 'key:q': false, 'middle-click': false, 'shift+drag': append, 'shift+right-drag': append },
+    gestures: { click: 'inspect', 'double-click': 'undo', drag: mode, 'key:escape': false, 'key:q': false, 'middle-click': false, 'shift+drag': append, 'shift+right-drag': append },
   };
 }

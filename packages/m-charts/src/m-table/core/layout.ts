@@ -87,6 +87,8 @@ export function clampTableViewport(
   { left, rowHeight, rows, top }: TableViewport, { bodyHeight, bodyWidth, contentWidth, pinnedWidth }: TableGeometry, rowCount: number,
   normalRowHeight: number,
 ): TableViewport {
+  // Nothing says how much fits while a page hides the table.
+  if (bodyHeight <= 0) return { left: Math.max(0, left), rowHeight: rowHeight > 0 ? Math.min(rowHeight, normalRowHeight) : normalRowHeight, rows, top: Math.max(0, top) };
   const height = clamp(rowHeight, getMinRowHeight(bodyHeight, rowCount, normalRowHeight), normalRowHeight);
   return {
     left: clamp(left, 0, Math.max(0, contentWidth - (bodyWidth - pinnedWidth))), rowHeight: height, rows,

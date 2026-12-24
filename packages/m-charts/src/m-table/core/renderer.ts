@@ -276,10 +276,11 @@ export class TableRenderer {
     }
     const step = pixel / rowHeight;
     let from = Math.round(top / blockRows) * blockRows;
-    for (let index = 0; from < count && index * pixel < bodyHeight; index += 1) {
+    // The canvas has whole pixels. The last one also shows the end of the rows, even when their last block is short.
+    const showsEnd = top + bodyHeight / rowHeight + 0.5 >= count;
+    for (let index = 0; from < count && index < this.canvas.height; index += 1) {
       const end = top + (index + 1) * step;
-      // The last block can be a short one.
-      const to = end + 0.5 >= count ? count : Math.min(count, Math.round(end / blockRows) * blockRows);
+      const to = end + 0.5 >= count || (showsEnd && index === this.canvas.height - 1) ? count : Math.min(count, Math.round(end / blockRows) * blockRows);
       if (to > from) lines.push({ from, height: pixel, to, y: index * pixel });
       from = Math.max(from, to);
     }

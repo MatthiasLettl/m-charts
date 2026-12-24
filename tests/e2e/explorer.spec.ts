@@ -398,6 +398,19 @@ test('the rows of the last panel also show as a table that selects, sorts and fo
   await page.getByRole('button', { name: 'Clear all' }).click();
   await expect(grid).toHaveAttribute('aria-rowcount', '5001');
 
+  // A double click goes back one zoom step like everywhere, and leaves the selection alone.
+  await drag(page, 'All values', [0.3, 0.3], [0.3, 0.6], 'right');
+  await expect.poll(() => selected(page)).toBe(marked);
+  await drag(page, 'All values', [0.3, 0.3], [0.3, 0.6]);
+  await expect(grid).not.toHaveAttribute('aria-rowcount', '5001');
+  await page.mouse.dblclick(...await center(page, 'All values'));
+  await expect(grid).toHaveAttribute('aria-rowcount', '5001');
+  expect(await selected(page)).toBe(marked);
+  // So a single click shows details.
+  await page.mouse.click(...await center(page, 'All values'));
+  await expect(page.getByTestId('explorer-details')).toContainText('Row ');
+  expect(await selected(page)).toBe(marked);
+
   // The other charts mark their rows here too.
   await drag(page, 'Distributions', [0.35, 0.25], [0.5, 0.3], 'right');
   await expect.poll(() => selected(page)).toBeGreaterThan(marked);

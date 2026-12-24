@@ -371,7 +371,14 @@ export async function deleteSelected() {
   // Rows of another page are not here, but stay selected.
   await update({ columns: { ...createRows(3), sourceIndex: Uint32Array.of(10, 11, 12), ids: ['a', 'b', 'c'] }, selectedSourceIndices: Uint32Array.of(5, 20) });
   const paged = plot.commands.toggleRow(11)!;
-  return { paged: { ids: paged.sampleIds, selected: [...paged.sourceIndices] }, removed };
+  const readSelected = () => [...plot.commands.getStateSnapshot().selectedSourceIndices];
+  plot.commands.toggleRow(11);
+  const untoggled = readSelected();
+  const box = host.querySelector<HTMLInputElement>('.table-plot-select-all input')!;
+  box.click();
+  const all = readSelected();
+  box.click();
+  return { all, none: readSelected(), paged: { ids: paged.sampleIds, selected: [...paged.sourceIndices] }, removed, untoggled };
 }
 
 /** Widths that follow a formula of a client view, a column that comes back, and a default spec that stays the same one. */
@@ -401,7 +408,8 @@ export async function refitView() {
 }
 
 /** What the overview keeps: its last row, texts for screen readers, and all rows when a scrollbar appears or the page hides it. */
-export async function keepOverview() {
+export async function keepOverview(height: number) {
+  host.style.height = `${height}px`;
   const count = 100_001;
   const id = Uint32Array.from({ length: count }, (_, row) => row);
   const value = new Float32Array(count).fill(1);
@@ -419,13 +427,44 @@ export async function keepOverview() {
     const { bodyHeightCssPx, viewport } = plot.commands.getLayout();
     return Math.abs(bodyHeightCssPx / viewport.rowHeight - count) < 1;
   };
+  const heights: number[] = [];
+  plot.on('viewportchange', ({ viewport }) => heights.push(viewport.rowHeight));
   await update({ checkboxes: true });
   const withScrollbar = showsAll();
+  // The application hears of the new height, once.
+  const isReported = heights.length === 1 && heights[0] === plot.commands.getLayout().viewport.rowHeight;
   host.style.display = 'none';
   await settle();
   host.style.display = '';
   await settle();
-  return { hasTexts, isLastMarked: marked.length > 0, withScrollbar, afterHiding: showsAll() };
+  const afterHiding = showsAll();
+  // Three rows fit at their normal height, but only as long as there are no more.
+  const activeMask = new Uint32Array(Math.ceil(count / 32));
+  activeMask[0] = 0b111;
+  await update({ columns: { activeMask, values: { id, value } } });
+  const few = plot.commands.getLayout().viewport.rowHeight;
+  await update({ columns: { values: { id, value } } });
+  const afterFilter = showsAll();
+  await update({ columns: { activeMask, values: { id, value } } });
+  plot.commands.setViewport({ rowHeight: 28 });
+  await update({ columns: { values: { id, value } } });
+  const afterReset = plot.commands.getLayout().viewport.rowHeight;
+  await close();
+  // A table can start behind a tab.
+  host.style.display = 'none';
+  plot = await createTablePlot(host, { columns: { values: { id, value } }, viewport: { rowHeight: 4, top: 5000 } });
+  await settle();
+  host.style.display = '';
+  await settle();
+  const { rowHeight, top } = plot.commands.getLayout().viewport;
+  // More room also shows lower rows, and the application hears of it.
+  plot.commands.setViewport({ top: count });
+  let known = plot.commands.getLayout().viewport;
+  plot.on('viewportchange', ({ viewport }) => { known = viewport; });
+  host.style.height = `${height + 100}px`;
+  await settle();
+  const knowsSize = known === plot.commands.getLayout().viewport && known.top < count - (height + 50) / 4 + 9;
+  return { afterFilter, afterHiding, afterReset, few, hasTexts, isLastMarked: marked.length > 0, isReported, knowsSize, started: { rowHeight, top }, withScrollbar };
 }
 
 /** Two clicks on the box of the header right after a change, before the counts for it are ready. */

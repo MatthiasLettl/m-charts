@@ -10,12 +10,12 @@ const COARSE_BLOCKS_PER_STEP = ROWS_PER_STEP / BLOCK_ROWS / COARSE_BLOCKS;
 /** More different values share the last color. */
 export const MAX_CATEGORIES = 8;
 
-/** Range, average and number of the values in every block of rows. A bar needs no more than single precision. */
+/** Range, average and number of the values in every block of rows. Single precision would lose the differences of large numbers. */
 export interface NumberLevel {
   readonly count: Uint16Array;
-  readonly max: Float32Array;
-  readonly mean: Float32Array;
-  readonly min: Float32Array;
+  readonly max: Float64Array;
+  readonly mean: Float64Array;
+  readonly min: Float64Array;
   readonly rows: number;
 }
 
@@ -31,7 +31,7 @@ export type TableColumnLevels =
   | { readonly kind: 'numbers'; readonly levels: readonly NumberLevel[] };
 
 const createNumberLevel = (length: number, rows: number): NumberLevel => ({
-  count: new Uint16Array(length), max: new Float32Array(length), mean: new Float32Array(length), min: new Float32Array(length), rows,
+  count: new Uint16Array(length), max: new Float64Array(length), mean: new Float64Array(length), min: new Float64Array(length), rows,
 });
 
 export function* createNumberLevels({ count: rowCount, order }: TableRowOrder, read: (row: number) => number): RowWork<TableColumnLevels> {

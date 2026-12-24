@@ -414,15 +414,20 @@ test('widths follow formulas and new columns, but not filters', async ({ page })
 
 test('the selection stays usable when its rows are gone or on another page', async ({ page }) => {
   expect(await call(page, 'deleteSelected')).toEqual({
-    paged: { ids: ['b'], selected: [5, 11, 20] }, removed: { ids: ['r1', 'r2'], selected: [1, 2] },
+    all: [5, 10, 11, 12, 20], none: [5, 20], paged: { ids: ['b'], selected: [5, 11, 20] }, removed: { ids: ['r1', 'r2'], selected: [1, 2] }, untoggled: [5, 20],
   });
   await call(page, 'close');
 });
 
-test('the overview keeps its last row, its texts and all rows', async ({ page }) => {
-  expect(await call(page, 'keepOverview')).toEqual({ afterHiding: true, hasTexts: true, isLastMarked: true, withScrollbar: true });
-  await call(page, 'close');
-});
+for (const height of [400, 400.25, 400.75]) {
+  test(`the overview keeps its last row, its texts and all rows at a height of ${height}`, async ({ page }) => {
+    expect(await call(page, 'keepOverview', height)).toEqual({
+      afterFilter: true, afterHiding: true, afterReset: 28, few: 28, hasTexts: true, isLastMarked: true, isReported: true, knowsSize: true,
+      started: { rowHeight: 4, top: 5000 }, withScrollbar: true,
+    });
+    await call(page, 'close');
+  });
+}
 
 test('a wheel for one direction ignores the other one', async ({ page }) => {
   await page.locator('#host').evaluate((host) => { host.style.width = '360px'; });

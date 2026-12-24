@@ -35,7 +35,7 @@ function describeAxis({ categories, domain, key, kind, label, origin = 0, unit }
 
 /** All values of the rows as text. What is selected here gets marked in every chart. */
 export async function createRowsTable(host: HTMLElement, setup: PlotSetup, kept?: RowsView): Promise<ExplorerPlot<RowsView>> {
-  const { colors, controls, ids, onZoom, selection, signal, t, table } = setup;
+  const { colors, controls, ids, onDetails, onZoom, selection, signal, t, table } = setup;
   const columns: TableColumns = {
     axisByColumn: Object.fromEntries(table.columns.map((column) => [column.key, describeAxis(column)])), ids, rowCount: table.rowCount,
     values: Object.fromEntries(table.columns.map(({ key, values }) => [key, values])),
@@ -51,6 +51,7 @@ export async function createRowsTable(host: HTMLElement, setup: PlotSetup, kept?
   const zoom = trackZoom<TableViewport>(HOME, before?.viewport ?? HOME, (view) => commands.setViewport(view), onZoom);
   plot.on('viewportchange', (event) => zoom.change(event, event.viewport));
   plot.on('viewportundorequest', zoom.undo);
+  plot.on('hoverchange', (hover) => onDetails(hover === null ? null : { count: 1, row: hover.point.sourceIndex, type: 'rows' }));
   // The page merges selections of all charts, and then marks the rows here as well.
   plot.on('selectionchange', ({ sourceIndices }) => selection.commit({ id: 'table', rows: createRowMask(sourceIndices, table.rowCount) }, 'replace'));
   // A click on a box must not lose the selected rows that a filter hides.

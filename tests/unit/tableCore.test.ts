@@ -120,6 +120,9 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
       assert.ok(Math.abs(level.mean[block]! - own.reduce((sum, value) => sum + value, 0) / own.length) < 1e-3);
     }
   }
+  // Large numbers keep their small differences.
+  const near = runNow(createNumberLevels({ count: 2 * BLOCK_ROWS, order: null }, (row) => 1_000_000 + (row < BLOCK_ROWS ? 0.01 : 0.02)));
+  assert.ok(near.kind === 'numbers' && near.levels[0]!.max[1]! - near.levels[0]!.max[0]! > 0.009);
   const codes = runNow(createCategoryLevels({ count, order: null }, (row) => (row % 5 === 4 ? -1 : row % 5)));
   assert.deepEqual([...codes.kind === 'categories' ? codes.levels[0]!.counts.subarray(0, 9) : []], [26, 26, 26, 25, 0, 0, 0, 0, 0]);
   const counts = runNow(countSelectedRows({ count, order: null }, createPositionMask({ count, order: null }, 100, 300, count)));

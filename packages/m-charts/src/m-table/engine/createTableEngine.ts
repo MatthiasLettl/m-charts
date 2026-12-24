@@ -136,6 +136,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   let selectedSourceIndices = options.selectedSourceIndices ?? EMPTY;
   /** Whether a selection names rows that a stream can still add. */
   let hasLateRows = false;
+  /** Whether all rows should fit, also when a few of them fit anyway. */
+  let isOverview = false;
   let selectedMask: RowMask | null = toMask(selectedSourceIndices);
   let selectedCounts: { readonly counts: Uint8Array; readonly mask: RowMask; readonly order: TableRowOrder; readonly total: number } | null = null;
   let hasScrollbarMarks = false;
@@ -385,10 +387,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   function layout(): void {
-    const wasOverview = isOverview();
     geometry = readGeometry();
     // A scrollbar or a higher header takes some of the height.
-    if (wasOverview) viewport = { ...viewport, rowHeight: getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight()) };
+    fitOverview();
     const { bodyHeight, bodyWidth, boxes, checkboxWidth, hasHorizontalScrollbar, headerHeight } = geometry;
     canvas.style.top = `${headerHeight}px`;
     Object.assign(overlayElement.style, { height: `${bodyHeight}px`, top: `${headerHeight}px`, width: `${bodyWidth}px` });
@@ -406,8 +407,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   const getColumnLayout = (): readonly TableColumnState[] => states.map((state) => ({ ...state }));
 
   function emitColumnLayout(columnId: string | null, reason: TableColumnLayoutChangeEvent['reason'], phase: TableColumnLayoutChangeEvent['phase']): void {
+    const before = viewport;
     layout();
-    clampViewport('programmatic');
+    clampViewport('programmatic', before);
     requestRender();
     const event = { columnId, layout: getColumnLayout(), phase, reason };
     optionsState.onColumnLayoutChange?.(event);
@@ -425,15 +427,24 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   const clampView = (next: TableViewport) => clampTableViewport(next, geometry, order.count, getNormalRowHeight());
 
-  /** All rows fit, and still should after new rows or another size. */
-  const isOverview = () => viewport.rowHeight < getNormalRowHeight() &&
-    viewport.rowHeight <= getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight()) * (1 + 1e-9);
+  const getOverviewHeight = () => getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight());
 
-  /** After fewer rows, a new size or other columns. */
-  function clampViewport(reason: TableViewportChangeReason): void {
-    const next = clampView(viewport);
-    if (equalTableViewports(viewport, next)) return;
-    viewport = next;
+  /** `asksHeight` says whether somebody chose the height of the rows, which can start or end the overview. */
+  function setView(next: TableViewport, asksHeight: boolean): void {
+    const height = getOverviewHeight();
+    if (asksHeight) isOverview = next.rowHeight === 0 || (geometry.bodyHeight > 0 && height < getNormalRowHeight() && next.rowHeight <= height * (1 + 1e-9));
+    viewport = clampView(isOverview ? { ...next, rowHeight: height } : next);
+  }
+
+  /** The overview keeps showing all rows, no matter how many there are and how much room they have. */
+  function fitOverview(): void {
+    if (isOverview) viewport = { ...viewport, rowHeight: getOverviewHeight() };
+  }
+
+  /** After fewer rows, a new size or other columns. `before` is the last view that the application knows. */
+  function clampViewport(reason: TableViewportChangeReason, before = viewport): void {
+    viewport = clampView(viewport);
+    if (equalTableViewports(before, viewport)) return;
     emitViewport(reason, 'commit');
   }
 
@@ -451,12 +462,12 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       viewport = { ...before, rows: next.rows };
       // The place belongs to the new rows, which can need a moment.
       void refreshOrder('zoom', () => {
-        viewport = clampView({ ...next, rows: viewport.rows });
+        setView({ ...next, rows: viewport.rows }, change.rowHeight !== undefined);
         emitViewport(reason, phase);
       });
       return;
     }
-    viewport = clampView(next);
+    setView(next, change.rowHeight !== undefined);
     requestRender();
     if (phase === 'commit' || !equalTableViewports(before, viewport)) emitViewport(reason, phase);
   }
@@ -490,19 +501,20 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const startedAt = performance.now();
     const work = findOrder(intersectMasks(columns.activeMask, viewport.rows?.mask));
     const apply = (next: TableRowOrder) => {
-      const wasOverview = isOverview();
+      const before = viewport;
       order = next;
       setOrdering(false);
       levels.clear();
       selectedCounts = null;
       hostElement.setAttribute('aria-rowcount', String(order.count + 1));
       if (focus !== null && focus.position >= order.count) focus = order.count === 0 ? null : { ...focus, position: order.count - 1 };
-      if (wasOverview) viewport = { ...viewport, rowHeight: 0 };
+      fitOverview();
+      const fitted = viewport;
       for (const [key, run] of places) {
         places.delete(key);
         run();
       }
-      clampViewport('rows');
+      clampViewport('rows', viewport === fitted ? before : viewport);
       requestRender();
       emitMetrics({
         at: performance.now(), detail: JSON.stringify({ reason }), durationMs: performance.now() - startedAt, phase: 'order', pointCount: order.count,
@@ -738,7 +750,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   /** `rows` are the rows of this gesture, also the ones that a client view hides. `late` are selected ones that a stream can still add. */
   function commitSelection(
-    rows: RowMask, kind: TableSelectionKind, tool: TableSelectionEvent['tool'], startedAt: number, keepsHidden = false, late = EMPTY,
+    rows: RowMask, kind: TableSelectionKind, tool: TableSelectionEvent['tool'], startedAt: number, keepsHidden = false, late: Uint32Array = EMPTY,
   ): TableSelectionEvent {
     const known = rowsToSourceIndices(rows, keepsHidden ? { sourceIndex: columns.sourceIndex } : columns);
     const own = late.length === 0 ? known : mergeXySelectionSourceIndices(known, late);
@@ -766,9 +778,18 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   /** Also the selected rows that are hidden. */
   const getWholeSelection = () => linkedSelections.has(instance) ? committedMask : selectedMask;
 
+  /** Selected rows that are not here, such as those of another page or later ones of a stream. */
+  function findAbsentSelection(): Uint32Array {
+    if (columns.sourceIndex === undefined) return hasLateRows ? selectedSourceIndices.filter((index) => index >= rowCount) : EMPTY;
+    // Links only select rows that are here.
+    if (linkedSelections.has(instance) || (selectedMask !== null && countRowMask(selectedMask) === selectedSourceIndices.length)) return EMPTY;
+    const here = createSourceSelection(columns.sourceIndex.subarray(0, rowCount), rowCount);
+    return selectedSourceIndices.filter((index) => !here.has(index));
+  }
+
   function takeOut(rows: RowMask, tool: TableSelectionEvent['tool'], startedAt: number): TableSelectionEvent | null {
     const rest = getWholeSelection()?.map((word, index) => word & ~rows[index]!);
-    const late = hasLateRows ? selectedSourceIndices.filter((index) => index >= rowCount) : EMPTY;
+    const late = findAbsentSelection();
     return rest === undefined || (countRowMask(rest) === 0 && late.length === 0)
       ? commands.clearSelection() : commitSelection(rest, 'replace', tool, startedAt, !linkedSelections.has(instance), late);
   }
@@ -1086,7 +1107,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   function update(changes: TablePlotUpdateOptions): void {
     if (disposed) return;
-    const before = { columns, locale: optionsState.locale, resolved, rowCount, spec };
+    const before = { columns, locale: optionsState.locale, resolved, rowCount, spec, viewport };
     const nextColumns = changes.columns ?? columns;
     const hasOwnSpec = optionsState.spec !== undefined || changes.spec !== undefined;
     const nextSpec = changes.spec ?? (hasOwnSpec || changes.columns === undefined ? spec : createDefaultTableSpec(nextColumns));
@@ -1106,7 +1127,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       throw error;
     }
     const endsZoom = before.rowCount !== rowCount && viewport.rows !== null;
-    if (endsZoom) viewport = { ...viewport, rowHeight: getNormalRowHeight(), rows: null };
+    if (endsZoom) {
+      isOverview = false;
+      viewport = { ...viewport, rowHeight: getNormalRowHeight(), rows: null };
+    }
     const hasNewFont = changes.font !== undefined || changes.numberFont !== undefined;
     if (hasNewFont) fonts = readFonts();
     if ('theme' in changes) theme = readTheme();
@@ -1133,7 +1157,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       hoveredIndex = hoverSourceIndex;
       hover = null;
     } else if (hoveredIndex !== null) hoverRow = toRow(hoveredIndex);
+    const beforeLayout = viewport;
     layout();
+    const laidOut = viewport;
     if (changes.sort !== undefined) sort = checkSort(changes.sort);
     header.setSort(sort);
     const isFiltered = before.columns.activeMask !== columns.activeMask;
@@ -1145,12 +1171,13 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       const next = { ...viewport, ...nextViewport, ...(rows !== undefined && { rows }) };
       if (next.rows?.mask !== viewport.rows?.mask) {
         viewport = { ...viewport, rows: next.rows };
-        void refreshOrder('zoom', () => { viewport = clampView({ ...next, rows: viewport.rows }); });
-      } else viewport = clampView(next);
+        void refreshOrder('zoom', () => setView({ ...next, rows: viewport.rows }, next.rowHeight !== before.viewport.rowHeight));
+      } else setView(next, next.rowHeight !== viewport.rowHeight);
     } else if (changes.rowHeight !== undefined && viewport.rowHeight === Math.max(MIN_TEXT_ROW_HEIGHT, previousOptions.rowHeight ?? DEFAULT_ROW_HEIGHT)) {
       viewport = { ...viewport, rowHeight: getNormalRowHeight() };
     }
-    clampViewport('programmatic');
+    // The application already knows a view that it passed itself.
+    clampViewport('programmatic', viewport === laidOut && !endsZoom ? beforeLayout : viewport);
     if (endsZoom && nextViewport === undefined) emitViewport('rows', 'commit');
     requestRender();
     if (isNewData || changes.columnLayout !== undefined || changes.headerHeight !== undefined || hasNewFont) emitLayoutChange('update');
@@ -1159,9 +1186,12 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function resize(next: typeof size): void {
     // A page hides the table, for example behind a tab. Its view stays as it is.
     if (next.height <= 0 || next.width <= 0) return;
+    const before = viewport;
+    const wasHidden = geometry.bodyHeight <= 0;
     size = next;
     layout();
-    viewport = clampView(viewport);
+    setView(viewport, wasHidden && !isOverview);
+    clampViewport('programmatic', before);
     drawScrollbarMarks();
     renderScheduler.cancel();
     draw();
@@ -1188,12 +1218,12 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         return;
       }
       // New rows wait at the end. A sort for every batch would never end.
-      const wasOverview = isOverview();
+      const before = viewport;
       if (viewport.rows === null) order = appendRows(order, from, rowCount);
       levels.clear();
       hostElement.setAttribute('aria-rowcount', String(order.count + 1));
-      if (wasOverview) viewport = { ...viewport, rowHeight: 0 };
-      clampViewport('rows');
+      fitOverview();
+      clampViewport('rows', before);
       requestRender();
       emitter.emit('rowschange', { reason: 'data', rowCount: order.count });
       if (!isOrdering) void refreshOrder('data');
@@ -1257,7 +1287,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   layout();
   hostElement.setAttribute('aria-rowcount', String(order.count + 1));
   void refreshOrder('data');
-  viewport = clampView({ ...viewport, ...options.viewport, rows: viewport.rows });
+  setView({ ...viewport, ...options.viewport, rows: viewport.rows }, options.viewport?.rowHeight !== undefined);
   if (renderer !== null) {
     disposables.add(createResizeLifecycle(hostElement, ({ cssSize }) => resize(cssSize)));
     emitRenderState('ready');
@@ -1294,8 +1324,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     fonts = readFonts();
     renderer?.fitter.clear();
     fitAutoWidths();
+    const before = viewport;
     layout();
-    clampViewport('programmatic');
+    clampViewport('programmatic', before);
     requestRender();
   };
   document.fonts?.addEventListener?.('loadingdone', refreshFonts);
