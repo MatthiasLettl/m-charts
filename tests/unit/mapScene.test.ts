@@ -730,6 +730,16 @@ for (const type of ['point', 'line'] as const) {
   assert.equal(findOutOfRangeRows(read(-170, 0, tilted).scene, [0], 20, (row) => row).length, 0);
   assert.equal(findOutOfRangeRows(read(-60, 60, { viewport: { center: { x: 60, y: 0 }, zoom: 5 } }).scene, [0], 20, (row) => row).length, 1);
 
+  // The horizon ends after some copies. A mark on the next one cannot be seen, so it has an arrow and no hover.
+  const far = read(-170, -80, { viewport: { bearing: 105, center: { x: 0, y: 80 }, pitch: 85, zoom: 3 } });
+  far.scene.resize(390, 750, 1);
+  assert.equal(findOutOfRangeRows(far.scene, [0], 20, (row) => row).length, 1);
+  const { camera, camera: { originX, originY } } = far.scene;
+  const { x: [x3], y: [y3] } = encodePositions([-170], [-80]);
+  assert.ok([-3, 3].some((copy) => camera.projectDelta(((x3! - originX) | 0) + copy * 2 ** 32, y3! - originY) &&
+    camera.x > 0 && camera.x < 390 && camera.y > 0 && camera.y < 750));
+  assert.equal(lookupMapRow(far.scene, far.data, { source: 'shift-hover', x: camera.x, y: camera.y }), null);
+
   const { data, scene } = read(180, 60, { projection: 'globe', viewport: { center: { x: 0, y: 50 }, zoom: 1 } });
   const { x, y } = scene.camera.projectPosition({ x: 180, y: 60 });
   const hover = lookupMapRow(scene, data, { source: 'shift-hover', x, y })!;

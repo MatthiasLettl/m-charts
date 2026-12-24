@@ -111,9 +111,9 @@ for (const renderer of RENDERERS) {
     await expect.poll(() => view(page)).toEqual([8.6, 47.3, 10, 168, 76]);
     await expect.poll(() => tiles.get(page)!.some((url) => url.includes('satellite-raster'))).toBe(true);
     await expect.poll(() => tiles.get(page)!.some((url) => url.includes('elevation-raster'))).toBe(true);
-    await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText(/Copernicus.*Mapterhorn|Mapterhorn.*Copernicus/u);
+    for (const credit of ['Copernicus', 'Mapterhorn', 'OpenStreetMap']) await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText(credit);
     // At every width the credits stay readable next to the legend.
-    for (const width of [640, 768, 1024, 1440]) {
+    for (const width of [320, 360, 390, 640, 768, 1024, 1440]) {
       await page.setViewportSize({ height: 900, width });
       await expect.poll(async () => {
         const legend = (await page.getByTestId('map-legend').boundingBox())!;

@@ -13,7 +13,6 @@ export interface MapOutOfRangeMarker {
 }
 
 const CELL_CSS_PX = 28;
-const COPIES = [0, 1, -1, 2, -2, 3, -3];
 const DEGREES = Math.PI / 180;
 
 /** @internal Groups rows of the first layer with a position. `inset` is the distance of a marker from the edge. */
@@ -32,7 +31,8 @@ export function findOutOfRangeRows(
   const isGlobe = camera.globeness > 0;
   const centerLatitude = center.y * DEGREES;
   // The horizon can show another copy of the world, but not the closest one.
-  const isInView = (deltaX: number, deltaY: number, altitude: number) => (isGlobe ? [0] : COPIES).some((copy) =>
+  const copies = scene.getCopies();
+  const isInView = (deltaX: number, deltaY: number, altitude: number) => copies.some((copy) =>
     camera.projectDelta(deltaX + copy * WORLD_UNITS, deltaY, altitude) &&
     camera.x >= 0 && camera.x <= camera.width && camera.y >= 0 && camera.y <= camera.height);
   const cells = new Map<number, { angle: number; count: number; distance: number; row: number; x: number; y: number }>();

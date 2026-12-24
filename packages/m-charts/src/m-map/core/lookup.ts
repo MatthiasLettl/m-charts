@@ -171,7 +171,8 @@ function findPoint(
   const isVisible = createBlockTest(order.getBlocks(), area, camera.originX, camera.originY);
   const clip = new Float64Array(4);
   // More than one where copies of the world meet, and next to the horizon.
-  const shifts = getWorldCopies(area.minX, area.maxX).map((copy) => copy * WORLD_UNITS);
+  const drawn = camera.globeness > 0 ? null : scene.getCopies();
+  const shifts = getWorldCopies(area.minX, area.maxX).filter((copy) => drawn?.includes(copy) ?? true).map((copy) => copy * WORLD_UNITS);
   const visit = (onPlace: (row: number, x: number, y: number) => void) => {
     for (let block = 0; block * BLOCK_ROWS < length; block += 1) {
       if (!isVisible(block)) continue;

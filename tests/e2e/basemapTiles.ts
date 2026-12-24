@@ -27,6 +27,8 @@ const createStyle = (dark: boolean) => ({
     { id: 'background', paint: { 'background-color': dark ? '#18181b' : '#e4e4e7' }, type: 'background' },
     // MapLibre names only the sources that a layer uses.
     { id: 'land', source: 'land', type: 'fill' },
+    // Stays above satellite pictures, like the names of the real styles.
+    { id: 'label-place-city', source: 'land', type: 'circle' },
   ],
   sources: { land: { attribution: '© OpenStreetMap contributors', data: { features: [], type: 'FeatureCollection' }, type: 'geojson' } },
   version: 8,

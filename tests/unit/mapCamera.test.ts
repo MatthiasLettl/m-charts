@@ -165,6 +165,14 @@ for (const width of [0, 0.01, 3]) for (const projection of ['mercator', 'globe']
   assert.equal(ray.altitude, 100);
   near(ray.x.min, 8.5, 1e-9);
   near(ray.x.max, 8.5 + 10_000 / 111_195 / Math.cos(47 * Math.PI / 180), 1e-3);
+  // A long ray bends towards a pole and back, wherever it starts and turns.
+  for (const [lat, angle, length] of [[55, 30, 8e6], [-40, 100, 9e6], [10, 200, 15e6], [60, 270, 5e6], [30, 45, 25e6], [20, 10, 39e6]] as const) {
+    const long = { ids: [], x: Float64Array.of(0), y: { angle: Float64Array.of(angle), lat: Float64Array.of(lat) } };
+    const { y } = calculateMapDomain(long, { layers: [{ angleKey: 'angle', length, type: 'ray', yKey: 'lat' }] })!;
+    const way = Array.from({ length: 4001 }, (_, step) => movePosition({ x: 0, y: lat }, angle, length * step / 4000).y);
+    near(y.max, Math.max(...way), 0.01);
+    near(y.min, Math.min(...way), 0.01);
+  }
   // The same positions without the marks of the strokes count for points.
   assert.equal(calculateMapDomain(data, { layers: [{ type: 'point', yKey: 'lat' }] })!.y.max, 80);
 }

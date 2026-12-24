@@ -331,15 +331,20 @@ export class MapScene {
     );
   }
 
-  /** Adds the copies of the world that are visible next to each other on a flat map. */
-  private addCopies(parts: readonly MapPart[]): readonly MapPart[] {
+  /** @internal The copies of the world with marks. `reach` is how far a mark goes from its middle, in worlds. */
+  getCopies(reach = 0): readonly number[] {
     const { camera } = this;
-    if (camera.globeness > 0) return parts;
+    if (camera.globeness > 0) return [0];
     const area = getVisibleUnits(camera, 0, 0, 0);
     // The horizon shows as many copies as anyone could want.
     const [min, max] = area === null ? [-1.5 * WORLD_UNITS, 1.5 * WORLD_UNITS] : [area.minX, area.maxX];
+    return getWorldCopies(min, max, 0.5 + reach);
+  }
+
+  /** Adds the copies of the world that are visible next to each other on a flat map. */
+  private addCopies(parts: readonly MapPart[]): readonly MapPart[] {
     // The middle of a stroke is on the copy that is closest to the center, and its ends can be on the next one.
-    return parts.flatMap((part) => getWorldCopies(min, max, 0.5 + (part.kind === 'stroke' ? part.maxWay / 2 / WORLD_UNITS : 0))
+    return parts.flatMap((part) => this.getCopies(part.kind === 'stroke' ? part.maxWay / 2 / WORLD_UNITS : 0)
       .map((copy) => (copy === 0 ? part : { ...part, copy })));
   }
 

@@ -62,7 +62,7 @@ export function MapOverlays({ flights, getColumns, gestures, hasAltitudes, onGes
         <div className={`${PANEL} max-w-[21rem] p-1.5`}>
           <SegmentedControl aria-label="Gestures" data-testid="map-gestures" onValueChange={(value) => onGestures(value as MapGesturePreset)} value={gestures}>
             {PRESETS.map(([value, label]) => (
-              <SegmentedControlItem className="px-2.5 pr-5 whitespace-nowrap pointer-coarse:py-2.5 max-[430px]:px-1.5 max-[430px]:pr-4.5" key={value} value={value}>{label}</SegmentedControlItem>
+              <SegmentedControlItem className="px-2.5 pr-5 whitespace-nowrap pointer-coarse:py-2.5 max-[430px]:px-1.5 max-[430px]:pr-4.5 max-[389px]:pl-1 max-[389px]:pr-4 max-[389px]:text-[0.6875rem] max-[340px]:text-[0.5625rem]" key={value} value={value}>{label}</SegmentedControlItem>
             ))}
           </SegmentedControl>
           <p className="m-0 mx-1 mt-1.5 text-[0.6875rem] leading-snug text-muted-foreground">
@@ -82,7 +82,7 @@ export function MapOverlays({ flights, getColumns, gestures, hasAltitudes, onGes
         </div>
       </div>
       {!hasAltitudes ? null : (
-        <div className={`${PANEL} pointer-events-none absolute bottom-11 left-2 z-3 px-2.5 py-1.5 text-[0.6875rem]`} data-testid="map-legend">
+        <div className={`${PANEL} pointer-events-none absolute bottom-11 left-2 z-3 max-[389px]:bottom-16 px-2.5 py-1.5 text-[0.6875rem]`} data-testid="map-legend">
           <p className="m-0 mb-1 font-medium">Altitude</p>
           <div className="h-1.5 w-32 rounded-full" style={{ background: `linear-gradient(90deg, ${ALTITUDE_COLORS.map((color) => `rgb(${color.join(' ')})`).join(', ')})` }} />
           <p className="m-0 mt-0.5 flex justify-between text-muted-foreground tabular-nums"><span>0 km</span><span>{MAX_ALTITUDE_METERS / 1000} km</span></p>

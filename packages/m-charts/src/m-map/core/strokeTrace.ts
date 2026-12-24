@@ -1,5 +1,6 @@
 import {
-  encodePositions, latToRowUnits, lonToUnits, movePosition, packPoles, unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS, type MapPositions,
+  EARTH_RADIUS_METERS, encodePositions, latToRowUnits, lonToUnits, movePosition, packPoles, unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS,
+  type MapPositions,
 } from './mercator.js';
 import { DEFAULT_MAP_RAY_LENGTH_METERS } from './spec.js';
 import type { MapColumns, MapPosition, MapRayLayer, MapSegmentLayer } from './types.js';
@@ -37,6 +38,17 @@ export function getStrokeEnd(layer: MapRayLayer | MapSegmentLayer, columns: MapC
   const meters = getRayLength(layer, columns, row);
   if (!(meters > 0)) return null;
   return movePosition({ x: (layer.xKey === undefined ? x : y[layer.xKey]!)[row]!, y: y[layer.yKey]![row]! }, y[layer.angleKey]![row]!, meters);
+}
+
+/** The places closest to a pole on the way of a long ray. They can be far beyond both ends. */
+export function getRayPeaks(layer: MapRayLayer, columns: MapColumns, row: number, from: MapPosition): MapPosition[] {
+  const meters = getRayLength(layer, columns, row);
+  if (!(meters > CURVE_METERS)) return [];
+  const bearing = columns.y[layer.angleKey]![row]!;
+  const angle = Math.atan2(Math.cos(bearing * Math.PI / 180), Math.tan(from.y * Math.PI / 180));
+  // The other pole is half a turn away.
+  return [angle, angle + Math.PI, angle + 2 * Math.PI].map((turn) => turn * EARTH_RADIUS_METERS)
+    .flatMap((peak) => peak > 0 && peak < meters ? movePosition(from, bearing, peak) : []);
 }
 
 function getRayLength({ length = DEFAULT_MAP_RAY_LENGTH_METERS, lengthKey }: MapRayLayer, { y }: MapColumns, row: number): number {

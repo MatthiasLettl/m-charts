@@ -2,7 +2,7 @@ import { FIELD_OF_VIEW, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewp
 import {
   clampLatitude, EARTH_CIRCUMFERENCE_METERS, isPosition, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude,
 } from './mercator.js';
-import { getStrokeEnd } from './strokeTrace.js';
+import { getRayPeaks, getStrokeEnd } from './strokeTrace.js';
 import type { MapBounds, MapColumns, MapPlotSpec, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
 
 export const DEFAULT_MIN_ZOOM = 0;
@@ -58,6 +58,7 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
         const end = getStrokeEnd(layer, columns, row);
         if (end === null || !isPosition(end.x, end.y)) continue;
         add(end.x, end.y);
+        if (layer.type === 'ray') for (const peak of getRayPeaks(layer, columns, row, { x: x[row]!, y: y[row]! })) add(peak.x, peak.y);
       }
       add(x[row]!, y[row]!);
       for (const height of heights) if (height[row]! > altitude && height[row]! < Infinity) altitude = height[row]!;
