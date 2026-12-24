@@ -26,6 +26,8 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     bigint: BigInt64Array.from({ length: count }, () => BigInt(Math.floor((random() - 0.5) * 1e15))),
     // Too close for a double.
     bigints: pick<bigint | null>((value) => 9_007_199_254_740_992n + BigInt(Math.floor(value * 50)), null),
+    // Ids of 64 bits without a sign.
+    bigids: pick<bigint | null>((value) => BigInt(Math.floor(value * 2 ** 32)) * 4_294_967_296n + BigInt(Math.floor(value * 1000)), null),
     boolean: pick<boolean | null>((value) => value > 0.5, null),
     byte: Uint8Array.from({ length: count }, () => random() * 6),
     date: pick<string | null>((value) => new Date(Math.floor(value * 1e12)).toISOString(), null),
@@ -37,7 +39,7 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     text: pick<string | null>((value) => ['Öl', 'Zebra', 'apfel', 'Apfel', 'item 10', 'item 9'][Math.floor(value * 6)]!, null),
     uint: Uint32Array.from({ length: count }, () => random() * 4e9),
   } as never;
-  const kinds: Record<string, 'datetime-ns' | 'numeric' | undefined> = { bigints: 'numeric', date: 'datetime-ns' };
+  const kinds: Record<string, 'datetime-ns' | 'numeric' | undefined> = { bigids: 'numeric', bigints: 'numeric', date: 'datetime-ns' };
   const sources = Object.fromEntries(Object.entries(columns).map(([key, values]) => [key, createColumnSource(values, count, undefined, kinds[key])]));
   const collator = new Intl.Collator('en', { numeric: true });
   const compare = ({ isDescending, source }: TableSortKey) => (left: number, right: number) => {

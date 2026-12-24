@@ -210,19 +210,32 @@ function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: s
   return yield* createNumberKeys(source.readNumber!, rowCount);
 }
 
-/** Null when a value is no whole number of 64 bits. */
+/** Null when a value is no whole number of 64 bits, with or without a sign. */
 function* createBigIntKeys(source: TableColumnSource, rowCount: number): RowWork<SortKeys | null> {
-  const numbers = new BigInt64Array(rowCount);
-  const missing = new Uint8Array(rowCount);
-  for (let row = 0; row < rowCount; row += 1) {
-    const value = source.read(row);
-    if (value === null) missing[row] = 1;
-    else if (typeof value === 'bigint' && BigInt.asIntN(64, value) === value) numbers[row] = value;
-    else return null;
-    if (row % (ROWS_PER_STEP >> 3) === 0) yield;
+  let first = 0;
+  while (first < rowCount && source.read(first) === null) first += 1;
+  // Usual numbers are common here and need none of the memory.
+  if (first === rowCount || typeof source.read(first) !== 'bigint') return null;
+  for (const origin of [0n, 1n << 63n]) {
+    const numbers = new BigInt64Array(rowCount);
+    const missing = new Uint8Array(rowCount);
+    let row = 0;
+    for (; row < rowCount; row += 1) {
+      const value = source.read(row);
+      if (value === null) missing[row] = 1;
+      else if (typeof value !== 'bigint') return null;
+      else {
+        const number = value - origin;
+        if (BigInt.asIntN(64, number) !== number) break;
+        numbers[row] = number;
+      }
+      if (row % (ROWS_PER_STEP >> 3) === 0) yield;
+    }
+    if (row < rowCount) continue;
+    const keys: SortKeys = yield* createSortKeys({ ...source, axis: undefined, values: numbers as unknown as ArrayLike<ClientDataValue> }, rowCount);
+    return { ...keys, missing };
   }
-  const keys: SortKeys = yield* createSortKeys({ ...source, axis: undefined, values: numbers as unknown as ArrayLike<ClientDataValue> }, rowCount);
-  return { ...keys, missing };
+  return null;
 }
 
 function splitWords(words: Uint32Array, low: Uint32Array, high: Uint32Array, sign: number, from: number, to: number): void {

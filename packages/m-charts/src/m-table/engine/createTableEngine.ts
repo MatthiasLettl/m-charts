@@ -126,6 +126,9 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   let isOrdering = false;
   /** Moves the view once its rows are ready, also when another order overtakes the one that asked for it. */
   const places = new Map<TableRowsChangeEvent['reason'], () => void>();
+  /** What an update asked for and only the rows that are still sorted in the background have room for. */
+  let wanted: { rowHeight?: number; top?: number } = {};
+  const isWaiting = () => places.size > 0 || wanted.rowHeight !== undefined || wanted.top !== undefined;
   /** Positions that are already known, since finding one can mean reading all rows. */
   let positions: { readonly byRow: Map<number, number>; readonly order: TableRowOrder } = { byRow: new Map(), order };
 
@@ -445,7 +448,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   function clampViewport(reason: TableViewportChangeReason): void {
     viewport = clampView(viewport);
     // A view that waits for its rows is reported once they show, and an update reports its result.
-    if (isUpdating || places.size > 0 || equalTableViewports(knownViewport, viewport)) return;
+    if (isUpdating || isWaiting() || equalTableViewports(knownViewport, viewport)) return;
     emitViewport(reason, 'commit');
   }
 
@@ -462,15 +465,17 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const hasOtherRows = next.rows?.mask !== before.rows?.mask;
     if (hasOtherRows) {
       viewport = { ...before, rows: next.rows };
+      wanted = {};
       // The place belongs to the new rows, which can need a moment.
       void refreshOrder('zoom', () => {
-        setView({ ...next, rows: viewport.rows }, change.rowHeight !== undefined);
+        setView({ ...viewport, ...change, rows: viewport.rows }, change.rowHeight !== undefined);
         emitViewport(reason, phase);
       });
       return;
     }
     // Somebody moved on before the rows for an earlier place were ready.
-    places.delete('data');
+    if (change.top !== undefined) wanted.top = undefined;
+    if (change.rowHeight !== undefined) wanted.rowHeight = undefined;
     setView(next, change.rowHeight !== undefined);
     requestRender();
     if (phase === 'commit' || !equalTableViewports(before, viewport)) emitViewport(reason, phase);
@@ -512,6 +517,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       hostElement.setAttribute('aria-rowcount', String(order.count + 1));
       if (focus !== null && focus.position >= order.count) focus = order.count === 0 ? null : { ...focus, position: order.count - 1 };
       fitOverview();
+      const { rowHeight, top } = wanted;
+      wanted = {};
+      if (rowHeight !== undefined || top !== undefined) {
+        setView({ ...viewport, rowHeight: rowHeight ?? viewport.rowHeight, top: top ?? viewport.top }, rowHeight !== undefined);
+      }
       for (const [key, run] of places) {
         places.delete(key);
         run();
@@ -1175,13 +1185,16 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
         const asksHeight = nextViewport.rowHeight !== undefined && !(before.isOverview && nextViewport.rowHeight === before.viewport.rowHeight);
         // Only a view that turns out different is news.
         knownViewport = { ...knownViewport, ...nextViewport, rows: next.rows };
+        // A place of its own comes after a sort, which starts at the first row.
+        if (next.top !== before.viewport.top) places.delete('sort');
         if (next.rows?.mask !== viewport.rows?.mask) {
-          viewport = { ...viewport, rows: next.rows };
-          void refreshOrder('zoom', () => setView({ ...next, rows: viewport.rows }, asksHeight));
+          viewport = { ...viewport, left: next.left, rows: next.rows };
+          wanted = { top: next.top, ...(asksHeight && { rowHeight: next.rowHeight }) };
+          void refreshOrder('zoom');
         } else {
-          // Rows that are still sorted in the background can have room for this place.
-          if (isOrdering) places.set('data', () => setView({ ...next, rows: viewport.rows }, asksHeight));
           setView(next, asksHeight);
+          if (isOrdering && nextViewport.top !== undefined) wanted.top = viewport.top < next.top ? next.top : undefined;
+          if (isOrdering && asksHeight) wanted.rowHeight = viewport.rowHeight > next.rowHeight ? next.rowHeight : undefined;
         }
       } else if (changes.rowHeight !== undefined && viewport.rowHeight === Math.max(MIN_TEXT_ROW_HEIGHT, previousOptions.rowHeight ?? DEFAULT_ROW_HEIGHT)) {
         viewport = { ...viewport, rowHeight: getNormalRowHeight() };

@@ -534,6 +534,51 @@ export async function updateManyWithPlace() {
   return [...tops, plot.commands.getLayout().viewport.top];
 }
 
+/** What follows an update while its rows are still sorted, step by step. */
+export async function changeWhileSorting() {
+  const createMany = (count: number): TableColumns => ({ values: { value: Float32Array.from({ length: count }, (_, row) => (row * 37) % 10_007) } });
+  const sort = [{ columnId: 'value', direction: 'ascending' }] as const;
+  const ready = async () => { while (plot.commands.getStateSnapshot().isOrdering) await settle(); };
+  const readView = () => {
+    const { left, rowHeight, top } = plot.commands.getLayout().viewport;
+    return [left, rowHeight, top];
+  };
+  plot = await createTablePlot(host, { columns: createMany(1000), sort, spec: { columns: [{ key: 'value', width: 900 }] } });
+  plot.update({ columns: createMany(400_000), viewport: { top: 5000 } });
+  plot.update({ rowHeight: 40 });
+  plot.update({ viewport: { left: 30 } });
+  // Such a commit follows the wheel, and nobody moved.
+  plot.commands.setViewport({}, 'scroll');
+  await ready();
+  const merged = readView();
+  // Rows that are flatter than the few before could be.
+  await update({ columns: createMany(5), rowHeight: 28 });
+  plot.update({ columns: createMany(400_000), viewport: { rowHeight: 2, top: 9000 } });
+  await ready();
+  const flat = readView();
+  await close();
+
+  // A sort starts at the first row, also when the application passes back everything it has.
+  const count = 3_000_000;
+  plot = await createTablePlot(host, { columns: createMany(count) });
+  plot.commands.setViewport({ top: 5000 });
+  const reports: string[] = [];
+  plot.on('viewportchange', ({ reason, viewport }) => reports.push(`${reason} ${viewport.top}`));
+  const stop = plot.on('sortchange', () => plot.update({ selectedSourceIndices: Uint32Array.of(1), viewport: plot.commands.getLayout().viewport }));
+  void plot.commands.setSort(sort);
+  plot.update({ viewport: plot.commands.getLayout().viewport });
+  await ready();
+  stop();
+  const echoed = [readView()[2], ...reports];
+  // A place that is asked for later counts.
+  plot.commands.setViewport({ top: 5000 });
+  plot.update({ columns: createMany(count) });
+  void plot.commands.setSort([{ columnId: 'value', direction: 'descending' }]);
+  plot.update({ viewport: { top: 60 } });
+  await ready();
+  return { echoed, flat, later: readView()[2], merged };
+}
+
 /** The overview stays one when an application passes back its view together with a change that takes room. */
 export async function echoOverview() {
   plot = await createTablePlot(host, { columns: createColumns(500), spec: { columns: [{ key: 'id', width: 780 }] } });
