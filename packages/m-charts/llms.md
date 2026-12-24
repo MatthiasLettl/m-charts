@@ -2017,10 +2017,13 @@ visible range, and the `filters` in `selectionchange` describe a selection as co
 for your query:
 
 ```ts
+let latest = 0;
 plot.on('viewportchange', async ({ viewport, phase }) => {
   if (phase !== 'commit') return;
+  const request = latest += 1;
   const next = await loadRange(viewport.x.min, viewport.x.max);
-  plot.update({ columns: next });
+  // A slow answer must not replace a newer one.
+  if (request === latest) plot.update({ columns: next });
 });
 ```
 
@@ -2931,7 +2934,10 @@ plot.on('hoverchange', (hover) => {
   tooltip.hidden = !hover;
   if (!hover) return;
   tooltip.textContent = `${clock.format(hover.point.x)}: ${hover.point.y.toFixed(1)} °C`;
-  tooltip.style.translate = `${hover.canvasPoint.canvasX}px ${hover.canvasPoint.canvasY}px`;
+  const { canvasX, canvasY } = hover.canvasPoint;
+  // On the right half, the tooltip goes to the left of the pointer.
+  const isRight = canvasX > plot.overlayElement.clientWidth / 2;
+  tooltip.style.translate = `${isRight ? `calc(${canvasX - 16}px - 100%)` : `${canvasX}px`} ${canvasY}px`;
 });
 ```
 
@@ -2953,8 +2959,8 @@ the same way. The reference lists the options for [scatter plots and lines](http
 [parallel coordinates](https://m-charts.matthiaslettl.com/docs/reference/parallel-coordinates.md#axes). A map and a table need no axes.
 
 The axes take the text color of the page. To change parts, use the class names in your CSS,
-such as `scatter-fast-overlay-grid-line` or `scatter-fast-overlay-x-label`. Any rule of yours
-wins over the defaults.
+such as `scatter-fast-overlay-grid-line` or `line-plot-overlay-x-label`. The reference lists them.
+Any rule of yours wins over the defaults.
 
 For axes of your own, leave out the default ones. `plot.commands.getLayout()` returns where
 each subplot lies. Draw again on `layoutchange`, and when the visible range changes:
@@ -3036,7 +3042,8 @@ plot.on('hoverchange', (hover) => {
 ```
 
 By default people hold `Shift` to inspect points, because a tooltip can be in the way.
-`gestures: { move: 'inspect' }` shows it always.
+`gestures: { move: 'inspect' }` shows it always. Near the right edge, put it on the left of
+the pointer, as the example above does.
 
 ### The box while dragging
 
@@ -3146,8 +3153,6 @@ Pass one theme for each mode. A new theme replaces the old one completely, and
 > 0 to 1: backgrounds, selections, the bars of histograms and the lines of parallel coordinates. The
 > tables of the reference say which one applies.
 
-A background with the last value 0 lets your page show through.
-
 ### Which colors each chart has
 
 | Chart | Theme | Ready-made for dark pages |
@@ -3192,11 +3197,11 @@ Creating is asynchronous, and a component can disappear in the meantime. Therefo
 import { useEffect, useRef, useState } from 'react';
 import {
   calculateScatterDomain, createDefaultScatterAxes, createDefaultScatterBindings, createDefaultScatterViewport,
-  createScatterPlot, type FastScatterPointColumns, type ScatterPlotInstance, type ScatterPlotSpec,
+  createScatterPlot, type ScatterPointColumns, type ScatterPlotInstance, type ScatterPlotSpec,
 } from '@matthiaslettl/m-charts';
 
 interface Props {
-  columns: FastScatterPointColumns;
+  columns: ScatterPointColumns;
   onSelect: (rows: Uint32Array) => void;
   spec: ScatterPlotSpec;
 }
@@ -3323,17 +3328,20 @@ as well.
 ### Subplots that come and go
 
 An update keeps the visible range, so a subplot with a new `id` has no Y range yet and stays
-empty. If your subplots change, pass their ranges in the same update. This replaces the
-update in the React component above:
+empty. If your subplots change, pass their ranges in the same update. In the React
+component above, this effect replaces the one with `update`:
 
-```ts
-const { x, yByPlot } = plot.commands.getStateSnapshot().viewport;
-const full = createDefaultScatterViewport(calculateScatterDomain(columns, spec));
-// Subplots that were there before keep their range.
-plot.update({ columns, spec, viewport: { x, yByPlot: { ...full.yByPlot, ...yByPlot } } });
+```tsx
+useEffect(() => {
+  if (!plot) return;
+  const { x, yByPlot } = plot.commands.getStateSnapshot().viewport;
+  const full = createDefaultScatterViewport(calculateScatterDomain(columns, spec));
+  // Subplots that were there before keep their range.
+  plot.update({ columns, spec, viewport: { x, yByPlot: { ...full.yByPlot, ...yByPlot } } });
+}, [plot, columns, spec]);
 ```
 
-Lines work the same way with `createDefaultLineViewport` and `calculateLineDomain`.
+In Vue, the same lines go into `watch`. Lines work the same way with `createDefaultLineViewport` and `calculateLineDomain`.
 
 ### Server rendering
 
@@ -3775,6 +3783,9 @@ plot.on('selectionchange', ({ sourceIndices }) => {
 });
 ```
 
+If your columns set `sourceIndex`, because they hold only some rows or in another order, the
+number comes from there. Then look it up in the complete data instead of these columns.
+
 When the data changes, the numbers may mean other rows. Then translate them through your ids,
 or clear the selection.
 
@@ -3839,6 +3850,10 @@ plot.update({ selectedSourceIndices: new Uint32Array([3, 5]) }); // no event
 plot.commands.clearSelection(); // emits `selectionchange`
 ```
 
+Parallel coordinates are the exception. There, `update` with `selectedSourceIndices`,
+`brushIntervals` or `axisViewports` emits the events with `source: 'command'`. If you pass state
+back to such a chart, skip these events.
+
 ---
 
 ## What stays and what is yours
@@ -3865,7 +3880,8 @@ anyway.
 
 ### Four ways to talk to a chart
 
-- **`plot.update(options)`** sets state from your app. It is silent.
+- **`plot.update(options)`** sets state from your app, without an event for it.
+  [Parallel coordinates](https://m-charts.matthiaslettl.com/docs/explanation/rows-and-selections.md#your-state-wins) are the exception.
 - **`plot.commands`** does what a gesture would do, and emits the events of it.
 - **`plot.on(event, listener)`** tells what happened. It returns a function that stops listening.
 - **`plot.use(binding)`** adds gestures or axes. It returns an object with `dispose()`.
@@ -3878,7 +3894,7 @@ Versions follow [semantic versioning](https://semver.org). Within 1.x:
 
 - Options, commands, events and exported names are added, never removed or renamed.
 - What was optional does not become required.
-- Old names, such as those with `Fast`, keep working. The documentation shows the short ones.
+- Old names, such as those with `Fast`, keep working.
 
 These things may change in a minor version, and the
 [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md) names them:
@@ -3935,11 +3951,11 @@ coordinates also have `aggregationBackend`, which picks what counts the rows.
 
 | Member | Meaning |
 | --- | --- |
-| `update(options)` | Changes options. Emits no events, unless the option says so. |
+| `update(options)` | Changes options. A selection or range that you pass is not reported as an event, except in [parallel coordinates](https://m-charts.matthiaslettl.com/docs/explanation/rows-and-selections.md#your-state-wins). |
 | `commands` | Actions, listed on the page of each chart. |
 | `on(event, listener)` | Listens to an event. Returns a function that stops listening. |
 | `use(binding)` | Attaches gestures, axes or a binding of your own. Returns an object with `dispose()`. |
-| `hostElement`, `overlayElement` | The element of the chart, and the one above the canvas for your HTML. |
+| `hostElement`, `overlayElement` | The element of the chart, and the one above the canvas for your HTML. Parallel coordinates only have `hostElement`. |
 | `dispose()` | Removes the chart, its listeners and its graphics memory. |
 
 These belong to every instance as well, except for tables:
@@ -4480,7 +4496,7 @@ The payload of `selectionchange` is that of [scatter plots](https://m-charts.mat
 
 `createDefaultLineBindings` and `createDefaultLineAxes` take the options of a scatter plot, see
 [Gestures](https://m-charts.matthiaslettl.com/docs/reference/scatter.md#gestures) and [Axes](https://m-charts.matthiaslettl.com/docs/reference/scatter.md#axes) there. The class names
-are the same as well.
+start with `line-plot-overlay` instead of `scatter-fast-overlay`.
 
 ### Helpers
 
@@ -5756,8 +5772,9 @@ How to use it is described in [Live data](https://m-charts.matthiaslettl.com/doc
 
 ### Options
 
-The functions with `Streaming` in their name take the options of the normal chart, without
-`columns`, `spec`, `dataDomain` and `clientView`, and in addition:
+The functions with `Streaming` in their name take the options of the normal chart. Left out is what
+the source brings: `columns`, `spec`, `dataDomain`, `buffers` of parallel coordinates, `aggregation` of
+histograms, and `clientView`. In addition:
 
 | Name | Type | Meaning |
 | --- | --- | --- |

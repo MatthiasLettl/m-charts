@@ -1,7 +1,7 @@
 ---
 title: Was bleibt und was dir gehört
 description: Was die Bibliothek tut, was deine App tut, und worauf du dich in neuen Versionen verlassen kannst.
-source: b89f64269320
+source: 21d31e42c72a
 ---
 
 ## Diagramm, kein Dashboard
@@ -24,7 +24,8 @@ Arbeit. Für Tortendiagramme, Ablaufdiagramme und 3D-Flächen brauchst du ohnehi
 
 ## Vier Wege, mit einem Diagramm zu sprechen
 
-- **`plot.update(options)`** setzt Zustand aus deiner App. Das geschieht still.
+- **`plot.update(options)`** setzt Zustand aus deiner App, ohne ihn als Ereignis zu melden.
+  [Parallele Koordinaten](/explanation/rows-and-selections/#dein-zustand-gewinnt) sind die Ausnahme.
 - **`plot.commands`** tut, was eine Geste täte, und meldet deren Ereignisse.
 - **`plot.on(event, listener)`** sagt dir, was passiert ist. Es liefert eine Funktion zurück, die das
   Zuhören beendet.
@@ -39,7 +40,7 @@ Versionen folgen [Semantic Versioning](https://semver.org). Innerhalb von 1.x gi
 - Optionen, Befehle, Ereignisse und exportierte Namen kommen dazu. Sie werden nie entfernt oder
   umbenannt.
 - Was optional war, wird nicht zur Pflicht.
-- Alte Namen, etwa die mit `Fast`, funktionieren weiter. Die Dokumentation zeigt die kurzen.
+- Alte Namen, etwa die mit `Fast`, funktionieren weiter.
 
 Das hier darf sich in einer kleinen Version ändern, und der
 [Changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md) nennt es:

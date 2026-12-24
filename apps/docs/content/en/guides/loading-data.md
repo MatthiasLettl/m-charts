@@ -91,9 +91,12 @@ visible range, and the `filters` in `selectionchange` describe a selection as co
 for your query:
 
 ```ts server
+let latest = 0;
 plot.on('viewportchange', async ({ viewport, phase }) => {
   if (phase !== 'commit') return;
+  const request = latest += 1;
   const next = await loadRange(viewport.x.min, viewport.x.max);
-  plot.update({ columns: next });
+  // A slow answer must not replace a newer one.
+  if (request === latest) plot.update({ columns: next });
 });
 ```

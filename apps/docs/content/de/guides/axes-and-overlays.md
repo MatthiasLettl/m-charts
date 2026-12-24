@@ -1,7 +1,7 @@
 ---
 title: Achsen, Tooltips und Linien
 description: Nutze die Standardachsen, formatiere ihre Werte, zeig Zeiten und Kategorien, und zeichne Tooltips und Linien darüber.
-source: d2dd00ef7cb7
+source: dc2ac48a0012
 ---
 
 Die Bibliothek zeichnet die Daten und bietet Achsen an, die du ersetzen kannst. Tooltips, Legenden und
@@ -21,8 +21,8 @@ genauso. Die Referenz nennt die Optionen für [Streudiagramme und Linien](/refer
 Achsen.
 
 Die Achsen nehmen die Textfarbe der Seite. Um Teile zu ändern, nutz in deinem CSS die Klassennamen, etwa
-`scatter-fast-overlay-grid-line` oder `scatter-fast-overlay-x-label`. Jede deiner Regeln geht den
-Standards vor.
+`scatter-fast-overlay-grid-line` oder `line-plot-overlay-x-label`. Die Referenz listet sie auf. Jede deiner
+Regeln geht den Standards vor.
 
 Für eigene Achsen lässt du die vorgegebenen weg. `plot.commands.getLayout()` liefert, wo jedes
 Teildiagramm liegt. Zeichne neu bei `layoutchange` und wenn sich der sichtbare Bereich ändert:
@@ -61,7 +61,8 @@ Histogramme und parallele Koordinaten haben dafür eigene Felder, `parameters` u
 ::code{name="tooltip"}
 
 Standardmäßig hält man `Umschalt`, um Punkte zu untersuchen, weil ein Tooltip im Weg sein kann. Mit
-`gestures: { move: 'inspect' }` erscheint er immer.
+`gestures: { move: 'inspect' }` erscheint er immer. Nahe am rechten Rand gehört er links neben den
+Zeiger, wie im Beispiel oben.
 
 ## Der Rahmen beim Ziehen
 

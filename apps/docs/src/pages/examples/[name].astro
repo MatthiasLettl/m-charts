@@ -66,6 +66,8 @@ const body = markup[`../../examples/${name}.html`] ?? '<div id="chart" style="he
   :root { color-scheme: light; background: #fff; color: #27272a; font: 13px/1.5 'Geist Variable', system-ui, sans-serif; }
   :root[data-theme='dark'] { color-scheme: dark; background: #111113; color: #e4e4e7; }
   html, body { height: 100%; margin: 0; }
+  /* Kerning in Geist moves the decimal point of a small 7.3 under the 7. */
+  body { font-kerning: none; }
   body { box-sizing: border-box; display: flex; flex-direction: column; gap: 8px; padding: 8px; }
   /* The chart fills the box of the page, whatever height the code gives it. */
   #chart, #table { flex: 1; min-height: 0; }

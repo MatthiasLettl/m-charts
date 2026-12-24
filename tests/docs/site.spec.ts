@@ -91,15 +91,18 @@ test('every page exists in both languages and as Markdown', async ({ request }) 
   })));
 });
 
-test('no page scrolls sideways on a phone', async ({ page }) => {
-  await page.setViewportSize({ height: 844, width: 390 });
-  for (const slug of ['index', 'guides/scatter', 'guides/maps', 'reference/scatter', 'reference/gestures']) {
-    for (const language of LANGUAGES) {
+for (const language of LANGUAGES) {
+  test(`no page in ${language} scrolls sideways on a phone or misses its styles`, async ({ page }) => {
+    const missing: string[] = [];
+    page.on('response', (response) => { if (response.status() === 404 && response.url().endsWith('.css')) missing.push(response.url()); });
+    await page.setViewportSize({ height: 844, width: 390 });
+    for (const slug of SLUGS) {
       await page.goto(pageUrl(language, slug), { waitUntil: 'domcontentloaded' });
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${language}/${slug}`).toBeLessThanOrEqual(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), slug).toBeLessThanOrEqual(0);
     }
-  }
-});
+    expect(missing).toEqual([]);
+  });
+}
 
 test('copies a page, downloads everything and switches the language', async ({ page }) => {
   await page.goto(pageUrl('en', 'guides/scatter'));

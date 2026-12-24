@@ -46,5 +46,8 @@ plot.on('hoverchange', (hover) => {
   tooltip.hidden = !hover;
   if (!hover) return;
   tooltip.textContent = `${clock.format(hover.point.x)}: ${hover.point.y.toFixed(1)} °C`;
-  tooltip.style.translate = `${hover.canvasPoint.canvasX}px ${hover.canvasPoint.canvasY}px`;
+  const { canvasX, canvasY } = hover.canvasPoint;
+  // On the right half, the tooltip goes to the left of the pointer.
+  const isRight = canvasX > plot.overlayElement.clientWidth / 2;
+  tooltip.style.translate = `${isRight ? `calc(${canvasX - 16}px - 100%)` : `${canvasX}px`} ${canvasY}px`;
 });

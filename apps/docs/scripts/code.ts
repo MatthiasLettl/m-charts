@@ -11,7 +11,7 @@ const chart = (name: string, columns: string, spec: string) => ({
   columns: `${LIBRARY}.${columns}`, options: `${LIBRARY}.${name}Options`, plot: `${LIBRARY}.${name}Instance`,
   spec: `${LIBRARY}.${spec}`,
 });
-const SCATTER = chart('ScatterPlot', 'FastScatterPointColumns', 'ScatterPlotSpec');
+const SCATTER = chart('ScatterPlot', 'ScatterPointColumns', 'ScatterPlotSpec');
 const PAGES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
   'guides/histograms': chart('HistogramPlot', 'HistogramColumns', 'HistogramPlotSpec'),
   'guides/lines': chart('LinePlot', 'LineColumns', 'LinePlotSpec'),
@@ -37,7 +37,7 @@ const NAMES: Readonly<Record<string, string>> = {
   line: `${LIBRARY}.LinePlotInstance`,
   link: `${LIBRARY}.PlotLink`,
   loading: 'AbortController',
-  loadRange: `(min: number, max: number) => Promise<${LIBRARY}.FastScatterPointColumns>`,
+  loadRange: `(min: number, max: number) => Promise<${LIBRARY}.ScatterPointColumns>`,
   load: '(bounds: unknown) => void',
   map: `${LIBRARY}.MapPlotInstance`,
   myMap: 'any',
@@ -54,6 +54,7 @@ const NAMES: Readonly<Record<string, string>> = {
   sharedRides: 'Uint8Array',
   table: `${LIBRARY}.TablePlotInstance`,
   tooltip: 'HTMLElement',
+  useEffect: '(effect: () => void, dependencies: unknown[]) => void',
   view: `${LIBRARY}.ClientDataViewInstance`,
 };
 

@@ -23,7 +23,8 @@ anyway.
 
 ## Four ways to talk to a chart
 
-- **`plot.update(options)`** sets state from your app. It is silent.
+- **`plot.update(options)`** sets state from your app, without an event for it.
+  [Parallel coordinates](/explanation/rows-and-selections/#your-state-wins) are the exception.
 - **`plot.commands`** does what a gesture would do, and emits the events of it.
 - **`plot.on(event, listener)`** tells what happened. It returns a function that stops listening.
 - **`plot.use(binding)`** adds gestures or axes. It returns an object with `dispose()`.
@@ -36,7 +37,7 @@ Versions follow [semantic versioning](https://semver.org). Within 1.x:
 
 - Options, commands, events and exported names are added, never removed or renamed.
 - What was optional does not become required.
-- Old names, such as those with `Fast`, keep working. The documentation shows the short ones.
+- Old names, such as those with `Fast`, keep working.
 
 These things may change in a minor version, and the
 [changelog](https://github.com/MatthiasLettl/m-charts/blob/main/CHANGELOG.md) names them:

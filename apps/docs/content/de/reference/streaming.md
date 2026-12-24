@@ -1,15 +1,16 @@
 ---
 title: Live-Daten
 description: Quellen, Optionen und die Steuerung von Diagrammen, die wachsen.
-source: a4b030d18107
+source: 6185458f7d95
 ---
 
 Wie du sie nutzt, beschreibt [Live-Daten](/guides/streaming/).
 
 ## Optionen
 
-Die Funktionen mit `Streaming` im Namen nehmen die Optionen des normalen Diagramms, ohne `columns`, `spec`,
-`dataDomain` und `clientView`, und dazu:
+Die Funktionen mit `Streaming` im Namen nehmen die Optionen des normalen Diagramms. Es fehlt, was die Quelle
+mitbringt: `columns`, `spec`, `dataDomain`, `buffers` bei parallelen Koordinaten, `aggregation` bei Histogrammen,
+und `clientView`. Dazu kommen:
 
 ::api{name="LineStreamingPlotOptions" only="dataSource,viewportPolicy,pauseViewportFollowingOnInteraction,onStreamProgress,signal"}
 

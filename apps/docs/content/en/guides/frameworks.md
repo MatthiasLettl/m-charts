@@ -15,11 +15,11 @@ Creating is asynchronous, and a component can disappear in the meantime. Therefo
 import { useEffect, useRef, useState } from 'react';
 import {
   calculateScatterDomain, createDefaultScatterAxes, createDefaultScatterBindings, createDefaultScatterViewport,
-  createScatterPlot, type FastScatterPointColumns, type ScatterPlotInstance, type ScatterPlotSpec,
+  createScatterPlot, type ScatterPointColumns, type ScatterPlotInstance, type ScatterPlotSpec,
 } from '@matthiaslettl/m-charts';
 
 interface Props {
-  columns: FastScatterPointColumns;
+  columns: ScatterPointColumns;
   onSelect: (rows: Uint32Array) => void;
   spec: ScatterPlotSpec;
 }
@@ -146,17 +146,20 @@ as well.
 ## Subplots that come and go
 
 An update keeps the visible range, so a subplot with a new `id` has no Y range yet and stays
-empty. If your subplots change, pass their ranges in the same update. This replaces the
-update in the React component above:
+empty. If your subplots change, pass their ranges in the same update. In the React
+component above, this effect replaces the one with `update`:
 
-```ts subplots
-const { x, yByPlot } = plot.commands.getStateSnapshot().viewport;
-const full = createDefaultScatterViewport(calculateScatterDomain(columns, spec));
-// Subplots that were there before keep their range.
-plot.update({ columns, spec, viewport: { x, yByPlot: { ...full.yByPlot, ...yByPlot } } });
+```tsx subplots
+useEffect(() => {
+  if (!plot) return;
+  const { x, yByPlot } = plot.commands.getStateSnapshot().viewport;
+  const full = createDefaultScatterViewport(calculateScatterDomain(columns, spec));
+  // Subplots that were there before keep their range.
+  plot.update({ columns, spec, viewport: { x, yByPlot: { ...full.yByPlot, ...yByPlot } } });
+}, [plot, columns, spec]);
 ```
 
-Lines work the same way with `createDefaultLineViewport` and `calculateLineDomain`.
+In Vue, the same lines go into `watch`. Lines work the same way with `createDefaultLineViewport` and `calculateLineDomain`.
 
 ## Server rendering
 

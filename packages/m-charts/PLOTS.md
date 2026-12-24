@@ -109,11 +109,11 @@ coordinates also have `aggregationBackend`, which picks what counts the rows.
 
 | Member | Meaning |
 | --- | --- |
-| `update(options)` | Changes options. Emits no events, unless the option says so. |
+| `update(options)` | Changes options. A selection or range that you pass is not reported as an event, except in [parallel coordinates](https://m-charts.matthiaslettl.com/docs/explanation/rows-and-selections/#your-state-wins). |
 | `commands` | Actions, listed on the page of each chart. |
 | `on(event, listener)` | Listens to an event. Returns a function that stops listening. |
 | `use(binding)` | Attaches gestures, axes or a binding of your own. Returns an object with `dispose()`. |
-| `hostElement`, `overlayElement` | The element of the chart, and the one above the canvas for your HTML. |
+| `hostElement`, `overlayElement` | The element of the chart, and the one above the canvas for your HTML. Parallel coordinates only have `hostElement`. |
 | `dispose()` | Removes the chart, its listeners and its graphics memory. |
 
 These belong to every instance as well, except for tables:

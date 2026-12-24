@@ -47,7 +47,7 @@ The payload of `selectionchange` is that of [scatter plots](/reference/scatter/#
 
 `createDefaultLineBindings` and `createDefaultLineAxes` take the options of a scatter plot, see
 [Gestures](/reference/scatter/#gestures) and [Axes](/reference/scatter/#axes) there. The class names
-are the same as well.
+start with `line-plot-overlay` instead of `scatter-fast-overlay`.
 
 ## Helpers
 

@@ -7,8 +7,9 @@ How to use it is described in [Live data](/guides/streaming/).
 
 ## Options
 
-The functions with `Streaming` in their name take the options of the normal chart, without
-`columns`, `spec`, `dataDomain` and `clientView`, and in addition:
+The functions with `Streaming` in their name take the options of the normal chart. Left out is what
+the source brings: `columns`, `spec`, `dataDomain`, `buffers` of parallel coordinates, `aggregation` of
+histograms, and `clientView`. In addition:
 
 ::api{name="LineStreamingPlotOptions" only="dataSource,viewportPolicy,pauseViewportFollowingOnInteraction,onStreamProgress,signal"}
 

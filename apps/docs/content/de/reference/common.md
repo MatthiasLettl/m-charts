@@ -1,7 +1,7 @@
 ---
 title: Alle Diagramme
 description: Was jedes Diagramm gemeinsam hat: anlegen, aktualisieren, die Instanz, Diagnose und gemeinsamer Grafikspeicher.
-source: 0aa6df31cbc9
+source: f535c9dd1cda
 ---
 
 Jedes Diagramm hat eine Funktion, die es anlegt. Alle sind asynchron und nehmen ein Element mit einer Höhe
@@ -27,11 +27,11 @@ Koordinaten haben außerdem `aggregationBackend`. Es legt fest, was die Zeilen z
 
 | Teil | Bedeutung |
 | --- | --- |
-| `update(options)` | Ändert Optionen. Meldet keine Ereignisse, außer die Option sagt es. |
+| `update(options)` | Ändert Optionen. Eine Auswahl oder ein Bereich, den du übergibst, wird nicht als Ereignis gemeldet, außer bei [parallelen Koordinaten](/explanation/rows-and-selections/#dein-zustand-gewinnt). |
 | `commands` | Aktionen, aufgelistet auf der Seite jedes Diagramms. |
 | `on(event, listener)` | Hört auf ein Ereignis. Liefert eine Funktion, die das Zuhören beendet. |
 | `use(binding)` | Verbindet Gesten, Achsen oder etwas Eigenes. Liefert ein Objekt mit `dispose()`. |
-| `hostElement`, `overlayElement` | Das Element des Diagramms, und das über dem Canvas für dein HTML. |
+| `hostElement`, `overlayElement` | Das Element des Diagramms, und das über dem Canvas für dein HTML. Parallele Koordinaten haben nur `hostElement`. |
 | `dispose()` | Entfernt das Diagramm, seine Listener und seinen Grafikspeicher. |
 
 Auch das gehört zu jeder Instanz, außer bei Tabellen:

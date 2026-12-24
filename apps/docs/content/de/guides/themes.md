@@ -1,7 +1,7 @@
 ---
 title: Farben und dunkler Modus
 description: Bestimme die Farben eines Diagramms, folge dem hellen oder dunklen Modus der Seite, und ändere beides ohne ein neues Diagramm.
-source: abb9638067d4
+source: 2766320412f2
 ---
 
 Achsen und Tabellen übernehmen die Textfarbe deiner Seite von allein. Das Canvas kennt dein CSS nicht.
@@ -18,8 +18,6 @@ Die Farben der Daten in Streudiagrammen, Liniendiagrammen und Karten gehen von 0
 gehen von 0 bis 1: Hintergründe, Auswahl, die Balken von Histogrammen und die Linien paralleler
 Koordinaten. Die Tabellen der Referenz sagen, was gilt.
 :::
-
-Ein Hintergrund mit 0 als letztem Wert lässt deine Seite durchscheinen.
 
 ## Welche Farben jedes Diagramm hat
 

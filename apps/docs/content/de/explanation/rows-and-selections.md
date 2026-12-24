@@ -1,7 +1,7 @@
 ---
 title: Zeilen und Auswahl
 description: Wie Zeilen über Filter und neue Daten hinweg dieselben bleiben, und was dir ein Auswahl-Ereignis sagt.
-source: 7b1910167a1d
+source: 402a806650c3
 ---
 
 ## Die Zeilennummer
@@ -11,6 +11,10 @@ Spalten. Ereignisse nennen sie `sourceIndex`, und Listen davon `sourceIndices`. 
 wenn jemand zoomt, sortiert oder filtert. So kannst du alles in deinen eigenen Daten nachschlagen:
 
 ::code{name="lookup"}
+
+Setzen deine Spalten `sourceIndex`, weil sie nur einen Teil der Zeilen oder eine andere Reihenfolge
+enthalten, kommt die Nummer von dort. Schlage sie dann in den vollständigen Daten nach, nicht in
+diesen Spalten.
 
 Ändern sich die Daten, können die Nummern andere Zeilen meinen. Übersetze sie dann über deine IDs,
 oder heb die Auswahl auf.
@@ -67,3 +71,7 @@ Die Option `selectedSourceIndices` setzt eine Auswahl von außen. `update` ände
 ein Befehl meldet ein Ereignis. So dreht sich Zustand, den du zurückgibst, nicht im Kreis:
 
 ::code{name="silent"}
+
+Parallele Koordinaten sind die Ausnahme. Dort meldet `update` mit `selectedSourceIndices`,
+`brushIntervals` oder `axisViewports` die Ereignisse mit `source: 'command'`. Gibst du einem solchen
+Diagramm Zustand zurück, überspring diese Ereignisse.

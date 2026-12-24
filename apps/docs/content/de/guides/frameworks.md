@@ -1,7 +1,7 @@
 ---
 title: React, Vue und Svelte
 description: Nutze ein Diagramm in einer Komponente, gib ihm neue Daten, und räum es ohne Speicherlecks auf.
-source: 5c03ee473c24
+source: 0ddc73c1239d
 ---
 
 Die Bibliothek kennt kein Framework. In jedem tust du dasselbe: Leg das Diagramm an, wenn es das Element
@@ -41,11 +41,11 @@ Wahl.
 
 Eine Aktualisierung behält den sichtbaren Bereich. Ein Teildiagramm mit einer neuen `id` hat deshalb noch
 keinen Y-Bereich und bleibt leer. Wenn deine Teildiagramme wechseln, gib ihre Bereiche in derselben
-Aktualisierung mit. Das ersetzt das `update` in der React-Komponente oben:
+Aktualisierung mit. In der React-Komponente oben ersetzt dieser Effekt den mit `update`:
 
 ::code{name="subplots"}
 
-Linien funktionieren genauso mit `createDefaultLineViewport` und `calculateLineDomain`.
+In Vue gehören dieselben Zeilen in `watch`. Linien funktionieren genauso mit `createDefaultLineViewport` und `calculateLineDomain`.
 
 ## Rendern auf dem Server
 

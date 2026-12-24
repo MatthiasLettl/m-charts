@@ -27,8 +27,8 @@ the same way. The reference lists the options for [scatter plots and lines](/ref
 [parallel coordinates](/reference/parallel-coordinates/#axes). A map and a table need no axes.
 
 The axes take the text color of the page. To change parts, use the class names in your CSS,
-such as `scatter-fast-overlay-grid-line` or `scatter-fast-overlay-x-label`. Any rule of yours
-wins over the defaults.
+such as `scatter-fast-overlay-grid-line` or `line-plot-overlay-x-label`. The reference lists them.
+Any rule of yours wins over the defaults.
 
 For axes of your own, leave out the default ones. `plot.commands.getLayout()` returns where
 each subplot lies. Draw again on `layoutchange`, and when the visible range changes:
@@ -110,7 +110,8 @@ plot.on('hoverchange', (hover) => {
 ```
 
 By default people hold `Shift` to inspect points, because a tooltip can be in the way.
-`gestures: { move: 'inspect' }` shows it always.
+`gestures: { move: 'inspect' }` shows it always. Near the right edge, put it on the left of
+the pointer, as the example above does.
 
 ## The box while dragging
 

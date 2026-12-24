@@ -31,8 +31,6 @@ The colors of the data in scatter plots, line charts and maps go from 0 to 255. 
 tables of the reference say which one applies.
 :::
 
-A background with the last value 0 lets your page show through.
-
 ## Which colors each chart has
 
 | Chart | Theme | Ready-made for dark pages |

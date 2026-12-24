@@ -17,6 +17,9 @@ plot.on('selectionchange', ({ sourceIndices }) => {
 });
 ```
 
+If your columns set `sourceIndex`, because they hold only some rows or in another order, the
+number comes from there. Then look it up in the complete data instead of these columns.
+
 When the data changes, the numbers may mean other rows. Then translate them through your ids,
 or clear the selection.
 
@@ -80,3 +83,7 @@ circles:
 plot.update({ selectedSourceIndices: new Uint32Array([3, 5]) }); // no event
 plot.commands.clearSelection(); // emits `selectionchange`
 ```
+
+Parallel coordinates are the exception. There, `update` with `selectedSourceIndices`,
+`brushIntervals` or `axisViewports` emits the events with `source: 'command'`. If you pass state
+back to such a chart, skip these events.

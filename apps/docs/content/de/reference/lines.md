@@ -1,7 +1,7 @@
 ---
 title: Linien und Flächen
 description: Jede Option, jeder Befehl und jedes Ereignis eines Liniendiagramms.
-source: 72257ecfa4db
+source: 7d3dab1ad5ed
 ---
 
 Wie du sie nutzt, beschreibt [Linien und Flächen](/guides/lines/).
@@ -47,8 +47,8 @@ Der Inhalt von `selectionchange` ist der eines [Streudiagramms](/reference/scatt
 ## Gesten und Achsen
 
 `createDefaultLineBindings` und `createDefaultLineAxes` nehmen die Optionen eines Streudiagramms, siehe dort
-[Gesten](/reference/scatter/#gesten) und [Achsen](/reference/scatter/#achsen). Auch die Klassennamen sind
-dieselben.
+[Gesten](/reference/scatter/#gesten) und [Achsen](/reference/scatter/#achsen). Die Klassennamen beginnen
+mit `line-plot-overlay` statt `scatter-fast-overlay`.
 
 ## Helfer
 
