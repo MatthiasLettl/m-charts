@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from './ClientPipelinePanel';
 import type { ClientDataPredicate, ClientDataViewInstance, ClientDataViewState, ClientStyleRule, ClientDataExpression } from '@matthiaslettl/m-charts';
 import { useClientViewState } from '../state/demoClientView';
-import { getFreeRuleId } from '../state/ruleIds.ts';
+import { getNumberedRuleId, getRuleId } from '../state/ruleIds.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getWorkbenchTexts } from '../intl/texts/workbench.ts';
 
@@ -112,15 +112,19 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return false; }
     finally { setPending(false); }
   }, [view, onApplied]);
-  const upsertFilter = (filter: ClientDataViewState['filters'][number]) => {
-    if (view.getFilters().some((item) => item.id === filter.id)) view.updateFilter(filter.id, filter);
-    else view.addFilter(filter);
+  // An import can use the id of a button here for another kind of rule. The button then keeps the id it got instead.
+  const ownIds = useRef(new Map<string, string>());
+  const upsert = <Rule extends { readonly id: string }>(rule: Rule, rules: readonly Rule[], update: (id: string, rule: Rule) => void, add: (rule: Rule) => void) => {
+    const known = [ownIds.current.get(rule.id), rule.id].find((id) => rules.some((item) => item.id === id));
+    if (known !== undefined) { update(known, { ...rule, id: known }); return; }
+    const id = getRuleId(view, rule.id);
+    ownIds.current.set(rule.id, id);
+    add({ ...rule, id });
   };
-  const upsertTransformation = (transformation: ClientDataViewState['transformations'][number]) => {
-    if (view.getTransformations().some((item) => item.id === transformation.id)) view.updateTransformation(transformation.id, transformation);
-    else view.addTransformation(transformation);
-  };
-  const nextId = (prefix: string) => getFreeRuleId(view, prefix, state.revision + 1);
+  const upsertFilter = (filter: ClientDataViewState['filters'][number]) => upsert(filter, view.getFilters(), view.updateFilter, view.addFilter);
+  const upsertTransformation = (transformation: ClientDataViewState['transformations'][number]) =>
+    upsert(transformation, view.getTransformations(), view.updateTransformation, view.addTransformation);
+  const nextId = (prefix: string) => getNumberedRuleId(view, prefix, state.revision + 1);
   const valid = (...values: string[]) => values.every((v) => v.trim() !== '' && Number.isFinite(Number(v)));
   const reset = () => view.replaceState({ ...view.exportState(), filters: [], transformations: [], styles: [], sourceStyleMode: 'preserve' });
   const selectionCount = selectedCount ?? selectedSourceIndices.length;
@@ -131,7 +135,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
       // Histogram membership is deferred until an action needs exact source rows.
       const values = Array.from(resolveSelectedSourceIndices?.() ?? selectedSourceIndices, (row) => row + rowField.first);
       if (values.length === 0) throw new Error(t('The selection has no available source rows. Select rows again.'));
-      view.addFilter({ id: getFreeRuleId(view, 'selection', view.getState().revision + 1), predicate: {
+      view.addFilter({ id: getNumberedRuleId(view, 'selection', view.getState().revision + 1), predicate: {
         op: inside ? 'in' : 'notIn', field: rowField.field, values,
       } });
     }, 'selection');

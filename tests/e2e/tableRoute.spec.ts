@@ -209,14 +209,26 @@ test('rules of the panel reach the bars, and clearing the filters keeps the othe
   await isPressed('Off');
   await colors.getByRole('button', { exact: true, name: 'Background' }).click();
   await expect(json).toContainText('zone-1');
-  const { styles } = JSON.parse((await json.textContent())!) as { styles: { channels: object }[] };
-  const [style] = styles;
+  const readStyles = async () => (JSON.parse((await json.textContent())!) as { styles: { channels: { color?: { values: object } }; id: string }[] }).styles;
+  const [style] = await readStyles();
   await importRules({ styles: [{ ...style, channels: { ...style!.channels, opacity: { op: 'constant', value: 0.123 } }, when: { field: 'fare', op: 'gt', value: 77 } }] });
   await colors.getByRole('button', { exact: true, name: 'Text' }).click();
   await isPressed('Text');
-  await expect.poll(() => json.textContent()).not.toContain(JSON.stringify(style!.channels).slice(20, 60));
+  await expect.poll(async () => (await readStyles())[0]!.channels.color!.values).not.toEqual(style!.channels.color!.values);
   await expect(json).toContainText('0.123');
   await expect(json).toContainText('77');
+  // Rules that only share an id with a button here neither block it nor belong to it.
+  const other = (id: string) => ({ channels: { opacity: { op: 'constant', value: 0.5 } }, id });
+  await importRules({ styles: [other('airport'), other('zone'), other('zone-1')] });
+  await isPressed('Off');
+  await panel.getByTestId('client-filter-category').click();
+  await expect.poll(() => visible(page)).toBe(airport);
+  await panel.getByTestId('client-filter-category').click();
+  await expect(panel).toContainText('1 filter');
+  await colors.getByRole('button', { exact: true, name: 'Stripe' }).click();
+  await expect.poll(async () => (await readStyles()).map(({ id }) => id)).toEqual(['airport', 'zone', 'zone-1', 'zone-2']);
+  await colors.getByRole('button', { exact: true, name: 'Off' }).click();
+  await expect.poll(async () => (await readStyles()).map(({ id }) => id)).toEqual(['airport', 'zone', 'zone-1']);
 });
 
 test('only the selected rows stay, also in the bars', async ({ page }) => {

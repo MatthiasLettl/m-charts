@@ -170,6 +170,27 @@ test('keeps the theme from and to the demo, and on the next page', async ({ page
   await expect(page.getByRole('link', { name: 'Live demo' })).toHaveAttribute('href', '/');
 });
 
+test('a menu of the header closes when the keyboard leaves it, and stays out of print', async ({ page }) => {
+  await page.setViewportSize({ height: 800, width: 390 });
+  await page.goto(pageUrl('en', 'guides/scatter'));
+  const button = page.getByRole('button', { name: 'Theme: System' });
+  const menu = page.locator('#theme-menu');
+  await button.click();
+  await expect(menu).toBeVisible();
+  await button.click();
+  await expect(menu).toBeHidden();
+  await button.press('Enter');
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('radio', { name: 'System' })).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(menu).toBeHidden();
+  await expect(page.locator('.menu-toggle')).toBeFocused();
+  await button.click();
+  await page.emulateMedia({ media: 'print' });
+  for (const hidden of [menu, button, page.locator('.menu-toggle'), page.getByRole('link', { name: 'm-charts on GitHub' })]) await expect(hidden).toBeHidden();
+  await expect(page.locator('.site-title')).toBeVisible();
+});
+
 test('the word next to the search field has room in every language', async ({ page }) => {
   await page.setViewportSize({ height: 800, width: 390 });
   for (const [language, search, cancel] of [['en', 'Search', 'Cancel'], ['de', 'Suchen', 'Abbrechen']] as const) {

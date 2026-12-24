@@ -18,7 +18,7 @@ import { getTableTexts } from '../intl/texts/table.ts';
 import { translateAll } from '../intl/translateAll.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
-import { getFreeRuleId } from '../state/ruleIds.ts';
+import { getRuleId } from '../state/ruleIds.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -167,8 +167,10 @@ function createMask(values: ArrayLike<number>, test: (value: number) => boolean)
 }
 
 const OWN_COLORS = Object.values(ZONE_COLORS).map((values) => JSON.stringify(values));
-/** An imported filter can have the id `zone`, so the style then gets a number. */
-const findZoneStyle = (view: ClientDataViewInstance) => view.getStyles().find(({ id }) => /^zone(-\d+)?$/u.test(id));
+/** An imported rule can have the id `zone`, so the style then gets a number. */
+const findZoneStyle = (view: ClientDataViewInstance) => view.getStyles().find(({ channels: { color }, id }) => (
+  id === 'zone' ? color !== undefined : /^zone-\d+$/u.test(id) && color?.op === 'categorical' && color.field === 'zone'
+));
 const hasZoneColors = (view: ClientDataViewInstance) => {
   const style = findZoneStyle(view);
   return style !== undefined && style.enabled !== false;
@@ -354,9 +356,7 @@ export function MTablePlotRoute() {
     const color = { field: 'zone', op: 'categorical', values } as const;
     const existing = findZoneStyle(view);
     if (existing === undefined) {
-      const { filters, transformations } = view.getState();
-      const isTaken = [...filters, ...transformations].some(({ id }) => id === 'zone');
-      void view.batchAsync(() => view.addStyle({ channels: { color }, id: isTaken ? getFreeRuleId(view, 'zone') : 'zone' }));
+      void view.batchAsync(() => view.addStyle({ channels: { color }, id: getRuleId(view, 'zone') }));
     } else {
       // Everything else that an import brings stays: its own colors, conditions and other channels.
       const before = existing.channels.color;

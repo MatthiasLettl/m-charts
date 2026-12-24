@@ -78,6 +78,7 @@ export interface ClientDataFilter {
 export interface ClientDataAffineTransformation {
   readonly enabled?: boolean;
   readonly factor: number;
+  /** Unique id among all filters, transformations and styles. */
   readonly id: string;
   readonly input: string;
   readonly offset: number;
@@ -88,6 +89,7 @@ export interface ClientDataAffineTransformation {
 export interface ClientDataDifferenceTransformation {
   readonly direction: 'backward' | 'forward';
   readonly enabled?: boolean;
+  /** Unique id among all filters, transformations and styles. */
   readonly id: string;
   readonly input: string;
   readonly missingValue?: 'null' | 'zero';

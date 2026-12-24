@@ -32,6 +32,12 @@ const { id, label, value } = Astro.props;
       menu.style.left = `${Math.max(GAP, right - menu.offsetWidth)}px`;
       menu.style.display = '';
     });
+    // The menu must not stay open over the page that the keyboard has moved on to.
+    for (const element of [button, menu]) {
+      element.addEventListener('focusout', ({ relatedTarget }) => {
+        if (relatedTarget instanceof Node && relatedTarget !== button && !menu.contains(relatedTarget)) menu.hidePopover();
+      });
+    }
     // The button can move or go away.
     addEventListener('resize', () => menu.hidePopover());
   }

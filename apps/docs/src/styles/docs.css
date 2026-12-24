@@ -138,6 +138,7 @@ header :focus-visible, .menu-toggle:focus-visible, .header-menu :focus-visible, 
 .segments input { inset: 0; margin: 0; opacity: 0; position: absolute; }
 .segments .icon { height: 0.875rem; width: 0.875rem; }
 @media (forced-colors: active) { .segments [aria-current], .segments label:has(:checked) { outline: 2px solid; } }
+@media print { .header .right-group, .header-menu, .menu-toggle { display: none; } }
 
 /* The page that is open stands out like in the demo, without the strong accent. */
 .sidebar-content a[aria-current='page'] { background: var(--hover); color: var(--sl-color-white); }
