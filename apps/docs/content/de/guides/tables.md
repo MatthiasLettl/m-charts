@@ -1,7 +1,7 @@
 ---
 title: Tabellen
 description: Scrolle, sortiere, wähle aus und zoome in bis zu 25 Millionen Zeilen, mit den Gesten und Verknüpfungen der Diagramme.
-source: 12fe1eac52fc
+source: 611b799c1444
 ---
 
 `createTablePlot` zeigt Zeilen und Spalten mit den Werten der anderen Diagramme. Datenformat, Gesten,
@@ -136,8 +136,8 @@ Die Befehle `moveColumn`, `setColumnWidth`, `setColumnPinned`, `setColumnHidden`
 
 Ziehst du über Zeilen, füllen sie die Höhe, wie bei einem Zoom in ein Diagramm. Die anderen Zeilen
 bleiben darüber und darunter, und du kannst zu ihnen scrollen. Zeilen werden nie höher als normal.
-Ziehst du über wenige Zeilen in normaler Höhe, scrollt die Tabelle also nur dorthin. Der Zoom behält
-seine Stelle, nicht seine Zeilen: Nach neuem Sortieren stehen dort andere. Die Aktion `isolate`
+Ziehst du über wenige Zeilen in normaler Höhe, scrollt die Tabelle also nur dorthin. Neues
+Sortieren geht zurück zur ersten Zeile und behält die Höhe. Die Aktion `isolate`
 blendet die anderen Zeilen stattdessen aus, bis der Zoom zurückgenommen wird:
 `gestures: { drag: 'isolate' }`. `zoomToRows()` macht dasselbe mit beliebigen Zeilen. Sollen länger nur
 einige Zeilen bleiben, nimm einen [Filter](#filter-und-verknüpfte-diagramme).

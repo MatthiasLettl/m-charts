@@ -165,6 +165,7 @@ function createMask(values: ArrayLike<number>, test: (value: number) => boolean)
   return mask;
 }
 
+const OWN_COLORS = Object.values(ZONE_COLORS).map((values) => JSON.stringify(values));
 const hasZoneColors = (view: ClientDataViewInstance) => view.getStyles().some(({ enabled, id }) => id === 'zone' && enabled !== false);
 
 export function MTablePlotRoute() {
@@ -222,6 +223,7 @@ export function MTablePlotRoute() {
   }), [renderer, rides]);
   const rideView = useMemo(() => (rides === null ? null : createRideView(createRideColumns(rides, firstTexts))), [firstTexts, rides]);
   const view = rideView?.view ?? null;
+  const lastColor = useRef<RowColorChoice>(rowColor === 'none' ? 'mark' : rowColor);
   const latest = useRef({ checkboxes, rowColor, selected, themeMode });
   useEffect(() => { latest.current = { checkboxes, rowColor, selected, themeMode }; });
 
@@ -344,13 +346,19 @@ export function MTablePlotRoute() {
     }
     const values = ZONE_COLORS[rowColor !== 'text' ? 'fill' : themeMode === 'dark' ? 'textOnDark' : 'textOnLight'];
     const style = { channels: { color: { field: 'zone', op: 'categorical', values } }, id: 'zone' } as const;
-    void view.batchAsync(() => (view.getStyles().some(({ id }) => id === 'zone') ? view.updateStyle('zone', style) : view.addStyle(style)));
+    const existing = view.getStyles().find(({ id }) => id === 'zone');
+    const color = existing?.channels.color;
+    // Colors of an import stay.
+    const isOwn = color?.op === 'categorical' && OWN_COLORS.includes(JSON.stringify(color.values));
+    if (existing === undefined) void view.batchAsync(() => view.addStyle(style));
+    else if (isOwn || existing.enabled === false) void view.batchAsync(() => view.updateStyle('zone', isOwn ? style : { ...existing, enabled: true }));
+    lastColor.current = rowColor;
     table?.update({ rowColor });
   }, [rowColor, table, themeMode, view]);
   // The panel can remove the colors, switch them off or bring them back.
   useEffect(() => view?.on('change', () => {
     const isColored = hasZoneColors(view);
-    setRowColor((before) => (!isColored ? 'none' : before === 'none' ? 'mark' : before));
+    setRowColor((before) => (!isColored ? 'none' : before === 'none' ? lastColor.current : before));
   }), [view]);
 
   // Filters of this page join the ones of the bars.

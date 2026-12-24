@@ -22,7 +22,7 @@ code changes, since nothing was removed or renamed.
 
 ### Fixed
 
-- A straight drag along the axis of a histogram selects its bars. Before, a drag less than
+- A straight drag along the axis of a histogram selects the bars it crosses. Before, a drag less than
   4 pixels high did nothing.
 
 ### Demo

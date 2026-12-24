@@ -1323,7 +1323,8 @@ subplots of a parameter, pass `subplotId: ''`. A width for a certain subplot win
 
 ### Selection
 
-Drag with the right button to select bars. A straight drag along the axis is enough. The event contains the bars and, once they
+Drag with the right button to select bars. A straight drag along the axis takes the bars it
+crosses. The event contains the bars and, once they
 are looked up, the rows in them:
 
 ```ts
@@ -1775,8 +1776,8 @@ The commands `moveColumn`, `setColumnWidth`, `setColumnPinned`, `setColumnHidden
 
 A drag over rows fills the height with them, like a zoom into a chart. The other
 rows stay above and below, and you can scroll to them. Rows never get higher than
-normal, so a drag over a few rows of normal height only scrolls there. The zoom
-keeps its place, not its rows: after a new sort, other rows are there. The action
+normal, so a drag over a few rows of normal height only scrolls there. A new
+sort goes back to the first row and keeps the height. The action
 `isolate` hides the others instead, until the zoom is undone:
 `gestures: { drag: 'isolate' }`. `zoomToRows()` does the same for any rows. To keep
 only some rows for longer, use a [filter](https://m-charts.matthiaslettl.com/docs/guides/tables.md#filters-and-linked-plots).

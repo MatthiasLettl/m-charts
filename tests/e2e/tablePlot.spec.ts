@@ -57,6 +57,11 @@ test('a left drag fills the height with its rows, and the others stay above and 
   await call(page, 'run', 'fitRows');
   await drag(page, [X.name, rowY(2)], [X.name, rowY(5)]);
   expect(await read(page)).toMatchObject({ rowCount: 200, rowHeight: ROW, top: 2, zoomed: null });
+  await call(page, 'takeLog');
+  // This changes nothing, so there is nothing to undo.
+  await drag(page, [X.name, rowY(0)], [X.name, rowY(3)]);
+  expect(await read(page)).toMatchObject({ rowHeight: ROW, top: 2 });
+  expect(await call(page, 'takeLog')).toEqual([]);
   // A zoom into hidden rows keeps them hidden.
   await call(page, 'run', 'zoomToRows', { from: 0, to: 99 });
   await drag(page, [X.name, HEADER + 1], [X.name, HEADER + 180]);

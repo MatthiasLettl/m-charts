@@ -173,8 +173,8 @@ The commands `moveColumn`, `setColumnWidth`, `setColumnPinned`, `setColumnHidden
 
 A drag over rows fills the height with them, like a zoom into a chart. The other
 rows stay above and below, and you can scroll to them. Rows never get higher than
-normal, so a drag over a few rows of normal height only scrolls there. The zoom
-keeps its place, not its rows: after a new sort, other rows are there. The action
+normal, so a drag over a few rows of normal height only scrolls there. A new
+sort goes back to the first row and keeps the height. The action
 `isolate` hides the others instead, until the zoom is undone:
 `gestures: { drag: 'isolate' }`. `zoomToRows()` does the same for any rows. To keep
 only some rows for longer, use a [filter](#filters-and-linked-plots).

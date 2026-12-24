@@ -90,7 +90,8 @@ subplots of a parameter, pass `subplotId: ''`. A width for a certain subplot win
 
 ## Selection
 
-Drag with the right button to select bars. A straight drag along the axis is enough. The event contains the bars and, once they
+Drag with the right button to select bars. A straight drag along the axis takes the bars it
+crosses. The event contains the bars and, once they
 are looked up, the rows in them:
 
 ```ts

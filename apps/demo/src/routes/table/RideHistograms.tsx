@@ -99,7 +99,7 @@ export function RideHistogram({ column, group: { link, renderer, rides, sharedGp
       view.on('change', () => {
         setRowCount(view.evaluate().metrics.activeRowCount);
         const highest = next.commands.getRenderSnapshot().aggregation.subplots[0]!.bins.reduce((max, { totalCount }) => Math.max(max, totalCount), 0);
-        const y = highest > 0 && highest < home.y.max * 0.015 ? { max: highest * 1.1, min: 0 } : home.y;
+        const y = highest > 0 && highest < home.y.max * 0.015 ? { max: Math.ceil(highest * 1.1), min: 0 } : home.y;
         const shown = next.commands.getStateSnapshot().viewport.subplotById[key]!;
         if (shown.y.max !== y.max) next.commands.setViewport({ subplotById: { [key]: { ...shown, y } } });
       });

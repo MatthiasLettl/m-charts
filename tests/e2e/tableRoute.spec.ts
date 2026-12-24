@@ -177,6 +177,18 @@ test('rules of the panel reach the bars, and clearing the filters keeps the othe
   await colors.getByRole('button', { exact: true, name: 'Off' }).click();
   await expect(panel).toContainText('1 style');
   await colors.getByRole('button', { exact: true, name: 'Background' }).click();
+  // With the filter for a zone too, in either order. Switched off and on, the colors look the same again.
+  await panel.getByTestId('client-filter-category').click();
+  await expect.poll(() => visible(page)).toBe(airport);
+  const rule = panel.getByRole('listitem').filter({ hasText: /^zone/u }).getByRole('checkbox');
+  await rule.uncheck();
+  await isPressed('Off');
+  await rule.check();
+  await isPressed('Background');
+  await colors.getByRole('button', { exact: true, name: 'Off' }).click();
+  await expect(panel).toContainText('1 style');
+  await colors.getByRole('button', { exact: true, name: 'Text' }).click();
+  await expect(panel).toContainText('2 styles');
   await panel.getByTestId('client-view-reset').click();
   await expect(panel).toContainText('0 styles');
   await isPressed('Off');
@@ -185,7 +197,10 @@ test('rules of the panel reach the bars, and clearing the filters keeps the othe
   const styles = [{ channels: { color: { op: 'constant', value: '#ff0000' } }, id: 'zone' }];
   await panel.getByLabel('Import client state JSON').fill(JSON.stringify({ ...state, styles }));
   await panel.getByRole('button', { name: 'Import state' }).click();
-  await isPressed('Stripe');
+  await isPressed('Text');
+  await colors.getByRole('button', { exact: true, name: 'Background' }).click();
+  await isPressed('Background');
+  await expect(panel.getByTestId('client-view-state-json')).toContainText('#ff0000');
 });
 
 test('only the selected rows stay, also in the bars', async ({ page }) => {
@@ -226,6 +241,9 @@ test('live rides arrive at the end, and scrolling away stops following them', as
   await expect.poll(async () => await count() - await newest(), { timeout: 20_000 }).toBeLessThan(200);
   // The same button also ends a zoom, and still follows the rows that come next.
   await drag(page, await cell(page, 'driver', 1), await cell(page, 'driver', 3));
+  const zoomed = await newest();
+  await expect.poll(async () => await count() - zoomed).toBeGreaterThan(0);
+  expect(await newest()).toBe(zoomed);
   await page.getByTestId('table-reset-viewport').click();
   const resumed = await count();
   await expect.poll(count, { timeout: 20_000 }).toBeGreaterThan(resumed);

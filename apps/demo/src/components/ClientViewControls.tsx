@@ -27,6 +27,7 @@ const MAX_LISTED_RIDES = 2_000_000;
 /** What the buttons of the panel refer to. */
 const GENERATED_FIELDS = {
   category: { field: 'group', values: [0, 1] },
+  categoryId: 'group',
   flag: { op: 'eq', field: 'isReferenceMember', value: true } as ClientDataPredicate,
   numericField: undefined as string | undefined,
   partitions: [['group', 'Group'], ['isReferenceMember', 'Reference membership']],
@@ -35,6 +36,8 @@ const GENERATED_FIELDS = {
 } as const;
 const RIDE_FIELDS = {
   category: { field: 'zone', values: ['Airport'] },
+  // The page has a style with the id `zone`.
+  categoryId: 'airport',
   flag: { op: 'gt', field: 'tip', value: 0 } as ClientDataPredicate,
   numericField: 'distance' as string | undefined,
   partitions: [['driver', 'Driver'], ['zone', 'Zone']],
@@ -56,8 +59,8 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
   const t = useTexts(getWorkbenchTexts);
   const state = useClientViewState(view)!;
   const evaluation = view.evaluate();
-  const { category, flag, numericField, partitions, row: rowField, texts } = chart === 'table' ? RIDE_FIELDS : GENERATED_FIELDS;
-  const numericFields = Object.entries(evaluation.fields).filter(([key, field]) => field.kind === 'numeric' && key !== 'sourceRow').map(([key]) => key);
+  const { category, categoryId, flag, numericField, partitions, row: rowField, texts } = chart === 'table' ? RIDE_FIELDS : GENERATED_FIELDS;
+  const numericFields = Object.entries(evaluation.fields).filter(([key, field]) => field.kind === 'numeric' && key !== rowField.field).map(([key]) => key);
   const [fieldChoice, setFieldChoice] = useState(numericField ?? numericFields[0] ?? '');
   const field = numericFields.includes(fieldChoice) ? fieldChoice : numericFields[0] ?? 'sourceRow';
   const sourceFields = view.dataset.fields;
@@ -167,7 +170,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
       </div>
       <div className="button-row scatter-client-view-actions">
         <button type="button" data-testid="client-filter-range" disabled={!valid(min, max) || Number(min) > Number(max)} onClick={() => apply(() => upsertFilter({ id: `range-${field}-${filterStage}`, stage: filterStage, predicate: { op: 'between', field, min: Number(min), max: Number(max) } }))}>{t('Keep range')}</button>
-        <button type="button" data-testid="client-filter-category" onClick={() => apply(() => upsertFilter({ id: category.field, predicate: { op: 'in', ...category } }))}>{t(texts.category)}</button>
+        <button type="button" data-testid="client-filter-category" onClick={() => apply(() => upsertFilter({ id: categoryId, predicate: { op: 'in', ...category } }))}>{t(texts.category)}</button>
         <button type="button" data-testid="client-filter-boolean" onClick={() => apply(() => upsertFilter({ id: chart === 'table' ? 'tip' : 'reference', predicate: flag }))}>{t(texts.flag)}</button>
       </div>
       <div className="button-row scatter-client-view-actions">

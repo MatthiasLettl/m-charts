@@ -1308,7 +1308,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       zoomToSet({ count: Math.max(0, Math.min(order.count, to) - Math.max(0, from)), mask });
     },
     zoomToPositions(from, to) {
-      if (!disposed && to > from) zoomTo({ top: from }, to - from);
+      if (disposed || to <= from) return;
+      const next = clampTableViewport({ ...viewport, rowHeight: getZoomHeight(to - from), top: from }, geometry, order.count, getNormalRowHeight());
+      // Otherwise the application would get a step to undo that changed nothing.
+      if (!equalTableViewports(viewport, next)) zoomTo({ top: from }, to - from);
     },
   });
 
