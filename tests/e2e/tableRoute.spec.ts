@@ -194,13 +194,29 @@ test('rules of the panel reach the bars, and clearing the filters keeps the othe
   await isPressed('Off');
   await panel.getByText('Pipeline diagnostics and state').click();
   const state = JSON.parse(await page.evaluate(() => document.querySelector('[data-testid=client-view-state-json]')!.textContent!)) as Record<string, unknown>;
-  const styles = [{ channels: { color: { op: 'constant', value: '#ff0000' } }, id: 'zone' }];
-  await panel.getByLabel('Import client state JSON').fill(JSON.stringify({ ...state, styles }));
-  await panel.getByRole('button', { name: 'Import state' }).click();
+  const importRules = async (rules: Record<string, unknown>) => {
+    await panel.getByLabel('Import client state JSON').fill(JSON.stringify({ ...state, ...rules }));
+    await panel.getByRole('button', { name: 'Import state' }).click();
+  };
+  await importRules({ styles: [{ channels: { color: { op: 'constant', value: '#ff0000' } }, id: 'zone' }] });
   await isPressed('Text');
   await colors.getByRole('button', { exact: true, name: 'Background' }).click();
   await isPressed('Background');
-  await expect(panel.getByTestId('client-view-state-json')).toContainText('#ff0000');
+  const json = panel.getByTestId('client-view-state-json');
+  await expect(json).toContainText('#ff0000');
+  // A filter with the id of the colors, and then conditions and channels that other colors must keep.
+  await importRules({ filters: [{ id: 'zone', predicate: { field: 'fare', op: 'gt', value: 50 } }] });
+  await isPressed('Off');
+  await colors.getByRole('button', { exact: true, name: 'Background' }).click();
+  await expect(json).toContainText('zone-1');
+  const { styles } = JSON.parse((await json.textContent())!) as { styles: { channels: object }[] };
+  const [style] = styles;
+  await importRules({ styles: [{ ...style, channels: { ...style!.channels, opacity: { op: 'constant', value: 0.123 } }, when: { field: 'fare', op: 'gt', value: 77 } }] });
+  await colors.getByRole('button', { exact: true, name: 'Text' }).click();
+  await isPressed('Text');
+  await expect.poll(() => json.textContent()).not.toContain(JSON.stringify(style!.channels).slice(20, 60));
+  await expect(json).toContainText('0.123');
+  await expect(json).toContainText('77');
 });
 
 test('only the selected rows stay, also in the bars', async ({ page }) => {

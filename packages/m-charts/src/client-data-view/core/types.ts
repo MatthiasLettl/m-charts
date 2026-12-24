@@ -69,7 +69,7 @@ export interface ClientDataFilter {
   readonly stage?: 'source' | 'transformed';
   /** `false` keeps it in the list without using it. */
   readonly enabled?: boolean;
-  /** Unique id among the filters. */
+  /** Unique id among all filters, transformations and styles. */
   readonly id: string;
   /** Rows that match stay visible. */
   readonly predicate: ClientDataPredicate;
@@ -137,7 +137,7 @@ export interface ClientStyleRule {
   readonly channels: Partial<Readonly<Record<ClientStyleChannel, ClientStyleExpression>>>;
   /** `false` keeps it in the list without using it. */
   readonly enabled?: boolean;
-  /** Unique id among the style rules. */
+  /** Unique id among all filters, transformations and styles. */
   readonly id: string;
   /** Only styles rows that match. Styles all rows without it. */
   readonly when?: ClientDataPredicate;

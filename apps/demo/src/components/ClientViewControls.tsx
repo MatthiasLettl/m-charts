@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from './ClientPipelinePanel';
 import type { ClientDataPredicate, ClientDataViewInstance, ClientDataViewState, ClientStyleRule, ClientDataExpression } from '@matthiaslettl/m-charts';
 import { useClientViewState } from '../state/demoClientView';
+import { getFreeRuleId } from '../state/ruleIds.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getWorkbenchTexts } from '../intl/texts/workbench.ts';
 
@@ -98,7 +99,8 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
   const [textField, setTextField] = useState('');
   const [textQuery, setTextQuery] = useState('');
   const textFields = Object.entries(filterStage === 'transformed' ? evaluation.fields : sourceFields)
-    .filter(([, field]) => field.kind === 'categorical' && Array.from({ length: Math.min(field.values.length, 32) }, (_, row) => field.values[row]).some((value) => typeof value === 'string'))
+    // The zones have other names in German, and two other filters for them.
+    .filter(([key, field]) => field.kind === 'categorical' && !(chart === 'table' && key === 'zone') && Array.from({ length: Math.min(field.values.length, 32) }, (_, row) => field.values[row]).some((value) => typeof value === 'string'))
     .map(([key]) => key);
   const selectedTextField = textFields.includes(textField) ? textField : textFields[0];
   const apply = useCallback(async (action: () => void, kind: ClientPipelineAction = 'filter') => {
@@ -118,7 +120,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
     if (view.getTransformations().some((item) => item.id === transformation.id)) view.updateTransformation(transformation.id, transformation);
     else view.addTransformation(transformation);
   };
-  const nextId = (prefix: string) => `${prefix}-${state.revision + 1}`;
+  const nextId = (prefix: string) => getFreeRuleId(view, prefix, state.revision + 1);
   const valid = (...values: string[]) => values.every((v) => v.trim() !== '' && Number.isFinite(Number(v)));
   const reset = () => view.replaceState({ ...view.exportState(), filters: [], transformations: [], styles: [], sourceStyleMode: 'preserve' });
   const selectionCount = selectedCount ?? selectedSourceIndices.length;
@@ -129,7 +131,7 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
       // Histogram membership is deferred until an action needs exact source rows.
       const values = Array.from(resolveSelectedSourceIndices?.() ?? selectedSourceIndices, (row) => row + rowField.first);
       if (values.length === 0) throw new Error(t('The selection has no available source rows. Select rows again.'));
-      view.addFilter({ id: `selection-${view.getState().revision + 1}`, predicate: {
+      view.addFilter({ id: getFreeRuleId(view, 'selection', view.getState().revision + 1), predicate: {
         op: inside ? 'in' : 'notIn', field: rowField.field, values,
       } });
     }, 'selection');

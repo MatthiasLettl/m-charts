@@ -1,0 +1,37 @@
+---
+interface Props {
+  id: string;
+  /** What the menu changes, such as the language. */
+  label: string;
+  /** What is chosen now. A script can change it. */
+  value: string;
+}
+
+const { id, label, value } = Astro.props;
+---
+
+<button type="button" class="icon-button" popovertarget={id} aria-label={`${label}: ${value}`} title={`${label}: ${value}`} data-menu-label={label}>
+  <slot name="icon" />
+</button>
+<div class="header-menu" id={id} popover>
+  <p aria-hidden="true">{label}</p>
+  <slot />
+</div>
+
+<script>
+  const GAP = 6;
+  for (const menu of document.querySelectorAll<HTMLElement>('.header-menu')) {
+    const button = document.querySelector<HTMLElement>(`[popovertarget="${menu.id}"]`)!;
+    menu.addEventListener('beforetoggle', (event) => {
+      if (event.newState !== 'open') return;
+      const { bottom, right } = button.getBoundingClientRect();
+      menu.style.top = `${bottom + GAP}px`;
+      // Without a layout, the menu has no width yet.
+      menu.style.display = 'block';
+      menu.style.left = `${Math.max(GAP, right - menu.offsetWidth)}px`;
+      menu.style.display = '';
+    });
+    // The button can move or go away.
+    addEventListener('resize', () => menu.hidePopover());
+  }
+</script>

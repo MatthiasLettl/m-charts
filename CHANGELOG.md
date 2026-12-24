@@ -31,6 +31,7 @@ code changes, since nothing was removed or renamed.
   filters also apply to the bars above the table.
 - `Only selected rows` keeps the selected rows as a filter, also in the bars.
 - `Clear all filters` removes every filter of the page and keeps transformations and styles.
+- The pages of the charts link to the documentation, which opens in the same language and theme.
 
 ### Documentation
 
@@ -42,6 +43,8 @@ code changes, since nothing was removed or renamed.
   `SCATTER.md`, are now made from the site.
 - `STREAMING.md` and `FIXED_RENDERERS.md` are new. `SCATTER_WEBGPU.md`,
   `HISTOGRAM_WEBGPU.md` and `PARALLEL_WEBGPU.md` point to the guides that replace them.
+- Its header has the same buttons as the demo on every screen, for the language, the theme and
+  GitHub, and its link to the demo keeps the language and the theme.
 - Editors show a description for every option, command and event.
 - The README is much shorter. How the repository works is described in `docs/development.md`.
 

@@ -1324,8 +1324,7 @@ subplots of a parameter, pass `subplotId: ''`. A width for a certain subplot win
 ### Selection
 
 Drag with the right button to select bars. A straight drag along the axis takes the bars it
-crosses. The event contains the bars and, once they
-are looked up, the rows in them:
+crosses. The event contains the bars and, once they are looked up, the rows in them:
 
 ```ts
 plot.on('selectionchange', async ({ selectedBinCount, sourceIndicesStatus, sourceIndices }) => {
@@ -5565,7 +5564,7 @@ A field in `fields`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `id` (required) | `string` | Unique id among the filters. |
+| `id` (required) | `string` | Unique id among all filters, transformations and styles. |
 | `predicate` (required) | `ClientDataPredicate` | Rows that match stay visible. |
 | `stage` | `'source' \| 'transformed'` | Defaults to source. Transformed filters do not feed back into differences. |
 | `enabled` | `boolean` | `false` keeps it in the list without using it. |
@@ -5598,7 +5597,7 @@ parts as empty.
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `channels` (required) | `Partial<Readonly<Record<ClientStyleChannel, ClientStyleExpression>>>` | Color, opacity, size, shape or rotation to set. |
-| `id` (required) | `string` | Unique id among the style rules. |
+| `id` (required) | `string` | Unique id among all filters, transformations and styles. |
 | `enabled` | `boolean` | `false` keeps it in the list without using it. |
 | `when` | `ClientDataPredicate` | Only styles rows that match. Styles all rows without it. |
 

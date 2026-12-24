@@ -18,9 +18,15 @@ export default defineConfig({
     }),
     starlight({
       components: {
+        LanguageSelect: './src/components/Nothing.astro',
+        MobileMenuFooter: './src/components/Nothing.astro',
+        MobileMenuToggle: './src/components/MobileMenuToggle.astro',
         PageTitle: './src/components/PageTitle.astro',
+        Sidebar: './src/components/Sidebar.astro',
         SiteTitle: './src/components/SiteTitle.astro',
-        SocialIcons: './src/components/SocialIcons.astro',
+        SocialIcons: './src/components/HeaderActions.astro',
+        ThemeProvider: './src/components/ThemeProvider.astro',
+        ThemeSelect: './src/components/Nothing.astro',
       },
       credits: false,
       customCss: [
@@ -46,7 +52,6 @@ export default defineConfig({
         label: label.en,
         translations: { de: label.de },
       })),
-      social: [{ href: 'https://github.com/MatthiasLettl/m-charts', icon: 'github', label: 'GitHub' }],
       title: 'm-charts',
     }),
   ],

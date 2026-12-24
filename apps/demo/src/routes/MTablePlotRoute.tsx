@@ -18,6 +18,7 @@ import { getTableTexts } from '../intl/texts/table.ts';
 import { translateAll } from '../intl/translateAll.ts';
 import { describeGpu, type DemoGpu } from '../state/demoGpu.ts';
 import { useDemoRenderer, type ResolvedDemoRenderer } from '../state/demoRenderer.ts';
+import { getFreeRuleId } from '../state/ruleIds.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
 import { trackZoom } from '../state/zoomSteps.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
@@ -166,7 +167,12 @@ function createMask(values: ArrayLike<number>, test: (value: number) => boolean)
 }
 
 const OWN_COLORS = Object.values(ZONE_COLORS).map((values) => JSON.stringify(values));
-const hasZoneColors = (view: ClientDataViewInstance) => view.getStyles().some(({ enabled, id }) => id === 'zone' && enabled !== false);
+/** An imported filter can have the id `zone`, so the style then gets a number. */
+const findZoneStyle = (view: ClientDataViewInstance) => view.getStyles().find(({ id }) => /^zone(-\d+)?$/u.test(id));
+const hasZoneColors = (view: ClientDataViewInstance) => {
+  const style = findZoneStyle(view);
+  return style !== undefined && style.enabled !== false;
+};
 
 export function MTablePlotRoute() {
   const t = useTexts(getTableTexts);
@@ -341,17 +347,26 @@ export function MTablePlotRoute() {
     writeRowColor(rowColor);
     if (view === null) return;
     if (rowColor === 'none') {
-      if (hasZoneColors(view)) void view.batchAsync(() => view.removeStyle('zone'));
+      if (hasZoneColors(view)) void view.batchAsync(() => view.removeStyle(findZoneStyle(view)!.id));
       return;
     }
     const values = ZONE_COLORS[rowColor !== 'text' ? 'fill' : themeMode === 'dark' ? 'textOnDark' : 'textOnLight'];
-    const style = { channels: { color: { field: 'zone', op: 'categorical', values } }, id: 'zone' } as const;
-    const existing = view.getStyles().find(({ id }) => id === 'zone');
-    const color = existing?.channels.color;
-    // Colors of an import stay.
-    const isOwn = color?.op === 'categorical' && OWN_COLORS.includes(JSON.stringify(color.values));
-    if (existing === undefined) void view.batchAsync(() => view.addStyle(style));
-    else if (isOwn || existing.enabled === false) void view.batchAsync(() => view.updateStyle('zone', isOwn ? style : { ...existing, enabled: true }));
+    const color = { field: 'zone', op: 'categorical', values } as const;
+    const existing = findZoneStyle(view);
+    if (existing === undefined) {
+      const { filters, transformations } = view.getState();
+      const isTaken = [...filters, ...transformations].some(({ id }) => id === 'zone');
+      void view.batchAsync(() => view.addStyle({ channels: { color }, id: isTaken ? getFreeRuleId(view, 'zone') : 'zone' }));
+    } else {
+      // Everything else that an import brings stays: its own colors, conditions and other channels.
+      const before = existing.channels.color;
+      const isOwn = before?.op === 'categorical' && OWN_COLORS.includes(JSON.stringify(before.values));
+      const hasOtherColors = isOwn && JSON.stringify(before.values) !== JSON.stringify(values);
+      if (hasOtherColors || existing.enabled === false) {
+        const channels = hasOtherColors ? { ...existing.channels, color: { ...before, values } } : existing.channels;
+        void view.batchAsync(() => view.updateStyle(existing.id, { ...existing, channels, enabled: true }));
+      }
+    }
     lastColor.current = rowColor;
     table?.update({ rowColor });
   }, [rowColor, table, themeMode, view]);

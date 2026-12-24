@@ -1,4 +1,4 @@
-import { Cpu, LayoutGrid } from 'lucide-react';
+import { BookOpen, Cpu, LayoutGrid } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/button.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
@@ -7,6 +7,7 @@ import { LanguageSwitch } from '../intl/LanguageSwitch.tsx';
 import { getCommonTexts } from '../intl/texts/common.ts';
 import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
 import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
+import { useDocsUrl } from '../state/useDocsUrl.ts';
 import { shortenGpuName, type DemoGpu } from '../state/demoGpu.ts';
 import {
   DEMO_RENDERERS,
@@ -43,6 +44,7 @@ interface InteractionCheatSheetProps {
 
 export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTopBarProps) {
   const t = useTexts(getCommonTexts);
+  const docsUrl = useDocsUrl();
   return (
     <header className="app-topbar sticky top-0 z-30 min-w-0 border-b border-border bg-card">
       <div className="flex h-14 min-w-0 items-center justify-between gap-3 px-[clamp(0.6rem,1.2vw,1rem)]">
@@ -87,6 +89,12 @@ export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTo
               <LayoutGrid aria-hidden="true" />
               <span className="max-[860px]:sr-only">{t('Overview')}</span>
             </Link>
+          </Button>
+          <Button asChild className="max-[620px]:hidden" size="sm" variant="ghost">
+            <a href={docsUrl} rel="noreferrer" target="_blank" title={t('Docs')}>
+              <BookOpen aria-hidden="true" />
+              <span className="max-[1100px]:sr-only">{t('Docs')}</span>
+            </a>
           </Button>
           <Button asChild className="max-[520px]:hidden" size="icon" variant="ghost">
             <a

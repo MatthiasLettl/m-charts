@@ -1,0 +1,23 @@
+---
+interface Props {
+  /** The header has room for it from tablets on. On phones it is in the menu. */
+  place: 'header' | 'menu';
+}
+
+const isGerman = Astro.locals.starlightRoute.lang === 'de';
+---
+
+{/* To the demo in the same language. ThemeMenu.astro adds the theme. */}
+<a href={isGerman ? '/?lang=de' : '/'} class={Astro.props.place} data-demo-link>{isGerman ? 'Live-Demo' : 'Live demo'}</a>
+
+<style>
+  a { font-weight: 500; text-decoration: none; }
+  .header { border-radius: 0.375rem; color: var(--sl-color-gray-3); font-size: 0.8125rem; padding: 0.3rem 0.75rem; white-space: nowrap; }
+  .header:hover { background: var(--hover); color: var(--sl-color-white); }
+  .menu {
+    border: 1px solid var(--sl-color-gray-5); border-radius: 0.5rem; color: var(--sl-color-white); flex-shrink: 0;
+    padding: 0.45rem 1rem; text-align: center;
+  }
+  @media (width < 50rem) { .header { display: none; } }
+  @media (width >= 50rem) { .menu { display: none; } }
+</style>

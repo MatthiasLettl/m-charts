@@ -29,7 +29,7 @@ export function LanguageOptions() {
       <p className="m-0 text-xs text-muted-foreground">{t('Language')}</p>
       <SegmentedControl aria-label={t('Language')} className="gap-0.5 p-0.5" onValueChange={(value) => setLanguage(value as Language)} value={language}>
         {LANGUAGES.map((value) => (
-          <SegmentedControlItem className="px-2 py-1 pr-5 font-medium whitespace-nowrap" key={value} lang={value} value={value}>{NAMES[value]}</SegmentedControlItem>
+          <SegmentedControlItem className="px-2 py-1 pr-5 pointer-coarse:py-2 font-medium whitespace-nowrap" key={value} lang={value} value={value}>{NAMES[value]}</SegmentedControlItem>
         ))}
       </SegmentedControl>
     </div>

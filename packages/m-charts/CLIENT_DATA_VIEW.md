@@ -306,7 +306,7 @@ A field in `fields`:
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `id` (required) | `string` | Unique id among the filters. |
+| `id` (required) | `string` | Unique id among all filters, transformations and styles. |
 | `predicate` (required) | `ClientDataPredicate` | Rows that match stay visible. |
 | `stage` | `'source' \| 'transformed'` | Defaults to source. Transformed filters do not feed back into differences. |
 | `enabled` | `boolean` | `false` keeps it in the list without using it. |
@@ -339,7 +339,7 @@ parts as empty.
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `channels` (required) | `Partial<Readonly<Record<ClientStyleChannel, ClientStyleExpression>>>` | Color, opacity, size, shape or rotation to set. |
-| `id` (required) | `string` | Unique id among the style rules. |
+| `id` (required) | `string` | Unique id among all filters, transformations and styles. |
 | `enabled` | `boolean` | `false` keeps it in the list without using it. |
 | `when` | `ClientDataPredicate` | Only styles rows that match. Styles all rows without it. |
 
