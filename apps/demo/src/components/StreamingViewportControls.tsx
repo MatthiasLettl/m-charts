@@ -1,9 +1,12 @@
 import { useCallback, useSyncExternalStore } from 'react';
 import type { StreamingViewportController } from '@matthiaslettl/m-charts';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getWorkbenchTexts } from '../intl/texts/workbench.ts';
 
 export function StreamingViewportControls({ controller }: {
   controller: StreamingViewportController<unknown> | null;
 }) {
+  const t = useTexts(getWorkbenchTexts);
   const subscribe = useCallback((notify: () => void) => {
     if (controller === null) return () => {};
     const stopFollowing = controller.on('followingchange', notify);
@@ -24,18 +27,18 @@ export function StreamingViewportControls({ controller }: {
       data-testid="streaming-viewport-controls"
     >
       <div className="control-section-heading-row">
-        <h2>Live viewport</h2>
+        <h2>{t('Live viewport')}</h2>
         <span className="route-viewport-group-label" role="status">
-          {snapshot.following ? 'Following data' : 'Viewport paused'}
+          {snapshot.following ? t('Following data') : t('Viewport paused')}
         </span>
       </div>
       <div className="route-focus-controls">
-        <button type="button" onClick={() => controller.fitViewport()}>Fit once</button>
+        <button type="button" onClick={() => controller.fitViewport()}>{t('Fit once')}</button>
         <button
           type="button"
           onClick={() => controller.setViewportFollowing(!controller.getViewportFollowing())}
         >
-          {snapshot.following ? 'Pause following' : 'Resume following'}
+          {snapshot.following ? t('Pause following') : t('Resume following')}
         </button>
       </div>
     </section>

@@ -5,6 +5,8 @@ import {
   type FastRouteTableMode,
 } from '../data/fastRouteDataMode.ts';
 import { SCATTER_WEBGPU_DEMO_POINT_COUNTS } from '../data/scatterWebgpuDatasetStore.ts';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getWorkbenchTexts } from '../intl/texts/workbench.ts';
 
 type StreamKind = 'local' | 'function' | 'http';
 const SOURCES = {
@@ -35,8 +37,9 @@ export function DatasetControls({
   chart, disabled, onPointCount, onStreamKind = openStream, pointCount, renderer,
   streamKind, tableMode,
 }: DatasetControlsProps) {
+  const t = useTexts(getWorkbenchTexts);
   const label = (renderer === 'webgpu' ? 'WebGPU' : 'WebGL2') +
-    (chart === 'scatter' ? '' : ` ${chart}`);
+    (chart === 'scatter' ? '' : ` ${t(chart)}`);
   const prefix = `${chart}-webgpu`;
   const currentMode = streamKind === null ? tableMode : 'stream';
   const sources: StreamKind[] = chart === 'scatter' ? ['local', 'http', 'function'] : ['local', 'function'];
@@ -58,7 +61,7 @@ export function DatasetControls({
   return (
     <>
       <div
-        aria-label={`${label} dataset mode`}
+        aria-label={t('{$chart} dataset mode', { chart: label })}
         className="segmented-control scatter-webgpu-table-mode-control"
         data-testid={`${prefix}-table-mode`}
         role="group"
@@ -72,13 +75,13 @@ export function DatasetControls({
             onClick={() => selectMode(mode)}
             type="button"
           >
-            {mode === 'single' ? 'Single table' : mode === 'multi' ? 'Multiple tables' : 'Streaming'}
+            {mode === 'single' ? t('Single table') : mode === 'multi' ? t('Multiple tables') : t('Streaming')}
           </button>
         ))}
       </div>
       {streamKind !== null ? (
         <div
-          aria-label={`${label} streaming source`}
+          aria-label={t('{$chart} streaming source', { chart: label })}
           className="segmented-control scatter-webgpu-stream-source-control"
           data-testid={`${prefix}-stream-source`}
           role="group"
@@ -92,7 +95,7 @@ export function DatasetControls({
               onClick={() => { if (kind !== streamKind) onStreamKind(kind); }}
               type="button"
             >
-              {SOURCES[kind]}
+              {t(SOURCES[kind])}
             </button>
           ))}
         </div>
@@ -100,12 +103,12 @@ export function DatasetControls({
       {streamKind === 'function' || streamKind === 'http' ? (
         <p className="compact-note" data-testid={`${prefix}-http-stream-size`}>
           {streamKind === 'function'
-            ? 'The server sample is hard-capped at 5,000 records.'
-            : 'The browser reads the HTTP sample in binary pages.'}
+            ? t('The server sample is hard-capped at 5,000 records.')
+            : t('The browser reads the HTTP sample in binary pages.')}
         </p>
       ) : (
         <div
-          aria-label={`${label} dataset size`}
+          aria-label={t('{$chart} dataset size', { chart: label })}
           className="segmented-control dataset-size-control"
           data-testid={`${prefix}-${chart === 'scatter' ? 'dataset-size' : 'point-count'}`}
           role="group"
@@ -119,15 +122,16 @@ export function DatasetControls({
               onClick={() => onPointCount(count)}
               type="button"
             >
-              {count / 1_000_000}M
+              {t.compact(count)}
             </button>
           ))}
         </div>
       )}
       {streamKind === 'local' ? (
         <p className="compact-note">
-          Streams {tableMode === 'multi' ? 'multiple tables' : 'one table'} from browser storage
-          when available. Otherwise, a worker generates the data in batches.
+          {tableMode === 'multi'
+            ? t('Streams multiple tables from browser storage when available. Otherwise, a worker generates the data in batches.')
+            : t('Streams one table from browser storage when available. Otherwise, a worker generates the data in batches.')}
         </p>
       ) : null}
     </>

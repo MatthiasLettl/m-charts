@@ -1,9 +1,9 @@
 import { FileUp, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useSearchParams } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
-import { findPlaces, formatCount, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
+import { findPlaces, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
 import { isSmallDevice, loadSampleTable, loadTableFile, TableReadError, type FileTable } from '../data/loadTable.ts';
 import { createSampleTable, SAMPLE_CHARTS, type SampleId } from '../data/sampleTables.ts';
 import { useDemoRenderer } from '../state/demoRenderer.ts';
@@ -12,12 +12,15 @@ import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { ExplorerCharts, type DrawnBy, type QuickFilter } from './explorer/ExplorerCharts.tsx';
 import { ExplorerHeader } from './explorer/ExplorerHeader.tsx';
 import type { XyMode } from './explorer/looks.ts';
+import { translateFile, translateSample } from './explorer/translateTable.ts';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getExplorerTexts, type ExplorerText, type ExplorerTexts } from '../intl/texts/explorer.ts';
 
 const ROW_COUNTS = [200_000, 1_000_000, 5_000_000] as const;
 
 const SAMPLE_IDS: readonly SampleId[] = ['rides', 'wind', 'flights'];
 /** App logic that no chart knows about. */
-const SAMPLES: Readonly<Record<SampleId, { readonly filters: readonly QuickFilter[]; readonly mode: XyMode }>> = {
+const SAMPLES: Readonly<Record<SampleId, { readonly filters: readonly (QuickFilter & { readonly label: ExplorerText })[]; readonly mode: XyMode }>> = {
   flights: {
     filters: [
       { column: 'altitude', id: 'low', label: 'Below 3 km', test: (altitude) => altitude < 3000 },
@@ -56,6 +59,7 @@ interface Sample { readonly id: SampleId; readonly table: ExplorerTable }
 interface Reading { readonly name: string; readonly share: number }
 
 export function ExplorerPage() {
+  const t = useTexts(getExplorerTexts);
   const { search } = useLocation();
   const { themePreference } = useThemeMode();
   const [renderer] = useDemoRenderer();
@@ -70,7 +74,7 @@ export function ExplorerPage() {
   const [sampleCharts, setSampleCharts] = useState(SAMPLE_CHARTS);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [reading, setReading] = useState<Reading | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<ExplorerText | null>(null);
   const [drawn, setDrawn] = useState<DrawnBy | null>(null);
   const readerRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -116,7 +120,7 @@ export function ExplorerPage() {
       if (reader.signal.aborted) return;
       if (!(error instanceof TableReadError)) console.error(error);
       setReading(null);
-      setProblem(error instanceof TableReadError ? error.message : 'This file could not be read.');
+      setProblem(error instanceof TableReadError ? error.problem : 'This file could not be read.');
     });
   };
   const cancelReading = () => {
@@ -125,30 +129,31 @@ export function ExplorerPage() {
   };
   const isDragging = useFileDrop(openFile);
 
-  const table = opened?.table ?? sample;
-  const { filters, mode } = SAMPLES[sampleId];
+  const table = useMemo(() => (opened === null ? translateSample(sample, t) : translateFile(opened.table, t)), [opened, sample, t]);
+  const { mode } = SAMPLES[sampleId];
+  const filters = useMemo(() => SAMPLES[sampleId].filters.map((filter) => ({ ...filter, label: t(filter.label) })), [sampleId, t]);
   const openButton = (
-    <Button onClick={() => inputRef.current?.click()} size="sm" title="CSV or Parquet. The file stays in this browser.">
+    <Button onClick={() => inputRef.current?.click()} size="sm" title={t('CSV or Parquet. The file stays in this browser.')}>
       <FileUp aria-hidden="true" />
-      {opened === null ? 'Open your file' : 'Open another file'}
+      {opened === null ? t('Open your file') : t('Open another file')}
     </Button>
   );
   const notice = (
     <>
       {reading === null ? null : (
-        <Notice onClose={cancelReading} closeLabel="Cancel" role="status">
-          <span className="truncate">Reading {reading.name}…</span>
-          <progress aria-label={`Reading ${reading.name}`} className="h-2 w-32 shrink-0" max={1} value={reading.share} />
-          <span className="tabular-nums">{Math.round(reading.share * 100)}%</span>
+        <Notice onClose={cancelReading} closeLabel={t('Cancel')} role="status">
+          <span className="truncate">{t('Reading {$name}…', { name: reading.name })}</span>
+          <progress aria-label={t('Reading {$name}…', { name: reading.name })} className="h-2 w-32 shrink-0" max={1} value={reading.share} />
+          <span className="tabular-nums">{t.number(Math.round(reading.share * 100) / 100, { style: 'percent' })}</span>
         </Notice>
       )}
       {problem === null ? null : (
-        <Notice closeLabel="Close" onClose={() => setProblem(null)} role="alert">{problem}</Notice>
+        <Notice closeLabel={t('Close')} onClose={() => setProblem(null)} role="alert">{t(problem)}</Notice>
       )}
       {opened === null ? null : (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <FileNotes table={opened.table} />
-          <Button onClick={() => { setDrawn(null); setOpened(null); }} size="sm" variant="outline">Back to the sample</Button>
+          <FileNotes columns={table.columns} table={opened.table} />
+          <Button onClick={() => { setDrawn(null); setOpened(null); }} size="sm" variant="outline">{t('Back to the sample')}</Button>
         </div>
       )}
     </>
@@ -173,7 +178,7 @@ export function ExplorerPage() {
         renderer={renderer}
         size={opened !== null || sample.rowCount === 0 ? null : (
           <select
-            aria-label="Sample"
+            aria-label={t('Sample')}
             className="-ml-1 min-h-0 min-w-0 shrink text-ellipsis border-transparent bg-transparent py-0.5 pr-7 pl-1 text-lg text-muted-foreground shadow-none hover:border-transparent hover:bg-muted max-md:text-base"
             onChange={({ target: { value } }) => setSearchParams((params) => {
               const [id, count] = value.split(' ');
@@ -186,21 +191,21 @@ export function ExplorerPage() {
             value={`${sampleId} ${rowCount}`}
           >
             {SAMPLE_IDS.map((id) => (
-              <optgroup key={id} label={EMPTY[id].name}>
+              <optgroup key={id} label={t.known(EMPTY[id].name)}>
                 {[...new Set([...ROW_COUNTS, rowCount])].sort((a, b) => a - b).map((count) => (
-                  <option key={count} value={`${id} ${count}`}>{formatCount(count)} {EMPTY[id].rowsLabel}</option>
+                  <option key={count} value={`${id} ${count}`}>{t('{$count :number} {$rows}', { count, rows: t.known(EMPTY[id].rowsLabel) })}</option>
                 ))}
               </optgroup>
             ))}
           </select>
         )}
         startMode={opened?.mode ?? mode}
-        status={!waits ? null : sampleFailed ? 'The sample could not be prepared in this browser.' : `Preparing ${formatCount(rowCount)} ${sample.rowsLabel}…`}
+        status={!waits ? null : sampleFailed ? t('The sample could not be prepared in this browser.') : t('Preparing {$count :number} {$rows}…', { count: rowCount, rows: table.rowsLabel })}
         table={table}
       />
       <input
         accept={FILE_TYPES}
-        aria-label="CSV or Parquet file"
+        aria-label={t('CSV or Parquet file')}
         hidden
         onChange={({ target }) => {
           const file = target.files?.[0];
@@ -214,8 +219,8 @@ export function ExplorerPage() {
       {isDragging ? (
         <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-background/80 p-6">
           <p className="m-0 rounded-xl border-2 border-dashed border-border-strong bg-card px-8 py-10 text-center text-lg font-semibold">
-            Drop a CSV or Parquet file
-            <span className="block text-sm font-normal text-muted-foreground">It stays in this browser.</span>
+            {t('Drop a CSV or Parquet file')}
+            <span className="block text-sm font-normal text-muted-foreground">{t('It stays in this browser.')}</span>
           </p>
         </div>
       ) : null}
@@ -272,42 +277,51 @@ function Notice({ children, closeLabel, onClose, role }: {
 }
 
 /** Says which file is open and what of it is missing in the charts. */
-function FileNotes({ table }: { table: FileTable }) {
+function FileNotes({ columns, table }: { columns: ExplorerTable['columns']; table: FileTable }) {
+  const t = useTexts(getExplorerTexts);
   const {
     ambiguousDates, ambiguousNumbers, fileSize, leftOut, longRows, name, rowCount, shortRows, skippedLines, totalRows, unnamedFirst, unreadable,
   } = table;
   const number = ambiguousNumbers[0];
+  const list = (names: readonly string[]) => listNames(names, t);
   const notes = [
     totalRows === rowCount ? null
-      : `Shows the first ${formatCount(rowCount)}${totalRows === null ? '' : ` of ${formatCount(totalRows)}`} rows.`,
+      : totalRows === null ? t('Shows the first {$shown :number} rows.', { shown: rowCount })
+        : t('Shows the first {$shown :number} of {$total :number} rows.', { shown: rowCount, total: totalRows }),
     leftOut.length === 0 ? null
-      : `Left out, because the charts need numbers, dates or a few repeated values: ${listNames(leftOut)}.`,
-    skippedLines === 0 ? null : `Skipped ${countOf(skippedLines, 'line')} above the table.`,
-    unnamedFirst ? 'The first column has no name in the file.' : null,
-    longRows === 0 ? null : `Left out ${countOf(longRows, 'row')} with more cells than columns.`,
-    shortRows === 0 ? null : `${countOf(shortRows, 'row')} with fewer cells than columns: the rest counts as missing.`,
-    unreadable === 0 ? null : `${countOf(unreadable, 'value')} could not be read and ${unreadable === 1 ? 'counts' : 'count'} as missing.`,
-    ambiguousDates.length === 0 ? null : `Dates such as 1/2/2024 were read as month/day in: ${listNames(ambiguousDates)}.`,
+      : t('Left out, because the charts need numbers, dates or a few repeated values: {$names}.', { names: list(leftOut) }),
+    skippedLines === 0 ? null
+      : skippedLines === 1 ? t('Skipped 1 line above the table.') : t('Skipped {$count :number} lines above the table.', { count: skippedLines }),
+    unnamedFirst ? t('The first column has no name in the file.') : null,
+    longRows === 0 ? null
+      : longRows === 1 ? t('Left out 1 row with more cells than columns.') : t('Left out {$count :number} rows with more cells than columns.', { count: longRows }),
+    shortRows === 0 ? null
+      : shortRows === 1 ? t('1 row with fewer cells than columns: the rest counts as missing.')
+        : t('{$count :number} rows with fewer cells than columns: the rest counts as missing.', { count: shortRows }),
+    unreadable === 0 ? null
+      : unreadable === 1 ? t('1 value could not be read and counts as missing.')
+        : t('{$count :number} values could not be read and count as missing.', { count: unreadable }),
+    ambiguousDates.length === 0 ? null : t('Dates such as 1/2/2024 were read as month/day in: {$names}.', { names: list(ambiguousDates) }),
     number === undefined ? null
-      : `Numbers such as ${number.text} were read as ${number.value} in: ${listNames(ambiguousNumbers.map(({ label }) => label))}.`,
-    findPlaces(table.columns) === null ? null
-      : 'Choose Map to see the places on a map. Its background loads from VersaTiles, which learns the area you look at but none of your rows.',
+      : t('Numbers such as {$text} were read as {$value} in: {$names}.', {
+        names: list(ambiguousNumbers.map(({ label }) => label)), text: number.text, value: t.number(number.value, { maximumFractionDigits: 12, useGrouping: false }),
+      }),
+    findPlaces(columns) === null ? null
+      : t('Choose Map to see the places on a map. Its background loads from VersaTiles, which learns the area you look at but none of your rows.'),
   ].filter((note) => note !== null);
   return (
     <p className="m-0 text-sm text-muted-foreground" data-testid="explorer-file">
       <strong className="font-semibold break-all text-foreground">{name}</strong>
-      {' '}({formatBytes(fileSize)}) stays in this browser. {notes.join(' ')}
+      {' '}{t('({$size}) stays in this browser.', { size: formatBytes(fileSize, t) })} {notes.join(' ')}
     </p>
   );
 }
 
-const countOf = (count: number, noun: string) => `${formatCount(count)} ${noun}${count === 1 ? '' : 's'}`;
-
-function listNames(names: readonly string[]): string {
-  return names.length <= 4 ? names.join(', ') : `${names.slice(0, 3).join(', ')} and ${names.length - 3} more`;
+function listNames(names: readonly string[], t: ExplorerTexts): string {
+  return names.length <= 4 ? names.join(', ') : t('{$names} and {$count :number} more', { count: names.length - 3, names: names.slice(0, 3).join(', ') });
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1000) return `${bytes} bytes`;
-  return bytes < 1e6 ? `${Math.round(bytes / 1000)} KB` : `${(bytes / 1e6).toFixed(1)} MB`;
+function formatBytes(bytes: number, t: ExplorerTexts): string {
+  if (bytes < 1000) return t('{$count :number} bytes', { count: bytes });
+  return bytes < 1e6 ? `${t.fixed(bytes / 1000, 0)} KB` : `${t.fixed(bytes / 1e6, 1)} MB`;
 }

@@ -7,6 +7,7 @@ export interface PageMeta {
   noindex?: boolean;
   /** Picture that messengers and social networks show, taken by `scripts/capture-start-page.ts`. */
   preview: { alt: string; image: string };
+  /** The page translates it. Addresses and link previews stay English. */
   title: string;
 }
 
@@ -16,8 +17,7 @@ const EXPLORER_PREVIEW = {
   image: '/preview-explorer.jpg',
 };
 
-/** Every page by path. The build writes one HTML file per entry and a sitemap. */
-export const PAGES: Readonly<Record<string, PageMeta>> = {
+const pages = {
   '/': {
     description: 'Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, lines, maps, histograms and parallel coordinates, with per-row styling, configurable gestures and typed events.',
     preview: EXPLORER_PREVIEW,
@@ -71,4 +71,8 @@ export const PAGES: Readonly<Record<string, PageMeta>> = {
     preview: EXPLORER_PREVIEW,
     title: 'Scatter plot fixture — m-charts',
   },
-};
+} as const satisfies Readonly<Record<string, PageMeta>>;
+
+type Page = (typeof pages)[keyof typeof pages];
+/** Every page by path. The build writes one HTML file per entry and a sitemap. */
+export const PAGES: Readonly<Record<string, PageMeta & Pick<Page, 'title'>>> = pages;

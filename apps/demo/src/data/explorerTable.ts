@@ -1,3 +1,5 @@
+import { localizeNumber } from '../intl/formats.ts';
+
 /** Columns of any table, encoded once so that every plot can draw them. */
 export type ColumnKind = 'category' | 'number' | 'time';
 export interface Range { readonly max: number; readonly min: number }
@@ -51,8 +53,6 @@ const CATEGORY_COLORS = [
 const OTHER_COLOR = [128, 134, 145] as const;
 const LOW_COLOR = [132, 185, 243] as const;
 const HIGH_COLOR = [23, 87, 172] as const;
-
-export const formatCount = (count: number) => count.toLocaleString('en-US');
 
 /** Numbers that end on round steps, so that an axis with five ticks has round labels. */
 export function roundDomain({ max, min }: Range): Range {
@@ -114,7 +114,7 @@ function formatTime(epochMs: number, step: number, span: number): string {
 }
 
 /** A tick label with as many digits as the visible range needs. */
-export function formatTick(column: TableColumn, position: number, { max, min }: Range): string {
+export function formatTick(column: TableColumn, position: number, { max, min }: Range, locale: string): string {
   if (column.kind === 'category') return column.categories?.[Math.round(position)] ?? '';
   const step = Math.max((max - min) / 4, Number.MIN_VALUE);
   const origin = column.origin ?? 0;
@@ -122,19 +122,19 @@ export function formatTick(column: TableColumn, position: number, { max, min }: 
   // A formula can move a time further than a date reaches.
   if (column.kind === 'time' && Math.abs(value) <= MAX_DATE_MS) return formatTime(value, step, max - min);
   const size = Math.max(Math.abs(origin + min), Math.abs(origin + max));
-  if (size >= 1e15) return String(Math.abs(value) < step / 1000 ? 0 : Number(value.toPrecision(3)));
+  if (size >= 1e15) return localizeNumber(String(Math.abs(value) < step / 1000 ? 0 : Number(value.toPrecision(3))), locale);
   if (size >= 1e5 && step >= size / 1000) {
-    return new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, notation: 'compact' }).format(value);
+    return new Intl.NumberFormat(locale, { maximumFractionDigits: 2, notation: 'compact' }).format(value);
   }
   const digits = 1 - Math.floor(Math.log10(step));
-  if (digits > 8) return value.toExponential(2);
-  return String(Number(value.toFixed(Math.max(0, digits))));
+  if (digits > 8) return localizeNumber(value.toExponential(2), locale);
+  return localizeNumber(String(Number(value.toFixed(Math.max(0, digits)))), locale);
 }
 
-/** One value for a tooltip. */
-export function formatValue(column: TableColumn, position: number): string {
-  if (column.kind === 'category') return column.categories?.[position] ?? 'missing';
-  if (!Number.isFinite(position)) return 'missing';
+/** One value for a tooltip, or null when it is missing. */
+export function formatValue(column: TableColumn, position: number, locale: string): string | null {
+  if (column.kind === 'category') return column.categories?.[position] ?? null;
+  if (!Number.isFinite(position)) return null;
   const value = (column.origin ?? 0) + position;
   if (column.kind === 'time' && Math.abs(value) <= MAX_DATE_MS) {
     return new Date(value).toISOString().replace('T', ' ').replace(/(:00)?\.000Z$|Z$/u, '');
@@ -143,8 +143,8 @@ export function formatValue(column: TableColumn, position: number): string {
   const exact = column.decimals !== undefined ? Number(value.toFixed(column.decimals))
     : Number(value.toPrecision(column.values instanceof Float32Array ? 7 : 15));
   const text = (Math.abs(exact) >= 1e-4 && Math.abs(exact) < 1e15) || exact === 0
-    ? exact.toLocaleString('en-US', { maximumFractionDigits: 12, useGrouping: Math.abs(exact) >= 10_000 })
-    : String(exact);
+    ? exact.toLocaleString(locale, { maximumFractionDigits: 12, useGrouping: Math.abs(exact) >= 10_000 })
+    : localizeNumber(String(exact), locale);
   return column.unit === undefined ? text : `${text} ${column.unit}`;
 }
 
@@ -180,19 +180,20 @@ export function suitsLines(x: TableColumn, y: TableColumn, series: TableColumn |
 export interface LegendItem { readonly color: string; readonly label: string }
 const css = (color: readonly number[]) => `rgb(${color.join(' ')})`;
 
-export function createLegend(column: TableColumn): readonly LegendItem[] {
+/** `nameRest` names the categories that have no color of their own. */
+export function createLegend(column: TableColumn, locale: string, nameRest: (count: number) => string): readonly LegendItem[] {
   if (column.kind !== 'category') {
     const { max, min } = column.domain;
     return [
-      { color: css(LOW_COLOR), label: formatTick(column, min, column.domain) },
-      { color: css(HIGH_COLOR), label: formatTick(column, max, column.domain) },
+      { color: css(LOW_COLOR), label: formatTick(column, min, column.domain, locale) },
+      { color: css(HIGH_COLOR), label: formatTick(column, max, column.domain, locale) },
     ];
   }
   const categories = column.categories ?? [];
   const items = categories.slice(0, CATEGORY_COLORS.length)
     .map((label, index) => ({ color: css(CATEGORY_COLORS[index]!), label }));
   const rest = categories.length - items.length;
-  if (rest > 0) items.push({ color: css(OTHER_COLOR), label: `${rest} more` });
+  if (rest > 0) items.push({ color: css(OTHER_COLOR), label: nameRest(rest) });
   return items;
 }
 

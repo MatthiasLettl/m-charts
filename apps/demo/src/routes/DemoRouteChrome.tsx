@@ -2,6 +2,9 @@ import { Cpu, LayoutGrid } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button } from '../components/ui/button.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { LanguageSwitch } from '../intl/LanguageSwitch.tsx';
+import { getCommonTexts } from '../intl/texts/common.ts';
 import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
 import { REPOSITORY_URL } from '../state/demoRouteMeta.ts';
 import { shortenGpuName, type DemoGpu } from '../state/demoGpu.ts';
@@ -39,6 +42,7 @@ interface InteractionCheatSheetProps {
 }
 
 export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTopBarProps) {
+  const t = useTexts(getCommonTexts);
   return (
     <header className="app-topbar sticky top-0 z-30 min-w-0 border-b border-border bg-card">
       <div className="flex h-14 min-w-0 items-center justify-between gap-3 px-[clamp(0.6rem,1.2vw,1rem)]">
@@ -47,7 +51,7 @@ export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTo
           <span aria-hidden="true" className="text-xl font-light text-muted-foreground/50 max-[700px]:hidden">
             /
           </span>
-          <h1 className="app-topbar-title m-0 min-w-0 truncate min-[521px]:shrink-0 max-[380px]:sr-only max-[520px]:text-[0.8125rem] text-[0.9375rem] font-semibold tracking-tight text-foreground">
+          <h1 className="app-topbar-title m-0 min-w-0 truncate min-[521px]:shrink-0 max-[430px]:sr-only max-[520px]:text-[0.8125rem] text-[0.9375rem] font-semibold tracking-tight text-foreground">
             <span className="max-[520px]:hidden">{title}</span>
             {/* Narrow bars drop the "m-" prefix so the chart name fits next to the switch. */}
             <span className="hidden max-[520px]:inline">{title.replace(/^m-/, '')}</span>
@@ -63,32 +67,33 @@ export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTo
             </>
           )}
         </div>
-        <nav aria-label="Plot navigation" className="flex shrink-0 items-center gap-1">
+        <nav aria-label={t('Plot navigation')} className="flex shrink-0 items-center gap-1">
           {/* Below 520 px the brand logo links to the overview, freeing room for the chart title. */}
           <Button asChild className="max-[520px]:hidden" size="sm" variant="ghost">
             <Link to={overviewTo}>
               <LayoutGrid aria-hidden="true" />
-              <span className="max-[860px]:sr-only">Overview</span>
+              <span className="max-[860px]:sr-only">{t('Overview')}</span>
             </Link>
           </Button>
           <Button asChild className="max-[520px]:hidden" size="icon" variant="ghost">
             <a
-              aria-label="m-charts on GitHub"
+              aria-label={t('m-charts on GitHub')}
               href={REPOSITORY_URL}
               rel="noreferrer"
               target="_blank"
-              title="m-charts on GitHub"
+              title={t('m-charts on GitHub')}
             >
               <GithubMark />
             </a>
           </Button>
+          <LanguageSwitch />
           <ThemeModeSwitch />
         </nav>
       </div>
       {gpu?.software === true ? (
         <p className="m-0 flex items-center gap-1.5 bg-amber-500/15 px-[clamp(0.6rem,1.2vw,1rem)] py-1 text-xs text-amber-800 min-[960px]:hidden dark:text-amber-200">
           <Cpu aria-hidden="true" className="size-3.5 shrink-0" />
-          Software rendering, slower than with a GPU
+          {t('Software rendering, slower than with a GPU')}
         </p>
       ) : null}
     </header>
@@ -97,6 +102,7 @@ export function DemoTopBar({ gpu, overviewTo, renderer, title, variant }: DemoTo
 
 /** Names the GPU where there is room. Narrow screens get the warning about software below the bar. */
 function GpuBadge({ info }: { info: DemoGpu | null }) {
+  const t = useTexts(getCommonTexts);
   if (info?.software === undefined) return null;
   const name = shortenGpuName(info.gpu);
   if (info.software) {
@@ -105,10 +111,11 @@ function GpuBadge({ info }: { info: DemoGpu | null }) {
         className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-500/40 max-[960px]:hidden bg-amber-500/15 px-2 py-0.5 text-xs font-medium text-amber-800 dark:text-amber-200"
         data-software="true"
         data-testid="gpu-badge"
-        title={`This browser draws on the CPU${name === null ? '' : ` (${name})`}. Charts are slower than with a GPU.`}
+        title={name === null ? t('This browser draws on the CPU. Charts are slower than with a GPU.')
+          : t('This browser draws on the CPU ({$name}). Charts are slower than with a GPU.', { name })}
       >
         <Cpu aria-hidden="true" className="size-3.5" />
-        Software rendering
+        {t('Software rendering')}
       </span>
     );
   }
@@ -133,12 +140,13 @@ const RENDERER_LABEL: Readonly<Record<DemoRenderer, string>> = {
 
 /** Picks the renderer through the `renderer` URL parameter. The plot keeps its data. */
 export function RendererSwitch({ resolved }: { resolved: ResolvedDemoRenderer | null }) {
+  const t = useTexts(getCommonTexts);
   const [renderer, setRenderer] = useDemoRenderer();
   const webgpuSupport = useWebgpuSupport();
-  const autoDetail = resolved === null ? 'starting' : `using ${RENDERER_LABEL[resolved]}`;
+  const autoDetail = resolved === null ? t('starting') : t('using {$name}', { name: RENDERER_LABEL[resolved] });
   return (
     <SegmentedControl
-      aria-label="Renderer"
+      aria-label={t('Renderer')}
       className="shrink-0 gap-0.5 p-0.5"
       data-resolved-renderer={resolved ?? undefined}
       data-testid="renderer-switch"
@@ -151,12 +159,12 @@ export function RendererSwitch({ resolved }: { resolved: ResolvedDemoRenderer | 
         const unavailable = value === 'webgpu' && webgpuSupport === 'unavailable';
         return (
           <SegmentedControlItem
-            aria-label={value === 'auto' ? `Auto, ${autoDetail}` : RENDERER_LABEL[value]}
+            aria-label={value === 'auto' ? t('Auto, {$detail}', { detail: autoDetail }) : RENDERER_LABEL[value]}
             // Narrow screens drop the check mark; the raised border still marks the choice.
             className="flex-row gap-1.5 px-2 py-1 pr-5 font-medium whitespace-nowrap max-[520px]:px-2 max-[520px]:[&>span[data-state]]:hidden max-[380px]:px-1.5 max-[380px]:text-[0.6875rem]"
             disabled={unavailable && renderer !== 'webgpu'}
             key={value}
-            title={unavailable ? 'WebGPU is not available in this browser' : value === 'auto' ? `Auto: ${autoDetail}` : undefined}
+            title={unavailable ? t('WebGPU is not available in this browser') : value === 'auto' ? t('Auto: {$detail}', { detail: autoDetail }) : undefined}
             value={value}
           >
             {value === 'auto' && renderer === 'auto' && resolved !== null ? (
@@ -204,9 +212,10 @@ export function RendererBadge({
 
 /** The m-charts logo link. `compact` hides the word mark on narrow screens. */
 export function BrandLink({ compact = false, to }: { compact?: boolean; to: string }) {
+  const t = useTexts(getCommonTexts);
   return (
     <Link
-      aria-label="m-charts home"
+      aria-label={t('m-charts home')}
       className={cn(
         'inline-flex shrink-0 items-center gap-2 rounded-md text-[0.9375rem] font-semibold tracking-tight text-foreground no-underline',
         FOCUS_OUTLINE,
@@ -247,9 +256,10 @@ export function GithubMark() {
 }
 
 export function InteractionCheatSheet({ groups, tryItems }: InteractionCheatSheetProps) {
+  const t = useTexts(getCommonTexts);
   return (
     <section className="control-section interaction-cheat-sheet interaction-guide">
-      <h2>How to interact</h2>
+      <h2>{t('How to interact')}</h2>
       {tryItems === undefined || tryItems.length === 0 ? null : (
         <ol className="try-this-list interaction-guide-list">
           {tryItems.map((item) => (
@@ -261,7 +271,7 @@ export function InteractionCheatSheet({ groups, tryItems }: InteractionCheatShee
         </ol>
       )}
       <details className="control-disclosure shortcut-help">
-        <summary>Advanced gestures</summary>
+        <summary>{t('Advanced gestures')}</summary>
         <div className="control-disclosure-body">
           <div className="interaction-cheat-sheet-grid">
             {groups.map((group) => (

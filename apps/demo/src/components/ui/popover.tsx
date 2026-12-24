@@ -1,4 +1,4 @@
-import { useId, type ComponentProps, type ReactNode, type ToggleEvent } from 'react';
+import { useId, type ComponentProps, type KeyboardEvent, type ReactNode, type ToggleEvent } from 'react';
 
 import { cn } from '../../lib/utils.ts';
 import { Button } from './button.tsx';
@@ -34,9 +34,11 @@ export function Popover({ children, content, contentClassName, ...button }: Omit
     // The panel would stay behind when the page moves on.
     window.addEventListener('scroll', () => { if (currentTarget.isConnected) currentTarget.hidePopover(); }, { once: true });
   };
+  // The browser leaves the panel open when a chart on the page uses Escape as well.
+  const close = ({ key }: KeyboardEvent) => { if (key === 'Escape') document.getElementById(id)?.hidePopover(); };
   return (
     <>
-      <Button popoverTarget={id} type="button" {...button}>{children}</Button>
+      <Button onKeyDown={close} popoverTarget={id} type="button" {...button}>{children}</Button>
       <div
         className={cn(
           'fixed inset-auto m-0 max-w-[calc(100vw-0.75rem)] overflow-auto rounded-xl border border-border bg-popover p-3 text-sm text-foreground shadow-lg',
@@ -44,6 +46,7 @@ export function Popover({ children, content, contentClassName, ...button }: Omit
         )}
         id={id}
         onBeforeToggle={place}
+        onKeyDown={close}
         popover="auto"
       >
         {content}

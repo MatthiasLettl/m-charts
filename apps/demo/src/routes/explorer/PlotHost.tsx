@@ -12,6 +12,8 @@ import type { DragBoxes } from './dragBoxes.ts';
 import type { Controls } from './gestures.ts';
 import type { XyMode } from './looks.ts';
 import type { ExplorerPlot, PlotSetup } from './plots.ts';
+import { useTexts } from '../../intl/LanguageProvider.tsx';
+import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
 export type PlotState = 'failed' | 'ready';
 
@@ -25,7 +27,7 @@ export interface PlotGroup {
   readonly setup: Pick<PlotSetup, 'ids' | 'renderer' | 'selection' | 'sharedGpu' | 'table'>;
 }
 
-export type CreatePlot<View> = (host: HTMLElement, setup: PlotSetup, view?: View) => Promise<ExplorerPlot<View>>;
+export type CreatePlot<View> = (host: HTMLElement, setup: Omit<PlotSetup, 't'>, view?: View) => Promise<ExplorerPlot<View>>;
 
 /** Time for the browser to restore a WebGL2 context before the plot starts again. */
 const RESTORE_MS = 1000;
@@ -46,6 +48,7 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
   resetSlot?: HTMLElement | null;
   steps: number;
 }) {
+  const t = useTexts(getExplorerTexts);
   const { themeMode } = useThemeMode();
   const themeRef = useRef(themeMode);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -132,16 +135,16 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
 
   const resetButton = !zoomed ? null : (
     <Button
-      aria-label="Reset zoom"
+      aria-label={t('Reset zoom')}
       className={cn('h-7 bg-card/90 px-2 text-xs', resetSlot ? 'pointer-coarse:h-9' : 'absolute top-2 right-2 z-10')}
       onClick={() => plot?.resetZoom()}
       size="sm"
-      title="Reset zoom"
+      title={t('Reset zoom')}
       variant="outline"
     >
       <RotateCcw aria-hidden="true" className="size-3" />
       {/* Next to other buttons there is not always room. */}
-      <span className={cn(resetSlot && 'max-xl:hidden')}>Reset zoom</span>
+      <span className={cn(resetSlot && 'max-xl:hidden')}>{t('Reset zoom')}</span>
     </Button>
   );
   return (
@@ -151,7 +154,7 @@ export function PlotHost<View>({ colors, columnsKey, controls, create, group, id
       {boxes === null ? null : <Boxes boxes={boxes} />}
       {plot !== null ? null : (
         <p className="absolute inset-0 m-0 grid place-items-center p-4 text-center text-sm text-muted-foreground">
-          {failed ? 'This chart could not start in this browser.' : 'Drawing…'}
+          {failed ? t('This chart could not start in this browser.') : t('Drawing…')}
         </p>
       )}
       {resetSlot ? createPortal(resetButton, resetSlot) : resetButton}

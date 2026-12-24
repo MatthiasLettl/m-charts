@@ -1,5 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigationType } from 'react-router-dom';
+import { useTexts } from './intl/LanguageProvider.tsx';
+import { getCommonTexts } from './intl/texts/common.ts';
 import { NOT_FOUND_TITLE, PAGES, SITE_URL } from './pageMeta.ts';
 import { OverviewPage } from './routes/OverviewPage.tsx';
 
@@ -34,14 +36,15 @@ function ScrollToTopOnPageChange() {
 // HTML (staticPages.ts); this keeps them right during client-side navigation.
 function DocumentMeta() {
   const { pathname } = useLocation();
+  const t = useTexts(getCommonTexts);
   useEffect(() => {
     // Routes match case-insensitively and with a trailing slash.
     const path = pathname.toLowerCase().replace(/\/+$/u, '') || '/';
-    const page = PAGES[path];
-    document.title = page?.title ?? NOT_FOUND_TITLE;
+    const page = Object.hasOwn(PAGES, path) ? PAGES[path as keyof typeof PAGES] : undefined;
+    document.title = t(page?.title ?? NOT_FOUND_TITLE);
     document.querySelector('link[rel="canonical"]')
       ?.setAttribute('href', `${SITE_URL}${page === undefined ? '/' : path}`);
-  }, [pathname]);
+  }, [pathname, t]);
   return null;
 }
 

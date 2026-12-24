@@ -7,6 +7,8 @@ import {
 import { fitBarNames } from '../../apps/demo/src/routes/explorer/barNames.ts';
 import { CsvRows, readTableFile, TableFileError, type ReadLimits } from '../../apps/demo/src/data/readTableFile.ts';
 
+const EN = 'en-US';
+
 const LIMITS: ReadLimits = { rows: 1_000_000, values: 10_000_000 };
 const read = (text: BlobPart, limits = LIMITS) => readTableFile(new Blob([text]), limits);
 const numbers = (column: TableColumn | undefined) => [...column!.values];
@@ -43,8 +45,8 @@ const names = (column: TableColumn | undefined) => [...column!.values].map((valu
   assert.equal(when!.origin, Date.UTC(2024, 4, 31, 8, 30));
   assert.deepEqual(numbers(when), [0, 15.5 * 3_600_000, 15.5 * 3_600_000]);
   assert.deepEqual(names(city), ['Rome', '(empty)', 'Oslo']);
-  assert.equal(formatValue(when!, 0), '2024-05-31 08:30');
-  assert.equal(formatValue(price!, NaN), 'missing');
+  assert.equal(formatValue(when!, 0, EN), '2024-05-31 08:30');
+  assert.equal(formatValue(price!, NaN, EN), null);
 }
 
 // Excel in many countries writes semicolons, decimal commas and an older encoding.
@@ -68,13 +70,13 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
   const sorted = [...days.slice(0, 12).flatMap((day) => Array.from({ length: 300 }, () => `${day}/1/2024`)), ...days.slice(12).map((day) => `${day}/1/2024`)];
   const { ambiguousDates, columns, unreadable } = await read(`d\n${sorted.join('\n')}`);
   assert.deepEqual([ambiguousDates, unreadable, columns[0]!.origin], [[], 0, Date.UTC(2024, 0, 1)]);
-  assert.equal(formatValue(columns[0]!, columns[0]!.values[300]!), '2024-01-02 00:00');
+  assert.equal(formatValue(columns[0]!, columns[0]!.values[300]!, EN), '2024-01-02 00:00');
   assert.deepEqual((await read('d,v\n1/2/2024,1\n3/4/2024,2')).ambiguousDates, ['d']);
 }
 // Times of day with AM and PM, and values that are no time.
 {
   const { columns } = await read('t\n1/31/2024 12:05 AM\n1/31/2024 1:05:09 PM');
-  assert.deepEqual([...columns[0]!.values].map((value) => formatValue(columns[0]!, value)), ['2024-01-31 00:05', '2024-01-31 13:05:09']);
+  assert.deepEqual([...columns[0]!.values].map((value) => formatValue(columns[0]!, value, EN)), ['2024-01-31 00:05', '2024-01-31 13:05:09']);
   const rows = Array.from({ length: 98 }, () => '2024-01-31 10:00');
   const { unreadable } = await read(['t', ...rows, '2024-01-31 24:57', '2024-01-31T10:00:00+98:85'].join('\n'));
   assert.equal(unreadable, 2);
@@ -165,7 +167,7 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
 {
   const { columns, unreadable } = await read(['id,amount,time,share', '1234567,1234567.89,1700000001,0.123456789',
     '7654321,0.1,1700000002,0.1'].join('\n'));
-  const shown = columns.slice(0, 4).map((column) => [...column.values].map((value) => formatValue(column, value)));
+  const shown = columns.slice(0, 4).map((column) => [...column.values].map((value) => formatValue(column, value, EN)));
   assert.deepEqual(shown, [
     ['1,234,567', '7,654,321'], ['1,234,567.89', '0.1'], ['1,700,000,001', '1,700,000,002'], ['0.123456789', '0.1'],
   ]);
@@ -174,7 +176,7 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
   const time = columns[2]!;
   assert.equal(new Set(Float32Array.from(time.values)).size, 2);
   assert.ok(time.domain.min <= time.values[0]! && time.domain.max >= time.values[1]!);
-  assert.equal(formatTick(time, 1_700_000_001 - time.origin!, time.domain), '1700000001');
+  assert.equal(formatTick(time, 1_700_000_001 - time.origin!, time.domain, EN), '1700000001');
   // Rounded ids would be other ids.
   assert.equal((await read(`id\n${'9'.repeat(19)}\n${'1\n'.repeat(40)}`)).unreadable, 1);
 }
@@ -189,11 +191,11 @@ assert.equal((await read('d,v\n31/5/2024,1\n1/6/2024,2')).columns[0]!.origin, Da
   assert.equal(unreadable, 3);
   assert.deepEqual(columns[0]!.domain, { max: 2, min: 0 });
   const cents = (await read('v\n1234567890123.01\n1234567890123.00')).columns[0]!;
-  assert.deepEqual([...cents.values].map((value) => formatValue(cents, value)), ['1,234,567,890,123.01', '1,234,567,890,123']);
+  assert.deepEqual([...cents.values].map((value) => formatValue(cents, value, EN)), ['1,234,567,890,123.01', '1,234,567,890,123']);
   const signed = (await read('v\n-30000000000000.01\n30000000000000.01')).columns[0]!;
-  assert.equal(formatValue(signed, signed.values[1]!), '30,000,000,000,000.01');
+  assert.equal(formatValue(signed, signed.values[1]!, EN), '30,000,000,000,000.01');
   const large = (await read('v\n30000000000000.01\n30000000000000.00')).columns[0]!;
-  assert.deepEqual([...large.values].map((value) => formatValue(large, value)), ['30,000,000,000,000.01', '30,000,000,000,000']);
+  assert.deepEqual([...large.values].map((value) => formatValue(large, value, EN)), ['30,000,000,000,000.01', '30,000,000,000,000']);
 }
 
 // Files without names, and with years as names.
@@ -263,20 +265,20 @@ for (const [min, max, from, to, steps] of [
 // Labels get as many digits as the visible range needs.
 {
   const column = { domain: { max: 1, min: 0 }, key: 'a', kind: 'number', label: 'A', values: new Float32Array(1) } as const;
-  assert.equal(formatTick(column, 0.25, { max: 1, min: 0 }), '0.25');
-  assert.equal(formatTick(column, 1_250_000, { max: 5e6, min: 0 }), '1.25M');
-  assert.equal(formatTick(column, 1_250_001, { max: 1_250_004, min: 1_250_000 }), '1250001');
-  assert.equal(formatTick(column, 5e29, { max: 2e30, min: 0 }), '5e+29');
-  assert.equal(formatValue(column, 2 ** 100), '1.267651e+30');
+  assert.equal(formatTick(column, 0.25, { max: 1, min: 0 }, EN), '0.25');
+  assert.equal(formatTick(column, 1_250_000, { max: 5e6, min: 0 }, EN), '1.25M');
+  assert.equal(formatTick(column, 1_250_001, { max: 1_250_004, min: 1_250_000 }, EN), '1250001');
+  assert.equal(formatTick(column, 5e29, { max: 2e30, min: 0 }, EN), '5e+29');
+  assert.equal(formatValue(column, 2 ** 100, EN), '1.267651e+30');
   const time = { ...column, kind: 'time', origin: Date.UTC(2024, 4, 31) } as const;
-  assert.equal(formatTick(time, 86_400_000, { max: 8 * 86_400_000, min: 0 }), '2024-06-01');
-  assert.equal(formatTick(time, 1.75 * 86_400_000, { max: 7 * 86_400_000, min: 0 }), '06-01 18:00');
+  assert.equal(formatTick(time, 86_400_000, { max: 8 * 86_400_000, min: 0 }, EN), '2024-06-01');
+  assert.equal(formatTick(time, 1.75 * 86_400_000, { max: 7 * 86_400_000, min: 0 }, EN), '06-01 18:00');
   // Every tick of an axis has the same form.
-  assert.equal(formatTick(time, 0, { max: 7 * 86_400_000, min: 0 }), '05-31 00:00');
-  assert.equal(formatTick(time, 86_400_000, { max: 4 * 86_400_000, min: 0 }), '2024-06-01');
-  assert.equal(formatTick(time, 75_000, { max: 300_000, min: 0 }), '00:01:15');
-  assert.notEqual(formatTick(time, 1e16, { max: 2e16, min: 0 }), '');
-  assert.equal(formatTick(time, 3_600_000, { max: 4 * 3_600_000, min: 0 }), '01:00');
+  assert.equal(formatTick(time, 0, { max: 7 * 86_400_000, min: 0 }, EN), '05-31 00:00');
+  assert.equal(formatTick(time, 86_400_000, { max: 4 * 86_400_000, min: 0 }, EN), '2024-06-01');
+  assert.equal(formatTick(time, 75_000, { max: 300_000, min: 0 }, EN), '00:01:15');
+  assert.notEqual(formatTick(time, 1e16, { max: 2e16, min: 0 }, EN), '');
+  assert.equal(formatTick(time, 3_600_000, { max: 4 * 3_600_000, min: 0 }, EN), '01:00');
 }
 
 // Suggestions use what a column holds, and a row counter only as a last resort.
@@ -292,7 +294,7 @@ for (const [min, max, from, to, steps] of [
   const colors = createRowColors(kind, 30);
   assert.notDeepEqual(colors.slice(0, 4), colors.slice(4, 8));
   assert.deepEqual(colors.slice(0, 4), colors.slice(8, 12));
-  assert.deepEqual(createLegend(kind).map((item) => item.label), ['a', 'b']);
+  assert.deepEqual(createLegend(kind, EN, String).map((item) => item.label), ['a', 'b']);
 }
 
 // Places need the names and the range of degrees, and both halves of the same pair.

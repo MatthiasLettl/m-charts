@@ -15,6 +15,7 @@
  */
 @import "tailwindcss/utilities.css" layer(utilities) source(none);
 @source "./components/ui";
+@source "./intl";
 @source "./lib";
 @source "./routes/ExplorerPage.tsx";
 @source "./routes/explorer";
@@ -116,4 +117,14 @@
 
 [data-theme="dark"] .maplibregl-map .maplibregl-ctrl-attrib a {
   color: inherit;
+}
+
+/* The package names the rail for missing values in English. */
+html:lang(de) .parallel-fast-axis-missing-rail > span {
+  font-size: 0;
+}
+
+html:lang(de) .parallel-fast-axis-missing-rail > span::after {
+  content: "∅ Fehlt";
+  font-size: 0.6rem;
 }

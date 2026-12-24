@@ -12,6 +12,10 @@ import { BrandLink, GithubMark } from './DemoRouteChrome.tsx';
 import { ChartGallery } from './overview/ChartGallery.tsx';
 import { ExplorerTour } from './overview/ExplorerTour.tsx';
 import { QuickStart } from './overview/QuickStart.tsx';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { LanguageSwitch } from '../intl/LanguageSwitch.tsx';
+import { LinkText } from '../intl/LinkText.tsx';
+import { getOverviewTexts, overviewLinkTexts } from '../intl/texts/overview.ts';
 
 const NPM_URL = 'https://www.npmjs.com/package/@matthiaslettl/m-charts';
 const GUIDE_URL = `${REPOSITORY_URL}/blob/main/packages/m-charts/llms.md`;
@@ -22,7 +26,7 @@ const INLINE_LINK = cn(
 const WIDTH = 'mx-auto w-full max-w-[77rem] px-4 sm:px-6';
 
 /** Topic, what m-charts does, what stays with the application. */
-const ROLES: readonly (readonly [string, string, string])[] = [
+const ROLES = [
   ['Data', 'Bins, filters and transforms the rows you loaded', 'Where rows come from and which ones to load'],
   [
     'Drawing',
@@ -44,9 +48,10 @@ const ROLES: readonly (readonly [string, string, string])[] = [
     'Optional axes, highlights, and the positions for your overlays',
     'Selection outlines, tooltips, legends and menus: your app draws them',
   ],
-];
+] as const;
 
 export function OverviewPage() {
+  const t = useTexts(getOverviewTexts);
   const { search } = useLocation();
   const { themePreference } = useThemeMode();
   const explorerTo = createThemeAwareTo('/explorer', search, themePreference, { preserveKeys: ['renderer'] });
@@ -56,17 +61,18 @@ export function OverviewPage() {
       <header className="sticky top-0 z-30 border-b border-border bg-background/90 backdrop-blur">
         <div className={cn(WIDTH, 'flex h-14 items-center justify-between')}>
           <BrandLink to={createThemeAwareTo('/', search, themePreference)} />
-          <nav aria-label="Site" className="-mr-2 flex items-center gap-0.5">
-            <Button asChild size="sm" variant="ghost"><Link to={explorerTo}>Explorer</Link></Button>
+          <nav aria-label={t('Site')} className="-mr-2 flex items-center gap-0.5">
+            <Button asChild size="sm" variant="ghost"><Link to={explorerTo}>{t('Explorer')}</Link></Button>
             <Button asChild className="max-sm:hidden" size="sm" variant="ghost">
-              <a href={DOCS_URL} rel="noreferrer" target="_blank">Docs</a>
+              <a href={DOCS_URL} rel="noreferrer" target="_blank">{t('Docs')}</a>
             </Button>
             <Button asChild size="sm" variant="ghost">
-              <a aria-label="m-charts on GitHub" href={REPOSITORY_URL} rel="noreferrer" target="_blank">
+              <a aria-label={t('m-charts on GitHub')} href={REPOSITORY_URL} rel="noreferrer" target="_blank">
                 <GithubMark />
                 <span className="max-sm:hidden">GitHub</span>
               </a>
             </Button>
+            <LanguageSwitch />
             <ThemeModeSwitch />
           </nav>
         </div>
@@ -77,29 +83,27 @@ export function OverviewPage() {
           <div aria-hidden="true" className="plot-paper absolute inset-x-0 top-0 -z-10 h-[34rem]" />
           <div className={cn(WIDTH, 'pt-10 pb-10 sm:pt-14 lg:pt-18 lg:pb-12')}>
             <p className="m-0 mb-4 font-mono text-xs leading-relaxed text-muted-foreground sm:mb-5 sm:text-[0.8125rem]">
-              Open source · WebGL2 · WebGPU · Rust/WASM
+              {t('Open source · WebGL2 · WebGPU · Rust/WASM')}
             </p>
             <h1
               className="m-0 max-w-[50rem] text-[2.125rem] leading-[1.06] font-semibold tracking-[-0.03em] text-balance sm:text-5xl lg:text-[3.5rem] xl:text-6xl"
               id="overview-title"
             >
-              Explore millions of rows without giving up control
+              {t('Explore millions of rows without giving up control')}
             </h1>
             <div className="mt-5 flex flex-wrap items-end justify-between gap-x-12 gap-y-6 lg:mt-6">
               <p className="m-0 max-w-[44rem] text-base leading-relaxed text-pretty text-muted-foreground sm:text-[1.0625rem]">
-                m-charts is a charting library that does the heavy work in the browser: drawing, binning, zooming,
-                selecting and filtering. You style individual rows, assign gestures and decide how your app responds to
-                events. It works with any framework or none. Open source under the MIT license:{' '}
+                {t('m-charts is a charting library that does the heavy work in the browser: drawing, binning, zooming, selecting and filtering. You style individual rows, assign gestures and decide how your app responds to events. It works with any framework or none. Open source under the MIT license:')}{' '}
                 <a className={INLINE_LINK} href={REPOSITORY_URL} rel="noreferrer" target="_blank">MatthiasLettl/m-charts</a>.
               </p>
               <div className="grid gap-2.5 max-sm:w-full sm:flex lg:pb-1.5">
                 <Button asChild size="lg">
                   <Link to={explorerTo}>
-                    Open the explorer
+                    {t('Open the explorer')}
                     <ArrowRight aria-hidden="true" />
                   </Link>
                 </Button>
-                <Button asChild size="lg" variant="outline"><a href="#chart-gallery">Browse charts</a></Button>
+                <Button asChild size="lg" variant="outline"><a href="#chart-gallery">{t('Browse charts')}</a></Button>
               </div>
             </div>
           </div>
@@ -108,26 +112,26 @@ export function OverviewPage() {
 
         <Section
           id="role"
-          text="m-charts does the work that has to stay fast with millions of rows. The decisions that shape your product stay in your code. Default gestures and axes get you started, and you can replace them."
-          title="What m-charts does, and what it leaves to you"
+          text={t('m-charts does the work that has to stay fast with millions of rows. The decisions that shape your product stay in your code. Default gestures and axes get you started, and you can replace them.')}
+          title={t('What m-charts does, and what it leaves to you')}
         >
           {/* Phones show the topic above both columns. The roles keep it a table there. */}
           <table className="w-full table-fixed border-collapse text-left text-[0.9375rem] leading-normal max-sm:block" role="table">
             <thead className="max-sm:sr-only" role="rowgroup">
               <tr className="text-sm text-muted-foreground" role="row">
-                <th className="w-32 pb-3 font-medium" role="columnheader" scope="col">Topic</th>
+                <th className="w-32 pb-3 font-medium" role="columnheader" scope="col">{t('Topic')}</th>
                 <th className="pr-8 pb-3 font-medium" role="columnheader" scope="col">m-charts</th>
-                <th className="pb-3 font-medium" role="columnheader" scope="col">You decide</th>
+                <th className="pb-3 font-medium" role="columnheader" scope="col">{t('You decide')}</th>
               </tr>
             </thead>
             <tbody className="max-sm:block" role="rowgroup">
               {ROLES.map(([topic, library, app]) => (
                 <tr className="border-t border-border max-sm:block max-sm:py-5 max-sm:first:border-t-0 max-sm:first:pt-0" key={topic} role="row">
-                  <th className="py-4 pr-4 align-top font-semibold max-sm:mb-2 max-sm:block max-sm:p-0 max-sm:text-base" role="rowheader" scope="row">{topic}</th>
-                  {([['m-charts', library], ['You decide', app]] as const).map(([side, answer]) => (
+                  <th className="py-4 pr-4 align-top font-semibold max-sm:mb-2 max-sm:block max-sm:p-0 max-sm:text-base" role="rowheader" scope="row">{t(topic)}</th>
+                  {([['m-charts', library], [t('You decide'), app]] as const).map(([side, answer]) => (
                     <td className="py-4 pr-8 align-top text-pretty last:pr-0 max-sm:grid max-sm:grid-cols-[5.5rem_1fr] max-sm:p-0 max-sm:not-first:mt-1.5" key={side} role="cell">
                       <span aria-hidden="true" className="text-sm leading-[1.6] text-muted-foreground sm:hidden">{side}</span>
-                      <span>{answer}</span>
+                      <span>{t(answer)}</span>
                     </td>
                   ))}
                 </tr>
@@ -139,21 +143,13 @@ export function OverviewPage() {
         <Section
           id="start"
           text={(
-            <>
-              m-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest:
-              the package includes{' '}
-              <a
-                className={INLINE_LINK}
-                href={GUIDE_URL}
-                rel="noreferrer"
-                target="_blank"
-              >
-                an integration guide
-              </a>{' '}
-              written for agents and people.
-            </>
+            <LinkText
+              german={overviewLinkTexts}
+              link={({ children }) => <a className={INLINE_LINK} href={GUIDE_URL} rel="noreferrer" target="_blank">{children}</a>}
+              text="m-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest: the package includes {#link}an integration guide{/link} written for agents and people."
+            />
           )}
-          title="Start with your own rows"
+          title={t('Start with your own rows')}
         >
           <QuickStart />
         </Section>
@@ -167,8 +163,8 @@ export function OverviewPage() {
       <footer className="border-t border-border">
         <div className={cn(WIDTH, 'flex flex-wrap items-center justify-between gap-x-8 gap-y-3 py-8 text-sm text-muted-foreground')}>
           <span>m-charts · MIT</span>
-          <nav aria-label="More" className="-mx-2 flex flex-wrap">
-            {([['Docs', DOCS_URL], ['npm', NPM_URL], ['Source on GitHub', REPOSITORY_URL]] as const).map(([label, url]) => (
+          <nav aria-label={t('More')} className="-mx-2 flex flex-wrap">
+            {([[t('Docs'), DOCS_URL], ['npm', NPM_URL], [t('Source on GitHub'), REPOSITORY_URL]] as const).map(([label, url]) => (
               <a className={cn('rounded-sm px-2 py-1 no-underline hover:text-foreground', FOCUS_OUTLINE)} href={url} key={label} rel="noreferrer" target="_blank">
                 {label}
               </a>

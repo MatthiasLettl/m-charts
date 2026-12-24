@@ -1,3 +1,5 @@
+import { LANGUAGE_PARAM_NAME } from '../intl/language.ts';
+
 export type ThemeMode = 'light' | 'dark';
 
 /** What the user chose. `system` follows the device and stays out of the URL. */
@@ -60,6 +62,7 @@ export function createThemeAwareTo(
       : new URLSearchParams(currentSearch);
   const params = new URLSearchParams();
   const preserveKeys = new Set<string>([
+    LANGUAGE_PARAM_NAME,
     ...getDefaultSearchKeys(path),
     ...(options.preserveKeys ?? []),
   ]);

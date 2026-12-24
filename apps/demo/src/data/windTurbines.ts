@@ -1,4 +1,5 @@
 import type { LineColor, LinePlotSpec, LineViewport } from '@matthiaslettl/m-charts';
+import type { LineTexts } from '../intl/texts/line.ts';
 import { categoryDomain, type ChartColumns, type ExplorerTable, type TableColumn } from './explorerTable.ts';
 
 export const FLEET_SIZE = 50;
@@ -135,39 +136,39 @@ const FLEET_NOTES = ['gearbox runs hot', 'low output', 'long standstill'] as con
 
 /** Lines whose names are in `hidden` are left out. The others keep their colors. */
 export function createTurbineSpec(
-  turbines: number, colors: readonly LineColor[], neutral: LineColor, hidden: ReadonlySet<string> = new Set(),
+  t: LineTexts, turbines: number, colors: readonly LineColor[], neutral: LineColor, hidden: ReadonlySet<string> = new Set(),
 ): LinePlotSpec {
-  const xLabel = TIME_FORMAT.label;
+  const xLabel = t('Time (UTC)');
   const lineColor = (index: number) => colors[index % colors.length]!;
   if (turbines > 1) {
     const first = turbines - FLEET_NOTES.length;
     return {
       plots: [
-        { id: 'wind', label: 'Wind (m/s)', yKey: 'wind' },
-        { id: 'power', label: 'Power (kW)', yKey: 'power' },
-        { id: 'temperature', label: 'Gearbox (°C)', yKey: 'gearbox' },
+        { id: 'wind', label: t('Wind (m/s)'), yKey: 'wind' },
+        { id: 'power', label: t('Power (kW)'), yKey: 'power' },
+        { id: 'temperature', label: t('Gearbox (°C)'), yKey: 'gearbox' },
       ],
       // Many lines in one quiet color, so that the ones to look at stand out.
       series: Array.from({ length: turbines }, (_, index) => (index < first
-        ? { color: neutral, label: `Turbine ${index + 1}`, opacity: 0.3, width: 1 }
-        : { color: lineColor([1, 0, 6][index - first]!), label: `Turbine ${index + 1}, ${FLEET_NOTES[index - first]}`, width: 1.75 })),
+        ? { color: neutral, label: t('Turbine {$number}', { number: String(index + 1) }), opacity: 0.3, width: 1 }
+        : { color: lineColor([1, 0, 6][index - first]!), label: t('Turbine {$number}, {$note}', { note: t(FLEET_NOTES[index - first]!), number: String(index + 1) }), width: 1.75 })),
       xLabel,
     };
   }
   const plots = [
-    { id: 'wind', label: 'Wind (m/s)', lines: [{ color: lineColor(0), label: 'Wind speed', yKey: 'wind' }] },
+    { id: 'wind', label: t('Wind (m/s)'), lines: [{ color: lineColor(0), label: t('Wind speed'), yKey: 'wind' }] },
     {
-      id: 'power', label: 'Power (kW)',
+      id: 'power', label: t('Power (kW)'),
       lines: [
-        { color: lineColor(2), label: 'Power', yKey: 'power' },
-        { color: lineColor(6), dash: 'dashed' as const, label: 'Expected at this wind', yKey: 'expected' },
+        { color: lineColor(2), label: t('Power'), yKey: 'power' },
+        { color: lineColor(6), dash: 'dashed' as const, label: t('Expected at this wind'), yKey: 'expected' },
       ],
     },
     {
-      id: 'temperature', label: 'Temperature (°C)',
+      id: 'temperature', label: t('Temperature (°C)'),
       lines: [
-        { color: lineColor(1), label: 'Gearbox', yKey: 'gearbox' },
-        { color: lineColor(3), label: 'Outside', yKey: 'outside' },
+        { color: lineColor(1), label: t('Gearbox'), yKey: 'gearbox' },
+        { color: lineColor(3), label: t('Outside'), yKey: 'outside' },
       ],
     },
   ];

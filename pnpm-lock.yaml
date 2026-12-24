@@ -72,6 +72,9 @@ importers:
 
   apps/demo:
     dependencies:
+      '@ccssmnn/intl':
+        specifier: 0.1.1
+        version: 0.1.1(react@19.2.7)
       '@fontsource-variable/geist':
         specifier: ^5.3.1
         version: 5.3.1
@@ -190,6 +193,11 @@ packages:
   '@babel/types@7.29.7':
     resolution: {integrity: sha512-4zBIxpPzowiZpusoFkyGVwakdRJUyuH5PxQ/PrqghfdFWWasvnCdPfQXHrenDai+gyLARulZjZowCOj6fjT4pA==}
     engines: {node: '>=6.9.0'}
+
+  '@ccssmnn/intl@0.1.1':
+    resolution: {integrity: sha512-bS+Pj92IxrRxFSA1rto94LpxwqdfPWKuTHjTdyvQrBBfL0AL8qQM/+PHJDvtMQ6udBdW7gGtDZE+UMrzu9ckdw==}
+    peerDependencies:
+      react: ^17.0.0 || ^18.0.0 || ^19.0.0
 
   '@emnapi/core@1.11.1':
     resolution: {integrity: sha512-RSvbQmHzdKzNsLYa/wHrbc3KN4sYLKAdPZxqiM2HATqv/SBk2/ENSHpvXGaLOMcsAyz0poEGqkmmKYG3OWiJEQ==}
@@ -1344,6 +1352,9 @@ packages:
     resolution: {integrity: sha512-9vAWeyIugeEHxp64//YDmnQmM7jEBzpxrw6iZVqwYrDo8BSz1/9H5Dy3OzlaizwDVaZEXP5pf3BvNHZOlkMm9Q==}
     engines: {node: '>=16.14.0', npm: '>=8.1.0'}
 
+  messageformat@4.0.0-13:
+    resolution: {integrity: sha512-MpP95/VX/5pvsLOLcrDFSS3z5kmhOGL92npbM+D9N3O/qWnfl1yu0i2QbbnXzU91U0i2CruhNRdU6rgx5+bKVw==}
+
   minimatch@10.2.5:
     resolution: {integrity: sha512-MULkVLfKGYDFYejP07QOurDLLQpcjk7Fw+7jXS2R2czRQzR56yHRveU5NDJEOviH+hETZKSkIk5c+T23GjFUMg==}
     engines: {node: 18 || 20 || >=22}
@@ -1739,6 +1750,11 @@ snapshots:
     dependencies:
       '@babel/helper-string-parser': 7.29.7
       '@babel/helper-validator-identifier': 7.29.7
+
+  '@ccssmnn/intl@0.1.1(react@19.2.7)':
+    dependencies:
+      messageformat: 4.0.0-13
+      react: 19.2.7
 
   '@emnapi/core@1.11.1':
     dependencies:
@@ -2736,6 +2752,8 @@ snapshots:
       - immer
       - react
       - use-sync-external-store
+
+  messageformat@4.0.0-13: {}
 
   minimatch@10.2.5:
     dependencies:

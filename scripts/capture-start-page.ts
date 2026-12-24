@@ -4,7 +4,7 @@
  *   pnpm dev --port 5292
  *   pnpm exec tsx scripts/capture-start-page.ts http://localhost:5292
  *
- * Add `tour`, `cards` or `previews` for only a part of them.
+ * Add `tour`, `tour-de`, `cards` or `previews` for only a part of them.
  * Needs a GPU with WebGPU. Run it again when the explorer or the charts look different.
  */
 import { readFile, writeFile } from 'node:fs/promises';
@@ -57,27 +57,34 @@ async function drag(page: Page, canvas: Locator, margin: Margin, from: Point, to
   await page.waitForTimeout(1200);
 }
 
+/** The names of the panels in the languages of the demo. */
+const TOURS = {
+  de: { distributions: 'Verteilungen', scatter: 'Fahrpreis nach Strecke' },
+  en: { distributions: 'Distributions', scatter: 'Fare by Distance' },
+} as const;
+
 /** The explorer in three steps: all rides, the morning selected, the airport rides up close. */
-async function captureTour(theme: (typeof THEMES)[number], size: 'desktop' | 'phone' | 'tablet'): Promise<void> {
+async function captureTour(theme: (typeof THEMES)[number], size: 'desktop' | 'phone' | 'tablet', language: keyof typeof TOURS): Promise<void> {
+  const names = TOURS[language];
   const viewport = { desktop: { height: 860, width: 1280 }, phone: { height: 900, width: 390 }, tablet: { height: 960, width: 1024 } }[size];
   const page = await browser.newPage({ colorScheme: theme, deviceScaleFactor: 2, viewport });
-  await page.goto(`${base}/explorer?points=1000000`);
+  await page.goto(`${base}/explorer?points=1000000&lang=${language}`);
   if (size === 'phone') await page.addStyleTag({ content: `
-    [aria-label="Fare by Distance"] .h-96 { height: 15rem }
-    [aria-label="Distributions"] > div > div { height: 11rem }
-    [aria-label="Distributions"] > div > div > :nth-child(n + 2) { display: none }` });
+    [aria-label="${names.scatter}"] .h-96 { height: 15rem }
+    [aria-label="${names.distributions}"] > div > div { height: 11rem }
+    [aria-label="${names.distributions}"] > div > div > :nth-child(n + 2) { display: none }` });
   await page.locator('main[data-charts="ready"]').waitFor({ timeout: 60_000 });
   await page.waitForTimeout(1500);
 
-  const scatter = page.getByRole('region', { name: 'Fare by Distance' });
-  const histograms = page.getByRole('region', { name: 'Distributions' });
+  const scatter = page.getByRole('region', { name: names.scatter });
+  const histograms = page.getByRole('region', { name: names.distributions });
   const top = await boxOf(scatter);
   const main = await boxOf(page.locator('main'));
   const distributions = await boxOf(histograms);
   const clip: Box = size === 'desktop' ? main
     : size === 'tablet' ? { ...main, height: top.y + top.height + 11 - main.y }
       : { height: distributions.y + distributions.height + 8 - (top.y - 8), width: 390, x: 0, y: top.y - 8 };
-  const shot = (step: number) => save(page, `tour-${step}-${size}-${theme}`, clip);
+  const shot = (step: number) => save(page, `tour-${language}-${step}-${size}-${theme}`, clip);
 
   await shot(1);
   await drag(page, histograms.locator('canvas').first(), HISTOGRAM_MARGIN, [6.2 / 24, 0.4], [10.2 / 24, 0.45], 'right');
@@ -275,7 +282,11 @@ async function capturePreview(name: string, headline: string, credit = ''): Prom
 
 const only = process.argv[3];
 for (const theme of THEMES) {
-  if (only === undefined || only === 'tour') await Promise.all((['desktop', 'tablet', 'phone'] as const).map((size) => captureTour(theme, size)));
+  for (const language of ['en', 'de'] as const) {
+    if (only === undefined || only === 'tour' || only === `tour-${language}`) {
+      await Promise.all((['desktop', 'tablet', 'phone'] as const).map((size) => captureTour(theme, size, language)));
+    }
+  }
   if (only === undefined || only === 'cards') await Promise.all((['scatter', 'line', 'map', 'histogram', 'parallel'] as const).map((chart) => captureCard(theme, chart)));
 }
 if (only === undefined || only === 'previews') {

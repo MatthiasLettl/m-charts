@@ -2,7 +2,7 @@ export const REPOSITORY_URL = 'https://github.com/MatthiasLettl/m-charts';
 export const DOCS_URL = `${REPOSITORY_URL}/tree/main/packages/m-charts#readme`;
 
 /** Short label for a dataset metric while no dataset is loaded. */
-export function describePendingDataset(status: string): string {
+export function describePendingDataset(status: string) {
   if (status === 'missing') return 'not generated';
   if (status === 'generating') return 'generating';
   if (status === 'error') return 'unavailable';
@@ -17,7 +17,7 @@ export function describeRouteVariant({
   barMode?: boolean;
   streamKind?: string | null;
   tableMode: string;
-}): string {
+}) {
   if (barMode) return 'Pre-aggregated bars';
   if (streamKind === 'function') return 'Server stream';
   if (streamKind === 'http') return 'HTTP stream';

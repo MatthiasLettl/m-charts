@@ -7,6 +7,8 @@ import {
 import { formatValue, type TableColumn } from '../../data/explorerTable.ts';
 import { cn, FOCUS_OUTLINE } from '../../lib/utils.ts';
 import { Tooltip, Value } from '../PlotTooltip.tsx';
+import { useTexts } from '../../intl/LanguageProvider.tsx';
+import { getLineTexts, type LineTexts } from '../../intl/texts/line.ts';
 
 type Overlay = ReturnType<LinePlotInstance['commands']['getOverlays']>[number];
 type Layout = ReturnType<LinePlotInstance['commands']['getLayout']>;
@@ -39,8 +41,9 @@ function Swatch({ color, dash }: Pick<LegendEntry, 'color' | 'dash'>) {
 type LegendRowWidth = 'any' | 'narrow';
 
 export function LegendRow({ legend, width }: { legend: readonly LegendEntry[]; width: LegendRowWidth }) {
+  const t = useTexts(getLineTexts);
   return (
-    <ul aria-label="Lines" className={cn('m-0 mb-1 flex list-none flex-wrap gap-1 p-0', width === 'narrow' && 'min-[1200px]:hidden')} data-testid="line-legend-row">
+    <ul aria-label={t('Lines')} className={cn('m-0 mb-1 flex list-none flex-wrap gap-1 p-0', width === 'narrow' && 'min-[1200px]:hidden')} data-testid="line-legend-row">
       {legend.map((entry) => <li key={entry.label}><LegendItem entry={entry} onToggle={() => {}} /></li>)}
     </ul>
   );
@@ -59,6 +62,7 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
   /** Without it the columns say how to write X. */
   xFormat: TableColumn | null;
 }) {
+  const t = useTexts(getLineTexts);
   const [layout, setLayout] = useState<Layout>(() => plot.commands.getLayout());
   const [overlays, setOverlays] = useState<readonly Overlay[]>(() => plot.commands.getOverlays());
   const [hover, setHover] = useState<LineHoverEvent | null>(null);
@@ -79,7 +83,7 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
   }, [plot]);
 
   const { heightCssPx, plotRects, widthCssPx } = layout;
-  const format = (yKey: string, value: number) => (formats[yKey] === undefined ? String(Number(value.toPrecision(6))) : formatValue(formats[yKey], value));
+  const format = (yKey: string, value: number) => (formats[yKey] === undefined ? t.label(String(Number(value.toPrecision(6)))) : formatValue(formats[yKey], value, t.locale) ?? t('missing'));
   // Wind minus power says nothing.
   const isComparable = measurement?.current != null && (measurement.reference.plotId === measurement.current.plotId ||
     (formats[measurement.current.yKey]?.unit !== undefined && formats[measurement.current.yKey]?.unit === formats[measurement.reference.yKey]?.unit));
@@ -98,7 +102,7 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
         const entries = legendRow === 'any' ? [] : legend.filter(({ plotId }) => plotId === rect.id);
         return entries.length === 0 ? null : (
           <ul
-            aria-label={`Lines in ${rect.id}`}
+            aria-label={t('Lines in {$name}', { name: rect.id })}
             className={cn('pointer-events-none absolute z-3 m-0 flex max-w-full list-none flex-wrap justify-end gap-1 p-0', legendRow === 'narrow' && 'max-[1199px]:hidden')}
             data-testid={`line-legend-${rect.id}`}
             key={rect.id}
@@ -111,11 +115,11 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
         );
       })}
       {measurement?.current != null ? (
-        <Tooltip layout={layout} place={measurement.current.canvasPoint ?? { canvasX: 0, canvasY: 0 }} testId="line-tooltip" title="Difference">
-          <Value label="Time" value={formatDuration(measurement.current.x - measurement.reference.x)} />
+        <Tooltip layout={layout} place={measurement.current.canvasPoint ?? { canvasX: 0, canvasY: 0 }} testId="line-tooltip" title={t('Difference')}>
+          <Value label={t('Time')} value={formatDuration(measurement.current.x - measurement.reference.x, t)} />
           {isComparable ? (
             <Value
-              label={formats[measurement.current.yKey]?.label ?? 'Value'}
+              label={t.known(formats[measurement.current.yKey]?.label ?? 'Value')}
               value={format(measurement.current.yKey, measurement.current.y - measurement.reference.y)}
             />
           ) : null}
@@ -126,7 +130,7 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
           place={hover.line.canvasPoint}
           subtitle={hover.line.series === undefined ? undefined : hover.line.label}
           testId="line-tooltip"
-          title={xFormat !== null ? formatValue(xFormat, Math.round(hover.line.x)) : formatFastScatterColumnValueForDisplay({
+          title={xFormat !== null ? formatValue(xFormat, Math.round(hover.line.x), t.locale) ?? t('missing') : formatFastScatterColumnValueForDisplay({
             axis: layout.axisByColumn?.[layout.xKey ?? ''], encodedValue: hover.line.x, sourceIndex: hover.line.sourceIndex,
           }).label}
         >
@@ -135,7 +139,7 @@ export function LineOverlays({ formats, legend, legendRow, onToggle, overview, p
               color={value.color}
               isActive={value.lineId === hover.line.lineId && value.plotId === hover.line.plotId}
               key={`${value.plotId}:${value.lineId}`}
-              label={getName(value, formats)}
+              label={t.known(getName(value, formats))}
               value={format(value.yKey, value.y)}
             />
           ))}
@@ -182,13 +186,15 @@ function Navigator({ navigator: { domain, rect, viewportRect }, overview }: {
 const getName = ({ label, series, yKey }: LineHoverValue, formats: Readonly<Record<string, TableColumn>>) =>
   series === undefined ? label : formats[yKey]?.label ?? yKey;
 
-function formatDuration(ms: number): string {
-  const [amount, unit] = Math.abs(ms) >= 86_400_000 ? [ms / 86_400_000, 'days'] : Math.abs(ms) >= 3_600_000 ? [ms / 3_600_000, 'h']
+function formatDuration(ms: number, t: LineTexts): string {
+  const [amount, unit] = Math.abs(ms) >= 86_400_000 ? [ms / 86_400_000, 'days'] as const : Math.abs(ms) >= 3_600_000 ? [ms / 3_600_000, 'h']
     : Math.abs(ms) >= 60_000 ? [ms / 60_000, 'min'] : [ms / 1000, 's'];
-  return `${Number(amount.toPrecision(3))} ${unit}`;
+  const text = t.label(String(Number(amount.toPrecision(3))));
+  return unit === 'days' ? t('{$amount} days', { amount: text }) : `${text} ${unit}`;
 }
 
 function LegendItem({ entry: { color, dash, hidden = false, key, label }, onToggle }: { entry: LegendEntry; onToggle: (key: string) => void }) {
+  const t = useTexts(getLineTexts);
   const look = 'inline-flex min-h-0 items-center gap-1.5 rounded-md border border-border bg-card/85 px-1.5 py-0.5 text-[0.6875rem] font-medium text-foreground pointer-coarse:py-1.5';
   if (key === undefined) return <span className={look}><Swatch color={color} dash={dash} />{label}</span>;
   return (
@@ -196,7 +202,7 @@ function LegendItem({ entry: { color, dash, hidden = false, key, label }, onTogg
       aria-pressed={!hidden}
       className={cn(look, 'pointer-events-auto cursor-pointer shadow-none hover:bg-card', hidden && 'text-muted-foreground line-through', FOCUS_OUTLINE)}
       onClick={() => onToggle(key)}
-      title={hidden ? `Show ${label}` : `Hide ${label}`}
+      title={hidden ? t('Show {$name}', { name: label }) : t('Hide {$name}', { name: label })}
       type="button"
     >
       <span className={cn('inline-flex', hidden && 'opacity-30')}><Swatch color={color} dash={dash} /></span>

@@ -10,7 +10,6 @@ import {
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
-import { formatCount } from '../data/explorerTable.ts';
 import { listFlights } from '../data/flights.ts';
 import { createFlightBatches, loadFlightColumns, RAISED_FACTOR } from '../data/mapDemoData.ts';
 import { SCATTER_WEBGPU_DEMO_POINT_COUNTS } from '../data/scatterWebgpuDatasetStore.ts';
@@ -27,6 +26,9 @@ import { createBasemapMap, showStyle } from './map/basemaps.ts';
 import { MapOverlays } from './map/MapOverlays.tsx';
 import { DEFAULT_LOOK, MAP_LAYERS, readLook, readView, writeLook, writeView, type MapHeights, type MapLook } from './map/mapUrl.ts';
 import { Choice, Slider } from './RouteControls.tsx';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getMapTexts, type MapTexts } from '../intl/texts/map.ts';
+import { translateAll } from '../intl/translateAll.ts';
 
 type MapZoom = ReturnType<typeof trackZoom<MapViewport>>;
 
@@ -142,10 +144,11 @@ function createSpec({ basemap, heights, layers }: Pick<MapLook, 'basemap' | 'hei
   return { layers: ['routes', 'paths', 'headings', 'positions'].map((name) => ({ ...all[name]!, visible: layers.some((layer) => layer === name) })) };
 }
 
-const formatPlace = ({ x, y }: { readonly x: number; readonly y: number }) =>
-  `${Math.abs(y).toFixed(3)}° ${y < 0 ? 'S' : 'N'}, ${Math.abs(x).toFixed(3)}° ${x < 0 ? 'W' : 'E'}`;
+const formatPlace = ({ x, y }: { readonly x: number; readonly y: number }, t: MapTexts) =>
+  t(`{$latitude}° ${y < 0 ? 'S' : 'N'}, {$longitude}° ${x < 0 ? 'W' : 'E'}`, { latitude: t.fixed(Math.abs(y), 3), longitude: t.fixed(Math.abs(x), 3) });
 
 export function MMapPlotRoute() {
+  const t = useTexts(getMapTexts);
   const [searchParams] = useSearchParams();
   const [renderer] = useDemoRenderer();
   const { themeMode, themePreference } = useThemeMode();
@@ -254,7 +257,6 @@ export function MMapPlotRoute() {
         return;
       }
       plot = created;
-      created.use(createDefaultMapOverlays());
       const home = getHome(host, latest.current.look.projection);
       const isHome = readView(new URLSearchParams(window.location.search)) === null;
       zoomRef.current = track(created, home, isHome ? home : created.commands.getStateSnapshot().viewport, setIsZoomed);
@@ -270,7 +272,7 @@ export function MMapPlotRoute() {
         setLook((current) => ({ ...current, size: stepMapSizeScale(sizeScale, delta) }));
       });
       created.on('markerchange', ({ marker, phase }) => {
-        if (phase === 'commit') setMarkers((current) => current.map((item) => (item.id === marker.id ? { ...marker, label: formatPlace(marker) } : item)));
+        if (phase === 'commit') setMarkers((current) => current.map((item) => (item.id === marker.id ? marker : item)));
       });
       created.on('renderstatechange', ({ message, state: status }) => setState({ message, status }));
       created.on('metrics', (event) => { if (event.phase === 'render') setLastFrame(event); });
@@ -301,7 +303,17 @@ export function MMapPlotRoute() {
   // A stream keeps the spec it starts with.
   useEffect(() => { if (!isStream) plot?.update({ spec }); }, [isStream, plot, spec]);
   useEffect(() => { plot?.update({ theme }); }, [plot, theme]);
-  useEffect(() => { plot?.update({ markers }); }, [markers, plot]);
+  useEffect(() => { plot?.update({ markers: markers.map((marker) => ({ ...marker, label: formatPlace(marker, t) })) }); }, [markers, plot, t]);
+  useEffect(() => { mounted?.map?.getCanvas().setAttribute('aria-label', t('Map')); }, [mounted, t]);
+  useEffect(() => {
+    const overlays = plot?.use(createDefaultMapOverlays({
+      formatMeasurement: ({ bearingDegrees, distanceMeters }) => {
+        const [value, unit] = distanceMeters < 1000 ? [distanceMeters, 'm'] : [distanceMeters / 1000, 'km'];
+        return `${t.number(value, { maximumFractionDigits: value < 10 ? 2 : value < 100 ? 1 : 0 })} ${unit} · ${Math.round(bearingDegrees) % 360}°`;
+      },
+    }));
+    return () => overlays?.dispose();
+  }, [plot, t]);
   useEffect(() => {
     if (mounted === null) return;
     if (mounted.map === null) mounted.plot.update({ projection });
@@ -367,15 +379,15 @@ export function MMapPlotRoute() {
     const text = createCsv(source, selected.subarray(0, MAX_EXPORT_ROWS), (flight) => flights[flight]?.name ?? '');
     try {
       await navigator.clipboard.writeText(text);
-      setNote(selected.length > MAX_EXPORT_ROWS ? `Copied the first ${formatCount(MAX_EXPORT_ROWS)} rows as CSV.` : `Copied ${formatCount(selected.length)} rows as CSV.`);
+      setNote(selected.length > MAX_EXPORT_ROWS ? t('Copied the first {$count :number} rows as CSV.', { count: MAX_EXPORT_ROWS }) : t('Copied {$count :number} rows as CSV.', { count: selected.length }));
     } catch {
-      setNote('The browser did not allow copying.');
+      setNote(t('The browser did not allow copying.'));
     }
   };
   const addMarker = () => {
     if (plot === null) return;
     const { center } = plot.commands.getStateSnapshot().viewport;
-    setMarkers((current) => [...current, { draggable: true, id: `pin-${Date.now()}`, label: formatPlace(center), ...center }]);
+    setMarkers((current) => [...current, { draggable: true, id: `pin-${Date.now()}`, ...center }]);
   };
 
   const rowCount = isStream ? loaded : columns?.x.length ?? 0;
@@ -389,15 +401,15 @@ export function MMapPlotRoute() {
         overviewTo={createThemeAwareTo('/', searchParams, themePreference)}
         renderer={mounted?.renderer ?? null}
         title="m-map"
-        variant={isStream ? 'Streaming' : 'One table'}
+        variant={isStream ? t('Streaming') : t('One table')}
       />
       <section className="workspace">
         <div className="workspace-grid histogram-fast-workspace-grid">
-          <section aria-label="Map panel" className="parallel-main-panel">
+          <section aria-label={t('Map panel')} className="parallel-main-panel">
             <div className="chart-region">
               <div className="histogram-fast-chart-shell">
                 <div
-                  aria-label="Map of the flights of one day"
+                  aria-label={t('Map of the flights of one day')}
                   className="histogram-fast-webgl-host"
                   data-record-count={rowCount}
                   data-render-state={state.status}
@@ -414,52 +426,52 @@ export function MMapPlotRoute() {
                     onGestures={(next: MapGesturePreset) => changeLook({ gestures: next })} plot={plot}
                   />
                 )}
-                {state.status === 'loading' && state.message === undefined ? <div className="histogram-fast-render-status" role="status">{`Loading ${formatCount(rows)} rows`}</div> : null}
-                {isMapMissing && state.status !== 'error' ? <div className="histogram-fast-render-status" role="status">The map did not load. The data shows without it.</div> : null}
-                {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message ?? 'The map could not start.'}</div> : null}
+                {state.status === 'loading' && state.message === undefined ? <div className="histogram-fast-render-status" role="status">{t('Loading {$count :number} rows', { count: rows })}</div> : null}
+                {isMapMissing && state.status !== 'error' ? <div className="histogram-fast-render-status" role="status">{t('The map did not load. The data shows without it.')}</div> : null}
+                {state.status === 'error' ? <div className="histogram-fast-render-error" role="alert">{state.message ?? t('The map could not start.')}</div> : null}
               </div>
             </div>
           </section>
           <aside className="control-panel">
             <section className="control-section">
-              <h2>Dataset</h2>
+              <h2>{t('Dataset')}</h2>
               <Choice
-                label="Dataset"
+                label={t('Dataset')}
                 onChange={(value) => openRequest((params) => {
                   if (value === 'stream') params.set('webgpuData', 'stream-local');
                   else params.delete('webgpuData');
                 })}
-                options={[['table', 'One day of flights'], ['stream', 'Streaming']]}
+                options={[['table', t('One day of flights')], ['stream', t('Streaming')]]}
                 testId="map-dataset"
                 value={isStream ? 'stream' : 'table'}
               />
               <Choice
-                label="Rows"
+                label={t('Rows')}
                 onChange={(value) => openRequest((params) => params.set('points', value))}
-                options={SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((count) => [String(count), `${count / 1_000_000}M`])}
+                options={SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((count) => [String(count), t.compact(count)])}
                 testId="map-rows"
                 value={String(rows)}
               />
               <dl className="metrics-grid">
-                <div><dt>Rows</dt><dd data-testid="map-row-count">{rowCount === 0 ? 'loading' : formatCount(rowCount)}</dd></div>
-                <div><dt>Flights</dt><dd>{formatCount(flights.length)}</dd></div>
+                <div><dt>{t('Rows')}</dt><dd data-testid="map-row-count">{rowCount === 0 ? t('loading') : t.number(rowCount)}</dd></div>
+                <div><dt>{t('Flights')}</dt><dd>{t.number(flights.length)}</dd></div>
               </dl>
-              <p className="compact-note">Made-up flights between real airports, one position about every half minute.</p>
+              <p className="compact-note">{t('Made-up flights between real airports, one position about every half minute.')}</p>
             </section>
             <section className="control-section">
-              <h2>Map</h2>
+              <h2>{t('Map')}</h2>
               <Choice
-                label="Basemap"
+                label={t('Basemap')}
                 onChange={(value) => changeLook({ basemap: value as MapLook['basemap'] })}
-                options={[['versatiles', 'VersaTiles'], ['satellite', 'Satellite'], ['openfreemap', 'OpenFreeMap'], ['none', 'None']]}
+                options={[['versatiles', 'VersaTiles'], ['satellite', t('Satellite')], ['openfreemap', 'OpenFreeMap'], ['none', t('None')]]}
                 rows={2}
                 testId="map-basemap"
                 value={basemap}
               />
               <Choice
-                label="Projection"
+                label={t('Projection')}
                 onChange={(value) => changeProjection(value as MapProjection)}
-                options={[['mercator', 'Flat'], ['globe', 'Globe']]}
+                options={[['mercator', t('Flat')], ['globe', t('Globe')]]}
                 testId="map-projection"
                 value={projection}
               />
@@ -469,77 +481,77 @@ export function MMapPlotRoute() {
                   // Data on the ground would be below the mountains.
                   onChange={({ target }) => changeLook({ terrain: target.checked, ...(target.checked && { heights: 'real' }) })}
                 />
-                Terrain with mountains in 3D
+                {t('Terrain with mountains in 3D')}
               </label>
               <div className="route-viewport-controls">
                 <button className="secondary-link route-reset-button" data-testid="map-approach" disabled={plot === null || isStream} onClick={showApproach} type="button">
-                  Show the approach to Zurich in 3D
+                  {t('Show the approach to Zurich in 3D')}
                 </button>
                 <button className="secondary-link route-reset-button" data-testid="map-reset-viewport" disabled={plot === null || !isZoomed} onClick={showAll} type="button">
-                  Show the world
+                  {t('Show the world')}
                 </button>
               </div>
             </section>
             <section className="control-section">
-              <h2>Display</h2>
+              <h2>{t('Display')}</h2>
               <fieldset className="m-0 grid grid-cols-2 gap-x-3 gap-y-1.5 border-0 p-0 text-[0.8125rem] text-muted-foreground">
-                <legend className="sr-only">Layers</legend>
+                <legend className="sr-only">{t('Layers')}</legend>
                 {MAP_LAYERS.map(([name, label]) => (
                   <label className="flex items-center gap-2 pointer-coarse:min-h-9" key={name}>
                     <input
                       checked={layers.includes(name)} disabled={isStream} type="checkbox"
                       onChange={({ target }) => changeLook({ layers: MAP_LAYERS.map(([key]) => key).filter((key) => (key === name ? target.checked : layers.includes(key))) })}
                     />
-                    {label}
+                    {t(label)}
                   </label>
                 ))}
               </fieldset>
-              {layers.includes('headings') ? <p className="compact-note">Headings are lines of 3 km. Zoom in to see their direction.</p> : null}
-              {isStream ? <p className="compact-note">A stream keeps the layers and heights that it starts with.</p> : (
+              {layers.includes('headings') ? <p className="compact-note">{t('Headings are lines of 3 km. Zoom in to see their direction.')}</p> : null}
+              {isStream ? <p className="compact-note">{t('A stream keeps the layers and heights that it starts with.')}</p> : (
                 <div className="grid gap-1 text-[0.8125rem] text-muted-foreground">
-                  Altitude
+                  {t('Altitude')}
                   <Choice
-                    label="Altitude"
+                    label={t('Altitude')}
                     onChange={(value) => changeLook({ heights: value as MapHeights })}
-                    options={[['ground', 'Ground'], ['real', 'Real'], ['raised', `${RAISED_FACTOR} times`]]}
+                    options={[['ground', t('Ground')], ['real', t('Real')], ['raised', t('{$count} times', { count: String(RAISED_FACTOR) })]]}
                     testId="map-heights"
                     value={heights}
                   />
                 </div>
               )}
               <Slider
-                format={(size) => `${Math.round(size * 100)}%`}
-                label="Size of points and lines" max={8} min={0.25} onChange={(size) => changeLook({ size })} step={0.25} value={look.size}
+                format={(size) => t.number(size, { style: 'percent' })}
+                label={t('Size of points and lines')} max={8} min={0.25} onChange={(size) => changeLook({ size })} step={0.25} value={look.size}
               />
               <Slider
-                format={(opacity) => `${Math.round(opacity * 100)}%`}
-                label="Opacity" max={1} min={0.05} onChange={(opacity) => changeLook({ opacity })} step={0.05} value={look.opacity}
+                format={(opacity) => t.number(opacity, { style: 'percent' })}
+                label={t('Opacity')} max={1} min={0.05} onChange={(opacity) => changeLook({ opacity })} step={0.05} value={look.opacity}
               />
               <button
                 className="secondary-link" disabled={isDefaultLook} type="button"
                 onClick={() => changeLook({ ...(!isStream && { heights: DEFAULT_LOOK.heights, layers: DEFAULT_LOOK.layers }), opacity: 1, size: 1 })}
               >
-                Reset display
+                {t('Reset display')}
               </button>
             </section>
             <StreamingViewportControls controller={streaming} />
-            <InteractionCheatSheet groups={SHORTCUT_GROUPS[gestures]} tryItems={getTryItems(gestures)} />
+            <InteractionCheatSheet groups={translateAll(SHORTCUT_GROUPS[gestures], t)} tryItems={getTryItems(gestures, t)} />
             <section className="control-section">
-              <h2>Current selection</h2>
+              <h2>{t('Current selection')}</h2>
               <dl className="selection-grid">
-                <div><dt>Selected rows</dt><dd data-testid="map-selected-count">{selected.length === 0 ? 'none' : formatCount(selected.length)}</dd></div>
-                <div><dt>Flights</dt><dd data-testid="map-selected-flights">{selected.length === 0 ? 'none' : formatCount(selectedFlights.size)}</dd></div>
+                <div><dt>{t('Selected rows')}</dt><dd data-testid="map-selected-count">{selected.length === 0 ? t('none') : t.number(selected.length)}</dd></div>
+                <div><dt>{t('Flights')}</dt><dd data-testid="map-selected-flights">{selected.length === 0 ? t('none') : t.number(selectedFlights.size)}</dd></div>
               </dl>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={selectWholeFlights} type="button">Select the whole flights</button>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">Copy selected rows</button>
-              <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">Clear selection</button>
+              <button className="secondary-link" disabled={selected.length === 0} onClick={selectWholeFlights} type="button">{t('Select the whole flights')}</button>
+              <button className="secondary-link" disabled={selected.length === 0} onClick={() => void copyRows()} type="button">{t('Copy selected rows')}</button>
+              <button className="secondary-link" disabled={selected.length === 0} onClick={clearSelection} type="button">{t('Clear selection')}</button>
               <p className="histogram-fast-export-status" role="status">{note}</p>
             </section>
             <section className="control-section">
-              <h2>Pins</h2>
-              <p className="compact-note">Mark places of your own and drag them where they belong.</p>
-              <button className="secondary-link" disabled={plot === null} onClick={addMarker} type="button">Add a pin</button>
-              <button className="secondary-link" disabled={markers.length === 0} onClick={() => setMarkers([])} type="button">Remove all pins</button>
+              <h2>{t('Pins')}</h2>
+              <p className="compact-note">{t('Mark places of your own and drag them where they belong.')}</p>
+              <button className="secondary-link" disabled={plot === null} onClick={addMarker} type="button">{t('Add a pin')}</button>
+              <button className="secondary-link" disabled={markers.length === 0} onClick={() => setMarkers([])} type="button">{t('Remove all pins')}</button>
             </section>
             {clientView === undefined ? null : (
               <ClientViewControls
@@ -551,15 +563,15 @@ export function MMapPlotRoute() {
             )}
             <section className="control-section">
               <details className="control-disclosure route-advanced-diagnostics">
-                <summary><h2>Advanced diagnostics</h2></summary>
+                <summary><h2>{t('Advanced diagnostics')}</h2></summary>
                 <div className="control-disclosure-body">
                   <dl className="diagnostic-list">
-                    <div><dt>Renderer</dt><dd>{mounted?.renderer ?? 'pending'}</dd></div>
-                    <div><dt>GPU</dt><dd>{describeGpu(gpu)}</dd></div>
-                    <div><dt>State</dt><dd>{state.status}</dd></div>
-                    <div><dt>Drawn points</dt><dd>{lastFrame?.detail === undefined ? 'pending' : formatCount((JSON.parse(lastFrame.detail) as { drawnPoints: number }).drawnPoints)}</dd></div>
-                    <div><dt>Draw calls</dt><dd>{lastFrame?.drawCalls ?? 'pending'}</dd></div>
-                    <div><dt>Time per frame on the CPU</dt><dd>{lastFrame?.durationMs === undefined ? 'pending' : `${lastFrame.durationMs.toFixed(1)} ms`}</dd></div>
+                    <div><dt>{t('Renderer')}</dt><dd>{mounted?.renderer ?? t('pending')}</dd></div>
+                    <div><dt>{t('GPU')}</dt><dd>{describeGpu(gpu, t)}</dd></div>
+                    <div><dt>{t('State')}</dt><dd>{t.known(state.status)}</dd></div>
+                    <div><dt>{t('Drawn points')}</dt><dd>{lastFrame?.detail === undefined ? t('pending') : t.number((JSON.parse(lastFrame.detail) as { drawnPoints: number }).drawnPoints)}</dd></div>
+                    <div><dt>{t('Draw calls')}</dt><dd>{lastFrame?.drawCalls ?? t('pending')}</dd></div>
+                    <div><dt>{t('Time per frame on the CPU')}</dt><dd>{lastFrame?.durationMs === undefined ? t('pending') : `${t.fixed(lastFrame.durationMs, 1)} ms`}</dd></div>
                   </dl>
                 </div>
               </details>
@@ -571,22 +583,22 @@ export function MMapPlotRoute() {
   );
 }
 
-const getTryItems = (gestures: MapGesturePreset) => [
+const getTryItems = (gestures: MapGesturePreset, t: MapTexts) => [
   {
-    detail: 'Three flights circle near Frankfurt before they land. Zoom in there until you see the loops.',
-    label: 'Find a loop',
+    detail: t('Three flights circle near Frankfurt before they land. Zoom in there until you see the loops.'),
+    label: t('Find a loop'),
   },
   {
-    detail: 'One flight from Frankfurt to New York turns around over the ocean. Select its path, then select the whole flight.',
-    label: 'Follow a flight',
+    detail: t('One flight from Frankfurt to New York turns around over the ocean. Select its path, then select the whole flight.'),
+    label: t('Follow a flight'),
   },
-  { detail: gestures === 'charts' ? 'Hold Shift and move the mouse over a path.' : 'Move the mouse over a path.', label: 'Read the values' },
-  { detail: 'Switch to the globe, or tilt the map with real heights to see how flights line up to land.', label: 'Leave the plane' },
+  { detail: gestures === 'charts' ? t('Hold Shift and move the mouse over a path.') : t('Move the mouse over a path.'), label: t('Read the values') },
+  { detail: t('Switch to the globe, or tilt the map with real heights to see how flights line up to land.'), label: t('Leave the plane') },
   {
     detail: gestures === 'charts'
-      ? 'Drag one finger to zoom into an area, or use two to zoom, move and turn. Tap for the values. Hold and drag to select. Double tap to undo a zoom.'
-      : 'Drag one finger to move the map, or use two to zoom and turn. Tap for the values. Hold and drag to select. Double tap to zoom in.',
-    label: 'Touch',
+      ? t('Drag one finger to zoom into an area, or use two to zoom, move and turn. Tap for the values. Hold and drag to select. Double tap to undo a zoom.')
+      : t('Drag one finger to move the map, or use two to zoom and turn. Tap for the values. Hold and drag to select. Double tap to zoom in.'),
+    label: t('Touch'),
   },
 ];
 

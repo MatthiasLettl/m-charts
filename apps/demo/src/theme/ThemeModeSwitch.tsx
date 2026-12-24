@@ -2,6 +2,8 @@ import { Monitor, Moon, Sun } from 'lucide-react';
 
 import { Popover } from '../components/ui/popover.tsx';
 import { SegmentedControl, SegmentedControlItem } from '../components/ui/segmented-control.tsx';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getCommonTexts } from '../intl/texts/common.ts';
 import { THEME_PREFERENCES, type ThemePreference } from '../state/themeMode.ts';
 import { useThemeMode } from './ThemeModeProvider.tsx';
 
@@ -13,16 +15,17 @@ const THEME_OPTION = {
 
 /** The theme choice behind one icon button, for the page headers. */
 export function ThemeModeSwitch() {
+  const t = useTexts(getCommonTexts);
   const { themePreference } = useThemeMode();
   const { Icon, label } = THEME_OPTION[themePreference];
 
   return (
     <Popover
-      aria-label={`Theme: ${label}`}
+      aria-label={t('Theme: {$name}', { name: t(label) })}
       content={<ThemeModeOptions />}
       data-testid="theme-mode-switch"
       size="icon"
-      title={`Theme: ${label}`}
+      title={t('Theme: {$name}', { name: t(label) })}
       variant="ghost"
     >
       <Icon aria-hidden="true" />
@@ -31,13 +34,14 @@ export function ThemeModeSwitch() {
 }
 
 export function ThemeModeOptions() {
+  const t = useTexts(getCommonTexts);
   const { setThemePreference, themePreference } = useThemeMode();
 
   return (
     <div className="flex flex-col gap-2">
-      <p className="m-0 text-xs text-muted-foreground">Theme</p>
+      <p className="m-0 text-xs text-muted-foreground">{t('Theme')}</p>
       <SegmentedControl
-        aria-label="Theme"
+        aria-label={t('Theme')}
         className="gap-0.5 p-0.5"
         onValueChange={(value) => setThemePreference(value as ThemePreference)}
         value={themePreference}
@@ -51,7 +55,7 @@ export function ThemeModeOptions() {
               value={preference}
             >
               <Icon aria-hidden="true" className="size-3.5" />
-              {label}
+              {t(label)}
             </SegmentedControlItem>
           );
         })}

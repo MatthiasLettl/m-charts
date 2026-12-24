@@ -1,7 +1,9 @@
 import type { ExplorerTable } from './explorerTable.ts';
-import type { ReadLimits, ReadNotes } from './readTableFile.ts';
+import type { ReadLimits, ReadNotes, TableFileProblem } from './readTableFile.ts';
 import type { SampleId } from './sampleTables.ts';
 import type { TableFileReply } from './tableFile.worker.ts';
+
+const DAMAGED = 'This file could not be read. It may be damaged or use an unusual format.';
 
 /** A table from a file, and what the page tells about reading it. */
 export interface FileTable extends ExplorerTable, ReadNotes {
@@ -67,14 +69,17 @@ export async function loadTableFile(file: File, signal: AbortSignal, onProgress:
       onProgress(reply.share);
       return undefined;
     }
-    if (reply.type === 'error') throw new TableReadError(reply.message);
+    if (reply.type === 'error') throw new TableReadError(reply.problem);
     return reply.data;
   });
   return { ...data, fileSize: file.size, name: file.name, rowsLabel: 'rows' };
 }
 
+/** The page shows the problem in the language of the visitor. */
 export class TableReadError extends Error {
-  constructor(message: string | null) {
-    super(message ?? 'This file could not be read. It may be damaged or use an unusual format.');
+  readonly problem: TableFileProblem | typeof DAMAGED;
+  constructor(problem: TableFileProblem | null) {
+    super(problem ?? DAMAGED);
+    this.problem = problem ?? DAMAGED;
   }
 }
