@@ -615,13 +615,13 @@ export class MapScene {
       state.levelShift = wanted;
       state.neededShifts = isDetailed ? this.getHorizonShifts(state, shift) : [wanted];
     }
-    const { detail, isThinned } = isDetailed ? this.addDetailedPaths(state, points, shift, isPreview) : { detail: null, isThinned: false };
+    const { canRefine, detail } = isDetailed ? this.addDetailedPaths(state, points, shift, isPreview) : { canRefine: false, detail: null };
     let reduction = 0;
     if (isPath && !isDetailed) {
       const drawn = this.addPaths(state, points, area, pieceUnits, known, limit);
       reduction = drawn.shift - shift + drawn.thinning - 1;
     } else if (!isPath) reduction = this.addStrokes(state, points, area, pieceUnits, limit) - 1;
-    const isReduced = isDetailed ? (isPreview && isThinned) || !this.isLayerReady(state, shift) : isPreview ? reduction > 0 : known !== wanted;
+    const isReduced = isDetailed ? (isPreview && canRefine) || !this.isLayerReady(state, shift) : isPreview ? reduction > 0 : known !== wanted;
     this.isCoarse ||= isReduced;
     const buffer = last?.buffer ?? createMapBuffer(points.words, 0);
     buffer.data = points.words;
@@ -657,7 +657,7 @@ export class MapScene {
   /** Rows for a view up to the horizon, with as much detail as there are levels. With a mask only the ways that start at its rows. */
   private addDetailedPaths(
     state: LayerState, out: StrokePoints, shift: number, isPreview: boolean, mask?: RowMask,
-  ): { readonly detail: PathDetail; readonly isThinned: boolean } {
+  ): { readonly canRefine: boolean; readonly detail: PathDetail } {
     const [first, ...finer] = this.getHorizonShifts(state, shift);
     const levels = [this.getPathLevel(state, first!)];
     for (const step of finer) {
@@ -709,7 +709,7 @@ export class MapScene {
         this.addPoint(state, out, row, hasNext);
         return out.count < limit;
       });
-      if (isComplete) return { detail, isThinned: thinning > 1 };
+      if (isComplete) return { canRefine: thinning > 1 || (coarseness > 1 && points.all < MAX_STROKE_POINTS / 2), detail };
       // The estimate was too low.
       thinning = Math.max(2, Math.ceil(thinning * 1.5));
     }

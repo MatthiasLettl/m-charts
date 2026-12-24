@@ -405,7 +405,8 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   /** Overlays at a position on the map move with it. */
   function refreshOverlays(isForced = false): void {
     if (!isForced && equalMapCameras(overlayCamera, cameraState)) return;
-    overlayCamera = cameraState;
+    // Marks of rows are where the renderer draws them, which can wait for a frame of the basemap.
+    overlayCamera = equalMapCameras(sentCamera, cameraState) ? cameraState : null;
     replaceOverlays(['marker', 'measurement-guide', 'out-of-range-markers', 'point-marker'], [
       ...getMeasurementOverlay(), ...getPointMarkerOverlays(), ...getOutOfRangeOverlay(), ...getMarkerOverlays(),
     ]);

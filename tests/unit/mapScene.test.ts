@@ -4,9 +4,10 @@ import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/c
 import { WIDTH_STEPS_PER_PX } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { describeMapRow, lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
-import { unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { encodePositions, unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
 import { PathDetail } from '../../packages/m-charts/src/m-map/core/pathDetail.ts';
 import { createPathRows, PathLevelBuilder, PathSample, STROKE_START, type PathSource } from '../../packages/m-charts/src/m-map/core/pathRows.ts';
+import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
 import { MapScene, type MapPointPart, type MapStrokePart } from '../../packages/m-charts/src/m-map/core/scene.ts';
 import { selectMapRows, selectMapRowsAsync } from '../../packages/m-charts/src/m-map/core/selection.ts';
 import { resolveMapSpec } from '../../packages/m-charts/src/m-map/core/spec.ts';
@@ -434,6 +435,43 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
   assert.notEqual(words[5], words[11]);
 }
 
+// Two dots in one square, and the second one is the start of a long way.
+{
+  const data: MapColumns = { ids: [], x: Float64Array.of(8.5, Number.NaN, 8.5, 16.4), y: { lat: Float64Array.of(47.4, 47.4, 47.4, 48.2) } };
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 12, y: 48 }, zoom: 5 } }, data);
+  assert.ok((scene.getFrame(false).parts[0] as MapStrokePart).maxWay > 7 / 360 * 2 ** 32);
+}
+
+// The first frame of a filtered table has all of its rows.
+{
+  const only = new Uint32Array(mask.length);
+  only[3] = 1 << 6;
+  const order = new PointOrder(encodePositions(longitude, latitude));
+  order.setMask(only);
+  const { runs, weight } = order.getVisible(null, 0, 0, 1000);
+  assert.equal(weight, 1);
+  assert.ok(runs[0]! <= order.order.indexOf(102) && runs[0]! + runs[1]! > order.order.indexOf(102));
+}
+
+// Marks above the camera or behind the horizon of the ground can be found.
+{
+  const data: MapColumns = {
+    ids: [], x: Float64Array.of(8.6, 8.6, 8.62, 8.6), y: { height: Float64Array.of(12_000, 1000, 2500, 0), lat: Float64Array.of(48.5, 47.31, 47.2, 47.6) },
+  };
+  const view: MapCameraState = { viewport: { center: { x: 8.6, y: 47.3 }, pitch: 80, zoom: 11 } };
+  for (const type of ['point', 'line'] as const) {
+    const scene = createScene({ layers: [{ altitudeKey: 'height', type, yKey: 'lat' }] }, view, data);
+    for (let row = 0; row < 4; row += 1) {
+      const { visible, x, y } = scene.camera.projectPosition({ x: data.x[row]!, y: data.y.lat![row]! }, data.y.height![row]);
+      assert.ok(visible && x > 0 && x < 800 && y > 0 && y < 600, `row ${row} at ${x}, ${y}`);
+      const hover = lookupMapRow(scene, data, { source: 'shift-hover', x, y });
+      near(hover!.canvasPoint.canvasX, x, 0.1);
+      near(hover!.canvasPoint.canvasY, y, 0.1);
+    }
+    assert.equal(lookupMapRow(scene, data, { source: 'shift-hover', x: 100, y: 5 }), null);
+  }
+}
+
 // Marks across the antimeridian belong together.
 {
   const data: MapColumns = { ids: [], x: Float64Array.of(179.9, -179.9), y: { lat: Float64Array.of(10, 10) } };
@@ -476,7 +514,10 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
             continue;
           }
           const isSame = last >= 0 && shift > 0 && x[row]! >>> shift === x[last]! >>> shift && y[row]! >>> shift === y[last]! >>> shift;
-          if (isSame && (!isStart || isDot)) continue;
+          if (isSame && (!isStart || isDot)) {
+            isStart = false;
+            continue;
+          }
           expected.push(isStart ? row + STROKE_START : row);
           isDot = isStart;
           isStart = false;
@@ -525,6 +566,19 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
   assert.ok(drawn.at(-1)! > rowCount * 0.9);
   assert.ok(drawn.length < rowCount * 0.85, `${drawn.length} rows`);
   assert.ok(detail.suits(camera, 1));
+  // A sample of a filtered path has only its own rows.
+  const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => Math.floor(random() * 2 ** 32));
+  const filtered = [26, 24, 22, 20, 18, 0].map((shift) => new PathLevelBuilder({ ...source, mask }, shift).run()!);
+  const wide = new PathDetail(camera, 1, 8);
+  for (const size of [1, 2, 3, 7]) {
+    let last = false;
+    assert.ok(wide.visit(filtered, source.positions, mask, { depth: 0, size }, (row, hasNext) => {
+      assert.ok(isActive(row, mask), `row ${row} in a sample of ${size}`);
+      last = hasNext;
+      return true;
+    }));
+    assert.equal(last, false);
+  }
   const turned = new MapCamera({ viewport: { ...camera.viewport, bearing: 80 } }, 800, 600);
   assert.ok(!detail.suits(turned, 1));
   // To the east, the west of the world is only in view on its next copy.

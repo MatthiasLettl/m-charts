@@ -149,7 +149,11 @@ export class PathLevelBuilder {
       const height = altitude === undefined ? 0 : toAltitude(altitude, row) * HEIGHT_STEPS[py >>> 22]!;
       // More dots in the same square would not be visible either.
       if (shift > 0 && (known & HAS_ROW) !== 0 && isSameSquare(px, py, height, lastX[path]!, lastY[path]!, altitude === undefined ? 0 : lastHeight[path]!, shift) &&
-        ((known & IS_START) === 0 || (known & IS_DOT) !== 0)) continue;
+        ((known & IS_START) === 0 || (known & IS_DOT) !== 0)) {
+        // The dot becomes the start of a stroke that leaves the square.
+        flags[path] = known & ~IS_START;
+        continue;
+      }
       kept[word]! |= bit;
       if ((known & IS_START) === 0) flags[path] = HAS_ROW;
       else {
@@ -300,7 +304,10 @@ export class PathSample {
           const flag = 1 << index;
           const isStart = (nextStarts & flag) !== 0;
           if (hasLast && shift > 0 && isSameSquare(px, py, height, lastX[index]!, lastY[index]!, lastHeight[index]!, shift) &&
-            (!isStart || (dots & flag) !== 0)) continue;
+            (!isStart || (dots & flag) !== 0)) {
+            nextStarts &= ~flag;
+            continue;
+          }
           // Whether the first row of a piece stays depends on the row before it.
           if (hasLast || isStart || shift === 0) stays |= flag;
           if (isStart) firstRows[index] = count;

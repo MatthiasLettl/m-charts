@@ -114,12 +114,15 @@ export async function openWithBasemap(renderer: ResolvedPlotRenderer) {
   const drawn = calls.length > 1;
   // New rows and a new view at once. The renderer knows a rectangle of the screen only in the view that it draws.
   const { lat: y, lon: x } = rows[20]!;
+  plot.commands.togglePointMarker({ sourceIndex: 20 });
   plot.update({ columns: createColumns(), viewport: { center: { x, y }, zoom: 9 } });
   await settle(300);
   const { xCssPx, yCssPx } = placeOf(20);
+  const marker = plot.commands.getStateSnapshot().overlays.find(({ kind }) => kind === 'point-marker');
+  const marked = marker?.kind === 'point-marker' && Math.hypot(marker.point.xCssPx - xCssPx, marker.point.yCssPx - yCssPx) < 1;
   const updated = plot.commands.selectRectangle({ rect: { heightCssPx: 12, widthCssPx: 12, xCssPx: xCssPx - 6, yCssPx: yCssPx - 6 } })?.sourceIndices.includes(20);
   close();
-  return { detached: handlers === null, drawn, first, moved: [moved.events, moved.viewport.zoom], own: [own.events, own.viewport.zoom], updated };
+  return { detached: handlers === null, drawn, first, marked, moved: [moved.events, moved.viewport.zoom], own: [own.events, own.viewport.zoom], updated };
 }
 
 /** A map and a scatter plot over the same rows with a filter. */

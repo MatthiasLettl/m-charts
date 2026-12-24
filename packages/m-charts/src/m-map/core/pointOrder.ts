@@ -118,6 +118,7 @@ export class PointOrder {
    * there are more than `budget`. With `ends` every row is a line to its end.
    */
   getVisible(area: UnitArea | null, originX: number, originY: number, budget: number, ends?: MapPositions): VisibleRuns {
+    this.prepare();
     const { active, length, starts } = this;
     const isVisible = createBlockTest(this.getBlocks(ends), area, originX, originY);
     const blockCount = Math.ceil(length / BLOCK_ROWS);

@@ -292,7 +292,12 @@ export class MapCamera {
     const c = from[0]! ** 2 + from[1]! ** 2 + depth * depth - radius * radius;
     const root = b * b - a * c;
     if (root < 0) return null;
-    const step = (-b - Math.sqrt(root)) / a;
+    let step = (-b - Math.sqrt(root)) / a;
+    if (step < 0) {
+      // Below this altitude the way leads up to it, unless the ground is in between.
+      if (c > 0 || (b < 0 && b * b > a * (c + radius * radius - radiusPx * radiusPx))) return null;
+      step = (Math.sqrt(root) - b) / a;
+    }
     const east = (from[0]! + direction[0] * step) / radius;
     const north = -(from[1]! + direction[1] * step) / radius;
     const up = (depth + direction[2] * step) / radius;

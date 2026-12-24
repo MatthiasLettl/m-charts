@@ -18,6 +18,7 @@ const STROKE_REACH_CSS_PX = 8;
 /** Dense data almost always has a point this close, which saves looking at all the others. */
 const NEAR_CSS_PX = 2;
 const PIN = MAP_SHAPES.indexOf('pin');
+const EDGES = [[0, 1], [1, 0], [-1, 0], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]] as const;
 
 export interface MapLookup {
   readonly source: MapHoverEvent['source'];
@@ -39,7 +40,6 @@ interface Hit {
 export function lookupMapRow(scene: MapScene, columns: MapColumns, { source, x, y }: MapLookup): MapHoverEvent | null {
   const startedAt = performance.now();
   const { camera } = scene;
-  if (camera.unproject(x, y) === null) return null;
   let best: { hit: Hit; state: LayerData } | null = null;
   let candidateCount = 0;
   for (const state of [...scene.getLayers()].reverse()) {
@@ -48,6 +48,7 @@ export function lookupMapRow(scene: MapScene, columns: MapColumns, { source, x, 
     const size = state.looks.maxRadius * scene.sizeScale * (isPoint ? 2 : 1);
     const find = (reach: number) => {
       const area = getPointerArea(camera, x, y, reach + size, state.altitudeRange);
+      if (area === null) return { count: 0, hit: null };
       return isPoint ? findPoint(scene, state, area, x, y, reach) : findStroke(scene, state, columns, area, x, y);
     };
     let result = find(isPoint ? NEAR_CSS_PX : STROKE_REACH_CSS_PX);
@@ -104,11 +105,30 @@ export function createMapPointRef(
   };
 }
 
-/** The ground around the pointer as steps from the center. */
-function getPointerArea(camera: MapCamera, x: number, y: number, margin: number, altitudes: readonly [number, number]): UnitArea {
+/** The ground below everything around the pointer as steps from the center. Null when nothing at these altitudes can be there. */
+function getPointerArea(
+  camera: MapCamera, x: number, y: number, margin: number, [lowest, highest]: readonly [number, number], isMoved = false,
+): UnitArea | null {
   let [minX, minY, maxX, maxY] = [Infinity, Infinity, -Infinity, -Infinity];
-  for (const altitude of altitudes[0] === altitudes[1] ? [altitudes[0]] : altitudes) {
-    const middle = camera.unproject(x, y, altitude) ?? camera.unproject(x, y)!;
+  for (const [end, other] of lowest === highest ? [[lowest, lowest]] as const : [[lowest, highest], [highest, lowest]] as const) {
+    let altitude = end;
+    let middle = camera.unproject(x, y, altitude);
+    if (middle === null) {
+      middle = camera.unproject(x, y, altitude = other);
+      if (middle === null) {
+        // Next to the horizon marks can still be close enough.
+        const step = EDGES.find(([dx, dy]) => camera.unproject(x + dx * margin, y + dy * margin, highest) !== null);
+        return step === undefined || isMoved ? null
+          : getPointerArea(camera, x + step[0] * margin, y + step[1] * margin, margin * 2, [lowest, highest], true);
+      }
+      // The line of sight ends at the camera or above the horizon, somewhere between both altitudes.
+      for (let step = 0, hidden = end; step < 24; step += 1) {
+        const between = (altitude + hidden) / 2;
+        const position = camera.unproject(x, y, between);
+        if (position === null) hidden = between;
+        else [altitude, middle] = [between, position];
+      }
+    }
     for (const [dx, dy] of [[-margin, -margin], [margin, -margin], [margin, margin], [-margin, margin]] as const) {
       let corner = camera.unproject(x + dx, y + dy, altitude);
       if (corner === null) {

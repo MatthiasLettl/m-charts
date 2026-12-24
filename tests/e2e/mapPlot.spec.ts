@@ -117,7 +117,7 @@ for (const renderer of RENDERERS) {
   test(`${renderer} follows a basemap in both directions`, async ({ page }) => {
     const result = await call(page, 'openWithBasemap', renderer);
     expect(result).toEqual({
-      detached: true, drawn: true, first: 7,
+      detached: true, drawn: true, first: 7, marked: true,
       // The basemap ends at 9.
       moved: [['basemap commit'], 6], own: [['programmatic commit'], 9], updated: true,
     });
