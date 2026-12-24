@@ -297,6 +297,48 @@ for (const pitch of [0, 80]) {
   }
 }
 
+// Up to the horizon, a sample has the same share of close and distant paths, and there is none when all of them have room.
+for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const) {
+  const x = new Float64Array((close + distant) * 3).fill(NaN);
+  const lat = new Float64Array(x.length);
+  for (let path = 0; path < close + distant; path += 1) {
+    const width = path < close ? 0.01 : 10;
+    x[path * 3] = 8.6 - width;
+    x[path * 3 + 1] = 8.6 + width;
+    lat.fill(path < close ? 0 : 45, path * 3, path * 3 + 3);
+  }
+  const look = (zoom: number): MapCameraState => ({ viewport: { center: { x: 8.6, y: 0 }, pitch: 80, zoom } });
+  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, look(12), { ids: [], x, y: { lat } });
+  const countWays = (isPreview: boolean) => {
+    const { count, points: { data: words } } = scene.getFrame(isPreview).parts[0] as MapStrokePart;
+    let ways = 0;
+    for (let index = 1; index < count; index += 1) {
+      ways += Number((words[index * 6 - 3]! & 0x1fff) !== 0 && Math.abs(unitsToLon(words[index * 6]!) - unitsToLon(words[index * 6 - 6]!)) < 1);
+    }
+    return ways;
+  };
+  countWays(false);
+  while (scene.prepareLevel(1000));
+  assert.equal(countWays(false), close);
+  scene.setCamera(look(13));
+  const moving = countWays(true);
+  assert.ok(moving > close / 4, `${moving}`);
+  assert.equal(countWays(false), close);
+}
+
+// Long ways of a sample still follow a globe. Both ends of these are on its back.
+{
+  const total = 3_000_000;
+  const data: MapColumns = { ids: [], x: Float64Array.from({ length: total }, (_, row) => (row % 2 === 0 ? -80 : 80)), y: { lat: new Float64Array(total) } };
+  const scene = createScene(
+    { layers: [{ type: 'line', yKey: 'lat' }] }, { projection: 'globe', viewport: { center: { x: 0, y: 0 }, zoom: 1.5 } }, data,
+  );
+  const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
+  let middle = 0;
+  for (let index = 0; index < count; index += 1) middle += Number(Math.abs(unitsToLon(words[index * 6]!)) < 40);
+  assert.ok(count <= 4_000_000 && middle > count / 4, `${count} ${middle}`);
+}
+
 // Paths in any order of the table: a small view has room for all of its ways.
 {
   const total = 9_000_000;

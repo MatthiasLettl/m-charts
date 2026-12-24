@@ -667,42 +667,51 @@ export class MapScene {
     // The squares can grow until they would hide short paths. After that there are fewer ways between rows.
     const maxCoarseness = 2 ** (this.getSample(state).findShift(null, 0, 0, shift, Math.min(30, shift + 8), 0) - shift);
     let coarseness = Math.min(maxCoarseness, state.coarseness);
-    // More detail again when the last view had room for it. Finding out costs as much as the view itself.
-    if (!isPreview && mask === undefined && state.image !== null && state.image.count < MAX_STROKE_POINTS / 3) coarseness = Math.max(1, coarseness / 2);
     const { positions } = state.order;
-    const last = levels.length - 1;
     // Ways of a level with many rows are short enough to leave some of them out as a whole.
-    let depth = levels.findIndex(({ count }) => count >= MAX_STROKE_POINTS);
-    if (depth < 0) depth = last;
-    for (let thinning = 0; ;) {
-      const detail = new PathDetail(this.camera, this.pixelRatio, coarseness);
-      // Fewer ways are ready sooner than larger squares, which take several tries.
-      const canReduce = !isPreview && coarseness < maxCoarseness;
-      const limit = canReduce ? MAX_STROKE_POINTS : (isPreview ? MAX_PREVIEW_STROKE_POINTS : MAX_STROKE_POINTS) * CURVE_BUDGET;
-      if (!canReduce && thinning === 0) {
-        // A few ways tell how many of them have room.
-        let [rows, cuts] = [0, 0];
-        detail.visit(levels, positions, mask, { depth, size: ESTIMATE_WAYS }, (_row, _hasNext, isCut = false) => {
-          if (isCut) cuts += 1;
-          else rows += 1;
-          return true;
-        });
-        thinning = rows * ESTIMATE_WAYS <= limit * 0.95 ? 1 : Math.max(2, Math.ceil((rows + cuts) * ESTIMATE_WAYS / limit * 1.05));
+    const known = levels.findIndex(({ count }) => count >= MAX_STROKE_POINTS);
+    const depth = known < 0 ? levels.length - 1 : known;
+    const createDetail = () => new PathDetail(this.camera, this.pixelRatio, coarseness);
+    // A few ways tell how many points all of them have, and how many when each of them is on its own.
+    const estimate = () => {
+      let [all, cuts] = [0, 0];
+      createDetail().visit(levels, positions, mask, { depth, size: ESTIMATE_WAYS }, (_row, _hasNext, isCut = false) => {
+        if (isCut) cuts += 1;
+        else all += 1;
+        return true;
+      });
+      return { all: all * ESTIMATE_WAYS, alone: (all + cuts) * ESTIMATE_WAYS };
+    };
+    let points = estimate();
+    // Outlines have the same squares as the path, and views on the way the ones of the last view at rest.
+    if (!isPreview && mask === undefined) {
+      while (points.all > MAX_STROKE_POINTS && coarseness < maxCoarseness) {
+        coarseness *= 2;
+        points = estimate();
       }
+      while (points.all < MAX_STROKE_POINTS / 2 && coarseness > 1) {
+        coarseness /= 2;
+        const finer = estimate();
+        if (finer.all > MAX_STROKE_POINTS) {
+          coarseness *= 2;
+          break;
+        }
+        points = finer;
+      }
+      state.coarseness = coarseness;
+    }
+    const limit = (isPreview ? MAX_PREVIEW_STROKE_POINTS : MAX_STROKE_POINTS) * CURVE_BUDGET;
+    let thinning = points.all <= limit * 0.95 ? 1 : Math.max(2, Math.ceil(points.alone / limit * 1.05));
+    for (;;) {
+      const detail = createDetail();
       out.clear();
-      const isComplete = detail.visit(levels, positions, mask, { depth, size: Math.max(1, thinning) }, (row, hasNext) => {
+      const isComplete = detail.visit(levels, positions, mask, { depth, size: thinning }, (row, hasNext) => {
         this.addPoint(state, out, row, hasNext);
         return out.count < limit;
       });
-      if (isComplete) {
-        if (mask === undefined) state.coarseness = coarseness;
-        return { detail, isThinned: thinning > 1 };
-      }
-      if (canReduce) coarseness *= 2;
-      else {
-        thinning = Math.max(2, Math.ceil(thinning * 1.5));
-        depth = last;
-      }
+      if (isComplete) return { detail, isThinned: thinning > 1 };
+      // The estimate was too low.
+      thinning = Math.max(2, Math.ceil(thinning * 1.5));
     }
   }
 
@@ -716,7 +725,6 @@ export class MapScene {
   ): { readonly shift: number; readonly thinning: number } {
     const { camera } = this;
     const { positions } = state.order;
-    let units = pieceUnits;
     let thinning = 1;
     for (let step = shift; ;) {
       out.clear();
@@ -743,10 +751,7 @@ export class MapScene {
       if (!canReduce && thinning === 1 && visible.length * BLOCK_ROWS > limit) {
         let total = 0;
         for (const block of visible) visit(block, (row, next) => { total += Number(isDrawn(row, next < 0 ? row : next)); });
-        if (total > limit) {
-          units = Infinity;
-          thinning = getThinning(total, limit);
-        }
+        if (total > limit) thinning = getThinning(total, limit);
       }
       let seen = 0;
       for (; seen < visible.length && out.count <= limit; seen += 1) {
@@ -754,7 +759,7 @@ export class MapScene {
         visit(visible[seen]!, (row, next, isStart) => {
           if (next >= 0 && isDrawn(row, next)) {
             this.addPoint(state, out, row, true);
-            if (units !== Infinity) this.addPieces(state, out, row, next, units);
+            if (pieceUnits !== Infinity) this.addPieces(state, out, row, next, pieceUnits);
             last = next;
             return;
           }
@@ -770,8 +775,6 @@ export class MapScene {
       }
       if (out.count <= limit) return { shift: step, thinning };
       if (canReduce) step += 2;
-      // First longer pieces of the curves on a globe, then fewer ways.
-      else if (units !== Infinity) units = units > WORLD_UNITS / 8 ? Infinity : units * 4;
       else thinning = getThinning(limit * visible.length / seen, limit, thinning);
     }
   }
@@ -1118,8 +1121,9 @@ export class MapScene {
   }
 }
 
-/** One of how many ways between rows has room, with two points for each of them. */
-const getThinning = (points: number, limit: number, last = 1): number => Math.max(last + 1, Math.ceil(points * 2 / limit * 1.02));
+/** One of how many ways between rows has room. Ways of a sample do not share their ends. */
+const getThinning = (points: number, limit: number, last = 1): number =>
+  Math.max(last + 1, Math.ceil(points * (last === 1 ? 2 : last) / limit * 1.05));
 
 const clampUnits = (units: number) => Math.min(WORLD_UNITS - 1, Math.max(0, units));
 

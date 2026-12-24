@@ -117,6 +117,10 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   let isPreview = false;
   let stopAnimation: (() => void) | null = null;
   let basemapTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Where the overlays are. */
+  let overlayCamera: MapCameraState | null = null;
+  /** What the renderer knows, and what its last picture shows. */
+  let sentCamera: MapCameraState | null = null;
   let drawnCamera: MapCameraState | null = null;
   let isSettingView = false;
   let selectedRows: { readonly columns: MapColumns; readonly rows: readonly number[]; readonly source: Uint32Array } | null = null;
@@ -174,6 +178,11 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     camera = null;
   }
 
+  function sendCamera(options: { readonly isImmediate?: boolean; readonly isPreview: boolean }): void {
+    sentCamera = cameraState;
+    renderer?.setCamera(cameraState, options);
+  }
+
   function emitRenderState(state: XyRenderState, message?: string): void {
     if (disposed || (renderState === state && renderStateMessage === message)) return;
     renderState = state;
@@ -206,7 +215,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     isPreview = phase === 'preview';
     if (basemap === undefined) {
       setCameraState({ projection: optionsState.projection, viewport: next });
-      renderer?.setCamera(cameraState, { isPreview });
+      sendCamera({ isPreview });
       return;
     }
     const before = cameraState;
@@ -220,8 +229,8 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     clearTimeout(basemapTimer);
     if (equalMapViewports(resolveMapViewport(before.viewport), getViewport())) {
       // The basemap has nothing to draw, but the end of a gesture shows more details.
-      if (!isPreview) renderer?.setCamera(cameraState, { isPreview });
-    } else basemapTimer = setTimeout(() => renderer?.setCamera(cameraState, { isPreview: false }), BASEMAP_FRAME_TIMEOUT_MS);
+      if (!isPreview) sendCamera({ isPreview });
+    } else basemapTimer = setTimeout(() => sendCamera({ isPreview: false }), BASEMAP_FRAME_TIMEOUT_MS);
   }
 
   function emitViewport(reason: MapViewportChangeReason, phase: MapViewportChangePhase): void {
@@ -293,6 +302,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
 
   function handleRender(): void {
     if (disposed) return;
+    drawnCamera = sentCamera;
     refreshOverlays();
     emitter.emit('viewportrender', { viewport: getViewport() });
   }
@@ -305,6 +315,8 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     const ifCurrent = (run: () => void) => {
       if (!disposed && generation === rendererGeneration) run();
     };
+    sentCamera = cameraState;
+    drawnCamera = null;
     renderer = backend.createRenderer(getRendererOptions(), {
       onContextLost: (detail) => ifCurrent(() => {
         emitMetrics({ at: performance.now(), detail, phase: 'context-lost' });
@@ -356,6 +368,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     camera = null;
     // Everything on the map gets another place, although the view is the same.
     drawnCamera = null;
+    overlayCamera = null;
     if (pendingFit !== null && hasSize()) {
       const { bounds, options: fit } = pendingFit;
       pendingFit = null;
@@ -391,8 +404,8 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
 
   /** Overlays at a position on the map move with it. */
   function refreshOverlays(isForced = false): void {
-    if (!isForced && equalMapCameras(drawnCamera, cameraState)) return;
-    drawnCamera = cameraState;
+    if (!isForced && equalMapCameras(overlayCamera, cameraState)) return;
+    overlayCamera = cameraState;
     replaceOverlays(['marker', 'measurement-guide', 'out-of-range-markers', 'point-marker'], [
       ...getMeasurementOverlay(), ...getPointMarkerOverlays(), ...getOutOfRangeOverlay(), ...getMarkerOverlays(),
     ]);
@@ -890,7 +903,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
         // The basemap also draws frames while its tiles load.
         if (equalMapCameras(cameraState, next) && equalMapCameras(drawnCamera, next)) return;
         setCameraState(next);
-        renderer?.setCamera(next, { isImmediate: true, isPreview });
+        sendCamera({ isImmediate: true, isPreview });
       },
       onViewChange(phase) {
         if (disposed || isSettingView) return;
@@ -901,7 +914,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
         const isMoved = !equalMapViewports(before, getViewport());
         if (!isMoved && phase === 'preview') return;
         isPreview = phase === 'preview';
-        if (!isPreview) renderer?.setCamera(cameraState, { isPreview });
+        if (!isPreview) sendCamera({ isPreview });
         emitViewport('basemap', phase);
       },
     }));

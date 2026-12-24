@@ -119,7 +119,7 @@ for (const renderer of RENDERERS) {
     expect(result).toEqual({
       detached: true, drawn: true, first: 7,
       // The basemap ends at 9.
-      moved: [['basemap commit'], 6], own: [['programmatic commit'], 9],
+      moved: [['basemap commit'], 6], own: [['programmatic commit'], 9], updated: true,
     });
   });
 
