@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from './ClientPipelinePanel';
 import type { ClientDataPredicate, ClientDataViewInstance, ClientDataViewState, ClientStyleRule, ClientDataExpression } from '@matthiaslettl/m-charts';
 import { useClientViewState } from '../state/demoClientView';
-import { getNumberedRuleId, getRuleId } from '../state/ruleIds.ts';
+import { findRule, getNumberedRuleId, getRuleId } from '../state/ruleIds.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getWorkbenchTexts } from '../intl/texts/workbench.ts';
 
@@ -112,18 +112,16 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
     } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return false; }
     finally { setPending(false); }
   }, [view, onApplied]);
-  // An import can use the id of a button here for another kind of rule. The button then keeps the id it got instead.
-  const ownIds = useRef(new Map<string, string>());
-  const upsert = <Rule extends { readonly id: string }>(rule: Rule, rules: readonly Rule[], update: (id: string, rule: Rule) => void, add: (rule: Rule) => void) => {
-    const known = [ownIds.current.get(rule.id), rule.id].find((id) => rules.some((item) => item.id === id));
-    if (known !== undefined) { update(known, { ...rule, id: known }); return; }
-    const id = getRuleId(view, rule.id);
-    ownIds.current.set(rule.id, id);
-    add({ ...rule, id });
+  const upsertFilter = (filter: ClientDataViewState['filters'][number]) => {
+    const known = findRule(view.getFilters(), filter, ({ predicate }) => [predicate.op, 'field' in predicate && predicate.field]);
+    if (known === undefined) view.addFilter({ ...filter, id: getRuleId(view, filter.id) });
+    else view.updateFilter(known, { ...filter, id: known });
   };
-  const upsertFilter = (filter: ClientDataViewState['filters'][number]) => upsert(filter, view.getFilters(), view.updateFilter, view.addFilter);
-  const upsertTransformation = (transformation: ClientDataViewState['transformations'][number]) =>
-    upsert(transformation, view.getTransformations(), view.updateTransformation, view.addTransformation);
+  const upsertTransformation = (transformation: ClientDataViewState['transformations'][number]) => {
+    const known = findRule(view.getTransformations(), transformation, (item) => [item.op, item.output]);
+    if (known === undefined) view.addTransformation({ ...transformation, id: getRuleId(view, transformation.id) });
+    else view.updateTransformation(known, { ...transformation, id: known });
+  };
   const nextId = (prefix: string) => getNumberedRuleId(view, prefix, state.revision + 1);
   const valid = (...values: string[]) => values.every((v) => v.trim() !== '' && Number.isFinite(Number(v)));
   const reset = () => view.replaceState({ ...view.exportState(), filters: [], transformations: [], styles: [], sourceStyleMode: 'preserve' });
@@ -243,6 +241,6 @@ export function ClientViewControls({ view, selectedSourceIndices, selectedCount,
     </>}
     diagnostics={<ClientPipelineState view={view} state={state} metrics={evaluation.metrics}
       filename={`${chart}-client-view.json`} uploads={uploads}
-      onImport={(json) => { void apply(() => { view.replaceState(JSON.parse(json) as ClientDataViewState); ownIds.current.clear(); }, 'import'); }} />}
+      onImport={(json) => { void apply(() => view.replaceState(JSON.parse(json) as ClientDataViewState), 'import'); }} />}
   />;
 }

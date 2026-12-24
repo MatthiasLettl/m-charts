@@ -166,7 +166,9 @@ function createMask(values: ArrayLike<number>, test: (value: number) => boolean)
   return mask;
 }
 
-const OWN_COLORS = Object.values(ZONE_COLORS).map((values) => JSON.stringify(values));
+type ZoneColors = Readonly<Record<string, unknown>>;
+const hasSameColors = (one: ZoneColors, other: ZoneColors = {}) =>
+  Object.keys(one).length === Object.keys(other).length && Object.entries(one).every(([zone, color]) => other[zone] === color);
 /** An imported rule can have the id `zone`, so the style then gets a number. */
 const findZoneStyle = (view: ClientDataViewInstance) => view.getStyles().find(({ channels: { color }, id }) => (
   id === 'zone' ? color !== undefined : /^zone-\d+$/u.test(id) && color?.op === 'categorical' && color.field === 'zone'
@@ -364,8 +366,8 @@ export function MTablePlotRoute() {
     } else {
       // Everything else that an import brings stays: its own colors, conditions and other channels.
       const before = existing.channels.color;
-      const isOwn = before?.op === 'categorical' && OWN_COLORS.includes(JSON.stringify(before.values));
-      const hasOtherColors = isOwn && JSON.stringify(before.values) !== JSON.stringify(values);
+      const isOwn = before?.op === 'categorical' && Object.values(ZONE_COLORS).some((colors) => hasSameColors(colors, before.values));
+      const hasOtherColors = isOwn && !hasSameColors(values, before.values);
       if (hasOtherColors || existing.enabled === false) {
         const channels = hasOtherColors ? { ...existing.channels, color: { ...before, values } } : existing.channels;
         void view.batchAsync(() => view.updateStyle(existing.id, { ...existing, channels, enabled: true }));

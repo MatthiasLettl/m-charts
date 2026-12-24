@@ -230,15 +230,16 @@ test('rules of the panel reach the bars, and clearing the filters keeps the othe
   await colors.getByRole('button', { exact: true, name: 'Off' }).click();
   await expect.poll(async () => (await readStyles()).map(({ id }) => id)).toEqual(['airport', 'zone', 'zone-1']);
   // The next import owns its rules, whatever the buttons used before.
-  await importRules({ filters: [{ id: 'airport-1', predicate: { field: 'fare', op: 'gt', value: 50 } }] });
+  await importRules({ filters: ['airport', 'airport-1'].map((id) => ({ id, predicate: { field: 'fare', op: 'gt', value: 50 } })) });
   await expect(panel).toContainText('0 styles');
   await panel.getByTestId('client-filter-category').click();
-  await expect(panel).toContainText('2 filters');
+  await expect(panel).toContainText('3 filters');
   // Colors of the other choice, such as those of the other theme, become the ones that fit here.
   await colors.getByRole('button', { exact: true, name: 'Text' }).click();
   await expect(panel).toContainText('1 style');
   const [own] = await readStyles();
-  await importRules({ styles: [style] });
+  const reversed = Object.fromEntries(Object.entries(style!.channels.color!.values).reverse());
+  await importRules({ styles: [{ ...style, channels: { color: { ...style!.channels.color, values: reversed } } }] });
   await isPressed('Text');
   await expect.poll(async () => (await readStyles())[0]!.channels.color!.values).toEqual(own!.channels.color!.values);
 });
