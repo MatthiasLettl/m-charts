@@ -1,6 +1,6 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { FIELD_OF_VIEW, type MapCamera } from './camera.js';
-import type { MapPositions } from './mercator.js';
+import { WORLD_UNITS, type MapPositions } from './mercator.js';
 import { STROKE_START, type PathLevel } from './pathRows.js';
 import { isInSample, pickInGroup } from './spatialOrder.js';
 
@@ -10,6 +10,8 @@ const SQUARE_PX = 0.5;
 /** How far the camera can go before the detail has to follow, as shares of its distance to the center. */
 const MOVE_ROOM = 0.25;
 const TURN_ROOM = 12 * DEGREES;
+/** Copies of the world to each side that a view up to the horizon shows. */
+const COPIES = 2;
 
 /**
  * Which squares are small enough where, for a view up to the horizon: fine
@@ -65,15 +67,26 @@ export class PathDetail {
       next.height >= this.height * 0.6 && next.distance >= this.distance * 0.6;
   }
 
-  /** Largest square for a circle on the ground, or -1 out of view. */
+  /** Largest square for a circle on the ground, or -1 when no copy of the world has it in view. */
   getSquare(x: number, y: number, radius: number): number {
-    for (const [normalX, normalY] of this.sides) {
-      if ((x - this.apexX) * normalX + (y - this.apexY) * normalY > radius) return -1;
+    const closest = Math.round((this.x - x) / WORLD_UNITS);
+    let nearest = this.getDistance(x, y, radius, closest);
+    for (let step = 1; step <= COPIES + Math.abs(closest) && nearest === Infinity; step += 1) {
+      nearest = Math.min(this.getDistance(x, y, radius, closest - step), this.getDistance(x, y, radius, closest + step));
     }
-    const ground = Math.max(0, Math.hypot(x - this.x, y - this.y) - radius - this.distance * MOVE_ROOM);
-    const share = Math.hypot(ground, this.height) / this.distance;
-    // Far away the ground is so flat on the screen that most of a detour is not visible.
-    return this.square * (share > 1 ? share * share : share);
+    if (nearest === Infinity) return -1;
+    const ground = Math.max(0, nearest - radius - this.distance * MOVE_ROOM);
+    return this.square * Math.hypot(ground, this.height) / this.distance;
+  }
+
+  /** From the camera to a circle on a copy of the world, or Infinity out of view. */
+  private getDistance(x: number, y: number, radius: number, copy: number): number {
+    if (Math.abs(copy) > COPIES) return Infinity;
+    const copyX = x + copy * WORLD_UNITS;
+    for (const [normalX, normalY] of this.sides) {
+      if ((copyX - this.apexX) * normalX + (y - this.apexY) * normalY > radius) return Infinity;
+    }
+    return Math.sqrt((copyX - this.x) ** 2 + (y - this.y) ** 2);
   }
 
   /**

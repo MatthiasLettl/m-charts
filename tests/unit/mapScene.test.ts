@@ -514,7 +514,7 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
     connectGaps: false, mask: undefined, paths: createPathRows(undefined, 1, rowCount),
     positions: { count: rowCount, valid: null, x, y } as PathSource['positions'], series: undefined,
   };
-  const levels = [24, 22, 20, 0].map((shift) => new PathLevelBuilder(source, shift).run()!);
+  const levels = [24, 22, 20, 18, 16, 0].map((shift) => new PathLevelBuilder(source, shift).run()!);
   const camera = new MapCamera({ viewport: { bearing: 45, center: { x: unitsToLon(x[0]!), y: unitsToLat(y[0]!) }, pitch: 80, zoom: 11 } }, 800, 600);
   const detail = new PathDetail(camera, 1, 1);
   const drawn: number[] = [];
@@ -523,10 +523,16 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
   assert.deepEqual(drawn.slice(0, 50), Array.from({ length: 50 }, (_, row) => row));
   // The last rows are in the same large square.
   assert.ok(drawn.at(-1)! > rowCount * 0.9);
-  assert.ok(drawn.length < rowCount / 2, `${drawn.length} rows`);
+  assert.ok(drawn.length < rowCount * 0.85, `${drawn.length} rows`);
   assert.ok(detail.suits(camera, 1));
   const turned = new MapCamera({ viewport: { ...camera.viewport, bearing: 80 } }, 800, 600);
   assert.ok(!detail.suits(turned, 1));
+  // To the east, the west of the world is only in view on its next copy.
+  const toEast = new PathDetail(new MapCamera({ viewport: { bearing: 70, center: { x: 8, y: 48 }, pitch: 75, zoom: 4 } }, 1074, 817), 1, 1);
+  const getSquare = (degrees: number) => toEast.getSquare(degrees / 360 * 2 ** 32, -(2 ** 28), 0);
+  assert.ok(getSquare(10) > 0 && getSquare(-150) > getSquare(170));
+  const toNorth = new PathDetail(new MapCamera({ viewport: { center: { x: 8, y: 48 }, pitch: 60, zoom: 8 } }, 400, 800), 1, 1);
+  assert.equal(toNorth.getSquare(-(2 ** 31), 0, 0), -1);
 }
 
 // A wide map shows several copies of the world, and a mark on each of them is as good as on the others.
