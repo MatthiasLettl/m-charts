@@ -138,6 +138,41 @@ each other, the GPU is the limit: 1M rows on a single narrow track reached 85 to
 frames per second. In views up to the horizon single frames can take longer while
 the plot prepares another scale.
 
+### Tables
+
+Frames per second while a table with seven columns scrolls 2,000 rows a second, so
+every cell changes in every frame, and while the overview zooms in and out.
+
+```sh
+pnpm benchmark:interaction --charts table --looks text,colors,elements,overview --rows 1000000,25000000
+```
+
+| Table | Text | Colors for rows and cells | Column with elements | Overview |
+| --- | ---: | ---: | ---: | ---: |
+| M4 Pro, Chromium, 1M to 25M rows | 120 | 120 | 120 | 119 |
+| M4 Pro, Firefox, 25M rows | 120 | 120 | 119 | 98 |
+| M4 Pro, WebKit, 25M rows | 60 | 60 | 60 | 60 |
+| Intel HD 520, Chromium, 10M rows | 60 | 60 | 60 | 53 |
+| Intel HD 520, Firefox, 10M rows | 60 | 60 | 60 | 42 |
+
+120, and 60 in WebKit and on the Linux computer, are the limits of the browsers. The
+overview prepares its summaries during these three seconds and is faster afterwards.
+
+Sorting a column of random numbers takes this long, in seconds. The page stays
+usable, and shows the old order until then.
+
+| Sort | 1M rows | 10M rows | 25M rows |
+| --- | ---: | ---: | ---: |
+| M4 Pro, Chromium | 0.02 | 0.13 | 0.3 |
+| M4 Pro, Firefox | | | 0.4 |
+| M4 Pro, WebKit | | | 0.4 |
+| Intel HD 520, Chromium | 0.1 | 0.9 | |
+| Intel HD 520, Firefox | 0.1 | 1.2 | |
+
+The first image appears after 0.03 to 0.09 seconds at any size, since the table only reads the
+rows that it shows. The 25M rows were not measured on the Linux computer, which
+has 8 GB of memory.
+
 ### Other charts
 
 Histograms with 1M rows and parallel coordinates with 100,000 records run as

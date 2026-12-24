@@ -20,10 +20,12 @@ import { getXySteps, getStepName, STEPS, type XyMode, type StepRange } from './l
 import { ModeSwitch } from './ModeSwitch.tsx';
 import { PlotHost, type CreatePlot, type PlotGroup, type PlotState } from './PlotHost.tsx';
 import { createSelection } from './selection.ts';
+import { createRowsTable, type RowsView } from './rowsTable.ts';
+import { RowsSwitch, type RowsMode } from './RowsSwitch.tsx';
 import { SelectionBar } from './SelectionBar.tsx';
 import { SizeControl } from './SizeControl.tsx';
 import { usePageScrolls } from './usePageScrolls.ts';
-import { createHistogram, createLines, createMap, createParallel, createScatter, type ExplorerPlot, type MapView, type ParallelView } from './plots.ts';
+import { createHistogram, createLines, createMap, createParallel, createScatter, type ExplorerPlot, type MapView } from './plots.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
@@ -80,6 +82,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
   const pageScrolls = usePageScrolls();
   const controls = useMemo<PlotControls>(() => ({ drag: dragMode, wheel: !pageScrolls }), [dragMode, pageScrolls]);
   const [chosenMode, setMode] = useState(startMode);
+  const [rowsMode, setRowsMode] = useState<RowsMode>('axes');
   const places = useMemo(() => findPlaces(columns), [columns]);
   const isOnPlaces = places !== null && charts.x === places.x && charts.y === places.y;
   // Other columns have no place on a map.
@@ -101,7 +104,8 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
       setStates((current) => ({ ...current, [id]: state }));
       if (plot === undefined) return;
       setRanges((current) => ({ ...current, [id]: plot.steps }));
-      onDrawn({ gpu: plot.instance.getDiagnostics(), renderer: plot.instance.renderer });
+      // The table draws its text without WebGPU and WebGL2.
+      if (plot.instance.renderer !== 'canvas2d') onDrawn({ gpu: plot.instance.getDiagnostics() as DemoGpu, renderer: plot.instance.renderer });
     },
     setup: { ids: createLazyIndexedArray(rowCount, String), renderer, selection, sharedGpu: createSharedGpu(), table },
   }));
@@ -137,7 +141,12 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
     const view = kept && { x: kept.x, yByPlot: kept.yByPlot };
     return isLine ? createLines(host, { ...setup, t }, x, y, series, view) : createScatter(host, { ...setup, t }, x, y, view);
   }, [isLine, isMap, series, t, x, y]);
-  const createParallelPlot = useCallback<CreatePlot<ParallelView>>((host, setup, kept) => createParallel(host, { ...setup, t }, axes, kept), [axes, t]);
+  const isTable = rowsMode === 'table';
+  const createRows = useCallback<CreatePlot<RowsView>>(async (host, setup, kept) => {
+    if (isTable) return createRowsTable(host, { ...setup, t }, kept);
+    const plot = await createParallel(host, { ...setup, t }, axes, kept?.parallel);
+    return { ...plot, getView: () => ({ ...kept, parallel: plot.getView() }) };
+  }, [axes, isTable, t]);
   const shown = [...new Set([y, x, ...(color === null ? [] : [color]), ...axes, ...charts.histograms.map((key) => byKey.get(key)!)])];
 
   const toggleQuickFilter = ({ column, id, test }: QuickFilter) => {
@@ -321,6 +330,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
             <>
               <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 max-sm:gap-x-2">
                 <h2 className="m-0 text-sm font-semibold">{t('All values of a row')}</h2>
+                <RowsSwitch mode={rowsMode} onChange={setRowsMode} />
                 {showsColor ? null : colorChoice}
               </div>
               {selectedCount === null ? null : (
@@ -328,18 +338,22 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
               )}
               <div className="flex items-center gap-1 max-sm:ml-auto">
                 <span className="contents" ref={setResetSlot} />
-                {parallelSize.control}
-                <Popover
-                  className="h-7 pointer-coarse:h-9"
-                  content={<AxisChoice axes={charts.axes} columns={columns} onChange={(next) => onChartsChange({ ...charts, axes: next })} />}
-                  size="sm"
-                  variant="outline"
-                >
-                  <Columns3 aria-hidden="true" />
-                  {t('Columns')}
-                </Popover>
+                {isTable ? null : (
+                  <>
+                    {parallelSize.control}
+                    <Popover
+                      className="h-7 pointer-coarse:h-9"
+                      content={<AxisChoice axes={charts.axes} columns={columns} onChange={(next) => onChartsChange({ ...charts, axes: next })} />}
+                      size="sm"
+                      variant="outline"
+                    >
+                      <Columns3 aria-hidden="true" />
+                      {t('Columns')}
+                    </Popover>
+                  </>
+                )}
               </div>
-              {dragMode === 'zoom' ? null : (
+              {dragMode === 'zoom' || isTable ? null : (
                 // Here a drag scrolls the page.
                 <p className="m-0 hidden w-full text-xs text-muted-foreground max-sm:order-1 pointer-coarse:block">
                   {t('Hold an axis, then drag along it to select.')}
@@ -350,7 +364,7 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
           label={t('All values of a row')}
         >
           {isEmpty ? null : (
-            <div className={cn(
+            <div className={isTable ? 'flex h-96 border-t border-border lg:h-full' : cn(
               'flex h-96 px-5 pt-3 pb-8 lg:h-full [&_.parallel-fast-axis-viewport-box]:border-zoom! [&_.parallel-fast-axis-viewport-box]:bg-zoom/18! [&_.parallel-fast-axis-label]:-bottom-5! [&_.parallel-fast-axis-value-min]:bottom-[calc(var(--parallel-fast-normal-axis-bottom,8%)+0.4rem)]!',
               // The buttons above the axes must not cover the text about them.
               dragMode === 'select' && 'pointer-coarse:pt-6',
@@ -359,7 +373,8 @@ export function ExplorerCharts({ charts, notice, onChartsChange, onDrawn, quickF
                 colors={colors}
                 columnsKey={charts.axes.join(' ')}
                 controls={controls}
-                create={createParallelPlot}
+                create={createRows}
+                cursor={isTable ? 'cursor-default' : undefined}
                 group={group}
                 id="parallel"
                 onStep={parallelSize.onStep}

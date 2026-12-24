@@ -1,4 +1,4 @@
-import type { DefaultHistogramBindingsOptions, DefaultMapBindingsOptions, DefaultParallelBindingsOptions, DefaultScatterBindingsOptions } from '@matthiaslettl/m-charts';
+import type { DefaultHistogramBindingsOptions, DefaultMapBindingsOptions, DefaultParallelBindingsOptions, DefaultScatterBindingsOptions, DefaultTableBindingsOptions } from '@matthiaslettl/m-charts';
 
 /** What dragging does. The right button, or holding a finger first, always selects. */
 export type DragMode = 'select' | 'zoom';
@@ -65,4 +65,12 @@ export function getParallelOptions({ drag: mode, wheel }: Controls): DefaultPara
     'meta+wheel': 'zoom', 'touch-drag': drag, wheel: wheel && 'adjust',
   };
   return { gestures, pageScroll };
+}
+
+/** The wheel and fingers scroll the rows here. A click selects one, since all of its values are already visible. */
+export function getTableOptions({ drag: mode }: Controls): DefaultTableBindingsOptions {
+  const append = { action: 'select', kind: 'append' } as const;
+  return {
+    gestures: { 'double-click': 'undo', drag: mode, 'key:escape': false, 'key:q': false, 'middle-click': false, 'shift+drag': append, 'shift+right-drag': append },
+  };
 }

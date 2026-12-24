@@ -185,6 +185,10 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
     await expect(meta('name="theme-color"')).toHaveAttribute('content', '#09090b');
   }
 
+  await page.goto('/m-table?renderer=webgl2&theme=dark');
+  await expect(page).toHaveTitle('Table — m-charts');
+  await expect(canonical).toHaveAttribute('href', `${site}/m-table`);
+
   // Client-side navigation updates the title and canonical link too.
   await page.getByRole('link', { name: 'Overview' }).click();
   await expect(page).toHaveURL(/\/\?/);
@@ -214,12 +218,19 @@ test('overview links only custom plot routes and preserves theme', async ({ page
     'Map',
     'Histogram',
     'Parallel coordinates',
+    'Table',
   ]);
 
   const card = (chart: string) => page.locator(`.prototype-card[data-chart="${chart}"]`);
   const renderer = (name: string) => page.getByRole('radiogroup', { name: 'Renderer' }).getByRole('radio', { name });
   const variants = (chart: string, title: string, renderer: string) =>
     card(chart).getByRole('group', { name: `${title} ${renderer} variants` });
+
+  // The table draws the same way everywhere. Only the bars above it follow the choice.
+  await expect(card('table').getByRole('link', { exact: true, name: 'Open table' })).toHaveAttribute('href', '/m-table?renderer=webgpu&points=1000000&theme=dark');
+  await expect(card('table').getByRole('group', { name: 'Table variants' }).getByRole('link')).toHaveCount(2);
+  await expect(card('table').getByRole('link', { name: 'All rows at a glance (Table)' }))
+    .toHaveAttribute('href', '/m-table?renderer=webgpu&points=1000000&sort=fare.desc&view=overview&theme=dark');
 
   // WebGPU leads when the browser supports it.
   for (const chart of ['scatter', 'line', 'map', 'histogram', 'parallel']) {

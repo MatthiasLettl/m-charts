@@ -1,0 +1,77 @@
+import {
+  createDefaultTableBindings, createRowMask, createTableClientDataView, createTablePlot,
+  type TableColumns, type TableColumnState, type TableSort, type TableViewport,
+} from '@matthiaslettl/m-charts';
+
+import type { TableColumn } from '../../data/explorerTable.ts';
+import { trackZoom } from '../../state/zoomSteps.ts';
+import { getTableOptions } from './gestures.ts';
+import { bindControls, type ExplorerPlot, type ParallelView, type PlotSetup } from './plots.ts';
+
+const HOME: TableViewport = { left: 0, rowHeight: 28, rows: null, top: 0 };
+const NS_PER_MS = 1_000_000n;
+
+/** What the visitor did with the columns and rows. */
+export interface TableView {
+  readonly layout: readonly TableColumnState[];
+  readonly sort: readonly TableSort[];
+  readonly viewport: TableViewport | undefined;
+}
+/** The table and the parallel coordinates take turns. Each keeps the view of the other one. */
+export interface RowsView {
+  readonly parallel?: ParallelView;
+  readonly table?: TableView;
+}
+
+function describeAxis({ categories, domain, key, kind, label, origin = 0, unit }: TableColumn) {
+  const base = { columnKey: key, domain, parameterName: label, title: label, ...(unit !== undefined && { unit }) };
+  if (kind === 'category') {
+    return { ...base, categories: (categories ?? []).map((name, encoded) => ({ encoded, label: name, value: name })), kind: 'categorical' as const };
+  }
+  if (kind !== 'time') return { ...base, encodedOffset: origin, kind: 'numeric' as const };
+  const start = BigInt(Math.round(origin)) * NS_PER_MS;
+  return { ...base, datetimeOriginNs: String(start), datetimeOriginNsBigInt: start, epochNsValues: [], kind: 'datetime-ns' as const };
+}
+
+/** All values of the rows as text. What is selected here gets marked in every chart. */
+export async function createRowsTable(host: HTMLElement, setup: PlotSetup, kept?: RowsView): Promise<ExplorerPlot<RowsView>> {
+  const { colors, controls, ids, onZoom, selection, signal, t, table } = setup;
+  const columns: TableColumns = {
+    axisByColumn: Object.fromEntries(table.columns.map((column) => [column.key, describeAxis(column)])), ids, rowCount: table.rowCount,
+    values: Object.fromEntries(table.columns.map(({ key, values }) => [key, values])),
+    ...(colors === null ? {} : { color: colors, colorFormat: 'rgba8' as const }),
+  };
+  const before = kept?.table;
+  const plot = await createTablePlot(host, {
+    checkboxes: true, clientView: { view: createTableClientDataView({ columns }) }, columnLayout: before?.layout ?? [], columns,
+    label: t('All values of a row'), locale: t.locale, selectAllLabel: t('Select all rows'), signal, sort: before?.sort ?? [],
+    ...(before?.viewport && { viewport: before.viewport }),
+  });
+  const { commands } = plot;
+  const zoom = trackZoom<TableViewport>(HOME, before?.viewport ?? HOME, (view) => commands.setViewport(view), onZoom);
+  plot.on('viewportchange', (event) => zoom.change(event, event.viewport));
+  plot.on('viewportundorequest', zoom.undo);
+  // The page merges selections of all charts, and then marks the rows here as well.
+  plot.on('selectionchange', ({ sourceIndices }) => selection.commit({ id: 'table', rows: createRowMask(sourceIndices, table.rowCount) }, 'replace'));
+  const unmark = selection.show((rows) => plot.update({ selectedSourceIndices: rows }));
+  return {
+    connect: (link) => link.connect('table', plot, { filters: false }),
+    dispose() {
+      unmark();
+      plot.dispose();
+    },
+    forgetDetails: () => commands.clearHover(),
+    getView() {
+      const { columnLayout, sort } = commands.getStateSnapshot();
+      return { ...kept, table: { layout: columnLayout, sort, viewport: zoom.get() } };
+    },
+    instance: plot,
+    resetZoom: zoom.reset,
+    setControls: bindControls(controls, (next) => plot.use(createDefaultTableBindings(getTableOptions(next)))),
+    // Its rows have one size.
+    setLook: () => {},
+    // Its colors follow the text of the page.
+    setTheme: () => plot.update({ theme: undefined }),
+    steps: null,
+  };
+}

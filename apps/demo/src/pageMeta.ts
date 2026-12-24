@@ -19,7 +19,7 @@ const EXPLORER_PREVIEW = {
 
 const pages = {
   '/': {
-    description: 'Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, lines, maps, histograms and parallel coordinates, with per-row styling, configurable gestures and typed events.',
+    description: 'Explore millions of rows in the browser without giving up control. WebGPU and WebGL2 charting library for scatter plots, lines, maps, histograms, parallel coordinates and tables, with per-row styling, configurable gestures and typed events.',
     preview: EXPLORER_PREVIEW,
     title: 'm-charts — WebGL2 & WebGPU charts',
   },
@@ -70,6 +70,11 @@ const pages = {
     noindex: true,
     preview: EXPLORER_PREVIEW,
     title: 'Scatter plot fixture — m-charts',
+  },
+  '/m-table': {
+    description: 'Try an interactive table in the browser: sort, filter, zoom and select millions of rows, linked with histograms.',
+    preview: { alt: 'm-charts: a million taxi rides as a table with text and bars, next to an overview of all rows at once.', image: '/preview-table.jpg' },
+    title: 'Table — m-charts',
   },
 } as const satisfies Readonly<Record<string, PageMeta>>;
 

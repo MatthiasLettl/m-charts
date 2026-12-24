@@ -1,0 +1,1262 @@
+import { createRowMask, countRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
+import {
+  brushEventNameForPhase, createEmitter, createLatestRafScheduler, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
+} from '../../plot-engine/core/index.js';
+import { installDefaultStyles } from '../../plot-engine/core/defaultStyles.js';
+import type { GesturePoint } from '../../plot-engine/core/gestures.js';
+import { rowsToSourceIndices } from '../../xy-plot/core/asyncSelection.js';
+import { createXySelectionState, mergeXySelectionSourceIndices } from '../../xy-plot/core/selection.js';
+import { findRow, resolveRowId } from '../../xy-plot/core/sourceSelection.js';
+import { linkedSelections, ownSelections, selectionInputs } from '../../xy-plot/engine/selectionState.js';
+import type { XyRenderState } from '../../xy-plot/engine/state.js';
+import { viewSources } from '../core/clientView.js';
+import {
+  createDefaultTableSpec, createTableSources, getTableRowCount, resolveTableColumns, sampleRows, type ResolvedTableColumn, type TableColumnSource,
+} from '../core/columns.js';
+import {
+  clamp, clampTableViewport, createTableGeometry, DEFAULT_ROW_HEIGHT, equalTableViewports, getBoxX, getMinRowHeight, MIN_TEXT_ROW_HEIGHT,
+  SCROLLBAR_SIZE, TABLE_PLOT_ID, type TableGeometry,
+} from '../core/layout.js';
+import {
+  BLOCK_ROWS, countSelectedRows, createCategoryLevels, createNumberLevels, findCategories, type TableColumnLevels,
+} from '../core/levels.js';
+import { CELL_PADDING, getCategoryCode, getColumnFont, TableRenderer, type TableColumnLook, type TableFrame } from '../core/renderer.js';
+import { createPositionMask, filterOrder, findPosition, hasRow, intersectMasks, resizeRowMask, type TableRowOrder } from '../core/rows.js';
+import { sortRows } from '../core/sort.js';
+import { DEFAULT_FONT_SIZE, DEFAULT_NUMBER_FAMILY, resolveTableTheme, toCssFont, type ResolvedTableTheme, type TableFonts } from '../core/theme.js';
+import type {
+  TableCell, TableColumns, TableColumnState, TableHoverEvent, TableMetricsEvent, TablePlotSpec, TableRowRef, TableRowSet, TableSelectionEvent,
+  TableSelectionKind, TableSort, TableViewport,
+} from '../core/types.js';
+import { ROWS_PER_STEP, runInSlices, runNow, type RowWork } from '../core/work.js';
+import { createTableElements } from './elements.js';
+import { createTableHeader, type TableHeader } from './header.js';
+import { createTableMirror } from './mirror.js';
+import { createTableScrollbar } from './scrollbars.js';
+import { TABLE_STYLES } from './styles.js';
+import type { TablePlotCommands, TableRowRequest } from './tableCommands.js';
+import type {
+  TableColumnLayoutChangeEvent, TableColumnPlace, TableEngineEvents, TableLayoutChangeEvent, TableLayoutSnapshot, TableRowsChangeEvent,
+  TableViewportChangePhase, TableViewportChangeReason,
+} from './tableEvents.js';
+import type { TableBinding, TableEngineOptions, TablePlotInstance, TablePlotUpdateOptions } from './types.js';
+
+const DEFAULT_HEADER_HEIGHT = 36;
+/** Up to this many rows a new order is ready at once. */
+const MAX_SYNC_SORT_ROWS = 200_000;
+const MAX_SYNC_FILTER_ROWS = 2_000_000;
+const MAX_AUTO_WIDTH = 320;
+const WIDTH_SAMPLE_ROWS = 100;
+const HEADER_EXTRA_CSS_PX = 34;
+const FLASH_MS = 1600;
+const MIRROR_DELAY_MS = 150;
+const MAX_COPIED_ROWS = 100_000;
+const EMPTY = new Uint32Array(0);
+
+type SizedState = TableColumnState & { readonly width: number };
+type Focus = { readonly columnId: string | null; readonly position: number };
+
+/** What the default bindings and streams need on top of the commands. */
+export interface TableInternals {
+  readonly header: TableHeader;
+  append(columns: TableColumns): void;
+  /** The rows at these positions, also for a preview. The last position is not part of it. */
+  createPositionMask(from: number, to: number): RowMask;
+  finishAppend(): void;
+  /** -1 stands for the header. */
+  getFocus(): Focus | null;
+  getPositionAtPoint(yCssPx: number): number;
+  /** Whether a pointer is at the boxes before the first column. */
+  isCheckbox(event: MouseEvent): boolean;
+  /** Whether a target belongs to an element of a column with `render`. */
+  isElement(target: EventTarget | null): boolean;
+  /** Pinch and wheel go faster through many rows. */
+  getZoomSpeed(): number;
+  /** Scrolls until a cell is visible. */
+  revealCell(position: number, columnId: string): void;
+  selectPositions(from: number, to: number, kind: TableSelectionKind): TableSelectionEvent | null;
+  setBrush(brush: TableFrame['brush']): void;
+  setFocus(focus: Focus | null, isVisible: boolean): void;
+  zoomToPositions(from: number, to: number): TableViewport | null;
+}
+
+const internals = new WeakMap<object, TableInternals>();
+let nextId = 1;
+
+/** @internal */
+export function getTableInternals(plot: object): TableInternals {
+  const found = internals.get(plot);
+  if (found === undefined) throw new Error('This plot is not a table.');
+  return found;
+}
+
+export function createTableEngine(hostElement: HTMLElement, options: TableEngineOptions): TablePlotInstance {
+  const document = hostElement.ownerDocument ?? globalThis.document;
+  if (!document) throw new Error('A table requires a DOM document.');
+  const emitter = createEmitter<TableEngineEvents>();
+  const disposables = new DisposableStack();
+  const bindingDisposables = new DisposableStack();
+  const idPrefix = `table-plot-${nextId++}`;
+
+  let optionsState: TableEngineOptions = { ...options };
+  let disposed = false;
+  let renderState: XyRenderState = 'idle';
+  let renderStateMessage: string | undefined;
+  let size = readSize();
+
+  // Data. `spec` and `columns` only change together with what is derived from them.
+  let { columns } = options;
+  let spec: TablePlotSpec = options.spec ?? createDefaultTableSpec(columns);
+  let rowCount = getTableRowCount(columns);
+  let resolved: readonly ResolvedTableColumn[] = resolveColumns();
+  let states: readonly SizedState[] = [];
+  /** Columns whose width still follows their content. */
+  const autoWidths = new Set<string>();
+
+  // Rows
+  let sort: readonly TableSort[] = checkSort(options.sort ?? []);
+  let order: TableRowOrder = { count: rowCount, order: null };
+  let sorted: { readonly key: string; readonly order: Uint32Array | null; readonly sources: readonly ArrayLike<unknown>[] } | null = null;
+  let orderVersion = 0;
+  let isOrdering = false;
+
+  // Marks
+  let selectedSourceIndices = options.selectedSourceIndices ?? EMPTY;
+  let selectedMask: RowMask | null = toMask(selectedSourceIndices);
+  let selectedCounts: { readonly counts: Uint8Array; readonly mask: RowMask; readonly order: TableRowOrder; readonly total: number } | null = null;
+  /** Also the selected rows that a client view hides. */
+  let committedMask: RowMask | null = null;
+  let hover: TableHoverEvent | null = null;
+  let hoverRow = options.hoverSourceIndex == null ? -1 : toRow(options.hoverSourceIndex);
+  let focus: Focus | null = null;
+  let isFocusVisible = false;
+  let brush: TableFrame['brush'] = null;
+  let flash: { readonly row: number; readonly startedAt: number } | null = null;
+
+  // What the overview knows about the columns.
+  const looks = new Map<string, { look: TableColumnLook; readonly source: TableColumnSource }>();
+  const levels = new Map<string, { readonly levels: TableColumnLevels | null; readonly order: TableRowOrder; readonly source: TableColumnSource }>();
+  let backgroundWork: Promise<void> | null = null;
+  const pendingWork = new Map<string, () => Promise<void>>();
+
+  // Elements
+  const previous = {
+    className: hostElement.className, position: hostElement.style.position, tabIndex: hostElement.getAttribute('tabindex'),
+  };
+  hostElement.classList.add(...(options.hostClassName ?? 'table-plot-host').split(/\s+/u).filter(Boolean));
+  if (hostElement.style.position === '' && (document.defaultView?.getComputedStyle(hostElement).position ?? 'static') === 'static') {
+    hostElement.style.position = 'relative';
+  }
+  if (previous.tabIndex === null) hostElement.tabIndex = 0;
+  const attributes: Record<string, string> = { 'aria-multiselectable': 'true', role: 'grid' };
+  for (const [name, value] of Object.entries(attributes)) hostElement.setAttribute(name, value);
+  if (options.defaultStyles !== false) disposables.defer(installDefaultStyles(hostElement, 'table', TABLE_STYLES));
+  const canvas = document.createElement('canvas');
+  canvas.className = options.canvasClassName ?? 'table-plot-canvas';
+  canvas.dataset.renderer = 'canvas2d-table';
+  canvas.dataset.testid = 'table-plot-canvas';
+  canvas.setAttribute('aria-hidden', 'true');
+  Object.assign(canvas.style, { display: 'block', left: '0', position: 'absolute', touchAction: 'var(--m-charts-touch-action, none)' });
+  const overlayElement = document.createElement('div');
+  overlayElement.className = options.overlayClassName ?? 'table-plot-overlay';
+  overlayElement.dataset.testid = 'table-plot-overlay';
+  Object.assign(overlayElement.style, { left: '0', overflow: 'hidden', pointerEvents: 'none', position: 'absolute' });
+  const elements = createTableElements(document, idPrefix);
+  const header = createTableHeader(document, idPrefix, () => {
+    if (getCheckedState() === 'all') commands.clearSelection();
+    else commands.selectAll();
+    header.setChecked(getCheckedState());
+  });
+  const mirror = createTableMirror(document, idPrefix);
+  const hasScrollbars = options.scrollbars !== false;
+  const scrollbars = hasScrollbars ? {
+    x: createTableScrollbar(document, 'x', (left, phase) => changeViewport({ left }, 'scroll', phase)),
+    y: createTableScrollbar(document, 'y', (top, phase) => changeViewport({ top }, 'scroll', phase)),
+  } : null;
+  hostElement.append(canvas, elements.element, header.element, overlayElement, ...(scrollbars === null ? [] : [scrollbars.y.element, scrollbars.x.element]), mirror.element);
+  let renderer: TableRenderer | null = null;
+  disposables.defer(() => {
+    bindingDisposables.dispose();
+    scrollbars?.x.dispose();
+    scrollbars?.y.dispose();
+    for (const element of [canvas, overlayElement, mirror.element]) element.remove();
+    header.dispose();
+    elements.dispose();
+    hostElement.className = previous.className;
+    hostElement.style.position = previous.position;
+    if (previous.tabIndex === null) hostElement.removeAttribute('tabindex');
+    for (const name of [...Object.keys(attributes), 'aria-activedescendant', 'aria-busy', 'aria-colcount', 'aria-label', 'aria-rowcount', 'data-ordering']) {
+      hostElement.removeAttribute(name);
+    }
+  });
+  let theme: ResolvedTableTheme = readTheme();
+  let fonts: TableFonts = readFonts();
+
+  function readSize() {
+    const rect = hostElement.getBoundingClientRect();
+    return { height: rect.height, width: rect.width };
+  }
+
+  function resolveColumns(): readonly ResolvedTableColumn[] {
+    const sources = viewSources.get(columns) ?? createTableSources(columns, spec);
+    return resolveTableColumns(columns, spec, sources, optionsState.locale ?? 'en');
+  }
+
+  function checkSort(next: readonly TableSort[]): readonly TableSort[] {
+    for (const { columnId, direction } of next) {
+      if (!resolved.some(({ id }) => id === columnId)) throw new TypeError(`Cannot sort by "${columnId}", which is not a column of the table.`);
+      if (direction !== 'ascending' && direction !== 'descending') throw new TypeError(`Unknown sort direction "${String(direction)}".`);
+    }
+    return next.filter(({ columnId }, index) => next.findIndex((other) => other.columnId === columnId) === index);
+  }
+
+  // Row numbers. A row is a place in `columns`, a source index is what other charts know.
+
+  function toRow(sourceIndex: number): number {
+    const row = columns.sourceIndex === undefined ? sourceIndex : findRow(columns.sourceIndex, sourceIndex);
+    return Number.isInteger(row) && row >= 0 && row < rowCount ? row : -1;
+  }
+  const toSourceIndex = (row: number) => columns.sourceIndex?.[row] ?? row;
+  const getRow = (position: number) => order.order === null ? position : order.order[position]!;
+
+  function toMask(sourceIndices: Uint32Array | readonly number[]): RowMask | null {
+    if (sourceIndices.length === 0) return null;
+    const mask = new Uint32Array(Math.ceil(rowCount / 32));
+    if (columns.sourceIndex === undefined) {
+      for (let index = 0; index < sourceIndices.length; index += 1) {
+        const row = sourceIndices[index]!;
+        if (row < rowCount) mask[row >>> 5]! |= 1 << (row & 31);
+      }
+      return mask;
+    }
+    const selection = createSourceSelection(sourceIndices, rowCount);
+    for (let row = 0; row < rowCount; row += 1) if (selection.has(columns.sourceIndex[row]!)) mask[row >>> 5]! |= 1 << (row & 31);
+    return mask;
+  }
+
+  function describeRow(row: number, position = findPosition(order, row)): TableRowRef {
+    const sourceIndex = toSourceIndex(row);
+    const record = columns.recordIdentityBySourceIndex?.[sourceIndex];
+    return {
+      id: resolveRowId({ ids: columns.ids ?? [], sourceIndex: columns.sourceIndex }, sourceIndex) ?? String(sourceIndex), position, ...(record && { record }),
+      sourceIndex,
+    };
+  }
+
+  function describeCell(position: number, columnId: string): TableCell | null {
+    const box = geometry.boxes.find(({ column }) => column.id === columnId);
+    if (box === undefined || position < 0 || position >= order.count) return null;
+    const row = getRow(position);
+    return {
+      ...describeRow(row, position), columnId,
+      rect: {
+        heightCssPx: viewport.rowHeight, widthCssPx: box.width, xCssPx: getBoxX(box, geometry, viewport.left),
+        yCssPx: geometry.headerHeight + (position - viewport.top) * viewport.rowHeight,
+      },
+      text: box.column.format(row), value: box.column.source.read(row),
+    };
+  }
+
+  // Looks
+
+  function readTheme(): ResolvedTableTheme {
+    const color = document.defaultView?.getComputedStyle(hostElement).color ?? '';
+    const next = resolveTableTheme(optionsState.theme, color, isLightColor(optionsState.theme?.textColor ?? color, document));
+    header.element.style.setProperty('--table-plot-checkbox', next.selectionColor);
+    return next;
+  }
+
+  function readFonts(): TableFonts {
+    const family = document.defaultView?.getComputedStyle(hostElement).fontFamily || 'system-ui, sans-serif';
+    const { font, numberFont } = optionsState;
+    return { base: { family, size: DEFAULT_FONT_SIZE, ...font }, number: { family: DEFAULT_NUMBER_FAMILY, ...numberFont } };
+  }
+
+  const getNormalRowHeight = () => Math.max(MIN_TEXT_ROW_HEIGHT, optionsState.rowHeight ?? DEFAULT_ROW_HEIGHT);
+
+  // Columns
+
+  function measure(text: string, font: string, fallbackSize: number): number {
+    return renderer?.measureText(text, font) ?? text.length * fallbackSize * 0.6;
+  }
+
+  function getContentWidth(column: ResolvedTableColumn): number {
+    const { base } = fonts;
+    if (column.spec.key === undefined) return clamp(Math.ceil(measure(column.label, toCssFont({ ...base, size: 12, weight: 600 }), 12)) + 24, 44, column.maxWidth);
+    const label = measure(column.label + (column.unit === undefined ? '' : ` ${column.unit}`), toCssFont({ ...base, size: 12, weight: 600 }), 12);
+    const font = getColumnFont(column, fonts);
+    const cells = sampleRows(order.count, WIDTH_SAMPLE_ROWS).map((position) => measure(column.format(getRow(position)), font, 13));
+    const slot = header.getSlot(column.id)?.offsetWidth ?? 0;
+    const width = Math.max(label + HEADER_EXTRA_CSS_PX + slot, Math.max(0, ...cells) + 2 * CELL_PADDING + 4);
+    return clamp(Math.ceil(width), column.minWidth, column.maxWidth);
+  }
+
+  /** Every column once: the requested ones first, then the others in the order of the spec. */
+  function resolveStates(requested: readonly TableColumnState[], known: readonly SizedState[]): readonly SizedState[] {
+    const byId = new Map(resolved.map((column) => [column.id, column]));
+    const listed = requested.filter(({ id }, index) => byId.has(id) && requested.findIndex((other) => other.id === id) === index);
+    const missing = resolved.filter(({ id }) => !listed.some((state) => state.id === id)).map(({ id }): TableColumnState => ({ id }));
+    return [...listed, ...missing].map(({ hidden, id, pinned, width }) => {
+      const column = byId.get(id)!;
+      const own = known.find((state) => state.id === id);
+      const fixed = width ?? own?.width ?? column.spec.width;
+      if (fixed === undefined) autoWidths.add(id);
+      else if (width !== undefined) autoWidths.delete(id);
+      return {
+        ...((hidden ?? own?.hidden) && { hidden: true }), id, ...((pinned ?? own?.pinned ?? column.spec.pinned) && { pinned: true }),
+        width: fixed === undefined ? Math.min(MAX_AUTO_WIDTH, getContentWidth(column)) : clamp(fixed, column.minWidth, column.maxWidth),
+      };
+    });
+  }
+
+  /** The columns stay as users left them. New ones get the place of the spec. */
+  function mergeStates(before: readonly ResolvedTableColumn[]): readonly TableColumnState[] {
+    const merged: TableColumnState[] = states.flatMap((state) => {
+      const column = resolved.find(({ id }) => id === state.id);
+      if (column === undefined) return [];
+      const { width } = column.spec;
+      const isNewWidth = width !== undefined && width !== before.find(({ id }) => id === state.id)?.spec.width;
+      return [{ ...state, width: isNewWidth ? width : undefined }];
+    });
+    resolved.forEach(({ id }, index) => {
+      if (!merged.some((state) => state.id === id)) merged.splice(index, 0, { id });
+    });
+    return merged;
+  }
+
+  function readGeometry(): TableGeometry {
+    const headerHeight = Math.max(0, optionsState.headerHeight ?? DEFAULT_HEADER_HEIGHT);
+    return createTableGeometry({
+      checkboxes: optionsState.checkboxes === true, columns: resolved, headerHeight, height: size.height, scrollbars: hasScrollbars, states, width: size.width,
+    });
+  }
+
+  function layout(): void {
+    geometry = readGeometry();
+    const { bodyHeight, bodyWidth, boxes, checkboxWidth, hasHorizontalScrollbar, headerHeight } = geometry;
+    canvas.style.top = `${headerHeight}px`;
+    Object.assign(overlayElement.style, { height: `${bodyHeight}px`, top: `${headerHeight}px`, width: `${bodyWidth}px` });
+    renderer?.resize(bodyWidth, bodyHeight, getRatio());
+    header.layout(geometry, resolved, optionsState.selectAllLabel ?? 'Select all rows');
+    header.setSort(sort);
+    scrollbars?.y.layout({ height: bodyHeight, left: bodyWidth, top: headerHeight, width: SCROLLBAR_SIZE });
+    scrollbars?.x.layout(hasHorizontalScrollbar
+      ? { height: SCROLLBAR_SIZE, left: geometry.pinnedWidth, top: headerHeight + bodyHeight, width: bodyWidth - geometry.pinnedWidth } : null);
+    hostElement.setAttribute('aria-colcount', String(boxes.length + (checkboxWidth > 0 ? 1 : 0)));
+    hostElement.setAttribute('aria-label', optionsState.label ?? 'Table');
+  }
+
+  const getRatio = () => globalThis.devicePixelRatio || 1;
+  const getColumnLayout = (): readonly TableColumnState[] => states.map((state) => ({ ...state }));
+
+  function emitColumnLayout(columnId: string | null, reason: TableColumnLayoutChangeEvent['reason'], phase: TableColumnLayoutChangeEvent['phase']): void {
+    layout();
+    clampViewport('programmatic');
+    requestRender();
+    const event = { columnId, layout: getColumnLayout(), phase, reason };
+    optionsState.onColumnLayoutChange?.(event);
+    emitter.emit('columnlayoutchange', event);
+    emitLayoutChange('columns');
+  }
+
+  const changeState = (columnId: string, change: Partial<SizedState>): boolean => {
+    if (disposed || !states.some(({ id }) => id === columnId)) return false;
+    states = states.map((state) => state.id === columnId ? { ...state, ...change } : state);
+    return true;
+  };
+
+  // Viewport
+
+  const clampView = (next: TableViewport) => clampTableViewport(next, geometry, order.count, getNormalRowHeight());
+
+  /** All rows fit, and still should after new rows or another size. */
+  const isOverview = () => viewport.rowHeight < getNormalRowHeight() &&
+    viewport.rowHeight <= getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight()) * (1 + 1e-9);
+
+  /** After fewer rows, a new size or other columns. */
+  function clampViewport(reason: TableViewportChangeReason): void {
+    const next = clampView(viewport);
+    if (equalTableViewports(viewport, next)) return;
+    viewport = next;
+    emitViewport(reason, 'commit');
+  }
+
+  function emitViewport(reason: TableViewportChangeReason, phase: TableViewportChangePhase): void {
+    optionsState.onViewportChange?.(viewport, reason, phase);
+    emitter.emit('viewportchange', { phase, reason, viewport });
+  }
+
+  function changeViewport(change: Partial<TableViewport>, reason: TableViewportChangeReason, phase: TableViewportChangePhase): void {
+    if (disposed) return;
+    const before = viewport;
+    const next = { ...viewport, ...change };
+    const hasOtherRows = next.rows?.mask !== before.rows?.mask;
+    if (hasOtherRows) {
+      viewport = { ...before, rows: next.rows };
+      // The place belongs to the new rows, which can need a moment.
+      void refreshOrder('zoom', () => {
+        viewport = clampView({ ...next, rows: viewport.rows });
+      });
+    } else viewport = clampView(next);
+    requestRender();
+    if (hasOtherRows || phase === 'commit' || !equalTableViewports(before, viewport)) emitViewport(reason, phase);
+  }
+
+  // Order of the rows
+
+  function readSortKeys() {
+    const keys = sort.map(({ columnId, direction }) => ({ isDescending: direction === 'descending', source: resolved.find(({ id }) => id === columnId)!.source }));
+    const key = JSON.stringify([rowCount, optionsState.locale, keys.map(({ isDescending, source }) => [isDescending, source.kind])]);
+    return { isKnown: sorted?.key === key && keys.every(({ source }, index) => sorted!.sources[index] === source.values), key, keys };
+  }
+
+  function* findOrder(mask: RowMask | null): RowWork<TableRowOrder> {
+    if (sort.length === 0) return yield* filterOrder(null, mask, rowCount);
+    const { isKnown, key, keys } = readSortKeys();
+    const count = rowCount;
+    if (!isKnown) {
+      const rows: Uint32Array | null = yield* sortRows(keys, count, optionsState.locale ?? 'en');
+      sorted = { key, order: rows, sources: keys.map(({ source }) => source.values) };
+    }
+    const found = yield* filterOrder(sorted!.order, mask, count);
+    // Rows that a stream added in the meantime wait at the end.
+    return mask === null && rowCount > count ? appendRows(found, count, rowCount) : found;
+  }
+
+  /** `place` moves the view before the new rows are drawn. */
+  function refreshOrder(reason: TableRowsChangeEvent['reason'], place?: () => void): Promise<boolean> {
+    const version = ++orderVersion;
+    const startedAt = performance.now();
+    const work = findOrder(intersectMasks(columns.activeMask, viewport.rows?.mask));
+    const apply = (next: TableRowOrder) => {
+      const wasOverview = isOverview();
+      order = next;
+      setOrdering(false);
+      levels.clear();
+      selectedCounts = null;
+      hostElement.setAttribute('aria-rowcount', String(order.count + 1));
+      if (focus !== null && focus.position >= order.count) focus = order.count === 0 ? null : { ...focus, position: order.count - 1 };
+      if (wasOverview) viewport = { ...viewport, rowHeight: 0 };
+      place?.();
+      clampViewport('rows');
+      requestRender();
+      emitMetrics({
+        at: performance.now(), detail: JSON.stringify({ reason }), durationMs: performance.now() - startedAt, phase: 'order', pointCount: order.count,
+      });
+      emitter.emit('rowschange', { reason, rowCount: order.count });
+      return true;
+    };
+    if (sort.length === 0 || rowCount <= (readSortKeys().isKnown ? MAX_SYNC_FILTER_ROWS : MAX_SYNC_SORT_ROWS)) return Promise.resolve(apply(runNow(work)));
+    setOrdering(true);
+    return runInSlices(work, () => !disposed && version === orderVersion).then((next) => next !== null && apply(next));
+  }
+
+  function setOrdering(next: boolean): void {
+    isOrdering = next;
+    hostElement.toggleAttribute('data-ordering', next);
+    hostElement.setAttribute('aria-busy', String(next));
+  }
+
+  // Work for the overview, one column after the other
+
+  function schedule(key: string, run: () => Promise<void>): void {
+    pendingWork.set(key, run);
+    backgroundWork ??= (async () => {
+      // The frame that asked for it comes first.
+      await Promise.resolve();
+      for (const [next, start] of pendingWork) {
+        pendingWork.delete(next);
+        await start();
+        if (disposed) return;
+      }
+      backgroundWork = null;
+      requestRender();
+    })();
+  }
+
+  function getLook(column: ResolvedTableColumn): TableColumnLook {
+    const { id, source } = column;
+    const known = looks.get(id);
+    if (known?.source === source) return known.look;
+    const { readNumber } = source;
+    const rows = sampleRows(rowCount, 4096);
+    if (readNumber === null) {
+      const values = findCategories(source, rows);
+      const look = { categories: values && new Map(values.map((value, index) => [value, index])) };
+      looks.set(id, { look, source });
+      return look;
+    }
+    const entry = { look: { domain: findDomain(rows.map(readNumber)) }, source };
+    looks.set(id, entry);
+    if (rowCount > rows.length) {
+      schedule(`look-${id}`, async () => {
+        const domain = await runInSlices(readDomain(readNumber, rowCount), () => !disposed && looks.get(id) === entry, true);
+        if (domain !== null) entry.look = { domain };
+      });
+    }
+    return entry.look;
+  }
+
+  function getLevels(column: ResolvedTableColumn): TableColumnLevels | null {
+    const { id, source } = column;
+    const known = levels.get(id);
+    if (known?.source === source && known.order === order) return known.levels;
+    const { categories } = getLook(column);
+    const { readNumber } = source;
+    if (readNumber === null && categories == null) return null;
+    const rows = order;
+    levels.set(id, { levels: null, order: rows, source });
+    schedule(`levels-${id}`, async () => {
+      const isCurrent = () => !disposed && levels.get(id)?.source === source && order === rows;
+      if (!isCurrent()) return;
+      const next = await runInSlices(readNumber === null
+        ? createCategoryLevels(rows, (row) => getCategoryCode(source.values[row], categories!)) : createNumberLevels(rows, readNumber), isCurrent, true);
+      if (next === null) return;
+      levels.set(id, { levels: next, order: rows, source });
+      requestRender();
+    });
+    return null;
+  }
+
+  /** The last known state while many rows are still counted. */
+  let checkedState: 'all' | 'none' | 'some' = 'none';
+  function getCheckedState(): typeof checkedState {
+    if (selectedMask === null || order.count === 0) checkedState = 'none';
+    else if (selectedCounts?.mask === selectedMask && selectedCounts.order === order) {
+      const { total } = selectedCounts;
+      checkedState = total === 0 ? 'none' : total === order.count ? 'all' : 'some';
+    }
+    return checkedState;
+  }
+
+  /** Counts the selected rows for the overview and the marks at the scrollbar. */
+  function refreshSelectedCounts(): void {
+    if (selectedMask === null) {
+      if (selectedCounts !== null) scrollbars?.y.drawMarks(null, theme.selectionColor);
+      selectedCounts = null;
+      return;
+    }
+    if (selectedCounts?.mask === selectedMask && selectedCounts.order === order) return;
+    const [mask, rows] = [selectedMask, order];
+    const apply = (counts: Uint8Array) => {
+      selectedCounts = { counts, mask, order: rows, total: sum(counts) };
+      drawScrollbarMarks();
+    };
+    if (rows.count <= MAX_SYNC_SORT_ROWS) {
+      apply(runNow(countSelectedRows(rows, mask)));
+      return;
+    }
+    if (pendingWork.has('selected')) return;
+    schedule('selected', async () => {
+      if (selectedMask === null) return;
+      const [latestMask, latestRows] = [selectedMask, order];
+      const counts = await runInSlices(countSelectedRows(latestRows, latestMask), () => !disposed && selectedMask === latestMask && order === latestRows, true);
+      if (counts === null) return;
+      selectedCounts = { counts, mask: latestMask, order: latestRows, total: sum(counts) };
+      drawScrollbarMarks();
+    });
+  }
+
+  function drawScrollbarMarks(): void {
+    if (scrollbars === null || selectedCounts === null) return;
+    const shares = new Float32Array(Math.max(1, Math.round(geometry.bodyHeight)));
+    const { counts } = selectedCounts;
+    const rowsPerMark = Math.max(BLOCK_ROWS, order.count / shares.length);
+    counts.forEach((count, block) => {
+      if (count > 0) shares[Math.min(shares.length - 1, Math.floor(block * BLOCK_ROWS / order.count * shares.length))]! += count / rowsPerMark;
+    });
+    scrollbars.y.drawMarks(shares.map((share) => Math.min(1, share)), theme.selectionColor);
+  }
+
+  // Drawing
+
+  const renderScheduler = createLatestRafScheduler<void>(() => draw());
+  disposables.add(renderScheduler);
+  let mirrorTimer: ReturnType<typeof setTimeout> | undefined;
+  disposables.defer(() => clearTimeout(mirrorTimer));
+
+  function requestRender(): void {
+    if (!disposed) renderScheduler.schedule();
+  }
+
+  function getPlaces(): readonly TableColumnPlace[] {
+    return geometry.boxes.map((box) => ({
+      columnId: box.column.id, isPinned: box.isPinned, widthCssPx: box.width, xCssPx: getBoxX(box, geometry, viewport.left),
+    }));
+  }
+
+  function draw(): void {
+    if (disposed || renderer === null) return;
+    const startedAt = performance.now();
+    refreshSelectedCounts();
+    const elapsed = flash === null ? FLASH_MS : startedAt - flash.startedAt;
+    if (elapsed >= FLASH_MS) flash = null;
+    header.scroll(viewport.left);
+    scrollbars?.y.update({ content: order.count, position: viewport.top, visible: geometry.bodyHeight / viewport.rowHeight });
+    scrollbars?.x.update({ content: geometry.contentWidth, position: viewport.left, visible: geometry.bodyWidth - geometry.pinnedWidth });
+    renderer.draw({
+      brush, columns, flash: flash && { row: flash.row, strength: 1 - elapsed / FLASH_MS },
+      focus: isFocusVisible && focus !== null && focus.position >= 0 ? focus : null, fonts, geometry, getLevels, getLook, hoverRow, order,
+      rowColor: optionsState.rowColor ?? 'mark', selected: selectedMask, selectedCounts: selectedCounts?.order === order && selectedCounts.mask === selectedMask ? selectedCounts.counts : null,
+      theme, viewport,
+    });
+    elements.update({ describeRow, fonts, geometry, rowCount: order.count, toRow: getRow, viewport });
+    if (geometry.checkboxWidth > 0) header.setChecked(getCheckedState());
+    const durationMs = performance.now() - startedAt;
+    emitMetrics({ at: performance.now(), durationMs, phase: 'render', pointCount: order.count, selectedPointCount: selectedSourceIndices.length });
+    emitter.emit('viewportrender', { columns: getPlaces(), viewport });
+    if (flash !== null) requestRender();
+    clearTimeout(mirrorTimer);
+    mirrorTimer = setTimeout(updateMirror, MIRROR_DELAY_MS);
+  }
+
+  function updateMirror(): void {
+    if (disposed) return;
+    const first = Math.floor(viewport.top);
+    const id = mirror.update({
+      columns: geometry.boxes.map(({ column }) => column), columnStart: geometry.checkboxWidth > 0 ? 2 : 1, first, focus, getElementId: elements.getCellId,
+      isSelected: (row) => selectedMask !== null && hasRow(selectedMask, row),
+      last: Math.min(order.count, Math.ceil(viewport.top + geometry.bodyHeight / viewport.rowHeight)), rowCount: order.count, toRow: getRow,
+    });
+    const active = focus?.position === -1 && focus.columnId !== null ? header.getCell(focus.columnId)?.id ?? null : id;
+    if (active === null) hostElement.removeAttribute('aria-activedescendant');
+    else hostElement.setAttribute('aria-activedescendant', active);
+  }
+
+  // Events
+
+  function emitRenderState(state: XyRenderState, message?: string): void {
+    if (disposed || (renderState === state && renderStateMessage === message)) return;
+    renderState = state;
+    renderStateMessage = message;
+    emitter.emit('renderstate', { message, state });
+    emitter.emit('renderstatechange', { message, state });
+  }
+
+  function emitMetrics(metrics: TableMetricsEvent): void {
+    if (disposed) return;
+    optionsState.onMetrics?.(metrics);
+    emitter.emit('metrics', metrics);
+  }
+
+  function getLayout(): TableLayoutSnapshot {
+    return {
+      bodyHeightCssPx: geometry.bodyHeight, bodyWidthCssPx: geometry.bodyWidth, columns: getPlaces(), headerHeightCssPx: geometry.headerHeight,
+      heightCssPx: size.height, pinnedWidthCssPx: geometry.pinnedWidth, rowCount: order.count, viewport, widthCssPx: size.width,
+    };
+  }
+
+  function emitLayoutChange(reason: TableLayoutChangeEvent['reason']): void {
+    if (!disposed) emitter.emit('layoutchange', { layout: getLayout(), reason });
+  }
+
+  // Hover and selection
+
+  function commitHover(next: TableHoverEvent | null): void {
+    const row = next === null ? -1 : toRow(next.point.sourceIndex);
+    if (row === hoverRow && next?.cell?.columnId === hover?.cell?.columnId && (next === null) === (hover === null)) return;
+    hover = next;
+    if (row !== hoverRow) requestRender();
+    hoverRow = row;
+    optionsState.onHoverChange?.(next);
+    emitter.emit('hoverchange', next);
+  }
+
+  function setSelection(sourceIndices: Uint32Array, mask: RowMask | null): void {
+    selectedSourceIndices = sourceIndices;
+    selectedMask = mask;
+    requestRender();
+  }
+
+  /** `rows` are the rows of this gesture, also the ones that a client view hides. */
+  function commitSelection(rows: RowMask, kind: TableSelectionKind, tool: TableSelectionEvent['tool'], startedAt: number): TableSelectionEvent {
+    const own = rowsToSourceIndices(rows, columns);
+    const isAppend = kind === 'append' && selectedSourceIndices.length > 0;
+    const { sampleIds, selectedCount, sourceIndices } = createXySelectionState(
+      { ids: columns.ids ?? [], sourceIndex: columns.sourceIndex }, isAppend ? mergeXySelectionSourceIndices(selectedSourceIndices, own) : own,
+    );
+    committedMask = kind === 'append' && committedMask !== null ? unite(committedMask, rows) : rows;
+    setSelection(sourceIndices, toMask(sourceIndices));
+    const event: TableSelectionEvent = {
+      durationMs: performance.now() - startedAt, kind, plotId: TABLE_PLOT_ID, sampleIds, selectedCount, sourceIndices, tool, viewport,
+    };
+    selectionInputs.set(event, { continues: ownSelections.has(instance), rows, sourceIndices: own });
+    ownSelections.add(instance);
+    emitSelection(event);
+    return event;
+  }
+
+  function emitSelection(event: TableSelectionEvent): void {
+    optionsState.onSelectionChange?.(event);
+    emitter.emit('selectionchange', event);
+    emitMetrics({ at: performance.now(), durationMs: event.durationMs, phase: 'selection', selectedPointCount: event.selectedCount });
+  }
+
+  function toRowSet(request: TableRowRequest): TableRowSet {
+    if ('rows' in request) return { ...request.rows, mask: resizeRowMask(request.rows.mask, rowCount) };
+    const mask = 'sourceIndices' in request
+      ? toMask(request.sourceIndices) ?? createRowMask([], rowCount)
+      : createPositionMask(order, Math.floor(Math.min(request.from, request.to)), Math.floor(Math.max(request.from, request.to)) + 1, rowCount);
+    return { count: countRowMask(mask), mask };
+  }
+
+  /** The rows of a zoom are as high as they can be, up to their normal height. */
+  function getZoomHeight(count: number): number {
+    return clamp(geometry.bodyHeight / Math.max(1, count), 0, getNormalRowHeight());
+  }
+
+  function zoomToSet(rows: TableRowSet): TableViewport | null {
+    if (disposed || rows.count === 0) return null;
+    const startedAt = performance.now();
+    changeViewport({ rowHeight: getZoomHeight(rows.count), rows, top: 0 }, 'rectangle-zoom', 'commit');
+    emitMetrics({
+      at: performance.now(), detail: JSON.stringify({ operation: 'rectangle-zoom', rowCount: rows.count }), durationMs: performance.now() - startedAt,
+      phase: 'interaction',
+    });
+    return viewport;
+  }
+
+  const getColumnAtPoint = ({ xCssPx }: GesturePoint): string | null => {
+    if (xCssPx < 0 || xCssPx >= geometry.bodyWidth) return null;
+    return geometry.boxes.find((box) => {
+      const x = getBoxX(box, geometry, viewport.left);
+      return xCssPx >= Math.max(x, box.isPinned ? 0 : geometry.pinnedWidth) && xCssPx < x + box.width;
+    })?.column.id ?? null;
+  };
+  const getPositionAtPoint = (yCssPx: number) => viewport.top + (yCssPx - geometry.headerHeight) / viewport.rowHeight;
+  const isInBody = ({ yCssPx }: GesturePoint) => yCssPx >= geometry.headerHeight && yCssPx < geometry.headerHeight + geometry.bodyHeight;
+
+  function getSelectionText({ headers = false, maxRows = MAX_COPIED_ROWS }: { readonly headers?: boolean; readonly maxRows?: number } = {}) {
+    const boxes = geometry.boxes.map(({ column }) => column).filter(({ spec: { key } }) => key !== undefined);
+    const lines: string[] = headers ? [boxes.map(({ label, unit }) => toCellText(unit === undefined ? label : `${label} (${unit})`)).join('\t')] : [];
+    if (selectedMask === null) return '';
+    let count = 0;
+    for (let position = 0; position < order.count && count < maxRows; position += 1) {
+      const row = getRow(position);
+      if (!hasRow(selectedMask, row)) continue;
+      lines.push(boxes.map((column) => toCellText(column.format(row))).join('\t'));
+      count += 1;
+    }
+    return lines.join('\n');
+  }
+
+  const commands: TablePlotCommands = {
+    clearHover: () => {
+      if (!disposed) commitHover(null);
+    },
+    clearSelection() {
+      if (disposed) return null;
+      ownSelections.delete(instance);
+      committedMask = null;
+      const event: TableSelectionEvent = {
+        durationMs: 0, kind: 'replace', plotId: TABLE_PLOT_ID, sampleIds: [], selectedCount: 0, sourceIndices: EMPTY, tool: 'programmatic', viewport,
+      };
+      if (selectedSourceIndices.length === 0 && !linkedSelections.has(instance)) return event;
+      setSelection(EMPTY, null);
+      selectionInputs.set(event, { continues: false, rows: createRowMask([], rowCount), sourceIndices: EMPTY });
+      emitSelection(event);
+      return event;
+    },
+    async copySelection(textOptions = {}) {
+      if (disposed) return false;
+      const { maxRows = MAX_COPIED_ROWS } = textOptions;
+      const cell = focus === null || focus.columnId === null ? null : describeCell(focus.position, focus.columnId);
+      const hasSelection = selectedSourceIndices.length > 0;
+      const text = hasSelection ? getSelectionText(textOptions) : cell?.text;
+      if (text === undefined) return false;
+      const copied = await writeClipboard(text, document);
+      if (disposed) return copied;
+      const count = hasSelection ? selectedSourceIndices.length : 1;
+      emitter.emit('copy', { copied, rowCount: Math.min(count, maxRows), truncated: count > maxRows });
+      return copied;
+    },
+    emitBrushEvent(event) {
+      if (!disposed) emitter.emit(brushEventNameForPhase(event.phase), event as never);
+    },
+    emitGesture(event) {
+      if (!disposed) emitter.emit('gesture', event);
+    },
+    fitColumn(columnId) {
+      if (disposed) return;
+      for (const column of resolved) {
+        if (columnId !== undefined && column.id !== columnId) continue;
+        changeState(column.id, { width: getContentWidth(column) });
+        autoWidths.delete(column.id);
+      }
+      emitColumnLayout(columnId ?? null, 'fit', 'commit');
+    },
+    fitRows: () => changeViewport({ rowHeight: getNormalRowHeight(), rows: null, top: 0 }, 'fit', 'commit'),
+    getCanvas: () => canvas,
+    getCellAtPoint(point) {
+      const columnId = getColumnAtPoint(point);
+      return disposed || columnId === null || !isInBody(point) ? null : describeCell(Math.floor(getPositionAtPoint(point.yCssPx)), columnId);
+    },
+    getColumnAtPoint,
+    getHeaderSlot: header.getSlot,
+    getHostElement: () => hostElement,
+    getLayout,
+    getOverlayElement: () => overlayElement,
+    getRenderSnapshot: () => ({
+      canvas: { cssHeight: geometry.bodyHeight, cssWidth: geometry.bodyWidth, devicePixelRatio: getRatio(), height: canvas.height, width: canvas.width },
+      renderState, renderStateMessage,
+    }),
+    getRowPosition(sourceIndex) {
+      const row = toRow(sourceIndex);
+      return row < 0 ? -1 : findPosition(order, row);
+    },
+    getSelectionText,
+    getSourceIndex: (position) => Number.isInteger(position) && position >= 0 && position < order.count ? toSourceIndex(getRow(position)) : null,
+    getStateSnapshot: () => ({
+      columnLayout: getColumnLayout(), focusedCell: focus === null || focus.columnId === null ? null : describeCell(focus.position, focus.columnId),
+      hoverSourceIndex: hoverRow < 0 ? null : toSourceIndex(hoverRow), isOrdering, render: commands.getRenderSnapshot(), rowCount: order.count,
+      selectedSourceIndices, sort, viewport,
+    }),
+    hoverAtPoint(point) {
+      if (disposed) return null;
+      const position = Math.floor(getPositionAtPoint(point.yCssPx));
+      if (!isInBody(point) || point.xCssPx < 0 || point.xCssPx >= geometry.bodyWidth || position >= order.count) {
+        commitHover(null);
+        return null;
+      }
+      const row = getRow(position);
+      const next: TableHoverEvent = { cell: commands.getCellAtPoint(point), point: describeRow(row, position), source: 'pointer' };
+      commitHover(next);
+      return next;
+    },
+    moveColumn({ columnId, index, phase = 'commit' }) {
+      const state = states.find(({ id }) => id === columnId);
+      if (disposed || state === undefined) return;
+      const others = states.filter((other) => other !== state);
+      others.splice(clamp(Math.round(index), 0, others.length), 0, state);
+      if (phase === 'preview' && others.every((other, at) => other === states[at])) return;
+      states = others;
+      emitColumnLayout(columnId, 'reorder', phase);
+    },
+    render() {
+      if (disposed) return;
+      theme = readTheme();
+      fonts = readFonts();
+      renderScheduler.cancel();
+      draw();
+    },
+    requestViewportUndo(source = 'command') {
+      if (!disposed) emitter.emit('viewportundorequest', { source });
+    },
+    resize() {
+      if (!disposed) resize(readSize());
+    },
+    scrollBy({ phase = 'commit', rows = 0, xCssPx = 0, yCssPx = 0 }) {
+      const before = viewport;
+      changeViewport({ left: before.left + xCssPx, top: before.top + rows + yCssPx / before.rowHeight }, 'scroll', phase);
+      return !equalTableViewports(before, viewport);
+    },
+    scrollToRow({ align = 'nearest', highlight = true, sourceIndex }) {
+      const row = toRow(sourceIndex);
+      const position = row < 0 ? -1 : findPosition(order, row);
+      if (disposed || position < 0) return false;
+      const visible = geometry.bodyHeight / viewport.rowHeight;
+      const isVisible = position >= viewport.top && position + 1 <= viewport.top + visible;
+      if (highlight) flash = { row, startedAt: performance.now() };
+      if (align === 'start') changeViewport({ top: position }, 'programmatic', 'commit');
+      else if (align === 'center' || !isVisible) changeViewport({ top: position + 0.5 - visible / 2 }, 'programmatic', 'commit');
+      else requestRender();
+      return true;
+    },
+    selectAll() {
+      if (disposed) return null;
+      const event = commitSelection(createPositionMask(order, 0, order.count, rowCount), 'replace', 'programmatic', performance.now());
+      checkedState = 'all';
+      return event;
+    },
+    selectRows(request) {
+      return disposed ? null : commitSelection(toRowSet(request).mask, request.kind ?? 'replace', 'programmatic', performance.now());
+    },
+    setColumnHidden(columnId, hidden) {
+      if (changeState(columnId, { hidden })) emitColumnLayout(columnId, 'visibility', 'commit');
+    },
+    setColumnLayout(next) {
+      if (disposed) return;
+      states = resolveStates(next.map((state) => ({ hidden: false, pinned: false, ...state })), states);
+      emitColumnLayout(null, 'layout', 'commit');
+    },
+    setColumnPinned(columnId, pinned) {
+      if (changeState(columnId, { pinned })) emitColumnLayout(columnId, 'pin', 'commit');
+    },
+    setColumnWidth({ columnId, phase = 'commit', width }) {
+      const column = resolved.find(({ id }) => id === columnId);
+      if (column === undefined || !Number.isFinite(width)) return;
+      if (!changeState(columnId, { width: clamp(Math.round(width), column.minWidth, column.maxWidth) })) return;
+      autoWidths.delete(columnId);
+      emitColumnLayout(columnId, 'resize', phase);
+    },
+    setHoverSourceIndex(sourceIndex) {
+      if (disposed) return;
+      const row = sourceIndex === null ? -1 : toRow(sourceIndex);
+      commitHover(row < 0 ? null : { cell: null, point: describeRow(row), source: 'programmatic' });
+    },
+    setSort(next, source = 'command') {
+      if (disposed) return Promise.resolve(false);
+      sort = checkSort(next);
+      header.setSort(sort);
+      const event = { sort, source };
+      optionsState.onSortChange?.(event);
+      emitter.emit('sortchange', event);
+      return refreshOrder('sort', () => {
+        if (viewport.top === 0) return;
+        viewport = { ...viewport, top: 0 };
+        emitViewport('sort', 'commit');
+      });
+    },
+    setViewport(next, reason = 'programmatic', phase = 'commit') {
+      const rows = next.rows && resizeSet(next.rows);
+      changeViewport({ ...next, ...(rows !== undefined && { rows }) }, reason, phase);
+    },
+    showOverview: () => changeViewport({ rowHeight: 0, top: 0 }, 'zoom', 'commit'),
+    toggleRow(sourceIndex) {
+      const row = toRow(sourceIndex);
+      if (disposed || row < 0) return null;
+      const startedAt = performance.now();
+      const one = createRowMask([row], rowCount);
+      const before = linkedSelections.has(instance) ? committedMask : selectedMask;
+      if (before === null || !hasRow(before, row)) return commitSelection(one, 'append', 'row', startedAt);
+      const rest = before.slice();
+      rest[row >>> 5]! ^= 1 << (row & 31);
+      return countRowMask(rest) === 0 ? commands.clearSelection() : commitSelection(rest, 'replace', 'row', startedAt);
+    },
+    toggleSort({ append = false, columnId, first = 'ascending', source }) {
+      const current = sort.find((entry) => entry.columnId === columnId);
+      const second = first === 'ascending' ? 'descending' : 'ascending';
+      const next = current === undefined ? first : current.direction === first ? second : null;
+      const others = append ? sort : [];
+      if (next === null) return commands.setSort(others.filter((entry) => entry.columnId !== columnId), source);
+      const entry: TableSort = { columnId, direction: next };
+      return commands.setSort(others.some((other) => other.columnId === columnId)
+        ? others.map((other) => other.columnId === columnId ? entry : other) : [...others, entry], source);
+    },
+    zoomRows({ phase = 'commit', scale, startViewport = viewport, yCssPx = geometry.headerHeight }) {
+      const offset = clamp(yCssPx - geometry.headerHeight, 0, geometry.bodyHeight);
+      const rowHeight = clamp(startViewport.rowHeight * scale, getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight()), getNormalRowHeight());
+      changeViewport({ rowHeight, top: startViewport.top + offset / startViewport.rowHeight - offset / rowHeight }, 'zoom', phase);
+      return viewport;
+    },
+    zoomToRows: (request) => zoomToSet(toRowSet(request)),
+  };
+
+  const resizeSet = (rows: TableRowSet): TableRowSet =>
+    rows.mask.length === Math.ceil(rowCount / 32) ? rows : { ...rows, mask: resizeRowMask(rows.mask, rowCount) };
+
+  const instance: TablePlotInstance = {
+    canvas, commands, hostElement, overlayElement,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      disposables.dispose();
+      emitter.clear();
+    },
+    on: (event, handler) => emitter.on(event, handler),
+    update,
+    use(binding: TableBinding) {
+      if (disposed) return toDisposable(() => {});
+      const attached = typeof binding === 'function' ? binding(instance) : binding.attach(instance);
+      const disposable: Disposable = !attached ? toDisposable(() => {}) : typeof attached === 'function' ? toDisposable(attached) : attached;
+      bindingDisposables.add(disposable);
+      return disposable;
+    },
+  };
+
+  /** Reads other data, or keeps the current one and explains what is wrong with it. */
+  function applyData(nextColumns: TableColumns, nextSpec: TablePlotSpec): void {
+    const before = { columns, resolved, rowCount, spec };
+    columns = nextColumns;
+    spec = nextSpec;
+    rowCount = getTableRowCount(columns);
+    try {
+      resolved = resolveColumns();
+    } catch (error) {
+      ({ columns, resolved, rowCount, spec } = before);
+      throw error;
+    }
+    // Columns with the same values keep what is known about them.
+    resolved = resolved.map((column) => {
+      const old = before.rowCount === rowCount ? before.resolved.find(({ id }) => id === column.id) : undefined;
+      return old !== undefined && old.source.values === column.source.values && old.source.kind === column.source.kind && old.source.axis === column.source.axis
+        ? { ...column, source: old.source } : column;
+    });
+    if (before.rowCount !== rowCount && before.columns.sourceIndex === undefined) order = clipOrder(order, rowCount);
+    sort = sort.filter(({ columnId }) => resolved.some(({ id }) => id === columnId));
+  }
+
+  function update(changes: TablePlotUpdateOptions): void {
+    if (disposed) return;
+    const before = { columns, locale: optionsState.locale, resolved, rowCount, spec };
+    const nextColumns = changes.columns ?? columns;
+    const hasOwnSpec = optionsState.spec !== undefined || changes.spec !== undefined;
+    const nextSpec = changes.spec ?? (hasOwnSpec || changes.columns === undefined ? spec : createDefaultTableSpec(nextColumns));
+    const { hoverSourceIndex, selectedSourceIndices: nextSelection, viewport: nextViewport } = changes;
+    const previousOptions = optionsState;
+    optionsState = { ...optionsState, ...Object.fromEntries(Object.entries(changes).filter(([, value]) => value !== undefined)) };
+    if ('theme' in changes) optionsState.theme = changes.theme;
+    const isNewData = nextColumns !== columns || nextSpec !== spec || optionsState.locale !== before.locale;
+    if (isNewData) {
+      try {
+        applyData(nextColumns, nextSpec);
+      } catch (error) {
+        optionsState = previousOptions;
+        throw error;
+      }
+      if (before.rowCount !== rowCount && viewport.rows !== null) viewport = { ...viewport, rows: null };
+    }
+    if (changes.font !== undefined || changes.numberFont !== undefined) fonts = readFonts();
+    if ('theme' in changes) theme = readTheme();
+    if (nextSpec !== before.spec || changes.columnLayout !== undefined) {
+      states = resolveStates(changes.columnLayout ?? mergeStates(before.resolved), states);
+    }
+    if (nextSelection !== undefined && nextSelection !== selectedSourceIndices) {
+      if (!isVisibleLinkedRows(nextSelection) && !equalIndices(selectedSourceIndices, nextSelection)) {
+        ownSelections.delete(instance);
+        committedMask = null;
+      }
+      setSelection(nextSelection, toMask(nextSelection));
+    } else if (before.rowCount !== rowCount || before.columns.sourceIndex !== columns.sourceIndex) setSelection(selectedSourceIndices, toMask(selectedSourceIndices));
+    if (hoverSourceIndex !== undefined) {
+      hoverRow = hoverSourceIndex === null ? -1 : toRow(hoverSourceIndex);
+      hover = null;
+    }
+    layout();
+    if (changes.sort !== undefined) sort = checkSort(changes.sort);
+    header.setSort(sort);
+    const isFiltered = before.columns.activeMask !== columns.activeMask;
+    if (changes.sort !== undefined || isNewData) {
+      void refreshOrder(changes.sort !== undefined ? 'sort' : isFiltered && nextSpec === before.spec ? 'filter' : 'data');
+    }
+    if (nextViewport !== undefined) {
+      const rows = nextViewport.rows && resizeSet(nextViewport.rows);
+      const next = { ...viewport, ...nextViewport, ...(rows !== undefined && { rows }) };
+      if (next.rows?.mask !== viewport.rows?.mask) {
+        viewport = { ...viewport, rows: next.rows };
+        void refreshOrder('zoom', () => { viewport = clampView({ ...next, rows: viewport.rows }); });
+      } else viewport = clampView(next);
+    } else if (changes.rowHeight !== undefined && viewport.rowHeight === Math.max(MIN_TEXT_ROW_HEIGHT, previousOptions.rowHeight ?? DEFAULT_ROW_HEIGHT)) {
+      viewport = { ...viewport, rowHeight: getNormalRowHeight() };
+    }
+    clampViewport('programmatic');
+    requestRender();
+    if (isNewData || changes.columnLayout !== undefined || changes.headerHeight !== undefined) emitLayoutChange('update');
+  }
+
+  function resize(next: typeof size): void {
+    const wasOverview = isOverview();
+    size = next;
+    layout();
+    viewport = clampView(wasOverview ? { ...viewport, rowHeight: 0 } : viewport);
+    drawScrollbarMarks();
+    renderScheduler.cancel();
+    draw();
+    emitLayoutChange('resize');
+  }
+
+  internals.set(instance, {
+    append(next) {
+      if (disposed) return;
+      const from = rowCount;
+      applyData(next, optionsState.spec ?? createDefaultTableSpec(next));
+      optionsState = { ...optionsState, columns: next };
+      if (viewport.rows !== null) viewport = { ...viewport, rows: { ...viewport.rows, mask: resizeRowMask(viewport.rows.mask, rowCount) } };
+      if (selectedMask !== null) selectedMask = resizeRowMask(selectedMask, rowCount);
+      if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
+      layout();
+      if (sort.length === 0) {
+        void refreshOrder('data');
+        return;
+      }
+      // New rows wait at the end. A sort for every batch would never end.
+      if (viewport.rows === null) order = appendRows(order, from, rowCount);
+      levels.clear();
+      requestRender();
+      emitter.emit('rowschange', { reason: 'data', rowCount: order.count });
+      if (!isOrdering) void refreshOrder('data');
+    },
+    createPositionMask: (from, to) => createPositionMask(order, from, to, rowCount),
+    finishAppend() {
+      if (!disposed && sort.length > 0) void refreshOrder('data');
+    },
+    getFocus: () => focus,
+    getPositionAtPoint,
+    getZoomSpeed: () => clamp(Math.log(getNormalRowHeight() / getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight())) / 3, 1, 4),
+    header,
+    isCheckbox: ({ clientX }) => geometry.checkboxWidth > 0 && clientX - hostElement.getBoundingClientRect().left < geometry.checkboxWidth,
+    isElement: (target) => elements.element.contains(target as Node | null),
+    revealCell(position, columnId) {
+      const visible = geometry.bodyHeight / viewport.rowHeight;
+      const top = position < 0 ? viewport.top : Math.min(position, Math.max(viewport.top, position + 1 - visible));
+      const box = geometry.boxes.find(({ column }) => column.id === columnId);
+      const width = geometry.bodyWidth - geometry.pinnedWidth;
+      const left = box === undefined || box.isPinned ? viewport.left : Math.min(box.offset, Math.max(viewport.left, box.offset + box.width - width));
+      if (top !== viewport.top || left !== viewport.left) changeViewport({ left, top }, 'scroll', 'commit');
+    },
+    selectPositions(from, to, kind) {
+      if (disposed) return null;
+      const startedAt = performance.now();
+      return commitSelection(createPositionMask(order, from, to, rowCount), kind, to - from === 1 ? 'row' : 'rows', startedAt);
+    },
+    setBrush(next) {
+      brush = next;
+      requestRender();
+    },
+    setFocus(next, isVisible) {
+      focus = next === null || order.count === 0 ? null : { ...next, position: clamp(next.position, -1, order.count - 1) };
+      isFocusVisible = isVisible;
+      header.setFocused(isVisible && focus?.position === -1 ? focus.columnId : null);
+      clearTimeout(mirrorTimer);
+      updateMirror();
+      requestRender();
+    },
+    zoomToPositions(from, to) {
+      const mask = createPositionMask(order, from, to, rowCount);
+      return zoomToSet({ count: Math.max(0, Math.min(order.count, to) - Math.max(0, from)), mask });
+    },
+  });
+
+  // First frame. The renderer comes first, since it measures the widths of the columns.
+  let geometry: TableGeometry = { bodyHeight: 0, bodyWidth: 0, boxes: [], checkboxWidth: 0, contentWidth: 0, hasHorizontalScrollbar: false, headerHeight: 0, pinnedWidth: 0 };
+  let viewport: TableViewport = { left: 0, rowHeight: getNormalRowHeight(), rows: options.viewport?.rows ?? null, top: 0 };
+  try {
+    renderer = new TableRenderer(canvas);
+  } catch (error) {
+    renderStateMessage = error instanceof Error ? error.message : String(error);
+    renderState = 'error';
+  }
+  states = resolveStates(options.columnLayout ?? [], []);
+  layout();
+  void refreshOrder('data', () => { viewport = { ...viewport, ...options.viewport }; });
+  viewport = clampView({ ...viewport, ...options.viewport });
+  if (renderer !== null) {
+    disposables.add(createResizeLifecycle(hostElement, ({ cssSize }) => resize(cssSize)));
+    emitRenderState('ready');
+  }
+
+  const view = document.defaultView;
+  const refreshLooks = () => {
+    if (disposed) return;
+    theme = readTheme();
+    drawScrollbarMarks();
+    requestRender();
+  };
+  // Pages switch between light and dark without telling the table.
+  if (view !== null && typeof view.MutationObserver === 'function') {
+    const observer = new view.MutationObserver(refreshLooks);
+    for (const target of [document.documentElement, document.body, hostElement]) {
+      if (target) observer.observe(target, { attributeFilter: ['class', 'style', 'data-theme'], attributes: true });
+    }
+    disposables.defer(() => observer.disconnect());
+  }
+  const scheme = view?.matchMedia?.('(prefers-color-scheme: dark)');
+  scheme?.addEventListener?.('change', refreshLooks);
+  disposables.defer(() => scheme?.removeEventListener?.('change', refreshLooks));
+  const refreshFonts = () => {
+    if (disposed) return;
+    fonts = readFonts();
+    renderer?.fitter.clear();
+    states = states.map((state) => autoWidths.has(state.id)
+      ? { ...state, width: Math.min(MAX_AUTO_WIDTH, getContentWidth(resolved.find(({ id }) => id === state.id)!)) } : state);
+    layout();
+    clampViewport('programmatic');
+    requestRender();
+  };
+  document.fonts?.addEventListener?.('loadingdone', refreshFonts);
+  disposables.defer(() => document.fonts?.removeEventListener?.('loadingdone', refreshFonts));
+  return instance;
+}
+
+/** Leaves out rows that no longer exist until the new order is ready. */
+function clipOrder({ order }: TableRowOrder, rowCount: number): TableRowOrder {
+  const rows = order?.filter((row) => row < rowCount) ?? null;
+  return { count: rows?.length ?? rowCount, order: rows };
+}
+
+function appendRows({ count, order }: TableRowOrder, from: number, to: number): TableRowOrder {
+  if (order === null && count === from) return { count: to, order: null };
+  const next = new Uint32Array(count + to - from);
+  if (order === null) for (let row = 0; row < count; row += 1) next[row] = row;
+  else next.set(order);
+  for (let row = from; row < to; row += 1) next[count + row - from] = row;
+  return { count: next.length, order: next };
+}
+
+const sum = (counts: Uint8Array) => counts.reduce((total, count) => total + count, 0);
+
+function unite(left: RowMask, right: RowMask): RowMask {
+  const mask = left.slice();
+  for (let index = 0; index < mask.length; index += 1) mask[index]! |= right[index]!;
+  return mask;
+}
+
+function findDomain(values: readonly number[]): { readonly max: number; readonly min: number } {
+  let max = -Infinity;
+  let min = Infinity;
+  for (const value of values) {
+    if (!Number.isFinite(value)) continue;
+    max = Math.max(max, value);
+    min = Math.min(min, value);
+  }
+  return max < min ? { max: 1, min: 0 } : { max, min };
+}
+
+function* readDomain(read: (row: number) => number, rowCount: number): RowWork<{ readonly max: number; readonly min: number }> {
+  let max = -Infinity;
+  let min = Infinity;
+  for (let row = 0; row < rowCount; row += 1) {
+    if (row % ROWS_PER_STEP === 0) yield;
+    const value = read(row);
+    if (value > max && value < Infinity) max = value;
+    if (value < min && value > -Infinity) min = value;
+  }
+  return max < min ? { max: 1, min: 0 } : { max, min };
+}
+
+function equalIndices(left: Uint32Array, right: Uint32Array): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+/** Tabs and line breaks separate cells and rows, so texts that contain them need quotes. */
+function toCellText(text: string): string {
+  return /[\t\n\r"]/u.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+/** Any CSS color, read back from a canvas. */
+function isLightColor(color: string, document: Document): boolean {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (context === null || color === '') return false;
+  context.fillStyle = color;
+  context.fillRect(0, 0, 1, 1);
+  const [red = 0, green = 0, blue = 0] = context.getImageData(0, 0, 1, 1).data;
+  return red * 0.299 + green * 0.587 + blue * 0.114 > 140;
+}
+
+async function writeClipboard(text: string, document: Document): Promise<boolean> {
+  try {
+    await document.defaultView!.navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    // Pages without HTTPS have no clipboard API.
+    const area = document.createElement('textarea');
+    const focused = document.activeElement as HTMLElement | null;
+    area.value = text;
+    Object.assign(area.style, { left: '-9999px', position: 'fixed' });
+    document.body.append(area);
+    area.select();
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      area.remove();
+      focused?.focus?.({ preventScroll: true });
+    }
+  }
+}

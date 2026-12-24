@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 
-import type { PlotLink } from '@matthiaslettl/m-charts';
+import { createRowMask, rowMaskToIndices, type PlotLink } from '@matthiaslettl/m-charts';
 import type { TableColumn } from '../../apps/demo/src/data/explorerTable.ts';
 import { createSelection } from '../../apps/demo/src/routes/explorer/selection.ts';
 
@@ -52,6 +52,19 @@ function create(rowCount: number) {
   selection.cancel();
   selection.cancel();
   assert.deepEqual(marks, [5, 0, 10, 5, 10]);
+}
+
+{
+  // The table picks rows instead of values. Areas of the charts add to them.
+  const { selection } = create(100);
+  selection.commit({ id: 'table', rows: createRowMask([3, 50, 99], 100) }, 'replace');
+  assert.equal(selection.get().count, 3);
+  selection.commit(area(9), 'append');
+  assert.equal(selection.get().count, 12);
+  selection.drop('scatter');
+  assert.deepEqual([...rowMaskToIndices(selection.getRows()!)], [3, 50, 99]);
+  selection.commit({ id: 'table', rows: createRowMask([], 100) }, 'replace');
+  assert.equal(selection.get().count, null);
 }
 
 console.log('Explorer selection tests passed');

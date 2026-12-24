@@ -21,8 +21,10 @@
 @source "./routes/explorer";
 @source "./routes/line";
 @source "./routes/map";
+@source "./routes/table";
 @source "./routes/MLinePlotRoute.tsx";
 @source "./routes/MMapPlotRoute.tsx";
+@source "./routes/MTablePlotRoute.tsx";
 @source "./routes/PlotTooltip.tsx";
 @source "./routes/RouteControls.tsx";
 @source "./routes/NotFoundPage.tsx";

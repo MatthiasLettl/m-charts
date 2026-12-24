@@ -19,6 +19,8 @@ export interface Area {
   readonly id: string;
   /** The outline of a free shape. `x` and `y` are its bounds. */
   readonly points?: readonly { readonly x: number; readonly y: number }[];
+  /** Rows that somebody picked one by one or in the table, instead of values. */
+  readonly rows?: RowMask;
   readonly x?: Side;
   readonly y?: Side;
 }
@@ -153,7 +155,8 @@ function hideFiltered(mask: RowMask, visible: RowMask | null) {
   return { mask: both, rows: rowMaskToIndices(both) };
 }
 
-function findRows({ points, x, y }: Area, columns: ReadonlyMap<string, TableColumn['values']>, rowCount: number): RowMask {
+function findRows({ points, rows, x, y }: Area, columns: ReadonlyMap<string, TableColumn['values']>, rowCount: number): RowMask {
+  if (rows !== undefined) return rows;
   const mask = createRowMask([], rowCount) as Uint32Array;
   const xValues = x && columns.get(x.key)!;
   const yValues = y && columns.get(y.key)!;

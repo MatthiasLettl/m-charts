@@ -58,7 +58,8 @@ export const getOverviewTexts = createTexts({
   'Chart gallery': 'Diagramme',
   'WebGPU is not available in this browser, so the cards open the WebGL2 versions.':
     'WebGPU ist in diesem Browser nicht verfügbar. Die Karten öffnen deshalb die Versionen mit WebGL2.',
-  'Every chart runs on WebGPU and WebGL2. Pick a renderer.': 'Jedes Diagramm läuft mit WebGPU und WebGL2. Wähle einen Renderer.',
+  'Every chart runs on WebGPU and WebGL2. Only the table needs neither. Pick a renderer.':
+    'Jedes Diagramm läuft mit WebGPU und WebGL2. Nur die Tabelle braucht keins von beiden. Wähle einen Renderer.',
   'Renderer': 'Renderer',
   'up to 25M rows': 'bis 25 Mio. Zeilen',
   'checking…': 'wird geprüft …',
@@ -78,6 +79,10 @@ export const getOverviewTexts = createTexts({
   'Parallel coordinates': 'Parallele Koordinaten',
   'Compare records across many axes with brushing, axis zoom, and hover inspection.':
     'Vergleiche Zeilen über viele Achsen hinweg: Bereiche auswählen, Achsen zoomen, Details zeigen.',
+  'Table': 'Tabelle',
+  'Scroll, sort, and select every row, or flatten the rows until all of them fit on the screen.':
+    'Scrolle, sortiere und wähle jede Zeile aus, oder mach die Zeilen flacher, bis alle auf den Bildschirm passen.',
+  'All rows at a glance': 'Alle Zeilen auf einen Blick',
   'Multiple tables': 'Mehrere Tabellen',
   '50 turbines': '50 Windräder',
   'Areas': 'Flächen',
@@ -86,11 +91,13 @@ export const getOverviewTexts = createTexts({
   'Pre-aggregated bars': 'Fertige Balken',
   'Streaming': 'Streaming',
   'Server stream': 'Server-Stream',
+  '{$chart} variants': 'Varianten: {$chart}',
   '{$chart} {$renderer} variants': 'Varianten: {$chart} mit {$renderer}',
   'Open scatter': 'Streudiagramm öffnen',
   'Open lines': 'Linien öffnen',
   'Open map': 'Karte öffnen',
   'Open histogram': 'Histogramm öffnen',
+  'Open table': 'Tabelle öffnen',
   'Open parallel coordinates': 'Parallele Koordinaten öffnen',
 });
 

@@ -4,7 +4,7 @@
  *   pnpm dev --port 5292
  *   pnpm exec tsx scripts/capture-start-page.ts http://localhost:5292
  *
- * Add `tour`, `tour-de`, `cards` or `previews` for only a part of them.
+ * Add `tour`, `tour-de`, `cards`, `card-map`, `previews` or `preview-map` for only a part of them.
  * Needs a GPU with WebGPU. Run it again when the explorer or the charts look different.
  */
 import { readFile, writeFile } from 'node:fs/promises';
@@ -122,8 +122,18 @@ async function openMap(page: Page, view: string): Promise<Locator> {
   return plot;
 }
 
+/** Rides in a table of this width. */
+async function openTable(page: Page, query: string, width: number): Promise<Locator> {
+  await page.goto(`${base}/m-table?renderer=webgpu&points=1000000&${query}`);
+  const plot = page.getByTestId('table-route-host');
+  await page.locator('[data-testid="table-route-host"][data-render-state="ready"]').waitFor({ timeout: 60_000 });
+  await page.addStyleTag({ content: `[data-testid="table-route-host"] { width: ${width}px !important }` });
+  await page.waitForTimeout(1500);
+  return plot;
+}
+
 /** One plot for each card, without labels. */
-async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter'): Promise<void> {
+async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table'): Promise<void> {
   const page = await browser.newPage({
     colorScheme: theme, deviceScaleFactor: 2, viewport: chart === 'parallel' ? { height: 1800, width: 820 } : { height: 790, width: 1120 },
   });
@@ -141,6 +151,8 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
     await drag(page, plot, SCATTER_MARGIN, [0.05, 0.5], [0.38, 0.52], 'left');
   } else if (chart === 'map') {
     plot = await openMap(page, '10,46,3.2');
+  } else if (chart === 'table') {
+    plot = await openTable(page, 'rowColor=mark&checkboxes=off&columns=ride:90:h,info:36:h,pickup:150:h,driver:120,zone:110,distance:160,duration:160,fare:160', 720);
   } else {
     await page.goto(`${base}/m-${chart}?renderer=webgpu&points=1000000&generate=auto`);
     plot = page.locator(chart === 'scatter' ? '[data-testid="scatter-fast-hit-region"]' : '.histogram-fast-engine-overlay').last();
@@ -148,11 +160,11 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
     await page.getByRole('button', { name: /^Signal value/u }).first().click();
   }
   await hideLabels(page);
-  await page.waitForTimeout(chart === 'parallel' || chart === 'line' ? 1500 : 6000);
+  await page.waitForTimeout(['line', 'parallel', 'table'].includes(chart) ? 1500 : 6000);
   const box = await boxOf(plot);
   // The large histogram is the last of three.
   const area = chart === 'histogram' ? { height: box.height * 0.5, width: box.width * 0.83, x: box.x + box.width * 0.14, y: box.y + box.height * 0.42 }
-    : chart === 'line' ? inside(box, SCATTER_MARGIN) : box;
+    : chart === 'line' ? inside(box, SCATTER_MARGIN) : chart === 'table' ? { ...box, height: box.width * 9 / 16 } : box;
   // Thin lines everywhere make the file of the map large.
   await save(page, `card-${chart}-${theme}`, cut(area), chart === 'map' ? 0.4 : undefined);
   await page.close();
@@ -231,6 +243,18 @@ const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture
     await page.close();
     return [[picture]];
   },
+  /** Rows with text next to all rows at a glance. */
+  async table() {
+    const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, viewport: { height: 900, width: 1660 } });
+    const width = (PANEL.width - PANEL_GAP) / 2;
+    const pictures: Picture[] = [];
+    for (const query of ['sort=pickup', 'view=overview&sort=fare.desc']) {
+      const box = await boxOf(await openTable(page, `${query}&rowColor=mark&checkboxes=off&columns=ride:90:h,info:36:h,pickup:150:h,driver:120${query.startsWith("view") ? ":h" : ""},zone:110,distance:160,duration:160,fare:160`, 640));
+      pictures.push(await take(page, { ...box, height: box.width * PANEL.height / width }, width, PANEL.height));
+    }
+    await page.close();
+    return pictures.map((picture) => [picture]);
+  },
   async scatter() {
     const page = await openExplorer('rides', { height: 1400, width: 1000 });
     const picture = await take(page, inside(await boxOf(page.getByRole('region', { name: 'Fare by Distance' }).locator('canvas').first()), SCATTER_MARGIN), PANEL.width, PANEL.height);
@@ -287,16 +311,17 @@ for (const theme of THEMES) {
       await Promise.all((['desktop', 'tablet', 'phone'] as const).map((size) => captureTour(theme, size, language)));
     }
   }
-  if (only === undefined || only === 'cards') await Promise.all((['scatter', 'line', 'map', 'histogram', 'parallel'] as const).map((chart) => captureCard(theme, chart)));
+  await Promise.all((['scatter', 'line', 'map', 'histogram', 'parallel', 'table'] as const)
+    .filter((chart) => [undefined, 'cards', `card-${chart}`].includes(only)).map((chart) => captureCard(theme, chart)));
 }
-if (only === undefined || only === 'previews') {
-  await Promise.all([
-    capturePreview('explorer', '<strong>Explore millions of rows</strong> without giving up control'),
-    capturePreview('histogram', '<strong>Histograms</strong> over millions of rows'),
-    capturePreview('line', '<strong>Lines and areas</strong> that keep every spike'),
-    capturePreview('map', '<strong>Maps</strong> with millions of positions and paths', '© OpenStreetMap, VersaTiles'),
-    capturePreview('parallel', '<strong>Parallel coordinates</strong> for millions of rows'),
-    capturePreview('scatter', '<strong>Scatter plots</strong> with millions of points'),
-  ]);
-}
+await Promise.all([
+  ['explorer', '<strong>Explore millions of rows</strong> without giving up control'],
+  ['histogram', '<strong>Histograms</strong> over millions of rows'],
+  ['line', '<strong>Lines and areas</strong> that keep every spike'],
+  ['map', '<strong>Maps</strong> with millions of positions and paths', '© OpenStreetMap, VersaTiles'],
+  ['parallel', '<strong>Parallel coordinates</strong> for millions of rows'],
+  ['scatter', '<strong>Scatter plots</strong> with millions of points'],
+  ['table', '<strong>Tables</strong> with millions of rows'],
+].filter(([name]) => [undefined, 'previews', `preview-${name}`].includes(only))
+  .map(([name, headline, credit]) => capturePreview(name!, headline!, credit)));
 await browser.close();

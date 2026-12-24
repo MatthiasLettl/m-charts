@@ -8,6 +8,7 @@ export const getCommonTexts = createTexts({
   'Histogram (WebGL2 & WebGPU) — m-charts': 'Histogramm (WebGL2 und WebGPU) — m-charts',
   'Line chart (WebGL2 & WebGPU) — m-charts': 'Liniendiagramm (WebGL2 und WebGPU) — m-charts',
   'Map (WebGL2 & WebGPU) — m-charts': 'Karte (WebGL2 und WebGPU) — m-charts',
+  'Table — m-charts': 'Tabelle — m-charts',
   'Parallel coordinates (WebGL2 & WebGPU) — m-charts': 'Parallele Koordinaten (WebGL2 und WebGPU) — m-charts',
   'Scatter plot (WebGL2 & WebGPU) — m-charts': 'Streudiagramm (WebGL2 und WebGPU) — m-charts',
 

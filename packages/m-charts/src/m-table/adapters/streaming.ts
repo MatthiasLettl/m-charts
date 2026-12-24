@@ -1,0 +1,273 @@
+import { closeIterator, nextWithAbort } from '../../plot-engine/core/streamSource.js';
+import { createStreamingViewportController, type StreamingViewportController } from '../../plot-engine/core/streamingViewport.js';
+import { throwIfAborted, validateStreamCountHint, yieldToBrowser, type XyStreamProgress } from '../../xy-plot/engine/streaming.js';
+import { getTableRowCount } from '../core/columns.js';
+import type { TableColumns, TableColumnValues, TablePlotSpec } from '../core/types.js';
+import { getTableInternals } from '../engine/createTableEngine.js';
+import { createTablePlot } from '../engine/createTablePlot.js';
+import type { TablePlotInstance, TablePlotOptions, TablePlotUpdateOptions } from '../engine/types.js';
+
+/** Leave rows out instead of hiding them with `activeMask`. */
+export interface TableStreamBatch {
+  readonly columns: Omit<TableColumns, 'activeMask'>;
+}
+
+export interface TableStreamSource {
+  readonly batches: AsyncIterable<TableStreamBatch>;
+  /** Allocation hint only. Streams may exceed it. */
+  readonly expectedCount?: number;
+  readonly initialCapacity?: number;
+  /** Every column of the first batch by default. */
+  readonly spec?: TablePlotSpec;
+}
+
+export type TableStreamProgress = XyStreamProgress;
+
+/** The bounds are the number of rows. Following keeps the newest ones in view. */
+export interface TableStreamingController extends StreamingViewportController<number> {
+  readonly done: Promise<void>;
+  abort(reason?: unknown): void;
+  getColumns(): TableColumns;
+  getProgress(): TableStreamProgress;
+}
+
+export interface TableStreamingOptions extends Omit<TablePlotOptions, 'clientView' | 'columns' | 'spec'> {
+  readonly dataSource: TableStreamSource;
+  readonly onStreamProgress?: (progress: TableStreamProgress) => void;
+  /** Disable the default pause binding when the application owns interaction policy. */
+  readonly pauseViewportFollowingOnInteraction?: boolean;
+  readonly signal?: AbortSignal;
+  /** `expand` follows the newest rows while the table has no sort. Default `preserve`. */
+  readonly viewportPolicy?: 'expand' | 'preserve';
+}
+
+export type TableStream<T> = Omit<T, 'update'> & {
+  readonly streaming: TableStreamingController;
+  update(options: Omit<TablePlotUpdateOptions, 'columns' | 'spec'>): void;
+};
+
+/** Shows a table after the first batch and appends the later ones. */
+export function createTableStreamingPlot(hostElement: HTMLElement, options: TableStreamingOptions): Promise<TableStream<TablePlotInstance>> {
+  return mountTableStream(hostElement, options, createTablePlot);
+}
+
+/** @internal */
+export async function mountTableStream<T extends TablePlotInstance>(
+  hostElement: HTMLElement, options: TableStreamingOptions, mount: (host: HTMLElement, settings: TablePlotOptions) => Promise<T> | T,
+): Promise<TableStream<T>> {
+  const { dataSource, onStreamProgress, pauseViewportFollowingOnInteraction = true, signal, viewportPolicy = 'preserve', ...plotOptions } = options;
+  const { expectedCount, initialCapacity, spec } = dataSource;
+  validateStreamCountHint('table', expectedCount, 'expectedCount');
+  validateStreamCountHint('table', initialCapacity, 'initialCapacity');
+  throwIfAborted(signal);
+
+  const abortController = new AbortController();
+  const abortFromCaller = () => abortController.abort(signal?.reason);
+  signal?.addEventListener('abort', abortFromCaller, { once: true });
+  const iterator = dataSource.batches[Symbol.asyncIterator]();
+  let isClosed = false;
+  const close = () => {
+    signal?.removeEventListener('abort', abortFromCaller);
+    if (isClosed) return;
+    isClosed = true;
+    closeIterator(iterator);
+  };
+
+  let plot: T;
+  let progress: TableStreamProgress;
+  let storage: TableStreamStorage;
+  const getProgress = (complete = false): TableStreamProgress => ({
+    capacity: storage.capacity, complete, ...(expectedCount !== undefined && { expectedCount }), loadedCount: storage.rowCount,
+  });
+  /** The next batch with rows, or null at the end. */
+  const readBatch = async () => {
+    for (;;) {
+      const { done, value } = await nextWithAbort(iterator, abortController.signal);
+      if (done) return null;
+      if (getTableRowCount(value.columns) > 0) return value;
+    }
+  };
+  try {
+    const first = await readBatch();
+    if (first === null) throw new Error('A streamed table source ended before supplying a non-empty batch.');
+    storage = new TableStreamStorage(first, Math.max(getTableRowCount(first.columns), expectedCount ?? initialCapacity ?? 0));
+    storage.append(first);
+    progress = getProgress();
+    onStreamProgress?.(progress);
+    plot = await mount(hostElement, { ...plotOptions, columns: storage.getColumns(), ...(spec && { spec }) });
+  } catch (error) {
+    close();
+    throw error;
+  }
+
+  let isDisposed = false;
+  const tracking = createStreamingViewportController<number>({
+    apply(rowCount, reason) {
+      // Sorted rows arrive anywhere, so there is no newest end to follow.
+      if (plot.commands.getStateSnapshot().sort.length === 0) plot.commands.setViewport({ top: rowCount }, reason);
+    },
+    bounds: storage.rowCount,
+    equal: (left, right) => left === right,
+    following: viewportPolicy === 'expand',
+  });
+  const stops = pauseViewportFollowingOnInteraction ? [
+    plot.on('brushstart', () => tracking.pause()),
+    plot.on('viewportchange', ({ reason }) => {
+      if (reason !== 'stream' && reason !== 'fit' && reason !== 'rows') tracking.pause();
+    }),
+  ] : [];
+  if (viewportPolicy === 'expand') plot.commands.setViewport({ top: storage.rowCount }, 'stream');
+
+  const done = (async () => {
+    try {
+      while (!abortController.signal.aborted) {
+        const batch = await readBatch();
+        if (batch === null) break;
+        storage.append(batch);
+        getTableInternals(plot).append(storage.getColumns());
+        if (isDisposed) break;
+        tracking.updateBounds(storage.rowCount);
+        progress = getProgress();
+        onStreamProgress?.(progress);
+        // Batches that are ready at once must not keep the page from painting.
+        await yieldToBrowser();
+      }
+      throwIfAborted(abortController.signal);
+      progress = getProgress(true);
+      onStreamProgress?.(progress);
+    } finally {
+      // A partial table stays useful after a failure or an abort.
+      if (!isDisposed) getTableInternals(plot).finishAppend();
+      close();
+    }
+  })();
+  void done.catch(() => undefined);
+
+  const dispose = plot.dispose.bind(plot);
+  const update = plot.update.bind(plot);
+  const streaming: TableStreamingController = {
+    ...tracking.controller,
+    abort(reason = new DOMException('Stream loading was aborted.', 'AbortError')) {
+      if (!abortController.signal.aborted) abortController.abort(reason);
+      close();
+    },
+    done,
+    getColumns: () => storage.getColumns(),
+    getProgress: () => progress,
+  };
+  return Object.assign(plot, {
+    dispose() {
+      if (isDisposed) return;
+      isDisposed = true;
+      for (const stop of stops) stop();
+      tracking.dispose();
+      streaming.abort();
+      dispose();
+    },
+    streaming,
+    update(changes: TablePlotUpdateOptions) {
+      if (isDisposed) return;
+      if (changes.columns !== undefined || changes.spec !== undefined) {
+        throw new Error('A streamed table owns columns and spec through dataSource.');
+      }
+      if (changes.viewport !== undefined && pauseViewportFollowingOnInteraction) tracking.pause();
+      update(changes);
+    },
+  });
+}
+
+type StreamArray = Extract<TableColumnValues, ArrayBufferView>;
+type StreamValues = StreamArray | unknown[];
+
+const isTyped = (values: unknown): values is StreamArray => ArrayBuffer.isView(values);
+
+/** Typed arrays with room for more rows. Other values are in arrays that grow by themselves. */
+class TableStreamStorage {
+  capacity: number;
+  rowCount = 0;
+  private axisByColumn: TableColumns['axisByColumn'];
+  /** Values that every row has, by the name of the column and with the numbers per row. */
+  private readonly columns = new Map<string, { perRow: number; values: StreamValues }>();
+  private readonly colorFormat: TableColumns['colorFormat'];
+
+  constructor({ columns }: TableStreamBatch, capacity: number) {
+    this.capacity = capacity;
+    this.colorFormat = columns.colorFormat;
+    for (const [name, { perRow, values }] of listColumns(columns)) {
+      this.columns.set(name, { perRow, values: isTyped(values) ? allocate(values, capacity * perRow) : [] });
+    }
+  }
+
+  /** Checks a batch first, so that a wrong one leaves nothing behind. */
+  append({ columns }: TableStreamBatch): void {
+    const count = getTableRowCount(columns);
+    if ((columns as TableColumns).activeMask !== undefined) throw new Error('Streamed table batches cannot hide rows with activeMask.');
+    const batch = listColumns(columns);
+    for (const name of new Set([...this.columns.keys(), ...batch.keys()])) {
+      const [own, next] = [this.columns.get(name), batch.get(name)];
+      if (own === undefined || next === undefined || isTyped(own.values) !== isTyped(next.values) || own.perRow !== next.perRow ||
+        (isTyped(own.values) && own.values.constructor !== next.values.constructor)) {
+        throw new Error(`Streamed table column "${name}" changed its storage between batches.`);
+      }
+      if (next.values.length !== count * next.perRow) {
+        throw new Error(`Streamed table column "${name}" must contain ${count * next.perRow} values.`);
+      }
+    }
+    const { sourceIndex } = columns;
+    for (let row = 0; row < (sourceIndex?.length ?? 0); row += 1) {
+      if (sourceIndex![row] !== this.rowCount + row) throw new Error('Streamed table sourceIndex values must be contiguous source order.');
+    }
+    this.reserve(this.rowCount + count);
+    for (const [name, { perRow, values }] of batch) {
+      const target = this.columns.get(name)!.values;
+      if (isTyped(target)) (target as Float64Array).set(values as Float64Array, this.rowCount * perRow);
+      else for (let row = 0; row < count; row += 1) target.push(values[row]);
+    }
+    // A later batch can know more categories.
+    if (columns.axisByColumn !== undefined) this.axisByColumn = columns.axisByColumn;
+    this.rowCount += count;
+  }
+
+  getColumns(): TableColumns {
+    const named: Record<string, unknown> = {};
+    const values: Record<string, TableColumnValues> = {};
+    for (const [name, column] of this.columns) {
+      const shown = isTyped(column.values) ? column.values.subarray(0, this.rowCount * column.perRow) : column.values;
+      if (name.startsWith(VALUE)) values[name.slice(VALUE.length)] = shown as TableColumnValues;
+      else named[name] = shown;
+    }
+    // The texts of exact times only cover one batch. The encoded values know them too.
+    const axisByColumn = this.axisByColumn && Object.fromEntries(Object.entries(this.axisByColumn).map(([key, axis]) =>
+      [key, axis.kind === 'datetime-ns' ? { ...axis, epochNsValues: undefined } : axis]));
+    return { ...named, ...(axisByColumn && { axisByColumn }), colorFormat: this.colorFormat, rowCount: this.rowCount, values } as TableColumns;
+  }
+
+  private reserve(rowCount: number): void {
+    if (rowCount <= this.capacity) return;
+    while (this.capacity < rowCount) this.capacity *= 2;
+    for (const column of this.columns.values()) {
+      if (!isTyped(column.values)) continue;
+      const grown = allocate(column.values, this.capacity * column.perRow);
+      (grown as Float64Array).set(column.values as Float64Array);
+      column.values = grown;
+    }
+  }
+}
+
+/** Tells the columns of an application from the styles. */
+const VALUE = 'values.';
+
+function listColumns({ color, ids, opacity, recordIdentityBySourceIndex, values }: TableColumns) {
+  const columns = new Map<string, { perRow: number; values: StreamValues }>();
+  const add = (name: string, data: unknown, perRow = 1) => {
+    if (data !== undefined) columns.set(name, { perRow, values: data as StreamValues });
+  };
+  for (const [key, data] of Object.entries(values)) add(VALUE + key, data);
+  add('color', color, color instanceof Uint8Array ? 4 : 1);
+  add('ids', ids);
+  add('opacity', opacity);
+  add('recordIdentityBySourceIndex', recordIdentityBySourceIndex);
+  return columns;
+}
+
+const allocate = (like: StreamArray, length: number): StreamArray => new (like.constructor as new (length: number) => StreamArray)(length);

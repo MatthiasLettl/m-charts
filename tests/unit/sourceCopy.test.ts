@@ -44,16 +44,18 @@ for (const name of ['scatter', 'line', 'map', 'parallel', 'histogram']) {
   checkCopy(name, [...copied, ...common], common, false);
   checkCopy(name + ' WebGPU', [...copied, ...common, ...gpu, 'plot-engine-webgpu'], gpu, true);
 }
+plots.push('m-table');
+checkCopy('table', [...shared, 'xy-plot', 'm-table/core', 'm-table/engine'], ['m-table/core', 'm-table/engine'], false);
 const guide = readFileSync(resolve(src, '../PLOTS.md'), 'utf8');
 const examples = Array.from(guide.matchAll(/```ts\n([\s\S]*?)```/g), (match) =>
   match[1]!.replace(/'@matthiaslettl\/m-charts(\/plots)?'/g, "'./plots/index.js'"));
-for (const name of ['Scatter', 'Line', 'Map', 'Histogram', 'Parallel']) {
+for (const name of ['Scatter', 'Line', 'Map', 'Histogram', 'Parallel', 'Table']) {
   assert.ok(examples.some((code) => code.includes(`await create${name}Plot(`)), `Missing ${name} example`);
 }
 checkCopy('renderer-neutral plots', plots, ['plots'], true, examples);
 
 // TypeScript 6 has the WebGPU types in its DOM library, TypeScript 5 does not.
-for (const folder of [...shared, 'xy-plot', 'm-scatter', 'm-line', 'm-map', 'm-parallel', 'm-histogram']) {
+for (const folder of [...shared, 'xy-plot', 'm-scatter', 'm-line', 'm-map', 'm-parallel', 'm-histogram', 'm-table']) {
   for (const file of readdirSync(resolve(src, folder), { encoding: 'utf8', recursive: true })) {
     if (!file.endsWith('.ts')) continue;
     const code = readFileSync(resolve(src, folder, file), 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '');

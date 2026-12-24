@@ -3,8 +3,8 @@
 The default bindings turn gestures into commands. With the `gestures` option an
 application decides for each gesture whether it runs a default action, only
 reports an event, or does nothing. The pattern is the same in all plots. What
-this page says about scatter plots also holds for lines. Maps have a few actions of
-their own, see [Maps](#maps).
+this page says about scatter plots also holds for lines. Maps and tables have
+actions of their own, see [Maps](#maps) and [Tables](#tables).
 
 - [Assign gestures](#assign-gestures)
 - [React in your application](#react-in-your-application)
@@ -12,6 +12,7 @@ their own, see [Maps](#maps).
 - [Actions](#actions)
 - [Defaults](#defaults)
 - [Maps](#maps)
+- [Tables](#tables)
 - [Touch](#touch)
 - [Buttons over a plot](#buttons-over-a-plot)
 - [Scroll the page over a plot](#scroll-the-page-over-a-plot)
@@ -194,6 +195,46 @@ export function setUpMap(plot: MapPlotInstance) {
 }
 ```
 
+## Tables
+
+`createDefaultTableBindings` has two sets of gestures as well: `charts` like the
+other charts, and `tables` like usual tables. [TABLE.md](TABLE.md#gestures) lists them.
+
+| Gesture | Actions in the rows |
+| --- | --- |
+| Drag | `zoom`, `select`, `scroll`, `brush` |
+| Press | `select`, `inspect`, `undo`, `clear` |
+| `wheel` | `scroll`, `zoom` |
+| `touch-pinch` | `zoom` |
+| `move` | `inspect` |
+| Key | `move`, `toggle`, `select-all`, `copy`, `undo`, `clear`, and `sort`, `resize`, `reorder` with the focus in the header |
+
+- `zoom` with a drag shows only these rows. With a wheel or a pinch it changes the
+  height of the rows.
+- `select` with a press takes `kind: 'replace' | 'append' | 'toggle'` and
+  `range: true`, which selects from the last clicked row up to this one.
+- `scroll` with a wheel takes `axis: 'x' | 'y'`.
+- `move` takes `to`, such as `'down'` or `'last-row'`, and `extend: true` to select
+  on the way.
+- `headerGestures` changes the header, where a press can `sort` and a drag can
+  `reorder` or `scroll`. `checkboxGestures` changes the boxes before the rows.
+- In the event `gesture`, `plotId` is the id of the column.
+  `plot.commands.getCellAtPoint(point)` returns the cell.
+- `TABLE_GESTURES`, `TABLE_HEADER_GESTURES` and `TABLE_CHECKBOX_GESTURES` list the
+  defaults.
+
+```ts
+import { createDefaultTableBindings, type TablePlotInstance } from '@matthiaslettl/m-charts';
+
+export function setUpTable(plot: TablePlotInstance, openMenu: (row: number, columnId: string) => void) {
+  plot.use(createDefaultTableBindings({ gestures: { 'right-click': 'event' }, preset: 'tables' }));
+  plot.on('gesture', ({ gesture, point }) => {
+    const cell = gesture === 'right-click' && point !== undefined ? plot.commands.getCellAtPoint(point) : null;
+    if (cell !== null) openMenu(cell.sourceIndex, cell.columnId);
+  });
+}
+```
+
 ## Touch
 
 One finger zooms into an area, two fingers zoom and pan, a tap shows the
@@ -206,6 +247,8 @@ Handles have larger targets for fingers and move with any drag: the navigator,
 draggable reference lines, and brushes of parallel coordinates with their ends.
 A double tap on such a brush removes it. A new brush can also start next to an
 axis.
+
+In a table one finger scrolls, since people expect that from a list.
 
 A pen works like a mouse.
 

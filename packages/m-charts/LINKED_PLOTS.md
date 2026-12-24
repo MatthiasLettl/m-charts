@@ -1,7 +1,7 @@
 # Linked plots
 
-`createPlotLink` connects scatter plots, lines, maps, histograms and parallel
-coordinates that show the same rows. A selection in one plot filters the others.
+`createPlotLink` connects scatter plots, lines, maps, histograms, parallel
+coordinates and tables that show the same rows. A selection in one plot filters the others.
 
 - [Link plots](#link-plots)
 - [How selections combine](#how-selections-combine)
@@ -67,6 +67,23 @@ decides which rows a plot shows:
 | `union` | The rows that match at least one selection. |
 | `single` | The rows of the latest selection. A new one clears the one before. |
 
+A selection can also just mark rows. `connect(id, plot, { filters: false })` shows a
+plot the filtered rows, and keeps its own selection out of the link. That suits a
+table where people pick rows to work with:
+
+```ts
+import {
+  createDefaultTableBindings, createTableClientDataView, createTablePlot, type PlotLink, type TableColumns,
+} from '@matthiaslettl/m-charts';
+
+export async function addTable(host: HTMLElement, link: PlotLink, columns: TableColumns) {
+  const table = await createTablePlot(host, { checkboxes: true, clientView: { view: createTableClientDataView({ columns }) }, columns });
+  table.use(createDefaultTableBindings());
+  link.connect('table', table, { filters: false });
+  return table;
+}
+```
+
 The subplots of one histogram share its selection. Use one histogram per
 column when they should filter each other.
 
@@ -83,8 +100,8 @@ combine rows is an argument, not a modifier key:
 import { createPlotLink } from '@matthiaslettl/m-charts';
 
 const link = createPlotLink({ rowCount: 1000 });
-link.setSelection('table', [3, 5, 8]);
-link.setSelection('table', [13], { kind: 'append' }); // or 'replace', 'intersect', 'subtract'
+link.setSelection('list', [3, 5, 8]);
+link.setSelection('list', [13], { kind: 'append' }); // or 'replace', 'intersect', 'subtract'
 link.setSelection('search', [], { keepEmpty: true }); // no hits, so no rows
 link.setSelection('search', null); // removes one selection
 link.clear(); // removes all of them
@@ -98,8 +115,8 @@ before, unless the link already has a selection with this id.
 
 A parallel brush or histogram bins without any rows leave the other plots
 empty until you clear them, as the plot still shows the brush. An empty selection
-in a scatter plot, a line plot or a map removes the selection. So does `setSelection` without rows, as for a
-table where nothing is selected. Pass `keepEmpty: true` where no rows means no
+in a scatter plot, a line plot, a map or a table removes the selection. So does `setSelection` without rows, as for a
+list where nothing is selected. Pass `keepEmpty: true` where no rows means no
 hits, as for a search or a filter.
 
 Rows are row numbers or `{ mask }` with one bit per row. Always wrap a mask: on
@@ -177,10 +194,10 @@ If the device is lost, all of its plots are affected.
 | m-charts | Your application |
 | --- | --- |
 | Draw, zoom, hover and select | Load data and decide which charts to show |
-| Combine selections and filter the linked plots | Table, search field, export and undo |
+| Combine selections and filter the linked plots | Search field, export and undo |
 | Default gestures, replaceable through `plot.use(...)` | Which input means what, and when to select |
 | Events and commands with explicit parameters | URL, permissions and storage |
 
 Measured times are in the
 [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
-The [live demo](https://m-charts.matthiaslettl.com/explorer) links five charts.
+The [live demo](https://m-charts.matthiaslettl.com/explorer) links these charts for a million rows.

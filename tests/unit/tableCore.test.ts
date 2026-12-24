@@ -1,0 +1,234 @@
+import assert from 'node:assert/strict';
+
+import { createRowMask, countRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import {
+  createColumnSource, createDefaultTableSpec, createTableSources, createTimeFormat, getTableRowCount, resolveTableColumns,
+} from '../../packages/m-charts/src/m-table/core/columns.ts';
+import { createTableClientDataView, createTableViewReader, viewSources } from '../../packages/m-charts/src/m-table/core/clientView.ts';
+import { clampTableViewport, createTableGeometry, getBoxRange, getMinRowHeight } from '../../packages/m-charts/src/m-table/core/layout.ts';
+import { BLOCK_ROWS, countSelectedRows, createCategoryLevels, createNumberLevels, findCategories } from '../../packages/m-charts/src/m-table/core/levels.ts';
+import { createTableColumns } from '../../packages/m-charts/src/m-table/core/pointColumns.ts';
+import { getBarDomain, readRowColor } from '../../packages/m-charts/src/m-table/core/renderer.ts';
+import { createPositionMask, filterOrder, findPosition, hasRow, intersectMasks, resizeRowMask } from '../../packages/m-charts/src/m-table/core/rows.ts';
+import { sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
+import type { TableColumns, TablePlotSpec } from '../../packages/m-charts/src/m-table/core/types.ts';
+import { runInSlices, runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
+
+let state = 11;
+const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+
+// Sorting equals a stable sort of the language, for every kind of value and direction.
+{
+  const count = 6_000;
+  const pick = <T>(create: (value: number) => T, missing: T) => Array.from({ length: count }, (_, row) => (row % 37 === 0 ? missing : create(random())));
+  const numbers = pick((value) => (value - 0.5) * 1e4, Number.NaN);
+  const columns: Record<string, ArrayLike<never>> = {
+    bigint: BigInt64Array.from({ length: count }, () => BigInt(Math.floor((random() - 0.5) * 1e15))),
+    boolean: pick<boolean | null>((value) => value > 0.5, null),
+    byte: Uint8Array.from({ length: count }, () => random() * 6),
+    date: pick<string | null>((value) => new Date(Math.floor(value * 1e12)).toISOString(), null),
+    double: Float64Array.from(numbers),
+    float: Float32Array.from(numbers, (value, row) => (row % 41 === 0 ? -Infinity : row % 43 === 0 ? 0 : row % 47 === 0 ? -0 : value)),
+    int: Int32Array.from({ length: count }, () => (random() - 0.5) * 4e9),
+    numbers: pick<number | null | undefined>((value) => Math.round(value * 50) - 25, undefined),
+    short: Int16Array.from({ length: count }, () => (random() - 0.5) * 6e4),
+    text: pick<string | null>((value) => ['Öl', 'Zebra', 'apfel', 'Apfel', 'item 10', 'item 9'][Math.floor(value * 6)]!, null),
+    uint: Uint32Array.from({ length: count }, () => random() * 4e9),
+  } as never;
+  const kinds: Record<string, 'datetime-ns' | undefined> = { date: 'datetime-ns' };
+  const sources = Object.fromEntries(Object.entries(columns).map(([key, values]) => [key, createColumnSource(values, count, undefined, kinds[key])]));
+  const collator = new Intl.Collator('en', { numeric: true });
+  const compare = ({ isDescending, source }: TableSortKey) => (left: number, right: number) => {
+    const [a, b] = [source.read(left), source.read(right)];
+    if (a === null || b === null) return a === b ? 0 : a === null ? 1 : -1;
+    const result = typeof a === 'string' ? collator.compare(a, b as string) : a < b! ? -1 : a > b! ? 1 : 0;
+    return isDescending ? -result : result;
+  };
+  const rows = Array.from({ length: count }, (_, row) => row);
+  const check = (keys: TableSortKey[], label: string) => {
+    const order = runNow(sortRows(keys, count, 'en')) ?? Uint32Array.from(rows);
+    const expected = [...rows].sort((left, right) => {
+      for (const key of keys) {
+        const result = compare(key)(left, right);
+        if (result !== 0) return result;
+      }
+      return left - right;
+    });
+    assert.deepEqual([...order], expected, label);
+  };
+  const copies = structuredClone(columns);
+  for (const [key, source] of Object.entries(sources)) {
+    for (const isDescending of [false, true]) check([{ isDescending, source }], `${key} ${isDescending ? 'down' : 'up'}`);
+  }
+  check([{ isDescending: true, source: sources.byte! }, { isDescending: false, source: sources.text! }, { isDescending: true, source: sources.float! }], 'three columns');
+  assert.deepEqual(columns, copies, 'sorting leaves the values of the application alone');
+  // Rows that are in order need no memory for one.
+  assert.equal(runNow(sortRows([{ isDescending: false, source: createColumnSource(Uint32Array.from(rows), count) }], count)), null);
+  assert.equal(runNow(sortRows([], count)), null);
+}
+
+// Orders, filters and rows between two positions.
+{
+  const order = { count: 100, order: Uint32Array.from({ length: 100 }, (_, position) => 99 - position) };
+  const even = createRowMask(Array.from({ length: 50 }, (_, index) => index * 2), 100);
+  const filtered = runNow(filterOrder(order.order, even, 100));
+  assert.deepEqual([filtered.count, filtered.order![0], filtered.order![49]], [50, 98, 0]);
+  assert.deepEqual(runNow(filterOrder(null, null, 100)), { count: 100, order: null });
+  assert.equal(findPosition(filtered, 98), 0);
+  assert.equal(findPosition(filtered, 97), -1);
+  assert.equal(findPosition({ count: 5, order: null }, 5), -1);
+  const mask = createPositionMask(filtered, 0, 3, 100);
+  assert.deepEqual([98, 96, 94, 92].map((row) => hasRow(mask, row)), [true, true, true, false]);
+  for (const [from, to] of [[0, 100], [3, 70], [31, 33], [32, 64], [40, 40]] as const) {
+    const plain = createPositionMask({ count: 100, order: null }, from, to, 100);
+    assert.equal(countRowMask(plain), to - from, `${from} to ${to}`);
+    assert.equal(hasRow(plain, from), to > from);
+  }
+  assert.equal(countRowMask(intersectMasks(even, createPositionMask({ count: 100, order: null }, 0, 10, 100))!), 5);
+  assert.equal(intersectMasks(null, undefined), null);
+  assert.equal(countRowMask(resizeRowMask(even, 200)), 50);
+}
+
+// The overview shows the same averages and shares as reading every row.
+{
+  const count = BLOCK_ROWS * 40 + 17;
+  const values = Float32Array.from({ length: count }, (_, row) => (row % 11 === 0 ? Number.NaN : Math.round(random() * 1000)));
+  const order = { count, order: Uint32Array.from({ length: count }, (_, position) => count - 1 - position) };
+  const levels = runNow(createNumberLevels(order, (row) => values[row]!));
+  assert.equal(levels.kind, 'numbers');
+  for (const level of levels.kind === 'numbers' ? levels.levels : []) {
+    for (let block = 0; block * level.rows < count; block += 1) {
+      const own = [...order.order.subarray(block * level.rows, (block + 1) * level.rows)].map((row) => values[row]!).filter((value) => !Number.isNaN(value));
+      assert.equal(level.count[block], own.length);
+      assert.equal(level.max[block], Math.max(...own));
+      assert.equal(level.min[block], Math.min(...own));
+      assert.ok(Math.abs(level.mean[block]! - own.reduce((sum, value) => sum + value, 0) / own.length) < 1e-3);
+    }
+  }
+  const codes = runNow(createCategoryLevels({ count, order: null }, (row) => (row % 5 === 4 ? -1 : row % 5)));
+  assert.deepEqual([...codes.kind === 'categories' ? codes.levels[0]!.counts.subarray(0, 9) : []], [26, 26, 26, 25, 0, 0, 0, 0, 0]);
+  const counts = runNow(countSelectedRows({ count, order: null }, createPositionMask({ count, order: null }, 100, 300, count)));
+  assert.deepEqual([...counts.subarray(0, 4)], [28, 128, 44, 0]);
+  const zones = createColumnSource(Array.from({ length: 100 }, (_, row) => (row % 10 === 0 ? 'b' : 'a')), 100);
+  const rows = Array.from({ length: 100 }, (_, row) => row);
+  assert.deepEqual(findCategories(zones, rows), ['a', 'b']);
+  assert.equal(findCategories(createColumnSource(rows.map((row) => `name ${row}`), 100), rows), null);
+}
+
+// Texts of the cells
+const resolve = (columns: TableColumns, spec: TablePlotSpec = createDefaultTableSpec(columns), locale = 'en') =>
+  resolveTableColumns(columns, spec, createTableSources(columns, spec), locale);
+{
+  const start = BigInt(Date.UTC(2026, 0, 1)) * 1_000_000n;
+  const columns: TableColumns = {
+    axisByColumn: {
+      zone: {
+        categories: [{ encoded: 0, label: 'Innenstadt', value: 'city' }], columnKey: 'zone', domain: { max: 1, min: 0 }, kind: 'categorical', parameterName: 'zone', title: 'Zone',
+      },
+      time: {
+        columnKey: 'time', datetimeOriginNs: String(start), datetimeOriginNsBigInt: start, domain: { max: 1, min: 0 }, encodedScaleMs: 1000, epochNsValues: [],
+        kind: 'datetime-ns', parameterName: 'time', title: 'Time',
+      },
+    },
+    values: {
+      big: [1_234_567, 2], exact: BigInt64Array.of(9_007_199_254_740_993n, -1n), float: Float32Array.of(0.1, 12.25), year: Uint16Array.of(1999, 2026),
+      flag: [true, null], name: ['a', null], time: Float32Array.of(90, 3600), zone: Uint8Array.of(0, 7),
+    },
+  };
+  const texts = Object.fromEntries(resolve(columns).map(({ format, id }) => [id, [format(0), format(1)]]));
+  assert.deepEqual(texts, {
+    big: ['1,234,567', '2'], exact: ['9,007,199,254,740,993', '-1'], flag: ['true', ''], float: ['0.10', '12.25'], name: ['a', ''],
+    time: ['2026-01-01 00:01:30', '2026-01-01 01:00:00'], year: ['1999', '2026'], zone: ['Innenstadt', ''],
+  });
+  const german = resolve(columns, { columns: [{ key: 'big' }, { format: (value) => `${String(value)}!`, id: 'own', key: 'float' }] }, 'de');
+  assert.deepEqual(german.map(({ format }) => format(0)), ['1.234.567', `${Math.fround(0.1)}!`]);
+  const time = resolve(columns, { columns: [{ key: 'time' }] })[0]!;
+  assert.deepEqual([time.label, time.unit, time.align, time.source.read(0)], ['Time', 'UTC', 'left', start + 90_000_000_000n]);
+  assert.equal(createTimeFormat([1n])(1_000_001n), '1970-01-01 00:00:00.001000001');
+  assert.equal(createTimeFormat([0n])(-1n), '1969-12-31');
+}
+
+// What a table does not accept, and columns without values
+{
+  const columns: TableColumns = { values: { a: [1, 2, 3], b: [1] } };
+  const render = () => {};
+  assert.throws(() => resolve(columns, { columns: [{ key: 'c' }] }), /not in columns\.values/u);
+  assert.throws(() => resolve(columns, { columns: [{ key: 'b' }] }), /1 values for 3 rows/u);
+  assert.throws(() => resolve(columns, { columns: [{ key: 'a' }, { key: 'a' }] }), /not unique/u);
+  assert.throws(() => resolve(columns, { columns: [{ id: 'info' }] }), /"key" or "render"/u);
+  assert.throws(() => resolve(columns, { columns: [{ render }] }), /"key" or an "id"/u);
+  assert.throws(() => resolve({ opacity: new Float32Array(2), values: { a: [1, 2, 3] } }), /"opacity" has 2 values/u);
+  const [info] = resolve(columns, { columns: [{ id: 'info', render }] });
+  assert.deepEqual([info!.label, info!.sortable, info!.format(0), info!.source.read(0)], ['', false, '', null]);
+  assert.equal(getTableRowCount({ ids: ['a', 'b'], values: {} }), 2);
+  // The colors of a row are the ones of the other charts, in both formats.
+  assert.equal(readRowColor({ color: Uint32Array.of(0xff000080, 0), values: {} }, 0), `rgb(255 0 0 / ${128 / 255})`);
+  assert.equal(readRowColor({ color: Uint32Array.of(0xff000080, 0), values: {} }, 1), null);
+  assert.equal(readRowColor({ color: Uint8Array.of(1, 2, 3, 255), colorFormat: 'rgba8', values: {} }, 0), 'rgb(1 2 3 / 1)');
+  const points = createTableColumns({ x: Float32Array.of(1, 2), xKey: 'time', y: { speed: Float32Array.of(3, 4) } } as never);
+  assert.deepEqual([Object.keys(points.values), points.rowCount], [['time', 'speed'], 2]);
+}
+
+// Bars begin at zero, unless all values are far away from it.
+assert.deepEqual(getBarDomain({ max: 10, min: 2 }, { key: 'a' }), { max: 10, min: 0, zero: 0 });
+assert.deepEqual(getBarDomain({ max: 2026, min: 1999 }, { key: 'a' }), { max: 2026, min: 1999, zero: 1999 });
+assert.deepEqual(getBarDomain({ max: 5, min: -5 }, { key: 'a' }), { max: 5, min: -5, zero: 0 });
+assert.deepEqual(getBarDomain({ max: 5, min: 5 }, { domain: { max: 9, min: 1 }, key: 'a' }), { max: 9, min: 1, zero: 1 });
+
+// Places of the columns, with boxes, pinned ones and a table that is too narrow for them
+{
+  const columns = resolve({ values: { a: [1], b: [1], c: [1] } });
+  const states = [{ id: 'a', width: 100 }, { id: 'b', pinned: true, width: 80 }, { hidden: true, id: 'c', width: 50 }];
+  const place = (width: number, checkboxes = false) => createTableGeometry({ checkboxes, columns, headerHeight: 30, height: 230, scrollbars: true, states, width });
+  const wide = place(400, true);
+  assert.deepEqual(wide.boxes.map(({ column, isPinned, offset }) => [column.id, isPinned, offset]), [['b', true, 40], ['a', false, 0]]);
+  assert.deepEqual([wide.bodyWidth, wide.pinnedWidth, wide.contentWidth, wide.hasHorizontalScrollbar, wide.bodyHeight], [386, 120, 100, false, 200]);
+  assert.deepEqual(getBoxRange(wide.boxes[1]!, wide, 90), { from: 120, to: 130 });
+  assert.equal(getBoxRange(wide.boxes[1]!, wide, 100), null);
+  const narrow = place(130);
+  assert.deepEqual([narrow.pinnedWidth, narrow.contentWidth, narrow.hasHorizontalScrollbar, narrow.bodyHeight], [0, 180, true, 186]);
+  assert.equal(getMinRowHeight(200, 1000, 28), 0.2);
+  assert.equal(getMinRowHeight(200, 2, 28), 28);
+  assert.deepEqual(clampTableViewport({ left: 999, rowHeight: 0, rows: null, top: 5000 }, wide, 1000, 28), { left: 0, rowHeight: 0.2, rows: null, top: 0 });
+  assert.deepEqual(clampTableViewport({ left: -5, rowHeight: 20, rows: null, top: 5000 }, narrow, 1000, 28), { left: 0, rowHeight: 20, rows: null, top: 1000 - 186 / 20 });
+}
+
+// A client view filters, colors and adds columns. Unchanged ones keep their arrays.
+{
+  const values = Float32Array.of(1, 2, 3, 4);
+  const columns: TableColumns = { color: Uint32Array.of(0x11, 0, 0, 0x44), values: { value: values } };
+  const view = createTableClientDataView({
+    columns,
+    state: {
+      filters: [{ id: 'f', predicate: { field: 'value', op: 'gt', value: 1 } }],
+      transformations: [{ factor: 2, id: 't', input: 'value', offset: 0, op: 'affine', output: 'twice' }],
+    },
+  });
+  const spec: TablePlotSpec = { columns: [{ key: 'value' }, { key: 'twice' }, { id: 'info', render: () => {} }] };
+  const read = createTableViewReader({ view }, columns);
+  const first = read(spec);
+  assert.equal(countRowMask(first.activeMask), 3);
+  const sources = viewSources.get(first.columns)!;
+  assert.equal(sources.value!.values, values);
+  // Rows that a filter hides are not computed.
+  assert.deepEqual([0, 1, 2, 3].map((row) => sources.twice!.read(row)), [null, 4, 6, 8]);
+  assert.equal(sources.info!.read(0), null);
+  assert.equal(first.columns.color, columns.color);
+  view.addStyle({ channels: { color: { op: 'constant', value: '#ff0000' } }, id: 's', when: { field: 'value', op: 'eq', value: 2 } });
+  assert.deepEqual([...read(spec).columns.color as Uint32Array].map((color) => color.toString(16)), ['11', 'ff0000ff', '0', '44']);
+  assert.throws(() => read({ columns: [{ key: 'other' }] }), /"other" is missing/u);
+  assert.throws(() => createTableViewReader({ view }, { values: { value: [1] } })(spec), /4 rows for 1 rows/u);
+}
+
+// Work that somebody replaced ends without a result.
+let isCurrent = true;
+function* work() {
+  for (let step = 0; step < 1e6; step += 1) {
+    if (step === 1000) isCurrent = false;
+    yield;
+  }
+  return 'done';
+}
+assert.equal(await runInSlices(work(), () => isCurrent), null);
+
+console.log('Table core tests passed');

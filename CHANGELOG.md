@@ -6,7 +6,34 @@ should remain unchanged.
 
 ## Unreleased
 
+Tables join the charts. Updating from 1.2.0 needs no code changes, since nothing was
+removed or renamed.
+
+### New
+
+- `createTablePlot` shows rows and columns with the values of the other charts, and
+  stays fluid with 25 million rows. It has their columns, commands, events, client
+  views and links, needs neither WebGPU nor WebGL2, and adds no dependency.
+- Zoom out until all rows fit: numbers turn into bars and texts into colors. A drag
+  shows only some rows, and undo works as in the charts.
+- Sort by one or several columns, in the background. Move, resize, pin and hide columns.
+  Events report the result, and your application stores it.
+- Color rows and cells, choose fonts for the table, the numbers and each column, and
+  fill cells with elements of your own. Header slots take filters and menus.
+- `createDefaultTableBindings` has two sets of gestures: like the other charts, the
+  default, and like usual tables with `preset: 'tables'`. Every gesture can change, also
+  in the header and on the optional checkboxes.
+- `createTableStreamingPlot`, `createTableClientDataView` and `createTableColumns`
+  complete it. See `TABLE.md`.
+- `createPlotLink().connect(id, plot, { filters: false })` links a plot whose selection
+  only marks rows.
+- `pnpm benchmark:interaction --charts table` measures it.
+
 ### Demo
+
+- A page for tables at `/m-table` with 1, 10 or 25 million made-up taxi rides,
+  histograms that filter and select, a menu for cells, and rows that arrive live.
+- The explorer shows the rows of its charts as a table.
 
 - The whole demo also speaks German. English stays the default; the button next to
   the theme switches, and a chosen `?lang=de` stays in the URL and in its links.
