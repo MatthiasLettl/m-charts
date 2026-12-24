@@ -136,6 +136,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   let selectedSourceIndices = options.selectedSourceIndices ?? EMPTY;
   /** Whether a selection names rows that a stream can still add. */
   let hasLateRows = false;
+  let isUpdating = false;
   /** Whether all rows should fit, also when a few of them fit anyway. */
   let isOverview = false;
   let selectedMask: RowMask | null = toMask(selectedSourceIndices);
@@ -443,8 +444,8 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   /** After fewer rows, a new size or other columns. */
   function clampViewport(reason: TableViewportChangeReason): void {
     viewport = clampView(viewport);
-    // A view that waits for its rows is reported once they show.
-    if (places.size > 0 || equalTableViewports(knownViewport, viewport)) return;
+    // A view that waits for its rows is reported once they show, and an update reports its result.
+    if (isUpdating || places.size > 0 || equalTableViewports(knownViewport, viewport)) return;
     emitViewport(reason, 'commit');
   }
 
@@ -1106,7 +1107,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
 
   function update(changes: TablePlotUpdateOptions): void {
     if (disposed) return;
-    const before = { columns, locale: optionsState.locale, resolved, rowCount, spec, viewport };
+    const before = { columns, isOverview, locale: optionsState.locale, order, resolved, rowCount, spec, viewport };
     const nextColumns = changes.columns ?? columns;
     const hasOwnSpec = optionsState.spec !== undefined || changes.spec !== undefined;
     const nextSpec = changes.spec ?? (hasOwnSpec || changes.columns === undefined ? spec : createDefaultTableSpec(nextColumns));
@@ -1160,27 +1161,29 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (changes.sort !== undefined) sort = checkSort(changes.sort);
     header.setSort(sort);
     const isFiltered = before.columns.activeMask !== columns.activeMask;
-    if (changes.sort !== undefined || isNewData) {
-      void refreshOrder(changes.sort !== undefined ? 'sort' : isFiltered && nextSpec === before.spec ? 'filter' : 'data');
-    }
-    if (nextViewport !== undefined) {
-      const rows = nextViewport.rows && resizeSet(nextViewport.rows);
-      const next = { ...viewport, ...nextViewport, ...(rows !== undefined && { rows }) };
-      if (next.rows?.mask !== viewport.rows?.mask) {
-        viewport = { ...viewport, rows: next.rows };
-        void refreshOrder('zoom', () => {
-          setView({ ...next, rows: viewport.rows }, next.rowHeight !== before.viewport.rowHeight);
-          knownViewport = viewport;
-        });
-      } else {
-        setView(next, next.rowHeight !== viewport.rowHeight);
-        // The application passed this view itself.
-        knownViewport = viewport;
+    isUpdating = true;
+    try {
+      if (changes.sort !== undefined || isNewData) {
+        void refreshOrder(changes.sort !== undefined ? 'sort' : isFiltered && nextSpec === before.spec ? 'filter' : 'data');
       }
-    } else if (changes.rowHeight !== undefined && viewport.rowHeight === Math.max(MIN_TEXT_ROW_HEIGHT, previousOptions.rowHeight ?? DEFAULT_ROW_HEIGHT)) {
-      viewport = { ...viewport, rowHeight: getNormalRowHeight() };
+      if (nextViewport !== undefined) {
+        const rows = nextViewport.rows && resizeSet(nextViewport.rows);
+        const next = { ...viewport, ...nextViewport, ...(rows !== undefined && { rows }) };
+        // The overview goes on when an application passes back the height that it had.
+        const asksHeight = nextViewport.rowHeight !== undefined && !(before.isOverview && nextViewport.rowHeight === before.viewport.rowHeight);
+        // Only a view that turns out different is news.
+        knownViewport = { ...knownViewport, ...nextViewport, rows: next.rows };
+        if (next.rows?.mask !== viewport.rows?.mask) {
+          viewport = { ...viewport, rows: next.rows };
+          void refreshOrder('zoom', () => setView({ ...next, rows: viewport.rows }, asksHeight));
+        } else setView(next, asksHeight);
+      } else if (changes.rowHeight !== undefined && viewport.rowHeight === Math.max(MIN_TEXT_ROW_HEIGHT, previousOptions.rowHeight ?? DEFAULT_ROW_HEIGHT)) {
+        viewport = { ...viewport, rowHeight: getNormalRowHeight() };
+      }
+    } finally {
+      isUpdating = false;
     }
-    clampViewport(endsZoom ? 'rows' : 'resize');
+    clampViewport(endsZoom || order.count !== before.order.count ? 'rows' : nextViewport === undefined ? 'resize' : 'programmatic');
     requestRender();
     if (isNewData || changes.columnLayout !== undefined || changes.headerHeight !== undefined || hasNewFont) emitLayoutChange('update');
   }

@@ -30,7 +30,7 @@ const budgets: Record<string, [string, number]> = {
   scatter: [`export { ${chart('Scatter')} } from '${name}';`, 171],
   line: [`export { ${chart('Line')} } from '${name}';`, 55],
   map: [`export { ${map} } from '${name}';`, 73],
-  table: [`export { ${table} } from '${name}';`, 39],
+  table: [`export { ${table} } from '${name}';`, 41],
   histogram: [`export { ${chart('Histogram')} } from '${name}';`, 117],
   parallel: [`export { ${chart('Parallel')} } from '${name}';`, 134],
   'all plots': [`export { ${['Scatter', 'Line', 'Histogram', 'Parallel'].map(chart).join(', ')}, ${map}, ${table} } from '${name}';`, 380],

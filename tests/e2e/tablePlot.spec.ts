@@ -429,6 +429,30 @@ for (const height of [400, 400.25, 400.75]) {
   });
 }
 
+test('an update reports the view that it ends with', async ({ page }) => {
+  for (const isControlled of [false, true]) {
+    expect(await call(page, 'updateWithPlace', isControlled)).toEqual([{ isKnown: true, top: 0 }, { isKnown: true, top: 50 }]);
+  }
+  expect(await call(page, 'echoOverview')).toEqual({ withPlace: [true, true], withView: [true, true] });
+  await call(page, 'close');
+});
+
+test('a zoom with the wheel stays a step when scrolling follows, also over buttons in cells', async ({ page }) => {
+  await call(page, 'open', { extras: true });
+  const button = (await page.locator('.table-plot-element button').nth(3).boundingBox())!;
+  await page.mouse.move(button.x + button.width / 2, button.y + button.height / 2);
+  await page.mouse.wheel(0, 280);
+  await expect.poll(async () => (await read(page)).top).toBe(10);
+  await call(page, 'takeLog');
+  // Both within the time that a wheel has to go on.
+  await page.locator('canvas').first().evaluate((canvas) => {
+    for (const ctrlKey of [true, false]) canvas.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX: 200, clientY: 200, ctrlKey, deltaY: 60 }));
+  });
+  await page.waitForTimeout(250);
+  expect((await call(page, 'takeLog')).filter((entry) => entry.endsWith('commit'))).toEqual(['zoom commit', 'scroll commit']);
+  await call(page, 'close');
+});
+
 test('a line of the overview shows the average of all its rows', async ({ page }) => {
   expect(await call(page, 'averageLines')).toEqual({ colors: [1, 1], isHalf: true });
   await call(page, 'close');
@@ -505,7 +529,7 @@ test('a link filters the table, or only marks its selection elsewhere', async ({
 
 test('a stream still follows after a selection, another size or a hidden start', async ({ page }) => {
   expect(await call(page, 'followOn')).toEqual({
-    afterEcho: [true, true], afterResize: [true, true], afterSelection: [true, true], afterTab: [true, true],
+    afterEcho: [true, true], afterResize: [true, true], afterSelection: [true, true], afterTab: [true, true], withLessRoom: true,
   });
   await call(page, 'feed', null);
   await call(page, 'close');

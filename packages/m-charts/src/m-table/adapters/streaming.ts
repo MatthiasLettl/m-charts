@@ -103,10 +103,11 @@ export async function mountTableStream<T extends TablePlotInstance>(
   }
 
   let isDisposed = false;
+  // Sorted rows arrive anywhere, so there is no newest end to follow.
+  const hasNewestEnd = () => plot.commands.getStateSnapshot().sort.length === 0;
   const tracking = createStreamingViewportController<number>({
     apply(rowCount, reason) {
-      // Sorted rows arrive anywhere, so there is no newest end to follow.
-      const newest = plot.commands.getStateSnapshot().sort.length === 0 && { top: rowCount };
+      const newest = hasNewestEnd() && { top: rowCount };
       // Resuming also ends a zoom, whose rows never get new ones, and makes the rows as high as usual.
       if (reason === 'fit') plot.commands.setViewport({ rowHeight: Number.MAX_VALUE, rows: null, ...newest }, reason);
       else if (newest) plot.commands.setViewport(newest, reason);
@@ -115,15 +116,20 @@ export async function mountTableStream<T extends TablePlotInstance>(
     equal: (left, right) => left === right,
     following: viewportPolicy === 'expand',
   });
+  // With less room the newest rows would wait below until the next batch.
+  const keepNewest = plot.on('layoutchange', () => {
+    if (tracking.controller.getViewportFollowing() && hasNewestEnd()) plot.commands.setViewport({ top: storage.rowCount }, 'stream');
+  });
   const stops = pauseViewportFollowingOnInteraction ? [
+    keepNewest,
     plot.on('brushstart', ({ defaultAction }) => {
       if (defaultAction === 'zoom') tracking.pause();
     }),
     plot.on('viewportchange', ({ reason }) => {
       if (!['fit', 'resize', 'rows', 'stream'].includes(reason)) tracking.pause();
     }),
-  ] : [];
-  if (viewportPolicy === 'expand' && plot.commands.getStateSnapshot().sort.length === 0) plot.commands.setViewport({ top: storage.rowCount }, 'stream');
+  ] : [keepNewest];
+  if (viewportPolicy === 'expand' && hasNewestEnd()) plot.commands.setViewport({ top: storage.rowCount }, 'stream');
 
   const done = (async () => {
     try {

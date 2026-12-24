@@ -490,6 +490,44 @@ export async function averageLines() {
   return { colors: [solid.size, light.size], isHalf: [...solid][0] !== [...light][0] };
 }
 
+/** The last view that the table reports after new data that comes with a place, also when the application passes every view back. */
+export async function updateWithPlace(isControlled: boolean) {
+  const results: unknown[] = [];
+  const check = async (prepare: () => void, count: number, viewport: { rowHeight?: number; rows?: null; top: number }) => {
+    await open({ count: 1000 });
+    prepare();
+    let known = plot.commands.getLayout().viewport;
+    plot.on('viewportchange', (event) => {
+      known = event.viewport;
+      if (isControlled) plot.update({ viewport: event.viewport });
+    });
+    await update({ columns: createColumns(count), viewport });
+    const { top } = plot.commands.getLayout().viewport;
+    results.push({ isKnown: known.top === top || log.every((entry) => !entry.includes('commit')), top });
+    await close();
+  };
+  await check(() => { plot.commands.setViewport({ top: 900 }); log = []; }, 100, { top: 0 });
+  await check(() => { plot.commands.zoomToRows({ from: 0, to: 4 }); log = []; }, 2000, { rowHeight: 28, rows: null, top: 50 });
+  return results;
+}
+
+/** The overview stays one when an application passes back its view together with a change that takes room. */
+export async function echoOverview() {
+  plot = await createTablePlot(host, { columns: createColumns(500), spec: { columns: [{ key: 'id', width: 780 }] } });
+  plot.commands.showOverview();
+  const showsAll = () => {
+    const { bodyHeightCssPx, viewport } = plot.commands.getLayout();
+    return Math.abs(bodyHeightCssPx / viewport.rowHeight - 500) < 0.01;
+  };
+  let known = plot.commands.getLayout().viewport;
+  plot.on('viewportchange', ({ viewport }) => { known = viewport; });
+  const isKnown = () => JSON.stringify(known) === JSON.stringify(plot.commands.getLayout().viewport);
+  await update({ spec: { columns: [{ key: 'id', width: 900 }] }, viewport: known });
+  const withView = [showsAll(), isKnown()];
+  await update({ headerHeight: 80, viewport: { left: 5 } });
+  return { withPlace: [showsAll(), isKnown()], withView };
+}
+
 /** What following survives: a selection, an application that passes the view back, more room and a start behind a tab. */
 export async function followOn() {
   await openStream('expand');
@@ -505,13 +543,17 @@ export async function followOn() {
   host.style.height = '460px';
   await settle();
   const afterResize = await check();
+  // Without a new batch.
+  host.style.height = '200px';
+  await settle();
+  const withLessRoom = isAtEnd();
   await feed(null);
   await close();
   host.style.display = 'none';
   await openStream('expand');
   host.style.display = '';
   await settle();
-  return { afterEcho, afterResize, afterSelection, afterTab: await check() };
+  return { afterEcho, afterResize, afterSelection, afterTab: await check(), withLessRoom };
 }
 
 /** Two clicks on the box of the header right after a change, before the counts for it are ready. */

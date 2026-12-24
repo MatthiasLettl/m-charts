@@ -29,6 +29,11 @@ removed or renamed.
   only marks rows.
 - `pnpm benchmark:interaction --charts table` measures it.
 
+### Fixed
+
+- Filters of a client view find times without an exact `epochNsValues` entry when only
+  some rows have one. They counted as missing.
+
 ### Demo
 
 - A page for tables at `/m-table` with 1, 10 or 25 million made-up taxi rides,

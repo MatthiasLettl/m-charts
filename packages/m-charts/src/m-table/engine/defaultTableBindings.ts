@@ -298,11 +298,15 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     edgeEvent = null;
   };
   disposables.defer(stopEdgeScroll);
-  /** What moved the rows during a drag, until the application knows the result. */
+  /** What moved the rows last, until the application knows the result. */
   let movedBy: 'scroll' | 'zoom' | null = null;
+  let moveTimer: ReturnType<typeof setTimeout> | undefined;
+  disposables.defer(() => clearTimeout(moveTimer));
   const commitMove = () => {
-    if (movedBy !== null) commands.setViewport({}, movedBy, 'commit');
+    clearTimeout(moveTimer);
+    const reason = movedBy;
     movedBy = null;
+    if (reason !== null) commands.setViewport({}, reason, 'commit');
   };
   const scrollAtEdge = (event: NormalizedPointerEvent) => {
     edgeEvent = event;
@@ -544,6 +548,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   const press = (event: NormalizedPointerEvent, zone: Zone) => {
     if (drag !== null) return;
     stopFling();
+    commitMove();
     // A click needs no outline that says where the keyboard is.
     hostElement.toggleAttribute('data-pointer-focus', true);
     hostElement.focus({ preventScroll: true });
@@ -629,11 +634,11 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
 
   // Wheel
 
-  let wheelTimer: ReturnType<typeof setTimeout> | undefined;
   let consumedAt = -Infinity;
-  disposables.defer(() => clearTimeout(wheelTimer));
   input.on('wheel', (event) => {
-    const zone = getZone(event.originalEvent);
+    const target = event.originalEvent.target as Element;
+    // Buttons and links in cells need no wheel, unlike fields.
+    const zone: Zone | null = table.isElement(target) && target.closest(TYPED_INPUT) === null ? { kind: 'rows' } : getZone(event.originalEvent);
     const action = zone === null ? null : resolverOf(zone)('wheel', event.modifiers);
     if (action === null) return;
     if (action.action === 'event') {
@@ -645,6 +650,9 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     if (drag !== null && drag.kind !== 'rows') return;
     stopFling();
     const { deltaMode, deltaX, deltaY, modifiers } = event;
+    const reason = action.action === 'zoom' ? 'zoom' : 'scroll';
+    // A zoom is a step of its own, even when scrolling follows right away.
+    if (movedBy !== reason) commitMove();
     let isMoved = true;
     if (action.action === 'zoom') {
       const delta = normalizeWheelDeltaY(deltaY !== 0 ? deltaY : deltaX, deltaMode);
@@ -660,14 +668,14 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
     if (!isMoved && event.timeStamp - consumedAt > WHEEL_HOLD_MS) return;
     if (isMoved) consumedAt = event.timeStamp;
     consumeNativeInteraction(event.originalEvent);
+    movedBy = reason;
     if (drag?.kind === 'rows') {
-      movedBy = action.action === 'zoom' ? 'zoom' : movedBy ?? 'scroll';
       showRows(drag, lastPointer ?? { ...event, button: 0, buttons: 0, pointerId: 0, pointerType: 'mouse', type: 'pointermove' });
       return;
     }
     if (!keepHover) hideHover();
-    clearTimeout(wheelTimer);
-    wheelTimer = setTimeout(() => commands.setViewport({}, action.action === 'zoom' ? 'zoom' : 'scroll', 'commit'), WHEEL_COMMIT_MS);
+    clearTimeout(moveTimer);
+    moveTimer = setTimeout(commitMove, WHEEL_COMMIT_MS);
   });
 
   // Touch
@@ -677,6 +685,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   const pinch = (phase: 'commit' | 'preview' | 'start', touch: TouchPinch, event: NormalizedPointerEvent) => {
     const { center, moved, scale, startCenter } = touch;
     if (phase === 'start') {
+      commitMove();
       pinchAction = rowGestures('touch-pinch', event.modifiers);
       pinchViewport = getViewport();
       if (changesPlot(pinchAction)) hideHover();
@@ -831,6 +840,7 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
   input.on('key', (event) => {
     // Fields and buttons in the header keep their keys.
     if (event.type !== 'keydown' || event.defaultPrevented || event.originalEvent.target !== hostElement) return;
+    commitMove();
     hostElement.removeAttribute('data-pointer-focus');
     const pressed = rowGestures.key(event, true);
     if (pressed === null || (event.repeat && pressed.action.action !== 'move' && pressed.action.action !== 'resize')) return;
