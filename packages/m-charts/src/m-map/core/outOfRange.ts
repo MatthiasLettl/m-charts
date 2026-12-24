@@ -13,6 +13,7 @@ export interface MapOutOfRangeMarker {
 }
 
 const CELL_CSS_PX = 28;
+const COPIES = [0, 1, -1, 2, -2, 3, -3];
 const DEGREES = Math.PI / 180;
 
 /** @internal Groups rows of the first layer with a position. `inset` is the distance of a marker from the edge. */
@@ -30,12 +31,15 @@ export function findOutOfRangeRows(
   const [sin, cos] = [Math.sin(turn), Math.cos(turn)];
   const isGlobe = camera.globeness > 0;
   const centerLatitude = center.y * DEGREES;
+  // The horizon can show another copy of the world, but not the closest one.
+  const isInView = (deltaX: number, deltaY: number, altitude: number) => (isGlobe ? [0] : COPIES).some((copy) =>
+    camera.projectDelta(deltaX + copy * WORLD_UNITS, deltaY, altitude) &&
+    camera.x >= 0 && camera.x <= camera.width && camera.y >= 0 && camera.y <= camera.height);
   const cells = new Map<number, { angle: number; count: number; distance: number; row: number; x: number; y: number }>();
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index]!;
     if (valid !== null && (valid[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
-    if (camera.project(x[row]!, y[row]!, toAltitude(state.altitude, row)) &&
-        camera.x >= 0 && camera.x <= camera.width && camera.y >= 0 && camera.y <= camera.height) continue;
+    if (isInView((x[row]! - camera.originX) | 0, y[row]! - camera.originY, toAltitude(state.altitude, row))) continue;
     // Steps to the east and south. On a globe the shortest way starts in another direction.
     let east = (x[row]! - camera.originX) | 0;
     let south = y[row]! - camera.originY;

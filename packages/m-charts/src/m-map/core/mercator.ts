@@ -60,6 +60,9 @@ export const clampLatitude = (latitude: number): number => Math.min(MAX_LATITUDE
 export const wrapLongitude = (longitude: number): number =>
   longitude >= -180 && longitude <= 180 ? longitude : longitude - Math.floor((longitude + 180) / 360) * 360;
 
+/** Whether a mark can be there. Also false for NaN. */
+export const isPosition = (longitude: number, latitude: number): boolean => Math.abs(longitude) <= 540 && Math.abs(latitude) <= 90;
+
 /** Copies of the world in which positions around a center reach into a range of steps. `reach` is how far they go to both sides, in worlds. */
 export function getWorldCopies(min: number, max: number, reach = 0.5): readonly number[] {
   const first = Math.max(-3, Math.ceil(min / WORLD_UNITS - reach));
@@ -110,8 +113,7 @@ export function encodePositions(
   for (let row = start; row < count; row += 1) {
     const longitude = longitudes[row - offset]!;
     const latitude = latitudes[row - offset]!;
-    // Also false for NaN.
-    if (Math.abs(longitude) <= 540 && Math.abs(latitude) <= 90) {
+    if (isPosition(longitude, latitude)) {
       x[row] = Math.floor(lonToUnits(longitude)) >>> 0;
       y[row] = latToRowUnits(latitude);
       if (valid !== null) valid[row >>> 5]! |= 1 << (row & 31);

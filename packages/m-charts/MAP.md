@@ -380,7 +380,7 @@ with `plot.update`:
 | Option | Default | Effect |
 | --- | --- | --- |
 | `viewport` | all rows, or the view of the basemap | A view or bounds. |
-| `minZoom`, `maxZoom` | `0`, `22`, or those of the basemap | Limits of the zoom. |
+| `minZoom`, `maxZoom` | `0`, `22`, or those of the basemap | Limits of the zoom. A small chart shows the whole world below 0. |
 | `projection` | `'mercator'` | `'globe'`. Without a basemap. |
 | `sizeScale` | `1` | Multiplies the size of points and the width of lines. |
 | `opacityScale` | `1` | Multiplies all opacities. |

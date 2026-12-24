@@ -20,6 +20,11 @@ const NEAR_CSS_PX = 2;
 const PIN = MAP_SHAPES.indexOf('pin');
 const EDGES = [[0, 1], [1, 0], [-1, 0], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, -0.7], [-0.7, -0.7]] as const;
 
+/** Positions of the candidates on the screen, to count the ones at the same pixel. Every lookup uses this memory again. */
+let seen = new Float32Array(2048);
+/** At most 8 MB. More candidates need a second look instead. */
+const MAX_SEEN = 2 ** 20;
+
 export interface MapLookup {
   readonly source: MapHoverEvent['source'];
   /** In CSS pixels. */
@@ -167,45 +172,61 @@ function findPoint(
   const clip = new Float64Array(4);
   // More than one where copies of the world meet, and next to the horizon.
   const shifts = getWorldCopies(area.minX, area.maxX).map((copy) => copy * WORLD_UNITS);
-  // Positions of the candidates, to count the ones at the same pixel.
-  const seen: number[] = [];
+  const visit = (onPlace: (row: number, x: number, y: number) => void) => {
+    for (let block = 0; block * BLOCK_ROWS < length; block += 1) {
+      if (!isVisible(block)) continue;
+      const end = Math.min(length, (block + 1) * BLOCK_ROWS);
+      for (let position = block * BLOCK_ROWS; position < end; position += 1) {
+        const row = rows[position]!;
+        const dy = positions.y[row]! - camera.originY;
+        if (dy < area.minY || dy > area.maxY) continue;
+        const closest = (positions.x[row]! - camera.originX) | 0;
+        for (const shift of shifts) {
+          const dx = closest + shift;
+          if (dx < area.minX || dx > area.maxX || !scene.isRowActive(row)) continue;
+          camera.toClip(dx, dy, toAltitude(altitude, row), clip);
+          if (clip[2]! >= camera.near && clip[3]! >= 0) {
+            onPlace(row, (clip[0]! / clip[2]! + 1) * camera.width / 2, (1 - clip[1]! / clip[2]!) * camera.height / 2);
+          }
+          // A globe has one place for all copies.
+          if (camera.globeness > 0) break;
+        }
+      }
+    }
+  };
+  let count = 0;
   let best: Omit<Hit, 'stackCount'> | null = null;
   let anchorX = 0;
   let anchorY = 0;
-  for (let block = 0; block * BLOCK_ROWS < length; block += 1) {
-    if (!isVisible(block)) continue;
-    const end = Math.min(length, (block + 1) * BLOCK_ROWS);
-    for (let position = block * BLOCK_ROWS; position < end; position += 1) {
-      const row = rows[position]!;
-      const dy = positions.y[row]! - camera.originY;
-      if (dy < area.minY || dy > area.maxY) continue;
-      const closest = (positions.x[row]! - camera.originX) | 0;
-      for (const shift of shifts) {
-        const dx = closest + shift;
-        if (dx < area.minX || dx > area.maxX || !scene.isRowActive(row)) continue;
-        camera.toClip(dx, dy, toAltitude(altitude, row), clip);
-        if (clip[2]! < camera.near || clip[3]! < 0) continue;
-        const px = (clip[0]! / clip[2]! + 1) * camera.width / 2;
-        const py = (1 - clip[1]! / clip[2]!) * camera.height / 2;
-        seen.push(px, py);
-        const radius = looks.getRadius(row) * sizeScale;
-        const centerY = looks.getShape(row) === PIN ? py - radius : py;
-        const centerDistance = Math.hypot(px - x, centerY - y);
-        const distance = Math.max(0, centerDistance - radius);
-        if (distance > reach || (best !== null && (distance > best.distance ||
-            (distance === best.distance && centerDistance > best.centerDistance)))) continue;
-        best = { canvasX: px, canvasY: centerY, centerDistance, distance, row };
-        anchorX = px;
-        anchorY = py;
+  visit((row, px, py) => {
+    if (count < MAX_SEEN) {
+      if (count * 2 === seen.length) {
+        const grown = new Float32Array(count * 4);
+        grown.set(seen);
+        seen = grown;
       }
+      seen[count * 2] = px;
+      seen[count * 2 + 1] = py;
     }
-  }
-  if (best === null) return { count: seen.length / 2, hit: null };
+    count += 1;
+    const radius = looks.getRadius(row) * sizeScale;
+    const centerY = looks.getShape(row) === PIN ? py - radius : py;
+    const centerDistance = Math.hypot(px - x, centerY - y);
+    const distance = Math.max(0, centerDistance - radius);
+    if (distance > reach || (best !== null && (distance > best.distance ||
+        (distance === best.distance && centerDistance > best.centerDistance)))) return;
+    best = { canvasX: px, canvasY: centerY, centerDistance, distance, row };
+    anchorX = px;
+    anchorY = py;
+  });
+  if (best === null) return { count, hit: null };
   let stackCount = 0;
-  for (let index = 0; index < seen.length; index += 2) {
-    if (Math.abs(seen[index]! - anchorX) < 0.5 && Math.abs(seen[index + 1]! - anchorY) < 0.5) stackCount += 1;
-  }
-  return { count: seen.length / 2, hit: { ...best, stackCount } };
+  const addToStack = (px: number, py: number) => {
+    if (Math.abs(px - anchorX) < 0.5 && Math.abs(py - anchorY) < 0.5) stackCount += 1;
+  };
+  if (count > MAX_SEEN) visit((_, px, py) => addToStack(px, py));
+  else for (let index = 0; index < count; index += 1) addToStack(seen[index * 2]!, seen[index * 2 + 1]!);
+  return { count, hit: { ...best as Omit<Hit, 'stackCount'>, stackCount } };
 }
 
 function findStroke(

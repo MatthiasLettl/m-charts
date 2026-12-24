@@ -149,6 +149,22 @@ export async function openHidden(renderer: ResolvedPlotRenderer) {
   return { after, during, x };
 }
 
+/** Marks near both poles in a small chart, which only a zoom below 0 shows together. */
+export async function openFarAway(renderer: ResolvedPlotRenderer) {
+  const { cssText } = host.style;
+  host.style.width = '390px';
+  host.style.height = '300px';
+  await open(renderer, {
+    columns: { ids: [], x: Float64Array.of(0, 10), y: { lat: Float64Array.of(-80, 80) } }, minZoom: -2,
+    spec: { layers: [{ type: 'point', yKey: 'lat' }] }, viewport: undefined,
+  });
+  const { zoom } = plot.commands.getStateSnapshot().viewport;
+  const heights = [-80, 80].map((y) => plot.commands.project({ x: 5, y }).yCssPx);
+  close();
+  host.style.cssText = cssText;
+  return { heights, zoom };
+}
+
 /** A map and a scatter plot over the same rows with a filter. */
 export async function openLinked(renderer: ResolvedPlotRenderer) {
   const second = document.createElement('div');

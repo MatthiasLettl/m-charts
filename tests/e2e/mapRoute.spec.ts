@@ -112,6 +112,15 @@ for (const renderer of RENDERERS) {
     await expect.poll(() => tiles.get(page)!.some((url) => url.includes('satellite-raster'))).toBe(true);
     await expect.poll(() => tiles.get(page)!.some((url) => url.includes('elevation-raster'))).toBe(true);
     await expect(page.locator('.maplibregl-ctrl-attrib')).toContainText(/Copernicus.*Mapterhorn|Mapterhorn.*Copernicus/u);
+    // At every width the credits stay readable next to the legend.
+    for (const width of [640, 768, 1024, 1440]) {
+      await page.setViewportSize({ height: 900, width });
+      await expect.poll(async () => {
+        const legend = (await page.getByTestId('map-legend').boundingBox())!;
+        const credits = (await page.locator('.maplibregl-ctrl-attrib').boundingBox())!;
+        return legend.y + legend.height <= credits.y;
+      }).toBe(true);
+    }
     for (const [key, value] of [['basemap', 'satellite'], ['heights', 'real'], ['terrain', 'true']] as const) {
       await expect.poll(() => param(page, key)).toBe(value);
     }

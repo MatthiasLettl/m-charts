@@ -151,6 +151,24 @@ for (const width of [0, 0.01, 3]) for (const projection of ['mercator', 'globe']
   near(lonToUnits(185) - lonToUnits(170), 15 / 360 * 2 ** 32, 1);
 }
 
+// The area of the data has whole strokes, and nothing that no layer draws.
+{
+  const data = {
+    ids: [], x: Float64Array.of(8.5, 8.6, Number.NaN), y: {
+      angle: Float64Array.of(90, 0, 0), high: Float64Array.of(100, 9000, 9000), lat: Float64Array.of(47, 80, 47),
+      length: Float64Array.of(10_000, 0, 10), toLat: Float64Array.of(47.1, Number.NaN, 47), toLon: Float64Array.of(8.4, -122, 8),
+    },
+  };
+  const segment = calculateMapDomain(data, { layers: [{ altitudeKey: 'high', endXKey: 'toLon', endYKey: 'toLat', type: 'segment', yKey: 'lat' }] });
+  assert.deepEqual(segment, { altitude: 100, x: { max: 8.5, min: 8.4 }, y: { max: 47.1, min: 47 } });
+  const ray = calculateMapDomain(data, { layers: [{ altitudeKey: 'high', angleKey: 'angle', lengthKey: 'length', type: 'ray', yKey: 'lat' }] })!;
+  assert.equal(ray.altitude, 100);
+  near(ray.x.min, 8.5, 1e-9);
+  near(ray.x.max, 8.5 + 10_000 / 111_195 / Math.cos(47 * Math.PI / 180), 1e-3);
+  // The same positions without the marks of the strokes count for points.
+  assert.equal(calculateMapDomain(data, { layers: [{ type: 'point', yKey: 'lat' }] })!.y.max, 80);
+}
+
 // A globe keeps places near the poles apart, and a flat map ends before them.
 {
   const { x, y } = encodePositions([10, 10, 10, 10, 10], [85, 86, 88, 89.9, -89]);

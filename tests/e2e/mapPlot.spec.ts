@@ -127,6 +127,16 @@ for (const renderer of RENDERERS) {
     expect(await call(page, 'openHidden', renderer)).toEqual({ after: true, during: false, x: 40 });
   });
 
+  test(`${renderer} goes as far away as the application allows`, async ({ page }) => {
+    const { heights, zoom } = await call(page, 'openFarAway', renderer);
+    expect(zoom).toBeLessThan(0);
+    expect(zoom).toBeGreaterThan(-2);
+    for (const height of heights) {
+      expect(height).toBeGreaterThan(20);
+      expect(height).toBeLessThan(280);
+    }
+  });
+
   test(`${renderer} filters its rows and links them with a scatter plot`, async ({ page }) => {
     const { area, matches, shown } = await call(page, 'openLinked', renderer);
     expect(matches).toBeGreaterThan(20);

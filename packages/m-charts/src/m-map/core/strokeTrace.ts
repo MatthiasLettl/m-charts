@@ -2,7 +2,7 @@ import {
   encodePositions, latToRowUnits, lonToUnits, movePosition, packPoles, unitsToLat, unitsToLon, unpackPoles, WORLD_UNITS, type MapPositions,
 } from './mercator.js';
 import { DEFAULT_MAP_RAY_LENGTH_METERS } from './spec.js';
-import type { MapColumns, MapRayLayer, MapSegmentLayer } from './types.js';
+import type { MapColumns, MapPosition, MapRayLayer, MapSegmentLayer } from './types.js';
 
 /** The shortest way over the ground is a visible curve above this length. */
 const CURVE_METERS = 50_000;
@@ -18,20 +18,25 @@ export function createStrokeEnds(layer: MapRayLayer | MapSegmentLayer, columns: 
   const start = previous?.count ?? 0;
   if (layer.type === 'segment') return encodePositions(columns.y[layer.endXKey]!, columns.y[layer.endYKey]!, { previous, start });
   const count = columns.x.length;
-  const x = layer.xKey === undefined ? columns.x : columns.y[layer.xKey]!;
-  const y = columns.y[layer.yKey]!;
-  const angles = columns.y[layer.angleKey]!;
   const longitudes = new Float64Array(count - start);
   const latitudes = new Float64Array(count - start);
   let isCurved = previous?.isCurved ?? false;
   for (let row = start; row < count; row += 1) {
-    const meters = getRayLength(layer, columns, row);
-    if (meters > CURVE_METERS) isCurved = true;
-    const end = meters > 0 ? movePosition({ x: x[row]!, y: y[row]! }, angles[row]!, meters) : null;
+    if (getRayLength(layer, columns, row) > CURVE_METERS) isCurved = true;
+    const end = getStrokeEnd(layer, columns, row);
     longitudes[row - start] = end?.x ?? Number.NaN;
     latitudes[row - start] = end?.y ?? Number.NaN;
   }
   return { ...encodePositions(longitudes, latitudes, { isTail: true, previous, start }), isCurved };
+}
+
+/** Null for a ray without a length. The numbers can still be missing. */
+export function getStrokeEnd(layer: MapRayLayer | MapSegmentLayer, columns: MapColumns, row: number): MapPosition | null {
+  const { x, y } = columns;
+  if (layer.type === 'segment') return { x: y[layer.endXKey]![row]!, y: y[layer.endYKey]![row]! };
+  const meters = getRayLength(layer, columns, row);
+  if (!(meters > 0)) return null;
+  return movePosition({ x: (layer.xKey === undefined ? x : y[layer.xKey]!)[row]!, y: y[layer.yKey]![row]! }, y[layer.angleKey]![row]!, meters);
 }
 
 function getRayLength({ length = DEFAULT_MAP_RAY_LENGTH_METERS, lengthKey }: MapRayLayer, { y }: MapColumns, row: number): number {

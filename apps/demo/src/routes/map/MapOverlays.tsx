@@ -82,7 +82,7 @@ export function MapOverlays({ flights, getColumns, gestures, hasAltitudes, onGes
         </div>
       </div>
       {!hasAltitudes ? null : (
-        <div className={`${PANEL} pointer-events-none absolute bottom-2 left-2 z-3 max-[600px]:bottom-11 px-2.5 py-1.5 text-[0.6875rem]`} data-testid="map-legend">
+        <div className={`${PANEL} pointer-events-none absolute bottom-11 left-2 z-3 px-2.5 py-1.5 text-[0.6875rem]`} data-testid="map-legend">
           <p className="m-0 mb-1 font-medium">Altitude</p>
           <div className="h-1.5 w-32 rounded-full" style={{ background: `linear-gradient(90deg, ${ALTITUDE_COLORS.map((color) => `rgb(${color.join(' ')})`).join(', ')})` }} />
           <p className="m-0 mt-0.5 flex justify-between text-muted-foreground tabular-nums"><span>0 km</span><span>{MAX_ALTITUDE_METERS / 1000} km</span></p>

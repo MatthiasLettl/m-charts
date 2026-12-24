@@ -5,6 +5,7 @@ import { WIDTH_STEPS_PER_PX } from '../../packages/m-charts/src/m-map/core/buffe
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { describeMapRow, lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
 import { encodePositions, unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { findOutOfRangeRows } from '../../packages/m-charts/src/m-map/core/outOfRange.ts';
 import { PathDetail } from '../../packages/m-charts/src/m-map/core/pathDetail.ts';
 import { createPathRows, PathLevelBuilder, PathSample, STROKE_START, type PathSource } from '../../packages/m-charts/src/m-map/core/pathRows.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
@@ -716,4 +717,21 @@ for (const type of ['point', 'line'] as const) {
   const places = readPoints(part!).map(({ x, y }) => (camera.project(x, y), { x: camera.x, y: camera.y }));
   const length = places.slice(1).reduce((sum, { x, y }, index) => sum + Math.hypot(x - places[index]!.x, y - places[index]!.y), 0);
   near(length, Math.hypot(places.at(-1)!.x - places[0]!.x, places.at(-1)!.y - places[0]!.y), 1);
+}
+
+// A mark that only another copy of the world shows needs no arrow, and a globe has every mark once.
+{
+  const read = (x: number, y: number, camera: MapCameraState) => {
+    const data: MapColumns = { ids: [], x: Float64Array.of(x), y: { lat: Float64Array.of(y) } };
+    const scene = createScene({ layers: [{ type: 'point', yKey: 'lat' }] }, camera, data);
+    return { data, scene };
+  };
+  const tilted = { viewport: { bearing: 90, center: { x: 0, y: 0 }, pitch: 65, zoom: 1 } };
+  assert.equal(findOutOfRangeRows(read(-170, 0, tilted).scene, [0], 20, (row) => row).length, 0);
+  assert.equal(findOutOfRangeRows(read(-60, 60, { viewport: { center: { x: 60, y: 0 }, zoom: 5 } }).scene, [0], 20, (row) => row).length, 1);
+
+  const { data, scene } = read(180, 60, { projection: 'globe', viewport: { center: { x: 0, y: 50 }, zoom: 1 } });
+  const { x, y } = scene.camera.projectPosition({ x: 180, y: 60 });
+  const hover = lookupMapRow(scene, data, { source: 'shift-hover', x, y })!;
+  assert.deepEqual([hover.sourcePointIndex, hover.stackCount, hover.candidateCount], [0, 1, 1]);
 }

@@ -170,7 +170,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
   /** The camera of a view that the renderer may not have shown yet. */
   const createCamera = (viewport: MapViewport): MapCamera =>
     new MapCamera({ projection: cameraState.projection, viewport }, Math.max(1, size.width), Math.max(1, size.height));
-  const minZoom = () => Math.max(optionsState.minZoom ?? DEFAULT_MIN_ZOOM, basemap?.minZoom ?? DEFAULT_MIN_ZOOM);
+  const minZoom = () => Math.max(optionsState.minZoom ?? DEFAULT_MIN_ZOOM, basemap?.minZoom ?? -Infinity);
   const maxZoom = () => Math.min(optionsState.maxZoom ?? Infinity, basemap?.maxZoom ?? (optionsState.maxZoom === undefined ? DEFAULT_MAX_ZOOM : Infinity));
 
   function setCameraState(next: MapCameraState): void {

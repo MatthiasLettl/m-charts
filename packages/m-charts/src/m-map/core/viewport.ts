@@ -1,7 +1,8 @@
 import { FIELD_OF_VIEW, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewport, TILE_SIZE_CSS_PX, type MapCameraState } from './camera.js';
 import {
-  clampLatitude, EARTH_CIRCUMFERENCE_METERS, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude,
+  clampLatitude, EARTH_CIRCUMFERENCE_METERS, isPosition, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude,
 } from './mercator.js';
+import { getStrokeEnd } from './strokeTrace.js';
 import type { MapBounds, MapColumns, MapPlotSpec, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
 
 export const DEFAULT_MIN_ZOOM = 0;
@@ -17,17 +18,7 @@ export function isMapBounds(viewport: MapBounds | MapViewport): viewport is MapB
   return 'x' in viewport && 'y' in viewport;
 }
 
-/** Columns with a longitude and a latitude that the visible layers draw. */
-export function getPositionKeys({ layers }: MapPlotSpec): readonly { readonly xKey?: string; readonly yKey: string }[] {
-  const keys = layers.flatMap((layer): { xKey?: string; yKey: string }[] => layer.visible === false ? [] : [
-    { xKey: layer.xKey, yKey: layer.yKey },
-    ...(layer.type === 'segment' ? [{ xKey: layer.endXKey, yKey: layer.endYKey }] : []),
-  ]);
-  return keys.filter(({ xKey, yKey }, index) =>
-    keys.findIndex((other) => other.xKey === xKey && other.yKey === yKey) === index);
-}
-
-/** Smallest area with every visible position. Null without any position. */
+/** Smallest area with every mark that the visible layers draw. Null without any. */
 export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapBounds | null {
   let [minY, maxY] = [Infinity, -Infinity];
   // Longitudes form a circle. The area leaves out the widest empty part of it.
@@ -35,23 +26,41 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
   const used = new Uint8Array(slots);
   const lows = new Float64Array(slots).fill(Infinity);
   const highs = new Float64Array(slots).fill(-Infinity);
-  const { activeMask } = columns;
-  for (const { xKey, yKey } of getPositionKeys(spec)) {
-    const x = xKey === undefined ? columns.x : columns.y[xKey];
-    const y = columns.y[yKey];
+  let altitude = 0;
+  const add = (longitude: number, latitude: number) => {
+    if (latitude < minY) minY = latitude;
+    if (latitude > maxY) maxY = latitude;
+    const wrapped = wrapLongitude(longitude);
+    const slot = Math.min(slots - 1, Math.floor((wrapped + 180) * slots / 360));
+    used[slot] = 1;
+    if (wrapped < lows[slot]!) lows[slot] = wrapped;
+    if (wrapped > highs[slot]!) highs[slot] = wrapped;
+  };
+  const { activeMask, y: values } = columns;
+  const seen = new Set<string>();
+  for (const layer of spec.layers) {
+    if (layer.visible === false) continue;
+    const isStroke = layer.type === 'ray' || layer.type === 'segment';
+    // A path and its points often have the same positions.
+    const key = JSON.stringify([layer.xKey, layer.yKey, layer.altitudeKey]);
+    if (!isStroke && seen.has(key)) continue;
+    if (!isStroke) seen.add(key);
+    const x = layer.xKey === undefined ? columns.x : values[layer.xKey];
+    const y = values[layer.yKey];
     if (x === undefined || y === undefined) continue;
+    const heights = [layer.altitudeKey, layer.type === 'segment' ? layer.endAltitudeKey : undefined]
+      .flatMap((name) => name === undefined ? [] : values[name] ?? []);
     for (let row = 0; row < x.length; row += 1) {
-      const longitude = x[row]!;
-      const latitude = y[row]!;
-      if (!(Math.abs(longitude) <= 540 && Math.abs(latitude) <= 90)) continue;
+      if (!isPosition(x[row]!, y[row]!)) continue;
       if (activeMask !== undefined && (activeMask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
-      if (latitude < minY) minY = latitude;
-      if (latitude > maxY) maxY = latitude;
-      const wrapped = wrapLongitude(longitude);
-      const slot = Math.min(slots - 1, Math.floor((wrapped + 180) * slots / 360));
-      used[slot] = 1;
-      if (wrapped < lows[slot]!) lows[slot] = wrapped;
-      if (wrapped > highs[slot]!) highs[slot] = wrapped;
+      if (isStroke) {
+        // Without an end there is no stroke.
+        const end = getStrokeEnd(layer, columns, row);
+        if (end === null || !isPosition(end.x, end.y)) continue;
+        add(end.x, end.y);
+      }
+      add(x[row]!, y[row]!);
+      for (const height of heights) if (height[row]! > altitude && height[row]! < Infinity) altitude = height[row]!;
     }
   }
   if (minY > maxY) return null;
@@ -70,17 +79,6 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
   }
   const min = lows[start]!;
   const max = highs[end]!;
-  let altitude = 0;
-  for (const layer of spec.layers) {
-    if (layer.visible === false) continue;
-    for (const key of [layer.altitudeKey, layer.type === 'segment' ? layer.endAltitudeKey : undefined]) {
-      const values = key === undefined ? undefined : columns.y[key];
-      for (let row = 0; row < (values?.length ?? 0); row += 1) {
-        const value = values![row]!;
-        if (value > altitude && value < Infinity && (activeMask === undefined || (activeMask[row >>> 5]! >>> (row & 31) & 1) === 1)) altitude = value;
-      }
-    }
-  }
   return { ...(altitude > 0 && { altitude }), x: { max: max < min ? max + 360 : max, min }, y: { max: maxY, min: minY } };
 }
 
