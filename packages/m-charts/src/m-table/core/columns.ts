@@ -151,10 +151,10 @@ export function sampleRows(length: number, count = SAMPLE_ROWS): number[] {
 }
 
 /** Decimals that show all of the numbers without noise, or null when there are too many. */
-function findDecimals(numbers: readonly number[], precision: number, from = 0): number | null {
+function findDecimals(numbers: readonly number[], getNoise: (value: number) => number, from = 0): number | null {
   for (let decimals = from; decimals <= MAX_DECIMALS; decimals += 1) {
     const factor = 10 ** decimals;
-    if (numbers.every((value) => Math.abs(Math.round(value * factor) / factor - value) <= Math.max(1e-12, Math.abs(value) * precision))) return decimals;
+    if (numbers.every((value) => Math.abs(Math.round(value * factor) / factor - value) <= getNoise(value))) return decimals;
   }
   return null;
 }
@@ -166,10 +166,12 @@ function createNumberFormat(source: TableColumnSource, locale: string): (row: nu
   // Identifiers have many digits, and all of them count.
   const isHuge = largest >= 1e15 && typeof source.values[0] !== 'bigint';
   const isScientific = isTiny || isHuge;
-  // Single precision has about seven digits, so 0.1 is stored as 0.10000000149.
+  const offset = source.axis?.kind === 'numeric' ? source.axis.encodedOffset ?? 0 : 0;
+  const isSingle = source.values instanceof Float32Array;
+  // Single precision has about seven digits, so 0.1 is stored as 0.10000000149. An offset comes later and does not count.
   // Doubles have about sixteen, and lose the last ones when something calculates with them.
-  const precision = source.values instanceof Float32Array ? 1.2e-7 : 1e-14;
-  const exact = isScientific ? null : findDecimals(numbers, precision);
+  const getNoise = (value: number) => Math.max(1e-12, Math.abs(value) * 2e-15, isSingle ? Math.abs(value - offset) * 1.2e-7 : 0);
+  const exact = isScientific ? null : findDecimals(numbers, getNoise);
   // The same for every row, so that the numbers line up.
   const decimals = exact ?? (largest >= 100 ? 2 : largest >= 1 ? 3 : MAX_DECIMALS - 1);
   const create = (options: object) => new Intl.NumberFormat(locale, options);
@@ -182,9 +184,9 @@ function createNumberFormat(source: TableColumnSource, locale: string): (row: nu
     if (typeof value === 'bigint') return formatter.format(value);
     const number = source.readNumber!(row);
     if (Number.isNaN(number)) return '';
-    if (exact === null || !Number.isFinite(number) || findDecimals([number], precision, exact) === exact) return formatter.format(number);
+    if (exact === null || !Number.isFinite(number) || findDecimals([number], getNoise, exact) === exact) return formatter.format(number);
     // The sample missed that a few numbers need more. Six digits stand for one that never ends.
-    const most = findDecimals([number], precision, exact)
+    const most = findDecimals([number], getNoise, exact)
       ?? Math.min(20, Math.max(decimals, 5 - Math.floor(Math.log10(Math.abs(number)))));
     let own = longer.get(most);
     if (own === undefined) longer.set(most, own = createFixed(most));

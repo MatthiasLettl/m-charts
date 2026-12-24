@@ -49,6 +49,7 @@ const MAX_SYNC_SORT_ROWS = 200_000;
 const MAX_SYNC_FILTER_ROWS = 2_000_000;
 const MAX_AUTO_WIDTH = 320;
 const WIDTH_SAMPLE_ROWS = 100;
+const MAX_SAMPLE_LOOKUPS = 50;
 const HEADER_EXTRA_CSS_PX = 34;
 const FLASH_MS = 1600;
 const MIRROR_DELAY_MS = 150;
@@ -351,7 +352,7 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
       const own = known.find((state) => state.id === id);
       const fixed = width ?? own?.width ?? column.spec.width;
       if (fixed === undefined) autoWidths.add(id);
-      else if (width !== undefined) autoWidths.delete(id);
+      else if (width !== undefined || own?.width === undefined) autoWidths.delete(id);
       const isPinned = pinned ?? own?.pinned ?? column.spec.pinned ?? false;
       return {
         // A stored layout has to say that a column is no longer pinned, or the spec would pin it again.
@@ -384,7 +385,10 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   function layout(): void {
+    const wasOverview = isOverview();
     geometry = readGeometry();
+    // A scrollbar or a higher header takes some of the height.
+    if (wasOverview) viewport = { ...viewport, rowHeight: getMinRowHeight(geometry.bodyHeight, order.count, getNormalRowHeight()) };
     const { bodyHeight, bodyWidth, boxes, checkboxWidth, hasHorizontalScrollbar, headerHeight } = geometry;
     canvas.style.top = `${headerHeight}px`;
     Object.assign(overlayElement.style, { height: `${bodyHeight}px`, top: `${headerHeight}px`, width: `${bodyWidth}px` });
@@ -739,9 +743,15 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     const known = rowsToSourceIndices(rows, keepsHidden ? { sourceIndex: columns.sourceIndex } : columns);
     const own = late.length === 0 ? known : mergeXySelectionSourceIndices(known, late);
     const isAppend = kind === 'append' && selectedSourceIndices.length > 0;
-    const { sampleIds, selectedCount, sourceIndices } = createXySelectionState(
-      { ids: columns.ids ?? [], sourceIndex: columns.sourceIndex }, isAppend ? mergeXySelectionSourceIndices(selectedSourceIndices, own) : own,
+    const { selectedCount, sourceIndices } = createXySelectionState(
+      { ids: [], sourceIndex: columns.sourceIndex }, isAppend ? mergeXySelectionSourceIndices(selectedSourceIndices, own) : own,
     );
+    // An application can also select rows that are not here, such as those of another page.
+    const sampleIds: string[] = [];
+    for (let index = 0; columns.ids !== undefined && index < Math.min(selectedCount, MAX_SAMPLE_LOOKUPS) && sampleIds.length < 5; index += 1) {
+      const id = resolveRowId({ ids: columns.ids, sourceIndex: columns.sourceIndex }, sourceIndices[index]!);
+      if (id !== undefined) sampleIds.push(id);
+    }
     committedMask = kind === 'append' && committedMask !== null ? unite(committedMask, rows) : rows;
     setSelection(sourceIndices, toMask(sourceIndices));
     const event: TableSelectionEvent = {
@@ -1103,15 +1113,21 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
     if (nextSpec !== before.spec || changes.columnLayout !== undefined) {
       states = resolveStates(changes.columnLayout?.map(completeState) ?? mergeStates(before.resolved), states);
     }
-    // Another language or unit also needs other widths. Filters and sorts do not.
-    if (isRefilled || hasNewFont || nextSpec !== before.spec || optionsState.locale !== before.locale) fitAutoWidths();
+    // Another language, unit or formula also needs other widths. Filters and sorts do not.
+    const hasNewValues = isNewData && resolved.some(({ source }) => !before.resolved.some((column) => column.source === source));
+    if (hasNewValues || hasNewFont || nextSpec !== before.spec || optionsState.locale !== before.locale) fitAutoWidths();
     if (nextSelection !== undefined && nextSelection !== selectedSourceIndices) {
       if (!isVisibleLinkedRows(nextSelection) && !equalIndices(selectedSourceIndices, nextSelection)) {
         ownSelections.delete(instance);
         committedMask = null;
       }
       setSelection(nextSelection, toMask(nextSelection));
-    } else if (before.rowCount !== rowCount || before.columns.sourceIndex !== columns.sourceIndex || (isRefilled && columns.sourceIndex !== undefined)) setSelection(selectedSourceIndices, toMask(selectedSourceIndices));
+    } else if (before.rowCount !== rowCount || before.columns.sourceIndex !== columns.sourceIndex || (isRefilled && columns.sourceIndex !== undefined)) {
+      // Without numbers of their own, rows that are gone can never come back.
+      const known = rowCount < before.rowCount && columns.sourceIndex === undefined ? selectedSourceIndices.filter((index) => index < rowCount) : selectedSourceIndices;
+      setSelection(known, toMask(known));
+      if (committedMask !== null) committedMask = resizeRowMask(committedMask, rowCount);
+    }
     if (hoverSourceIndex !== undefined) {
       hoverRow = hoverSourceIndex === null ? -1 : toRow(hoverSourceIndex);
       hoveredIndex = hoverSourceIndex;
@@ -1141,10 +1157,11 @@ export function createTableEngine(hostElement: HTMLElement, options: TableEngine
   }
 
   function resize(next: typeof size): void {
-    const wasOverview = isOverview();
+    // A page hides the table, for example behind a tab. Its view stays as it is.
+    if (next.height <= 0 || next.width <= 0) return;
     size = next;
     layout();
-    viewport = clampView(wasOverview ? { ...viewport, rowHeight: 0 } : viewport);
+    viewport = clampView(viewport);
     drawScrollbarMarks();
     renderScheduler.cancel();
     draw();

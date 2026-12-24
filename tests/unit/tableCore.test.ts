@@ -179,6 +179,12 @@ const resolve = (columns: TableColumns, spec: TablePlotSpec = createDefaultTable
   // Calculated amounts keep their cents, although one of them is 34847.950000000004.
   const amounts = resolve({ values: { amount: Float64Array.of(99.95, 3 * 2771.17, 41 * 849.95, 12.35, 150 * 89.99) } })[0]!;
   assert.deepEqual([0, 1, 2, 3, 4].map(amounts.format), ['99.95', '8313.51', '34,847.95', '12.35', '13,498.50']);
+  // The noise of single precision belongs to the stored numbers, not to an offset that comes later.
+  const encoded = resolve({
+    axisByColumn: { near: { columnKey: 'near', domain: { max: 1, min: 0 }, encodedOffset: 1_000_000, kind: 'numeric', parameterName: 'near', title: 'Near' } },
+    values: { near: Float32Array.of(0.01, 0.02, 0.05), seconds: Float64Array.of(1_766_592_000.123456, 1, 2) },
+  });
+  assert.deepEqual(encoded.map(({ format }) => format(0)), ['1,000,000.01', '1,766,592,000.123456']);
   // Numbers between the samples keep their decimals too.
   const whole = Float64Array.from({ length: 10_000 }, (_, row) => row * 1000);
   whole.set([0.4, 2.5, 1 / 3, 0.0000015, 1_234_567.123456], 1);

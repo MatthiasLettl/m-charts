@@ -643,11 +643,10 @@ function attachTableBindings(plot: TablePlotInstance, options: DefaultTableBindi
       commands.zoomRows({ phase: 'preview', scale: Math.exp(-delta * WHEEL_ZOOM_SENSITIVITY * table.getZoomSpeed()), yCssPx: event.host.y });
     } else {
       const factor = deltaMode === 0 ? 1 : deltaMode === 1 ? DEFAULT_ROW_HEIGHT : commands.getLayout().bodyHeightCssPx;
+      const x = action.axis === 'y' ? 0 : action.axis === 'x' && deltaX === 0 ? deltaY : deltaX;
       // Shift turns the wheel sideways on some systems.
-      const isSideways = action.axis === 'x' || (modifiers.shiftKey && deltaY === 0);
-      isMoved = commands.scrollBy({
-        phase: 'preview', xCssPx: (isSideways && deltaX === 0 ? deltaY : deltaX) * factor, yCssPx: isSideways ? 0 : deltaY * factor,
-      });
+      const y = action.axis === 'x' ? 0 : action.axis === 'y' && modifiers.shiftKey && deltaY === 0 ? deltaX : deltaY;
+      isMoved = commands.scrollBy({ phase: 'preview', xCssPx: x * factor, yCssPx: y * factor });
     }
     // At the last row the page scrolls on, like in other scroll areas.
     if (!isMoved && event.timeStamp - consumedAt > WHEEL_HOLD_MS) return;

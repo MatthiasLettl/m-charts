@@ -277,7 +277,9 @@ export class TableRenderer {
     const step = pixel / rowHeight;
     let from = Math.round(top / blockRows) * blockRows;
     for (let index = 0; from < count && index * pixel < bodyHeight; index += 1) {
-      const to = Math.min(count, Math.round((top + (index + 1) * step) / blockRows) * blockRows);
+      const end = top + (index + 1) * step;
+      // The last block can be a short one.
+      const to = end + 0.5 >= count ? count : Math.min(count, Math.round(end / blockRows) * blockRows);
       if (to > from) lines.push({ from, height: pixel, to, y: index * pixel });
       from = Math.max(from, to);
     }

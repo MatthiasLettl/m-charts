@@ -14,10 +14,11 @@ import type { TablePlotInstance, TablePlotOptions, TablePlotUpdateOptions } from
 /** @internal Connects the client view of a table, or does nothing without one. */
 export function prepareTableBinding(options: TablePlotOptions): {
   readonly columns: TableColumns;
+  readonly spec?: TablePlotSpec;
   attach(plot: TablePlotInstance): void;
 } {
   const { clientView, columns } = options;
-  if (clientView === undefined) return { attach() {}, columns };
+  if (clientView === undefined) return { attach() {}, columns, spec: options.spec };
   const { fieldByKey, view } = clientView;
   const read = createTableViewReader(clientView, columns);
   const rowCount = getTableRowCount(columns);
@@ -65,6 +66,7 @@ export function prepareTableBinding(options: TablePlotOptions): {
       });
     },
     columns: evaluation.columns,
+    spec,
   };
 }
 

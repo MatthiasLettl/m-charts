@@ -407,6 +407,34 @@ test('columns without a chosen width fit new values and fonts', async ({ page })
   await call(page, 'close');
 });
 
+test('widths follow formulas and new columns, but not filters', async ({ page }) => {
+  expect(await call(page, 'refitView')).toEqual({ grows: true, isStable: true, reasons: ['filter', 'data'], returned: 200 });
+  await call(page, 'close');
+});
+
+test('the selection stays usable when its rows are gone or on another page', async ({ page }) => {
+  expect(await call(page, 'deleteSelected')).toEqual({
+    paged: { ids: ['b'], selected: [5, 11, 20] }, removed: { ids: ['r1', 'r2'], selected: [1, 2] },
+  });
+  await call(page, 'close');
+});
+
+test('the overview keeps its last row, its texts and all rows', async ({ page }) => {
+  expect(await call(page, 'keepOverview')).toEqual({ afterHiding: true, hasTexts: true, isLastMarked: true, withScrollbar: true });
+  await call(page, 'close');
+});
+
+test('a wheel for one direction ignores the other one', async ({ page }) => {
+  await page.locator('#host').evaluate((host) => { host.style.width = '360px'; });
+  await call(page, 'open', { gestures: { wheel: { action: 'scroll', axis: 'y' } } });
+  const { x, y } = (await page.locator('#host').boundingBox())!;
+  await page.mouse.move(x + 200, y + 200);
+  await page.mouse.wheel(90, 280);
+  await call(page, 'read');
+  expect((await call(page, 'run', 'getLayout')).viewport).toMatchObject({ left: 0, top: 10 });
+  await call(page, 'close');
+});
+
 test('the box in the header does not wait for the counts', async ({ page }) => {
   expect(await call(page, 'clickHeaderBoxFast')).toEqual([200, 0]);
   await call(page, 'close');

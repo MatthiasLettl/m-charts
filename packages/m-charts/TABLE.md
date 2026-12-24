@@ -83,7 +83,8 @@ Encoded times and category codes with an entry in `axisByColumn` need no `kind`.
 
 Prefer typed arrays, and category codes instead of repeated texts. Both need less
 memory and sort faster. For new data pass a new `columns` object to
-`plot.update({ columns })`.
+`plot.update({ columns })`. When you remove rows, the later ones move up, so pass
+the new `selectedSourceIndices` along with them.
 
 ## Columns
 

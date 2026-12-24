@@ -360,6 +360,74 @@ export async function refit() {
   return { error, fits, isLonger, least, grows: [0, 1].every((at) => empty[at]! < filled[at]! && filled[at]! < large[at]!), text: plot.commands.getLayout().rowCount };
 }
 
+/** Rows with ids that an application deletes while they are selected. */
+export async function deleteSelected() {
+  const createRows = (count: number): TableColumns => ({ ids: Array.from({ length: count }, (_, row) => `r${row}`), values: { id: Uint32Array.from({ length: count }, (_, row) => row) } });
+  plot = await createTablePlot(host, { checkboxes: true, columns: createRows(10) });
+  plot.commands.selectRows({ sourceIndices: [2, 8, 9] });
+  await update({ columns: createRows(8) });
+  const event = plot.commands.toggleRow(1)!;
+  const removed = { ids: event.sampleIds, selected: [...event.sourceIndices] };
+  // Rows of another page are not here, but stay selected.
+  await update({ columns: { ...createRows(3), sourceIndex: Uint32Array.of(10, 11, 12), ids: ['a', 'b', 'c'] }, selectedSourceIndices: Uint32Array.of(5, 20) });
+  const paged = plot.commands.toggleRow(11)!;
+  return { paged: { ids: paged.sampleIds, selected: [...paged.sourceIndices] }, removed };
+}
+
+/** Widths that follow a formula of a client view, a column that comes back, and a default spec that stays the same one. */
+export async function refitView() {
+  const columns: TableColumns = { values: { value: Float32Array.of(1.5, 2) } };
+  const view = createTableClientDataView({ columns });
+  plot = await createTablePlot(host, { clientView: { view }, columns });
+  const button = document.createElement('button');
+  button.style.width = '80px';
+  plot.commands.getHeaderSlot('value')!.append(button);
+  const readWidth = (at = 0) => plot.commands.getStateSnapshot().columnLayout[at]!.width!;
+  const reasons: string[] = [];
+  plot.on('rowschange', ({ reason }) => reasons.push(reason));
+  const before = readWidth();
+  view.addFilter({ id: 'low', predicate: { field: 'value', op: 'lt', value: 2 } });
+  await settle();
+  const isStable = readWidth() === before;
+  view.addTransformation({ factor: 1e9, id: 'larger', input: 'value', offset: 0, op: 'affine', output: 'value' });
+  await settle();
+  const grows = readWidth() > before;
+  await close();
+  const values = { a: [1], b: [2] };
+  plot = await createTablePlot(host, { columns: { values }, spec: { columns: [{ key: 'a' }, { key: 'b' }] } });
+  await update({ spec: { columns: [{ key: 'a' }] } });
+  await update({ spec: { columns: [{ key: 'a' }, { key: 'b', width: 200 }] } });
+  return { grows, isStable, returned: readWidth(1), reasons };
+}
+
+/** What the overview keeps: its last row, texts for screen readers, and all rows when a scrollbar appears or the page hides it. */
+export async function keepOverview() {
+  const count = 100_001;
+  const id = Uint32Array.from({ length: count }, (_, row) => row);
+  const value = new Float32Array(count).fill(1);
+  value[count - 1] = 1000;
+  plot = await createTablePlot(host, {
+    columns: { values: { id, value } },
+    spec: { columns: [{ key: 'id', render: (element, { text }) => { element.textContent = text; }, width: 400 }, { bar: true, key: 'value', width: 385 }] },
+  });
+  await settle(300);
+  plot.commands.showOverview();
+  await settle(600);
+  const marked = await findChangedLines(() => plot.commands.selectRows({ sourceIndices: [count - 1] }));
+  const hasTexts = host.querySelector('.table-plot-mirror [role=gridcell]')?.textContent !== '' && host.querySelector('.table-plot-mirror [aria-owns]') === null;
+  const showsAll = () => {
+    const { bodyHeightCssPx, viewport } = plot.commands.getLayout();
+    return Math.abs(bodyHeightCssPx / viewport.rowHeight - count) < 1;
+  };
+  await update({ checkboxes: true });
+  const withScrollbar = showsAll();
+  host.style.display = 'none';
+  await settle();
+  host.style.display = '';
+  await settle();
+  return { hasTexts, isLastMarked: marked.length > 0, withScrollbar, afterHiding: showsAll() };
+}
+
 /** Two clicks on the box of the header right after a change, before the counts for it are ready. */
 export async function clickHeaderBoxFast() {
   await open({ checkboxes: true });

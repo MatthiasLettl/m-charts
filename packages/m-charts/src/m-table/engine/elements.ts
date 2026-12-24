@@ -90,6 +90,8 @@ export function createTableElements(document: Document, idPrefix: string): Table
       return null;
     },
     getCellId(columnId, position) {
+      // The overview hides all of them.
+      if (element.hidden) return null;
       const { cells } = columns.get(columnId) ?? {};
       return [...cells?.values() ?? []].find((cell) => cell.row >= 0 && cell.position === position)?.element.id ?? null;
     },
