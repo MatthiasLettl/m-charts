@@ -171,13 +171,14 @@ export function DeviceTestExperiment() {
               max={1} value={running.share}
             />
           </div>
-          <Button className="shrink-0" data-testid="lab-test-cancel" onClick={() => testRef.current?.abort('aborted')} variant="outline"><X aria-hidden="true" />{t('Cancel')}</Button>
+          <Button className="shrink-0" data-testid="lab-test-cancel" ref={takeFocus} onClick={() => testRef.current?.abort('aborted')} variant="outline"><X aria-hidden="true" />{t('Cancel')}</Button>
         </div>
       )}
       facts={[]}
       hudInfo={running === null ? undefined : levelInfo}
       hidesState={running !== null || done !== null}
       isImmersive
+      pinsControls
       session={session}
       stageClassName={cn(running === null && 'cramped:overflow-x-clip cramped:overflow-y-visible')}
       text={t('Draws more and more points until this device cannot keep up, and says why. Nothing leaves your browser.')}
@@ -204,7 +205,7 @@ export function DeviceTestExperiment() {
                 )}
                 <h2 className="m-0 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">{t('How many points can this device handle?')}</h2>
                 <p className="m-0 mt-3 text-[0.9375rem] leading-relaxed text-pretty text-muted-foreground">
-                  {t('The test flies through a galaxy of {$from :number} to {$to :number} points, and every picture is drawn anew. It takes less than a minute. Keep this page visible.', { from: levels[0], to: levels.at(-1)! })}
+                  {t('The test flies through a galaxy of {$from :number} to {$to :number} points, and every picture is drawn anew. It usually takes less than a minute. Keep this page visible.', { from: levels[0], to: levels.at(-1)! })}
                 </p>
                 <div className="mt-6 flex flex-wrap items-end gap-4">
                   <LabChoice label={t('What it draws')} onChange={setLooks} options={[['points', t('Points')], ['density', t('Density')]]} testId="lab-test-look" value={looks} />
@@ -239,6 +240,9 @@ function describeRunning({ phase, step }: Running, t: LabTexts): string {
   return step.isSmall ? t('Comparing: ¼ of the pixels') : step.isOtherRenderer ? t('Comparing: other renderer') : t('Comparing: ¼ of the points');
 }
 
+/** The button that was pressed is gone, and the next step is here. */
+const takeFocus = (element: HTMLElement | null) => element?.focus({ preventScroll: true });
+
 /** What is known so far, small enough to stay out of the way. */
 function LiveResults({ results, t }: { results: readonly StepResult[]; t: LabTexts }) {
   if (results.length === 0) return null;
@@ -265,7 +269,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
       <p className="m-0 font-mono text-xs text-muted-foreground">
         {[device.renderer === 'webgpu' ? 'WebGPU' : 'WebGL2', device.gpu, `${device.pixels[0]} × ${device.pixels[1]} px`, device.looks === 'density' ? t('Density') : t('Points')].filter((part) => part !== null).join(' · ')}
       </p>
-      <h2 className="m-0 mt-2 text-2xl font-semibold tracking-tight text-balance sm:text-3xl" data-testid="lab-test-result">{headline}</h2>
+      <h2 className="m-0 mt-2 text-2xl font-semibold tracking-tight text-balance outline-hidden sm:text-3xl" data-testid="lab-test-result" ref={takeFocus} tabIndex={-1}>{headline}</h2>
       {steps.length === 0 ? null : (
         <div className="-mx-5 mt-5 overflow-x-auto px-5 max-[24rem]:-mx-4 max-[24rem]:px-4 sm:-mx-7 sm:px-7">
           <table className="w-full border-collapse text-[0.8125rem] tabular-nums max-[24rem]:text-xs sm:whitespace-nowrap">

@@ -37,14 +37,16 @@ export function createSensors(rowsPerSecond: number): { read: (count: number) =>
         const column = values[key];
         for (let index = 0; index < count; index += 1) {
           const now = time[index]!;
-          let value = 0.035 * Math.sin(now * 2 * Math.PI * (0.31 + sensor * 0.07)) + 0.03 * Math.sin(now * 2 * Math.PI * 50 + sensor) + (random() - 0.5) * 0.06;
+          const hum = 0.035 * Math.sin(now * 2 * Math.PI * (0.31 + sensor * 0.07)) + 0.03 * Math.sin(now * 2 * Math.PI * 50 + sensor) + (random() - 0.5) * 0.06;
+          let shake = 0;
           for (const { at, first, power, tone } of lately) {
             const since = now - at - Math.abs(sensor - first) * TRAVEL;
             if (since <= 0) continue;
             const strength = power * Math.min(1, since * 9) * Math.exp(-since * 1.15) / (1 + Math.abs(sensor - first) * 0.35);
-            value += strength * (Math.sin(since * 2 * Math.PI * tone) + 0.5 * Math.sin(since * 2 * Math.PI * tone * 2.7 + sensor));
+            shake += strength * (Math.sin(since * 2 * Math.PI * tone) + 0.5 * Math.sin(since * 2 * Math.PI * tone * 2.7 + sensor));
           }
-          column[index] = SENSOR_KEYS.length - 1 - sensor + value * 0.8;
+          // Two strong quakes at once would leave the chart.
+          column[index] = SENSOR_KEYS.length - 1 - sensor + (hum + Math.max(-1.3, Math.min(1.3, shake))) * 0.8;
         }
       });
       row += count;

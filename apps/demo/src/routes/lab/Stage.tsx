@@ -14,7 +14,7 @@ import type { LabRun, LabSession, PlotInfo } from './useLabRun.ts';
  * The place of an experiment: its name, what it draws, and at most three controls. A picture that fills the
  * page has them on top of it where there is room. Everywhere else they stand above and below.
  */
-export function Stage<Run extends LabRun>({ background, busy, caption, children, controls, facts, hasVeil = true, hidesState = false, hudInfo, isImmersive = false, session, stageClassName, text, title }: {
+export function Stage<Run extends LabRun>({ background, busy, caption, children, controls, facts, hasVeil = true, hidesState = false, hudInfo, isImmersive = false, pinsControls = false, session, stageClassName, text, title }: {
   background?: string;
   /** What happens while there is nothing to see. */
   busy: string;
@@ -31,6 +31,8 @@ export function Stage<Run extends LabRun>({ background, busy, caption, children,
   /** While something else than the run draws, what that draws with. */
   hudInfo?: PlotInfo | null;
   isImmersive?: boolean;
+  /** Keeps the controls in sight where the page is taller than the window. */
+  pinsControls?: boolean;
   session: LabSession<Run>;
   stageClassName?: string;
   text: ReactNode;
@@ -96,6 +98,7 @@ export function Stage<Run extends LabRun>({ background, busy, caption, children,
       {controls === null ? null : (
       <div className={cn(
         'z-10',
+        pinsControls && 'cramped:sticky cramped:bottom-0',
         isImmersive ? 'pointer-events-none cramped:border-t cramped:border-border cramped:bg-card roomy:absolute roomy:inset-x-4 roomy:bottom-5 roomy:flex roomy:justify-center'
           : 'border-t border-border bg-card',
       )}

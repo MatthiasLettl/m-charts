@@ -87,13 +87,13 @@ function Diagnosis({ facts, host, info, meter, stats, t }: {
       : isSample ? t('{$count :number}, a sample. Zoom in and you see all of them.', { count: drawnPoints }) : t('all')],
     [t('One picture in 20 took longer than'), stats.slowestMs === 0 ? null : milliseconds(stats.slowestMs)],
     [t('JavaScript per picture'), stats.cpuMs === null ? null : stats.cpuMs < 0.1 ? t('less than {$value}', { value: milliseconds(0.1) }) : milliseconds(stats.cpuMs)],
-    [t('Graphics card per picture'), stats.gpuMs === null ? t('not reported by this browser') : milliseconds(stats.gpuMs)],
+    [t('Graphics card per picture'), stats.gpuMs === undefined ? null : stats.gpuMs === null ? t('not reported by this browser') : milliseconds(stats.gpuMs)],
     [t('Drawn with'), info === null ? null : info.renderer === 'webgpu' ? 'WebGPU' : 'WebGL2'],
     [t('Graphics card'), info === null ? null
       : info.software === true ? t('none, the processor draws') : shortenGpuName(info.gpu) ?? t('name hidden by the browser')],
     [t('Why not WebGPU'), info?.fallbackReason === undefined ? null : explainFallback(info.fallbackReason, t)],
     ...limits.map(({ label, value }) => [t(label), value.unit === 'px' ? t('{$count :number} pixels', { count: value.amount })
-      : t('{$value} GB', { value: t.number(value.amount / 2 ** 30, { maximumFractionDigits: 2 }) })] as const),
+      : t('{$value} GB', { value: t.number(value.amount / 1e9, { maximumFractionDigits: 2 }) })] as const),
   ];
   return (
     <>

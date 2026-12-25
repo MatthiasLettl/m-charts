@@ -61,14 +61,14 @@ export const getLabTexts = createTexts({
   'Lasso': 'Lasso',
   'Fly again': 'Noch einmal fliegen',
   'Whole galaxy': 'Ganze Galaxie',
-  'Drag to move. Scroll or pinch to zoom. Click a star to see its values. One of them is not a star.':
-    'Zieh zum Verschieben. Zoome mit dem Mausrad oder zwei Fingern. Klick auf einen Stern, um seine Werte zu sehen. Einer davon ist kein Stern.',
+  'Drag to move. Scroll or pinch to zoom. Click a star to see its values. One of the stars is not a star.':
+    'Zieh zum Verschieben. Zoome mit dem Mausrad oder zwei Fingern. Klick auf einen Stern, um seine Werte zu sehen. Einer der Sterne ist kein Stern.',
   'Drag to move. Scroll or pinch to zoom. One of the stars is not a star.':
     'Zieh zum Verschieben. Zoome mit dem Mausrad oder zwei Fingern. Einer der Sterne ist kein Stern.',
-  'Draw around stars to select them. Scroll or pinch to zoom. Click a star to see its values. One of them is not a star.':
-    'Umkreise Sterne, um sie auszuwählen. Zoome mit dem Mausrad oder zwei Fingern. Klick auf einen Stern, um seine Werte zu sehen. Einer davon ist kein Stern.',
-  'Draw around stars to select them. Scroll or pinch to zoom. One of them is not a star.':
-    'Umkreise Sterne, um sie auszuwählen. Zoome mit dem Mausrad oder zwei Fingern. Einer davon ist kein Stern.',
+  'Draw around stars to select them. Scroll or pinch to zoom. Click a star to see its values. One of the stars is not a star.':
+    'Umkreise Sterne, um sie auszuwählen. Zoome mit dem Mausrad oder zwei Fingern. Klick auf einen Stern, um seine Werte zu sehen. Einer der Sterne ist kein Stern.',
+  'Draw around stars to select them. Scroll or pinch to zoom. One of the stars is not a star.':
+    'Umkreise Sterne, um sie auszuwählen. Zoome mit dem Mausrad oder zwei Fingern. Einer der Sterne ist kein Stern.',
   'Show me': 'Zeig ihn mir',
   'Found it: our logo, made of 6,000 stars.': 'Gefunden: unser Logo aus 6.000 Sternen.',
   'Fly into a galaxy': 'Flieg in eine Galaxie',
@@ -91,8 +91,8 @@ export const getLabTexts = createTexts({
   'Last time the page closed at {$count :number} points. That is probably where the memory of this browser ends.':
     'Beim letzten Mal schloss sich die Seite bei {$count :number} Punkten. Vermutlich endet dort der Speicher dieses Browsers.',
   'How many points can this device handle?': 'Wie viele Punkte schafft dieses Gerät?',
-  'The test flies through a galaxy of {$from :number} to {$to :number} points, and every picture is drawn anew. It takes less than a minute. Keep this page visible.':
-    'Der Test fliegt durch eine Galaxie mit {$from :number} bis {$to :number} Punkten und zeichnet jedes Bild neu. Er dauert weniger als eine Minute. Lass diese Seite sichtbar.',
+  'The test flies through a galaxy of {$from :number} to {$to :number} points, and every picture is drawn anew. It usually takes less than a minute. Keep this page visible.':
+    'Der Test fliegt durch eine Galaxie mit {$from :number} bis {$to :number} Punkten und zeichnet jedes Bild neu. Meist dauert er weniger als eine Minute. Lass diese Seite sichtbar.',
   'What it draws': 'Was er zeichnet',
   'Start the test': 'Test starten',
   'Points: like a normal scatter plot. WebGPU draws a sample when there are more than a million.':
@@ -122,7 +122,7 @@ export const getLabTexts = createTexts({
   'Change the test': 'Test ändern',
   'Go on to 100 million (at least {$gigabytes :number} GB of memory)': 'Weiter bis 100 Millionen (mindestens {$gigabytes :number} GB Speicher)',
   'The test stopped because the page was hidden.': 'Der Test wurde beendet, weil die Seite nicht sichtbar war.',
-  'The test stopped because the size of the chart or the screen changed.': 'Der Test wurde beendet, weil sich die Größe des Diagramms oder der Bildschirm geändert hat.',
+  'The test stopped because the size of the chart or the screen changed.': 'Der Test wurde beendet, weil sich die Diagrammgröße oder die Bildschirmauflösung geändert hat.',
   'Some comparisons could not run, so the cause is unclear.': 'Manche Vergleiche liefen nicht, deshalb ist der Grund unklar.',
   'Test cancelled.': 'Test abgebrochen.',
   'Cancelled. Smooth up to {$count :number} points so far.': 'Abgebrochen. Bisher flüssig bis {$count :number} Punkte.',

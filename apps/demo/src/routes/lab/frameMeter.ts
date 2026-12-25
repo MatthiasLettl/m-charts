@@ -10,13 +10,13 @@ export interface DrawMetrics {
 }
 
 export interface FrameStats {
-  /** Milliseconds of JavaScript for one drawing. */
+  /** Milliseconds of JavaScript for one picture, of all charts together. */
   readonly cpuMs: number | null;
   /** Fewer than the visible ones when the chart draws a sample. */
   readonly drawnPoints: number | null;
   readonly fps: number;
-  /** Null when the browser does not tell. */
-  readonly gpuMs: number | null;
+  /** Null when the browser does not tell. Undefined with several charts, as their times overlap and do not add up. */
+  readonly gpuMs: number | null | undefined;
   /** Whether the chart drew a moment ago. At rest it draws nothing. */
   readonly isMoving: boolean;
   /** Only one frame in twenty took longer. */
@@ -29,7 +29,8 @@ export interface FrameMeter {
   readonly gaps: readonly number[];
   readonly draw: () => void;
   readonly getStats: () => FrameStats;
-  readonly metrics: (event: DrawMetrics) => void;
+  /** Several charts on one page need a name each. */
+  readonly metrics: (event: DrawMetrics, chart?: string) => void;
   readonly reset: () => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
@@ -85,21 +86,27 @@ export function createFrameMeter(): FrameMeter {
   let isDrawn = false;
   let cpu: number[] = [];
   let gpuMs: number | null = null;
-  let picture: DrawMetrics | null = null;
+  /** Whether the newest value of `cpu` belongs to the picture that is being drawn. */
+  let isCounted = false;
+  const pictures = new Map<string, DrawMetrics>();
   const publish = () => {
     const now = performance.now();
     const last = times.at(-1);
     times = times.filter((time) => now - time < WINDOW_MS);
     const isMoving = last !== undefined && now - last < REST_MS && last - times[0]! >= SHORTEST_MS;
     const recent = times.slice(1).map((time, index) => time - times[index]!);
+    /** All charts together. */
+    const sum = (read: (event: DrawMetrics) => number | null | undefined) =>
+      (pictures.size === 0 ? null : [...pictures.values()].reduce((total, event) => total + (read(event) ?? 0), 0));
     // At rest the last values stay, so that they can be read.
     stats = {
-      cpuMs: cpu.length === 0 ? stats.cpuMs : median(cpu), drawnPoints: picture === null ? null : readDrawnPoints(picture), gpuMs, isMoving,
+      cpuMs: cpu.length === 0 ? stats.cpuMs : median(cpu), drawnPoints: sum(readDrawnPoints), gpuMs: pictures.size > 1 ? undefined : gpuMs, isMoving,
       fps: isMoving ? Math.round((times.length - 1) / (times.at(-1)! - times[0]!) * 1000) : stats.fps,
       slowestMs: isMoving ? quantile(recent, 0.95) : stats.slowestMs,
-      visiblePoints: picture?.visiblePointCount ?? null,
+      visiblePoints: sum(({ visiblePointCount }) => visiblePointCount),
     };
     cpu = [];
+    isCounted = false;
     if (!isMoving) {
       clearInterval(timer);
       timer = 0;
@@ -113,6 +120,7 @@ export function createFrameMeter(): FrameMeter {
       // Several drawings within one frame of the screen are one picture.
       if (isDrawn) return;
       isDrawn = true;
+      isCounted = false;
       requestAnimationFrame(() => { isDrawn = false; });
       if (last !== undefined && now - last < REST_MS) {
         gaps.push(now - last);
@@ -125,12 +133,15 @@ export function createFrameMeter(): FrameMeter {
     },
     gaps,
     getStats: () => stats,
-    metrics(event) {
+    metrics(event, chart = '') {
       if (event.gpuDurationMs !== undefined) gpuMs = event.gpuDurationMs;
       if (event.phase !== 'render' || isLaterReport(event)) return;
-      if (event.durationMs !== undefined) cpu.push(event.durationMs);
-      if (event.visiblePointCount !== undefined && !isOldPicture(event)) picture = event;
+      if (event.visiblePointCount !== undefined && !isOldPicture(event)) pictures.set(chart, event);
       meter.draw();
+      if (event.durationMs === undefined) return;
+      if (isCounted) cpu[cpu.length - 1]! += event.durationMs;
+      else cpu.push(event.durationMs);
+      isCounted = true;
     },
     reset() {
       clearInterval(timer);
@@ -138,8 +149,9 @@ export function createFrameMeter(): FrameMeter {
       gaps.length = 0;
       times = [];
       cpu = [];
+      isCounted = false;
       gpuMs = null;
-      picture = null;
+      pictures.clear();
       stats = IDLE;
       for (const listener of listeners) listener();
     },

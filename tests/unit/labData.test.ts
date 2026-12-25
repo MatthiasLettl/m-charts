@@ -93,7 +93,8 @@ for (const flight of FLIGHTS) {
 }
 
 // Even the strongest quakes stay on the chart, for as long as it runs.
-for (const values of Object.values(createSensors(1000).read(1_000_000).values)) assert.ok(values.every((value) => value > SENSOR_RANGE.min && value < SENSOR_RANGE.max));
+const long = createSensors(1000);
+for (let batch = 0; batch < 10_000; batch += 1) for (const values of Object.values(long.read(100).values)) assert.ok(values.every((value) => value > SENSOR_RANGE.min && value < SENSOR_RANGE.max));
 // Sensors go on where the last rows ended.
 const sensors = createSensors(1000);
 const first = sensors.read(1500);

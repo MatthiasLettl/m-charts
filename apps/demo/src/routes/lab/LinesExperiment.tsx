@@ -65,6 +65,8 @@ export function LinesExperiment() {
     onProgress(0);
     const homes = await loadLabRows({ homes: count, kind: 'homes', steps }, signal, onProgress);
     onProgress(null);
+    // Fainter than this, rounding would change the colors.
+    const toFaint = (strength: number) => Math.max(0.01, strength / 500);
     const describe = ({ opacity: strength, shows: what }: Look) => ({
       plots: [{ id: ID, label: '', yKey: 'power' }],
       series: Array.from(homes.habits, (code) => {
@@ -72,7 +74,7 @@ export function LinesExperiment() {
         const isStrange = code >= FIRST_STRANGE;
         return {
           color: [...getColor(themeMode, habit), 255] as const, label: habit,
-          opacity: what === 'strange' && isStrange ? 1 : what === 'strange' ? strength / 500 : strength / 100, width: what === 'strange' && isStrange ? 2 : 1.25,
+          opacity: what === 'strange' && isStrange ? 1 : what === 'strange' ? toFaint(strength) : strength / 100, width: what === 'strange' && isStrange ? 2 : 1.25,
         };
       }),
       xLabel: '',
@@ -126,7 +128,7 @@ export function LinesExperiment() {
           />
           <LabSlider format={(value) => t.number(value / 100, { style: 'percent' })} label={t('Opacity of each line')} max={60} min={1} onChange={setOpacity} step={1} testId="lab-opacity" value={opacity} />
           <LabChoice label={t('Highlight')} onChange={setShows} options={[['all', t('the habits')], ['strange', t('the strange ones')]]} testId="lab-highlight" value={shows} />
-          <p className="m-0 flex h-5 w-full items-center gap-2 text-[0.8125rem] leading-5 cramped:-order-1 max-sm:h-auto max-sm:min-h-10 max-sm:items-start text-muted-foreground tabular-nums min-[90rem]:ml-auto min-[90rem]:h-9 min-[90rem]:w-auto" data-testid="lab-home">
+          <p className="m-0 flex h-5 w-full items-center gap-2 text-[0.8125rem] leading-5 max-[90rem]:cramped:-order-1 max-sm:h-auto max-sm:min-h-10 max-sm:items-start text-muted-foreground tabular-nums min-[90rem]:ml-auto min-[90rem]:h-9 min-[90rem]:w-auto" data-testid="lab-home">
             {hover === null || habit === null ? t('Tap or point at a line') : (
               <>
                 <span aria-hidden="true" className="size-2 shrink-0 rounded-full max-sm:mt-1.5" style={{ background: `rgb(${getColor(themeMode, habit).join(' ')})` }} />

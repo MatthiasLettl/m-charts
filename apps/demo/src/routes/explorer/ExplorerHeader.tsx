@@ -16,8 +16,10 @@ import { LanguageOptions, LanguageSwitch } from '../../intl/LanguageSwitch.tsx';
 import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
 /** One slim line for the explorer and the lab: the name, what it is, and where to read more. */
-export function ExplorerHeader({ gpu, links: ownLinks, openButton, overviewTo, renderer, sentence }: {
+export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButton, overviewTo, renderer, sentence }: {
   gpu: DemoGpu | null;
+  /** Whether it stays in sight when the page moves. */
+  isPinned?: boolean;
   links: ReactNode;
   openButton: ReactNode;
   overviewTo: string;
@@ -50,7 +52,7 @@ export function ExplorerHeader({ gpu, links: ownLinks, openButton, overviewTo, r
     </div>
   );
   return (
-    <header className="top-0 z-30 border-b border-border bg-card md:sticky">
+    <header className={cn('top-0 z-30 border-b border-border bg-card', isPinned && 'md:sticky')}>
       <div className="flex h-14 min-w-0 items-center gap-3 px-3 sm:px-4">
         <BrandLink to={overviewTo} />
         {sentence === null ? null : (

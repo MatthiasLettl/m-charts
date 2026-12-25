@@ -28,39 +28,46 @@ type Rows = keyof typeof ROWS;
 
 interface WallRun extends LabRun, Omit<Wall, 'dispose'> {}
 
+/** `fallbackReason` says why it is not WebGPU, in the words of the library. */
+interface Found { readonly fallbackReason?: string; readonly renderer: 'webgl2' | 'webgpu' }
+
 /** The number of charts has to be known before the first one starts, so the wall chooses as the library does. */
-async function findRenderer(): Promise<'webgl2' | 'webgpu'> {
+async function findRenderer(): Promise<Found> {
+  const failed: Found = { fallbackReason: 'WebGPU did not start.', renderer: 'webgl2' };
+  if (!('gpu' in navigator)) return { fallbackReason: 'WebGPU is unavailable.', renderer: 'webgl2' };
   try {
     // Older browsers have no `info`, or keep the flag on the adapter itself.
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) as (Partial<Pick<GPUAdapter, 'info'>> & { readonly isFallbackAdapter?: boolean }) | null;
-    if (adapter === null) return 'webgl2';
+    if (adapter === null) return failed;
     const { info } = adapter;
     // Some offer WebGPU without the graphics card, while WebGL2 has it.
-    return ((info?.isFallbackAdapter ?? adapter.isFallbackAdapter) === true || isSoftwareName(`${info?.vendor} ${info?.architecture} ${info?.description}`)) && !drawsOnCpu() ? 'webgl2' : 'webgpu';
+    return ((info?.isFallbackAdapter ?? adapter.isFallbackAdapter) === true || isSoftwareName([info?.description, info?.vendor, info?.architecture, info?.device].join(' '))) && !drawsOnCpu()
+      ? { fallbackReason: 'WebGPU would draw in software.', renderer: 'webgl2' } : { renderer: 'webgpu' };
   } catch {
-    return 'webgl2';
+    return failed;
   }
 }
 
 export function WallExperiment() {
   const [renderer] = useDemoRenderer();
-  const [found, setFound] = useState<'webgl2' | 'webgpu' | null>(renderer === 'auto' ? null : renderer);
+  const [found, setFound] = useState<Found | null>(null);
   useEffect(() => {
     let isActive = true;
     if (renderer === 'auto') void findRenderer().then((next) => { if (isActive) setFound(next); });
     return () => { isActive = false; };
   }, [renderer]);
-  const chosen = renderer === 'auto' ? found : renderer;
-  const giveUpWebgpu = useCallback(() => setFound('webgl2'), []);
+  const chosen: Found | null = useMemo(() => (renderer === 'auto' ? found : { renderer }), [found, renderer]);
+  const giveUpWebgpu = useCallback(() => setFound({ fallbackReason: 'WebGPU did not start.', renderer: 'webgl2' }), []);
   // The number of charts depends on it.
-  return chosen === null ? null : <WallStage key={chosen} onRefused={renderer === 'auto' && chosen === 'webgpu' ? giveUpWebgpu : null} renderer={chosen} />;
+  return chosen === null ? null : <WallStage found={chosen} key={chosen.renderer} onRefused={renderer === 'auto' && chosen.renderer === 'webgpu' ? giveUpWebgpu : null} />;
 }
 
-function WallStage({ onRefused, renderer }: {
+function WallStage({ found, onRefused }: {
+  found: Found;
   /** The browser offered WebGPU, but it does not start. */
   onRefused: (() => void) | null;
-  renderer: 'webgl2' | 'webgpu';
 }) {
+  const { renderer } = found;
   const t = useTexts(getLabTexts);
   const { themeMode } = useThemeMode();
   const [isSmall] = useState(isSmallDevice);
@@ -78,8 +85,8 @@ function WallStage({ onRefused, renderer }: {
       if (!signal.aborted && !isMemoryError(error)) onRefused?.();
       throw error;
     });
-    return { ...wall, info: getInfo(wall) };
-  }, [onRefused, renderer, rowCount, themeMode, tiles]);
+    return { ...wall, info: { ...getInfo(wall), ...found } };
+  }, [found, onRefused, renderer, rowCount, themeMode, tiles]);
   const session = useLabRun(create);
   const { hostRef, run } = session;
 

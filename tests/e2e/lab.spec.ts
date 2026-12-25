@@ -419,6 +419,7 @@ test('nobody can move the stream and the lines to where nothing is', async ({ pa
   // On its side there is only room for the chart and the answer.
   await page.setViewportSize({ height: 390, width: 844 });
   await page.getByTestId('lab-home').scrollIntoViewIfNeeded();
+  await expect(page.getByRole('banner')).not.toBeInViewport();
   await expect(page.getByTestId('lab-stage')).toBeInViewport({ ratio: 1 });
   await expect(page.getByTestId('lab-home')).toBeInViewport({ ratio: 1 });
 
@@ -440,6 +441,19 @@ test('nobody can move the stream and the lines to where nothing is', async ({ pa
   }
 });
 
+test('the way out of a device test is in sight on a phone on its side, and has the focus', async ({ page }) => {
+  await page.setViewportSize({ height: 390, width: 844 });
+  await open(page, 'experiment=test&renderer=webgl2');
+  await page.getByTestId('lab-test-start').click();
+  const cancel = page.getByTestId('lab-test-cancel');
+  await expect(cancel).toBeFocused();
+  await expect(cancel).toBeInViewport({ ratio: 1 });
+  await page.evaluate(() => scrollTo({ top: 0 }));
+  await expect(cancel).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('lab-test-result')).toBeFocused();
+});
+
 test('the wall also hangs in browsers that say little about their graphics card', async ({ page }) => {
   test.skip(!HAS_GPU, 'Needs an adapter.');
   await page.addInitScript(() => { Object.defineProperty(GPUAdapter.prototype, 'info', { value: undefined }); });
@@ -458,6 +472,7 @@ test('the wall hangs with WebGL2 when WebGPU is there but does not start', async
   await expect(page.getByTestId('lab-wall').locator('[data-tile]')).toHaveCount(12);
   await page.getByTestId('lab-hud').click();
   await expect(page.getByTestId('lab-diagnosis')).toContainText('WebGL2');
+  await expect(page.getByTestId('lab-diagnosis')).toContainText('it did not start here');
   await expect(page.getByRole('alert')).toHaveCount(0);
 });
 

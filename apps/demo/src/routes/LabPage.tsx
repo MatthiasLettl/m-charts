@@ -70,6 +70,8 @@ export function LabPage() {
     <div className="flex min-h-dvh flex-col bg-background text-foreground roomy:h-dvh">
       <ExplorerHeader
         gpu={info}
+        // In low windows the charts need its room.
+        isPinned={false}
         links={<Button asChild size="sm" variant="ghost"><Link to={createThemeAwareTo('/explorer', search, themePreference, { preserveKeys: ['renderer'] })}>{t('Explorer')}</Link></Button>}
         openButton={id === 'test' ? null : (
           <Button asChild size="sm"><Link to={linkTo('test')}><Gauge aria-hidden="true" />{t('Test my device')}</Link></Button>

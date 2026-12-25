@@ -37,7 +37,7 @@ const LOOK_NAMES = { density: 'Density', heatmap: 'Heatmap', points: 'Points' } 
 const CLUSTER: Place = { span: 0.075, x: 0.8, y: -0.427 };
 const toSecret = ({ span }: Place): Place => ({ span: SECRET.radius * (span > 2.2 ? 5 : 3), x: SECRET.x, y: SECRET.y });
 
-interface Galaxy extends LabRun { readonly change: (stars: Stars) => void; readonly dim: () => void; readonly getStars: () => Stars; readonly sky: Sky }
+interface Galaxy extends LabRun { readonly change: (stars: Stars) => void; readonly dim: () => void; readonly getStars: () => Stars; readonly setTheme: (themeMode: ThemeMode) => void; readonly sky: Sky }
 
 const toColumns = (stars: Stars, themeMode: ThemeMode) => ({
   color: stars[themeMode], colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(stars.x.length, String), size: stars.size, x: stars.x, y: { y: stars.y },
@@ -78,6 +78,7 @@ export function GalaxyExperiment() {
     let current = await loadLabRows({ count: Math.min(FIRST, Number(counts[0])), kind: 'stars' }, signal, onProgress);
     const { look: startLook, themeMode: startTheme } = latestRef.current;
     const isShow = !hasFlown && !prefersReducedMotion();
+    let shownTheme = startTheme;
     let opacityScale = 1;
     /** A few stars leave room between them, and many would glare without the density. */
     const dim = () => {
@@ -107,7 +108,13 @@ export function GalaxyExperiment() {
         dim();
         setStars(next.x.length);
       },
-      dim, dispose: sky.dispose, getStars: () => current, info: sky.plot.getDiagnostics(), sky,
+      dim, dispose: sky.dispose, getStars: () => current, info: sky.plot.getDiagnostics(),
+      setTheme(next) {
+        if (next === shownTheme) return;
+        shownTheme = next;
+        sky.plot.update({ columns: toColumns(current, next), theme: getSkyTheme(next) });
+      },
+      sky,
     };
   }, [counts, renderer]);
   const session = useLabRun(create);
@@ -126,6 +133,7 @@ export function GalaxyExperiment() {
     const flight = new AbortController();
     flightRef.current = flight;
     setNote(null);
+    setCaption(null);
     await plan(flight.signal);
     if (flightRef.current === flight) stopFlight();
   }, [stopFlight]);
@@ -185,7 +193,7 @@ export function GalaxyExperiment() {
     };
   }, [fly, run, showAround, stopFlight]);
 
-  useEffect(() => { run?.sky.plot.update({ columns: toColumns(run.getStars(), themeMode), theme: getSkyTheme(themeMode) }); }, [run, themeMode]);
+  useEffect(() => { run?.setTheme(themeMode); }, [run, themeMode]);
   useEffect(() => {
     run?.sky.plot.update(toLook(look));
     run?.dim();
@@ -252,8 +260,8 @@ export function GalaxyExperiment() {
       text={(
         <>
           {tool === 'lasso'
-            ? look === 'heatmap' ? t('Draw around stars to select them. Scroll or pinch to zoom. One of them is not a star.') : t('Draw around stars to select them. Scroll or pinch to zoom. Click a star to see its values. One of them is not a star.')
-            : look === 'heatmap' ? t('Drag to move. Scroll or pinch to zoom. One of the stars is not a star.') : t('Drag to move. Scroll or pinch to zoom. Click a star to see its values. One of them is not a star.')}{' '}
+            ? look === 'heatmap' ? t('Draw around stars to select them. Scroll or pinch to zoom. One of the stars is not a star.') : t('Draw around stars to select them. Scroll or pinch to zoom. Click a star to see its values. One of the stars is not a star.')
+            : look === 'heatmap' ? t('Drag to move. Scroll or pinch to zoom. One of the stars is not a star.') : t('Drag to move. Scroll or pinch to zoom. Click a star to see its values. One of the stars is not a star.')}{' '}
           <button
             className="pointer-events-auto inline min-h-0 border-0 bg-transparent p-0 text-[length:inherit] font-medium text-foreground underline decoration-border-strong underline-offset-4 shadow-none hover:bg-transparent hover:decoration-foreground"
             data-testid="lab-secret"

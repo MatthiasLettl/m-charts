@@ -101,7 +101,7 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
       clientView: { view: createHistogramClientDataView({ columns }) }, columns, renderer, requestTimestampQuery: false, sharedGpu, signal,
       spec: { mode: 'histogram', parameters, subplots: [{ id, label: '', parameterKey: x }] }, theme: { ...createHistogramRendererTheme(themeMode), defaultBarColor: BAR_COLORS[themeMode] },
     });
-    plot.on('metrics', meter.metrics);
+    plot.on('metrics', (event) => meter.metrics(event, id));
     plot.use(createDefaultHistogramBindings({ gestures: { ...GESTURES, 'touch-pinch': false }, inputElement: host, pageScroll: true }));
     let shown = 0;
     // The bars always fill the height, also when only a few rides are left.
@@ -126,7 +126,7 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
       opacityScale: 1, overviewMode: 'points', pointSizeScale: rowCount > 200_000 ? 0.28 : 0.4, renderer, requestTimestampQuery: false, sharedGpu, signal,
       spec: { plots: [{ id, label: '', yKey: 'y' }], xLabel: '' }, theme: getFastScatterTheme(themeMode), viewport: domain, visualizationMode: look === 'heatmap' ? 'heatmap' : 'points',
     });
-    plot.on('metrics', meter.metrics);
+    plot.on('metrics', (event) => meter.metrics(event, id));
     plot.use(createDefaultScatterBindings({ easterEgg: false, gestures: { ...GESTURES, 'touch-pinch': false }, inputElement: host, pageScroll: true }));
     return plot;
   };

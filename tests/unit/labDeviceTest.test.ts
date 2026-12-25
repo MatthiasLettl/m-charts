@@ -54,6 +54,17 @@ await new Promise((resolve) => { setTimeout(resolve, 260); });
 assert.deepEqual([meter.gaps.length, meter.getStats().isMoving, meter.getStats().fps], [1, false, 0]);
 meter.reset();
 
+// Several charts drawn at once are one picture. What they need adds up, and so do their points.
+meter.metrics({ durationMs: 2, phase: 'render', visiblePointCount: 9 }, 'a');
+meter.metrics({ detail, durationMs: 3, phase: 'render', visiblePointCount: 9 }, 'b');
+await new Promise((resolve) => { setTimeout(resolve, 20); });
+meter.metrics({ durationMs: 5, gpuDurationMs: 2, phase: 'render', visiblePointCount: 4 }, 'a');
+await new Promise((resolve) => { setTimeout(resolve, 260); });
+assert.deepEqual([meter.getStats().cpuMs, meter.getStats().visiblePoints, meter.getStats().drawnPoints], [5, 13, 11]);
+// What one of them needs from the graphics card is not what the picture needs.
+assert.equal(meter.getStats().gpuMs, undefined);
+meter.reset();
+
 // A long wait counts, wherever it is. The short ones at both ends only depend on where the clock started.
 assert.deepEqual(getGaps([110, 120, 620, 630], 100, 635), [10, 500, 10]);
 assert.deepEqual(getGaps([110, 120], 100, 900), [10, 780]);
