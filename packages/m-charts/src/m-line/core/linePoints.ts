@@ -171,15 +171,16 @@ export class LinePoints {
 
   /** The points for the GPU. Lines that let others shine through come from back to front. */
   getUpload(): Float32Array {
-    return this.isReversed() ? this.toReversed() : this.floats;
+    return this.isReversed ? this.toReversed() : this.floats;
   }
 
   /** The first point that is missing on the GPU, which has `count` points of a generation. */
   getFirstNew(generation: number, count: number): number {
-    return generation === this.generation && !this.isReversed() ? count : 0;
+    return generation === this.generation && !this.isReversed ? count : 0;
   }
 
-  private isReversed(): boolean {
+  /** Whether the first lines are the last ones on the GPU. */
+  get isReversed(): boolean {
     return this.isFrontFirst && (this.isFaded || !this.isOpaque);
   }
 

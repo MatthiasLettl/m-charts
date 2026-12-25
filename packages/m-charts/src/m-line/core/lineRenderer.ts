@@ -14,6 +14,9 @@ const STREAM_PREVIEW_SHARE = 0.1;
 const MOVING_BUDGET = 0.6;
 /** Nobody sees a frame less when nothing moves. */
 const RESTING_BUDGET_MS = 14;
+/** A GPU that takes longer for a frame of a gesture gets fewer of the lines behind the others. */
+const SLOW_FRAME_MS = 24;
+const MIN_DRAW_SHARE = 0.05;
 /** Without anything to show, more lines at once are better than more frames. */
 const FIRST_BUDGET_MS = 30;
 
@@ -41,8 +44,8 @@ interface DrawnFrame extends LineFrame {
 
 function isSameFrame({ draws, hoverDraws }: LineFrame, last: DrawnFrame | null): boolean {
   return last !== null && last.hoverDraws === hoverDraws && last.draws.length === draws.length && draws.every((draw, index) => {
-    const { baselinePx, points, scissor, transform } = last.draws[index]!;
-    return points === draw.points && last.versions[index] === points.version && baselinePx === draw.baselinePx &&
+    const { baselinePx, count, points, scissor, transform } = last.draws[index]!;
+    return points === draw.points && count === draw.count && last.versions[index] === points.version && baselinePx === draw.baselinePx &&
       scissor.x === draw.scissor.x && scissor.width === draw.scissor.width &&
       transform.x === draw.transform.x && transform.y === draw.transform.y &&
       transform.scaleX === draw.transform.scaleX && transform.scaleY === draw.transform.scaleY;
@@ -56,7 +59,10 @@ export abstract class LineRenderer implements XyRendererLike {
   protected theme: Required<LineTheme>;
   private animationFrame = 0;
   private appendedAt = -Infinity;
+  private drawShare = 1;
+  private drawnAt = 0;
   private gestureTimer: ReturnType<typeof setTimeout> | undefined;
+  private gpuMs: number | undefined;
   private hasSize = false;
   private isGesture = false;
   private lastFrame: DrawnFrame | null = null;
@@ -104,13 +110,20 @@ export abstract class LineRenderer implements XyRendererLike {
   updateViewport(viewport: LineViewport, { phase }: { readonly phase: 'commit' | 'preview' }): void {
     clearTimeout(this.gestureTimer);
     this.isGesture = phase === 'preview';
-    if (this.isGesture) {
-      this.gestureTimer = setTimeout(() => {
-        this.isGesture = false;
-        if (this.scene.isCoarse) this.scheduleDraw();
-      }, GESTURE_END_MS);
-    }
+    if (this.isGesture) this.waitForGestureEnd();
     this.update({ viewport });
+  }
+
+  private waitForGestureEnd(): void {
+    this.gestureTimer = setTimeout(() => {
+      // A slow GPU also delays the next movement.
+      if (this.isGpuBehind()) {
+        this.waitForGestureEnd();
+        return;
+      }
+      this.isGesture = false;
+      if (this.scene.isCoarse || this.drawShare < 1) this.scheduleDraw();
+    }, GESTURE_END_MS);
   }
 
   resize(widthCssPx: number, heightCssPx: number, devicePixelRatio: number): void {
@@ -195,17 +208,37 @@ export abstract class LineRenderer implements XyRendererLike {
       const startedAt = performance.now();
       const isMoving = this.isGesture || startedAt - this.appendedAt < 2 * STREAM_PREVIEW_MS;
       const deadline = startedAt + (this.lastFrame === null ? FIRST_BUDGET_MS : isMoving ? MOVING_BUDGET * this.frameMs : RESTING_BUDGET_MS);
+      const isGpuBehind = this.isGpuBehind();
+      this.setDrawShare(frameAt, isGpuBehind);
       if (this.needsDraw || this.scene.isCoarse) {
         // Another frame would only show up later, but it can be prepared.
-        if (this.isGpuBehind()) {
+        if (isGpuBehind) {
           this.scene.getFrame(deadline, this.isGesture);
           this.needsDraw = true;
-        } else this.draw(deadline);
+        } else {
+          this.drawnAt = frameAt;
+          this.draw(deadline);
+        }
       }
       const isReady = !this.needsDraw && !this.scene.isCoarse;
       // The rest of the time goes to what the next frames may show.
       if (!isReady || !this.scene.prepareMargins(deadline)) this.scheduleFrame();
     });
+  }
+
+  /** Drops lines quickly and brings them back slowly. */
+  private setDrawShare(frameAt: number, isGpuBehind: boolean): void {
+    const frameMs = frameAt - this.drawnAt;
+    const { gpuMs } = this;
+    this.gpuMs = undefined;
+    if (!this.isGesture) this.drawShare = 1;
+    // Not every browser knows the time of the GPU.
+    else if (gpuMs !== undefined && gpuMs > SLOW_FRAME_MS) {
+      this.drawShare = Math.max(MIN_DRAW_SHARE, this.drawShare * Math.max(0.3, SLOW_FRAME_MS * 0.75 / gpuMs));
+    }
+    else if (isGpuBehind && frameMs > SLOW_FRAME_MS) this.drawShare = Math.max(MIN_DRAW_SHARE, this.drawShare * 0.8);
+    else if (!isGpuBehind && frameMs < SLOW_FRAME_MS * 0.75) this.drawShare = Math.min(1, this.drawShare * 1.02);
+    this.scene.setDrawShare(this.drawShare);
   }
 
   private draw(deadline: number): void {
@@ -219,6 +252,7 @@ export abstract class LineRenderer implements XyRendererLike {
     if (!this.needsDraw && deadline !== Infinity && isSameFrame(frame, this.lastFrame)) return;
     const metrics = this.drawFrame(frame);
     if (metrics === null) return;
+    this.gpuMs = metrics.gpuDurationMs;
     this.lastFrame = { ...frame, versions: frame.draws.map(({ points }) => points.version) };
     this.needsDraw = false;
     this.emitMetrics({

@@ -117,6 +117,7 @@ export class LineScene {
   private readonly columns = new Map<string, LineValues>();
   /** What the pictures show, by part and subplot. Another object means that they are out of date. */
   private readonly contents = new Map<string, LineContent>();
+  private drawShare = 1;
   private entries: LineEntry[] | null = null;
   private entryGroups: readonly LineEntryGroup[] | null = null;
   private frame: LineFrame | null = null;
@@ -153,6 +154,13 @@ export class LineScene {
 
   get rowCount(): number {
     return this.options.columns.x.length;
+  }
+
+  /** Share of the points that a slow GPU draws while a view moves. Only the lines behind the others are left out. */
+  setDrawShare(share: number): void {
+    if (share === this.drawShare) return;
+    this.drawShare = share;
+    this.frame = null;
   }
 
   /** Whether the last frame shows an older picture, or a part of the new one. */
@@ -659,8 +667,9 @@ export class LineScene {
           const transform = strip.getTransform(area);
           for (const [kind, points] of [['area', strip.areas], ['line', strip.lines], ['mark', strip.marks]] as const) {
             if (points.count < 2) continue;
+            const count = Math.max(2, Math.ceil(points.count * this.drawShare));
             draws.push({
-              baselinePx, count: points.count, first: 0, kind, opacity: kind === 'area' ? picture.content.areaOpacity : 1, points, scissor, transform,
+              baselinePx, count, first: points.isReversed ? points.count - count : 0, kind, opacity: kind === 'area' ? picture.content.areaOpacity : 1, points, scissor, transform,
             });
           }
         }
