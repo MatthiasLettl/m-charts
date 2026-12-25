@@ -196,3 +196,50 @@ export async function jumpScatter(mode: Mode, rows: number) {
   }
   return { most, shares };
 }
+
+/** Sets another view for every picture of the screen, as an animation does. Compares the end with a plot that never moved. */
+export async function flyScatter(renderer: 'webgl2' | 'webgpu', rows: number, reason: 'commit' | 'preview') {
+  const columns = createColumns(rows, 0);
+  let pictures = { moved: 0, new: 0 };
+  // An odd size, for which no share of the plot is a whole number of pixels.
+  host.style.width = '801px';
+  const mount = async (viewport: { x: ReturnType<typeof range>; yByPlot: { a: ReturnType<typeof range> } }) => {
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', columns, mode: 'pan',
+      onMetrics: ({ detail, phase }) => {
+        if (phase !== 'render' || detail?.includes('"profileOnly":true')) return;
+        if (detail?.includes('"cachedInteractionFrame":true')) pictures.moved += 1;
+        else pictures.new += 1;
+      },
+      preserveDrawingBuffer: true, renderer, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport,
+    } as Parameters<typeof createScatterPlot>[1]);
+    await (plot as { ready?: Promise<void> }).ready;
+    return plot;
+  };
+  const read = async () => {
+    const bitmap = await createImageBitmap(host.querySelector('canvas')!);
+    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+    context.drawImage(bitmap, 0, 0);
+    return new Uint8Array(context.getImageData(0, 0, bitmap.width, bitmap.height).data.buffer);
+  };
+  const viewAt = (step: number) => ({ x: range(0.1 + step * 0.003, 0.8 - step * 0.004), yByPlot: { a: range(0.1, 0.8 - step * 0.004) } });
+
+  const plot = await mount(viewAt(0));
+  await wait(300);
+  pictures = { moved: 0, new: 0 };
+  for (let step = 1; step <= 90; step += 1) {
+    plot.commands.setViewport(viewAt(step), 'programmatic', reason);
+    await nextFrame();
+  }
+  const shown = pictures;
+  if (reason === 'preview') plot.commands.setViewport(viewAt(90), 'programmatic', 'commit');
+  await wait(800);
+  const settled = await read();
+  plot.dispose();
+  const still = await mount(viewAt(90));
+  await wait(500);
+  const expected = await read();
+  still.dispose();
+  host.style.width = '';
+  return { ...shown, settled: compare(settled, expected) };
+}

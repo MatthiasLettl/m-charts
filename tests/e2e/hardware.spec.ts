@@ -42,6 +42,20 @@ for (const [mode, rows] of [['points', 1_200_000], ['selection', 900_000], ['bub
   });
 }
 
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  for (const reason of ['commit', 'preview'] as const) {
+    test(`${renderer} shows new points while the view moves all the time (${reason})`, async ({ page }) => {
+      test.skip(!hardware);
+      const result = await page.evaluate(async ({ images, reason, renderer }) =>
+        (await import(images)).flyScatter(renderer, 3_000_000, reason), { images, reason, renderer });
+      // Views come faster than their pictures and must not cancel them.
+      expect(result.new).toBeGreaterThan(10);
+      expect(result.moved + result.new).toBeGreaterThan(60);
+      expect(result.settled.share).toBeLessThan(2e-5);
+    });
+  }
+}
+
 for (const chart of ['scatter', 'line', 'histogram', 'parallel'] as const) {
   test(`${chart} reports its GPU and prefers WebGL2 on a GPU to WebGPU in software`, async ({ page }) => {
     test.skip(!hardware);

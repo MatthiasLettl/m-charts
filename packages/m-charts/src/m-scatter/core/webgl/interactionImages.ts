@@ -1,3 +1,4 @@
+import { locateInImage } from '../cachedView.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterRange } from '../types.js';
 import { createProgram } from './programs.js';
@@ -8,11 +9,12 @@ const MARGIN = 0.25;
 const MIN_MARGIN = 0.125;
 /** A new image is due once points appear larger or smaller than drawn by this factor. */
 const MAX_SCALE = 1.1;
-/** Rows drawn per subplot and frame while an image is built during a gesture. */
-const MAX_ROWS_PER_STEP = 8_000_000;
-const MIN_ROWS_PER_STEP = 62_500;
-const START_ROWS_PER_STEP = 250_000;
-const SLOW_STEP_MS = 40;
+/** The GPU gets about this much of an image at once. Further parts let it go on until the page looks again. */
+const PART_MS = 6;
+const MAX_PARTS_IN_WORK = 3;
+const MAX_ROWS_PER_PART = 8_000_000;
+const MIN_ROWS_PER_PART = 62_500;
+const START_ROWS_PER_PART = 250_000;
 
 const VERTEX_SHADER = `#version 300 es
 uniform vec4 u_window;
@@ -62,24 +64,14 @@ interface Image {
 }
 
 interface Build {
-  fence: WebGLSync | null;
-  fencedAt: number;
-  checks: number;
+  /** Whether the GPU got all steps. */
   finished: boolean;
   readonly image: Image;
   readonly plots: readonly ScatterImagePlot[];
-  readonly steps: Iterator<void>;
+  readonly steps: Iterator<number, void>;
 }
 
 const span = ({ max, min }: FastScatterRange) => max - min;
-
-/** Where a range lies within an image side, in pixels of the image. */
-function locate(range: FastScatterRange, image: FastScatterRange, size: number, sizeOnCanvas: number): [number, number] {
-  const from = (range.min - image.min) / span(image) * size;
-  const to = (range.max - image.min) / span(image) * size;
-  // Whole pixels keep an image sharp that only moved.
-  return Math.abs(to - from - sizeOnCanvas) < 0.02 ? [Math.round(from), Math.round(from) + sizeOnCanvas] : [from, to];
-}
 
 const growSide = (size: number, margin = MARGIN) => margin === 0 ? size : Math.ceil(size * (1 + 2 * margin)) + 1;
 
@@ -92,11 +84,15 @@ function expandRange(range: FastScatterRange, share: number): FastScatterRange {
  * of them while the next one is drawn step by step, a part of the rows per frame.
  */
 export class ScatterInteractionImages {
-  rowsPerStep = START_ROWS_PER_STEP;
+  rowsPerPart = START_ROWS_PER_PART;
   private back: Image | null = null;
   private build: Build | null = null;
   private front: Image | null = null;
+  /** When the GPU last finished a part. */
+  private idleAt = 0;
   private revision = 0;
+  /** What the GPU works on, also of an image that is given up. */
+  private readonly parts: { readonly at: number; readonly rows: number; readonly sync: WebGLSync }[] = [];
   private readonly program: WebGLProgram;
   private readonly uniforms: Record<'background' | 'bounds' | 'image' | 'window', WebGLUniformLocation | null>;
   private readonly vertexArray: WebGLVertexArrayObject;
@@ -168,12 +164,12 @@ export class ScatterInteractionImages {
   }
 
   /**
-   * Starts the next image around these subplots. `draw` fills it and pauses after
-   * every step. Its sides reach past the subplots by `margin` of their size.
+   * Starts the next image around these subplots. `draw` fills it and yields the rows
+   * of every step. Its sides reach past the subplots by `margin` of their size.
    */
   start<T extends ScatterImagePlot>(
     plots: readonly T[], width: number, height: number,
-    draw: (plots: readonly T[], target: { readonly framebuffer: WebGLFramebuffer; readonly height: number }) => Iterator<void>,
+    draw: (plots: readonly T[], target: { readonly framebuffer: WebGLFramebuffer; readonly height: number }) => Iterator<number, void>,
     margin = MARGIN,
   ): void {
     this.cancelBuild();
@@ -198,23 +194,22 @@ export class ScatterInteractionImages {
       };
     });
     this.build = {
-      checks: 0, fence: null, fencedAt: 0, finished: false, image, plots: expanded,
+      finished: false, image, plots: expanded,
       steps: draw(expanded, { framebuffer: image.framebuffer, height: usedHeight }),
     };
   }
 
-  /** Whether the GPU finished the last step and with it the image, which then replaces the old one. */
-  finishStep(): boolean {
-    const { build, gl } = this;
-    if (build === null || build.fence === null) return false;
-    build.checks += 1;
-    if (gl.getSyncParameter(build.fence, gl.SYNC_STATUS) !== gl.SIGNALED) return false;
-    const elapsed = performance.now() - build.fencedAt;
-    if (elapsed > SLOW_STEP_MS) this.rowsPerStep = Math.max(MIN_ROWS_PER_STEP, Math.floor(this.rowsPerStep / 2));
-    else if (build.checks === 1) this.rowsPerStep = Math.min(MAX_ROWS_PER_STEP, this.rowsPerStep * 2);
-    gl.deleteSync(build.fence);
-    build.fence = null;
-    if (!build.finished) return false;
+  /**
+   * Gives the GPU more of the image, unless it still has enough to do, so that work
+   * never piles up. True once the image is complete, which then replaces the old one.
+   */
+  continue(): boolean {
+    this.watchParts();
+    const { build, parts } = this;
+    if (build === null) return false;
+    while (!build.finished && parts.length < MAX_PARTS_IN_WORK) this.drawPart(build);
+    // The GPU keeps the order, so the last part can still be in work.
+    if (!build.finished || parts.length >= MAX_PARTS_IN_WORK) return false;
     build.image.plots = build.plots;
     this.back = this.front;
     this.front = build.image;
@@ -222,19 +217,38 @@ export class ScatterInteractionImages {
     return true;
   }
 
-  /** Draws the next step unless the GPU still works on the last one, so that work never piles up. */
-  drawStep(): void {
-    const { build, gl } = this;
-    if (build === null || build.fence !== null) return;
+  /** Learns from the finished parts how many rows the next one can have. */
+  private watchParts(): void {
+    const { gl, parts } = this;
+    const startedAt = Math.max(this.idleAt, parts[0]?.at ?? 0);
+    let rows = 0;
+    while (parts.length > 0 && gl.getSyncParameter(parts[0]!.sync, gl.SYNC_STATUS) === gl.SIGNALED) {
+      rows += parts[0]!.rows;
+      gl.deleteSync(parts.shift()!.sync);
+    }
+    if (rows === 0) return;
+    this.idleAt = performance.now();
+    const fitting = rows * PART_MS / Math.max(0.5, this.idleAt - startedAt);
+    this.rowsPerPart = Math.round(Math.min(
+      MAX_ROWS_PER_PART, this.rowsPerPart * 2, Math.max(MIN_ROWS_PER_PART, (this.rowsPerPart + fitting) / 2),
+    ));
+  }
+
+  private drawPart(build: Build): void {
+    const { gl } = this;
+    let rows = 0;
     gl.enable(gl.SCISSOR_TEST);
-    build.finished = build.steps.next().done === true;
+    do {
+      const { done, value } = build.steps.next();
+      build.finished = done === true;
+      rows += value ?? 0;
+    } while (!build.finished && rows < this.rowsPerPart / 2);
     gl.disable(gl.SCISSOR_TEST);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    build.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-    build.fencedAt = performance.now();
-    build.checks = 0;
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (sync !== null) this.parts.push({ at: performance.now(), rows, sync });
     gl.flush();
   }
 
@@ -256,8 +270,8 @@ export class ScatterInteractionImages {
     for (const [plot, image] of this.pairs(plots) ?? []) {
       const { heightCssPx: height, widthCssPx: width, xCssPx: left, yCssPx: top } = image.deviceRect;
       const bottom = front.usedHeight - top - height;
-      const [x0, x1] = locate(plot.sharedXRange, image.sharedXRange, width, plot.deviceRect.widthCssPx);
-      const [y0, y1] = locate(plot.yRange, image.yRange, height, plot.deviceRect.heightCssPx);
+      const [x0, x1] = locateInImage(plot.sharedXRange, image.sharedXRange, width, plot.deviceRect.widthCssPx);
+      const [y0, y1] = locateInImage(plot.yRange, image.yRange, height, plot.deviceRect.heightCssPx);
       applyViewport(plot.deviceRect);
       gl.uniform4f(uniforms.bounds, left, bottom, left + width, bottom + height);
       gl.uniform4f(uniforms.window, left + x0, bottom + y0, left + x1, bottom + y1);
@@ -269,7 +283,6 @@ export class ScatterInteractionImages {
   }
 
   cancelBuild(): void {
-    if (this.build?.fence) this.gl.deleteSync(this.build.fence);
     this.build = null;
   }
 
@@ -281,6 +294,7 @@ export class ScatterInteractionImages {
 
   dispose(): void {
     this.cancelBuild();
+    for (const { sync } of this.parts.splice(0)) this.gl.deleteSync(sync);
     this.deleteImage(this.front);
     this.deleteImage(this.back);
     this.front = this.back = null;

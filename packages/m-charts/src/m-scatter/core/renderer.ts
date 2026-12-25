@@ -167,8 +167,6 @@ export interface FastScatterSelectedMaskBuildResult {
 
 interface PartialFrame {
   readonly renderPlan: FastScatterSubplotRenderPlan;
-  readonly rows: number;
-  readonly startedAt: number;
   readonly viewport: FastScatterViewport;
 }
 
@@ -192,6 +190,13 @@ const DEFAULT_THEME: FastScatterTheme = {
 };
 /** A gesture ends when the viewport stays the same for this long. */
 const GESTURE_END_MS = 200;
+/** A view keeps moving when the next one comes within this time. */
+const MOVING_INTERVAL_MS = 100;
+/** During a gesture, quicker frames show every point at once, and slower ones only follow when the last image no longer fits. */
+const QUICK_FRAME_MS = 10;
+const MAX_FOLLOWING_FRAME_MS = 50;
+/** Images reach this share past each side of a view that moves on its own, as the next one is on its way. */
+const MOVING_MARGIN = 0.125;
 /** With more rows, gestures move an image instead of drawing every frame. */
 const MAX_GESTURE_ROWS = 1_000_000;
 /** Wait after a complete frame before drawing an image with margins for the next gesture. */
@@ -303,7 +308,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
   /** Rows or a selection from the brush of a linked chart, for the next picture. */
   private followsBrush = false;
   private followEndTimer?: number;
+  /** Whether the view moves, by a gesture or by views that come one after the other. */
   private gestureActive = false;
+  private isMovedByCommits = false;
+  /** When the view last changed. */
+  private movedAt = -Infinity;
   private gestureEndTimer?: number;
   private rowsDirty = false;
   private selectionDirty = false;
@@ -311,7 +320,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private images?: ScatterInteractionImages | null;
   private imageShown = false;
   private lastCompleteFrame = { at: 0, durationMs: 0 };
-  private nextImageFrame = 0;
+  /** The image that is in work or was drawn last. */
+  private imageStart: { readonly at: number; readonly rows: number; readonly viewport: FastScatterViewport } | null = null;
+  private imageTimer?: number;
+  private hasNewImage = false;
   private nextImageTimer?: number;
   private shownViewport?: FastScatterViewport;
   /** Slow complete frames in a row during gestures. */
@@ -321,7 +333,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private msPerRow = 0;
   /** A slow complete frame that the GPU draws in parts beside the canvas. */
   private partialFrame: PartialFrame | null = null;
-  private partialFrameTimer?: number;
   private canceledFrames = 0;
   private heightCssPx = 0;
   private hoverSourceIndex: number | null = null;
@@ -569,16 +580,22 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
-  /** Previews may move a finished image. A commit always shows every point. */
+  /** Previews may move a finished image. A commit shows every point, but one of many in a row may take a moment. */
   updateViewport(
     viewport: FastScatterViewport,
     { phase }: { readonly phase: 'commit' | 'preview' },
   ): void {
     if (this.disposed) return;
     window.clearTimeout(this.gestureEndTimer);
-    if (phase === 'preview') {
+    const isPreview = phase === 'preview';
+    const now = performance.now();
+    // The view at the end of a gesture does not move on.
+    this.isMovedByCommits = !isPreview && now - this.movedAt < MOVING_INTERVAL_MS && (this.isMovedByCommits || !this.gestureActive) &&
+      normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+    this.movedAt = now;
+    if (isPreview || this.isMovedByCommits) {
       this.gestureActive = true;
-      this.gestureEndTimer = window.setTimeout(() => this.endGesture(), GESTURE_END_MS);
+      this.gestureEndTimer = window.setTimeout(() => this.endGesture(), isPreview ? GESTURE_END_MS : MOVING_INTERVAL_MS);
     } else {
       this.endGesture();
     }
@@ -586,7 +603,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 
   private endGesture(): void {
-    this.gestureActive = false;
+    this.gestureActive = this.isMovedByCommits = false;
     if (this.imageShown) this.scheduleDraw();
   }
 
@@ -610,6 +627,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** The finished images no longer match the options. */
   private dropImages(): void {
+    this.hasNewImage = false;
     this.cancelPartialFrame();
     this.images?.invalidate();
     window.clearTimeout(this.nextImageTimer);
@@ -752,7 +770,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     window.clearTimeout(this.followEndTimer);
     window.clearTimeout(this.gestureEndTimer);
     window.clearTimeout(this.nextImageTimer);
-    window.cancelAnimationFrame(this.nextImageFrame);
+    window.clearTimeout(this.imageTimer);
     if (this.animationFrame !== 0) {
       window.cancelAnimationFrame(this.animationFrame);
       this.animationFrame = 0;
@@ -895,31 +913,28 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const followsBrush = this.followsBrush && this.shownViewport === this.options.viewport;
     if (!(this.gestureActive || followsBrush) || this.easterEggPlayback !== null || !images?.matches(items)) return false;
     const displayMode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
+    if (displayMode === 'points' && !followsBrush && this.getExpectedFrameMs(renderPlan) <= QUICK_FRAME_MS) return false;
     // Past the image only the background shows, unless one frame may draw everything.
-    if (!images.overlaps(items) && !(displayMode === 'points' && this.exceedsFrameBudget)) return false;
+    if (!images.overlaps(items) && (this.isMovedByCommits || !(displayMode === 'points' && this.exceedsFrameBudget))) return false;
     const { at, durationMs } = this.lastCompleteFrame;
     if (displayMode !== 'points' && startedAt - at > Math.max(AGGREGATE_GESTURE_INTERVAL_MS, 3 * durationMs)) {
       return false;
     }
-    const showsNewRows = images.finishStep() && followsBrush;
-    if (showsNewRows || this.gestureActive) {
+    const isNew = this.hasNewImage;
+    this.hasNewImage = false;
+    if ((isNew && followsBrush) || this.gestureActive) {
       this.clearCanvas();
       this.composeImage(renderPlan);
       this.gl.disable(this.gl.SCISSOR_TEST);
       this.imageShown = true;
     }
-    if (displayMode === 'points') {
-      const isOutdated = images.isStale || this.rowsDirty || this.selectionDirty || (this.gestureActive && images.isOutdated(items));
-      if (!images.building && isOutdated) this.startImage(renderPlan, this.gestureActive ? undefined : 0);
-      this.images?.drawStep();
-      if (this.images?.building) this.scheduleDraw();
-    }
+    if (displayMode === 'points') this.startNextImage(renderPlan);
     this.gl.flush();
-    if (this.shownViewport === this.options.viewport && !showsNewRows) return true;
+    if (this.shownViewport === this.options.viewport && !isNew) return true;
     this.shownViewport = this.options.viewport;
     this.options.onViewportRender?.(this.options.viewport);
     this.emitMetrics({
-      detail: JSON.stringify({ cachedInteractionFrame: true, plotIds: items.map(({ plotId }) => plotId) }),
+      detail: JSON.stringify({ cachedInteractionFrame: !isNew, plotIds: items.map(({ plotId }) => plotId) }),
       displayMode,
       drawCalls: items.length,
       durationMs: performance.now() - startedAt,
@@ -928,6 +943,24 @@ export class FastScatterWebglRenderer implements FastScatterController {
       subplotCount: renderPlan.subplotCount,
     });
     return true;
+  }
+
+  /** Starts another image while the last one is on the screen, if that no longer fits. */
+  private startNextImage(renderPlan: FastScatterSubplotRenderPlan): void {
+    const { images } = this;
+    if (!images || images.building) return;
+    const isOutdated = () => this.isMovedByCommits
+      ? this.imageStart?.viewport !== this.options.viewport
+      // Images that only moved are as sharp as new ones.
+      : images.isOutdated(renderPlan.items, this.getExpectedFrameMs(renderPlan) <= MAX_FOLLOWING_FRAME_MS ? 1.001 : undefined);
+    if (!images.isStale && !this.rowsDirty && !this.selectionDirty && !(this.gestureActive && isOutdated())) return;
+    this.startImage(renderPlan, this.isMovedByCommits ? MOVING_MARGIN : this.gestureActive ? undefined : 0);
+    this.continueImage();
+  }
+
+  /** Infinite as long as nothing is known about more rows than a gesture may draw. */
+  private getExpectedFrameMs(renderPlan: FastScatterSubplotRenderPlan): number {
+    return this.msPerRow === 0 && this.exceedsFrameBudget ? Infinity : this.countRowsToDraw(renderPlan) * this.msPerRow;
   }
 
   private composeImage({ items }: FastScatterSubplotRenderPlan): void {
@@ -939,8 +972,33 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private startImage(renderPlan: FastScatterSubplotRenderPlan, margin?: number): void {
     this.updateRows();
     const scene = this.resolvePointScene(renderPlan);
+    this.imageStart = { at: performance.now(), rows: this.countRowsToDraw(renderPlan), viewport: this.options.viewport };
     this.withImages((images) => images.start(renderPlan.items, this.canvas.width, this.canvas.height,
-      (items, target) => this.drawPointsInSteps(scene, items, target, { getMaxRows: () => images.rowsPerStep }), margin));
+      (items, target) => this.drawPointsInSteps(scene, items, target, { getMaxRows: () => images.rowsPerPart }), margin));
+  }
+
+  /** Draws the image in work beside the canvas, a part at once, so that the page stays responsive. */
+  private continueImage(): void {
+    window.clearTimeout(this.imageTimer);
+    const { images, partialFrame } = this;
+    if (images?.building !== true || this.gl.isContextLost()) {
+      this.partialFrame = null;
+      return;
+    }
+    if (!images.continue()) {
+      this.imageTimer = window.setTimeout(() => this.continueImage(), GPU_POLL_MS);
+      return;
+    }
+    this.partialFrame = null;
+    if (this.imageStart !== null) this.learnRowDuration(performance.now() - this.imageStart.at, this.imageStart.rows);
+    if (this.gestureActive || this.followsBrush) {
+      this.hasNewImage = true;
+      this.scheduleDraw();
+      if (this.gestureActive) this.startNextImage(this.createRenderPlan());
+    } else if (partialFrame !== null) {
+      this.draw(false, partialFrame);
+      if (this.options.viewport !== partialFrame.viewport) this.scheduleDraw();
+    }
   }
 
   /** Whether a complete frame draws more rows per subplot than a gesture may. Selected points take a second pass. */
@@ -984,19 +1042,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (points && this.gestureEndTimer !== undefined) {
       this.nextImageTimer = window.setTimeout(() => {
         if (this.gestureActive || this.animationFrame !== 0 || this.gl.isContextLost()) return;
-        window.cancelAnimationFrame(this.nextImageFrame);
         this.startImage(this.createRenderPlan());
-        this.continueNextImage();
+        this.continueImage();
       }, NEXT_IMAGE_DELAY_MS);
     }
-  }
-
-  /** Works outside the canvas. A gesture takes over an unfinished image. */
-  private continueNextImage(): void {
-    const { images } = this;
-    if (this.gestureActive || !images?.building || this.gl.isContextLost() || images.finishStep()) return;
-    images.drawStep();
-    this.nextImageFrame = window.requestAnimationFrame(() => this.continueNextImage());
   }
 
   /** Learns how long the GPU takes for a complete frame. */
@@ -1055,34 +1104,15 @@ export class FastScatterWebglRenderer implements FastScatterController {
     ) return false;
     this.startImage(renderPlan, 0);
     if (this.images?.building !== true) return false;
-    this.partialFrame = { renderPlan, rows, startedAt: performance.now(), viewport: this.options.viewport };
-    this.continuePartialFrame();
+    this.partialFrame = { renderPlan, viewport: this.options.viewport };
+    this.continueImage();
     return true;
-  }
-
-  private continuePartialFrame(): void {
-    const { images, partialFrame } = this;
-    // A gesture takes over an unfinished image.
-    if (partialFrame === null || images?.building !== true || this.gestureActive || this.gl.isContextLost()) {
-      this.partialFrame = null;
-      return;
-    }
-    if (images.finishStep()) {
-      this.partialFrame = null;
-      this.learnRowDuration(performance.now() - partialFrame.startedAt, partialFrame.rows);
-      this.draw(false, partialFrame);
-      if (this.options.viewport !== partialFrame.viewport) this.scheduleDraw();
-      return;
-    }
-    images.drawStep();
-    this.partialFrameTimer = window.setTimeout(() => this.continuePartialFrame(), GPU_POLL_MS);
   }
 
   private cancelPartialFrame(): void {
     if (this.partialFrame === null) return;
     this.partialFrame = null;
     this.canceledFrames += 1;
-    window.clearTimeout(this.partialFrameTimer);
     this.images?.cancelBuild();
   }
 
@@ -1336,7 +1366,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     items: readonly FastScatterSubplotRenderPlanItem[],
     target: PointTarget,
     { getMaxRows, skipPlotId = null }: { getMaxRows(): number; skipPlotId?: string | null },
-  ): Generator<undefined, void> {
+  ): Generator<number, void> {
     const { gl } = this;
     const bindPlot = (item: FastScatterSubplotRenderPlanItem) => {
       gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer);
@@ -1352,7 +1382,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
           const count = Math.min(getMaxRows(), end - row);
           this.accumulateDensityRows(scene, item, index, row, count, row === start);
           row += count;
-          yield;
+          yield count;
         }
         this.toneDensity(scene, item, index, target);
         continue;
@@ -1372,9 +1402,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
           for (let row = start; row < end;) {
             const next = Math.min(end, row + getMaxRows());
             bindPlot(item);
-            this.points.draw({ ...plot, count: next - row, rect, start: row }, scene.look);
+            const count = next - row;
+            this.points.draw({ ...plot, count, rect, start: row }, scene.look);
             row = next;
-            yield;
+            yield count;
           }
           continue;
         }
@@ -1391,7 +1422,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
             ...plot, count: phase.count, coveredLevelCount, rect: { ...rect, x: 0, y: 0 }, start: phase.start, step: phase.step,
           }, scene.look);
           coverage.endPhase();
-          yield;
+          yield phase.count;
         }
         bindPlot(item);
         coverage.draw(rect.x, rect.y);

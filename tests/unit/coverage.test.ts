@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {
   COVERAGE_BLOCK_ROWS, createCoveragePhases, getCoverageLevels,
 } from '../../packages/m-charts/src/plot-engine/core/coverage.js';
-import { isCachedViewOutdated } from '../../packages/m-charts/src/m-scatter/core/cachedView.js';
+import { isCachedViewNear, isCachedViewOutdated, locateInImage } from '../../packages/m-charts/src/m-scatter/core/cachedView.js';
 
 const ranges = [
   [0, 25_000_000, 2 ** 22, 1], [12_345, 999_999, 2 ** 22, 0.3], [0, 1, 2 ** 22, 1], [7, 5_000_007, 1, 0], [0, 0, 10, 1], [3, 300_000, 2 ** 22, 1],
@@ -72,3 +72,14 @@ assert.equal(isCachedViewOutdated(view(20, 80), cached, overscan), false, 'sligh
 assert.equal(isCachedViewOutdated(view(40, 60), cached, overscan), true, 'blurred');
 assert.equal(isCachedViewOutdated(view(0, 100, { max: 2, min: 1 }), cached, overscan), true, 'moved out in y');
 assert.equal(isCachedViewOutdated({ x: { max: 0, min: 100 }, yByPlot: { a: { max: 0, min: 1 } } }, cached, overscan), false, 'reversed axes');
+
+// A frame that is still in work goes on for views near its own.
+assert.equal(isCachedViewNear(view(30, 130), view(0, 100)), true);
+assert.equal(isCachedViewNear(view(60, 160), view(0, 100)), false, 'less than half is left');
+assert.equal(isCachedViewNear(view(30, 60), view(0, 100)), false, 'too blurred');
+assert.equal(isCachedViewNear(view(0, 100, { max: 3, min: 2 }), view(0, 100)), false, 'moved out in y');
+
+// An image that only moved lies on whole pixels, one with another scale where it belongs.
+assert.deepEqual(locateInImage({ max: 101, min: 1 }, { max: 125, min: -25 }, 300, 200), [52, 252]);
+assert.deepEqual(locateInImage({ max: 101.1, min: 1.1 }, { max: 125, min: -25 }, 300, 200), [52, 252]);
+assert.deepEqual(locateInImage({ max: 50, min: 0 }, { max: 100, min: 0 }, 100, 100), [0, 50]);

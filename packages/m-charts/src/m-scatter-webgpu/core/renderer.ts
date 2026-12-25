@@ -62,7 +62,7 @@ import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProv
 import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { findNearerOrigin, getNarrowestYRanges } from '../../m-scatter/core/nearOrigin.js';
-import { isCachedViewOutdated } from '../../m-scatter/core/cachedView.js';
+import { isCachedViewNear, isCachedViewOutdated, locateInImage } from '../../m-scatter/core/cachedView.js';
 import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
 import { createSelectionBits } from '../../m-scatter/core/selectionBits.js';
 import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
@@ -215,6 +215,8 @@ const MAX_PHASE_ROWS = 2 ** 22;
 const EXACT_SLICE_MS = 16;
 /** The same during a gesture, which needs a cached frame for each image of the screen. */
 const GESTURE_SLICE_MS = 5;
+/** Parts of frames that wait for the GPU at once. A second one lets it go on while the page learns about the first one. */
+const MAX_PARTS_IN_WORK = 2;
 /** Slower frames wait for the end of a gesture. */
 const MAX_GESTURE_FRAME_MS = 250;
 /** Up to this many bubbles are drawn again in every frame of a gesture. */
@@ -224,7 +226,14 @@ const RELEASE_DELAY_MS = 2_000;
 /** After this many canceled frames in a row, the next one ends in any case. */
 const MAX_CANCELED_FRAMES = 3;
 const INVALID_POINT_INDEX = 0xffff_ffff;
+/** The cached frame is this much larger than the plot, so that a gesture can move it. */
 const INTERACTION_CACHE_OVERSCAN = 1.5;
+/** The same while frames follow a view that keeps moving. They show it again before long. */
+const MOVING_OVERSCAN = 1.25;
+/** Frames that take longer do not follow a moving view, but wait until they are needed. */
+const MAX_FOLLOWING_FRAME_MS = 50;
+/** A view keeps moving when the next one comes within this time. */
+const MOVING_INTERVAL_MS = 100;
 // Ten frames per second leave GPU time for interactions and uploads while a stream grows.
 const STREAMING_PREVIEW_INTERVAL_MS = 100;
 const PLOT_UNIFORM_SCRATCH = new ArrayBuffer(PLOT_UNIFORM_BYTES);
@@ -241,13 +250,19 @@ function calculateWebgpuBufferRequirements(pointCapacity: number): { requiredBuf
 /** A frame with all points. It can take several turns of the GPU. */
 interface ExactFrame {
   encoder: GPUCommandEncoder;
-  /** Rows since the GPU was last idle. */
+  /** Rows of the commands that the GPU does not have yet. */
   rows: number;
+  /** Whether the view has moved on since the frame began. */
+  isBehind: boolean;
+  readonly overscan: number;
   /** The time that the GPU may take at once. */
   readonly sliceMs: number;
   timing?: WebgpuTimestampFrame | null;
+  /** Rows of the step that `steps` adds next. */
+  nextRows: number;
   /** Yields the rows of the next step before it adds the commands. */
   readonly steps: Generator<number, void, undefined>;
+  readonly viewport: FastScatterViewport;
 }
 
 /** How long the GPU takes for a row. Learned from the frames of all plots. */
@@ -260,8 +275,14 @@ function learnRowDuration(durationMs: number, rows: number): void {
 }
 
 interface CachedFrameSnapshot {
-  viewport: FastScatterViewport;
+  readonly overscan: number;
+  /** Where the plots are in the texture. */
+  readonly rects: readonly DeviceRect[];
+  /** What these rects show, with their margins. */
+  readonly viewport: FastScatterViewport;
 }
+
+type DeviceRect = ReturnType<typeof rectToDevicePixels>;
 
 export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   readonly interactive: Promise<void>;
@@ -280,6 +301,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private readonly originRun = new WorkRun<ReadonlyMap<EncodedColumn, EncodedColumn>>();
   private animationFrame = 0;
   private canceledFrameCount = 0;
+  private isMoving = false;
+  /** When the view last changed. */
+  private movedAt = -Infinity;
+  private wasGesture = false;
+  private restTimer: ReturnType<typeof setTimeout> | undefined;
   private exactFrame: ExactFrame | null = null;
   private releaseTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
   private cacheReady = false;
@@ -297,6 +323,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private interactiveFrameResolved = false;
   private inFlightCachedFrameCount = 0;
   private inFlightExactFrameCount = 0;
+  /** When the GPU last finished something of this plot. */
+  private gpuIdleAt = 0;
+  private partsInWork = 0;
   private gpu: GpuResources | null = null;
   private gpuTimer: WebgpuTimestampProfiler | null = null;
   private heightCssPx = 0;
@@ -634,39 +663,68 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.scheduleDraw();
       return;
     }
-    if (context.phase === 'commit') {
-      this.aggregateDirty = true;
-      if (this.cacheReady) {
-        this.exactRequested = false;
-        if (this.cacheSnapshot !== null) this.drawCachedFrameImmediately();
+    const isGesture = context.phase === 'preview';
+    if (isGesture && !changed) return;
+    this.aggregateDirty ||= !isGesture;
+    const now = performance.now();
+    // A single view at the end of a gesture or of its own does not move on.
+    this.isMoving = isGesture || (!this.wasGesture && now - this.movedAt < MOVING_INTERVAL_MS);
+    this.movedAt = now;
+    this.wasGesture = isGesture;
+    const snapshot = this.cacheReady ? this.cacheSnapshot : null;
+    if (snapshot !== null) {
+      // A stream asks for its frames itself.
+      const isRequested = this.exactRequested && !this.streamingAppendPending;
+      const canFollow = this.canFollow();
+      const canStart = canFollow && this.exactFrame === null && this.partsInWork < MAX_PARTS_IN_WORK;
+      if (canStart && this.getExpectedFrameMs() <= GESTURE_SLICE_MS) {
         this.exactRequested = true;
-      } else {
-        this.exactRequested = true;
+        this.drawExactFrame();
+        return;
       }
-      this.scheduleDraw();
-      return;
-    }
-    if (!changed) return;
-    if (this.cacheReady) {
       this.exactRequested = false;
-    } else {
-      this.exactRequested = true;
-    }
-    if (this.cacheReady && this.cacheSnapshot !== null) {
       this.drawCachedFrameImmediately();
-      this.drawGestureFrame(this.cacheSnapshot);
-    } else {
-      this.scheduleDraw();
+      if (canStart) {
+        this.exactRequested = true;
+        this.drawExactFrame();
+        return;
+      }
+      if (!isRequested) {
+        if (isGesture && !canFollow) {
+          this.drawGestureFrame(snapshot);
+          return;
+        }
+        const frame = this.exactFrame;
+        if (frame !== null && this.isMoving && isCachedViewNear(viewport, frame.viewport)) {
+          // Views would cancel each other's frames for as long as they come faster than the GPU draws.
+          frame.isBehind = true;
+          return;
+        }
+      }
     }
+    this.exactRequested = true;
+    this.scheduleDraw();
+  }
+
+  /** Whether frames are quick enough to draw them all the time while the view moves. */
+  private canFollow(): boolean {
+    return this.isMoving && performance.now() - this.movedAt < MOVING_INTERVAL_MS && !this.streamingAppendPending &&
+      this.easterEggPlayback === null && normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points' &&
+      this.getExpectedFrameMs() <= MAX_FOLLOWING_FRAME_MS;
+  }
+
+  private getExpectedFrameMs(): number {
+    const { end, start } = this.lastVisibleRange;
+    return (end - start) * msPerRow * this.options.spec.plots.length;
   }
 
   /** Renews the cached frame during a gesture that has moved too far away from it. */
-  private drawGestureFrame({ viewport }: CachedFrameSnapshot): void {
+  private drawGestureFrame({ overscan, viewport }: CachedFrameSnapshot): void {
     const isPoints = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
     if (
       this.exactFrame !== null || this.inFlightExactFrameCount > 0 || this.streamingAppendPending ||
       (isPoints && this.options.columns.x.length * msPerRow * this.options.spec.plots.length > MAX_GESTURE_FRAME_MS) ||
-      !isCachedViewOutdated(this.options.viewport, viewport, INTERACTION_CACHE_OVERSCAN)
+      !isCachedViewOutdated(this.options.viewport, viewport, overscan)
     ) return;
     this.drawExactFrame(GESTURE_SLICE_MS);
   }
@@ -877,6 +935,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.streamingPreviewTimer = null;
     }
     globalThis.clearTimeout(this.releaseTimer);
+    globalThis.clearTimeout(this.restTimer);
     this.destroyResources();
     this.gpuTimer?.dispose();
     this.gpuTimer = null;
@@ -1236,17 +1295,20 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.scheduleDraw();
       return;
     }
-    if (this.animationFrame !== 0) {
-      globalThis.cancelAnimationFrame(this.animationFrame);
-      this.animationFrame = 0;
-      this.coalescedFrameCount += 1;
-    }
+    this.cancelAnimationFrame();
     this.drawCachedFrame();
+  }
+
+  private cancelAnimationFrame(): void {
+    if (this.animationFrame === 0) return;
+    globalThis.cancelAnimationFrame(this.animationFrame);
+    this.animationFrame = 0;
+    this.coalescedFrameCount += 1;
   }
 
   private drawFrame(): void {
     const cachedFrame = !this.exactRequested && this.cacheReady && this.cacheSnapshot !== null;
-    if (!cachedFrame && this.inFlightExactFrameCount >= 1) {
+    if (!cachedFrame && (this.canFollow() ? this.partsInWork >= MAX_PARTS_IN_WORK : this.inFlightExactFrameCount >= 1)) {
       this.coalescedFrameCount += 1;
       // A preview requested while another streaming preview is still running
       // is already stale. Drop it instead of turning `pendingDraw` into a
@@ -1275,12 +1337,24 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     ) return;
 
     this.cancelExactFrame();
+    this.cancelAnimationFrame();
     this.exactRequested = false;
     // The canvas keeps what it shows until the first counts are there.
     if (!this.prepareAggregate(context.device, gpu)) return;
     this.sharpenPositions(context.device, gpu);
-    const encoder = context.device.createCommandEncoder({ label: 'm-scatter-webgpu/frame' });
-    const frame: ExactFrame = { encoder, rows: 0, sliceMs, steps: this.encodeExactFrame(() => frame, context, gpu) };
+    const isPoints = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+    const isFollowing = this.canFollow();
+    const frame: ExactFrame = {
+      encoder: context.device.createCommandEncoder({ label: 'm-scatter-webgpu/frame' }),
+      isBehind: false,
+      nextRows: 0,
+      // The other modes count only the rows in view.
+      overscan: !isPoints ? 1 : isFollowing ? MOVING_OVERSCAN : INTERACTION_CACHE_OVERSCAN,
+      rows: 0,
+      sliceMs: isFollowing ? GESTURE_SLICE_MS : sliceMs,
+      steps: this.encodeExactFrame(() => frame, context, gpu),
+      viewport: this.options.viewport,
+    };
     this.exactFrame = frame;
     this.continueExactFrame(context, frame);
   }
@@ -1332,26 +1406,35 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private continueExactFrame(context: LeasedWebgpuContext, frame: ExactFrame): void {
     // Without a cached frame there is nothing to show in between.
     const canWait = this.cacheReady && this.canceledFrameCount < MAX_CANCELED_FRAMES;
-    const startedAt = performance.now();
-    let rows = 0;
-    for (;;) {
-      const step = frame.steps.next();
-      if (step.done === true) return;
-      if (rows > 0 && (rows + step.value) * msPerRow > frame.sliceMs) {
-        this.submitExactFrame(context, frame);
-        rows = 0;
-        if (canWait) break;
-      }
-      rows += step.value;
-      frame.rows += step.value;
-    }
-    const submittedRows = frame.rows;
-    void waitForGpuWork(context.device.queue).then(() => {
-      learnRowDuration(performance.now() - startedAt, submittedRows);
-      if (this.exactFrame !== frame) return;
+    while (!canWait || this.partsInWork < MAX_PARTS_IN_WORK) {
+      do {
+        frame.rows += frame.nextRows;
+        const step = frame.steps.next();
+        if (step.done === true) return;
+        frame.nextRows = step.value;
+      } while (frame.rows === 0 || (frame.rows + frame.nextRows) * msPerRow <= frame.sliceMs);
+      this.submitExactFrame(context, frame);
+      this.watchPart(context, frame.rows);
       frame.rows = 0;
-      this.continueExactFrame(context, frame);
-    }, () => undefined);
+    }
+  }
+
+  /** Learns how long the GPU takes for these rows, and gives it more work after that. */
+  private watchPart(context: LeasedWebgpuContext, rows: number, onDone?: () => void): void {
+    const submittedAt = performance.now();
+    this.partsInWork += 1;
+    void waitForGpuWork(context.device.queue).then(() => {
+      const now = performance.now();
+      learnRowDuration(now - Math.max(submittedAt, this.gpuIdleAt), rows);
+      this.gpuIdleAt = now;
+    }, () => undefined).then(() => {
+      this.partsInWork -= 1;
+      if (this.disposed) return;
+      onDone?.();
+      const frame = this.exactFrame;
+      if (frame !== null) this.continueExactFrame(context, frame);
+      else if (this.exactRequested && this.canFollow()) this.drawExactFrame();
+    });
   }
 
   private submitExactFrame(context: LeasedWebgpuContext, frame: ExactFrame): void {
@@ -1377,23 +1460,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const displayRenderPlan = layout.plotRects.map((rect) =>
       rectToDevicePixels(rect, this.devicePixelRatio)
     );
-    const cacheScaleX = gpu.cacheWidth / canvas.width;
-    const cacheScaleY = gpu.cacheHeight / canvas.height;
-    const renderPlan = displayRenderPlan.map((rect) =>
-      scaleDeviceRect(rect, cacheScaleX, cacheScaleY)
-    );
+    const renderPlan = displayRenderPlan.map((rect) => addMargins(rect, frame.overscan));
     const easterEggFrame = this.createEasterEggFrame(gpu);
-    const renderViewport = createOverscanViewport(
-      options.viewport,
-      cacheScaleX,
-      cacheScaleY,
-    );
+    const renderViewport = addViewportMargins(options.viewport, displayRenderPlan, renderPlan);
     const visualizationMode = normalizeFastScatterVisualizationMode(
       options.visualizationMode,
     );
-    const frameViewport = visualizationMode === 'points'
-      ? renderViewport
-      : options.viewport;
     const frameAggregation = this.aggregation;
     const aggregateResidentBytes = calculateAggregateGpuResidentBytes(this.aggregatePlots);
     const drawColumns = gpu.clientViewAppliedEvaluation?.renderColumns ?? options.columns;
@@ -1512,7 +1584,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (densityPlots.length > 0) {
       for (const [plotIndex, plot] of gpu.plots.entries()) {
         const rect = renderPlan[plotIndex];
-        const yRange = frameViewport.yByPlot[plot.plotId];
+        const yRange = renderViewport.yByPlot[plot.plotId];
         if (rect === undefined || yRange === undefined) continue;
         writePlotUniforms(context.device, plot.uniformBuffer, createPointUniforms(plot, yRange, {
           canvasHeight: gpu.cacheHeight, canvasWidth: gpu.cacheWidth,
@@ -1564,7 +1636,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
     for (const [plotIndex, plot] of gpu.plots.entries()) {
       const rect = renderPlan[plotIndex];
-      const yRange = frameViewport.yByPlot[plot.plotId];
+      const yRange = renderViewport.yByPlot[plot.plotId];
       if (rect === undefined || yRange === undefined || rect.widthCssPx <= 0 || rect.heightCssPx <= 0) {
         continue;
       }
@@ -1596,8 +1668,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         updateEasterEggInstancePositions(resources);
         context.device.queue.writeBuffer(resources.buffer, 0, resources.instanceData);
         writeAggregateUniforms(context.device, resources.uniformBuffer, {
-          cacheScaleX,
-          cacheScaleY,
           canvasHeight: gpu.cacheHeight,
           canvasWidth: gpu.cacheWidth,
           cellHeightPx: 1,
@@ -1610,10 +1680,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           plotX: rect.xCssPx,
           plotY: rect.yCssPx,
           theme,
-          // Counter the interaction cache's overscan so normalized word
-          // coordinates retain the same visible padding as WebGL.
-          xRange: expandRange({ min: 0, max: 1 }, cacheScaleX),
-          yRange: expandRange({ min: 0, max: 1 }, cacheScaleY),
+          // The word fills the plot without its margins.
+          xRange: expandRange({ min: 0, max: 1 }, rect.widthCssPx / displayRenderPlan[plotIndex]!.widthCssPx),
+          yRange: expandRange({ min: 0, max: 1 }, rect.heightCssPx / displayRenderPlan[plotIndex]!.heightCssPx),
         });
         background.setBindGroup(0, resources.bindGroup);
         background.setPipeline(gpu.aggregatePipeline);
@@ -1627,8 +1696,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         );
         if (aggregatePlot !== undefined && aggregatePlot.instances.count > 0) {
           writeAggregateUniforms(context.device, aggregatePlot.uniformBuffer, {
-            cacheScaleX,
-            cacheScaleY,
             canvasHeight: gpu.cacheHeight,
             canvasWidth: gpu.cacheWidth,
             cellHeightPx: aggregatePlot.cellHeightPx,
@@ -1642,8 +1709,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
             plotY: rect.yCssPx,
             theme,
             xRange: {
-              min: frameViewport.x.min - aggregatePlot.instances.origin.x,
-              max: frameViewport.x.max - aggregatePlot.instances.origin.x,
+              min: renderViewport.x.min - aggregatePlot.instances.origin.x,
+              max: renderViewport.x.max - aggregatePlot.instances.origin.x,
             },
             yRange: { min: yRange.min - aggregatePlot.instances.origin.y, max: yRange.max - aggregatePlot.instances.origin.y },
           });
@@ -1714,24 +1781,34 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (this.cacheReady) {
       this.swapCacheTextures(context.device, gpu);
     }
+    this.cacheSnapshot = { overscan: frame.overscan, rects: renderPlan, viewport: cloneViewport(renderViewport) };
     this.encodeCompositePass(
       frame.encoder,
       gpu,
       displayRenderPlan,
       // The view can have moved on since the frame began.
       this.options.viewport,
-      frameViewport,
+      this.cacheSnapshot,
       theme,
       timingFrame === null ? undefined : { ...timingFrame.timestampWrites, beginningOfPassWriteIndex: undefined },
     );
     timingFrame?.resolve(frame.encoder);
-    const snapshot = cloneViewport(frameViewport);
-    this.cacheSnapshot = {
-      viewport: snapshot,
-    };
     this.cacheReady = true;
     this.exactFrame = null;
     this.canceledFrameCount = 0;
+    if (frame.isBehind) {
+      this.exactRequested = true;
+      this.scheduleDraw();
+    }
+    globalThis.clearTimeout(this.restTimer);
+    if (frame.overscan === MOVING_OVERSCAN) {
+      // The next gesture needs larger margins.
+      this.restTimer = globalThis.setTimeout(() => {
+        if (this.disposed || this.exactFrame !== null) return;
+        this.exactRequested = true;
+        this.scheduleDraw();
+      }, MOVING_INTERVAL_MS * 1.5);
+    }
     globalThis.clearTimeout(this.releaseTimer);
     this.releaseTimer = globalThis.setTimeout(() => {
       if (this.exactFrame === null) this.gpu?.pointLayer?.release();
@@ -2049,7 +2126,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.disposed || context === null || gpu === null || snapshot === null ||
       canvas.width <= 0 || canvas.height <= 0
     ) return;
-    if (this.inFlightCachedFrameCount >= 1) {
+    if (this.inFlightCachedFrameCount >= MAX_PARTS_IN_WORK) {
       this.coalescedFrameCount += 1;
       this.pendingDraw = true;
       return;
@@ -2081,7 +2158,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       gpu,
       renderPlan,
       this.options.viewport,
-      snapshot.viewport,
+      snapshot,
       this.options.theme ?? DEFAULT_THEME,
       timingFrame?.timestampWrites,
     );
@@ -2111,9 +2188,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private encodeCompositePass(
     encoder: GPUCommandEncoder,
     gpu: GpuResources,
-    renderPlan: readonly ReturnType<typeof rectToDevicePixels>[],
+    renderPlan: readonly DeviceRect[],
     currentViewport: FastScatterViewport,
-    cachedViewport: FastScatterViewport,
+    cached: CachedFrameSnapshot,
     theme: FastScatterTheme,
     timestampWrites?: GPURenderPassTimestampWrites,
   ): number {
@@ -2133,27 +2210,20 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     for (const [plotIndex, plot] of gpu.plots.entries()) {
       const rect = renderPlan[plotIndex];
       const currentY = currentViewport.yByPlot[plot.plotId];
-      const cachedY = cachedViewport.yByPlot[plot.plotId];
-      if (rect === undefined || currentY === undefined || cachedY === undefined) continue;
-      const encodedX = encodeXRangesForComposite(
-        currentViewport.x,
-        cachedViewport.x,
-        gpu.x.encoding,
-        gpu.xIndexedMode,
-      );
+      const cachedY = cached.viewport.yByPlot[plot.plotId];
+      const cachedRect = cached.rects[plotIndex];
+      if (rect === undefined || cachedRect === undefined || currentY === undefined || cachedY === undefined) continue;
       writeCompositeUniforms(this.context!.device, plot.compositeUniformBuffer, {
-        cachedX: encodedX.cached,
-        cachedY: encodeFastScatterWebgpuRange(cachedY, plot.y.encoding),
         canvasHeight: canvas.height,
         canvasWidth: canvas.width,
         cacheCanvasHeight: gpu.cacheHeight,
         cacheCanvasWidth: gpu.cacheWidth,
-        cachePlotHeight: rect.heightCssPx * (gpu.cacheHeight / canvas.height),
-        cachePlotWidth: rect.widthCssPx * (gpu.cacheWidth / canvas.width),
-        cachePlotX: rect.xCssPx * (gpu.cacheWidth / canvas.width),
-        cachePlotY: rect.yCssPx * (gpu.cacheHeight / canvas.height),
-        currentX: encodedX.current,
-        currentY: encodeFastScatterWebgpuRange(currentY, plot.y.encoding),
+        cachePlotHeight: cachedRect.heightCssPx,
+        cachePlotWidth: cachedRect.widthCssPx,
+        cachePlotX: cachedRect.xCssPx,
+        cachePlotY: cachedRect.yCssPx,
+        currentX: getImageShare(currentViewport.x, cached.viewport.x, cachedRect.widthCssPx, rect.widthCssPx),
+        currentY: getImageShare(currentY, cachedY, cachedRect.heightCssPx, rect.heightCssPx),
         plotHeight: rect.heightCssPx,
         plotWidth: rect.widthCssPx,
         plotX: rect.xCssPx,
@@ -2228,7 +2298,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     frameKind: 'cached' | 'exact' = 'exact',
     rows = 0,
   ): void {
-    const startedAt = performance.now();
     context.device.queue.submit([encoder.finish()]);
     timingFrame?.submitted();
     this.submittedFrameCount += 1;
@@ -2236,10 +2305,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.options.onViewportRender?.(this.options.viewport);
     if (frameKind === 'exact') this.inFlightExactFrameCount += 1;
     else this.inFlightCachedFrameCount += 1;
-    void waitForGpuWork(context.device.queue).catch(() => undefined).then(() => {
-      if (this.disposed) return;
+    const onDone = () => {
       if (frameKind === 'exact') {
-        learnRowDuration(performance.now() - startedAt, rows);
         this.inFlightExactFrameCount = Math.max(0, this.inFlightExactFrameCount - 1);
         this.settledFrameCount += 1;
       } else {
@@ -2257,6 +2324,14 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         this.pendingDraw = false;
         this.scheduleDraw();
       }
+    };
+    if (frameKind === 'exact') {
+      this.watchPart(context, rows, onDone);
+      return;
+    }
+    void waitForGpuWork(context.device.queue).catch(() => undefined).then(() => {
+      this.gpuIdleAt = performance.now();
+      if (!this.disposed) onDone();
     });
   }
 
@@ -2453,8 +2528,6 @@ function createHeatmapInstances(
 }
 
 interface AggregateUniformInput {
-  cacheScaleX: number;
-  cacheScaleY: number;
   canvasHeight: number;
   canvasWidth: number;
   cellHeightPx: number;
@@ -2482,8 +2555,8 @@ function writeAggregateUniforms(
   values.set([
     input.plotWidth,
     input.plotHeight,
-    input.devicePixelRatio * input.cacheScaleX,
-    input.devicePixelRatio * input.cacheScaleY,
+    input.devicePixelRatio,
+    input.devicePixelRatio,
   ], 8);
   values.set(input.theme.selectedOverlayColor, 12);
   values.set(getHoverOverlayColor(input.theme), 16);
@@ -3280,8 +3353,6 @@ function createCompositeBindGroup(
 }
 
 interface CompositeUniformInput {
-  cachedX: FastScatterRange;
-  cachedY: FastScatterRange;
   cacheCanvasHeight: number;
   cacheCanvasWidth: number;
   cachePlotHeight: number;
@@ -3290,6 +3361,7 @@ interface CompositeUniformInput {
   cachePlotY: number;
   canvasHeight: number;
   canvasWidth: number;
+  /** The view as a share of the cached ranges. */
   currentX: FastScatterRange;
   currentY: FastScatterRange;
   plotHeight: number;
@@ -3307,7 +3379,7 @@ function writeCompositeUniforms(
   const values = COMPOSITE_UNIFORM_SCRATCH;
   values.fill(0);
   values.set([input.currentX.min, input.currentX.max, input.currentY.min, input.currentY.max], 0);
-  values.set([input.cachedX.min, input.cachedX.max, input.cachedY.min, input.cachedY.max], 4);
+  values.set([0, 1, 0, 1], 4);
   values.set([input.canvasWidth, input.canvasHeight, input.plotX, input.plotY], 8);
   values.set([input.plotWidth, input.plotHeight, 0, 0], 12);
   values.set(input.subplotColor, 16);
@@ -3414,29 +3486,6 @@ function encodeXRangeForRender(
   return indexedMode === 0
     ? { origin: 0, range: encodeFastScatterWebgpuRange(range, encoding) }
     : encodeFastScatterWebgpuIndexedRange(range);
-}
-
-function encodeXRangesForComposite(
-  current: FastScatterRange,
-  cached: FastScatterRange,
-  encoding: ColumnEncoding,
-  indexedMode: 0 | 1 | 2,
-): { cached: FastScatterRange; current: FastScatterRange } {
-  if (indexedMode === 0) {
-    return {
-      cached: encodeFastScatterWebgpuRange(cached, encoding),
-      current: encodeFastScatterWebgpuRange(current, encoding),
-    };
-  }
-  const origin = clampInteger(
-    Math.floor(Math.min(current.min, current.max, cached.min, cached.max)),
-    0,
-    0xffff_ffff,
-  );
-  return {
-    cached: { max: cached.max - origin, min: cached.min - origin },
-    current: { max: current.max - origin, min: current.min - origin },
-  };
 }
 
 function validatePointColumns(columns: FastScatterPointColumns, spec: FastScatterPlotSpec): void {
@@ -3563,40 +3612,42 @@ function cloneViewport(viewport: FastScatterViewport): FastScatterViewport {
   };
 }
 
-function createOverscanViewport(
-  viewport: FastScatterViewport,
-  xScale: number,
-  yScale: number,
-): FastScatterViewport {
+/** The place of a plot in the cached frame, with whole pixels around it, so that the frame fits the canvas pixel by pixel. */
+function addMargins(rect: DeviceRect, overscan: number): DeviceRect {
+  const grow = (size: number) => size + 2 * Math.floor(size * (overscan - 1) / 2);
   return {
-    x: expandRange(viewport.x, xScale),
-    yByPlot: Object.fromEntries(
-      Object.entries(viewport.yByPlot).map(([plotId, range]) => [
-        plotId,
-        expandRange(range, yScale),
-      ]),
-    ),
+    ...rect,
+    heightCssPx: Math.max(1, grow(rect.heightCssPx)),
+    widthCssPx: Math.max(1, grow(rect.widthCssPx)),
+    // Leaves room for the margins of the plots before it.
+    xCssPx: Math.ceil(rect.xCssPx * overscan),
+    yCssPx: Math.ceil(rect.yCssPx * overscan),
   };
+}
+
+function addViewportMargins(
+  viewport: FastScatterViewport, rects: readonly DeviceRect[], larger: readonly DeviceRect[],
+): FastScatterViewport {
+  // All plots have the same width.
+  const width = Math.max(1, rects[0]?.widthCssPx ?? 1);
+  return {
+    x: expandRange(viewport.x, (larger[0]?.widthCssPx ?? width) / width),
+    yByPlot: Object.fromEntries(Object.entries(viewport.yByPlot).map(([plotId, range]) => {
+      const index = rects.findIndex(({ id }) => id === plotId);
+      return [plotId, index < 0 ? range : expandRange(range, larger[index]!.heightCssPx / Math.max(1, rects[index]!.heightCssPx))];
+    })),
+  };
+}
+
+function getImageShare(range: FastScatterRange, image: FastScatterRange, imageSize: number, size: number): FastScatterRange {
+  const [min, max] = locateInImage(range, image, imageSize, size);
+  return { max: max / imageSize, min: min / imageSize };
 }
 
 function expandRange(range: FastScatterRange, scale: number): FastScatterRange {
   const center = (range.min + range.max) / 2;
   const halfSpan = ((range.max - range.min) * Math.max(1, scale)) / 2;
   return { max: center + halfSpan, min: center - halfSpan };
-}
-
-function scaleDeviceRect(
-  rect: ReturnType<typeof rectToDevicePixels>,
-  xScale: number,
-  yScale: number,
-): ReturnType<typeof rectToDevicePixels> {
-  return {
-    ...rect,
-    heightCssPx: Math.max(1, Math.round(rect.heightCssPx * yScale)),
-    widthCssPx: Math.max(1, Math.round(rect.widthCssPx * xScale)),
-    xCssPx: Math.round(rect.xCssPx * xScale),
-    yCssPx: Math.round(rect.yCssPx * yScale),
-  };
 }
 
 function areViewportsEqual(
