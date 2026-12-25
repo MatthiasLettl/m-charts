@@ -31,27 +31,27 @@ function findChange(previous: RowMask, next: RowMask): RowMaskChange | null {
   let removedCount = 0;
   for (let index = 0; index < next.length; index += 1) {
     const before = previous[index]!;
-    const after = next[index]!;
-    if (before === after) continue;
-    addedCount += countBits(after & ~before);
-    removedCount += countBits(before & ~after);
+    const changed = before ^ next[index]!;
+    removedCount += countBits(changed & before);
+    addedCount += countBits(changed & ~before);
   }
   if (addedCount + removedCount > next.length * 32 * MAX_CHANGED_SHARE) return null;
-  const added = new Uint32Array(addedCount);
-  const removed = new Uint32Array(removedCount);
+  // Both lists get every row, and one of them keeps it. A processor would guess wrong for half of the branches.
+  const added = new Uint32Array(addedCount + 1);
+  const removed = new Uint32Array(removedCount + 1);
   addedCount = 0;
   removedCount = 0;
   for (let index = 0; index < next.length; index += 1) {
     const before = previous[index]!;
-    let bits = before ^ next[index]!;
-    const first = index * 32;
-    while (bits !== 0) {
-      const bit = bits & -bits;
-      const row = first + 31 - Math.clz32(bit);
-      if ((before & bit) === 0) added[addedCount++] = row;
-      else removed[removedCount++] = row;
-      bits ^= bit;
+    const last = index * 32 + 31;
+    for (let bits = before ^ next[index]!; bits !== 0; bits &= bits - 1) {
+      const zeros = Math.clz32(bits & -bits);
+      const wasActive = (before >>> (31 - zeros)) & 1;
+      added[addedCount] = last - zeros;
+      removed[removedCount] = last - zeros;
+      addedCount += 1 - wasActive;
+      removedCount += wasActive;
     }
   }
-  return { added, removed };
+  return { added: added.subarray(0, addedCount), removed: removed.subarray(0, removedCount) };
 }

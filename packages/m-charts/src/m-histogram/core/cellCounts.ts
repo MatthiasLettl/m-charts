@@ -31,6 +31,7 @@ interface FollowedCounts extends BinCounts {
  * the same as that of a new count.
  */
 export class CellCounts {
+  private readonly block = new Float64Array(1024);
   private known: FollowedCounts | null = null;
 
   constructor(private readonly values: NumberColumn, private readonly grid: BinGrid, private readonly findFirstRow: FindFirstRow) {}
@@ -103,15 +104,20 @@ export class CellCounts {
   }
 
   private addRows(known: FollowedCounts, rows: Uint32Array, step: 1 | -1): void {
-    const { grid, values } = this;
+    const { block, grid, values } = this;
     const { counts } = known;
     const { max, min } = grid;
-    for (let index = 0; index < rows.length; index += 1) {
-      const value = values[rows[index]!]!;
-      if (!(value >= min && value <= max)) continue;
-      const bin = findBin(grid, value);
-      if (bin < 0) known.dropped += step;
-      else counts[bin]! += step;
+    // First all reads from all over the column, so that they overlap.
+    for (let start = 0; start < rows.length; start += block.length) {
+      const count = Math.min(block.length, rows.length - start);
+      for (let index = 0; index < count; index += 1) block[index] = values[rows[start + index]!]!;
+      for (let index = 0; index < count; index += 1) {
+        const value = block[index]!;
+        if (!(value >= min && value <= max)) continue;
+        const bin = findBin(grid, value);
+        if (bin < 0) known.dropped += step;
+        else counts[bin]! += step;
+      }
     }
   }
 }

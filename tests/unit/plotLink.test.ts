@@ -4,6 +4,7 @@ import {
   createClientDataView, rowMaskToIndices, type ClientDataView, type RowMask,
 } from '../../packages/m-charts/src/client-data-view/index.js';
 import { createPlotLink, type PlotLinkResolution } from '../../packages/m-charts/src/plot-link/index.js';
+import { PreviewFrames } from '../../packages/m-charts/src/plot-link/previewFrames.js';
 import {
   registerLinkAdapter, type LinkGesture, type LinkListener, type LinkTileRequest,
 } from '../../packages/m-charts/src/client-data-view/core/linkAdapter.js';
@@ -591,7 +592,7 @@ assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);
   link.dispose();
 }
 
-// A frame without time left goes on in the next one, and the last shape reaches every plot.
+// A frame without time left goes on in the next one. All plots get one shape before the next one, and the last one reaches them all.
 {
   const { link, plots } = connect();
   const [a, b, c] = plots;
@@ -599,25 +600,64 @@ assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);
   let time = 0;
   performance.now = () => time;
   try {
+    const next = async () => {
+      nextFrame();
+      await Promise.resolve();
+    };
     for (const plot of [b, c]) plot.view.on('change', () => { time += 20; });
-    a.listener.preview(gesture([1, 2]));
-    nextFrame();
+    let reads = 0;
+    a.listener.preview({ kind: 'replace', rows: () => { reads += 1; return createRowMask([1, 2], rowCount); } });
+    await next();
     assert.deepEqual([b.rows, c.rows], [[1, 2], all], 'one plot per frame');
     a.listener.preview(gesture([1]));
-    nextFrame();
-    assert.deepEqual([b.rows, c.rows], [[1, 2], [1]], 'the plot that waits comes first');
-    nextFrame();
+    await next();
+    assert.deepEqual([b.rows, c.rows], [[1, 2], [1, 2]], 'the plot that waits gets the same rows');
+    assert.equal(reads, 1, 'one look at the rows serves all plots');
+    await next();
+    assert.deepEqual([b.rows, c.rows], [[1], [1, 2]]);
+    await next();
     assert.deepEqual([b.rows, c.rows], [[1], [1]]);
-    nextFrame();
+    await next();
     assert.equal(frames.length, 0, 'nothing is left to do');
     a.listener.preview(gesture([3]));
-    nextFrame();
+    await next();
     a.listener.commit(gesture([4]));
     assert.deepEqual([b.rows, c.rows], [[4], [4]], 'a commit reaches all plots at once');
-    nextFrame();
+    await next();
     assert.deepEqual([b.rows, c.rows], [[4], [4]]);
   } finally { performance.now = now; }
   link.dispose();
+}
+
+// Plots that draw in the next frame leave less time for others there.
+{
+  const now = performance.now;
+  let time = 0;
+  performance.now = () => time;
+  let timestamp = 0;
+  /** Runs a frame of the page, in which the plots draw before the link goes on. */
+  const run = (draw: number, look: (frame: PreviewFrames) => void) => {
+    time += 100;
+    timestamp += 1;
+    for (const frame of frames.splice(0)) frame(timestamp);
+    time += draw;
+    timing.begin(timestamp);
+    look(timing);
+  };
+  const timing = new PreviewFrames(1_000_000);
+  const [slow, quick] = [{}, {}];
+  try {
+    for (let step = 0; step < 8; step += 1) {
+      run(0, () => { assert.ok(timing.hasTime(slow), 'a free frame has time for any plot'); timing.run(slow, () => { time += 5; }); });
+      run(20, () => assert.equal(timing.hasTime(slow), false));
+      run(0, () => timing.run(quick, () => { time += 0.1; }));
+      run(1, () => { assert.ok(timing.hasTime(quick)); timing.run(quick, () => undefined); });
+    }
+    run(1, () => {
+      timing.run(quick, () => undefined);
+      assert.equal(timing.hasTime(slow), false, 'both would draw in the next frame');
+    });
+  } finally { performance.now = now; }
 }
 
 console.log('plot link tests passed');

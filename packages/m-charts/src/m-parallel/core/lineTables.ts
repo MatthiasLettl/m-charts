@@ -307,20 +307,32 @@ function countMaskedLines(input: LineCountInput, from: number, to: number): void
   }
 }
 
+const LISTED_ROWS = 1024;
+const listedA = new Float64Array(LISTED_ROWS);
+const listedB = new Float64Array(LISTED_ROWS);
+
 function countListedLines(
   { a, b, shiftA, shiftB, sign = 1, table, valuesA, valuesB }: LineCountInput, rows: Uint32Array, from: number, to: number,
 ): void {
   const { above: aboveA, high: highA, low: lowA, offset: offsetA, scale: scaleA } = createLookup(a);
   const { above: aboveB, high: highB, low: lowB, offset: offsetB, scale: scaleB } = createLookup(b);
   const width = lineTableSize(a);
-  for (let index = from; index < to; index++) {
-    const row = rows[index]!;
-    const x = valuesA[row - shiftA]! * scaleA + offsetA;
-    const y = valuesB[row - shiftB]! * scaleB + offsetB;
-    const column = x >= lowA && x <= highA ? x | 0 : outside(x, lowA, aboveA);
-    const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
-    const cell = (Math.imul(line, width) + column) | 0;
-    table[cell] = (table[cell]! + sign) | 0;
+  // First all reads from all over the columns, so that they overlap.
+  for (let start = from; start < to; start += LISTED_ROWS) {
+    const count = Math.min(LISTED_ROWS, to - start);
+    for (let index = 0; index < count; index++) {
+      const row = rows[start + index]!;
+      listedA[index] = valuesA[row - shiftA]!;
+      listedB[index] = valuesB[row - shiftB]!;
+    }
+    for (let index = 0; index < count; index++) {
+      const x = listedA[index]! * scaleA + offsetA;
+      const y = listedB[index]! * scaleB + offsetB;
+      const column = x >= lowA && x <= highA ? x | 0 : outside(x, lowA, aboveA);
+      const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
+      const cell = (Math.imul(line, width) + column) | 0;
+      table[cell] = (table[cell]! + sign) | 0;
+    }
   }
 }
 
