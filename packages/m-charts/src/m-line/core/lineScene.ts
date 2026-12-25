@@ -3,10 +3,11 @@ import { boundColumns } from '../../xy-plot/core/columnCache.js';
 import { createXyPointRef } from '../../xy-plot/core/pointRef.js';
 import { findRow } from '../../xy-plot/core/sourceSelection.js';
 import {
-  axisToPixel, createXyPlotRects, pixelToAxis, rectToDevicePixels, type XyPlotRect,
+  axisToPixel, createXyPlotRects, rectToDevicePixels, type XyPlotRect,
 } from '../../xy-plot/core/transforms.js';
 import type { XyColumns, XyHoverEvent } from '../../xy-plot/core/types.js';
 import { LineLevels, NO_POSITION } from './lineLevels.js';
+import { LineLookup } from './lineLookup.js';
 import {
   LinePicture, POINTS_PER_COLUMN, type LineContent, type LineDashLook, type LineDashLooks, type LineLayer, type LineTransform,
 } from './linePicture.js';
@@ -38,10 +39,6 @@ const SELECTION_HALO_CSS_PX = 2;
 const DOT_CSS_PX = 4;
 /** Dots of more lines would only hide them. */
 const MAX_HOVER_DOTS = 64;
-/** Rows this close to the pointer count as below it. */
-const HOVER_REACH_CSS_PX = 3;
-/** With more rows below the pointer, a line is as wide as the space between its peaks. */
-const MAX_HOVER_ROWS = 32;
 /** A line that ends further away has no value at the hovered position. */
 const MAX_VALUE_DISTANCE_CSS_PX = 24;
 
@@ -81,6 +78,13 @@ type LinePart = 'lines' | 'selection';
 /** Depth that the selection has for itself, however many lines there are. */
 const SELECTION_SLOTS = 4096;
 
+interface LineEntryGroup {
+  /** By series. */
+  readonly entries: readonly LineEntry[];
+  readonly plotId: string;
+  readonly yKey: string;
+}
+
 /** Pictures of one part of a subplot. */
 interface LinePictures {
   /** Whether the next one had to start again since the last one was ready. */
@@ -114,6 +118,7 @@ export class LineScene {
   /** What the pictures show, by part and subplot. Another object means that they are out of date. */
   private readonly contents = new Map<string, LineContent>();
   private entries: LineEntry[] | null = null;
+  private entryGroups: readonly LineEntryGroup[] | null = null;
   private frame: LineFrame | null = null;
   private heightCssPx = 0;
   private hoverDirty = true;
@@ -166,7 +171,7 @@ export class LineScene {
     this.options = next;
     if (next.columns !== previous.columns) this.resetColumns(previous.columns);
     if (next.spec !== previous.spec || next.theme !== previous.theme || next.columns !== previous.columns) {
-      this.entries = null;
+      this.resetEntries();
       this.validate();
     }
     if (next.selectedSourceIndices !== previous.selectedSourceIndices) this.resetSelection(previous.selectedSourceIndices);
@@ -223,7 +228,7 @@ export class LineScene {
       }
     }
     if (!hasSameLines) {
-      this.entries = null;
+      this.resetEntries();
       this.resetContents();
     } else if (this.contents.size + this.outdated.size > 0) this.outdateContents(this.findFirstChange(changes));
   }
@@ -271,6 +276,11 @@ export class LineScene {
     return (this.options.selectedSourceIndices?.length ?? 0) > 0 ? ['lines', 'selection'] : ['lines'];
   }
 
+  private resetEntries(): void {
+    this.entries = null;
+    this.entryGroups = null;
+  }
+
   private resetContents(): void {
     this.styles.length = 0;
     this.contents.clear();
@@ -301,103 +311,27 @@ export class LineScene {
     readonly pointerCssX: number; readonly pointerCssY: number; readonly source: LineHoverEvent['source'];
   }): LineHoverEvent | null {
     const startedAt = performance.now();
+    const { connectGaps = false, viewport } = this.options;
     const rect = this.getPlotRects().find(({ heightCssPx, widthCssPx, xCssPx, yCssPx }) =>
       pointerCssX >= xCssPx && pointerCssX <= xCssPx + widthCssPx && pointerCssY >= yCssPx && pointerCssY <= yCssPx + heightCssPx);
-    const yRange = rect && this.options.viewport.yByPlot[rect.id];
+    const yRange = rect && viewport.yByPlot[rect.id];
     if (rect === undefined || yRange === undefined) return null;
-    const { viewport } = this.options;
-    const toX = (pixel: number) => pixelToAxis(pixel, viewport.x, rect.xCssPx, rect.xCssPx + rect.widthCssPx);
-    // Rows outside of the view only matter for the segments that lead to them.
-    const reachStart = Math.max(viewport.x.min, toX(pointerCssX - HOVER_REACH_CSS_PX));
-    const reachEnd = Math.min(getAfter(viewport.x.max), toX(pointerCssX + HOVER_REACH_CSS_PX));
     const { ends, order, starts, x } = this.getRows();
-    // The same pixel columns as those of the drawn lines.
-    const columnStep = 1 / this.getArea(rect)!.xScale;
-    const firstColumn = Math.floor(reachStart / columnStep);
-    const columnCount = Math.ceil(2 * HOVER_REACH_CSS_PX * this.widthPx / this.widthCssPx) + 1;
-    let best: { distance: number; entry: LineEntry; lineDistance: number; position: number } | null = null;
-    let candidateCount = 0;
-    for (const entry of this.getEntries()) {
-      if (entry.plotId !== rect.id) continue;
-      const levels = this.getLevels(entry.yKey);
-      const seriesStart = starts[entry.series]!;
-      const seriesEnd = ends[entry.series]!;
-      const toPoint = (position: number) => this.getCanvasPoint(rect, order?.[position] ?? position, entry.yKey);
-      // The closest row of this line, and how far away the line itself is.
-      let row: { distance: number; position: number } | null = null;
-      let lineDistance = Infinity;
-      const consider = (position: number) => {
-        if (position === NO_POSITION) return;
-        if (x[position]! < viewport.x.min || x[position]! > viewport.x.max) return;
-        const point = toPoint(position);
-        const distance = Math.hypot(point.canvasX - pointerCssX, point.canvasY - pointerCssY);
-        candidateCount += 1;
-        lineDistance = Math.min(lineDistance, distance);
-        if (row === null || distance < row.distance) row = { distance, position };
-      };
-      // Many rows can lie below the pointer. Their peaks are what people point at.
-      const from = findPosition(x, reachStart, seriesStart, seriesEnd, seriesEnd - seriesStart);
-      const to = findPosition(x, reachEnd, from, seriesEnd);
-      const before = levels.last(seriesStart, from);
-      const after = levels.first(to, seriesEnd);
-      consider(before);
-      consider(after);
-      if (to - from <= MAX_HOVER_ROWS) {
-        let previous = before;
-        for (let position = from; position <= to; position += 1) {
-          const next = position === to ? after : levels.isActive(position) ? position : NO_POSITION;
-          if (next === NO_POSITION) continue;
-          if (position < to) consider(position);
-          if (previous !== NO_POSITION && (next - previous === 1 || this.options.connectGaps === true)) {
-            lineDistance = Math.min(lineDistance, getSegmentDistance(pointerCssX, pointerCssY, toPoint(previous), toPoint(next)));
-          }
-          previous = next;
-        }
-      } else {
-        const { after: right, before: left } = this.getNeighbors(entry, toX(pointerCssX));
-        consider(left);
-        consider(right);
-        // The rows can end before the pointer, next to a gap that the line crosses.
-        if (left !== NO_POSITION && right !== NO_POSITION && (right - left === 1 || this.options.connectGaps === true)) {
-          lineDistance = Math.min(lineDistance, getSegmentDistance(pointerCssX, pointerCssY, toPoint(left), toPoint(right)));
-        }
-        // A line with up to 8 rows per pixel column draws all of them, however many share one X. Single columns can have more.
-        const firstVisible = findPosition(x, viewport.x.min, seriesStart, seriesEnd, seriesEnd - seriesStart);
-        const visibleCount = findPosition(x, getAfter(viewport.x.max), to, seriesEnd, seriesEnd - to) - firstVisible;
-        const drawsAll = visibleCount <= 2 * POINTS_PER_COLUMN * rect.widthCssPx * this.widthPx / this.widthCssPx;
-        // So many rows fill the space between their peaks, except for gaps. More gaps would only be noise.
-        for (let start = levels.first(from, to), part = 1; start !== NO_POSITION; part += 1) {
-          const end = this.options.connectGaps === true || part === MAX_HOVER_ROWS ? to : levels.firstMissing(start, to);
-          for (let column = 1, position = start; column <= columnCount && position < end; column += 1) {
-            const next = column === columnCount ? end : findPosition(x, (firstColumn + column) * columnStep, position, end, end - position);
-            if (drawsAll || next - position <= 4 * POINTS_PER_COLUMN) {
-              for (; position < next; position += 1) if (levels.isActive(position)) consider(position);
-              continue;
-            }
-            levels.find(position, next);
-            consider(levels.first(position, next));
-            consider(levels.last(position, next));
-            consider(levels.min);
-            consider(levels.max);
-            position = next;
-          }
-          levels.find(start, end);
-          const { max, min } = levels;
-          lineDistance = Math.min(lineDistance, Math.max(0, toPoint(max).canvasY - pointerCssY, pointerCssY - toPoint(min).canvasY));
-          start = levels.first(end, to);
-        }
-      }
-      // The assignments happen in a callback, which TypeScript does not follow.
-      const closest = row as { distance: number; position: number } | null;
-      if (closest === null) continue;
-      // The pointer is on every line that is this close, so the closest row decides.
-      lineDistance = Math.max(HOVER_REACH_CSS_PX, lineDistance);
-      if (best === null || lineDistance < best.lineDistance ||
-        (lineDistance === best.lineDistance && closest.distance < best.distance)) best = { ...closest, entry, lineDistance };
+    const lookup = new LineLookup({
+      connectGaps, heightPx: rect.heightCssPx, leftPx: rect.xCssPx, pixelRatio: this.widthPx / this.widthCssPx, pointerX: pointerCssX,
+      pointerY: pointerCssY, topPx: rect.yCssPx, widthPx: rect.widthCssPx, x, xEnd: getAfter(viewport.x.max), xMax: viewport.x.max,
+      xMin: viewport.x.min, xStep: 1 / this.getArea(rect)!.xScale, yMax: yRange.max, yMin: yRange.min,
+    });
+    let hovered: LineEntry | null = null;
+    for (const { entries, plotId, yKey } of this.getEntryGroups()) {
+      if (plotId !== rect.id) continue;
+      const levels = this.getLevels(yKey);
+      const { values } = this.getColumn(yKey);
+      for (const entry of entries) if (lookup.test(levels, values, starts[entry.series]!, ends[entry.series]!)) hovered = entry;
     }
-    if (best === null) return null;
-    return this.createHover(best.entry, order?.[best.position] ?? best.position, rect, source, {
-      candidateCount, distancePx: best.distance, startedAt,
+    if (hovered === null) return null;
+    return this.createHover(hovered, order?.[lookup.position] ?? lookup.position, rect, source, {
+      candidateCount: lookup.candidateCount, distancePx: lookup.distance, startedAt,
     });
   }
 
@@ -446,41 +380,63 @@ export class LineScene {
 
   /** The hovered row, and the nearest row of every other line. */
   private getValues(row: number, hovered: LineEntry): LineHoverValue[] {
+    const values: LineHoverValue[] = [];
+    this.findValueRows(row, hovered, this.getEntryGroups(), (entry, own, rect) => {
+      values.push(this.createValue(entry, own, rect));
+      return true;
+    });
+    return values;
+  }
+
+  /** Calls `onRow` with the row of each line that is closest to the hovered one, until it returns false. */
+  private findValueRows(
+    row: number, hovered: LineEntry, groups: readonly LineEntryGroup[], onRow: (entry: LineEntry, row: number, rect: XyPlotRect) => boolean,
+  ): void {
     const { columns, viewport } = this.options;
     const { ends, order, starts, x } = this.getRows();
     const rects = new Map(this.getPlotRects().map((rect) => [rect.id, rect]));
     const hoveredX = columns.x[row]!;
     const reach = MAX_VALUE_DISTANCE_CSS_PX * (viewport.x.max - viewport.x.min) /
       Math.max(1, (rects.get(hovered.plotId) ?? [...rects.values()][0])?.widthCssPx ?? 1);
-    return this.getEntries().flatMap((entry) => {
-      const rect = rects.get(entry.plotId);
-      if (rect === undefined || viewport.yByPlot[entry.plotId] === undefined) return [];
-      if (entry === hovered) return [this.createValue(entry, row, rect)];
-      const start = starts[entry.series]!;
-      const end = ends[entry.series]!;
-      if (start === end || x[start]! - reach > hoveredX || x[end - 1]! + reach < hoveredX) return [];
+    // Rows outside of the view are not drawn.
+    const xMin = Math.max(hoveredX - reach, Math.min(viewport.x.min, hoveredX));
+    const xMax = Math.min(hoveredX + reach, Math.max(viewport.x.max, hoveredX));
+    for (const { entries, plotId, yKey } of groups) {
+      const rect = rects.get(plotId);
+      if (rect === undefined || viewport.yByPlot[plotId] === undefined) continue;
+      const levels = this.getLevels(yKey);
       // Lines of one table have their value in the same row.
-      if (entry.series === hovered.series && this.isRowActive(entry.yKey, row)) return [this.createValue(entry, row, rect)];
-      const { after, before } = this.getNeighbors(entry, hoveredX);
-      // Rows outside of the view are not drawn.
-      const position = [after, before]
-        .filter((at) => at !== NO_POSITION && x[at]! >= Math.min(viewport.x.min, hoveredX) && x[at]! <= Math.max(viewport.x.max, hoveredX))
-        .sort((left, right) => Math.abs(x[left]! - hoveredX) - Math.abs(x[right]! - hoveredX))[0];
-      if (position === undefined || Math.abs(x[position]! - hoveredX) > reach) return [];
-      return [this.createValue(entry, order?.[position] ?? position, rect)];
-    });
+      const isHoveredRowActive = this.isRowActive(yKey, row);
+      for (const entry of entries) {
+        let own = row;
+        if (entry !== hovered && (entry.series !== hovered.series || !isHoveredRowActive)) {
+          const start = starts[entry.series]!;
+          const end = ends[entry.series]!;
+          if (start === end || x[start]! > xMax || x[end - 1]! < xMin) continue;
+          const middle = findNearPosition(x, hoveredX, start, end);
+          const after = levels.first(middle, end);
+          const before = levels.last(start, middle);
+          const afterDistance = after === NO_POSITION || x[after]! > xMax ? Infinity : x[after]! - hoveredX;
+          const beforeDistance = before === NO_POSITION || x[before]! < xMin ? Infinity : hoveredX - x[before]!;
+          if (afterDistance === Infinity && beforeDistance === Infinity) continue;
+          const position = beforeDistance < afterDistance ? before : after;
+          own = order === null ? position : order[position]!;
+        }
+        if (!onRow(entry, own, rect)) return;
+      }
+    }
   }
 
   private createValue(entry: LineEntry, row: number, rect: XyPlotRect): LineHoverValue {
     const { columns } = this.options;
-    return {
-      ...getIdentity(entry),
-      color: this.getRowColor(entry, row),
-      canvasPoint: this.getCanvasPoint(rect, row, entry.yKey),
-      sourceIndex: columns.sourceIndex?.[row] ?? row,
-      x: columns.x[row]!,
-      y: columns.y[entry.yKey]![row]!,
-    };
+    const { hasSeries, id: lineId, label, plotId, series, yKey } = entry;
+    const color = this.getRowColor(entry, row);
+    const canvasPoint = this.getCanvasPoint(rect, row, yKey);
+    const sourceIndex = columns.sourceIndex?.[row] ?? row;
+    const x = columns.x[row]!;
+    const y = columns.y[yKey]![row]!;
+    return hasSeries ? { color, label, lineId, plotId, yKey, series, canvasPoint, sourceIndex, x, y }
+      : { color, label, lineId, plotId, yKey, canvasPoint, sourceIndex, x, y };
   }
 
   private getCanvasPoint(rect: XyPlotRect, row: number, yKey: string) {
@@ -494,29 +450,18 @@ export class LineScene {
   }
 
   private getRowEntry(row: number, plotId: string): LineEntry | undefined {
-    const series = this.options.columns.series?.[row] ?? 0;
-    const candidates = this.getEntries().filter((entry) =>
-      entry.plotId === plotId && entry.series === series && this.isRowActive(entry.yKey, row));
-    const sourceIndex = this.options.columns.sourceIndex?.[row] ?? row;
+    const { series: codes, sourceIndex } = this.options.columns;
+    const candidates = this.getEntryGroups().filter((group) => group.plotId === plotId && this.isRowActive(group.yKey, row))
+      .map(({ entries }) => entries[codes?.[row] ?? 0]!);
     const { hoveredLine } = this;
-    return candidates.find(({ id }) =>
-      hoveredLine?.sourceIndex === sourceIndex && hoveredLine.plotId === plotId && hoveredLine.lineId === id) ?? candidates[0];
+    return candidates.find(({ id }) => hoveredLine?.sourceIndex === (sourceIndex?.[row] ?? row) &&
+      hoveredLine.plotId === plotId && hoveredLine.lineId === id) ?? candidates[0];
   }
 
   private isRowActive(yKey: string, row: number): boolean {
     const { activeMask, x, y } = this.options.columns;
     return (activeMask === undefined || (activeMask[row >>> 5]! >>> (row & 31) & 1) === 1) &&
       Number.isFinite(x[row]) && Number.isFinite(y[yKey]![row]);
-  }
-
-  /** The rows with a value before and after `target`. */
-  private getNeighbors({ series, yKey }: LineEntry, target: number): { after: number; before: number } {
-    const { ends, starts, x } = this.getRows();
-    const levels = this.getLevels(yKey);
-    const start = starts[series]!;
-    const end = ends[series]!;
-    const middle = findPosition(x, target, start, end, end - start);
-    return { after: levels.first(middle, end), before: levels.last(start, middle) };
   }
 
   private getPlotRects(): XyPlotRect[] {
@@ -820,7 +765,7 @@ export class LineScene {
     const hovered = (this.hoveredLine === null ? undefined : this.getRowEntry(row, this.hoveredLine.plotId)) ??
       rects.map(({ id }) => this.getRowEntry(row, id)).find((entry) => entry !== undefined);
     if (hovered === undefined) return [];
-    const values = this.getValues(row, hovered);
+    const values = this.getHoverDots(row, hovered);
     const draws: LineDraw[] = [];
     let index = MAX_LINE_INDEX + 1;
     const guide = packUnitColor(theme.hoverGuideColor);
@@ -834,10 +779,8 @@ export class LineScene {
       const guideX = Math.round(area.left + (x - area.xMin) * area.xScale - guidePx / 2) + guidePx / 2;
       hoverPoints.addMark(guideX, area.top, guideX, area.bottom, guide, packLineStyle(index, guidePx));
       index += 1;
-      const shown = values.filter((value) => value.plotId === rect.id && (
-        values.length <= MAX_HOVER_DOTS || value.lineId === hovered.id ||
-        (value.series !== undefined && value.series === hovered.series)));
-      for (const { canvasPoint: { canvasX, canvasY }, color, lineId } of shown) {
+      for (const { canvasPoint: { canvasX, canvasY }, color, lineId, plotId } of values) {
+        if (plotId !== rect.id) continue;
         const isHovered = lineId === hovered.id && rect.id === hovered.plotId;
         const size = (isHovered ? 9 : 6) * pixelRatio;
         const px = canvasX * pixelRatio;
@@ -852,6 +795,21 @@ export class LineScene {
       });
     }
     return draws;
+  }
+
+  /** The values of every line, or only of the hovered ones when there are too many. */
+  private getHoverDots(row: number, hovered: LineEntry): LineHoverValue[] {
+    const values: LineHoverValue[] = [];
+    this.findValueRows(row, hovered, this.getEntryGroups(), (entry, own, rect) => {
+      values.push(this.createValue(entry, own, rect));
+      return values.length <= MAX_HOVER_DOTS;
+    });
+    if (values.length <= MAX_HOVER_DOTS) return values;
+    values.length = 0;
+    const isHovered = ({ hasSeries, id, series }: LineEntry) => id === hovered.id || (hasSeries && series === hovered.series);
+    const groups = this.getEntryGroups().map((group) => ({ ...group, entries: group.entries.filter(isHovered) }));
+    this.findValueRows(row, hovered, groups, (entry, own, rect) => values.push(this.createValue(entry, own, rect)) > 0);
+    return values;
   }
 
   /** Positions of the rows of a line inside the viewport. */
@@ -955,6 +913,17 @@ export class LineScene {
     return this.entries ??= createLineEntries(spec, columns, this.getRows().starts.length, theme?.lineColors);
   }
 
+  /** The lines by the column that they show, with one entry for each series. */
+  private getEntryGroups(): readonly LineEntryGroup[] {
+    if (this.entryGroups !== null) return this.entryGroups;
+    const entries = this.getEntries();
+    const size = this.options.columns.series === undefined ? 1 : this.getRows().starts.length;
+    return this.entryGroups = Array.from({ length: entries.length / size }, (_, group) => {
+      const own = entries.slice(group * size, (group + 1) * size);
+      return { entries: own, plotId: own[0]!.plotId, yKey: own[0]!.yKey };
+    });
+  }
+
   private getRows(): LineRows {
     return this.rows ??= createLineRows(this.options.columns);
   }
@@ -1027,7 +996,7 @@ export class LineScene {
     this.rows = null;
     this.columns.clear();
     this.levels.clear();
-    this.entries = null;
+    this.resetEntries();
     this.resetContents();
   }
 
@@ -1093,16 +1062,6 @@ function getPositiveRange(values: Float32Array): readonly [min: number, max: num
     max = Math.max(max, value);
   }
   return max === 0 ? [Infinity, 0] : [min, max];
-}
-
-type CanvasPoint = LineHoverValue['canvasPoint'];
-
-function getSegmentDistance(x: number, y: number, from: CanvasPoint, to: CanvasPoint): number {
-  const deltaX = to.canvasX - from.canvasX;
-  const deltaY = to.canvasY - from.canvasY;
-  const length = deltaX * deltaX + deltaY * deltaY;
-  const share = length === 0 ? 0 : Math.min(1, Math.max(0, ((x - from.canvasX) * deltaX + (y - from.canvasY) * deltaY) / length));
-  return Math.hypot(from.canvasX + share * deltaX - x, from.canvasY + share * deltaY - y);
 }
 
 function packUnitColor([red, green, blue, alpha]: readonly [number, number, number, number]): number {
