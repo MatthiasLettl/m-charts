@@ -66,6 +66,8 @@ export function DeviceTestExperiment() {
   const [crashedAt, setCrashedAt] = useState(guard.read);
   const testRef = useRef<AbortController | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  /** In CSS pixels. It stays the same during a test, and for the levels after it. */
+  const sizeRef = useRef({ height: '', width: '' });
   // Told once is enough.
   useEffect(() => guard.clear(), []);
 
@@ -104,13 +106,17 @@ export function DeviceTestExperiment() {
     run?.dispose();
     const stage = stageRef.current!;
     const screenMs = await measureScreen(signal);
-    // The controls of the running test have their place by now.
+    // The controls of the running test have their place by now. All levels get the same size, also when the bars of a phone come or go.
+    const frame = stage.parentElement!;
+    const room = countPixels(frame);
+    if (before.length === 0) sizeRef.current = { height: `${frame.clientHeight}px`, width: `${frame.clientWidth}px` };
+    Object.assign(stage.style, sizeRef.current);
     const pixels = countPixels(stage);
-    const watching = new ResizeObserver(() => { if (!isSameSize(pixels, countPixels(stage))) test.abort('resized'); });
+    const watching = new ResizeObserver(() => { if (!isSameSize(room, countPixels(frame))) test.abort('resized'); });
     signal.addEventListener('abort', () => watching.disconnect(), { once: true });
-    if (!signal.aborted) watching.observe(stage);
+    if (!signal.aborted) watching.observe(frame);
     // More levels only belong to the ones before at the same size.
-    const other = before.length > 0 && done !== null && !isSameSize(done.device.pixels, pixels) ? done : null;
+    const other = before.length > 0 && done !== null && (String(done.device.pixels) !== String(pixels) || !isSameSize(room, pixels)) ? done : null;
     if (other !== null) test.abort('resized');
     const device: DeviceInfo = other?.device ?? {
       gpu: shortenGpuName(info.gpu), info, isSoftware: info.software === true, looks, pixels, renderer: info.renderer,
@@ -129,6 +135,7 @@ export function DeviceTestExperiment() {
       },
     });
     guard.clear();
+    if (testRef.current === null || testRef.current === test) stage.removeAttribute('style');
     if (testRef.current !== test) return;
     testRef.current = null;
     // Ends the listeners above.
@@ -184,7 +191,7 @@ export function DeviceTestExperiment() {
         <div className="pointer-events-none absolute top-3 left-4 z-10 roomy:top-28 roomy:left-5"><LiveResults results={running.results} t={t} /></div>
       ) : run === null && done === null ? null : (
         <div className="relative z-10 grid min-h-full grid-cols-[minmax(0,1fr)] place-items-center p-4 roomy:absolute roomy:inset-0 roomy:overflow-auto roomy:pt-28 roomy:pb-8">
-          <div className="w-full max-w-[46rem] rounded-2xl border border-border bg-card p-5 text-foreground shadow-lg sm:p-7" data-testid="lab-test-card">
+          <div className="w-full max-w-[46rem] rounded-2xl border border-border bg-card p-5 text-foreground shadow-lg max-[24rem]:p-4 sm:p-7" data-testid="lab-test-card">
             {done === null ? (
               <>
                 {crashedAt === null ? null : (
@@ -258,10 +265,10 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
       </p>
       <h2 className="m-0 mt-2 text-2xl font-semibold tracking-tight text-balance sm:text-3xl" data-testid="lab-test-result">{headline}</h2>
       {steps.length === 0 ? null : (
-        <div className="-mx-5 mt-5 overflow-x-auto px-5 sm:-mx-7 sm:px-7">
-          <table className="w-full border-collapse text-[0.8125rem] tabular-nums sm:whitespace-nowrap">
+        <div className="-mx-5 mt-5 overflow-x-auto px-5 max-[24rem]:-mx-4 max-[24rem]:px-4 sm:-mx-7 sm:px-7">
+          <table className="w-full border-collapse text-[0.8125rem] tabular-nums max-[24rem]:text-xs sm:whitespace-nowrap">
             <thead>
-              <tr className="text-left text-xs text-muted-foreground align-bottom [&>th]:pr-2.5 [&>th]:pb-2 [&>th]:font-medium sm:[&>th]:pr-4">
+              <tr className="text-left text-xs text-muted-foreground align-bottom max-[24rem]:text-[0.6875rem] [&>th]:pr-2.5 max-[24rem]:[&>th]:pr-1.5 [&>th]:pb-2 [&>th]:font-medium sm:[&>th]:pr-4">
                 <th scope="col">{t('Points')}</th>
                 <th className="w-full sm:min-w-32" scope="col">{t('Slowest pictures')}</th>
                 <th className="text-right max-sm:hidden" scope="col">{t('Per second')}</th>
@@ -272,7 +279,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
             </thead>
             <tbody>
               {steps.map((step) => (
-                <tr className="border-t border-border whitespace-nowrap [&>*]:py-2 [&>*]:pr-2.5 sm:[&>*]:pr-4" key={step.count}>
+                <tr className="border-t border-border whitespace-nowrap [&>*]:py-2 [&>*]:pr-2.5 max-[24rem]:[&>*]:pr-1.5 sm:[&>*]:pr-4" key={step.count}>
                   <th className="text-left font-medium" scope="row">{t.compact(step.count)}</th>
                   <td><TimeBar isOver={step.slowestMs > report.limitMs} limit={report.limitMs} text={formatMs(step.slowestMs, t)} value={step.slowestMs} /></td>
                   <td className="text-right max-sm:hidden">{t.number(Math.round(step.fps))}</td>

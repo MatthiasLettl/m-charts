@@ -61,6 +61,12 @@ export const getLabTexts = createTexts({
   'Lasso': 'Lasso',
   'Fly again': 'Noch einmal fliegen',
   'Whole galaxy': 'Ganze Galaxie',
+  'Drag around stars to select them, scroll or pinch to zoom, click a star for its values. One of them is not a star.':
+    'Zieh um Sterne herum, um sie auszuwählen, zoome mit dem Mausrad oder zwei Fingern und klick einen Stern für seine Werte an. Einer davon ist kein Stern.',
+  'Drag around stars to select them, scroll or pinch to zoom. One of them is not a star.':
+    'Zieh um Sterne herum, um sie auszuwählen, und zoome mit dem Mausrad oder zwei Fingern. Einer davon ist kein Stern.',
+  'Drag to move, scroll or pinch to zoom. One of the stars is not a star.':
+    'Zieh, um dich zu bewegen, und zoome mit dem Mausrad oder zwei Fingern. Einer der Sterne ist kein Stern.',
   'Drag to move, scroll or pinch to zoom, click a star for its values. One of them is not a star.':
     'Zieh, um dich zu bewegen, zoome mit dem Mausrad oder zwei Fingern, klick auf einen Stern für seine Werte. Einer davon ist kein Stern.',
   'Show me': 'Zeig ihn mir',
@@ -115,9 +121,9 @@ export const getLabTexts = createTexts({
   'Test again': 'Noch einmal testen',
   'Change the test': 'Test ändern',
   'Go on to 100 million (at least {$gigabytes :number} GB of memory)': 'Weiter bis 100 Millionen (mindestens {$gigabytes :number} GB Speicher)',
-  'The test stopped, because the page was not visible.': 'Der Test wurde beendet, weil die Seite nicht sichtbar war.',
+  'The test stopped because the page was hidden.': 'Der Test wurde beendet, weil die Seite nicht sichtbar war.',
   'The test stopped because the chart was resized.': 'Der Test wurde beendet, weil sich die Größe des Diagramms geändert hat.',
-  'The reason could not be found, as not every comparison ran.': 'Der Grund ließ sich nicht finden, weil nicht jeder Vergleich lief.',
+  'Some comparisons could not run, so the cause is unclear.': 'Manche Vergleiche liefen nicht, deshalb ist der Grund unklar.',
   'Test cancelled.': 'Test abgebrochen.',
   'Cancelled. Smooth up to {$count :number} points so far.': 'Abgebrochen. Bisher flüssig bis {$count :number} Punkte.',
   'Even the smallest level was too much for this device.': 'Schon die kleinste Stufe war zu viel für dieses Gerät.',
@@ -228,7 +234,7 @@ export const getLabTexts = createTexts({
   'Show': 'Zeig',
   'the latest': 'das Neueste',
   'everything': 'alles',
-  'your view': 'deinen Ausschnitt',
+  'your view': 'Ausschnitt',
   'Arrived so far': 'Bisher angekommen',
   'That is all this page keeps': 'Mehr behält diese Seite nicht',
   'Again': 'Noch einmal',
@@ -237,15 +243,15 @@ export const getLabTexts = createTexts({
   'Center': 'Mitte',
   'West': 'West',
   'South': 'Süd',
-  'Five simulated earthquake sensors that never stop measuring. Scroll or pinch to zoom into any moment, down to single measurements, while new ones keep pouring in.':
-    'Fünf simulierte Erdbebensensoren, die nie aufhören zu messen. Zoome mit dem Mausrad oder zwei Fingern in jeden Moment, bis hin zu einzelnen Messungen, während immer neue dazukommen.',
+  'Five simulated earthquake sensors at work. Scroll or pinch to zoom into any moment, down to single measurements, while new ones keep pouring in.':
+    'Fünf simulierte Erdbebensensoren bei der Arbeit. Zoome mit dem Mausrad oder zwei Fingern in jeden Moment, bis hin zu einzelnen Messungen, während immer neue dazukommen.',
 
   '10,000 lines': '10.000 Linien',
   'Lines': 'Linien',
   '{$count :number} lines': '{$count :number} Linien',
   'Reading {$count :number} electricity meters…': '{$count :number} Stromzähler werden abgelesen …',
   'One simulated day of electricity in {$count :number} homes. Nine of them behave strangely. Can you spot them?':
-    'Ein simulierter Tag Strom in {$count :number} Haushalten. Neun davon verhalten sich seltsam. Findest du sie?',
+    'Ein simulierter Tag im Stromverbrauch von {$count :number} Haushalten. Neun davon verhalten sich seltsam. Findest du sie?',
   'Opacity of each line': 'Deckkraft jeder Linie',
   'Highlight': 'Hervorheben',
   'the habits': 'die Gewohnheiten',

@@ -15,7 +15,7 @@ import { DragShape } from './DragShape.tsx';
 import { LabChoice, LabSlider } from './LabControls.tsx';
 import { PlotHost } from './PlotHost.tsx';
 import { Stage } from './Stage.tsx';
-import { moveRange, useSteeringKeys, type Steering } from './steering.ts';
+import { fitTicks, moveRange, stayInside, type Steering, useSteeringKeys } from './steering.ts';
 import { useLabParam } from './useLabParam.ts';
 import { reportLoss, useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
 
@@ -83,13 +83,17 @@ export function LinesExperiment() {
     reportLoss(plot, fail);
     plot.on('viewportundorequest', () => plot.commands.setViewport(VIEWPORT, 'programmatic'));
     plot.on('hoverchange', (event) => setHover(event === null ? null : { home: homes.home[event.point.sourceIndex]!, hour: homes.hour[event.point.sourceIndex]!, power: homes.power[event.point.sourceIndex]! }));
-    plot.use(createDefaultLineAxes({ formatTick: ({ axis, value }) => formatRef.current(axis, value), xTickCount: host.clientWidth < 600 ? 3 : 7, yTickCount: 4, yTitle: false }));
+    const axes = createDefaultLineAxes({ formatTick: ({ axis, value }) => formatRef.current(axis, value), yTickCount: 4, yTitle: false });
+    plot.use(axes);
+    const stopFitting = fitTicks(host, axes, 7);
+    stayInside(plot, ID, () => ({ x: VIEWPORT.x, y: VIEWPORT.yByPlot[ID]! }));
     plot.use(createDefaultLineBindings({
       gestures: { click: 'inspect', 'double-click': 'undo', drag: 'zoom', move: 'inspect', 'right-drag': false, 'touch-drag': 'pan', 'touch-hold-drag': false, 'touch-tap': 'inspect', wheel: { action: 'zoom', axisMode: 'xy' } },
       inputElement: host, suppressContextMenu: true,
     }));
     return {
       dispose() {
+        stopFitting();
         plot.dispose();
         setHover(null);
       },
@@ -117,7 +121,7 @@ export function LinesExperiment() {
           />
           <LabSlider format={(value) => t.number(value / 100, { style: 'percent' })} label={t('Opacity of each line')} max={60} min={1} onChange={setOpacity} step={1} testId="lab-opacity" value={opacity} />
           <LabChoice label={t('Highlight')} onChange={setShows} options={[['all', t('the habits')], ['strange', t('the strange ones')]]} testId="lab-highlight" value={shows} />
-          <p className="m-0 flex h-9 pointer-coarse:h-10 items-center gap-2 text-[0.8125rem] text-muted-foreground tabular-nums sm:ml-auto" data-testid="lab-home">
+          <p className="m-0 flex h-5 w-full items-center gap-2 text-[0.8125rem] text-muted-foreground tabular-nums min-[90rem]:ml-auto min-[90rem]:h-9 min-[90rem]:w-auto" data-testid="lab-home">
             {hover === null || habit === null ? t('Tap or point at a line') : (
               <>
                 <span aria-hidden="true" className="size-2 rounded-full" style={{ background: `rgb(${getColor(themeMode, habit).join(' ')})` }} />

@@ -1,6 +1,8 @@
 /** What a chart reports about one drawing. */
 export interface DrawMetrics {
   readonly detail?: string;
+  /** What stands for the points. Not all charts have a choice. */
+  readonly displayMode?: string;
   readonly durationMs?: number;
   readonly gpuDurationMs?: number;
   readonly phase: string;
@@ -40,11 +42,11 @@ const IDLE: FrameStats = {
   cpuMs: null, drawnPoints: null, fps: 0, gpuMs: null, isMoving: false, slowestMs: 0, visiblePoints: null,
 };
 
-/** Only WebGPU tells how many points it drew. WebGL2 draws all of them. */
-function readDrawnPoints(detail: string | undefined, visible: number | null): number | null {
-  if (detail === undefined) return visible;
+/** Only WebGPU tells how many points it drew. WebGL2 draws all of them, and a heatmap counts all of them. */
+export function readDrawnPoints({ detail, displayMode = 'points', visiblePointCount = null }: Pick<DrawMetrics, 'detail' | 'displayMode'> & { readonly visiblePointCount?: number | null | undefined }): number | null {
+  if (detail === undefined || displayMode !== 'points') return visiblePointCount;
   const { lodPointCount } = JSON.parse(detail) as { lodPointCount?: number };
-  return lodPointCount ?? visible;
+  return lodPointCount ?? visiblePointCount;
 }
 
 /** While the points of the next picture are on their way, WebGPU moves the last one. */
@@ -81,8 +83,7 @@ export function createFrameMeter(): FrameMeter {
   let isDrawn = false;
   let cpu: number[] = [];
   let gpuMs: number | null = null;
-  let detail: string | undefined;
-  let visiblePoints: number | null = null;
+  let picture: DrawMetrics | null = null;
   const publish = () => {
     const now = performance.now();
     const last = times.at(-1);
@@ -91,10 +92,10 @@ export function createFrameMeter(): FrameMeter {
     const recent = times.slice(1).map((time, index) => time - times[index]!);
     // At rest the last values stay, so that they can be read.
     stats = {
-      cpuMs: cpu.length === 0 ? stats.cpuMs : median(cpu), drawnPoints: readDrawnPoints(detail, visiblePoints), gpuMs, isMoving,
+      cpuMs: cpu.length === 0 ? stats.cpuMs : median(cpu), drawnPoints: picture === null ? null : readDrawnPoints(picture), gpuMs, isMoving,
       fps: isMoving ? Math.round((times.length - 1) / (times.at(-1)! - times[0]!) * 1000) : stats.fps,
       slowestMs: isMoving ? quantile(recent, 0.95) : stats.slowestMs,
-      visiblePoints,
+      visiblePoints: picture?.visiblePointCount ?? null,
     };
     cpu = [];
     if (!isMoving) {
@@ -126,10 +127,7 @@ export function createFrameMeter(): FrameMeter {
       if (event.gpuDurationMs !== undefined) gpuMs = event.gpuDurationMs;
       if (event.phase !== 'render' || isLaterReport(event)) return;
       if (event.durationMs !== undefined) cpu.push(event.durationMs);
-      if (event.visiblePointCount !== undefined && !isOldPicture(event)) {
-        visiblePoints = event.visiblePointCount;
-        detail = event.detail;
-      }
+      if (event.visiblePointCount !== undefined && !isOldPicture(event)) picture = event;
       meter.draw();
     },
     reset() {
@@ -139,8 +137,7 @@ export function createFrameMeter(): FrameMeter {
       times = [];
       cpu = [];
       gpuMs = null;
-      detail = undefined;
-      visiblePoints = null;
+      picture = null;
       stats = IDLE;
       for (const listener of listeners) listener();
     },

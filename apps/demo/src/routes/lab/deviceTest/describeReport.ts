@@ -23,7 +23,7 @@ export const formatMs = (value: number, t: LabTexts): string => (
 
 export function describeHeadline(report: TestReport, t: LabTexts): string {
   const best = findBest(report);
-  if (report.end === 'hidden') return t('The test stopped, because the page was not visible.');
+  if (report.end === 'hidden') return t('The test stopped because the page was hidden.');
   if (report.end === 'resized') return t('The test stopped because the chart was resized.');
   if (report.end === 'aborted') return best === null ? t('Test cancelled.') : t('Cancelled. Smooth up to {$count :number} points so far.', { count: best });
   if (best === null) return t('Even the smallest level was too much for this device.');
@@ -34,7 +34,7 @@ export function describeHeadline(report: TestReport, t: LabTexts): string {
 export function describeNotes(report: TestReport, { isSoftware, looks }: DeviceInfo, t: LabTexts): readonly string[] {
   const { cause, end, failedAt, later, limitMs, screenMs, slowdown, steps, variants } = report;
   const count = failedAt ?? 0;
-  const isSample = [...steps, ...variants].some(({ count: all, drawnPoints }) => drawnPoints !== null && drawnPoints < all * 0.9);
+  const isSample = [...steps, ...(cause === 'renderer' ? variants : [])].some(({ count: all, drawnPoints }) => drawnPoints !== null && drawnPoints < all * 0.9);
   const hasBoth = variants.some(({ isSmall }) => isSmall) && variants.some(({ count: all }) => all < count);
   const notes = [
     end === 'slow' ? t('At {$count :number} points, more than one picture in 20 took longer than {$limit}\u00A0ms in both runs. That is when movement starts to look choppy.', { count, limit: String(Math.round(limitMs)) }) : null,
@@ -46,7 +46,7 @@ export function describeNotes(report: TestReport, { isSoftware, looks }: DeviceI
     cause === 'pixels' ? t('A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.') : null,
     cause === 'points' ? t('A quarter of the points helped most: the number of points is the limit.') : null,
     cause === 'renderer' ? t('The other renderer helped most. You can switch in the header.') : null,
-    cause === 'unknown' && !hasBoth ? t('The reason could not be found, as not every comparison ran.') : null,
+    cause === 'unknown' && !hasBoth ? t('Some comparisons could not run, so the cause is unclear.') : null,
     cause !== 'unknown' || !hasBoth ? null : variants.some(({ isOtherRenderer }) => isOtherRenderer)
       ? t('Neither fewer pixels nor fewer points nor the other renderer helped much. Other programs or the processor may be the limit.')
       : t('Neither fewer pixels nor fewer points helped much. Other programs or the processor may be the limit.'),

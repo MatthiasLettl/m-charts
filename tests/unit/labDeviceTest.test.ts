@@ -5,7 +5,7 @@ import { easeInOut, fitSpan, getFarthestSpan, getFlightPlace, stayInSky, toPlace
 import { createCrashGuard } from '../../apps/demo/src/routes/lab/deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, writeReport, type DeviceInfo } from '../../apps/demo/src/routes/lab/deviceTest/describeReport.ts';
 import { findCause, runDeviceTest, type DeviceTestSetup, type Step, type StepResult } from '../../apps/demo/src/routes/lab/deviceTest/runDeviceTest.ts';
-import { createFrameMeter, getGaps, isNewPicture, quantile } from '../../apps/demo/src/routes/lab/frameMeter.ts';
+import { createFrameMeter, getGaps, isNewPicture, quantile, readDrawnPoints } from '../../apps/demo/src/routes/lab/frameMeter.ts';
 import { moveRange } from '../../apps/demo/src/routes/lab/steering.ts';
 import { getColumns, getTiles } from '../../apps/demo/src/routes/lab/wall.ts';
 
@@ -153,15 +153,18 @@ assert.ok(!describeNotes({ ...fast.report, screenMs: 0 }, device, t).some((note)
 // What both runs share decides what is compared, not a second problem of the last one.
 const shared = await test((step, runs) => result(step, step.count < 5000 ? {} : step.isSmall ? { completeMs: 100, slowestMs: 90 } : { completeMs: runs.length === 3 ? 1500 : 20, slowestMs: 90 }));
 assert.deepEqual([shared.report.end, shared.report.cause], ['slow', 'points']);
-// Only what ran is mentioned, also when only the other renderer drew a sample.
+// Only what ran is mentioned, and the sample of the other renderer only when that one helped.
 const alone = await test((step) => result(step, { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }), undefined, { hasOtherRenderer: false });
 assert.equal(alone.report.cause, 'unknown');
 assert.ok(!describeNotes(alone.report, device, t).some((note) => note.includes('renderer')));
 const uncompared = await test((step) => { if (step.isSmall || step.isOtherRenderer || step.count === 25_000) throw new Error('no'); return result(step, { slowestMs: step.count > 50_000 ? 90 : 17 }); });
 assert.deepEqual([uncompared.report.cause, uncompared.report.variants.length], ['unknown', 0]);
-assert.ok(describeNotes(uncompared.report, device, t).some((note) => note.includes('could not be found')) && !describeNotes(uncompared.report, device, t).some((note) => note.includes('Neither')));
-const otherSample = await test((step) => result(step, step.isOtherRenderer ? { drawnPoints: 500 } : { slowestMs: step.count > 50_000 ? 90 : 17 }));
-assert.ok(describeNotes(otherSample.report, device, t).some((note) => note.includes('at most a million')));
+assert.ok(describeNotes(uncompared.report, device, t).some((note) => note.includes('cause is unclear')) && !describeNotes(uncompared.report, device, t).some((note) => note.includes('Neither')));
+for (const isBetter of [true, false]) {
+  const sampled = await test((step) => result(step, step.isOtherRenderer ? { drawnPoints: 500, slowestMs: isBetter ? 17 : 90 } : { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }));
+  assert.equal(sampled.report.cause, isBetter ? 'renderer' : 'unknown');
+  assert.equal(describeNotes(sampled.report, device, t).some((note) => note.includes('at most a million')), isBetter);
+}
 assert.match(writeReport(slow.report, device, getLabTexts('de')), /Test GPU · 100 × 50 px/u);
 
 // A level that never finished is known until someone cleared it.
@@ -172,3 +175,7 @@ assert.equal(guard.read(), 5000);
 guard.clear();
 assert.equal(guard.read(), null);
 assert.equal(createCrashGuard(() => { throw new Error('refused'); }).read(), null);
+
+// A sample only counts where points stand for points.
+const lod = { detail: '{"lodPointCount":10}', visiblePointCount: 40 };
+assert.deepEqual([readDrawnPoints(lod), readDrawnPoints({ ...lod, displayMode: 'points' }), readDrawnPoints({ ...lod, displayMode: 'heatmap' }), readDrawnPoints({ visiblePointCount: 40 })], [10, 10, 40, 40]);

@@ -16,7 +16,7 @@ import { DragShape, type DragSource } from './DragShape.tsx';
 import { LabChoice } from './LabControls.tsx';
 import { Stage } from './Stage.tsx';
 import { useLabParam } from './useLabParam.ts';
-import { useLabRun, type LabRun, type LabTools, type PlotInfo } from './useLabRun.ts';
+import { isMemoryError, useLabRun, type LabRun, type LabTools, type PlotInfo } from './useLabRun.ts';
 import { createWall, getColumns, getTiles, getZoneColors, TILE_BLEED, type Tile, type Wall } from './wall.ts';
 
 const COLUMN_NAMES = {
@@ -38,11 +38,16 @@ export function WallExperiment() {
     return () => { isActive = false; };
   }, [renderer]);
   const chosen = renderer === 'auto' ? found : renderer;
+  const giveUpWebgpu = useCallback(() => setFound('webgl2'), []);
   // The number of charts depends on it.
-  return chosen === null ? null : <WallStage key={chosen} renderer={chosen} />;
+  return chosen === null ? null : <WallStage key={chosen} onRefused={renderer === 'auto' && chosen === 'webgpu' ? giveUpWebgpu : null} renderer={chosen} />;
 }
 
-function WallStage({ renderer }: { renderer: 'webgl2' | 'webgpu' }) {
+function WallStage({ onRefused, renderer }: {
+  /** The browser offered WebGPU, but it does not start. */
+  onRefused: (() => void) | null;
+  renderer: 'webgl2' | 'webgpu';
+}) {
   const t = useTexts(getLabTexts);
   const { themeMode } = useThemeMode();
   const [isSmall] = useState(isSmallDevice);
@@ -56,9 +61,12 @@ function WallStage({ renderer }: { renderer: 'webgl2' | 'webgpu' }) {
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<WallRun> => {
     const rides = await loadLabRows({ count: rowCount, kind: 'rides' }, signal);
     const hosts = new Map([...host.querySelectorAll<HTMLElement>('[data-tile]')].map((element) => [element.dataset.tile!, element]));
-    const wall = await createWall(hosts, tiles, rides, { fail, meter, onProgress, renderer, signal, themeMode });
+    const wall = await createWall(hosts, tiles, rides, { fail, meter, onProgress, renderer, signal, themeMode }).catch((error: unknown) => {
+      if (!signal.aborted && !isMemoryError(error)) onRefused?.();
+      throw error;
+    });
     return { ...wall, info: getInfo(wall) };
-  }, [renderer, rowCount, themeMode, tiles]);
+  }, [onRefused, renderer, rowCount, themeMode, tiles]);
   const session = useLabRun(create);
   const { hostRef, run } = session;
 

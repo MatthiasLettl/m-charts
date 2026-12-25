@@ -65,7 +65,7 @@ export function StreamExperiment() {
         { label: t('New values per second'), value: t.number(rowsPerSecond * SENSOR_KEYS.length) },
       ]}
       session={session}
-      text={t('Five simulated earthquake sensors that never stop measuring. Scroll or pinch to zoom into any moment, down to single measurements, while new ones keep pouring in.')}
+      text={t('Five simulated earthquake sensors at work. Scroll or pinch to zoom into any moment, down to single measurements, while new ones keep pouring in.')}
       title={t('Data stream')}
     >
       <div className="absolute inset-y-0 right-0 -left-6 sm:left-0"><PlotHost hostRef={hostRef} /></div>

@@ -42,6 +42,23 @@ async function countColors(page: Page, clip?: { height: number; width: number; x
   }, picture);
 }
 
+/** How many pixels have almost this color. */
+async function countNear(page: Page, clip: { height: number; width: number; x: number; y: number }, color: readonly number[]): Promise<number> {
+  const picture = (await page.screenshot({ clip })).toString('base64');
+  return page.evaluate(async ([source, wanted]) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${source}`;
+    await image.decode();
+    const canvas = Object.assign(document.createElement('canvas'), { height: image.height, width: image.width });
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, image.width, image.height);
+    let count = 0;
+    for (let at = 0; at < data.length; at += 4) if (wanted.every((part, index) => Math.abs(data[at + index]! - part) < 40)) count += 1;
+    return count;
+  }, [picture, color] as const);
+}
+
 for (const renderer of RENDERERS) {
   for (const [experiment, title] of EXPERIMENTS) {
     test(`${experiment} draws with ${renderer}, and asks for nothing once it runs`, async ({ page }) => {
@@ -170,6 +187,9 @@ test('dragging zooms into the drawn box, also in a rule', async ({ page }) => {
   await page.mouse.move(800, 450, { steps: 6 });
   await page.mouse.up();
   await expect.poll(() => countColors(page, edge)).toBeGreaterThan(before * 2);
+  // And back, also out of a small box.
+  await page.mouse.dblclick(640, 370);
+  await expect.poll(() => countColors(page, edge)).toBeLessThan(before * 1.5);
 });
 
 test('a word stays in the address, and the point cloud stays a word', async ({ page }) => {
@@ -214,12 +234,20 @@ test('the device test stops within a second, and when the page is hidden', async
     Object.defineProperty(document, 'hidden', { configurable: true, value: true });
     document.dispatchEvent(new Event('visibilitychange'));
   });
-  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped, because the page was not visible.');
+  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped because the page was hidden.');
 
   await page.reload();
   await page.getByTestId('lab-test-start').click();
   await expect(page.getByTestId('lab-test-status')).toContainText('points');
   await page.waitForTimeout(300);
+  // The bars of a phone come and go. The points keep their room.
+  const canvas = page.getByTestId('lab-stage').locator('canvas').first();
+  const getHeight = () => canvas.evaluate((element) => element.clientHeight);
+  const height = await getHeight();
+  await page.setViewportSize({ height: 660, width: 1280 });
+  await page.waitForTimeout(300);
+  expect(await getHeight()).toBe(height);
+  await expect(page.getByTestId('lab-test-result')).toHaveCount(0);
   await page.setViewportSize({ height: 720, width: 900 });
   await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped because the chart was resized.');
 });
@@ -334,6 +362,69 @@ test('a graphics card that gives up ends the device test', async ({ page }) => {
     for (const canvas of document.querySelectorAll<HTMLCanvasElement>('[data-testid="lab-stage"] canvas')) canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
   });
   await expect(page.getByTestId('lab-test-card')).toContainText('the graphics card gave up');
+});
+
+test('nobody can move the stream and the lines to where nothing is', async ({ page }) => {
+  await page.setViewportSize({ height: 800, width: 1280 });
+  const steer = async () => {
+    const box = (await page.getByTestId('lab-plot').boundingBox())!;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await page.mouse.move(x, y);
+    for (const key of ['Control', 'Shift', 'Alt'] as const) {
+      await page.keyboard.down(key);
+      for (let turn = 0; turn < 3; turn += 1) await page.mouse.wheel(0, -300);
+      await page.waitForTimeout(300);
+      await page.keyboard.up(key);
+    }
+    for (let turn = 0; turn < 12; turn += 1) await page.mouse.wheel(0, 600);
+    await page.waitForTimeout(400);
+    for (const button of ['left', 'middle'] as const) {
+      await page.mouse.move(x, y);
+      await page.mouse.down({ button });
+      await page.mouse.move(x + 300, y + 150, { steps: 5 });
+      await page.mouse.up({ button });
+    }
+    await page.waitForTimeout(400);
+  };
+  const getLabels = () => page.getByTestId('lab-stage').locator('svg text').allTextContents();
+
+  await open(page, 'experiment=lines&renderer=webgl2&lines=few');
+  await ready(page);
+  await expect.poll(getLabels).toContain('24:00');
+  await steer();
+  for (const label of await getLabels()) expect(label).toMatch(/^(([01]\d|2[0-4]):[0-5]\d|-?[0-4](\.\d)? kW|)$/u);
+  // Fewer times fit on a phone.
+  await page.setViewportSize({ height: 800, width: 360 });
+  await expect.poll(async () => (await getLabels()).filter((label) => label.includes(':')).length).toBeLessThan(5);
+
+  await page.setViewportSize({ height: 800, width: 1280 });
+  await open(page, 'experiment=stream&renderer=webgl2&rate=slow');
+  await ready(page);
+  await page.waitForTimeout(1500);
+  await steer();
+  expect((await getLabels()).filter((label) => /[-\u2212]/u.test(label))).toEqual([]);
+  // Each line runs at the height of its name.
+  const names = page.getByTestId('lab-stage').locator('li');
+  await expect(names).toHaveCount(5);
+  const stage = (await page.getByTestId('lab-stage').boundingBox())!;
+  for (const name of await names.all()) {
+    const { height, y } = (await name.boundingBox())!;
+    const clip = { height: 24, width: 300, x: stage.x + 20, y: y + height / 2 - 12 };
+    const color = await name.evaluate((element) => getComputedStyle(element).color.match(/\d+/gu)!.map(Number));
+    expect(await countNear(page, clip, color), await name.textContent() ?? '').toBeGreaterThan(20);
+  }
+});
+
+test('the wall hangs with WebGL2 when WebGPU is there but does not start', async ({ page }) => {
+  test.skip(!HAS_GPU, 'Needs an adapter.');
+  await page.addInitScript(() => { GPUAdapter.prototype.requestDevice = () => Promise.reject(new Error('Not today.')); });
+  await open(page, 'experiment=wall');
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByTestId('lab-wall').locator('[data-tile]')).toHaveCount(12);
+  await page.getByTestId('lab-hud').click();
+  await expect(page.getByTestId('lab-diagnosis')).toContainText('WebGL2');
+  await expect(page.getByRole('alert')).toHaveCount(0);
 });
 
 test('the wall keeps its time of day', async ({ page }) => {

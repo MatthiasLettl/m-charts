@@ -102,6 +102,7 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
   };
   /** On the way back to the size it started with. While the globe turns, every picture does a part of it. */
   let isGoingHome = false;
+  const isMoving = () => motion === 'all' || (motion === 'planes' && planeCount > 0);
   const step = (now: number) => {
     const passed = Math.min(100, now - last) / 1000;
     last = now;
@@ -113,14 +114,12 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
       isGoingHome &&= missing !== 0 && zoom !== home.zoom;
       plot.commands.setViewport({ ...viewport, center: { ...viewport.center, x: x < -180 ? x + 360 : x }, zoom }, 'programmatic');
     }
-    if (motion !== 'none') {
-      seconds += passed;
-      movePlanes();
-    }
-    frame = motion !== 'none' ? requestAnimationFrame(step) : 0;
+    seconds += passed;
+    if (planeCount > 0) movePlanes();
+    frame = isMoving() ? requestAnimationFrame(step) : 0;
   };
   const wake = () => {
-    if (frame !== 0 || motion === 'none') return;
+    if (frame !== 0 || !isMoving()) return;
     last = performance.now();
     frame = requestAnimationFrame(step);
   };
@@ -182,6 +181,7 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     setPlanes(next) {
       planeCount = next;
       movePlanes();
+      wake();
     },
     steering: {
       home: reset,

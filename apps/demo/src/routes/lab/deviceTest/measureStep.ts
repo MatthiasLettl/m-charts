@@ -4,7 +4,7 @@ import type { PlotRenderer } from '@matthiaslettl/m-charts';
 import { createLazyIndexedArray } from '../../../data/identity.ts';
 import { loadLabRows } from '../../../data/lab/loadLabRows.ts';
 import { animate, getFlightPlace, wait, type Place } from '../camera.ts';
-import { getGaps, isNewPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
+import { getGaps, isNewPicture, median, quantile, readDrawnPoints, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
 import { AXES, createSky, getSkyTheme, type Sky } from '../skyPlot.ts';
 import type { PlotInfo } from '../useLabRun.ts';
 import type { Step, StepResult } from './runDeviceTest.ts';
@@ -49,12 +49,7 @@ function countPictures() {
   let latest = null as DrawMetrics | null;
   let onNext = () => {};
   return {
-    getDrawnPoints(): number | null {
-      if (latest === null) return null;
-      // Only WebGPU tells how many it drew. WebGL2 draws all of them.
-      const { lodPointCount } = JSON.parse(latest.detail ?? '{}') as { lodPointCount?: number };
-      return lodPointCount ?? latest.visiblePointCount ?? null;
-    },
+    getDrawnPoints: () => (latest === null ? null : readDrawnPoints(latest)),
     metrics(event: DrawMetrics) {
       if (!isNewPicture(event)) return;
       times.push(performance.now());

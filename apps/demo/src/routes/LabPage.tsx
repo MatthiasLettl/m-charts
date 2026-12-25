@@ -7,6 +7,7 @@ import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../intl/texts/lab.ts';
 import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
 import { createThemeAwareTo } from '../state/themeMode.ts';
+import { useDemoRenderer } from '../state/demoRenderer.ts';
 import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { ExplorerHeader } from './explorer/ExplorerHeader.tsx';
 import { LabReportContext } from './lab/labReport.ts';
@@ -40,6 +41,10 @@ export function LabPage() {
     return experiment === EXPERIMENTS[0]!.id ? to : `${to}${to.includes('?') ? '&' : '?'}experiment=${experiment}`;
   };
   const isDrawn = info !== null;
+  // Between two pictures the header keeps what it said.
+  const [requested] = useDemoRenderer();
+  const [last, setLast] = useState<PlotInfo['renderer'] | null>(null);
+  if (info !== null && info.renderer !== last) setLast(info.renderer);
   // After the first picture comes the rest of the lab, which is small. Then it asks for nothing from the network any more.
   useEffect(() => {
     if (!isDrawn) return;
@@ -63,7 +68,7 @@ export function LabPage() {
           <Button asChild size="sm"><Link to={linkTo('test')}><Gauge aria-hidden="true" />{t('Test my device')}</Link></Button>
         )}
         overviewTo={createThemeAwareTo('/', search, themePreference)}
-        renderer={info?.renderer ?? null}
+        renderer={info?.renderer ?? (requested === 'auto' ? last : requested)}
         sentence={(
           <>
             <span className="xl:hidden">{t('Lab: millions of points to play with')}</span>

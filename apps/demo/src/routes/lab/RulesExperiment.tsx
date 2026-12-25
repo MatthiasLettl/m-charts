@@ -114,9 +114,11 @@ export function RulesExperiment() {
   useEffect(() => { run?.apply({ above, isDark, look }); }, [above, isDark, look, run]);
   useEffect(() => {
     const action = drag === 'zoom' ? ZOOM : drag;
-    sky?.setGestures({ 'double-click': false, drag: action, 'touch-drag': action });
+    sky?.setGestures({ 'double-click': 'undo', drag: action, 'touch-drag': action });
     if (drag !== 'select') sky?.plot.commands.clearSelection();
   }, [drag, sky]);
+  // Nobody gets lost in a small box.
+  useEffect(() => sky?.plot.on('viewportundorequest', () => { void sky.fly(sky.home(), 900); }), [sky]);
   useSteeringKeys(hostRef, useMemo(() => (sky === null ? null : steerSky(sky)), [sky]));
 
   const chooseLook = (next: RuleLook) => {

@@ -247,7 +247,9 @@ export function GalaxyExperiment() {
       session={session}
       text={(
         <>
-          {t('Drag to move, scroll or pinch to zoom, click a star for its values. One of them is not a star.')}{' '}
+          {tool === 'lasso'
+            ? look === 'heatmap' ? t('Drag around stars to select them, scroll or pinch to zoom. One of them is not a star.') : t('Drag around stars to select them, scroll or pinch to zoom, click a star for its values. One of them is not a star.')
+            : look === 'heatmap' ? t('Drag to move, scroll or pinch to zoom. One of the stars is not a star.') : t('Drag to move, scroll or pinch to zoom, click a star for its values. One of them is not a star.')}{' '}
           <button
             className="pointer-events-auto inline min-h-0 border-0 bg-transparent p-0 text-[length:inherit] font-medium text-foreground underline decoration-border-strong underline-offset-4 shadow-none hover:bg-transparent hover:decoration-foreground"
             data-testid="lab-secret"

@@ -159,6 +159,6 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
 
 /** Dragging selects in every chart, and nothing else can go wrong. */
 const GESTURES = {
-  'alt+wheel': false, click: false, 'ctrl+wheel': false, 'double-click': false, drag: 'select', 'key:escape': false, 'meta+wheel': false,
-  'middle-drag': false, move: false, 'touch-drag': 'select', wheel: false,
+  'alt+shift+drag': false, 'alt+wheel': false, click: false, 'ctrl+wheel': false, 'double-click': false, drag: 'select', 'key:escape': false, 'meta+wheel': false,
+  'middle-drag': false, move: false, 'shift+wheel': false, 'touch-drag': 'select', wheel: false,
 } as const;

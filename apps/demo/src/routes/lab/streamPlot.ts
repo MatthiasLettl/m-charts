@@ -6,7 +6,7 @@ import { createSensors, SENSOR_KEYS } from '../../data/lab/sensors.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { getLineTheme } from '../../theme/plotTheme.ts';
 import type { FrameMeter } from './frameMeter.ts';
-import { moveRange, type Steering } from './steering.ts';
+import { fitTicks, moveRange, stayInside, type Steering } from './steering.ts';
 import { reportLoss, type PlotInfo } from './useLabRun.ts';
 
 /** From the first sensor at the top to the last one at the bottom. */
@@ -68,20 +68,23 @@ export async function createStream(host: HTMLElement, { fail, formatTime, maxRow
   plot.streaming.done.catch((error: unknown) => { if (!receiving.signal.aborted) fail(error); });
   plot.on('metrics', meter.metrics);
   reportLoss(plot, fail);
-  plot.use(createDefaultLineAxes({
+  const axes = createDefaultLineAxes({
     formatTick({ axis, value }) {
       if (axis === 'y') return '';
       const { max, min } = plot.commands.getStateSnapshot().viewport.x;
       return formatTime(value, Math.min(6, Math.max(0, Math.ceil(-Math.log10((max - min) / 5)) + 1)));
     },
-    xTickCount: host.clientWidth < 600 ? 3 : 6,
     yTitle: false,
-  }));
+  });
+  plot.use(axes);
+  const stopFitting = fitTicks(host, axes, 6);
   const zoom = { action: 'zoom', axisMode: 'x' } as const;
   const pan = { action: 'pan', axisMode: 'x' } as const;
   plot.use(createDefaultLineBindings({
     gestures: {
-      click: false, 'double-click': false, drag: pan, 'key:escape': false, move: false, 'right-drag': zoom, 'touch-drag': pan, 'touch-hold-drag': false, 'touch-pinch': zoom, wheel: zoom,
+      // The names of the sensors stay where they are, so nothing moves or stretches their lines up or down.
+      'alt+shift+drag': false, 'alt+wheel': zoom, click: false, 'ctrl+right-drag': false, 'ctrl+shift+right-drag': false, 'ctrl+wheel': zoom, 'double-click': false, drag: pan,
+      'key:escape': false, 'middle-drag': pan, move: false, 'right-drag': zoom, 'shift+right-drag': false, 'shift+wheel': zoom, 'touch-drag': pan, 'touch-hold-drag': false, 'touch-pinch': zoom, wheel: zoom,
     },
     inputElement: host, suppressContextMenu: true,
   }));
@@ -91,6 +94,7 @@ export async function createStream(host: HTMLElement, { fail, formatTime, maxRow
     onFollow(null);
   });
   const getEnd = () => plot.streaming.getProgress().loadedCount / rowsPerSecond;
+  stayInside(plot, ID, () => ({ x: { max: Math.max(WINDOW_SECONDS, getEnd()), min: 0 }, y: SHOWN }));
   let frame = requestAnimationFrame(function step() {
     frame = requestAnimationFrame(step);
     const end = getEnd();
@@ -115,12 +119,13 @@ export async function createStream(host: HTMLElement, { fail, formatTime, maxRow
   return {
     dispose() {
       cancelAnimationFrame(frame);
+      stopFitting();
       receiving.abort();
       plot.dispose();
     },
     follow,
     getRowCount: () => plot.streaming.getProgress().loadedCount,
     info: plot.getDiagnostics(),
-    steering: { home: () => follow('latest'), pan: (right) => steer({ by: right }), zoom: (factor) => steer({ factor }) },
+    steering: { home: () => follow('all'), pan: (right) => steer({ by: right }), zoom: (factor) => steer({ factor }) },
   };
 }

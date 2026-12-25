@@ -1,5 +1,7 @@
 import { useEffect, type RefObject } from 'react';
 
+import type { LinePlotInstance } from '@matthiaslettl/m-charts';
+
 import type { Sky } from './skyPlot.ts';
 
 /** What the keyboard can do with a picture. */
@@ -34,6 +36,28 @@ export function moveRange({ max, min }: Range, { by = 0, factor = 1, limits = { 
   const middle = (min + max) / 2 + by * (max - min);
   const start = Math.max(limits.min, Math.min(limits.max - span, middle - span / 2));
   return { max: start + span, min: start };
+}
+
+interface Limits { readonly x: Range; readonly y: Range }
+/** Nobody can drag, pinch or scroll a chart to where nothing is. */
+export function stayInside(plot: Pick<LinePlotInstance, 'commands' | 'on'>, plotId: string, getLimits: () => Limits) {
+  plot.on('viewportchange', ({ phase, reason, viewport }) => {
+    if (reason === 'programmatic' || reason === 'stream') return;
+    const y = viewport.yByPlot[plotId]!;
+    const limits = getLimits();
+    const next = { x: moveRange(viewport.x, { limits: limits.x }), y: moveRange(y, { limits: limits.y }) };
+    const isInside = [[next.x, viewport.x], [next.y, y]].every(([to, from]) => Math.abs(to!.min - from!.min) + Math.abs(to!.max - from!.max) < 1e-9 * (from!.max - from!.min) + 1e-12);
+    if (!isInside) plot.commands.setViewport({ x: next.x, yByPlot: { [plotId]: next.y } }, 'programmatic', phase);
+  });
+}
+
+/** Only as many times below a chart as have room, also after a phone was turned. */
+export function fitTicks(host: HTMLElement, axes: { readonly update: (options: { xTickCount: number }) => void }, most: number): () => void {
+  const fit = () => axes.update({ xTickCount: host.clientWidth < 600 ? 3 : most });
+  const resizing = new ResizeObserver(fit);
+  resizing.observe(host);
+  fit();
+  return () => resizing.disconnect();
 }
 
 /** Moves through the picture with the keyboard: arrows, plus and minus, and 0 for all of it. */
