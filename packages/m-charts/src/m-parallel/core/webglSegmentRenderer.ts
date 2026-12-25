@@ -56,7 +56,7 @@ export interface ParallelWebgl2SelectedUpdateMetrics {
 }
 
 export interface ParallelWebgl2SegmentRendererOptions {
-  /** Pairwise screen-bin resolution of the density modes. */
+  /** Bins along each axis in the density modes. Default: one per row of pixels. */
   binResolution?: number;
   /** Adjacent-axis segments drawn directly before `auto` switches to hybrid. */
   directSegmentLimit?: number;
@@ -64,7 +64,7 @@ export interface ParallelWebgl2SegmentRendererOptions {
   preserveDrawingBuffer?: boolean;
   /** `auto` (default) draws directly up to `directSegmentLimit`, hybrid above it. */
   renderMode?: ParallelRenderMode;
-  /** Exact records drawn over the density in hybrid mode. */
+  /** Lines that stand for all rows where WebGL2 cannot count them. */
   representativeRecordLimit?: number;
   theme?: ParallelFastTheme;
 }

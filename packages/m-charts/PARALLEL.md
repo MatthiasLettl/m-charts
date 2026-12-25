@@ -171,10 +171,10 @@ How to use them is described in [Parallel coordinates](#parallel-coordinates).
 | `theme` | `ParallelFastTheme` | Colors of the background, lines and selection. |
 | `selectedSourceIndices` | `Uint32Array` | Source rows shown as selected. |
 | `onMetrics` | `(event: ParallelFastRendererMetricsEvent) => void` | Called with every `metrics`. |
-| `binResolution` | `number` | Pairwise screen-bin resolution. Creation-only. |
+| `binResolution` | `number` | Bins along each axis in the density modes. Default: one per row of pixels. Creation-only. |
 | `directSegmentLimit` | `number` | Maximum directly rendered adjacent-axis segments. Creation-only. |
 | `renderMode` | `'auto' \| 'density' \| 'direct'` | Controls automatic direct/density selection. Creation-only. |
-| `representativeRecordLimit` | `number` | Maximum exact-style records overlaid in density mode. Creation-only. |
+| `representativeRecordLimit` | `number` | Without effect on the picture, because the counts hold every row. Creation-only. |
 | `axisViewports` | `ParallelAxisViewports` | Visible range per axis. An axis without one shows all of its data. |
 | `baseCanvasClassName` | `string` | CSS class of the canvas with the lines. |
 | `baseCanvasLabel` | `string` | Accessible name of the canvas with the lines. |
