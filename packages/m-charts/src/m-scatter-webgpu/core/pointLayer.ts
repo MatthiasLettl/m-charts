@@ -1,16 +1,11 @@
 import { getCoverageLevels, type CoveragePhase } from '../../plot-engine/core/coverage.js';
 import { WebgpuCoverage } from '../../plot-engine-webgpu/core/coverage.js';
+import type { ScatterPointStyles } from './pointStyles.js';
 import { FAST_SCATTER_WEBGPU_CULL_SHADER } from './shaders.js';
 
 export interface ScatterPointBuffers {
-  readonly rotations: GPUBuffer;
   readonly selected: GPUBuffer;
-  readonly sizes: GPUBuffer | null;
-  readonly styleBytes: number;
-  readonly styles: GPUBuffer;
-  readonly stylesHigh: GPUBuffer;
-  /** Bytes in `styles` when the styles need two buffers, otherwise 0. */
-  readonly styleSplitBytes: number;
+  readonly styles: ScatterPointStyles;
   readonly visible: GPUBuffer;
   readonly x: GPUBuffer;
   readonly y: GPUBuffer;
@@ -26,24 +21,22 @@ export interface ScatterPointPass {
   readonly width: number;
 }
 
-const CULL_BINDINGS = [1, 2, 3, 6, 7, 8] as const;
+const CULL_BINDINGS = [1, 2, 3, 5, 6, 7] as const;
 
 export function createScatterPointGroup(
   device: GPUDevice, layout: GPUBindGroupLayout, uniforms: GPUBuffer, buffers: ScatterPointBuffers,
-  bindings: readonly number[] = [1, 2, 3, 4, 5, 6, 7, 8], rows = buffers.selected,
+  bindings: readonly number[] = [1, 2, 3, 4, 5, 6, 7], rows = buffers.selected,
 ): GPUBindGroup {
-  const { rotations, selected, sizes, styleBytes, styles, stylesHigh, styleSplitBytes, visible, x, y } = buffers;
+  const { selected, styles: { colors, forms }, visible, x, y } = buffers;
+  // Styles that are not there are not read, but every binding needs a buffer.
   const resources: Record<number, GPUBufferBinding> = {
     1: { buffer: x },
     2: { buffer: y },
-    3: { buffer: styles, size: styleSplitBytes === 0 ? styleBytes : styleSplitBytes },
+    3: { buffer: colors ?? visible },
     4: { buffer: rows },
-    5: { buffer: rotations },
-    // Unsplit styles leave this binding free for exact sizes of points.
-    6: styleSplitBytes !== 0 ? { buffer: stylesHigh, size: styleBytes - styleSplitBytes }
-      : sizes !== null ? { buffer: sizes } : { buffer: styles, size: styleBytes },
-    7: { buffer: selected },
-    8: { buffer: visible },
+    5: { buffer: forms ?? visible },
+    6: { buffer: selected },
+    7: { buffer: visible },
   };
   return device.createBindGroup({
     entries: [{ binding: 0, resource: { buffer: uniforms } }, ...bindings.map((binding) => ({ binding, resource: resources[binding]! }))],
@@ -58,10 +51,7 @@ export class ScatterPointLayer {
   private readonly cullPipeline: GPUComputePipeline;
   private readonly drawPipeline: GPURenderPipeline;
 
-  constructor(private readonly device: GPUDevice, private readonly pointLayout: GPUBindGroupLayout, { constants, module }: {
-    readonly constants: Record<string, number>;
-    readonly module: GPUShaderModule;
-  }) {
+  constructor(private readonly device: GPUDevice, private readonly pointLayout: GPUBindGroupLayout, module: GPUShaderModule) {
     this.coverage = new WebgpuCoverage(device);
     this.cullLayout = device.createBindGroupLayout({
       entries: [
@@ -72,7 +62,7 @@ export class ScatterPointLayer {
     });
     this.cullPipeline = device.createComputePipeline({
       compute: {
-        constants, entryPoint: 'cullMarks',
+        entryPoint: 'cullMarks',
         module: device.createShaderModule({ code: FAST_SCATTER_WEBGPU_CULL_SHADER, label: 'm-scatter-webgpu/cull-shader' }),
       },
       label: 'm-scatter-webgpu/cull-pipeline',
@@ -92,7 +82,7 @@ export class ScatterPointLayer {
       label: 'm-scatter-webgpu/covered-point-pipeline',
       layout: device.createPipelineLayout({ bindGroupLayouts: [pointLayout] }),
       primitive: { topology: 'triangle-strip' },
-      vertex: { constants, entryPoint: 'pointVertex', module },
+      vertex: { entryPoint: 'pointVertex', module },
     });
   }
 

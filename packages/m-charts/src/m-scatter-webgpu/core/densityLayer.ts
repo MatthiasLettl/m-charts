@@ -61,8 +61,7 @@ export class ScatterDensityLayer {
   private selected: GPUTexture | null = null;
   private readonly tonePipeline: GPURenderPipeline;
 
-  constructor(private readonly device: GPUDevice, { constants, format, layout, module }: {
-    constants: Record<string, number>;
+  constructor(private readonly device: GPUDevice, { format, layout, module }: {
     format: GPUTextureFormat;
     layout: GPUPipelineLayout;
     module: GPUShaderModule;
@@ -81,7 +80,7 @@ export class ScatterDensityLayer {
       label: 'm-scatter-webgpu/density-accumulate',
       layout,
       primitive: { topology: 'point-list' },
-      vertex: { constants, entryPoint: 'densityVertex', module },
+      vertex: { entryPoint: 'densityVertex', module },
     });
     const toneModule = device.createShaderModule({ code: TONE_SHADER, label: 'm-scatter-webgpu/density-tone' });
     this.tonePipeline = device.createRenderPipeline({

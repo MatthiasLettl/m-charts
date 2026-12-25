@@ -15,6 +15,7 @@ layout(location = 2) in vec4 a_color;
 uniform vec2 u_xRange;
 uniform vec2 u_yRange;
 uniform vec2 u_size;
+uniform vec4 u_tint;
 uniform float u_colorMixAmount;
 uniform vec3 u_colorMixColor;
 uniform bool u_hasSelected;
@@ -30,7 +31,8 @@ void main() {
   vec2 clip = (min(position * u_size, u_size - 0.5) / u_size) * 2.0 - 1.0;
   gl_PointSize = 1.0;
   gl_Position = inside && !hidden ? vec4(clip, 0.0, 1.0) : vec4(2.0, 2.0, 0.0, 1.0);
-  v_color = vec4(mix(a_color.rgb, u_colorMixColor, clamp(u_colorMixAmount, 0.0, 1.0)), a_color.a);
+  vec4 color = a_color * u_tint;
+  v_color = vec4(mix(color.rgb, u_colorMixColor, clamp(u_colorMixAmount, 0.0, 1.0)), color.a);
   v_selected = u_hasSelected && isMarked(u_selected, gl_VertexID) ? 1.0 : 0.0;
 }
 `;
@@ -170,6 +172,8 @@ export class ScatterWebglDensityLayer {
     gl.uniform1i(accumulate('u_selected'), 1);
     gl.uniform1i(accumulate('u_hasActive'), hasActive ? 1 : 0);
     gl.uniform1i(accumulate('u_hasSelected'), hasSelected ? 1 : 0);
+    const [r, g, b, a] = theme.defaultPointColor;
+    gl.uniform4f(accumulate('u_tint'), ...points.getTint({ defaultColor: [r / 255, g / 255, b / 255, a / 255] }));
     gl.uniform1f(accumulate('u_colorMixAmount'), theme.colorMixAmount ?? 0);
     const [red, green, blue] = theme.colorMixColor ?? [255, 255, 255];
     gl.uniform3f(accumulate('u_colorMixColor'), red / 255, green / 255, blue / 255);

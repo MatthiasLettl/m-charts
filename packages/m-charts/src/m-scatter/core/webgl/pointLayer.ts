@@ -1,5 +1,8 @@
 import { COVERAGE_GLSL } from '../../../plot-engine/core/webglCoverage.js';
 import { createWebglProgram } from '../../../plot-engine/core/webglProgram.js';
+import {
+  createColorPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getCommonForm, hasOwnColors, hasOwnForms, isPackedColor, packForms, ROTATION_STEPS,
+} from '../pointStyles.js';
 import { scatterColumnOrigin } from '../transforms.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterPointColumns, FastScatterRange } from '../types.js';
@@ -8,10 +11,7 @@ type Color = readonly [number, number, number, number];
 
 /** Columns that need conversion go to the GPU in parts of this many rows. */
 const CHUNK_ROWS = 262_144;
-const DEFAULT_POINT_SIZE = 4;
 const MASK_WIDTH = 4_096;
-const MAX_HALF_FLOAT = 65_504;
-const ROTATION_STEPS = 8_192;
 /** Corners of a turned square. */
 const TURNED_REACH = Math.SQRT2 + 1e-3;
 
@@ -41,7 +41,7 @@ precision highp int;
 layout(location = ${X}) in float a_x;
 layout(location = ${Y}) in float a_y;
 layout(location = ${COLOR}) in vec4 a_color;
-// Three bits of shape and 13 bits of rotation, then the size as half float.
+// See packForm.
 layout(location = ${FORM}) in uint a_form;
 uniform vec2 u_xRange;
 uniform vec2 u_yRange;
@@ -51,6 +51,8 @@ uniform float u_padding;
 // Factor and outline of the radius.
 uniform vec2 u_radius;
 uniform float u_alpha;
+// Color of points without own colors, otherwise white.
+uniform vec4 u_tint;
 uniform vec4 u_colorMix;
 uniform vec4 u_selectedColor;
 uniform bool u_isSelected;
@@ -82,7 +84,8 @@ void main() {
   // Also false for values that are not finite.
   if (!(all(greaterThanEqual(position, -margin)) && all(lessThanEqual(position, 1.0 + margin)))) return;
   // The target can hold more than 1, so the opacity ends here.
-  float alpha = u_isSelected ? u_selectedColor.a : min(a_color.a * u_alpha, 1.0);
+  vec4 color = a_color * u_tint;
+  float alpha = u_isSelected ? u_selectedColor.a : min(color.a * u_alpha, 1.0);
   if (alpha <= 0.0) return;
   vec2 center = position * u_plot.zw;
   float angle = float((a_form >> 3u) & ${ROTATION_STEPS - 1}u) * ${(Math.PI * 2 / ROTATION_STEPS).toFixed(12)};
@@ -92,7 +95,7 @@ void main() {
   float reach = isTurned ? radius * ${TURNED_REACH.toFixed(6)} : radius;
   if (isCovered(center, reach)) return;
   v_turn = isTurned ? vec2(cos(angle), sin(angle)) : vec2(1.0, 0.0);
-  v_color = vec4((u_isSelected ? u_selectedColor.rgb : mix(a_color.rgb, u_colorMix.rgb, u_colorMix.a)) * alpha, alpha);
+  v_color = vec4((u_isSelected ? u_selectedColor.rgb : mix(color.rgb, u_colorMix.rgb, u_colorMix.a)) * alpha, alpha);
 #ifdef SQUARES
   v_local = a_corner;
   center += mat2(v_turn.x, v_turn.y, -v_turn.y, v_turn.x) * a_corner * radius;
@@ -143,7 +146,7 @@ void main() {
 
 const UNIFORMS = [
   'alpha', 'colorMix', 'coveredLevelCount', 'firstRow', 'hasActive', 'isSelected', 'padding', 'plot', 'radius',
-  'selectedColor', 'xRange', 'yRange',
+  'selectedColor', 'tint', 'xRange', 'yRange',
 ] as const;
 
 interface Program {
@@ -169,6 +172,8 @@ export interface ScatterPointLook {
   readonly alpha: number;
   /** Red, green and blue from 0 to 1, and their share. */
   readonly colorMix: Color;
+  /** Color of points without own colors, from 0 to 1. */
+  readonly defaultColor: Color;
   /** Pixels per unit of the size column. */
   readonly pointScale: number;
   readonly selectedColor: Color;
@@ -202,12 +207,14 @@ export class ScatterWebglPoints {
   /** The largest value of the size column. */
   maxPointSize = DEFAULT_POINT_SIZE;
   private hasActive = false;
+  private hasOwnColor = false;
   private hasSelected = false;
   private capacity = 0;
-  private color: WebGLBuffer | null = null;
+  private colors: WebGLBuffer | null = null;
   private corners: WebGLBuffer | null = null;
-  private defaultColor: Color = [0, 0, 0, 255];
-  private form: WebGLBuffer | null = null;
+  /** The form of all rows without `forms`. */
+  private form = DEFAULT_FORM;
+  private forms: WebGLBuffer | null = null;
   private readonly masks: { height: number; readonly texture: WebGLTexture }[];
   private readonly maxMarkPx: number;
   private readonly plots = new Map<string, PlotColumn>();
@@ -229,7 +236,7 @@ export class ScatterWebglPoints {
   }
 
   /** Replaces all rows. Returns the uploaded bytes. */
-  setColumns(columns: FastScatterPointColumns, yKeys: readonly string[], defaultColor: Color): number {
+  setColumns(columns: FastScatterPointColumns, yKeys: readonly string[]): number {
     this.deletePlots();
     this.capacity = 0;
     const count = columns.x.length;
@@ -242,11 +249,11 @@ export class ScatterWebglPoints {
       this.plots.set(yKey, column);
       bytes += this.writeValues(column, values, 0, count);
     }
-    return bytes + this.setStyles(columns, defaultColor);
+    return bytes + this.setStyles(columns);
   }
 
   /** Adds the rows from `start` on. Returns the uploaded bytes. */
-  append(columns: FastScatterPointColumns, start: number, capacity: number, defaultColor: Color): number {
+  append(columns: FastScatterPointColumns, start: number, capacity: number): number {
     const isGrown = capacity > this.capacity;
     this.capacity = Math.max(capacity, this.capacity);
     // A larger buffer has to be filled again.
@@ -257,46 +264,50 @@ export class ScatterWebglPoints {
     };
     let bytes = write(this.x, columns.x);
     for (const [yKey, column] of this.plots) bytes += write(column, columns.y[yKey]!);
-    return bytes + this.setStyles(columns, defaultColor, from);
+    return bytes + this.setStyles(columns, from);
   }
 
-  setStyles(columns: FastScatterPointColumns, defaultColor: Color, from = 0): number {
-    const { color, colorFormat, opacity, rotation, shape, size } = columns;
+  setStyles(columns: FastScatterPointColumns, from = 0): number {
     const { gl } = this;
     const count = columns.x.length;
     let bytes = 0;
-    this.defaultColor = defaultColor;
-    const hasColor = color !== undefined || opacity !== undefined;
-    if (hasColor) {
-      const isNew = this.color === null;
-      this.color ??= gl.createBuffer();
-      const start = isNew ? 0 : from;
-      if (color instanceof Uint8Array && opacity === undefined && (colorFormat === undefined || colorFormat === 'rgba8')) {
-        bytes += this.write(this.color, color.subarray(start * 4, count * 4), start, count);
+    this.hasOwnColor = columns.color !== undefined;
+    if (hasOwnColors(columns)) {
+      const start = this.colors === null ? 0 : from;
+      this.colors ??= gl.createBuffer();
+      if (isPackedColor(columns)) {
+        bytes += this.write(this.colors, (columns.color as Uint8Array).subarray(start * 4, count * 4), start, count);
       } else {
         const chunk = new Uint32Array(Math.min(CHUNK_ROWS, count - start));
-        const pack = createColorPacker(columns, defaultColor);
-        bytes += this.writeChunks(this.color, chunk, start, count, pack);
+        bytes += this.writeChunks(this.colors, chunk, start, count, createColorPacker(columns));
       }
     } else {
-      this.color = this.deleteBuffer(this.color);
+      this.colors = this.deleteBuffer(this.colors);
     }
-    if (rotation !== undefined || shape !== undefined || size !== undefined) {
-      const isNew = this.form === null;
-      this.form ??= gl.createBuffer();
-      const start = isNew ? 0 : from;
-      if (start === 0) this.maxPointSize = size === undefined ? DEFAULT_POINT_SIZE : 0;
-      const chunk = new Uint32Array(Math.min(CHUNK_ROWS, count - start));
-      bytes += this.writeChunks(this.form, chunk, start, count, (words, row, rows) => {
-        this.maxPointSize = Math.max(this.maxPointSize, packForms(words, columns, row, rows));
-      });
-    } else {
-      this.form = this.deleteBuffer(this.form);
-      this.maxPointSize = DEFAULT_POINT_SIZE;
-    }
+    bytes += this.setForms(columns, from);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     for (const [, plot] of this.plots) this.bindPlot(plot);
     return bytes;
+  }
+
+  private setForms(columns: FastScatterPointColumns, from: number): number {
+    if (from === 0 || this.forms === null) {
+      const common = hasOwnForms(columns) ? getCommonForm(columns, from) : { form: DEFAULT_FORM, size: DEFAULT_POINT_SIZE };
+      if (common !== null && (from === 0 || common.form === this.form)) {
+        this.forms = this.deleteBuffer(this.forms);
+        this.form = common.form;
+        this.maxPointSize = common.size;
+        return 0;
+      }
+    }
+    const count = columns.x.length;
+    const start = this.forms === null ? 0 : from;
+    this.forms ??= this.gl.createBuffer();
+    if (start === 0) this.maxPointSize = 0;
+    const chunk = new Uint32Array(Math.min(CHUNK_ROWS, count - start));
+    return this.writeChunks(this.forms, chunk, start, count, (words, row, rows) => {
+      this.maxPointSize = Math.max(this.maxPointSize, packForms(words, columns, row, rows));
+    });
   }
 
   /** One bit per row, or undefined when all rows are visible. */
@@ -338,6 +349,7 @@ export class ScatterWebglPoints {
     gl.uniform2f(uniforms.radius, ...getRadius(look, isSelected));
     gl.uniform1f(uniforms.alpha, look.alpha);
     gl.uniform4f(uniforms.colorMix, ...look.colorMix);
+    gl.uniform4f(uniforms.tint, ...this.getTint(look));
     gl.uniform4f(uniforms.selectedColor, ...look.selectedColor);
     gl.uniform1i(uniforms.isSelected, isSelected ? 1 : 0);
     gl.uniform1i(uniforms.hasActive, this.hasActive ? 1 : 0);
@@ -361,6 +373,11 @@ export class ScatterWebglPoints {
     return COVERAGE_UNIT;
   }
 
+  /** What the colors of the rows are multiplied with. */
+  getTint({ defaultColor }: Pick<ScatterPointLook, 'defaultColor'>): Color {
+    return this.hasOwnColor ? [1, 1, 1, 1] : defaultColor;
+  }
+
   /** Binds the columns with one vertex per row, for other programs that use `SCATTER_MASK_GLSL`. */
   bindRows(yKey: string) {
     const plot = this.plots.get(yKey)!;
@@ -373,7 +390,7 @@ export class ScatterWebglPoints {
   dispose(): void {
     const { gl } = this;
     this.deletePlots();
-    for (const buffer of [this.x.buffer, this.color, this.form, this.corners]) gl.deleteBuffer(buffer);
+    for (const buffer of [this.x.buffer, this.colors, this.forms, this.corners]) gl.deleteBuffer(buffer);
     for (const { texture } of this.masks) gl.deleteTexture(texture);
     gl.deleteProgram(this.points.program);
     gl.deleteProgram(this.squares?.program ?? null);
@@ -391,8 +408,8 @@ export class ScatterWebglPoints {
   /** Columns that are missing have the same value for all rows. It belongs to the context, not to a vertex array. */
   private setConstants(): void {
     const { gl } = this;
-    if (this.color === null) gl.vertexAttrib4f(COLOR, ...(this.defaultColor.map((value) => value / 255) as [number, number, number, number]));
-    if (this.form === null) gl.vertexAttribI4ui(FORM, packForm(0, 0, DEFAULT_POINT_SIZE), 0, 0, 0);
+    if (this.colors === null) gl.vertexAttrib4f(COLOR, 1, 1, 1, 1);
+    if (this.forms === null) gl.vertexAttribI4ui(FORM, this.form, 0, 0, 0);
   }
 
   private createProgram(hasSquares: boolean): Program {
@@ -451,8 +468,8 @@ export class ScatterWebglPoints {
     };
     if (bind(X, this.x.buffer)) gl.vertexAttribPointer(X, 1, gl.FLOAT, false, 0, offset);
     if (bind(Y, y)) gl.vertexAttribPointer(Y, 1, gl.FLOAT, false, 0, offset);
-    if (bind(COLOR, this.color)) gl.vertexAttribPointer(COLOR, 4, gl.UNSIGNED_BYTE, true, 0, offset);
-    if (bind(FORM, this.form)) gl.vertexAttribIPointer(FORM, 1, gl.UNSIGNED_INT, 0, offset);
+    if (bind(COLOR, this.colors)) gl.vertexAttribPointer(COLOR, 4, gl.UNSIGNED_BYTE, true, 0, offset);
+    if (bind(FORM, this.forms)) gl.vertexAttribIPointer(FORM, 1, gl.UNSIGNED_INT, 0, offset);
   }
 
   private writeValues({ buffer, origin = 0 }: Column, values: ArrayLike<number>, start: number, end: number): number {
@@ -528,61 +545,4 @@ export class ScatterWebglPoints {
 
 function getRadius({ pointScale, selectedGrowth }: ScatterPointLook, isSelected: boolean): [number, number] {
   return isSelected ? [pointScale * (1 + 0.65 * selectedGrowth), 3 * selectedGrowth] : [pointScale, 0];
-}
-
-const FLOAT = new Float32Array(1);
-const FLOAT_BITS = new Uint32Array(FLOAT.buffer);
-
-/** Packs a mark. Sizes keep 11 significant bits and rotations about 0.04 degrees. */
-export function packForm(shape: number, rotation: number, size: number): number {
-  // Moves the exponent to the one of a half float, whose bits then follow from the rounded upper bits.
-  FLOAT[0] = (size > 0 ? Math.min(MAX_HALF_FLOAT, size) : 0) * 2 ** -112;
-  const half = (FLOAT_BITS[0]! + 0x1000) >>> 13;
-  const turn = Math.round(rotation * (ROTATION_STEPS / (Math.PI * 2))) & (ROTATION_STEPS - 1);
-  return ((half << 16) | (turn << 3) | (shape & 7)) >>> 0;
-}
-
-/** Returns the largest size. */
-function packForms(words: Uint32Array, { rotation, shape, size }: FastScatterPointColumns, start: number, count: number): number {
-  let max = size === undefined ? DEFAULT_POINT_SIZE : 0;
-  for (let index = 0; index < count; index += 1) {
-    const row = start + index;
-    const value = size === undefined ? DEFAULT_POINT_SIZE : size[row]!;
-    if (value > max) max = value;
-    words[index] = packForm(shape === undefined ? 0 : shape[row]!, rotation === undefined ? 0 : rotation[row]!, value);
-  }
-  return max;
-}
-
-/** Fills words whose bytes are red, green, blue and alpha. The opacity is part of alpha. */
-function createColorPacker(
-  { color, colorFormat, opacity }: FastScatterPointColumns, defaultColor: Color,
-): (words: Uint32Array, start: number, count: number) => void {
-  if (color instanceof Uint8Array && colorFormat !== undefined && colorFormat !== 'rgba8') {
-    throw new Error('Fast scatter Uint8 color columns must use rgba8 format.');
-  }
-  if (color instanceof Uint32Array && colorFormat !== 'rgba32') {
-    throw new Error('Fast scatter Uint32 color columns must use rgba32 format.');
-  }
-  return (words, start, count) => {
-    const bytes = new Uint8Array(words.buffer, words.byteOffset, count * 4);
-    if (color === undefined) {
-      for (let offset = 0; offset < bytes.length; offset += 1) bytes[offset] = defaultColor[offset & 3]!;
-    } else if (color instanceof Uint8Array) {
-      bytes.set(color.subarray(start * 4, (start + count) * 4));
-    } else {
-      for (let index = 0; index < count; index += 1) {
-        const packed = color[start + index] ?? 0x000000ff;
-        bytes[index * 4] = packed >>> 24;
-        bytes[index * 4 + 1] = packed >>> 16;
-        bytes[index * 4 + 2] = packed >>> 8;
-        bytes[index * 4 + 3] = packed;
-      }
-    }
-    if (opacity === undefined) return;
-    for (let index = 0; index < count; index += 1) {
-      const value = opacity[start + index]!;
-      bytes[index * 4 + 3] = Math.round(bytes[index * 4 + 3]! * (value > 0 ? Math.min(1, value) : 0));
-    }
-  };
 }

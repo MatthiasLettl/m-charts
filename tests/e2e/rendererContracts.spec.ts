@@ -402,10 +402,10 @@ for (const grow of [false, true]) {
       (await import(fixture)).measureWebglStream(grow), { fixture, grow });
     expect(result.total).toBe(3_072);
     expect(result.equal).toBe(true);
-    // 16 bytes per row including one Y series. Geometric reallocation can
-    // revisit a prefix, but never once per batch.
-    expect(result.uploaded).toBeGreaterThanOrEqual(16 * result.total);
-    expect(result.uploaded).toBeLessThan(16 * result.total * (grow ? 3 : 1.1));
+    // 12 bytes per row: X, one Y series and the color. Equal sizes take none.
+    // Geometric reallocation can revisit a prefix, but never once per batch.
+    expect(result.uploaded).toBeGreaterThanOrEqual(12 * result.total);
+    expect(result.uploaded).toBeLessThan(12 * result.total * (grow ? 3 : 1.1));
   });
 }
 

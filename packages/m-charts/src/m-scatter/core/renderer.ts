@@ -462,10 +462,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
         this.points.setActive(nextColumns.activeMask);
         if (!selectionChanged && this.selectedSourceIndices?.length) this.updateSelection(this.selectedSourceIndices);
       }
-      if (themeChanged || previous.color !== nextColumns.color || previous.shape !== nextColumns.shape ||
+      if (previous.color !== nextColumns.color || previous.shape !== nextColumns.shape ||
           previous.opacity !== nextColumns.opacity || previous.rotation !== nextColumns.rotation ||
           previous.size !== nextColumns.size) {
-        this.points.setStyles(nextColumns, this.defaultPointColor);
+        this.points.setStyles(nextColumns);
       }
     }
 
@@ -580,7 +580,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const startedAt = performance.now();
     const grow = count > this.streamCapacity;
     if (grow) this.streamCapacity = Math.max(count, capacity);
-    const uploadBytes = this.points.append(columns, startPoint, this.streamCapacity, this.defaultPointColor);
+    const uploadBytes = this.points.append(columns, startPoint, this.streamCapacity);
     this.options = { ...this.options, columns };
     if (this.selectedSourceIndices?.length) {
       if (grow) {
@@ -739,7 +739,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.slowFrames = 0;
     this.streamCapacity = 0;
     this.plotColumns = spec.plots.map(({ id, yKey }) => ({ plotId: id, yKey }));
-    const uploadBytes = this.points.setColumns(columns, spec.plots.map(({ yKey }) => yKey), this.defaultPointColor);
+    const uploadBytes = this.points.setColumns(columns, spec.plots.map(({ yKey }) => yKey));
     this.points.setActive(columns.activeMask);
     this.emitMetrics({
       durationMs: performance.now() - startedAt,
@@ -760,10 +760,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
             widthCssPx: this.widthCssPx,
           }).plotRects
         : [];
-  }
-
-  private get defaultPointColor(): readonly [number, number, number, number] {
-    return this.options.theme?.defaultPointColor ?? DEFAULT_THEME.defaultPointColor;
   }
 
   private scheduleDraw(): void {
@@ -826,11 +822,13 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const theme = this.options.theme ?? DEFAULT_THEME;
     const { pixelRatio } = this;
     const mix = theme.colorMixColor ?? [255, 255, 255];
+    const [red, green, blue, alpha] = theme.defaultPointColor;
     return {
       densityFullCounts: overview?.active === true && this.densityLayer ? overview.fullCounts : null,
       look: {
         alpha: userOpacityScale * (theme.alphaScaleMultiplier ?? 1),
         colorMix: [mix[0] / 255, mix[1] / 255, mix[2] / 255, Math.min(1, Math.max(0, theme.colorMixAmount ?? 0))],
+        defaultColor: [red / 255, green / 255, blue / 255, alpha / 255],
         pointScale: userPointSizeScale * pixelRatio,
         selectedColor: theme.selectedOverlayColor,
         selectedGrowth: getSelectedPointSize(theme, 1).growth,
@@ -1329,12 +1327,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const { color, currentX, currentY, points, size } = this.easterEggPoints ??= createEasterEggPoints(this.gl, frame.playback, theme);
     if (currentX.length === 0) return 0;
     updateFastScatterEasterEggPositions(frame.playback, frame.elapsedMs, currentX, currentY);
-    points.setColumns({ color, colorFormat: 'rgba8', ids: [], size, x: currentX, y: { y: currentY } }, ['y'], DEFAULT_THEME.defaultPointColor);
+    points.setColumns({ color, colorFormat: 'rgba8', ids: [], size, x: currentX, y: { y: currentY } }, ['y']);
     applyDeviceViewport(this.gl, this.canvas.height, frame.item.deviceRect);
     points.draw({
       end: currentX.length, isSelected: false, rect: toGlRect(frame.item.deviceRect, this.canvas.height), start: 0,
       xRange: { max: 1, min: 0 }, yKey: 'y', yRange: { max: 1, min: 0 },
-    }, { alpha: 1, colorMix: [1, 1, 1, 0], pointScale: pixelRatio, selectedColor: theme.selectedOverlayColor, selectedGrowth: 0 });
+    }, {
+      alpha: 1, colorMix: [1, 1, 1, 0], defaultColor: [1, 1, 1, 1], pointScale: pixelRatio, selectedColor: theme.selectedOverlayColor, selectedGrowth: 0,
+    });
     // Other programs mix colors that are not multiplied with their opacity.
     this.gl.blendFunc(this.gl.SRC_ALPHA, this.gl.ONE_MINUS_SRC_ALPHA);
     return 1;

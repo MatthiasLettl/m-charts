@@ -1,4 +1,4 @@
-import { yieldToPage } from '../../xy-plot/core/asyncSelection.js';
+import { yieldToPage } from '../../plot-engine/core/pauses.js';
 
 /** Work over many rows. It yields now and then, so that the page can react in between. */
 export type RowWork<T> = Generator<void, T, void>;

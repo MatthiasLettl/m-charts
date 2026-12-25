@@ -1,4 +1,5 @@
 import { combineRowMasks, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { yieldToPage } from '../../plot-engine/core/pauses.js';
 import { createPolygonGrid, type PolygonGrid } from './polygonGrid.js';
 import { createRowTest, type SelectionColumns } from './selection.js';
 
@@ -156,16 +157,4 @@ function getOutlineTolerance(points: readonly Point[], { cellHeight, cellWidth }
     if (length > 0) distance = Math.max(distance, 1e-9 / length);
   });
   return 2 * distance / Math.min(cellWidth, cellHeight);
-}
-
-/** @internal Unlike timers, messages are not delayed in nested calls or background tabs. */
-export function yieldToPage(): Promise<void> {
-  return new Promise((resolve) => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => {
-      port1.close();
-      resolve();
-    };
-    port2.postMessage(null);
-  });
 }
