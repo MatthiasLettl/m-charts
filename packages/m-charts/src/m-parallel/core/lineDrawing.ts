@@ -13,9 +13,9 @@ import {
  *
  * A pixel is covered by all lines (a, b) with `a (1 - t) + b t = y`, which is
  * itself a line through the table. Adding up one table along such lines for
- * every pixel is a discrete Radon transform. As in the fast versions of
- * Götz and Druckmüller (1996) and Brady (1998), sums over short blocks for a
- * few slopes are combined to sums over longer blocks for more slopes. The time
+ * every pixel is a discrete Radon transform. As in the approximate one that
+ * Rim describes (2020, arXiv 1908.00887), sums over short blocks for a few
+ * slopes are combined to sums over longer blocks for more slopes. The time
  * depends on the size of the picture alone, not on the number of lines.
  *
  * The first half of the columns has slopes up to one along `b`, the second

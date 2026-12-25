@@ -5,7 +5,8 @@ import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../package
 import { readColumnRange } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
 import { CpuLineCount, countActiveRows, gatherLines, normalizeLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import {
-  createMotionSteps, createRowGrid, createRowSteps, lineDisplayValue, lineTableSize, resolveLineRange, stepsCover, stepsMatch, writeRowEdges,
+  createMotionSteps, createRowGrid, createRowSteps, lineDisplayValue, lineTableSize, LINE_HEAVY_CELLS, resolveLineRange, stepsCover, stepsMatch,
+  writeEntryRows, writeRowEdges,
   type AxisSteps, type LineRange, type RowGrid,
 } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { copyMaskBits, maskOffset, packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
@@ -35,15 +36,29 @@ function pixelRow(value: number, range: LineRange, grid: RowGrid): number {
 function countRows(layer: LineRows, axisA: AxisSteps, axisB: AxisSteps, rangeA: LineRange, rangeB: LineRange, grid: RowGrid, deadline = Infinity) {
   const counter = new CpuLineCount({ a: axisA, axisA: 'a', axisB: 'b', b: axisB, layer, motion: false });
   while (!counter.run(deadline)) assert.ok(counter.started);
-  const { channels, table } = counter;
+  const { channels, heavy, table } = counter;
+  const width = lineTableSize(axisA);
   const edges = [new Uint32Array(grid.count + 1), new Uint32Array(grid.count + 1)];
   writeRowEdges(axisA, rangeA, grid, edges[0]!);
   writeRowEdges(axisB, rangeB, grid, edges[1]!);
   assert.equal(edges[0]!.at(-1), lineTableSize(axisA) - 1, 'the last edge includes the values above the range');
-  const at = (x: number, y: number, channel: number) => table[(y * lineTableSize(axisA) + x) * channels + channel]!;
-  return (left: number, right: number, channel = 0) => (
+  const rowsA = new Uint32Array(width);
+  const rowsB = new Uint32Array(lineTableSize(axisB));
+  writeEntryRows(edges[0]!, grid.count, rowsA);
+  writeEntryRows(edges[1]!, grid.count, rowsB);
+  assert.ok(heavy.cells.length / (channels + 1) <= LINE_HEAVY_CELLS);
+  const heavySums = new Float64Array(grid.count * grid.count * channels);
+  for (let index = 0; index < heavy.cells.length; index += channels + 1) {
+    const cell = heavy.cells[index]!;
+    assert.ok(heavy.cells[index + channels]! >= heavy.threshold);
+    for (let channel = 0; channel < channels; channel++) {
+      heavySums[(rowsB[Math.floor(cell / width)]! * grid.count + rowsA[cell % width]!) * channels + channel]! += heavy.cells[index + 1 + channel]!;
+    }
+  }
+  const at = (x: number, y: number, channel: number) => table[(y * width + x) * channels + channel]!;
+  return (left: number, right: number, channel = 0) => heavySums[(right * grid.count + left) * channels + channel]! + ((
     at(edges[0]![left + 1]!, edges[1]![right + 1]!, channel) - at(edges[0]![left]!, edges[1]![right + 1]!, channel) -
-    at(edges[0]![left + 1]!, edges[1]![right]!, channel) + at(edges[0]![left]!, edges[1]![right]!, channel)) >>> 0;
+    at(edges[0]![left + 1]!, edges[1]![right]!, channel) + at(edges[0]![left]!, edges[1]![right]!, channel)) >>> 0);
 }
 
 function reference(rows: Iterable<number>, rangeA: LineRange, rangeB: LineRange, grid: RowGrid): Uint32Array {
@@ -128,15 +143,23 @@ for (const height of [37, 100]) {
   assert.equal(total(lines, 100), count);
 }
 
-// Lines that are drawn one by one end where the tables have them.
-{
-  const { count: drawn, next, positions } = gatherLines(layers[1]![1], 'a', 'b', views[1]![0], views[1]![1], 0, 1_000);
+// Lines that are drawn one by one end in the middle of the rows of pixels where the tables have them.
+for (const grid of [createRowGrid(100), createRowGrid(100, 1, 20)]) {
+  const [rangeA, rangeB] = views[1]!;
+  const middle = (value: number, range: LineRange) => {
+    const { bins } = grid;
+    const inside = value >= range.min && value <= range.max;
+    const size = (range.max - range.min) / (bins ?? 1);
+    const bin = Math.min((bins ?? 1) - 1, Math.floor((value - range.min) / size + (bins ?? 1) / 2 ** 16));
+    return (pixelRow(bins === undefined || !inside ? value : range.min + (bin + 0.5) * size, range, grid) + 0.5) / 100;
+  };
+  const { count: drawn, next, positions } = gatherLines(layers[1]![1], 'a', 'b', rangeA, rangeB, grid, 0, 1_000);
   assert.equal(drawn, 1_000);
   const rows = all.filter(visible).slice(0, 1_000);
   assert.equal(next, rows.at(-1)! + 1);
   rows.forEach((row, index) => {
-    assert.equal(positions[index * 2], Math.fround(lineDisplayValue(a[row]!, views[1]![0])));
-    assert.equal(positions[index * 2 + 1], Math.fround(lineDisplayValue(b[row]!, views[1]![1])));
+    assert.equal(positions[index * 2], Math.fround(middle(a[row]!, rangeA)));
+    assert.equal(positions[index * 2 + 1], Math.fround(middle(b[row]!, rangeB)));
   });
 }
 

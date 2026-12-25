@@ -36,7 +36,7 @@ struct Uniforms {
 @group(0) @binding(2) var<storage, read> mask: array<u32>;
 @group(0) @binding(3) var<storage, read_write> table: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read> colors: array<u32>;
-override COLORED: bool = false;
+override CHANNELS: u32 = 1u;
 
 fn entry(row: u32, column: u32, axis: Axis, count: u32) -> u32 {
   let index = row * uniforms.axisCount + column;
@@ -56,7 +56,7 @@ fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
   if (uniforms.masked != 0u && (mask[source >> 5u] & (1u << (source & 31u))) == 0u) { return; }
   let cell = entry(row, uniforms.columnB, uniforms.b, uniforms.countB) * (uniforms.countA + 4u) +
     entry(row, uniforms.columnA, uniforms.a, uniforms.countA);
-  if (!COLORED) {
+  if (CHANNELS == 1u) {
     atomicAdd(&table[cell], 1u);
     return;
   }
@@ -69,6 +69,15 @@ fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
   atomicAdd(&table[cell * 4u + 1u], (((color >> 8u) & 255u) * weight + 128u) >> shift);
   atomicAdd(&table[cell * 4u + 2u], (((color >> 16u) & 255u) * weight + 128u) >> shift);
   atomicAdd(&table[cell * 4u + 3u], max(1u, alpha >> uniforms.colorShift));
+}
+`;
+
+/** Stores a picture that was added up with more bits. */
+export const LINE_COPY_SHADER = /* wgsl */ `${FULLSCREEN}
+@group(0) @binding(0) var source: texture_2d<f32>;
+@fragment
+fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+  return textureLoad(source, vec2<i32>(position.xy), 0);
 }
 `;
 
@@ -99,6 +108,36 @@ fn columns(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 `;
 
+/** Moves cells with a large share of the lines from the table to a list that is drawn as lines. */
+export const LINE_HEAVY_CELLS_SHADER = /* wgsl */ `
+struct Uniforms { width: u32, height: u32, threshold: u32 }
+struct Heavy {
+  vertexCount: u32,
+  lines: atomic<u32>,
+  firstVertex: u32,
+  firstLine: u32,
+  cells: array<u32>,
+}
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<storage, read_write> table: array<u32>;
+@group(0) @binding(2) var<storage, read_write> heavy: Heavy;
+override CHANNELS: u32 = 1u;
+
+@compute @workgroup_size(256)
+fn heavyCells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+  let column = group.x * 256u + local;
+  if (column >= uniforms.width) { return; }
+  let cell = group.y * uniforms.width + column;
+  if (table[cell * CHANNELS + CHANNELS - 1u] < uniforms.threshold) { return; }
+  let at = atomicAdd(&heavy.lines, 1u) * (CHANNELS + 1u);
+  heavy.cells[at] = cell;
+  for (var channel = 0u; channel < CHANNELS; channel++) {
+    heavy.cells[at + 1u + channel] = table[cell * CHANNELS + channel];
+    table[cell * CHANNELS + channel] = 0u;
+  }
+}
+`;
+
 export const LINE_CELLS_SHADER = /* wgsl */ `${FULLSCREEN}
 struct Uniforms { width: u32, size: u32, slope: f32, scale: f32 }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -125,7 +164,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 `;
 
 const SUM_UNIFORMS = /* wgsl */ `
-struct Uniforms { size: i32, fine: i32, swap: u32, samples: i32, columnScale: f32, columnOffset: f32 }
+struct Uniforms { size: i32, fine: i32, swap: u32, samples: i32, width: f32 }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var source: texture_2d<f32>;
 `;
@@ -185,7 +224,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
   let row = f32(pixel.y);
   var sum = vec4<f32>(0.0);
   for (var i = 0; i < uniforms.samples; i++) {
-    var t = clamp((f32(pixel.x) + (f32(i) + 0.5) / f32(uniforms.samples)) * uniforms.columnScale + uniforms.columnOffset, 0.0, 1.0);
+    var t = min(1.0, (f32(pixel.x) + (f32(i) + 0.5) / f32(uniforms.samples)) / uniforms.width);
     if (uniforms.swap != 0u) { t = 1.0 - t; }
     let stretch = 1.0 / (1.0 - t);
     let column = i32(min(1.0, t * stretch) * f32(L) + 0.5);
@@ -202,17 +241,42 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 }
 `;
 
+/** Draws the lines of each cell in the list at once. */
+export const LINE_HEAVY_LINES_SHADER = /* wgsl */ `
+struct Uniforms { scale: f32, height: f32, width: u32 }
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<storage, read> heavy: array<u32>;
+@group(0) @binding(2) var<storage, read> rows: array<u32>;
+override CHANNELS: u32 = 1u;
+struct Vertex {
+  @builtin(position) position: vec4<f32>,
+  @location(0) @interpolate(flat) sum: vec4<f32>,
+}
+@vertex
+fn vertexMain(@builtin(vertex_index) index: u32, @builtin(instance_index) line: u32) -> Vertex {
+  let at = 4u + line * (CHANNELS + 1u);
+  let cell = heavy[at];
+  let entry = select(uniforms.width + cell / uniforms.width, cell % uniforms.width, index == 0u);
+  var sum = vec4<f32>(0.0);
+  for (var channel = 0u; channel < CHANNELS; channel++) { sum[channel] = f32(heavy[at + 1u + channel]); }
+  let y = (f32(rows[entry]) + 0.5) / uniforms.height;
+  return Vertex(vec4<f32>(select(1.0, -1.0, index == 0u), 1.0 - 2.0 * y, 0.0, 1.0), sum * uniforms.scale);
+}
+@fragment
+fn fragmentMain(input: Vertex) -> @location(0) vec4<f32> {
+  return input.sum;
+}
+`;
+
 /** Pictures have their first row at the bottom, like in WebGL. */
 export const LINE_DRAW_SHADER = /* wgsl */ `
-struct Uniforms { start: f32, end: f32 }
-@group(0) @binding(0) var<uniform> uniforms: Uniforms;
 struct Vertex {
   @builtin(position) position: vec4<f32>,
   @location(0) color: vec4<f32>,
 }
 @vertex
 fn vertexMain(@builtin(vertex_index) index: u32, @location(0) y: f32, @location(1) color: vec4<f32>) -> Vertex {
-  return Vertex(vec4<f32>(select(uniforms.end, uniforms.start, (index & 1u) == 0u), 1.0 - 2.0 * y, 0.0, 1.0), color);
+  return Vertex(vec4<f32>(select(1.0, -1.0, (index & 1u) == 0u), 1.0 - 2.0 * y, 0.0, 1.0), color);
 }
 @fragment
 fn fragmentMain(input: Vertex) -> @location(0) vec4<f32> {

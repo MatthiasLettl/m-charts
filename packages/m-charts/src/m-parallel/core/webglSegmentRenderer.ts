@@ -24,6 +24,7 @@ import { countActiveRows, gatherLines, normalizeLineRows, type LineRows } from '
 import { createLineComposite, type LineComposite } from './lineDrawing.js';
 import { ParallelLineField } from './lineField.js';
 import { LineFieldLoop } from './lineFieldLoop.js';
+import { createRowGrid } from './lineTables.js';
 import { WebglLineImages, type WebglLineImage, type WebglLineTable } from './webglLineImages.js';
 
 export interface ParallelWebgl2RendererSetupMetrics {
@@ -332,6 +333,7 @@ export class ParallelWebgl2SegmentRenderer {
     const field = new ParallelLineField(images);
     field.setAxes(this.buffers, this.viewports);
     field.resize(width, height);
+    const grid = createRowGrid(height);
     images.composite([], look, width, height);
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
@@ -345,8 +347,8 @@ export class ParallelWebgl2SegmentRenderer {
       for (const { a, area, b } of field.pairs()) {
         gl.viewport(area.left, 0, area.right - area.left, height);
         for (let next = 0; next < (sample.rows?.length ?? this.buffers.recordCount);) {
-          const lines = gatherLines(sample, a.name, b.name, a.range, b.range, next, FALLBACK_BATCH);
-          images.drawLineBatch(lines, { area }, { alpha: color[3]! * look.strength[index]!, color: [color[0]!, color[1]!, color[2]!, 1], premultiply: false });
+          const lines = gatherLines(sample, a.name, b.name, a.range, b.range, grid, next, FALLBACK_BATCH);
+          images.drawLineBatch(lines, { alpha: color[3]! * look.strength[index]!, color: [color[0]!, color[1]!, color[2]!, 1], premultiply: false });
           next = lines.next;
           draws++;
         }

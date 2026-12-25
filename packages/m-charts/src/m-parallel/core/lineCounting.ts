@@ -1,14 +1,17 @@
 import type { ParallelBuffers } from './buffers.js';
 import {
   countLines,
+  createRowPlacer,
+  heavyThreshold,
   lineColorShift,
-  lineDisplayValue,
   lineTableSize,
   readLineColors,
   readLineValues,
   sumLineTable,
   type AxisSteps,
+  type HeavyCells,
   type LineRange,
+  type RowGrid,
 } from './lineTables.js';
 
 /** Rows between two looks at the clock, about a fifth of a millisecond. */
@@ -50,6 +53,7 @@ function listedRows({ masks, rows }: LineRows): Uint32Array | undefined {
 export class CpuLineCount {
   readonly channels: 1 | 4;
   readonly colorShift: number;
+  readonly heavy: HeavyCells;
   readonly height: number;
   readonly table: Int32Array;
   readonly width: number;
@@ -62,6 +66,7 @@ export class CpuLineCount {
   constructor(private readonly request: LineCountRequest, reuse?: Int32Array) {
     this.channels = request.layer.styled ? 4 : 1;
     this.colorShift = this.channels === 4 ? lineColorShift(request.layer.buffers.recordCount) : 0;
+    this.heavy = { cells: [], threshold: heavyThreshold(request.layer.count, request.motion, this.channels === 4 ? 255 / 2 ** this.colorShift : 1) };
     this.width = lineTableSize(request.a);
     this.height = lineTableSize(request.b);
     const length = this.width * this.height * this.channels;
@@ -101,7 +106,7 @@ export class CpuLineCount {
     }
     while (this.nextLine < this.height) {
       const to = Math.min(this.height, this.nextLine + Math.ceil(CELLS_PER_STEP / (this.width * this.channels)));
-      sumLineTable(this.table, this.width, this.channels, this.nextLine, to);
+      sumLineTable(this.table, this.width, this.channels, this.nextLine, to, this.heavy);
       this.nextLine = to;
       if (to < this.height && performance.now() >= deadline) return false;
     }
@@ -109,9 +114,9 @@ export class CpuLineCount {
   }
 }
 
-/** Every line between two axes as display values of both ends, with one packed color per end. */
+/** Every line between two axes as heights of both ends, with one packed color per end. */
 export function gatherLines(
-  layer: LineRows, axisA: string, axisB: string, rangeA: LineRange, rangeB: LineRange, from = 0, limit = Infinity,
+  layer: LineRows, axisA: string, axisB: string, rangeA: LineRange, rangeB: LineRange, grid: RowGrid, from = 0, limit = Infinity,
 ): { colors: Uint32Array | null; count: number; next: number; positions: Float32Array } {
   const { buffers } = layer;
   const rows = listedRows(layer);
@@ -125,6 +130,8 @@ export function gatherLines(
   };
   const readA = read(axisA);
   const readB = read(axisB);
+  const placeA = createRowPlacer(rangeA, grid);
+  const placeB = createRowPlacer(rangeB, grid);
   const style = colors === null ? null : createColorReader(buffers);
   const mask = lineMask(layer, axisA);
   let count = 0;
@@ -137,8 +144,8 @@ export function gatherLines(
       if (color >>> 24 === 0) continue;
       colors![count * 2] = colors![count * 2 + 1] = color;
     }
-    positions[count * 2] = lineDisplayValue(readA(row), rangeA);
-    positions[count * 2 + 1] = lineDisplayValue(readB(row), rangeB);
+    positions[count * 2] = placeA(readA(row));
+    positions[count * 2 + 1] = placeB(readB(row));
     count++;
   }
   return { colors, count, next: index, positions };

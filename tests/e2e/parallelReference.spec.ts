@@ -1,0 +1,35 @@
+import { resolve } from 'node:path';
+import { expect, test } from '@playwright/test';
+
+const fixture = `/@fs${resolve('tests/browser/parallelReference.browser.ts')}`;
+const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+
+const cases = {
+  'every line of colored rows': { rows: 60_000, styled: true },
+  'a deep zoom': { rows: 60_000, viewports: { v0: { max: 50.5, min: 50 }, v1: { max: 41, min: 40 } } },
+  'a selection in a zoomed view': { brush: { max: 80, min: 70 }, rows: 60_000, viewports: { v0: { max: 90, min: 30 } } },
+  'many axes': { axes: 8, rows: 40_000 },
+  'more rows than the CPU counts for WebGPU': { rows: 250_000 },
+  'a few lines': { rows: 60 },
+};
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  for (const [name, options] of Object.entries(cases)) {
+    test(`${renderer} parallel plots match a reference that draws each line: ${name}`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareWithReference(options),
+        { fixture, options: { ...options, renderer } });
+      expect(errors).toEqual([]);
+      expect(result.painted).toBeGreaterThan(0.01);
+      // Up to 65,536 lines are drawn one by one. Thin lines of more rows can be a row of pixels off in places.
+      const limit = options.rows > 65_536 ? { pixels: 0.005, tone: 6 } : { pixels: 0.0015, tone: 4.5 };
+      expect(result.missing).toBeLessThan(limit.pixels);
+      expect(result.extra).toBeLessThan(limit.pixels);
+      expect(result.tone).toBeLessThan(limit.tone);
+    });
+  }
+}

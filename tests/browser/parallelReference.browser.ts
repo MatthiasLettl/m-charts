@@ -1,0 +1,157 @@
+import { createParallelPlot, createParallelPlotBuffers } from '../../packages/m-charts/src/plots/index.js';
+import type { ParallelAxisViewports } from '../../packages/m-charts/src/plots/index.js';
+
+interface Case {
+  axes?: number;
+  brush?: { max: number; min: number };
+  renderer: 'webgl2' | 'webgpu';
+  rows: number;
+  styled?: boolean;
+  viewports?: ParallelAxisViewports;
+}
+
+const LINE_COLOR = [25, 95, 170];
+const SELECTED_COLOR = [250, 184, 20];
+const DENSITY_ALPHA = 0.1;
+const FIRST_ALPHA = 0.22;
+const SELECTED_ALPHA = 0.92 * 0.95;
+
+/** Compares the picture of a plot with one that adds up every line on its own. */
+export async function compareWithReference({ axes = 3, brush, renderer, rows, styled = false, viewports = {} }: Case) {
+  let seed = 11;
+  const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
+  const names = Array.from({ length: axes }, (_, axis) => `v${axis}`);
+  const valuesByAxis = Object.fromEntries(names.map((name, axis) => [name, Float32Array.from({ length: rows }, (_, row) =>
+    row === 0 ? 0 : row === 1 ? 100 : axis === 1 && row % 50 === 0 ? Number.NaN : axis === 2 ? row % 9 * 12.5 : (random() + random() + random()) * 100 / 3)]));
+  const color = new Uint8Array(rows * 4);
+  for (let row = 0; row < rows; row++) color.set(valuesByAxis.v0![row]! > 60 ? [230, 60, 20, 255] : [20, 140, 60, 90], row * 4);
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const plot = await createParallelPlot(host, {
+    buffers: createParallelPlotBuffers({
+      axisOrder: names, ids: { length: rows } as unknown as string[], valuesByAxis,
+      ...(styled ? { color, colorFormat: 'rgba8' as const } : {}),
+    }),
+    renderMode: 'density', renderer,
+  });
+  try {
+    plot.commands.setAxisViewports(viewports);
+    if (brush) plot.commands.commitBrushIntervals({ v0: brush });
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const canvas = host.querySelector('canvas')!;
+    const { height, width } = canvas;
+    const copy = new OffscreenCanvas(width, height).getContext('2d')!;
+    plot.commands.render();
+    copy.drawImage(canvas, 0, 0);
+    const drawn = copy.getImageData(0, 0, width, height).data;
+    const expected = drawReference();
+    return measure(drawn, expected, width, height);
+
+    function drawReference(): Float32Array {
+      // A value belongs to one row of pixels, and values between two rows to the upper one.
+      const place = (value: number, name: string) => {
+        const { max, min } = viewports[name] ?? { max: 100, min: 0 };
+        const edge = value >= min && value <= max ? 1 / 32 : 0;
+        const at = Number.isNaN(value) ? 0.04 : value < min ? 0.06 : value > max ? 0.99 : 0.08 + (value - min) / (max - min) * 0.88;
+        return Math.floor(at * height + edge) + 0.5;
+      };
+      const layers = [new Float32Array(width * height * 4), new Float32Array(width * height * 4)];
+      const column = (axis: number) => Math.ceil(axis * width / (axes - 1) - 0.5);
+      for (let row = 0; row < rows; row++) {
+        const start = valuesByAxis.v0![row]!;
+        const selected = brush !== undefined && start >= brush.min && start <= brush.max;
+        const alpha = styled ? color[row * 4 + 3]! / 255 : 1;
+        for (let pair = 0; pair + 1 < axes; pair++) {
+          const a = place(valuesByAxis[names[pair]!]![row]!, names[pair]!);
+          const b = place(valuesByAxis[names[pair + 1]!]![row]!, names[pair + 1]!);
+          const left = column(pair);
+          const spacing = column(pair + 1) - left;
+          const add = (x: number, y: number) => {
+            const at = ((height - 1 - y) * width + x) * 4;
+            const base = layers[0]!;
+            for (let channel = 0; channel < 3; channel++) base[at + channel]! += alpha * (styled ? color[row * 4 + channel]! : LINE_COLOR[channel]!);
+            base[at + 3]! += alpha;
+            if (selected) layers[1]![at + 3]!++;
+          };
+          // One pixel per column, or per row for steep lines, as GPUs draw them.
+          if (Math.abs(b - a) <= spacing) {
+            for (let x = left; x < left + spacing; x++) {
+              add(x, Math.floor(a + (b - a) * (x + 0.5 - left) / spacing));
+            }
+          } else {
+            for (let y = Math.floor(Math.min(a, b)); y <= Math.floor(Math.max(a, b)); y++) {
+              add(Math.min(width - 1, Math.floor(left + (y + 0.5 - a) / (b - a) * spacing)), y);
+            }
+          }
+        }
+      }
+      const picture = new Float32Array(width * height * 4);
+      const cover = (lines: number, first: number, next: number) => 1 - (1 - first) ** Math.min(lines, 1) * (1 - next) ** Math.max(lines - 1, 0);
+      for (let at = 0; at < picture.length; at += 4) {
+        const lines = layers[0]![at + 3]!;
+        const mean = [0, 1, 2].map((channel) => lines > 0 ? layers[0]![at + channel]! / lines : 0);
+        const gray = mean[0]! * 0.2126 + mean[1]! * 0.7152 + mean[2]! * 0.0722;
+        const over = cover(lines, FIRST_ALPHA, DENSITY_ALPHA) * (brush ? 0.62 : 1);
+        const selected = cover(layers[1]![at + 3]!, SELECTED_ALPHA, SELECTED_ALPHA);
+        for (let channel = 0; channel < 3; channel++) {
+          const line = brush ? mean[channel]! + (gray - mean[channel]!) * 0.22 : mean[channel]!;
+          const below = 255 + (line - 255) * over;
+          picture[at + channel] = below + (SELECTED_COLOR[channel]! - below) * selected;
+        }
+      }
+      return picture;
+    }
+  } finally {
+    plot.dispose();
+  }
+}
+
+/**
+ * Steps of a slanted line may sit one pixel further. So `missing` and `extra`
+ * are shares of pixels that differ from all pixels around them in the other
+ * picture, and `tone` is the largest difference between averages of 16 by 16.
+ */
+function measure(drawn: ArrayLike<number>, expected: ArrayLike<number>, width: number, height: number) {
+  const outside = (from: ArrayLike<number>, to: ArrayLike<number>) => {
+    let count = 0;
+    for (let y = 1; y < height - 1; y++) {
+      for (let x = 1; x < width - 1; x++) {
+        const at = (y * width + x) * 4;
+        for (let channel = 0; channel < 3; channel++) {
+          let low = 255;
+          let high = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            for (let dx = -1; dx <= 1; dx++) {
+              const near = to[at + (dy * width + dx) * 4 + channel]!;
+              low = Math.min(low, near);
+              high = Math.max(high, near);
+            }
+          }
+          const value = from[at + channel]!;
+          if (value < low - 12 || value > high + 12) {
+            count++;
+            break;
+          }
+        }
+      }
+    }
+    return count / (width * height);
+  };
+  let painted = 0;
+  for (let at = 0; at < expected.length; at += 4) if (expected[at]! < 250) painted++;
+  let tone = 0;
+  for (let y = 0; y + 16 <= height; y += 16) {
+    for (let x = 0; x + 16 <= width; x += 16) {
+      for (let channel = 0; channel < 3; channel++) {
+        let sum = 0;
+        for (let row = y; row < y + 16; row++) {
+          for (let column = x; column < x + 16; column++) {
+            const at = (row * width + column) * 4 + channel;
+            sum += drawn[at]! - expected[at]!;
+          }
+        }
+        tone = Math.max(tone, Math.abs(sum) / 256);
+      }
+    }
+  }
+  return { extra: outside(drawn, expected), missing: outside(expected, drawn), painted: painted / (width * height), tone };
+}

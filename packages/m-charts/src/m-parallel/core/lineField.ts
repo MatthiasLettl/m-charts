@@ -49,9 +49,6 @@ export interface LinePairArea {
   left: number;
   /** Column after the last one. */
   right: number;
-  /** Exact position of both axes. */
-  start: number;
-  end: number;
 }
 
 export interface LineView {
@@ -306,7 +303,7 @@ export class ParallelLineField<T extends LineTable, I> {
   }
 
   private viewKey(area: LinePairArea, coarse: number): string {
-    return `${area.left},${area.right},${area.start},${this.height},${coarse}`;
+    return `${area.left},${area.right},${this.height},${coarse}`;
   }
 
   private drawsLines(layer: LineRows): boolean {
@@ -315,10 +312,9 @@ export class ParallelLineField<T extends LineTable, I> {
 
   private pairArea(pair: number): LinePairArea {
     const pairs = this.axes.length - 1;
-    const start = pair * this.width / pairs;
-    const end = (pair + 1) * this.width / pairs;
-    // A column belongs to the pair its center lies in.
-    return { end, left: Math.ceil(start - 0.5), right: Math.ceil(end - 0.5), start };
+    // Lines span whole columns, so that no pixel is empty next to an axis between two columns.
+    const column = (axis: number) => Math.ceil(axis * this.width / pairs - 0.5);
+    return { left: column(pair), right: column(pair + 1) };
   }
 
   private edges(table: T, a: LineRange, b: LineRange, grid: RowGrid): Uint32Array {

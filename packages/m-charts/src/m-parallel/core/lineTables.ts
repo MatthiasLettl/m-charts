@@ -10,9 +10,10 @@ import {
 } from './buffers.js';
 
 /**
- * Counts of the lines between two neighboring axes, after the pairwise 2D
- * histograms of Novotny and Hauser, "Outlier-Preserving Focus+Context
- * Visualization in Parallel Coordinates" (doi 10.1109/TVCG.2006.170).
+ * Counts of the lines between two neighboring axes, like the pairwise 2D
+ * histograms in Stumpfegger et al., "GPU Accelerated Scalable Parallel
+ * Coordinates Plots" (2022, doi 10.1016/j.cag.2022.10.008), who build on
+ * the binned plots of Novotny and Hauser.
  *
  * A table has one cell per pair of value steps. It is stored as a summed-area
  * table, so the lines between any two ranges of values take four lookups and a
@@ -51,6 +52,8 @@ const BELOW = 2;
 const FIRST_STEP = 3;
 /** Moves values off the edges between two pixel rows, where rounding would decide. */
 const ROW_BIAS = 1 / 32;
+/** The same for bins, as a share of the axis: about one step of a value in 16 bits. */
+const BIN_BIAS = 2 ** -16;
 const AXIS_SPAN = PARALLEL_AXIS_MAX_DISPLAY_VALUE - PARALLEL_AXIS_MIN_DISPLAY_VALUE;
 
 export function lineTableSize(steps: AxisSteps): number {
@@ -78,9 +81,11 @@ export function rowSteps(grid: RowGrid): number {
 /** Steps that match the rows of pixels, for a picture that is exact to the pixel. */
 export function createRowSteps(range: LineRange, grid: RowGrid): AxisSteps {
   const { bottom, first, last } = axisRows(grid);
+  const { bins } = grid;
   return {
-    count: grid.bins ?? last - first + 1, high: range.max, low: range.min,
-    offset: grid.bins === undefined ? Math.max(0, bottom - first) : 0,
+    // The largest value starts one more bin, which is drawn with the last one.
+    count: bins === undefined ? last - first + 1 : bins + 1, high: range.max, low: range.min,
+    offset: bins === undefined ? Math.max(0, bottom - first) : bins * BIN_BIAS,
     origin: range.min, scale: rowSteps(grid) * (1 - 1e-9) / (range.max - range.min),
   };
 }
@@ -124,7 +129,8 @@ export function writeRowEdges(steps: AxisSteps, range: LineRange, grid: RowGrid,
   const inner = (edge: number) => {
     let part = (edge - bottom) / rows;
     // A whole bin lies in the row of its center.
-    if (bins !== undefined) part = Math.max(0, Math.min(1, Math.ceil(part * bins - 0.5) / bins));
+    if (bins !== undefined) part = Math.max(0, Math.ceil(part * bins - 0.5) / bins);
+    if (part >= 1) return topEntry;
     return Math.max(bottomEntry, Math.min(topEntry, entry(range.min + part * span)));
   };
   for (let edge = 0; edge <= count; edge++) {
@@ -135,6 +141,25 @@ export function writeRowEdges(steps: AxisSteps, range: LineRange, grid: RowGrid,
       : edge <= above ? topEntry
       : steps.count + LINE_TABLE_EXTRA - 1;
   }
+}
+
+/** The row of pixels of each table entry, from the edges that `writeRowEdges` has written. */
+export function writeEntryRows(edges: Uint32Array, count: number, rows: Uint32Array, at = 0): void {
+  for (let row = 0; row < count; row++) rows.fill(row, at + edges[row]! + 1, at + edges[row + 1]! + 1);
+}
+
+/** Places values like a table does: in the middle of a row of pixels, as a share of the height. */
+export function createRowPlacer(range: LineRange, grid: RowGrid): (value: number) => number {
+  const steps = createRowSteps(range, grid);
+  const edges = new Uint32Array(grid.count + 1);
+  const rows = new Uint32Array(lineTableSize(steps));
+  writeRowEdges(steps, range, grid, edges);
+  writeEntryRows(edges, grid.count, rows);
+  const { above, high, low, offset, scale } = createLookup(steps);
+  return (value) => {
+    const position = value * scale + offset;
+    return (rows[position >= low && position <= high ? position | 0 : outside(position, low, above)]! + 0.5) / grid.count;
+  };
 }
 
 /** Visible raw values of an axis. An axis with one value has it in the middle. */
@@ -324,14 +349,39 @@ function countColoredLines(input: LineCountInput, from: number, to: number): voi
   }
 }
 
-/** Turns counts into sums over all entries to the lower left, for table rows `from` to `to`. */
-export function sumLineTable(table: Int32Array, width: number, channels: 1 | 4, from: number, to: number): void {
+/** At most this many cells are heavy, for exact pictures and for pictures in motion. */
+export const LINE_HEAVY_CELLS = 2 ** 16;
+export const LINE_HEAVY_CELLS_IN_MOTION = 2 ** 12;
+
+/**
+ * Cells with a large share of the lines stay out of the sums and are drawn as
+ * real lines. They cover the background, so that a pixel in the wrong row
+ * would show. Only `LINE_HEAVY_CELLS` cells can hold that share of all rows.
+ */
+export interface HeavyCells {
+  /** The number of each cell, followed by its counts. */
+  cells: number[];
+  /** Lines of a heavy cell, or opaque rows in units of the alpha sums. */
+  threshold: number;
+}
+
+export function heavyThreshold(count: number, motion: boolean, unit = 1): number {
+  const lines = Math.ceil(count / (motion ? LINE_HEAVY_CELLS_IN_MOTION : LINE_HEAVY_CELLS));
+  return lines > 1 ? lines * unit : 1;
+}
+
+/** Turns counts into sums over all entries to the lower left, for table rows `from` to `to`, and moves heavy cells to their list. */
+export function sumLineTable(
+  table: Int32Array, width: number, channels: 1 | 4, from: number, to: number, { cells, threshold }: HeavyCells,
+): void {
   const stride = width * channels;
   if (channels === 1) {
     for (let y = Math.max(1, from); y < to; y++) {
       let run = 0;
       for (let cell = y * stride, end = cell + stride; cell < end; cell++) {
-        run = (run + table[cell]!) | 0;
+        const count = table[cell]!;
+        if (count >= threshold) cells.push(cell, count);
+        else run = (run + count) | 0;
         table[cell] = (run + table[cell - stride]!) | 0;
       }
     }
@@ -343,10 +393,14 @@ export function sumLineTable(table: Int32Array, width: number, channels: 1 | 4, 
     let blue = 0;
     let alpha = 0;
     for (let cell = y * stride, end = cell + stride; cell < end; cell += 4) {
-      red = (red + table[cell]!) | 0;
-      green = (green + table[cell + 1]!) | 0;
-      blue = (blue + table[cell + 2]!) | 0;
-      alpha = (alpha + table[cell + 3]!) | 0;
+      if (table[cell + 3]! >>> 0 >= threshold) {
+        cells.push(cell >>> 2, table[cell]! >>> 0, table[cell + 1]! >>> 0, table[cell + 2]! >>> 0, table[cell + 3]! >>> 0);
+      } else {
+        red = (red + table[cell]!) | 0;
+        green = (green + table[cell + 1]!) | 0;
+        blue = (blue + table[cell + 2]!) | 0;
+        alpha = (alpha + table[cell + 3]!) | 0;
+      }
       table[cell] = (red + table[cell - stride]!) | 0;
       table[cell + 1] = (green + table[cell - stride + 1]!) | 0;
       table[cell + 2] = (blue + table[cell - stride + 2]!) | 0;
