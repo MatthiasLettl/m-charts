@@ -11,25 +11,28 @@ import type { LineWebgpuDiagnostics, LineWebgpuRendererOptions } from './types.j
 
 const SAMPLE_COUNT = 4;
 const DEPTH_FORMAT = 'depth24plus';
-const UNIFORM_BYTES = 32;
+const UNIFORM_BYTES = 48;
 
 interface PointBuffer {
-  buffer: GPUBuffer | null;
+  buffer: GPUBuffer;
+  /** Number of points, and what they belong to. */
+  count: number;
+  generation: number;
+  version: number;
 }
 
 interface GpuResources {
   readonly areaPipeline: GPURenderPipeline;
   readonly bindGroupLayout: GPUBindGroupLayout;
-  readonly hover: PointBuffer;
+  readonly buffers: Map<LinePoints, PointBuffer>;
+  readonly dashPipeline: GPURenderPipeline;
   readonly linePipeline: GPURenderPipeline;
-  readonly lines: PointBuffer;
   readonly uniformStride: number;
   bindGroup: GPUBindGroup | null;
   color: GPUTexture | null;
   depth: GPUTexture | null;
   uniforms: GPUBuffer | null;
   pendingFrames: number;
-  uploadedVersion: number;
 }
 
 export class LineWebgpuRenderer extends LineRenderer {
@@ -67,22 +70,20 @@ export class LineWebgpuRenderer extends LineRenderer {
     if (this.context !== null) await waitForGpuWork(this.context.device.queue);
   }
 
-  protected drawFrame({ draws, hoverDraws, hoverPoints, points, version }: LineFrame): LineDrawMetrics | null {
+  protected drawFrame({ draws, hoverDraws }: LineFrame): LineDrawMetrics | null {
     const { context, gpu } = this;
     if (context === null || gpu === null) return null;
     const { canvasContext, device } = context;
-    let uploadBytes = 0;
-    if (version !== gpu.uploadedVersion) {
-      uploadBytes = upload(device, gpu.lines, points);
-      gpu.uploadedVersion = version;
+    for (const [points, { buffer }] of gpu.buffers) {
+      if (!points.isReleased) continue;
+      buffer.destroy();
+      gpu.buffers.delete(points);
     }
-    if (hoverDraws.length > 0) uploadBytes += upload(device, gpu.hover, hoverPoints);
+    const all = [...draws, ...hoverDraws];
+    let uploadBytes = 0;
+    for (const { points } of all) uploadBytes += upload(device, gpu.buffers, points);
     this.uploadBytes = uploadBytes;
     this.resizeTargets(device, gpu, context.format);
-    const all = [
-      ...draws.map((draw) => ({ draw, points, source: gpu.lines })),
-      ...hoverDraws.map((draw) => ({ draw, points: hoverPoints, source: gpu.hover })),
-    ];
     this.writeUniforms(device, gpu, all);
 
     const encoder = device.createCommandEncoder({ label: 'line frame encoder' });
@@ -99,15 +100,16 @@ export class LineWebgpuRenderer extends LineRenderer {
       depthStencilAttachment: { depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'discard', view: gpu.depth!.createView() },
       ...(timing ? { timestampWrites: timing.timestampWrites } : {}),
     });
-    all.forEach(({ draw, points: drawn, source }, index) => {
-      const { count, first, kind, scissor } = draw;
-      if (source.buffer === null || scissor.width <= 0 || scissor.height <= 0) return;
-      pass.setPipeline(kind === 'area' ? gpu.areaPipeline : gpu.linePipeline);
+    all.forEach(({ count, first, kind, points, scissor }, index) => {
+      const [x, y, width, height] = clipScissor(scissor, this.canvas);
+      if (width <= 0 || height <= 0) return;
+      const { buffer } = gpu.buffers.get(points)!;
+      pass.setPipeline(kind === 'area' ? gpu.areaPipeline : points.hasDashes ? gpu.dashPipeline : gpu.linePipeline);
       pass.setBindGroup(0, gpu.bindGroup, [index * gpu.uniformStride]);
-      pass.setScissorRect(...clipScissor(scissor, this.canvas));
-      pass.setVertexBuffer(0, source.buffer, first * LINE_POINT_BYTES);
-      pass.setVertexBuffer(1, source.buffer, (first + 1) * LINE_POINT_BYTES);
-      pass.draw(kind === 'area' ? 6 : 4 * (getLineEndSteps(kind, drawn.maxWidthPx) + 1), count - 1);
+      pass.setScissorRect(x, y, width, height);
+      pass.setVertexBuffer(0, buffer, first * LINE_POINT_BYTES);
+      pass.setVertexBuffer(1, buffer, (first + 1) * LINE_POINT_BYTES);
+      pass.draw(kind === 'area' ? 6 : 4 * (getLineEndSteps(kind, points.maxWidthPx) + 1), count - 1);
     });
     pass.end();
     timing?.resolve(encoder);
@@ -169,10 +171,11 @@ export class LineWebgpuRenderer extends LineRenderer {
     this.gpuTimer = null;
     this.gpu = null;
     if (gpu === null) return;
+    // Their points were only on the GPU.
+    this.scene.releasePictures();
     gpu.color?.destroy();
     gpu.depth?.destroy();
-    gpu.hover.buffer?.destroy();
-    gpu.lines.buffer?.destroy();
+    for (const { buffer } of gpu.buffers.values()) buffer.destroy();
     gpu.uniforms?.destroy();
   }
 
@@ -187,7 +190,7 @@ export class LineWebgpuRenderer extends LineRenderer {
   }
 
   private writeUniforms(
-    device: GPUDevice, gpu: GpuResources, all: readonly { readonly draw: LineDraw; readonly points: LinePoints }[],
+    device: GPUDevice, gpu: GpuResources, all: readonly LineDraw[],
   ): void {
     const size = Math.max(1, all.length) * gpu.uniformStride;
     if (gpu.uniforms === null || gpu.uniforms.size < size) {
@@ -199,13 +202,17 @@ export class LineWebgpuRenderer extends LineRenderer {
       });
     }
     const data = new DataView(new ArrayBuffer(size));
-    all.forEach(({ draw: { baselinePx, kind, opacity }, points }, index) => {
+    all.forEach(({ baselinePx, kind, opacity, points, transform }, index) => {
       const at = index * gpu.uniformStride;
       data.setFloat32(at, this.canvas.width, true);
       data.setFloat32(at + 4, this.canvas.height, true);
       data.setFloat32(at + 8, opacity, true);
       data.setFloat32(at + 12, baselinePx, true);
-      data.setInt32(at + 16, getLineEndSteps(kind, points.maxWidthPx), true);
+      data.setFloat32(at + 16, transform.scaleX, true);
+      data.setFloat32(at + 20, transform.scaleY, true);
+      data.setFloat32(at + 24, transform.x, true);
+      data.setFloat32(at + 28, transform.y, true);
+      data.setInt32(at + 32, getLineEndSteps(kind, points.maxWidthPx), true);
     });
     device.queue.writeBuffer(gpu.uniforms, 0, data.buffer);
   }
@@ -220,10 +227,10 @@ function createResources({ device, format }: LeasedWebgpuContext): GpuResources 
       visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
     }],
   });
-  const createPipeline = (name: 'area' | 'line', topology: GPUPrimitiveTopology) => device.createRenderPipeline({
+  const createPipeline = (name: 'area' | 'line', topology: GPUPrimitiveTopology, fragment = `${name}Fragment`) => device.createRenderPipeline({
     depthStencil: { depthCompare: 'less', depthWriteEnabled: true, format: DEPTH_FORMAT },
     fragment: {
-      entryPoint: `${name}Fragment`,
+      entryPoint: fragment,
       module,
       targets: [{
         blend: {
@@ -264,28 +271,41 @@ function createResources({ device, format }: LeasedWebgpuContext): GpuResources 
     areaPipeline: createPipeline('area', 'triangle-list'),
     bindGroup: null,
     bindGroupLayout,
+    buffers: new Map(),
     color: null,
+    dashPipeline: createPipeline('line', 'triangle-strip'),
     depth: null,
-    hover: { buffer: null },
-    linePipeline: createPipeline('line', 'triangle-strip'),
-    lines: { buffer: null },
+    linePipeline: createPipeline('line', 'triangle-strip', 'solidFragment'),
     uniforms: null,
     uniformStride: Math.max(UNIFORM_BYTES, device.limits.minUniformBufferOffsetAlignment),
     pendingFrames: 0,
-    uploadedVersion: -1,
   };
 }
 
-function upload(device: GPUDevice, target: PointBuffer, { count, floats }: LinePoints): number {
-  const byteLength = count * LINE_POINT_BYTES;
-  if (target.buffer === null || target.buffer.size < byteLength) {
-    target.buffer?.destroy();
+/** Brings changed points to the GPU. */
+function upload(device: GPUDevice, buffers: Map<LinePoints, PointBuffer>, points: LinePoints): number {
+  let target = buffers.get(points);
+  if (target?.version === points.version) return 0;
+  const byteLength = points.count * LINE_POINT_BYTES;
+  let firstNew = target === undefined ? 0 : points.getFirstNew(target.generation, target.count);
+  if (target === undefined || target.buffer.size < byteLength) {
+    target?.buffer.destroy();
     // Points per frame change while zooming, so leave some room.
-    const size = Math.ceil(Math.max(byteLength, 1024) * 1.5 / LINE_POINT_BYTES) * LINE_POINT_BYTES;
-    target.buffer = device.createBuffer({ label: 'line points', size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX });
+    const count = Math.ceil(Math.max(points.count, 64) * (points.isFinal ? 1 : 1.5));
+    const buffer = device.createBuffer({
+      label: 'line points', size: count * LINE_POINT_BYTES, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX,
+    });
+    buffers.set(points, target = { buffer, count: 0, generation: -1, version: -1 });
+    firstNew = 0;
   }
-  device.queue.writeBuffer(target.buffer, 0, floats as Float32Array<ArrayBuffer>, 0, byteLength / 4);
-  return byteLength;
+  target.count = points.count;
+  target.generation = points.generation;
+  target.version = points.version;
+  const start = firstNew * LINE_POINT_BYTES;
+  const floats = (firstNew > 0 ? points.floats : points.getUpload()) as Float32Array<ArrayBuffer>;
+  if (byteLength > start) device.queue.writeBuffer(target.buffer, start, floats, start / 4, (byteLength - start) / 4);
+  if (points.isFinal) points.dropCopy();
+  return byteLength - start;
 }
 
 /** A scissor outside of the canvas is an error in WebGPU. */

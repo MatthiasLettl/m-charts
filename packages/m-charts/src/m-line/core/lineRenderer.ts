@@ -7,8 +7,15 @@ import type {
 
 /** A gesture ends when the viewport stays the same for this long. */
 const GESTURE_END_MS = 160;
-/** A steady stream still shows new rows this often. */
+/** A steady stream still shows new rows this often, and more often when that takes a small part of the time. */
 const STREAM_PREVIEW_MS = 150;
+const STREAM_PREVIEW_SHARE = 0.1;
+/** Share of a frame for preparing lines, so that gestures, streams and the page stay smooth. */
+const MOVING_BUDGET = 0.6;
+/** Nobody sees a frame less when nothing moves. */
+const RESTING_BUDGET_MS = 14;
+/** Without anything to show, more lines at once are better than more frames. */
+const FIRST_BUDGET_MS = 30;
 
 /** @internal Frames that the GPU may still have to draw when the next one starts. */
 export const MAX_PENDING_FRAMES = 2;
@@ -28,18 +35,40 @@ export interface LineDrawMetrics {
   readonly uploadBytes: number;
 }
 
+interface DrawnFrame extends LineFrame {
+  readonly versions: readonly number[];
+}
+
+function isSameFrame({ draws, hoverDraws }: LineFrame, last: DrawnFrame | null): boolean {
+  return last !== null && last.hoverDraws === hoverDraws && last.draws.length === draws.length && draws.every((draw, index) => {
+    const { baselinePx, points, scissor, transform } = last.draws[index]!;
+    return points === draw.points && last.versions[index] === points.version && baselinePx === draw.baselinePx &&
+      scissor.x === draw.scissor.x && scissor.width === draw.scissor.width &&
+      transform.x === draw.transform.x && transform.y === draw.transform.y &&
+      transform.scaleX === draw.transform.scaleX && transform.scaleY === draw.transform.scaleY;
+  });
+}
+
 /** What both renderers do around a draw call: options, size, scheduling and metrics. */
 export abstract class LineRenderer implements XyRendererLike {
   protected readonly canvas: HTMLCanvasElement;
   protected isDisposed = false;
   protected theme: Required<LineTheme>;
   private animationFrame = 0;
+  private appendedAt = -Infinity;
   private gestureTimer: ReturnType<typeof setTimeout> | undefined;
   private hasSize = false;
   private isGesture = false;
+  private lastFrame: DrawnFrame | null = null;
+  private lastFrameAt = 0;
+  /** Shortest time between two frames, which is the one of the display. */
+  private frameMs = 1000 / 60;
+  private prepareMs = 0;
+  /** Something has changed since the last frame. */
+  private needsDraw = false;
   private onMetrics: LineRendererOptions['onMetrics'];
   private onViewportRender: LineRendererOptions['onViewportRender'];
-  private readonly scene: LineScene;
+  protected readonly scene: LineScene;
   private streamTimer: ReturnType<typeof setTimeout> | undefined;
   private viewport: LineViewport;
 
@@ -71,7 +100,7 @@ export abstract class LineRenderer implements XyRendererLike {
     this.scheduleDraw();
   }
 
-  /** Previews of large data can leave out details. A commit shows all of them. */
+  /** The next frames after a gesture show every detail. */
   updateViewport(viewport: LineViewport, { phase }: { readonly phase: 'commit' | 'preview' }): void {
     clearTimeout(this.gestureTimer);
     this.isGesture = phase === 'preview';
@@ -103,11 +132,12 @@ export abstract class LineRenderer implements XyRendererLike {
       throw new Error(`Streamed line append starts at ${startPoint}; expected ${this.scene.rowCount}.`);
     }
     this.scene.append(columns);
+    this.appendedAt = performance.now();
     // Preparing a frame for every batch would slow down a fast stream.
     this.streamTimer ??= setTimeout(() => {
       this.streamTimer = undefined;
       this.scheduleDraw();
-    }, STREAM_PREVIEW_MS);
+    }, Math.min(STREAM_PREVIEW_MS, this.prepareMs / STREAM_PREVIEW_SHARE));
   }
 
   /** @internal */
@@ -115,8 +145,9 @@ export abstract class LineRenderer implements XyRendererLike {
     this.scheduleDraw();
   }
 
+  /** Draws everything at once, however long it takes. */
   render(): void {
-    this.draw(false);
+    this.draw(Infinity);
   }
 
   /** @internal */
@@ -140,6 +171,7 @@ export abstract class LineRenderer implements XyRendererLike {
     if (this.animationFrame !== 0) cancelAnimationFrame(this.animationFrame);
     clearTimeout(this.gestureTimer);
     clearTimeout(this.streamTimer);
+    this.scene.releasePictures();
     this.release();
     this.emitMetrics({ phase: 'dispose' });
   }
@@ -149,29 +181,49 @@ export abstract class LineRenderer implements XyRendererLike {
   }
 
   protected scheduleDraw(): void {
+    this.needsDraw = true;
+    this.scheduleFrame();
+  }
+
+  private scheduleFrame(): void {
     if (this.animationFrame !== 0 || this.isDisposed) return;
-    this.animationFrame = requestAnimationFrame(() => {
+    this.animationFrame = requestAnimationFrame((frameAt) => {
       this.animationFrame = 0;
-      if (this.isGpuBehind()) {
-        this.scene.reducePreview();
-        this.scheduleDraw();
-        return;
+      this.frameMs = Math.max(4, Math.min(this.frameMs, frameAt - this.lastFrameAt));
+      this.lastFrameAt = frameAt;
+      if (!this.hasSize) return;
+      const startedAt = performance.now();
+      const isMoving = this.isGesture || startedAt - this.appendedAt < 2 * STREAM_PREVIEW_MS;
+      const deadline = startedAt + (this.lastFrame === null ? FIRST_BUDGET_MS : isMoving ? MOVING_BUDGET * this.frameMs : RESTING_BUDGET_MS);
+      if (this.needsDraw || this.scene.isCoarse) {
+        // Another frame would only show up later, but it can be prepared.
+        if (this.isGpuBehind()) {
+          this.scene.getFrame(deadline, this.isGesture);
+          this.needsDraw = true;
+        } else this.draw(deadline);
       }
-      this.draw(this.isGesture);
+      const isReady = !this.needsDraw && !this.scene.isCoarse;
+      // The rest of the time goes to what the next frames may show.
+      if (!isReady || !this.scene.prepareMargins(deadline)) this.scheduleFrame();
     });
   }
 
-  private draw(isPreview: boolean): void {
+  private draw(deadline: number): void {
     if (this.isDisposed || !this.hasSize) return;
     const startedAt = performance.now();
     const { viewport } = this;
-    const frame = this.scene.getFrame(isPreview);
+    const frame = this.scene.getFrame(deadline, this.isGesture);
     const prepareMs = performance.now() - startedAt;
+    this.prepareMs = prepareMs;
+    // The old picture stays until the new one is ready.
+    if (!this.needsDraw && deadline !== Infinity && isSameFrame(frame, this.lastFrame)) return;
     const metrics = this.drawFrame(frame);
     if (metrics === null) return;
+    this.lastFrame = { ...frame, versions: frame.draws.map(({ points }) => points.version) };
+    this.needsDraw = false;
     this.emitMetrics({
       ...metrics,
-      detail: JSON.stringify({ coarse: this.scene.isCoarse, drawnPoints: frame.points.count, prepareMs }),
+      detail: JSON.stringify({ coarse: this.scene.isCoarse, drawnPoints: this.scene.pointCount, prepareMs }),
       durationMs: performance.now() - startedAt,
       phase: 'render',
       pointCount: this.scene.rowCount,

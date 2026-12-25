@@ -1,12 +1,12 @@
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
-import { LINE_POINT_BYTES, type LinePoints } from './linePoints.js';
+import { LINE_POINT_BYTES, LINE_POINT_WORDS, type LinePoints } from './linePoints.js';
 import { LineRenderer, MAX_PENDING_FRAMES, type LineDrawMetrics, type LineRendererOptions } from './lineRenderer.js';
 import type { LineDraw, LineFrame } from './lineScene.js';
 import {
   AREA_FRAGMENT_SHADER, AREA_VERTEX_SHADER, LINE_END_STEPS, LINE_FRAGMENT_SHADER, LINE_VERTEX_SHADER, MARK_END_STEPS,
-  THIN_LINE_PX,
+  SOLID_LINE_FRAGMENT_SHADER, THIN_LINE_PX,
 } from './shaders.js';
 
 export interface LineWebglRendererOptions extends LineRendererOptions {
@@ -21,18 +21,22 @@ interface Program {
 interface PointBuffer {
   readonly buffer: WebGLBuffer;
   byteLength: number;
+  /** Number of points, and what they belong to. */
+  count: number;
+  generation: number;
+  version: number;
 }
 
 export class LineWebglRenderer extends LineRenderer {
   private readonly areaProgram: Program;
+  private readonly buffers = new Map<LinePoints, PointBuffer>();
+  /** Not every plot has dashes. */
+  private dashProgram: Program | null = null;
   private readonly gl: WebGL2RenderingContext;
   private readonly gpuTimer: WebglGpuTimer;
-  private readonly hoverBuffer: PointBuffer;
   private readonly lineProgram: Program;
   /** Signals of the frames that the GPU has not finished. */
   private pendingFrames: WebGLSync[] = [];
-  private readonly pointBuffer: PointBuffer;
-  private uploadedVersion = -1;
   private readonly vertexArray: WebGLVertexArrayObject;
 
   constructor({ preserveDrawingBuffer = false, ...options }: LineWebglRendererOptions) {
@@ -46,10 +50,8 @@ export class LineWebglRenderer extends LineRenderer {
     this.gl = gl;
     const startedAt = performance.now();
     this.areaProgram = createProgram(gl, AREA_VERTEX_SHADER, AREA_FRAGMENT_SHADER);
-    this.lineProgram = createProgram(gl, LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER);
+    this.lineProgram = createProgram(gl, LINE_VERTEX_SHADER, SOLID_LINE_FRAGMENT_SHADER);
     this.gpuTimer = createWebglGpuTimer(gl);
-    this.hoverBuffer = createBuffer(gl);
-    this.pointBuffer = createBuffer(gl);
     const vertexArray = gl.createVertexArray();
     if (vertexArray === null) throw new Error('The line vertex array could not be allocated.');
     this.vertexArray = vertexArray;
@@ -70,16 +72,17 @@ export class LineWebglRenderer extends LineRenderer {
     return readWebglGpuInfo(this.gl);
   }
 
-  protected drawFrame({ draws, hoverDraws, hoverPoints, points, version }: LineFrame): LineDrawMetrics | null {
+  protected drawFrame({ draws, hoverDraws }: LineFrame): LineDrawMetrics | null {
     const { gl } = this;
     if (gl.isContextLost()) return null;
     const timing = this.gpuTimer.poll();
-    let uploadBytes = 0;
-    if (version !== this.uploadedVersion) {
-      uploadBytes = this.upload(this.pointBuffer, points);
-      this.uploadedVersion = version;
+    for (const [points, { buffer }] of this.buffers) {
+      if (!points.isReleased) continue;
+      gl.deleteBuffer(buffer);
+      this.buffers.delete(points);
     }
-    if (hoverDraws.length > 0) uploadBytes += this.upload(this.hoverBuffer, hoverPoints);
+    let uploadBytes = 0;
+    for (const { points } of [...draws, ...hoverDraws]) uploadBytes += this.upload(points);
     this.gpuTimer.begin();
     gl.viewport(0, 0, this.canvas.width, this.canvas.height);
     gl.disable(gl.SCISSOR_TEST);
@@ -93,8 +96,8 @@ export class LineWebglRenderer extends LineRenderer {
     gl.enable(gl.BLEND);
     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.bindVertexArray(this.vertexArray);
-    for (const draw of draws) this.drawPart(draw, this.pointBuffer, points);
-    for (const draw of hoverDraws) this.drawPart(draw, this.hoverBuffer, hoverPoints);
+    for (const draw of draws) this.drawPart(draw);
+    for (const draw of hoverDraws) this.drawPart(draw);
     gl.bindVertexArray(null);
     this.gpuTimer.end();
     const signal = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -121,22 +124,26 @@ export class LineWebglRenderer extends LineRenderer {
     const { gl } = this;
     for (const signal of this.pendingFrames) gl.deleteSync(signal);
     this.gpuTimer.dispose();
-    gl.deleteBuffer(this.hoverBuffer.buffer);
-    gl.deleteBuffer(this.pointBuffer.buffer);
+    for (const { buffer } of this.buffers.values()) gl.deleteBuffer(buffer);
+    this.buffers.clear();
     gl.deleteVertexArray(this.vertexArray);
     gl.deleteProgram(this.areaProgram.program);
+    if (this.dashProgram !== null) gl.deleteProgram(this.dashProgram.program);
     gl.deleteProgram(this.lineProgram.program);
   }
 
-  private drawPart({ baselinePx, count, first, kind, opacity, scissor }: LineDraw, { buffer }: PointBuffer, points: LinePoints): void {
+  private drawPart({ baselinePx, count, first, kind, opacity, points, scissor, transform }: LineDraw): void {
     const { gl } = this;
-    const { program, uniform } = kind === 'area' ? this.areaProgram : this.lineProgram;
+    if (scissor.width <= 0 || scissor.height <= 0) return;
+    const { program, uniform } = kind === 'area' ? this.areaProgram : !points.hasDashes ? this.lineProgram
+      : this.dashProgram ??= createProgram(gl, LINE_VERTEX_SHADER, LINE_FRAGMENT_SHADER);
     gl.useProgram(program);
     gl.scissor(scissor.x, this.canvas.height - scissor.y - scissor.height, scissor.width, scissor.height);
     gl.uniform2f(uniform('u_canvas'), this.canvas.width, this.canvas.height);
+    gl.uniform4f(uniform('u_transform'), transform.scaleX, transform.scaleY, transform.x, transform.y);
     gl.uniform1f(uniform('u_opacity'), opacity);
     const start = first * LINE_POINT_BYTES;
-    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.buffers.get(points)!.buffer);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, LINE_POINT_BYTES, start);
     gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, LINE_POINT_BYTES, start + 8);
     gl.vertexAttribIPointer(2, 1, gl.UNSIGNED_INT, LINE_POINT_BYTES, start + 12);
@@ -152,14 +159,35 @@ export class LineWebglRenderer extends LineRenderer {
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4 * (steps + 1), count - 1);
   }
 
-  private upload(target: PointBuffer, { count, floats }: LinePoints): number {
+  /** Brings changed points to the GPU. */
+  private upload(points: LinePoints): number {
     const { gl } = this;
-    const byteLength = count * LINE_POINT_BYTES;
-    gl.bindBuffer(gl.ARRAY_BUFFER, target.buffer);
-    if (byteLength > target.byteLength) {
-      // Points per frame change while zooming, so leave some room.
-      target.byteLength = Math.min(floats.byteLength, Math.ceil(byteLength * 1.5));
+    let target = this.buffers.get(points);
+    if (target === undefined) {
+      const buffer = gl.createBuffer();
+      if (buffer === null) throw new Error('The line buffers could not be allocated.');
+      this.buffers.set(points, target = { buffer, byteLength: 0, count: 0, generation: -1, version: -1 });
     }
+    if (target.version === points.version) return 0;
+    target.version = points.version;
+    const byteLength = points.count * LINE_POINT_BYTES;
+    gl.bindBuffer(gl.ARRAY_BUFFER, target.buffer);
+    const firstNew = points.getFirstNew(target.generation, target.count);
+    target.count = points.count;
+    target.generation = points.generation;
+    if (firstNew > 0 && !points.isFinal && byteLength <= target.byteLength) {
+      const start = firstNew * LINE_POINT_WORDS;
+      if (points.count > firstNew) gl.bufferSubData(gl.ARRAY_BUFFER, start * 4, points.floats, start, points.count * LINE_POINT_WORDS - start);
+      return byteLength - start * 4;
+    }
+    const floats = points.getUpload();
+    if (points.isFinal) {
+      gl.bufferData(gl.ARRAY_BUFFER, floats, gl.STATIC_DRAW, 0, byteLength / 4);
+      points.dropCopy();
+      return byteLength;
+    }
+    // Points per frame change while zooming, so leave some room.
+    if (byteLength > target.byteLength) target.byteLength = Math.ceil(byteLength * 1.5 / LINE_POINT_BYTES) * LINE_POINT_BYTES;
     // New storage, so that the GPU can finish the last frame with the old one.
     gl.bufferData(gl.ARRAY_BUFFER, target.byteLength, gl.DYNAMIC_DRAW);
     gl.bufferSubData(gl.ARRAY_BUFFER, 0, floats, 0, byteLength / 4);
@@ -170,12 +198,6 @@ export class LineWebglRenderer extends LineRenderer {
 /** @internal Corners of a round line end. */
 export function getLineEndSteps(kind: LineDraw['kind'], maxWidthPx: number): number {
   return kind === 'mark' ? MARK_END_STEPS : maxWidthPx > THIN_LINE_PX ? LINE_END_STEPS : 0;
-}
-
-function createBuffer(gl: WebGL2RenderingContext): PointBuffer {
-  const buffer = gl.createBuffer();
-  if (buffer === null) throw new Error('The line buffers could not be allocated.');
-  return { buffer, byteLength: 0 };
 }
 
 function createProgram(gl: WebGL2RenderingContext, vertexSource: string, fragmentSource: string): Program {

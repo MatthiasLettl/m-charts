@@ -104,7 +104,7 @@ export function createLineEntries(
   }));
 }
 
-function getColumnTitle(columns: LineColumns, yKey: string): string {
+export function getColumnTitle(columns: LineColumns, yKey: string): string {
   const { axisByColumn } = columns as LineColumns & { axisByColumn?: Readonly<Record<string, XyEncodedAxis>> };
   return axisByColumn?.[yKey]?.title ?? yKey;
 }
