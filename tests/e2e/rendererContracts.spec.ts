@@ -910,6 +910,24 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     });
   });
 
+  for (const look of ['opaque', 'transparent', 'gaps', 'area', 'selected'] as const) {
+    test(`${renderer} prepares the same picture of many ${look} lines as with every segment`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const shots: string[] = [];
+      for (const isReference of [false, true]) {
+        const plot = await page.evaluateHandle(async ({ fixture, renderer, look, isReference }) =>
+          (await import(fixture)).mountManyLines(renderer, look, isReference), { fixture, renderer, look, isReference });
+        shots.push((await page.locator('#host canvas').screenshot()).toString('base64'));
+        await plot.evaluate((instance) => instance.dispose());
+      }
+      const difference = await page.evaluate(async ({ fixture, shots }) => (await import(fixture)).comparePngs(...shots), { fixture, shots });
+      expect(difference.painted).toBeGreaterThan(0.2);
+      // Wide lines have round ends. The selection gives them to every line of the reference, but not to those of a picture.
+      expect(difference.mean).toBeLessThan(look === 'selected' ? 1 : 0.02);
+      expect(difference.strong).toBeLessThan(look === 'selected' ? 0.005 : 0.0002);
+    });
+  }
+
   test(`${renderer} line plot draws colors, gaps, dashes and areas where the data is`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     const canvas = page.locator('#host canvas');

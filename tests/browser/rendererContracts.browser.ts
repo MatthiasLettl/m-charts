@@ -27,6 +27,7 @@ import {
 } from '@matthiaslettl/m-charts/plots';
 
 import { createHistogramPlot as createLegacyHistogram } from '../../packages/m-charts/src/m-histogram/engine/index.js';
+import { LineScene } from '../../packages/m-charts/src/m-line/core/lineScene.js';
 import { createParallelFastBuffers, ParallelWebgl2SegmentRenderer } from '../../packages/m-charts/src/m-parallel/core/index.js';
 import { createParallelPlot as createLegacyParallel } from '../../packages/m-charts/src/m-parallel/engine/index.js';
 import { createFastScatterPlot as createLegacyScatter } from '../../packages/m-charts/src/m-scatter/engine/index.js';
@@ -626,6 +627,47 @@ export async function mountLine(renderer: ResolvedPlotRenderer, options: Partial
   await frame();
   checkGL(renderer);
   return plot;
+}
+
+/** Lines in a moved and zoomed view, from a prepared picture or from every segment in the view. */
+export async function mountManyLines(renderer: ResolvedPlotRenderer, look: 'area' | 'gaps' | 'opaque' | 'selected' | 'transparent', isReference: boolean) {
+  const [seriesCount, rowCount] = [600, 200];
+  const count = seriesCount * rowCount;
+  const levels = new Float64Array(seriesCount);
+  let state = 5;
+  const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+  const y = Float32Array.from({ length: count }, (_, row) => {
+    const series = row % seriesCount;
+    levels[series]! += random() - 0.5;
+    return look === 'gaps' && random() < 0.1 ? Number.NaN : levels[series]! + (random() - 0.5) * 4;
+  });
+  const scene = LineScene.prototype as unknown as { countPoints(): number };
+  const { countPoints } = scene;
+  // Few points are drawn without a picture.
+  if (isReference) scene.countPoints = () => 0;
+  try {
+    const plot = await createLinePlot(host, {
+      columns: {
+        ids: [], series: Uint16Array.from({ length: count }, (_, row) => row % seriesCount),
+        x: Float64Array.from({ length: count }, (_, row) => Math.floor(row / seriesCount)), y: { y },
+      },
+      ...(look === 'area' && { visualizationMode: 'area' }), ...(look === 'transparent' && { opacityScale: 0.2 }),
+      ...(look === 'selected' && { selectedSourceIndices: Uint32Array.from({ length: 2_000 }, (_, index) => 30_000 + index * 7) }),
+      axisMode: 'xy', mode: 'pan', renderer, spec: { plots: [{ id: 'p', label: 'Y', lines: [{ yKey: 'y' }] }], xLabel: 'X' },
+      viewport: { x: { min: 20, max: 160 }, yByPlot: { p: { min: -12, max: 12 } } },
+    });
+    await frame();
+    const views = [[20, 160, -12, 12], [20.7, 160.7, -12, 12], [35.3, 175.3, -10.6, 13.4], [71.2, 141.2, -7, 6]] as const;
+    for (const [xMin, xMax, yMin, yMax] of views) {
+      plot.update({ viewport: { x: { min: xMin, max: xMax }, yByPlot: { p: { min: yMin, max: yMax } } } });
+      await frame();
+    }
+    plot.commands.render();
+    if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
+    await frame();
+    checkGL(renderer);
+    return plot;
+  } finally { scene.countPoints = countPoints; }
 }
 
 export async function mountShiftedScatter(
