@@ -35,6 +35,11 @@ const getRect = (host: HTMLElement) => ({
   heightCssPx: host.clientHeight - AXES.top - AXES.bottom, widthCssPx: host.clientWidth - AXES.left - AXES.right,
 });
 
+/** Whether one direction shows less than belongs to the place, as after a zoom into a flat box. */
+const isStretched = ({ x, yByPlot }: ReturnType<typeof toViewport>, { span }: Place, { heightCssPx, widthCssPx }: ReturnType<typeof getRect>) => (
+  (yByPlot[ID]!.max - yByPlot[ID]!.min) / span < 0.999 || (x.max - x.min) * heightCssPx / widthCssPx / span < 0.999
+);
+
 export interface Sky {
   readonly dispose: () => void;
   /** Ends when someone else moves the picture. Without motion it is there at once. */
@@ -81,14 +86,15 @@ export async function createSky(host: HTMLElement, { meter, radius, start, ...op
   };
   plot.on('viewportchange', ({ phase, reason, viewport }) => {
     const last = place;
-    place = toPlace(viewport as ReturnType<typeof toViewport>, ID);
+    const shown = viewport as ReturnType<typeof toViewport>;
+    place = toPlace(shown, size, ID);
     if (reason === 'programmatic') return;
     // A turn of the wheel ends a moment later, when the next flight may have started already.
     if (phase === 'preview') stopFlight();
     const next = stayInSky(place, home().span, size);
     // At the end, a zoom around the pointer would go on to the side.
     if (place.span > next.span * 1.001) move(Math.abs(last.span / next.span - 1) < 0.001 ? last : next, phase);
-    else if (Math.hypot(next.x - place.x, next.y - place.y) > 1e-9) move(next, phase);
+    else if (Math.hypot(next.x - place.x, next.y - place.y) > 1e-9 || isStretched(shown, next, size)) move(next, phase);
   });
   // A shape that someone draws moves nothing yet.
   plot.on('brushstart', stopFlight);

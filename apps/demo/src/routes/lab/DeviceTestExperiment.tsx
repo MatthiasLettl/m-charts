@@ -27,6 +27,8 @@ const LEVELS = [1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000] as cons
 /** Only after asking, as they need a lot of memory. */
 const HUGE_LEVELS = [50_000_000, 100_000_000] as const;
 const SMALL_LEVELS = [200_000, 500_000, 1_000_000, 2_500_000, 5_000_000] as const;
+/** Without a graphics card the page stands still for each picture, so these are small enough to cancel at any time. */
+const CPU_LEVELS = [1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000] as const;
 const LOOKS = ['points', 'density'] as const;
 /** Coordinates, colors and ids, in the page and on the graphics card. */
 const BYTES_PER_POINT = 24;
@@ -41,6 +43,14 @@ interface Running {
 }
 
 const guard = createCrashGuard();
+
+type Pixels = DeviceInfo['pixels'];
+/** Those of the picture, without the room for axes. */
+const countPixels = ({ clientHeight, clientWidth }: HTMLElement): Pixels => [
+  Math.round((clientWidth + BLEED.left + BLEED.right) * devicePixelRatio), Math.round((clientHeight + BLEED.top + BLEED.bottom) * devicePixelRatio),
+];
+/** The bars of a phone may come and go. */
+const isSameSize = ([width, height]: Pixels, [nextWidth, nextHeight]: Pixels) => Math.abs(nextWidth / width - 1) < 0.02 && Math.abs(nextHeight / height - 1) < 0.2;
 
 export function DeviceTestExperiment() {
   const t = useTexts(getLabTexts);
@@ -95,10 +105,13 @@ export function DeviceTestExperiment() {
     const stage = stageRef.current!;
     const screenMs = await measureScreen(signal);
     // The controls of the running test have their place by now.
-    const scale = devicePixelRatio;
+    const pixels = countPixels(stage);
+    const watching = new ResizeObserver(() => { if (!isSameSize(pixels, countPixels(stage))) test.abort('resized'); });
+    watching.observe(stage);
+    signal.addEventListener('abort', () => watching.disconnect(), { once: true });
+    if (before.length > 0 && done !== null && !isSameSize(done.device.pixels, pixels)) test.abort('resized');
     const device: DeviceInfo = {
-      gpu: shortenGpuName(info.gpu), info, isSoftware: info.software === true, looks, renderer: info.renderer,
-      pixels: [Math.round((stage.clientWidth + BLEED.left + BLEED.right) * scale), Math.round((stage.clientHeight + BLEED.top + BLEED.bottom) * scale)],
+      gpu: shortenGpuName(info.gpu), info, isSoftware: info.software === true, looks, pixels, renderer: info.renderer,
     };
     const report = await runDeviceTest({
       before, counts, hasOtherRenderer: info.renderer === 'webgpu' || support === 'available', screenMs, signal,
@@ -130,7 +143,7 @@ export function DeviceTestExperiment() {
     setRunning(null);
   }, [create]);
 
-  const levels = isSmall ? SMALL_LEVELS : LEVELS;
+  const levels = drawsOnCpu() ? CPU_LEVELS : isSmall ? SMALL_LEVELS : LEVELS;
   const lastCount = done?.report.steps.at(-1)?.count;
   // The levels only belong together when everything else stays the same.
   const canGoOn = done?.report.end === 'top' && done.report.later === null && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
@@ -159,9 +172,11 @@ export function DeviceTestExperiment() {
       text={t('Draws more and more points until this device cannot keep up, and says why. Nothing leaves your browser.')}
       title={t('Device test')}
     >
-      <div className="absolute" style={BLEED}>
-        <div className="absolute inset-0"><div className="size-full" ref={hostRef} /></div>
-        <div className="absolute inset-0" ref={stageRef} />
+      <div className="absolute inset-0 overflow-hidden">
+        <div className="absolute" style={BLEED}>
+          <div className="absolute inset-0"><div className="size-full" ref={hostRef} /></div>
+          <div className="absolute inset-0" ref={stageRef} />
+        </div>
       </div>
       {running !== null ? (
         <div className="pointer-events-none absolute top-3 left-4 z-10 roomy:top-28 roomy:left-5"><LiveResults results={running.results} t={t} /></div>

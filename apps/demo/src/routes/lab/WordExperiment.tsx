@@ -112,7 +112,6 @@ export function WordExperiment() {
       // It takes new places for every point in every picture sooner than WebGPU.
       renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(themeMode),
     });
-    sky.setGestures({ click: false, 'double-click': false, drag: false, move: false, 'right-drag': false, 'touch-drag': false, 'touch-hold-drag': false, 'touch-pinch': false, wheel: false });
     let flock: ReturnType<typeof createFlock> | null = null;
     let pointer: Pointer | null = null;
     let [frame, last, late] = [0, 0, 0];
@@ -239,8 +238,8 @@ export function WordExperiment() {
     <Stage
       background={toCssColor(SKY[themeMode])}
       busy={t('Getting ready…')}
-      // In a narrow window it would lie on the word.
-      caption={caption === null ? null : <span className="roomy:max-lg:hidden">{caption}</span>}
+      // It has a place between the word and the controls, if there is one.
+      caption={caption === null ? null : <span className="block roomy:relative roomy:top-6 roomy:text-2xl [@media(max-width:72rem)]:roomy:hidden [@media(max-height:42rem)]:roomy:hidden">{caption}</span>}
       controls={(
         <>
           <LabField className="w-64 max-sm:w-full" label={t('Your text')}>

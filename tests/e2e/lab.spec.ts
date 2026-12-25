@@ -184,8 +184,11 @@ test('the device test stops within a second, and when the page is hidden', async
   await page.getByTestId('lab-test-start').click();
   await expect(page.getByTestId('lab-test-status')).toContainText('points');
   await page.waitForTimeout(600);
+  // From the moment a hand wants to, not from the moment the page listens.
+  const wanted = Date.now();
   await page.getByTestId('lab-test-cancel').click();
-  await expect(page.getByTestId('lab-test-result')).toContainText(/cancelled/iu, { timeout: HAS_GPU ? 1500 : 20_000 });
+  await expect(page.getByTestId('lab-test-result')).toContainText(/cancelled/iu);
+  expect(Date.now() - wanted).toBeLessThan(HAS_GPU ? 1500 : 4000);
 
   await page.getByRole('button', { name: 'Test again' }).click();
   await expect(page.getByTestId('lab-test-status')).toContainText('points');
@@ -194,6 +197,13 @@ test('the device test stops within a second, and when the page is hidden', async
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped, because the page was not visible.');
+
+  await page.reload();
+  await page.getByTestId('lab-test-start').click();
+  await expect(page.getByTestId('lab-test-status')).toContainText('points');
+  await page.waitForTimeout(300);
+  await page.setViewportSize({ height: 720, width: 900 });
+  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped, because the picture got another size.');
 });
 
 test('after a crash, the device test tells where the last one ended', async ({ page }) => {
@@ -334,6 +344,9 @@ test('the word follows the address and the language', async ({ page }) => {
   await open(page, 'experiment=word&renderer=webgl2&points=small');
   const word = page.getByTestId('lab-word');
   await expect(word).toHaveValue('Hello!');
+  // Letters from elsewhere come from a file that is there already.
+  await page.waitForLoadState('networkidle');
+  await expect.poll(() => page.evaluate(() => [...document.fonts].every(({ family, status }) => !/^"?Geist Variable"?$/u.test(family) || status === 'loaded'))).toBe(true);
   await word.fill('first');
   await expect(page).toHaveURL(/word=first/u);
   await page.getByRole('link', { name: 'Data stream' }).click();

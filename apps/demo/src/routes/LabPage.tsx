@@ -45,6 +45,8 @@ export function LabPage() {
     if (!isDrawn) return;
     for (const { load } of EXPERIMENTS) load().catch(() => {});
     document.fonts.load('1em "Geist Mono Variable"').catch(() => {});
+    // Someone may write a word with letters from all over Europe.
+    for (const font of document.fonts) if (/^"?Geist Variable"?$/u.test(font.family)) font.load().catch(() => {});
   }, [isDrawn]);
   const tabsRef = useRef<HTMLElement>(null);
   useEffect(() => {

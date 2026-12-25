@@ -8,9 +8,10 @@ export function toViewport({ span, x, y }: Place, { heightCssPx, widthCssPx }: R
   return { x: { max: x + halfWidth, min: x - halfWidth }, yByPlot: { [plotId]: { max: y + span / 2, min: y - span / 2 } } };
 }
 
-export function toPlace(viewport: ReturnType<typeof toViewport>, plotId: string): Place {
-  const y = viewport.yByPlot[plotId]!;
-  return { span: y.max - y.min, x: (viewport.x.min + viewport.x.max) / 2, y: (y.min + y.max) / 2 };
+/** The place that shows all of a viewport, also of one that someone drew in another shape than the picture. */
+export function toPlace({ x, yByPlot }: ReturnType<typeof toViewport>, { heightCssPx, widthCssPx }: Rect, plotId: string): Place {
+  const y = yByPlot[plotId]!;
+  return { span: Math.max(y.max - y.min, (x.max - x.min) * heightCssPx / Math.max(1, widthCssPx)), x: (x.min + x.max) / 2, y: (y.min + y.max) / 2 };
 }
 
 /** Shows a circle of this radius completely, on wide and on narrow screens. */

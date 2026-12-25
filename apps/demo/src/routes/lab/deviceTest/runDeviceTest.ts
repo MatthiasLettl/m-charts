@@ -21,7 +21,7 @@ export interface StepResult extends Step {
 }
 
 /** Why the test stopped where it did. `mixed` when one run was slow and the other one incomplete. */
-export type EndReason = Problem | 'aborted' | 'hidden' | 'incomplete' | 'mixed' | 'slow' | 'top';
+export type EndReason = Problem | StopReason | 'incomplete' | 'mixed' | 'slow' | 'top';
 /** What an error of a level means. */
 export type Problem = 'failed' | 'lost' | 'memory';
 export type Cause = 'points' | 'pixels' | 'renderer' | 'unknown';
@@ -51,7 +51,8 @@ export const INCOMPLETE_MS = 1000;
 const HELPS = 0.75;
 export const SLOWER = 1.15;
 
-export type StopReason = 'aborted' | 'hidden';
+/** `resized` when the number of pixels changed on the way, as after turning a phone. */
+export type StopReason = 'aborted' | 'hidden' | 'resized';
 
 export interface DeviceTestSetup {
   /** Levels that ran before, when this test goes on where that one ended. */
@@ -100,7 +101,7 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
   let cause: Cause | null = null;
   let later: Problem | null = null;
   const finish = (end: EndReason): TestReport => ({ cause, end, failedAt, later, limitMs, screenMs, slowdown, steps, variants });
-  const stopped = () => finish(signal.reason === 'hidden' ? 'hidden' : 'aborted');
+  const stopped = () => finish(signal.reason === 'hidden' || signal.reason === 'resized' ? signal.reason : 'aborted');
   const attempt = async (step: Step, phase: 'cause' | 'levels' | 'repeat'): Promise<StepResult | Problem> => {
     onStep(step, phase, steps);
     try {

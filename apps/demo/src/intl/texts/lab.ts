@@ -116,6 +116,8 @@ export const getLabTexts = createTexts({
   'Change the test': 'Test ändern',
   'Go on to 100 million (about {$gigabytes :number} GB of memory)': 'Weiter bis 100 Millionen (etwa {$gigabytes :number} GB Speicher)',
   'The test stopped, because the page was not visible.': 'Der Test wurde beendet, weil die Seite nicht sichtbar war.',
+  'The test stopped, because the picture got another size.': 'Der Test wurde beendet, weil das Bild eine andere Größe bekam.',
+  'The reason could not be found, as the comparisons did not run.': 'Der Grund ließ sich nicht finden, weil die Vergleiche nicht liefen.',
   'Test cancelled.': 'Test abgebrochen.',
   'Cancelled. Smooth up to {$count :number} points so far.': 'Abgebrochen. Bisher flüssig bis {$count :number} Punkte.',
   'Even the smallest level was too much for this device.': 'Schon die kleinste Stufe war zu viel für dieses Gerät.',
@@ -131,7 +133,7 @@ export const getLabTexts = createTexts({
   'At {$count :number} points, the chart did not start.': 'Bei {$count :number} Punkten startete das Diagramm nicht.',
   'After that, the memory ran out, and the test ended there.': 'Danach reichte der Speicher nicht mehr, und der Test endete dort.',
   'After that, the graphics card gave up, and the test ended there.': 'Danach gab die Grafikkarte auf, und der Test endete dort.',
-  'After that, the first level did not start once more.': 'Danach startete die erste Stufe nicht noch einmal.',
+  'After that, the first level did not start again.': 'Danach startete die erste Stufe nicht mehr.',
   'A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.':
     'Ein Viertel der Pixel half am meisten: Die Grafikkarte muss zu viele Pixel füllen. Ein kleineres Fenster ist schneller.',
   'A quarter of the points helped most: the number of points is the limit.': 'Ein Viertel der Punkte half am meisten: Die Zahl der Punkte ist die Grenze.',

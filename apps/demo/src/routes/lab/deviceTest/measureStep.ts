@@ -80,7 +80,14 @@ async function drain({ plot }: Sky, host: HTMLElement, signal: AbortSignal) {
   for (const canvas of host.querySelectorAll('canvas')) {
     const gl = canvas.getContext('webgl2');
     if (gl === null) continue;
-    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    // Asks now and then. Reading a pixel would stop the page until the picture is there, and with it the button to cancel.
+    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    while (fence !== null && gl.clientWaitSync(fence, 0, 0) === gl.TIMEOUT_EXPIRED) {
+      await wait(0, signal);
+      signal.throwIfAborted();
+    }
+    gl.deleteSync(fence);
     // WebGL2 says so only when asked, and goes on with an empty buffer.
     if (gl.getError() === gl.OUT_OF_MEMORY) throw new RangeError('The graphics card is out of memory.');
   }

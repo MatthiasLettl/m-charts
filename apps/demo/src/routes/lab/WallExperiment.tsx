@@ -8,6 +8,7 @@ import type { RideColumn } from '../../data/lab/rides.ts';
 import { isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
+import { cn } from '../../lib/utils.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { prefersReducedMotion } from './camera.ts';
@@ -171,7 +172,7 @@ function Matches({ onClear, rowCount, run }: { onClear: () => void; rowCount: nu
   return (
     <p className="m-0 flex h-9 pointer-coarse:h-10 items-center gap-3 text-[0.8125rem] text-muted-foreground tabular-nums sm:ml-auto" data-testid="lab-matches">
       {t('{$matches :number} of {$count :number} rides', { count: rowCount, matches })}
-      <Button className={matches === rowCount ? 'invisible' : undefined} onClick={onClear} size="sm" variant="outline"><X aria-hidden="true" />{t('Show all')}</Button>
+      <Button className={cn('sm:-order-1', matches === rowCount && 'invisible')} onClick={onClear} size="sm" variant="outline"><X aria-hidden="true" />{t('Show all')}</Button>
     </p>
   );
 }

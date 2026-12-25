@@ -14,7 +14,9 @@ const wide = { heightCssPx: 500, widthCssPx: 1000 };
 const place = { span: 2, x: 0.5, y: -0.25 };
 const viewport = toViewport(place, wide, 'sky');
 assert.deepEqual(viewport, { x: { max: 2.5, min: -1.5 }, yByPlot: { sky: { max: 0.75, min: -1.25 } } });
-assert.deepEqual(toPlace(viewport, 'sky'), place);
+assert.deepEqual(toPlace(viewport, wide, 'sky'), place);
+// A box of another shape is visible completely.
+assert.deepEqual(toPlace({ x: { max: 4, min: 0 }, yByPlot: { sky: { max: 1, min: 0 } } }, wide, 'sky'), { span: 2, x: 2, y: 0.5 });
 assert.equal(fitSpan(1, wide), 2);
 assert.equal(fitSpan(1, { heightCssPx: 1000, widthCssPx: 500 }), 4);
 // The end of the sky never shows, on any screen, and home is always allowed.
@@ -117,7 +119,7 @@ assert.equal(describeHeadline(lostLater.report, getLabTexts('en')), 'Smooth up t
 const broken = await test(() => { throw new Error('no'); });
 assert.deepEqual([broken.report.end, broken.report.failedAt], ['failed', 1000]);
 
-for (const reason of ['aborted', 'hidden'] as const) {
+for (const reason of ['aborted', 'hidden', 'resized'] as const) {
   const control = new AbortController();
   const stopped = await test((step, runs) => { if (runs.length === 2) { control.abort(reason); throw new Error('stopped'); } return result(step); }, control);
   assert.deepEqual([stopped.report.end, stopped.report.steps.length, stopped.runs.length], [reason, 1, 2]);
@@ -155,6 +157,9 @@ assert.deepEqual([shared.report.end, shared.report.cause], ['slow', 'points']);
 const alone = await test((step) => result(step, { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }), undefined, { hasOtherRenderer: false });
 assert.equal(alone.report.cause, 'unknown');
 assert.ok(!describeNotes(alone.report, device, t).some((note) => note.includes('renderer')));
+const uncompared = await test((step) => { if (step.isSmall || step.isOtherRenderer || step.count === 25_000) throw new Error('no'); return result(step, { slowestMs: step.count > 50_000 ? 90 : 17 }); });
+assert.deepEqual([uncompared.report.cause, uncompared.report.variants.length], ['unknown', 0]);
+assert.ok(describeNotes(uncompared.report, device, t).some((note) => note.includes('could not be found')) && !describeNotes(uncompared.report, device, t).some((note) => note.includes('Neither')));
 const otherSample = await test((step) => result(step, step.isOtherRenderer ? { drawnPoints: 500 } : { slowestMs: step.count > 50_000 ? 90 : 17 }));
 assert.ok(describeNotes(otherSample.report, device, t).some((note) => note.includes('at most a million')));
 assert.match(writeReport(slow.report, device, getLabTexts('de')), /Test GPU · 100 × 50 px/u);
