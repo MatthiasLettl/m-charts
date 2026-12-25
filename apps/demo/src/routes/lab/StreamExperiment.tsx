@@ -2,7 +2,7 @@ import { RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
-import { SENSOR_KEYS, type SensorKey } from '../../data/lab/sensors.ts';
+import { SENSOR_KEYS, SENSOR_RANGE, type SensorKey } from '../../data/lab/sensors.ts';
 import { isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
@@ -45,6 +45,7 @@ export function StreamExperiment() {
   }, [maxRows, renderer, rowsPerSecond, themeMode]);
   const session = useLabRun(create);
   const { hostRef, restart, run } = session;
+  useEffect(() => { run?.redrawAxes(); }, [run, t]);
   useSteeringKeys(hostRef, run?.steering ?? null);
   return (
     <Stage
@@ -72,7 +73,7 @@ export function StreamExperiment() {
       {run === null ? null : (
         <ul className="pointer-events-none absolute top-3 bottom-12 left-0 m-0 w-20 list-none p-0 sm:w-24">
           {SENSOR_KEYS.map((key, index) => (
-            <li className="absolute right-2 -translate-y-1/2 text-xs font-medium" key={key} style={{ color: `rgb(${SENSOR_COLORS[themeMode][index]!.join(' ')})`, top: `${(0.75 + index) / 5.5 * 100}%` }}>
+            <li className="absolute right-2 -translate-y-1/2 text-xs font-medium" key={key} style={{ color: `rgb(${SENSOR_COLORS[themeMode][index]!.join(' ')})`, top: `${(SENSOR_RANGE.max - SENSOR_KEYS.length + 1 + index) / (SENSOR_RANGE.max - SENSOR_RANGE.min) * 100}%` }}>
               {t(SENSOR_NAMES[key])}
             </li>
           ))}

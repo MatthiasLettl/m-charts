@@ -24,7 +24,7 @@ export const formatMs = (value: number, t: LabTexts): string => (
 export function describeHeadline(report: TestReport, t: LabTexts): string {
   const best = findBest(report);
   if (report.end === 'hidden') return t('The test stopped because the page was hidden.');
-  if (report.end === 'resized') return t('The test stopped because the chart was resized.');
+  if (report.end === 'resized') return t('The test stopped because the size of the chart or the screen changed.');
   if (report.end === 'aborted') return best === null ? t('Test cancelled.') : t('Cancelled. Smooth up to {$count :number} points so far.', { count: best });
   if (best === null) return t('Even the smallest level was too much for this device.');
   return report.end === 'top' && report.later === null ? t('No limit found up to {$count :number} points.', { count: best }) : t('Smooth up to {$count :number} points.', { count: best });

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Button } from '../../components/ui/button.tsx';
 import { loadLabRows } from '../../data/lab/loadLabRows.ts';
 import type { RideColumn } from '../../data/lab/rides.ts';
-import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
+import { drawsOnCpu, isSmallDevice, isSoftwareName } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
 import { cn } from '../../lib/utils.ts';
@@ -30,9 +30,16 @@ interface WallRun extends LabRun, Omit<Wall, 'dispose'> {}
 
 /** The number of charts has to be known before the first one starts, so the wall chooses as the library does. */
 async function findRenderer(): Promise<'webgl2' | 'webgpu'> {
-  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null) ?? null;
-  // Some browsers offer WebGPU without the graphics card, while WebGL2 has it.
-  return adapter === null || (adapter.info.isFallbackAdapter && !drawsOnCpu()) ? 'webgl2' : 'webgpu';
+  try {
+    // Older browsers have no `info`, or keep the flag on the adapter itself.
+    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) as (Partial<Pick<GPUAdapter, 'info'>> & { readonly isFallbackAdapter?: boolean }) | null;
+    if (adapter === null) return 'webgl2';
+    const { info } = adapter;
+    // Some offer WebGPU without the graphics card, while WebGL2 has it.
+    return ((info?.isFallbackAdapter ?? adapter.isFallbackAdapter) === true || isSoftwareName(`${info?.vendor} ${info?.architecture} ${info?.description}`)) && !drawsOnCpu() ? 'webgl2' : 'webgpu';
+  } catch {
+    return 'webgl2';
+  }
 }
 
 export function WallExperiment() {

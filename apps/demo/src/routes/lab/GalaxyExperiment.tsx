@@ -68,10 +68,10 @@ export function GalaxyExperiment() {
   const [selected, setSelected] = useState<{ readonly count: number; readonly milliseconds: number } | null>(null);
   /** From 0 to 1 while more stars are on their way. */
   const [arriving, setArriving] = useState<number | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const [problem, setProblem] = useState<{ readonly count: number; readonly isMemory: boolean } | null>(null);
   const flightRef = useRef<AbortController | null>(null);
-  const latestRef = useRef({ look, setPoints, t, themeMode });
-  useEffect(() => { latestRef.current = { look, setPoints, t, themeMode }; });
+  const latestRef = useRef({ look, setPoints, themeMode });
+  useEffect(() => { latestRef.current = { look, setPoints, themeMode }; });
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Galaxy> => {
     onProgress(0);
@@ -164,10 +164,8 @@ export function GalaxyExperiment() {
         if (signal.aborted) return;
         console.warn(error);
         const count = Number(points);
-        const { setPoints: choose, t: say } = latestRef.current;
-        setProblem(isMemoryError(error) ? say('The memory of this browser is not enough for {$count :number} stars. The ones you see stay.', { count })
-          : say('{$count :number} stars could not be loaded. The ones you see stay.', { count }));
-        choose(String(run.getStars().x.length));
+        setProblem({ count, isMemory: isMemoryError(error) });
+        latestRef.current.setPoints(String(run.getStars().x.length));
       }).finally(() => { if (!signal.aborted) setArriving(null); });
     }
     return () => {
@@ -175,14 +173,17 @@ export function GalaxyExperiment() {
       setArriving(null);
     };
   }, [points, run]);
-  const showAroundRef = useRef(showAround);
-  useEffect(() => { showAroundRef.current = showAround; }, [showAround]);
   useEffect(() => {
     if (run === null) return;
-    if (!hasFlown) void fly((signal) => showAroundRef.current(run, signal));
-    hasFlown = true;
-    return stopFlight;
-  }, [fly, run, stopFlight]);
+    const frame = hasFlown ? 0 : requestAnimationFrame(() => {
+      hasFlown = true;
+      void fly((signal) => showAround(run, signal));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      stopFlight();
+    };
+  }, [fly, run, showAround, stopFlight]);
 
   useEffect(() => { run?.sky.plot.update({ columns: toColumns(run.getStars(), themeMode), theme: getSkyTheme(themeMode) }); }, [run, themeMode]);
   useEffect(() => {
@@ -279,7 +280,9 @@ export function GalaxyExperiment() {
       {note === null ? null : <StarNote note={note} />}
       {problem !== null ? (
         <p className={cn(PILL, 'w-max max-w-[calc(100%-1.5rem)] rounded-xl pl-3 whitespace-normal roomy:max-w-88')} data-testid="lab-problem" role="alert">
-          <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />{problem}
+          <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+          {problem.isMemory ? t('The memory of this browser is not enough for {$count :number} stars. The ones you see stay.', { count: problem.count })
+            : t('{$count :number} stars could not be loaded. The ones you see stay.', { count: problem.count })}
           <Button aria-label={t('Close')} className="size-7 rounded-full" onClick={() => setProblem(null)} size="icon" variant="ghost"><X aria-hidden="true" /></Button>
         </p>
       ) : arriving !== null ? (

@@ -253,13 +253,13 @@ test('the device test stops within a second, and when the page is hidden', async
   expect(await getHeight()).toBe(height);
   await expect(page.getByTestId('lab-test-result')).toHaveCount(0);
   await page.setViewportSize({ height: 720, width: 900 });
-  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped because the chart was resized.');
+  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped because the size of the chart or the screen changed.');
   // Another screen has other pixels at the same size.
   await page.getByRole('button', { name: 'Test again' }).click();
   await expect(page.getByTestId('lab-test-status')).toContainText('points');
   const session = await page.context().newCDPSession(page);
   await session.send('Emulation.setDeviceMetricsOverride', { deviceScaleFactor: 1.5, height: 720, mobile: false, width: 900 });
-  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped because the chart was resized.');
+  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped because the size of the chart or the screen changed.');
 });
 
 test('after a crash, the device test tells where the last one ended', async ({ page }) => {
@@ -375,10 +375,11 @@ test('a graphics card that gives up ends the device test', async ({ page }) => {
 });
 
 test('nobody can move the stream and the lines to where nothing is', async ({ page }) => {
-  test.skip(!HAS_GPU, 'Each turn of the wheel takes seconds without a graphics card.');
   await page.setViewportSize({ height: 800, width: 1280 });
   const getLabels = () => page.getByTestId('lab-stage').locator('svg text').allTextContents();
   const steer = async () => {
+    // Each turn of the wheel takes seconds without a graphics card.
+    if (!HAS_GPU) return;
     const box = (await page.getByTestId('lab-plot').boundingBox())!;
     const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
     await page.mouse.move(x, y);
@@ -415,6 +416,11 @@ test('nobody can move the stream and the lines to where nothing is', async ({ pa
   await expect(page.getByRole('navigation', { name: 'Experiments' }).locator('[aria-current]')).toBeInViewport({ ratio: 1 });
   await page.setViewportSize({ height: 714, width: 360 });
   await expect(page.getByTestId('lab-home')).toBeInViewport({ ratio: 1 });
+  // On its side there is only room for the chart and the answer.
+  await page.setViewportSize({ height: 390, width: 844 });
+  await page.getByTestId('lab-home').scrollIntoViewIfNeeded();
+  await expect(page.getByTestId('lab-stage')).toBeInViewport({ ratio: 1 });
+  await expect(page.getByTestId('lab-home')).toBeInViewport({ ratio: 1 });
 
   await page.setViewportSize({ height: 800, width: 1280 });
   await open(page, 'experiment=stream&renderer=webgl2&rate=slow');
@@ -432,6 +438,15 @@ test('nobody can move the stream and the lines to where nothing is', async ({ pa
     const color = await name.evaluate((element) => getComputedStyle(element).color.match(/\d+/gu)!.map(Number));
     expect(await countNear(page, clip, color), await name.textContent() ?? '').toBeGreaterThan(20);
   }
+});
+
+test('the wall also hangs in browsers that say little about their graphics card', async ({ page }) => {
+  test.skip(!HAS_GPU, 'Needs an adapter.');
+  await page.addInitScript(() => { Object.defineProperty(GPUAdapter.prototype, 'info', { value: undefined }); });
+  await open(page, 'experiment=wall');
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.getByTestId('lab-wall').locator('[data-tile]')).toHaveCount(24);
 });
 
 test('the wall hangs with WebGL2 when WebGPU is there but does not start', async ({ page }) => {

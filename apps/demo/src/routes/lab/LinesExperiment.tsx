@@ -43,7 +43,7 @@ const POWER = { ...KILOWATTS, shortest: 0.5 };
 const VIEWPORT = { x: { max: DAY.max, min: DAY.min }, yByPlot: { [ID]: { max: POWER.max, min: POWER.min } } };
 
 interface Look { readonly opacity: number; readonly shows: 'all' | 'strange' }
-interface Lines extends LabRun { readonly homes: Homes; readonly plot: LinePlotInstance; readonly setLook: (look: Look) => void }
+interface Lines extends LabRun { readonly homes: Homes; readonly plot: LinePlotInstance; readonly redrawAxes: () => void; readonly setLook: (look: Look) => void }
 
 export function LinesExperiment() {
   const t = useTexts(getLabTexts);
@@ -58,7 +58,7 @@ export function LinesExperiment() {
   const [hover, setHover] = useState<{ readonly home: number; readonly hour: number; readonly power: number } | null>(null);
   const formatRef = useRef<(axis: string, value: number) => string>((_, value) => String(value));
   useEffect(() => {
-    formatRef.current = (axis, value) => (axis === 'x' ? formatClock(value) : t('{$value} kW', { value: t.number(value, { maximumFractionDigits: 1 }) }));
+    formatRef.current = (axis, value) => (axis === 'x' ? formatClock(value) : t('{$value} kW', { value: t.number(value, { maximumFractionDigits: 2 }) }));
   }, [t]);
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Lines> => {
@@ -71,7 +71,7 @@ export function LinesExperiment() {
         const habit = HABITS[code]!;
         const isStrange = code >= FIRST_STRANGE;
         return {
-          color: [...getColor(themeMode, what === 'strange' && !isStrange ? 'usual' : habit), 255] as const, label: habit,
+          color: [...getColor(themeMode, habit), 255] as const, label: habit,
           opacity: what === 'strange' && isStrange ? 1 : what === 'strange' ? strength / 500 : strength / 100, width: what === 'strange' && isStrange ? 2 : 1.25,
         };
       }),
@@ -100,7 +100,7 @@ export function LinesExperiment() {
         plot.dispose();
         setHover(null);
       },
-      homes, info: plot.getDiagnostics(), plot,
+      homes, info: plot.getDiagnostics(), plot, redrawAxes: axes.redraw,
       setLook(next) {
         if (next.opacity === look.opacity && next.shows === look.shows) return;
         look = next;
@@ -111,6 +111,8 @@ export function LinesExperiment() {
   const session = useLabRun(create);
   const { hostRef, run } = session;
   useSteeringKeys(hostRef, useMemo(() => (run === null ? null : steer(run.plot)), [run]));
+  // The numbers follow the language.
+  useEffect(() => { run?.redrawAxes(); }, [run, t]);
   useEffect(() => { run?.setLook({ opacity, shows }); }, [opacity, run, shows]);
   const habit = hover === null || run === null ? null : HABITS[run.homes.habits[hover.home]!]!;
   return (
@@ -124,7 +126,7 @@ export function LinesExperiment() {
           />
           <LabSlider format={(value) => t.number(value / 100, { style: 'percent' })} label={t('Opacity of each line')} max={60} min={1} onChange={setOpacity} step={1} testId="lab-opacity" value={opacity} />
           <LabChoice label={t('Highlight')} onChange={setShows} options={[['all', t('the habits')], ['strange', t('the strange ones')]]} testId="lab-highlight" value={shows} />
-          <p className="m-0 flex h-5 w-full items-center gap-2 text-[0.8125rem] leading-5 max-sm:-order-1 max-sm:h-10 max-sm:items-start text-muted-foreground tabular-nums min-[90rem]:ml-auto min-[90rem]:h-9 min-[90rem]:w-auto" data-testid="lab-home">
+          <p className="m-0 flex h-5 w-full items-center gap-2 text-[0.8125rem] leading-5 cramped:-order-1 max-sm:h-auto max-sm:min-h-10 max-sm:items-start text-muted-foreground tabular-nums min-[90rem]:ml-auto min-[90rem]:h-9 min-[90rem]:w-auto" data-testid="lab-home">
             {hover === null || habit === null ? t('Tap or point at a line') : (
               <>
                 <span aria-hidden="true" className="size-2 shrink-0 rounded-full max-sm:mt-1.5" style={{ background: `rgb(${getColor(themeMode, habit).join(' ')})` }} />

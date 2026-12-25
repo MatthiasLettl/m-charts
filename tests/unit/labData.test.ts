@@ -9,7 +9,7 @@ import { breakLines, placeLetters } from '../../apps/demo/src/data/lab/letters.t
 import { createRandom, sortRows } from '../../apps/demo/src/data/lab/random.ts';
 import { createRangeMask, createRides, findRow, RIDE_DOMAINS } from '../../apps/demo/src/data/lab/rides.ts';
 import { applyRule, RULE_COLORS } from '../../apps/demo/src/data/lab/rules.ts';
-import { createSensors, SENSOR_KEYS } from '../../apps/demo/src/data/lab/sensors.ts';
+import { createSensors, SENSOR_KEYS, SENSOR_RANGE } from '../../apps/demo/src/data/lab/sensors.ts';
 import { createSwarm } from '../../apps/demo/src/data/lab/swarm.ts';
 
 const isSorted = (values: ArrayLike<number>) => Array.from(values).every((value, row, all) => row === 0 || all[row - 1]! <= value);
@@ -92,6 +92,8 @@ for (const flight of FLIGHTS) {
   assert.ok(Math.hypot(flock.getPlaces().x[0]! - pointer.x, flock.getPlaces().y[0]! - pointer.y) > 0.03);
 }
 
+// Even the strongest quakes stay on the chart, for as long as it runs.
+for (const values of Object.values(createSensors(1000).read(1_000_000).values)) assert.ok(values.every((value) => value > SENSOR_RANGE.min && value < SENSOR_RANGE.max));
 // Sensors go on where the last rows ended.
 const sensors = createSensors(1000);
 const first = sensors.read(1500);

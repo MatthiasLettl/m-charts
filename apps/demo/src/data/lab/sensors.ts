@@ -3,6 +3,9 @@ import { createRandom } from './random.ts';
 export const SENSOR_KEYS = ['north', 'east', 'center', 'west', 'south'] as const;
 export type SensorKey = (typeof SENSOR_KEYS)[number];
 
+/** Has room for the strongest quake above the first and below the last sensor. */
+export const SENSOR_RANGE = { max: 5.2, min: -1.2 } as const;
+
 export interface Measurements {
   /** Seconds since the start. */
   readonly time: Float64Array;

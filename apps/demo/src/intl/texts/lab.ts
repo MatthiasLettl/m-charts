@@ -122,7 +122,7 @@ export const getLabTexts = createTexts({
   'Change the test': 'Test ändern',
   'Go on to 100 million (at least {$gigabytes :number} GB of memory)': 'Weiter bis 100 Millionen (mindestens {$gigabytes :number} GB Speicher)',
   'The test stopped because the page was hidden.': 'Der Test wurde beendet, weil die Seite nicht sichtbar war.',
-  'The test stopped because the chart was resized.': 'Der Test wurde beendet, weil sich die Größe des Diagramms geändert hat.',
+  'The test stopped because the size of the chart or the screen changed.': 'Der Test wurde beendet, weil sich die Größe des Diagramms oder der Bildschirm geändert hat.',
   'Some comparisons could not run, so the cause is unclear.': 'Manche Vergleiche liefen nicht, deshalb ist der Grund unklar.',
   'Test cancelled.': 'Test abgebrochen.',
   'Cancelled. Smooth up to {$count :number} points so far.': 'Abgebrochen. Bisher flüssig bis {$count :number} Punkte.',

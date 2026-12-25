@@ -2,7 +2,7 @@ import {
   createDefaultLineAxes, createDefaultLineBindings, createLineStreamingPlot, type LineStreamBatch,
 } from '@matthiaslettl/m-charts';
 
-import { createSensors, SENSOR_KEYS } from '../../data/lab/sensors.ts';
+import { createSensors, SENSOR_KEYS, SENSOR_RANGE as SHOWN } from '../../data/lab/sensors.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { getLineTheme } from '../../theme/plotTheme.ts';
 import type { FrameMeter } from './frameMeter.ts';
@@ -18,7 +18,6 @@ export const SENSOR_COLORS = {
 const ID = 'sensors';
 const BATCH_MS = 100;
 export const WINDOW_SECONDS = 5;
-const SHOWN = { max: 4.75, min: -0.75 };
 
 export interface Stream {
   readonly dispose: () => void;
@@ -26,6 +25,8 @@ export interface Stream {
   readonly follow: (what: 'all' | 'latest' | null) => void;
   readonly getRowCount: () => number;
   readonly info: PlotInfo;
+  /** The times at the axis follow the language. */
+  readonly redrawAxes: () => void;
   readonly steering: Steering;
 }
 
@@ -102,8 +103,9 @@ export async function createStream(host: HTMLElement, { fail, formatTime, maxRow
     const end = getEnd();
     if (following === null || end === 0) return;
     // Rows arrive in bundles. The picture glides after them.
-    const next = Math.abs(end - shownEnd) > 2 || shownEnd > end ? end : Math.min(end, shownEnd + (end - shownEnd) * 0.12);
-    if (next - shownEnd < 1e-4) return;
+    const rest = end - shownEnd;
+    if (rest === 0) return;
+    const next = rest > 2 || rest < 1e-3 ? end : shownEnd + rest * 0.12;
     shownEnd = next;
     const x = { max: Math.max(WINDOW_SECONDS, next), min: following === 'all' ? 0 : Math.max(0, next - WINDOW_SECONDS) };
     plot.commands.setViewport({ x, yByPlot: { [ID]: SHOWN } }, 'programmatic');
@@ -129,6 +131,7 @@ export async function createStream(host: HTMLElement, { fail, formatTime, maxRow
     follow,
     getRowCount: () => plot.streaming.getProgress().loadedCount,
     info: plot.getDiagnostics(),
+    redrawAxes: axes.redraw,
     steering: { home: () => follow('all'), pan: (right) => steer({ by: right }), zoom: (factor) => steer({ factor }) },
   };
 }

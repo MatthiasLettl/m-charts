@@ -38,7 +38,7 @@ for (let share = 0; share <= 1; share += 0.05) {
 assert.deepEqual([quantile([], 0.95), quantile([5], 0.95), quantile([4, 1, 3, 2], 0.5)], [0, 5, 2]);
 
 // What the graphics card took arrives late, and is no second picture.
-Object.assign(globalThis, { clearInterval, requestAnimationFrame: () => 0, window: globalThis });
+Object.assign(globalThis, { clearInterval, requestAnimationFrame: (callback: () => void) => setTimeout(callback, 1), window: globalThis });
 const meter = createFrameMeter();
 const detail = JSON.stringify({ lodPointCount: 7 });
 meter.metrics({ detail, durationMs: 1, phase: 'render', visiblePointCount: 9 });
@@ -51,7 +51,7 @@ meter.draw();
 await new Promise((resolve) => { setTimeout(resolve, 20); });
 meter.draw();
 await new Promise((resolve) => { setTimeout(resolve, 260); });
-assert.deepEqual([meter.getStats().isMoving, meter.getStats().fps], [false, 0]);
+assert.deepEqual([meter.gaps.length, meter.getStats().isMoving, meter.getStats().fps], [1, false, 0]);
 meter.reset();
 
 // A long wait counts, wherever it is. The short ones at both ends only depend on where the clock started.
