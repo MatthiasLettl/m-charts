@@ -109,10 +109,12 @@ test('the galaxy moves with the keyboard, the wheel and the buttons, and a lasso
   await page.mouse.move(640, 400);
   await page.mouse.wheel(0, -800);
   await expect.poll(isHome).toBe(false);
-  // Far out, there are still stars at the edge.
-  for (let turn = 0; turn < 10; turn += 1) await page.mouse.wheel(0, 800);
-  await page.waitForTimeout(500);
-  expect(await countColors(page, { height: 300, width: 60, x: 0, y: 260 })).toBeGreaterThan(20);
+  if (HAS_GPU) {
+    // Far out, there are still stars at the edge.
+    for (let turn = 0; turn < 10; turn += 1) await page.mouse.wheel(0, 800);
+    await page.waitForTimeout(500);
+    expect(await countColors(page, { height: 300, width: 60, x: 0, y: 260 })).toBeGreaterThan(20);
+  }
   await page.getByRole('button', { name: 'Whole galaxy' }).click();
   await expect.poll(isHome, { timeout: 10_000 }).toBe(true);
 
@@ -297,9 +299,16 @@ test('the globe comes back to its size while it turns', async ({ page }) => {
 });
 
 test('the lab opens every experiment without a network, once it runs', async ({ context, page }) => {
+  const loaded = new Set<string>();
+  let latest = 0;
+  page.on('requestfinished', (request) => {
+    latest = Date.now();
+    if (/Experiment\.tsx/u.test(request.url())) loaded.add(request.url());
+  });
   await open(page, 'experiment=stream&renderer=webgl2');
   await ready(page);
-  await page.waitForLoadState('networkidle');
+  // The others come after the first picture, each with its own modules.
+  await expect.poll(() => loaded.size === EXPERIMENTS.length && Date.now() - latest > 1500).toBe(true);
   await context.setOffline(true);
   // The workers are part of the page only in the build, so this looks no further than the names.
   for (const [index, [, title]] of EXPERIMENTS.entries()) {
