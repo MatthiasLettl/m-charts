@@ -62,6 +62,31 @@ export function getCommonForm(columns: StyleColumns, start = 0): { form: number;
   return { form: packForm(shape?.[start] ?? 0, rotation?.[start] ?? 0, common), size: common };
 }
 
+/**
+ * The color that all rows from `start` on share, from 0 to 1, or null. The
+ * opacity is part of it. Without a color column it is white.
+ */
+export function getCommonColor(columns: StyleColumns, start = 0): readonly [number, number, number, number] | null {
+  const { color, opacity } = columns;
+  if (color === undefined && opacity === undefined) return [1, 1, 1, 1];
+  for (const values of [color, opacity]) {
+    if (values === undefined) continue;
+    const step = values instanceof Uint8Array ? 4 : 1;
+    if (values.length <= start * step) return null;
+    for (let index = (start + 1) * step; index < values.length; index += 1) {
+      if (values[index] !== values[index - step]) return null;
+    }
+  }
+  const word = new Uint32Array(1);
+  createColorPacker(columns)(word, start, 1);
+  const [red, green, blue, alpha] = new Uint8Array(word.buffer) as unknown as [number, number, number, number];
+  return [red / 255, green / 255, blue / 255, alpha / 255];
+}
+
+export function isSameColor(first: readonly number[], second: readonly number[]): boolean {
+  return first.every((value, index) => value === second[index]);
+}
+
 /** Whether the colors can go to the GPU as they are. */
 export function isPackedColor({ color, colorFormat, opacity }: StyleColumns): boolean {
   return color instanceof Uint8Array && opacity === undefined && (colorFormat === undefined || colorFormat === 'rgba8');

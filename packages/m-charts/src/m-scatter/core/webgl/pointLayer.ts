@@ -2,7 +2,8 @@ import type { RowWork } from '../../../plot-engine/core/rowWork.js';
 import { COVERAGE_GLSL } from '../../../plot-engine/core/webglCoverage.js';
 import { createWebglProgram } from '../../../plot-engine/core/webglProgram.js';
 import {
-  createColorPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getCommonForm, hasOwnColors, hasOwnForms, isPackedColor, packForms, ROTATION_STEPS,
+  createColorPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getCommonColor, getCommonForm, hasOwnForms, isPackedColor, isSameColor, packForms,
+  ROTATION_STEPS,
 } from '../pointStyles.js';
 import { findNearerOrigin, getNarrowestYRanges } from '../nearOrigin.js';
 import { scatterColumnOrigin } from '../transforms.js';
@@ -58,12 +59,13 @@ uniform vec4 u_tint;
 uniform vec4 u_colorMix;
 uniform vec4 u_selectedColor;
 uniform bool u_isSelected;
+uniform int u_firstRow;
+uniform int u_step;
 flat out vec4 v_color;
 flat out int v_shape;
 flat out vec2 v_turn;
 #ifdef SQUARES
 layout(location = ${CORNER}) in vec2 a_corner;
-uniform int u_firstRow;
 out vec2 v_local;
 #else
 flat out vec3 v_mark;
@@ -72,9 +74,9 @@ ${SCATTER_MASK_GLSL}
 ${COVERAGE_GLSL}
 void main() {
 #ifdef SQUARES
-  int row = u_firstRow + gl_InstanceID;
+  int row = u_firstRow + gl_InstanceID * u_step;
 #else
-  int row = gl_VertexID;
+  int row = u_firstRow + gl_VertexID * u_step;
   gl_PointSize = 1.0;
 #endif
   gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
@@ -148,7 +150,7 @@ void main() {
 
 const UNIFORMS = [
   'alpha', 'colorMix', 'coveredLevelCount', 'firstRow', 'hasActive', 'isSelected', 'padding', 'plot', 'radius',
-  'selectedColor', 'tint', 'xRange', 'yRange',
+  'selectedColor', 'step', 'tint', 'xRange', 'yRange',
 ] as const;
 
 interface Program {
@@ -167,6 +169,8 @@ interface PlotColumn extends Column {
   readonly points: WebGLVertexArrayObject;
   /** One instance per row, created with the first large mark. */
   squares?: WebGLVertexArrayObject;
+  /** One vertex per row, for rows that are not next to each other. */
+  stepped?: WebGLVertexArrayObject;
 }
 
 interface CoarseColumn {
@@ -190,13 +194,15 @@ export interface ScatterPointLook {
 }
 
 export interface ScatterPointRows {
+  readonly count: number;
   /** From `WebglCoverage.beginPhase`, 0 to draw all rows. */
   readonly coveredLevelCount?: number;
-  readonly end: number;
   readonly isSelected: boolean;
   /** The plot in the target, from its bottom left corner. */
   readonly rect: { readonly height: number; readonly width: number; readonly x: number; readonly y: number };
   readonly start: number;
+  /** Draws `start`, `start + step`, and so on. */
+  readonly step?: number;
   readonly xRange: FastScatterRange;
   readonly yKey: string;
   readonly yRange: FastScatterRange;
@@ -210,6 +216,7 @@ export function toGlRect({ heightCssPx, widthCssPx, xCssPx, yCssPx }: FastScatte
 /**
  * The columns of the points on the GPU and how to draw them. A row takes 8 bytes,
  * and 4 bytes more each with own colors and with own sizes, shapes or rotations.
+ * What all rows share takes nothing.
  */
 export class ScatterWebglPoints {
   /** The largest value of the size column. */
@@ -218,6 +225,8 @@ export class ScatterWebglPoints {
   private hasOwnColor = false;
   private hasSelected = false;
   private capacity = 0;
+  /** The color of all rows without `colors`. */
+  private color: Color = [1, 1, 1, 1];
   private colors: WebGLBuffer | null = null;
   private corners: WebGLBuffer | null = null;
   /** The form of all rows without `forms`. */
@@ -322,25 +331,28 @@ export class ScatterWebglPoints {
 
   setStyles(columns: FastScatterPointColumns, from = 0): number {
     const { gl } = this;
-    const count = columns.x.length;
-    let bytes = 0;
-    this.hasOwnColor = columns.color !== undefined;
-    if (hasOwnColors(columns)) {
-      const start = this.colors === null ? 0 : from;
-      this.colors ??= gl.createBuffer();
-      if (isPackedColor(columns)) {
-        bytes += this.write(this.colors, (columns.color as Uint8Array).subarray(start * 4, count * 4), start, count);
-      } else {
-        const chunk = new Uint32Array(Math.min(CHUNK_ROWS, count - start));
-        bytes += this.writeChunks(this.colors, chunk, start, count, createColorPacker(columns));
-      }
-    } else {
-      this.colors = this.deleteBuffer(this.colors);
-    }
-    bytes += this.setForms(columns, from);
+    const bytes = this.setColors(columns, from) + this.setForms(columns, from);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
     for (const [, plot] of this.plots) this.bindPlot(plot);
     return bytes;
+  }
+
+  private setColors(columns: FastScatterPointColumns, from: number): number {
+    this.hasOwnColor = columns.color !== undefined;
+    if (from === 0 || this.colors === null) {
+      const common = getCommonColor(columns, from);
+      if (common !== null && (from === 0 || isSameColor(common, this.color))) {
+        this.colors = this.deleteBuffer(this.colors);
+        this.color = common;
+        return 0;
+      }
+    }
+    const count = columns.x.length;
+    const start = this.colors === null ? 0 : from;
+    this.colors ??= this.gl.createBuffer();
+    if (isPackedColor(columns)) return this.write(this.colors, (columns.color as Uint8Array).subarray(start * 4, count * 4), start, count);
+    const chunk = new Uint32Array(Math.min(CHUNK_ROWS, count - start));
+    return this.writeChunks(this.colors, chunk, start, count, createColorPacker(columns));
   }
 
   private setForms(columns: FastScatterPointColumns, from: number): number {
@@ -388,11 +400,11 @@ export class ScatterWebglPoints {
 
   /** Draws rows into the bound framebuffer. The caller sets the scissor box to the plot. */
   draw(
-    { coveredLevelCount = 0, end, isSelected, rect, start, xRange, yKey, yRange }: ScatterPointRows, look: ScatterPointLook,
+    { count, coveredLevelCount = 0, isSelected, rect, start, step = 1, xRange, yKey, yRange }: ScatterPointRows, look: ScatterPointLook,
   ): void {
     const { gl } = this;
     const plot = this.plots.get(yKey);
-    if (plot === undefined || end <= start) return;
+    if (plot === undefined || count <= 0) return;
     const maxRadius = this.getMaxRadiusPx(look, isSelected);
     const isPoint = maxRadius * 2 + 2 <= this.maxMarkPx;
     const { program, uniforms } = isPoint ? this.points : this.squares ??= this.createProgram(true);
@@ -417,14 +429,26 @@ export class ScatterWebglPoints {
     this.setConstants();
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    if (isPoint) {
+    // Rows next to each other need no other vertex array.
+    const isPlain = isPoint && step === 1;
+    gl.uniform1i(uniforms.firstRow, isPlain ? 0 : start);
+    gl.uniform1i(uniforms.step, step);
+    if (isPlain) {
       gl.bindVertexArray(plot.points);
-      gl.drawArrays(gl.POINTS, start, end - start);
-      return;
+      gl.drawArrays(gl.POINTS, start, count);
+    } else if (isPoint) {
+      gl.bindVertexArray(plot.stepped ??= gl.createVertexArray());
+      this.bindColumns(plot.buffer, start, step);
+      gl.drawArrays(gl.POINTS, 0, count);
+    } else {
+      this.bindSquares(plot.squares ??= gl.createVertexArray(), plot, start, step);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
     }
-    gl.uniform1i(uniforms.firstRow, start);
-    this.bindSquares(plot.squares ??= gl.createVertexArray(), plot, start);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, end - start);
+  }
+
+  /** Whether all rows have the same color, so that their order does not change the image. */
+  get hasOneColor(): boolean {
+    return this.colors === null;
   }
 
   /** Texture unit of the covered pixels for `WebglCoverage.beginPhase`. */
@@ -467,7 +491,7 @@ export class ScatterWebglPoints {
   /** Columns that are missing have the same value for all rows. It belongs to the context, not to a vertex array. */
   private setConstants(): void {
     const { gl } = this;
-    if (this.colors === null) gl.vertexAttrib4f(COLOR, 1, 1, 1, 1);
+    if (this.colors === null) gl.vertexAttrib4f(COLOR, ...this.color);
     if (this.forms === null) gl.vertexAttribI4ui(FORM, this.form, 0, 0, 0);
   }
 
@@ -493,15 +517,15 @@ export class ScatterWebglPoints {
   private bindPlot({ buffer, points }: PlotColumn): void {
     const { gl } = this;
     gl.bindVertexArray(points);
-    this.bindColumns(buffer, 0);
+    this.bindColumns(buffer, 0, 1);
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
 
-  private bindSquares(vertexArray: WebGLVertexArrayObject, { buffer }: PlotColumn, firstRow: number): void {
+  private bindSquares(vertexArray: WebGLVertexArrayObject, { buffer }: PlotColumn, firstRow: number, step: number): void {
     const { gl } = this;
     gl.bindVertexArray(vertexArray);
-    this.bindColumns(buffer, firstRow);
+    this.bindColumns(buffer, firstRow, step);
     for (const location of [X, Y, COLOR, FORM]) gl.vertexAttribDivisor(location, 1);
     if (this.corners === null) {
       this.corners = gl.createBuffer();
@@ -513,9 +537,10 @@ export class ScatterWebglPoints {
     gl.vertexAttribPointer(CORNER, 2, gl.FLOAT, false, 0, 0);
   }
 
-  private bindColumns(y: WebGLBuffer, firstRow: number): void {
+  private bindColumns(y: WebGLBuffer, firstRow: number, step: number): void {
     const { gl } = this;
     const offset = firstRow * 4;
+    const stride = step * 4;
     const bind = (location: number, buffer: WebGLBuffer | null) => {
       if (buffer === null) {
         gl.disableVertexAttribArray(location);
@@ -525,10 +550,10 @@ export class ScatterWebglPoints {
       gl.enableVertexAttribArray(location);
       return true;
     };
-    if (bind(X, this.x.buffer)) gl.vertexAttribPointer(X, 1, gl.FLOAT, false, 0, offset);
-    if (bind(Y, y)) gl.vertexAttribPointer(Y, 1, gl.FLOAT, false, 0, offset);
-    if (bind(COLOR, this.colors)) gl.vertexAttribPointer(COLOR, 4, gl.UNSIGNED_BYTE, true, 0, offset);
-    if (bind(FORM, this.forms)) gl.vertexAttribIPointer(FORM, 1, gl.UNSIGNED_INT, 0, offset);
+    if (bind(X, this.x.buffer)) gl.vertexAttribPointer(X, 1, gl.FLOAT, false, stride, offset);
+    if (bind(Y, y)) gl.vertexAttribPointer(Y, 1, gl.FLOAT, false, stride, offset);
+    if (bind(COLOR, this.colors)) gl.vertexAttribPointer(COLOR, 4, gl.UNSIGNED_BYTE, true, stride, offset);
+    if (bind(FORM, this.forms)) gl.vertexAttribIPointer(FORM, 1, gl.UNSIGNED_INT, stride, offset);
   }
 
   private writeValues({ buffer, origin = 0 }: Column, values: ArrayLike<number>, start: number, end: number): number {
@@ -591,10 +616,9 @@ export class ScatterWebglPoints {
 
   private deletePlots(): void {
     const { gl } = this;
-    for (const [, { buffer, points, squares }] of this.plots) {
+    for (const [, { buffer, points, squares, stepped }] of this.plots) {
       gl.deleteBuffer(buffer);
-      gl.deleteVertexArray(points);
-      gl.deleteVertexArray(squares ?? null);
+      for (const vertexArray of [points, squares, stepped]) gl.deleteVertexArray(vertexArray ?? null);
     }
     this.plots.clear();
   }

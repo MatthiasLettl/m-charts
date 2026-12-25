@@ -9,7 +9,7 @@ const WORDS_PER_BLOCK = COVERAGE_BLOCK_ROWS / 32;
  * which may call `isCovered`. Uses the bindings of group 1.
  */
 export const COVERAGE_CULL_WGSL = /* wgsl */ `
-struct CoveragePhase { start: u32, count: u32, levelCount: u32, padding: u32 };
+struct CoveragePhase { start: u32, count: u32, levelCount: u32, step: u32 };
 @group(1) @binding(0) var<uniform> phase: CoveragePhase;
 @group(1) @binding(1) var coveredLevels: texture_2d_array<f32>;
 @group(1) @binding(2) var<storage, read_write> visibleBits: array<u32>;
@@ -45,7 +45,7 @@ fn cullMarks(
   if (first < phase.count) {
     let count = min(32u, phase.count - first);
     for (var bit = 0u; bit < count; bit += 1u) {
-      if (isVisibleMark(phase.start + first + bit)) { word |= 1u << bit; }
+      if (isVisibleMark(phase.start + (first + bit) * phase.step)) { word |= 1u << bit; }
     }
   }
   visibleBits[invocation.x] = word;
@@ -56,7 +56,7 @@ fn cullMarks(
 `;
 
 const LIST_WGSL = /* wgsl */ `
-struct CoveragePhase { start: u32, count: u32, levelCount: u32, padding: u32 };
+struct CoveragePhase { start: u32, count: u32, levelCount: u32, step: u32 };
 @group(0) @binding(0) var<uniform> phase: CoveragePhase;
 @group(0) @binding(2) var<storage, read_write> visibleBits: array<u32>;
 @group(0) @binding(3) var<storage, read_write> blockCounts: array<u32>;
@@ -95,7 +95,7 @@ fn listRows(
   var next = blockCounts[block.x];
   for (var index = 0u; index < local; index += 1u) { next += wordCounts[index]; }
   while (word != 0u) {
-    visibleRows[next] = phase.start + first + countTrailingZeros(word);
+    visibleRows[next] = phase.start + (first + countTrailingZeros(word)) * phase.step;
     next += 1u;
     word &= word - 1u;
   }
@@ -244,16 +244,16 @@ export class WebgpuCoverage {
     }
     const words = new Uint32Array(size / 4);
     let hasLevels = false;
-    phases.forEach(({ count, isRefreshed, start }, index) => {
+    phases.forEach(({ count, isRefreshed, start, step }, index) => {
       hasLevels ||= isRefreshed;
-      words.set([start, count, hasLevels ? levelCount : 0], index * PHASE_BYTES / 4);
+      words.set([start, count, hasLevels ? levelCount : 0, step], index * PHASE_BYTES / 4);
     });
     device.queue.writeBuffer(this.phases, 0, words);
   }
 
-  /** Draws the visible marks of a phase below the marks of the phases before it. */
+  /** Draws the visible marks of a phase. */
   encodePhase(
-    encoder: GPUCommandEncoder, index: number, { count, isRefreshed }: CoveragePhase,
+    encoder: GPUCommandEncoder, index: number, { count, isAbove, isRefreshed }: CoveragePhase,
     { cull, cullPipeline, draw, levelCount }: {
       /** Group 0 of `cullPipeline`. */
       readonly cull: GPUBindGroup;
@@ -281,14 +281,16 @@ export class WebgpuCoverage {
     compute.end();
     const isFirst = index === 0;
     // The first phase has nothing above it.
-    const target = isFirst ? images.result : images.layer;
+    const isLayer = !isFirst && !isAbove;
+    const view = (isLayer ? images.layer : images.result).createView();
     const pass = encoder.beginRenderPass({
-      colorAttachments: [{ clearValue: [0, 0, 0, 0], loadOp: 'clear', storeOp: 'store', view: target.createView() }], label: 'coverage marks',
+      colorAttachments: [{ clearValue: [0, 0, 0, 0], loadOp: isFirst || isLayer ? 'clear' : 'load', storeOp: 'store', view }],
+      label: 'coverage marks',
     });
     draw(pass);
     pass.drawIndirect(lists.drawArguments, 0);
     pass.end();
-    if (isFirst) return;
+    if (!isLayer) return;
     const merge = encoder.beginRenderPass({
       colorAttachments: [{ loadOp: 'load', storeOp: 'store', view: images.result.createView() }], label: 'coverage merge',
     });

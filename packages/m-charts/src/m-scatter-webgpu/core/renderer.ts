@@ -1670,6 +1670,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         });
         const phases = createCoveragePhases(visibleRange.start, visibleRange.end, {
           maxRows: Math.min(MAX_PHASE_ROWS, Math.max(MAX_PHASE_ROWS / 16, frame.sliceMs / msPerRow)),
+          order: selectedPass || gpu.styles.hasOneColor ? 'any' : gpu.xSorted ? 'in-order' : 'last-first',
           share: selectedPass ? share * gpu.selectedCount / options.columns.x.length : share,
         });
         const steps = layer.prepare({

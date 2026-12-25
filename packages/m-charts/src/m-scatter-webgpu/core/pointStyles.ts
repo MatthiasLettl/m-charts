@@ -1,6 +1,7 @@
 import type { FastScatterClientViewEvaluation, FastScatterPointColumns } from '../../m-scatter/core/index.js';
 import {
-  createColorPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getCommonForm, hasOwnColors, hasOwnForms, isPackedColor, packForm, packForms,
+  createColorPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getCommonColor, getCommonForm, hasOwnColors, hasOwnForms, isPackedColor, isSameColor,
+  packForm, packForms,
 } from '../../m-scatter/core/pointStyles.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
@@ -37,6 +38,8 @@ export interface AppendedPointStyles {
  * take none. Packed styles of 4 bytes stay as they are.
  */
 export class ScatterPointStyles {
+  /** The color of all rows without `colors`. */
+  private color: readonly number[] = [1, 1, 1, 1];
   colors: GPUBuffer | null = null;
   /** The form of all rows without `forms`. */
   form = DEFAULT_FORM;
@@ -46,6 +49,11 @@ export class ScatterPointStyles {
   private hasOwnColor = false;
 
   private constructor(private readonly device: GPUDevice, private capacity: number) {}
+
+  /** Whether all rows have the same color, so that their order does not change the image. */
+  get hasOneColor(): boolean {
+    return (this.flags & (HAS_COLORS | IS_INDEXED)) === 0;
+  }
 
   /** Size of a point without an own size. */
   get usualPointSize(): number {
@@ -64,9 +72,12 @@ export class ScatterPointStyles {
       styles.maxPointSize = MAX_INDEXED_SIZE;
       return styles;
     }
-    if (hasOwnColors(columns)) {
+    styles.hasOwnColor = columns.color !== undefined;
+    const commonColor = getCommonColor(columns);
+    if (commonColor !== null) {
+      styles.color = commonColor;
+    } else {
       styles.flags |= HAS_COLORS;
-      styles.hasOwnColor = columns.color !== undefined;
       styles.colors = await styles.createWords('colors', count, getColorFill(columns));
     }
     if (!hasForms) return styles;
@@ -190,7 +201,7 @@ export class ScatterPointStyles {
 
   /** What the colors of the points are multiplied with, from 0 to 1. */
   getTint(defaultColor: readonly number[]): readonly number[] {
-    return this.hasOwnColor ? [1, 1, 1, 1] : defaultColor.map((value) => value / 255);
+    return this.color.map((value, index) => this.hasOwnColor ? value : value * defaultColor[index]! / 255);
   }
 
   /** Copies the first rows to larger buffers. Returns the old ones, to destroy them after the copy was submitted. */
@@ -225,11 +236,16 @@ export class ScatterPointStyles {
     let isRebound = false;
     if (hasOwnColors(columns)) {
       const isNew = this.colors === null;
-      this.colors ??= this.createBuffer('colors');
-      this.flags |= HAS_COLORS;
-      this.hasOwnColor = columns.color !== undefined;
-      isRebound ||= isNew;
-      bytes += this.writeWords(this.colors, isNew ? 0 : start, end, getColorFill(columns));
+      const hasOwnColor = columns.color !== undefined;
+      const common = isNew ? getCommonColor(columns, hasOwnColor === this.hasOwnColor ? start : 0) : null;
+      if (common === null || !isSameColor(common, this.color) || hasOwnColor !== this.hasOwnColor) {
+        this.colors ??= this.createBuffer('colors');
+        this.color = [1, 1, 1, 1];
+        this.flags |= HAS_COLORS;
+        this.hasOwnColor = hasOwnColor;
+        isRebound ||= isNew;
+        bytes += this.writeWords(this.colors, isNew ? 0 : start, end, getColorFill(columns));
+      }
     }
     if (hasOwnForms(columns)) {
       const isCommon = this.forms === null && getCommonForm(columns, start)?.form === this.form;

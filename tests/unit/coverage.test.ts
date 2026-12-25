@@ -4,22 +4,39 @@ import {
 } from '../../packages/m-charts/src/plot-engine/core/coverage.js';
 import { isCachedViewOutdated } from '../../packages/m-charts/src/m-scatter/core/cachedView.js';
 
+const ranges = [
+  [0, 25_000_000, 2 ** 22, 1], [12_345, 999_999, 2 ** 22, 0.3], [0, 1, 2 ** 22, 1], [7, 5_000_007, 1, 0], [0, 0, 10, 1], [3, 300_000, 2 ** 22, 1],
+] as const;
 // Phases cover each row once, the last rows first.
-for (const [start, end, maxRows, share] of [
-  [0, 25_000_000, 2 ** 22, 1], [12_345, 999_999, 2 ** 22, 0.3], [0, 1, 2 ** 22, 1], [7, 5_000_007, 1, 0], [0, 0, 10, 1],
-] as const) {
+for (const [start, end, maxRows, share] of ranges) {
   const phases = createCoveragePhases(start, end, { maxRows, share });
   let to: number = end;
   for (const phase of phases) {
     assert.ok(phase.count > 0);
-    assert.ok(phase.count <= Math.max(COVERAGE_BLOCK_ROWS * 2, maxRows + COVERAGE_BLOCK_ROWS));
+    assert.ok(phase.count <= Math.max(COVERAGE_BLOCK_ROWS, maxRows));
     assert.equal(phase.start + phase.count, to);
-    assert.ok(phase.start === start || phase.start % COVERAGE_BLOCK_ROWS === 0);
+    assert.equal(phase.step, 1);
+    assert.equal(phase.isAbove, false);
     to = phase.start;
   }
   assert.equal(to, start);
   assert.notEqual(phases[0]?.isRefreshed, true, 'Nothing covers the first phase');
 }
+// Marks of one color can come in any order, and all rows are still there once.
+for (const [start, end, maxRows, share] of ranges.slice(1)) {
+  const seen = new Uint8Array(end);
+  for (const phase of createCoveragePhases(start, end, { maxRows, order: 'any', share })) {
+    assert.ok(phase.count > 0 && phase.step <= 63);
+    for (let index = 0; index < phase.count; index += 1) seen[phase.start + index * phase.step]! += 1;
+  }
+  assert.ok(seen.every((times, row) => times === (row < start ? 0 : 1)));
+}
+const spread = createCoveragePhases(0, 25_000_000, { maxRows: 2 ** 30, order: 'any' });
+assert.ok(spread[0]!.count * spread[0]!.step > 25_000_000 / 4, 'The first phase already takes rows from everywhere');
+assert.ok(spread.length < 16);
+const inOrder = createCoveragePhases(5, 10_000_000, { maxRows: 2 ** 22, order: 'in-order' });
+assert.deepEqual(inOrder.map(({ start }) => start), [5, 5 + 2 ** 22, 5 + 2 ** 23]);
+assert.ok(inOrder.every(({ isAbove, isRefreshed }) => isAbove && !isRefreshed));
 const growing = createCoveragePhases(0, 25_000_000, { maxRows: 2 ** 30 }).map(({ count }) => count);
 assert.ok(growing.length < 9, 'Phases grow');
 // Few visible rows make the phases longer, so that each draws about as many marks.

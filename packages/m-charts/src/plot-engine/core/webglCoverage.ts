@@ -1,4 +1,4 @@
-import { COVERED_ALPHA, MAX_COVERAGE_LEVELS } from './coverage.js';
+import { COVERED_ALPHA, MAX_COVERAGE_LEVELS, type CoveragePhase } from './coverage.js';
 import { createWebglProgram } from './webglProgram.js';
 
 /**
@@ -98,6 +98,8 @@ export class WebglCoverage {
   private hasLevels = false;
   private images: Images | null = null;
   private isFirstPhase = true;
+  /** Whether the current phase has its own layer. */
+  private isLayer = false;
   private levelCount = 0;
   private readonly nextLevelProgram: WebGLProgram;
   private size: readonly [number, number] = [0, 0];
@@ -140,18 +142,22 @@ export class WebglCoverage {
   }
 
   /** Binds the target and the covered pixels. The marks need colors that are multiplied with their opacity. */
-  beginPhase({ isRefreshed }: { readonly isRefreshed: boolean }, unit: number): { readonly levelCount: number } {
+  beginPhase({ isAbove, isRefreshed }: CoveragePhase, unit: number): { readonly levelCount: number } {
     const { gl, isFirstPhase, size: [width, height] } = this;
     const images = this.images!;
     if (isRefreshed) this.drawLevels(images);
     gl.activeTexture(gl.TEXTURE0 + unit);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, images.levels);
     // The first phase has nothing above it.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, (isFirstPhase ? images.result : images.layer).framebuffer);
+    this.isLayer = !isFirstPhase && !isAbove;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, (this.isLayer ? images.layer : images.result).framebuffer);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(0, 0, width, height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (isFirstPhase || this.isLayer) {
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    this.isFirstPhase = false;
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     return { levelCount: this.hasLevels ? this.levelCount : 0 };
@@ -159,9 +165,8 @@ export class WebglCoverage {
 
   /** Puts the marks of the phase below the marks of the phases before it. */
   endPhase(): void {
-    const { gl, isFirstPhase, size: [width, height] } = this;
-    this.isFirstPhase = false;
-    if (isFirstPhase) return;
+    const { gl, isLayer, size: [width, height] } = this;
+    if (!isLayer) return;
     const { layer, result } = this.images!;
     gl.bindFramebuffer(gl.FRAMEBUFFER, result.framebuffer);
     gl.viewport(0, 0, width, height);

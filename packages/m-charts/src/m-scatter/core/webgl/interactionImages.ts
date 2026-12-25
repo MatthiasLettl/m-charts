@@ -53,6 +53,8 @@ interface Image {
   readonly height: number;
   /** Empty while the image has no usable content. */
   plots: readonly ScatterImagePlot[];
+  /** See `markStale`. */
+  revision: number;
   /** Height of the used part, from the bottom of the texture. */
   usedHeight: number;
   readonly texture: WebGLTexture;
@@ -79,7 +81,7 @@ function locate(range: FastScatterRange, image: FastScatterRange, size: number, 
   return Math.abs(to - from - sizeOnCanvas) < 0.02 ? [Math.round(from), Math.round(from) + sizeOnCanvas] : [from, to];
 }
 
-const growSide = (size: number) => Math.ceil(size * (1 + 2 * MARGIN)) + 1;
+const growSide = (size: number, margin = MARGIN) => margin === 0 ? size : Math.ceil(size * (1 + 2 * margin)) + 1;
 
 function expandRange(range: FastScatterRange, share: number): FastScatterRange {
   return { max: range.max + span(range) * share, min: range.min - span(range) * share };
@@ -94,6 +96,7 @@ export class ScatterInteractionImages {
   private back: Image | null = null;
   private build: Build | null = null;
   private front: Image | null = null;
+  private revision = 0;
   private readonly program: WebGLProgram;
   private readonly uniforms: Record<'background' | 'bounds' | 'image' | 'window', WebGLUniformLocation | null>;
   private readonly vertexArray: WebGLVertexArrayObject;
@@ -109,6 +112,16 @@ export class ScatterInteractionImages {
 
   get building(): boolean {
     return this.build !== null;
+  }
+
+  /** Whether rows were added since the finished image began. */
+  get isStale(): boolean {
+    return this.front?.revision !== this.revision;
+  }
+
+  /** Call after adding rows. The images can still move, but new ones are due. */
+  markStale(): void {
+    this.revision += 1;
   }
 
   /** Whether a finished image of these subplots exists, wherever they moved since. */
@@ -145,6 +158,7 @@ export class ScatterInteractionImages {
     gl.blitFramebuffer(0, 0, width, height, 0, 0, width, height, gl.COLOR_BUFFER_BIT, gl.NEAREST);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     this.front.plots = plots;
+    this.front.revision = this.revision;
     this.front.usedHeight = height;
   }
 
@@ -153,26 +167,31 @@ export class ScatterInteractionImages {
     return growSide(width) <= limit && growSide(height) <= limit;
   }
 
-  /** Starts the next image around these subplots. `draw` fills it and pauses after every step. */
+  /**
+   * Starts the next image around these subplots. `draw` fills it and pauses after
+   * every step. Its sides reach past the subplots by `margin` of their size.
+   */
   start<T extends ScatterImagePlot>(
     plots: readonly T[], width: number, height: number,
     draw: (plots: readonly T[], target: { readonly framebuffer: WebGLFramebuffer; readonly height: number }) => Iterator<void>,
+    margin = MARGIN,
   ): void {
     this.cancelBuild();
-    const usedHeight = growSide(height);
-    const image = this.back = this.ensureImage(this.back, growSide(width), usedHeight);
+    const usedHeight = growSide(height, margin);
+    const image = this.back = this.ensureImage(this.back, growSide(width, margin), usedHeight);
+    image.revision = this.revision;
     image.usedHeight = usedHeight;
     const expanded = plots.map((plot) => {
       const { heightCssPx, widthCssPx, xCssPx, yCssPx } = plot.deviceRect;
       // Multiples of four keep the CSS pixels of the density in place.
-      const marginX = Math.floor(widthCssPx * MARGIN / 4) * 4;
-      const marginY = Math.floor(heightCssPx * MARGIN / 4) * 4;
+      const marginX = Math.floor(widthCssPx * margin / 4) * 4;
+      const marginY = Math.floor(heightCssPx * margin / 4) * 4;
       return {
         ...plot,
         deviceRect: {
           ...plot.deviceRect,
           heightCssPx: heightCssPx + 2 * marginY, widthCssPx: widthCssPx + 2 * marginX,
-          xCssPx: Math.ceil(xCssPx * (1 + 2 * MARGIN)), yCssPx: Math.ceil(yCssPx * (1 + 2 * MARGIN)),
+          xCssPx: Math.ceil(xCssPx * (1 + 2 * margin)), yCssPx: Math.ceil(yCssPx * (1 + 2 * margin)),
         },
         sharedXRange: expandRange(plot.sharedXRange, marginX / Math.max(1, widthCssPx)),
         yRange: expandRange(plot.yRange, marginY / Math.max(1, heightCssPx)),
@@ -293,7 +312,7 @@ export class ScatterInteractionImages {
     const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     if (!complete) throw new Error('The GPU has no memory for another scatter image.');
-    return { framebuffer, height, plots: [], texture, usedHeight: height, width };
+    return { framebuffer, height, plots: [], revision: this.revision, texture, usedHeight: height, width };
   }
 
   private deleteImage(image: Image | null): void {
