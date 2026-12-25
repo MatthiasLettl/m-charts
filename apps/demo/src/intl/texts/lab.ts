@@ -2,7 +2,7 @@ import { createTexts, type PlainText } from '../createTexts.ts';
 
 export const getLabTexts = createTexts({
   'Lab: play with millions of points, and see how far this device goes': 'Lab: spiel mit Millionen Punkten und sieh, wie weit dieses Gerät kommt',
-  'Lab: millions of points to play with': 'Lab: Millionen Punkte zum Spielen',
+  'Lab: millions of points to play with': 'Lab: Millionen Punkte',
   'Explorer': 'Explorer',
   'Test my device': 'Mein Gerät testen',
   'Experiments': 'Experimente',
@@ -114,10 +114,10 @@ export const getLabTexts = createTexts({
   'Copy result': 'Ergebnis kopieren',
   'Test again': 'Noch einmal testen',
   'Change the test': 'Test ändern',
-  'Go on to 100 million (about {$gigabytes :number} GB of memory)': 'Weiter bis 100 Millionen (etwa {$gigabytes :number} GB Speicher)',
+  'Go on to 100 million (at least {$gigabytes :number} GB of memory)': 'Weiter bis 100 Millionen (mindestens {$gigabytes :number} GB Speicher)',
   'The test stopped, because the page was not visible.': 'Der Test wurde beendet, weil die Seite nicht sichtbar war.',
-  'The test stopped, because the picture got another size.': 'Der Test wurde beendet, weil das Bild eine andere Größe bekam.',
-  'The reason could not be found, as the comparisons did not run.': 'Der Grund ließ sich nicht finden, weil die Vergleiche nicht liefen.',
+  'The test stopped because the chart was resized.': 'Der Test wurde beendet, weil sich die Größe des Diagramms geändert hat.',
+  'The reason could not be found, as not every comparison ran.': 'Der Grund ließ sich nicht finden, weil nicht jeder Vergleich lief.',
   'Test cancelled.': 'Test abgebrochen.',
   'Cancelled. Smooth up to {$count :number} points so far.': 'Abgebrochen. Bisher flüssig bis {$count :number} Punkte.',
   'Even the smallest level was too much for this device.': 'Schon die kleinste Stufe war zu viel für dieses Gerät.',

@@ -146,12 +146,30 @@ test('a rule changes the stars and the code', async ({ page }) => {
   await page.getByRole('slider').first().press('End');
   await expect(code).not.toContainText('> 9000');
   await page.getByTestId('lab-drag-choice').getByText('zooms').click();
-  await expect(code).toContainText("drag: 'zoom");
+  await expect(code).toContainText("drag: { action: 'zoom'");
   // Phones unfold it below the controls.
   await page.setViewportSize({ height: 844, width: 390 });
   await expect(code).toHaveCount(0);
   await page.getByTestId('lab-code-fold').locator('summary').click();
   await expect(code).toContainText('kelvin[row]');
+});
+
+test('dragging zooms into the drawn box, also in a rule', async ({ page }) => {
+  test.skip(!HAS_GPU, 'Ten million stars take long without a graphics card.');
+  await page.setViewportSize({ height: 800, width: 1440 });
+  await open(page, 'experiment=rules&renderer=webgl2');
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+  // Between the arms and the edge of the picture there are few stars.
+  const edge = { height: 300, width: 100, x: 40, y: 330 };
+  await page.waitForTimeout(1000);
+  const before = await countColors(page, edge);
+  await page.getByTestId('lab-drag-choice').getByText('zooms').click();
+  await page.mouse.move(640, 370);
+  await page.mouse.down();
+  await page.mouse.move(800, 450, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(() => countColors(page, edge)).toBeGreaterThan(before * 2);
 });
 
 test('a word stays in the address, and the point cloud stays a word', async ({ page }) => {
@@ -203,7 +221,7 @@ test('the device test stops within a second, and when the page is hidden', async
   await expect(page.getByTestId('lab-test-status')).toContainText('points');
   await page.waitForTimeout(300);
   await page.setViewportSize({ height: 720, width: 900 });
-  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped, because the picture got another size.');
+  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped because the chart was resized.');
 });
 
 test('after a crash, the device test tells where the last one ended', async ({ page }) => {
@@ -241,6 +259,34 @@ test('too little memory and a lost graphics card end in words or in a new start'
   await ready(page);
   await expect.poll(() => countColors(page), { timeout: 20_000 }).toBeGreaterThan(40);
 });
+
+for (const experiment of ['galaxy', 'wall', 'globe', 'stream', 'lines']) {
+  test(`${experiment} says so when the graphics card does not come back`, async ({ page }) => {
+    test.skip(!HAS_GPU, 'Needs WebGPU.');
+    await page.addInitScript(() => {
+      const find = GPU.prototype.requestAdapter;
+      let isGone = false;
+      let unplug = () => {};
+      // A device that a page destroys itself counts as given up, so this one tells of a real loss.
+      const lost = new Promise<GPUDeviceLostInfo>((resolve) => {
+        unplug = () => {
+          isGone = true;
+          resolve({ message: 'The graphics card is gone.', reason: 'unknown' } as GPUDeviceLostInfo);
+        };
+      });
+      Object.defineProperty(GPUDevice.prototype, 'lost', { get: () => lost });
+      GPU.prototype.requestAdapter = function requestAdapter(options) { return isGone ? Promise.resolve(null) : find.call(this, options); };
+      Object.assign(window, { unplug });
+    });
+    await open(page, `experiment=${experiment}&renderer=webgpu&points=${experiment === 'galaxy' ? FEWEST_STARS : ''}`);
+    await ready(page);
+    await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+    await expect(page.getByTestId('lab-hud')).toBeVisible();
+    await page.evaluate(() => (window as unknown as { unplug: () => void }).unplug());
+    await expect(page.getByRole('alert')).toContainText('Something went wrong');
+    await expect(page.getByRole('button', { name: 'Try again' })).toBeVisible();
+  });
+}
 
 test('stars that do not arrive leave the ones before, and say so', async ({ page }) => {
   await page.addInitScript(() => {

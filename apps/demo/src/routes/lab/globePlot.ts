@@ -7,7 +7,7 @@ import type { ThemeMode } from '../../state/themeMode.ts';
 import { prefersReducedMotion } from './camera.ts';
 import type { FrameMeter } from './frameMeter.ts';
 import type { Steering } from './steering.ts';
-import type { PlotInfo } from './useLabRun.ts';
+import { reportLoss, type LabTools, type PlotInfo } from './useLabRun.ts';
 
 /** The radius of the globe at zoom 0, in CSS pixels. */
 const RADIUS_PX = 512 / 2 / Math.PI;
@@ -31,8 +31,8 @@ export interface Globe {
 }
 
 export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLElement; earthHost: HTMLElement; planeHost: HTMLElement }, earth: Earth, {
-  maxPlanes, meter, onSteer, renderer, signal, themeMode,
-}: { maxPlanes: number; meter: FrameMeter; onSteer: () => void; renderer: 'auto' | 'webgl2' | 'webgpu'; signal: AbortSignal; themeMode: ThemeMode }): Promise<Globe> {
+  fail, maxPlanes, meter, onSteer, renderer, signal, themeMode,
+}: { fail: LabTools['fail']; maxPlanes: number; meter: FrameMeter; onSteer: () => void; renderer: 'auto' | 'webgl2' | 'webgpu'; signal: AbortSignal; themeMode: ThemeMode }): Promise<Globe> {
   const isDark = themeMode === 'dark';
   const count = earth.longitude.length;
   const getHome = (): MapViewport => ({
@@ -59,6 +59,7 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     plot.dispose();
     throw error;
   });
+  for (const chart of [plot, planes]) reportLoss(chart, fail);
   const random = createRandom(9);
   const [starts, ways] = [new Float32Array(maxPlanes), new Uint16Array(maxPlanes)];
   for (let plane = 0; plane < maxPlanes; plane += 1) [starts[plane], ways[plane]] = [random(), Math.floor(random() * earth.routes.length)];

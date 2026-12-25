@@ -38,11 +38,11 @@ export function GlobeExperiment() {
   const ballRef = useRef<HTMLDivElement>(null);
   const planesRef = useRef<HTMLDivElement>(null);
 
-  const create = useCallback(async (host: HTMLElement, { meter, onProgress, signal }: LabTools): Promise<Globe> => {
+  const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Globe> => {
     onProgress(0);
     const earth = await loadLabRows({ count, kind: 'earth' }, signal, onProgress);
     onProgress(null);
-    return createGlobe({ ball: ballRef.current!, earthHost: host, planeHost: planesRef.current! }, earth, { maxPlanes, meter, onSteer: () => setMotion((before) => (before === 'all' ? 'planes' : before)), renderer, signal, themeMode });
+    return createGlobe({ ball: ballRef.current!, earthHost: host, planeHost: planesRef.current! }, earth, { fail, maxPlanes, meter, onSteer: () => setMotion((before) => (before === 'all' ? 'planes' : before)), renderer, signal, themeMode });
   }, [count, maxPlanes, renderer, themeMode]);
   const session = useLabRun(create);
   const { hostRef, run } = session;

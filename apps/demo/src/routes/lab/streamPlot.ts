@@ -7,7 +7,7 @@ import type { ThemeMode } from '../../state/themeMode.ts';
 import { getLineTheme } from '../../theme/plotTheme.ts';
 import type { FrameMeter } from './frameMeter.ts';
 import { moveRange, type Steering } from './steering.ts';
-import type { PlotInfo } from './useLabRun.ts';
+import { reportLoss, type PlotInfo } from './useLabRun.ts';
 
 /** From the first sensor at the top to the last one at the bottom. */
 export const SENSOR_COLORS = {
@@ -67,6 +67,7 @@ export async function createStream(host: HTMLElement, { fail, formatTime, maxRow
   });
   plot.streaming.done.catch((error: unknown) => { if (!receiving.signal.aborted) fail(error); });
   plot.on('metrics', meter.metrics);
+  reportLoss(plot, fail);
   plot.use(createDefaultLineAxes({
     formatTick({ axis, value }) {
       if (axis === 'y') return '';

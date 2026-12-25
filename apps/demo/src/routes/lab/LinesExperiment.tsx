@@ -17,7 +17,7 @@ import { PlotHost } from './PlotHost.tsx';
 import { Stage } from './Stage.tsx';
 import { moveRange, useSteeringKeys, type Steering } from './steering.ts';
 import { useLabParam } from './useLabParam.ts';
-import { useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
+import { reportLoss, useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
 
 /** More lines have fewer points each, so that a page can hold them. */
 const SIZES: Readonly<Record<'few' | 'many' | 'most', { readonly homes: number; readonly steps: number }>> = { few: { homes: 1000, steps: 1441 }, many: { homes: 10_000, steps: 481 }, most: { homes: 50_000, steps: 97 } };
@@ -58,7 +58,7 @@ export function LinesExperiment() {
     formatRef.current = (axis, value) => (axis === 'x' ? formatClock(value) : t('{$value} kW', { value: t.number(value, { maximumFractionDigits: 1 }) }));
   }, [t]);
 
-  const create = useCallback(async (host: HTMLElement, { meter, onProgress, signal }: LabTools): Promise<Lines> => {
+  const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Lines> => {
     onProgress(0);
     const homes = await loadLabRows({ homes: count, kind: 'homes', steps }, signal, onProgress);
     onProgress(null);
@@ -80,6 +80,7 @@ export function LinesExperiment() {
       dataDomain: VIEWPORT, mode: 'zoom', navigatorCssPx: 0, renderer, requestTimestampQuery: true, signal, spec: describe(look), theme: getLineTheme(themeMode), viewport: VIEWPORT,
     });
     plot.on('metrics', meter.metrics);
+    reportLoss(plot, fail);
     plot.on('viewportundorequest', () => plot.commands.setViewport(VIEWPORT, 'programmatic'));
     plot.on('hoverchange', (event) => setHover(event === null ? null : { home: homes.home[event.point.sourceIndex]!, hour: homes.hour[event.point.sourceIndex]!, power: homes.power[event.point.sourceIndex]! }));
     plot.use(createDefaultLineAxes({ formatTick: ({ axis, value }) => formatRef.current(axis, value), xTickCount: host.clientWidth < 600 ? 3 : 7, yTickCount: 4, yTitle: false }));

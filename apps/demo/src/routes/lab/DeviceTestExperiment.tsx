@@ -15,7 +15,7 @@ import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { createCrashGuard } from './deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, formatMs, writeReport, type DeviceInfo } from './deviceTest/describeReport.ts';
 import { GraphicsLostError, measureScreen, measureStep } from './deviceTest/measureStep.ts';
-import { runDeviceTest, type Step, type StepResult, type TestReport } from './deviceTest/runDeviceTest.ts';
+import { runDeviceTest, type Step, type StepResult, type StopReason, type TestReport } from './deviceTest/runDeviceTest.ts';
 import { LabChoice } from './LabControls.tsx';
 import { PROGRESS } from './progress.ts';
 import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky } from './skyPlot.ts';
@@ -30,8 +30,8 @@ const SMALL_LEVELS = [200_000, 500_000, 1_000_000, 2_500_000, 5_000_000] as cons
 /** Without a graphics card the page stands still for each picture, so these are small enough to cancel at any time. */
 const CPU_LEVELS = [1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000] as const;
 const LOOKS = ['points', 'density'] as const;
-/** Coordinates, colors and ids, in the page and on the graphics card. */
-const BYTES_PER_POINT = 24;
+/** The least it takes, in the page and on the graphics card: coordinates and colors, and for WebGL2 the size, shape and state of each point. */
+const BYTES_PER_POINT = { webgl2: 37, webgpu: 24 } as const;
 
 type Phase = 'cause' | 'levels' | 'repeat';
 interface Running {
@@ -50,7 +50,7 @@ const countPixels = ({ clientHeight, clientWidth }: HTMLElement): Pixels => [
   Math.round((clientWidth + BLEED.left + BLEED.right) * devicePixelRatio), Math.round((clientHeight + BLEED.top + BLEED.bottom) * devicePixelRatio),
 ];
 /** The bars of a phone may come and go. */
-const isSameSize = ([width, height]: Pixels, [nextWidth, nextHeight]: Pixels) => Math.abs(nextWidth / width - 1) < 0.02 && Math.abs(nextHeight / height - 1) < 0.2;
+const isSameSize = ([width, height]: Pixels, [nextWidth, nextHeight]: Pixels) => Math.abs(nextWidth / width - 1) < 0.02 && Math.abs(nextHeight / height - 1) < 0.35;
 
 export function DeviceTestExperiment() {
   const t = useTexts(getLabTexts);
@@ -70,10 +70,10 @@ export function DeviceTestExperiment() {
   useEffect(() => guard.clear(), []);
 
   // Behind the words, while no test runs.
-  const create = useCallback(async (host: HTMLElement, { meter, signal }: LabTools): Promise<LabRun & { readonly sky: Sky }> => {
+  const create = useCallback(async (host: HTMLElement, { fail, meter, signal }: LabTools): Promise<LabRun & { readonly sky: Sky }> => {
     const { color, x, y } = await loadLabRows({ count: drawsOnCpu() ? 30_000 : 300_000, isDark: themeMode === 'dark', kind: 'swarm' }, signal);
     const sky = await createSky(host, {
-      canvasLabel: '', columns: { color, colorFormat: 'rgba32', ids: createLazyIndexedArray(x.length, String), x, y: { y } }, meter,
+      canvasLabel: '', columns: { color, colorFormat: 'rgba32', ids: createLazyIndexedArray(x.length, String), x, y: { y } }, fail, meter,
       opacityScale: 0.3, pointSizeScale: 0.4, radius: 0.9, renderer, signal, theme: getSkyTheme(themeMode),
     });
     return { dispose: sky.dispose, info: sky.plot.getDiagnostics(), sky };
@@ -107,13 +107,15 @@ export function DeviceTestExperiment() {
     // The controls of the running test have their place by now.
     const pixels = countPixels(stage);
     const watching = new ResizeObserver(() => { if (!isSameSize(pixels, countPixels(stage))) test.abort('resized'); });
-    watching.observe(stage);
     signal.addEventListener('abort', () => watching.disconnect(), { once: true });
-    if (before.length > 0 && done !== null && !isSameSize(done.device.pixels, pixels)) test.abort('resized');
-    const device: DeviceInfo = {
+    if (!signal.aborted) watching.observe(stage);
+    // More levels only belong to the ones before at the same size.
+    const other = before.length > 0 && done !== null && !isSameSize(done.device.pixels, pixels) ? done : null;
+    if (other !== null) test.abort('resized');
+    const device: DeviceInfo = other?.device ?? {
       gpu: shortenGpuName(info.gpu), info, isSoftware: info.software === true, looks, pixels, renderer: info.renderer,
     };
-    const report = await runDeviceTest({
+    const report = other !== null ? { ...other.report, end: signal.reason as StopReason } : await runDeviceTest({
       before, counts, hasOtherRenderer: info.renderer === 'webgpu' || support === 'available', screenMs, signal,
       explain: (error) => (isMemoryError(error) ? 'memory' : error instanceof GraphicsLostError ? 'lost' : 'failed'),
       async measure(step, stepSignal) {
@@ -305,7 +307,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
         </Button>
         {onMore === null ? null : (
           <Button data-testid="lab-test-more" disabled={!isReady} onClick={onMore} variant="outline">
-            <ChevronsUp aria-hidden="true" />{t('Go on to 100 million (about {$gigabytes :number} GB of memory)', { gigabytes: 100_000_000 * BYTES_PER_POINT / 1e9 })}
+            <ChevronsUp aria-hidden="true" />{t('Go on to 100 million (at least {$gigabytes :number} GB of memory)', { gigabytes: 100_000_000 * BYTES_PER_POINT[device.renderer] / 1e9 })}
           </Button>
         )}
         <Button disabled={!isReady} onClick={onAgain} variant="outline"><RotateCcw aria-hidden="true" />{t('Test again')}</Button>

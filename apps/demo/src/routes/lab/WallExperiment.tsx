@@ -53,10 +53,10 @@ function WallStage({ renderer }: { renderer: 'webgl2' | 'webgpu' }) {
   const rowCount = ROWS[rows];
   const tiles = useMemo(() => getTiles(Number(count)), [count]);
 
-  const create = useCallback(async (host: HTMLElement, { meter, onProgress, signal }: LabTools): Promise<WallRun> => {
+  const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<WallRun> => {
     const rides = await loadLabRows({ count: rowCount, kind: 'rides' }, signal);
     const hosts = new Map([...host.querySelectorAll<HTMLElement>('[data-tile]')].map((element) => [element.dataset.tile!, element]));
-    const wall = await createWall(hosts, tiles, rides, { meter, onProgress, renderer, signal, themeMode });
+    const wall = await createWall(hosts, tiles, rides, { fail, meter, onProgress, renderer, signal, themeMode });
     return { ...wall, info: getInfo(wall) };
   }, [renderer, rowCount, themeMode, tiles]);
   const session = useLabRun(create);

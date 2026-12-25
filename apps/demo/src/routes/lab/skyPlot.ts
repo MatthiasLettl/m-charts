@@ -3,6 +3,7 @@ import { createDefaultScatterBindings, createScatterPlot, type DefaultScatterBin
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { animate, easeInOut, fitSpan, getFarthestSpan, getFlightPlace, prefersReducedMotion, stayInSky, toPlace, toViewport, type Place } from './camera.ts';
 import type { FrameMeter } from './frameMeter.ts';
+import { reportLoss, type LabTools } from './useLabRun.ts';
 
 /** Room that scatter plots keep free for their axes, in CSS pixels. */
 export const AXES = { bottom: 48, left: 104, right: 12, top: 12 } as const;
@@ -40,6 +41,9 @@ const isStretched = ({ x, yByPlot }: ReturnType<typeof toViewport>, { span }: Pl
   (yByPlot[ID]!.max - yByPlot[ID]!.min) / span < 0.999 || (x.max - x.min) * heightCssPx / widthCssPx / span < 0.999
 );
 
+/** A picture has no axis to zoom alone. */
+export const ZOOM = { action: 'zoom', axisMode: 'xy' } as const;
+
 export interface Sky {
   readonly dispose: () => void;
   /** Ends when someone else moves the picture. Without motion it is there at once. */
@@ -56,9 +60,9 @@ export interface Sky {
 }
 
 /** A picture of stars that anyone can move through, with the same scale in both directions. */
-export async function createSky(host: HTMLElement, { meter, radius, start, ...options }:
+export async function createSky(host: HTMLElement, { fail, meter, radius, start, ...options }:
   Pick<ScatterPlotOptions, 'columns' | 'theme'> & Partial<ScatterPlotOptions>
-  & { meter: FrameMeter; radius: number; start?: (home: Place, farthest: number) => Place },
+  & { fail?: LabTools['fail']; meter: FrameMeter; radius: number; start?: (home: Place, farthest: number) => Place },
 ): Promise<Sky> {
   const home = (): Place => ({ span: fitSpan(radius, getRect(host)), x: 0, y: 0 });
   let place = start?.(home(), getFarthestSpan(home().span, getRect(host))) ?? home();
@@ -78,6 +82,7 @@ export async function createSky(host: HTMLElement, { meter, radius, start, ...op
   resizing.observe(host);
   plot.on('viewportrender', meter.draw);
   plot.on('metrics', meter.metrics);
+  if (fail !== undefined) reportLoss(plot, fail);
   const move = (next: Place, phase: 'commit' | 'preview' = 'commit') => plot.commands.setViewport(toViewport(next, size, ID), 'programmatic', phase);
   let flight: AbortController | null = null;
   const stopFlight = () => {
@@ -125,7 +130,7 @@ export async function createSky(host: HTMLElement, { meter, radius, start, ...op
     home, plot, plotId: ID,
     setGestures(gestures) {
       binding?.dispose();
-      binding = plot.use(createDefaultScatterBindings({ asyncSelection: true, easterEgg: false, gestures, inputElement: host, suppressContextMenu: true }));
+      binding = plot.use(createDefaultScatterBindings({ asyncSelection: true, easterEgg: false, gestures: { 'alt+wheel': ZOOM, 'shift+wheel': ZOOM, wheel: ZOOM, ...gestures }, inputElement: host, suppressContextMenu: true }));
     },
     show(next) {
       stopFlight();

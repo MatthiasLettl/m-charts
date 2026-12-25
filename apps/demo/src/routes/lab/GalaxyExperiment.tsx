@@ -72,7 +72,7 @@ export function GalaxyExperiment() {
   const latestRef = useRef({ look, setPoints, t, themeMode });
   useEffect(() => { latestRef.current = { look, setPoints, t, themeMode }; });
 
-  const create = useCallback(async (host: HTMLElement, { meter, onProgress, signal }: LabTools): Promise<Galaxy> => {
+  const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Galaxy> => {
     onProgress(0);
     let current = await loadLabRows({ count: Math.min(FIRST, Number(counts[0])), kind: 'stars' }, signal, onProgress);
     const { look: startLook, themeMode: startTheme } = latestRef.current;
@@ -90,7 +90,7 @@ export function GalaxyExperiment() {
     };
     let sky: Sky | null = null;
     sky = await createSky(host, {
-      canvasLabel: '', columns: toColumns(current, startTheme), meter, radius: 1, renderer, signal, theme: getSkyTheme(startTheme),
+      canvasLabel: '', columns: toColumns(current, startTheme), fail, meter, radius: 1, renderer, signal, theme: getSkyTheme(startTheme),
       ...(isShow ? { start: (home: Place, span: number) => ({ ...home, span }) } : {}), ...toLook(startLook),
     });
     sky.plot.on('viewportchange', ({ phase }) => { if (phase === 'commit') dim(); });
@@ -189,7 +189,7 @@ export function GalaxyExperiment() {
   useEffect(() => {
     sky?.setGestures({
       click: 'event', 'double-click': false, drag: tool === 'lasso' ? 'select' : 'pan', 'shift+move': false, 'touch-double-tap': false,
-      'touch-drag': tool === 'lasso' ? 'select' : 'pan', 'touch-tap': 'event', wheel: { action: 'zoom', axisMode: 'xy' },
+      'touch-drag': tool === 'lasso' ? 'select' : 'pan', 'touch-tap': 'event',
     });
   }, [sky, tool]);
   useEffect(() => {

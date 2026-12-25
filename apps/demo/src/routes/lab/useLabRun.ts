@@ -39,6 +39,10 @@ export const isMemoryError = (error: unknown): boolean => (error instanceof Rang
   || (error instanceof Error && (/allocat|out of memory|array length|buffer length/iu.test(error.message)
     || (error instanceof AggregateError && error.errors.some(isMemoryError)) || (error.cause !== undefined && isMemoryError(error.cause))));
 
+interface Drawing { readonly on: (event: 'renderstatechange', listener: (event: { readonly message?: string; readonly state: string }) => void) => unknown }
+/** A chart that cannot come back after the graphics card was gone would stand still without a word. */
+export const reportLoss = (plot: Drawing, fail: LabTools['fail']) => plot.on('renderstatechange', ({ message, state }) => { if (state === 'error') fail(new Error(message)); });
+
 /** Runs an experiment on the stage, again whenever `create` changes, and leaves nothing behind. */
 export function useLabRun<Run extends LabRun>(create: (host: HTMLElement, tools: LabTools) => Promise<Run>): LabSession<Run> {
   const hostRef = useRef<HTMLDivElement>(null);

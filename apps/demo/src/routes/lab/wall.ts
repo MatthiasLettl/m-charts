@@ -9,6 +9,7 @@ import { createRangeMask, findRow, RIDE_DOMAINS, type RideColumn, type Rides } f
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { createHistogramRendererTheme, getFastScatterTheme } from '../../theme/plotTheme.ts';
 import type { FrameMeter } from './frameMeter.ts';
+import { reportLoss, type LabTools } from './useLabRun.ts';
 
 /** One chart of the wall: bars of one column, or two columns against each other. */
 export interface Tile { readonly id: string; readonly look: 'bars' | 'heatmap' | 'map' | 'points'; readonly x: RideColumn; readonly y: RideColumn | null }
@@ -72,8 +73,8 @@ export interface Wall {
 
 const DAY = 'day';
 
-export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles: readonly Tile[], rides: Rides, { meter, onProgress, renderer, signal, themeMode }: {
-  meter: FrameMeter; onProgress: (share: number) => void; renderer: 'webgl2' | 'webgpu'; signal: AbortSignal; themeMode: ThemeMode;
+export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles: readonly Tile[], rides: Rides, { fail, meter, onProgress, renderer, signal, themeMode }: {
+  fail: LabTools['fail']; meter: FrameMeter; onProgress: (share: number) => void; renderer: 'webgl2' | 'webgpu'; signal: AbortSignal; themeMode: ThemeMode;
 }): Promise<Wall> {
   const rowCount = rides.hour.length;
   const ids = createLazyIndexedArray(rowCount, String);
@@ -135,6 +136,7 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
       signal.throwIfAborted();
       const host = hosts.get(tile.id)!;
       const plot = tile.look === 'bars' ? await createBars(host, tile) : await createPoints(host, tile);
+      reportLoss(plot, fail);
       plots.set(tile.id, plot);
       link.connect(tile.id, plot);
       onProgress((index + 1) / tiles.length);

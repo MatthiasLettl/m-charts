@@ -15,7 +15,7 @@ import { createRuler } from './createRuler.ts';
 import { DragShape } from './DragShape.tsx';
 import { LabChoice, LabSlider } from './LabControls.tsx';
 import { PlotHost } from './PlotHost.tsx';
-import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky } from './skyPlot.ts';
+import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky, ZOOM } from './skyPlot.ts';
 import { Stage } from './Stage.tsx';
 import { steerSky, useSteeringKeys } from './steering.ts';
 import { useLabParam } from './useLabParam.ts';
@@ -56,7 +56,7 @@ ${rule}
 
 plot.use(createDefaultScatterBindings({
   gestures: {
-    drag: '${drag}',
+    drag: ${drag === 'zoom' ? "{ action: 'zoom', axisMode: 'xy' }" : `'${drag}'`},
     wheel: { action: 'zoom', axisMode: 'xy' },
   },
 }));`;
@@ -81,7 +81,7 @@ export function RulesExperiment() {
     onProgress(null);
     const own = { colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(count, String), size: stars.size, x: stars.x, y: { y: stars.y } };
     const sky = await createSky(host, {
-      canvasLabel: '', columns: { ...own, color: stars[latestRef.current.themeMode] }, meter, radius: 1,
+      canvasLabel: '', columns: { ...own, color: stars[latestRef.current.themeMode] }, fail, meter, radius: 1,
       // New looks for every row reach the graphics card sooner with WebGL2.
       renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(latestRef.current.themeMode),
       ...(latestRef.current.look === 'shape' ? { start: () => CLOSE } : {}),
@@ -113,7 +113,8 @@ export function RulesExperiment() {
   useEffect(() => { sky?.plot.update({ theme: getSkyTheme(themeMode) }); }, [sky, themeMode]);
   useEffect(() => { run?.apply({ above, isDark, look }); }, [above, isDark, look, run]);
   useEffect(() => {
-    sky?.setGestures({ 'double-click': false, drag, 'touch-drag': drag, wheel: { action: 'zoom', axisMode: 'xy' } });
+    const action = drag === 'zoom' ? ZOOM : drag;
+    sky?.setGestures({ 'double-click': false, drag: action, 'touch-drag': action });
     if (drag !== 'select') sky?.plot.commands.clearSelection();
   }, [drag, sky]);
   useSteeringKeys(hostRef, useMemo(() => (sky === null ? null : steerSky(sky)), [sky]));

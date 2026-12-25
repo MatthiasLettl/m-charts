@@ -101,14 +101,12 @@ export function WordExperiment() {
   const [caption, setCaption] = useState<string | null>(null);
   const isGreeting = typed === null;
 
-  const create = useCallback(async (host: HTMLElement, { meter, signal }: LabTools): Promise<Writing> => {
+  const create = useCallback(async (host: HTMLElement, { fail, meter, signal }: LabTools): Promise<Writing> => {
     const { fontFamily } = getComputedStyle(host);
-    // Without its font the word would change its shape a moment later.
-    await document.fonts.load(`800 160px ${fontFamily}`).catch(() => {});
     const own = { color: createColors(count, themeMode), colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(count, String) };
     const nowhere = new Float32Array(count).fill(99);
     const sky = await createSky(host, {
-      canvasLabel: '', columns: { ...own, x: nowhere, y: { y: nowhere } }, meter, overviewMode: 'points', pointSizeScale: getPointScale(count), radius: 1,
+      canvasLabel: '', columns: { ...own, x: nowhere, y: { y: nowhere } }, fail, meter, overviewMode: 'points', pointSizeScale: getPointScale(count), radius: 1,
       // It takes new places for every point in every picture sooner than WebGPU.
       renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(themeMode),
     });
@@ -190,9 +188,17 @@ export function WordExperiment() {
 
   useEffect(() => {
     // Without a word the page greets again, as a link without one does.
-    const timer = setTimeout(() => run?.write(word.trim() === '' ? t('Hello!') : word, flight), TYPING_MS);
-    return () => clearTimeout(timer);
-  }, [flight, run, t, word]);
+    const text = word.trim() === '' ? t('Hello!') : word;
+    let isLatest = true;
+    const timer = setTimeout(() => {
+      // Each script has a font file of its own. Before it is there, the letters would have another shape.
+      void document.fonts.load(`800 160px ${getComputedStyle(hostRef.current!).fontFamily}`, text).catch(() => {}).then(() => { if (isLatest) run?.write(text, flight); });
+    }, TYPING_MS);
+    return () => {
+      isLatest = false;
+      clearTimeout(timer);
+    };
+  }, [flight, hostRef, run, t, word]);
 
   // Browsers refuse an address that changes with every letter of a fast writer.
   useEffect(() => {

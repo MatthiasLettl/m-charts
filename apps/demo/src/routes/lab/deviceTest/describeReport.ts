@@ -24,7 +24,7 @@ export const formatMs = (value: number, t: LabTexts): string => (
 export function describeHeadline(report: TestReport, t: LabTexts): string {
   const best = findBest(report);
   if (report.end === 'hidden') return t('The test stopped, because the page was not visible.');
-  if (report.end === 'resized') return t('The test stopped, because the picture got another size.');
+  if (report.end === 'resized') return t('The test stopped because the chart was resized.');
   if (report.end === 'aborted') return best === null ? t('Test cancelled.') : t('Cancelled. Smooth up to {$count :number} points so far.', { count: best });
   if (best === null) return t('Even the smallest level was too much for this device.');
   return report.end === 'top' && report.later === null ? t('No limit found up to {$count :number} points.', { count: best }) : t('Smooth up to {$count :number} points.', { count: best });
@@ -46,7 +46,7 @@ export function describeNotes(report: TestReport, { isSoftware, looks }: DeviceI
     cause === 'pixels' ? t('A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.') : null,
     cause === 'points' ? t('A quarter of the points helped most: the number of points is the limit.') : null,
     cause === 'renderer' ? t('The other renderer helped most. You can switch in the header.') : null,
-    cause === 'unknown' && !hasBoth ? t('The reason could not be found, as the comparisons did not run.') : null,
+    cause === 'unknown' && !hasBoth ? t('The reason could not be found, as not every comparison ran.') : null,
     cause !== 'unknown' || !hasBoth ? null : variants.some(({ isOtherRenderer }) => isOtherRenderer)
       ? t('Neither fewer pixels nor fewer points nor the other renderer helped much. Other programs or the processor may be the limit.')
       : t('Neither fewer pixels nor fewer points helped much. Other programs or the processor may be the limit.'),
