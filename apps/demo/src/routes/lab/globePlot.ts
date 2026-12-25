@@ -40,7 +40,7 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
   });
   const shared = { projection: 'globe' as const, renderer, requestTimestampQuery: false, sharedGpu: renderer === 'webgl2' ? undefined : createSharedGpu(), signal };
   const plot = await createMapPlot(earthHost, {
-    ...shared, canvasLabel: 'Globe',
+    ...shared, canvasLabel: '',
     columns: {
       color: earth[themeMode], colorFormat: 'rgba32', ids: createLazyIndexedArray(count, String), series: earth.route, size: earth.size, x: earth.longitude,
       y: { altitude: earth.altitude, lights: earth.lightLatitude, routes: earth.routeLatitude },
@@ -125,9 +125,10 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
   };
   plot.on('metrics', meter.metrics);
   planes.on('metrics', ({ phase }) => { if (phase === 'render' && motion !== 'all') meter.draw(); });
-  plot.on('viewportchange', ({ reason }) => {
+  plot.on('viewportchange', ({ phase, reason }) => {
     follow();
-    if (reason === 'programmatic') return;
+    // A turn of the wheel ends a moment later, when the globe may be on its way home already.
+    if (reason === 'programmatic' || phase !== 'preview') return;
     isGoingHome = false;
     onSteer();
   });

@@ -81,7 +81,7 @@ export function RulesExperiment() {
     onProgress(null);
     const own = { colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(count, String), size: stars.size, x: stars.x, y: { y: stars.y } };
     const sky = await createSky(host, {
-      canvasLabel: 'Galaxy', columns: { ...own, color: stars[latestRef.current.themeMode] }, meter, radius: 1,
+      canvasLabel: '', columns: { ...own, color: stars[latestRef.current.themeMode] }, meter, radius: 1,
       // New looks for every row reach the graphics card sooner with WebGL2.
       renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(latestRef.current.themeMode),
       ...(latestRef.current.look === 'shape' ? { start: () => CLOSE } : {}),

@@ -19,12 +19,11 @@ export const steerSky = (sky: Sky): Steering => ({
   home: () => sky.show(sky.home()),
   pan(right, up) {
     const { span, x, y } = sky.getPlace();
-    sky.show({ span, x: x + right * span, y: y + up * span });
+    sky.steer({ span, x: x + right * span, y: y + up * span });
   },
   zoom(factor) {
     const { span, x, y } = sky.getPlace();
-    // Farther out is only a small rectangle with nothing around it.
-    sky.show({ span: Math.min(span * factor, Math.max(span, sky.home().span * 2.5)), x, y });
+    sky.steer({ span: span * factor, x, y });
   },
 });
 

@@ -18,9 +18,11 @@ export async function loadLabRows<Request extends LabRequest>(
 ): Promise<LabRows[Request['kind']]> {
   // Part of the page, so that a new number of rows asks for nothing from the network.
   const worker = new LabWorker();
+  // The signal of the device test lives through all levels. It must not hold their rows.
+  const answered = new AbortController();
   return new Promise<LabRows[Request['kind']]>((resolve, reject) => {
     const abort = () => reject(signal.reason);
-    signal.addEventListener('abort', abort, { once: true });
+    signal.addEventListener('abort', abort, { once: true, signal: answered.signal });
     worker.onmessage = ({ data }: MessageEvent<LabReply>) => {
       if ('rows' in data) resolve(data.rows as LabRows[Request['kind']]);
       else onProgress(data.share);
@@ -28,5 +30,8 @@ export async function loadLabRows<Request extends LabRequest>(
     worker.onerror = (event) => reject(new Error(event.message || 'The worker did not start.'));
     if (signal.aborted) abort();
     else worker.postMessage(request);
-  }).finally(() => worker.terminate());
+  }).finally(() => {
+    answered.abort();
+    worker.terminate();
+  });
 }

@@ -32,12 +32,14 @@ export interface Stream {
 /** Rows that keep coming until the memory for them is full. */
 async function* receive(rowsPerSecond: number, maxRows: number, signal: AbortSignal): AsyncGenerator<LineStreamBatch> {
   const sensors = createSensors(rowsPerSecond);
-  const startedAt = performance.now();
+  let startedAt = performance.now();
   let sent = 0;
   while (sent < maxRows && !signal.aborted) {
-    // What was due while the page was busy or hidden comes in one piece, but never more than a second of it.
+    // What was due while the page was busy or hidden comes in one piece, but only the last second of it.
+    const late = performance.now() - startedAt + BATCH_MS - sent / rowsPerSecond * 1000;
+    if (late > 1000) startedAt += late - 1000;
     const due = Math.floor((performance.now() - startedAt + BATCH_MS) / 1000 * rowsPerSecond);
-    const count = Math.min(maxRows - sent, Math.max(1, Math.min(rowsPerSecond, due - sent)));
+    const count = Math.min(maxRows - sent, Math.max(1, due - sent));
     const { time, values } = sensors.read(count);
     sent += count;
     yield { columns: { ids: new Array<string>(count).fill(''), x: time, y: values } };
@@ -55,7 +57,7 @@ export async function createStream(host: HTMLElement, { fail, formatTime, maxRow
   let following: 'all' | 'latest' | null = 'latest';
   let shownEnd = 0;
   const plot = await createLineStreamingPlot(host, {
-    axisMode: 'x', canvasLabel: 'Sensors',
+    axisMode: 'x', canvasLabel: '',
     dataSource: {
       batches: receive(rowsPerSecond, maxRows, receiving.signal), expectedCount: maxRows, idAt: String,
       spec: { plots: [{ id: ID, label: '', lines: SENSOR_KEYS.map((yKey, index) => ({ color: [...colors[index]!, 255] as const, width: 1.25, yKey })) }], xLabel: '' },

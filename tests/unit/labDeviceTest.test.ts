@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { getLabTexts } from '../../apps/demo/src/intl/texts/lab.ts';
-import { easeInOut, fitSpan, getFlightPlace, toPlace, toViewport } from '../../apps/demo/src/routes/lab/camera.ts';
+import { easeInOut, fitSpan, getFarthestSpan, getFlightPlace, stayInSky, toPlace, toViewport } from '../../apps/demo/src/routes/lab/camera.ts';
 import { createCrashGuard } from '../../apps/demo/src/routes/lab/deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, writeReport, type DeviceInfo } from '../../apps/demo/src/routes/lab/deviceTest/describeReport.ts';
 import { findCause, runDeviceTest, type DeviceTestSetup, type Step, type StepResult } from '../../apps/demo/src/routes/lab/deviceTest/runDeviceTest.ts';
@@ -17,6 +17,13 @@ assert.deepEqual(viewport, { x: { max: 2.5, min: -1.5 }, yByPlot: { sky: { max: 
 assert.deepEqual(toPlace(viewport, 'sky'), place);
 assert.equal(fitSpan(1, wide), 2);
 assert.equal(fitSpan(1, { heightCssPx: 1000, widthCssPx: 500 }), 4);
+// The end of the sky never shows, on any screen, and home is always allowed.
+for (const rect of [wide, { heightCssPx: 900, widthCssPx: 2700 }, { heightCssPx: 700, widthCssPx: 390 }]) {
+  const farthest = getFarthestSpan(fitSpan(1, rect), rect);
+  assert.ok(farthest > fitSpan(1, rect) && farthest < 5 && farthest * rect.widthCssPx / rect.heightCssPx < 10);
+  const { span, x, y } = stayInSky({ span: 40, x: 9, y: -9 }, fitSpan(1, rect), rect);
+  assert.ok(span === farthest && x + span * rect.widthCssPx / rect.heightCssPx / 2 < 5 && y - span / 2 > -2.5);
+}
 assert.deepEqual([easeInOut(0), easeInOut(0.5), easeInOut(1)], [0, 0.5, 1]);
 // On the way in, the target stays in the picture.
 const target = { span: 0.01, x: 0.8, y: 0.4 };
@@ -61,7 +68,7 @@ assert.ok(getColumns(24, 1440, 700) > getColumns(24, 390, 600));
 
 // The device test.
 const result = (step: Step, values: Partial<StepResult> = {}): StepResult => ({
-  completeMs: 20, drawnPoints: step.count, fps: 60, renderer: 'webgpu', selectMs: 5, slowestMs: 17, startMs: 30, ...step, ...values,
+  completeMs: 20, drawnPoints: step.count, fps: 60, selectMs: 5, slowestMs: 17, startMs: 30, ...step, ...values,
 });
 /** Runs the test with made-up measurements. */
 async function test(measure: (step: Step, runs: readonly Step[]) => StepResult | Promise<StepResult>, control = new AbortController(), setup: Partial<DeviceTestSetup> = {}) {
@@ -114,9 +121,9 @@ const warm = await test((step, runs) => result(step, { slowestMs: runs.length ==
 assert.ok(warm.report.slowdown! > 1.4);
 
 const base = result({ count: 1000 }, { slowestMs: 100 });
-assert.equal(findCause(base, [result({ count: 1000, isSmall: true }, { slowestMs: 90 }), result({ count: 250 }, { slowestMs: 80 })]), 'unknown');
-assert.equal(findCause(base, [result({ count: 1000, isSmall: true }, { slowestMs: 30 }), result({ count: 250 }, { slowestMs: 60 })]), 'pixels');
-assert.equal(findCause(base, [result({ count: 1000, isOtherRenderer: true }, { slowestMs: 20 }), result({ count: 250 }, { slowestMs: 60 })]), 'renderer');
+assert.equal(findCause('slow', base, [result({ count: 1000, isSmall: true }, { slowestMs: 90 }), result({ count: 250 }, { slowestMs: 80 })]), 'unknown');
+assert.equal(findCause('slow', base, [result({ count: 1000, isSmall: true }, { slowestMs: 30 }), result({ count: 250 }, { slowestMs: 60 })]), 'pixels');
+assert.equal(findCause('slow', base, [result({ count: 1000, isOtherRenderer: true }, { slowestMs: 20 }), result({ count: 250 }, { slowestMs: 60 })]), 'renderer');
 
 // The words say what happened, and that a sample is a sample.
 const t = getLabTexts('en');
@@ -132,10 +139,13 @@ assert.ok(describeNotes(sample.report, device, t).some((note) => note.includes('
 assert.ok(describeNotes(slow.report, device, t).some((note) => note.includes('longer than 35\u00A0ms')));
 // Two bad runs can be bad in different ways.
 const mixed = await test((step, runs) => result(step, step.count < 5000 ? {} : runs.length === 2 ? { slowestMs: 90 } : { completeMs: 2000 }));
-assert.deepEqual([mixed.report.end, mixed.report.failedAt], ['mixed', 10_000]);
+assert.deepEqual([mixed.report.end, mixed.report.failedAt, mixed.report.cause], ['mixed', 10_000, null]);
 assert.ok(describeNotes(mixed.report, device, t).some((note) => note.includes('in one run')));
 // Cancelled before the screen was measured.
 assert.ok(!describeNotes({ ...fast.report, screenMs: 0 }, device, t).some((note) => note.includes('This screen')));
+// What both runs share decides what is compared, not a second problem of the last one.
+const shared = await test((step, runs) => result(step, step.count < 5000 ? {} : step.isSmall ? { completeMs: 100, slowestMs: 90 } : { completeMs: runs.length === 3 ? 1500 : 20, slowestMs: 90 }));
+assert.deepEqual([shared.report.end, shared.report.cause], ['slow', 'points']);
 // Only what ran is mentioned, also when only the other renderer drew a sample.
 const alone = await test((step) => result(step, { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }), undefined, { hasOtherRenderer: false });
 assert.equal(alone.report.cause, 'unknown');

@@ -1,7 +1,7 @@
 import { createDefaultScatterBindings, createScatterPlot, type DefaultScatterBindingsOptions, type ScatterPlotInstance, type ScatterPlotOptions } from '@matthiaslettl/m-charts';
 
 import type { ThemeMode } from '../../state/themeMode.ts';
-import { animate, easeInOut, fitSpan, getFlightPlace, prefersReducedMotion, toPlace, toViewport, type Place } from './camera.ts';
+import { animate, easeInOut, fitSpan, getFarthestSpan, getFlightPlace, prefersReducedMotion, stayInSky, toPlace, toViewport, type Place } from './camera.ts';
 import type { FrameMeter } from './frameMeter.ts';
 
 /** Room that scatter plots keep free for their axes, in CSS pixels. */
@@ -45,16 +45,18 @@ export interface Sky {
   readonly plotId: string;
   readonly setGestures: (gestures: NonNullable<DefaultScatterBindingsOptions['gestures']>) => void;
   readonly show: (place: Place) => void;
+  /** Like `show`, but never beyond the last stars. */
+  readonly steer: (place: Place) => void;
   readonly stopFlight: () => void;
 }
 
 /** A picture of stars that anyone can move through, with the same scale in both directions. */
 export async function createSky(host: HTMLElement, { meter, radius, start, ...options }:
   Pick<ScatterPlotOptions, 'columns' | 'theme'> & Partial<ScatterPlotOptions>
-  & { meter: FrameMeter; radius: number; start?: (home: Place) => Place },
+  & { meter: FrameMeter; radius: number; start?: (home: Place, farthest: number) => Place },
 ): Promise<Sky> {
   const home = (): Place => ({ span: fitSpan(radius, getRect(host)), x: 0, y: 0 });
-  let place = start?.(home()) ?? home();
+  let place = start?.(home(), getFarthestSpan(home().span, getRect(host))) ?? home();
   const plot = await createScatterPlot(host, {
     axisMode: 'xy', dataDomain: SKY_DOMAIN, mode: 'lasso', navigatorCssPx: 0, overviewMode: 'density', pointSizeScale: 0.5,
     requestTimestampQuery: true, spec: SKY_SPEC, viewport: toViewport(place, getRect(host), ID), ...options,
@@ -71,19 +73,25 @@ export async function createSky(host: HTMLElement, { meter, radius, start, ...op
   resizing.observe(host);
   plot.on('viewportrender', meter.draw);
   plot.on('metrics', meter.metrics);
+  const move = (next: Place, phase: 'commit' | 'preview' = 'commit') => plot.commands.setViewport(toViewport(next, size, ID), 'programmatic', phase);
   let flight: AbortController | null = null;
   const stopFlight = () => {
     flight?.abort();
     flight = null;
   };
   plot.on('viewportchange', ({ phase, reason, viewport }) => {
+    const last = place;
     place = toPlace(viewport as ReturnType<typeof toViewport>, ID);
+    if (reason === 'programmatic') return;
     // A turn of the wheel ends a moment later, when the next flight may have started already.
-    if (reason !== 'programmatic' && phase === 'preview') stopFlight();
+    if (phase === 'preview') stopFlight();
+    const next = stayInSky(place, home().span, size);
+    // At the end, a zoom around the pointer would go on to the side.
+    if (place.span > next.span * 1.001) move(last.span > next.span * 0.999 ? last : next, phase);
+    else if (Math.hypot(next.x - place.x, next.y - place.y) > 1e-9) move(next, phase);
   });
   let binding: { dispose: () => void } | null = null;
   let isDisposed = false;
-  const move = (next: Place, phase: 'commit' | 'preview' = 'commit') => plot.commands.setViewport(toViewport(next, size, ID), 'programmatic', phase);
   return {
     dispose() {
       if (isDisposed) return;
@@ -114,6 +122,10 @@ export async function createSky(host: HTMLElement, { meter, radius, start, ...op
     show(next) {
       stopFlight();
       move(next);
+    },
+    steer(next) {
+      stopFlight();
+      move(stayInSky(next, home().span, size));
     },
     stopFlight,
   };

@@ -1,5 +1,5 @@
 import { Check, Link2 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 
 import { Button } from '../../components/ui/button.tsx';
@@ -47,6 +47,13 @@ function createColors(count: number, themeMode: ThemeMode): Uint32Array {
 /** Small enough to see single points in the letters, and large enough to fill them. */
 const getPointScale = (count: number) => (isSmallDevice() ? 0.55 : 1) * (count > 500_000 ? 0.2 : count > 200_000 ? 0.27 : 0.42);
 
+function withWord(params: URLSearchParams, word: string | null): URLSearchParams {
+  const after = new URLSearchParams(params);
+  if (word === null || word.trim() === '') after.delete('word');
+  else after.set('word', word);
+  return after;
+}
+
 interface Writing extends LabRun {
   readonly point: (pointer: Pointer | null) => void;
   readonly write: (word: string, flight: Flight) => void;
@@ -77,13 +84,22 @@ export function WordExperiment() {
   const { themeMode } = useThemeMode();
   const [renderer] = useDemoRenderer();
   const [params, setParams] = useSearchParams();
-  const [word, setWord] = useState(() => params.get('word')?.slice(0, MAX_LENGTH) ?? t('Hello!'));
+  const linked = params.get('word')?.slice(0, MAX_LENGTH) ?? null;
+  /** Null until someone writes, or opens a link with a word. */
+  const [typed, setTyped] = useState(linked);
+  // The address follows the field a moment later. When it changes by itself, someone went back or forward.
+  const [address, setAddress] = useState({ seen: linked, written: linked });
+  if (linked !== address.seen) {
+    setAddress({ seen: linked, written: linked });
+    if (linked !== address.written) setTyped(linked);
+  }
+  const word = typed ?? t('Hello!');
   const [isSmall] = useState(isSmallDevice);
   const [size, setSize] = useLabParam<Count>('points', isSmall ? ['small', 'medium'] : ['small', 'medium', 'large'], isSmall ? 'small' : 'medium');
   const count = COUNTS[size];
   const [flight, setFlight] = useLabParam('flight', FLIGHTS);
   const [caption, setCaption] = useState<string | null>(null);
-  const hasTypedRef = useRef(params.has('word'));
+  const isGreeting = typed === null;
 
   const create = useCallback(async (host: HTMLElement, { meter, signal }: LabTools): Promise<Writing> => {
     const { fontFamily } = getComputedStyle(host);
@@ -92,7 +108,7 @@ export function WordExperiment() {
     const own = { color: createColors(count, themeMode), colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(count, String) };
     const nowhere = new Float32Array(count).fill(99);
     const sky = await createSky(host, {
-      canvasLabel: 'Word', columns: { ...own, x: nowhere, y: { y: nowhere } }, meter, overviewMode: 'points', pointSizeScale: getPointScale(count), radius: 1,
+      canvasLabel: '', columns: { ...own, x: nowhere, y: { y: nowhere } }, meter, overviewMode: 'points', pointSizeScale: getPointScale(count), radius: 1,
       // It takes new places for every point in every picture sooner than WebGPU.
       renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(themeMode),
     });
@@ -178,6 +194,17 @@ export function WordExperiment() {
     return () => clearTimeout(timer);
   }, [flight, run, t, word]);
 
+  // Browsers refuse an address that changes with every letter of a fast writer.
+  useEffect(() => {
+    const next = typed === null || typed.trim() === '' ? null : typed;
+    if (next === linked) return undefined;
+    const timer = setTimeout(() => {
+      setAddress((before) => ({ ...before, written: next }));
+      setParams((before) => withWord(before, next), { replace: true });
+    }, TYPING_MS);
+    return () => clearTimeout(timer);
+  }, [linked, setParams, typed]);
+
   // The pointer pushes the points away. A finger does the same.
   useEffect(() => {
     const frame = hostRef.current!.parentElement!.parentElement!;
@@ -199,37 +226,30 @@ export function WordExperiment() {
   }, [hostRef, run]);
 
   useEffect(() => {
-    if (run === null || hasTypedRef.current) return undefined;
-    const timers = [setTimeout(() => { if (!hasTypedRef.current) setCaption(t('Now write something of your own.')); }, 3200), setTimeout(() => setCaption(null), 7200)];
-    return () => timers.forEach(clearTimeout);
-  }, [run, t]);
+    if (run === null || !isGreeting) return undefined;
+    const timers = [setTimeout(() => setCaption(t('Now write something of your own.')), 3200), setTimeout(() => setCaption(null), 7200)];
+    return () => {
+      timers.forEach(clearTimeout);
+      setCaption(null);
+    };
+  }, [isGreeting, run, t]);
 
-  const type = (next: string) => {
-    hasTypedRef.current = true;
-    setCaption(null);
-    setWord(next);
-    setParams((before) => {
-      const after = new URLSearchParams(before);
-      if (next.trim() === '') after.delete('word');
-      else after.set('word', next);
-      return after;
-    }, { replace: true });
-  };
   return (
     <Stage
       background={toCssColor(SKY[themeMode])}
       busy={t('Getting ready…')}
-      caption={caption}
+      // In a narrow window it would lie on the word.
+      caption={caption === null ? null : <span className="roomy:max-lg:hidden">{caption}</span>}
       controls={(
         <>
           <LabField className="w-64 max-sm:w-full" label={t('Your text')}>
             <input
               aria-label={t('Your text')} autoComplete="off"
               className="m-0 h-9 w-full pointer-coarse:h-10 rounded-lg border border-input bg-transparent px-3 text-base text-foreground shadow-xs outline-hidden placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 sm:text-sm"
-              data-testid="lab-word" enterKeyHint="done" maxLength={MAX_LENGTH} onChange={({ target }) => type(target.value)}
+              data-testid="lab-word" enterKeyHint="done" maxLength={MAX_LENGTH} onChange={({ target }) => setTyped(target.value)}
               // The first letter replaces the word that was there for show.
               onFocus={({ target }) => {
-                if (!hasTypedRef.current) target.select();
+                if (isGreeting) target.select();
                 liftAboveKeyboard(target);
               }}
               onKeyDown={({ currentTarget, key }) => { if (key === 'Enter') currentTarget.blur(); }}
@@ -242,7 +262,7 @@ export function WordExperiment() {
             testId="lab-word-points" value={size}
           />
           <LabChoice<Flight> label={t('that')} onChange={setFlight} options={FLIGHTS.map((value) => [value, t(FLIGHT_NAMES[value])] as const)} testId="lab-flight" value={flight} />
-          <CopyLink />
+          <CopyLink word={typed} />
         </>
       )}
       facts={[
@@ -261,10 +281,10 @@ export function WordExperiment() {
   );
 }
 
-function CopyLink() {
+function CopyLink({ word }: { word: string | null }) {
   const t = useTexts(getLabTexts);
   const [isCopied, setIsCopied] = useState(false);
-  const copy = () => void navigator.clipboard?.writeText(location.href).then(() => {
+  const copy = () => void navigator.clipboard?.writeText(`${location.origin}${location.pathname}?${withWord(new URLSearchParams(location.search), word).toString()}`).then(() => {
     setIsCopied(true);
     setTimeout(() => setIsCopied(false), 1600);
   }, () => {});

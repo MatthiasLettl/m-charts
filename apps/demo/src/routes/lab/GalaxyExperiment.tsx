@@ -90,8 +90,8 @@ export function GalaxyExperiment() {
     };
     let sky: Sky | null = null;
     sky = await createSky(host, {
-      canvasLabel: 'Galaxy', columns: toColumns(current, startTheme), meter, radius: 1, renderer, signal, theme: getSkyTheme(startTheme),
-      ...(isShow ? { start: (home: Place) => ({ ...home, span: home.span * 2.4 }) } : {}), ...toLook(startLook),
+      canvasLabel: '', columns: toColumns(current, startTheme), meter, radius: 1, renderer, signal, theme: getSkyTheme(startTheme),
+      ...(isShow ? { start: (home: Place, span: number) => ({ ...home, span }) } : {}), ...toLook(startLook),
     });
     sky.plot.on('viewportchange', ({ phase }) => { if (phase === 'commit') dim(); });
     dim();

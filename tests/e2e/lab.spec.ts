@@ -5,6 +5,8 @@ const HAS_GPU = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
 const expect = HAS_GPU ? baseExpect : baseExpect.configure({ timeout: 20_000 });
 test.beforeEach(() => { if (!HAS_GPU) test.slow(); });
 const RENDERERS = HAS_GPU ? ['webgl2', 'webgpu'] as const : ['webgl2'] as const;
+/** Of those that this browser offers. */
+const FEWEST_STARS = HAS_GPU ? '1000000' : '200000';
 const EXPERIMENTS = [
   ['galaxy', 'Fly into a galaxy'], ['test', 'Device test'], ['rules', 'Your rules'], ['wall', 'Chart wall'], ['word', 'Write with points'],
   ['stream', 'Data stream'], ['globe', 'Globe'], ['lines', /lines$/u],
@@ -27,8 +29,8 @@ function watch(page: Page): string[] {
 }
 
 /** Whether something other than the background is on the stage. */
-async function countColors(page: Page): Promise<number> {
-  const picture = (await page.getByTestId('lab-stage').screenshot()).toString('base64');
+async function countColors(page: Page, clip?: { height: number; width: number; x: number; y: number }): Promise<number> {
+  const picture = (await (clip === undefined ? page.getByTestId('lab-stage').screenshot() : page.screenshot({ clip }))).toString('base64');
   return page.evaluate(async (source) => {
     const image = new Image();
     image.src = `data:image/png;base64,${source}`;
@@ -44,7 +46,7 @@ for (const renderer of RENDERERS) {
   for (const [experiment, title] of EXPERIMENTS) {
     test(`${experiment} draws with ${renderer}, and asks for nothing once it runs`, async ({ page }) => {
       const problems = watch(page);
-      await open(page, `experiment=${experiment}&renderer=${renderer}&points=${{ galaxy: '200000', word: '100000' }[experiment as string] ?? ''}`);
+      await open(page, `experiment=${experiment}&renderer=${renderer}&points=${{ galaxy: FEWEST_STARS, word: '100000' }[experiment as string] ?? ''}`);
       await expect(page.getByRole('heading', { level: 1 })).toHaveText(title);
       await ready(page);
       await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
@@ -91,7 +93,7 @@ test('changing the experiment ends the last one completely', async ({ page }) =>
 });
 
 test('the galaxy moves with the keyboard, the wheel and the buttons, and a lasso selects', async ({ page }) => {
-  await open(page, 'renderer=webgl2&points=200000');
+  await open(page, `renderer=webgl2&points=${FEWEST_STARS}`);
   await expect(page.getByTestId('lab-caption')).toHaveText('Now you.');
   await expect(page.getByTestId('lab-caption')).toHaveCount(0);
   // Around the middle, where nothing else lies on the picture.
@@ -107,6 +109,10 @@ test('the galaxy moves with the keyboard, the wheel and the buttons, and a lasso
   await page.mouse.move(640, 400);
   await page.mouse.wheel(0, -800);
   await expect.poll(isHome).toBe(false);
+  // Far out, there are still stars at the edge.
+  for (let turn = 0; turn < 10; turn += 1) await page.mouse.wheel(0, 800);
+  await page.waitForTimeout(500);
+  expect(await countColors(page, { height: 300, width: 60, x: 0, y: 260 })).toBeGreaterThan(20);
   await page.getByRole('button', { name: 'Whole galaxy' }).click();
   await expect.poll(isHome, { timeout: 10_000 }).toBe(true);
 
@@ -198,7 +204,7 @@ test('too little memory and a lost graphics card end in words or in a new start'
       }
     };
   });
-  await open(page, 'renderer=webgl2&points=200000');
+  await open(page, `renderer=webgl2&points=${FEWEST_STARS}`);
   await expect(page.getByRole('alert')).toContainText('The memory of this browser is not enough');
   await page.evaluate(() => { Object.assign(window, { isFull: false }); });
   await page.getByRole('button', { name: 'Try again' }).click();
@@ -296,10 +302,33 @@ test('the lab opens every experiment without a network, once it runs', async ({ 
   await page.waitForLoadState('networkidle');
   await context.setOffline(true);
   // The workers are part of the page only in the build, so this looks no further than the names.
-  for (const [experiment, title] of EXPERIMENTS) {
-    await page.locator(`nav a[href*="experiment=${experiment}"]`).or(page.getByRole('link', { name: experiment === 'galaxy' ? 'Galaxy' : /^$/u })).click();
+  for (const [index, [, title]] of EXPERIMENTS.entries()) {
+    await page.getByRole('navigation', { name: 'Experiments' }).getByRole('link').nth(index).click();
     await expect(page.getByRole('heading', { level: 1 })).toHaveText(title);
   }
+});
+
+test('the word follows the address and the language', async ({ page }) => {
+  await open(page, 'experiment=word&renderer=webgl2&points=small');
+  const word = page.getByTestId('lab-word');
+  await expect(word).toHaveValue('Hello!');
+  await word.fill('first');
+  await expect(page).toHaveURL(/word=first/u);
+  await page.getByRole('link', { name: 'Data stream' }).click();
+  await page.goBack();
+  await expect(word).toHaveValue('first');
+  await page.evaluate(() => { history.pushState(history.state, '', location.href.replace('word=first', 'word=second')); dispatchEvent(new PopStateEvent('popstate', { state: history.state })); });
+  await expect(word).toHaveValue('second');
+  await page.goBack();
+  await expect(word).toHaveValue('first');
+  await word.fill('');
+  await expect(page).not.toHaveURL(/word=/u);
+  await expect(word).toHaveValue('');
+  await page.reload();
+  await expect(word).toHaveValue('Hello!');
+  await page.getByTestId('language-switch').first().click();
+  await page.getByRole('radio', { name: 'Deutsch' }).click();
+  await expect(word).toHaveValue('Hallo!');
 });
 
 test('the stream stands still on request', async ({ page }) => {

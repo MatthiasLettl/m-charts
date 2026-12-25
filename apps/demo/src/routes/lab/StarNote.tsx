@@ -24,7 +24,7 @@ export function StarNote({ note: { kelvin, row, xCssPx, yCssPx } }: { note: Star
     setPlace({ isBelow: yCssPx < box.offsetHeight + 2 * EDGE, shift: Math.max(half - xCssPx, Math.min(0, room - half - xCssPx)) });
   }, [xCssPx, yCssPx]);
   return (
-    <div className="pointer-events-none absolute z-10" data-testid="lab-star" role="status" style={{ left: xCssPx, top: yCssPx }}>
+    <div className="pointer-events-none absolute z-30" data-testid="lab-star" role="status" style={{ left: xCssPx, top: yCssPx }}>
       <span aria-hidden="true" className="absolute -top-2.5 -left-2.5 size-5 rounded-full border-2 border-foreground" />
       <div
         className={cn('absolute left-0 w-max rounded-lg border border-border bg-popover px-3 py-2 text-xs text-foreground shadow-lg', place.isBelow ? 'top-4' : 'bottom-4')}

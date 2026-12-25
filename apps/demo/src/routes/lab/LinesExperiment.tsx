@@ -76,7 +76,7 @@ export function LinesExperiment() {
     });
     let look: Look = { opacity: OPACITY[size], shows: 'all' };
     const plot = await createLinePlot(host, {
-      axisMode: 'xy', canvasLabel: 'Lines', columns: { ids: createLazyIndexedArray(homes.hour.length, String), series: homes.home, x: homes.hour, y: { power: homes.power } },
+      axisMode: 'xy', canvasLabel: '', columns: { ids: createLazyIndexedArray(homes.hour.length, String), series: homes.home, x: homes.hour, y: { power: homes.power } },
       dataDomain: VIEWPORT, mode: 'zoom', navigatorCssPx: 0, renderer, requestTimestampQuery: true, signal, spec: describe(look), theme: getLineTheme(themeMode), viewport: VIEWPORT,
     });
     plot.on('metrics', meter.metrics);

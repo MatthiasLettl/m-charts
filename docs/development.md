@@ -59,8 +59,8 @@ The demo routes are:
   million on those smaller devices, and leaves out columns that are neither
   numbers, dates nor a few repeated values. Every chart can show any column.
   Old `/linked` URLs redirect here
-- `/lab`: eight experiments with millions of rows, one per file in
-  `apps/demo/src/routes/lab`, and a test of the device. `?experiment=` opens one of
+- `/lab`: eight experiments with millions of rows, one of them a test of the device,
+  one per file in `apps/demo/src/routes/lab`. `?experiment=` opens one of
   them. Workers make all rows in the browser, see `apps/demo/src/data/lab`, so nothing
   is loaded and nothing is sent. Only one experiment exists at a time: `useLabRun`
   starts it, ends it, and starts it again after a lost graphics card. `frameMeter.ts`

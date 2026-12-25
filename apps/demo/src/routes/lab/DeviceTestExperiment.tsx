@@ -21,7 +21,7 @@ import { PROGRESS } from './progress.ts';
 import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky } from './skyPlot.ts';
 import { Stage } from './Stage.tsx';
 import { useLabParam } from './useLabParam.ts';
-import { isMemoryError, useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
+import { isMemoryError, useLabRun, type LabRun, type LabTools, type PlotInfo } from './useLabRun.ts';
 
 const LEVELS = [1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000] as const;
 /** Only after asking, as they need a lot of memory. */
@@ -50,6 +50,8 @@ export function DeviceTestExperiment() {
   const [isSmall] = useState(isSmallDevice);
   const [looks, setLooks] = useLabParam('look', LOOKS);
   const [running, setRunning] = useState<Running | null>(null);
+  /** What the running level draws with. The other renderer has its turn, too. */
+  const [levelInfo, setLevelInfo] = useState<PlotInfo | null>(null);
   const [done, setDone] = useState<{ readonly device: DeviceInfo; readonly report: TestReport } | null>(null);
   const [crashedAt, setCrashedAt] = useState(guard.read);
   const testRef = useRef<AbortController | null>(null);
@@ -102,11 +104,13 @@ export function DeviceTestExperiment() {
       explain: (error) => (isMemoryError(error) ? 'memory' : error instanceof GraphicsLostError ? 'lost' : 'failed'),
       async measure(step, stepSignal) {
         guard.enter(step.count);
-        return measureStep(step, { looks, meter, renderer: info.renderer, signal: stepSignal, stage, themeMode });
+        return measureStep(step, { looks, meter, onStart: setLevelInfo, renderer: info.renderer, signal: stepSignal, stage, themeMode });
       },
       onStep(step, phase, results) {
         const share = phase === 'levels' ? (results.length - before.length + 0.5) / (counts.length + 1) : (counts.length + 0.5) / (counts.length + 1);
-        if (!signal.aborted) setRunning({ phase, results: [...results], share, step });
+        if (signal.aborted) return;
+        setRunning({ phase, results: [...results], share, step });
+        setLevelInfo(null);
       },
     });
     guard.clear();
@@ -137,7 +141,7 @@ export function DeviceTestExperiment() {
       controls={running === null ? null : (
         <div className="flex w-full items-center gap-4 roomy:w-[34rem]">
           <div className="min-w-0 flex-1" role="status">
-            <p className="m-0 truncate text-sm font-medium text-foreground" data-testid="lab-test-status">{describeRunning(running, t)}</p>
+            <p className="m-0 text-sm font-medium text-foreground" data-testid="lab-test-status">{describeRunning(running, t)}</p>
             <progress
               aria-label={t('Progress of the test')} className={cn(PROGRESS, 'mt-2 w-full')}
               max={1} value={running.share}
@@ -147,6 +151,7 @@ export function DeviceTestExperiment() {
         </div>
       )}
       facts={[]}
+      hudInfo={running === null ? undefined : levelInfo}
       hidesState={running !== null || done !== null}
       isImmersive
       session={session}
@@ -203,10 +208,9 @@ export function DeviceTestExperiment() {
 
 function describeRunning({ phase, step }: Running, t: LabTexts): string {
   if (phase === 'screen' || step === null) return t('Measuring the screen…');
-  if (phase === 'repeat') return t('Once more from the start, to see if the device got slower');
+  if (phase === 'repeat') return t('The first level once more');
   if (phase === 'levels') return t('{$count :number} points', { count: step.count });
-  return step.isSmall ? t('Looking for the reason: a quarter of the pixels') : step.isOtherRenderer ? t('Looking for the reason: the other renderer')
-    : t('Looking for the reason: a quarter of the points');
+  return step.isSmall ? t('Comparing: ¼ of the pixels') : step.isOtherRenderer ? t('Comparing: other renderer') : t('Comparing: ¼ of the points');
 }
 
 /** What is known so far, small enough to stay out of the way. */
@@ -266,7 +270,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
       )}
       {steps.length === 0 ? null : (
         <p className="m-0 mt-2.5 text-xs text-pretty text-muted-foreground">
-          {t('19 of 20 pictures were faster than the bar. The line marks the limit of {$limit}\u00A0ms. Complete: how long all points take to appear once the camera stops.', { limit: String(Math.round(report.limitMs)) })}
+          {t('19 of 20 pictures were faster than the bar. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.', { limit: String(Math.round(report.limitMs)) })}
         </p>
       )}
       <ul className="m-0 mt-5 grid list-none gap-1.5 p-0 text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">

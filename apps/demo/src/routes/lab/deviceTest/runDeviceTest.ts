@@ -13,7 +13,6 @@ export interface StepResult extends Step {
   /** Fewer than `count` when the chart draws a sample. */
   readonly drawnPoints: number | null;
   readonly fps: number;
-  readonly renderer: 'webgl2' | 'webgpu';
   readonly selectMs: number;
   /** Only one picture in twenty took longer. */
   readonly slowestMs: number;
@@ -21,8 +20,7 @@ export interface StepResult extends Step {
   readonly startMs: number;
 }
 
-/** Why the test stopped where it did. */
-/** `mixed` when one run was slow and the other one incomplete. */
+/** Why the test stopped where it did. `mixed` when one run was slow and the other one incomplete. */
 export type EndReason = Problem | 'aborted' | 'hidden' | 'incomplete' | 'mixed' | 'slow' | 'top';
 /** What an error of a level means. */
 export type Problem = 'failed' | 'lost' | 'memory';
@@ -76,9 +74,9 @@ function judge(runs: readonly StepResult[], limitMs: number): 'incomplete' | 'mi
   return runs.every(isIncomplete) ? 'incomplete' : runs.every(isSlow) ? 'slow' : 'mixed';
 }
 
-/** What helped most, if it helped enough. */
-export function findCause(base: StepResult, variants: readonly StepResult[]): Cause {
-  const measureOf = isIncomplete(base) ? (step: StepResult) => step.completeMs : (step: StepResult) => step.slowestMs;
+/** What helped most against the problem, if it helped enough. */
+export function findCause(problem: 'incomplete' | 'slow', base: StepResult, variants: readonly StepResult[]): Cause {
+  const measureOf = ({ completeMs, slowestMs }: StepResult) => (problem === 'incomplete' ? completeMs : slowestMs);
   let [cause, best]: [Cause, number] = ['unknown', HELPS];
   for (const variant of variants) {
     const share = measureOf(variant) / measureOf(base);
@@ -131,7 +129,8 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
     }
   }
 
-  if (limit !== null) {
+  // Two runs with different problems leave nothing to compare with.
+  if (limit !== null && (end === 'slow' || end === 'incomplete')) {
     const { count } = limit;
     const plans: readonly Step[] = [{ count, isSmall: true }, { count: Math.round(count / 4) }, ...(hasOtherRenderer ? [{ count, isOtherRenderer: true }] : [])];
     for (const plan of plans) {
@@ -140,7 +139,7 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
       if (run === 'memory' || run === 'lost') return finish(end);
       if (typeof run !== 'string') variants.push(run);
     }
-    cause = findCause(limit, variants);
+    cause = findCause(end, limit, variants);
   }
 
   const first = steps[0];

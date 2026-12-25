@@ -16,6 +16,19 @@ export function toPlace(viewport: ReturnType<typeof toViewport>, plotId: string)
 /** Shows a circle of this radius completely, on wide and on narrow screens. */
 export const fitSpan = (radius: number, { heightCssPx, widthCssPx }: Rect) => 2 * radius * Math.max(1, heightCssPx / Math.max(1, widthCssPx));
 
+/** How far the stars reach to the left and right, and up and down. */
+const SKY = { x: 4.95, y: 2.475 } as const;
+/** The largest picture without an end of the sky in it. */
+export const getFarthestSpan = (home: number, { heightCssPx, widthCssPx }: Rect) => (
+  Math.max(home, Math.min(home * 2.5, 2 * SKY.y, 2 * SKY.x * heightCssPx / Math.max(1, widthCssPx)))
+);
+/** The closest place that shows nothing but sky. */
+export function stayInSky({ span, x, y }: Place, home: number, rect: Rect): Place {
+  const next = Math.min(span, getFarthestSpan(home, rect));
+  const clamp = (value: number, room: number) => Math.max(-Math.max(0, room), Math.min(Math.max(0, room), value));
+  return { span: next, x: clamp(x, SKY.x - next * rect.widthCssPx / Math.max(1, rect.heightCssPx) / 2), y: clamp(y, SKY.y - next / 2) };
+}
+
 export const easeInOut = (share: number) => (share < 0.5 ? 4 * share ** 3 : 1 - (2 - 2 * share) ** 3 / 2);
 
 /** Where a flight is after a share of its time. The target keeps its direction, so it never leaves the picture on the way in. */

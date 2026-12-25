@@ -67,6 +67,12 @@ export function Hud<Run extends LabRun>({ facts, info, session }: { facts: reado
   );
 }
 
+/** The library says it in English, and an unexpected reason in the words of the browser. */
+function explainFallback(reason: string, t: LabTexts): string {
+  if (reason.includes('in software')) return t('it would draw without the graphics card here');
+  return reason.startsWith('WebGPU is unavailable') ? t('not available in this browser') : t('it did not start here');
+}
+
 function Diagnosis({ facts, host, info, meter, stats, t }: {
   facts: readonly Fact[]; host: LabSession<LabRun>['hostRef']; info: PlotInfo | null; meter: FrameMeter; stats: FrameStats; t: LabTexts;
 }) {
@@ -85,7 +91,7 @@ function Diagnosis({ facts, host, info, meter, stats, t }: {
     [t('Drawn with'), info === null ? null : info.renderer === 'webgpu' ? 'WebGPU' : 'WebGL2'],
     [t('Graphics card'), info === null ? null
       : info.software === true ? t('none, the processor draws') : shortenGpuName(info.gpu) ?? t('name hidden by the browser')],
-    [t('Why not WebGPU'), info?.fallbackReason ?? null],
+    [t('Why not WebGPU'), info?.fallbackReason === undefined ? null : explainFallback(info.fallbackReason, t)],
     ...limits.map(({ label, value }) => [t(label), value.unit === 'px' ? t('{$count :number} pixels', { count: value.amount })
       : t('{$value} GB', { value: t.number(value.amount / 2 ** 30, { maximumFractionDigits: 2 }) })] as const),
   ];
@@ -156,11 +162,12 @@ function useLimits(host: LabSession<LabRun>['hostRef'], info: PlotInfo | null): 
         if (isActive && found !== undefined) setLimits([{ label: 'Largest buffer', value: { amount: found.maxBufferSize, unit: 'bytes' } }]);
       });
     } else {
-      const gl = [...host.current?.querySelectorAll('canvas') ?? []].map((canvas) => canvas.getContext('webgl2')).find((context) => context !== null);
+      // The device test draws next to the picture that stands there before it.
+      const gl = [...host.current?.parentElement?.parentElement?.querySelectorAll('canvas') ?? []].map((canvas) => canvas.getContext('webgl2')).find((context) => context !== null);
       // eslint-disable-next-line react-hooks/set-state-in-effect -- Asked once when the panel opens.
       if (gl !== undefined) setLimits([{ label: 'Largest texture', value: { amount: Number(gl!.getParameter(gl!.MAX_TEXTURE_SIZE)), unit: 'px' } }]);
     }
     return () => { isActive = false; };
   }, [host, info]);
-  return limits;
+  return info === null ? [] : limits;
 }

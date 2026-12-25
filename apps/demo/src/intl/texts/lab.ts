@@ -8,8 +8,8 @@ export const getLabTexts = createTexts({
   'Experiments': 'Experimente',
   'Galaxy': 'Galaxie',
 
-  'The memory of this browser is not enough for that. Choose less and try again.': 'Dafür reicht der Speicher dieses Browsers nicht. Wähle weniger und versuch es noch einmal.',
-  'This experiment could not start in this browser.': 'Dieses Experiment konnte in diesem Browser nicht starten.',
+  'The memory of this browser is not enough for that.': 'Dafür reicht der Speicher dieses Browsers nicht.',
+  'Something went wrong, and this experiment stopped.': 'Etwas ist schiefgegangen, das Experiment wurde beendet.',
   'Try again': 'Noch einmal',
 
   'Diagnosis': 'Diagnose',
@@ -32,6 +32,9 @@ export const getLabTexts = createTexts({
   'none, the processor draws': 'keine, der Prozessor zeichnet',
   'name hidden by the browser': 'Name vom Browser verborgen',
   'Why not WebGPU': 'Warum nicht WebGPU',
+  'it would draw without the graphics card here': 'es würde hier ohne Grafikkarte zeichnen',
+  'not available in this browser': 'in diesem Browser nicht verfügbar',
+  'it did not start here': 'es ist hier nicht gestartet',
   'Largest texture': 'Größte Textur',
   'Largest buffer': 'Größter Puffer',
   'No browser tells a page how much memory is free or how warm the device is.': 'Kein Browser verrät einer Seite, wie viel Speicher frei ist oder wie warm das Gerät ist.',
@@ -91,11 +94,11 @@ export const getLabTexts = createTexts({
   'Density: counts every single point again for every picture. Much harder for the graphics card.':
     'Dichte: zählt für jedes Bild jeden einzelnen Punkt neu. Das fordert die Grafikkarte viel stärker.',
   'Measuring the screen…': 'Der Bildschirm wird gemessen …',
-  'Once more from the start, to see if the device got slower': 'Noch einmal von vorn: Ist das Gerät langsamer geworden?',
+  'The first level once more': 'Noch einmal die erste Stufe',
   '{$count :number} points': '{$count :number} Punkte',
-  'Looking for the reason: a quarter of the pixels': 'Suche nach dem Grund: ein Viertel der Pixel',
-  'Looking for the reason: a quarter of the points': 'Suche nach dem Grund: ein Viertel der Punkte',
-  'Looking for the reason: the other renderer': 'Suche nach dem Grund: der andere Renderer',
+  'Comparing: ¼ of the pixels': 'Vergleich: ¼ der Pixel',
+  'Comparing: ¼ of the points': 'Vergleich: ¼ der Punkte',
+  'Comparing: other renderer': 'Vergleich: anderer Renderer',
   '{$fps :number} fps': '{$fps :number} fps',
   '{$value} s': '{$value} s',
   'Slowest pictures': 'Langsamste Bilder',
@@ -139,8 +142,8 @@ export const getLabTexts = createTexts({
     'WebGPU zeichnet höchstens eine Million Punkte auf einmal und wählt sie so, dass die Form bleibt. WebGL2 zeichnet alle. Eine Auswahl prüft immer jeden Punkt.',
   'At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.':
     'Am Ende brauchte die erste Stufe {$share} länger als zu Beginn. Das Gerät wurde langsamer, zum Beispiel durch Wärme.',
-  '19 of 20 pictures were faster than the bar. The line marks the limit of {$limit}\u00A0ms. Complete: how long all points take to appear once the camera stops.':
-    '19 von 20 Bildern waren schneller als der Balken. Der Strich steht für die Grenze von {$limit}\u00A0ms. Vollständig: wie lange alle Punkte brauchen, sobald die Kamera hält.',
+  '19 of 20 pictures were faster than the bar. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.':
+    '19 von 20 Bildern waren schneller als der Balken. Der Strich steht für die Grenze von {$limit}\u00A0ms. Vollständig: wie lange das fertige Bild braucht, sobald die Kamera hält.',
   'This screen shows {$count :number} pictures per second, so nothing can be faster.': 'Dieser Bildschirm zeigt {$count :number} Bilder pro Sekunde, schneller geht es also nicht.',
 
   'Your rules': 'Deine Regeln',
@@ -222,7 +225,7 @@ export const getLabTexts = createTexts({
   'your view': 'deinen Ausschnitt',
   'Arrived so far': 'Bisher angekommen',
   'That is all this page keeps': 'Mehr behält diese Seite nicht',
-  'Again': 'Noch mal',
+  'Again': 'Noch einmal',
   'North': 'Nord',
   'East': 'Ost',
   'Center': 'Mitte',

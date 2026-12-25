@@ -6,6 +6,7 @@ import { loadLabRows } from '../../../data/lab/loadLabRows.ts';
 import { animate, getFlightPlace, wait, type Place } from '../camera.ts';
 import { getGaps, isNewPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
 import { AXES, createSky, getSkyTheme, type Sky } from '../skyPlot.ts';
+import type { PlotInfo } from '../useLabRun.ts';
 import type { Step, StepResult } from './runDeviceTest.ts';
 
 const WARM_UP_MS = 700;
@@ -96,15 +97,18 @@ function getTrip(home: Place): (share: number) => Place {
 }
 
 /** Draws one level on `stage` and takes the times. Leaves the stage empty. */
-export async function measureStep({ count, isOtherRenderer = false, isSmall = false }: Step, { looks, meter, renderer, signal: testSignal, stage, themeMode }: {
+export async function measureStep({ count, isOtherRenderer = false, isSmall = false }: Step, { looks, meter, onStart, renderer, signal: testSignal, stage, themeMode }: {
   looks: 'density' | 'points';
   /** Shows the running level to the visitor. */
   meter: FrameMeter;
+  /** What the running level draws with. */
+  onStart: (info: PlotInfo) => void;
   renderer: Exclude<PlotRenderer, 'auto'>;
   signal: AbortSignal;
   stage: HTMLElement;
   themeMode: ThemeMode;
 }): Promise<StepResult> {
+  meter.reset();
   const rows = await loadLabRows({ count, isDark: themeMode === 'dark', kind: 'swarm' }, testSignal);
   const host = document.createElement('div');
   // Half the width and height, enlarged to the same size. The room for the axes stays as it is, and out of sight.
@@ -125,6 +129,7 @@ export async function measureStep({ count, isOtherRenderer = false, isSmall = fa
       renderer: isOtherRenderer ? (renderer === 'webgpu' ? 'webgl2' : 'webgpu') : renderer, signal, theme: getSkyTheme(themeMode),
     });
     const { plot, plotId, show } = sky;
+    onStart(plot.getDiagnostics());
     plot.on('contextlost', () => level.abort(new GraphicsLostError('The graphics card is gone.')));
     if (pictures.times.length === 0) await pictures.next(signal);
     await drain(sky, host, signal);
@@ -156,7 +161,7 @@ export async function measureStep({ count, isOtherRenderer = false, isSmall = fa
     await until(plot.commands.selectLassoAsync({ kind: 'replace', plotId, points: LASSO, signal, yKey: 'y' }), signal);
     return {
       completeMs, count, drawnPoints, fps: 1000 * gaps.length / gaps.reduce((sum, gap) => sum + gap, 0), isOtherRenderer, isSmall,
-      renderer: plot.renderer, selectMs: performance.now() - selectedAt, slowestMs: quantile(gaps, 0.95), startMs,
+      selectMs: performance.now() - selectedAt, slowestMs: quantile(gaps, 0.95), startMs,
     };
   } finally {
     testSignal.removeEventListener('abort', stop);
