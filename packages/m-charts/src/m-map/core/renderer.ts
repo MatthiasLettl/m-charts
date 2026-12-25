@@ -1,4 +1,4 @@
-import { yieldToPage } from '../../client-data-view/core/slices.js';
+import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import { visitParts, type MapRowValues } from './buffers.js';
 import type { MapCameraState } from './camera.js';
