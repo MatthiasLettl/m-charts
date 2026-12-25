@@ -65,8 +65,8 @@ export function LinesExperiment() {
     onProgress(0);
     const homes = await loadLabRows({ homes: count, kind: 'homes', steps }, signal, onProgress);
     onProgress(null);
-    // Fainter than this, rounding would change the colors.
-    const toFaint = (strength: number) => Math.max(0.01, strength / 500);
+    // Below 0.01, rounding would change the colors.
+    const toFaint = (strength: number) => 0.008 + strength / 500;
     const describe = ({ opacity: strength, shows: what }: Look) => ({
       plots: [{ id: ID, label: '', yKey: 'power' }],
       series: Array.from(homes.habits, (code) => {

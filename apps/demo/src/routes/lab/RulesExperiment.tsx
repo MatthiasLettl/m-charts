@@ -32,6 +32,7 @@ interface Rules extends LabRun { readonly apply: (rule: Parameters<ReturnType<ty
 
 /** The code behind what is on the stage, as an application would write it. */
 function writeCode(above: number, look: RuleLook, drag: Drag, note: string): string {
+  const action = drag === 'zoom' ? "{ action: 'zoom', axisMode: 'xy' }" : `'${drag}'`;
   const rule = {
     alone: `const activeMask = new Uint32Array(Math.ceil(rows / 32));
 for (let row = 0; row < rows; row += 1) {
@@ -56,7 +57,8 @@ ${rule}
 
 plot.use(createDefaultScatterBindings({
   gestures: {
-    drag: ${drag === 'zoom' ? "{ action: 'zoom', axisMode: 'xy' }" : `'${drag}'`},
+    drag: ${action},
+    'touch-drag': ${action},
     wheel: { action: 'zoom', axisMode: 'xy' },
   },
 }));`;

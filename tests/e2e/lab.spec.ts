@@ -444,14 +444,24 @@ test('nobody can move the stream and the lines to where nothing is', async ({ pa
 test('the way out of a device test is in sight on a phone on its side, and has the focus', async ({ page }) => {
   await page.setViewportSize({ height: 390, width: 844 });
   await open(page, 'experiment=test&renderer=webgl2');
-  await page.getByTestId('lab-test-start').click();
+  // Whoever holds the key starts the test only.
+  await page.getByTestId('lab-test-start').focus();
+  await page.keyboard.down('Enter');
   const cancel = page.getByTestId('lab-test-cancel');
+  await expect(cancel).toBeFocused();
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
   await expect(cancel).toBeFocused();
   await expect(cancel).toBeInViewport({ ratio: 1 });
   await page.evaluate(() => scrollTo({ top: 0 }));
   await expect(cancel).toBeInViewport({ ratio: 1 });
-  await page.keyboard.press('Enter');
+  // An open diagnosis is not in the way.
+  await page.getByTestId('lab-hud').click();
+  await expect(page.getByTestId('lab-diagnosis')).toBeVisible();
+  await cancel.click();
   await expect(page.getByTestId('lab-test-result')).toBeFocused();
+  await page.getByText('Change the test').click();
+  await expect(page.getByTestId('lab-test-start')).toBeFocused();
 });
 
 test('the wall also hangs in browsers that say little about their graphics card', async ({ page }) => {
@@ -613,7 +623,7 @@ test('tablets and low windows have room for everything', async ({ page }) => {
   }
 });
 
-for (const [name, size] of [['a phone', { height: 844, width: 390 }], ['a phone on its side', { height: 390, width: 844 }]] as const) {
+for (const [name, size] of [['a narrow phone', { height: 568, width: 320 }], ['a phone', { height: 844, width: 390 }], ['a phone on its side', { height: 390, width: 844 }]] as const) {
   test(`on ${name} everything fits and works in German`, async ({ page }) => {
     await page.setViewportSize(size);
     for (const [experiment] of EXPERIMENTS) {

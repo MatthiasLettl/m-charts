@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Button } from '../../components/ui/button.tsx';
 import { loadLabRows } from '../../data/lab/loadLabRows.ts';
 import type { RideColumn } from '../../data/lab/rides.ts';
-import { drawsOnCpu, isSmallDevice, isSoftwareName } from '../../data/loadTable.ts';
+import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
 import { cn } from '../../lib/utils.ts';
@@ -16,6 +16,7 @@ import { LabChoice } from './LabControls.tsx';
 import { Stage } from './Stage.tsx';
 import { useLabParam } from './useLabParam.ts';
 import { isMemoryError, useLabRun, type LabRun, type LabTools, type PlotInfo } from './useLabRun.ts';
+import { findWebgpuProblem, IN_SOFTWARE, NOT_STARTED } from './webgpuAdapter.ts';
 import { createWall, getColumns, getTiles, getZoneColors, TILE_BLEED, type Tile, type Wall } from './wall.ts';
 
 const COLUMN_NAMES = {
@@ -33,19 +34,9 @@ interface Found { readonly fallbackReason?: string; readonly renderer: 'webgl2' 
 
 /** The number of charts has to be known before the first one starts, so the wall chooses as the library does. */
 async function findRenderer(): Promise<Found> {
-  const failed: Found = { fallbackReason: 'WebGPU did not start.', renderer: 'webgl2' };
-  if (!('gpu' in navigator)) return { fallbackReason: 'WebGPU is unavailable.', renderer: 'webgl2' };
-  try {
-    // Older browsers have no `info`, or keep the flag on the adapter itself.
-    const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' }) as (Partial<Pick<GPUAdapter, 'info'>> & { readonly isFallbackAdapter?: boolean }) | null;
-    if (adapter === null) return failed;
-    const { info } = adapter;
-    // Some offer WebGPU without the graphics card, while WebGL2 has it.
-    return ((info?.isFallbackAdapter ?? adapter.isFallbackAdapter) === true || isSoftwareName([info?.description, info?.vendor, info?.architecture, info?.device].join(' '))) && !drawsOnCpu()
-      ? { fallbackReason: 'WebGPU would draw in software.', renderer: 'webgl2' } : { renderer: 'webgpu' };
-  } catch {
-    return failed;
-  }
+  const problem = await findWebgpuProblem();
+  // Some offer WebGPU without the graphics card, while WebGL2 has it.
+  return problem === null || (problem === IN_SOFTWARE && drawsOnCpu()) ? { renderer: 'webgpu' } : { fallbackReason: problem, renderer: 'webgl2' };
 }
 
 export function WallExperiment() {
@@ -56,18 +47,16 @@ export function WallExperiment() {
     if (renderer === 'auto') void findRenderer().then((next) => { if (isActive) setFound(next); });
     return () => { isActive = false; };
   }, [renderer]);
-  const chosen: Found | null = useMemo(() => (renderer === 'auto' ? found : { renderer }), [found, renderer]);
-  const giveUpWebgpu = useCallback(() => setFound({ fallbackReason: 'WebGPU did not start.', renderer: 'webgl2' }), []);
+  const chosen: Found | null = renderer === 'auto' ? found : { renderer };
+  const giveUpWebgpu = useCallback(() => setFound({ fallbackReason: NOT_STARTED, renderer: 'webgl2' }), []);
   // The number of charts depends on it.
-  return chosen === null ? null : <WallStage found={chosen} key={chosen.renderer} onRefused={renderer === 'auto' && chosen.renderer === 'webgpu' ? giveUpWebgpu : null} />;
+  return chosen === null ? null : <WallStage {...chosen} key={chosen.renderer} onRefused={renderer === 'auto' && chosen.renderer === 'webgpu' ? giveUpWebgpu : null} />;
 }
 
-function WallStage({ found, onRefused }: {
-  found: Found;
+function WallStage({ fallbackReason, onRefused, renderer }: Found & {
   /** The browser offered WebGPU, but it does not start. */
   onRefused: (() => void) | null;
 }) {
-  const { renderer } = found;
   const t = useTexts(getLabTexts);
   const { themeMode } = useThemeMode();
   const [isSmall] = useState(isSmallDevice);
@@ -85,8 +74,8 @@ function WallStage({ found, onRefused }: {
       if (!signal.aborted && !isMemoryError(error)) onRefused?.();
       throw error;
     });
-    return { ...wall, info: { ...getInfo(wall), ...found } };
-  }, [found, onRefused, renderer, rowCount, themeMode, tiles]);
+    return { ...wall, info: { ...getInfo(wall), ...(fallbackReason === undefined ? {} : { fallbackReason }) } };
+  }, [fallbackReason, onRefused, renderer, rowCount, themeMode, tiles]);
   const session = useLabRun(create);
   const { hostRef, run } = session;
 

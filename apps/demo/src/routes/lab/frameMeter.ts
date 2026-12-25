@@ -15,7 +15,7 @@ export interface FrameStats {
   /** Fewer than the visible ones when the chart draws a sample. */
   readonly drawnPoints: number | null;
   readonly fps: number;
-  /** Null when the browser does not tell. Undefined with several charts, as their times overlap and do not add up. */
+  /** Null when the browser does not tell. Undefined before the first picture, and with several charts, as their times overlap and do not add up. */
   readonly gpuMs: number | null | undefined;
   /** Whether the chart drew a moment ago. At rest it draws nothing. */
   readonly isMoving: boolean;
@@ -42,7 +42,7 @@ const WINDOW_MS = 1000;
 /** Two drawings of a chart that starts are no movement. */
 const SHORTEST_MS = 100;
 const IDLE: FrameStats = {
-  cpuMs: null, drawnPoints: null, fps: 0, gpuMs: null, isMoving: false, slowestMs: 0, visiblePoints: null,
+  cpuMs: null, drawnPoints: null, fps: 0, gpuMs: undefined, isMoving: false, slowestMs: 0, visiblePoints: null,
 };
 
 /** Only WebGPU tells how many points it drew. WebGL2 draws all of them, and a heatmap counts all of them. */
@@ -89,6 +89,8 @@ export function createFrameMeter(): FrameMeter {
   /** Whether the newest value of `cpu` belongs to the picture that is being drawn. */
   let isCounted = false;
   const pictures = new Map<string, DrawMetrics>();
+  /** Whether several charts make up the picture, as they have names. */
+  let isShared = false;
   const publish = () => {
     const now = performance.now();
     const last = times.at(-1);
@@ -100,7 +102,7 @@ export function createFrameMeter(): FrameMeter {
       (pictures.size === 0 ? null : [...pictures.values()].reduce((total, event) => total + (read(event) ?? 0), 0));
     // At rest the last values stay, so that they can be read.
     stats = {
-      cpuMs: cpu.length === 0 ? stats.cpuMs : median(cpu), drawnPoints: sum(readDrawnPoints), gpuMs: pictures.size > 1 ? undefined : gpuMs, isMoving,
+      cpuMs: cpu.length === 0 ? stats.cpuMs : median(cpu), drawnPoints: sum(readDrawnPoints), gpuMs: isShared ? undefined : gpuMs, isMoving,
       fps: isMoving ? Math.round((times.length - 1) / (times.at(-1)! - times[0]!) * 1000) : stats.fps,
       slowestMs: isMoving ? quantile(recent, 0.95) : stats.slowestMs,
       visiblePoints: sum(({ visiblePointCount }) => visiblePointCount),
@@ -136,6 +138,7 @@ export function createFrameMeter(): FrameMeter {
     metrics(event, chart = '') {
       if (event.gpuDurationMs !== undefined) gpuMs = event.gpuDurationMs;
       if (event.phase !== 'render' || isLaterReport(event)) return;
+      isShared ||= chart !== '';
       if (event.visiblePointCount !== undefined && !isOldPicture(event)) pictures.set(chart, event);
       meter.draw();
       if (event.durationMs === undefined) return;
@@ -152,6 +155,7 @@ export function createFrameMeter(): FrameMeter {
       isCounted = false;
       gpuMs = null;
       pictures.clear();
+      isShared = false;
       stats = IDLE;
       for (const listener of listeners) listener();
     },

@@ -97,8 +97,8 @@ export const getLabTexts = createTexts({
   'Start the test': 'Test starten',
   'Points: like a normal scatter plot. WebGPU draws a sample when there are more than a million.':
     'Punkte: wie ein normales Streudiagramm. WebGPU zeichnet bei mehr als einer Million eine Stichprobe.',
-  'Density: counts every single point again for every picture. Much harder for the graphics card.':
-    'Dichte: zählt für jedes Bild jeden einzelnen Punkt neu. Das fordert die Grafikkarte viel stärker.',
+  'Density: counts the points of each pixel when more than a million are visible. Much harder for the graphics card.':
+    'Dichte: zählt bei mehr als einer Million sichtbaren Punkten, wie viele auf jedem Pixel liegen. Das fordert die Grafikkarte viel stärker.',
   'Measuring the screen…': 'Der Bildschirm wird gemessen …',
   'The first level once more': 'Noch einmal die erste Stufe',
   '{$count :number} points': '{$count :number} Punkte',
@@ -155,7 +155,8 @@ export const getLabTexts = createTexts({
     'Am Ende brauchte die erste Stufe {$share} länger als zu Beginn. Das Gerät wurde langsamer, zum Beispiel durch Wärme.',
   '19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.':
     '19 von 20 Bildern brauchten höchstens die angezeigte Zeit. Der Strich steht für die Grenze von {$limit}\u00A0ms. Vollständig: wie lange das fertige Bild braucht, sobald die Kamera hält.',
-  'This screen shows {$count :number} pictures per second, so nothing can be faster.': 'Dieser Bildschirm zeigt {$count :number} Bilder pro Sekunde, schneller geht es also nicht.',
+  'Before the test, this browser showed about {$count :number} pictures per second. No chart is faster than the screen.':
+    'Vor dem Test zeigte dieser Browser rund {$count :number} Bilder pro Sekunde. Kein Diagramm ist schneller als der Bildschirm.',
 
   'Your rules': 'Deine Regeln',
   'Your rule, for {$count :number} rows': 'Deine Regel, für {$count :number} Zeilen',

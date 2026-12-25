@@ -56,6 +56,7 @@ let hasFlown = false;
 export function GalaxyExperiment() {
   const t = useTexts(getLabTexts);
   const { themeMode } = useThemeMode();
+  const [isStill] = useState(prefersReducedMotion);
   const [renderer] = useDemoRenderer();
   const [counts] = useState(() => (drawsOnCpu() ? SMALLEST : isSmallDevice() ? SMALL : LARGE) as readonly string[]);
   const [points, setPoints] = useLabParam('points', counts);
@@ -244,10 +245,12 @@ export function GalaxyExperiment() {
           <LabChoice label={t('Stars')} onChange={(next) => { setProblem(null); setPoints(next); }} options={[...counts].sort((a, b) => Number(a) - Number(b)).map((count) => [count, t.compact(Number(count))] as const)} testId="lab-points" value={points} />
           <LabChoice label={t('Shown as')} onChange={setLook} options={LOOKS.map((value) => [value, t(LOOK_NAMES[value])] as const)} testId="lab-look" value={look} />
           <LabChoice label={t('Drag to')} onChange={setTool} options={[['move', t('Move')], ['lasso', t('Lasso')]]} testId="lab-tool" value={tool} />
-          <div className="flex gap-2 max-sm:w-full">
+          <div className="flex gap-2 max-sm:w-full max-sm:flex-wrap">
+            {isStill ? null : (
             <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={run === null} onClick={() => { if (run !== null) void fly((signal) => showAround(run, signal)); }} title={t('Fly again')} variant="outline">
               <Plane aria-hidden="true" /><span className="sm:max-xl:sr-only">{t('Fly again')}</span>
             </Button>
+            )}
             <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={sky === null} onClick={() => { if (sky !== null) void fly(() => sky.fly(sky.home(), 1400)); }} title={t('Whole galaxy')} variant="outline">
               <Maximize aria-hidden="true" /><span className="sm:max-xl:sr-only">{t('Whole galaxy')}</span>
             </Button>

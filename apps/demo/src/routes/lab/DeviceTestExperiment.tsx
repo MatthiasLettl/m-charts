@@ -10,7 +10,6 @@ import { getLabTexts, type LabTexts } from '../../intl/texts/lab.ts';
 import { cn } from '../../lib/utils.ts';
 import { shortenGpuName } from '../../state/demoGpu.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
-import { useWebgpuSupport } from '../../state/webgpuSupport.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { createCrashGuard } from './deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, formatMs, writeReport, type DeviceInfo } from './deviceTest/describeReport.ts';
@@ -21,6 +20,7 @@ import { PROGRESS } from './progress.ts';
 import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky } from './skyPlot.ts';
 import { Stage } from './Stage.tsx';
 import { useLabParam } from './useLabParam.ts';
+import { findWebgpuProblem, IN_SOFTWARE } from './webgpuAdapter.ts';
 import { isMemoryError, useLabRun, type LabRun, type LabTools, type PlotInfo } from './useLabRun.ts';
 
 const LEVELS = [1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000] as const;
@@ -56,7 +56,6 @@ export function DeviceTestExperiment() {
   const t = useTexts(getLabTexts);
   const { themeMode } = useThemeMode();
   const [renderer] = useDemoRenderer();
-  const support = useWebgpuSupport();
   const [isSmall] = useState(isSmallDevice);
   const [looks, setLooks] = useLabParam('look', LOOKS);
   const [running, setRunning] = useState<Running | null>(null);
@@ -66,6 +65,13 @@ export function DeviceTestExperiment() {
   const [crashedAt, setCrashedAt] = useState(guard.read);
   const testRef = useRef<AbortController | null>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  /** Whoever wants to change the test goes on at its button, once that is there. */
+  const isChangingRef = useRef(false);
+  const startRef = useCallback((button: HTMLElement | null) => {
+    if (button === null || !isChangingRef.current) return;
+    isChangingRef.current = false;
+    button.focus();
+  }, []);
   /** In CSS pixels. It stays the same during a test, and for the levels after it. */
   const sizeRef = useRef({ height: '', width: '' });
   // Told once is enough.
@@ -106,8 +112,13 @@ export function DeviceTestExperiment() {
     run?.dispose();
     const stage = stageRef.current!;
     const screenMs = await measureScreen(signal);
+    // Without the graphics card, the comparison would draw for minutes.
+    const problem = info.renderer === 'webgpu' ? null : await findWebgpuProblem();
+    const hasOtherRenderer = problem === null || (problem === IN_SOFTWARE && info.software === true);
     // The controls of the running test have their place by now. All levels get the same size, also when the bars of a phone come or go.
     const frame = stage.parentElement!;
+    // In low windows the picture gets the room.
+    frame.parentElement!.scrollIntoView({ block: 'start' });
     const room = countPixels(frame);
     if (before.length === 0) sizeRef.current = { height: `${frame.clientHeight}px`, width: `${frame.clientWidth}px` };
     Object.assign(stage.style, sizeRef.current);
@@ -124,7 +135,7 @@ export function DeviceTestExperiment() {
       gpu: shortenGpuName(info.gpu), info, isSoftware: info.software === true, looks, pixels, renderer: info.renderer,
     };
     const report = other !== null ? { ...other.report, end: signal.reason as StopReason } : await runDeviceTest({
-      before, counts, hasOtherRenderer: info.renderer === 'webgpu' || support === 'available', screenMs, signal,
+      before, counts, hasOtherRenderer, screenMs, signal,
       explain: (error) => (isMemoryError(error) ? 'memory' : error instanceof GraphicsLostError ? 'lost' : 'failed'),
       async measure(step, stepSignal) {
         guard.enter(step.count);
@@ -154,7 +165,7 @@ export function DeviceTestExperiment() {
     setRunning(null);
   }, [create]);
 
-  const levels = drawsOnCpu() ? CPU_LEVELS : isSmall ? SMALL_LEVELS : LEVELS;
+  const levels = drawsOnCpu() || info?.software === true ? CPU_LEVELS : isSmall ? SMALL_LEVELS : LEVELS;
   const lastCount = done?.report.steps.at(-1)?.count;
   // The levels only belong together when everything else stays the same.
   const canGoOn = done?.report.end === 'top' && done.report.later === null && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
@@ -171,7 +182,9 @@ export function DeviceTestExperiment() {
               max={1} value={running.share}
             />
           </div>
-          <Button className="shrink-0" data-testid="lab-test-cancel" ref={takeFocus} onClick={() => testRef.current?.abort('aborted')} variant="outline"><X aria-hidden="true" />{t('Cancel')}</Button>
+          <Button className="shrink-0" data-testid="lab-test-cancel" ref={takeFocus} onClick={() => testRef.current?.abort('aborted')}
+            // Enter may still be down from the start.
+            onKeyDown={(event) => { if (event.repeat) event.preventDefault(); }} variant="outline"><X aria-hidden="true" />{t('Cancel')}</Button>
         </div>
       )}
       facts={[]}
@@ -209,10 +222,10 @@ export function DeviceTestExperiment() {
                 </p>
                 <div className="mt-6 flex flex-wrap items-end gap-4">
                   <LabChoice label={t('What it draws')} onChange={setLooks} options={[['points', t('Points')], ['density', t('Density')]]} testId="lab-test-look" value={looks} />
-                  <Button className="max-sm:w-full" data-testid="lab-test-start" onClick={() => void start(levels)} size="lg"><Gauge aria-hidden="true" />{t('Start the test')}</Button>
+                  <Button className="max-sm:w-full" data-testid="lab-test-start" onClick={() => void start(levels)} ref={startRef} size="lg"><Gauge aria-hidden="true" />{t('Start the test')}</Button>
                 </div>
                 <p className="m-0 mt-3 text-[0.8125rem] text-muted-foreground">
-                  {looks === 'points' ? t('Points: like a normal scatter plot. WebGPU draws a sample when there are more than a million.') : t('Density: counts every single point again for every picture. Much harder for the graphics card.')}
+                  {looks === 'points' ? t('Points: like a normal scatter plot. WebGPU draws a sample when there are more than a million.') : t('Density: counts the points of each pixel when more than a million are visible. Much harder for the graphics card.')}
                 </p>
               </>
             ) : (
@@ -220,7 +233,10 @@ export function DeviceTestExperiment() {
                 device={done.device}
                 onAgain={() => void start(levels)}
                 isReady={info !== null}
-                onChange={() => setDone(null)}
+                onChange={() => {
+                  isChangingRef.current = true;
+                  setDone(null);
+                }}
                 onMore={canGoOn ? () => void start(HUGE_LEVELS, done.report.steps) : null}
                 report={done.report}
                 t={t}

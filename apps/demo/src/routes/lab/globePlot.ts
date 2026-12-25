@@ -123,8 +123,8 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     last = performance.now();
     frame = requestAnimationFrame(step);
   };
-  plot.on('metrics', meter.metrics);
-  planes.on('metrics', ({ phase }) => { if (phase === 'render' && motion !== 'all') meter.draw(); });
+  plot.on('metrics', (event) => meter.metrics(event, 'earth'));
+  planes.on('metrics', (event) => meter.metrics(event, 'planes'));
   plot.on('viewportchange', ({ phase, reason }) => {
     follow();
     // A turn of the wheel ends a moment later, when the globe may be on its way home already.

@@ -98,7 +98,7 @@ export function Stage<Run extends LabRun>({ background, busy, caption, children,
       {controls === null ? null : (
       <div className={cn(
         'z-10',
-        pinsControls && 'cramped:sticky cramped:bottom-0',
+        pinsControls && 'cramped:sticky cramped:bottom-0 cramped:z-30',
         isImmersive ? 'pointer-events-none cramped:border-t cramped:border-border cramped:bg-card roomy:absolute roomy:inset-x-4 roomy:bottom-5 roomy:flex roomy:justify-center'
           : 'border-t border-border bg-card',
       )}
