@@ -194,11 +194,13 @@ const GESTURE_END_MS = 200;
 const MOVING_INTERVAL_MS = 100;
 /** During a gesture, quicker frames show every point at once, and slower ones only follow when the last image no longer fits. */
 const QUICK_FRAME_MS = 10;
-const MAX_FOLLOWING_FRAME_MS = 50;
-/** Images reach this share past each side of a view that moves on its own, as the next one is on its way. */
+const MAX_FOLLOWING_FRAME_MS = 150;
+/** Images reach only this share past each side while the next one is on its way. */
 const MOVING_MARGIN = 0.125;
 /** With more rows, gestures move an image instead of drawing every frame. */
 const MAX_GESTURE_ROWS = 1_000_000;
+/** Fewer rows say little about the time for more of them. */
+const MIN_LEARNED_ROWS = 100_000;
 /** Wait after a complete frame before drawing an image with margins for the next gesture. */
 const NEXT_IMAGE_DELAY_MS = 150;
 /** A complete frame that keeps the GPU or the CPU busy for longer is slow. */
@@ -327,7 +329,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private nextImageTimer?: number;
   private shownViewport?: FastScatterViewport;
   /** Slow complete frames in a row during gestures. */
-  private slowFrames = 0;
   private frameProbe?: { readonly sync: WebGLSync; timer: number };
   /** How long the GPU takes for a row of a complete frame. Unknown before the first one. */
   private msPerRow = 0;
@@ -716,7 +717,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
     // Observers also report the size a new plot already has.
     if (canvasChanged || this.widthCssPx !== previousWidthCssPx || this.heightCssPx !== previousHeightCssPx) {
-      this.slowFrames = 0;
       this.msPerRow = 0;
       this.dropImages();
     }
@@ -799,7 +799,6 @@ export class FastScatterWebglRenderer implements FastScatterController {
     spec: FastScatterPlotSpec,
   ): void {
     const startedAt = performance.now();
-    this.slowFrames = 0;
     this.msPerRow = 0;
     this.streamCapacity = 0;
     this.isStreaming = false;
@@ -949,18 +948,24 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private startNextImage(renderPlan: FastScatterSubplotRenderPlan): void {
     const { images } = this;
     if (!images || images.building) return;
+    const isFollowing = this.isMovedByCommits || this.getExpectedFrameMs(renderPlan) <= MAX_FOLLOWING_FRAME_MS;
     const isOutdated = () => this.isMovedByCommits
       ? this.imageStart?.viewport !== this.options.viewport
       // Images that only moved are as sharp as new ones.
-      : images.isOutdated(renderPlan.items, this.getExpectedFrameMs(renderPlan) <= MAX_FOLLOWING_FRAME_MS ? 1.001 : undefined);
+      : isFollowing ? images.isOutdated(renderPlan.items, 1.001, MOVING_MARGIN) : images.isOutdated(renderPlan.items);
     if (!images.isStale && !this.rowsDirty && !this.selectionDirty && !(this.gestureActive && isOutdated())) return;
-    this.startImage(renderPlan, this.isMovedByCommits ? MOVING_MARGIN : this.gestureActive ? undefined : 0);
+    this.startImage(renderPlan, !this.gestureActive ? 0 : isFollowing ? MOVING_MARGIN : undefined);
     this.continueImage();
   }
 
   /** Infinite as long as nothing is known about more rows than a gesture may draw. */
   private getExpectedFrameMs(renderPlan: FastScatterSubplotRenderPlan): number {
-    return this.msPerRow === 0 && this.exceedsFrameBudget ? Infinity : this.countRowsToDraw(renderPlan) * this.msPerRow;
+    return this.msPerRow === 0 && this.exceedsFrameBudget ? Infinity : this.getRowsMs(this.countRowsToDraw(renderPlan));
+  }
+
+  /** How long the GPU probably needs for so many rows. */
+  private getRowsMs(rows: number): number {
+    return Math.max(MIN_LEARNED_ROWS, rows) * this.msPerRow;
   }
 
   private composeImage({ items }: FastScatterSubplotRenderPlan): void {
@@ -1001,9 +1006,10 @@ export class FastScatterWebglRenderer implements FastScatterController {
     }
   }
 
-  /** Whether a complete frame draws more rows per subplot than a gesture may. Selected points take a second pass. */
+  /** Whether a complete frame may take longer than a gesture can wait. Selected points take a second pass. */
   private get exceedsFrameBudget(): boolean {
-    return this.options.columns.x.length * (this.selectedPointCount > 0 ? 2 : 1) > MAX_GESTURE_ROWS;
+    const rows = this.options.columns.x.length * (this.selectedPointCount > 0 ? 2 : 1);
+    return rows > MAX_GESTURE_ROWS || this.getRowsMs(rows) > QUICK_FRAME_MS;
   }
 
   /** Without memory for images every frame is complete, as with few points. */
@@ -1028,10 +1034,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.lastCompleteFrame = { at: performance.now(), durationMs };
     window.clearTimeout(this.nextImageTimer);
     if (this.easterEggPlayback !== null || !ScatterInteractionImages.fits(width, height, this.textureLimit)) return;
-    if (points ? !this.exceedsFrameBudget && this.slowFrames < 2 : durationMs <= SLOW_FRAME_MS) {
+    if (points ? !this.exceedsFrameBudget : durationMs <= SLOW_FRAME_MS) {
       // An older image would show counts of another view.
       this.images?.invalidate();
-      if (points && (this.gestureActive || this.followsBrush)) this.startFrameProbe(this.countRowsToDraw(renderPlan));
       return;
     }
     this.images?.cancelBuild();
@@ -1055,17 +1060,18 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (sync === null) return;
     gl.flush();
     const startedAt = performance.now();
-    let durationMs = 0;
+    let busyMs = 0;
     let polls = 0;
     const check = () => {
+      const now = performance.now() - startedAt;
       if (gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.UNSIGNALED && polls < MAX_GPU_POLLS) {
         polls += 1;
-        durationMs = performance.now() - startedAt;
+        busyMs = now;
         this.frameProbe!.timer = window.setTimeout(check, GPU_POLL_MS);
         return;
       }
-      this.slowFrames = durationMs > SLOW_FRAME_MS ? this.slowFrames + 1 : 0;
-      this.learnRowDuration(durationMs, rows);
+      // The GPU finished at some time since the last look. A busy GPU can hold up this one as well.
+      this.learnRowDuration((busyMs + now) / 2, rows);
       this.stopFrameProbe();
     };
     this.frameProbe = { sync, timer: window.setTimeout(check, GPU_POLL_MS) };
@@ -1079,7 +1085,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 
   private learnRowDuration(durationMs: number, rows: number): void {
-    const measured = durationMs / Math.max(1, rows);
+    const measured = durationMs / Math.max(MIN_LEARNED_ROWS, rows);
     this.msPerRow = this.msPerRow === 0 ? measured : (this.msPerRow + measured) / 2;
   }
 
@@ -1099,7 +1105,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.cancelPartialFrame();
     const rows = this.countRowsToDraw(renderPlan);
     if (
-      !this.exceedsFrameBudget || rows * this.msPerRow <= SLOW_FRAME_MS || this.canceledFrames >= MAX_CANCELED_FRAMES ||
+      !this.exceedsFrameBudget || this.getRowsMs(rows) <= SLOW_FRAME_MS || this.canceledFrames >= MAX_CANCELED_FRAMES ||
       this.gestureActive || this.easterEggPlayback !== null
     ) return false;
     this.startImage(renderPlan, 0);
@@ -1221,7 +1227,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
     gl.disable(gl.SCISSOR_TEST);
     this.gpuTimer.end();
     this.keepCompleteFrame(renderPlan, viewport, aggregateMode === null, performance.now() - startedAt);
-    if (aggregateMode === null && partialFrame === null && this.exceedsFrameBudget) this.startFrameProbe(this.countRowsToDraw(renderPlan));
+    if (aggregateMode === null && partialFrame === null && (this.gestureActive || this.followsBrush || this.exceedsFrameBudget)) {
+      this.startFrameProbe(this.countRowsToDraw(renderPlan));
+    }
     gl.flush();
     this.options.onViewportRender?.(viewport);
     const cpuDurationMs = performance.now() - startedAt;

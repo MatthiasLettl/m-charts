@@ -32,6 +32,9 @@ export interface WebglLineImage {
   readonly width: number;
 }
 
+/** Screens show a frame every 17 ms or sooner. */
+const LATE_FRAME_MS = 25;
+
 const FULLSCREEN_VERTEX = `#version 300 es
 void main() {
   gl_Position = vec4(float((gl_VertexID << 1) & 2) * 2.0 - 1.0, float(gl_VertexID & 2) * 2.0 - 1.0, 0.0, 1.0);
@@ -252,6 +255,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   private readonly targets = new Map<string, Target>();
   private edgeTexture: { texture: WebGLTexture; width: number } | null = null;
   private fences: WebGLSync[] = [];
+  private lateFrames = 0;
   private readonly keptCounts = new KeptLineCounts<Int32Array>();
   private spareTable: Int32Array | undefined;
   /** Bytes of tables, pictures and working textures. */
@@ -356,12 +360,15 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
       if (done) gl.deleteSync(fence);
       return !done;
     });
-    return this.fences.length >= 3;
+    return this.fences.length >= 3 || this.lateFrames >= 3;
   }
 
   /** Marks the end of one frame for `isBehind`. */
   endFrame(): void {
     const { gl } = this;
+    // Some browsers let the page wait for a busy GPU, so that no fence is ever open when it looks.
+    const drawnAt = performance.now();
+    requestAnimationFrame(() => { this.lateFrames = performance.now() - drawnAt > LATE_FRAME_MS ? this.lateFrames + 1 : 0; });
     if (this.fences.length >= 4) return;
     const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
     if (fence !== null) this.fences.push(fence);

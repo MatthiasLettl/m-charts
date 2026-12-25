@@ -3,15 +3,13 @@ import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterRange } from '../types.js';
 import { createProgram } from './programs.js';
 
-/** A finished image reaches this share of a subplot past each of its sides. */
+/** A finished image reaches this share of a subplot past each of its sides. A new one is due once a side has less than half of it left. */
 const MARGIN = 0.25;
-/** A new image is due once a side has less than this share left. */
-const MIN_MARGIN = 0.125;
 /** A new image is due once points appear larger or smaller than drawn by this factor. */
 const MAX_SCALE = 1.1;
-/** The GPU gets about this much of an image at once. Further parts let it go on until the page looks again. */
-const PART_MS = 6;
-const MAX_PARTS_IN_WORK = 3;
+/** The GPU gets about this much of an image at once. A second part lets it go on until the page looks again. */
+const PART_MS = 12;
+const MAX_PARTS_IN_WORK = 2;
 const MAX_ROWS_PER_PART = 8_000_000;
 const MIN_ROWS_PER_PART = 62_500;
 const START_ROWS_PER_PART = 250_000;
@@ -133,11 +131,11 @@ export class ScatterInteractionImages {
   }
 
   /** Whether these subplots left the finished image, come close to its sides or changed their scale. */
-  isOutdated(plots: readonly ScatterImagePlot[], maxScale = MAX_SCALE): boolean {
+  isOutdated(plots: readonly ScatterImagePlot[], maxScale = MAX_SCALE, margin = MARGIN): boolean {
     const outdated = (range: FastScatterRange, size: number, image: FastScatterRange, imageSize: number) => {
       const scale = (span(image) / imageSize) / (span(range) / size);
-      const margin = Math.min(range.min - image.min, image.max - range.max) / span(range);
-      return !(scale < maxScale && scale > 1 / maxScale && margin >= MIN_MARGIN);
+      const left = Math.min(range.min - image.min, image.max - range.max) / span(range);
+      return !(scale < maxScale && scale > 1 / maxScale && left >= margin / 2);
     };
     return this.pairs(plots)?.some(([plot, image]) =>
       outdated(plot.sharedXRange, plot.deviceRect.widthCssPx, image.sharedXRange, image.deviceRect.widthCssPx) ||

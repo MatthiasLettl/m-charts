@@ -231,7 +231,7 @@ const INTERACTION_CACHE_OVERSCAN = 1.5;
 /** The same while frames follow a view that keeps moving. They show it again before long. */
 const MOVING_OVERSCAN = 1.25;
 /** Frames that take longer do not follow a moving view, but wait until they are needed. */
-const MAX_FOLLOWING_FRAME_MS = 50;
+const MAX_FOLLOWING_FRAME_MS = 150;
 /** A view keeps moving when the next one comes within this time. */
 const MOVING_INTERVAL_MS = 100;
 // Ten frames per second leave GPU time for interactions and uploads while a stream grows.
