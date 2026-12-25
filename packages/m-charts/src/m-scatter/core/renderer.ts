@@ -1388,13 +1388,14 @@ export class FastScatterWebglRenderer implements FastScatterController {
     { framebuffer, height }: PointTarget,
   ): void {
     const gl = this.gl;
+    const [plot, options] = this.createDensityPlot(scene, item, index);
+    const radius = this.points.getUsualRadiusPx(scene.look);
+    this.densityLayer!.countBlocks(plot, options, radius);
     gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
     applyDeviceViewport(gl, height, item.deviceRect);
     gl.clearColor(...scene.theme.subplotBackgroundColor);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    this.densityLayer!.tone(
-      ...this.createDensityPlot(scene, item, index), { radius: this.points.getUsualRadiusPx(scene.look), targetHeight: height },
-    );
+    this.densityLayer!.tone(plot, options, { radius, targetHeight: height });
   }
 
   private createDensityPlot(

@@ -1504,7 +1504,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       ? undefined
       : { ...timingFrame.timestampWrites, endOfPassWriteIndex: undefined };
     if (densityPlots.length > 0) {
-      gpu.densityLayer!.accumulate(frame.encoder, densityPlots, visibleCount, startWrites);
+      gpu.densityLayer!.accumulate(frame.encoder, densityPlots, visibleCount, {
+        opacity: normalizeFastScatterOpacityScale(options.opacityScale),
+        radius: Math.max(1, gpu.styles.usualPointSize * userPointSizeScale * this.devicePixelRatio),
+        selectedColor: theme.selectedOverlayColor,
+      }, startWrites);
       startWrites = undefined;
     }
 
@@ -1631,11 +1635,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         continue;
       }
       if (density !== undefined) {
-        gpu.densityLayer!.draw(background, density, {
-          opacity: normalizeFastScatterOpacityScale(options.opacityScale),
-          radius: Math.max(1, gpu.styles.usualPointSize * userPointSizeScale * this.devicePixelRatio),
-          selectedColor: theme.selectedOverlayColor,
-        });
+        gpu.densityLayer!.draw(background, density);
         drawCalls += 1;
         continue;
       }

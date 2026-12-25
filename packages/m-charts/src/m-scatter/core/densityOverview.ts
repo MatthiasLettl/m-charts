@@ -4,7 +4,7 @@ import type { FastScatterPointColumns, FastScatterRange, FastScatterViewport } f
  * How a scatter plot shows more than a million visible points. `points` draws
  * the glyphs of all points over each other. `density` counts the points per CSS
  * pixel and colors by the average color and the count, with glyphs for points
- * that are alone.
+ * without neighbors.
  */
 export type FastScatterOverviewMode = 'density' | 'points';
 
@@ -12,14 +12,21 @@ export const SCATTER_DENSITY_MIN_POINTS = 1_000_000;
 /** Opacity of a pixel with a single point. */
 export const SCATTER_DENSITY_MIN_ALPHA = 0.35;
 /**
- * A point that is alone where its glyph would be also shows this glyph, as a
- * single pixel is easy to miss. It fades out until this many points are there.
+ * Without neighbors a point also shows its glyph, as a single pixel is easy to
+ * miss. Points that are closer share the area of one glyph, so that places with
+ * few points never look fuller than places with many. To find neighbors, points
+ * are counted in blocks whose sides are this many times the radius of a glyph.
  */
-export const SCATTER_DENSITY_MAX_LONE = 4;
-/** Points are counted up to this many CSS pixels to each side. */
-export const SCATTER_DENSITY_MAX_LONE_REACH = 6;
+const BLOCK_RADII = 4;
+export const SCATTER_DENSITY_MIN_BLOCK_SIZE = 4;
+const MAX_BLOCK_SIZE = 16;
 /** Selected points must stand out where they are few among many. */
 export const SCATTER_DENSITY_MIN_SELECTED_ALPHA = 0.6;
+
+/** Side of a block in CSS pixels, for glyphs with this radius. */
+export function getScatterDensityBlockSize(radiusCssPx: number): number {
+  return Math.min(MAX_BLOCK_SIZE, Math.max(SCATTER_DENSITY_MIN_BLOCK_SIZE, Math.ceil(radiusCssPx * BLOCK_RADII)));
+}
 
 const SAMPLE_ROWS = 65_536;
 const GOLDEN_RATIO = 0.618_033_988_749_895;

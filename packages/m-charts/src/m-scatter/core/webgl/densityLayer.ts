@@ -1,6 +1,5 @@
 import {
-  SCATTER_DENSITY_MAX_LONE, SCATTER_DENSITY_MAX_LONE_REACH, SCATTER_DENSITY_MIN_ALPHA,
-  SCATTER_DENSITY_MIN_SELECTED_ALPHA,
+  getScatterDensityBlockSize, SCATTER_DENSITY_MIN_ALPHA, SCATTER_DENSITY_MIN_BLOCK_SIZE, SCATTER_DENSITY_MIN_SELECTED_ALPHA,
 } from '../densityOverview.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterRange, FastScatterTheme } from '../types.js';
@@ -93,53 +92,86 @@ void main() {
 }
 `;
 
-// One mark per sum, of which only those of lone points are inside the view.
-const LONE_VERTEX_SHADER = `#version 300 es
+// Points per block of sums.
+const BLOCK_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+uniform highp sampler2D u_colorSum;
+uniform ivec2 u_size;
+uniform int u_blockSize;
+out vec4 outColor;
+void main() {
+  ivec2 first = ivec2(gl_FragCoord.xy) * u_blockSize;
+  ivec2 end = min(first + u_blockSize, u_size);
+  float count = 0.0;
+  for (int y = first.y; y < end.y; y++) {
+    for (int x = first.x; x < end.x; x++) count += texelFetch(u_colorSum, ivec2(x, y), 0).a;
+  }
+  // Half floats end soon after this.
+  outColor = vec4(min(count, 60000.0));
+}
+`;
+
+// One mark per sum, of which only those with few neighbors are inside the view. Same formula as the WebGPU density layer.
+const GLYPH_VERTEX_SHADER = `#version 300 es
 precision highp float;
 uniform highp sampler2D u_colorSum;
 uniform highp sampler2D u_selectedSum;
+uniform highp sampler2D u_blocks;
 uniform ivec2 u_size;
-uniform int u_reach;
+uniform int u_blockSize;
 // Bottom left corner and size of the plot in the target.
 uniform vec4 u_plot;
+uniform float u_pixelRatio;
 uniform float u_radius;
 uniform float u_opacity;
 uniform vec4 u_selectedColor;
 flat out vec4 v_color;
-flat out vec2 v_center;
+flat out vec3 v_mark;
+
+// Without the points of this sum itself.
+float readBlock(ivec2 block, ivec2 own, float count) {
+  if (any(lessThan(block, ivec2(0))) || any(greaterThan(block, (u_size - 1) / u_blockSize))) return 0.0;
+  return texelFetch(u_blocks, block, 0).r - (block == own ? count : 0.0);
+}
+
 void main() {
   gl_PointSize = 1.0;
   gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
   ivec2 texel = ivec2(gl_VertexID % u_size.x, gl_VertexID / u_size.x);
   vec4 sum = texelFetch(u_colorSum, texel, 0);
   if (sum.a <= 0.0) return;
-  float count = 0.0;
-  ivec2 first = max(texel - u_reach, 0);
-  ivec2 last = min(texel + u_reach, u_size - 1);
-  for (int y = first.y; y <= last.y && count < ${glsl(SCATTER_DENSITY_MAX_LONE)}; y++) {
-    for (int x = first.x; x <= last.x; x++) count += texelFetch(u_colorSum, ivec2(x, y), 0).a;
-  }
-  float share = clamp((${glsl(SCATTER_DENSITY_MAX_LONE)} - count) / ${glsl(SCATTER_DENSITY_MAX_LONE - 1)}, 0.0, 1.0);
-  if (share <= 0.0) return;
+  // Of a glyph, in CSS pixels.
+  float area = ${glsl(Math.PI)} * u_radius * u_radius / (u_pixelRatio * u_pixelRatio);
+  // The four nearest blocks, the closer ones count more.
+  vec2 place = (vec2(texel) + 0.5) / float(u_blockSize) - 0.5;
+  ivec2 block = ivec2(floor(place));
+  vec2 share = place - vec2(block);
+  ivec2 own = texel / u_blockSize;
+  float neighbors = 4.0 * mix(
+    mix(readBlock(block, own, sum.a), readBlock(block + ivec2(1, 0), own, sum.a), share.x),
+    mix(readBlock(block + ivec2(0, 1), own, sum.a), readBlock(block + 1, own, sum.a), share.x), share.y);
+  area *= sum.a / (sum.a + max(neighbors, 0.0));
+  if (area <= ${glsl(SCATTER_DENSITY_MIN_ALPHA)}) return;
   v_color = texelFetch(u_selectedSum, texel, 0).r > 0.0
     ? u_selectedColor : vec4(sum.rgb / sum.a, clamp(sum.a * u_opacity, 0.0, 1.0));
-  v_color.a *= share;
+  // A mark of one pixel fades into the density.
+  v_color.a *= min(1.0, (area - ${glsl(SCATTER_DENSITY_MIN_ALPHA)}) / ${glsl(1 - SCATTER_DENSITY_MIN_ALPHA)});
   vec2 center = (vec2(texel) + 0.5) / vec2(u_size);
-  v_center = u_plot.xy + center * u_plot.zw;
-  gl_PointSize = u_radius * 2.0 + 2.0;
+  v_mark = vec3(u_plot.xy + center * u_plot.zw, sqrt(max(1.0, area) / ${glsl(Math.PI)}) * u_pixelRatio);
+  gl_PointSize = v_mark.z * 2.0 + 3.0;
   gl_Position = vec4(center * 2.0 - 1.0, 0.0, 1.0);
 }
 `;
 
-const LONE_FRAGMENT_SHADER = `#version 300 es
+const GLYPH_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
-uniform float u_radius;
 flat in vec4 v_color;
-flat in vec2 v_center;
+flat in vec3 v_mark;
 out vec4 outColor;
 void main() {
-  if (distance(gl_FragCoord.xy, v_center) > u_radius) discard;
-  outColor = v_color;
+  float cover = clamp(v_mark.z + 0.5 - distance(gl_FragCoord.xy, v_mark.xy), 0.0, 1.0);
+  if (cover <= 0.0) discard;
+  outColor = vec4(v_color.rgb, v_color.a * cover);
 }
 `;
 
@@ -169,7 +201,10 @@ export interface DensityOptions {
 /** Adds up every point per CSS pixel, then colors the pixels by their sums. */
 export class ScatterWebglDensityLayer {
   private readonly accumulateProgram: WebGLProgram;
-  private readonly loneProgram: WebGLProgram;
+  private readonly blockFramebuffer: WebGLFramebuffer;
+  private readonly blockProgram: WebGLProgram;
+  private blocks: WebGLTexture | null = null;
+  private readonly glyphProgram: WebGLProgram;
   private readonly emptyVertexArray: WebGLVertexArrayObject;
   private readonly framebuffer: WebGLFramebuffer;
   private height = 0;
@@ -193,8 +228,10 @@ export class ScatterWebglDensityLayer {
   ) {
     this.accumulateProgram = createProgram(gl, ACCUMULATE_VERTEX_SHADER, ACCUMULATE_FRAGMENT_SHADER).program;
     this.toneProgram = createProgram(gl, TONE_VERTEX_SHADER, TONE_FRAGMENT_SHADER).program;
-    this.loneProgram = createProgram(gl, LONE_VERTEX_SHADER, LONE_FRAGMENT_SHADER).program;
+    this.glyphProgram = createProgram(gl, GLYPH_VERTEX_SHADER, GLYPH_FRAGMENT_SHADER).program;
+    this.blockProgram = createProgram(gl, TONE_VERTEX_SHADER, BLOCK_FRAGMENT_SHADER).program;
     this.framebuffer = gl.createFramebuffer();
+    this.blockFramebuffer = gl.createFramebuffer();
     this.emptyVertexArray = gl.createVertexArray();
   }
 
@@ -235,7 +272,30 @@ export class ScatterWebglDensityLayer {
     gl.drawArrays(gl.POINTS, firstRow, rowCount);
   }
 
-  /** Colors one plot by its sums, and draws lone points with `radius` pixels. The caller binds the target. Leaves blending as `drawPoints` needs it. */
+  /** Counts the points per block of sums, which `tone` needs. Glyphs have up to `radius` pixels. */
+  countBlocks({ deviceRect }: DensityPlot, { pixelRatio }: DensityOptions, radius: number): void {
+    const { blockProgram, gl } = this;
+    const [width, height] = sumSize(deviceRect, pixelRatio);
+    const size = getScatterDensityBlockSize(radius / pixelRatio);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.blockFramebuffer);
+    gl.viewport(0, 0, Math.ceil(width / size), Math.ceil(height / size));
+    gl.scissor(0, 0, Math.ceil(width / size), Math.ceil(height / size));
+    gl.disable(gl.BLEND);
+    gl.useProgram(blockProgram);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.textures[0]!);
+    gl.uniform1i(this.uniform(blockProgram, 'u_colorSum'), 0);
+    gl.uniform2i(this.uniform(blockProgram, 'u_size'), width, height);
+    gl.uniform1i(this.uniform(blockProgram, 'u_blockSize'), size);
+    gl.bindVertexArray(this.emptyVertexArray);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.enable(gl.BLEND);
+  }
+
+  /**
+   * Colors one plot by its sums, and draws points with few neighbors as glyphs of up to `radius` pixels.
+   * The caller binds the target. Leaves blending as `drawPoints` needs it.
+   */
   tone(
     { deviceRect, fullCount }: DensityPlot, { opacity, pixelRatio, theme }: DensityOptions,
     { radius, targetHeight }: { readonly radius: number; readonly targetHeight: number },
@@ -245,7 +305,7 @@ export class ScatterWebglDensityLayer {
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     const tone = (name: string) => this.uniform(this.toneProgram, name);
     gl.useProgram(this.toneProgram);
-    this.textures.forEach((texture, unit) => {
+    [...this.textures, this.blocks].forEach((texture, unit) => {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, texture);
     });
@@ -258,17 +318,19 @@ export class ScatterWebglDensityLayer {
     gl.bindVertexArray(this.emptyVertexArray);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 
-    const lone = (name: string) => this.uniform(this.loneProgram, name);
+    const glyph = (name: string) => this.uniform(this.glyphProgram, name);
     const rect = toGlRect(deviceRect, targetHeight);
-    gl.useProgram(this.loneProgram);
-    gl.uniform1i(lone('u_colorSum'), 0);
-    gl.uniform1i(lone('u_selectedSum'), 1);
-    gl.uniform2i(lone('u_size'), width, height);
-    gl.uniform4f(lone('u_plot'), rect.x, rect.y, rect.width, rect.height);
-    gl.uniform1i(lone('u_reach'), Math.min(SCATTER_DENSITY_MAX_LONE_REACH, Math.ceil(radius / pixelRatio)));
-    gl.uniform1f(lone('u_radius'), radius);
-    gl.uniform1f(lone('u_opacity'), opacity);
-    gl.uniform4f(lone('u_selectedColor'), ...theme.selectedOverlayColor);
+    gl.useProgram(this.glyphProgram);
+    gl.uniform1i(glyph('u_colorSum'), 0);
+    gl.uniform1i(glyph('u_selectedSum'), 1);
+    gl.uniform2i(glyph('u_size'), width, height);
+    gl.uniform4f(glyph('u_plot'), rect.x, rect.y, rect.width, rect.height);
+    gl.uniform1i(glyph('u_blocks'), 2);
+    gl.uniform1i(glyph('u_blockSize'), getScatterDensityBlockSize(radius / pixelRatio));
+    gl.uniform1f(glyph('u_pixelRatio'), pixelRatio);
+    gl.uniform1f(glyph('u_radius'), radius);
+    gl.uniform1f(glyph('u_opacity'), opacity);
+    gl.uniform4f(glyph('u_selectedColor'), ...theme.selectedOverlayColor);
     gl.drawArrays(gl.POINTS, 0, width * height);
     gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE0);
@@ -276,12 +338,13 @@ export class ScatterWebglDensityLayer {
 
   dispose(): void {
     const { gl } = this;
-    for (const texture of this.textures) gl.deleteTexture(texture);
-    gl.deleteFramebuffer(this.framebuffer);
+    for (const texture of [...this.textures, this.blocks]) gl.deleteTexture(texture);
+    for (const framebuffer of [this.framebuffer, this.blockFramebuffer]) gl.deleteFramebuffer(framebuffer);
     gl.deleteVertexArray(this.emptyVertexArray);
     gl.deleteProgram(this.accumulateProgram);
     gl.deleteProgram(this.toneProgram);
-    gl.deleteProgram(this.loneProgram);
+    gl.deleteProgram(this.glyphProgram);
+    gl.deleteProgram(this.blockProgram);
   }
 
   private ensureSize(width: number, height: number): void {
@@ -289,17 +352,23 @@ export class ScatterWebglDensityLayer {
     const { gl } = this;
     this.width = Math.max(width, this.width);
     this.height = Math.max(height, this.height);
-    for (const texture of this.textures) gl.deleteTexture(texture);
-    gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
-    this.textures = this.formats.map((format, index) => {
+    for (const texture of [...this.textures, this.blocks]) gl.deleteTexture(texture);
+    const createTexture = (format: number, columns: number, rows: number, attachment: number) => {
       const texture = gl.createTexture();
       gl.bindTexture(gl.TEXTURE_2D, texture);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-      gl.texStorage2D(gl.TEXTURE_2D, 1, format, this.width, this.height);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + index, gl.TEXTURE_2D, texture, 0);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, format, columns, rows);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, attachment, gl.TEXTURE_2D, texture, 0);
       return texture;
-    });
+    };
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.blockFramebuffer);
+    this.blocks = createTexture(
+      this.formats[1]!, Math.ceil(this.width / SCATTER_DENSITY_MIN_BLOCK_SIZE), Math.ceil(this.height / SCATTER_DENSITY_MIN_BLOCK_SIZE),
+      gl.COLOR_ATTACHMENT0,
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
+    this.textures = this.formats.map((format, index) => createTexture(format, this.width, this.height, gl.COLOR_ATTACHMENT0 + index));
     gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
   }
 

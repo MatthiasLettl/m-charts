@@ -178,7 +178,8 @@ test('style-only edits reuse GPU coordinates and rapid updates settle on the fin
     id: 'color', channels: { color: { op: 'constant', value: '#ff0000' } },
   }));
   await settled(page, 2);
-  expect(await page.evaluate(() => window.scatterRegression.plot.getWebgpuDiagnostics().clientView!.viewUploadBytes)).toBe(400_000);
+  // One color for all rows needs no column.
+  expect(await page.evaluate(() => window.scatterRegression.plot.getWebgpuDiagnostics().clientView!.viewUploadBytes)).toBe(0);
   await page.evaluate(() => {
     const { view } = window.scatterRegression;
     for (let index = 0; index < 12; index += 1) {
