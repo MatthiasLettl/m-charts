@@ -1,4 +1,4 @@
-import { COVERED_ALPHA, MAX_COVERAGE_LEVELS, type CoveragePhase } from './coverage.js';
+import { COVERED_ALPHA, MAX_COVERAGE_LEVELS } from './coverage.js';
 import { createWebglProgram } from './webglProgram.js';
 
 /**
@@ -80,13 +80,16 @@ interface Target {
   readonly texture: WebGLTexture;
 }
 
+/** A finished image that outlives the next one. */
+export type WebglCoverageImage = Target;
+
 interface Images {
   /** Pixels of the textures. A smaller image uses their bottom left part. */
   readonly height: number;
   readonly layer: Target;
   readonly levelCount: number;
   readonly levels: WebGLTexture;
-  readonly result: Target;
+  result: Target | null;
   readonly width: number;
   readonly work: readonly [Target, Target];
 }
@@ -106,13 +109,15 @@ export class WebglCoverage {
   private readonly uniforms = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>();
   private readonly vertexArray: WebGLVertexArrayObject;
 
-  /** Null when this browser cannot draw into floats. */
-  static create(gl: WebGL2RenderingContext): WebglCoverage | null {
-    if (gl.getExtension('EXT_color_buffer_float') === null && gl.getExtension('EXT_color_buffer_half_float') === null) return null;
-    return new WebglCoverage(gl);
+  /** Null when this browser cannot draw into floats, unless bytes are good enough. */
+  static create(gl: WebGL2RenderingContext): WebglCoverage | null;
+  static create(gl: WebGL2RenderingContext, options: { readonly canUseBytes: true }): WebglCoverage;
+  static create(gl: WebGL2RenderingContext, { canUseBytes = false } = {}): WebglCoverage | null {
+    const hasFloats = gl.getExtension('EXT_color_buffer_float') !== null || gl.getExtension('EXT_color_buffer_half_float') !== null;
+    return hasFloats || canUseBytes ? new WebglCoverage(gl, hasFloats ? gl.RGBA16F : gl.RGBA8) : null;
   }
 
-  private constructor(private readonly gl: WebGL2RenderingContext) {
+  private constructor(private readonly gl: WebGL2RenderingContext, private readonly format: number) {
     this.firstLevelProgram = createWebglProgram(gl, FULL_VERTEX_SHADER, FIRST_LEVEL_SHADER);
     this.nextLevelProgram = createWebglProgram(gl, FULL_VERTEX_SHADER, NEXT_LEVEL_SHADER);
     this.copyProgram = createWebglProgram(gl, FULL_VERTEX_SHADER, COPY_SHADER);
@@ -135,6 +140,8 @@ export class WebglCoverage {
         Math.min(MAX_COVERAGE_LEVELS, Math.max(2, levelCount, images?.levelCount ?? 0)),
       );
     }
+    const own = this.images!;
+    own.result ??= this.createTarget(this.format, own.width, own.height);
     this.size = [width, height];
     this.levelCount = levelCount;
     this.hasLevels = false;
@@ -142,7 +149,9 @@ export class WebglCoverage {
   }
 
   /** Binds the target and the covered pixels. The marks need colors that are multiplied with their opacity. */
-  beginPhase({ isAbove, isRefreshed }: CoveragePhase, unit: number): { readonly levelCount: number } {
+  beginPhase(
+    { isAbove = false, isRefreshed }: { readonly isAbove?: boolean; readonly isRefreshed: boolean }, unit: number,
+  ): { readonly levelCount: number } {
     const { gl, isFirstPhase, size: [width, height] } = this;
     const images = this.images!;
     if (isRefreshed) this.drawLevels(images);
@@ -150,7 +159,7 @@ export class WebglCoverage {
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, images.levels);
     // The first phase has nothing above it.
     this.isLayer = !isFirstPhase && !isAbove;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, (this.isLayer ? images.layer : images.result).framebuffer);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, (this.isLayer ? images.layer : images.result!).framebuffer);
     gl.enable(gl.SCISSOR_TEST);
     gl.scissor(0, 0, width, height);
     if (isFirstPhase || this.isLayer) {
@@ -168,21 +177,34 @@ export class WebglCoverage {
     const { gl, isLayer, size: [width, height] } = this;
     if (!isLayer) return;
     const { layer, result } = this.images!;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, result.framebuffer);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, result!.framebuffer);
     gl.viewport(0, 0, width, height);
     gl.blendFunc(gl.ONE_MINUS_DST_ALPHA, gl.ONE);
     this.drawImage(this.copyProgram, layer.texture);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
   }
 
+  /** Hands over the image. The next one gets a texture of its own. */
+  takeImage(): WebglCoverageImage {
+    const images = this.images!;
+    const { result } = images;
+    images.result = null;
+    return result!;
+  }
+
+  deleteImage({ framebuffer, texture }: WebglCoverageImage): void {
+    this.gl.deleteFramebuffer(framebuffer);
+    this.gl.deleteTexture(texture);
+  }
+
   /** Draws the image over the bound target, whose viewport starts at `x` and `y`. */
-  draw(x: number, y: number): void {
+  draw(x: number, y: number, image = this.images!.result!): void {
     const { gl } = this;
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(this.copyProgram);
     gl.uniform2i(this.uniform(this.copyProgram, 'u_origin'), x, y);
-    this.drawImage(this.copyProgram, this.images!.result.texture);
+    this.drawImage(this.copyProgram, image.texture);
     gl.uniform2i(this.uniform(this.copyProgram, 'u_origin'), 0, 0);
   }
 
@@ -190,10 +212,7 @@ export class WebglCoverage {
   release(): void {
     const { gl, images } = this;
     if (images === null) return;
-    for (const { framebuffer, texture } of [images.layer, images.result, ...images.work]) {
-      gl.deleteFramebuffer(framebuffer);
-      gl.deleteTexture(texture);
-    }
+    for (const target of [images.layer, images.result, ...images.work]) if (target !== null) this.deleteImage(target);
     gl.deleteTexture(images.levels);
     this.images = null;
   }
@@ -223,7 +242,7 @@ export class WebglCoverage {
       }
       // A texture cannot be read while one of its layers is the target, so each level is copied.
       gl.bindFramebuffer(gl.FRAMEBUFFER, work[level & 1]!.framebuffer);
-      this.drawImage(program, level === 0 ? result.texture : work[(level + 1) & 1]!.texture);
+      this.drawImage(program, level === 0 ? result!.texture : work[(level + 1) & 1]!.texture);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, levels);
       gl.copyTexSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, level, 0, 0, width, height);
     }
@@ -258,9 +277,9 @@ export class WebglCoverage {
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, null);
     return {
       height,
-      layer: this.createTarget(gl.RGBA16F, width, height),
+      layer: this.createTarget(this.format, width, height),
       levelCount, levels,
-      result: this.createTarget(gl.RGBA16F, width, height),
+      result: null,
       width,
       work: [this.createTarget(gl.R8, levelWidth, levelHeight), this.createTarget(gl.R8, levelWidth, levelHeight)],
     };
