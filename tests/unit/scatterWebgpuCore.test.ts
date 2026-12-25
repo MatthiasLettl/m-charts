@@ -412,9 +412,8 @@ assert.match(rendererSource, /for await \(const page of iterateWithAbort\(packed
 assert.doesNotMatch(rendererSource, /onSubmittedWorkDone/u, 'GPU waits go through waitForGpuWork');
 assert.match(rendererSource, /mappedAtCreation: true/u);
 assert.match(rendererSource, /mapStyleBuffers/u);
-assert.match(rendererSource, /FAST_SCATTER_WEBGPU_MAX_RENDERED_POINTS_PER_SUBPLOT/u);
+assert.doesNotMatch(rendererSource, /MAX_RENDERED_POINTS/u, 'All points are drawn');
 assert.doesNotMatch(rendererSource, /SETTLED_LOD_POINTS_PER_PIXEL/u);
-assert.match(rendererSource, /calculateFastScatterWebgpuLodRange/u);
 assert.doesNotMatch(rendererSource, /TARGET_EXACT_CHUNK_GPU_MS/u);
 assert.match(rendererSource, /workTexture/u);
 assert.match(rendererSource, /createRenderPipelineAsync/u);
@@ -422,9 +421,6 @@ assert.match(rendererSource, /sourceUploadBytes: 0/u);
 assert.match(rendererSource, /createComposedClientStyleBuffer/u);
 assert.match(rendererSource, /createFastScatterWebgpuClientStyleMask/u);
 assert.match(rendererSource, /visibleBuffer/u);
-assert.match(rendererSource, /createClientViewDrawIndices/u);
-assert.match(rendererSource, /resolveIndexedVisibleRange/u);
-assert.match(rendererSource, /clientViewDraw \? plot\.overviewBindGroup : plot\.bindGroup/u);
 // Draw projection correctness is exercised by real-GPU pixel comparisons in
 // tests/e2e/scatterClientView.spec.ts, including rapid revision changes.
 assert.doesNotMatch(
@@ -445,7 +441,6 @@ assert.doesNotMatch(appendDataSource, /this\.cacheSnapshot = null/u);
 assert.match(appendDataSource, /this\.scheduleStreamingPreview\(\)/u);
 assert.match(appendDataSource, /x-stream-materialized/u);
 assert.doesNotMatch(appendDataSource, /changed an indexed x layout/u);
-assert.match(rendererSource, /STREAMING_PREVIEW_POINTS_PER_SUBPLOT = 25_000/u);
 assert.match(rendererSource, /STREAMING_PREVIEW_INTERVAL_MS = 100/u);
 assert.match(rendererSource, /async finishDataAppend\(\): Promise<void>/u);
 assert.match(rendererSource, /await waitForGpuWork\(context\.device\.queue\)/u);

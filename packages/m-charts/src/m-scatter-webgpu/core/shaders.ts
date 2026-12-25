@@ -1,3 +1,6 @@
+import { COVERAGE_CULL_WGSL } from '../../plot-engine-webgpu/core/coverage.js';
+import { FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE } from './decodeStyles.js';
+
 export const FAST_SCATTER_WEBGPU_SHADER = /* wgsl */ `
 struct RenderUniforms {
   ranges: vec4f,
@@ -134,6 +137,45 @@ fn isMarked(word: u32, pointIndex: u32) -> bool {
   return (word & (1u << (pointIndex & 31u))) != 0u;
 }
 
+fn getStyle(pointIndex: u32) -> u32 {
+  let styleIndex = select(pointIndex, 0u, STYLE_MODE == 1u || STYLE_MODE == 2u);
+  if (styleIndex < STYLE_SPLIT_POINT) { return styles[styleIndex].packed; }
+  return stylesHigh[styleIndex - STYLE_SPLIT_POINT].packed;
+}
+
+fn getPointSize(style: u32, pointIndex: u32) -> f32 {
+  let styleIndex = select(pointIndex, 0u, STYLE_MODE == 1u || STYLE_MODE == 2u);
+  if (STYLE_MODE == 2u || (STYLE_MODE == 3u && (visibleMembership[CLIENT_MASK_OFFSET + pointIndex] & 0xe0000000u) == 0u)) {
+    return 2.0 + f32(pointIndex % 7u) * 0.5;
+  }
+  return decodePointSize(style, styleIndex);
+}
+
+// Position inside the plot, from 0 to 1.
+fn getPosition(pointIndex: u32) -> vec2f {
+  let xRange = uniforms.ranges.xy;
+  let yRange = uniforms.ranges.zw;
+  return vec2f(
+    (readX(pointIndex) - xRange.x) / max(xRange.y - xRange.x, 1e-12),
+    (readY(pointIndex) - yRange.x) / max(yRange.y - yRange.x, 1e-12),
+  );
+}
+
+fn hasPosition(position: vec2f) -> bool {
+  return !(position.x != position.x || position.y != position.y || abs(position.x) > 1e20 || abs(position.y) > 1e20);
+}
+
+fn getCenterPx(position: vec2f) -> vec2f {
+  return uniforms.canvasAndOrigin.zw + vec2f(position.x, 1.0 - position.y) * uniforms.plotAndScales.xy;
+}
+
+// Half of the side of a mark.
+fn getRadiusPx(size: f32, selectedPass: bool) -> f32 {
+  let boost = select(1.0, 1.0 + 0.65 * uniforms.mixColor.w, selectedPass);
+  let outline = select(0.0, 3.0 * uniforms.mixColor.w, selectedPass);
+  return max(size * uniforms.plotAndScales.w * boost * uniforms.plotAndScales.z + outline, 1.0);
+}
+
 fn resolvePoint(instanceIndex: u32, readSelection: bool) -> ResolvedPoint {
   let indexedPass = (uniforms.flags.z & 0x40000000u) != 0u;
   let pointStride = max(uniforms.flags.y, 1u);
@@ -143,18 +185,12 @@ fn resolvePoint(instanceIndex: u32, readSelection: bool) -> ResolvedPoint {
     pointIndex = selectedIndices[pointIndex];
   }
   let indexedStyle = STYLE_MODE == 2u || STYLE_MODE == 3u;
-  let styleIndex = select(pointIndex, 0u, STYLE_MODE == 1u || STYLE_MODE == 2u);
-  var style: PackedStyle;
-  if (styleIndex < STYLE_SPLIT_POINT) {
-    style = styles[styleIndex];
-  } else {
-    style = stylesHigh[styleIndex - STYLE_SPLIT_POINT];
-  }
-  var rawColor = decodeRgb565(style.packed);
-  var opacity = f32((style.packed >> 16u) & 0xfu) / 15.0;
-  var shape = (style.packed >> 20u) & 0x7u;
-  var rotationVector = decodeRotationVector(style.packed);
-  var pointSize = decodePointSize(style.packed, styleIndex);
+  let style = getStyle(pointIndex);
+  var rawColor = decodeRgb565(style);
+  var opacity = f32((style >> 16u) & 0xfu) / 15.0;
+  var shape = (style >> 20u) & 0x7u;
+  var rotationVector = decodeRotationVector(style);
+  let pointSize = getPointSize(style, pointIndex);
   if (indexedStyle) {
     rawColor = vec4f(
       f32(35u + (pointIndex * 17u) % 190u) / 255.0,
@@ -166,45 +202,34 @@ fn resolvePoint(instanceIndex: u32, readSelection: bool) -> ResolvedPoint {
     shape = pointIndex % 5u;
     let indexedRotation = f32(pointIndex % 360u) / 180.0 * 3.141592653589793;
     rotationVector = vec2f(cos(indexedRotation), sin(indexedRotation));
-    pointSize = 2.0 + f32(pointIndex % 7u) * 0.5;
   }
 
   if (STYLE_MODE == 3u) {
     let assigned = visibleMembership[CLIENT_MASK_OFFSET + pointIndex];
-    if ((assigned & 0x0000ffffu) != 0u) { rawColor = decodeRgb565(style.packed); }
+    if ((assigned & 0x0000ffffu) != 0u) { rawColor = decodeRgb565(style); }
     if ((assigned & 0x000fffffu) != 0u) {
-      opacity = f32((style.packed >> 16u) & 0xfu) / 15.0;
+      opacity = f32((style >> 16u) & 0xfu) / 15.0;
       // Packed alpha already contains the source/computed color alpha.
       rawColor.a = 1.0;
     }
-    if ((assigned & 0x00700000u) != 0u) { shape = (style.packed >> 20u) & 0x7u; }
-    if ((assigned & 0x1f800000u) != 0u) { rotationVector = decodeRotationVector(style.packed); }
-    if ((assigned & 0xe0000000u) != 0u) { pointSize = decodePointSize(style.packed, styleIndex); }
+    if ((assigned & 0x00700000u) != 0u) { shape = (style >> 20u) & 0x7u; }
+    if ((assigned & 0x1f800000u) != 0u) { rotationVector = decodeRotationVector(style); }
   }
 
-  let xRange = uniforms.ranges.xy;
-  let yRange = uniforms.ranges.zw;
-  let xSpan = max(xRange.y - xRange.x, 1e-12);
-  let ySpan = max(yRange.y - yRange.x, 1e-12);
-  let rawX = readX(pointIndex);
-  let normalizedX = (rawX - xRange.x) / xSpan;
-  let normalizedY = (readY(pointIndex) - yRange.x) / ySpan;
-  let invalid =
-    normalizedX != normalizedX || normalizedY != normalizedY ||
-    abs(normalizedX) > 1e20 || abs(normalizedY) > 1e20;
+  let position = getPosition(pointIndex);
 
   var point: ResolvedPoint;
   point.color = vec4f(
     mix(rawColor.rgb, uniforms.mixColor.rgb, clamp(uniforms.alpha.w, 0.0, 1.0)),
     rawColor.a * opacity,
   );
-  point.normalized = vec2f(normalizedX, normalizedY);
+  point.normalized = position;
   point.rotationVector = rotationVector;
   point.shape = shape;
   point.size = pointSize;
   point.index = pointIndex;
   point.selected = readSelection && isMarked(selectedMembership[pointIndex >> 5u], pointIndex);
-  point.visible = !invalid && isMarked(visibleMembership[pointIndex >> 5u], pointIndex);
+  point.visible = hasPosition(position) && isMarked(visibleMembership[pointIndex >> 5u], pointIndex);
   return point;
 }
 
@@ -218,16 +243,8 @@ fn pointVertex(
   let normalizedX = point.normalized.x;
   let normalizedY = point.normalized.y;
   let canvasSize = max(uniforms.canvasAndOrigin.xy, vec2f(1.0));
-  let plotOrigin = uniforms.canvasAndOrigin.zw;
   let plotSize = uniforms.plotAndScales.xy;
-  let devicePixelRatio = uniforms.plotAndScales.z;
-  let userPointScale = uniforms.plotAndScales.w;
-  let selectedSizeBoost = select(1.0, 1.0 + 0.65 * uniforms.mixColor.w, selectedPass);
-  let selectedOutlinePx = select(0.0, 3.0 * uniforms.mixColor.w, selectedPass);
-  let sizePx = max(
-    point.size * userPointScale * selectedSizeBoost * devicePixelRatio + selectedOutlinePx,
-    1.0,
-  );
+  let sizePx = getRadiusPx(point.size, selectedPass);
 
   let corners = array<vec2f, 4>(
     vec2f(-1.0, -1.0),
@@ -239,10 +256,7 @@ fn pointVertex(
   let c = point.rotationVector.x;
   let s = point.rotationVector.y;
   let rotatedCorner = vec2f(c * corner.x - s * corner.y, s * corner.x + c * corner.y);
-  let centerPx = vec2f(
-    plotOrigin.x + normalizedX * plotSize.x,
-    plotOrigin.y + (1.0 - normalizedY) * plotSize.y,
-  );
+  let centerPx = getCenterPx(point.normalized);
   // Glyphs are defined with +y up, as in WebGL2 clip space; pixel rows grow downward.
   let positionPx = centerPx + vec2f(rotatedCorner.x, -rotatedCorner.y) * sizePx;
   let clip = vec2f(
@@ -312,8 +326,7 @@ struct DensityVertexOutput {
 @vertex
 fn densityVertex(@builtin(vertex_index) vertexIndex: u32) -> DensityVertexOutput {
   let point = resolvePoint(vertexIndex, (uniforms.flags.z & 0x08000000u) != 0u);
-  let centerPx = uniforms.canvasAndOrigin.zw +
-    vec2f(point.normalized.x, 1.0 - point.normalized.y) * uniforms.plotAndScales.xy;
+  let centerPx = getCenterPx(point.normalized);
   let clip = centerPx / max(uniforms.canvasAndOrigin.xy, vec2f(1.0)) * vec2f(2.0, -2.0) + vec2f(-1.0, 1.0);
   let inside = point.visible &&
     all(point.normalized >= vec2f(0.0)) && all(point.normalized <= vec2f(1.0));
@@ -356,6 +369,24 @@ fn backgroundVertex(@builtin(vertex_index) vertexIndex: u32) -> BackgroundOutput
 @fragment
 fn backgroundFragment() -> @location(0) vec4f {
   return uniforms.subplotColor;
+}
+`;
+
+/** Finds the points that later points do not cover. */
+export const FAST_SCATTER_WEBGPU_CULL_SHADER = `${FAST_SCATTER_WEBGPU_SHADER}${COVERAGE_CULL_WGSL}
+fn isVisibleMark(pointIndex: u32) -> bool {
+  if (!isMarked(visibleMembership[pointIndex >> 5u], pointIndex)) { return false; }
+  let selectedPass = (uniforms.flags.z & 0x80000000u) != 0u;
+  if (selectedPass && !isMarked(selectedMembership[pointIndex >> 5u], pointIndex)) { return false; }
+  let position = getPosition(pointIndex);
+  if (!hasPosition(position)) { return false; }
+  let style = getStyle(pointIndex);
+  let radius = getRadiusPx(getPointSize(style, pointIndex), selectedPass);
+  let padding = vec2f(radius) / max(uniforms.plotAndScales.xy, vec2f(1.0));
+  if (any(position < -padding) || any(position > 1.0 + padding)) { return false; }
+  // A circle looks the same with every rotation, the corners of other marks can stick out.
+  let isTurned = STYLE_MODE >= 2u || (((style >> 20u) & 0x7u) != 0u && ((style >> 23u) & 0x3fu) != ${FAST_SCATTER_WEBGPU_UPRIGHT_ROTATION_CODE}u);
+  return !isCovered(getCenterPx(position), select(radius, radius * 1.4143, isTurned));
 }
 `;
 

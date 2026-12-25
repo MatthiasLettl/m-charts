@@ -1,5 +1,7 @@
 export interface WebgpuTimestampFrame {
   readonly timestampWrites: GPURenderPassTimestampWrites;
+  /** For a frame that is not submitted. */
+  cancel(): void;
   resolve(encoder: GPUCommandEncoder): void;
   submitted(): void;
 }
@@ -33,6 +35,9 @@ export class WebgpuTimestampProfiler {
     slot.busy = true;
 
     return {
+      cancel: () => {
+        slot.busy = false;
+      },
       resolve: (encoder) => {
         encoder.resolveQuerySet(slot.querySet, 0, 2, slot.resolveBuffer, 0);
         encoder.copyBufferToBuffer(slot.resolveBuffer, 0, slot.readBuffer, 0, 16);
