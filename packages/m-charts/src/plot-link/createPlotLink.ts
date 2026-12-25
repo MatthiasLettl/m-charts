@@ -40,7 +40,8 @@ export interface CreatePlotLinkOptions {
   /**
    * While a gesture is running, plots that draw single rows follow it up to
    * this many rows. Above it they change when the gesture ends. Histograms
-   * follow ranges on one column at any size. Defaults to 2,000,000.
+   * follow ranges on one column at any size. Defaults to 10,000,000, where
+   * linked plots can be a few frames behind the pointer.
    */
   readonly previewRowLimit?: number;
 }
@@ -136,7 +137,7 @@ interface PreviewGesture extends Omit<LinkGesture, 'kind'> {
   readonly kind: PlotLinkSelectionKind;
 }
 
-const DEFAULT_PREVIEW_ROW_LIMIT = 2_000_000;
+const DEFAULT_PREVIEW_ROW_LIMIT = 10_000_000;
 /** Four bytes each. One tile may use half of it. */
 const MAX_TILE_CELLS = 16_000_000;
 
