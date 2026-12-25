@@ -1,6 +1,7 @@
 import { createClientDataFingerprint } from './fingerprint.js';
+import { createEvaluation, extendEvaluation } from './evaluation.js';
 import { createCachedClientDataViewEvaluator } from './evaluator.js';
-import { assertRowMask, combineRowMasks, rowMaskToIndices, type RowMask } from './rowMask.js';
+import { assertRowMask, combineRowMasks, countRowMask, type RowMask } from './rowMask.js';
 import type {
   ClientDataView,
   ClientDataViewChangeEvent,
@@ -58,13 +59,10 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
   function withRowMask(evaluation: ClientDataViewEvaluation): ClientDataViewEvaluation {
     if (rowMask === null) return evaluation;
     const activeMask = combineRowMasks(evaluation.activeMask, rowMask, 'intersect');
-    const activeSourceIndices = rowMaskToIndices(activeMask);
-    const masked = {
-      ...evaluation,
-      activeMask,
-      activeSourceIndices,
-      metrics: { ...evaluation.metrics, activeRowCount: activeSourceIndices.length },
-    };
+    const { fields, metrics, revision, styles } = evaluation;
+    const masked = createEvaluation({
+      activeMask, fields, metrics: { ...metrics, activeRowCount: countRowMask(activeMask) }, revision, styles,
+    });
     unmasked.set(masked, evaluation);
     return masked;
   }
@@ -91,7 +89,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     const current = stateChanged ? null : cachedEvaluation;
     const nextEvaluation = current === null
       ? evaluate(nextState)
-      : withRowMask({ ...unmasked.get(current) ?? current, revision: nextState.revision });
+      : withRowMask(extendEvaluation(unmasked.get(current) ?? current, { revision: nextState.revision }));
     for (const validator of validators) validator(nextEvaluation, nextState);
     // A row mask leaves the state as it is, so a running replaceStateAsync stays valid.
     if (stateChanged) mutationSequence += 1;
@@ -124,7 +122,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     if (nextState.revision !== state.revision + 1) {
       // Row masks changed meanwhile.
       nextState = freezeState({ ...nextState, revision: state.revision + 1 });
-      nextEvaluation = { ...nextEvaluation, revision: nextState.revision };
+      nextEvaluation = extendEvaluation(nextEvaluation, { revision: nextState.revision });
     }
     nextEvaluation = withRowMask(nextEvaluation);
     for (const validator of validators) validator(nextEvaluation, nextState);
@@ -378,7 +376,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
       rowMask = mask;
       try {
         const revision = state.revision + 1;
-        const next = withRowMask({ ...unmasked.get(evaluation) ?? evaluation, revision });
+        const next = withRowMask(extendEvaluation(unmasked.get(evaluation) ?? evaluation, { revision }));
         for (const validator of validators) validator(next, freezeState({ ...state, revision }));
       } finally { rowMask = previousMask; }
     },

@@ -1,0 +1,268 @@
+import {
+  createBlockReader, createColumnZones, createRowReader, fillBlock, isNumberArray, type BlockReader, type BlockTest, type ColumnZones,
+} from './columnScan.js';
+import { datetimeBigInt } from './expressions.js';
+import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, type DecodedNumbers } from './fieldDecoding.js';
+import type { ClientDataField, ClientDataValue } from './types.js';
+
+/**
+ * What filters found out about the columns of one view. Applications can fill
+ * the same arrays again for another view, so views do not share it.
+ */
+export interface ColumnCache {
+  readonly codes: WeakMap<object, ColumnCodes | null>;
+  readonly epochs: WeakMap<object, BigInt64Array | null>;
+  /** The same array can be numbers in one field and times in another. */
+  readonly timeZones: ZoneMap;
+  readonly zones: ZoneMap;
+}
+
+/** Null for a column that was read once. One pass alone does not pay for the zones. */
+type ZoneMap = WeakMap<object, ColumnZones | null>;
+
+export function createColumnCache(): ColumnCache {
+  return { codes: new WeakMap(), epochs: new WeakMap(), timeZones: new WeakMap(), zones: new WeakMap() };
+}
+
+/** Reads a field as numbers. Everything else is not a finite number. */
+export function createNumberReader(field: ClientDataField): BlockReader {
+  const decoding = getFieldDecoding(field);
+  if (decoding === undefined) return createBlockReader(field.values);
+  if (field.kind === 'numeric' && decoding.numbers !== null) return createDecodedReader(decoding.numbers);
+  return createRowReader(createFieldReader(field));
+}
+
+function createDecodedReader({ convert, read }: DecodedNumbers): BlockReader {
+  return (start, count, out) => {
+    read(start, count, out);
+    for (let index = 0; index < count; index += 1) out[index] = convert(out[index]!);
+  };
+}
+
+/** Numbers that a range of a field can be looked up in. */
+export interface RangeColumn {
+  readonly read: BlockReader;
+  /** Null for a column that was read only once. */
+  readonly zones: ColumnZones | undefined;
+  /** The range of `read` that has exactly the rows of a range of the field. Null for no rows. */
+  toSource(min: number, max: number): { readonly max: number; readonly min: number } | null;
+}
+
+const isSame: RangeColumn['toSource'] = (min, max) => min > max ? null : { max, min };
+
+/**
+ * Looks for the range in the numbers behind a decoded field. That takes a few
+ * steps for each bound instead of a calculation for each row.
+ */
+export function createRangeColumn(field: ClientDataField, read: BlockReader, cache: ColumnCache): RangeColumn {
+  const decoding = getFieldDecoding(field);
+  if (!decoding?.numbers) {
+    return { read, toSource: isSame, zones: getColumnZones(field.kind === 'numeric' ? cache.zones : cache.timeZones, getColumnKey(field), getFieldLength(field), read) };
+  }
+  const { convert, isFalling, read: readSource } = decoding.numbers;
+  return {
+    read: readSource,
+    toSource(min, max) {
+      const first = findNumber((value) => isFalling ? convert(value) <= max : convert(value) >= min);
+      const last = nextNumber(findNumber((value) => isFalling ? convert(value) < min : convert(value) > max), -1);
+      return first > last ? null : { max: Math.min(Number.MAX_VALUE, last), min: first };
+    },
+    zones: getColumnZones(cache.zones, decoding.source, decoding.length, readSource),
+  };
+}
+
+const number = new Float64Array(1);
+const numberBits = new BigInt64Array(number.buffer);
+
+/** The next larger (1) or smaller (-1) 64-bit float. */
+export function nextNumber(value: number, direction: -1 | 1): number {
+  if (value === 0) return direction * Number.MIN_VALUE;
+  number[0] = value;
+  numberBits[0]! += value > 0 === direction > 0 ? 1n : -1n;
+  return number[0]!;
+}
+
+/** The smallest finite number that passes, or Infinity. All larger ones have to pass as well. */
+function findNumber(passes: (value: number) => boolean): number {
+  // Floats have the order of their bits, which negative ones count from zero down.
+  const toNumber = (position: bigint) => {
+    numberBits[0] = position < 0n ? -position : position;
+    return position < 0n ? -number[0]! : number[0]!;
+  };
+  number[0] = Number.MAX_VALUE;
+  let high = numberBits[0]! + 1n;
+  let low = -numberBits[0]!;
+  while (low < high) {
+    const middle = (low + high) >> 1n;
+    if (passes(toNumber(middle))) high = middle;
+    else low = middle + 1n;
+  }
+  return toNumber(low);
+}
+
+/** What identifies the column of a field, for data kept per column. */
+export function getColumnKey(field: ClientDataField): object {
+  return isFieldDecoded(field) ? field : field.values;
+}
+
+/** The zones of a column, from the second filter on. */
+function getColumnZones(zones: ZoneMap, key: object, length: number, read: BlockReader): ColumnZones | undefined {
+  let known = zones.get(key);
+  if (known === null) known = createColumnZones(length, read);
+  zones.set(key, known ?? null);
+  return known;
+}
+
+/** A small number for each row, and the value that each of them stands for. */
+export interface ColumnCodes {
+  readonly codes: Uint8Array | Uint16Array;
+  readonly values: readonly ClientDataValue[];
+}
+
+const MAX_CODES = 0x1_0000;
+
+/** Null for a column with too many different values. Takes up to two bytes per row, once. */
+export function getColumnCodes(field: ClientDataField, { codes }: ColumnCache): ColumnCodes | null {
+  const key = getColumnKey(field);
+  let known = codes.get(key);
+  if (known === undefined) {
+    const decoding = getFieldDecoding(field);
+    const source = decoding?.source ?? field.values;
+    known = decoding?.hasOwnTimes ? null : createColumnCodes(source, decoding?.readSource ?? ((row) => source[row]));
+    if (known !== null && decoding !== undefined) {
+      known = { codes: known.codes, values: known.values.map((value) => decoding.decode(value, -1)) };
+    }
+    codes.set(key, known);
+  }
+  return known;
+}
+
+function createColumnCodes(
+  source: ArrayLike<ClientDataValue>, read: (row: number) => ClientDataValue,
+): ColumnCodes | null {
+  if (source instanceof Uint8Array || source instanceof Uint16Array) {
+    return { codes: source, values: Array.from({ length: source instanceof Uint8Array ? 256 : MAX_CODES }, (_, code) => code) };
+  }
+  const known = new Map<ClientDataValue, number>();
+  let codes: Uint8Array | Uint16Array = new Uint8Array(source.length);
+  let last: ClientDataValue;
+  let code = -1;
+  for (let row = 0; row < source.length; row += 1) {
+    const value = read(row);
+    if (value !== last || code < 0) {
+      const found = known.get(value);
+      if (found === undefined) {
+        if (known.size === MAX_CODES) return null;
+        code = known.size;
+        known.set(value, code);
+        if (code === 256) codes = new Uint16Array(codes);
+      } else code = found;
+      last = value;
+    }
+    codes[row] = code;
+  }
+  return { codes, values: [...known.keys()] };
+}
+
+/** Other numbers are no times. */
+/** What a value counts as a time and as none. */
+const TIME_FACTORS = Float64Array.of(NaN, 1);
+
+function keepSafeIntegers(values: Float64Array, count: number): void {
+  for (let index = 0; index < count; index += 1) {
+    const value = values[index]!;
+    values[index] = value * TIME_FACTORS[Number(Math.floor(value) === value) & Number(Math.abs(value) <= Number.MAX_SAFE_INTEGER)]!;
+  }
+}
+
+/** Times as integers relative to `origin`. */
+export interface TimeNumbers {
+  readonly origin: bigint;
+  readonly read: BlockReader;
+}
+
+/** Null for times that need all 64 bits, see `getEpochs`. */
+export function getTimeNumbers(field: ClientDataField): TimeNumbers | null {
+  const decoding = getFieldDecoding(field);
+  if (decoding !== undefined) {
+    return decoding.numbers === null || decoding.origin === undefined
+      ? null : { origin: decoding.origin, read: createDecodedReader(decoding.numbers) };
+  }
+  const { values } = field;
+  if (!isNumberArray(values)) return null;
+  const read = createBlockReader(values);
+  const isInteger = !(values instanceof Float32Array || values instanceof Float64Array);
+  return { origin: 0n, read: isInteger ? read : (start, count, out) => {
+    read(start, count, out);
+    keepSafeIntegers(out, count);
+  } };
+}
+
+/** Marks a row without a time. */
+const NO_EPOCH = -(2n ** 63n);
+const MAX_EPOCH = 2n ** 63n - 1n;
+
+/** Nanoseconds since 1970 in 64 bits, or null when a time does not fit. Takes eight bytes per row, once. */
+function getEpochs(field: ClientDataField, { epochs }: ColumnCache): BigInt64Array | null {
+  const key = getColumnKey(field);
+  let known = epochs.get(key);
+  if (known === undefined) epochs.set(key, known = createEpochs(field));
+  return known;
+}
+
+function createEpochs(field: ClientDataField): BigInt64Array | null {
+  if (!isFieldDecoded(field) && field.values instanceof BigInt64Array) return field.values;
+  const read = createFieldReader(field);
+  const epochs = new BigInt64Array(getFieldLength(field));
+  for (let row = 0; row < epochs.length; row += 1) {
+    const value = datetimeBigInt(read(row));
+    if (value !== null && (value <= NO_EPOCH || value > MAX_EPOCH)) return null;
+    epochs[row] = value ?? NO_EPOCH;
+  }
+  return epochs;
+}
+
+/**
+ * Rows with a time between two bounds, which are included, or null for no
+ * bound. Returns null for times that do not fit in 64 bits. Compares the halves
+ * of each number, as a bigint for every row would be an object each.
+ */
+export function createEpochRangeTest(
+  field: ClientDataField, min: bigint | null, max: bigint | null, cache: ColumnCache,
+): BlockTest | null {
+  const epochs = getEpochs(field, cache);
+  if (epochs === null) return null;
+  const lowest = !isFieldDecoded(field) && epochs === field.values ? NO_EPOCH : NO_EPOCH + 1n;
+  const low64 = min === null || min < lowest ? lowest : min;
+  const high64 = max === null || max > MAX_EPOCH ? MAX_EPOCH : max;
+  if (low64 > high64) return (_, count, out, at) => fillBlock(count, out, at, false);
+  const words = new Int32Array(epochs.buffer, epochs.byteOffset, epochs.length * 2);
+  const bounds: EpochBounds = {
+    maxHigh: Number(high64 >> 32n), maxLow: Number(high64 & 0xffff_ffffn),
+    minHigh: Number(low64 >> 32n), minLow: Number(low64 & 0xffff_ffffn),
+  };
+  return (start, count, out, at) => writeEpochRange(words, start * 2, count, bounds, out, at);
+}
+
+interface EpochBounds {
+  readonly maxHigh: number;
+  readonly maxLow: number;
+  readonly minHigh: number;
+  readonly minLow: number;
+}
+
+function writeEpochRange(
+  words: Int32Array, first: number, count: number, { maxHigh, maxLow, minHigh, minLow }: EpochBounds,
+  out: Uint32Array, at: number,
+): void {
+  for (let row = 0, word = at; row < count; word += 1) {
+    let bits = 0;
+    for (const end = Math.min(count, row + 32); row < end; row += 1) {
+      const low = words[first + row * 2]! >>> 0;
+      const high = words[first + row * 2 + 1]!;
+      if ((high > minHigh || (high === minHigh && low >= minLow)) &&
+        (high < maxHigh || (high === maxHigh && low <= maxLow))) bits |= 1 << (row & 31);
+    }
+    out[word] = bits;
+  }
+}

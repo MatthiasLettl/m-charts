@@ -1,5 +1,6 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { decodeClientField, projectClientField } from '../../client-data-view/core/encoding.js';
+import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet,
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
@@ -104,7 +105,7 @@ export function evaluateHistogramClientView(
   const columns: HistogramColumns = { ...source, activeMask: evaluation.activeMask, parameters, valuesByParameter, color,
     colorFormat: color !== undefined && (hasStyles || sourceStyleMode === 'ignore') ? 'rgba32' : source.colorFormat };
   registerHistogramProjection(columns);
-  const result = { ...evaluation, columns, sourceStyleMode };
+  const result = extendEvaluation(evaluation, { columns, sourceStyleMode });
   caches.set(binding, { source, fields: evaluation.fields, mapping, result, fallback });
   return result;
 }

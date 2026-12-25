@@ -1,3 +1,4 @@
+import { createEvaluation } from './evaluation.js';
 import type { ClientDataAsyncEvaluator, ClientDataSet, ClientDataViewEvaluation } from './types.js';
 
 /** Owns a dedicated module worker. Source data is cloned once, never detached. */
@@ -13,7 +14,7 @@ export function createClientDataViewWorkerEvaluator(worker: Worker): ClientDataA
   };
   worker.onmessage = ({ data }: MessageEvent<{
     id: number; error?: string; sourceFields: string[];
-    reuse: { mask: boolean; fields: boolean; styles: boolean }; result: ClientDataViewEvaluation;
+    reuse: { mask: boolean; fields: boolean; styles: boolean }; result: Omit<ClientDataViewEvaluation, 'activeSourceIndices'>;
   }>) => {
     const entry = pending.get(data.id);
     if (!entry) return;
@@ -23,11 +24,10 @@ export function createClientDataViewWorkerEvaluator(worker: Worker): ClientDataA
     const fields = data.reuse.fields ? previous!.fields : {
       ...dataset!.fields, ...result.fields,
     };
-    previous = { ...result, fields,
+    previous = createEvaluation({ ...result, fields,
       activeMask: data.reuse.mask ? previous!.activeMask : result.activeMask,
-      activeSourceIndices: data.reuse.mask ? previous!.activeSourceIndices : result.activeSourceIndices,
       styles: data.reuse.styles ? previous!.styles : result.styles,
-    };
+    });
     entry.resolve(previous);
   };
   worker.onerror = (event) => { event.preventDefault(); disposed = true; fail(event.message || 'Client view worker failed.'); worker.terminate(); };

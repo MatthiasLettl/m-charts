@@ -1,3 +1,4 @@
+import { createFieldReader } from './fieldDecoding.js';
 import type { ClientDataExpression, ClientDataField, ClientDataFieldKind, ClientDataPredicate, ClientDataValue } from './types.js';
 
 type Fields = Readonly<Record<string, ClientDataField>>;
@@ -34,7 +35,9 @@ export function compileDataExpression(expression: ClientDataExpression, fields: 
   if (expression.op === 'field') {
     if (!Object.hasOwn(fields, expression.field)) throw new TypeError(`Unknown client data field "${expression.field}".`);
     const field = fields[expression.field]!;
-    return { kind: field.kind, read: (row) => validFieldValue(field.values[row], field.kind) ? field.values[row] : null };
+    const { kind } = field;
+    const readField = createFieldReader(field);
+    return { kind, read: (row) => { const value = readField(row); return validFieldValue(value, kind) ? value : null; } };
   }
   if (expression.op === 'literal') {
     const value = expression.value;

@@ -20,9 +20,9 @@ scope.onmessage = ({ data }) => {
     const sourceFields = Object.keys(result.fields).filter((key) => result.fields[key] === dataset.fields[key]);
     const reuse = { mask: result.activeMask === previous?.activeMask, fields: result.fields === previous?.fields, styles: result.styles === previous?.styles };
     scope.postMessage({ id: data.id, reuse, sourceFields, result: {
-      ...result,
+      metrics: result.metrics,
+      revision: result.revision,
       activeMask: reuse.mask ? undefined : result.activeMask,
-      activeSourceIndices: reuse.mask ? undefined : result.activeSourceIndices,
       fields: reuse.fields ? undefined : Object.fromEntries(Object.entries(result.fields).filter(([key]) => !sourceFields.includes(key))),
       styles: reuse.styles ? undefined : result.styles,
     } });

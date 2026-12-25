@@ -44,15 +44,27 @@ export function assertRowMask(mask: RowMask, rowCount: number): void {
   }
 }
 
+export function countBits(word: number): number {
+  word -= (word >>> 1) & 0x5555_5555;
+  word = (word & 0x3333_3333) + ((word >>> 2) & 0x3333_3333);
+  return Math.imul((word + (word >>> 4)) & 0x0f0f_0f0f, 0x0101_0101) >>> 24;
+}
+
 export function countRowMask(mask: RowMask): number {
   let count = 0;
-  for (let index = 0; index < mask.length; index += 1) {
-    let word = mask[index]!;
-    word -= (word >>> 1) & 0x5555_5555;
-    word = (word & 0x3333_3333) + ((word >>> 2) & 0x3333_3333);
-    count += Math.imul((word + (word >>> 4)) & 0x0f0f_0f0f, 0x0101_0101) >>> 24;
-  }
+  for (let index = 0; index < mask.length; index += 1) count += countBits(mask[index]!);
   return count;
+}
+
+export function isRowMaskEmpty(mask: RowMask): boolean {
+  for (let index = 0; index < mask.length; index += 1) if (mask[index] !== 0) return false;
+  return true;
+}
+
+export function equalRowMasks(left: RowMask, right: RowMask): boolean {
+  if (left === right) return true;
+  for (let index = 0; index < left.length; index += 1) if (left[index] !== right[index]) return false;
+  return left.length === right.length;
 }
 
 /** Marked rows in ascending order. */
@@ -61,12 +73,26 @@ export function rowMaskToIndices(mask: RowMask): Uint32Array {
   let count = 0;
   for (let index = 0; index < mask.length; index += 1) {
     let word = mask[index]!;
+    const first = index * 32;
+    if (word === 0xffff_ffff) {
+      for (let row = first; row < first + 32; row += 1) rows[count++] = row;
+      continue;
+    }
     while (word !== 0) {
       const bit = word & -word;
-      rows[count++] = index * 32 + 31 - Math.clz32(bit);
+      rows[count++] = first + 31 - Math.clz32(bit);
       word ^= bit;
     }
   }
+  return rows;
+}
+
+const indicesByMask = new WeakMap<RowMask, Uint32Array>();
+
+/** The same list on every call, for masks that no longer change. */
+export function getRowMaskIndices(mask: RowMask): Uint32Array {
+  let rows = indicesByMask.get(mask);
+  if (rows === undefined) indicesByMask.set(mask, rows = rowMaskToIndices(mask));
   return rows;
 }
 
