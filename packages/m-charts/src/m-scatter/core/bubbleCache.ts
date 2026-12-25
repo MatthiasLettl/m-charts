@@ -1,0 +1,66 @@
+import { findBubblePlaces, type BubblePlaces } from './bubblePlaces.js';
+import type { AllBubbles } from './bubbleLayer.js';
+import {
+  collectBubbles, countSelectedPlaces, filterBubbles, selectBubbles,
+  type BubbleColumns, type BubbleCounts, type BubbleSelection, type BubbleView,
+} from './bubbles.js';
+import { createSelectionBits } from './selectionBits.js';
+
+const EVERYTHING = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE };
+
+type AllCounts = AllBubbles & BubbleCounts;
+
+interface Entry {
+  /** All bubbles without a selection, unless there are too many to keep. */
+  all?: AllCounts;
+  readonly places: BubblePlaces;
+  selected?: { all?: AllCounts; readonly selection: BubbleSelection; readonly sourceIndices: Uint32Array };
+}
+
+/** What stays the same while the view changes, by Y column. */
+export class BubbleCache {
+  private readonly entries = new Map<string, Entry>();
+
+  constructor(private readonly keepsAll = true) {}
+
+  *collect(
+    columns: BubbleColumns, yValues: ArrayLike<number>, selected: Uint32Array | undefined, view: BubbleView,
+  ): Generator<void, { all: AllBubbles | null; bubbles: BubbleCounts; places: BubblePlaces }> {
+    const entry = this.entries.get(view.yKey) ?? { places: yield* findBubblePlaces(columns, yValues) };
+    this.entries.set(view.yKey, entry);
+    const { places } = entry;
+    if (selected === undefined || selected.length === 0) entry.selected = undefined;
+    else if (entry.selected?.sourceIndices !== selected) {
+      const { bitset } = createSelectionBits(selected, columns.x.length, columns.sourceIndex);
+      const selection = yield* countSelectedPlaces(columns, yValues, places, bitset);
+      entry.selected = { selection, sourceIndices: selected };
+    }
+    const selection = entry.selected?.selection ?? null;
+    if (!this.keepsAll || places.count + places.singleCount > view.limit) {
+      return { all: null, bubbles: yield* collectBubbles(columns, yValues, places, selection, view), places };
+    }
+    if (entry.all === undefined) {
+      const bubbles = yield* collectBubbles(
+        columns, yValues, places, null, { ...view, hoverRows: [], xRange: EVERYTHING, yRange: EVERYTHING },
+      );
+      entry.all = { ...bubbles, xSpan: getSpan(bubbles.centerX), ySpan: getSpan(bubbles.centerY) };
+      yield;
+    }
+    let { all } = entry;
+    if (entry.selected !== undefined) {
+      entry.selected.all ??= { ...all, ...selectBubbles(all, entry.selected.selection) };
+      all = entry.selected.all;
+    }
+    return { all, bubbles: filterBubbles(all, columns, yValues, view), places };
+  }
+}
+
+function getSpan(values: Float64Array): number {
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (let index = 0; index < values.length; index += 1) {
+    min = Math.min(min, values[index]!);
+    max = Math.max(max, values[index]!);
+  }
+  return Math.max(0, max - min);
+}

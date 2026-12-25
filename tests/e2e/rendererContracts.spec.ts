@@ -326,8 +326,9 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
           const api = await import(fixture);
           return api[{ scatter: 'exerciseScatter', parallel: 'exerciseParallel', histogram: 'exerciseHistogram' }[chart]](renderer, backend);
         }, { fixture, renderer, preference, chart });
+        // Scatter plots count without WebAssembly, whatever was asked for.
         if (chart === 'scatter') expect(result).toEqual({
-          backend, changes: [0.75], value: 0.75, changed: true, selection: [1, 2], total: 2,
+          backend: 'typescript', changes: [0.75], value: 0.75, changed: true, selection: [1, 2], total: 2,
         });
         if (chart === 'histogram') expect(result).toEqual({
           backend, initial: 4, filtered: 2, color: 0xff0000ff, hoverColor: 0xff0000ff, restored: 4, hover: null,
@@ -443,7 +444,7 @@ test('fixed WebGL2 factories keep TypeScript defaults, neutral factories opt int
     }
     return { backends, legacy, selection };
   }, fixture);
-  expect(result).toEqual({ backends: Array(3).fill('rust-wasm'), legacy: 0, selection: [1, 2] });
+  expect(result).toEqual({ backends: ['typescript', 'rust-wasm', 'rust-wasm'], legacy: 0, selection: [1, 2] });
 });
 
 test('disposing WebGL2 plots releases outstanding GPU timer queries', async ({ page }) => {

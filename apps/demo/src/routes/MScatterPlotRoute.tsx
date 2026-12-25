@@ -96,7 +96,6 @@ import {
   DemoTopBar,
   InteractionCheatSheet,
 } from './DemoRouteChrome.tsx';
-import { AGGREGATION_BACKEND_PARAM, parseAggregationBackend } from '../state/aggregationBackend.ts';
 import { assertWebglDatasetFits } from '../data/webglDatasetLimit.ts';
 import { DatasetControls } from '../components/DatasetControls.tsx';
 import { describePendingDataset, describeRouteVariant, usesPagedDataset } from '../state/demoRouteMeta.ts';
@@ -172,7 +171,6 @@ import {
   type FastScatterViewportChangeReason,
   type FastScatterViewportChangePhase,
   type FastScatterVisualizationMode,
-  type AggregationBackend,
   type FastScatterPlotOptions as ScatterPlotOptions,
   type ScatterOverlayDescriptor,
   type ScatterPlotInstance,
@@ -428,14 +426,6 @@ const FAST_SCATTER_VISUALIZATION_MODE_OPTIONS = [
   label: string;
   value: FastScatterVisualizationMode;
 }[];
-const FAST_SCATTER_WEBGPU_AGGREGATION_BACKEND_OPTIONS = [
-  { label: 'Auto', value: 'auto' },
-  { label: 'Rust/WASM', value: 'rust-wasm' },
-  { label: 'TypeScript', value: 'typescript' },
-] as const satisfies readonly {
-  label: string;
-  value: AggregationBackend;
-}[];
 const VIEWPORT_HISTORY_LIMIT = 48;
 const DRAG_SEARCH_WRITE_DEBOUNCE_MS = 180;
 const WHEEL_SEARCH_WRITE_DEBOUNCE_MS = 450;
@@ -605,10 +595,6 @@ export function MScatterPlotRoute() {
       ? parseFastScatterXMode(searchParams)
       : DEFAULT_FAST_SCATTER_X_MODE,
     [searchParams, webgpuStreamKind],
-  );
-  const webgpuAggregationBackend = useMemo(
-    () => parseAggregationBackend(searchParams),
-    [searchParams],
   );
   const fastScatterTheme = useMemo(
     () => getFastScatterTheme(themeMode),
@@ -1259,9 +1245,6 @@ export function MScatterPlotRoute() {
       parseFastScatterVisualizationMode(searchParams),
     );
   const visualizationMode = visualizationModeState;
-  const activeWebgpuAggregationBackend = visualizationMode === 'points'
-    ? null
-    : renderMetricDetail?.aggregate?.backend ?? null;
   const currentAggregateControllerMetrics = useMemo(
     () =>
       resolveAggregateControllerMetricsForVisualizationMode(
@@ -1419,21 +1402,6 @@ export function MScatterPlotRoute() {
       setVisualizationModeState(mode);
     },
     [cancelPendingInteractionSearchState],
-  );
-
-  const updateWebgpuAggregationBackend = useCallback(
-    (backend: AggregationBackend) => {
-      cancelPendingInteractionSearchState();
-      const baseParams = new URLSearchParams(window.location.search);
-      const nextParams = new URLSearchParams(baseParams);
-      nextParams.set(AGGREGATION_BACKEND_PARAM, backend);
-      if (nextParams.toString() === baseParams.toString()) return;
-      searchParamsRef.current = nextParams;
-      setRenderMetrics(null);
-      setRendererMetrics(createInitialRendererMetrics());
-      setSearchParams(nextParams, { replace: true });
-    },
-    [cancelPendingInteractionSearchState, setSearchParams],
   );
 
   const updateHeatmapBinSizePx = useCallback(
@@ -2701,7 +2669,6 @@ export function MScatterPlotRoute() {
                 urlState={urlState}
                 theme={fastScatterTheme}
                 visualizationMode={visualizationMode}
-                webgpuAggregationBackend={webgpuAggregationBackend}
                 clientView={scatterClientViewBinding}
                 webgpuStreamingSource={
                   datasetState.status === 'loaded'
@@ -2770,7 +2737,6 @@ export function MScatterPlotRoute() {
               renderMetricDetail?.aggregate?.backend ??
               (visualizationMode === 'points' ? 'not-applicable' : 'pending')
             }
-            data-aggregate-backend-preference={webgpuAggregationBackend}
             data-aggregate-count={formatDiagnosticInteger(
               renderMetrics?.aggregateCount,
             )}
@@ -3265,61 +3231,6 @@ export function MScatterPlotRoute() {
                     ))}
                   </div>
                 </div>
-                {visualizationMode !== 'points' ? (
-                  <div className="scatter-fast-display-mode-control">
-                    <span id="scatter-fast-aggregation-backend-label">
-                      {t('Aggregation backend')}
-                    </span>
-                    <div
-                      aria-labelledby="scatter-fast-aggregation-backend-label"
-                      className="segmented-control scatter-fast-plot-mode-radio-group scatter-fast-aggregation-backend-radio-group"
-                      data-testid="scatter-fast-aggregation-backend-select"
-                      role="radiogroup"
-                    >
-                      {FAST_SCATTER_WEBGPU_AGGREGATION_BACKEND_OPTIONS.map((option) => (
-                        <label
-                          className={
-                            webgpuAggregationBackend === option.value
-                              ? 'is-active'
-                              : undefined
-                          }
-                          key={option.value}
-                        >
-                          <input
-                            checked={webgpuAggregationBackend === option.value}
-                            name="scatter-fast-aggregation-backend"
-                            onChange={() => updateWebgpuAggregationBackend(option.value)}
-                            type="radio"
-                            value={option.value}
-                          />
-                          <span>{t.known(option.label)}</span>
-                        </label>
-                      ))}
-                    </div>
-                    <div
-                      aria-live="polite"
-                      className="scatter-fast-aggregation-backend-indicator"
-                      data-backend={activeWebgpuAggregationBackend ?? 'pending'}
-                      data-testid="scatter-fast-aggregation-backend-active-indicator"
-                      role="status"
-                    >
-                      <span aria-hidden="true" />
-                      {activeWebgpuAggregationBackend === null
-                        ? t('Starting aggregation…')
-                        : activeWebgpuAggregationBackend === 'rust-wasm'
-                          ? t('Running now: Rust/WASM')
-                          : activeWebgpuAggregationBackend === 'typescript' &&
-                              webgpuAggregationBackend !== 'typescript'
-                            ? t('Running now: TypeScript fallback')
-                            : activeWebgpuAggregationBackend === 'typescript'
-                              ? t('Running now: TypeScript')
-                              : t('Running now: external aggregation')}
-                    </div>
-                    <small className="compact-note">
-                      {t('Auto and Rust/WASM prefer WebAssembly with an exact TypeScript fallback.')}
-                    </small>
-                  </div>
-                ) : null}
                 {visualizationMode === 'heatmap' ? (
                   <div className="scatter-fast-context-controls">
                     <label className="scatter-fast-heatmap-palette-control">
@@ -3828,12 +3739,6 @@ export function MScatterPlotRoute() {
                   </dd>
                 </div>
                 <>
-                  <div>
-                    <dt>{t('Aggregate requested')}</dt>
-                    <dd data-testid="scatter-fast-aggregate-backend-preference">
-                      {t.known(webgpuAggregationBackend)}
-                    </dd>
-                  </div>
                   <div>
                     <dt>{t('Aggregate active')}</dt>
                     <dd data-testid="scatter-fast-aggregate-backend-active">
@@ -7105,7 +7010,6 @@ function getChangedScatterStartupOptions(
 function toRendererPlotOptions(
   options: ScatterPlotOptions,
   packedStyles?: FastScatterWebgpuPackedStyles,
-  aggregationBackend: AggregationBackend = 'auto',
 ): ScatterWebgpuPlotOptions {
   const indexedStyle =
     packedStyles === undefined &&
@@ -7116,7 +7020,6 @@ function toRendererPlotOptions(
     options.columns.size === undefined;
   return {
     ...options,
-    aggregationBackend,
     indexedStyle,
     packedStyles,
     requestTimestampQuery: true,
@@ -7166,7 +7069,6 @@ function PlaceholderChartShell({
   theme,
   opacityScale,
   visualizationMode,
-  webgpuAggregationBackend,
   clientView,
   webgpuStreamingSource,
   webgpuStreamingComplete = false,
@@ -7233,7 +7135,6 @@ function PlaceholderChartShell({
   theme: ReturnType<typeof getFastScatterTheme>;
   opacityScale: number;
   visualizationMode: FastScatterVisualizationMode;
-  webgpuAggregationBackend: AggregationBackend;
   clientView?: FastScatterClientViewBinding;
   webgpuStreamingSource?: FastScatterWebgpuStreamSource;
   webgpuStreamingComplete?: boolean;
@@ -7755,7 +7656,7 @@ function PlaceholderChartShell({
           spec: _spec,
           viewport,
           ...streamOptions
-        } = toRendererPlotOptions(initialOptions, undefined, webgpuAggregationBackend);
+        } = toRendererPlotOptions(initialOptions);
         void _pointCapacity;
         void _indexedStyle;
         void _packedStyles;
@@ -7801,7 +7702,7 @@ function PlaceholderChartShell({
         return;
       }
       const plot = await createScatterPlot(host, {
-        ...toRendererPlotOptions(initialOptions, plotCreationDataset?.packedStyles, webgpuAggregationBackend),
+        ...toRendererPlotOptions(initialOptions, plotCreationDataset?.packedStyles),
         clientView,
         renderer: requestedRenderer,
         signal: creation.signal,
@@ -7832,7 +7733,6 @@ function PlaceholderChartShell({
     pointMarkerSourceIndicesRef,
     onRendererResolved,
     requestedRenderer,
-    webgpuAggregationBackend,
     webgpuStreamingSource,
   ]);
 

@@ -472,6 +472,7 @@ struct AggregateUniforms {
   themeMix: vec4f,
   borderColor: vec4f,
   params: vec4f,
+  // In CSS pixels. Cells: their size. Bubbles: the radius with one row, and of every further row.
   cellSize: vec4f,
 };
 
@@ -481,11 +482,23 @@ struct AggregateInstance {
   packedColor: u32,
   selectedFraction: f32,
   hovered: f32,
-  _padding: u32,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: AggregateUniforms;
-@group(0) @binding(1) var<storage, read> instances: array<AggregateInstance>;
+// One vector for a bubble, two for a cell or a point.
+@group(0) @binding(1) var<storage, read> instances: array<vec4u>;
+
+fn readInstance(index: u32) -> AggregateInstance {
+  if (uniforms.params.x < 0.5) {
+    let bubble = bitcast<vec4f>(instances[index]);
+    let hovered = select(0.0, 1.0, bubble.w >= 2.0);
+    let radius = uniforms.cellSize.x + uniforms.cellSize.y * bubble.z;
+    return AggregateInstance(bubble.xy, vec2f(radius), 0u, bubble.w - 2.0 * hovered, hovered);
+  }
+  let place = bitcast<vec4f>(instances[index * 2u]);
+  let look = instances[index * 2u + 1u];
+  return AggregateInstance(place.xy, place.zw, look.x, bitcast<f32>(look.y), bitcast<f32>(look.z));
+}
 
 struct AggregateVertexOutput {
   @builtin(position) position: vec4f,
@@ -493,6 +506,7 @@ struct AggregateVertexOutput {
   @location(1) local: vec2f,
   @location(2) selectedFraction: f32,
   @location(3) hovered: f32,
+  // In device pixels for a radius, in CSS pixels for a cell, as in the WebGL2 renderer.
   @location(4) radiusOrMinHalfSizePx: f32,
 };
 
@@ -510,7 +524,7 @@ fn aggregateVertex(
   @builtin(vertex_index) vertexIndex: u32,
   @builtin(instance_index) instanceIndex: u32,
 ) -> AggregateVertexOutput {
-  let instance = instances[instanceIndex];
+  let instance = readInstance(instanceIndex);
   let corners = array<vec2f, 4>(
     vec2f(-1.0, -1.0),
     vec2f( 1.0, -1.0),
@@ -532,7 +546,7 @@ fn aggregateVertex(
   );
   var halfSizePx: vec2f;
   if (roundMode) {
-    halfSizePx = instance.extent.xx * uniforms.plotAndScale.zw * uniforms.cellSize.z;
+    halfSizePx = instance.extent.xx * uniforms.plotAndScale.zw;
   } else {
     halfSizePx = vec2f(
       (instance.extent.x / xSpan) * plotSize.x,
@@ -558,8 +572,8 @@ fn aggregateVertex(
   output.selectedFraction = clamp(instance.selectedFraction, 0.0, 1.0);
   output.hovered = instance.hovered;
   output.radiusOrMinHalfSizePx = select(
-    max(1.0, min(halfSizePx.x, halfSizePx.y)),
-    max(1.0, instance.extent.x * min(uniforms.plotAndScale.z, uniforms.plotAndScale.w) * uniforms.cellSize.z),
+    max(1.0, min(uniforms.cellSize.x, uniforms.cellSize.y) * 0.5),
+    max(1.0, instance.extent.x * min(uniforms.plotAndScale.z, uniforms.plotAndScale.w)),
     roundMode,
   );
   return output;
@@ -579,11 +593,7 @@ fn aggregateFragment(input: AggregateVertexOutput) -> @location(0) vec4f {
     discard;
   }
 
-  let edgeSoftness = select(
-    0.06,
-    max(0.75 / input.radiusOrMinHalfSizePx, 0.0025),
-    roundMode,
-  );
+  let edgeSoftness = max(0.75 / input.radiusOrMinHalfSizePx, 0.0025);
   let fillMask = select(
     1.0,
     1.0 - smoothstep(1.0 - edgeSoftness, 1.0, distanceFromCenter),
@@ -609,16 +619,17 @@ fn aggregateFragment(input: AggregateVertexOutput) -> @location(0) vec4f {
     min(5.0, max(2.0, input.radiusOrMinHalfSizePx * 0.14)),
     bubbleMode,
   );
+  let ringSoftness = select(0.06, edgeSoftness * 3.0, roundMode);
   let selectedThreshold = 1.0 - selectedRingPx / input.radiusOrMinHalfSizePx;
   let hoverThreshold = 1.0 - hoverRingPx / input.radiusOrMinHalfSizePx;
   let selectedRing = select(
     0.0,
-    smoothstep(selectedThreshold, min(1.0, selectedThreshold + edgeSoftness * 3.0), distanceFromCenter),
+    smoothstep(selectedThreshold, min(1.0, selectedThreshold + ringSoftness), distanceFromCenter),
     input.selectedFraction > 0.0,
   );
   let hoverRing = select(
     0.0,
-    smoothstep(hoverThreshold, min(1.0, hoverThreshold + edgeSoftness * 3.0), distanceFromCenter),
+    smoothstep(hoverThreshold, min(1.0, hoverThreshold + ringSoftness), distanceFromCenter),
     input.hovered > 0.5,
   );
 
@@ -632,7 +643,8 @@ fn aggregateFragment(input: AggregateVertexOutput) -> @location(0) vec4f {
     color = mix(color, vec4f(uniforms.borderColor.rgb, max(color.a, uniforms.borderColor.a)), borderMask * uniforms.params.y);
   }
   if (selectedRing > 0.0) {
-    color = mix(color, uniforms.selectedColor, selectedRing);
+    let ringAlpha = uniforms.selectedColor.a * select(1.0, min(1.0, 0.45 + 0.55 * input.selectedFraction), bubbleMode);
+    color = mix(color, vec4f(uniforms.selectedColor.rgb, ringAlpha), selectedRing);
   }
   if (hoverRing > 0.0) {
     color = mix(color, uniforms.hoverColor, hoverRing);

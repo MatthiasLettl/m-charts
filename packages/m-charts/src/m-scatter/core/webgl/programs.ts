@@ -1,19 +1,17 @@
 export interface FastScatterBubbleProgram {
   attributes: {
-    color: number;
+    /** X, Y, the rows past the first, and the selected share, plus 2 when hovered. */
+    bubble: number;
     corner: number;
-    hovered: number;
-    radiusPx: number;
-    selectedFraction: number;
-    x: number;
-    y: number;
   };
   metrics: FastScatterProgramMetrics;
   program: WebGLProgram;
   uniforms: {
-    devicePixelRatio: WebGLUniformLocation;
+    color: WebGLUniformLocation;
     hoverOverlayColor: WebGLUniformLocation;
     opacityScale: WebGLUniformLocation;
+    /** Device pixels of a bubble with one row, and of every further row. */
+    radii: WebGLUniformLocation;
     selectedOverlayColor: WebGLUniformLocation;
     themeAlphaScaleMultiplier: WebGLUniformLocation;
     themeColorMixAmount: WebGLUniformLocation;
@@ -59,17 +57,13 @@ export interface FastScatterProgramMetrics {
 const BUBBLE_VERTEX_SHADER_SOURCE = `#version 300 es
 precision highp float;
 
-in float a_x;
-in float a_y;
-in vec4 a_color;
-in float a_radiusPx;
-in float a_selectedFraction;
-in float a_hovered;
+in vec4 a_bubble;
 in vec2 a_corner;
 
 uniform vec2 u_xRange;
 uniform vec2 u_yRange;
-uniform float u_devicePixelRatio;
+uniform vec4 u_color;
+uniform vec2 u_radii;
 uniform float u_opacityScale;
 uniform float u_themeAlphaScaleMultiplier;
 uniform float u_themeColorMixAmount;
@@ -85,9 +79,9 @@ out vec2 v_local;
 void main() {
   float xSpan = max(u_xRange.y - u_xRange.x, 0.000000001);
   float ySpan = max(u_yRange.y - u_yRange.x, 0.000000001);
-  float clipX = ((a_x - u_xRange.x) / xSpan) * 2.0 - 1.0;
-  float clipY = ((a_y - u_yRange.x) / ySpan) * 2.0 - 1.0;
-  float radiusPx = max(a_radiusPx * u_devicePixelRatio, 1.0);
+  float clipX = ((a_bubble.x - u_xRange.x) / xSpan) * 2.0 - 1.0;
+  float clipY = ((a_bubble.y - u_yRange.x) / ySpan) * 2.0 - 1.0;
+  float radiusPx = max(u_radii.x + u_radii.y * a_bubble.z, 1.0);
   vec2 glyphClipSize = vec2(
     (radiusPx / max(u_viewportSizePx.x, 1.0)) * 2.0,
     (radiusPx / max(u_viewportSizePx.y, 1.0)) * 2.0
@@ -101,13 +95,13 @@ void main() {
     clipY > 1.0 + glyphClipSize.y;
 
   v_color = vec4(
-    mix(a_color.rgb, u_themeColorMixColor, clamp(u_themeColorMixAmount, 0.0, 1.0)),
-    a_color.a * clamp(u_themeAlphaScaleMultiplier * u_opacityScale, 0.0, 4.0)
+    mix(u_color.rgb, u_themeColorMixColor, clamp(u_themeColorMixAmount, 0.0, 1.0)),
+    u_color.a * clamp(u_themeAlphaScaleMultiplier * u_opacityScale, 0.0, 4.0)
       * (culled ? 0.0 : 1.0)
   );
-  v_hovered = a_hovered;
+  v_hovered = a_bubble.w >= 2.0 ? 1.0 : 0.0;
   v_radiusPx = radiusPx;
-  v_selectedFraction = clamp(a_selectedFraction, 0.0, 1.0);
+  v_selectedFraction = clamp(a_bubble.w - 2.0 * v_hovered, 0.0, 1.0);
   v_local = a_corner;
 
   gl_Position = culled
@@ -306,18 +300,14 @@ export function createFastScatterBubbleProgram(
     BUBBLE_FRAGMENT_SHADER_SOURCE,
   );
   const { metrics, program } = createdProgram;
+  const bubbleLocation = gl.getAttribLocation(program, 'a_bubble');
   const cornerLocation = gl.getAttribLocation(program, 'a_corner');
-  const xLocation = gl.getAttribLocation(program, 'a_x');
-  const yLocation = gl.getAttribLocation(program, 'a_y');
-  const colorLocation = gl.getAttribLocation(program, 'a_color');
-  const radiusPxLocation = gl.getAttribLocation(program, 'a_radiusPx');
-  const selectedFractionLocation = gl.getAttribLocation(program, 'a_selectedFraction');
-  const hoveredLocation = gl.getAttribLocation(program, 'a_hovered');
   const xRangeLocation = gl.getUniformLocation(program, 'u_xRange');
   const yRangeLocation = gl.getUniformLocation(program, 'u_yRange');
-  const devicePixelRatioLocation = gl.getUniformLocation(program, 'u_devicePixelRatio');
+  const colorLocation = gl.getUniformLocation(program, 'u_color');
   const hoverOverlayColorLocation = gl.getUniformLocation(program, 'u_hoverOverlayColor');
   const opacityScaleLocation = gl.getUniformLocation(program, 'u_opacityScale');
+  const radiiLocation = gl.getUniformLocation(program, 'u_radii');
   const selectedOverlayColorLocation = gl.getUniformLocation(program, 'u_selectedOverlayColor');
   const themeAlphaScaleMultiplierLocation = gl.getUniformLocation(program, 'u_themeAlphaScaleMultiplier');
   const themeColorMixAmountLocation = gl.getUniformLocation(program, 'u_themeColorMixAmount');
@@ -326,15 +316,11 @@ export function createFastScatterBubbleProgram(
 
   if (
     cornerLocation < 0 ||
-    xLocation < 0 ||
-    yLocation < 0 ||
-    colorLocation < 0 ||
-    radiusPxLocation < 0 ||
-    selectedFractionLocation < 0 ||
-    hoveredLocation < 0 ||
+    bubbleLocation < 0 ||
     xRangeLocation === null ||
     yRangeLocation === null ||
-    devicePixelRatioLocation === null ||
+    colorLocation === null ||
+    radiiLocation === null ||
     hoverOverlayColorLocation === null ||
     opacityScaleLocation === null ||
     selectedOverlayColorLocation === null ||
@@ -348,21 +334,14 @@ export function createFastScatterBubbleProgram(
   }
 
   return {
-    attributes: {
-      color: colorLocation,
-      corner: cornerLocation,
-      hovered: hoveredLocation,
-      radiusPx: radiusPxLocation,
-      selectedFraction: selectedFractionLocation,
-      x: xLocation,
-      y: yLocation,
-    },
+    attributes: { bubble: bubbleLocation, corner: cornerLocation },
     metrics,
     program,
     uniforms: {
-      devicePixelRatio: devicePixelRatioLocation,
+      color: colorLocation,
       hoverOverlayColor: hoverOverlayColorLocation,
       opacityScale: opacityScaleLocation,
+      radii: radiiLocation,
       selectedOverlayColor: selectedOverlayColorLocation,
       themeAlphaScaleMultiplier: themeAlphaScaleMultiplierLocation,
       themeColorMixAmount: themeColorMixAmountLocation,

@@ -120,7 +120,7 @@ export interface FastScatterEngineBackend {
 }
 
 export interface FastScatterPlotOptions extends FastScatterEngineOptions {
-  /** Creation-only. Omit on the legacy WebGL2 factory for complete, owned aggregate memberships. */
+  /** Accepted for compatibility. Has no effect: rows are counted without WebAssembly, which is faster. */
   aggregationBackend?: AggregationBackend;
   /** Creation-only pipeline over resident source rows. */
   clientView?: FastScatterClientViewBinding;

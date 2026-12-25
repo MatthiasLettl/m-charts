@@ -1,3 +1,4 @@
+import { sortRows } from '../../plot-engine/core/sortRows.js';
 import type { XyColumns } from './types.js';
 
 type XColumns = Pick<XyColumns, 'x' | 'xOrder'>;
@@ -62,54 +63,15 @@ export function withProjectedXOrder(columns: XyColumns): XyColumns {
   return withXOrder({ ...columns, xOrder: undefined });
 }
 
-/**
- * Rows in the order of X, with rows that have no finite value last and equal
- * values in the order of the rows. Merges the parts that are in order already,
- * so a table with one sorted part per series takes a fraction of a full sort.
- */
+/** Rows in the order of X. Equal values keep the order of the rows, and rows without a finite value come last. */
 function createXOrder(values: XColumns['x']): Uint32Array {
   const count = values.length;
-  let rows = new Uint32Array(count);
+  const rows = new Uint32Array(count);
   let finiteCount = 0;
-  let runs = [0];
-  let previous = -Infinity;
-  for (let row = 0; row < count; row += 1) {
-    const value = values[row]!;
-    if (!Number.isFinite(value)) continue;
-    if (value < previous) runs.push(finiteCount);
-    previous = value;
-    rows[finiteCount++] = row;
-  }
+  for (let row = 0; row < count; row += 1) if (Number.isFinite(values[row])) rows[finiteCount++] = row;
   let next = finiteCount;
   for (let row = 0; next < count; row += 1) if (!Number.isFinite(values[row])) rows[next++] = row;
-  runs.push(finiteCount);
-
-  let target = rows.slice();
-  while (runs.length > 2) {
-    const merged: number[] = [];
-    for (let run = 0; run < runs.length - 1; run += 2) {
-      const start = runs[run]!;
-      const middle = runs[run + 1]!;
-      const end = runs[run + 2] ?? middle;
-      let left = start;
-      let right = middle;
-      let leftValue = values[rows[left]!]!;
-      let rightValue = right < end ? values[rows[right]!]! : Infinity;
-      for (let at = start; at < end; at += 1) {
-        if (right >= end || (left < middle && leftValue <= rightValue)) {
-          target[at] = rows[left++]!;
-          if (left < middle) leftValue = values[rows[left]!]!;
-        } else {
-          target[at] = rows[right++]!;
-          if (right < end) rightValue = values[rows[right]!]!;
-        }
-      }
-      merged.push(start);
-    }
-    merged.push(finiteCount);
-    runs = merged;
-    [rows, target] = [target, rows];
-  }
+  sortRows(rows.subarray(0, finiteCount), values);
   return rows;
 }
 

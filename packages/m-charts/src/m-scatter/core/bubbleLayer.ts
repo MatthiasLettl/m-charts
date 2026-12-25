@@ -1,0 +1,92 @@
+import type { FastScatterBubbleSubplotAggregation, FastScatterRange } from './types.js';
+
+/** What a renderer needs to draw bubbles. */
+export type BubbleSource = Pick<
+  FastScatterBubbleSubplotAggregation, 'aggregateCount' | 'centerX' | 'centerY' | 'counts' | 'hovered' | 'selectedCounts'
+>;
+
+/** All bubbles of a subplot, whatever part of them is in view. */
+export interface AllBubbles extends BubbleSource {
+  readonly xSpan: number;
+  readonly ySpan: number;
+}
+
+export const BUBBLE_INSTANCE_BYTES = 16;
+const FLOATS = BUBBLE_INSTANCE_BYTES / Float32Array.BYTES_PER_ELEMENT;
+/** Positions as 32-bit floats are exact to a tenth of a pixel up to this zoom. */
+const MAX_ZOOM = 1024;
+
+const MIN_RADIUS_PX = 4;
+const COUNT_TWO_RADIUS_DELTA_PX = 0.75;
+const MAX_RADIUS_COUNT_STEP_PX = 3;
+const MAX_RADIUS_RATIO = 0.18;
+const MAX_RADIUS_CAP_PX = 56;
+
+const allBubbles = new WeakMap<FastScatterBubbleSubplotAggregation, AllBubbles>();
+
+export function setAllBubbles(subplot: FastScatterBubbleSubplotAggregation, all: AllBubbles): void {
+  allBubbles.set(subplot, all);
+}
+
+/**
+ * The bubbles to draw for a view. As long as possible the same ones for every
+ * view, so that they stay on the GPU and zooming only changes where they are.
+ */
+export function getBubbleSource(
+  subplot: FastScatterBubbleSubplotAggregation, xRange: FastScatterRange, yRange: FastScatterRange,
+): BubbleSource {
+  const all = allBubbles.get(subplot);
+  return all !== undefined && Math.abs(xRange.max - xRange.min) * MAX_ZOOM >= all.xSpan &&
+    Math.abs(yRange.max - yRange.min) * MAX_ZOOM >= all.ySpan
+    ? all
+    : subplot;
+}
+
+/** Four floats per bubble: X and Y from an origin, the rows past the first, and the selected share, plus 2 when hovered. */
+export function createBubbleInstances(
+  { aggregateCount, centerX, centerY, counts, hovered, selectedCounts }: BubbleSource,
+): { data: Float32Array<ArrayBuffer>; origin: { x: number; y: number } } {
+  const data = new Float32Array(aggregateCount * FLOATS);
+  const origin = { x: getMiddle(centerX), y: getMiddle(centerY) };
+  for (let index = 0; index < aggregateCount; index += 1) {
+    const offset = index * FLOATS;
+    const count = counts[index]!;
+    data[offset] = centerX[index]! - origin.x;
+    data[offset + 1] = centerY[index]! - origin.y;
+    data[offset + 2] = Math.max(0, count - 1);
+    data[offset + 3] = selectedCounts[index]! / Math.max(1, count) + (hovered[index] === 0 ? 0 : 2);
+  }
+  return { data, origin };
+}
+
+function getMiddle(values: Float64Array): number {
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  for (let index = 0; index < values.length; index += 1) {
+    const value = values[index]!;
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  return min <= max ? min / 2 + max / 2 : 0;
+}
+
+export function getMaxBubbleCount(subplots: readonly { readonly counts: ArrayLike<number> }[]): number {
+  let maxCount = 1;
+  for (const { counts } of subplots) {
+    for (let index = 0; index < counts.length; index += 1) if (counts[index]! > maxCount) maxCount = counts[index]!;
+  }
+  return maxCount;
+}
+
+/** The radius of a bubble with one row, and what every further row adds. */
+export function getBubbleRadii(
+  maxCount: number, plotWidthPx: number, plotHeightPx: number, scale: number,
+): { perRow: number; single: number } {
+  const plotLimit = Math.min(MAX_RADIUS_CAP_PX, Math.max(0, Math.min(plotWidthPx, plotHeightPx)) * MAX_RADIUS_RATIO);
+  const countLimit = maxCount <= 1
+    ? MIN_RADIUS_PX
+    : MIN_RADIUS_PX + COUNT_TWO_RADIUS_DELTA_PX + Math.sqrt(Math.max(0, maxCount - 2)) * MAX_RADIUS_COUNT_STEP_PX;
+  const max = Math.min(plotLimit, countLimit) * scale;
+  const single = Math.min(MIN_RADIUS_PX * scale, max);
+  return { perRow: maxCount <= 1 ? 0 : (max - single) / (maxCount - 1), single };
+}

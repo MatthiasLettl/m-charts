@@ -215,7 +215,7 @@ assert.ok((bubbleLod.subplots[0]?.aggregateCount ?? 0) <= 3);
 assert.equal(bubbleLod.subplots[0]?.counts[0], 2);
 assert.equal(bubbleLod.subplots[0]?.selectedCounts[0], 1);
 assert.equal(bubbleLod.subplots[0]?.hovered[0], 1);
-assert.deepEqual(Array.from(bubbleLod.subplots[0]?.sourceIndices ?? []), [0, 1, 4]);
+assert.deepEqual(Array.from(bubbleLod.subplots[0]?.sourceIndices ?? []), [0, 1, 4, 5]);
 const hashedBubbleLod = buildFastScatterWebgpuBubbleAggregation(
   {
     ids: ['0', '1', '2', '3', '4', '5'],

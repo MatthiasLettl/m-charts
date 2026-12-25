@@ -12,7 +12,7 @@ import type {
 
 export interface FastScatterWebgpuPlotOptions
   extends FastScatterPlotOptions {
-  /** WebGPU aggregation implementation preference. Creation-only. */
+  /** Accepted for compatibility. Has no effect: rows are counted without WebAssembly, which is faster. */
   aggregationBackend?: FastScatterWebgpuAggregationBackend;
   /** Enables generated styles when explicit style columns are absent. Creation-only. */
   indexedStyle?: boolean;

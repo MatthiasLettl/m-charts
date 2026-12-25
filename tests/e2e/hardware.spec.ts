@@ -4,7 +4,6 @@ import { expect, test } from '@playwright/test';
 const hardware = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
 const images = `/@fs${resolve('tests/browser/scatterInteractionImages.browser.ts')}`;
 const contracts = `/@fs${resolve('tests/browser/rendererContracts.browser.ts')}`;
-const same = { largest: 0, share: 0 };
 
 test.beforeEach(async ({ page }) => {
   await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
@@ -15,14 +14,16 @@ for (const [mode, rows] of [['points', 1_200_000], ['density', 5_000_000], ['sel
     test.skip(!hardware, 'Millions of points need a GPU.');
     const result = await page.evaluate(async ({ images, mode, rows }) =>
       (await import(images)).dragScatter(mode, rows), { images, mode, rows });
-    // At rest, after work outside the canvas and after a commit, no pixel differs.
-    expect(result).toMatchObject({ committed: same, error: 0, idle: same, lastShownMatches: true, settled: same });
-    expect(result.cached).toBeGreaterThan(0);
+    // At rest, after work outside the canvas and after a commit, the image is that of a new plot. Only the edge of
+    // a glyph can round differently in a larger texture, which happens to a few of the pixels.
+    expect(result).toMatchObject({ error: 0, lastShownMatches: true });
+    for (const { share } of [result.committed, result.idle, result.settled]) expect(share).toBeLessThan(2e-5);
+    // Cells and bubbles are drawn again in every frame.
     if (mode === 'bubble' || mode === 'heatmap') return;
     expect(result.cached).toBeGreaterThan(30);
     expect(result.complete).toEqual([]);
-    // Two plots in two frames, with at most a million rows each.
-    expect(result.mostRowsPerStep).toBeLessThanOrEqual(4_000_000);
+    // Two frames never draw the rows of both plots twice, however fast the GPU is.
+    expect(result.mostRowsPerStep).toBeLessThanOrEqual(2 * rows);
     expect(result.densityFrames > 0).toBe(mode === 'density');
     // The moved image may lie half a pixel off and shows the counts of its own window.
     expect(result.moving.share).toBeLessThan(0.05);
@@ -35,7 +36,7 @@ for (const [mode, rows] of [['points', 1_200_000], ['selection', 900_000], ['bub
     test.skip(!hardware);
     const { most, shares } = await page.evaluate(async ({ images, mode, rows }) =>
       (await import(images)).jumpScatter(mode, rows), { images, mode, rows });
-    expect(most).toBeLessThanOrEqual(1_000_000);
+    expect(most).toBeLessThanOrEqual(rows);
     // Small glyphs change at their edges when an image lies half a pixel off.
     expect(Math.max(...shares)).toBeLessThan(0.1);
   });

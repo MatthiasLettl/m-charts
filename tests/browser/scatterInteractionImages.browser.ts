@@ -127,6 +127,8 @@ export async function dragScatter(mode: Mode, rows: number) {
   const zoomed = readPixels(gl);
   plot.commands.setViewport(viewportAt(offset + 0.01, 0.52), 'wheel', 'commit');
   await nextFrame();
+  // The counts of the new view follow in the background.
+  if (mode === 'bubble' || mode === 'heatmap') await wait(300);
   await nextFrame();
   const committed = readPixels(gl);
   const error = gl.getError();
@@ -135,6 +137,8 @@ export async function dragScatter(mode: Mode, rows: number) {
   const reference = async (viewport: ReturnType<typeof viewportAt>) => {
     const still = await mount(viewport);
     await nextFrame();
+    // Bubbles and heat maps of many rows are counted in the background, unless a complete image is asked for.
+    still.commands.render();
     await nextFrame();
     const pixels = readPixels(still.canvas.getContext('webgl2')!);
     still.dispose();
@@ -185,6 +189,7 @@ export async function jumpScatter(mode: Mode, rows: number) {
   for (const [index, offset] of offsets.entries()) {
     const still = await mount(viewportAt(offset, 0.1));
     await nextFrame();
+    still.commands.render();
     await nextFrame();
     shares.push(compare(frames[index]!, readPixels(still.canvas.getContext('webgl2')!)).share);
     still.dispose();

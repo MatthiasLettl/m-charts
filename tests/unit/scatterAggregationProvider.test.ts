@@ -35,44 +35,38 @@ const request = {
   xRange: { min: 0, max: 1.5 },
 };
 
-for (const backend of ['rust-wasm', 'typescript'] as const) {
-  const provider = new ScatterAggregationProvider();
-  for (const mode of ['heatmap', 'bubble'] as const) {
-    // X is unordered and a missing value precedes valid data. Sorting for
-    // viewport culling must preserve row masks and external source IDs.
-    const build = (input: FastScatterPointColumns) =>
-      provider.build(input, spec, { ...request, mode }, backend).subplots[0]!;
-    const filtered = build(columns);
-    assert.equal(provider.backend, backend);
-    assert.deepEqual([...filtered.sourceIndices].sort(), [0, 2]);
-    assert.equal(filtered.selectedCounts.reduce((a, b) => a + b, 0), 1);
-    assert.equal(filtered.hovered.reduce((a, b) => a + b, 0), 1);
-
-    provider.updateActiveMask(undefined);
-    const all = build({ ...columns, activeMask: undefined });
-    assert.deepEqual([...all.sourceIndices].sort(), [0, 1, 2]);
-    assert.equal(all.selectedCounts.reduce((a, b) => a + b, 0), 2);
-
-    provider.reset();
-    const reordered = build({ ...columns, x: new Float64Array([0, 1, 2, 3, 4]) });
-    assert.deepEqual([...reordered.sourceIndices].sort(), [3, 4]);
-    assert.equal(provider.backend, backend);
-    provider.reset();
+const provider = new ScatterAggregationProvider();
+const count = (input: FastScatterPointColumns, options: { mode: 'bubble' | 'heatmap' } & Partial<typeof request>) => {
+  const work = provider.start(input, { ...request, ...options });
+  for (;;) {
+    const step = work.next();
+    if (step.done) return step.value.subplots[0]!;
   }
-}
-
+};
 for (const mode of ['heatmap', 'bubble'] as const) {
-  const provider = new ScatterAggregationProvider();
-  const sparse = { ...columns, sourceIndex: new Uint32Array([14, 99, 12, 21, 22]) };
-  const filtered = provider.build(sparse, spec, {
-    ...request, mode, hoverSourceIndex: 12, selectedSourceIndices: new Uint32Array([21, 22]),
-  }, 'auto').subplots[0]!;
-  assert.equal(provider.backend, 'typescript');
-  assert.deepEqual([...filtered.sourceIndices].sort(), [12, 21]);
+  // X is unordered and a missing value precedes valid data. Row masks and
+  // external source IDs stay those of the row.
+  const filtered = count(columns, { mode });
+  assert.deepEqual([...filtered.sourceIndices].sort(), [0, 2]);
   assert.equal(filtered.selectedCounts.reduce((a, b) => a + b, 0), 1);
   assert.equal(filtered.hovered.reduce((a, b) => a + b, 0), 1);
-  provider.build(sparse, spec, { ...request, mode, selectedSourceIndices: undefined }, 'auto');
-  assert.equal(provider.backend, 'rust-wasm');
+
+  provider.reset();
+  const all = count({ ...columns, activeMask: undefined }, { mode });
+  assert.deepEqual([...all.sourceIndices].sort(), [0, 1, 2]);
+  assert.equal(all.selectedCounts.reduce((a, b) => a + b, 0), 2);
+
+  provider.reset();
+  const reordered = count({ ...columns, x: new Float64Array([0, 1, 2, 3, 4]) }, { mode });
+  assert.deepEqual([...reordered.sourceIndices].sort(), [3, 4]);
+
+  provider.reset();
+  const sparse = { ...columns, sourceIndex: new Uint32Array([14, 99, 12, 21, 22]) };
+  const marked = count(sparse, { mode, hoverSourceIndex: 12, selectedSourceIndices: new Uint32Array([21, 22]) });
+  assert.deepEqual([...marked.sourceIndices].sort(), [12, 21]);
+  assert.equal(marked.selectedCounts.reduce((a, b) => a + b, 0), 1);
+  assert.equal(marked.hovered.reduce((a, b) => a + b, 0), 1);
+  provider.reset();
 }
 
 // The previous prefix can end in a non-finite value. A later finite

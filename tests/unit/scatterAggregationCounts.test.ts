@@ -1,0 +1,152 @@
+import assert from 'node:assert/strict';
+import {
+  buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation,
+} from '../../packages/m-charts/src/m-scatter/core/aggregation.js';
+import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
+import type { AggregationWork } from '../../packages/m-charts/src/m-scatter/core/aggregationRun.js';
+import type {
+  FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns, FastScatterRange,
+} from '../../packages/m-charts/src/m-scatter/core/types.js';
+import { buildFastScatterWebgpuBubbleAggregation } from '../../packages/m-charts/src/m-scatter-webgpu/core/aggregation.js';
+
+let seed = 11;
+const random = () => (seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const finish = (work: AggregationWork): FastScatterAggregationSet => {
+  for (;;) {
+    const step = work.next();
+    if (step.done) return step.value;
+  }
+};
+
+interface Expected { count: number; hovered: number; selected: number; sources: number[]; x: number; y: number }
+
+/** The rows of every bubble or cell, found in the most simple way. */
+function group(columns: FastScatterPointColumns, request: FastScatterAggregationRequest): Expected[] {
+  const { xRange } = request;
+  const { plotHeightPx, plotWidthPx, yKey, yRange } = request.subplots[0]!;
+  const y = columns.y[yKey]!;
+  const selected = new Set(request.selectedSourceIndices);
+  const groups = new Map<string, Expected>();
+  const [low, high] = [Math.min(yRange.min, yRange.max), Math.max(yRange.min, yRange.max)];
+  const binPx = request.mode === 'heatmap' ? request.heatBinPx : 0;
+  const bin = (value: number, { max, min }: FastScatterRange, sizePx: number) => {
+    const count = Math.max(1, Math.ceil(sizePx / binPx));
+    return Math.min(count - 1, Math.max(0, Math.floor((value - min) / ((max - min) / count))));
+  };
+  for (let row = 0; row < columns.x.length; row += 1) {
+    const place = { x: columns.x[row]!, y: y[row]! };
+    const isActive = ((columns.activeMask?.[row >> 5] ?? -1) & (1 << (row & 31))) !== 0;
+    if (!isActive || !(place.x >= xRange.min && place.x <= xRange.max && place.y >= low && place.y <= high)) continue;
+    if (binPx > 0) {
+      place.x = bin(place.x, xRange, plotWidthPx);
+      place.y = bin(place.y, { max: high, min: low }, plotHeightPx);
+    }
+    const key = `${place.x} ${place.y}`;
+    const found = groups.get(key) ?? { ...place, count: 0, hovered: 0, selected: 0, sources: [] };
+    groups.set(key, found);
+    const source = columns.sourceIndex?.[row] ?? row;
+    found.count += 1;
+    found.sources.push(source);
+    if (selected.has(source)) found.selected += 1;
+    if (source === request.hoverSourceIndex) found.hovered = 1;
+  }
+  for (const { sources } of groups.values()) sources.sort((left, right) => left - right);
+  return [...groups.values()].sort(request.mode === 'heatmap'
+    ? (left, right) => left.y - right.y || left.x - right.x
+    : (left, right) => left.x - right.x || left.y - right.y);
+}
+
+function read(aggregation: FastScatterAggregationSet): Expected[] {
+  const subplot = aggregation.subplots[0]!;
+  const found: Expected[] = [];
+  for (let index = 0; index < subplot.counts.length; index += 1) {
+    if (subplot.counts[index] === 0) continue;
+    const offset = subplot.membershipOffsets[index]!;
+    found.push({
+      count: subplot.counts[index]!,
+      hovered: subplot.hovered[index]!,
+      selected: subplot.selectedCounts[index]!,
+      sources: [...subplot.sourceIndices.subarray(offset, offset + subplot.membershipCounts[index]!)],
+      x: 'centerX' in subplot ? subplot.centerX[index]! : index % subplot.xBinCount,
+      y: 'centerY' in subplot ? subplot.centerY[index]! : Math.floor(index / subplot.xBinCount),
+    });
+  }
+  return found;
+}
+
+const views: { x: FastScatterRange; y: FastScatterRange }[] = [
+  { x: { min: -10, max: 10 }, y: { min: -10, max: 10 } },
+  { x: { min: 0.1, max: 0.7 }, y: { min: 0.2, max: 0.9 } },
+  { x: { min: 0.3, max: 0.35 }, y: { min: 0.5, max: 0.8 } },
+  { x: { min: 4, max: 5 }, y: { min: 0, max: 1 } },
+];
+for (const length of [0, 1, 40, 20_000]) {
+  for (const Column of [Float32Array, Float64Array]) {
+    for (const steps of [0, 16]) {
+      for (const order of ['row', 'shuffled', 'sorted'] as const) {
+        const value = () => steps > 0 ? Math.floor(random() * steps) / steps : random();
+        const x = Column.from({ length }, value);
+        const y = Column.from({ length }, value);
+        if (order === 'sorted') x.sort();
+        else for (let row = 0; row < length; row += 41) x[row] = [Number.NaN, Number.POSITIVE_INFINITY, -0][row % 3]!;
+        const sourceIndex = order === 'shuffled'
+          ? Uint32Array.from({ length }, (_, row) => (length - row) * 2)
+          : undefined;
+        const mask = Uint32Array.from({ length: Math.ceil(length / 32) }, () => random() * 2 ** 32);
+        const columns: FastScatterPointColumns = { ids: [], sourceIndex, x, y: { y } };
+        // Like a chart: the data stays while the view and the selection change.
+        const provider = new ScatterAggregationProvider();
+        const hoverSourceIndex = sourceIndex?.[3] ?? 3;
+        const some = Uint32Array.from({ length: length >> 3 }, () => Math.floor(random() * length));
+        for (const activeMask of [undefined, mask]) {
+          provider.reset();
+          for (const selectedSourceIndices of [undefined, some]) {
+            for (const view of views) {
+              const request = {
+                hoverSourceIndex, selectedSourceIndices, xRange: view.x,
+                subplots: [{ plotHeightPx: 200, plotId: 'y', plotWidthPx: 300, yKey: 'y', yRange: view.y }],
+              };
+              const input = { ...columns, activeMask };
+              const name = `${length} ${Column.name} ${steps} ${order} ${activeMask !== undefined} ${view.x.min}`;
+              const bubbles = { ...request, mode: 'bubble' as const };
+              const places = group(input, bubbles).map((place) => ({ ...place, x: place.x + 0, y: place.y + 0 }));
+              const clean = (found: Expected[]) => found.map((place) => ({ ...place, x: place.x + 0, y: place.y + 0 }));
+              assert.deepEqual(clean(read(finish(provider.start(input, bubbles)))), places, name);
+              assert.deepEqual(clean(read(buildFastScatterBubbleAggregation(input, bubbles))), places, name);
+              const cells = { ...request, heatBinPx: 12, mode: 'heatmap' as const };
+              assert.deepEqual(read(finish(provider.start(input, cells))), group(input, cells), name);
+              assert.deepEqual(read(buildFastScatterHeatmapAggregation(input, cells)), group(input, cells), name);
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+// More bubbles than the limit: no pixel loses its last bubble, and selected ones stay.
+{
+  const length = 200_000;
+  const x = Float32Array.from({ length }, () => random() ** 3);
+  const y = Float32Array.from({ length }, () => random() ** 3);
+  for (let row = 0; row < 3_000; row += 1) {
+    x[row] = x[row % 30]!;
+    y[row] = y[row % 30]!;
+  }
+  const size = 100;
+  const limit = 45_000;
+  const view = { min: 0, max: 1 };
+  const selectedSourceIndices = Uint32Array.of(5, 70_000, 150_001);
+  const [subplot] = buildFastScatterWebgpuBubbleAggregation({ ids: [], x, y: { y } } as FastScatterPointColumns, {
+    mode: 'bubble', selectedSourceIndices, xRange: view,
+    subplots: [{ plotHeightPx: size, plotId: 'y', plotWidthPx: size, yKey: 'y', yRange: view }],
+  }, limit).subplots;
+  assert.ok(subplot!.aggregateCount <= limit);
+  assert.equal(subplot!.totalAggregateCount, length - 3_000 + 30);
+  const toPixel = (left: number, top: number) => Math.floor(left * size) * size + Math.floor(top * size);
+  const drawn = new Set(Array.from(subplot!.centerX, (left, index) => toPixel(left, subplot!.centerY[index]!)));
+  const all = new Set(Array.from(x, (left, row) => toPixel(left, y[row]!)));
+  assert.equal(drawn.size, all.size);
+  assert.equal(subplot!.selectedCounts.reduce((sum, count) => sum + count, 0), 3);
+  assert.equal(subplot!.counts.filter((count) => count === 100).length, 30);
+}
