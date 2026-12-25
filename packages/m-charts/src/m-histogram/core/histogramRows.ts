@@ -71,11 +71,16 @@ export class HistogramRows {
     return [...this.numbers.values()].every(({ rows }) => rows.isInOrder());
   }
 
+  /** The same, or whether the rest has to wait until the visible rows stay as they are. */
+  isDone(): boolean {
+    return [...this.numbers.values()].every(({ rows }) => rows.isDone());
+  }
+
   /** Puts the rows of the columns that were needed so far in order. */
   *work(): RowWork<void> {
-    while (!this.isInOrder()) {
+    while (!this.isDone()) {
       for (const { rows } of this.numbers.values()) yield* rows.prepare();
-      [...this.numbers.values()].find(({ rows }) => !rows.isInOrder())?.rows.sortSome();
+      [...this.numbers.values()].find(({ rows }) => !rows.isDone())?.rows.sortSome();
       yield;
     }
   }

@@ -11,6 +11,7 @@ import {
   buildHistogramBins, createBinSizeLookup, createCategoryBinPlan, type CachedSubplot, type HistogramBuildCounters,
 } from '../core/aggregation.js';
 import { isCategoryParameter, prepareHistogramRows } from '../core/aggregationPlanner.js';
+import { SETTLED_MASK_MS } from '../core/binRows.js';
 import { HistogramRows, histogramIndexKey, registerHistogramRows } from '../core/histogramRows.js';
 import { runInSlices } from '../../plot-engine/core/rowWork.js';
 import type { HistogramAggregationProvider } from './types.js';
@@ -50,6 +51,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   private lastBuildMs = 0;
   /** The rows that are put in order at the moment. */
   private orderedRows: HistogramRows | null = null;
+  private orderTimer: ReturnType<typeof setTimeout> | undefined;
   private preparation: Preparation | null = null;
   private resolvedBackend: ResolvedAggregationBackend;
   private selection: { readonly ids: HistogramAggregationRequest['selectedSourceIndices']; readonly isOutside: boolean } | null = null;
@@ -96,6 +98,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   }
 
   dispose(): void {
+    clearTimeout(this.orderTimer);
     this.cache.clear();
     this.preparation = null;
     this.selection = null;
@@ -175,10 +178,19 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   /** Later views need the order of the rows. The first image does not wait for it. */
   private putInOrder(rows: HistogramRows): void {
     if (this.orderedRows === rows || rows.isInOrder() || typeof requestAnimationFrame !== 'function') return;
+    clearTimeout(this.orderTimer);
+    if (rows.isDone()) {
+      this.orderTimer = setTimeout(() => { if (this.preparation?.rows === rows) this.putInOrder(rows); }, SETTLED_MASK_MS);
+      return;
+    }
     this.orderedRows = rows;
     const finish = () => { if (this.orderedRows === rows) this.orderedRows = null; };
     // Without the memory for it, a build that needs the order reports the error.
-    void runInSlices(rows.work(), () => this.preparation?.rows === rows, true).then(finish, finish);
+    void runInSlices(rows.work(), () => this.preparation?.rows === rows, true).then((result) => {
+      finish();
+      // The visible rows changed in the meantime.
+      if (result !== null && this.preparation?.rows === rows) this.putInOrder(rows);
+    }, finish);
   }
 }
 
