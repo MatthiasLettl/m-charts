@@ -1,0 +1,61 @@
+/** A place in a picture without a distorted side: its middle, and how much of it is visible from top to bottom. */
+export interface Place { readonly span: number; readonly x: number; readonly y: number }
+interface Rect { readonly heightCssPx: number; readonly widthCssPx: number }
+
+/** Both axes in the same scale, whatever shape the chart has. */
+export function toViewport({ span, x, y }: Place, { heightCssPx, widthCssPx }: Rect, plotId: string) {
+  const halfWidth = span * widthCssPx / Math.max(1, heightCssPx) / 2;
+  return { x: { max: x + halfWidth, min: x - halfWidth }, yByPlot: { [plotId]: { max: y + span / 2, min: y - span / 2 } } };
+}
+
+export function toPlace(viewport: ReturnType<typeof toViewport>, plotId: string): Place {
+  const y = viewport.yByPlot[plotId]!;
+  return { span: y.max - y.min, x: (viewport.x.min + viewport.x.max) / 2, y: (y.min + y.max) / 2 };
+}
+
+/** Shows a circle of this radius completely, on wide and on narrow screens. */
+export const fitSpan = (radius: number, { heightCssPx, widthCssPx }: Rect) => 2 * radius * Math.max(1, heightCssPx / Math.max(1, widthCssPx));
+
+export const easeInOut = (share: number) => (share < 0.5 ? 4 * share ** 3 : 1 - (2 - 2 * share) ** 3 / 2);
+
+/** Where a flight is after a share of its time. The target keeps its direction, so it never leaves the picture on the way in. */
+export function getFlightPlace(from: Place, to: Place, share: number): Place {
+  if (share >= 1) return to;
+  const span = from.span * (to.span / from.span) ** share;
+  const rest = Math.abs(from.span - to.span) < 1e-3 * from.span ? 1 - share : (span - to.span) / (from.span - to.span);
+  return { span, x: to.x + (from.x - to.x) * rest, y: to.y + (from.y - to.y) * rest };
+}
+
+export const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/** Calls `step` once per frame with the share of the time that has passed. Stops with the signal. */
+export function animate(durationMs: number, signal: AbortSignal, step: (share: number) => void): Promise<boolean> {
+  return new Promise((resolve) => {
+    let startedAt: number | null = null;
+    const tick = (now: number) => {
+      if (signal.aborted) {
+        resolve(false);
+        return;
+      }
+      startedAt ??= now;
+      const share = durationMs <= 0 ? 1 : Math.min(1, (now - startedAt) / durationMs);
+      step(share);
+      if (share >= 1) resolve(true);
+      else requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+/** Resolves early when the signal aborts. */
+export const wait = (durationMs: number, signal: AbortSignal): Promise<void> => new Promise((resolve) => {
+  if (signal.aborted) {
+    resolve();
+    return;
+  }
+  const timer = setTimeout(resolve, durationMs);
+  signal.addEventListener('abort', () => {
+    clearTimeout(timer);
+    resolve();
+  }, { once: true });
+});

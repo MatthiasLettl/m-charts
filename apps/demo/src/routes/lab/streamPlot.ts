@@ -1,0 +1,113 @@
+import {
+  createDefaultLineAxes, createDefaultLineBindings, createLineStreamingPlot, type LineStreamBatch,
+} from '@matthiaslettl/m-charts';
+
+import { createSensors, SENSOR_KEYS } from '../../data/lab/sensors.ts';
+import type { ThemeMode } from '../../state/themeMode.ts';
+import { getLineTheme } from '../../theme/plotTheme.ts';
+import type { FrameMeter } from './frameMeter.ts';
+import type { PlotInfo } from './useLabRun.ts';
+
+/** From the first sensor at the top to the last one at the bottom. */
+export const SENSOR_COLORS = {
+  dark: [[255, 112, 140], [255, 178, 90], [94, 226, 166], [84, 182, 255], [172, 138, 255]],
+  light: [[206, 28, 84], [204, 88, 8], [4, 128, 84], [18, 92, 206], [106, 56, 206]],
+} as const satisfies Record<ThemeMode, readonly (readonly [number, number, number])[]>;
+
+const ID = 'sensors';
+const BATCH_MS = 100;
+export const WINDOW_SECONDS = 5;
+const SHOWN = { max: 4.75, min: -0.75 };
+
+export interface Stream {
+  readonly dispose: () => void;
+  readonly follow: (what: 'all' | 'latest') => void;
+  readonly getRowCount: () => number;
+  readonly info: PlotInfo;
+}
+
+/** Rows that keep coming until the memory for them is full. */
+async function* receive(rowsPerSecond: number, maxRows: number, signal: AbortSignal): AsyncGenerator<LineStreamBatch> {
+  const sensors = createSensors(rowsPerSecond);
+  const startedAt = performance.now();
+  let sent = 0;
+  while (sent < maxRows && !signal.aborted) {
+    // What was due while the page was busy or hidden comes in one piece, but never more than a second of it.
+    const due = Math.floor((performance.now() - startedAt + BATCH_MS) / 1000 * rowsPerSecond);
+    const count = Math.min(maxRows - sent, Math.max(1, Math.min(rowsPerSecond, due - sent)));
+    const { time, values } = sensors.read(count);
+    sent += count;
+    yield { columns: { ids: new Array<string>(count).fill(''), x: time, y: values } };
+    await new Promise((resolve) => setTimeout(resolve, BATCH_MS));
+  }
+}
+
+export async function createStream(host: HTMLElement, { formatTime, maxRows, meter, onFollow, renderer, rowsPerSecond, signal, themeMode }: {
+  formatTime: (seconds: number, digits: number) => string; maxRows: number; meter: FrameMeter; onFollow: (what: 'all' | 'latest' | null) => void;
+  renderer: 'auto' | 'webgl2' | 'webgpu'; rowsPerSecond: number; signal: AbortSignal; themeMode: ThemeMode;
+}): Promise<Stream> {
+  const receiving = new AbortController();
+  signal.addEventListener('abort', () => receiving.abort(signal.reason), { once: true });
+  const colors = SENSOR_COLORS[themeMode];
+  let following: 'all' | 'latest' | null = 'latest';
+  let shownEnd = 0;
+  const plot = await createLineStreamingPlot(host, {
+    axisMode: 'x', canvasLabel: 'Sensors',
+    dataSource: {
+      batches: receive(rowsPerSecond, maxRows, receiving.signal), expectedCount: maxRows, idAt: String,
+      spec: { plots: [{ id: ID, label: '', lines: SENSOR_KEYS.map((yKey, index) => ({ color: [...colors[index]!, 255] as const, width: 1.25, yKey })) }], xLabel: '' },
+    },
+    mode: 'pan', navigatorCssPx: 0, renderer, requestTimestampQuery: true, signal, theme: getLineTheme(themeMode),
+    viewport: { x: { max: WINDOW_SECONDS, min: 0 }, yByPlot: { [ID]: SHOWN } }, viewportPolicy: 'preserve',
+  });
+  plot.streaming.done.catch((error: unknown) => { if (!receiving.signal.aborted) console.warn(error); });
+  plot.on('metrics', meter.metrics);
+  plot.use(createDefaultLineAxes({
+    formatTick({ axis, value }) {
+      if (axis === 'y') return '';
+      const { max, min } = plot.commands.getStateSnapshot().viewport.x;
+      return formatTime(value, Math.min(6, Math.max(0, Math.ceil(-Math.log10((max - min) / 5)) + 1)));
+    },
+    xTickCount: host.clientWidth < 600 ? 3 : 6,
+    yTitle: false,
+  }));
+  const zoom = { action: 'zoom', axisMode: 'x' } as const;
+  const pan = { action: 'pan', axisMode: 'x' } as const;
+  plot.use(createDefaultLineBindings({
+    gestures: {
+      click: false, 'double-click': false, drag: pan, 'key:escape': false, move: false, 'right-drag': zoom, 'touch-drag': pan, 'touch-hold-drag': false, 'touch-pinch': zoom, wheel: zoom,
+    },
+    inputElement: host, suppressContextMenu: true,
+  }));
+  plot.on('viewportchange', ({ reason }) => {
+    if (reason === 'programmatic' || reason === 'stream' || following === null) return;
+    following = null;
+    onFollow(null);
+  });
+  const getEnd = () => plot.streaming.getProgress().loadedCount / rowsPerSecond;
+  let frame = requestAnimationFrame(function step() {
+    frame = requestAnimationFrame(step);
+    const end = getEnd();
+    if (following === null || end === 0) return;
+    // Rows arrive in bundles. The picture glides after them.
+    const next = Math.abs(end - shownEnd) > 2 || shownEnd > end ? end : Math.min(end, shownEnd + (end - shownEnd) * 0.12);
+    if (next - shownEnd < 1e-4) return;
+    shownEnd = next;
+    const x = { max: Math.max(WINDOW_SECONDS, next), min: following === 'all' ? 0 : Math.max(0, next - WINDOW_SECONDS) };
+    plot.commands.setViewport({ x, yByPlot: { [ID]: SHOWN } }, 'programmatic');
+  });
+  return {
+    dispose() {
+      cancelAnimationFrame(frame);
+      receiving.abort();
+      plot.dispose();
+    },
+    follow(what) {
+      following = what;
+      shownEnd = 0;
+      onFollow(what);
+    },
+    getRowCount: () => plot.streaming.getProgress().loadedCount,
+    info: plot.getDiagnostics(),
+  };
+}

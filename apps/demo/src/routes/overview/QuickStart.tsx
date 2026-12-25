@@ -2,6 +2,7 @@ import { Check, Copy } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
+import { Code } from '../../components/ui/code.tsx';
 import exampleSource from './quickStart.example.ts?raw';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getOverviewTexts } from '../../intl/texts/overview.ts';
@@ -30,7 +31,7 @@ export function QuickStart() {
           role="region"
           tabIndex={0}
         >
-          <code className="bg-transparent p-0 text-[length:inherit]">{highlight(EXAMPLE)}</code>
+          <code className="bg-transparent p-0 text-[length:inherit]"><Code source={EXAMPLE} /></code>
         </pre>
       </div>
     </div>
@@ -57,13 +58,4 @@ function CopyButton({ label, text }: { label: string; text: string }) {
       {copied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}
     </Button>
   );
-}
-
-/** Comments, strings and keywords are all this example needs. */
-function highlight(source: string) {
-  return source.split(/(\/\/.*|'[^']*'|\b(?:import|from|const|await)\b)/u).map((part, index) => {
-    if (index % 2 === 0) return part;
-    const className = part.startsWith('//') ? 'text-muted-foreground' : part.startsWith("'") ? 'text-code-string' : 'text-code-keyword';
-    return <span className={className} key={index}>{part}</span>;
-  });
 }

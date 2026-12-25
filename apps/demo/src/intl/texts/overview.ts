@@ -12,6 +12,13 @@ export const getOverviewTexts = createTexts({
   'Open the explorer': 'Explorer öffnen',
   'Browse charts': 'Diagramme ansehen',
 
+  'Lab': 'Lab',
+  'How far does your device go?': 'Wie viel schafft dein Gerät?',
+  'Fly into a galaxy of five million stars, let half a million new rows arrive per second, or write your name with points. The device test shows where the limit is, and why.':
+    'Flieg in eine Galaxie aus fünf Millionen Sternen, lass jede Sekunde eine halbe Million neue Zeilen ankommen oder schreib deinen Namen mit Punkten. Der Gerätetest zeigt, wo die Grenze liegt und warum.',
+  'Open the lab': 'Lab öffnen',
+  'Test my device': 'Mein Gerät testen',
+
   'What m-charts does, and what it leaves to you': 'Was m-charts übernimmt und was es dir überlässt',
   'm-charts does the work that has to stay fast with millions of rows. The decisions that shape your product stay in your code. Default gestures and axes get you started, and you can replace them.':
     'm-charts erledigt die Arbeit, die auch bei Millionen Zeilen schnell bleiben muss. Die Entscheidungen, die dein Produkt ausmachen, bleiben in deinem Code. Mit den mitgelieferten Gesten und Achsen kannst du sofort loslegen und sie später ersetzen.',

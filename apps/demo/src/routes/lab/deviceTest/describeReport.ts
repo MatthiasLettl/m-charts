@@ -1,0 +1,67 @@
+import type { LabTexts } from '../../../intl/texts/lab.ts';
+import { SITE_URL } from '../../../pageMeta.ts';
+import { SLOWER, type TestReport } from './runDeviceTest.ts';
+
+export interface DeviceInfo {
+  readonly gpu: string | null;
+  readonly isSoftware: boolean;
+  readonly looks: 'density' | 'points';
+  readonly pixels: readonly [width: number, height: number];
+  readonly renderer: 'webgl2' | 'webgpu';
+}
+
+/** The largest level that worked, or null. */
+export const findBest = ({ failedAt, steps }: TestReport): number | null => steps.filter(({ count }) => count !== failedAt).at(-1)?.count ?? null;
+
+export const formatMs = (value: number, t: LabTexts): string => (
+  value < 100 ? t('{$value} ms', { value: t.number(value, { maximumFractionDigits: value < 10 ? 1 : 0 }) })
+    : t('{$value} s', { value: t.number(value / 1000, { maximumFractionDigits: 2, minimumFractionDigits: 2 }) })
+);
+
+export function describeHeadline(report: TestReport, t: LabTexts): string {
+  const best = findBest(report);
+  if (report.end === 'hidden') return t('The test stopped, because the page was not visible.');
+  if (report.end === 'aborted') return best === null ? t('Test cancelled.') : t('Cancelled. Smooth up to {$count :number} points so far.', { count: best });
+  if (best === null) return t('Even the smallest level was too much for this device.');
+  return report.end === 'top' ? t('No limit found up to {$count :number} points.', { count: best }) : t('Smooth up to {$count :number} points.', { count: best });
+}
+
+/** Why it ended there, and what else to know about the numbers. */
+export function describeNotes(report: TestReport, { isSoftware, looks }: DeviceInfo, t: LabTexts): readonly string[] {
+  const { cause, end, failedAt, screenMs, slowdown, steps } = report;
+  const count = failedAt ?? 0;
+  const isSample = steps.some(({ count: all, drawnPoints }) => drawnPoints !== null && drawnPoints < all * 0.9);
+  const notes = [
+    end === 'slow' ? t('With {$count :number} it fell below 30 pictures per second, twice in a row.', { count }) : null,
+    end === 'incomplete' ? t('With {$count :number} the complete picture took longer than a second, twice in a row.', { count }) : null,
+    end === 'memory' ? t('With {$count :number} the memory of the browser ran out.', { count }) : null,
+    end === 'failed' ? t('With {$count :number} the chart did not start.', { count }) : null,
+    cause === 'pixels' ? t('A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.') : null,
+    cause === 'points' ? t('A quarter of the points helped most: the number of points is the limit.') : null,
+    cause === 'renderer' ? t('The other renderer helped most. You can switch in the header.') : null,
+    cause === 'unknown' ? t('Neither fewer pixels nor fewer points nor the other renderer helped much. Other programs or the processor may be the limit.') : null,
+    isSoftware ? t('This browser draws without the graphics card. With one it would be much faster.') : null,
+    isSample && looks === 'points' ? t('WebGPU draws at most a million points at once, chosen so that the shape stays. WebGL2 draws all of them. Selecting always checks every point.') : null,
+    slowdown !== null && slowdown > SLOWER ? t('At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.', {
+      share: t.number(slowdown - 1, { style: 'percent' }),
+    }) : null,
+    t('This screen shows {$count :number} pictures per second, so nothing can be faster.', { count: Math.round(1000 / screenMs) }),
+  ];
+  return notes.filter((note) => note !== null);
+}
+
+/** The result as text, for a chat or an issue. */
+export function writeReport(report: TestReport, device: DeviceInfo, t: LabTexts): string {
+  const { gpu, looks, pixels: [width, height], renderer } = device;
+  return [
+    `m-charts · ${t('Device test')} · ${new Date().toLocaleDateString(t.locale, { dateStyle: 'medium' })}`,
+    describeHeadline(report, t),
+    [renderer === 'webgpu' ? 'WebGPU' : 'WebGL2', gpu, `${width} × ${height} px`, looks === 'density' ? t('Density') : t('Points')].filter((part) => part !== null).join(' · '),
+    '',
+    ...report.steps.map((step) => `${t.number(step.count)}: ${t('{$fps :number} fps', { fps: Math.round(step.fps) })}, ${t('slowest')} ${formatMs(step.slowestMs, t)}, ${
+      t('start')} ${formatMs(step.startMs, t)}, ${t('complete')} ${formatMs(step.completeMs, t)}, ${t('selection')} ${formatMs(step.selectMs, t)}`),
+    '',
+    ...describeNotes(report, device, t),
+    `${SITE_URL}/lab?experiment=test`,
+  ].join('\n');
+}

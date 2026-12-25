@@ -4,15 +4,19 @@
  *   pnpm dev --port 5292
  *   pnpm exec tsx scripts/capture-start-page.ts http://localhost:5292
  *
- * Add `tour`, `tour-de`, `cards`, `card-map`, `previews` or `preview-map` for only a part of them.
+ * Add `tour`, `tour-de`, `cards`, `card-map`, `previews`, `preview-map`, `lab` or `icon` for only a part of them.
  * Needs a GPU with WebGPU. Run it again when the explorer or the charts look different.
  */
 import { readFile, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+
 import { chromium, type Locator, type Page } from '@playwright/test';
 
 const base = process.argv[2] ?? 'http://localhost:5173';
 const demo = new URL('../apps/demo/', import.meta.url);
 const assets = new URL('src/assets/', demo);
+/** The drawing for 48 pixels and more. */
+const LOGO = new URL('../docs/logo/mark.svg', import.meta.url);
 const THEMES = ['light', 'dark'] as const;
 
 type Box = Readonly<Record<'height' | 'width' | 'x' | 'y', number>>;
@@ -170,6 +174,24 @@ async function captureCard(theme: (typeof THEMES)[number], chart: 'histogram' | 
   await page.close();
 }
 
+/** Opens the galaxy without the words on top of it. */
+async function openGalaxy(page: Page): Promise<Box> {
+  await page.goto(`${base}/lab?renderer=webgpu&points=5000000`);
+  await page.addStyleTag({ content: '[data-testid="lab-controls"], [data-testid="lab-words"], [data-testid="lab-caption"] { visibility: hidden !important }' });
+  await page.getByTestId('lab-hud').getByText('5,000,000 stars').waitFor({ state: 'attached', timeout: 60_000 });
+  await page.waitForTimeout(5000);
+  return inside(await boxOf(page.getByTestId('lab-plot')), { bottom: 48, left: 104, right: 12, top: 12 });
+}
+
+/** The galaxy with room for words on its left. */
+async function captureLab(theme: (typeof THEMES)[number]): Promise<void> {
+  const page = await browser.newPage({ colorScheme: theme, deviceScaleFactor: 2, reducedMotion: 'reduce', viewport: { height: 720, width: 2000 } });
+  const box = await openGalaxy(page);
+  const [height, width] = [440, 1232];
+  await save(page, `lab-${theme}`, { height, width, x: box.x + box.width / 2 - width * 0.68, y: box.y + (box.height - height) / 2 }, 0.6);
+  await page.close();
+}
+
 const PREVIEW = { height: 630, width: 1200 };
 const PANEL = { height: 384, width: 1088 };
 const PANEL_GAP = 20;
@@ -223,6 +245,12 @@ const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture
     await page.close();
     return [[picture]];
   },
+  async lab() {
+    const page = await browser.newPage({ colorScheme: 'dark', deviceScaleFactor: 2, reducedMotion: 'reduce', viewport: { height: 720, width: 1660 } });
+    const picture = await take(page, await openGalaxy(page), PANEL.width, PANEL.height);
+    await page.close();
+    return [[picture]];
+  },
   async line() {
     const page = await openExplorer('wind', { height: 1400, width: 1000 });
     const plot = page.getByRole('region', { name: 'Power by Time' }).locator('canvas').first();
@@ -267,8 +295,8 @@ const PREVIEWS: Readonly<Record<string, () => Promise<readonly (readonly Picture
 async function capturePreview(name: string, headline: string, credit = ''): Promise<void> {
   const columns = await PREVIEWS[name]!();
   const read = async (path: string) => (await readFile(new URL(path, demo))).toString('base64');
-  const [logo, sans, mono] = await Promise.all([
-    read('public/favicon.svg'),
+  const [mark, sans, mono] = await Promise.all([
+    readFile(LOGO, 'utf8'),
     read('node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2'),
     read('node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2'),
   ]);
@@ -280,7 +308,7 @@ async function capturePreview(name: string, headline: string, credit = ''): Prom
     body { background: radial-gradient(60% 70% at 100% 0, #1e1033, #0000), radial-gradient(40% 50% at 0 100%, #06281c, #0000), #09090b;
       color: #fafafa; font-family: Sans; height: 630px; overflow: hidden; padding: 48px 56px }
     header { align-items: center; display: flex; gap: 20px; height: 72px }
-    header img { height: 72px; width: 72px }
+    header svg { background: #18181b; border-radius: 22%; height: 72px; width: 72px }
     header b { font-size: 68px; font-weight: 700; letter-spacing: -0.05em; line-height: 1 }
     address { font: 500 19px/32px Mono; margin-left: auto; text-align: right }
     address span { color: #a1a1aa; display: block }
@@ -292,7 +320,7 @@ async function capturePreview(name: string, headline: string, credit = ''): Prom
     main div { display: grid; gap: ${PANEL_GAP}px }
     main img { border: 1px solid #27272a; border-radius: 16px; display: block }
   </style>
-  <header><img src="data:image/svg+xml;base64,${logo}"><b>m-charts</b><address>m-charts.matthiaslettl.com<span>npm i @matthiaslettl/m-charts</span></address></header>
+  <header>${mark}<b>m-charts</b><address>m-charts.matthiaslettl.com<span>npm i @matthiaslettl/m-charts</span></address></header>
   <p>${headline}</p>
   <main>${columns.map((pictures) => `<div>${pictures.map(({ height, source, width }) =>
     `<img height="${height}" src="${source}" width="${width}">`).join('')}</div>`).join('')}<small>${credit}</small></main>`);
@@ -304,7 +332,16 @@ async function capturePreview(name: string, headline: string, credit = ''): Prom
   await page.close();
 }
 
+/** Phones round its corners themselves. */
+async function captureIcon(): Promise<void> {
+  const page = await browser.newPage({ viewport: { height: 180, width: 180 } });
+  await page.setContent(`<style>* { margin: 0 } svg { background: #18181b; color: #fafafa; display: block }</style>${await readFile(LOGO, 'utf8')}`);
+  await page.screenshot({ path: fileURLToPath(new URL('public/apple-touch-icon.png', demo)) });
+  await page.close();
+}
+
 const only = process.argv[3];
+if (only === undefined || only === 'icon') await captureIcon();
 for (const theme of THEMES) {
   for (const language of ['en', 'de'] as const) {
     if (only === undefined || only === 'tour' || only === `tour-${language}`) {
@@ -313,10 +350,12 @@ for (const theme of THEMES) {
   }
   await Promise.all((['scatter', 'line', 'map', 'histogram', 'parallel', 'table'] as const)
     .filter((chart) => [undefined, 'cards', `card-${chart}`].includes(only)).map((chart) => captureCard(theme, chart)));
+  if (only === undefined || only === 'lab') await captureLab(theme);
 }
 await Promise.all([
   ['explorer', '<strong>Explore millions of rows</strong> without giving up control'],
   ['histogram', '<strong>Histograms</strong> over millions of rows'],
+  ['lab', '<strong>Play with millions of points</strong> and see how far your device goes'],
   ['line', '<strong>Lines and areas</strong> that keep every spike'],
   ['map', '<strong>Maps</strong> with millions of positions and paths', '© OpenStreetMap, VersaTiles'],
   ['parallel', '<strong>Parallel coordinates</strong> for millions of rows'],

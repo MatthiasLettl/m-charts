@@ -1,0 +1,102 @@
+import assert from 'node:assert/strict';
+
+import { getLabTexts } from '../../apps/demo/src/intl/texts/lab.ts';
+import { easeInOut, fitSpan, getFlightPlace, toPlace, toViewport } from '../../apps/demo/src/routes/lab/camera.ts';
+import { createCrashGuard } from '../../apps/demo/src/routes/lab/deviceTest/crashGuard.ts';
+import { describeHeadline, describeNotes, writeReport, type DeviceInfo } from '../../apps/demo/src/routes/lab/deviceTest/describeReport.ts';
+import { findCause, runDeviceTest, type Step, type StepResult } from '../../apps/demo/src/routes/lab/deviceTest/runDeviceTest.ts';
+import { quantile } from '../../apps/demo/src/routes/lab/frameMeter.ts';
+import { getColumns, getTiles } from '../../apps/demo/src/routes/lab/wall.ts';
+
+// The camera keeps the shape of the picture, and shows everything on wide and narrow screens.
+const wide = { heightCssPx: 500, widthCssPx: 1000 };
+const place = { span: 2, x: 0.5, y: -0.25 };
+const viewport = toViewport(place, wide, 'sky');
+assert.deepEqual(viewport, { x: { max: 2.5, min: -1.5 }, yByPlot: { sky: { max: 0.75, min: -1.25 } } });
+assert.deepEqual(toPlace(viewport, 'sky'), place);
+assert.equal(fitSpan(1, wide), 2);
+assert.equal(fitSpan(1, { heightCssPx: 1000, widthCssPx: 500 }), 4);
+assert.deepEqual([easeInOut(0), easeInOut(0.5), easeInOut(1)], [0, 0.5, 1]);
+// On the way in, the target stays in the picture.
+const target = { span: 0.01, x: 0.8, y: 0.4 };
+assert.deepEqual(getFlightPlace(place, target, 1), target);
+for (let share = 0; share <= 1; share += 0.05) {
+  const { span, x, y } = getFlightPlace(place, target, share);
+  assert.ok(Math.abs(y - target.y) <= span / 2 && Math.abs(x - target.x) <= span, `after ${share}`);
+}
+
+assert.deepEqual([quantile([], 0.95), quantile([5], 0.95), quantile([4, 1, 3, 2], 0.5)], [0, 5, 2]);
+
+// The wall has no empty places and never the same chart twice.
+for (const count of [6, 12, 24, 48]) {
+  assert.equal(new Set(getTiles(count).map(({ id }) => id)).size, count);
+  for (const [width, height] of [[1440, 700], [390, 600], [820, 1000]] as const) assert.equal(count % getColumns(count, width, height), 0);
+}
+assert.ok(getColumns(24, 1440, 700) > getColumns(24, 390, 600));
+
+// The device test.
+const result = (step: Step, values: Partial<StepResult> = {}): StepResult => ({
+  completeMs: 20, drawnPoints: step.count, fps: 60, renderer: 'webgpu', selectMs: 5, slowestMs: 17, startMs: 30, ...step, ...values,
+});
+/** Runs the test with made-up measurements. */
+async function test(measure: (step: Step, runs: readonly Step[]) => StepResult | Promise<StepResult>, control = new AbortController()) {
+  const runs: Step[] = [];
+  const report = await runDeviceTest({
+    counts: [1, 10, 100].map((count) => count * 1000), hasOtherRenderer: true, isMemoryError: (error) => error instanceof RangeError,
+    measure: async (step) => { runs.push(step); return measure(step, runs); }, onStep: () => {}, screenMs: 1000 / 60, signal: control.signal,
+  });
+  return { report, runs };
+}
+
+const fast = await test((step) => result(step));
+assert.deepEqual([fast.report.end, fast.report.failedAt, fast.report.cause, fast.report.slowdown], ['top', null, null, 1]);
+assert.deepEqual(fast.runs.map(({ count }) => count), [1000, 10_000, 100_000, 1000]);
+
+// One bad run counts for nothing, two in a row do.
+const hiccup = await test((step, runs) => result(step, { slowestMs: runs.length === 2 ? 90 : 17 }));
+assert.equal(hiccup.report.end, 'top');
+const slow = await test((step) => result(step, { slowestMs: step.count >= 100_000 ? (step.isSmall ? 20 : 60) : 17 }));
+assert.deepEqual([slow.report.end, slow.report.failedAt, slow.report.steps.length], ['slow', 100_000, 3]);
+// A quarter of the points helped a little more, so they are the reason.
+assert.equal(slow.report.cause, 'points');
+const late = await test((step) => result(step, { completeMs: step.count >= 10_000 && !step.isOtherRenderer ? 1500 : 20 }));
+assert.deepEqual([late.report.end, late.report.failedAt, late.report.cause], ['incomplete', 10_000, 'points']);
+
+const full = await test((step) => { if (step.count > 5000) throw new RangeError('Array buffer allocation failed'); return result(step); });
+assert.deepEqual([full.report.end, full.report.failedAt, full.report.steps.length], ['memory', 10_000, 1]);
+const broken = await test(() => { throw new Error('no'); });
+assert.deepEqual([broken.report.end, broken.report.failedAt], ['failed', 1000]);
+
+for (const reason of ['aborted', 'hidden'] as const) {
+  const control = new AbortController();
+  const stopped = await test((step, runs) => { if (runs.length === 2) { control.abort(reason); throw new Error('stopped'); } return result(step); }, control);
+  assert.deepEqual([stopped.report.end, stopped.report.steps.length, stopped.runs.length], [reason, 1, 2]);
+}
+const warm = await test((step, runs) => result(step, { slowestMs: runs.length === 4 ? 25 : 17 }));
+assert.ok(warm.report.slowdown! > 1.4);
+
+const base = result({ count: 1000 }, { slowestMs: 100 });
+assert.equal(findCause(base, [result({ count: 1000, isSmall: true }, { slowestMs: 90 }), result({ count: 250 }, { slowestMs: 80 })]), 'unknown');
+assert.equal(findCause(base, [result({ count: 1000, isSmall: true }, { slowestMs: 30 }), result({ count: 250 }, { slowestMs: 60 })]), 'pixels');
+assert.equal(findCause(base, [result({ count: 1000, isOtherRenderer: true }, { slowestMs: 20 }), result({ count: 250 }, { slowestMs: 60 })]), 'renderer');
+
+// The words say what happened, and that a sample is a sample.
+const t = getLabTexts('en');
+const device: DeviceInfo = { gpu: 'Test GPU', isSoftware: false, looks: 'points', pixels: [100, 50], renderer: 'webgpu' };
+assert.equal(describeHeadline(slow.report, t), 'Smooth up to 10,000 points.');
+assert.equal(describeHeadline(fast.report, t), 'No limit found up to 100,000 points.');
+assert.equal(describeHeadline(broken.report, t), 'Even the smallest level was too much for this device.');
+assert.ok(describeNotes(warm.report, device, t).some((note) => note.includes('slower')));
+assert.ok(!describeNotes(fast.report, device, t).some((note) => note.includes('at most a million')));
+const sample = await test((step) => result(step, { drawnPoints: 500 }));
+assert.ok(describeNotes(sample.report, device, t).some((note) => note.includes('at most a million')));
+assert.match(writeReport(slow.report, device, getLabTexts('de')), /Test GPU · 100 × 50 px/u);
+
+// A level that never finished is known until someone cleared it.
+const store = new Map<string, string>();
+const guard = createCrashGuard(() => ({ getItem: (key) => store.get(key) ?? null, removeItem: (key) => { store.delete(key); }, setItem: (key, value) => { store.set(key, value); } }));
+guard.enter(5000);
+assert.equal(guard.read(), 5000);
+guard.clear();
+assert.equal(guard.read(), null);
+assert.equal(createCrashGuard(() => { throw new Error('refused'); }).read(), null);

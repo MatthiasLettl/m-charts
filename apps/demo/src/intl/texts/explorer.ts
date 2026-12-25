@@ -6,6 +6,7 @@ export const getExplorerTexts = createTexts({
 
   'Overview': 'Übersicht',
   'Docs': 'Doku',
+  'Lab': 'Lab',
   'Site': 'Website',
   'Menu': 'Menü',
   'Renderer': 'Renderer',

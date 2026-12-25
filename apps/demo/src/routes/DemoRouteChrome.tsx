@@ -249,20 +249,16 @@ export function BrandLink({ compact = false, to }: { compact?: boolean; to: stri
   );
 }
 
+/** The logo in the drawing for 24 to 32 pixels. `docs/logo` has all of them. */
 export function BrandMark() {
   return (
     <span
       aria-hidden="true"
-      className="inline-grid size-7 shrink-0 place-items-center rounded-[0.45rem] bg-primary text-primary-foreground shadow-xs"
+      className="inline-grid size-7 shrink-0 place-items-center rounded-[22%] bg-primary text-primary-foreground shadow-xs"
     >
-      <svg className="size-[1.1rem]" fill="none" focusable="false" viewBox="0 0 24 24">
-        <path d="M4 19V5" stroke="currentColor" strokeLinecap="round" strokeWidth="2" />
-        <path d="M4 19h16" stroke="currentColor" strokeLinecap="round" strokeWidth="2" />
-        <circle cx="9" cy="13" fill="currentColor" r="1.6" />
-        <circle cx="13" cy="9" fill="currentColor" r="1.6" />
-        <circle cx="17.5" cy="11" fill="currentColor" r="1.6" />
-        <circle cx="12" cy="14.5" fill="currentColor" opacity="0.55" r="1.2" />
-        <circle cx="16" cy="6" fill="currentColor" opacity="0.55" r="1.2" />
+      <svg className="size-full" fill="currentColor" focusable="false" viewBox="0 0 24 24">
+        <circle cx="6.5" cy="6.5" r="4.5" /><circle cx="6.5" cy="17.5" r="4.5" /><circle cx="17.5" cy="17.5" r="4.5" />
+        <circle cx="15" cy="4" r="2" /><circle cx="15" cy="9" r="2" /><circle cx="20" cy="9" r="2" /><circle cx="20" cy="4" r="1.1" />
       </svg>
     </span>
   );

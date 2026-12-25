@@ -1,0 +1,102 @@
+import { createDefaultScatterBindings, createScatterPlot, type DefaultScatterBindingsOptions, type ScatterPlotInstance, type ScatterPlotOptions } from '@matthiaslettl/m-charts';
+
+import type { ThemeMode } from '../../state/themeMode.ts';
+import { animate, easeInOut, fitSpan, getFlightPlace, toPlace, toViewport, type Place } from './camera.ts';
+import type { FrameMeter } from './frameMeter.ts';
+
+/** Room that scatter plots keep free for their axes, in CSS pixels. */
+const AXES = { bottom: 48, left: 104, right: 12, top: 12 } as const;
+/** Without axes the picture fills its frame, so their room lies outside of it. */
+export const BLEED = { bottom: -AXES.bottom, left: -AXES.left, right: -AXES.right, top: -AXES.top } as const;
+
+/** Night, or the paper that astronomers print their negatives on. */
+export const SKY = { dark: [5, 6, 10], light: [251, 250, 246] } as const satisfies Record<ThemeMode, readonly [number, number, number]>;
+export const toCssColor = ([red, green, blue]: readonly [number, number, number]) => `rgb(${red} ${green} ${blue})`;
+
+const ID = 'sky';
+export const SKY_SPEC: ScatterPlotOptions['spec'] = { plots: [{ id: ID, label: '', yKey: 'y' }], xLabel: '' };
+/** Farther out than anyone needs to go. */
+const SKY_DOMAIN: NonNullable<ScatterPlotOptions['dataDomain']> = { x: { max: 5, min: -5 }, yByPlot: { [ID]: { max: 2.5, min: -2.5 } } };
+
+export function getSkyTheme(themeMode: ThemeMode): NonNullable<ScatterPlotOptions['theme']> {
+  const [red, green, blue] = SKY[themeMode];
+  const background = [red / 255, green / 255, blue / 255, 1] as const;
+  return {
+    backgroundColor: background,
+    defaultPointColor: themeMode === 'dark' ? [235, 238, 255, 230] : [40, 40, 60, 235],
+    selectedOverlayColor: themeMode === 'dark' ? [0.35, 1, 0.75, 1] : [0, 0.55, 0.35, 1],
+    selectedPointGrowth: 0.2,
+    subplotBackgroundColor: background,
+  };
+}
+
+/** Its size on the screen, without the room for axes. */
+const getRect = (host: HTMLElement) => ({
+  heightCssPx: host.clientHeight - AXES.top - AXES.bottom, widthCssPx: host.clientWidth - AXES.left - AXES.right,
+});
+
+export interface Sky {
+  readonly dispose: () => void;
+  /** Ends when someone else moves the picture. */
+  readonly fly: (to: Place, durationMs: number, signal: AbortSignal, ease?: (share: number) => number) => Promise<boolean>;
+  readonly getPlace: () => Place;
+  readonly home: () => Place;
+  readonly plot: ScatterPlotInstance;
+  readonly plotId: string;
+  readonly setGestures: (gestures: NonNullable<DefaultScatterBindingsOptions['gestures']>) => void;
+  readonly show: (place: Place) => void;
+}
+
+/** A picture of stars that anyone can move through, with the same scale in both directions. */
+export async function createSky(host: HTMLElement, { meter, radius, start, ...options }:
+  Pick<ScatterPlotOptions, 'columns' | 'theme'> & Partial<ScatterPlotOptions>
+  & { meter: FrameMeter; radius: number; start?: (home: Place) => Place },
+): Promise<Sky> {
+  const home = (): Place => ({ span: fitSpan(radius, getRect(host)), x: 0, y: 0 });
+  let place = start?.(home()) ?? home();
+  const plot = await createScatterPlot(host, {
+    axisMode: 'xy', dataDomain: SKY_DOMAIN, mode: 'lasso', navigatorCssPx: 0, overviewMode: 'density', pointSizeScale: 0.5,
+    requestTimestampQuery: true, spec: SKY_SPEC, viewport: toViewport(place, getRect(host), ID), ...options,
+  });
+  // The library keeps the ranges when the page changes its size. A picture keeps its shape.
+  let size = getRect(host);
+  const resizing = new ResizeObserver(() => {
+    const next = getRect(host);
+    if (next.widthCssPx <= 0 || next.heightCssPx <= 0 || (next.widthCssPx === size.widthCssPx && next.heightCssPx === size.heightCssPx)) return;
+    const wasHome = Math.abs(place.span / fitSpan(radius, size) - 1) < 0.02;
+    size = next;
+    plot.commands.setViewport(toViewport(wasHome ? home() : place, size, ID), 'programmatic', 'commit');
+  });
+  resizing.observe(host);
+  plot.on('viewportrender', meter.draw);
+  plot.on('metrics', meter.metrics);
+  plot.on('viewportchange', ({ viewport }) => { place = toPlace(viewport as ReturnType<typeof toViewport>, ID); });
+  let binding: { dispose: () => void } | null = null;
+  let isDisposed = false;
+  const show = (next: Place, phase: 'commit' | 'preview' = 'commit') => plot.commands.setViewport(toViewport(next, size, ID), 'programmatic', phase);
+  return {
+    dispose() {
+      if (isDisposed) return;
+      isDisposed = true;
+      resizing.disconnect();
+      plot.dispose();
+    },
+    async fly(to, durationMs, signal, ease = easeInOut) {
+      const from = place;
+      // WebGPU draws every picture anew. WebGL2 moves the last one in between, which is faster with many points.
+      const every = plot.renderer === 'webgpu' ? 1 : 8;
+      let frame = 0;
+      return animate(durationMs, signal, (share) => {
+        frame += 1;
+        show(getFlightPlace(from, to, ease(share)), share === 1 || frame % every === 0 ? 'commit' : 'preview');
+      });
+    },
+    getPlace: () => place,
+    home, plot, plotId: ID,
+    setGestures(gestures) {
+      binding?.dispose();
+      binding = plot.use(createDefaultScatterBindings({ asyncSelection: true, easterEgg: false, gestures, inputElement: host, suppressContextMenu: true }));
+    },
+    show,
+  };
+}

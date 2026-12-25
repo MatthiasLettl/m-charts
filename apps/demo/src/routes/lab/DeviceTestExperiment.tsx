@@ -1,0 +1,285 @@
+import { Check, ChevronsUp, Copy, Gauge, RotateCcw, TriangleAlert, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
+import { Button } from '../../components/ui/button.tsx';
+import { createLazyIndexedArray } from '../../data/identity.ts';
+import { loadLabRows } from '../../data/lab/loadLabRows.ts';
+import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
+import { useTexts } from '../../intl/LanguageProvider.tsx';
+import { getLabTexts, type LabTexts } from '../../intl/texts/lab.ts';
+import { cn } from '../../lib/utils.ts';
+import { shortenGpuName } from '../../state/demoGpu.ts';
+import { useDemoRenderer } from '../../state/demoRenderer.ts';
+import { useWebgpuSupport } from '../../state/webgpuSupport.ts';
+import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
+import { createCrashGuard } from './deviceTest/crashGuard.ts';
+import { describeHeadline, describeNotes, formatMs, writeReport, type DeviceInfo } from './deviceTest/describeReport.ts';
+import { measureScreen, measureStep } from './deviceTest/measureStep.ts';
+import { runDeviceTest, SLOW_MS, type Step, type StepResult, type TestReport } from './deviceTest/runDeviceTest.ts';
+import { LabChoice } from './LabControls.tsx';
+import { PROGRESS } from './progress.ts';
+import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky } from './skyPlot.ts';
+import { Stage } from './Stage.tsx';
+import { useLabParam } from './useLabParam.ts';
+import { isMemoryError, useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
+
+const LEVELS = [1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000] as const;
+/** Only after asking, as they need a lot of memory. */
+const HUGE_LEVELS = [50_000_000, 100_000_000] as const;
+const SMALL_LEVELS = [200_000, 500_000, 1_000_000, 2_500_000, 5_000_000] as const;
+const LOOKS = ['points', 'density'] as const;
+/** Coordinates, colors and ids, in the page and on the graphics card. */
+const BYTES_PER_POINT = 24;
+
+type Phase = 'cause' | 'levels' | 'repeat';
+interface Running { readonly phase: Phase | 'screen'; readonly results: readonly StepResult[]; readonly step: Step | null }
+
+const guard = createCrashGuard();
+
+export function DeviceTestExperiment() {
+  const t = useTexts(getLabTexts);
+  const { themeMode } = useThemeMode();
+  const [renderer] = useDemoRenderer();
+  const support = useWebgpuSupport();
+  const [isSmall] = useState(isSmallDevice);
+  const [looks, setLooks] = useLabParam('look', LOOKS);
+  const [running, setRunning] = useState<Running | null>(null);
+  const [done, setDone] = useState<{ readonly device: DeviceInfo; readonly report: TestReport } | null>(null);
+  const [crashedAt, setCrashedAt] = useState(guard.read);
+  const testRef = useRef<AbortController | null>(null);
+  // Told once is enough.
+  useEffect(() => guard.clear(), []);
+
+  // Behind the words, while no test runs.
+  const create = useCallback(async (host: HTMLElement, { meter, signal }: LabTools): Promise<LabRun & { readonly sky: Sky }> => {
+    const { color, x, y } = await loadLabRows({ count: drawsOnCpu() ? 30_000 : 300_000, isDark: themeMode === 'dark', kind: 'swarm' }, signal);
+    const sky = await createSky(host, {
+      canvasLabel: '', columns: { color, colorFormat: 'rgba32', ids: createLazyIndexedArray(x.length, String), x, y: { y } }, meter,
+      opacityScale: 0.3, pointSizeScale: 0.4, radius: 0.9, renderer, signal, theme: getSkyTheme(themeMode),
+    });
+    return { dispose: sky.dispose, info: sky.plot.getDiagnostics(), sky };
+  }, [renderer, themeMode]);
+  const session = useLabRun(create);
+  const { hostRef, meter, restart, run } = session;
+
+  const start = async (counts: readonly number[], before: readonly StepResult[] = []) => {
+    if (run === null || testRef.current !== null) return;
+    const { info } = run;
+    const test = new AbortController();
+    testRef.current = test;
+    const { signal } = test;
+    const hide = () => { if (document.hidden) test.abort('hidden'); };
+    document.addEventListener('visibilitychange', hide, { signal });
+    // Leaving the page is no crash.
+    window.addEventListener('pagehide', guard.clear, { signal });
+    setCrashedAt(null);
+    setDone(null);
+    setRunning({ phase: 'screen', results: before, step: null });
+    run.dispose();
+    const stage = hostRef.current!;
+    const scale = devicePixelRatio;
+    const device: DeviceInfo = {
+      gpu: shortenGpuName(info.gpu), isSoftware: info.software === true, looks, renderer: info.renderer,
+      pixels: [Math.round((stage.clientWidth + BLEED.left + BLEED.right) * scale), Math.round((stage.clientHeight + BLEED.top + BLEED.bottom) * scale)],
+    };
+    const screenMs = await measureScreen(signal);
+    const report = await runDeviceTest({
+      counts, hasOtherRenderer: info.renderer === 'webgpu' || support === 'available', isMemoryError, screenMs, signal,
+      async measure(step, stepSignal) {
+        guard.enter(step.count);
+        return measureStep(step, { looks, meter, renderer: info.renderer, signal: stepSignal, stage, themeMode });
+      },
+      onStep: (step, phase, results) => { if (!signal.aborted) setRunning({ phase, results: [...before, ...results], step }); },
+    });
+    guard.clear();
+    if (testRef.current !== test) return;
+    testRef.current = null;
+    // Ends the listeners above.
+    test.abort('aborted');
+    setRunning(null);
+    setDone({ device, report: { ...report, steps: [...before, ...report.steps] } });
+    restart();
+  };
+  // Nothing goes on when the experiment, the theme or the renderer changes.
+  useEffect(() => () => {
+    testRef.current?.abort('aborted');
+    testRef.current = null;
+    guard.clear();
+    setRunning(null);
+  }, [create]);
+
+  const levels = isSmall ? SMALL_LEVELS : LEVELS;
+  const lastCount = done?.report.steps.at(-1)?.count;
+  const canGoOn = done?.report.end === 'top' && !isSmall && lastCount === LEVELS.at(-1);
+  return (
+    <Stage
+      background={toCssColor(SKY[themeMode])}
+      busy={t('Getting ready…')}
+      controls={running === null ? null : (
+        <div className="flex w-full items-center gap-4 roomy:w-[34rem]">
+          <div className="min-w-0 flex-1" role="status">
+            <p className="m-0 truncate text-sm font-medium text-foreground" data-testid="lab-test-status">{describeRunning(running, t)}</p>
+            <progress
+              aria-label={t('Progress of the test')} className={cn(PROGRESS, 'mt-2 w-full')}
+              max={levels.length + 1} value={running.phase === 'levels' ? running.results.length + 0.5 : running.phase === 'screen' ? 0.1 : levels.length + 0.5}
+            />
+          </div>
+          <Button className="shrink-0" data-testid="lab-test-cancel" onClick={() => testRef.current?.abort('aborted')} variant="outline"><X aria-hidden="true" />{t('Cancel')}</Button>
+        </div>
+      )}
+      facts={[]}
+      isImmersive
+      session={session}
+      stageClassName={cn(running === null && 'cramped:overflow-x-clip cramped:overflow-y-visible')}
+      text={t('Draws more and more points until this device cannot keep up, and says why. Nothing leaves your browser.')}
+      title={t('Device test')}
+    >
+      <div className="absolute" style={BLEED}><div className="size-full" ref={hostRef} /></div>
+      {running !== null ? (
+        <div className="pointer-events-none absolute top-3 left-4 z-10 roomy:top-28 roomy:left-5"><LiveResults results={running.results} t={t} /></div>
+      ) : run === null ? null : (
+        <div className="relative z-10 grid min-h-full place-items-center p-4 roomy:absolute roomy:inset-0 roomy:overflow-auto roomy:pt-28 roomy:pb-8">
+          <div className="w-full max-w-[46rem] rounded-2xl border border-border bg-card p-5 text-foreground shadow-lg sm:p-7" data-testid="lab-test-card">
+            {done === null ? (
+              <>
+                {crashedAt === null ? null : (
+                  <p className="m-0 mb-5 flex gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm" data-testid="lab-test-crash" role="status">
+                    <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    {t('Last time the page closed at {$count :number} points. That is probably where the memory of this browser ends.', { count: crashedAt })}
+                  </p>
+                )}
+                <h2 className="m-0 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">{t('How many points can this device handle?')}</h2>
+                <p className="m-0 mt-3 text-[0.9375rem] leading-relaxed text-pretty text-muted-foreground">
+                  {t('The test flies through a galaxy from {$from :number} to {$to :number} points, and every picture is drawn anew. It takes less than a minute. Keep this page visible.', { from: levels[0], to: levels.at(-1)! })}
+                </p>
+                <div className="mt-6 flex flex-wrap items-end gap-4">
+                  <LabChoice label={t('What it draws')} onChange={setLooks} options={[['points', t('Points')], ['density', t('Density')]]} testId="lab-test-look" value={looks} />
+                  <Button className="max-sm:w-full" data-testid="lab-test-start" onClick={() => void start(levels)} size="lg"><Gauge aria-hidden="true" />{t('Start the test')}</Button>
+                </div>
+                <p className="m-0 mt-3 text-[0.8125rem] text-muted-foreground">
+                  {looks === 'points' ? t('Points: like a normal scatter plot. WebGPU draws a sample when there are more than a million.') : t('Density: counts every single point again for every picture. Much harder for the graphics card.')}
+                </p>
+              </>
+            ) : (
+              <Result
+                device={done.device}
+                onAgain={() => { setDone(null); void start(levels); }}
+                onMore={canGoOn ? () => void start(HUGE_LEVELS, done.report.steps) : null}
+                report={done.report}
+                t={t}
+              />
+            )}
+          </div>
+        </div>
+      )}
+    </Stage>
+  );
+}
+
+function describeRunning({ phase, step }: Running, t: LabTexts): string {
+  if (phase === 'screen' || step === null) return t('Measuring the screen…');
+  if (phase === 'repeat') return t('Once more from the start, to see if the device got slower');
+  if (phase === 'levels') return t('{$count :number} points', { count: step.count });
+  return step.isSmall ? t('Looking for the reason: a quarter of the pixels') : step.isOtherRenderer ? t('Looking for the reason: the other renderer')
+    : t('Looking for the reason: a quarter of the points');
+}
+
+/** What is known so far, small enough to stay out of the way. */
+function LiveResults({ results, t }: { results: readonly StepResult[]; t: LabTexts }) {
+  if (results.length === 0) return null;
+  return (
+    <table className="border-separate border-spacing-x-3 border-spacing-y-0.5 rounded-lg border border-border bg-card/95 px-1 py-2 text-xs text-foreground tabular-nums" data-testid="lab-test-live">
+      <tbody>
+        {results.map(({ count, fps }) => (
+          <tr key={count}><th className="text-right font-normal text-muted-foreground" scope="row">{t.compact(count)}</th><td>{t('{$fps :number} fps', { fps: Math.round(fps) })}</td></tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function Result({ device, onAgain, onMore, report, t }: {
+  device: DeviceInfo; onAgain: () => void; onMore: (() => void) | null; report: TestReport; t: LabTexts;
+}) {
+  const [isCopied, setIsCopied] = useState(false);
+  const text = useMemo(() => writeReport(report, device, t), [device, report, t]);
+  const { steps } = report;
+  const headline = describeHeadline(report, t);
+  return (
+    <>
+      <p className="m-0 font-mono text-xs text-muted-foreground">
+        {[device.renderer === 'webgpu' ? 'WebGPU' : 'WebGL2', device.gpu, `${device.pixels[0]} × ${device.pixels[1]} px`].filter((part) => part !== null).join(' · ')}
+      </p>
+      <h2 className="m-0 mt-2 text-2xl font-semibold tracking-tight text-balance sm:text-3xl" data-testid="lab-test-result">{headline}</h2>
+      {steps.length === 0 ? null : (
+        <div className="-mx-5 mt-5 overflow-x-auto px-5 sm:-mx-7 sm:px-7">
+          <table className="w-full border-collapse text-[0.8125rem] whitespace-nowrap tabular-nums">
+            <thead>
+              <tr className="text-left text-xs text-muted-foreground [&>th]:pr-4 [&>th]:pb-2 [&>th]:font-medium">
+                <th scope="col">{t('Points')}</th>
+                <th className="w-full min-w-32" scope="col">{t('Slowest pictures')}</th>
+                <th className="text-right" scope="col">{t('Per second')}</th>
+                <th className="text-right" scope="col">{t('Start')}</th>
+                <th className="text-right" scope="col">{t('Complete')}</th>
+                <th className="pr-0! text-right" scope="col">{t('Selection')}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {steps.map((step) => (
+                <tr className="border-t border-border [&>*]:py-2 [&>*]:pr-4" key={step.count}>
+                  <th className="text-left font-medium" scope="row">{t.compact(step.count)}</th>
+                  <td><TimeBar isOver={step.count === report.failedAt} text={formatMs(step.slowestMs, t)} value={step.slowestMs} /></td>
+                  <td className="text-right">{t.number(Math.round(step.fps))}</td>
+                  <td className="text-right">{formatMs(step.startMs, t)}</td>
+                  <td className="text-right">{formatMs(step.completeMs, t)}</td>
+                  <td className="pr-0! text-right">{formatMs(step.selectMs, t)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {steps.length === 0 ? null : (
+        <p className="m-0 mt-2.5 text-xs text-pretty text-muted-foreground">
+          {t('19 of 20 pictures were faster than the bar. The line marks 30 per second. Complete: how long all points take to appear once the camera stops.')}
+        </p>
+      )}
+      <ul className="m-0 mt-5 grid list-none gap-1.5 p-0 text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
+        {describeNotes(report, device, t).map((note) => <li key={note}>{note}</li>)}
+      </ul>
+      <div className="mt-6 flex flex-wrap gap-2">
+        <Button
+          data-testid="lab-test-copy"
+          onClick={() => {
+            void navigator.clipboard.writeText(text).then(() => {
+              setIsCopied(true);
+              setTimeout(() => setIsCopied(false), 2000);
+            }, () => {});
+          }}
+        >
+          {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{isCopied ? t('Copied') : t('Copy result')}
+        </Button>
+        {onMore === null ? null : (
+          <Button data-testid="lab-test-more" onClick={onMore} variant="outline">
+            <ChevronsUp aria-hidden="true" />{t('Go on to 100 million (about {$gigabytes :number} GB of memory)', { gigabytes: 100_000_000 * BYTES_PER_POINT / 1e9 })}
+          </Button>
+        )}
+        <Button onClick={onAgain} variant="outline"><RotateCcw aria-hidden="true" />{t('Test again')}</Button>
+      </div>
+    </>
+  );
+}
+
+/** Up to the line it is fast enough. */
+function TimeBar({ isOver, text, value }: { isOver: boolean; text: string; value: number }) {
+  const full = SLOW_MS * 1.5;
+  return (
+    <span className="flex items-center gap-2">
+      <span aria-hidden="true" className="relative h-2.5 flex-1 rounded-xs bg-muted">
+        <span className={cn('absolute inset-y-0 left-0 rounded-xs', isOver ? 'bg-amber-500' : 'bg-emerald-600 dark:bg-emerald-400')} style={{ width: `${Math.min(1, value / full) * 100}%` }} />
+        <span className="absolute -inset-y-1 w-px bg-foreground/60" style={{ left: `${SLOW_MS / full * 100}%` }} />
+      </span>
+      <span className="w-13 text-right">{text}</span>
+    </span>
+  );
+}

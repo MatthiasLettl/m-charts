@@ -59,6 +59,15 @@ The demo routes are:
   million on those smaller devices, and leaves out columns that are neither
   numbers, dates nor a few repeated values. Every chart can show any column.
   Old `/linked` URLs redirect here
+- `/lab`: eight experiments with millions of rows, one per file in
+  `apps/demo/src/routes/lab`, and a test of the device. `?experiment=` opens one of
+  them. Workers make all rows in the browser, see `apps/demo/src/data/lab`, so nothing
+  is loaded and nothing is sent. Only one experiment exists at a time: `useLabRun`
+  starts it, ends it, and starts it again after a lost graphics card. `frameMeter.ts`
+  counts the pictures a chart really draws. The device test in `deviceTest` raises the
+  number of points until two runs in a row are too slow, then looks for the reason with
+  a quarter of the pixels, a quarter of the points and the other renderer. The test
+  never starts by itself
 - `/m-scatter`, `/m-line`, `/m-map`, `/m-histogram`, `/m-parallel` and `/m-table`, one route per chart, plus
   `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
   `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top
@@ -233,6 +242,14 @@ of date.
 Link a source where a page states something that is not ours: a browser API, a standard, a
 paper or a measurement by others. Read the source before you link it.
 
+## Logo
+
+`docs/logo` has one drawing per size, each in one color with its margin included:
+`mark.svg` from 48 pixels, `small.svg` for 24 to 32, `tiny.svg` for 16. A tile behind it
+is filled to its edges and has corners of 22 percent. The headers use `small`, the tab icons
+`tiny`. `scripts/capture-start-page.ts` puts `mark` into the link previews and the icon for
+phones.
+
 ## Repository structure
 
 ```text
@@ -241,7 +258,7 @@ packages/m-charts-wasm   the counting code in Rust
 apps/demo                the demo
 apps/docs                the documentation
 tests/unit, tests/e2e    tests
-docs                     notes for people who work on this repository
+docs                     notes for people who work on this repository, and the logo
 ```
 
 The engine keeps the state of a chart. The application talks to it through commands, updates

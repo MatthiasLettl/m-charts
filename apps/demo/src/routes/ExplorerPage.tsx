@@ -1,6 +1,6 @@
 import { FileUp, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
 import { findPlaces, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
@@ -163,10 +163,18 @@ export function ExplorerPage() {
     <div className="flex min-h-dvh flex-col bg-background text-foreground lg:h-dvh lg:min-h-[60rem] xl:min-h-[48rem]">
       <ExplorerHeader
         gpu={drawn?.gpu ?? null}
+        links={<Button asChild size="sm" variant="ghost"><Link to={createThemeAwareTo('/lab', search, themePreference, { preserveKeys: ['renderer'] })}>{t('Lab')}</Link></Button>}
         openButton={openButton}
         overviewTo={createThemeAwareTo('/', search, themePreference)}
         renderer={drawn?.renderer ?? null}
-        showSentence={opened === null}
+        sentence={opened !== null ? null : (
+          <>
+            <span className="xl:hidden">{t('Charts for millions of points')}</span>
+            <span className="hidden xl:inline">
+              {t('Charts for millions of points in the browser. m-charts draws and selects. Your app decides the rest.')}
+            </span>
+          </>
+        )}
       />
       <ExplorerCharts
         charts={opened?.charts ?? sampleCharts[sampleId]}

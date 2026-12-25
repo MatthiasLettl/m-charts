@@ -1,0 +1,229 @@
+import { expect as baseExpect, test, type Page } from '@playwright/test';
+
+const HAS_GPU = process.env.M_CHARTS_ENABLE_WEBGPU_E2E === '1';
+// Without a graphics card every picture takes long.
+const expect = HAS_GPU ? baseExpect : baseExpect.configure({ timeout: 20_000 });
+test.beforeEach(() => { if (!HAS_GPU) test.slow(); });
+const RENDERERS = HAS_GPU ? ['webgl2', 'webgpu'] as const : ['webgl2'] as const;
+const EXPERIMENTS = [
+  ['galaxy', 'Fly into a galaxy'], ['test', 'Device test'], ['rules', 'Your rules'], ['wall', 'Chart wall'], ['word', 'Write with points'],
+  ['stream', 'Data stream'], ['globe', 'Globe'], ['lines', /lines$/u],
+] as const;
+
+/** Without the first flight, and with the fewest rows. */
+async function open(page: Page, query: string) {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto(`/lab?${query}`);
+}
+/** The chart tells what it draws with only once it runs. */
+const ready = (page: Page) => expect(page.getByTestId('lab-stage').locator('canvas').first()).toBeVisible({ timeout: 30_000 });
+const isBusy = (page: Page) => page.getByTestId('lab-stage').locator('progress');
+
+function watch(page: Page): string[] {
+  const problems: string[] = [];
+  page.on('pageerror', (error) => problems.push(error.message));
+  page.on('console', (message) => { if (['error', 'warning'].includes(message.type()) && !/GPU stall|ReadPixels|No available adapters/u.test(message.text())) problems.push(message.text()); });
+  return problems;
+}
+
+/** Whether something other than the background is on the stage. */
+async function countColors(page: Page): Promise<number> {
+  const picture = (await page.getByTestId('lab-stage').screenshot()).toString('base64');
+  return page.evaluate(async (source) => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${source}`;
+    await image.decode();
+    const canvas = Object.assign(document.createElement('canvas'), { height: image.height, width: image.width });
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    return new Set(new Uint32Array(context.getImageData(0, 0, image.width, image.height).data.buffer)).size;
+  }, picture);
+}
+
+for (const renderer of RENDERERS) {
+  for (const [experiment, title] of EXPERIMENTS) {
+    test(`${experiment} draws with ${renderer}, and asks for nothing once it runs`, async ({ page }) => {
+      const problems = watch(page);
+      await open(page, `experiment=${experiment}&renderer=${renderer}&points=${{ galaxy: '200000', word: '100000' }[experiment as string] ?? ''}`);
+      await expect(page.getByRole('heading', { level: 1 })).toHaveText(title);
+      await ready(page);
+      await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+      await expect.poll(() => countColors(page), { timeout: 20_000 }).toBeGreaterThan(40);
+      const requests: string[] = [];
+      page.on('request', (request) => { if (!request.url().startsWith('blob:') && !request.url().includes('/src/data/lab/')) requests.push(request.url()); });
+      await page.getByTestId('lab-hud').click();
+      await expect(page.getByTestId('lab-diagnosis')).toContainText(renderer === 'webgpu' ? 'WebGPU' : 'WebGL2');
+      await page.waitForTimeout(500);
+      expect(requests).toEqual([]);
+      expect(problems).toEqual([]);
+    });
+  }
+}
+
+test('changing the experiment ends the last one completely', async ({ page }) => {
+  await page.addInitScript(() => {
+    const counts = { workers: 0 };
+    Object.assign(window, { counts });
+    window.Worker = class extends Worker {
+      constructor(...values: ConstructorParameters<typeof Worker>) { super(...values); counts.workers += 1; }
+      override terminate() { counts.workers -= 1; super.terminate(); }
+    };
+  });
+  const problems = watch(page);
+  await open(page, 'experiment=lines&renderer=webgl2');
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0);
+  const state = () => page.evaluate(() => ({
+    canvases: document.querySelectorAll('canvas').length, workers: (window as unknown as { counts: { workers: number } }).counts.workers,
+  }));
+  const before = await state();
+  const tabs = page.getByRole('navigation', { name: 'Experiments' });
+  // Some end while they still start.
+  for (const [index, name] of ['Galaxy', 'Your rules', 'Chart wall', 'Globe', 'Data stream', 'Write with points', 'Device test', 'Globe', 'Galaxy', '10,000 lines'].entries()) {
+    await tabs.getByRole('link', { name }).click();
+    if (index % 3 === 0) await ready(page);
+    else await page.waitForTimeout(80);
+  }
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0);
+  await expect.poll(state).toEqual(before);
+  expect(problems).toEqual([]);
+});
+
+test('the galaxy moves with the keyboard, the wheel and the buttons, and a lasso selects', async ({ page }) => {
+  await open(page, 'renderer=webgl2&points=200000');
+  await expect(page.getByTestId('lab-caption')).toHaveText('Now you.');
+  await expect(page.getByTestId('lab-caption')).toHaveCount(0);
+  // Around the middle, where nothing else lies on the picture.
+  const picture = async () => (await page.screenshot({ clip: { height: 180, width: 360, x: 460, y: 260 } })).toString('base64');
+  await page.waitForTimeout(1000);
+  const home = await picture();
+  const isHome = async () => (await picture()) === home;
+  await page.getByTestId('lab-plot').focus();
+  for (let press = 0; press < 8; press += 1) await page.keyboard.press('+');
+  await expect.poll(isHome).toBe(false);
+  await page.keyboard.press('0');
+  await expect.poll(isHome).toBe(true);
+  await page.mouse.move(640, 400);
+  await page.mouse.wheel(0, -800);
+  await expect.poll(isHome).toBe(false);
+  await page.getByRole('button', { name: 'Whole galaxy' }).click();
+  await expect.poll(isHome, { timeout: 10_000 }).toBe(true);
+
+  await page.getByTestId('lab-tool').getByText('Lasso').click();
+  await page.mouse.move(540, 300);
+  await page.mouse.down();
+  for (const [x, y] of [[740, 300], [740, 450], [540, 450], [540, 310]] as const) await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.getByTestId('lab-selected')).toContainText('stars selected');
+  await page.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(page.getByTestId('lab-selected')).toHaveCount(0);
+});
+
+test('a rule changes the stars and the code', async ({ page }) => {
+  await page.setViewportSize({ height: 800, width: 1440 });
+  await open(page, 'experiment=rules&renderer=webgl2');
+  const code = page.getByTestId('lab-code').filter({ visible: true });
+  await expect(code).toContainText('kelvin[row] > 9000');
+  await ready(page);
+  await page.getByRole('slider').first().press('End');
+  await expect(code).not.toContainText('> 9000');
+  await page.getByTestId('lab-drag-choice').getByText('zooms').click();
+  await expect(code).toContainText("drag: 'zoom");
+  // Phones unfold it below the controls.
+  await page.setViewportSize({ height: 844, width: 390 });
+  await expect(code).toHaveCount(0);
+  await page.getByTestId('lab-code-fold').locator('summary').click();
+  await expect(code).toContainText('kelvin[row]');
+});
+
+test('a word stays in the address, and the point cloud stays a word', async ({ page }) => {
+  await open(page, 'experiment=word&renderer=webgl2&word=Hallo&points=100000');
+  await ready(page);
+  const input = page.getByRole('textbox');
+  await expect(input).toHaveValue('Hallo');
+  await input.fill('Grüße');
+  await expect(page).toHaveURL(/word=Gr%C3%BC%C3%9Fe/u);
+});
+
+test('the device test finishes with numbers to copy', async ({ context, page }) => {
+  test.setTimeout(150_000);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await open(page, 'experiment=test&renderer=webgl2');
+  await page.getByTestId('lab-test-start').click();
+  await expect(page.getByTestId('lab-test-status')).toContainText('points');
+  await expect(page.getByTestId('lab-test-result')).toContainText(/points|much for this device/u, { timeout: 140_000 });
+  await page.getByTestId('lab-test-copy').click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/m-charts · Device test[\s\S]*fps, slowest[\s\S]*\/lab\?experiment=test/u);
+  // It is no crash.
+  await page.reload();
+  await expect(page.getByTestId('lab-test-start')).toBeVisible();
+  await expect(page.getByTestId('lab-test-crash')).toHaveCount(0);
+});
+
+test('the device test stops within a second, and when the page is hidden', async ({ page }) => {
+  await open(page, 'experiment=test&renderer=webgl2');
+  await page.getByTestId('lab-test-start').click();
+  await expect(page.getByTestId('lab-test-status')).toContainText('points');
+  await page.waitForTimeout(600);
+  await page.getByTestId('lab-test-cancel').click();
+  await expect(page.getByTestId('lab-test-result')).toContainText(/cancelled/iu, { timeout: HAS_GPU ? 1500 : 20_000 });
+
+  await page.getByRole('button', { name: 'Test again' }).click();
+  await expect(page.getByTestId('lab-test-status')).toContainText('points');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped, because the page was not visible.');
+});
+
+test('after a crash, the device test tells where the last one ended', async ({ page }) => {
+  await page.addInitScript(() => { if (sessionStorage.getItem('seen') === null) { localStorage.setItem('m-charts-lab-test', '25000000'); sessionStorage.setItem('seen', 'yes'); } });
+  await open(page, 'experiment=test&renderer=webgl2');
+  await expect(page.getByTestId('lab-test-crash')).toContainText('25,000,000');
+  await page.reload();
+  await expect(page.getByTestId('lab-test-start')).toBeVisible();
+  await expect(page.getByTestId('lab-test-crash')).toHaveCount(0);
+});
+
+test('too little memory and a lost graphics card end in words or in a new start', async ({ page }) => {
+  await page.addInitScript(() => {
+    const Real = window.Worker;
+    Object.assign(window, { isFull: true });
+    window.Worker = class extends Real {
+      constructor(...values: ConstructorParameters<typeof Worker>) {
+        if ((window as unknown as { isFull: boolean }).isFull) throw new RangeError('Array buffer allocation failed');
+        super(...values);
+      }
+    };
+  });
+  await open(page, 'renderer=webgl2&points=200000');
+  await expect(page.getByRole('alert')).toContainText('The memory of this browser is not enough');
+  await page.evaluate(() => { Object.assign(window, { isFull: false }); });
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await ready(page);
+  await expect(page.getByRole('alert')).toHaveCount(0);
+
+  const first = await page.getByTestId('lab-stage').locator('canvas').first().elementHandle();
+  await page.evaluate(() => {
+    for (const canvas of document.querySelectorAll<HTMLCanvasElement>('[data-testid="lab-stage"] canvas')) canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
+  });
+  await expect.poll(() => first!.evaluate((canvas) => canvas.isConnected), { timeout: 10_000 }).toBe(false);
+  await ready(page);
+  await expect.poll(() => countColors(page), { timeout: 20_000 }).toBeGreaterThan(40);
+});
+
+for (const [name, size] of [['a phone', { height: 844, width: 390 }], ['a phone on its side', { height: 390, width: 844 }]] as const) {
+  test(`on ${name} everything fits and works in German`, async ({ page }) => {
+    await page.setViewportSize(size);
+    for (const [experiment] of EXPERIMENTS) {
+      await open(page, `experiment=${experiment}&renderer=webgl2&lang=de&theme=dark`);
+      await ready(page);
+      await expect(page.getByRole('link', { name: 'Diagrammwand' })).toBeAttached();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), experiment).toBeLessThanOrEqual(0);
+      const stage = (await page.getByTestId('lab-stage').boundingBox())!;
+      expect(stage.height, experiment).toBeGreaterThan(200);
+    }
+  });
+}

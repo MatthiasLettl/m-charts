@@ -1,0 +1,82 @@
+import { ChartSpline, Gauge, Globe, LayoutGrid, Orbit, Palette, Radio, Type, type LucideIcon } from 'lucide-react';
+import { lazy, Suspense, useEffect, useRef, useState, type ComponentType } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
+
+import { Button } from '../components/ui/button.tsx';
+import { useTexts } from '../intl/LanguageProvider.tsx';
+import { getLabTexts, type LabText } from '../intl/texts/lab.ts';
+import { cn, FOCUS_OUTLINE } from '../lib/utils.ts';
+import { createThemeAwareTo } from '../state/themeMode.ts';
+import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
+import { ExplorerHeader } from './explorer/ExplorerHeader.tsx';
+import { LabReportContext } from './lab/labReport.ts';
+import type { PlotInfo } from './lab/useLabRun.ts';
+
+interface Experiment { readonly Icon: LucideIcon; readonly id: string; readonly name: LabText; readonly Page: ComponentType }
+
+const EXPERIMENTS: readonly Experiment[] = [
+  { Icon: Orbit, id: 'galaxy', name: 'Galaxy', Page: lazy(async () => ({ default: (await import('./lab/GalaxyExperiment.tsx')).GalaxyExperiment })) },
+  { Icon: Gauge, id: 'test', name: 'Device test', Page: lazy(async () => ({ default: (await import('./lab/DeviceTestExperiment.tsx')).DeviceTestExperiment })) },
+  { Icon: Palette, id: 'rules', name: 'Your rules', Page: lazy(async () => ({ default: (await import('./lab/RulesExperiment.tsx')).RulesExperiment })) },
+  { Icon: LayoutGrid, id: 'wall', name: 'Chart wall', Page: lazy(async () => ({ default: (await import('./lab/WallExperiment.tsx')).WallExperiment })) },
+  { Icon: Type, id: 'word', name: 'Write with points', Page: lazy(async () => ({ default: (await import('./lab/WordExperiment.tsx')).WordExperiment })) },
+  { Icon: Radio, id: 'stream', name: 'Data stream', Page: lazy(async () => ({ default: (await import('./lab/StreamExperiment.tsx')).StreamExperiment })) },
+  { Icon: Globe, id: 'globe', name: 'Globe', Page: lazy(async () => ({ default: (await import('./lab/GlobeExperiment.tsx')).GlobeExperiment })) },
+  { Icon: ChartSpline, id: 'lines', name: '10,000 lines', Page: lazy(async () => ({ default: (await import('./lab/LinesExperiment.tsx')).LinesExperiment })) },
+];
+
+export function LabPage() {
+  const t = useTexts(getLabTexts);
+  const { search } = useLocation();
+  const [params] = useSearchParams();
+  const { themePreference } = useThemeMode();
+  const [info, setInfo] = useState<PlotInfo | null>(null);
+  const { id, Page } = EXPERIMENTS.find((experiment) => experiment.id === params.get('experiment')) ?? EXPERIMENTS[0]!;
+  // What an experiment keeps in the address means nothing to the next one.
+  const linkTo = (experiment: string) => {
+    const to = createThemeAwareTo('/lab', search, themePreference, { preserveKeys: ['renderer'] });
+    return experiment === EXPERIMENTS[0]!.id ? to : `${to}${to.includes('?') ? '&' : '?'}experiment=${experiment}`;
+  };
+  const tabsRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const tabs = tabsRef.current!;
+    const active = tabs.querySelector<HTMLElement>('[aria-current]')!;
+    tabs.scrollTo({ left: active.offsetLeft - (tabs.clientWidth - active.offsetWidth) / 2 });
+  }, [id]);
+  return (
+    <div className="flex min-h-dvh flex-col bg-background text-foreground roomy:h-dvh">
+      <ExplorerHeader
+        gpu={info}
+        links={<Button asChild size="sm" variant="ghost"><Link to={createThemeAwareTo('/explorer', search, themePreference, { preserveKeys: ['renderer'] })}>{t('Explorer')}</Link></Button>}
+        openButton={id === 'test' ? null : (
+          <Button asChild size="sm"><Link to={linkTo('test')}><Gauge aria-hidden="true" />{t('Test my device')}</Link></Button>
+        )}
+        overviewTo={createThemeAwareTo('/', search, themePreference)}
+        renderer={info?.renderer ?? null}
+        sentence={t('Lab: play with millions of points, and see how far this device goes')}
+      />
+      <nav aria-label={t('Experiments')} className="relative flex shrink-0 gap-1 overflow-x-auto border-b border-border bg-card px-2 [scrollbar-width:none] sm:px-3" ref={tabsRef}>
+        {EXPERIMENTS.map(({ Icon, id: experiment, name }) => (
+          <Link
+            aria-current={experiment === id ? 'page' : undefined}
+            className={cn(
+              'relative inline-flex h-11 shrink-0 items-center gap-2 rounded-md px-3 text-[0.8125rem] font-medium whitespace-nowrap text-muted-foreground no-underline hover:text-foreground',
+              FOCUS_OUTLINE, 'focus-visible:-outline-offset-2',
+              experiment === id && 'text-foreground after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-full after:bg-foreground',
+            )}
+            key={experiment}
+            to={linkTo(experiment)}
+          >
+            <Icon aria-hidden="true" className="size-4" />
+            {t(name)}
+          </Link>
+        ))}
+      </nav>
+      <main className="flex min-h-0 flex-1 flex-col">
+        <LabReportContext value={setInfo}>
+          <Suspense fallback={<div className="flex-1" />}><Page key={id} /></Suspense>
+        </LabReportContext>
+      </main>
+    </div>
+  );
+}

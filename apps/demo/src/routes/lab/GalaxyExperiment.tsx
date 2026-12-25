@@ -1,0 +1,252 @@
+import { Maximize, Plane, Sparkles, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+
+import { Button } from '../../components/ui/button.tsx';
+import { createLazyIndexedArray } from '../../data/identity.ts';
+import { SECRET, type Stars } from '../../data/lab/galaxy.ts';
+import { loadLabRows } from '../../data/lab/loadLabRows.ts';
+import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
+import { useTexts } from '../../intl/LanguageProvider.tsx';
+import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
+import { useDemoRenderer } from '../../state/demoRenderer.ts';
+import type { ThemeMode } from '../../state/themeMode.ts';
+import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
+import { prefersReducedMotion, wait, type Place } from './camera.ts';
+import { DragShape } from './DragShape.tsx';
+import { LabChoice } from './LabControls.tsx';
+import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky } from './skyPlot.ts';
+import { Stage } from './Stage.tsx';
+import { StarNote, type StarDetails } from './StarNote.tsx';
+import { useLabParam } from './useLabParam.ts';
+import { useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
+import { useSkyKeys } from './useSkyKeys.ts';
+
+const FIRST = 1_000_000;
+const LARGE = ['5000000', '1000000', '10000000'] as const;
+const SMALL = ['1000000', '200000', '5000000'] as const;
+/** Without a graphics card. */
+const SMALLEST = ['200000', '1000000'] as const;
+const LOOKS = ['density', 'points', 'heatmap'] as const;
+type Look = (typeof LOOKS)[number];
+const LOOK_NAMES = { density: 'Density', heatmap: 'Heatmap', points: 'Points' } as const satisfies Record<Look, LabText>;
+
+/** Far out in an arm, where young stars light up the gas around them. */
+const CLUSTER: Place = { span: 0.075, x: 0.8, y: -0.427 };
+const toSecret = ({ span }: Place): Place => ({ span: SECRET.radius * (span > 2.2 ? 5 : 3), x: SECRET.x, y: SECRET.y });
+
+interface Galaxy extends LabRun { readonly change: (stars: Stars) => void; readonly getStars: () => Stars; readonly sky: Sky }
+
+const toColumns = (stars: Stars, themeMode: ThemeMode) => ({
+  color: stars[themeMode], colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(stars.x.length, String), size: stars.size, x: stars.x, y: { y: stars.y },
+});
+const toLook = (look: Look) => ({
+  heatmapBinSizePx: 6, heatmapPalette: 'magma' as const, overviewMode: look === 'points' ? 'points' as const : 'density' as const,
+  pointSizeScale: 0.5, visualizationMode: look === 'heatmap' ? look : 'points' as const,
+});
+
+// Once per visit. Afterwards the button starts it again.
+let hasFlown = false;
+
+export function GalaxyExperiment() {
+  const t = useTexts(getLabTexts);
+  const { themeMode } = useThemeMode();
+  const [renderer] = useDemoRenderer();
+  const [counts] = useState(() => (drawsOnCpu() ? SMALLEST : isSmallDevice() ? SMALL : LARGE) as readonly string[]);
+  const [points, setPoints] = useLabParam('points', counts);
+  const [look, setLook] = useLabParam('look', LOOKS);
+  const [tool, setTool] = useState<'lasso' | 'move'>('move');
+  const [caption, setCaption] = useState<string | null>(null);
+  const [stars, setStars] = useState(0);
+  const [note, setNote] = useState<StarDetails | null>(null);
+  const [selected, setSelected] = useState<{ readonly count: number; readonly milliseconds: number } | null>(null);
+  const flightRef = useRef<AbortController | null>(null);
+  const latestRef = useRef({ look, themeMode });
+  useEffect(() => { latestRef.current = { look, themeMode }; }, [look, themeMode]);
+
+  const create = useCallback(async (host: HTMLElement, { meter, onProgress, signal }: LabTools): Promise<Galaxy> => {
+    onProgress(0);
+    let current = await loadLabRows({ count: Math.min(FIRST, Number(counts[0])), kind: 'stars' }, signal, onProgress);
+    const { look: startLook, themeMode: startTheme } = latestRef.current;
+    const isShow = !hasFlown && !prefersReducedMotion();
+    let opacityScale = 1;
+    const dim = (width: number) => {
+      const next = current.x.length > FIRST || latestRef.current.look !== 'density' ? 1 : width > 1.4 ? 0.4 : width > 0.4 ? 0.7 : 1;
+      if (next === opacityScale) return;
+      opacityScale = next;
+      sky?.plot.update({ opacityScale });
+    };
+    let sky: Sky | null = null;
+    sky = await createSky(host, {
+      canvasLabel: 'Galaxy', columns: toColumns(current, startTheme), meter, radius: 1, renderer, signal, theme: getSkyTheme(startTheme),
+      // A few stars leave room between them, and many would glare without the density.
+      onViewportChange: (viewport, _reason, phase) => { if (phase === 'commit') dim(viewport.x.max - viewport.x.min); },
+      ...(isShow ? { start: (home: Place) => ({ ...home, span: home.span * 2.4 }) } : {}), ...toLook(startLook),
+    });
+    const { x } = sky.plot.commands.getStateSnapshot().viewport;
+    dim(x.max - x.min);
+    setStars(current.x.length);
+    return {
+      change(next) {
+        current = next;
+        opacityScale = 1;
+        sky.plot.update({ columns: toColumns(next, latestRef.current.themeMode), opacityScale });
+        setStars(next.x.length);
+      },
+      dispose: sky.dispose, getStars: () => current, info: sky.plot.getDiagnostics(), sky,
+    };
+  }, [counts, renderer]);
+  const session = useLabRun(create);
+  const { hostRef, run } = session;
+  const sky = run?.sky ?? null;
+
+  const stopFlight = useCallback(() => {
+    flightRef.current?.abort();
+    flightRef.current = null;
+    setCaption(null);
+  }, []);
+  /** One flight at a time, and none once someone else steers. */
+  const fly = useCallback(async (plan: (signal: AbortSignal) => Promise<unknown>) => {
+    flightRef.current?.abort();
+    const flight = new AbortController();
+    flightRef.current = flight;
+    setNote(null);
+    await plan(flight.signal);
+    if (flightRef.current === flight) stopFlight();
+  }, [stopFlight]);
+
+  const showAround = useCallback(async (galaxy: Galaxy, signal: AbortSignal) => {
+    const say = (text: string | null) => { if (!signal.aborted) setCaption(text); };
+    const home = galaxy.sky.home();
+    const isStill = prefersReducedMotion();
+    if (!isStill) {
+      say(t('{$count :number} stars.', { count: galaxy.getStars().x.length }));
+      await galaxy.sky.fly(home, 3200, signal);
+      // The next stars arrive while nothing moves.
+      await wait(900, signal);
+      say(t('{$count :number} stars. Each one is a row of data.', { count: galaxy.getStars().x.length }));
+      await wait(1300, signal);
+      await galaxy.sky.fly(CLUSTER, 5200, signal);
+      say(t('Close enough to pick one.'));
+      await wait(1700, signal);
+      await galaxy.sky.fly({ ...home, span: home.span * 1.02 }, 3400, signal);
+    }
+    say(t('Now you.'));
+    await wait(2200, signal);
+  }, [t]);
+
+  // The other stars, and the first flight.
+  useEffect(() => {
+    if (run === null) return;
+    const loading = new AbortController();
+    if (run.getStars().x.length !== Number(points)) {
+      loadLabRows({ count: Number(points), kind: 'stars' }, loading.signal).then(run.change, (error: unknown) => {
+        if (!loading.signal.aborted) console.warn(error);
+      });
+    }
+    return () => loading.abort();
+  }, [points, run]);
+  const showAroundRef = useRef(showAround);
+  useEffect(() => { showAroundRef.current = showAround; }, [showAround]);
+  useEffect(() => {
+    if (run === null) return;
+    if (!hasFlown) void fly((signal) => showAroundRef.current(run, signal));
+    hasFlown = true;
+    return stopFlight;
+  }, [fly, run, stopFlight]);
+
+  useEffect(() => { run?.sky.plot.update({ columns: toColumns(run.getStars(), themeMode), theme: getSkyTheme(themeMode) }); }, [run, themeMode]);
+  useEffect(() => { sky?.plot.update(toLook(look)); }, [look, sky]);
+  useEffect(() => {
+    sky?.setGestures({
+      click: 'event', 'double-click': false, drag: tool === 'lasso' ? 'select' : 'pan', 'shift+move': false, 'touch-double-tap': false,
+      'touch-drag': tool === 'lasso' ? 'select' : 'pan', 'touch-tap': 'event', wheel: { action: 'zoom', axisMode: 'xy' },
+    });
+  }, [sky, tool]);
+  useEffect(() => {
+    if (run === null) return;
+    const { plot } = run.sky;
+    const stops = [
+      plot.on('selectionchange', ({ durationMs = 0, selectedCount }) => setSelected(selectedCount === 0 ? null : { count: selectedCount, milliseconds: durationMs })),
+      // A turn of the wheel ends a moment later, when the visitor may have started a flight already.
+      plot.on('viewportchange', ({ phase, reason }) => { if (reason !== 'programmatic' && phase === 'preview') stopFlight(); setNote(null); }),
+      plot.on('gesture', ({ gesture, point }) => {
+        if (point === undefined || (gesture !== 'click' && gesture !== 'touch-tap')) return;
+        stopFlight();
+        const hit = plot.commands.hoverAtPoint({ pointerCssX: point.xCssPx, pointerCssY: point.yCssPx, source: 'shift-hover' });
+        plot.commands.clearHover();
+        if (hit === null || hit.aggregate !== undefined) {
+          setNote(null);
+          return;
+        }
+        const { sourceIndex } = hit.point;
+        const found = run.getStars();
+        setNote({ kelvin: found.temperature[sourceIndex]!, row: sourceIndex, xCssPx: hit.canvasPoint.canvasX, yCssPx: hit.canvasPoint.canvasY });
+      }),
+    ];
+    return () => {
+      for (const stop of stops) stop();
+      setSelected(null);
+      setNote(null);
+    };
+  }, [run, stopFlight]);
+  useSkyKeys(sky, hostRef, stopFlight);
+
+  return (
+    <Stage
+      background={toCssColor(SKY[themeMode])}
+      busy={t('Placing the stars…')}
+      caption={caption}
+      controls={(
+        <>
+          <LabChoice label={t('Stars')} onChange={setPoints} options={[...counts].sort((a, b) => Number(a) - Number(b)).map((count) => [count, t.compact(Number(count))] as const)} testId="lab-points" value={points} />
+          <LabChoice label={t('Shown as')} onChange={setLook} options={LOOKS.map((value) => [value, t(LOOK_NAMES[value])] as const)} testId="lab-look" value={look} />
+          <LabChoice label={t('Drag to')} onChange={setTool} options={[['move', t('Move')], ['lasso', t('Lasso')]]} testId="lab-tool" value={tool} />
+          <div className="flex gap-2 max-sm:w-full">
+            <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={run === null} onClick={() => { if (run !== null) void fly((signal) => showAround(run, signal)); }} title={t('Fly again')} variant="outline">
+              <Plane aria-hidden="true" /><span className="sm:max-xl:sr-only">{t('Fly again')}</span>
+            </Button>
+            <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={sky === null} onClick={() => { if (sky !== null) void fly((signal) => sky.fly(sky.home(), 1400, signal)); }} title={t('Whole galaxy')} variant="outline">
+              <Maximize aria-hidden="true" /><span className="sm:max-xl:sr-only">{t('Whole galaxy')}</span>
+            </Button>
+          </div>
+        </>
+      )}
+      facts={[{ isShort: true, label: t('Stars'), value: t('{$count :number} stars', { count: stars }) }]}
+      isImmersive
+      session={session}
+      text={(
+        <>
+          {t('Drag to move, scroll or pinch to zoom, click a star for its values. One of them is not a star.')}{' '}
+          <button
+            className="pointer-events-auto inline min-h-0 border-0 bg-transparent p-0 text-[length:inherit] font-medium text-foreground underline decoration-border-strong underline-offset-4 shadow-none hover:bg-transparent hover:decoration-foreground"
+            data-testid="lab-secret"
+            disabled={sky === null}
+            onClick={() => {
+              if (sky !== null) void fly(async (signal) => {
+                await sky.fly(toSecret(sky.home()), prefersReducedMotion() ? 0 : 6500, signal);
+                if (!signal.aborted) setCaption(t('Found it: our logo, made of 6,000 stars.'));
+                await wait(4000, signal);
+              });
+            }}
+            type="button"
+          >
+            <Sparkles aria-hidden="true" className="mr-1 inline size-3.5 align-[-2px]" />{t('Show me')}
+          </button>
+        </>
+      )}
+      title={t('Fly into a galaxy')}
+    >
+      <div className="absolute" style={BLEED}>
+        <div className="size-full outline-hidden focus-visible:outline-2" data-testid="lab-plot" ref={hostRef} tabIndex={0} />
+        <DragShape plot={sky?.plot ?? null} />
+        {note === null ? null : <StarNote note={note} />}
+      </div>
+      {selected === null ? null : (
+        <p className="absolute top-3 left-1/2 z-10 m-0 inline-flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card py-1 pr-1 pl-4 text-[0.8125rem] whitespace-nowrap tabular-nums shadow-sm md:top-5" data-testid="lab-selected" role="status">
+          {t('{$count :number} stars selected in {$time :number} ms', { count: selected.count, time: Math.max(1, Math.round(selected.milliseconds)) })}
+          <Button aria-label={t('Clear selection')} className="size-7 rounded-full" onClick={() => sky?.plot.commands.clearSelection()} size="icon" variant="ghost"><X aria-hidden="true" /></Button>
+        </p>
+      )}
+    </Stage>
+  );
+}
