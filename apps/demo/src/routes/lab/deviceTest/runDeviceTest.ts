@@ -22,7 +22,8 @@ export interface StepResult extends Step {
 }
 
 /** Why the test stopped where it did. */
-export type EndReason = Problem | 'aborted' | 'hidden' | 'incomplete' | 'slow' | 'top';
+/** `mixed` when one run was slow and the other one incomplete. */
+export type EndReason = Problem | 'aborted' | 'hidden' | 'incomplete' | 'mixed' | 'slow' | 'top';
 /** What an error of a level means. */
 export type Problem = 'failed' | 'lost' | 'memory';
 export type Cause = 'points' | 'pixels' | 'renderer' | 'unknown';
@@ -67,13 +68,17 @@ export interface DeviceTestSetup {
 
 /** Some browsers only show 30 pictures per second to save power. That is no limit of the chart. */
 const getLimit = (screenMs: number) => Math.max(SLOW_MS, screenMs * 1.5);
-const judge = ({ completeMs, slowestMs }: StepResult, limitMs: number): 'incomplete' | 'slow' | null => (
-  completeMs > INCOMPLETE_MS ? 'incomplete' : slowestMs > limitMs ? 'slow' : null
-);
+const isIncomplete = ({ completeMs }: StepResult) => completeMs > INCOMPLETE_MS;
+/** Whether every one of the runs had a problem, and which one they share. */
+function judge(runs: readonly StepResult[], limitMs: number): 'incomplete' | 'mixed' | 'slow' | null {
+  const isSlow = ({ slowestMs }: StepResult) => slowestMs > limitMs;
+  if (!runs.every((run) => isIncomplete(run) || isSlow(run))) return null;
+  return runs.every(isIncomplete) ? 'incomplete' : runs.every(isSlow) ? 'slow' : 'mixed';
+}
 
 /** What helped most, if it helped enough. */
 export function findCause(base: StepResult, variants: readonly StepResult[]): Cause {
-  const measureOf = base.completeMs > INCOMPLETE_MS ? (step: StepResult) => step.completeMs : (step: StepResult) => step.slowestMs;
+  const measureOf = isIncomplete(base) ? (step: StepResult) => step.completeMs : (step: StepResult) => step.slowestMs;
   let [cause, best]: [Cause, number] = ['unknown', HELPS];
   for (const variant of variants) {
     const share = measureOf(variant) / measureOf(base);
@@ -108,9 +113,10 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
   let limit: StepResult | null = null;
   for (const count of counts) {
     if (signal.aborted) return stopped();
-    let run = await attempt({ count }, 'levels');
+    const first = await attempt({ count }, 'levels');
+    let run = first;
     // One bad run can be another program. Two are not.
-    if (!signal.aborted && typeof run !== 'string' && judge(run, limitMs) !== null) run = await attempt({ count }, 'levels');
+    if (!signal.aborted && typeof first !== 'string' && judge([first], limitMs) !== null) run = await attempt({ count }, 'levels');
     if (signal.aborted) return stopped();
     if (typeof run === 'string') {
       // Nothing more after that. The next chart could take the whole page with it.
@@ -118,7 +124,7 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
       return finish(run);
     }
     steps.push(run);
-    const problem = judge(run, limitMs);
+    const problem = judge([first as StepResult, run], limitMs);
     if (problem !== null) {
       [failedAt, end, limit] = [count, problem, run];
       break;

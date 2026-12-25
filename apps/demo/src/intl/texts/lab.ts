@@ -2,6 +2,7 @@ import { createTexts, type PlainText } from '../createTexts.ts';
 
 export const getLabTexts = createTexts({
   'Lab: play with millions of points, and see how far this device goes': 'Lab: spiel mit Millionen Punkten und sieh, wie weit dieses Gerät kommt',
+  'Lab: millions of points to play with': 'Lab: Millionen Punkte zum Spielen',
   'Explorer': 'Explorer',
   'Test my device': 'Mein Gerät testen',
   'Experiments': 'Experimente',
@@ -109,6 +110,7 @@ export const getLabTexts = createTexts({
   'Copied': 'Kopiert',
   'Copy result': 'Ergebnis kopieren',
   'Test again': 'Noch einmal testen',
+  'Change the test': 'Test ändern',
   'Go on to 100 million (about {$gigabytes :number} GB of memory)': 'Weiter bis 100 Millionen (etwa {$gigabytes :number} GB Speicher)',
   'The test stopped, because the page was not visible.': 'Der Test wurde beendet, weil die Seite nicht sichtbar war.',
   'Test cancelled.': 'Test abgebrochen.',
@@ -116,12 +118,14 @@ export const getLabTexts = createTexts({
   'Even the smallest level was too much for this device.': 'Schon die kleinste Stufe war zu viel für dieses Gerät.',
   'No limit found up to {$count :number} points.': 'Bis {$count :number} Punkte keine Grenze gefunden.',
   'Smooth up to {$count :number} points.': 'Flüssig bis {$count :number} Punkte.',
-  'With {$count :number} more than one picture in 20 took longer than {$limit :number} ms, twice in a row. That is when movement starts to look torn.':
-    'Mit {$count :number} dauerte zweimal hintereinander mehr als eins von 20 Bildern länger als {$limit :number} ms. Ab da ruckelt die Bewegung.',
-  'With {$count :number} the complete picture took longer than a second, twice in a row.': 'Mit {$count :number} dauerte das vollständige Bild zweimal hintereinander länger als eine Sekunde.',
-  'With {$count :number} the memory of the browser ran out.': 'Mit {$count :number} reichte der Speicher des Browsers nicht mehr.',
-  'With {$count :number} the graphics card gave up.': 'Mit {$count :number} gab die Grafikkarte auf.',
-  'With {$count :number} the chart did not start.': 'Mit {$count :number} startete das Diagramm nicht.',
+  'At {$count :number} points, more than one picture in 20 took longer than {$limit}\u00A0ms in both runs. That is when movement starts to look choppy.':
+    'Bei {$count :number} Punkten dauerte in beiden Durchläufen mehr als eins von 20 Bildern länger als {$limit}\u00A0ms. Ab da ruckelt die Bewegung.',
+  'At {$count :number} points, movement was too slow in one run, and the complete picture took longer than a second in the other.':
+    'Bei {$count :number} Punkten war in einem Durchlauf die Bewegung zu langsam, und im anderen dauerte das vollständige Bild länger als eine Sekunde.',
+  'At {$count :number} points, the complete picture took longer than a second in both runs.': 'Bei {$count :number} Punkten dauerte das vollständige Bild in beiden Durchläufen länger als eine Sekunde.',
+  'At {$count :number} points, the memory ran out.': 'Bei {$count :number} Punkten reichte der Speicher nicht mehr.',
+  'At {$count :number} points, the graphics card gave up.': 'Bei {$count :number} Punkten gab die Grafikkarte auf.',
+  'At {$count :number} points, the chart did not start.': 'Bei {$count :number} Punkten startete das Diagramm nicht.',
   'A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.':
     'Ein Viertel der Pixel half am meisten: Die Grafikkarte muss zu viele Pixel füllen. Ein kleineres Fenster ist schneller.',
   'A quarter of the points helped most: the number of points is the limit.': 'Ein Viertel der Punkte half am meisten: Die Zahl der Punkte ist die Grenze.',
@@ -135,8 +139,8 @@ export const getLabTexts = createTexts({
     'WebGPU zeichnet höchstens eine Million Punkte auf einmal und wählt sie so, dass die Form bleibt. WebGL2 zeichnet alle. Eine Auswahl prüft immer jeden Punkt.',
   'At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.':
     'Am Ende brauchte die erste Stufe {$share} länger als zu Beginn. Das Gerät wurde langsamer, zum Beispiel durch Wärme.',
-  '19 of 20 pictures were faster than the bar. The line marks the limit of {$limit :number} ms. Complete: how long all points take to appear once the camera stops.':
-    '19 von 20 Bildern waren schneller als der Balken. Der Strich steht für die Grenze von {$limit :number} ms. Vollständig: wie lange alle Punkte brauchen, sobald die Kamera hält.',
+  '19 of 20 pictures were faster than the bar. The line marks the limit of {$limit}\u00A0ms. Complete: how long all points take to appear once the camera stops.':
+    '19 von 20 Bildern waren schneller als der Balken. Der Strich steht für die Grenze von {$limit}\u00A0ms. Vollständig: wie lange alle Punkte brauchen, sobald die Kamera hält.',
   'This screen shows {$count :number} pictures per second, so nothing can be faster.': 'Dieser Bildschirm zeigt {$count :number} Bilder pro Sekunde, schneller geht es also nicht.',
 
   'Your rules': 'Deine Regeln',

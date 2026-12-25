@@ -173,9 +173,10 @@ export function WordExperiment() {
   const { hostRef, run } = session;
 
   useEffect(() => {
-    const timer = setTimeout(() => run?.write(word, flight), TYPING_MS);
+    // Without a word the page greets again, as a link without one does.
+    const timer = setTimeout(() => run?.write(word.trim() === '' ? t('Hello!') : word, flight), TYPING_MS);
     return () => clearTimeout(timer);
-  }, [flight, run, word]);
+  }, [flight, run, t, word]);
 
   // The pointer pushes the points away. A finger does the same.
   useEffect(() => {
@@ -199,7 +200,7 @@ export function WordExperiment() {
 
   useEffect(() => {
     if (run === null || hasTypedRef.current) return undefined;
-    const timers = [setTimeout(() => setCaption(t('Now write something of your own.')), 3200), setTimeout(() => setCaption(null), 7200)];
+    const timers = [setTimeout(() => { if (!hasTypedRef.current) setCaption(t('Now write something of your own.')); }, 3200), setTimeout(() => setCaption(null), 7200)];
     return () => timers.forEach(clearTimeout);
   }, [run, t]);
 

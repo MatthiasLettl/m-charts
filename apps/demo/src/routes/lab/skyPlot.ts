@@ -5,7 +5,7 @@ import { animate, easeInOut, fitSpan, getFlightPlace, prefersReducedMotion, toPl
 import type { FrameMeter } from './frameMeter.ts';
 
 /** Room that scatter plots keep free for their axes, in CSS pixels. */
-const AXES = { bottom: 48, left: 104, right: 12, top: 12 } as const;
+export const AXES = { bottom: 48, left: 104, right: 12, top: 12 } as const;
 /** Without axes the picture fills its frame, so their room lies outside of it. */
 export const BLEED = { bottom: -AXES.bottom, left: -AXES.left, right: -AXES.right, top: -AXES.top } as const;
 

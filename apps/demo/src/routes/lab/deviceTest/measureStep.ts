@@ -5,7 +5,7 @@ import { createLazyIndexedArray } from '../../../data/identity.ts';
 import { loadLabRows } from '../../../data/lab/loadLabRows.ts';
 import { animate, getFlightPlace, wait, type Place } from '../camera.ts';
 import { getGaps, isNewPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
-import { createSky, getSkyTheme, type Sky } from '../skyPlot.ts';
+import { AXES, createSky, getSkyTheme, type Sky } from '../skyPlot.ts';
 import type { Step, StepResult } from './runDeviceTest.ts';
 
 const WARM_UP_MS = 700;
@@ -78,7 +78,10 @@ async function drain({ plot }: Sky, host: HTMLElement, signal: AbortSignal) {
   if (plot.renderer !== 'webgl2') return;
   for (const canvas of host.querySelectorAll('canvas')) {
     const gl = canvas.getContext('webgl2');
-    gl?.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    if (gl === null) continue;
+    gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    // WebGL2 says so only when asked, and goes on with an empty buffer.
+    if (gl.getError() === gl.OUT_OF_MEMORY) throw new RangeError('The graphics card is out of memory.');
   }
 }
 
@@ -104,8 +107,9 @@ export async function measureStep({ count, isOtherRenderer = false, isSmall = fa
 }): Promise<StepResult> {
   const rows = await loadLabRows({ count, isDark: themeMode === 'dark', kind: 'swarm' }, testSignal);
   const host = document.createElement('div');
-  // Half the width and height, enlarged to the same size.
-  host.style.cssText = isSmall ? 'width:50%;height:50%;transform:scale(2);transform-origin:0 0' : 'width:100%;height:100%';
+  // Half the width and height, enlarged to the same size. The room for the axes stays as it is, and out of sight.
+  host.style.cssText = isSmall ? `width:calc(50% + ${(AXES.left + AXES.right) / 2}px);height:calc(50% + ${(AXES.top + AXES.bottom) / 2}px);transform:translate(${-AXES.left}px,${-AXES.top}px) scale(2);transform-origin:0 0`
+    : 'width:100%;height:100%';
   stage.replaceChildren(host);
   const level = new AbortController();
   const { signal } = level;

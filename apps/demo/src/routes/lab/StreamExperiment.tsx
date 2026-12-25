@@ -37,10 +37,10 @@ export function StreamExperiment() {
     formatRef.current = (seconds, digits) => t('{$value} s', { value: t.number(seconds, { maximumFractionDigits: digits, minimumFractionDigits: digits }) });
   }, [t]);
 
-  const create = useCallback((host: HTMLElement, { meter, signal }: LabTools) => {
+  const create = useCallback((host: HTMLElement, { fail, meter, signal }: LabTools) => {
     setFollows('latest');
     return createStream(host, {
-      formatTime: (seconds, digits) => formatRef.current(seconds, digits), maxRows, meter, onFollow: setFollows, renderer, rowsPerSecond, signal, themeMode,
+      fail, formatTime: (seconds, digits) => formatRef.current(seconds, digits), maxRows, meter, onFollow: setFollows, renderer, rowsPerSecond, signal, themeMode,
     });
   }, [maxRows, renderer, rowsPerSecond, themeMode]);
   const session = useLabRun(create);

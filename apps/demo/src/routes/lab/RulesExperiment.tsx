@@ -72,8 +72,8 @@ export function RulesExperiment() {
   const [drag, setDrag] = useState<Drag>('pan');
   const [result, setResult] = useState<{ readonly matches: number; readonly milliseconds: number } | null>(null);
   const isDark = themeMode === 'dark';
-  const themeRef = useRef(themeMode);
-  useEffect(() => { themeRef.current = themeMode; }, [themeMode]);
+  const latestRef = useRef({ look, themeMode });
+  useEffect(() => { latestRef.current = { look, themeMode }; }, [look, themeMode]);
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Rules> => {
     onProgress(0);
@@ -81,15 +81,22 @@ export function RulesExperiment() {
     onProgress(null);
     const own = { colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(count, String), size: stars.size, x: stars.x, y: { y: stars.y } };
     const sky = await createSky(host, {
-      canvasLabel: 'Galaxy', columns: { ...own, color: stars[themeRef.current] }, meter, radius: 1,
+      canvasLabel: 'Galaxy', columns: { ...own, color: stars[latestRef.current.themeMode] }, meter, radius: 1,
       // New looks for every row reach the graphics card sooner with WebGL2.
-      renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(themeRef.current),
+      renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(latestRef.current.themeMode),
+      ...(latestRef.current.look === 'shape' ? { start: () => CLOSE } : {}),
     });
     const show = ({ matches, ...columns }: RuleResult, startedAt: number) => {
-      sky.plot.update({ columns: { ...own, color: stars[themeRef.current], ...columns } });
+      sky.plot.update({ columns: { ...own, color: stars[latestRef.current.themeMode], ...columns } });
       setResult({ matches, milliseconds: performance.now() - startedAt });
     };
-    const ruler = createRuler({ size: stars.size, temperature: stars.temperature }, show, fail);
+    let ruler: ReturnType<typeof createRuler>;
+    try {
+      ruler = createRuler({ size: stars.size, temperature: stars.temperature }, show, fail);
+    } catch (error) {
+      sky.dispose();
+      throw error;
+    }
     return {
       apply: ruler.apply,
       dispose() {

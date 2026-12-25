@@ -72,7 +72,7 @@ export function GlobeExperiment() {
       text={t('Every light is a row with a longitude and a latitude, and every plane gets a new place in every picture. Drag to turn the globe, scroll or pinch to come closer.')}
       title={t('Globe')}
     >
-      <div className="absolute rounded-full" ref={ballRef} style={{ ...BALL[themeMode], visibility: run === null ? 'hidden' : 'visible' }} />
+      <div className="absolute rounded-full" data-testid="lab-ball" ref={ballRef} style={{ ...BALL[themeMode], visibility: run === null ? 'hidden' : 'visible' }} />
       <div className="absolute inset-0 touch-none">
         <div className="absolute inset-0"><PlotHost hostRef={hostRef} /></div>
         <div className="pointer-events-none absolute inset-0"><div className="size-full" ref={planesRef} /></div>

@@ -35,11 +35,12 @@ export function describeNotes(report: TestReport, { isSoftware, looks }: DeviceI
   const count = failedAt ?? 0;
   const isSample = [...steps, ...variants].some(({ count: all, drawnPoints }) => drawnPoints !== null && drawnPoints < all * 0.9);
   const notes = [
-    end === 'slow' ? t('With {$count :number} more than one picture in 20 took longer than {$limit :number} ms, twice in a row. That is when movement starts to look torn.', { count, limit: Math.round(limitMs) }) : null,
-    end === 'incomplete' ? t('With {$count :number} the complete picture took longer than a second, twice in a row.', { count }) : null,
-    end === 'memory' ? t('With {$count :number} the memory of the browser ran out.', { count }) : null,
-    end === 'lost' ? t('With {$count :number} the graphics card gave up.', { count }) : null,
-    end === 'failed' ? t('With {$count :number} the chart did not start.', { count }) : null,
+    end === 'slow' ? t('At {$count :number} points, more than one picture in 20 took longer than {$limit}\u00A0ms in both runs. That is when movement starts to look choppy.', { count, limit: String(Math.round(limitMs)) }) : null,
+    end === 'mixed' ? t('At {$count :number} points, movement was too slow in one run, and the complete picture took longer than a second in the other.', { count }) : null,
+    end === 'incomplete' ? t('At {$count :number} points, the complete picture took longer than a second in both runs.', { count }) : null,
+    end === 'memory' ? t('At {$count :number} points, the memory ran out.', { count }) : null,
+    end === 'lost' ? t('At {$count :number} points, the graphics card gave up.', { count }) : null,
+    end === 'failed' ? t('At {$count :number} points, the chart did not start.', { count }) : null,
     cause === 'pixels' ? t('A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.') : null,
     cause === 'points' ? t('A quarter of the points helped most: the number of points is the limit.') : null,
     cause === 'renderer' ? t('The other renderer helped most. You can switch in the header.') : null,
@@ -51,7 +52,7 @@ export function describeNotes(report: TestReport, { isSoftware, looks }: DeviceI
     slowdown !== null && slowdown > SLOWER ? t('At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.', {
       share: t.number(slowdown - 1, { style: 'percent' }),
     }) : null,
-    t('This screen shows {$count :number} pictures per second, so nothing can be faster.', { count: Math.round(1000 / screenMs) }),
+    screenMs > 0 ? t('This screen shows {$count :number} pictures per second, so nothing can be faster.', { count: Math.round(1000 / screenMs) }) : null,
   ];
   return notes.filter((note) => note !== null);
 }

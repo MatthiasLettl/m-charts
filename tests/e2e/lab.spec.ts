@@ -274,6 +274,33 @@ test('the wall keeps its time of day', async ({ page }) => {
   await expect(matches).not.toContainText('300,000 of');
 });
 
+test('the globe comes back to its size while it turns', async ({ page }) => {
+  await page.goto('/lab?experiment=globe&renderer=webgl2');
+  await ready(page);
+  await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+  const ball = page.getByTestId('lab-ball');
+  const width = async () => (await ball.boundingBox())?.width ?? 0;
+  await expect.poll(width).toBeGreaterThan(100);
+  const home = await width();
+  await page.getByTestId('lab-plot').focus();
+  for (let press = 0; press < 5; press += 1) await page.keyboard.press('+');
+  await expect.poll(width).toBeGreaterThan(home * 2);
+  await page.getByTestId('lab-motion').getByText('everything').click();
+  await expect.poll(async () => Math.round(await width() / home * 50)).toBe(50);
+});
+
+test('the lab opens every experiment without a network, once it runs', async ({ context, page }) => {
+  await open(page, 'experiment=stream&renderer=webgl2');
+  await ready(page);
+  await page.waitForLoadState('networkidle');
+  await context.setOffline(true);
+  // The workers are part of the page only in the build, so this looks no further than the names.
+  for (const [experiment, title] of EXPERIMENTS) {
+    await page.locator(`nav a[href*="experiment=${experiment}"]`).or(page.getByRole('link', { name: experiment === 'galaxy' ? 'Galaxy' : /^$/u })).click();
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(title);
+  }
+});
+
 test('the stream stands still on request', async ({ page }) => {
   await open(page, 'experiment=stream&renderer=webgl2&rate=slow');
   await ready(page);

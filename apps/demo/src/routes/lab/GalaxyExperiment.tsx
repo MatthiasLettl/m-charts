@@ -69,8 +69,8 @@ export function GalaxyExperiment() {
   const [arriving, setArriving] = useState<number | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const flightRef = useRef<AbortController | null>(null);
-  const latestRef = useRef({ look, themeMode });
-  useEffect(() => { latestRef.current = { look, themeMode }; }, [look, themeMode]);
+  const latestRef = useRef({ look, setPoints, t, themeMode });
+  useEffect(() => { latestRef.current = { look, setPoints, t, themeMode }; });
 
   const create = useCallback(async (host: HTMLElement, { meter, onProgress, signal }: LabTools): Promise<Galaxy> => {
     onProgress(0);
@@ -161,16 +161,17 @@ export function GalaxyExperiment() {
         if (signal.aborted) return;
         console.warn(error);
         const count = Number(points);
-        setProblem(isMemoryError(error) ? t('The memory of this browser is not enough for {$count :number} stars. The ones you see stay.', { count })
-          : t('{$count :number} stars could not be loaded. The ones you see stay.', { count }));
-        setPoints(String(run.getStars().x.length));
+        const { setPoints: choose, t: say } = latestRef.current;
+        setProblem(isMemoryError(error) ? say('The memory of this browser is not enough for {$count :number} stars. The ones you see stay.', { count })
+          : say('{$count :number} stars could not be loaded. The ones you see stay.', { count }));
+        choose(String(run.getStars().x.length));
       }).finally(() => { if (!signal.aborted) setArriving(null); });
     }
     return () => {
       loading.abort();
       setArriving(null);
     };
-  }, [points, run, setPoints, t]);
+  }, [points, run]);
   const showAroundRef = useRef(showAround);
   useEffect(() => { showAroundRef.current = showAround; }, [showAround]);
   useEffect(() => {
@@ -209,7 +210,7 @@ export function GalaxyExperiment() {
         }
         const { sourceIndex } = hit.point;
         const found = run.getStars();
-        setNote({ kelvin: found.temperature[sourceIndex]!, row: sourceIndex, xCssPx: hit.canvasPoint.canvasX, yCssPx: hit.canvasPoint.canvasY });
+        setNote({ kelvin: found.temperature[sourceIndex]!, row: sourceIndex, xCssPx: hit.canvasPoint.canvasX + BLEED.left, yCssPx: hit.canvasPoint.canvasY + BLEED.top });
       }),
     ];
     return () => {
@@ -268,8 +269,8 @@ export function GalaxyExperiment() {
       <div className="absolute" style={BLEED}>
         <PlotHost hostRef={hostRef} />
         <DragShape plot={sky?.plot ?? null} />
-        {note === null ? null : <StarNote note={note} />}
       </div>
+      {note === null ? null : <StarNote note={note} />}
       {problem !== null ? (
         <p className={cn(PILL, 'w-max max-w-[calc(100%-1.5rem)] rounded-xl pl-3 whitespace-normal roomy:max-w-88')} data-testid="lab-problem" role="alert">
           <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />{problem}

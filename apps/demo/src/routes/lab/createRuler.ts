@@ -8,7 +8,12 @@ import RulesWorker from '../../data/lab/rules.worker.ts?worker&inline';
 export function createRuler(rows: RuleRows, onResult: (result: RuleResult, startedAt: number) => void, onError: (error: Error) => void) {
   const worker = new RulesWorker();
   worker.onerror = (event) => onError(new Error(event.message || 'The worker did not start.'));
-  worker.postMessage({ rows });
+  try {
+    worker.postMessage({ rows });
+  } catch (error) {
+    worker.terminate();
+    throw error;
+  }
   let isBusy = false;
   let startedAt = 0;
   let next: Rule | null = null;

@@ -28,8 +28,6 @@ export interface FrameMeter {
   readonly draw: () => void;
   readonly getStats: () => FrameStats;
   readonly metrics: (event: DrawMetrics) => void;
-  /** The newest numbers, without waiting for the next publication. */
-  readonly readNow: () => FrameStats;
   readonly reset: () => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
@@ -126,17 +124,13 @@ export function createFrameMeter(): FrameMeter {
     getStats: () => stats,
     metrics(event) {
       if (event.gpuDurationMs !== undefined) gpuMs = event.gpuDurationMs;
-      if (event.phase !== 'render') return;
+      if (event.phase !== 'render' || isLaterReport(event)) return;
       if (event.durationMs !== undefined) cpu.push(event.durationMs);
       if (event.visiblePointCount !== undefined && !isOldPicture(event)) {
         visiblePoints = event.visiblePointCount;
         detail = event.detail;
       }
       meter.draw();
-    },
-    readNow() {
-      publish();
-      return stats;
     },
     reset() {
       clearInterval(timer);

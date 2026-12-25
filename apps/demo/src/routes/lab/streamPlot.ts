@@ -45,8 +45,8 @@ async function* receive(rowsPerSecond: number, maxRows: number, signal: AbortSig
   }
 }
 
-export async function createStream(host: HTMLElement, { formatTime, maxRows, meter, onFollow, renderer, rowsPerSecond, signal, themeMode }: {
-  formatTime: (seconds: number, digits: number) => string; maxRows: number; meter: FrameMeter; onFollow: (what: 'all' | 'latest' | null) => void;
+export async function createStream(host: HTMLElement, { fail, formatTime, maxRows, meter, onFollow, renderer, rowsPerSecond, signal, themeMode }: {
+  fail: (error: unknown) => void; formatTime: (seconds: number, digits: number) => string; maxRows: number; meter: FrameMeter; onFollow: (what: 'all' | 'latest' | null) => void;
   renderer: 'auto' | 'webgl2' | 'webgpu'; rowsPerSecond: number; signal: AbortSignal; themeMode: ThemeMode;
 }): Promise<Stream> {
   const receiving = new AbortController();
@@ -63,7 +63,7 @@ export async function createStream(host: HTMLElement, { formatTime, maxRows, met
     mode: 'pan', navigatorCssPx: 0, renderer, requestTimestampQuery: true, signal, theme: getLineTheme(themeMode),
     viewport: { x: { max: WINDOW_SECONDS, min: 0 }, yByPlot: { [ID]: SHOWN } }, viewportPolicy: 'preserve',
   });
-  plot.streaming.done.catch((error: unknown) => { if (!receiving.signal.aborted) console.warn(error); });
+  plot.streaming.done.catch((error: unknown) => { if (!receiving.signal.aborted) fail(error); });
   plot.on('metrics', meter.metrics);
   plot.use(createDefaultLineAxes({
     formatTick({ axis, value }) {

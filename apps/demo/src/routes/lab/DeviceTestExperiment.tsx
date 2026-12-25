@@ -1,4 +1,4 @@
-import { Check, ChevronsUp, Copy, Gauge, RotateCcw, TriangleAlert, X } from 'lucide-react';
+import { Check, ChevronsUp, Copy, Gauge, RotateCcw, SlidersHorizontal, TriangleAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
@@ -129,7 +129,7 @@ export function DeviceTestExperiment() {
   const levels = isSmall ? SMALL_LEVELS : LEVELS;
   const lastCount = done?.report.steps.at(-1)?.count;
   // The levels only belong together when everything else stays the same.
-  const canGoOn = done?.report.end === 'top' && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === info?.renderer && done.device.looks === looks;
+  const canGoOn = done?.report.end === 'top' && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
   return (
     <Stage
       background={toCssColor(SKY[themeMode])}
@@ -186,7 +186,9 @@ export function DeviceTestExperiment() {
             ) : (
               <Result
                 device={done.device}
-                onAgain={info === null ? null : () => void start(levels)}
+                onAgain={() => void start(levels)}
+                isReady={info !== null}
+                onChange={() => setDone(null)}
                 onMore={canGoOn ? () => void start(HUGE_LEVELS, done.report.steps) : null}
                 report={done.report}
                 t={t}
@@ -221,8 +223,8 @@ function LiveResults({ results, t }: { results: readonly StepResult[]; t: LabTex
   );
 }
 
-function Result({ device, onAgain, onMore, report, t }: {
-  device: DeviceInfo; onAgain: (() => void) | null; onMore: (() => void) | null; report: TestReport; t: LabTexts;
+function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
+  device: DeviceInfo; isReady: boolean; onAgain: () => void; onChange: () => void; onMore: (() => void) | null; report: TestReport; t: LabTexts;
 }) {
   const [isCopied, setIsCopied] = useState(false);
   const text = useMemo(() => writeReport(report, device, t), [device, report, t]);
@@ -231,7 +233,7 @@ function Result({ device, onAgain, onMore, report, t }: {
   return (
     <>
       <p className="m-0 font-mono text-xs text-muted-foreground">
-        {[device.renderer === 'webgpu' ? 'WebGPU' : 'WebGL2', device.gpu, `${device.pixels[0]} × ${device.pixels[1]} px`].filter((part) => part !== null).join(' · ')}
+        {[device.renderer === 'webgpu' ? 'WebGPU' : 'WebGL2', device.gpu, `${device.pixels[0]} × ${device.pixels[1]} px`, device.looks === 'density' ? t('Density') : t('Points')].filter((part) => part !== null).join(' · ')}
       </p>
       <h2 className="m-0 mt-2 text-2xl font-semibold tracking-tight text-balance sm:text-3xl" data-testid="lab-test-result">{headline}</h2>
       {steps.length === 0 ? null : (
@@ -264,7 +266,7 @@ function Result({ device, onAgain, onMore, report, t }: {
       )}
       {steps.length === 0 ? null : (
         <p className="m-0 mt-2.5 text-xs text-pretty text-muted-foreground">
-          {t('19 of 20 pictures were faster than the bar. The line marks the limit of {$limit :number} ms. Complete: how long all points take to appear once the camera stops.', { limit: Math.round(report.limitMs) })}
+          {t('19 of 20 pictures were faster than the bar. The line marks the limit of {$limit}\u00A0ms. Complete: how long all points take to appear once the camera stops.', { limit: String(Math.round(report.limitMs)) })}
         </p>
       )}
       <ul className="m-0 mt-5 grid list-none gap-1.5 p-0 text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
@@ -274,7 +276,7 @@ function Result({ device, onAgain, onMore, report, t }: {
         <Button
           data-testid="lab-test-copy"
           onClick={() => {
-            void navigator.clipboard.writeText(text).then(() => {
+            void navigator.clipboard?.writeText(text).then(() => {
               setIsCopied(true);
               setTimeout(() => setIsCopied(false), 2000);
             }, () => {});
@@ -283,11 +285,12 @@ function Result({ device, onAgain, onMore, report, t }: {
           {isCopied ? <Check aria-hidden="true" /> : <Copy aria-hidden="true" />}{isCopied ? t('Copied') : t('Copy result')}
         </Button>
         {onMore === null ? null : (
-          <Button data-testid="lab-test-more" onClick={onMore} variant="outline">
+          <Button data-testid="lab-test-more" disabled={!isReady} onClick={onMore} variant="outline">
             <ChevronsUp aria-hidden="true" />{t('Go on to 100 million (about {$gigabytes :number} GB of memory)', { gigabytes: 100_000_000 * BYTES_PER_POINT / 1e9 })}
           </Button>
         )}
-        <Button disabled={onAgain === null} onClick={() => onAgain?.()} variant="outline"><RotateCcw aria-hidden="true" />{t('Test again')}</Button>
+        <Button disabled={!isReady} onClick={onAgain} variant="outline"><RotateCcw aria-hidden="true" />{t('Test again')}</Button>
+        <Button data-testid="lab-test-change" onClick={onChange} variant="outline"><SlidersHorizontal aria-hidden="true" />{t('Change the test')}</Button>
       </div>
     </>
   );

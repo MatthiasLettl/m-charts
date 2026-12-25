@@ -23,7 +23,8 @@ export const steerSky = (sky: Sky): Steering => ({
   },
   zoom(factor) {
     const { span, x, y } = sky.getPlace();
-    sky.show({ span: span * factor, x, y });
+    // Farther out is only a small rectangle with nothing around it.
+    sky.show({ span: Math.min(span * factor, Math.max(span, sky.home().span * 2.5)), x, y });
   },
 });
 

@@ -5,7 +5,7 @@ import { easeInOut, fitSpan, getFlightPlace, toPlace, toViewport } from '../../a
 import { createCrashGuard } from '../../apps/demo/src/routes/lab/deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, writeReport, type DeviceInfo } from '../../apps/demo/src/routes/lab/deviceTest/describeReport.ts';
 import { findCause, runDeviceTest, type DeviceTestSetup, type Step, type StepResult } from '../../apps/demo/src/routes/lab/deviceTest/runDeviceTest.ts';
-import { getGaps, isNewPicture, quantile } from '../../apps/demo/src/routes/lab/frameMeter.ts';
+import { createFrameMeter, getGaps, isNewPicture, quantile } from '../../apps/demo/src/routes/lab/frameMeter.ts';
 import { moveRange } from '../../apps/demo/src/routes/lab/steering.ts';
 import { getColumns, getTiles } from '../../apps/demo/src/routes/lab/wall.ts';
 
@@ -27,6 +27,16 @@ for (let share = 0; share <= 1; share += 0.05) {
 }
 
 assert.deepEqual([quantile([], 0.95), quantile([5], 0.95), quantile([4, 1, 3, 2], 0.5)], [0, 5, 2]);
+
+// What the graphics card took arrives late, and is no second picture.
+Object.assign(globalThis, { clearInterval, requestAnimationFrame: () => 0, window: globalThis });
+const meter = createFrameMeter();
+const detail = JSON.stringify({ lodPointCount: 7 });
+meter.metrics({ detail, durationMs: 1, phase: 'render', visiblePointCount: 9 });
+meter.metrics({ detail: JSON.stringify({ profileOnly: true }), gpuDurationMs: 3, phase: 'render', visiblePointCount: 9 });
+await new Promise((resolve) => { setTimeout(resolve, 300); });
+assert.deepEqual([meter.getStats().gpuMs, meter.getStats().drawnPoints, meter.gaps.length], [3, 7, 0]);
+meter.reset();
 
 // A long wait counts, wherever it is. The short ones at both ends only depend on where the clock started.
 assert.deepEqual(getGaps([110, 120, 620, 630], 100, 635), [10, 500, 10]);
@@ -119,7 +129,13 @@ assert.ok(!describeNotes(fast.report, device, t).some((note) => note.includes('a
 const sample = await test((step) => result(step, { drawnPoints: 500 }));
 assert.ok(describeNotes(sample.report, device, t).some((note) => note.includes('at most a million')));
 // The pictures per second can be fine while single ones take too long. The words name what counted.
-assert.ok(describeNotes(slow.report, device, t).some((note) => note.includes('longer than 35 ms')));
+assert.ok(describeNotes(slow.report, device, t).some((note) => note.includes('longer than 35\u00A0ms')));
+// Two bad runs can be bad in different ways.
+const mixed = await test((step, runs) => result(step, step.count < 5000 ? {} : runs.length === 2 ? { slowestMs: 90 } : { completeMs: 2000 }));
+assert.deepEqual([mixed.report.end, mixed.report.failedAt], ['mixed', 10_000]);
+assert.ok(describeNotes(mixed.report, device, t).some((note) => note.includes('in one run')));
+// Cancelled before the screen was measured.
+assert.ok(!describeNotes({ ...fast.report, screenMs: 0 }, device, t).some((note) => note.includes('This screen')));
 // Only what ran is mentioned, also when only the other renderer drew a sample.
 const alone = await test((step) => result(step, { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }), undefined, { hasOtherRenderer: false });
 assert.equal(alone.report.cause, 'unknown');

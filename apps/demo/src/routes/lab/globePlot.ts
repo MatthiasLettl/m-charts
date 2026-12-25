@@ -99,13 +99,18 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     }
     planes.update({ columns: { ids, x, y: { altitude, latitude } } });
   };
+  /** On the way back to the size it started with. While the globe turns, every picture does a part of it. */
+  let isGoingHome = false;
   const step = (now: number) => {
     const passed = Math.min(100, now - last) / 1000;
     last = now;
     if (motion === 'all') {
       const { viewport } = plot.commands.getStateSnapshot();
       const x = viewport.center.x - DEGREES_PER_SECOND * passed;
-      plot.commands.setViewport({ ...viewport, center: { ...viewport.center, x: x < -180 ? x + 360 : x } }, 'programmatic');
+      const missing = isGoingHome ? (home.zoom - viewport.zoom) * Math.exp(-passed * 7) : 0;
+      const zoom = isGoingHome ? home.zoom - (Math.abs(missing) < 0.005 ? 0 : missing) : viewport.zoom;
+      isGoingHome &&= missing !== 0 && zoom !== home.zoom;
+      plot.commands.setViewport({ ...viewport, center: { ...viewport.center, x: x < -180 ? x + 360 : x }, zoom }, 'programmatic');
     }
     if (motion !== 'none') {
       seconds += passed;
@@ -122,7 +127,9 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
   planes.on('metrics', ({ phase }) => { if (phase === 'render' && motion !== 'all') meter.draw(); });
   plot.on('viewportchange', ({ reason }) => {
     follow();
-    if (reason !== 'programmatic') onSteer();
+    if (reason === 'programmatic') return;
+    isGoingHome = false;
+    onSteer();
   });
   plot.use(createDefaultMapBindings({ gestures: { click: false, move: false, 'right-drag': false, 'shift+drag': false, 'touch-hold-drag': false, 'touch-tap': false }, inputElement: earthHost.parentElement!, preset: 'maps', suppressContextMenu: true }));
   let home = getHome();
@@ -138,8 +145,13 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
   });
   resizing.observe(earthHost);
   follow();
-  const reset = () => plot.commands.setViewport({ ...getHome(), center: plot.commands.getStateSnapshot().viewport.center }, 'programmatic', 'commit', { durationMs: prefersReducedMotion() ? 0 : 600 });
+  const reset = () => {
+    const isStill = prefersReducedMotion();
+    isGoingHome = !isStill;
+    plot.commands.setViewport({ ...getHome(), center: plot.commands.getStateSnapshot().viewport.center }, 'programmatic', 'commit', { durationMs: isStill ? 0 : 600 });
+  };
   const steer = (change: (viewport: MapViewport) => MapViewport) => {
+    isGoingHome = false;
     onSteer();
     plot.commands.setViewport(change(plot.commands.getStateSnapshot().viewport), 'programmatic');
   };

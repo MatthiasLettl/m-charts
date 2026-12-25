@@ -54,6 +54,7 @@ export function useLabRun<Run extends LabRun>(create: (host: HTMLElement, tools:
     const { signal } = running;
     const host = hostRef.current!;
     let created: Run | null = null;
+    let hasFailed = false;
     let restoring = 0;
     host.addEventListener('webglcontextlost', () => {
       clearTimeout(restoring);
@@ -63,6 +64,7 @@ export function useLabRun<Run extends LabRun>(create: (host: HTMLElement, tools:
     const fail = (error: unknown) => {
       if (signal.aborted) return;
       console.warn(error);
+      hasFailed = true;
       created?.dispose();
       created = null;
       setRun(null);
@@ -70,7 +72,7 @@ export function useLabRun<Run extends LabRun>(create: (host: HTMLElement, tools:
       setFailure(isMemoryError(error) ? 'memory' : 'other');
     };
     create(host, { fail, meter, onProgress: (share) => { if (!signal.aborted) setProgress(share); }, signal }).then((next) => {
-      if (signal.aborted) {
+      if (signal.aborted || hasFailed) {
         next.dispose();
         return;
       }
