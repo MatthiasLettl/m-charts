@@ -8,30 +8,39 @@ export interface WebgpuTimestampFrame {
 
 interface TimestampSlot {
   busy: boolean;
-  querySet: GPUQuerySet;
-  readBuffer: GPUBuffer;
-  resolveBuffer: GPUBuffer;
+  readonly first: number;
+  readonly readBuffer: GPUBuffer;
 }
 
+interface TimestampQueries {
+  readonly querySet: GPUQuerySet;
+  readonly resolveBuffer: GPUBuffer;
+  readonly slots: readonly TimestampSlot[];
+}
+
+const SLOT_COUNT = 6;
+/** The smallest distance between two results in a buffer. */
+const RESOLVE_BYTES = 256;
+
+// All plots on a device share its queries, as some systems only have about a
+// hundred query sets for all pages. Null while they are not there.
+const queriesByDevice = new WeakMap<GPUDevice, { queries: TimestampQueries | null }>();
+
 export class WebgpuTimestampProfiler {
+  private readonly entry: { readonly queries: TimestampQueries | null } | null;
   private disposed = false;
-  private readonly slots: TimestampSlot[];
   lastDurationMs: number | undefined;
 
-  constructor(device: GPUDevice, supported: boolean, slotCount = 3) {
-    this.slots = supported
-      ? Array.from({ length: slotCount }, (_, index) => createTimestampSlot(device, index))
-      : [];
-  }
-
-  get supported(): boolean {
-    return this.slots.length > 0;
+  constructor(device: GPUDevice, readonly supported: boolean) {
+    this.entry = supported ? getQueries(device) : null;
   }
 
   beginFrame(onComplete?: (durationMs: number) => void): WebgpuTimestampFrame | null {
-    if (this.disposed) return null;
-    const slot = this.slots.find((candidate) => !candidate.busy);
-    if (slot === undefined) return null;
+    const queries = this.disposed ? null : this.entry?.queries;
+    const slot = queries?.slots.find((candidate) => !candidate.busy);
+    if (!queries || slot === undefined) return null;
+    const { querySet, resolveBuffer } = queries;
+    const { first, readBuffer } = slot;
     slot.busy = true;
 
     return {
@@ -39,60 +48,68 @@ export class WebgpuTimestampProfiler {
         slot.busy = false;
       },
       resolve: (encoder) => {
-        encoder.resolveQuerySet(slot.querySet, 0, 2, slot.resolveBuffer, 0);
-        encoder.copyBufferToBuffer(slot.resolveBuffer, 0, slot.readBuffer, 0, 16);
+        const offset = first / 2 * RESOLVE_BYTES;
+        encoder.resolveQuerySet(querySet, first, 2, resolveBuffer, offset);
+        encoder.copyBufferToBuffer(resolveBuffer, offset, readBuffer, 0, 16);
       },
       submitted: () => {
-        void slot.readBuffer.mapAsync(GPUMapMode.READ).then(() => {
-          if (!this.disposed) {
-            const timestamps = new BigUint64Array(slot.readBuffer.getMappedRange());
-            if (timestamps.length >= 2 && timestamps[1]! >= timestamps[0]!) {
-              this.lastDurationMs = Number(timestamps[1]! - timestamps[0]!) / 1_000_000;
-              onComplete?.(this.lastDurationMs);
-            }
-          }
-          slot.readBuffer.unmap();
+        void readBuffer.mapAsync(GPUMapMode.READ).then(() => {
+          const [start, end] = new BigUint64Array(readBuffer.getMappedRange());
+          readBuffer.unmap();
           slot.busy = false;
+          if (this.disposed || end! < start!) return;
+          this.lastDurationMs = Number(end! - start!) / 1_000_000;
+          onComplete?.(this.lastDurationMs);
         }).catch(() => {
           slot.busy = false;
         });
       },
       timestampWrites: {
-        beginningOfPassWriteIndex: 0,
-        endOfPassWriteIndex: 1,
-        querySet: slot.querySet,
+        beginningOfPassWriteIndex: first,
+        endOfPassWriteIndex: first + 1,
+        querySet,
       },
     };
   }
 
+  /** The queries belong to the device. */
   dispose(): void {
-    if (this.disposed) return;
     this.disposed = true;
-    for (const slot of this.slots) {
-      slot.querySet.destroy();
-      slot.readBuffer.destroy();
-      slot.resolveBuffer.destroy();
-    }
   }
 }
 
-function createTimestampSlot(device: GPUDevice, index: number): TimestampSlot {
+function getQueries(device: GPUDevice): { readonly queries: TimestampQueries | null } {
+  const known = queriesByDevice.get(device);
+  if (known !== undefined) return known;
+  const entry: { queries: TimestampQueries | null } = { queries: null };
+  queriesByDevice.set(device, entry);
+  // A system without a free query set still draws, only without these times.
+  device.pushErrorScope('validation');
+  device.pushErrorScope('out-of-memory');
+  device.pushErrorScope('internal');
+  const queries = createQueries(device);
+  void Promise.all([device.popErrorScope(), device.popErrorScope(), device.popErrorScope()]).then((errors) => {
+    if (errors.every((error) => error === null)) entry.queries = queries;
+  }, () => undefined);
+  return entry;
+}
+
+function createQueries(device: GPUDevice): TimestampQueries {
   return {
-    busy: false,
-    querySet: device.createQuerySet({
-      count: 2,
-      label: `plot-engine-webgpu/timestamps/${index}`,
-      type: 'timestamp',
-    }),
-    readBuffer: device.createBuffer({
-      label: `plot-engine-webgpu/timestamp-read/${index}`,
-      size: 16,
-      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-    }),
+    querySet: device.createQuerySet({ count: 2 * SLOT_COUNT, label: 'plot-engine-webgpu/timestamps', type: 'timestamp' }),
     resolveBuffer: device.createBuffer({
-      label: `plot-engine-webgpu/timestamp-resolve/${index}`,
-      size: 16,
+      label: 'plot-engine-webgpu/timestamp-resolve',
+      size: SLOT_COUNT * RESOLVE_BYTES,
       usage: GPUBufferUsage.COPY_SRC | GPUBufferUsage.QUERY_RESOLVE,
     }),
+    slots: Array.from({ length: SLOT_COUNT }, (_, index) => ({
+      busy: false,
+      first: 2 * index,
+      readBuffer: device.createBuffer({
+        label: `plot-engine-webgpu/timestamp-read/${index}`,
+        size: 16,
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+      }),
+    })),
   };
 }

@@ -1461,7 +1461,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
     let startWrites = timingFrame === null
       ? undefined
-      : { beginningOfPassWriteIndex: 0, querySet: timingFrame.timestampWrites.querySet };
+      : { ...timingFrame.timestampWrites, endOfPassWriteIndex: undefined };
     if (densityPlots.length > 0) {
       gpu.densityLayer!.accumulate(frame.encoder, densityPlots, visibleCount, startWrites);
       startWrites = undefined;
@@ -1658,7 +1658,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.options.viewport,
       frameViewport,
       theme,
-      timingFrame === null ? undefined : { endOfPassWriteIndex: 1, querySet: timingFrame.timestampWrites.querySet },
+      timingFrame === null ? undefined : { ...timingFrame.timestampWrites, beginningOfPassWriteIndex: undefined },
     );
     timingFrame?.resolve(frame.encoder);
     const snapshot = cloneViewport(frameViewport);
