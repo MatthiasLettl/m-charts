@@ -423,8 +423,9 @@ export class LinePoints {
     if (!this.isOpen) return;
     this.isOpen = false;
     this.pause();
+    // The rows around the run may have their neighbors on the other side.
     if (this.hasSegment) return;
-    if (this.x >= this.area.left && this.x <= this.area.right) {
+    if (this.position >= this.run.start && this.position < this.run.end) {
       const width = Math.max(this.run.dotWidthPx, (this.styleWord & WIDTH_MASK) / WIDTH_STEPS_PER_PX);
       if (this.cover !== null) {
         if (!this.cover.find(this.x, this.y, this.x, this.y, width / 2)) return;

@@ -1,0 +1,301 @@
+import assert from 'node:assert/strict';
+
+import { getCoverWeight, LineCover } from '../../packages/m-charts/src/m-line/core/lineCover.ts';
+import { LineScene, type LineDraw, type LineFrame, type LineSceneOptions } from '../../packages/m-charts/src/m-line/core/lineScene.ts';
+import { resolveLineSpec } from '../../packages/m-charts/src/m-line/core/spec.ts';
+import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.ts';
+
+let state = 3;
+const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
+const range = (min: number, size: number) => ({ max: min + size, min });
+
+type Segment = readonly [x0: number, y0: number, x1: number, y1: number];
+
+/** How far a point is outside of a strip with ends that reach `end` beyond the segment. Negative inside. */
+function createStrip([x0, y0, x1, y1]: Segment, radius: number, end: number): (x: number, y: number) => number {
+  const length = Math.hypot(x1 - x0, y1 - y0);
+  const [unitX, unitY] = length === 0 ? [1, 0] : [(x1 - x0) / length, (y1 - y0) / length];
+  return (x, y) => {
+    const along = (x - x0) * unitX + (y - y0) * unitY;
+    return Math.max(Math.abs((y - y0) * unitX - (x - x0) * unitY) - radius, -along - end, along - length - end);
+  };
+}
+
+// A segment only counts as hidden where the ones before it let nothing through.
+for (const alpha of [1, 0.8]) {
+  const [width, height, step] = [160, 90, 0.5];
+  let hiddenCount = 0;
+  let cutCount = 0;
+  for (let round = 0; round < 12; round += 1) {
+    const [minWidth, maxWidth] = [1 + random(), 3 + random() * 6];
+    const cover = new LineCover(width, height, minWidth, maxWidth);
+    const columns = width / step;
+    // Share of the light that still comes through at each place.
+    const light = new Float64Array(columns * height / step).fill(1);
+    const visit = (segment: Segment, radius: number, end: number, onPoint: (at: number, x: number, y: number) => void) => {
+      const reach = radius + end;
+      const [x0, y0, x1, y1] = segment;
+      const getDistance = createStrip(segment, radius, end);
+      for (let row = Math.max(0, Math.floor((Math.min(y0, y1) - reach) / step)); row < Math.min(height, Math.max(y0, y1) + reach) / step; row += 1) {
+        for (let column = Math.max(0, Math.floor((Math.min(x0, x1) - reach) / step)); column < Math.min(width, Math.max(x0, x1) + reach) / step; column += 1) {
+          const [x, y] = [(column + 0.37) * step, (row + 0.41) * step];
+          if (getDistance(x, y) <= 0) onPoint(row * columns + column, x, y);
+        }
+      }
+    };
+    const maxLight = alpha === 1 ? 0 : 1 / 254;
+    for (let line = 0; line < 900; line += 1) {
+      const radius = (line % 3 === 0 ? minWidth : minWidth + random() * (maxWidth - minWidth)) / 2;
+      const x = random() * width;
+      const segment: Segment = line % 7 === 0 ? [x, random() * height, x + random() * 40, random() * height]
+        : [x, 45 + (random() - 0.5) * 30, x + random() * 8, 45 + (random() - 0.5) * 30];
+      const [x0, y0, x1, y1] = segment;
+      const isVisible = cover.find(x0, y0, x1, y1, radius);
+      const { from, to } = cover;
+      if (!isVisible) hiddenCount += 1;
+      else if (from > 0 || to < 1) cutCount += 1;
+      const getDrawnDistance = createStrip([x0 + from * (x1 - x0), y0 + from * (y1 - y0), x0 + to * (x1 - x0), y0 + to * (y1 - y0)], radius, radius);
+      const own = new Set<number>();
+      visit(segment, radius, radius, (at, px, py) => {
+        own.add(at);
+        if (!isVisible || getDrawnDistance(px, py) > 0) assert.ok(light[at]! <= maxLight, `Something visible is missing at ${px}, ${py}.`);
+      });
+      cover.add(x0, y0, x1, y1, radius, radius, getCoverWeight(alpha));
+      cover.finishLine();
+      for (const at of own) light[at]! *= 1 - alpha;
+      if (line % 25 !== 0) continue;
+      // All lines through a hidden part of a group are hidden.
+      const group = Math.floor(random() * cover.groupCount);
+      const top = 32 + random() * 20;
+      if (!cover.isGroupHidden(group, top, top + 6)) continue;
+      const left = group * cover.groupPx;
+      visit([left, top, left + cover.groupPx, top + 6], maxWidth / 2, 0, (at) => assert.ok(light[at]! <= maxLight));
+    }
+  }
+  assert.ok(hiddenCount > (alpha === 1 ? 2_000 : 200), `${hiddenCount} hidden segments of opacity ${alpha}`);
+  assert.ok(cutCount > 100, `${cutCount} shorter segments of opacity ${alpha}`);
+}
+
+const [widthPx, heightPx] = [420, 220];
+/** Positions have fewer digits on the GPU. */
+const TOLERANCE = 0.03;
+
+function createScene(columns: LineColumns, options: Partial<Omit<LineSceneOptions, 'columns' | 'spec'>>) {
+  const scene = new LineScene({
+    columns, navigatorCssPx: 0, spec: resolveLineSpec({ plots: [{ id: 'p', label: 'P', lines: [{ yKey: 'a' }] }], xLabel: 'X' }),
+    viewport: { x: range(0, 10), yByPlot: { p: range(0, 10) } }, ...options,
+  });
+  scene.resize(widthPx, heightPx, widthPx);
+  return scene;
+}
+
+/** Draws every line for one frame, without a picture. */
+function createReference(...parameters: Parameters<typeof createScene>) {
+  return Object.assign(createScene(...parameters), { countPoints: () => 0 }) as LineScene;
+}
+
+/** Color of the middle of each pixel, with the depth test and blending of the GPU, or 0 where a line may just miss it. */
+function drawPixels({ draws }: LineFrame): Uint32Array {
+  const color = new Float64Array(widthPx * heightPx * 3).fill(255);
+  const depth = new Float64Array(widthPx * heightPx).fill(-1);
+  // The front-most lines that may just miss a pixel, and that surely fill it.
+  const uncertain = new Float64Array(widthPx * heightPx);
+  const opaque = new Float64Array(widthPx * heightPx);
+  for (const draw of draws) {
+    if (draw.kind === 'area') continue;
+    const floats = draw.points.getUpload();
+    const words = new Uint32Array(floats.buffer, floats.byteOffset, floats.length);
+    for (let point = draw.first; point < draw.first + draw.count - 1; point += 1) drawSegment(draw, floats, words, point);
+  }
+  return Uint32Array.from(uncertain, (index, pixel) => index > opaque[pixel]! ? 0
+    : (Math.round(color[pixel * 3]!) << 16 | Math.round(color[pixel * 3 + 1]!) << 8 | Math.round(color[pixel * 3 + 2]!)) + 1);
+
+  function drawSegment({ scissor, transform }: LineDraw, floats: Float32Array, words: Uint32Array, point: number): void {
+    const style = words[point * 5 + 3]!;
+    const radius = (style & 8191) / 64;
+    if (radius === 0) return;
+    const toX = (at: number) => floats[at * 5]! * transform.scaleX + transform.x;
+    const toY = (at: number) => floats[at * 5 + 1]! * transform.scaleY + transform.y;
+    const [x0, y0, x1, y1] = [toX(point), toY(point), toX(point + 1), toY(point + 1)];
+    const getDistance = createStrip([x0, y0, x1, y1], radius, radius);
+    const rgba = words[point * 5 + 2]!;
+    const alpha = (rgba >>> 24) / 255;
+    const firstRow = Math.max(scissor.y, Math.floor(Math.min(y0, y1) - radius - 1));
+    const lastRow = Math.min(scissor.y + scissor.height, Math.ceil(Math.max(y0, y1) + radius + 1));
+    const firstColumn = Math.max(scissor.x, Math.floor(Math.min(x0, x1) - radius - 1));
+    const lastColumn = Math.min(scissor.x + scissor.width, Math.ceil(Math.max(x0, x1) + radius + 1));
+    for (let row = firstRow; row < lastRow; row += 1) {
+      for (let column = firstColumn; column < lastColumn; column += 1) {
+        const pixel = row * widthPx + column;
+        const index = style >>> 16;
+        if (index <= depth[pixel]!) continue;
+        const distance = getDistance(column + 0.5, row + 0.5);
+        if (distance > TOLERANCE) continue;
+        if (distance > -TOLERANCE) {
+          uncertain[pixel] = Math.max(uncertain[pixel]!, index);
+          continue;
+        }
+        if (alpha === 1) opaque[pixel] = index;
+        depth[pixel] = index;
+        for (let channel = 0; channel < 3; channel += 1) {
+          color[pixel * 3 + channel] = color[pixel * 3 + channel]! * (1 - alpha) + (rgba >>> channel * 8 & 255) * alpha;
+        }
+      }
+    }
+  }
+}
+
+function assertSamePixels(scene: LineScene, reference: LineScene, message: string, { edgePx = 2, maxCount = 0, maxDifference = 0 } = {}): void {
+  assert.equal(scene.isCoarse, false, message);
+  const [own, expected] = [drawPixels(scene.getFrame()), drawPixels(reference.getFrame())];
+  const { width, x: left } = scene.getFrame().draws[0]!.scissor;
+  let differentCount = 0;
+  let comparedCount = 0;
+  for (let pixel = 0; pixel < own.length; pixel += 1) {
+    // The reference leaves out rows beside the view, though their marks can reach into it.
+    if (own[pixel] === 0 || expected[pixel] === 0 || pixel % widthPx < left + edgePx || pixel % widthPx >= left + width - edgePx) continue;
+    comparedCount += 1;
+    if ([0, 8, 16].some((shift) => Math.abs((own[pixel]! - 1 >>> shift & 255) - (expected[pixel]! - 1 >>> shift & 255)) > maxDifference)) differentCount += 1;
+  }
+  assert.ok(comparedCount > own.length / 3, `${message}: ${comparedCount} pixels are certain`);
+  assert.ok(differentCount <= maxCount, `${message}: ${differentCount} of ${comparedCount} pixels are different`);
+}
+
+/** Lines that go up and down in turn, as in a table sorted by time. */
+function createColumns(seriesCount: number, rowCount: number, getY: (row: number) => number): LineColumns {
+  const count = seriesCount * rowCount;
+  const a = Float32Array.from({ length: count }, (_, row) => getY(row));
+  return {
+    ids: [], series: Uint16Array.from({ length: count }, (_, row) => row % seriesCount), y: { a },
+    x: Float64Array.from({ length: count }, (_, row) => Math.floor(row / seriesCount) / rowCount * 10),
+  };
+}
+/** The same rows in another order. */
+function shuffle({ series, x, y: { a } }: LineColumns): LineColumns {
+  const rows = Array.from(x, (_, row) => row);
+  for (let row = rows.length - 1; row > 0; row -= 1) {
+    const other = Math.floor(random() * (row + 1));
+    [rows[row], rows[other]] = [rows[other]!, rows[row]!];
+  }
+  return { ids: [], series: Uint16Array.from(rows, (row) => series![row]!), x: Float64Array.from(rows, (row) => x[row]!), y: { a: Float32Array.from(rows, (row) => a![row]!) } };
+}
+const noise = () => 5 + (random() + random() - 1) * 4;
+/** Close to the current time in milliseconds, where the closest numbers are 50 pixels apart in the views below. */
+const [NOW, DIGIT] = [1_700_000_000_000, 2 ** -12];
+const toNow = (value: number) => NOW + Math.round(value * 10) * DIGIT;
+const toNowRange = ({ max, min }: { readonly max: number; readonly min: number }) => ({ max: toNow(max), min: toNow(min) });
+const views = [
+  { x: range(1, 6), yByPlot: { p: range(0, 10) } },
+  // Moved, zoomed in, and out again.
+  { x: range(1.7, 6), yByPlot: { p: range(0.4, 10) } },
+  { x: range(3.2, 1.3), yByPlot: { p: range(3, 4) } },
+  { x: range(-1, 12), yByPlot: { p: range(-1, 12) } },
+];
+const nowViews = [[3, 0.6, 4, 2], [3.1, 0.6, 4.1, 2], [3.1, 0.5, 5, 0.4], [2, 2, 2, 5]]
+  .map(([x, width, y, height]) => ({ x: toNowRange(range(x!, width!)), yByPlot: { p: toNowRange(range(y!, height!)) } }));
+
+for (const [name, columns, options, limits] of [
+  ['noise', createColumns(300, 100, noise), {}, {}],
+  ['unsorted', shuffle(createColumns(300, 100, noise)), {}, {}],
+  // A moved picture has its pixel columns, and with them its peaks, between those of the reference.
+  ['many rows', createColumns(20, 4_000, noise), {}, { maxCount: 200 }],
+  ['gaps', createColumns(300, 100, (row) => row % 7 === 3 ? Number.NaN : noise()), {}, {}],
+  ['connected gaps', createColumns(300, 100, (row) => row % 7 === 3 ? Number.NaN : noise()), { connectGaps: true }, {}],
+  ['wide', createColumns(300, 100, noise), { lineWidthScale: 1.9 }, {}],
+  ['transparent', createColumns(300, 100, noise), { opacityScale: 0.4 }, { maxDifference: 2 }],
+  ['selection', createColumns(300, 100, noise), { selectedSourceIndices: Uint32Array.from({ length: 900 }, (_, index) => 12_000 + index * 2) }, { maxDifference: 1 }],
+  ['few digits', (({ x, y: { a }, ...columns }) => ({ ...columns, x: x.map(toNow) as Float64Array, y: { a: Float64Array.from(a!, toNow) } }))(
+    createColumns(4_000, 100, noise)), {}, {}],
+] as const) {
+  const scene = createScene(columns, options);
+  const reference = createReference(columns, options);
+  for (const viewport of name === 'few digits' ? nowViews : views) {
+    for (const own of [scene, reference]) own.update({ viewport });
+    // Little time per frame gives the same picture, only later.
+    for (let frame = 0; frame === 0 || scene.isCoarse; frame += 1) {
+      scene.getFrame(performance.now() + 0.5, true);
+      assert.ok(frame < 10_000, 'A picture gets ready.');
+    }
+    while (!scene.prepareMargins(performance.now() + 0.5));
+    assertSamePixels(scene, reference, name, limits);
+    if (name === 'noise' && viewport === views[0]) assert.ok(scene.pointCount < reference.pointCount, `${scene.pointCount} of ${reference.pointCount} points`);
+  }
+}
+
+// New rows give the same picture as all rows at once, in a view that stays and in one that follows them. Some come late.
+for (const isFollowing of [false, true]) {
+  const all = createColumns(250, 200, noise);
+  if (isFollowing) all.x.forEach((x, row) => row % 50 === 0 && ((all.x as Float64Array)[row] = x - random()));
+  const read = (count: number): LineColumns => ({
+    ids: [], series: all.series!.subarray(0, count), x: all.x.subarray(0, count) as Float64Array, y: { a: all.y.a!.subarray(0, count) as Float32Array },
+  });
+  let count = 20_000;
+  const scene = createScene(read(count), {});
+  scene.getFrame();
+  while (count < all.x.length) {
+    count = Math.min(all.x.length, count + 1 + Math.floor(random() * 6_000));
+    scene.append(read(count));
+    const end = Math.floor((count - 1) / 250) / 20;
+    const viewport = { x: isFollowing ? range(end - 5.8, 6) : range(1, 9), yByPlot: { p: range(0, 10) } };
+    scene.update({ viewport });
+    // The next rows can arrive before a picture is ready.
+    if (random() < 0.5 && count < all.x.length) scene.getFrame(performance.now(), true);
+    else {
+      scene.getFrame();
+      assertSamePixels(scene, createReference(read(count), { viewport }), `${isFollowing ? 'following' : 'fixed'} view with ${count} rows`);
+    }
+  }
+}
+
+// Whatever changes, a scene shows the same as a new one with these options.
+{
+  const { series, x, y: { a } } = createColumns(250, 100, noise);
+  const spec = resolveLineSpec({
+    plots: [
+      { id: 'p', label: 'P', lines: [{ yKey: 'a' }] }, { id: 'q', label: 'Q', lines: [{ yKey: 'a' }, { width: 3, yKey: 'b' }] },
+    ],
+    xLabel: 'X',
+  });
+  const b = Float32Array.from(a!, (value, row) => row % 11 === 0 ? Number.NaN : 10 - value);
+  const read = (count: number): LineColumns => ({ ids: [], series: series!.subarray(0, count), x: x.subarray(0, count) as Float64Array, y: { a: a!.subarray(0, count), b: b.subarray(0, count) } });
+  let options: Omit<LineSceneOptions, 'columns' | 'spec' | 'viewport'> & Pick<LineSceneOptions, 'columns' | 'spec' | 'viewport'> = {
+    columns: read(22_000), navigatorCssPx: 0, spec, viewport: { x: range(0, 10), yByPlot: { p: range(0, 10), q: range(0, 10) } },
+  };
+  let size: readonly [widthPx: number, heightPx: number] = [widthPx, heightPx];
+  const scene = new LineScene(options);
+  const change = (changes: Partial<LineSceneOptions>) => {
+    options = { ...options, ...changes };
+    scene.update(changes);
+  };
+  const changes: readonly (() => void)[] = [
+    () => change({ viewport: { x: range(random() * 3, 5 + random() * 3), yByPlot: { p: range(random(), 9), q: range(random() * 3, 7) } } }),
+    () => change({ focusedPlotId: options.focusedPlotId === 'q' ? null : 'q' }),
+    () => { size = [widthPx - Math.floor(random() * 60), heightPx - Math.floor(random() * 30)]; },
+    () => change({ selectedSourceIndices: random() < 0.3 ? new Uint32Array(0) : Uint32Array.from({ length: 300 }, () => Math.floor(random() * 20_000)) }),
+    () => change({ connectGaps: options.connectGaps !== true }),
+    () => change({ lineWidthScale: 1 + random() }),
+    () => change({ columns: { ...options.columns, activeMask: Uint32Array.from({ length: 782 }, () => random() < 0.5 ? 0xffff_ffff : 0xffff_00ff) } }),
+    () => {
+      const count = Math.min(x.length, options.columns.x.length + 600);
+      const { activeMask } = options.columns;
+      options = { ...options, columns: { ...read(count), ...(activeMask && { activeMask }) } };
+      scene.append(options.columns);
+    },
+  ];
+  for (let step = 0; step < 24; step += 1) {
+    changes[step < changes.length ? step : Math.floor(random() * changes.length)]!();
+    scene.resize(size[0], size[1], size[0]);
+    // Some changes come before the last one is ready.
+    if (random() < 0.4) {
+      scene.getFrame(performance.now(), true);
+      continue;
+    }
+    scene.getFrame();
+    const reference = Object.assign(new LineScene(options), { countPoints: () => 0 }) as LineScene;
+    reference.resize(size[0], size[1], size[0]);
+    // The reference draws dots last, and so loses the ones behind a transparent selection.
+    assertSamePixels(scene, reference, `step ${step}`, { edgePx: 8, maxCount: 20, maxDifference: 1 });
+  }
+}
+
+console.log('line picture tests passed');

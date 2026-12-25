@@ -304,7 +304,7 @@ export class LineScene {
   /** X of the last row that every line had before, since the next segment begins there. */
   private findFirstChange({ rows: { starts, x }, series, unchanged }: LineRowChanges): number {
     let first = Infinity;
-    for (const [yKey] of this.columns) {
+    for (const yKey of new Set(this.getEntries().map((entry) => entry.yKey))) {
       const levels = this.getLevels(yKey);
       series.forEach((code, index) => {
         const last = levels.last(starts[code]!, unchanged[index]!);
@@ -626,11 +626,7 @@ export class LineScene {
 
   private showNext(pictures: LinePictures): void {
     const { next, shown, wide } = pictures;
-    const getWidth = (picture: LinePicture | null) => {
-      if (picture === null || picture.content !== next!.content) return 0;
-      const [min, max] = picture.getRange();
-      return max - min;
-    };
+    const getWidth = (picture: LinePicture | null) => picture?.content === next!.content ? picture!.getWidth() : 0;
     // The widest of the older ones fills the edges when someone zooms out again.
     const [kept, dropped] = getWidth(shown) > getWidth(wide) ? [shown, wide] : [wide, shown];
     dropped?.release();

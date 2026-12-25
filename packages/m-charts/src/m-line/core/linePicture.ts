@@ -148,14 +148,14 @@ export class LinePicture {
     }
   }
 
-  /** Data X of its first and last column. */
-  getRange(): [min: number, max: number] {
-    return this.strips.length === 0 ? [0, 0] : [this.getX(this.strips[0]!.start), this.getX(this.strips.at(-1)!.end)];
+  /** Width of all strips in data coordinates. */
+  getWidth(): number {
+    return this.strips.length === 0 ? 0 : (this.strips.at(-1)!.end - this.strips[0]!.start) / this.area.xScale;
   }
 
   /** Device pixel of the left edge of a column in an area. */
-  toPixel(column: number, area: LineArea): number {
-    return area.left + (this.getX(column) - area.xMin) * area.xScale;
+  toPixel(column: number, { left, xMin, xScale }: LineArea): number {
+    return left + (this.origin - xMin) * xScale + column * xScale / this.area.xScale;
   }
 
   /** Forgets strips that are further away than the width of the area. */
@@ -183,12 +183,8 @@ export class LinePicture {
     this.dataEnd = Math.ceil((max - origin) * xScale + maxReachPx + 1);
   }
 
-  private getX(column: number): number {
-    return this.origin + column / this.area.xScale;
-  }
-
   private getColumns({ left, right, xMin, xScale }: LineArea, roomPx: number): [start: number, end: number] {
-    const toColumn = (pixel: number) => (xMin + pixel / xScale - this.origin) * this.area.xScale;
+    const toColumn = (pixel: number) => (xMin - this.origin + pixel / xScale) * this.area.xScale;
     // One more on both sides, since a strip ends at a whole pixel wherever the view is.
     return [
       Math.max(this.dataStart, Math.floor(toColumn(-roomPx)) - 1), Math.min(this.dataEnd, Math.ceil(toColumn(right - left + roomPx)) + 1),
@@ -237,8 +233,7 @@ export class LinePicture {
   private createStrip(from: number, to: number): LineStrip {
     const { area } = this;
     return new LineStrip(this.content, from, to, {
-      bottom: this.windowBottom - this.windowTop, left: 0, right: to - from, top: 0, xMin: this.getX(from), xScale: area.xScale,
-      yMax: area.yMax - this.windowTop / area.yScale, yScale: area.yScale,
+      ...area, bottom: this.windowBottom - this.windowTop, left: -from, right: to - from, top: -this.windowTop, xMin: this.origin,
     }, {
       baseline: this.getBaseline() - this.windowTop, dashes: this.dashes, maxPoints: this.content.maxPoints * Math.min(1, (to - from) / (area.right - area.left)),
     });
@@ -276,14 +271,19 @@ export class LineStrip {
   isComplete = false;
   /** First column with older rows. */
   validEnd = Infinity;
-  /** The columns with some room on both sides, in the pixels that the points have. */
+  /**
+   * Turns data into the pixels of the points, which start at 0 with some room before the first column. All strips
+   * share one place in data coordinates, since a pixel can be smaller than the last digit of a number.
+   */
   private readonly area: LineArea;
   private readonly baseline: number;
   /** Lowest and highest pixel of the line in each group. */
   private readonly bottoms: Float64Array;
   private readonly tops: Float64Array;
-  /** Data X of the left edge of every group, and of the right edge of the last one. */
+  /** First number in every group, and the first one after the last group. */
   private readonly bounds: Float64Array;
+  /** Distance of the left edge of every group from `area.xMin`, and of the right edge of the last one. */
+  private readonly edges: Float64Array;
   private columnStarts = new Uint32Array(0);
   /** Not needed any more once all lines are there. */
   private cover: LineCover | null;
@@ -300,12 +300,12 @@ export class LineStrip {
     private readonly content: LineContent, readonly start: number, public end: number, area: LineArea,
     { baseline, dashes, maxPoints }: { readonly baseline: number; readonly dashes: LineDashLooks; readonly maxPoints: number },
   ) {
-    const { bottom, right, xMin, xScale } = area;
+    const { bottom, xMin, xScale } = area;
     const { maxReachPx, maxWidthPx, minWidthPx } = content;
     // Lines from beside the strip reach into it.
     this.roomPx = Math.ceil(maxReachPx) + 2;
-    const left = xMin - this.roomPx / xScale;
-    this.area = { ...area, right: right + 2 * this.roomPx, xMin: left };
+    const left = area.left + this.roomPx;
+    this.area = { ...area, left, right: area.right + 2 * this.roomPx };
     this.baseline = baseline;
     this.dashes = dashes;
     this.maxPoints = maxPoints;
@@ -315,7 +315,8 @@ export class LineStrip {
     this.areas.isFaded = content.areaOpacity < 1;
     const { groupCount, groupPx } = this.cover;
     this.groupPx = groupPx;
-    this.bounds = Float64Array.from({ length: groupCount + 1 }, (_, group) => left + group * groupPx / xScale);
+    this.edges = Float64Array.from({ length: groupCount + 1 }, (_, group) => (group * groupPx - left) / xScale);
+    this.bounds = this.edges.map((edge) => getNumberFrom(xMin, edge));
     this.bottoms = new Float64Array(groupCount);
     this.tops = new Float64Array(groupCount);
     this.isVisible = new Uint8Array(groupCount);
@@ -347,9 +348,10 @@ export class LineStrip {
 
   getTransform({ left, top, xMin, xScale, yMax, yScale }: LineArea): LineTransform {
     const { area } = this;
+    const scaleX = xScale / area.xScale;
+    const scaleY = yScale / area.yScale;
     return {
-      scaleX: xScale / area.xScale, scaleY: yScale / area.yScale,
-      x: left + (area.xMin - xMin) * xScale, y: top + (yMax - area.yMax) * yScale,
+      scaleX, scaleY, x: left + (area.xMin - xMin) * xScale - area.left * scaleX, y: top + (yMax - area.yMax) * yScale - area.top * scaleY,
     };
   }
 
@@ -408,7 +410,7 @@ export class LineStrip {
 
   /** Marks the groups where the area of the line may be visible, and adds what it hides itself. */
   private findAreaGroups({ levels, seriesEnd, seriesStart, style }: LineLayer, cover: LineCover): boolean {
-    const { baseline, bottoms, bounds, content: { areaOpacity, x }, isVisible, tops } = this;
+    const { area: { xMin }, baseline, bottoms, content: { areaOpacity, x }, edges, isVisible, tops } = this;
     // A color of each row can be transparent, and a gap leaves a hole.
     const weight = style.getColor === undefined && levels.isComplete(seriesStart, seriesEnd)
       ? getCoverWeight((style.color >>> 24) / 255 * areaOpacity) : 0;
@@ -420,7 +422,7 @@ export class LineStrip {
       isVisible[group] = isHidden ? 0 : 1;
       if (isHidden) continue;
       hasVisible = true;
-      if (bounds[group]! < x[seriesStart]! || bounds[group + 1]! > x[seriesEnd - 1]!) continue;
+      if (edges[group]! < x[seriesStart]! - xMin || edges[group + 1]! > x[seriesEnd - 1]! - xMin) continue;
       if (bottom < baseline) cover.addArea(group, bottom, baseline, weight);
       else if (top > baseline) cover.addArea(group, baseline, top, weight);
     }
@@ -429,13 +431,13 @@ export class LineStrip {
 
   /** Marks the groups where a line without gaps may be visible. Reads every row, so there are not too many. */
   private findGroups({ seriesEnd, seriesStart, y }: LineLayer, cover: LineCover, start: number, end: number): number {
-    const { area: { yMax, yScale }, bottoms, bounds, content: { x }, isVisible, rowStarts, tops } = this;
+    const { area: { top: topPx, xMin, yMax, yScale }, bottoms, bounds, content: { x }, edges, isVisible, rowStarts, tops } = this;
     const { groupCount, hiddenBottom, hiddenTop } = cover;
     let visibleCount = 0;
     let position = start;
     // Y where the line enters the group.
     let edge = NaN;
-    if (start > seriesStart && start < seriesEnd) edge = interpolate(x, y, start - 1, start, bounds[0]!);
+    if (start > seriesStart && start < seriesEnd) edge = interpolate(x, y, start - 1, start, xMin, edges[0]!);
     for (let group = 0; group < groupCount; group += 1) {
       const groupEnd = bounds[group + 1]!;
       rowStarts[group] = position;
@@ -449,12 +451,12 @@ export class LineStrip {
       }
       edge = NaN;
       if (position < seriesEnd && position > seriesStart) {
-        edge = interpolate(x, y, position - 1, position, groupEnd);
+        edge = interpolate(x, y, position - 1, position, xMin, edges[group + 1]!);
         low = Math.min(low, edge);
         high = Math.max(high, edge);
       }
-      const top = (yMax - high) * yScale;
-      const bottom = (yMax - low) * yScale;
+      const top = topPx + (yMax - high) * yScale;
+      const bottom = topPx + (yMax - low) * yScale;
       tops[group] = top;
       bottoms[group] = bottom;
       const isHidden = (top >= hiddenTop[group]! && bottom <= hiddenBottom[group]!) || low > high || cover.isGroupHidden(group, top, bottom);
@@ -467,7 +469,7 @@ export class LineStrip {
 
   /** The same with gaps, or with so many rows that only the index can read them. */
   private findGroupsWithGaps({ levels, seriesEnd, seriesStart, y }: LineLayer, cover: LineCover, start: number, end: number): number {
-    const { area: { yMax, yScale }, bottoms, bounds, content: { x }, isVisible, rowStarts, tops } = this;
+    const { area: { top: topPx, xMin, yMax, yScale }, bottoms, bounds, content: { x }, edges, isVisible, rowStarts, tops } = this;
     const { groupCount } = cover;
     let visibleCount = 0;
     let position = start;
@@ -483,9 +485,8 @@ export class LineStrip {
         if (value > high) high = value;
       };
       rowStarts[group] = position;
-      const groupEnd = bounds[group + 1]!;
-      if (previous !== NO_POSITION && next !== NO_POSITION) add(interpolate(x, y, previous, next, bounds[group]!));
-      const to = findPosition(x, groupEnd, position, end, guess);
+      if (previous !== NO_POSITION && next !== NO_POSITION) add(interpolate(x, y, previous, next, xMin, edges[group]!));
+      const to = findPosition(x, bounds[group + 1]!, position, end, guess);
       if (to > position) {
         guess = to - position;
         levels.find(position, to);
@@ -497,9 +498,9 @@ export class LineStrip {
         }
         position = to;
       }
-      if (previous !== NO_POSITION && next !== NO_POSITION) add(interpolate(x, y, previous, next, groupEnd));
-      tops[group] = (yMax - high) * yScale;
-      bottoms[group] = (yMax - low) * yScale;
+      if (previous !== NO_POSITION && next !== NO_POSITION) add(interpolate(x, y, previous, next, xMin, edges[group + 1]!));
+      tops[group] = topPx + (yMax - high) * yScale;
+      bottoms[group] = topPx + (yMax - low) * yScale;
       const isHidden = low > high || cover.isGroupHidden(group, tops[group]!, bottoms[group]!);
       isVisible[group] = isHidden ? 0 : 1;
       if (!isHidden) visibleCount += 1;
@@ -512,7 +513,7 @@ export class LineStrip {
   private findColumns(
     run: LineRun, fromPx: number, toPx: number, columnPx: number, start: number, end: number,
   ): void {
-    const { area: { right, xMin, xScale }, content: { x }, groupPx, roomPx, rowStarts } = this;
+    const { area: { left, right, xMin, xScale }, content: { x }, groupPx, roomPx, rowStarts } = this;
     const offset = this.start % columnPx;
     // Columns count from the origin of the picture, and pixels from the left edge of the room.
     const toIndex = (pixel: number) => (pixel - roomPx + offset) / columnPx;
@@ -526,7 +527,7 @@ export class LineStrip {
     let guess = 1;
     for (let column = 0; column <= count; column += 1) {
       const pixel = toPixel(first + column);
-      const next = pixel >= right ? end : pixel <= 0 ? start : findPosition(x, xMin + pixel / xScale, position, end, guess);
+      const next = pixel >= right ? end : pixel <= 0 ? start : findPosition(x, getNumberFrom(xMin, (pixel - left) / xScale), position, end, guess);
       if (column > 0) guess = next - position;
       columnStarts[column] = next;
       position = next;
@@ -538,11 +539,17 @@ export class LineStrip {
   }
 }
 
-/** Y of the line between two rows. */
-function interpolate(x: ArrayLike<number>, y: ArrayLike<number>, from: number, to: number, at: number): number {
+/** The first number that is not before a place. At a deep zoom, the next number can be many pixels away. */
+function getNumberFrom(origin: number, distance: number): number {
+  const number = origin + distance;
+  return number - origin < distance ? number + Math.abs(number) * 0.75 * Number.EPSILON : number;
+}
+
+/** Y of the line between two rows, at a distance from an origin. */
+function interpolate(x: ArrayLike<number>, y: ArrayLike<number>, from: number, to: number, origin: number, distance: number): number {
   const xFrom = x[from]!;
   const yFrom = y[from]!;
-  const share = (at - xFrom) / (x[to]! - xFrom);
+  const share = (distance - (xFrom - origin)) / (x[to]! - xFrom);
   // Rows can share one X.
   return share >= 0 && share <= 1 ? yFrom + share * (y[to]! - yFrom) : yFrom;
 }
