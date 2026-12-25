@@ -1590,9 +1590,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         continue;
       }
       if (density !== undefined) {
-        gpu.densityLayer!.draw(
-          background, density, normalizeFastScatterOpacityScale(options.opacityScale), theme.selectedOverlayColor,
-        );
+        gpu.densityLayer!.draw(background, density, {
+          opacity: normalizeFastScatterOpacityScale(options.opacityScale),
+          radius: Math.max(1, gpu.styles.usualPointSize * userPointSizeScale * this.devicePixelRatio),
+          selectedColor: theme.selectedOverlayColor,
+        });
         drawCalls += 1;
         continue;
       }

@@ -53,7 +53,7 @@ import {
 } from './webgl/programs.js';
 import { ScatterWebglPoints, toGlRect, type ScatterPointLook } from './webgl/pointLayer.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from './densityOverview.js';
-import { ScatterWebglDensityLayer } from './webgl/densityLayer.js';
+import { ScatterWebglDensityLayer, type DensityOptions, type DensityPlot } from './webgl/densityLayer.js';
 import { ScatterInteractionImages } from './webgl/interactionImages.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 
@@ -1261,14 +1261,16 @@ export class FastScatterWebglRenderer implements FastScatterController {
     applyDeviceViewport(gl, height, item.deviceRect);
     gl.clearColor(...scene.theme.subplotBackgroundColor);
     gl.clear(gl.COLOR_BUFFER_BIT);
-    this.densityLayer!.tone(...this.createDensityPlot(scene, item, index));
+    this.densityLayer!.tone(
+      ...this.createDensityPlot(scene, item, index), { radius: this.points.getUsualRadiusPx(scene.look), targetHeight: height },
+    );
   }
 
   private createDensityPlot(
     { densityFullCounts, pixelRatio, theme, userOpacityScale }: PointScene,
     item: FastScatterSubplotRenderPlanItem,
     index: number,
-  ): Parameters<ScatterWebglDensityLayer['tone']> {
+  ): [DensityPlot, DensityOptions] {
     return [{
       deviceRect: item.deviceRect,
       fullCount: densityFullCounts![index]!,

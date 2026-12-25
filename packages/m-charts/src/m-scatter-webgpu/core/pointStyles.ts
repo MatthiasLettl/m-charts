@@ -47,6 +47,11 @@ export class ScatterPointStyles {
 
   private constructor(private readonly device: GPUDevice, private capacity: number) {}
 
+  /** Size of a point without an own size. */
+  get usualPointSize(): number {
+    return this.forms === null ? this.maxPointSize : DEFAULT_POINT_SIZE;
+  }
+
   /** `isIndexed` gives rows without own styles a look that follows from their number. */
   static async fromColumns(
     device: GPUDevice, columns: FastScatterPointColumns, capacity: number, isIndexed = false,

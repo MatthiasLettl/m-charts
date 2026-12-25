@@ -327,6 +327,12 @@ export class ScatterWebglPoints {
     return Math.max(1, this.maxPointSize * scale + outline) * TURNED_REACH;
   }
 
+  /** Radius of a mark without an own size, in pixels of the target. */
+  getUsualRadiusPx(look: ScatterPointLook): number {
+    const [scale, outline] = getRadius(look, false);
+    return Math.max(1, (this.forms === null ? this.maxPointSize : DEFAULT_POINT_SIZE) * scale + outline);
+  }
+
   /** Draws rows into the bound framebuffer. The caller sets the scissor box to the plot. */
   draw(
     { coveredLevelCount = 0, end, isSelected, rect, start, xRange, yKey, yRange }: ScatterPointRows, look: ScatterPointLook,

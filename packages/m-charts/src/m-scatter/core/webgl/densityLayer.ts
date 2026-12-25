@@ -1,7 +1,10 @@
-import { SCATTER_DENSITY_MIN_ALPHA, SCATTER_DENSITY_MIN_SELECTED_ALPHA } from '../densityOverview.js';
+import {
+  SCATTER_DENSITY_MAX_LONE, SCATTER_DENSITY_MAX_LONE_REACH, SCATTER_DENSITY_MIN_ALPHA,
+  SCATTER_DENSITY_MIN_SELECTED_ALPHA,
+} from '../densityOverview.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterRange, FastScatterTheme } from '../types.js';
-import { SCATTER_MASK_GLSL, type ScatterWebglPoints } from './pointLayer.js';
+import { SCATTER_MASK_GLSL, toGlRect, type ScatterWebglPoints } from './pointLayer.js';
 import { createProgram } from './programs.js';
 
 const glsl = (value: number) => value.toFixed(8);
@@ -90,7 +93,57 @@ void main() {
 }
 `;
 
-interface DensityPlot {
+// One mark per sum, of which only those of lone points are inside the view.
+const LONE_VERTEX_SHADER = `#version 300 es
+precision highp float;
+uniform highp sampler2D u_colorSum;
+uniform highp sampler2D u_selectedSum;
+uniform ivec2 u_size;
+uniform int u_reach;
+// Bottom left corner and size of the plot in the target.
+uniform vec4 u_plot;
+uniform float u_radius;
+uniform float u_opacity;
+uniform vec4 u_selectedColor;
+flat out vec4 v_color;
+flat out vec2 v_center;
+void main() {
+  gl_PointSize = 1.0;
+  gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+  ivec2 texel = ivec2(gl_VertexID % u_size.x, gl_VertexID / u_size.x);
+  vec4 sum = texelFetch(u_colorSum, texel, 0);
+  if (sum.a <= 0.0) return;
+  float count = 0.0;
+  ivec2 first = max(texel - u_reach, 0);
+  ivec2 last = min(texel + u_reach, u_size - 1);
+  for (int y = first.y; y <= last.y && count < ${glsl(SCATTER_DENSITY_MAX_LONE)}; y++) {
+    for (int x = first.x; x <= last.x; x++) count += texelFetch(u_colorSum, ivec2(x, y), 0).a;
+  }
+  float share = clamp((${glsl(SCATTER_DENSITY_MAX_LONE)} - count) / ${glsl(SCATTER_DENSITY_MAX_LONE - 1)}, 0.0, 1.0);
+  if (share <= 0.0) return;
+  v_color = texelFetch(u_selectedSum, texel, 0).r > 0.0
+    ? u_selectedColor : vec4(sum.rgb / sum.a, clamp(sum.a * u_opacity, 0.0, 1.0));
+  v_color.a *= share;
+  vec2 center = (vec2(texel) + 0.5) / vec2(u_size);
+  v_center = u_plot.xy + center * u_plot.zw;
+  gl_PointSize = u_radius * 2.0 + 2.0;
+  gl_Position = vec4(center * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+const LONE_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+uniform float u_radius;
+flat in vec4 v_color;
+flat in vec2 v_center;
+out vec4 outColor;
+void main() {
+  if (distance(gl_FragCoord.xy, v_center) > u_radius) discard;
+  outColor = v_color;
+}
+`;
+
+export interface DensityPlot {
   readonly deviceRect: FastScatterPlotRect;
   readonly fullCount: number;
   readonly xRange: FastScatterRange;
@@ -106,7 +159,7 @@ function sumSize(rect: FastScatterPlotRect, pixelRatio: number): [number, number
   ];
 }
 
-interface DensityOptions {
+export interface DensityOptions {
   readonly opacity: number;
   readonly pixelRatio: number;
   readonly points: ScatterWebglPoints;
@@ -116,12 +169,13 @@ interface DensityOptions {
 /** Adds up every point per CSS pixel, then colors the pixels by their sums. */
 export class ScatterWebglDensityLayer {
   private readonly accumulateProgram: WebGLProgram;
+  private readonly loneProgram: WebGLProgram;
   private readonly emptyVertexArray: WebGLVertexArrayObject;
   private readonly framebuffer: WebGLFramebuffer;
   private height = 0;
   private textures: readonly WebGLTexture[] = [];
   private readonly toneProgram: WebGLProgram;
-  private readonly uniforms = new Map<string, WebGLUniformLocation | null>();
+  private readonly uniforms = new Map<WebGLProgram, Map<string, WebGLUniformLocation | null>>();
   private width = 0;
 
   /** Null when this context cannot add up floats. */
@@ -139,6 +193,7 @@ export class ScatterWebglDensityLayer {
   ) {
     this.accumulateProgram = createProgram(gl, ACCUMULATE_VERTEX_SHADER, ACCUMULATE_FRAGMENT_SHADER).program;
     this.toneProgram = createProgram(gl, TONE_VERTEX_SHADER, TONE_FRAGMENT_SHADER).program;
+    this.loneProgram = createProgram(gl, LONE_VERTEX_SHADER, LONE_FRAGMENT_SHADER).program;
     this.framebuffer = gl.createFramebuffer();
     this.emptyVertexArray = gl.createVertexArray();
   }
@@ -180,8 +235,11 @@ export class ScatterWebglDensityLayer {
     gl.drawArrays(gl.POINTS, firstRow, rowCount);
   }
 
-  /** Colors one plot by its sums. The caller binds the target. Leaves blending as `drawPoints` needs it. */
-  tone({ deviceRect, fullCount }: DensityPlot, { opacity, pixelRatio, theme }: DensityOptions): void {
+  /** Colors one plot by its sums, and draws lone points with `radius` pixels. The caller binds the target. Leaves blending as `drawPoints` needs it. */
+  tone(
+    { deviceRect, fullCount }: DensityPlot, { opacity, pixelRatio, theme }: DensityOptions,
+    { radius, targetHeight }: { readonly radius: number; readonly targetHeight: number },
+  ): void {
     const { gl } = this;
     const [width, height] = sumSize(deviceRect, pixelRatio);
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
@@ -199,6 +257,19 @@ export class ScatterWebglDensityLayer {
     gl.uniform4f(tone('u_selectedColor'), ...theme.selectedOverlayColor);
     gl.bindVertexArray(this.emptyVertexArray);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    const lone = (name: string) => this.uniform(this.loneProgram, name);
+    const rect = toGlRect(deviceRect, targetHeight);
+    gl.useProgram(this.loneProgram);
+    gl.uniform1i(lone('u_colorSum'), 0);
+    gl.uniform1i(lone('u_selectedSum'), 1);
+    gl.uniform2i(lone('u_size'), width, height);
+    gl.uniform4f(lone('u_plot'), rect.x, rect.y, rect.width, rect.height);
+    gl.uniform1i(lone('u_reach'), Math.min(SCATTER_DENSITY_MAX_LONE_REACH, Math.ceil(radius / pixelRatio)));
+    gl.uniform1f(lone('u_radius'), radius);
+    gl.uniform1f(lone('u_opacity'), opacity);
+    gl.uniform4f(lone('u_selectedColor'), ...theme.selectedOverlayColor);
+    gl.drawArrays(gl.POINTS, 0, width * height);
     gl.bindTexture(gl.TEXTURE_2D, null);
     gl.activeTexture(gl.TEXTURE0);
   }
@@ -210,6 +281,7 @@ export class ScatterWebglDensityLayer {
     gl.deleteVertexArray(this.emptyVertexArray);
     gl.deleteProgram(this.accumulateProgram);
     gl.deleteProgram(this.toneProgram);
+    gl.deleteProgram(this.loneProgram);
   }
 
   private ensureSize(width: number, height: number): void {
@@ -232,12 +304,10 @@ export class ScatterWebglDensityLayer {
   }
 
   private uniform(program: WebGLProgram, name: string): WebGLUniformLocation | null {
-    const key = `${program === this.toneProgram ? 'tone' : 'accumulate'}/${name}`;
-    let location = this.uniforms.get(key);
-    if (location === undefined) {
-      location = this.gl.getUniformLocation(program, name);
-      this.uniforms.set(key, location);
-    }
+    let locations = this.uniforms.get(program);
+    if (locations === undefined) this.uniforms.set(program, locations = new Map());
+    let location = locations.get(name);
+    if (location === undefined) locations.set(name, location = this.gl.getUniformLocation(program, name));
     return location;
   }
 }

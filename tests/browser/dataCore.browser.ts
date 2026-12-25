@@ -835,6 +835,34 @@ export async function exerciseDensity(renderer: ResolvedPlotRenderer) {
   }
 }
 
+/** Pixels of a point that is alone, next to a million at another place. */
+export async function measureLonePoint(renderer: ResolvedPlotRenderer) {
+  const rowCount = 1_200_000;
+  const columns = { color: new Uint32Array(rowCount).fill(0x2563ebff), x: new Float32Array(rowCount).fill(0.2), y: new Float32Array(rowCount).fill(0.2) };
+  columns.x[7] = 0.7;
+  columns.y[7] = 0.7;
+  const { frames, host, plot } = await createDensityPlot(renderer, rowCount, { columns });
+  try {
+    await settle();
+    plot.commands.render();
+    if (renderer === 'webgpu') await frame();
+    const bitmap = await createImageBitmap(host.querySelector('canvas')!);
+    const copy = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+    copy.drawImage(bitmap, 0, 0);
+    const { heightCssPx, widthCssPx, xCssPx, yCssPx } = plot.commands.getLayout().plotRects[0]!;
+    const count = (at: number) => {
+      const { data } = copy.getImageData(Math.round(xCssPx + at * widthCssPx) - 10, Math.round(yCssPx + (1 - at) * heightCssPx) - 10, 20, 20);
+      let filled = 0;
+      for (let i = 0; i < data.length; i += 4) if (data[i + 2]! - data[i]! > 40) filled += 1;
+      return filled;
+    };
+    return { crowd: count(0.2), lone: count(0.7), overview: frames.overview };
+  } finally {
+    plot.dispose();
+    host.remove();
+  }
+}
+
 export async function createGesturePlots(renderer: ResolvedPlotRenderer) {
   const plots = await createLinkedPlots(renderer, 120_000, { bindings: true });
   const events: string[] = [];

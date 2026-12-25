@@ -112,6 +112,17 @@ for (const renderer of renderers) {
     expect(result.zoomed.overview).toBe('points');
   });
 
+  test(`${renderer} shows a glyph for a point that is alone in the density overview`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { crowd, lone, overview } = await page.evaluate(
+      async ({ fixture, renderer }) => (await import(fixture)).measureLonePoint(renderer), { fixture, renderer },
+    );
+    expect(overview).toBe('density');
+    expect(lone).toBeGreaterThan(20);
+    expect(crowd).toBeGreaterThan(0);
+    expect(crowd).toBeLessThan(5);
+  });
+
   test(`${renderer} previews, commits and cancels a linked lasso`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     // Space must not scroll the page.

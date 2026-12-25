@@ -2,14 +2,22 @@ import type { FastScatterPointColumns, FastScatterRange, FastScatterViewport } f
 
 /**
  * How a scatter plot shows more than a million visible points. `points` draws
- * glyphs, of which the WebGPU renderer then takes a sample. `density` counts
- * every point per CSS pixel and colors by the average color and the count.
+ * the glyphs of all points over each other. `density` counts the points per CSS
+ * pixel and colors by the average color and the count, with glyphs for points
+ * that are alone.
  */
 export type FastScatterOverviewMode = 'density' | 'points';
 
 export const SCATTER_DENSITY_MIN_POINTS = 1_000_000;
 /** Opacity of a pixel with a single point. */
 export const SCATTER_DENSITY_MIN_ALPHA = 0.35;
+/**
+ * A point that is alone where its glyph would be also shows this glyph, as a
+ * single pixel is easy to miss. It fades out until this many points are there.
+ */
+export const SCATTER_DENSITY_MAX_LONE = 4;
+/** Points are counted up to this many CSS pixels to each side. */
+export const SCATTER_DENSITY_MAX_LONE_REACH = 6;
 /** Selected points must stand out where they are few among many. */
 export const SCATTER_DENSITY_MIN_SELECTED_ALPHA = 0.6;
 
