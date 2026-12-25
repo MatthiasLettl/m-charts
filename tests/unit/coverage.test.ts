@@ -34,9 +34,22 @@ for (const [start, end, maxRows, share] of ranges.slice(1)) {
 const spread = createCoveragePhases(0, 25_000_000, { maxRows: 2 ** 30, order: 'any' });
 assert.ok(spread[0]!.count * spread[0]!.step > 25_000_000 / 4, 'The first phase already takes rows from everywhere');
 assert.ok(spread.length < 16);
-const inOrder = createCoveragePhases(5, 10_000_000, { maxRows: 2 ** 22, order: 'in-order' });
-assert.deepEqual(inOrder.map(({ start }) => start), [5, 5 + 2 ** 22, 5 + 2 ** 23]);
+// Up to a million sorted rows are all drawn in their order.
+const inOrder = createCoveragePhases(5, 1_000_000, { maxRows: 2 ** 18, order: 'sorted' });
+assert.deepEqual(inOrder.map(({ start }) => start), [0, 1, 2, 3].map((index) => 5 + index * 2 ** 18));
 assert.ok(inOrder.every(({ isAbove, isRefreshed }) => isAbove && !isRefreshed));
+// More of them are mixed. A row then has the same rows above it in every view.
+const getPlaces = (start: number, end: number, maxRows: number) => {
+  const places: number[] = [];
+  for (const phase of createCoveragePhases(start, end, { maxRows, order: 'sorted' })) {
+    for (let index = phase.count - 1; index >= 0; index -= 1) places.push(phase.start + index * phase.step);
+  }
+  return places;
+};
+const isShared = (row: number) => row >= 700_001 && row < 2_000_000;
+const places = getPlaces(0, 2_000_000, 2 ** 30).filter(isShared);
+assert.equal(new Set(places).size, 1_299_999);
+assert.deepEqual(getPlaces(700_001, 2_500_000, 2 ** 18).filter(isShared), places);
 const growing = createCoveragePhases(0, 25_000_000, { maxRows: 2 ** 30 }).map(({ count }) => count);
 assert.ok(growing.length < 9, 'Phases grow');
 // Few visible rows make the phases longer, so that each draws about as many marks.

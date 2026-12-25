@@ -1382,7 +1382,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         coverage.begin(rect.width, rect.height, levelCount);
         const phases = iterateCoveragePhases(start, end, {
           getMaxRows,
-          order: isSelected || this.points.hasOneColor ? 'any' : isScatterXSorted(this.options.columns.x) ? 'in-order' : 'last-first',
+          order: isSelected || this.points.hasOneColor ? 'any' : isScatterXSorted(this.options.columns.x) ? 'sorted' : 'last-first',
           share: isSelected ? share * this.selectedPointCount / this.options.columns.x.length : share,
         });
         for (const phase of phases) {
