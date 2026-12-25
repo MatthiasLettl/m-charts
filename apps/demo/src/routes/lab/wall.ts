@@ -92,7 +92,11 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
     for (const plot of plots.values()) plot.dispose();
   };
   /** From the first picture on, which comes before the chart is ready. */
-  const report = (id: string) => (event: DrawMetrics) => { if (!signal.aborted) meter.metrics(event, id); };
+  const report = (id: string) => (event: DrawMetrics) => {
+    if (signal.aborted) return;
+    if (plots.size < tiles.length) meter.note(event, id);
+    else meter.metrics(event, id);
+  };
   const createBars = async (host: HTMLElement, { id, x }: Tile) => {
     const domain = RIDE_DOMAINS[x];
     const parameters = [{ domain, key: x, kind: 'numeric' as const, label: x }];

@@ -165,7 +165,8 @@ export function DeviceTestExperiment() {
     setRunning(null);
   }, [create]);
 
-  const levels = info?.software ?? drawsOnCpu() ? CPU_LEVELS : isSmall ? SMALL_LEVELS : LEVELS;
+  // The name says nothing in browsers that hide it.
+  const levels = info?.software === true || (info?.renderer !== 'webgpu' && drawsOnCpu()) ? CPU_LEVELS : isSmall ? SMALL_LEVELS : LEVELS;
   const lastCount = done?.report.steps.at(-1)?.count;
   // The levels only belong together when everything else stays the same.
   const canGoOn = done?.report.end === 'top' && done.report.later === null && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
@@ -255,7 +256,7 @@ function describeRunning({ phase, step }: Running, t: LabTexts): string {
 }
 
 /** Enter may still be down from the button before. */
-const ignoreRepeats = (event: KeyboardEvent) => { if (event.repeat) event.preventDefault(); };
+const ignoreRepeats = (event: KeyboardEvent) => { if (event.repeat && event.key === 'Enter') event.preventDefault(); };
 
 /** The button that was pressed is gone, and the next step is here. */
 const takeFocus = (element: HTMLElement | null) => element?.focus({ preventScroll: true });

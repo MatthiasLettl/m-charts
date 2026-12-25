@@ -165,7 +165,7 @@ export const getLabTexts = createTexts({
   'Stars hotter than': 'Sterne heißer als',
   'should': 'sollen',
   'glow': 'leuchten',
-  'be triangles': 'Dreiecke werden',
+  'be triangles': 'Dreiecke sein',
   'stand alone': 'allein stehen',
   'and dragging': 'und Ziehen',
   'moves': 'bewegt',

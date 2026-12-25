@@ -45,6 +45,17 @@ meter.metrics({ detail, durationMs: 1, phase: 'render', visiblePointCount: 9 });
 meter.metrics({ detail: JSON.stringify({ profileOnly: true }), gpuDurationMs: 3, phase: 'render', visiblePointCount: 9 });
 await new Promise((resolve) => { setTimeout(resolve, 300); });
 assert.deepEqual([meter.getStats().gpuMs, meter.getStats().drawnPoints, meter.gaps.length], [3, 7, 0]);
+// Until the time is there, nobody knows whether the browser tells it. It counts even when nothing is drawn any more.
+meter.reset();
+meter.metrics({ durationMs: 1, gpuTimerSupported: true, phase: 'render', visiblePointCount: 9 });
+await new Promise((resolve) => { setTimeout(resolve, 800); });
+assert.equal(meter.getStats().gpuMs, undefined);
+meter.metrics({ detail: JSON.stringify({ profileOnly: true }), gpuDurationMs: 4, gpuTimerSupported: true, phase: 'render' });
+assert.equal(meter.getStats().gpuMs, 4);
+meter.reset();
+meter.metrics({ durationMs: 1, gpuTimerSupported: false, phase: 'render', visiblePointCount: 9 });
+await new Promise((resolve) => { setTimeout(resolve, 300); });
+assert.equal(meter.getStats().gpuMs, null);
 // Two drawings of a chart that starts are no movement.
 meter.reset();
 meter.draw();
@@ -61,6 +72,12 @@ await new Promise((resolve) => { setTimeout(resolve, 20); });
 meter.metrics({ durationMs: 5, gpuDurationMs: 2, phase: 'render', visiblePointCount: 4 }, 'a');
 await new Promise((resolve) => { setTimeout(resolve, 260); });
 assert.deepEqual([meter.getStats().cpuMs, meter.getStats().visiblePoints, meter.getStats().drawnPoints], [5, 13, 11]);
+// While they start one after the other, nothing moves.
+meter.reset();
+meter.note({ durationMs: 2, phase: 'render', visiblePointCount: 9 }, 'a');
+await new Promise((resolve) => { setTimeout(resolve, 150); });
+meter.note({ durationMs: 2, phase: 'render', visiblePointCount: 9 }, 'b');
+assert.deepEqual([meter.getStats().visiblePoints, meter.getStats().isMoving, meter.getStats().slowestMs, meter.gaps.length], [18, false, 0, 0]);
 // What one of them needs from the graphics card is not what the picture needs.
 assert.equal(meter.getStats().gpuMs, undefined);
 meter.reset();

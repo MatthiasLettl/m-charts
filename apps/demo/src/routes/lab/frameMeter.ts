@@ -5,6 +5,7 @@ export interface DrawMetrics {
   readonly displayMode?: string;
   readonly durationMs?: number;
   readonly gpuDurationMs?: number;
+  readonly gpuTimerSupported?: boolean;
   readonly phase: string;
   readonly visiblePointCount?: number;
 }
@@ -15,7 +16,7 @@ export interface FrameStats {
   /** Fewer than the visible ones when the chart draws a sample. */
   readonly drawnPoints: number | null;
   readonly fps: number;
-  /** Null when the browser does not tell. Undefined before the first picture, and with several charts, as their times overlap and do not add up. */
+  /** Null when the browser does not tell. Undefined while it is not known, and with several charts, as their times overlap and do not add up. */
   readonly gpuMs: number | null | undefined;
   /** Whether the chart drew a moment ago. At rest it draws nothing. */
   readonly isMoving: boolean;
@@ -31,6 +32,8 @@ export interface FrameMeter {
   readonly getStats: () => FrameStats;
   /** Several charts on one page need a name each. */
   readonly metrics: (event: DrawMetrics, chart?: string) => void;
+  /** What a chart shows while others still start. That is no movement. */
+  readonly note: (event: DrawMetrics, chart: string) => void;
   readonly reset: () => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
@@ -85,7 +88,7 @@ export function createFrameMeter(): FrameMeter {
   let timer = 0;
   let isDrawn = false;
   let cpu: number[] = [];
-  let gpuMs: number | null = null;
+  let gpuMs: number | null | undefined;
   /** Whether the newest value of `cpu` belongs to the picture that is being drawn. */
   let isCounted = false;
   const pictures = new Map<string, DrawMetrics>();
@@ -115,6 +118,10 @@ export function createFrameMeter(): FrameMeter {
     }
     for (const listener of listeners) listener();
   };
+  const remember = (event: DrawMetrics, chart: string) => {
+    isShared ||= chart !== '';
+    if (event.visiblePointCount !== undefined && !isOldPicture(event)) pictures.set(chart, event);
+  };
   const meter: FrameMeter = {
     draw() {
       const now = performance.now();
@@ -136,15 +143,24 @@ export function createFrameMeter(): FrameMeter {
     gaps,
     getStats: () => stats,
     metrics(event, chart = '') {
-      if (event.gpuDurationMs !== undefined) gpuMs = event.gpuDurationMs;
+      if (event.gpuTimerSupported === false) gpuMs = null;
+      if (event.gpuDurationMs !== undefined) {
+        gpuMs = event.gpuDurationMs;
+        // It may come long after the last picture.
+        if (timer === 0) publish();
+      }
       if (event.phase !== 'render' || isLaterReport(event)) return;
-      isShared ||= chart !== '';
-      if (event.visiblePointCount !== undefined && !isOldPicture(event)) pictures.set(chart, event);
+      remember(event, chart);
       meter.draw();
       if (event.durationMs === undefined) return;
       if (isCounted) cpu[cpu.length - 1]! += event.durationMs;
       else cpu.push(event.durationMs);
       isCounted = true;
+    },
+    note(event, chart) {
+      if (event.phase !== 'render' || isLaterReport(event)) return;
+      remember(event, chart);
+      if (timer === 0) publish();
     },
     reset() {
       clearInterval(timer);
@@ -153,7 +169,7 @@ export function createFrameMeter(): FrameMeter {
       times = [];
       cpu = [];
       isCounted = false;
-      gpuMs = null;
+      gpuMs = undefined;
       pictures.clear();
       isShared = false;
       stats = IDLE;
