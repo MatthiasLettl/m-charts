@@ -118,13 +118,7 @@ export async function createSky(host: HTMLElement, { fail, meter, radius, start,
       const own = new AbortController();
       flight = own;
       const from = place;
-      // WebGPU draws every picture anew. WebGL2 moves the last one in between, which is faster with many points.
-      const every = plot.renderer === 'webgpu' ? 1 : 8;
-      let frame = 0;
-      return animate(prefersReducedMotion() ? 0 : durationMs, own.signal, (share) => {
-        frame += 1;
-        move(getFlightPlace(from, to, easeInOut(share)), share === 1 || frame % every === 0 ? 'commit' : 'preview');
-      });
+      return animate(prefersReducedMotion() ? 0 : durationMs, own.signal, (share) => move(getFlightPlace(from, to, easeInOut(share))));
     },
     getPlace: () => place,
     home, plot, plotId: ID,

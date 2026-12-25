@@ -57,12 +57,13 @@ export function readDrawnPoints({ detail, displayMode = 'points', visiblePointCo
   return lodPointCount ?? visiblePointCount;
 }
 
-/** While the points of the next picture are on their way, WebGPU moves the last one. */
+/** While the points of the next picture are on their way, the chart moves the last one. */
 const isOldPicture = ({ detail }: DrawMetrics) => detail?.includes('"cachedInteractionFrame":true') === true;
 /** WebGPU reports the same picture once more when it knows how long the graphics card took. */
 const isLaterReport = ({ detail }: DrawMetrics) => detail?.includes('"profileOnly":true') === true;
+export const isPicture = (event: DrawMetrics) => event.phase === 'render' && !isLaterReport(event);
 /** Whether the chart drew its points anew. */
-export const isNewPicture = (event: DrawMetrics) => event.phase === 'render' && !isOldPicture(event) && !isLaterReport(event);
+export const isNewPicture = (event: DrawMetrics) => isPicture(event) && !isOldPicture(event);
 
 /** Times between pictures. Also counts how long nothing came before the first and after the last one, if that was the longest wait. */
 export function getGaps(times: readonly number[], from: number, until: number): readonly number[] {

@@ -219,7 +219,7 @@ export function DeviceTestExperiment() {
                 )}
                 <h2 className="m-0 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">{t('How many points can this device handle?')}</h2>
                 <p className="m-0 mt-3 text-[0.9375rem] leading-relaxed text-pretty text-muted-foreground">
-                  {t('The test flies through a galaxy of {$from :number} to {$to :number} points, and every picture is drawn anew. It usually takes less than a minute. Keep this page visible.', { from: levels[0], to: levels.at(-1)! })}
+                  {t('The test flies through a galaxy of {$from :number} to {$to :number} points and measures every picture. It usually takes less than a minute. Keep this page visible.', { from: levels[0], to: levels.at(-1)! })}
                 </p>
                 <div className="mt-6 flex flex-wrap items-end gap-4">
                   <LabChoice label={t('What it draws')} onChange={setLooks} options={[['points', t('Points')], ['density', t('Density')]]} testId="lab-test-look" value={looks} />
@@ -297,7 +297,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
               <tr className="text-left text-xs text-muted-foreground align-bottom max-[24rem]:text-[0.6875rem] [&>th]:pr-2.5 max-[24rem]:[&>th]:pr-1.5 [&>th]:pb-2 [&>th]:font-medium sm:[&>th]:pr-4">
                 <th scope="col">{t('Points')}</th>
                 <th className="w-full sm:min-w-32" scope="col">{t('Slowest pictures')}</th>
-                <th className="text-right max-sm:hidden" scope="col">{t('Per second')}</th>
+                <th className="text-right max-sm:hidden" scope="col">{t('Drawn anew')}</th>
                 <th className="text-right" scope="col">{t('Start')}</th>
                 <th className="text-right" scope="col">{t('Complete')}</th>
                 <th className="pr-0! text-right" scope="col">{t('Selection')}</th>
@@ -308,7 +308,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
                 <tr className="border-t border-border whitespace-nowrap [&>*]:py-2 [&>*]:pr-2.5 max-[24rem]:[&>*]:pr-1.5 sm:[&>*]:pr-4" key={step.count}>
                   <th className="text-left font-medium" scope="row">{t.compact(step.count)}</th>
                   <td><TimeBar isOver={step.slowestMs > report.limitMs} limit={report.limitMs} text={formatMs(step.slowestMs, t)} value={step.slowestMs} /></td>
-                  <td className="text-right max-sm:hidden">{t.number(Math.round(step.fps))}</td>
+                  <td className="text-right max-sm:hidden">{t('{$count :number}/s', { count: Math.round(step.newPointsPerSecond) })}</td>
                   <td className="text-right">{formatMs(step.startMs, t)}</td>
                   <td className="text-right">{formatMs(step.completeMs, t)}</td>
                   <td className="pr-0! text-right">{formatMs(step.selectMs, t)}</td>
@@ -320,7 +320,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
       )}
       {steps.length === 0 ? null : (
         <p className="m-0 mt-2.5 text-xs text-pretty text-muted-foreground">
-          {t('19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.', { limit: String(Math.round(report.limitMs)) })}
+          {t('19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Drawn anew: how often every point got its new place. In between the chart moves the last picture. Complete: how long the finished picture takes once the camera stops.', { limit: String(Math.round(report.limitMs)) })}
         </p>
       )}
       <ul className="m-0 mt-5 grid list-none gap-1.5 p-0 text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">

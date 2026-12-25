@@ -91,8 +91,8 @@ export const getLabTexts = createTexts({
   'Last time the page closed at {$count :number} points. That is probably where the memory of this browser ends.':
     'Beim letzten Mal schloss sich die Seite bei {$count :number} Punkten. Vermutlich endet dort der Speicher dieses Browsers.',
   'How many points can this device handle?': 'Wie viele Punkte schafft dieses Gerät?',
-  'The test flies through a galaxy of {$from :number} to {$to :number} points, and every picture is drawn anew. It usually takes less than a minute. Keep this page visible.':
-    'Der Test fliegt durch eine Galaxie mit {$from :number} bis {$to :number} Punkten und zeichnet jedes Bild neu. Meist dauert er weniger als eine Minute. Lass diese Seite sichtbar.',
+  'The test flies through a galaxy of {$from :number} to {$to :number} points and measures every picture. It usually takes less than a minute. Keep this page visible.':
+    'Der Test fliegt durch eine Galaxie mit {$from :number} bis {$to :number} Punkten und misst jedes Bild. Meist dauert er weniger als eine Minute. Lass diese Seite sichtbar.',
   'What it draws': 'Was er zeichnet',
   'Start the test': 'Test starten',
   'Points: like a normal scatter plot. The graphics card leaves out points that others cover completely.':
@@ -108,13 +108,16 @@ export const getLabTexts = createTexts({
   '{$fps :number} fps': '{$fps :number} fps',
   '{$value} s': '{$value} s',
   'Slowest pictures': 'Langsamste Bilder',
-  'Per second': 'Pro Sekunde',
+  'Drawn anew': 'Neu gezeichnet',
+  '{$count :number}/s': '{$count :number}/s',
   'Start': 'Start',
   'Complete': 'Vollständig',
   'Selection': 'Auswahl',
   'slowest': 'langsamste',
   'start': 'Start',
   'complete': 'vollständig',
+  'drawn anew': 'neu gezeichnet',
+  '{$count :number} per second': '{$count :number} pro Sekunde',
   'selection': 'Auswahl',
   'Copied': 'Kopiert',
   'Copy result': 'Ergebnis kopieren',
@@ -131,8 +134,9 @@ export const getLabTexts = createTexts({
   'Smooth up to {$count :number} points.': 'Flüssig bis {$count :number} Punkte.',
   'At {$count :number} points, more than one picture in 20 took longer than {$limit}\u00A0ms in both runs. That is when movement starts to look choppy.':
     'Bei {$count :number} Punkten dauerte in beiden Durchläufen mehr als eins von 20 Bildern länger als {$limit}\u00A0ms. Ab da ruckelt die Bewegung.',
-  'At {$count :number} points, movement was too slow in one run, and the complete picture took longer than a second in the other.':
-    'Bei {$count :number} Punkten war in einem Durchlauf die Bewegung zu langsam, und im anderen dauerte das vollständige Bild länger als eine Sekunde.',
+  'At {$count :number} points, movement was smooth, but the chart often took longer than {$limit}\u00A0ms to draw the points anew. Until then it moves the last picture, which gets blurred and has empty edges.':
+    'Bei {$count :number} Punkten war die Bewegung flüssig, aber das Diagramm brauchte oft länger als {$limit}\u00A0ms, um die Punkte neu zu zeichnen. So lange bewegt es das letzte Bild, das dabei unscharf wird und leere Ränder bekommt.',
+  'At {$count :number} points, both runs were too slow, each in its own way.': 'Bei {$count :number} Punkten waren beide Durchläufe zu langsam, jeder auf seine Art.',
   'At {$count :number} points, the complete picture took longer than a second in both runs.': 'Bei {$count :number} Punkten dauerte das vollständige Bild in beiden Durchläufen länger als eine Sekunde.',
   'At {$count :number} points, the memory ran out.': 'Bei {$count :number} Punkten reichte der Speicher nicht mehr.',
   'At {$count :number} points, the graphics card gave up.': 'Bei {$count :number} Punkten gab die Grafikkarte auf.',
@@ -151,8 +155,8 @@ export const getLabTexts = createTexts({
   'This browser draws without the graphics card. With one it would be much faster.': 'Dieser Browser zeichnet ohne Grafikkarte. Mit einer wäre es viel schneller.',
   'At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.':
     'Am Ende brauchte die erste Stufe {$share} länger als zu Beginn. Das Gerät wurde langsamer, zum Beispiel durch Wärme.',
-  '19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.':
-    '19 von 20 Bildern brauchten höchstens die angezeigte Zeit. Der Strich steht für die Grenze von {$limit}\u00A0ms. Vollständig: wie lange das fertige Bild braucht, sobald die Kamera hält.',
+  '19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Drawn anew: how often every point got its new place. In between the chart moves the last picture. Complete: how long the finished picture takes once the camera stops.':
+    '19 von 20 Bildern brauchten höchstens die angezeigte Zeit. Der Strich steht für die Grenze von {$limit}\u00A0ms. Neu gezeichnet: wie oft jeder Punkt seinen neuen Ort bekam. Dazwischen bewegt das Diagramm das letzte Bild. Vollständig: wie lange das fertige Bild braucht, sobald die Kamera hält.',
   'Before the test, this browser showed about {$count :number} pictures per second. No chart is faster than the screen.':
     'Vor dem Test zeigte dieser Browser rund {$count :number} Bilder pro Sekunde. Kein Diagramm ist schneller als der Bildschirm.',
 
