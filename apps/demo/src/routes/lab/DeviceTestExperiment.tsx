@@ -89,6 +89,7 @@ export function DeviceTestExperiment() {
     window.addEventListener('pagehide', guard.clear, { signal });
     setCrashedAt(null);
     setDone(null);
+    setLevelInfo(info);
     setRunning({ phase: 'screen', results: before, share: 0.02, step: null });
     run?.dispose();
     const stage = stageRef.current!;
@@ -110,7 +111,6 @@ export function DeviceTestExperiment() {
         const share = phase === 'levels' ? (results.length - before.length + 0.5) / (counts.length + 1) : (counts.length + 0.5) / (counts.length + 1);
         if (signal.aborted) return;
         setRunning({ phase, results: [...results], share, step });
-        setLevelInfo(null);
       },
     });
     guard.clear();
@@ -133,7 +133,7 @@ export function DeviceTestExperiment() {
   const levels = isSmall ? SMALL_LEVELS : LEVELS;
   const lastCount = done?.report.steps.at(-1)?.count;
   // The levels only belong together when everything else stays the same.
-  const canGoOn = done?.report.end === 'top' && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
+  const canGoOn = done?.report.end === 'top' && done.report.later === null && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
   return (
     <Stage
       background={toCssColor(SKY[themeMode])}
@@ -270,7 +270,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
       )}
       {steps.length === 0 ? null : (
         <p className="m-0 mt-2.5 text-xs text-pretty text-muted-foreground">
-          {t('19 of 20 pictures were faster than the bar. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.', { limit: String(Math.round(report.limitMs)) })}
+          {t('19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.', { limit: String(Math.round(report.limitMs)) })}
         </p>
       )}
       <ul className="m-0 mt-5 grid list-none gap-1.5 p-0 text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">

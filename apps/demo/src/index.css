@@ -35,9 +35,9 @@
 @source "./routes/DemoRouteChrome.tsx";
 @source "./theme";
 
-/* Room for the controls of the lab on top of its picture. A phone held sideways has none. */
-@custom-variant roomy (@media (min-width: 48rem) and (min-height: 36rem));
-@custom-variant cramped (@media not all and (min-width: 48rem) and (min-height: 36rem));
+/* Room for the controls of the lab on top of its picture. A phone held sideways has none, and below 72rem they may need two rows. */
+@custom-variant roomy (@media ((min-width: 72rem) and (min-height: 36rem)) or ((min-width: 48rem) and (min-height: 48rem)));
+@custom-variant cramped (@media (not ((min-width: 72rem) and (min-height: 36rem))) and (not ((min-width: 48rem) and (min-height: 48rem))));
 /* Also room for a panel next to it, above the controls. */
 @custom-variant spacious (@media (min-width: 80rem) and (min-height: 45rem));
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));

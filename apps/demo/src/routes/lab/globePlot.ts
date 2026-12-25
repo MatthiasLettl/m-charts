@@ -53,7 +53,7 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
   });
   // Planes move all the time. On a chart of their own the lights below them stay where they are.
   const planes = await createMapPlot(planeHost, {
-    ...shared, columns: { ids: [], x: new Float32Array(0), y: { altitude: new Float32Array(0), latitude: new Float32Array(0) } },
+    ...shared, canvasLabel: '', columns: { ids: [], x: new Float32Array(0), y: { altitude: new Float32Array(0), latitude: new Float32Array(0) } },
     spec: { layers: [{ altitudeKey: 'altitude', color: isDark ? [214, 246, 255, 255] : [0, 84, 148, 255], size: 1.8, type: 'point', yKey: 'latitude' }] }, viewport: getHome(),
   }).catch((error: unknown) => {
     plot.dispose();
@@ -133,6 +133,14 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     onSteer();
   });
   plot.use(createDefaultMapBindings({ gestures: { click: false, move: false, 'right-drag': false, 'shift+drag': false, 'touch-hold-drag': false, 'touch-tap': false }, inputElement: earthHost.parentElement!, preset: 'maps', suppressContextMenu: true }));
+  // Whoever touches the globe holds it. Otherwise its turning would end a double click before the zoom starts.
+  const hold = () => {
+    if (motion !== 'all') return;
+    motion = 'planes';
+    isGoingHome = false;
+    onSteer();
+  };
+  earthHost.parentElement!.addEventListener('pointerdown', hold, true);
   let home = getHome();
   let size = `${earthHost.clientWidth}x${earthHost.clientHeight}`;
   const resizing = new ResizeObserver(() => {
@@ -160,6 +168,7 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     dispose() {
       cancelAnimationFrame(frame);
       resizing.disconnect();
+      earthHost.parentElement?.removeEventListener('pointerdown', hold, true);
       planes.dispose();
       plot.dispose();
     },

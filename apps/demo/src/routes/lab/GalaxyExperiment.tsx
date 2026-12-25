@@ -199,6 +199,7 @@ export function GalaxyExperiment() {
       plot.on('selectionchange', ({ durationMs = 0, selectedCount }) => setSelected(selectedCount === 0 ? null : { count: selectedCount, milliseconds: durationMs })),
       // A turn of the wheel ends a moment later, when the visitor may have started a flight already.
       plot.on('viewportchange', ({ phase, reason }) => { if (reason !== 'programmatic' && phase === 'preview') stopFlight(); setNote(null); }),
+      plot.on('brushstart', stopFlight),
       plot.on('gesture', ({ gesture, point }) => {
         if (point === undefined || (gesture !== 'click' && gesture !== 'touch-tap')) return;
         stopFlight();

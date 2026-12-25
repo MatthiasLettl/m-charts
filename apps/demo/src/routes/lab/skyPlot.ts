@@ -68,7 +68,7 @@ export async function createSky(host: HTMLElement, { meter, radius, start, ...op
     if (next.widthCssPx <= 0 || next.heightCssPx <= 0 || (next.widthCssPx === size.widthCssPx && next.heightCssPx === size.heightCssPx)) return;
     const wasHome = Math.abs(place.span / fitSpan(radius, size) - 1) < 0.02;
     size = next;
-    plot.commands.setViewport(toViewport(wasHome ? home() : place, size, ID), 'programmatic', 'commit');
+    plot.commands.setViewport(toViewport(wasHome ? home() : stayInSky(place, home().span, size), size, ID), 'programmatic', 'commit');
   });
   resizing.observe(host);
   plot.on('viewportrender', meter.draw);
@@ -87,9 +87,11 @@ export async function createSky(host: HTMLElement, { meter, radius, start, ...op
     if (phase === 'preview') stopFlight();
     const next = stayInSky(place, home().span, size);
     // At the end, a zoom around the pointer would go on to the side.
-    if (place.span > next.span * 1.001) move(last.span > next.span * 0.999 ? last : next, phase);
+    if (place.span > next.span * 1.001) move(Math.abs(last.span / next.span - 1) < 0.001 ? last : next, phase);
     else if (Math.hypot(next.x - place.x, next.y - place.y) > 1e-9) move(next, phase);
   });
+  // A shape that someone draws moves nothing yet.
+  plot.on('brushstart', stopFlight);
   let binding: { dispose: () => void } | null = null;
   let isDisposed = false;
   return {

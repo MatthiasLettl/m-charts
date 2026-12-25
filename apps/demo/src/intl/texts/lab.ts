@@ -129,6 +129,9 @@ export const getLabTexts = createTexts({
   'At {$count :number} points, the memory ran out.': 'Bei {$count :number} Punkten reichte der Speicher nicht mehr.',
   'At {$count :number} points, the graphics card gave up.': 'Bei {$count :number} Punkten gab die Grafikkarte auf.',
   'At {$count :number} points, the chart did not start.': 'Bei {$count :number} Punkten startete das Diagramm nicht.',
+  'After that, the memory ran out, and the test ended there.': 'Danach reichte der Speicher nicht mehr, und der Test endete dort.',
+  'After that, the graphics card gave up, and the test ended there.': 'Danach gab die Grafikkarte auf, und der Test endete dort.',
+  'After that, the first level did not start once more.': 'Danach startete die erste Stufe nicht noch einmal.',
   'A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.':
     'Ein Viertel der Pixel half am meisten: Die Grafikkarte muss zu viele Pixel füllen. Ein kleineres Fenster ist schneller.',
   'A quarter of the points helped most: the number of points is the limit.': 'Ein Viertel der Punkte half am meisten: Die Zahl der Punkte ist die Grenze.',
@@ -142,8 +145,8 @@ export const getLabTexts = createTexts({
     'WebGPU zeichnet höchstens eine Million Punkte auf einmal und wählt sie so, dass die Form bleibt. WebGL2 zeichnet alle. Eine Auswahl prüft immer jeden Punkt.',
   'At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.':
     'Am Ende brauchte die erste Stufe {$share} länger als zu Beginn. Das Gerät wurde langsamer, zum Beispiel durch Wärme.',
-  '19 of 20 pictures were faster than the bar. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.':
-    '19 von 20 Bildern waren schneller als der Balken. Der Strich steht für die Grenze von {$limit}\u00A0ms. Vollständig: wie lange das fertige Bild braucht, sobald die Kamera hält.',
+  '19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.':
+    '19 von 20 Bildern brauchten höchstens die angezeigte Zeit. Der Strich steht für die Grenze von {$limit}\u00A0ms. Vollständig: wie lange das fertige Bild braucht, sobald die Kamera hält.',
   'This screen shows {$count :number} pictures per second, so nothing can be faster.': 'Dieser Bildschirm zeigt {$count :number} Bilder pro Sekunde, schneller geht es also nicht.',
 
   'Your rules': 'Deine Regeln',
@@ -190,6 +193,7 @@ export const getLabTexts = createTexts({
   'Speed': 'Tempo',
   'Tip': 'Trinkgeld',
   'Waiting time': 'Wartezeit',
+  'End': 'Ziel',
   'Where rides start': 'Wo Fahrten beginnen',
   'Where rides end': 'Wo Fahrten enden',
   '{$y} by {$x}': '{$y} nach {$x}',

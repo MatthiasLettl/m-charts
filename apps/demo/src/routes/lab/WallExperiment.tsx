@@ -132,12 +132,16 @@ function WallTile({ plot, tile: { id, look, x, y } }: { plot: DragSource | null;
   const name = look === 'map' || y === null ? t(COLUMN_NAMES[x]) : t('{$y} by {$x}', { x: t(COLUMN_NAMES[x]), y: t(COLUMN_NAMES[y]) });
   const label = 'pointer-events-none absolute z-6 max-w-[calc(100%-0.75rem)] truncate rounded-sm bg-card/75 px-1 text-[0.6875rem] leading-4 text-muted-foreground';
   return (
-    <div aria-label={name} className="relative overflow-hidden bg-card" role="group">
+    <div aria-label={name} className="@container relative overflow-hidden bg-card" role="group">
       <div className="absolute" style={TILE_BLEED[look === 'bars' ? 'bars' : 'xy']}>
         <div className="size-full" data-tile={id} />
         <DragShape plot={plot} />
       </div>
-      <span aria-hidden="true" className={`${label} top-1 left-1`}>{t(COLUMN_NAMES[y ?? x])}</span>
+      {look === 'map' ? (
+        <span aria-hidden="true" className={`${label} top-1 left-1`}>
+          <span className="@max-[9rem]:hidden">{t(COLUMN_NAMES[x])}</span><span className="@min-[9rem]:hidden">{t(id === 'pickup' ? 'Start' : 'End')}</span>
+        </span>
+      ) : <span aria-hidden="true" className={`${label} top-1 left-1`}>{t(COLUMN_NAMES[y ?? x])}</span>}
       {y === null || look === 'map' ? null : <span aria-hidden="true" className={`${label} right-1 bottom-1`}>{t(COLUMN_NAMES[x])}</span>}
     </div>
   );

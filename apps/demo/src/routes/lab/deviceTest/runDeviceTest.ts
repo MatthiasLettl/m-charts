@@ -34,6 +34,8 @@ export interface TestReport {
   readonly failedAt: number | null;
   /** One picture in twenty may take longer than this many milliseconds. */
   readonly limitMs: number;
+  /** What ended the test after its last level, while it looked for the cause or ran the first level again. */
+  readonly later: Problem | null;
   /** Milliseconds between two pictures of the screen. */
   readonly screenMs: number;
   readonly steps: readonly StepResult[];
@@ -96,7 +98,8 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
   let failedAt: number | null = null;
   let slowdown: number | null = null;
   let cause: Cause | null = null;
-  const finish = (end: EndReason): TestReport => ({ cause, end, failedAt, limitMs, screenMs, slowdown, steps, variants });
+  let later: Problem | null = null;
+  const finish = (end: EndReason): TestReport => ({ cause, end, failedAt, later, limitMs, screenMs, slowdown, steps, variants });
   const stopped = () => finish(signal.reason === 'hidden' ? 'hidden' : 'aborted');
   const attempt = async (step: Step, phase: 'cause' | 'levels' | 'repeat'): Promise<StepResult | Problem> => {
     onStep(step, phase, steps);
@@ -136,7 +139,10 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
     for (const plan of plans) {
       const run = await attempt(plan, 'cause');
       if (signal.aborted) return stopped();
-      if (run === 'memory' || run === 'lost') return finish(end);
+      if (run === 'memory' || run === 'lost') {
+        later = run;
+        return finish(end);
+      }
       if (typeof run !== 'string') variants.push(run);
     }
     cause = findCause(end, limit, variants);
@@ -147,7 +153,8 @@ export async function runDeviceTest({ before = [], counts, explain, hasOtherRend
     const run = await attempt({ count: first.count }, 'repeat');
     if (signal.aborted) return stopped();
     // A screen shows nothing faster than its own rate, so smaller changes would be chance.
-    if (typeof run !== 'string') slowdown = Math.max(run.slowestMs, screenMs) / Math.max(first.slowestMs, screenMs);
+    if (typeof run === 'string') later = run;
+    else slowdown = Math.max(run.slowestMs, screenMs) / Math.max(first.slowestMs, screenMs);
   }
   return finish(end);
 }

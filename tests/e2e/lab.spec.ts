@@ -46,7 +46,7 @@ for (const renderer of RENDERERS) {
   for (const [experiment, title] of EXPERIMENTS) {
     test(`${experiment} draws with ${renderer}, and asks for nothing once it runs`, async ({ page }) => {
       const problems = watch(page);
-      await open(page, `experiment=${experiment}&renderer=${renderer}&points=${{ galaxy: FEWEST_STARS, word: '100000' }[experiment as string] ?? ''}`);
+      await open(page, `experiment=${experiment}&renderer=${renderer}&points=${{ galaxy: FEWEST_STARS, word: 'small' }[experiment as string] ?? ''}`);
       await expect(page.getByRole('heading', { level: 1 })).toHaveText(title);
       await ready(page);
       await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
@@ -113,7 +113,16 @@ test('the galaxy moves with the keyboard, the wheel and the buttons, and a lasso
     // Far out, there are still stars at the edge.
     for (let turn = 0; turn < 10; turn += 1) await page.mouse.wheel(0, 800);
     await page.waitForTimeout(500);
-    expect(await countColors(page, { height: 300, width: 60, x: 0, y: 260 })).toBeGreaterThan(20);
+    const edge = { height: 300, width: 60, x: 0, y: 260 };
+    expect(await countColors(page, edge)).toBeGreaterThan(20);
+    // Also not after the window got wider.
+    const before = page.viewportSize()!;
+    await page.setViewportSize({ height: before.height, width: 700 });
+    for (let turn = 0; turn < 10; turn += 1) await page.mouse.wheel(0, 800);
+    await page.waitForTimeout(500);
+    await page.setViewportSize(before);
+    await page.waitForTimeout(500);
+    expect(await countColors(page, edge)).toBeGreaterThan(20);
   }
   await page.getByRole('button', { name: 'Whole galaxy' }).click();
   await expect.poll(isHome, { timeout: 10_000 }).toBe(true);
@@ -146,7 +155,8 @@ test('a rule changes the stars and the code', async ({ page }) => {
 });
 
 test('a word stays in the address, and the point cloud stays a word', async ({ page }) => {
-  await open(page, 'experiment=word&renderer=webgl2&word=Hallo&points=100000');
+  await open(page, 'experiment=word&renderer=webgl2&word=Hallo&points=small');
+  await expect(page.getByTestId('lab-word-points').getByRole('radio', { checked: true })).toHaveText('100K');
   await ready(page);
   const input = page.getByRole('textbox');
   await expect(input).toHaveValue('Hallo');
@@ -282,7 +292,7 @@ test('the wall keeps its time of day', async ({ page }) => {
   await expect(matches).not.toContainText('300,000 of');
 });
 
-test('the globe comes back to its size while it turns', async ({ page }) => {
+test('the globe comes back to its size while it turns, and a double click comes closer', async ({ page }) => {
   test.skip(!HAS_GPU, 'The globe turns at about one picture per second without a graphics card.');
   await page.goto('/lab?experiment=globe&renderer=webgl2');
   await ready(page);
@@ -296,6 +306,9 @@ test('the globe comes back to its size while it turns', async ({ page }) => {
   await expect.poll(width).toBeGreaterThan(home * 2);
   await page.getByTestId('lab-motion').getByText('everything').click();
   await expect.poll(async () => Math.round(await width() / home * 50)).toBe(50);
+  const { height, width: across, x, y } = (await page.getByTestId('lab-stage').boundingBox())!;
+  await page.mouse.dblclick(x + across / 2, y + height / 2);
+  await expect.poll(width).toBeGreaterThan(home * 1.5);
 });
 
 test('the lab opens every experiment without a network, once it runs', async ({ context, page }) => {

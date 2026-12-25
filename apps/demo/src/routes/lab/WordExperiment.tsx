@@ -164,10 +164,11 @@ export function WordExperiment() {
       flock.land();
       draw();
     };
-    let width = host.clientWidth;
+    let [width, height] = [host.clientWidth, host.clientHeight];
     const resizing = new ResizeObserver(() => {
-      if (host.clientWidth === width || current === '') return;
-      width = host.clientWidth;
+      // The bars of a phone come and go, which changes the height a little.
+      if ((host.clientWidth === width && Math.abs(host.clientHeight / height - 1) < 0.15) || current === '') return;
+      [width, height] = [host.clientWidth, host.clientHeight];
       write(current, 'swirl');
     });
     resizing.observe(host);
@@ -269,6 +270,7 @@ export function WordExperiment() {
         { isShort: true, label: t('Points'), value: t('{$count :number} points', { count }) },
         { label: t('New places in every picture'), value: t.number(count) },
       ]}
+      hasVeil={false}
       isImmersive
       session={session}
       text={t('Every point is a row of data and gets a new place in every single picture. Type something, then chase the points with your pointer or finger.')}

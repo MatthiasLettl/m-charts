@@ -95,6 +95,7 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
     const parameters = [{ domain, key: x, kind: 'numeric' as const, label: x }];
     const columns = { ids, parameters, valuesByParameter: { [x]: rides[x] } };
     const plot = await createHistogramPlot(host, {
+      canvasLabel: '',
       binSizes: [{ binSize: (domain.max - domain.min) / 48, mode: 'continuous', parameterKey: x, subplotId: id }],
       clientView: { view: createHistogramClientDataView({ columns }) }, columns, renderer, requestTimestampQuery: false, sharedGpu, signal,
       spec: { mode: 'histogram', parameters, subplots: [{ id, label: '', parameterKey: x }] }, theme: { ...createHistogramRendererTheme(themeMode), defaultBarColor: BAR_COLORS[themeMode] },
@@ -120,7 +121,7 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
     const describe = (key: 'x' | 'y', column: RideColumn) => ({ columnKey: key, domain: RIDE_DOMAINS[column], kind: 'numeric' as const, parameterName: column, title: '' });
     const columns = { axisByColumn: { x: describe('x', x), y: describe('y', y!) }, color, colorFormat: 'rgba32' as const, ids, x: rides[x], xKey: 'x', y: { y: rides[y!] } };
     const plot = await createScatterPlot(host, {
-      axisMode: 'xy', clientView: { view: createScatterClientDataView({ columns }) }, columns, dataDomain: domain, heatmapBinSizePx: 5, mode: 'select', navigatorCssPx: 0,
+      axisMode: 'xy', canvasLabel: '', clientView: { view: createScatterClientDataView({ columns }) }, columns, dataDomain: domain, heatmapBinSizePx: 5, mode: 'select', navigatorCssPx: 0,
       opacityScale: 1, overviewMode: 'points', pointSizeScale: rowCount > 200_000 ? 0.28 : 0.4, renderer, requestTimestampQuery: false, sharedGpu, signal,
       spec: { plots: [{ id, label: '', yKey: 'y' }], xLabel: '' }, theme: getFastScatterTheme(themeMode), viewport: domain, visualizationMode: look === 'heatmap' ? 'heatmap' : 'points',
     });

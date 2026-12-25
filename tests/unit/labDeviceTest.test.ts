@@ -100,7 +100,7 @@ assert.deepEqual([full.report.end, full.report.failedAt, full.report.steps.lengt
 const fullLater = await test((step) => { if (step.count > 50_000) throw new RangeError('Array buffer allocation failed'); return result(step); });
 assert.deepEqual([fullLater.report.end, fullLater.runs.length], ['memory', 3]);
 const fullSearch = await test((step) => { if (step.isSmall) throw new RangeError('Array buffer allocation failed'); return result(step, { slowestMs: step.count > 5000 ? 90 : 17 }); });
-assert.deepEqual([fullSearch.report.end, fullSearch.report.failedAt, fullSearch.report.cause, fullSearch.runs.length], ['slow', 10_000, null, 4]);
+assert.deepEqual([fullSearch.report.end, fullSearch.report.failedAt, fullSearch.report.cause, fullSearch.report.later, fullSearch.runs.length], ['slow', 10_000, null, 'memory', 4]);
 
 // A browser that saves power shows 30 pictures per second, whatever the chart does.
 const saving = await test((step) => result(step, { fps: 30, slowestMs: 36 }), undefined, { screenMs: 1000 / 30 });
@@ -108,6 +108,11 @@ assert.equal(saving.report.end, 'top');
 // The next levels belong to the ones before, and the first of those runs again.
 const more = await test((step) => result(step), undefined, { before: fast.report.steps, counts: [500_000] });
 assert.deepEqual([more.report.steps.length, more.runs.map(({ count }) => count)], [4, [500_000, 1000]]);
+
+// What goes wrong after the last level does not take away what worked.
+const lostLater = await test((step, runs) => { if (runs.length === 4) throw new RangeError('Array buffer allocation failed'); return result(step); });
+assert.deepEqual([lostLater.report.end, lostLater.report.later, lostLater.report.steps.length], ['top', 'memory', 3]);
+assert.equal(describeHeadline(lostLater.report, getLabTexts('en')), 'Smooth up to 100,000 points.');
 
 const broken = await test(() => { throw new Error('no'); });
 assert.deepEqual([broken.report.end, broken.report.failedAt], ['failed', 1000]);
