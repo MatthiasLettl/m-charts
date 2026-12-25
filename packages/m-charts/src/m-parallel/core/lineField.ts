@@ -1,0 +1,397 @@
+import type { ParallelAxisViewports, ParallelBuffers } from './buffers.js';
+import type { LineCountRequest, LineRows } from './lineCounting.js';
+import {
+  createMotionSteps,
+  createRowGrid,
+  createRowSteps,
+  resolveLineRange,
+  rowSteps,
+  stepsCover,
+  stepsMatch,
+  writeRowEdges,
+  type AxisSteps,
+  type LineRange,
+  type RowGrid,
+} from './lineTables.js';
+
+/** Below this many pixels of lines, drawing each line costs less than a picture from a table. */
+export const LINE_PIXEL_LIMIT = 2 ** 24;
+/** Tables of fewer rows are counted again instead of kept. */
+const KEEP_TABLE_ROWS = 2 ** 19;
+/** A paused gesture gets its exact picture after this time. */
+export const LINE_PAUSE_MS = 90;
+/** Share of the visible range around it that a new motion table should still have. */
+const MOTION_MARGIN = 0.1;
+
+export const LINE_LAYERS = 3;
+
+export interface LineTable {
+  readonly a: AxisSteps;
+  readonly b: AxisSteps;
+  readonly version: number;
+}
+
+export interface LineCountTask<T> {
+  cancel(): void;
+  /** Works until `deadline`. Returns the table once it is complete. */
+  run(deadline: number): T | null;
+  readonly started: boolean;
+}
+
+/** Columns of pixels between two axes. */
+export interface LinePairArea {
+  /** First column. */
+  left: number;
+  /** Column after the last one. */
+  right: number;
+  /** Exact position of both axes. */
+  start: number;
+  end: number;
+}
+
+export interface LineView {
+  area: LinePairArea;
+  /** Pixels of the canvas per pixel of the picture, along both sides. */
+  coarse: number;
+  /** Best quality instead of best speed. */
+  fine: boolean;
+  grid: RowGrid;
+  height: number;
+}
+
+/** Draws and stores the pictures of a line field. */
+export interface LineBackend<T extends LineTable, I> {
+  /** Longest side of a table. */
+  readonly maxSteps: number;
+  /** Whether the GPU is still busy with earlier frames. */
+  isBehind(): boolean;
+  count(request: LineCountRequest): LineCountTask<T>;
+  drawLines(image: I | null, layer: LineRows, axisA: string, axisB: string, rangeA: LineRange, rangeB: LineRange, view: LineView): I;
+  /** `edges` holds the table entries below each row of the grid, for the left and then for the right axis. */
+  drawTable(image: I | null, table: T, layer: LineRows, edges: Uint32Array, view: LineView): I;
+  releaseImage(image: I): void;
+  releaseTable(table: T): void;
+}
+
+export interface LinePicture<I> {
+  area: LinePairArea;
+  /** Pictures of the background, the preselected and the selected rows. */
+  images: (I | null)[];
+}
+
+interface Slot<T, I> {
+  image: I | null;
+  drawn: { a: LineRange; b: LineRange; exact: boolean; fine: boolean; source: unknown; version: number; viewKey: string } | null;
+  motion: T | null;
+  rest: T | null;
+}
+
+interface Task<T, I> {
+  a: LineRange;
+  axes: readonly [string, string];
+  b: LineRange;
+  grid: RowGrid;
+  layer: LineRows;
+  motion: boolean;
+  slot: Slot<T, I>;
+  task: LineCountTask<T>;
+}
+
+/**
+ * Keeps one picture per pair of neighboring axes and layer, and decides which
+ * table it comes from: the exact one, a finer one while an axis moves, or the
+ * best older one until either is counted. Both renderers share it.
+ */
+export class ParallelLineField<T extends LineTable, I> {
+  private axes: { domain: LineRange; name: string; range: LineRange }[] = [];
+  private coarse = 1;
+  private grid: RowGrid = createRowGrid(1);
+  private height = 0;
+  private readonly layers: (LineRows | null)[] = [null, null, null];
+  private lastChange = 0;
+  private moving = false;
+  private readonly movedAxes = new Set<string>();
+  private slots = new Map<string, Slot<T, I>>();
+  private task: Task<T, I> | null = null;
+  private width = 0;
+  /** Pairs counted since the last change, and the time it took. */
+  countedPairs = 0;
+  countMs = 0;
+
+  constructor(private readonly backend: LineBackend<T, I>, private readonly bins?: number) {}
+
+  /** Value steps along an axis that the picture tells apart. */
+  get resolution(): number {
+    return Math.round(rowSteps(this.grid));
+  }
+
+  setAxes(buffers: ParallelBuffers, viewports: ParallelAxisViewports, moving = false): void {
+    const previous = new Map(this.axes.map((axis) => [axis.name, axis.range]));
+    this.axes = buffers.axisOrder.map((name) => ({ name, ...resolveLineRange(buffers, name, viewports) }));
+    let changed = false;
+    for (const { name, range } of this.axes) {
+      const before = previous.get(name);
+      if (before === undefined || sameRange(before, range)) continue;
+      changed = true;
+      this.movedAxes.add(name);
+    }
+    if (changed) {
+      this.lastChange = performance.now();
+      this.countedPairs = 0;
+      this.countMs = 0;
+    }
+    this.moving = moving;
+  }
+
+  /** Rows of one layer, or null for none. Pictures of older rows stay until newer ones are ready. */
+  setLayer(index: number, layer: LineRows | null): void {
+    this.layers[index] = layer !== null && layer.count > 0 ? layer : null;
+    this.countedPairs = 0;
+    this.countMs = 0;
+    if (this.layers[index] === null) {
+      for (const [key, slot] of this.slots) if (key.startsWith(`${index}\n`)) this.releaseSlot(key, slot);
+    }
+  }
+
+  /** Neighboring axes with their visible ranges and columns of pixels. */
+  pairs(): { a: { name: string; range: LineRange }; area: LinePairArea; b: { name: string; range: LineRange } }[] {
+    return this.axes.slice(1).map((b, pair) => ({ a: this.axes[pair]!, area: this.pairArea(pair), b }));
+  }
+
+  resize(width: number, height: number): void {
+    if (width === this.width && height === this.height) return;
+    this.width = width;
+    this.height = height;
+    this.grid = createRowGrid(height, 1, this.bins);
+  }
+
+  /** Counts until `deadline`. Returns whether a table is new. */
+  work(deadline: number): boolean {
+    let finished = false;
+    while (performance.now() < deadline) {
+      if (this.task !== null && !this.isUseful(this.task)) this.cancelTask();
+      this.task ??= this.nextTask();
+      const task = this.task;
+      if (task === null) break;
+      const started = performance.now();
+      const table = task.task.run(deadline);
+      this.countMs += performance.now() - started;
+      if (table === null) break;
+      this.task = null;
+      const kind = task.motion ? 'motion' : 'rest';
+      const old = task.slot[kind];
+      task.slot[kind] = table;
+      if (old !== null) this.backend.releaseTable(old);
+      this.countedPairs++;
+      finished = true;
+    }
+    return finished;
+  }
+
+  /**
+   * Draws what changed, at most `limit` pictures of the best quality.
+   * `complete` tells whether every pair shows its current ranges, `exact`
+   * whether nothing is left to count or to draw.
+   */
+  update(limit = 4): { changed: boolean; complete: boolean; exact: boolean; pictures: LinePicture<I>[] } {
+    const hurry = this.hurries();
+    if (!hurry) this.coarse = 1;
+    else if (this.coarse === 1 && this.backend.isBehind()) this.coarse = 2;
+    const pictures: LinePicture<I>[] = [];
+    const used = new Set<string>();
+    let changed = false;
+    let complete = true;
+    let exact = true;
+    let fineDraws = 0;
+    for (let pair = 0; pair + 1 < this.axes.length; pair++) {
+      const area = this.pairArea(pair);
+      const picture: LinePicture<I> = { area, images: [null, null, null] };
+      pictures.push(picture);
+      if (area.right <= area.left) continue;
+      const a = this.axes[pair]!;
+      const b = this.axes[pair + 1]!;
+      for (let index = 0; index < LINE_LAYERS; index++) {
+        const layer = this.layers[index];
+        if (!layer) continue;
+        const key = slotKey(index, a.name, b.name);
+        used.add(key);
+        const slot = this.slot(key);
+        if (!this.isSettled(slot, layer, pair)) {
+          const lines = this.drawsLines(layer);
+          const table = lines ? null : this.bestTable(slot, a, b);
+          const matches = lines || (table !== null && table.version === layer.version &&
+            stepsMatch(table.a, a.range, this.grid) && stepsMatch(table.b, b.range, this.grid));
+          const source = lines ? layer.version : table;
+          const coarse = lines || !hurry ? 1 : this.coarse;
+          const viewKey = this.viewKey(area, coarse);
+          const { drawn } = slot;
+          const same = drawn !== null && drawn.source === source && drawn.viewKey === viewKey &&
+            sameRange(drawn.a, a.range) && sameRange(drawn.b, b.range);
+          const fine = lines || (matches && !hurry && fineDraws < limit);
+          if (source === null) complete = false;
+          else if (!same || (fine && !drawn.fine)) {
+            changed = true;
+            if (!lines && fine) fineDraws++;
+            const grid = coarse === 1 ? this.grid : createRowGrid(this.height, coarse, this.bins);
+            const view = { area, coarse, fine, grid, height: this.height };
+            slot.image = lines
+              ? this.backend.drawLines(slot.image, layer, a.name, b.name, a.range, b.range, view)
+              : this.backend.drawTable(slot.image, table!, layer, this.edges(table!, a.range, b.range, grid), view);
+            slot.drawn = { a: a.range, b: b.range, exact: matches && fine, fine, source, version: layer.version, viewKey };
+          }
+          if (!this.isSettled(slot, layer, pair)) exact = false;
+        }
+        picture.images[index] = slot.image;
+      }
+    }
+    if (exact) {
+      for (const [key, slot] of this.slots) {
+        if (!used.has(key)) this.releaseSlot(key, slot);
+        else if (!this.moving) this.releaseTables(slot, this.layers[Number(key[0])]!.count <= KEEP_TABLE_ROWS);
+      }
+      if (!this.moving) this.movedAxes.clear();
+    }
+    return { changed, complete, exact, pictures };
+  }
+
+  /** Whether a gesture is under way that has not paused. */
+  hurries(): boolean {
+    return this.moving && performance.now() - this.lastChange < LINE_PAUSE_MS;
+  }
+
+  dispose(): void {
+    this.cancelTask();
+    for (const [key, slot] of this.slots) this.releaseSlot(key, slot);
+  }
+
+  private slot(key: string): Slot<T, I> {
+    let slot = this.slots.get(key);
+    if (slot === undefined) this.slots.set(key, slot = { drawn: null, image: null, motion: null, rest: null });
+    return slot;
+  }
+
+  /** Whether a pair shows its exact picture already. */
+  private isSettled({ drawn }: Slot<T, I>, layer: LineRows, pair: number): boolean {
+    return drawn !== null && drawn.exact && drawn.version === layer.version && drawn.viewKey === this.viewKey(this.pairArea(pair), 1) &&
+      sameRange(drawn.a, this.axes[pair]!.range) && sameRange(drawn.b, this.axes[pair + 1]!.range);
+  }
+
+  private viewKey(area: LinePairArea, coarse: number): string {
+    return `${area.left},${area.right},${area.start},${this.height},${coarse}`;
+  }
+
+  private drawsLines(layer: LineRows): boolean {
+    return layer.count * this.width <= LINE_PIXEL_LIMIT;
+  }
+
+  private pairArea(pair: number): LinePairArea {
+    const pairs = this.axes.length - 1;
+    const start = pair * this.width / pairs;
+    const end = (pair + 1) * this.width / pairs;
+    // A column belongs to the pair its center lies in.
+    return { end, left: Math.ceil(start - 0.5), right: Math.ceil(end - 0.5), start };
+  }
+
+  private edges(table: T, a: LineRange, b: LineRange, grid: RowGrid): Uint32Array {
+    const edges = new Uint32Array((grid.count + 1) * 2);
+    writeRowEdges(table.a, a, grid, edges);
+    writeRowEdges(table.b, b, grid, edges, grid.count + 1);
+    return edges;
+  }
+
+  private bestTable(slot: Slot<T, I>, a: { range: LineRange }, b: { range: LineRange }): T | null {
+    const { motion, rest } = slot;
+    if (rest === null || motion === null) return rest ?? motion;
+    if (motion.version !== rest.version) return motion.version > rest.version ? motion : rest;
+    if (stepsMatch(rest.a, a.range, this.grid) && stepsMatch(rest.b, b.range, this.grid)) return rest;
+    return motion;
+  }
+
+  /** The table a pair still needs, or null. */
+  private neededSteps(slot: Slot<T, I>, layer: LineRows, pair: number): { a: AxisSteps; b: AxisSteps; motion: boolean } | null {
+    if (this.drawsLines(layer) || this.isSettled(slot, layer, pair)) return null;
+    const { grid } = this;
+    const a = this.axes[pair]!;
+    const b = this.axes[pair + 1]!;
+    const { motion, rest } = slot;
+    if (rest?.version === layer.version && stepsMatch(rest.a, a.range, grid) && stepsMatch(rest.b, b.range, grid)) return null;
+    const moves = [a, b].map((axis) => this.movedAxes.has(axis.name));
+    if (!this.hurries() || !(moves[0] || moves[1])) {
+      return { a: createRowSteps(a.range, grid), b: createRowSteps(b.range, grid), motion: false };
+    }
+    // Large tables take time to add up and to upload, so their range is smaller.
+    const small = layer.styled || (moves[0] && moves[1]);
+    const reach = small ? 0.25 : 0.5;
+    const limit = Math.min(this.backend.maxSteps, Math.max(small ? 2048 : 4096, Math.ceil(rowSteps(grid) * (1 + 2 * reach) * 1.25)));
+    const steps = [a, b].map((axis, index) => moves[index]
+      ? createMotionSteps(axis.range, axis.domain, grid, limit, reach) : createRowSteps(axis.range, grid));
+    const good = motion?.version === layer.version && [a, b].every(({ domain, range }, index) => {
+      const current = index === 0 ? motion.a : motion.b;
+      if (!moves[index] && stepsMatch(current, range, grid)) return true;
+      return stepsCover(current, range, domain, MOTION_MARGIN) &&
+        current.scale >= Math.min(rowSteps(grid) * (1 + MOTION_MARGIN) / (range.max - range.min), steps[index]!.scale * 0.9);
+    });
+    return good ? null : { a: steps[0]!, b: steps[1]!, motion: true };
+  }
+
+  private nextTask(): Task<T, I> | null {
+    if (this.height === 0) return null;
+    // Pairs next to a moving axis first.
+    const pairs = Array.from({ length: Math.max(0, this.axes.length - 1) }, (_, pair) => pair);
+    const moves = (pair: number) => this.movedAxes.has(this.axes[pair]!.name) || this.movedAxes.has(this.axes[pair + 1]!.name);
+    if (this.movedAxes.size > 0) pairs.sort((left, right) => Number(moves(right)) - Number(moves(left)));
+    for (let index = 0; index < LINE_LAYERS; index++) {
+      const layer = this.layers[index];
+      if (!layer) continue;
+      for (const pair of pairs) {
+        const a = this.axes[pair]!;
+        const b = this.axes[pair + 1]!;
+        const slot = this.slot(slotKey(index, a.name, b.name));
+        const needed = this.neededSteps(slot, layer, pair);
+        if (needed === null) continue;
+        return {
+          a: a.range, axes: [a.name, b.name], b: b.range, grid: this.grid, layer, motion: needed.motion, slot,
+          task: this.backend.count({ a: needed.a, axisA: a.name, axisB: b.name, b: needed.b, layer }),
+        };
+      }
+    }
+    return null;
+  }
+
+  private isUseful({ a, axes, b, grid, layer, motion, task }: Task<T, I>): boolean {
+    const pair = this.axes.findIndex((axis, index) => axis.name === axes[0] && this.axes[index + 1]?.name === axes[1]);
+    if (pair < 0) return false;
+    // Rows that change faster than they are counted still get their pictures, a little later.
+    if (!task.started && !this.layers.includes(layer)) return false;
+    return (motion && this.moving) || (grid === this.grid && sameRange(a, this.axes[pair]!.range) && sameRange(b, this.axes[pair + 1]!.range));
+  }
+
+  private cancelTask(): void {
+    this.task?.task.cancel();
+    this.task = null;
+  }
+
+  /** Frees the motion table, and the exact one too if `all`. */
+  private releaseTables(slot: Slot<T, I>, all = true): void {
+    if (slot.motion !== null) this.backend.releaseTable(slot.motion);
+    slot.motion = null;
+    if (!all) return;
+    if (slot.rest !== null) this.backend.releaseTable(slot.rest);
+    slot.rest = null;
+  }
+
+  private releaseSlot(key: string, slot: Slot<T, I>): void {
+    if (this.task?.slot === slot) this.cancelTask();
+    this.releaseTables(slot);
+    if (slot.image !== null) this.backend.releaseImage(slot.image);
+    this.slots.delete(key);
+  }
+}
+
+function slotKey(layer: number, a: string, b: string): string {
+  return `${layer}\n${a}\n${b}`;
+}
+
+function sameRange(left: LineRange, right: LineRange): boolean {
+  return left.min === right.min && left.max === right.max;
+}

@@ -1,0 +1,605 @@
+import { CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from './lineCounting.js';
+import type { LineBackend, LineCountTask, LinePicture, LineTable, LineView } from './lineField.js';
+import { LINE_LAYERS } from './lineField.js';
+import {
+  LINE_BLOCK_1,
+  LINE_BLOCK_2,
+  LINE_COUNT_LIMIT,
+  lineSumScale,
+  type LineComposite,
+} from './lineDrawing.js';
+import { LINE_TABLE_EXTRA, type AxisSteps, type LineRange } from './lineTables.js';
+
+export interface WebglLineTable extends LineTable {
+  readonly channels: 1 | 4;
+  /** Color units per opaque row. */
+  readonly colorUnit: number;
+  readonly texture: WebGLTexture;
+}
+
+export interface WebglLineImage {
+  readonly channels: 1 | 4;
+  coarse: number;
+  readonly framebuffer: WebGLFramebuffer;
+  readonly height: number;
+  /** Stored value of one line. */
+  scale: number;
+  readonly texture: WebGLTexture;
+  readonly width: number;
+}
+
+const FULLSCREEN_VERTEX = `#version 300 es
+void main() {
+  gl_Position = vec4(float((gl_VertexID << 1) & 2) * 2.0 - 1.0, float(gl_VertexID & 2) * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+const HEADER = `#version 300 es
+precision highp float;
+precision highp int;
+precision highp sampler2D;
+precision highp usampler2D;
+out vec4 outColor;
+`;
+
+/** Lines per cell of the picture grid: four lookups in the summed-area table. */
+const CELLS_FRAGMENT = `${HEADER}
+uniform usampler2D u_table;
+uniform usampler2D u_edges;
+uniform float u_slope;
+uniform float u_scale;
+void main() {
+  ivec2 cell = ivec2(gl_FragCoord.xy);
+  int left = int(texelFetch(u_edges, ivec2(cell.x, 0), 0).r);
+  int right = int(texelFetch(u_edges, ivec2(cell.x + 1, 0), 0).r);
+  int bottom = int(texelFetch(u_edges, ivec2(cell.y, 1), 0).r);
+  int top = int(texelFetch(u_edges, ivec2(cell.y + 1, 1), 0).r);
+  outColor = vec4(0.0);
+  if (left == right || bottom == top) return;
+  uvec4 sum = texelFetch(u_table, ivec2(right, top), 0) - texelFetch(u_table, ivec2(left, top), 0) -
+    texelFetch(u_table, ivec2(right, bottom), 0) + texelFetch(u_table, ivec2(left, bottom), 0);
+  // A steep line covers several rows of pixels per column.
+  outColor = vec4(sum) * u_scale * max(1.0, abs(float(cell.x - cell.y)) * u_slope);
+}
+`;
+
+const FIRST_SUMS_FRAGMENT = `${HEADER}
+uniform sampler2D u_source;
+uniform int u_size;
+uniform bool u_swap;
+uniform int u_fine;
+const int L = ${LINE_BLOCK_1};
+void main() {
+  ivec2 pixel = ivec2(gl_FragCoord.xy);
+  int block = pixel.x / (L + 1);
+  float slope = float(pixel.x - block * (L + 1)) / float(L);
+  float unit = 1.0 / float(u_fine);
+  float start = float(pixel.y) * unit - float(L / 2);
+  vec4 sum = vec4(0.0);
+  for (int i = 0; i < L; i++) {
+    int along = block * L + i;
+    float low = start - slope * (float(i) + 0.5 - float(L / 2));
+    int cross = int(ceil(low - 0.5));
+    if (along >= u_size || cross < 0 || cross >= u_size || float(cross) + 0.5 >= low + unit) continue;
+    sum += texelFetch(u_source, u_swap ? ivec2(along, cross) : ivec2(cross, along), 0);
+  }
+  outColor = sum;
+}
+`;
+
+const SECOND_SUMS_FRAGMENT = `${HEADER}
+uniform sampler2D u_source;
+uniform int u_size;
+uniform int u_fine;
+const int K = ${LINE_BLOCK_1};
+const int L = ${LINE_BLOCK_2};
+void main() {
+  ivec2 pixel = ivec2(gl_FragCoord.xy);
+  int block = pixel.x / (L + 1);
+  float slope = float(pixel.x - block * (L + 1)) / float(L);
+  int start = pixel.y - (L / 2) * u_fine + (K / 2) * u_fine;
+  int column = int(slope * float(K) + 0.5);
+  int blocks = (u_size + K - 1) / K;
+  int height = (u_size + K) * u_fine;
+  vec4 sum = vec4(0.0);
+  for (int i = 0; i < L / K; i++) {
+    int along = block * (L / K) + i;
+    int cross = start + int(floor(0.5 - slope * ((float(i) + 0.5) * float(K) - float(L / 2)) * float(u_fine)));
+    if (along >= blocks || cross < 0 || cross >= height) continue;
+    sum += texelFetch(u_source, ivec2(along * (K + 1) + column, cross), 0);
+  }
+  outColor = sum;
+}
+`;
+
+const PICTURE_FRAGMENT = `${HEADER}
+uniform sampler2D u_source;
+uniform int u_size;
+uniform int u_fine;
+uniform bool u_swap;
+uniform int u_samples;
+uniform vec2 u_columns;
+const int L = ${LINE_BLOCK_2};
+void main() {
+  ivec2 pixel = ivec2(gl_FragCoord.xy);
+  int blocks = (u_size + L - 1) / L;
+  int height = (u_size + L) * u_fine;
+  float fine = float(u_fine);
+  vec4 sum = vec4(0.0);
+  for (int i = 0; i < u_samples; i++) {
+    float t = clamp((float(pixel.x) + (float(i) + 0.5) / float(u_samples)) * u_columns.x + u_columns.y, 0.0, 1.0);
+    if (u_swap) t = 1.0 - t;
+    float stretch = 1.0 / (1.0 - t);
+    int column = int(min(1.0, t * stretch) * float(L) + 0.5);
+    float row = float(pixel.y);
+    for (int block = 0; block < blocks; block++) {
+      float low = (row - t * float(block * L + L / 2)) * stretch * fine;
+      int from = max(0, int(ceil(low - 0.5)) + (L / 2) * u_fine);
+      int to = min(height, int(ceil(low + stretch * fine - 0.5)) + (L / 2) * u_fine);
+      for (int cross = from; cross < to; cross++) sum += texelFetch(u_source, ivec2(block * (L + 1) + column, cross), 0);
+    }
+  }
+  outColor = min(sum / float(u_samples), vec4(${LINE_COUNT_LIMIT.toFixed(1)}));
+}
+`;
+
+const LINES_VERTEX = `#version 300 es
+layout(location = 0) in float a_y;
+layout(location = 1) in vec4 a_color;
+uniform vec2 u_x;
+uniform bool u_colored;
+uniform vec4 u_color;
+out vec4 v_color;
+void main() {
+  v_color = u_colored ? vec4(a_color.rgb, a_color.a) : u_color;
+  gl_Position = vec4((gl_VertexID & 1) == 0 ? u_x.x : u_x.y, a_y * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+const LINES_FRAGMENT = `${HEADER}
+in vec4 v_color;
+uniform bool u_premultiply;
+uniform float u_alpha;
+void main() {
+  outColor = u_premultiply ? vec4(v_color.rgb * v_color.a, v_color.a) : vec4(v_color.rgb, v_color.a * u_alpha);
+}
+`;
+
+const COMPOSITE_FRAGMENT = `${HEADER}
+uniform sampler2D u_image0;
+uniform sampler2D u_image1;
+uniform sampler2D u_image2;
+uniform ivec3 u_coarse;
+uniform vec3 u_scale;
+uniform int u_left;
+uniform bool u_styled;
+uniform vec4 u_background;
+uniform vec4 u_color0;
+uniform vec4 u_color1;
+uniform vec4 u_color2;
+uniform vec3 u_first;
+uniform vec3 u_strength;
+uniform float u_gray;
+void over(inout vec3 below, vec3 color, float lines, float alpha, int layer) {
+  if (lines <= 0.0) return;
+  float clear = pow(1.0 - u_first[layer], min(lines, 1.0)) * pow(1.0 - alpha, max(lines - 1.0, 0.0));
+  below = mix(below, color, (1.0 - clear) * u_strength[layer]);
+}
+void main() {
+  ivec2 pixel = ivec2(gl_FragCoord.xy) - ivec2(u_left, 0);
+  vec3 color = u_background.rgb;
+  if (u_coarse.x > 0) {
+    vec4 sum = texelFetch(u_image0, pixel / u_coarse.x, 0);
+    vec3 line = u_color0.rgb;
+    float lines = sum.r;
+    if (u_styled) {
+      lines = sum.a;
+      if (lines > 0.0) line = sum.rgb / lines;
+    }
+    line = mix(line, vec3(dot(line, vec3(0.2126, 0.7152, 0.0722))), u_gray);
+    over(color, line, lines * u_scale.x, u_color0.a, 0);
+  }
+  if (u_coarse.y > 0) over(color, u_color1.rgb, texelFetch(u_image1, pixel / u_coarse.y, 0).r * u_scale.y, u_color1.a, 1);
+  if (u_coarse.z > 0) over(color, u_color2.rgb, texelFetch(u_image2, pixel / u_coarse.z, 0).r * u_scale.z, u_color2.a, 2);
+  outColor = vec4(color, u_background.a);
+}
+`;
+
+interface Program {
+  program: WebGLProgram;
+  uniform(name: string): WebGLUniformLocation | null;
+}
+
+interface Target {
+  framebuffer: WebGLFramebuffer;
+  height: number;
+  pixelBytes: number;
+  texture: WebGLTexture;
+  width: number;
+}
+
+/** Counts lines on the CPU and draws them with WebGL2. */
+export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineImage> {
+  private readonly programs = new Map<string, Program>();
+  private readonly vao: WebGLVertexArrayObject;
+  private readonly lineVao: WebGLVertexArrayObject;
+  private readonly positionBuffer: WebGLBuffer;
+  private readonly colorBuffer: WebGLBuffer;
+  private readonly targets = new Map<string, Target>();
+  private edgeTexture: { texture: WebGLTexture; width: number } | null = null;
+  private fences: WebGLSync[] = [];
+  private spareTable: Int32Array | undefined;
+  /** Bytes of tables, pictures and working textures. */
+  gpuBytes = 0;
+  readonly maxSteps: number;
+
+  constructor(private readonly gl: WebGL2RenderingContext) {
+    this.maxSteps = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) - LINE_TABLE_EXTRA;
+    this.vao = required(gl.createVertexArray());
+    this.lineVao = required(gl.createVertexArray());
+    this.positionBuffer = required(gl.createBuffer());
+    this.colorBuffer = required(gl.createBuffer());
+    gl.bindVertexArray(this.lineVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+    gl.enableVertexAttribArray(0);
+    gl.vertexAttribPointer(0, 1, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer);
+    gl.vertexAttribPointer(1, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+    gl.bindVertexArray(null);
+  }
+
+  /** Why this context cannot add up lines, or null. */
+  static unavailable(gl: WebGL2RenderingContext): string | null {
+    return gl.getExtension('EXT_color_buffer_float') === null
+      ? 'The WebGL2 extension EXT_color_buffer_float is unavailable.' : null;
+  }
+
+  count(request: LineCountRequest): LineCountTask<WebglLineTable> {
+    const { gl } = this;
+    let counter: CpuLineCount | null = new CpuLineCount(request, this.spareTable);
+    this.spareTable = undefined;
+    let texture: WebGLTexture | null = null;
+    let line = 0;
+    return {
+      get started() { return counter?.started ?? true; },
+      cancel: () => {
+        this.spareTable = counter?.table;
+        counter = null;
+        if (texture !== null) gl.deleteTexture(texture);
+      },
+      run: (deadline) => {
+        if (counter === null || !counter.run(deadline)) return null;
+        const { channels, colorShift, height, table, width } = counter;
+        const bytes = new Uint32Array(table.buffer);
+        texture ??= this.createTexture(channels === 4 ? gl.RGBA32UI : gl.R32UI, width, height);
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+        const lines = Math.max(1, Math.ceil(2 ** 20 / (width * channels)));
+        while (line < height) {
+          const count = Math.min(lines, height - line);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, line, width, count, channels === 4 ? gl.RGBA_INTEGER : gl.RED_INTEGER,
+            gl.UNSIGNED_INT, bytes, line * width * channels);
+          line += count;
+          if (line < height && performance.now() >= deadline) return null;
+        }
+        this.gpuBytes += bytes.byteLength;
+        this.spareTable = table;
+        counter = null;
+        return { a: request.a, b: request.b, channels, colorUnit: 255 / 2 ** colorShift, texture, version: request.layer.version };
+      },
+    };
+  }
+
+  releaseTable(table: WebglLineTable): void {
+    this.gpuBytes -= tableBytes(table);
+    this.gl.deleteTexture(table.texture);
+  }
+
+  releaseImage(image: WebglLineImage): void {
+    this.gpuBytes -= imageBytes(image);
+    this.gl.deleteTexture(image.texture);
+    this.gl.deleteFramebuffer(image.framebuffer);
+  }
+
+  /** Frees memory that only counting and drawing tables need. */
+  releaseWorkspace(): void {
+    this.spareTable = undefined;
+    for (const target of this.targets.values()) this.releaseTarget(target);
+    this.targets.clear();
+  }
+
+  isBehind(): boolean {
+    const { gl } = this;
+    this.fences = this.fences.filter((fence) => {
+      const done = gl.getSyncParameter(fence, gl.SYNC_STATUS) === gl.SIGNALED;
+      if (done) gl.deleteSync(fence);
+      return !done;
+    });
+    return this.fences.length >= 3;
+  }
+
+  /** Marks the end of one frame for `isBehind`. */
+  endFrame(): void {
+    const { gl } = this;
+    if (this.fences.length >= 4) return;
+    const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    if (fence !== null) this.fences.push(fence);
+  }
+
+  drawLines(
+    image: WebglLineImage | null, layer: LineRows, axisA: string, axisB: string, rangeA: LineRange, rangeB: LineRange, view: LineView,
+  ): WebglLineImage {
+    const { gl } = this;
+    const result = this.reuseImage(image, layer.styled ? 4 : 1, view, 1);
+    result.scale = 1;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, result.framebuffer);
+    gl.viewport(0, 0, result.width, result.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    const lines = gatherLines(layer, axisA, axisB, rangeA, rangeB);
+    this.drawLineBatch(lines, view, { alpha: 1, color: [1, 1, 1, 1], premultiply: true });
+    gl.disable(gl.BLEND);
+    return result;
+  }
+
+  /** Draws lines into the current target, which covers the columns of `view`. */
+  drawLineBatch(
+    { colors, count, positions }: { colors: Uint32Array | null; count: number; positions: Float32Array },
+    { area }: Pick<LineView, 'area'>, look: { alpha: number; color: readonly number[]; premultiply: boolean },
+  ): void {
+    if (count === 0) return;
+    const { gl } = this;
+    const { program, uniform } = this.use('lines', LINES_VERTEX, LINES_FRAGMENT);
+    gl.useProgram(program);
+    const place = (x: number) => (x - area.left) / (area.right - area.left) * 2 - 1;
+    gl.uniform2f(uniform('u_x'), place(area.start), place(area.end));
+    gl.uniform1i(uniform('u_colored'), colors === null ? 0 : 1);
+    gl.uniform1i(uniform('u_premultiply'), look.premultiply ? 1 : 0);
+    gl.uniform1f(uniform('u_alpha'), look.alpha);
+    gl.uniform4f(uniform('u_color'), look.color[0]!, look.color[1]!, look.color[2]!, look.color[3]!);
+    gl.bindVertexArray(this.lineVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.positionBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, positions.subarray(0, count * 2), gl.STREAM_DRAW);
+    if (colors === null) gl.disableVertexAttribArray(1);
+    else {
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.colorBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, colors.subarray(0, count * 2), gl.STREAM_DRAW);
+      gl.enableVertexAttribArray(1);
+    }
+    gl.drawArrays(gl.LINES, 0, count * 2);
+    gl.bindVertexArray(null);
+  }
+
+  drawTable(image: WebglLineImage | null, table: WebglLineTable, layer: LineRows, edges: Uint32Array, view: LineView): WebglLineImage {
+    const { gl } = this;
+    const { channels } = table;
+    const { area, coarse, grid } = view;
+    const result = this.reuseImage(image, channels, view, coarse);
+    const size = grid.count;
+    // Pixels of the picture, which are larger than those of the canvas while the GPU is behind.
+    const width = (area.end - area.start) / coarse;
+    const slope = 1 / width;
+    const samples = Math.max(1, Math.ceil(size * slope));
+    const fine = view.fine && (size + LINE_BLOCK_2) * 2 <= this.maxSteps ? 2 : 1;
+    const scale = channels === 4 ? lineSumScale(layer.count, size * slope) / table.colorUnit : 1;
+    result.scale = channels === 4 ? 1 / (scale * table.colorUnit) : 1;
+    gl.disable(gl.BLEND);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.bindVertexArray(this.vao);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+
+    const kind = channels === 4 ? 'colors' : 'counts';
+    const cells = this.target(`cells ${kind}`, channels, size, size);
+    const pass = (framebuffer: WebGLFramebuffer, columns: number, rows: number, name: string, fragment: string, source: WebGLTexture) => {
+      const { program, uniform } = this.use(name, FULLSCREEN_VERTEX, fragment);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+      gl.viewport(0, 0, columns, rows);
+      gl.useProgram(program);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, source);
+      return uniform;
+    };
+    let uniform = pass(cells.framebuffer, size, size, 'cells', CELLS_FRAGMENT, table.texture);
+    gl.uniform1i(uniform('u_table'), 0);
+    gl.activeTexture(gl.TEXTURE1);
+    this.uploadEdges(edges, size + 1);
+    gl.uniform1i(uniform('u_edges'), 1);
+    gl.uniform1f(uniform('u_slope'), slope);
+    gl.uniform1f(uniform('u_scale'), scale);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+
+    const sums = (block: number) => [Math.ceil(size / block) * (block + 1), (size + block) * fine] as const;
+    const firstSize = sums(LINE_BLOCK_1);
+    const secondSize = sums(LINE_BLOCK_2);
+    const first = this.target(`first ${kind}`, channels, ...firstSize);
+    const second = this.target(`second ${kind}`, channels, ...secondSize);
+    const middle = Math.max(0, Math.min(result.width, Math.ceil(((area.start + area.end) / 2 - area.left) / coarse - 0.5)));
+    for (const swap of [0, 1]) {
+      const from = swap === 0 ? 0 : middle;
+      const to = swap === 0 ? middle : result.width;
+      if (to <= from) continue;
+      uniform = pass(first.framebuffer, ...firstSize, 'first', FIRST_SUMS_FRAGMENT, cells.texture);
+      gl.uniform1i(uniform('u_size'), size);
+      gl.uniform1i(uniform('u_swap'), swap);
+      gl.uniform1i(uniform('u_fine'), fine);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      uniform = pass(second.framebuffer, ...secondSize, 'second', SECOND_SUMS_FRAGMENT, first.texture);
+      gl.uniform1i(uniform('u_size'), size);
+      gl.uniform1i(uniform('u_fine'), fine);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      uniform = pass(result.framebuffer, result.width, result.height, 'picture', PICTURE_FRAGMENT, second.texture);
+      gl.uniform1i(uniform('u_size'), size);
+      gl.uniform1i(uniform('u_fine'), fine);
+      gl.uniform1i(uniform('u_swap'), swap);
+      gl.uniform1i(uniform('u_samples'), samples);
+      gl.uniform2f(uniform('u_columns'), 1 / width, (area.left - area.start) / coarse / width);
+      gl.enable(gl.SCISSOR_TEST);
+      gl.scissor(from, 0, to - from, result.height);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.disable(gl.SCISSOR_TEST);
+    }
+    gl.bindVertexArray(null);
+    return result;
+  }
+
+  composite(pictures: readonly LinePicture<WebglLineImage>[], look: LineComposite, width: number, height: number): number {
+    const { gl } = this;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.disable(gl.SCISSOR_TEST);
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(look.background[0]!, look.background[1]!, look.background[2]!, look.background[3]!);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (pictures.length === 0) return 0;
+    const { program, uniform } = this.use('composite', FULLSCREEN_VERTEX, COMPOSITE_FRAGMENT);
+    gl.useProgram(program);
+    gl.bindVertexArray(this.vao);
+    gl.disable(gl.BLEND);
+    gl.uniform4f(uniform('u_background'), look.background[0]!, look.background[1]!, look.background[2]!, look.background[3]!);
+    gl.uniform3f(uniform('u_first'), look.first[0]!, look.first[1]!, look.first[2]!);
+    gl.uniform3f(uniform('u_strength'), look.strength[0]!, look.strength[1]!, look.strength[2]!);
+    gl.uniform1f(uniform('u_gray'), look.gray);
+    for (let layer = 0; layer < LINE_LAYERS; layer++) {
+      const color = look.colors[layer]!;
+      gl.uniform4f(uniform(`u_color${layer}`), color[0]!, color[1]!, color[2]!, color[3]!);
+      gl.uniform1i(uniform(`u_image${layer}`), layer);
+    }
+    gl.enable(gl.SCISSOR_TEST);
+    let draws = 0;
+    for (const { area, images } of pictures) {
+      if (area.right <= area.left || images.every((image) => image === null)) continue;
+      const coarse = images.map((image) => image?.coarse ?? 0);
+      const scale = images.map((image) => image?.scale ?? 1);
+      images.forEach((image, layer) => {
+        gl.activeTexture(gl.TEXTURE0 + layer);
+        gl.bindTexture(gl.TEXTURE_2D, image?.texture ?? null);
+      });
+      gl.uniform3i(uniform('u_coarse'), coarse[0]!, coarse[1]!, coarse[2]!);
+      gl.uniform3f(uniform('u_scale'), scale[0]!, scale[1]!, scale[2]!);
+      gl.uniform1i(uniform('u_styled'), images[0]?.channels === 4 ? 1 : 0);
+      gl.uniform1i(uniform('u_left'), area.left);
+      gl.scissor(area.left, 0, area.right - area.left, height);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      draws++;
+    }
+    gl.disable(gl.SCISSOR_TEST);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindVertexArray(null);
+    return draws;
+  }
+
+  dispose(): void {
+    const { gl } = this;
+    this.releaseWorkspace();
+    if (this.edgeTexture !== null) gl.deleteTexture(this.edgeTexture.texture);
+    for (const fence of this.fences) gl.deleteSync(fence);
+    for (const { program } of this.programs.values()) gl.deleteProgram(program);
+    gl.deleteBuffer(this.positionBuffer);
+    gl.deleteBuffer(this.colorBuffer);
+    gl.deleteVertexArray(this.vao);
+    gl.deleteVertexArray(this.lineVao);
+  }
+
+  private uploadEdges(edges: Uint32Array, width: number): void {
+    const { gl } = this;
+    if (this.edgeTexture?.width !== width) {
+      if (this.edgeTexture !== null) gl.deleteTexture(this.edgeTexture.texture);
+      this.edgeTexture = { texture: this.createTexture(gl.R32UI, width, 2), width };
+    }
+    gl.bindTexture(gl.TEXTURE_2D, this.edgeTexture.texture);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, width, 2, gl.RED_INTEGER, gl.UNSIGNED_INT, edges);
+  }
+
+  private reuseImage(image: WebglLineImage | null, channels: 1 | 4, { area, height }: LineView, coarse: number): WebglLineImage {
+    const width = Math.ceil((area.right - area.left) / coarse);
+    const rows = Math.ceil(height / coarse);
+    if (image !== null && image.channels === channels && image.width === width && image.height === rows) return image;
+    if (image !== null) this.releaseImage(image);
+    const { gl } = this;
+    const texture = this.createTexture(channels === 4 ? gl.RGBA16F : gl.R16F, width, rows);
+    const result = { channels, coarse, framebuffer: this.createFramebuffer(texture), height: rows, scale: 1, texture, width };
+    this.gpuBytes += imageBytes(result);
+    return result;
+  }
+
+  /** A working texture of at least this size. */
+  private target(name: string, channels: 1 | 4, width: number, height: number): Target {
+    const { gl } = this;
+    const current = this.targets.get(name);
+    if (current !== undefined && current.width >= width && current.height >= height) return current;
+    if (current !== undefined) this.releaseTarget(current);
+    this.gpuBytes += width * height * (channels === 4 ? 8 : 4);
+    const texture = this.createTexture(channels === 4 ? gl.RGBA16F : gl.R32F, width, height);
+    const target = { framebuffer: this.createFramebuffer(texture), height, pixelBytes: channels === 4 ? 8 : 4, texture, width };
+    this.targets.set(name, target);
+    return target;
+  }
+
+  private releaseTarget(target: Target): void {
+    this.gpuBytes -= target.width * target.height * target.pixelBytes;
+    this.gl.deleteTexture(target.texture);
+    this.gl.deleteFramebuffer(target.framebuffer);
+  }
+
+  private createTexture(format: number, width: number, height: number): WebGLTexture {
+    const { gl } = this;
+    const texture = required(gl.createTexture());
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, width, height);
+    for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.NEAREST);
+    return texture;
+  }
+
+  private createFramebuffer(texture: WebGLTexture): WebGLFramebuffer {
+    const { gl } = this;
+    const framebuffer = required(gl.createFramebuffer());
+    gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+    return framebuffer;
+  }
+
+  private use(name: string, vertex: string, fragment: string): Program {
+    const existing = this.programs.get(name);
+    if (existing !== undefined) return existing;
+    const { gl } = this;
+    const program = required(gl.createProgram());
+    for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]] as const) {
+      const shader = required(gl.createShader(type));
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      gl.attachShader(program, shader);
+      gl.deleteShader(shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS) && !gl.isContextLost()) {
+      const info = gl.getProgramInfoLog(program) ?? 'unknown link error';
+      gl.deleteProgram(program);
+      throw new Error(`The parallel WebGL2 program "${name}" failed to link: ${info}`);
+    }
+    const locations = new Map<string, WebGLUniformLocation | null>();
+    const result: Program = {
+      program,
+      uniform(uniformName) {
+        let location = locations.get(uniformName);
+        if (location === undefined) locations.set(uniformName, location = gl.getUniformLocation(program, uniformName));
+        return location;
+      },
+    };
+    this.programs.set(name, result);
+    return result;
+  }
+}
+
+function tableBytes({ a, b, channels }: { a: AxisSteps; b: AxisSteps; channels: number }): number {
+  return (a.count + LINE_TABLE_EXTRA) * (b.count + LINE_TABLE_EXTRA) * channels * 4;
+}
+
+function imageBytes({ channels, height, width }: WebglLineImage): number {
+  return width * height * channels * 2;
+}
+
+function required<T>(value: T | null): T {
+  if (value === null) throw new Error('WebGL2 could not allocate a parallel resource.');
+  return value;
+}

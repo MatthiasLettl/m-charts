@@ -17,6 +17,10 @@ export const PARALLEL_DENSITY_DEFAULT_BIN_RESOLUTION = 256;
 export const PARALLEL_DENSITY_DEFAULT_DIRECT_SEGMENT_LIMIT = 2_000_000;
 export const PARALLEL_DENSITY_DEFAULT_REPRESENTATIVE_RECORD_LIMIT = 120_000;
 export const PARALLEL_DENSITY_SPECIAL_BIN_COUNT = 3;
+/** Opacity of one line in the direct mode. */
+export const PARALLEL_DIRECT_LINE_ALPHA = 0.055;
+/** Added for the first line on a pixel, so that lone lines stay visible. */
+export const PARALLEL_LONE_LINE_ALPHA = 0.12;
 /** Per-record opacity of background, preselected and selected bin segments. */
 export const PARALLEL_DENSITY_BASE_ALPHA = 0.1;
 export const PARALLEL_DENSITY_PRESELECTED_ALPHA = 0.24;
