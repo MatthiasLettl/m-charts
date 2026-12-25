@@ -9,7 +9,7 @@ const MIN_MARGIN = 0.125;
 /** A new image is due once points appear larger or smaller than drawn by this factor. */
 const MAX_SCALE = 1.1;
 /** Rows drawn per subplot and frame while an image is built during a gesture. */
-export const SCATTER_IMAGE_MAX_ROWS_PER_STEP = 1_000_000;
+const MAX_ROWS_PER_STEP = 8_000_000;
 const MIN_ROWS_PER_STEP = 62_500;
 const START_ROWS_PER_STEP = 250_000;
 const SLOW_STEP_MS = 40;
@@ -192,7 +192,7 @@ export class ScatterInteractionImages {
     if (gl.getSyncParameter(build.fence, gl.SYNC_STATUS) !== gl.SIGNALED) return false;
     const elapsed = performance.now() - build.fencedAt;
     if (elapsed > SLOW_STEP_MS) this.rowsPerStep = Math.max(MIN_ROWS_PER_STEP, Math.floor(this.rowsPerStep / 2));
-    else if (build.checks === 1) this.rowsPerStep = Math.min(SCATTER_IMAGE_MAX_ROWS_PER_STEP, this.rowsPerStep * 2);
+    else if (build.checks === 1) this.rowsPerStep = Math.min(MAX_ROWS_PER_STEP, this.rowsPerStep * 2);
     gl.deleteSync(build.fence);
     build.fence = null;
     if (!build.finished) return false;

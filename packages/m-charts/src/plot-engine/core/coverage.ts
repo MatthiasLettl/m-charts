@@ -15,6 +15,8 @@ export const MIN_COVERAGE_ROWS = 200_000;
 const FIRST_PHASE_MARKS = 262_144;
 /** New marks after which looking for covered pixels again pays off. */
 const REFRESH_MARKS = 131_072;
+/** Larger marks are always drawn. */
+export const MAX_COVERAGE_LEVELS = 7;
 /** Phases start at a multiple of this many rows. */
 export const COVERAGE_BLOCK_ROWS = 2_048;
 
@@ -28,28 +30,33 @@ export interface CoveragePhase {
 /**
  * Splits rows into phases, the last rows first. Each phase only draws marks that
  * the phases before it do not cover. `share` estimates how many of the rows are
- * visible at all.
+ * visible at all. The limit can change while the phases are drawn.
  */
-export function createCoveragePhases(
-  start: number, end: number, { maxRows, share = 1 }: { readonly maxRows: number; readonly share?: number },
-): CoveragePhase[] {
-  const phases: CoveragePhase[] = [];
+export function* iterateCoveragePhases(
+  start: number, end: number, { getMaxRows, share = 1 }: { getMaxRows(): number; readonly share?: number },
+): Generator<CoveragePhase, void> {
   const visibleShare = Math.min(1, Math.max(1e-6, share));
-  const limit = Math.max(1, Math.floor(maxRows / COVERAGE_BLOCK_ROWS)) * COVERAGE_BLOCK_ROWS;
   let size = FIRST_PHASE_MARKS / visibleShare;
   let marks = 0;
   let to = end;
   while (to > start) {
+    const limit = Math.max(1, Math.floor(getMaxRows() / COVERAGE_BLOCK_ROWS)) * COVERAGE_BLOCK_ROWS;
     const rows = Math.min(limit, size);
     const from = Math.max(start, Math.floor((to - rows) / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS);
     const isRefreshed = marks >= REFRESH_MARKS;
     if (isRefreshed) marks = 0;
-    phases.push({ count: to - from, isRefreshed, start: from });
+    yield { count: to - from, isRefreshed, start: from };
     marks += (to - from) * visibleShare;
     if (rows === size) size *= 2;
     to = from;
   }
-  return phases;
+}
+
+/** All phases at once, see `iterateCoveragePhases`. */
+export function createCoveragePhases(
+  start: number, end: number, { maxRows, share }: { readonly maxRows: number; readonly share?: number },
+): CoveragePhase[] {
+  return [...iterateCoveragePhases(start, end, { getMaxRows: () => maxRows, share })];
 }
 
 /**
@@ -58,5 +65,5 @@ export function createCoveragePhases(
  */
 export function getCoverageLevels(maxDiameterPx: number): number {
   const texels = Math.ceil(Math.max(1, maxDiameterPx) / 2) + 1;
-  return Math.min(7, Math.floor(Math.log2(texels)) + 1);
+  return Math.min(MAX_COVERAGE_LEVELS, Math.floor(Math.log2(texels)) + 1);
 }

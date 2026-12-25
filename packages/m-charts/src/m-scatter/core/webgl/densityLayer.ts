@@ -1,6 +1,7 @@
 import { SCATTER_DENSITY_MIN_ALPHA, SCATTER_DENSITY_MIN_SELECTED_ALPHA } from '../densityOverview.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterRange, FastScatterTheme } from '../types.js';
+import { SCATTER_MASK_GLSL, type ScatterWebglPoints } from './pointLayer.js';
 import { createProgram } from './programs.js';
 
 const glsl = (value: number) => value.toFixed(8);
@@ -11,33 +12,26 @@ precision highp float;
 layout(location = 0) in float a_x;
 layout(location = 1) in float a_y;
 layout(location = 2) in vec4 a_color;
-layout(location = 3) in float a_opacity;
 uniform vec2 u_xRange;
 uniform vec2 u_yRange;
 uniform vec2 u_size;
-uniform sampler2D u_mask;
-uniform int u_maskWidth;
 uniform float u_colorMixAmount;
 uniform vec3 u_colorMixColor;
+uniform bool u_hasSelected;
 flat out vec4 v_color;
 flat out float v_selected;
-
+${SCATTER_MASK_GLSL}
 void main() {
-  // The mask stores hidden (64), visible (0), or selected (255).
-  float mask = texelFetch(u_mask, ivec2(gl_VertexID % u_maskWidth, gl_VertexID / u_maskWidth), 0).r;
   vec2 span = max(vec2(u_xRange.y - u_xRange.x, u_yRange.y - u_yRange.x), vec2(0.000000001));
   vec2 position = (vec2(a_x, a_y) - vec2(u_xRange.x, u_yRange.x)) / span;
   bool inside = position.x >= 0.0 && position.x <= 1.0 && position.y >= 0.0 && position.y <= 1.0;
-  bool hidden = mask > 0.0 && mask < 0.5;
+  bool hidden = u_hasActive && !isMarked(u_active, gl_VertexID);
   // Keep points on the upper bounds inside the last texel.
   vec2 clip = (min(position * u_size, u_size - 0.5) / u_size) * 2.0 - 1.0;
   gl_PointSize = 1.0;
   gl_Position = inside && !hidden ? vec4(clip, 0.0, 1.0) : vec4(2.0, 2.0, 0.0, 1.0);
-  v_color = vec4(
-    mix(a_color.rgb, u_colorMixColor, clamp(u_colorMixAmount, 0.0, 1.0)),
-    a_color.a * clamp(a_opacity, 0.0, 1.0)
-  );
-  v_selected = mask > 0.5 ? 1.0 : 0.0;
+  v_color = vec4(mix(a_color.rgb, u_colorMixColor, clamp(u_colorMixAmount, 0.0, 1.0)), a_color.a);
+  v_selected = u_hasSelected && isMarked(u_selected, gl_VertexID) ? 1.0 : 0.0;
 }
 `;
 
@@ -97,9 +91,8 @@ void main() {
 interface DensityPlot {
   readonly deviceRect: FastScatterPlotRect;
   readonly fullCount: number;
-  readonly vertexArray: WebGLVertexArrayObject;
-  /** Relative to the origins of the stored columns. */
   readonly xRange: FastScatterRange;
+  readonly yKey: string;
   readonly yRange: FastScatterRange;
 }
 
@@ -112,10 +105,9 @@ function sumSize(rect: FastScatterPlotRect, pixelRatio: number): [number, number
 }
 
 interface DensityOptions {
-  readonly mask: WebGLTexture;
-  readonly maskWidth: number;
   readonly opacity: number;
   readonly pixelRatio: number;
+  readonly points: ScatterWebglPoints;
   readonly theme: FastScatterTheme;
 }
 
@@ -149,28 +141,11 @@ export class ScatterWebglDensityLayer {
     this.emptyVertexArray = gl.createVertexArray();
   }
 
-  createVertexArray(
-    buffers: { color: WebGLBuffer; opacity: WebGLBuffer; x: WebGLBuffer; y: WebGLBuffer },
-  ): WebGLVertexArrayObject {
-    const { gl } = this;
-    const vertexArray = gl.createVertexArray();
-    gl.bindVertexArray(vertexArray);
-    [buffers.x, buffers.y, buffers.color, buffers.opacity].forEach((buffer, location) => {
-      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-      gl.enableVertexAttribArray(location);
-      if (buffer === buffers.color) gl.vertexAttribPointer(location, 4, gl.UNSIGNED_BYTE, true, 0, 0);
-      else gl.vertexAttribPointer(location, 1, gl.FLOAT, false, 0, 0);
-    });
-    gl.bindVertexArray(null);
-    return vertexArray;
-  }
-
-  /** Adds rows of one plot to the sums. The first row starts new sums. */
+  /** Adds rows of one plot to the sums. `isFirst` starts new sums. */
   accumulate(
-    { deviceRect, vertexArray, xRange, yRange }: DensityPlot,
-    { mask, maskWidth, pixelRatio, theme }: DensityOptions,
-    firstRow: number,
-    rowCount: number,
+    { deviceRect, xRange, yKey, yRange }: DensityPlot,
+    { pixelRatio, points, theme }: DensityOptions,
+    { firstRow, isFirst, rowCount }: { readonly firstRow: number; readonly isFirst: boolean; readonly rowCount: number },
   ): void {
     const { gl } = this;
     const [width, height] = sumSize(deviceRect, pixelRatio);
@@ -179,7 +154,7 @@ export class ScatterWebglDensityLayer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.framebuffer);
     gl.viewport(0, 0, width, height);
     gl.scissor(0, 0, width, height);
-    if (firstRow === 0) {
+    if (isFirst) {
       gl.clearColor(0, 0, 0, 0);
       gl.clear(gl.COLOR_BUFFER_BIT);
     }
@@ -187,17 +162,17 @@ export class ScatterWebglDensityLayer {
     gl.blendFunc(gl.ONE, gl.ONE);
     const accumulate = (name: string) => this.uniform(this.accumulateProgram, name);
     gl.useProgram(this.accumulateProgram);
-    gl.uniform2f(accumulate('u_xRange'), xRange.min, xRange.max);
-    gl.uniform2f(accumulate('u_yRange'), yRange.min, yRange.max);
+    const { hasActive, hasSelected, xOrigin, yOrigin } = points.bindRows(yKey);
+    gl.uniform2f(accumulate('u_xRange'), xRange.min - xOrigin, xRange.max - xOrigin);
+    gl.uniform2f(accumulate('u_yRange'), yRange.min - yOrigin, yRange.max - yOrigin);
     gl.uniform2f(accumulate('u_size'), width, height);
-    gl.uniform1i(accumulate('u_mask'), 0);
-    gl.uniform1i(accumulate('u_maskWidth'), maskWidth);
+    gl.uniform1i(accumulate('u_active'), 0);
+    gl.uniform1i(accumulate('u_selected'), 1);
+    gl.uniform1i(accumulate('u_hasActive'), hasActive ? 1 : 0);
+    gl.uniform1i(accumulate('u_hasSelected'), hasSelected ? 1 : 0);
     gl.uniform1f(accumulate('u_colorMixAmount'), theme.colorMixAmount ?? 0);
     const [red, green, blue] = theme.colorMixColor ?? [255, 255, 255];
     gl.uniform3f(accumulate('u_colorMixColor'), red / 255, green / 255, blue / 255);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, mask);
-    gl.bindVertexArray(vertexArray);
     gl.drawArrays(gl.POINTS, firstRow, rowCount);
   }
 

@@ -25,8 +25,9 @@ fn isCovered(center: vec2f, radius: f32) -> bool {
   let side = u32(max(1, max(high.x - low.x, high.y - low.y) + 1));
   let level = 31u - countLeadingZeros(side);
   if (level >= phase.levelCount) { return false; }
-  let start = max(low, vec2i(0));
-  let end = max(high - (1i << level) + 1, vec2i(0));
+  let limit = vec2i(textureDimensions(coveredLevels)) - 1;
+  let start = clamp(low, vec2i(0), limit);
+  let end = clamp(high - (1i << level) + 1, vec2i(0), limit);
   return textureLoad(coveredLevels, start, level, 0).r > 0.5 &&
     textureLoad(coveredLevels, end, level, 0).r > 0.5 &&
     textureLoad(coveredLevels, vec2i(end.x, start.y), level, 0).r > 0.5 &&

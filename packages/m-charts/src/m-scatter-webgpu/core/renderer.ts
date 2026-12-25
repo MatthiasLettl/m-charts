@@ -68,7 +68,8 @@ import {
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
 import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
 import { isCachedViewOutdated } from '../../m-scatter/core/cachedView.js';
-import { createSourceSelection } from '../../m-scatter/core/sourceSelection.js';
+import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
+import { createSelectionBits } from '../../m-scatter/core/selectionBits.js';
 import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT } from '../../m-scatter/core/wasmAggregation.js';
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
@@ -907,7 +908,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       lastExactGpuMs: this.lastExactGpuMs,
       lastCachedGpuMs: this.lastCachedGpuMs,
       lodPointCount: visualizationMode === 'points'
-        ? visiblePointCount
+        ? Math.min(visiblePointCount, this.clientViewEvaluation?.metrics.activeRowCount ?? visiblePointCount)
         : aggregateRenderedCount,
       lodPointBudget: visualizationMode === 'points'
         ? visiblePointCount
@@ -1319,7 +1320,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const { x, sourceIndex } = this.options.columns;
     const { bitset: upload, count, pending } = sourceIndices.length === 0
       ? { bitset: sourceIndices, count: 0, pending: false }
-      : materializeSelection(
+      : createSelectionBits(
           sourceIndices, x.length, gpu.identitySourceOrder ? undefined : sourceIndex,
           gpu.inverseSourceIndex, gpu.identitySourceOrder ? gpu.pointCapacity : x.length,
         );
@@ -1535,7 +1536,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     );
     const xSpan = Math.abs(renderViewport.x.max - renderViewport.x.min);
     const xPadding = (xSpan * gpu.maxPointSize * userPointSizeScale) / maxPlotWidthCssPx;
-    const visibleRange = resolveVisibleRange(drawColumns, {
+    const visibleRange = getVisibleRows(drawColumns.x, {
       max: renderViewport.x.max + xPadding,
       min: renderViewport.x.min - xPadding,
     }, gpu.xSorted);
@@ -2743,43 +2744,7 @@ export function createFastScatterWebgpuSelectedBitset(
   pointIndices: Uint32Array,
   pointCount: number,
 ): Uint32Array {
-  return materializeSelection(pointIndices, pointCount).bitset;
-}
-
-function materializeSelection(
-  ids: Uint32Array,
-  pointCount: number,
-  sourceIndex?: Uint32Array,
-  inverse?: Uint32Array,
-  capacity = pointCount,
-): { bitset: Uint32Array; count: number; pending: boolean } {
-  const bitset = new Uint32Array(Math.ceil(capacity / 32));
-  let count = 0;
-  let pending = false;
-  if (sourceIndex && !inverse) {
-    // Widely spaced external IDs would require an unbounded inverse table.
-    // Scan the displayed rows directly and write one bit per matched row.
-    const selected = createSourceSelection(ids, pointCount);
-    for (let row = 0; row < pointCount; row++) {
-      if (selected.has(sourceIndex[row]!)) {
-        bitset[row >>> 5] |= 1 << (row & 31);
-        count++;
-      }
-    }
-  } else {
-    for (const id of ids) {
-      const row = inverse ? inverse[id] : id;
-      if (row === undefined || row >= capacity) continue;
-      const word = row >>> 5;
-      const bit = 1 << (row & 31);
-      if ((bitset[word]! & bit) === 0) {
-        bitset[word] |= bit;
-        if (row < pointCount) count++;
-        else pending = true;
-      }
-    }
-  }
-  return { bitset, count, pending };
+  return createSelectionBits(pointIndices, pointCount).bitset;
 }
 
 export function fastScatterWebgpuUpdateRequiresDraw(
@@ -4389,46 +4354,6 @@ function encodeXRangesForComposite(
     cached: { max: cached.max - origin, min: cached.min - origin },
     current: { max: current.max - origin, min: current.min - origin },
   };
-}
-
-function resolveVisibleRange(
-  columns: FastScatterPointColumns,
-  range: FastScatterRange,
-  sorted: boolean,
-): { end: number; start: number } {
-  if (!sorted) return { end: columns.x.length, start: 0 };
-  const min = Math.min(range.min, range.max);
-  const max = Math.max(range.min, range.max);
-  return {
-    end: upperBound(columns.x, max),
-    start: lowerBound(columns.x, min),
-  };
-}
-
-function lowerBound(values: ArrayLike<number>, target: number): number {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    const raw = values[mid];
-    const value = Number.isFinite(raw) ? raw! : Number.POSITIVE_INFINITY;
-    if (value < target) low = mid + 1;
-    else high = mid;
-  }
-  return low;
-}
-
-function upperBound(values: ArrayLike<number>, target: number): number {
-  let low = 0;
-  let high = values.length;
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    const raw = values[mid];
-    const value = Number.isFinite(raw) ? raw! : Number.POSITIVE_INFINITY;
-    if (value <= target) low = mid + 1;
-    else high = mid;
-  }
-  return low;
 }
 
 function validatePointColumns(columns: FastScatterPointColumns, spec: FastScatterPlotSpec): void {
