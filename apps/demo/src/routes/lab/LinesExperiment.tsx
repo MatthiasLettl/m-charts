@@ -82,9 +82,8 @@ export function LinesExperiment() {
     let look: Look = { opacity: OPACITY[size], shows: 'all' };
     const plot = await createLinePlot(host, {
       axisMode: 'xy', canvasLabel: '', columns: { ids: createLazyIndexedArray(homes.hour.length, String), series: homes.home, x: homes.hour, y: { power: homes.power } },
-      dataDomain: VIEWPORT, mode: 'zoom', navigatorCssPx: 0, renderer, requestTimestampQuery: true, signal, spec: describe(look), theme: getLineTheme(themeMode), viewport: VIEWPORT,
+      dataDomain: VIEWPORT, mode: 'zoom', navigatorCssPx: 0, onMetrics: (event) => { if (!signal.aborted) meter.metrics(event); }, renderer, requestTimestampQuery: true, signal, spec: describe(look), theme: getLineTheme(themeMode), viewport: VIEWPORT,
     });
-    plot.on('metrics', meter.metrics);
     reportLoss(plot, fail);
     plot.on('viewportundorequest', () => plot.commands.setViewport(VIEWPORT, 'programmatic'));
     plot.on('hoverchange', (event) => setHover(event === null ? null : { home: homes.home[event.point.sourceIndex]!, hour: homes.hour[event.point.sourceIndex]!, power: homes.power[event.point.sourceIndex]! }));

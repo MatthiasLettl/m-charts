@@ -97,7 +97,7 @@ export const getLabTexts = createTexts({
   'Start the test': 'Test starten',
   'Points: like a normal scatter plot. WebGPU draws a sample when there are more than a million.':
     'Punkte: wie ein normales Streudiagramm. WebGPU zeichnet bei mehr als einer Million eine Stichprobe.',
-  'Density: counts the points of each pixel when more than a million are visible. Much harder for the graphics card.':
+  'Density: counts the points in each pixel when more than a million are visible. Much harder for the graphics card.':
     'Dichte: zählt bei mehr als einer Million sichtbaren Punkten, wie viele auf jedem Pixel liegen. Das fordert die Grafikkarte viel stärker.',
   'Measuring the screen…': 'Der Bildschirm wird gemessen …',
   'The first level once more': 'Noch einmal die erste Stufe',
@@ -165,7 +165,7 @@ export const getLabTexts = createTexts({
   'Stars hotter than': 'Sterne heißer als',
   'should': 'sollen',
   'glow': 'leuchten',
-  'become triangles': 'Dreiecke werden',
+  'be triangles': 'Dreiecke werden',
   'stand alone': 'allein stehen',
   'and dragging': 'und Ziehen',
   'moves': 'bewegt',

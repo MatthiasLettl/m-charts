@@ -20,7 +20,7 @@ const NO_PICTURE_MS = 20_000;
 export class GraphicsLostError extends Error {}
 
 /** Ends with the signal, even when the work itself never does, as frames do not come while the page is hidden. */
-const until = <T,>(work: Promise<T>, signal: AbortSignal) => new Promise<T>((resolve, reject) => {
+export const until = <T,>(work: Promise<T>, signal: AbortSignal) => new Promise<T>((resolve, reject) => {
   const stop = () => reject(signal.reason);
   if (signal.aborted) {
     stop();
@@ -40,7 +40,11 @@ export async function measureScreen(signal: AbortSignal): Promise<number> {
       else requestAnimationFrame(tick);
     });
   }), signal).catch(() => {});
-  return median(times.slice(1).map((time, index) => time - times[index]!));
+  const gaps = times.slice(1).map((time, index) => time - times[index]!);
+  // Some clocks only know whole milliseconds, so one gap says little, and long ones are pictures that the browser left out.
+  const usual = median(gaps);
+  const near = gaps.filter((gap) => Math.abs(gap - usual) <= usual * 0.3);
+  return near.reduce((sum, gap) => sum + gap, 0) / Math.max(1, near.length);
 }
 
 /** The pictures with new points. Ones that only move the last picture say nothing about the number of points. */

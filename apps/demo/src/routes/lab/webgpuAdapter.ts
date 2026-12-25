@@ -15,6 +15,6 @@ export async function findWebgpuProblem(): Promise<string | null> {
     const isSoftware = (info?.isFallbackAdapter ?? adapter.isFallbackAdapter) === true || isSoftwareName([info?.description, info?.vendor, info?.architecture, info?.device].join(' '));
     return isSoftware ? IN_SOFTWARE : null;
   } catch {
-    return NOT_STARTED;
+    return UNAVAILABLE;
   }
 }

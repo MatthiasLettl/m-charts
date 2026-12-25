@@ -58,7 +58,7 @@ export function describeNotes(report: TestReport, { isSoftware, looks }: DeviceI
     slowdown !== null && slowdown > SLOWER ? t('At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.', {
       share: t.number(slowdown - 1, { style: 'percent' }),
     }) : null,
-    screenMs > 0 ? t('Before the test, this browser showed about {$count :number} pictures per second. No chart is faster than the screen.', { count: Math.round(1000 / screenMs) }) : null,
+    screenMs > 0 && steps.length > 0 ? t('Before the test, this browser showed about {$count :number} pictures per second. No chart is faster than the screen.', { count: Math.round(1000 / screenMs) }) : null,
   ];
   return notes.filter((note) => note !== null);
 }

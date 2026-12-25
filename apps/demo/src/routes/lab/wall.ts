@@ -8,7 +8,7 @@ import { createLazyIndexedArray } from '../../data/identity.ts';
 import { createRangeMask, findRow, RIDE_DOMAINS, type RideColumn, type Rides } from '../../data/lab/rides.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { createHistogramRendererTheme, getFastScatterTheme } from '../../theme/plotTheme.ts';
-import type { FrameMeter } from './frameMeter.ts';
+import type { DrawMetrics, FrameMeter } from './frameMeter.ts';
 import { reportLoss, type LabTools } from './useLabRun.ts';
 
 /** One chart of the wall: bars of one column, or two columns against each other. */
@@ -91,6 +91,8 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
     link.dispose();
     for (const plot of plots.values()) plot.dispose();
   };
+  /** From the first picture on, which comes before the chart is ready. */
+  const report = (id: string) => (event: DrawMetrics) => { if (!signal.aborted) meter.metrics(event, id); };
   const createBars = async (host: HTMLElement, { id, x }: Tile) => {
     const domain = RIDE_DOMAINS[x];
     const parameters = [{ domain, key: x, kind: 'numeric' as const, label: x }];
@@ -98,10 +100,9 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
     const plot = await createHistogramPlot(host, {
       canvasLabel: '',
       binSizes: [{ binSize: (domain.max - domain.min) / 48, mode: 'continuous', parameterKey: x, subplotId: id }],
-      clientView: { view: createHistogramClientDataView({ columns }) }, columns, renderer, requestTimestampQuery: false, sharedGpu, signal,
+      clientView: { view: createHistogramClientDataView({ columns }) }, columns, onMetrics: report(id), renderer, requestTimestampQuery: false, sharedGpu, signal,
       spec: { mode: 'histogram', parameters, subplots: [{ id, label: '', parameterKey: x }] }, theme: { ...createHistogramRendererTheme(themeMode), defaultBarColor: BAR_COLORS[themeMode] },
     });
-    plot.on('metrics', (event) => meter.metrics(event, id));
     plot.use(createDefaultHistogramBindings({ gestures: { ...GESTURES, 'touch-pinch': false }, inputElement: host, pageScroll: true }));
     let shown = 0;
     // The bars always fill the height, also when only a few rides are left.
@@ -122,11 +123,10 @@ export async function createWall(hosts: ReadonlyMap<string, HTMLElement>, tiles:
     const describe = (key: 'x' | 'y', column: RideColumn) => ({ columnKey: key, domain: RIDE_DOMAINS[column], kind: 'numeric' as const, parameterName: column, title: '' });
     const columns = { axisByColumn: { x: describe('x', x), y: describe('y', y!) }, color, colorFormat: 'rgba32' as const, ids, x: rides[x], xKey: 'x', y: { y: rides[y!] } };
     const plot = await createScatterPlot(host, {
-      axisMode: 'xy', canvasLabel: '', clientView: { view: createScatterClientDataView({ columns }) }, columns, dataDomain: domain, heatmapBinSizePx: 5, mode: 'select', navigatorCssPx: 0,
+      axisMode: 'xy', canvasLabel: '', clientView: { view: createScatterClientDataView({ columns }) }, columns, dataDomain: domain, heatmapBinSizePx: 5, mode: 'select', navigatorCssPx: 0, onMetrics: report(id),
       opacityScale: 1, overviewMode: 'points', pointSizeScale: rowCount > 200_000 ? 0.28 : 0.4, renderer, requestTimestampQuery: false, sharedGpu, signal,
       spec: { plots: [{ id, label: '', yKey: 'y' }], xLabel: '' }, theme: getFastScatterTheme(themeMode), viewport: domain, visualizationMode: look === 'heatmap' ? 'heatmap' : 'points',
     });
-    plot.on('metrics', (event) => meter.metrics(event, id));
     plot.use(createDefaultScatterBindings({ easterEgg: false, gestures: { ...GESTURES, 'touch-pinch': false }, inputElement: host, pageScroll: true }));
     return plot;
   };

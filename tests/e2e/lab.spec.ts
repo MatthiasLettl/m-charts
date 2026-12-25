@@ -460,8 +460,12 @@ test('the way out of a device test is in sight on a phone on its side, and has t
   await expect(page.getByTestId('lab-diagnosis')).toBeVisible();
   await cancel.click();
   await expect(page.getByTestId('lab-test-result')).toBeFocused();
-  await page.getByText('Change the test').click();
+  await page.getByText('Change the test').focus();
+  await page.keyboard.down('Enter');
   await expect(page.getByTestId('lab-test-start')).toBeFocused();
+  await page.keyboard.down('Enter');
+  await page.keyboard.up('Enter');
+  await expect(cancel).toHaveCount(0);
 });
 
 test('the wall also hangs in browsers that say little about their graphics card', async ({ page }) => {

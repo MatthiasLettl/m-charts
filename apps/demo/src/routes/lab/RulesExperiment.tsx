@@ -24,7 +24,7 @@ import { useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
 const DRAGS = ['pan', 'zoom', 'select'] as const;
 type Drag = (typeof DRAGS)[number];
 const DRAG_NAMES = { pan: 'moves', select: 'selects', zoom: 'zooms' } as const satisfies Record<Drag, LabText>;
-const LOOK_NAMES = { alone: 'stand alone', color: 'glow', shape: 'become triangles' } as const satisfies Record<RuleLook, LabText>;
+const LOOK_NAMES = { alone: 'stand alone', color: 'glow', shape: 'be triangles' } as const satisfies Record<RuleLook, LabText>;
 /** Close enough to see shapes. */
 const CLOSE = { span: 0.03, x: 0.8, y: -0.43 } as const;
 
@@ -166,7 +166,7 @@ export function RulesExperiment() {
 function CodePanel({ code, status }: { code: string; status: string }) {
   const t = useTexts(getLabTexts);
   return (
-    <aside aria-label={t('The code for this')} className="absolute top-24 right-5 z-10 hidden w-[27rem] rounded-xl border border-border bg-card shadow-lg spacious:block">
+    <aside aria-label={t('The code for this')} className="absolute top-24 right-5 z-10 hidden w-[30rem] rounded-xl border border-border bg-card shadow-lg spacious:block">
       <CodeText code={code} />
       <p className="m-0 border-t border-border px-4 py-2.5 text-xs text-muted-foreground tabular-nums" data-testid="lab-rule-status">{status}</p>
     </aside>

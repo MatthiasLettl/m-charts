@@ -83,7 +83,8 @@ function Diagnosis({ facts, host, info, meter, stats, t }: {
   const rows: readonly (readonly [string, string | null])[] = [
     ...facts.map(({ label, value }) => [label, value] as const),
     [t('Points processed'), visiblePoints === null ? null : t.number(visiblePoints)],
-    [t('Of these drawn'), drawnPoints === null ? null
+    // WebGL2 does not say how many a filter leaves.
+    [t('Of these drawn'), drawnPoints === null || info?.renderer !== 'webgpu' ? null
       : isSample ? t('{$count :number}, a sample. Zoom in and you see all of them.', { count: drawnPoints }) : t('all')],
     [t('One picture in 20 took longer than'), stats.slowestMs === 0 ? null : milliseconds(stats.slowestMs)],
     [t('JavaScript per picture'), stats.cpuMs === null ? null : stats.cpuMs < 0.1 ? t('less than {$value}', { value: milliseconds(0.1) }) : milliseconds(stats.cpuMs)],
