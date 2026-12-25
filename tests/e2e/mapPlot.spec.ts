@@ -78,6 +78,20 @@ test('both renderers draw the same flat, tilted and round map', async ({ page })
   }
 });
 
+test('both renderers draw the same picture of many selected points', async ({ page }) => {
+  test.skip(!hardware, 'Requires a WebGPU adapter.');
+  const pictures: Buffer[] = [];
+  for (const renderer of RENDERERS) {
+    const { again, atOnce, frames, total } = await call(page, 'openFull', renderer, true);
+    for (const { largest } of [again, atOnce]) expect(largest).toBeLessThanOrEqual(2);
+    // Every row, and every second one as a mark with an outline.
+    expect(frames.at(-1)!.drawnPoints).toBeGreaterThan(total * 1.9);
+    pictures.push(await page.locator('#host').screenshot());
+    await call(page, 'close');
+  }
+  expect((await differ(page, pictures[0]!, pictures[1]!)).different).toBeLessThan(0.0001);
+});
+
 for (const renderer of RENDERERS) {
   test(`${renderer} selects points and lines, shows rows and measures`, async ({ page }) => {
     await call(page, 'open', renderer);
@@ -139,6 +153,21 @@ for (const renderer of RENDERERS) {
     await call(page, 'close');
     await call(page, 'openLarge', renderer, true);
     expect((await differ(page, picture, await page.locator('#host').screenshot())).different).toBe(0);
+    await call(page, 'close');
+  });
+
+  test(`${renderer} shows every point at rest, with more of them than one frame can draw`, async ({ page }) => {
+    const { again, atOnce, coarse, frames, reference, total } = await call(page, 'openFull', renderer, false);
+    expect(frames[0]!.coarse).toBe(true);
+    for (const kind of ['start', 'rest', 'command']) {
+      const last = frames.filter((frame) => frame.kind === kind).at(-1)!;
+      expect(last.coarse).toBe(false);
+      expect(last.drawnPoints).toBeGreaterThan(total * 0.99);
+    }
+    for (const frame of frames.filter(({ kind }) => kind === 'gesture')) expect(frame.drawnPoints).toBeLessThan(total / 2);
+    expect(coarse).toBe(false);
+    expect(reference!.different).toBeLessThan(0.0005);
+    for (const { largest } of [again, atOnce]) expect(largest).toBeLessThanOrEqual(2);
     await call(page, 'close');
   });
 

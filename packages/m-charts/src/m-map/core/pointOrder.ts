@@ -1,9 +1,9 @@
-import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { countBits, countRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createMapBuffer, createRowValues, touchMapBuffer, type MapBuffer, type MapRowValues } from './buffers.js';
 import { ColumnHash } from './columnHash.js';
 import { encodePositions, type MapPositions } from './mercator.js';
 import {
-  BLOCK_ROWS, createBlocks, createBlockTest, createSampledOrder, fillBlocks, hasPosition, MAX_STEPS, pickInGroup, type Blocks, type SampledOrder,
+  BLOCK_ROWS, createBlocks, createSampledOrder, fillBlocks, findBlocks, getSampleSteps, hasPosition, pickInGroup, type Blocks, type SampledOrder,
 } from './spatialOrder.js';
 import type { UnitArea } from './viewport.js';
 
@@ -18,26 +18,58 @@ const MAX_TABLE_ORDER = 100_000;
 const MAX_DIRECT_ROWS = 2 ** 18;
 /** Rows that show until the order is ready. */
 const DRAFT_ROWS = 1_000_000;
+/** A mask with a smaller share of the rows gets an order of its own, so that the GPU does not have to skip the other ones. */
+const SPARSE_SHARE = 1 / 16;
+/** Skipping this many hidden rows costs about as much as drawing one. */
+const HIDDEN_ROWS = 8;
 /** Rows of one step, about half a millisecond. */
 const STEP_ROWS = 65_536;
+
+/** First position and number of rows, one after the other, from back to front. */
+type Runs = readonly number[];
 
 export interface VisibleRuns {
   /** Drawn rows stand for this many rows. */
   readonly weight: number;
-  /** First position and number of rows, one after the other. */
-  readonly runs: readonly number[];
+  readonly runs: Runs;
 }
 
-/** Rows to draw. */
-export interface DrawnRows extends VisibleRuns {
+/** Blocks that can have rows in an area. */
+interface VisibleBlocks {
+  /** The first block and the one after the last, one after the other. */
+  readonly blocks: readonly number[];
+  /** Visible rows in these blocks. */
+  readonly count: number;
+  /** All rows in these blocks. */
+  readonly size: number;
+}
+
+/** The rows that a mask lets through. */
+interface RowFlags {
+  /** Number of them in each block. */
+  readonly active: Uint8Array;
+  /** One bit per position. */
+  readonly buffer: MapBuffer;
+}
+
+/** Rows to draw in some areas. */
+export interface DrawnRows {
+  /** By area the runs of all visible rows of a view at rest, when there are too many for one frame. */
+  readonly allRuns: readonly Runs[] | null;
   /** One bit per position for visible rows. Null when all of them are visible. */
   readonly flags: MapBuffer | null;
   /** An even sample that shows until the order is ready. */
   readonly isDraft: boolean;
+  /** Values of all rows when `values` only has the ones of a sparse mask. A later mask needs them again. */
+  readonly kept: MapRowValues | null;
   /** Rows by position. */
   readonly rows: Uint32Array;
+  /** By area. */
+  readonly runs: readonly Runs[];
   /** X and Y by position. */
   readonly values: MapRowValues;
+  /** Drawn rows stand for this many rows. */
+  readonly weight: number;
 }
 
 export interface PositionColumns {
@@ -61,24 +93,24 @@ type RowVisitor = (row: number) => void;
 export class PointOrder {
   /** Changes when rows get another position in the order, also when it takes the place of a sample. */
   version = 0;
-  /** Visible rows of each block. Null when all of them are visible. */
-  private active: Uint8Array | null = null;
   private blocks: Blocks = new Uint32Array(0);
   private count = 0;
   private draft: DrawnRows | null = null;
   private endBlocks = new WeakMap<MapPositions, { readonly blocks: Blocks; readonly length: number; readonly version: number }>();
   private ends: readonly MapPositions[] = [];
+  /** By mask, for the visible rows and for selected ones. */
+  private flagsByMask = new WeakMap<RowMask, RowFlags>();
   private hash: ColumnHash | null;
-  private hasFlags = false;
   private isSorted = false;
   /** Positions of all rows, or of the first ones while there are more in `columns`. */
   private known: MapPositions;
   private mask: RowMask | undefined;
-  private rowFlags: MapBuffer | null = null;
   private rows: Uint32Array = new Uint32Array(0);
   /** Where each finer sample starts. */
   private starts: readonly number[] = [];
   private steps: Generator<undefined, void> | null = null;
+  /** Orders of the few rows that a mask lets through, or null when there are too many of them. */
+  private sparseOrders = new WeakMap<RowMask, PointOrder | null>();
   private readonly values: MapRowValues;
 
   /** With `columns` the order reads the positions on its own. `isHashed` when `matches` has to tell whether they changed. */
@@ -118,9 +150,7 @@ export class PointOrder {
 
   /** One bit per position for visible rows. Null when all of them are visible. */
   get flags(): MapBuffer | null {
-    this.prepare();
-    this.updateFlags();
-    return this.rowFlags;
+    return this.getFlags(this.mask)?.buffer ?? null;
   }
 
   /** Whether `advance` has nothing to do. */
@@ -181,8 +211,11 @@ export class PointOrder {
   /** `isRefilled` when the same mask can have other bits. */
   setMask(mask: RowMask | undefined, isRefilled = false): void {
     if (mask === this.mask && !isRefilled) return;
+    if (mask !== undefined && isRefilled) {
+      this.flagsByMask.delete(mask);
+      this.sparseOrders.delete(mask);
+    }
     this.mask = mask;
-    this.hasFlags = false;
     this.draft = null;
   }
 
@@ -216,57 +249,109 @@ export class PointOrder {
   }
 
   /**
-   * Rows inside of an area around an origin. Samples them evenly when there are
+   * Rows inside of areas around an origin. Samples them evenly when an area has
    * more than `budget`. With `ends` every row is a line to its end.
    */
-  getDrawn(area: UnitArea | null, originX: number, originY: number, budget: number, ends?: MapPositions): DrawnRows {
+  getDrawn(
+    areas: readonly (UnitArea | null)[], originX: number, originY: number, budget: number, { ends, isAtRest = false, limit = Infinity, mask = this.mask }: {
+      readonly ends?: MapPositions;
+      /** Up to `limit` rows need no sample then, and more of them come as `allRuns`. */
+      readonly isAtRest?: boolean;
+      /** With more visible rows, coarser samples are in front of finer ones. So more rows can follow behind the ones that show. */
+      readonly limit?: number;
+      /** Other rows than the visible ones, such as selected rows. The bits of this object never change. */
+      readonly mask?: RowMask;
+    } = {},
+  ): DrawnRows {
     if (!this.isSorted && this.rowCount > MAX_DIRECT_ROWS) {
       this.start();
-      return this.draft ??= this.createDraft();
+      const { draft } = this;
+      const { runs, ...drawn } = this.draft = draft ?? this.createDraft();
+      return { ...drawn, runs: areas.map(() => runs[0]!) };
     }
     this.draft = null;
-    const runs = this.getVisible(area, originX, originY, budget, ends);
-    return { ...runs, flags: this.flags, isDraft: false, rows: this.rows, values: this.values };
+    const sparse = mask === undefined || ends !== undefined ? null : this.getSparseOrder(mask);
+    if (sparse !== null) return { ...sparse.getDrawn(areas, originX, originY, budget, { isAtRest, limit }), kept: this.values };
+    const visible = areas.map((area) => this.findVisible(area, originX, originY, mask, ends));
+    const count = Math.max(...visible.map((blocks) => blocks.count));
+    const size = limit === Infinity ? 0 : Math.max(...visible.map((blocks) => blocks.size));
+    const isLayered = count > limit;
+    const isComplete = isAtRest && !isLayered && size <= limit * HIDDEN_ROWS;
+    const steps = isComplete ? 0 : Math.max(this.getSteps(count, budget), this.getSteps(size, budget * HIDDEN_ROWS));
+    return {
+      allRuns: isAtRest && !isComplete ? visible.map(({ blocks }) => this.getRuns(blocks, 0, isLayered)) : null,
+      flags: this.getFlags(mask)?.buffer ?? null,
+      isDraft: false,
+      kept: null,
+      rows: this.rows,
+      runs: visible.map(({ blocks }) => this.getRuns(blocks, steps, isLayered)),
+      values: this.values,
+      weight: 2 ** steps,
+    };
   }
 
   /** The same as positions in the order, which has to be ready. */
   getVisible(area: UnitArea | null, originX: number, originY: number, budget: number, ends?: MapPositions): VisibleRuns {
+    const { blocks, count } = this.findVisible(area, originX, originY, this.mask, ends);
+    const steps = this.getSteps(count, budget);
+    return { runs: this.getRuns(blocks, steps, false), weight: 2 ** steps };
+  }
+
+  private findVisible(area: UnitArea | null, originX: number, originY: number, mask: RowMask | undefined, ends?: MapPositions): VisibleBlocks {
     this.prepare();
-    this.updateFlags();
-    const { active, count: length, starts } = this;
-    const isVisible = createBlockTest(this.getBlocks(ends), area, originX, originY);
-    const blockCount = Math.ceil(length / BLOCK_ROWS);
-    const visible: number[] = [];
+    const active = this.getFlags(mask)?.active;
+    const blocks = findBlocks(this.getBlocks(ends), area, originX, originY);
     let count = 0;
-    for (let block = 0; block < blockCount; block += 1) {
-      if ((active !== null && active[block] === 0) || !isVisible(block)) continue;
-      count += active === null ? BLOCK_ROWS : active[block]!;
-      const last = visible.length - 1;
-      if (last >= 0 && visible[last] === block) visible[last] = block + 1;
-      else visible.push(block, block + 1);
+    for (let index = 0; index < blocks.length; index += 2) count += (blocks[index + 1]! - blocks[index]!) * BLOCK_ROWS;
+    if (active === undefined) return { blocks, count, size: count };
+    count = 0;
+    let size = 0;
+    const visible: number[] = [];
+    for (let index = 0; index < blocks.length; index += 2) {
+      for (let block = blocks[index]!; block < blocks[index + 1]!; block += 1) {
+        if (active[block] === 0) continue;
+        count += active[block]!;
+        size += BLOCK_ROWS;
+        const last = visible.length - 1;
+        if (last >= 0 && visible[last] === block) visible[last] = block + 1;
+        else visible.push(block, block + 1);
+      }
     }
-    const steps = getSteps(count, budget);
-    const sampleEnd = starts[MAX_STEPS - steps]!;
-    const sorted = starts.at(-1)!;
+    return { blocks: visible, count, size };
+  }
+
+  /** How often a sample leaves out every second row to stay below a budget. */
+  private getSteps(count: number, budget: number): number {
+    return Math.min(this.starts.length - 1, getSteps(count, budget));
+  }
+
+  /** The rows of a sample that leaves out every second row for some `steps`. */
+  private getRuns(blocks: readonly number[], steps: number, isLayered: boolean): Runs {
+    const { count: length, starts } = this;
+    const last = starts.length - 1;
+    const sampleEnd = starts[last - steps]!;
+    const sorted = starts[last]!;
+    // Rows of a stream are not part of a sample yet.
+    const ranges: (readonly [number, number])[] = [[0, sampleEnd], [steps === 0 ? sampleEnd : sorted, length]];
+    if (isLayered) {
+      ranges.shift();
+      for (let level = 0; level <= last - steps; level += 1) ranges.unshift([starts[level - 1] ?? 0, starts[level]!]);
+    }
     for (let gap = 1; ; gap *= 4) {
       const runs: number[] = [];
-      const add = (from: number, to: number) => {
-        if (from >= to) return;
-        const last = runs.length - 2;
-        if (last >= 0 && from - (runs[last]! + runs[last + 1]!) <= gap * BLOCK_ROWS) {
-          runs[last + 1] = to - runs[last]!;
-        } else {
-          runs.push(from, to - from);
+      let first = 0;
+      for (const [start, end] of ranges) {
+        if (isLayered) first = runs.length;
+        for (let index = findBlock(blocks, Math.floor(start / BLOCK_ROWS)); index < blocks.length; index += 2) {
+          const from = Math.max(start, blocks[index]! * BLOCK_ROWS);
+          const to = Math.min(end, blocks[index + 1]! * BLOCK_ROWS);
+          if (from >= end) break;
+          const before = runs.length - 2;
+          if (before >= first && from - (runs[before]! + runs[before + 1]!) <= gap * BLOCK_ROWS) runs[before + 1] = to - runs[before]!;
+          else runs.push(from, to - from);
         }
-      };
-      for (let index = 0; index < visible.length; index += 2) {
-        const from = visible[index]! * BLOCK_ROWS;
-        const to = Math.min(length, visible[index + 1]! * BLOCK_ROWS);
-        add(from, Math.min(to, sampleEnd));
-        // Rows of a stream are not part of a sample yet.
-        add(Math.max(from, steps === 0 ? sampleEnd : sorted), to);
       }
-      if (runs.length <= MAX_RUNS * 2) return { runs, weight: 2 ** steps };
+      if (runs.length <= MAX_RUNS * 2) return runs;
     }
   }
 
@@ -287,11 +372,10 @@ export class PointOrder {
   visitRows(area: UnitArea, originX: number, originY: number, visit: RowVisitor, ends?: MapPositions): void {
     if (this.isSorted || this.rowCount <= MAX_DIRECT_ROWS) {
       const { length, order } = this;
-      const isVisible = createBlockTest(this.getBlocks(ends), area, originX, originY);
-      for (let block = 0; block * BLOCK_ROWS < length; block += 1) {
-        if (!isVisible(block)) continue;
-        const end = Math.min(length, (block + 1) * BLOCK_ROWS);
-        for (let position = block * BLOCK_ROWS; position < end; position += 1) visit(order[position]!);
+      const blocks = findBlocks(this.getBlocks(ends), area, originX, originY);
+      for (let index = 0; index < blocks.length; index += 2) {
+        const end = Math.min(length, blocks[index + 1]! * BLOCK_ROWS);
+        for (let position = blocks[index]! * BLOCK_ROWS; position < end; position += 1) visit(order[position]!);
       }
       return;
     }
@@ -352,7 +436,7 @@ export class PointOrder {
       for (const [ends, blocks] of endBlocks) this.endBlocks.set(ends, { blocks, length: sorted.length, version: this.version });
       this.isSorted = true;
       this.draft = null;
-      this.hasFlags = false;
+      this.forgetMasks();
       this.blocks = sorted.blocks;
       this.count = this.values.length = sorted.length;
       this.rows = sorted.order;
@@ -361,6 +445,42 @@ export class PointOrder {
       this.addRows(known.count);
       yield;
     } while (this.hasLongTail());
+  }
+
+  /** After rows got another position. */
+  private forgetMasks(): void {
+    this.flagsByMask = new WeakMap();
+    this.sparseOrders = new WeakMap();
+  }
+
+  /** The rows of a mask in the same order, when there are only a few of them. */
+  private getSparseOrder(mask: RowMask): PointOrder | null {
+    this.prepare();
+    let sparse = this.sparseOrders.get(mask);
+    if (sparse !== undefined) return sparse;
+    sparse = null;
+    const size = this.count > MAX_DIRECT_ROWS ? countRowMask(mask) : Infinity;
+    if (size <= this.count * SPARSE_SHARE) {
+      const { count, known, rows, starts } = this;
+      const own = new Uint32Array(size);
+      let length = 0;
+      let position = 0;
+      const ownStarts = [...starts, count].map((end) => {
+        for (; position < end; position += 1) {
+          const row = rows[position]!;
+          if ((mask[row >>> 5]! >>> (row & 31) & 1) === 1) own[length++] = row;
+        }
+        return length;
+      });
+      sparse = new PointOrder(known);
+      sparse.isSorted = true;
+      sparse.blocks = createBlocks(known, own, length);
+      sparse.count = sparse.values.length = length;
+      sparse.rows = own;
+      sparse.starts = ownStarts.slice(0, -1);
+    }
+    this.sparseOrders.set(mask, sparse);
+    return sparse;
   }
 
   private hasLongTail(): boolean {
@@ -372,6 +492,7 @@ export class PointOrder {
   private addRows(start: number): void {
     const { count, valid, x } = this.known;
     if (start === count) return;
+    this.forgetMasks();
     const last = this.count;
     if (this.rows.length < last + count - start) {
       const rows = new Uint32Array(Math.max(x.length, last + count - start));
@@ -432,20 +553,21 @@ export class PointOrder {
     }
     this.version += 1;
     return {
-      flags: null, isDraft: true, rows: picked, runs: length === 0 ? [] : [0, length], weight,
+      allRuns: null, flags: null, isDraft: true, kept: null, rows: picked, runs: [length === 0 ? [] : [0, length]], weight,
       values: createRowValues(2, length, (start, size, out) => out.set(words32.subarray(start * 2, (start + size) * 2))),
     };
   }
 
-  private updateFlags(): void {
-    if (this.hasFlags) return;
-    this.hasFlags = true;
-    const { count, mask, rows } = this;
-    if (mask === undefined) {
-      this.active = null;
-      this.rowFlags = null;
-      return;
-    }
+  private getFlags(mask: RowMask | undefined): RowFlags | null {
+    if (mask === undefined) return null;
+    this.prepare();
+    let flags = this.flagsByMask.get(mask);
+    if (flags === undefined) this.flagsByMask.set(mask, flags = this.createFlags(mask));
+    return flags;
+  }
+
+  private createFlags(mask: RowMask): RowFlags {
+    const { count, rows } = this;
     const active = new Uint8Array(Math.ceil(count / BLOCK_ROWS));
     const words = new Uint32Array(Math.max(1, active.length * 2));
     for (let start = 0; start < count; start += 32) {
@@ -458,18 +580,21 @@ export class PointOrder {
       words[start >>> 5] = bits;
       active[start >>> 6]! += countBits(bits);
     }
-    this.active = active;
-    this.rowFlags = createMapBuffer(words);
+    return { active, buffer: createMapBuffer(words) };
   }
 }
 
-/** How often a sample leaves out every second row to stay below a budget. */
-const getSteps = (count: number, budget: number): number => Math.min(MAX_STEPS, Math.max(0, Math.ceil(Math.log2(count / budget))));
+const getSteps = (count: number, budget: number): number => Math.max(0, Math.ceil(Math.log2(count / budget)));
 
-function countBits(word: number): number {
-  let bits = word - (word >>> 1 & 0x5555_5555);
-  bits = (bits & 0x3333_3333) + (bits >>> 2 & 0x3333_3333);
-  return Math.imul(bits + (bits >>> 4) & 0x0f0f_0f0f, 0x0101_0101) >>> 24;
+/** Index of the first pair that ends behind a block. */
+function findBlock(blocks: readonly number[], block: number): number {
+  let [low, high] = [0, blocks.length / 2];
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (blocks[middle * 2 + 1]! > block) high = middle;
+    else low = middle + 1;
+  }
+  return low * 2;
 }
 
 function addToHash(hash: ColumnHash, x: ArrayLike<number>, y: ArrayLike<number>, start: number): void {
@@ -483,5 +608,5 @@ function createTableOrder(positions: MapPositions): SampledOrder {
   const order = new Uint32Array(positions.x.length);
   let length = 0;
   for (let row = 0; row < positions.count; row += 1) if (hasPosition(positions.valid, row)) order[length++] = row;
-  return { blocks: createBlocks(positions, order, length), length, order, starts: new Array<number>(MAX_STEPS + 1).fill(length) };
+  return { blocks: createBlocks(positions, order, length), length, order, starts: new Array<number>(getSampleSteps(0) + 1).fill(length) };
 }

@@ -4,7 +4,7 @@ import { ColumnHash } from '../../packages/m-charts/src/m-map/core/columnHash.ts
 import { encodePositions, latToRowUnits, lonToUnits, type MapPositions } from '../../packages/m-charts/src/m-map/core/mercator.ts';
 import { createPathRows, PathLevelBuilder, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathRows.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
-import { createBlocks, createSampledOrder, pickInGroup } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
+import { BLOCK_ROWS, createBlocks, createBlockTest, createSampledOrder, findBlocks, getSampleSteps, pickInGroup } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
 import { calculateMapDomain } from '../../packages/m-charts/src/m-map/core/viewport.ts';
 
 let state = 5;
@@ -113,10 +113,10 @@ for (const [name, [count, place]] of Object.entries(cases)) {
   };
   const check = (bits: Uint32Array | undefined) => {
     parts.setMask(bits);
-    const { flags, isDraft, rows, runs, values, weight } = parts.getDrawn(null, 0, 0, 3_000_000);
+    const { flags, isDraft, rows, runs: [runs], values, weight } = parts.getDrawn([null], 0, 0, 3_000_000);
     assert.ok(isDraft && flags === null);
     const drawn = rows.subarray(0, values.length);
-    assert.deepEqual([...runs], [0, drawn.length]);
+    assert.deepEqual(runs, [0, drawn.length]);
     const words = new Uint32Array(drawn.length * 2);
     values.write(0, drawn.length, words);
     const quarters = new Uint32Array(4);
@@ -151,7 +151,7 @@ for (const [name, [count, place]] of Object.entries(cases)) {
   parts.order.subarray(0, 100_000).forEach((row, position) => {
     if ((parts.flags!.data[position >>> 5]! >>> (position & 31) & 1) !== Number(isActive(row))) assert.fail(`flag of ${row}`);
   });
-  const { isDraft, runs, weight } = parts.getDrawn(null, 0, 0, 200_000);
+  const { isDraft, runs: [runs], weight } = parts.getDrawn([null], 0, 0, 200_000);
   assert.deepEqual({ runs, weight }, whole.getVisible(null, 0, 0, 200_000));
   assert.ok(!isDraft);
 
@@ -176,7 +176,7 @@ for (const [name, [count, place]] of Object.entries(cases)) {
     const reference = createBlocks(encodePositions(slice(count).x, slice(count).y), order.order, count);
     same(order.getBlocks(), reference, `blocks of ${count} rows`);
   };
-  assert.ok(order.getDrawn(null, 0, 0, 3_000_000).isDraft);
+  assert.ok(order.getDrawn([null], 0, 0, 3_000_000).isDraft);
   order.advance();
   order.append(slice(1_600_000), undefined);
   while (order.positions.count < 1_600_000) order.advance();
@@ -188,13 +188,91 @@ for (const [name, [count, place]] of Object.entries(cases)) {
   const { version } = order;
   order.append(slice(total), undefined);
   // The order before stays in use until the next one is ready.
-  assert.ok(!order.isSettled && order.version === version && !order.getDrawn(null, 0, 0, 3_000_000).isDraft);
+  assert.ok(!order.isSettled && order.version === version && !order.getDrawn([null], 0, 0, 3_000_000).isDraft);
   check(total);
   order.finish();
   assert.ok(order.version > version);
   check(total);
   const { runs, weight } = order.getVisible(null, 0, 0, 800_000);
   assert.deepEqual([weight, [...runs]], [4, [0, total / 4]]);
+}
+
+// More rows than one frame can draw: a sample in front, and the other rows behind it.
+{
+  const total = 700_000;
+  const positions = encodePositions(Float64Array.from({ length: total }, () => random() * 300 - 150), Float64Array.from({ length: total }, () => random() * 150 - 75));
+  const order = new PointOrder(positions);
+  order.finish();
+  const list = (runs: readonly number[]) => {
+    const found: number[] = [];
+    for (let index = 0; index < runs.length; index += 2) for (let at = 0; at < runs[index + 1]!; at += 1) found.push(runs[index]! + at);
+    return found;
+  };
+  const area = { maxX: 6e8, maxY: 5e8, minX: -4e8, minY: -3e8 };
+  // Around the antimeridian and for a second copy of the world, too.
+  for (const [originX, areas] of [[2 ** 31, [null]], [2 ** 31, [area]], [1e8, [area, { ...area, maxX: 9e8, minX: 5e8 }]]] as const) {
+    const all = order.getDrawn(areas, originX, 2 ** 31, 10_000, { isAtRest: true, limit: 15_000 });
+    const preview = order.getDrawn(areas, originX, 2 ** 31, 10_000, { limit: 15_000 });
+    const whole = order.getDrawn(areas, originX, 2 ** 31, 10_000, { isAtRest: true, limit: total * 2 });
+    assert.ok(all.weight > 1 && whole.weight === 1, `${all.weight} ${whole.weight}`);
+    assert.deepEqual([preview.weight, preview.allRuns, whole.allRuns], [all.weight, null, null]);
+    areas.forEach((view, index) => {
+      const [complete, sample] = [list(all.allRuns![index]!), list(all.runs[index]!)];
+      assert.deepEqual(preview.runs[index], all.runs[index]);
+      const known = new Set(complete);
+      assert.equal(known.size, complete.length);
+      // The search can join runs, so there can be rows around the view as well.
+      const isInside = (row: number) => {
+        if (view === null) return true;
+        const [dx, dy] = [positions.x[row]! - originX | 0, positions.y[row]! - 2 ** 31];
+        return dx >= view.minX && dx <= view.maxX && dy >= view.minY && dy <= view.maxY;
+      };
+      const inside = Array.from({ length: total }, (_, position) => position).filter((position) => isInside(order.order[position]!));
+      assert.ok(inside.length > 0 && inside.every((position) => known.has(position)));
+      assert.ok(complete.length < inside.length * 3, `${complete.length} for ${inside.length}`);
+      const front = sample.filter((position) => isInside(order.order[position]!));
+      same(front, complete.filter((position) => isInside(order.order[position]!)).slice(-front.length), 'the sample is in front');
+    });
+  }
+
+  // A few rows of a mask get an order of their own, and many of them use the bits.
+  for (const share of [0.01, 0.4]) {
+    const mask = new Uint32Array(Math.ceil(total / 32));
+    for (let row = 0; row < total; row += 1) if (random() < share) mask[row >>> 5]! |= 1 << (row & 31);
+    for (const drawn of [order.getDrawn([null], 0, 0, 1e6, { limit: 1e6, mask }), (order.setMask(mask), order.getDrawn([null], 0, 0, 1e6, { limit: 1e6 }))]) {
+      const { flags, kept, rows, runs: [runs], values } = drawn;
+      assert.equal(kept === null, share > 0.1);
+      const visible = list(runs!).filter((position) => flags === null || (flags.data[position >>> 5]! >>> (position & 31) & 1) === 1);
+      const words = new Uint32Array(values.length * 2);
+      values.write(0, values.length, words);
+      assert.ok(visible.every((position) => words[position * 2] === positions.x[rows[position]!] && words[position * 2 + 1] === positions.y[rows[position]!]));
+      const found = Uint32Array.from(visible, (position) => rows[position]!).sort();
+      same(found, Uint32Array.from({ length: total }, (_, row) => row).filter((row) => (mask[row >>> 5]! >>> (row & 31) & 1) === 1), 'rows of a mask');
+    }
+    order.setMask(undefined);
+  }
+
+  // Many hidden rows between the visible ones cost time as well.
+  const mask = new Uint32Array(Math.ceil(total / 32)).fill(0x0100_0101);
+  const { allRuns, flags, runs, weight } = order.getDrawn([null], 0, 0, 40_000, { isAtRest: true, limit: 70_000, mask });
+  const countVisible = (positions: readonly number[]) =>
+    list(positions).filter((position) => (flags!.data[position >>> 5]! >>> (position & 31) & 1) === 1).length;
+  assert.ok(weight === 2 && countVisible(allRuns![0]!) === total / 32 * 3 && countVisible(runs[0]!) < total / 32 * 2);
+
+  // The groups of blocks find the same blocks as a look at every block.
+  const blocks = order.getBlocks();
+  for (let round = 0; round < 200; round += 1) {
+    const [originX, originY] = [Math.floor(random() * 2 ** 32), Math.floor(random() * 2 ** 32)];
+    const size = 2 ** (18 + random() * 15);
+    const view = { maxX: size, maxY: size * random(), minX: -size * random(), minY: -size * random() };
+    const isVisible = createBlockTest(blocks, view, originX, originY);
+    const found = findBlocks(blocks, view, originX, originY);
+    const flags = new Uint8Array(blocks.length / 4);
+    for (let index = 0; index < found.length; index += 2) flags.fill(1, found[index], found[index + 1]);
+    for (let block = 0; block < flags.length; block += 1) if (isVisible(block) !== (flags[block] === 1)) assert.fail(`block ${block} in round ${round}`);
+  }
+  assert.equal(blocks.length / 4, Math.ceil(total / BLOCK_ROWS));
+  assert.deepEqual([1, 3e6, 25e6, 100e6].map(getSampleSteps), [6, 6, 6, 8]);
 }
 
 // The hash sees changes that others miss.

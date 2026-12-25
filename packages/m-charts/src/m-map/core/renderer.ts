@@ -2,7 +2,8 @@ import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import { visitParts, type MapRowValues } from './buffers.js';
 import type { MapCameraState } from './camera.js';
-import { MapScene, type MapFrame, type MapSceneOptions } from './scene.js';
+import { PointImages, type PointImageBackend, type PointImageStep } from './pointImages.js';
+import { MapScene, type MapFrame, type MapImage, type MapPart, type MapSceneOptions } from './scene.js';
 import { resolveMapSpec } from './spec.js';
 import type { MapColumns, MapLooks, MapMetricsEvent, MapPlotSpec } from './types.js';
 
@@ -40,7 +41,7 @@ export interface MapDrawMetrics {
 }
 
 /** What both renderers do around a draw call: options, size, scheduling and metrics. */
-export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'render' | 'resize'> {
+export abstract class MapRenderer implements PointImageBackend, Pick<XyRendererLike, 'dispose' | 'render' | 'resize'> {
   /** @internal */
   readonly scene: MapScene;
   protected readonly canvas: HTMLCanvasElement;
@@ -49,6 +50,7 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
   private gestureTimer: ReturnType<typeof setTimeout> | undefined;
   private hasSize = false;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly images = new PointImages(this, () => this.scheduleDraw());
   private isGesture = false;
   private isOrdering = false;
   private onMetrics: MapRendererOptions['onMetrics'];
@@ -62,11 +64,23 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
     this.scene = new MapScene({ ...options, spec: resolveMapSpec(spec) }, camera);
   }
 
+  /** Whether there is a GPU to draw with. */
+  protected abstract canDraw(): boolean;
   /** Draws and returns null when the renderer is not ready. */
   protected abstract drawFrame(frame: MapFrame): MapDrawMetrics | null;
   protected abstract release(): void;
-  /** Brings a part of the rows to the GPU before a frame needs it, see `PART_ROWS`. */
-  protected abstract uploadRows(source: MapRowValues, part: number): void;
+  /** @internal Brings a part of the rows to the GPU before a frame needs it, see `PART_ROWS`. */
+  abstract uploadRows(source: MapRowValues, part: number): void;
+  /** @internal See `PointImageBackend`. */
+  abstract beginImage(frame: MapFrame, options: { readonly levelCount: number; readonly maxReachPx: number }): void;
+  /** @internal */
+  abstract drawImageStep(frame: MapFrame, step: PointImageStep): void;
+  /** @internal */
+  abstract endImage(): MapImage;
+  /** @internal */
+  abstract releaseImageWork(): void;
+  /** @internal */
+  abstract waitForGpu(): Promise<unknown>;
   /** Whether the GPU still has frames to draw. Another one would only show up later. */
   protected isGpuBehind(): boolean {
     return false;
@@ -136,11 +150,11 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
     this.scheduleDraw();
   }
 
-  /** Draws at once, and never only a sample while the order of a large table is under way. */
+  /** Draws at once, and never only a sample of the points. */
   render(): void {
     if (this.isDisposed) return;
     this.scene.finishOrders();
-    this.draw(false);
+    this.draw(false, true);
   }
 
   dispose(): void {
@@ -150,6 +164,7 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
     clearTimeout(this.gestureTimer);
     clearTimeout(this.streamTimer);
     clearTimeout(this.idleTimer);
+    this.images.dispose();
     this.release();
     this.emitMetrics({ phase: 'dispose' });
   }
@@ -171,23 +186,30 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
     });
   }
 
-  protected draw(isPreview: boolean): void {
+  /** After the GPU was lost with everything on it. */
+  protected resetImages(): void {
+    this.images.reset();
+  }
+
+  protected draw(isPreview: boolean, isComplete = false): void {
     if (this.isDisposed || !this.hasSize) return;
     if (this.animationFrame !== 0) {
       cancelAnimationFrame(this.animationFrame);
       this.animationFrame = 0;
     }
     const startedAt = performance.now();
-    const frame = this.scene.getFrame(isPreview);
+    const sceneFrame = this.scene.getFrame(isPreview);
     void this.prepareOrders();
     const prepareMs = performance.now() - startedAt;
+    const { frame, hasSamples } = this.canDraw() ? this.images.apply(sceneFrame, { isComplete, isPreview }) : { frame: sceneFrame, hasSamples: false };
     const metrics = this.drawFrame(frame);
     if (metrics === null) return;
     this.emitMetrics({
       ...metrics,
       detail: JSON.stringify({
-        coarse: this.scene.isCoarse,
-        drawnPoints: frame.parts.reduce((sum, part) => sum + (part.kind === 'point' ? countRows(part.runs) : part.count), 0),
+        coarse: hasSamples || this.scene.isCoarse,
+        drawnPoints: frame.parts.flatMap((part): readonly MapPart[] => part.kind === 'image' ? part.parts : [part])
+          .reduce((sum, part) => sum + (part.kind === 'point' ? countRows(part.runs) : part.count), 0),
         prepareMs,
       }),
       durationMs: performance.now() - startedAt,
@@ -211,7 +233,7 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
   }
 
   /** All rows of a frame at once would take longer than the time between two frames. */
-  private async uploadFrame({ parts }: MapFrame): Promise<void> {
+  private async uploadFrame({ parts }: { readonly parts: readonly MapPart[] }): Promise<void> {
     let endsAt = performance.now() + GESTURE_ORDER_MS;
     for (const part of parts) {
       if (part.kind === 'stroke') continue;

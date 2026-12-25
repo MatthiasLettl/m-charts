@@ -6,9 +6,14 @@ export const BLOCK_ROWS = 64;
 /** Bounds of every `BLOCK_ROWS` rows: smallest X, largest X, smallest Y, largest Y. */
 export type Blocks = Uint32Array;
 
-/** The coarsest sample has every 64th row. */
-export const MAX_STEPS = 6;
-const CHUNK_ROWS = 2 ** MAX_STEPS;
+/** Blocks with common bounds, so that a search can skip most of them at once. */
+const GROUP_BLOCKS = 64;
+
+/** The coarsest sample has every 64th row, or fewer when that would still be too many for a frame. */
+const MIN_SAMPLE_STEPS = 6;
+const MAX_SAMPLE_ROWS = 400_000;
+/** How often the coarsest sample leaves out every second row. */
+export const getSampleSteps = (rows: number): number => Math.max(MIN_SAMPLE_STEPS, Math.ceil(Math.log2(rows / MAX_SAMPLE_ROWS)));
 /** Bits of a square that choose its part of the first pass. */
 const PART_BITS = 11;
 const PARTS = 2 ** PART_BITS;
@@ -208,55 +213,61 @@ class PartSorter {
 class SampleWriter {
   private readonly blocks: Blocks;
   /** Rows of the sorted order that belong together, as every sample has one of every 1, 2, 4, … of them. */
-  private readonly chunk: Places = { rows: new Uint32Array(CHUNK_ROWS), x: new Uint32Array(CHUNK_ROWS), y: new Uint32Array(CHUNK_ROWS) };
+  private readonly chunk: Places;
+  private readonly chunkRows: number;
   private index = 0;
   private readonly next: number[];
   private readonly order: Uint32Array;
-  private readonly picked = new Uint8Array(CHUNK_ROWS);
+  private readonly picked: Uint32Array;
   private readonly sizes: readonly number[];
+  private readonly steps: number;
 
   constructor(private readonly total: number, capacity: number) {
+    this.steps = getSampleSteps(total);
+    const size = this.chunkRows = 2 ** this.steps;
+    this.chunk = { rows: new Uint32Array(size), x: new Uint32Array(size), y: new Uint32Array(size) };
+    this.picked = new Uint32Array(size);
     this.order = new Uint32Array(capacity);
     this.blocks = new Uint32Array(Math.ceil(total / BLOCK_ROWS) * 4);
     for (let at = 0; at < this.blocks.length; at += 2) this.blocks[at] = 0xffff_ffff;
-    this.sizes = Array.from({ length: MAX_STEPS + 2 }, (_, steps) => (steps > MAX_STEPS ? 0 : Math.ceil(total / 2 ** steps)));
+    this.sizes = Array.from({ length: this.steps + 2 }, (_, steps) => (steps > this.steps ? 0 : Math.ceil(total / 2 ** steps)));
     this.next = this.sizes.slice(1);
   }
 
   /** The rows at some places of a part that starts at `start`. */
   add(from: Places, start: number, places: Uint32Array, first: number, end: number): void {
-    const { rows, x, y } = this.chunk;
+    const { chunk: { rows, x, y }, chunkRows } = this;
     let { index } = this;
     for (let at = first - start; at < end - start; at += 1) {
       const place = start + places[at]!;
-      const target = index % CHUNK_ROWS;
+      const target = index & chunkRows - 1;
       rows[target] = from.rows[place]!;
       x[target] = from.x[place]!;
       y[target] = from.y[place]!;
       index += 1;
-      if (target === CHUNK_ROWS - 1) this.writeChunk(index / CHUNK_ROWS - 1);
+      if (target === chunkRows - 1) this.writeChunk(index / chunkRows - 1);
     }
     this.index = index;
   }
 
   finish(): SampledOrder {
-    const { index, sizes, total } = this;
-    for (let position = index - index % CHUNK_ROWS; position < index; position += 1) {
+    const { chunkRows, index, sizes, total } = this;
+    for (let position = index - index % chunkRows; position < index; position += 1) {
       let steps = 0;
-      for (let place = position; steps < MAX_STEPS; steps += 1) {
+      for (let place = position; steps < this.steps; steps += 1) {
         const isAlone = (place ^ 1) >= sizes[steps]!;
         if (!isAlone && (place & 1) !== pickOfTwo(place >>> 1)) break;
         place >>>= 1;
       }
-      this.write(position % CHUNK_ROWS, this.next[steps]!++);
+      this.write(position % chunkRows, this.next[steps]!++);
     }
     return { blocks: this.blocks, length: total, order: this.order, starts: sizes.slice(0, -1).reverse() };
   }
 
   private writeChunk(chunk: number): void {
-    const { next, picked } = this;
-    for (let place = 0; place < CHUNK_ROWS; place += 1) picked[place] = place;
-    for (let steps = 0, pairs = CHUNK_ROWS / 2; steps < MAX_STEPS; steps += 1, pairs /= 2) {
+    const { chunkRows, next, picked } = this;
+    for (let place = 0; place < chunkRows; place += 1) picked[place] = place;
+    for (let steps = 0, pairs = chunkRows / 2; steps < this.steps; steps += 1, pairs /= 2) {
       let target = next[steps]!;
       for (let pair = 0; pair < pairs; pair += 1) {
         const pick = pickOfTwo(chunk * pairs + pair);
@@ -266,7 +277,7 @@ class SampleWriter {
       }
       next[steps] = target;
     }
-    this.write(picked[0]!, next[MAX_STEPS]!++);
+    this.write(picked[0]!, next[this.steps]!++);
   }
 
   private write(place: number, target: number): void {
@@ -400,6 +411,74 @@ export function createBlockTest(blocks: Blocks, area: Area | null, originX: numb
     return blocks[at + 2]! <= bottom && blocks[at + 3]! >= top && minX <= maxX &&
       ((minX <= end && maxX >= start) || (minX + world <= end));
   };
+}
+
+/** Whether an area contains a block. */
+function createInsideTest(blocks: Blocks, area: Area | null, originX: number, originY: number): (block: number) => boolean {
+  if (area === null) return () => true;
+  const world = 0x1_0000_0000;
+  const spanX = area.maxX - area.minX;
+  const left = originX + area.minX;
+  const top = originY + area.minY;
+  const bottom = originY + area.maxY;
+  const start = left - Math.floor(left / world) * world;
+  const end = start + spanX;
+  return (block) => {
+    const at = block * 4;
+    if (blocks[at + 2]! < top || blocks[at + 3]! > bottom) return false;
+    if (spanX >= world) return true;
+    const minX = blocks[at]!;
+    const maxX = blocks[at + 1]!;
+    return (minX >= start && maxX <= end) || (minX + world >= start && maxX + world <= end);
+  };
+}
+
+const groupsByBlocks = new WeakMap<Blocks, Blocks>();
+
+/** Bounds of every `GROUP_BLOCKS` blocks. Blocks never change. */
+function getGroups(blocks: Blocks): Blocks {
+  let groups = groupsByBlocks.get(blocks);
+  if (groups !== undefined) return groups;
+  groups = new Uint32Array(Math.ceil(blocks.length / 4 / GROUP_BLOCKS) * 4);
+  for (let group = 0; group < groups.length; group += 4) {
+    let [minX, maxX, minY, maxY] = [0xffff_ffff, 0, 0xffff_ffff, 0];
+    const end = Math.min(blocks.length, (group + 4) * GROUP_BLOCKS);
+    for (let at = group * GROUP_BLOCKS; at < end; at += 4) {
+      minX = Math.min(minX, blocks[at]!);
+      maxX = Math.max(maxX, blocks[at + 1]!);
+      minY = Math.min(minY, blocks[at + 2]!);
+      maxY = Math.max(maxY, blocks[at + 3]!);
+    }
+    groups[group] = minX;
+    groups[group + 1] = maxX;
+    groups[group + 2] = minY;
+    groups[group + 3] = maxY;
+  }
+  groupsByBlocks.set(blocks, groups);
+  return groups;
+}
+
+/** The blocks that can have positions inside of an area, as the first one and the one after the last, one after the other. */
+export function findBlocks(blocks: Blocks, area: Area | null, originX: number, originY: number): number[] {
+  const found: number[] = [];
+  const add = (from: number, to: number) => {
+    const last = found.length - 1;
+    if (last >= 0 && found[last] === from) found[last] = to;
+    else found.push(from, to);
+  };
+  const groups = getGroups(blocks);
+  const isGroupVisible = createBlockTest(groups, area, originX, originY);
+  const isGroupInside = createInsideTest(groups, area, originX, originY);
+  const isVisible = createBlockTest(blocks, area, originX, originY);
+  const count = blocks.length / 4;
+  for (let group = 0; group * GROUP_BLOCKS < count; group += 1) {
+    if (!isGroupVisible(group)) continue;
+    const start = group * GROUP_BLOCKS;
+    const end = Math.min(count, start + GROUP_BLOCKS);
+    if (isGroupInside(group)) add(start, end);
+    else for (let block = start; block < end; block += 1) if (isVisible(block)) add(block, block + 1);
+  }
+  return found;
 }
 
 /** Whether a way between two rows can be inside of an area. */

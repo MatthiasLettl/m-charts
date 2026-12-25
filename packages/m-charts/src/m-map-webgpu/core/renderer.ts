@@ -1,11 +1,13 @@
 import {
   createMapBuffer, PART_ROWS, partWords, STROKE_WORDS, visitParts, type MapBuffer, type MapRowValues,
 } from '../../m-map/core/buffers.js';
+import type { PointImageStep } from '../../m-map/core/pointImages.js';
 import { MapRenderer, MAX_PENDING_FRAMES, type MapDrawMetrics } from '../../m-map/core/renderer.js';
-import type { MapFrame, MapPart } from '../../m-map/core/scene.js';
+import type { MapFrame, MapImage, MapImagePart, MapPart, MapPointPart } from '../../m-map/core/scene.js';
 import { getStrokeEndSteps, MAP_UNIFORM_BYTES, writeMapUniforms } from '../../m-map/core/uniforms.js';
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
+import { WebgpuCoverage, type WebgpuCoverageImage } from '../../plot-engine-webgpu/core/coverage.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
 import { WebgpuTimestampProfiler } from '../../plot-engine-webgpu/core/timestampProfiler.js';
 import { MAP_WEBGPU_SHADER } from './shaders.js';
@@ -33,6 +35,16 @@ interface GpuRows {
   version: number;
 }
 
+/** A value of the shaders per part, each at a place of its own. */
+interface GpuUniforms {
+  readonly buffer: GPUBuffer;
+  readonly group: GPUBindGroup;
+}
+
+interface WebgpuImage extends MapImage {
+  readonly image: WebgpuCoverageImage;
+}
+
 interface GpuResources {
   readonly buffers: Map<MapBuffer, GpuBuffer>;
   readonly flagLayout: GPUBindGroupLayout;
@@ -43,10 +55,12 @@ interface GpuResources {
   readonly uniformLayout: GPUBindGroupLayout;
   readonly uniformStride: number;
   color: GPUTexture | null;
+  /** Only for images of many rows. */
+  coverage: WebgpuCoverage | null;
   depth: GPUTexture | null;
+  imageUniforms: GpuUniforms | null;
   pendingFrames: number;
-  uniformGroup: GPUBindGroup | null;
-  uniforms: GPUBuffer | null;
+  uniforms: GpuUniforms | null;
 }
 
 export class MapWebgpuRenderer extends MapRenderer {
@@ -57,6 +71,7 @@ export class MapWebgpuRenderer extends MapRenderer {
   private frameNumber = 0;
   private gpu: GpuResources | null = null;
   private gpuTimer: WebgpuTimestampProfiler | null = null;
+  private image: { hasLevels: boolean; hasMarks: boolean; readonly levelCount: number } | null = null;
   /** Stands for no filter, and for the height of flat layers. */
   private readonly noFlags = createMapBuffer(new Uint32Array(1));
   private readonly noAltitude = createMapBuffer(new Float32Array(1));
@@ -89,6 +104,10 @@ export class MapWebgpuRenderer extends MapRenderer {
     if (this.context !== null) await waitForGpuWork(this.context.device.queue);
   }
 
+  protected canDraw(): boolean {
+    return this.context !== null && this.gpu !== null;
+  }
+
   protected drawFrame(frame: MapFrame): MapDrawMetrics | null {
     const { context, gpu } = this;
     if (context === null || gpu === null) return null;
@@ -97,7 +116,7 @@ export class MapWebgpuRenderer extends MapRenderer {
     this.uploadBytes = 0;
     const samples = frame.parts.some(({ kind }) => kind === 'stroke') ? STROKE_SAMPLES : 1;
     this.resizeTargets(device, gpu, context.format, samples);
-    this.writeUniforms(device, gpu, frame);
+    gpu.uniforms = writeUniforms(device, gpu, gpu.uniforms, frame, frame.parts);
     const encoder = device.createCommandEncoder({ label: 'map frame encoder' });
     const timing = this.gpuTimer?.beginFrame();
     const target = canvasContext.getCurrentTexture().createView();
@@ -119,7 +138,14 @@ export class MapWebgpuRenderer extends MapRenderer {
     });
     let drawCalls = 0;
     frame.parts.forEach((part, index) => {
-      pass.setBindGroup(0, gpu.uniformGroup, [index * gpu.uniformStride]);
+      if (part.kind === 'image') {
+        const target = { depthFormat: samples > 1 ? DEPTH_FORMAT : undefined, format: context.format, samples } as const;
+        gpu.coverage!.drawImage(pass, target, (part.image as WebgpuImage).image, 0, 0);
+        part.parts.forEach((own) => this.keepRows(gpu, own));
+        drawCalls += 1;
+        return;
+      }
+      pass.setBindGroup(0, gpu.uniforms!.group, [index * gpu.uniformStride]);
       drawCalls += this.drawPart(device, gpu, pass, context.format, frame, part, samples);
     });
     pass.end();
@@ -150,8 +176,52 @@ export class MapWebgpuRenderer extends MapRenderer {
     return (this.gpu?.pendingFrames ?? 0) >= MAX_PENDING_FRAMES;
   }
 
-  protected uploadRows(source: MapRowValues, part: number): void {
+  uploadRows(source: MapRowValues, part: number): void {
     if (this.context !== null && this.gpu !== null) this.uploadPart(this.context.device, this.gpu, source, part);
+  }
+
+  beginImage({ heightPx, widthPx }: MapFrame, { levelCount }: { readonly levelCount: number }): void {
+    const { context, gpu } = this;
+    if (context === null || gpu === null) return;
+    gpu.coverage ??= new WebgpuCoverage(context.device);
+    gpu.coverage.prepareImage(widthPx, heightPx, levelCount);
+    this.image = { hasLevels: false, hasMarks: false, levelCount };
+  }
+
+  drawImageStep(frame: MapFrame, { draws, isRefreshed }: PointImageStep): void {
+    const { context, gpu } = this;
+    if (context === null || gpu === null) return;
+    const { device } = context;
+    const coverage = gpu.coverage!;
+    const image = this.image!;
+    const encoder = device.createCommandEncoder({ label: 'map image encoder' });
+    if (isRefreshed) coverage.encodeLevels(encoder, image.levelCount);
+    image.hasLevels ||= isRefreshed;
+    gpu.imageUniforms = writeUniforms(device, gpu, gpu.imageUniforms, frame, draws.map(({ part }) => part), image.hasLevels ? image.levelCount : 0);
+    const { group } = gpu.imageUniforms;
+    coverage.encodeMarks(encoder, !image.hasMarks, (pass) => {
+      pass.setBindGroup(2, coverage.vertexGroup);
+      draws.forEach(({ part, runs }, index) => {
+        pass.setBindGroup(0, group, [index * gpu.uniformStride]);
+        const pipeline = getPipeline(device, gpu, WebgpuCoverage.format, 'image', 1, !('data' in part.looks), part.altitudes !== null);
+        this.drawPoints(device, gpu, pass, part, runs, pipeline);
+      });
+    });
+    image.hasMarks = true;
+    device.queue.submit([encoder.finish()]);
+  }
+
+  endImage(): WebgpuImage {
+    const image = this.gpu!.coverage!.takeImage();
+    return { dispose: () => image.texture.destroy(), image };
+  }
+
+  releaseImageWork(): void {
+    this.gpu?.coverage?.release();
+  }
+
+  async waitForGpu(): Promise<void> {
+    if (this.context !== null) await waitForGpuWork(this.context.device.queue).catch(() => undefined);
   }
 
   protected release(): void {
@@ -175,10 +245,29 @@ export class MapWebgpuRenderer extends MapRenderer {
       pass.draw(4 * (getStrokeEndSteps(part.maxWidth * sizeScale * pixelRatio) + 1), part.count - 1);
       return 1;
     }
-    const { altitudes, flags, looks, positions, runs } = part;
-    if (runs.length === 0) return 0;
+    this.keepRows(gpu, part);
+    if (part.runs.length === 0) return 0;
+    return this.drawPoints(
+      device, gpu, pass, part, part.runs, getPipeline(device, gpu, format, 'point', samples, !('data' in part.looks), part.altitudes !== null),
+    );
+  }
+
+  /** Rows of an image stay on the GPU, since the next view needs them again. */
+  private keepRows(gpu: GpuResources, { altitudes, flags, kept, looks, positions }: MapPointPart): void {
+    for (const values of [altitudes, looks, positions, ...kept]) {
+      const rows = values !== null && 'write' in values ? gpu.rowValues.get(values) : undefined;
+      if (rows !== undefined) rows.usedAt = this.frameNumber;
+    }
+    const target = flags === null ? undefined : gpu.buffers.get(flags);
+    if (target !== undefined) target.usedAt = this.frameNumber;
+  }
+
+  private drawPoints(
+    device: GPUDevice, gpu: GpuResources, pass: GPURenderPassEncoder, { altitudes, flags, looks, positions }: MapPointPart, runs: readonly number[],
+    pipeline: GPURenderPipeline,
+  ): number {
     const isUniform = 'data' in looks;
-    pass.setPipeline(getPipeline(device, gpu, format, 'point', samples, !isUniform, altitudes !== null));
+    pass.setPipeline(pipeline);
     if (isUniform) pass.setVertexBuffer(1, this.upload(device, gpu, looks));
     if (altitudes === null) pass.setVertexBuffer(2, this.upload(device, gpu, this.noAltitude));
     const flagGroup = this.getFlags(device, gpu, flags ?? this.noFlags);
@@ -308,13 +397,16 @@ export class MapWebgpuRenderer extends MapRenderer {
 
   private destroyResources(): void {
     const { gpu } = this;
+    this.resetImages();
     this.gpuTimer?.dispose();
     this.gpuTimer = null;
     this.gpu = null;
     if (gpu === null) return;
     gpu.color?.destroy();
     gpu.depth?.destroy();
-    gpu.uniforms?.destroy();
+    gpu.uniforms?.buffer.destroy();
+    gpu.imageUniforms?.buffer.destroy();
+    gpu.coverage?.destroy();
     for (const { buffer } of gpu.buffers.values()) buffer.destroy();
     for (const rows of gpu.rowValues.values()) destroyParts(rows);
   }
@@ -329,21 +421,28 @@ export class MapWebgpuRenderer extends MapRenderer {
     gpu.color = needsTargets ? device.createTexture({ ...settings, format, label: 'map samples' }) : null;
     gpu.depth = needsTargets ? device.createTexture({ ...settings, format: DEPTH_FORMAT, label: 'map order' }) : null;
   }
+}
 
-  private writeUniforms(device: GPUDevice, gpu: GpuResources, frame: MapFrame): void {
-    const size = Math.max(1, frame.parts.length) * gpu.uniformStride;
-    if (gpu.uniforms === null || gpu.uniforms.size < size) {
-      gpu.uniforms?.destroy();
-      gpu.uniforms = device.createBuffer({ label: 'map uniforms', size: size * 2, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM });
-      gpu.uniformGroup = device.createBindGroup({
-        entries: [{ binding: 0, resource: { buffer: gpu.uniforms, size: MAP_UNIFORM_BYTES } }],
-        layout: gpu.uniformLayout,
-      });
-    }
-    const data = new ArrayBuffer(size);
-    frame.parts.forEach((part, index) => writeMapUniforms(frame, part, data, index * gpu.uniformStride));
-    device.queue.writeBuffer(gpu.uniforms, 0, data);
+/** Uses the last buffer again when it is large enough. */
+function writeUniforms(
+  device: GPUDevice, { uniformLayout, uniformStride }: GpuResources, last: GpuUniforms | null, frame: MapFrame,
+  parts: readonly (MapImagePart | MapPart)[], levelCount = 0,
+): GpuUniforms {
+  const size = Math.max(1, parts.length) * uniformStride;
+  let uniforms = last;
+  if (uniforms === null || uniforms.buffer.size < size) {
+    uniforms?.buffer.destroy();
+    const buffer = device.createBuffer({ label: 'map uniforms', size: size * 2, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM });
+    uniforms = {
+      buffer, group: device.createBindGroup({ entries: [{ binding: 0, resource: { buffer, size: MAP_UNIFORM_BYTES } }], layout: uniformLayout }),
+    };
   }
+  const data = new ArrayBuffer(size);
+  parts.forEach((part, index) => {
+    if (part.kind !== 'image') writeMapUniforms(frame, part, data, index * uniformStride, levelCount);
+  });
+  device.queue.writeBuffer(uniforms.buffer, 0, data);
+  return uniforms;
 }
 
 function destroyParts({ parts }: GpuRows): void {
@@ -365,14 +464,15 @@ function createResources(device: GPUDevice): GpuResources {
   return {
     buffers: new Map(),
     color: null,
+    coverage: null,
     depth: null,
     flagLayout,
+    imageUniforms: null,
     layout: device.createPipelineLayout({ bindGroupLayouts: [uniformLayout, flagLayout] }),
     module: device.createShaderModule({ code: MAP_WEBGPU_SHADER, label: 'map shader' }),
     pendingFrames: 0,
     pipelines: new Map(),
     rowValues: new Map(),
-    uniformGroup: null,
     uniformLayout,
     uniforms: null,
     uniformStride: Math.ceil(MAP_UNIFORM_BYTES / device.limits.minUniformBufferOffsetAlignment) *
@@ -381,14 +481,14 @@ function createResources(device: GPUDevice): GpuResources {
 }
 
 function getPipeline(
-  device: GPUDevice, gpu: GpuResources, format: GPUTextureFormat, kind: 'path' | 'point' | 'stroke', samples: number,
+  device: GPUDevice, gpu: GpuResources, format: GPUTextureFormat, kind: 'image' | 'path' | 'point' | 'stroke', samples: number,
   hasLooks: boolean, hasAltitudes: boolean,
 ): GPURenderPipeline {
   const key = `${kind} ${samples} ${hasLooks} ${hasAltitudes}`;
   let pipeline = gpu.pipelines.get(key);
   if (pipeline === undefined) {
-    const { layout, module } = gpu;
-    const name = kind === 'point' ? 'point' : 'stroke';
+    const { coverage, flagLayout, layout, module, uniformLayout } = gpu;
+    const isPoint = kind === 'image' || kind === 'point';
     pipeline = device.createRenderPipeline({
       // Paths have one color even where they cross themselves.
       ...(samples > 1 && {
@@ -397,7 +497,7 @@ function getPipeline(
         },
       }),
       fragment: {
-        entryPoint: `${name}Fragment`,
+        entryPoint: isPoint ? 'pointFragment' : 'strokeFragment',
         module,
         targets: [{
           blend: {
@@ -408,12 +508,12 @@ function getPipeline(
         }],
       },
       label: `map ${key}`,
-      layout,
+      layout: kind === 'image' ? device.createPipelineLayout({ bindGroupLayouts: [uniformLayout, flagLayout, coverage!.vertexLayout] }) : layout,
       multisample: { count: samples },
       primitive: { topology: 'triangle-strip' },
       vertex: {
         // A buffer with a step of 0 has one value for all rows.
-        buffers: kind === 'point' ? [
+        buffers: isPoint ? [
           { arrayStride: 8, attributes: [{ format: 'uint32x2', offset: 0, shaderLocation: 0 }], stepMode: 'instance' },
           { arrayStride: hasLooks ? 8 : 0, attributes: [{ format: 'uint32x2', offset: 0, shaderLocation: 1 }], stepMode: 'instance' },
           { arrayStride: hasAltitudes ? 4 : 0, attributes: [{ format: 'float32', offset: 0, shaderLocation: 2 }], stepMode: 'instance' },
@@ -437,7 +537,7 @@ function getPipeline(
             stepMode: 'instance',
           },
         ],
-        entryPoint: `${name}Vertex`,
+        entryPoint: isPoint ? `${kind}Vertex` : 'strokeVertex',
         module,
       },
     });

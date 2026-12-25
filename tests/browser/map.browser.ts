@@ -177,6 +177,108 @@ export async function openLarge(renderer: ResolvedPlotRenderer, isDirect: boolea
   return { early, first: frames[0]!, last: frames.at(-1)!, late, total };
 }
 
+/** What the canvas shows on a white page, read in the same task as the frame. */
+function readCanvas() {
+  const { height, width } = host.querySelector('canvas')!;
+  const context = new OffscreenCanvas(width, height).getContext('2d', { willReadFrequently: true })!;
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, width, height);
+  context.drawImage(host.querySelector('canvas')!, 0, 0);
+  return context.getImageData(0, 0, width, height).data;
+}
+
+function compare(left: ArrayLike<number>, right: ArrayLike<number>) {
+  let largest = 0;
+  let different = 0;
+  for (let index = 0; index < left.length; index += 1) {
+    const distance = Math.abs(left[index]! - right[index]!);
+    largest = Math.max(largest, distance);
+    different += Number(distance > 2);
+  }
+  return { different: different / left.length, largest };
+}
+
+/**
+ * More visible points than one frame can draw. All of them have the same
+ * translucent color, so their order makes no difference and a simple reference
+ * can add up every single one. `isColorful` has looks and a selection instead.
+ */
+export async function openFull(renderer: ResolvedPlotRenderer, isColorful: boolean) {
+  const total = 3_300_000;
+  let state = 1;
+  const random = () => (state = Math.imul(state ^ state >>> 15, 0x2c1b_3c6d) + 0x9e37_79b9 | 0, (state >>> 0) / 2 ** 32);
+  // Dense places that hide most of their marks, and lone marks around them.
+  const x = Float64Array.from({ length: total }, (_, row) => (row % 200 === 0 ? 2 + random() * 4 : 2 + row % 3 * 1.5 + random() * random() * 0.8));
+  const lat = Float64Array.from({ length: total }, (_, row) => (row % 200 === 0 ? 53.4 + random() * 1.2 : 53.5 + row % 2 * 0.6 + random() * 0.3));
+  const size = Float32Array.from({ length: total }, () => 0.5 + Math.floor(random() * 40) / 16);
+  const color = [30, 90, 160] as const;
+  const frames: { coarse: boolean; drawnPoints: number; kind: string }[] = [];
+  let kind = 'start';
+  let picture = new Uint8ClampedArray(0);
+  plot = await createMapPlot(host, {
+    columns: {
+      ids: [], size, x, y: { lat },
+      ...(isColorful && { color: Uint32Array.from(x, (_, row) => (Math.imul(row, 0x9e37_7900) | 0x40 | row % 191) >>> 0), shape: Uint8Array.from(x, (_, row) => row % 5) }),
+    },
+    onMetrics: ({ detail, phase }) => {
+      if (phase !== 'render') return;
+      frames.push({ ...JSON.parse(String(detail)) as { coarse: boolean; drawnPoints: number }, kind });
+      if (!frames.at(-1)!.coarse) picture = readCanvas();
+    },
+    renderer, ...(isColorful && { selectedSourceIndices: Uint32Array.from({ length: total / 2 }, (_, index) => index * 2) }),
+    spec: { layers: [{ color: [...color, 255], opacity: 0.2, type: 'point', yKey: 'lat' }] }, viewport: start,
+  });
+  const finish = async () => {
+    await settle(20);
+    while (frames.at(-1)?.coarse !== false) await settle(20);
+    return picture;
+  };
+  const stepwise = await finish();
+  kind = 'gesture';
+  for (let step = 0; step < 6; step += 1) {
+    plot.commands.setViewport({ ...start, center: { x: 4 + step * 0.1, y: 54 } }, 'drag', 'preview');
+    // The third one has time to start with all rows, which the next one stops.
+    await settle(step === 2 ? 60 : 16);
+  }
+  plot.commands.setViewport(start, 'drag', 'commit');
+  kind = 'rest';
+  const again = await finish();
+  // Every row before the command returns.
+  kind = 'command';
+  plot.commands.setViewport({ ...start, zoom: 6.9 }, 'drag', 'commit');
+  plot.commands.setViewport(start, 'drag', 'commit');
+  plot.commands.render();
+  const atOnce = picture;
+  const { coarse } = frames.at(-1)!;
+
+  let reference: Uint8ClampedArray | null = null;
+  if (!isColorful) {
+    const { height, width } = host.querySelector('canvas')!;
+    const through = new Float64Array(width * height).fill(1);
+    const world = 512 * 2 ** start.zoom;
+    const mercator = (value: number) => 0.5 - Math.asinh(Math.tan(value * Math.PI / 180)) / (2 * Math.PI);
+    for (let row = 0; row < total; row += 1) {
+      const centerX = (x[row]! - 4) / 360 * world + width / 2;
+      const centerY = (mercator(lat[row]!) - mercator(54)) * world + height / 2;
+      const radius = Math.max(1, size[row]!);
+      for (let py = Math.max(0, Math.floor(centerY - radius - 1)); py <= Math.min(height - 1, centerY + radius + 1); py += 1) {
+        for (let px = Math.max(0, Math.floor(centerX - radius - 1)); px <= Math.min(width - 1, centerX + radius + 1); px += 1) {
+          const inside = Math.min(1, Math.max(0, 0.5 + radius - Math.hypot(px + 0.5 - centerX, py + 0.5 - centerY)));
+          through[py * width + px]! *= 1 - inside * 0.2;
+        }
+      }
+    }
+    reference = Uint8ClampedArray.from({ length: width * height * 4 }, (_, index) => {
+      const channel = index % 4;
+      return channel === 3 ? 255 : color[channel as 0 | 1 | 2] + (255 - color[channel as 0 | 1 | 2]) * through[index >>> 2]!;
+    });
+  }
+  return {
+    again: compare(stepwise, again), atOnce: compare(stepwise, atOnce), coarse, frames,
+    reference: reference && compare(stepwise, reference), total,
+  };
+}
+
 /** Marks near both poles in a small chart, which only a zoom below 0 shows together. */
 export async function openFarAway(renderer: ResolvedPlotRenderer) {
   const { cssText } = host.style;

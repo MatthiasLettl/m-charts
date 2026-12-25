@@ -1,0 +1,318 @@
+import { COVERAGE_BLOCK_ROWS, getCoverageLevels } from '../../plot-engine/core/coverage.js';
+import { yieldToPage } from '../../plot-engine/core/rowWork.js';
+import { visitParts, type MapRowValues } from './buffers.js';
+import type { MapFrame, MapImage, MapPart, MapPointPart } from './scene.js';
+import { MAP_UNIFORM_BYTES, writeMapUniforms } from './uniforms.js';
+
+/** Marks of the first step. Later ones know which pixels they cover. */
+const MAX_FIRST_ROWS = 262_144;
+const MIN_FIRST_ROWS = 16_384;
+/** The first step draws about this many marks over every pixel. */
+const FIRST_LAYERS = 4;
+const START_STEP_ROWS = 1_048_576;
+const MIN_STEP_ROWS = 65_536;
+const MAX_STEP_ROWS = 8_388_608;
+/** The GPU works on a step for about this long, so that a gesture never has to wait for long. */
+const STEP_MS = 8;
+const SAME_TIME_MS = 1;
+/** Steps on their way to the GPU. The second one starts while the page hears about the end of the first one. */
+const MAX_PENDING_STEPS = 2;
+/** Uploads and commands of one task. */
+const TASK_MS = 5;
+/** Views that change in every frame need no image. */
+const START_DELAY_MS = 24;
+/** More rows of a stream than this need a new image. Until then they are drawn above the last one. */
+const MAX_NEW_ROWS = 262_144;
+/** What only drawing needs is freed after this time without a new image. */
+const RELEASE_DELAY_MS = 2_000;
+
+export interface PointImageStep {
+  /** From back to front. */
+  readonly draws: readonly { readonly part: MapPointPart; readonly runs: readonly number[] }[];
+  /** Whether to look for covered pixels before this step. */
+  readonly isRefreshed: boolean;
+  readonly rows: number;
+}
+
+/** What a renderer does for one image at a time. */
+export interface PointImageBackend {
+  beginImage(frame: MapFrame, options: { readonly levelCount: number; readonly maxReachPx: number }): void;
+  /** Draws below everything that the steps before it have drawn. */
+  drawImageStep(frame: MapFrame, step: PointImageStep): void;
+  endImage(): MapImage;
+  /** Frees what only drawing needs. */
+  releaseImageWork(): void;
+  uploadRows(source: MapRowValues, part: number): void;
+  /** Resolves when the GPU is done with everything so far. */
+  waitForGpu(): Promise<unknown>;
+}
+
+interface Group {
+  readonly from: number;
+  /** For each part, without its rows. */
+  readonly keys: readonly (readonly number[])[];
+  /** With all rows. */
+  readonly parts: readonly MapPointPart[];
+  readonly to: number;
+}
+
+interface GroupImage {
+  readonly group: Group;
+  readonly image: MapImage;
+}
+
+interface Work {
+  readonly frame: MapFrame;
+  readonly group: Group;
+}
+
+type SceneFrame = MapFrame & { readonly parts: readonly MapPart[] };
+
+/**
+ * Images of point layers with more rows than one frame can draw. A frame shows
+ * a sample of them at first, and the other rows follow below it in steps that
+ * take a few milliseconds each. The steps leave out marks that are covered
+ * already, see `coverage.ts`. Any change stops the work.
+ */
+export class PointImages {
+  /** The newest one first. */
+  private images: readonly GroupImage[] = [];
+  private releaseTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Steps that the GPU finished at about the same time, and the limit before them. */
+  private finished = { at: 0, count: 0, rows: 0, startedAt: 0, stepRows: START_STEP_ROWS };
+  private stepRows = START_STEP_ROWS;
+  private work: Work | null = null;
+
+  constructor(private readonly backend: PointImageBackend, private readonly onReady: () => void) {}
+
+  /** Replaces samples with images of all rows, as far as they are ready. `isComplete` draws the missing ones at once. */
+  apply(frame: SceneFrame, { isComplete, isPreview }: { readonly isComplete: boolean; readonly isPreview: boolean }): {
+    readonly frame: MapFrame; readonly hasSamples: boolean;
+  } {
+    let hasSamples = false;
+    let missing: Group | undefined;
+    const images: GroupImage[] = [];
+    const parts: MapFrame['parts'][number][] = [...frame.parts];
+    // From the last one, since the places of the others stay the same then.
+    for (const group of (isPreview ? [] : findGroups(frame)).reverse()) {
+      const { from, to } = group;
+      // A stream adds rows in front of the ones that an image has.
+      let image = this.images.find((known) => getNewRuns(known.group, group) !== null);
+      const newRuns = image === undefined ? [] : getNewRuns(image.group, group)!;
+      let newParts = group.parts.flatMap((part, index) => (newRuns[index]?.length ? [{ ...part, runs: newRuns[index] }] : []));
+      // Rows of the parts before the last one would be in front of the wrong ones.
+      const isExact = image !== undefined && newRuns.slice(0, -1).every(({ length }) => length === 0);
+      if (isComplete && !isExact) {
+        image = { group, image: this.drawNow(frame, group) };
+        newParts = [];
+      } else {
+        hasSamples ||= !isExact;
+        if (!isExact || countRows(newParts) > MAX_NEW_ROWS) missing = group;
+      }
+      if (image === undefined) continue;
+      images.push(image);
+      parts.splice(from, to - from, { image: image.image, kind: 'image', parts: image.group.parts }, ...newParts);
+    }
+    for (const old of this.images) if (!images.includes(old)) old.image.dispose();
+    this.images = images;
+    if (missing === undefined) {
+      this.work = null;
+    } else if (this.work === null || getNewRuns(this.work.group, missing) === null) {
+      this.work = { frame, group: missing };
+      void this.run(this.work);
+    }
+    return { frame: { ...frame, parts }, hasSamples };
+  }
+
+  dispose(): void {
+    this.reset();
+    clearTimeout(this.releaseTimer);
+  }
+
+  /** Forgets everything, such as after the GPU was lost. */
+  reset(): void {
+    this.work = null;
+    for (const { image } of this.images) image.dispose();
+    this.images = [];
+  }
+
+  private drawNow(frame: MapFrame, { parts }: Group): MapImage {
+    // The work under way uses the same textures.
+    this.work = null;
+    this.begin(frame, parts);
+    for (const step of createSteps(parts, getFirstRows(frame, parts), () => MAX_STEP_ROWS)) this.backend.drawImageStep(frame, step);
+    return this.end();
+  }
+
+  private async run(work: Work): Promise<void> {
+    const { backend } = this;
+    const { frame, group, group: { parts } } = work;
+    // The first step would seem to take longer when the GPU still has frames to draw.
+    await Promise.all([new Promise((resolve) => { setTimeout(resolve, START_DELAY_MS); }), backend.waitForGpu()]);
+    if (this.work !== work) return;
+    this.begin(frame, parts);
+    const pending: Promise<void>[] = [];
+    let endsAt = performance.now() + TASK_MS;
+    for (const step of createSteps(parts, getFirstRows(frame, parts), () => this.stepRows)) {
+      for (const { part, runs } of step.draws) {
+        for (const index of listParts(runs)) {
+          for (const values of [part.positions, part.looks, part.altitudes]) {
+            if (values !== null && 'write' in values) backend.uploadRows(values, index);
+          }
+          if (performance.now() < endsAt) continue;
+          await yieldToPage();
+          if (this.work !== work) return;
+          endsAt = performance.now() + TASK_MS;
+        }
+      }
+      while (pending.length >= MAX_PENDING_STEPS) {
+        await pending.shift();
+        if (this.work !== work) return;
+        endsAt = performance.now() + TASK_MS;
+      }
+      const startedAt = performance.now();
+      backend.drawImageStep(frame, step);
+      pending.push(backend.waitForGpu().then(() => { this.finishStep(step.rows, startedAt); }));
+    }
+    await Promise.all(pending);
+    if (this.work !== work) return;
+    this.work = null;
+    this.images = [{ group, image: this.end() }, ...this.images];
+    this.onReady();
+  }
+
+  private begin(frame: MapFrame, parts: readonly MapPointPart[]): void {
+    clearTimeout(this.releaseTimer);
+    const maxReachPx = Math.max(...parts.map((part) => getRadiusPx(frame, part) + 1)) * Math.SQRT2;
+    this.backend.beginImage(frame, { levelCount: getCoverageLevels(maxReachPx * 2), maxReachPx });
+  }
+
+  private end(): MapImage {
+    this.releaseTimer = setTimeout(() => {
+      if (this.work === null) this.backend.releaseImageWork();
+    }, RELEASE_DELAY_MS);
+    return this.backend.endImage();
+  }
+
+  /** Learns how many rows a step can have. Some GPUs report the end of two steps at once. */
+  private finishStep(rows: number, startedAt: number): void {
+    const at = performance.now();
+    let { finished } = this;
+    if (at - finished.at > SAME_TIME_MS) finished = { at, count: 0, rows: 0, startedAt: Math.max(startedAt, finished.at), stepRows: this.stepRows };
+    this.finished = { ...finished, at, count: finished.count + 1, rows: finished.rows + rows };
+    const durationMs = (at - finished.startedAt) / this.finished.count;
+    const rowsPerStep = this.finished.rows / this.finished.count;
+    if (durationMs > STEP_MS * 1.5) {
+      this.stepRows = Math.max(MIN_STEP_ROWS, Math.min(finished.stepRows, rowsPerStep) * Math.max(0.25, STEP_MS / durationMs));
+    } else if (durationMs < STEP_MS && rowsPerStep > finished.stepRows / 2) {
+      this.stepRows = Math.min(MAX_STEP_ROWS, finished.stepRows * 2);
+    } else {
+      this.stepRows = finished.stepRows;
+    }
+  }
+}
+
+const getRadiusPx = ({ pixelRatio, sizeScale }: MapFrame, { haloPx, maxRadius }: MapPointPart): number =>
+  Math.max(1, maxRadius * sizeScale * pixelRatio) + haloPx * pixelRatio;
+
+function getFirstRows(frame: MapFrame, parts: readonly MapPointPart[]): number {
+  const markPx = Math.PI * Math.min(...parts.map((part) => getRadiusPx(frame, part))) ** 2;
+  return Math.floor(Math.min(MAX_FIRST_ROWS, Math.max(MIN_FIRST_ROWS, frame.widthPx * frame.heightPx * FIRST_LAYERS / markPx)));
+}
+
+const countRows = (parts: readonly MapPointPart[]): number =>
+  parts.reduce((sum, { runs }) => runs.reduce((total, count, index) => total + (index & 1) * count, sum), 0);
+
+/**
+ * Point layers without lines between them share an image, from the first one
+ * that needs it to the last one. Highlights change more often, so they have
+ * their own.
+ */
+function findGroups(frame: SceneFrame): Group[] {
+  const { parts } = frame;
+  const groups: Group[] = [];
+  for (let from = 0, to; from < parts.length; from = to) {
+    to = from + 1;
+    const first = parts[from]!;
+    if (first.kind !== 'point') continue;
+    while (to < parts.length && parts[to]!.kind === 'point' && (parts[to] as MapPointPart).isHighlight === first.isHighlight) to += 1;
+    const own = parts.slice(from, to) as MapPointPart[];
+    const start = own.findIndex(({ allRuns }) => allRuns !== null);
+    if (start < 0) continue;
+    while (own.at(-1)!.allRuns === null) own.pop();
+    const complete = own.slice(start).map((part) => (part.allRuns === null ? part : { ...part, allRuns: null, runs: part.allRuns, weight: 1 }));
+    groups.push({ from: from + start, keys: complete.map((part) => getKey(frame, part)), parts: complete, to: from + own.length });
+  }
+  return groups;
+}
+
+/** Changes with everything that changes the image, except for the rows. */
+function getKey(frame: MapFrame, part: MapPointPart): number[] {
+  const uniforms = new ArrayBuffer(MAP_UNIFORM_BYTES);
+  writeMapUniforms(frame, part, uniforms);
+  const { altitudes, flags, looks, positions } = part;
+  return [
+    ...new Uint32Array(uniforms), positions.version, ...('data' in looks ? looks.data : [looks.version]), altitudes?.version ?? 0, flags?.version ?? 0,
+  ];
+}
+
+const equalValues = (left: readonly number[], right: readonly number[]): boolean =>
+  left.length === right.length && left.every((value, index) => value === right[index]);
+
+/** For each part the rows in front of the ones of an earlier group. Null when anything else is different. */
+function getNewRuns(old: Group, group: Group): (readonly number[])[] | null {
+  if (old.keys.length !== group.keys.length || !old.keys.every((key, index) => equalValues(key, group.keys[index]!))) return null;
+  const found: (readonly number[])[] = [];
+  for (const [index, { runs }] of group.parts.entries()) {
+    const { runs: known } = old.parts[index]!;
+    const last = known.length - 1;
+    // Only the last run can have become longer.
+    if (!known.every((value, at) => (at === last ? runs[at]! >= value : runs[at] === value))) return null;
+    const count = last < 0 ? 0 : runs[last]! - known[last]!;
+    found.push([...(count > 0 ? [known[last - 1]! + known[last]!, count] : []), ...runs.slice(known.length)]);
+  }
+  return found;
+}
+
+function listParts(runs: readonly number[]): ReadonlySet<number> {
+  const parts = new Set<number>();
+  visitParts(runs, (part) => parts.add(part));
+  return parts;
+}
+
+/**
+ * Splits the rows of an image from front to back. Later rows of a run stay in
+ * front of earlier ones wherever a step ends, so the image never depends on the
+ * size of the steps.
+ */
+export function* createSteps(parts: readonly MapPointPart[], firstRows: number, getMaxRows: () => number): Generator<PointImageStep, void> {
+  let size = firstRows;
+  let newRows = 0;
+  let draws: { part: MapPointPart; runs: number[] }[] = [];
+  let rows = 0;
+  const finish = (): PointImageStep => {
+    const isRefreshed = newRows >= firstRows;
+    const step = { draws: draws.reverse(), isRefreshed, rows };
+    newRows = isRefreshed ? rows : newRows + rows;
+    size *= 2;
+    draws = [];
+    rows = 0;
+    return step;
+  };
+  for (const part of [...parts].reverse()) {
+    for (let index = part.runs.length - 2; index >= 0; index -= 2) {
+      const start = part.runs[index]!;
+      for (let end = start + part.runs[index + 1]!; end > start;) {
+        const room = Math.max(1, Math.min(size, getMaxRows()) - rows);
+        const from = end - start <= room ? start : Math.max(start, Math.floor((end - room) / COVERAGE_BLOCK_ROWS) * COVERAGE_BLOCK_ROWS);
+        const last = draws.at(-1);
+        if (last !== undefined && last.part === part) last.runs.unshift(from, end - from);
+        else draws.push({ part, runs: [from, end - from] });
+        rows += end - from;
+        end = from;
+        if (rows >= Math.min(size, getMaxRows())) yield finish();
+      }
+    }
+  }
+  if (rows > 0) yield finish();
+}

@@ -269,13 +269,20 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   const draft = scene.getFrame(false).parts[0] as MapPointPart;
   assert.ok(scene.isCoarse && draft.flags === null && draft.weight === 4 && draft.runs[1] === total / 8, `${draft.runs}`);
   while (!scene.prepareOrders(5));
-  const { flags, runs, weight } = scene.getFrame(false).parts[0] as MapPointPart;
+  // The copies of the world next to this one only show a part of the rows.
+  const { allRuns, flags, runs, weight } = (scene.getFrame(false).parts as readonly MapPointPart[]).find(({ copy }) => copy === 0)!;
   assert.ok(!scene.isCoarse);
-  let visible = 0;
-  for (let index = 0; index < runs.length; index += 2) {
-    for (let at = runs[index]!; at < runs[index]! + runs[index + 1]!; at += 1) visible += flags!.data[at >>> 5]! >>> (at & 31) & 1;
-  }
-  assert.ok(weight === 2 && Math.abs(visible * weight / (total / 2) - 1) < 0.05, `${visible} ${weight}`);
+  const countVisible = (positions: readonly number[]) => {
+    let visible = 0;
+    for (let index = 0; index < positions.length; index += 2) {
+      for (let at = positions[index]!; at < positions[index]! + positions[index + 1]!; at += 1) visible += flags!.data[at >>> 5]! >>> (at & 31) & 1;
+    }
+    return visible;
+  };
+  const visible = countVisible(runs);
+  assert.ok(weight === 4 && Math.abs(visible * weight / (total / 2) - 1) < 0.05, `${visible} ${weight}`);
+  // An image of all rows takes its place.
+  assert.equal(countVisible(allRuns!), total / 2);
 }
 for (const pitch of [0, 80]) {
   const total = 5_000_000;
