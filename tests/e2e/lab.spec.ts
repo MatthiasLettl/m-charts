@@ -275,6 +275,7 @@ test('the wall keeps its time of day', async ({ page }) => {
 });
 
 test('the globe comes back to its size while it turns', async ({ page }) => {
+  test.skip(!HAS_GPU, 'The globe turns at about one picture per second without a graphics card.');
   await page.goto('/lab?experiment=globe&renderer=webgl2');
   await ready(page);
   await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
