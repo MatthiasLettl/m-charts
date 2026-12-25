@@ -64,6 +64,42 @@ export class LineLevels {
     }
   }
 
+  /** Other positions have a value, and the values stay the same. Only blocks that lose their smallest or largest value are read again. */
+  replaceActive(next: Uint32Array | null): void {
+    const { active: previous, levels, values } = this;
+    this.active = next;
+    this.updateWords(0, this.count);
+    const [{ max, min }, ...others] = levels as [Level, ...Level[]];
+    // A block has as many rows as a word has bits.
+    for (let block = 0, end = rowWords(this.count); block < end; block += 1) {
+      const before = previous === null ? 0xffff_ffff : previous[block]!;
+      const after = next === null ? 0xffff_ffff : next[block]!;
+      if (before === after) continue;
+      const lowest = min[block]!;
+      if (lowest === UNREAD) continue;
+      const highest = max[block]!;
+      let isChanged = lowest === NO_POSITION || ((after >>> (lowest & 31)) & (after >>> (highest & 31)) & 1) === 0;
+      if (!isChanged) {
+        const low = values[lowest]!;
+        const high = values[highest]!;
+        for (let bits = after & ~before; bits !== 0 && !isChanged; bits &= bits - 1) {
+          const value = values[block * BLOCK_SIZE + getLowestBit(bits)]!;
+          // Among equal values, the first position counts.
+          isChanged = value <= low || value >= high;
+        }
+      }
+      if (!isChanged) continue;
+      min[block] = UNREAD;
+      let above = block;
+      for (const level of others) {
+        above >>>= LEVEL_SHIFT;
+        // Whatever summarizes an unread block is unread as well.
+        if (level.min[above] === UNREAD) break;
+        level.min[above] = UNREAD;
+      }
+    }
+  }
+
   isActive(position: number): boolean {
     return this.active === null || (this.active[position >>> 5]! >>> (position & 31) & 1) === 1;
   }
@@ -162,9 +198,10 @@ export class LineLevels {
 
   private scan(start: number, end: number): void {
     const { active, values } = this;
+    if (active === null) return this.scanAll(start, end);
     let { high, low } = this;
     for (let position = start; position < end; position += 1) {
-      if (active !== null && (active[position >>> 5]! >>> (position & 31) & 1) === 0) continue;
+      if ((active[position >>> 5]! >>> (position & 31) & 1) === 0) continue;
       const value = values[position]!;
       if (value < low) {
         low = value;
@@ -177,6 +214,54 @@ export class LineLevels {
     }
     this.low = low;
     this.high = high;
+  }
+
+  private scanAll(start: number, end: number): void {
+    const { values } = this;
+    let { high, low, max, min } = this;
+    for (let position = start; position < end; position += 1) {
+      const value = values[position]!;
+      if (value < low) {
+        low = value;
+        min = position;
+      }
+      if (value > high) {
+        high = value;
+        max = position;
+      }
+    }
+    this.low = low;
+    this.high = high;
+    this.max = max;
+    this.min = min;
+  }
+
+  /** The same for a whole block. */
+  private scanBlock(block: number): void {
+    const { active, values } = this;
+    const bits = active === null ? -1 : active[block]! | 0;
+    const start = block * BLOCK_SIZE;
+    if (bits === -1) return this.scanAll(start, start + BLOCK_SIZE);
+    let high = -Infinity;
+    let highest = NO_POSITION;
+    let low = Infinity;
+    let lowest = NO_POSITION;
+    for (let rest = bits; rest !== 0; rest &= rest - 1) {
+      const position = start + getLowestBit(rest);
+      const value = values[position]!;
+      if (value < low) {
+        low = value;
+        lowest = position;
+      }
+      if (value > high) {
+        high = value;
+        highest = position;
+      }
+    }
+    this.low = low;
+    this.high = high;
+    this.min = lowest;
+    this.max = highest;
   }
 
   private take(level: number, block: number): void {
@@ -202,7 +287,7 @@ export class LineLevels {
     const { high, low, max, min } = this;
     const own = this.levels[level]!;
     this.reset();
-    if (level === 0) this.scan(block * BLOCK_SIZE, (block + 1) * BLOCK_SIZE);
+    if (level === 0) this.scanBlock(block);
     else for (let below = block * 4; below < block * 4 + 4; below += 1) this.take(level - 1, below);
     own.min[block] = this.min;
     own.max[block] = this.max;

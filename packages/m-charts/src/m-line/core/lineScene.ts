@@ -129,6 +129,8 @@ export class LineScene {
   private readonly hoverPoints = new LinePoints();
   private isIncomplete = false;
   private readonly levels = new Map<string, LineLevels>();
+  /** Those that still belong to the mask before. */
+  private readonly maskedBefore = new Set<string>();
   /** Contents that only miss new rows, and the X where these begin. */
   private readonly outdated = new Map<string, { readonly content: LineContent; readonly x: number }>();
   /** Lines and backgrounds of the last frame, without those of the pictures. */
@@ -935,12 +937,13 @@ export class LineScene {
 
   private getLevels(yKey: string): LineLevels {
     let levels = this.levels.get(yKey);
-    if (levels === undefined) {
-      const { order, size } = this.getRows();
-      const column = this.getColumn(yKey);
-      levels = new LineLevels(column.values, size, createActiveBits(column, order, this.options.columns.activeMask, 0, size));
-      this.levels.set(yKey, levels);
-    }
+    const isOutdated = this.maskedBefore.delete(yKey);
+    if (levels !== undefined && !isOutdated) return levels;
+    const { order, size } = this.getRows();
+    const column = this.getColumn(yKey);
+    const active = createActiveBits(column, order, this.options.columns.activeMask, 0, size);
+    if (levels !== undefined) levels.replaceActive(active);
+    else this.levels.set(yKey, levels = new LineLevels(column.values, size, active));
     return levels;
   }
 
@@ -987,7 +990,7 @@ export class LineScene {
     const isSameData = boundColumns.has(columns as XyColumns) && boundColumns.has(previous as XyColumns);
     if (!isSameData || columns.x !== previous.x || columns.xOrder !== previous.xOrder || columns.series !== previous.series) this.resetRows();
     else {
-      if (columns.activeMask !== previous.activeMask) this.levels.clear();
+      if (columns.activeMask !== previous.activeMask) for (const yKey of this.levels.keys()) this.maskedBefore.add(yKey);
       for (const yKey of Object.keys(previous.y)) {
         if (columns.y[yKey] === previous.y[yKey]) continue;
         this.levels.delete(yKey);
