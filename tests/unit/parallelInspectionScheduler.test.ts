@@ -60,7 +60,7 @@ scheduler.schedule(104);
 frame();
 assert.equal(started.at(-1), 102, 'disposal suppresses queued and future work');
 assert.deepEqual(applied, [2]);
-// The cancellation also reaches the CPU scan, before allocating columns.
+// The cancellation also reaches the CPU scan, before it reads a column.
 const buffers = createParallelFastBuffers({
   axisOrder: ['a', 'b'], ids: ['one'],
   valuesByAxis: { a: Float32Array.of(0.5), b: Float32Array.of(0.5) },
@@ -69,7 +69,9 @@ const cancelledQuery = {
   axisPosition: 0.5, maxDistancePx: 3, normalizedValue: 0.5, plotWidthPx: 200, plotHeightPx: 100,
   isCurrent: () => false,
 };
-assert.equal(await inspectParallelColumns(buffers, cancelledQuery, {}, () => {
-  throw new Error('Cancelled lookup projected a display column');
-}, () => true), null);
+const unread = Object.defineProperty({ ...buffers }, 'rawValuesByAxis', {
+  get() { throw new Error('Cancelled lookup read a column'); },
+});
+assert.equal(await inspectParallelColumns(unread, cancelledQuery, {}, () => true), null);
+assert.equal(await inspectParallelColumns(unread, { ...cancelledQuery, isCurrent: undefined }, {}, () => false), null);
 console.log('parallel inspection scheduler tests passed');

@@ -1,6 +1,11 @@
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import {
+  PARALLEL_ABOVE_VIEWPORT_DISPLAY_VALUE,
+  PARALLEL_AXIS_MAX_DISPLAY_VALUE,
+  PARALLEL_AXIS_MIN_DISPLAY_VALUE,
+  PARALLEL_BELOW_VIEWPORT_DISPLAY_VALUE,
   PARALLEL_MISSING_AXIS_ROUTE_NORMALIZED_Y,
+  hasDerivedNormalizedValues,
   interpolateParallelRenderedNormalizedValue,
   parallelRenderedNormalizedValueToDisplayValue,
   projectParallelRenderedNormalizedValue,
@@ -176,37 +181,80 @@ export type ParallelInspectionQuery = Omit<ParallelNearestRecordQuery, 'buffers'
   readonly isCurrent?: () => boolean;
 };
 
-interface InspectionColumn {
-  /** Position between the edges of the canvas, rounded like the values on the GPU. */
-  display(value: number): number;
-  /** Values from `min` to `max` lie on the axis, at `offset + value * scale`. */
-  max: number;
-  min: number;
-  offset: number;
-  scale: number;
-  values: Parameters<typeof readLineValues>[0];
+const AXIS_MIN = PARALLEL_AXIS_MIN_DISPLAY_VALUE;
+const AXIS_MAX = PARALLEL_AXIS_MAX_DISPLAY_VALUE;
+const BELOW = PARALLEL_BELOW_VIEWPORT_DISPLAY_VALUE;
+const ABOVE = PARALLEL_ABOVE_VIEWPORT_DISPLAY_VALUE;
+
+/** Places the values of an axis between the edges of the canvas. */
+class InspectionColumn {
+  readonly offset: number;
+  readonly scale: number;
+  readonly values: Parameters<typeof readLineValues>[0];
+  /** Whether all values outside of the axis lie on the two lines for them. */
+  readonly zoomed: boolean;
+  private readonly max: number;
+  private readonly min: number;
+  private readonly span: number;
+
+  constructor(buffers: ParallelBuffers, axis: string, viewports: ParallelAxisViewports) {
+    const viewport = viewports[axis];
+    const normalized = viewport || hasDerivedNormalizedValues(buffers, axis) ? undefined : buffers.normalizedValuesByAxis[axis];
+    const domain = normalized ? { max: 1, min: 0 } : viewport ?? buffers.domainsByAxis[axis];
+    this.min = domain?.min ?? 0;
+    this.max = domain?.max ?? Number.NaN;
+    this.span = this.max - this.min;
+    this.scale = (AXIS_MAX - AXIS_MIN) / this.span;
+    this.offset = AXIS_MIN - this.min * this.scale;
+    this.values = normalized ?? buffers.rawValuesByAxis[axis];
+    this.zoomed = viewport != null;
+  }
+
+  /** Exact place of a value, rounded like the values on the GPU. */
+  display(raw: number): number {
+    const { max, min, span } = this;
+    if (raw >= min && raw <= max && span > 0) return Math.fround(AXIS_MIN + (raw - min) / span * (AXIS_MAX - AXIS_MIN));
+    const value = !Number.isFinite(raw) ? Number.NaN : span === 0 ? 0.5 : (raw - min) / span;
+    return Math.fround(parallelRenderedNormalizedValueToDisplayValue(!Number.isFinite(value)
+      ? PARALLEL_MISSING_AXIS_ROUTE_NORMALIZED_Y : this.zoomed ? projectParallelViewportNormalizedValue(value) : value));
+  }
 }
 
-function createInspectionColumn(buffers: ParallelBuffers, axis: string, viewports: ParallelAxisViewports): InspectionColumn {
-  const viewport = viewports[axis];
-  const normalized = viewport || buffers.normalizedValuesDerivedFromRaw ? undefined : buffers.normalizedValuesByAxis[axis];
-  const domain = normalized ? { max: 1, min: 0 } : viewport ?? buffers.domainsByAxis[axis];
-  const min = domain?.min ?? 0;
-  const span = domain ? domain.max - domain.min : Number.NaN;
-  const bottom = parallelRenderedNormalizedValueToDisplayValue(0);
-  const scale = (parallelRenderedNormalizedValueToDisplayValue(1) - bottom) / span;
-  return {
-    display(raw) {
-      const value = !Number.isFinite(raw) ? Number.NaN : span === 0 ? 0.5 : (raw - min) / span;
-      return Math.fround(parallelRenderedNormalizedValueToDisplayValue(!Number.isFinite(value)
-        ? PARALLEL_MISSING_AXIS_ROUTE_NORMALIZED_Y : viewport ? projectParallelViewportNormalizedValue(value) : value));
-    },
-    max: span > 0 ? min + span : -Infinity,
-    min: span > 0 ? min : Infinity,
-    offset: bottom - min * scale,
-    scale,
-    values: normalized ?? buffers.rawValuesByAxis[axis],
-  };
+/**
+ * Lists the rows whose line may pass within `reach` of the pointer, and leaves
+ * out those that surely do not. `share` is the place of the pointer between the
+ * axes and `y` its height.
+ */
+function listNearRows(
+  left: InspectionColumn, right: InspectionColumn, a: ReturnType<typeof readLineValues>, b: ReturnType<typeof readLineValues>,
+  from: number, to: number, share: number, y: number, reach: number, near: Uint32Array,
+): number {
+  const { shift: shiftA, values: valuesA } = a;
+  const { shift: shiftB, values: valuesB } = b;
+  const { offset: offsetA, scale: scaleA } = left;
+  const { offset: offsetB, scale: scaleB } = right;
+  const clean = left.zoomed && right.zoomed;
+  const rest = 1 - share;
+  // Between the ends of an axis and the lines for values outside of it, `placed` is off by up to this much.
+  const wide = reach + Math.max(AXIS_MIN - BELOW, ABOVE - AXIS_MAX);
+  let maybe = 0;
+  for (let row = from; row < to; row++) {
+    const placedA = Math.min(ABOVE, Math.max(BELOW, valuesA[row - shiftA]! * scaleA + offsetA));
+    const placedB = Math.min(ABOVE, Math.max(BELOW, valuesB[row - shiftB]! * scaleB + offsetB));
+    // Without a branch, which processors often predict wrong here. Missing values are not numbers and always stay.
+    near[maybe] = row;
+    maybe += 1 - Number(Math.abs(placedA * rest + placedB * share - y) > wide);
+  }
+  let count = 0;
+  for (let i = 0; i < maybe; i++) {
+    const row = near[i]!;
+    const placedA = Math.min(ABOVE, Math.max(BELOW, valuesA[row - shiftA]! * scaleA + offsetA));
+    const placedB = Math.min(ABOVE, Math.max(BELOW, valuesB[row - shiftB]! * scaleB + offsetB));
+    if (Math.abs(placedA * rest + placedB * share - y) > reach && (placedA >= AXIS_MIN && placedA <= AXIS_MAX || clean && (placedA === BELOW || placedA === ABOVE)) &&
+      (placedB >= AXIS_MIN && placedB <= AXIS_MAX || clean && (placedB === BELOW || placedB === ABOVE))) continue;
+    near[count++] = row;
+  }
+  return count;
 }
 
 const INSPECTION_STEP = 32_768;
@@ -231,41 +279,47 @@ export async function inspectParallelColumns(
   const width = plotWidthPx / (buffers.axisCount - 1);
   const y = parallelRenderedNormalizedValueToDisplayValue(normalizedValue);
   const columns = Array.from({ length: range.count + 1 }, (_, i) =>
-    createInspectionColumn(buffers, buffers.axisOrder[range.start + i]!, viewports));
+    new InspectionColumn(buffers, buffers.axisOrder[range.start + i]!, viewports));
   const scratch: Float64Array[] = [];
   // Most rows are far away. A line of slope `m` that is `v` above or below the pointer
   // is at least `v / (1 + m)` away from it, which takes two multiplications to rule out.
   const reach = (radius * (1 + plotHeightPx / width) + 1e-3) / plotHeightPx;
+  const near = new Uint32Array(Math.min(INSPECTION_STEP, recordCount));
   let hits = new Uint32Array(Math.min(256, recordCount));
   let count = 0;
   let nearest = -1;
   let nearestPair = -1;
   let best = Infinity;
 
-  /** Rows of one step near the lines of one pair, marked with a bit per pair. */
-  const near = new Uint8Array(Math.min(INSPECTION_STEP, recordCount));
-  const markNear = (parts: ReturnType<typeof readLineValues>[], pair: number, from: number, to: number) => {
+  const checkRows = (rows: number, pair: number, parts: ReturnType<typeof readLineValues>[]) => {
     const left = columns[pair]!;
     const right = columns[pair + 1]!;
     const { shift: shiftA, values: a } = parts[pair]!;
     const { shift: shiftB, values: b } = parts[pair + 1]!;
-    const { max: maxA, min: minA } = left;
-    const { max: maxB, min: minB } = right;
-    const part = Math.max(0, Math.min(1, axisPosition - range.start - pair));
-    const scaleA = left.scale * (1 - part);
-    const scaleB = right.scale * part;
-    const offset = left.offset * (1 - part) + right.offset * part - y;
-    const bit = 1 << pair;
-    let any = 0;
-    for (let row = from; row < to; row++) {
-      const valueA = a[row - shiftA]!;
-      const valueB = b[row - shiftB]!;
-      const above = valueA * scaleA + valueB * scaleB + offset;
-      if ((above > reach || above < -reach) && valueA >= minA && valueA <= maxA && valueB >= minB && valueB <= maxB) continue;
-      near[row - from]! |= bit;
-      any = 1;
+    const dx = (axisPosition - range.start - pair) * width;
+    if (count + rows > hits.length) {
+      const next = new Uint32Array(Math.min(recordCount * range.count, Math.max(count + rows, hits.length * 2)));
+      next.set(hits);
+      hits = next;
     }
-    return any !== 0;
+    for (let i = 0; i < rows; i++) {
+      const row = near[i]!;
+      if (activeMask !== undefined && !clientRowIsActive(activeMask, row)) continue;
+      const start = left.display(a[row - shiftA]!);
+      const dy = (y - start) * plotHeightPx;
+      const height = (right.display(b[row - shiftB]!) - start) * plotHeightPx;
+      const t = Math.max(0, Math.min(1, (dx * width + dy * height) / (width * width + height * height)));
+      const missX = dx - t * width;
+      const missY = dy - t * height;
+      const d2 = missX * missX + missY * missY;
+      if (!(d2 <= radius * radius)) continue;
+      if (d2 < best || (d2 === best && row < nearest)) {
+        best = d2;
+        nearest = row;
+        nearestPair = range.start + pair;
+      }
+      hits[count++] = row;
+    }
   };
 
   let sliceStart = performance.now();
@@ -278,40 +332,18 @@ export async function inspectParallelColumns(
     const to = Math.min(recordCount, from + INSPECTION_STEP);
     const parts = columns.map((column, i) =>
       readLineValues(column.values, from, to, () => (scratch[i] ??= new Float64Array(near.length))));
-    let any = false;
-    for (let pair = 0; pair < range.count; pair++) any = markNear(parts, pair, from, to) || any;
-    if (!any) continue;
-    for (let row = from; row < to; row++) {
-      const pairs = near[row - from]!;
-      if (pairs === 0) continue;
-      near[row - from] = 0;
-      if (activeMask !== undefined && !clientRowIsActive(activeMask, row)) continue;
-      let matched = false;
-      for (let i = 0; i < range.count; i++) {
-        if ((pairs & (1 << i)) === 0) continue;
-        const pair = range.start + i;
-        const left = columns[i]!.display(parts[i]!.values[row - parts[i]!.shift]!);
-        const right = columns[i + 1]!.display(parts[i + 1]!.values[row - parts[i + 1]!.shift]!);
-        const dx = (axisPosition - pair) * width;
-        const dy = (y - left) * plotHeightPx;
-        const height = (right - left) * plotHeightPx;
-        const t = Math.max(0, Math.min(1, (dx * width + dy * height) / (width * width + height * height)));
-        const d2 = (dx - t * width) ** 2 + (dy - t * height) ** 2;
-        if (!(d2 <= radius * radius)) continue;
-        matched = true;
-        if (d2 < best) {
-          best = d2;
-          nearest = row;
-          nearestPair = pair;
-        }
+    const before = count;
+    for (let pair = 0; pair < range.count; pair++) {
+      const first = count;
+      const share = Math.max(0, Math.min(1, axisPosition - range.start - pair));
+      const rows = listNearRows(columns[pair]!, columns[pair + 1]!, parts[pair]!, parts[pair + 1]!, from, to, share, y, reach, near);
+      checkRows(rows, pair, parts);
+      // Both sides of an axis list their rows in order. A row on both counts once.
+      if (pair > 0 && first > before && count > first) {
+        const both = hits.subarray(before, count).sort();
+        count = before + 1;
+        for (let i = 1; i < both.length; i++) if (both[i] !== both[i - 1]) hits[count++] = both[i]!;
       }
-      if (!matched) continue;
-      if (count === hits.length) {
-        const next = new Uint32Array(Math.min(recordCount, hits.length * 2));
-        next.set(hits);
-        hits = next;
-      }
-      hits[count++] = row;
     }
   }
   if (nearest < 0 || !current()) return null;

@@ -59,7 +59,6 @@ export {
   projectParallelRenderedNormalizedValue,
   projectParallelViewportNormalizedValue,
   sampleParallelSelectedIdsFromSourceIndices,
-  selectParallelRecordIdsByBrushes,
   serializeParallelSelectedIdsForExport,
   serializeParallelSelectedRecordsForExport,
 } from './buffers.js';
@@ -83,6 +82,7 @@ export type {
   ParallelHoverIndexOptions,
   ParallelHoverIndexQuery,
 } from './hoverIndex.js';
+export { selectParallelRecordIdsByBrushes } from './brushSelection.js';
 export type { NumericRange } from './selection.js';
 export type {
   ParallelFastAxisKey,
