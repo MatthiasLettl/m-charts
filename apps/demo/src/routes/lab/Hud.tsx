@@ -144,7 +144,7 @@ function FrameTimes({ meter, stats, t }: { meter: FrameMeter; stats: FrameStats;
     <figure className="m-0">
       <canvas aria-hidden="true" className="block h-14 w-full rounded-sm bg-muted" ref={canvasRef} />
       <figcaption className="mt-1 text-xs text-muted-foreground">
-        {t('Time between the last pictures. Below the line it is smoother than 60 per second. The chart only draws when something changes, so a slow mouse wheel leaves gaps, too.')}
+        {t('Time between the last pictures. Below the line it is smoother than 60 per second. The chart only draws when something changes, so slow scrolling gives tall bars, too.')}
       </figcaption>
     </figure>
   );
