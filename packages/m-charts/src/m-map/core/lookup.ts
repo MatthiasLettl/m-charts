@@ -4,7 +4,7 @@ import type { MapCamera } from './camera.js';
 import { getWorldCopies, toAltitude, WORLD_UNITS } from './mercator.js';
 import { STROKE_START } from './pathRows.js';
 import type { LayerData, MapScene } from './scene.js';
-import { BLOCK_ROWS, createBlockTest } from './spatialOrder.js';
+import { BLOCK_ROWS, createBlockTest, hasPosition } from './spatialOrder.js';
 import { MAP_SHAPES } from './spec.js';
 import { getClosestShare, StrokeProjection } from './strokeGeometry.js';
 import type { MapColumns, MapHoverEvent, MapPointRef } from './types.js';
@@ -74,12 +74,12 @@ export function describeMapRow(scene: MapScene, columns: MapColumns, row: number
   const startedAt = performance.now();
   if (!scene.isRowActive(row)) return null;
   const { camera } = scene;
-  const states = [...scene.getLayers()].reverse().filter(({ order: { positions: { valid } } }) =>
-    valid === null || (valid[row >>> 5]! >>> (row & 31) & 1) === 1);
-  const state = states.find(({ layer }) => layer.type === 'point') ?? states[0];
-  if (state === undefined) return null;
-  const { positions } = state.order;
-  camera.project(positions.x[row]!, positions.y[row]!, toAltitude(state.altitude, row));
+  const states = [...scene.getLayers()].reverse().map((state) => ({ position: state.order.readPositions([row]), state }))
+    .filter(({ position: { valid } }) => hasPosition(valid, 0));
+  const found = states.find(({ state: { layer } }) => layer.type === 'point') ?? states[0];
+  if (found === undefined) return null;
+  const { position, state } = found;
+  camera.project(position.x[0]!, position.y[0]!, toAltitude(state.altitude, row));
   return {
     ...createHover(columns, state, row, camera.x, camera.y),
     candidateCount: 1, distancePx: 0, source: 'programmatic', stackCount: 1, durationMs: performance.now() - startedAt,
@@ -167,33 +167,27 @@ function findPoint(
   scene: MapScene, { altitude, looks, order }: LayerData, area: UnitArea, x: number, y: number, reach: number,
 ): { readonly count: number; readonly hit: Hit | null } {
   const { camera, sizeScale } = scene;
-  const { length, order: rows, positions } = order;
-  const isVisible = createBlockTest(order.getBlocks(), area, camera.originX, camera.originY);
+  const { positions } = order;
   const clip = new Float64Array(4);
   // More than one where copies of the world meet, and next to the horizon.
   const drawn = camera.globeness > 0 ? null : scene.getCopies();
   const shifts = getWorldCopies(area.minX, area.maxX).filter((copy) => drawn?.includes(copy) ?? true).map((copy) => copy * WORLD_UNITS);
   const visit = (onPlace: (row: number, x: number, y: number) => void) => {
-    for (let block = 0; block * BLOCK_ROWS < length; block += 1) {
-      if (!isVisible(block)) continue;
-      const end = Math.min(length, (block + 1) * BLOCK_ROWS);
-      for (let position = block * BLOCK_ROWS; position < end; position += 1) {
-        const row = rows[position]!;
-        const dy = positions.y[row]! - camera.originY;
-        if (dy < area.minY || dy > area.maxY) continue;
-        const closest = (positions.x[row]! - camera.originX) | 0;
-        for (const shift of shifts) {
-          const dx = closest + shift;
-          if (dx < area.minX || dx > area.maxX || !scene.isRowActive(row)) continue;
-          camera.toClip(dx, dy, toAltitude(altitude, row), clip);
-          if (clip[2]! >= camera.near && clip[3]! >= 0) {
-            onPlace(row, (clip[0]! / clip[2]! + 1) * camera.width / 2, (1 - clip[1]! / clip[2]!) * camera.height / 2);
-          }
-          // A globe has one place for all copies.
-          if (camera.globeness > 0) break;
+    order.visitRows(area, camera.originX, camera.originY, (row) => {
+      const dy = positions.y[row]! - camera.originY;
+      if (dy < area.minY || dy > area.maxY) return;
+      const closest = (positions.x[row]! - camera.originX) | 0;
+      for (const shift of shifts) {
+        const dx = closest + shift;
+        if (dx < area.minX || dx > area.maxX || !scene.isRowActive(row)) continue;
+        camera.toClip(dx, dy, toAltitude(altitude, row), clip);
+        if (clip[2]! >= camera.near && clip[3]! >= 0) {
+          onPlace(row, (clip[0]! / clip[2]! + 1) * camera.width / 2, (1 - clip[1]! / clip[2]!) * camera.height / 2);
         }
+        // A globe has one place for all copies.
+        if (camera.globeness > 0) break;
       }
-    }
+    });
   };
   let count = 0;
   let best: Omit<Hit, 'stackCount'> | null = null;
@@ -270,15 +264,9 @@ function findStroke(
     });
   };
   if (path === undefined) {
-    const isVisible = createBlockTest(order.getBlocks(ends), area, camera.originX, camera.originY);
-    for (let block = 0; block * BLOCK_ROWS < order.length; block += 1) {
-      if (!isVisible(block)) continue;
-      const end = Math.min(order.length, (block + 1) * BLOCK_ROWS);
-      for (let position = block * BLOCK_ROWS; position < end; position += 1) {
-        const row = order.order[position]!;
-        if (scene.isRowActive(row) && hasEnd(state, row)) visit(row, -1);
-      }
-    }
+    order.visitRows(area, camera.originX, camera.originY, (row) => {
+      if (scene.isRowActive(row) && hasEnd(state, row)) visit(row, -1);
+    }, ends);
     return { count, hit: best };
   }
   // The rows that are drawn at this scale.

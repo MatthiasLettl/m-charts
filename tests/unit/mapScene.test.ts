@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
-import { WIDTH_STEPS_PER_PX } from '../../packages/m-charts/src/m-map/core/buffers.ts';
+import { WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { describeMapRow, lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
 import { encodePositions, unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
@@ -153,8 +153,16 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   scene.append(slice(2500));
   scene.getFrame(true);
   scene.append(slice(count));
-  const read = ({ looks, positions }: MapPointPart) => Array.from({ length: positions.length / 2 }, (_, index) =>
-    [positions.data[index * 2], positions.data[index * 2 + 1], looks.data[index * 2], looks.data[index * 2 + 1]].join()).sort();
+  const readValues = (values: MapRowValues) => {
+    const words = new Uint32Array(values.length * values.size);
+    values.write(0, values.length, words);
+    return words;
+  };
+  const read = ({ looks, positions }: MapPointPart) => {
+    const [places, styles] = [readValues(positions), readValues(looks as MapRowValues)];
+    return Array.from({ length: positions.length }, (_, index) =>
+      [places[index * 2], places[index * 2 + 1], styles[index * 2], styles[index * 2 + 1]].join()).sort();
+  };
   const all = createScene(points, cameras.flat!, slice(count));
   assert.deepEqual(read(scene.getFrame(false).parts[0] as MapPointPart), read(all.getFrame(false).parts[0] as MapPointPart));
 
@@ -257,7 +265,12 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   }
   const activeMask = new Uint32Array(Math.ceil(total / 32)).fill(0xaaaa_aaaa);
   const scene = createScene(points, { viewport: { center: { x: 0, y: 0 }, zoom: 0 } }, { ...places, activeMask, ids: [] });
+  // The first image is a sample of the table, and the order follows in small steps.
+  const draft = scene.getFrame(false).parts[0] as MapPointPart;
+  assert.ok(scene.isCoarse && draft.flags === null && draft.weight === 4 && draft.runs[1] === total / 8, `${draft.runs}`);
+  while (!scene.prepareOrders(5));
   const { flags, runs, weight } = scene.getFrame(false).parts[0] as MapPointPart;
+  assert.ok(!scene.isCoarse);
   let visible = 0;
   for (let index = 0; index < runs.length; index += 2) {
     for (let at = runs[index]!; at < runs[index]! + runs[index + 1]!; at += 1) visible += flags!.data[at >>> 5]! >>> (at & 31) & 1;

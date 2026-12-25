@@ -127,6 +127,21 @@ for (const renderer of RENDERERS) {
     expect(await call(page, 'openHidden', renderer)).toEqual({ after: true, during: false, x: 40 });
   });
 
+  test(`${renderer} shows many points at once and ends with the same picture as without a sample`, async ({ page }) => {
+    const { early, first, last, late, total } = await call(page, 'openLarge', renderer, false);
+    expect(first.coarse).toBe(true);
+    expect(first.drawnPoints).toBe(total / 2);
+    expect(last).toMatchObject({ coarse: false, drawnPoints: total });
+    expect(early).toEqual(late);
+    expect(early.hover).toBeGreaterThanOrEqual(0);
+    expect(early.rows).toBeGreaterThan(100);
+    const picture = await page.locator('#host').screenshot();
+    await call(page, 'close');
+    await call(page, 'openLarge', renderer, true);
+    expect((await differ(page, picture, await page.locator('#host').screenshot())).different).toBe(0);
+    await call(page, 'close');
+  });
+
   test(`${renderer} goes as far away as the application allows`, async ({ page }) => {
     const { heights, zoom } = await call(page, 'openFarAway', renderer);
     expect(zoom).toBeLessThan(0);

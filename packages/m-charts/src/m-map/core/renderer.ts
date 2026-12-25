@@ -1,4 +1,6 @@
+import { yieldToPage } from '../../client-data-view/core/slices.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
+import { visitParts, type MapRowValues } from './buffers.js';
 import type { MapCameraState } from './camera.js';
 import { MapScene, type MapFrame, type MapSceneOptions } from './scene.js';
 import { resolveMapSpec } from './spec.js';
@@ -12,6 +14,9 @@ const STREAM_PREVIEW_MS = 150;
 const IDLE_MS = 120;
 /** Between two parts of this work there is time for input and frames. */
 const PREPARE_MS = 5;
+/** The same for the order of the rows, which the image waits for. */
+const ORDER_MS = 8;
+const GESTURE_ORDER_MS = 4;
 /** @internal Frames that the GPU may still have to draw when the next one starts. */
 export const MAX_PENDING_FRAMES = 2;
 
@@ -45,6 +50,7 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
   private hasSize = false;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private isGesture = false;
+  private isOrdering = false;
   private onMetrics: MapRendererOptions['onMetrics'];
   private onRender: MapRendererOptions['onRender'];
   private streamTimer: ReturnType<typeof setTimeout> | undefined;
@@ -59,6 +65,8 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
   /** Draws and returns null when the renderer is not ready. */
   protected abstract drawFrame(frame: MapFrame): MapDrawMetrics | null;
   protected abstract release(): void;
+  /** Brings a part of the rows to the GPU before a frame needs it, see `PART_ROWS`. */
+  protected abstract uploadRows(source: MapRowValues, part: number): void;
   /** Whether the GPU still has frames to draw. Another one would only show up later. */
   protected isGpuBehind(): boolean {
     return false;
@@ -128,7 +136,10 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
     this.scheduleDraw();
   }
 
+  /** Draws at once, and never only a sample while the order of a large table is under way. */
   render(): void {
+    if (this.isDisposed) return;
+    this.scene.finishOrders();
     this.draw(false);
   }
 
@@ -160,7 +171,7 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
     });
   }
 
-  private draw(isPreview: boolean): void {
+  protected draw(isPreview: boolean): void {
     if (this.isDisposed || !this.hasSize) return;
     if (this.animationFrame !== 0) {
       cancelAnimationFrame(this.animationFrame);
@@ -168,6 +179,7 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
     }
     const startedAt = performance.now();
     const frame = this.scene.getFrame(isPreview);
+    void this.prepareOrders();
     const prepareMs = performance.now() - startedAt;
     const metrics = this.drawFrame(frame);
     if (metrics === null) return;
@@ -185,6 +197,36 @@ export abstract class MapRenderer implements Pick<XyRendererLike, 'dispose' | 'r
     clearTimeout(this.idleTimer);
     if (!isPreview && this.streamTimer === undefined) this.prepareLater();
     this.onRender?.();
+  }
+
+  /** Large tables show a sample until their order is ready. The page can work in between. */
+  private async prepareOrders(): Promise<void> {
+    if (this.isOrdering || this.scene.areOrdersSettled()) return;
+    this.isOrdering = true;
+    do await yieldToPage();
+    while (!this.isDisposed && !this.scene.prepareOrders(this.isGesture ? GESTURE_ORDER_MS : ORDER_MS));
+    if (!this.isDisposed) await this.uploadFrame(this.scene.getFrame(this.isGesture));
+    this.isOrdering = false;
+    this.scheduleDraw();
+  }
+
+  /** All rows of a frame at once would take longer than the time between two frames. */
+  private async uploadFrame({ parts }: MapFrame): Promise<void> {
+    let endsAt = performance.now() + GESTURE_ORDER_MS;
+    for (const part of parts) {
+      if (part.kind === 'stroke') continue;
+      const indices = new Set<number>();
+      visitParts(part.runs, (index) => indices.add(index));
+      for (const index of indices) {
+        for (const values of [part.positions, part.looks, part.altitudes]) {
+          if (values !== null && 'write' in values) this.uploadRows(values, index);
+        }
+        if (performance.now() < endsAt) continue;
+        await yieldToPage();
+        if (this.isDisposed) return;
+        endsAt = performance.now() + GESTURE_ORDER_MS;
+      }
+    }
   }
 
   private prepareLater(delayMs = IDLE_MS): void {

@@ -149,6 +149,34 @@ export async function openHidden(renderer: ResolvedPlotRenderer) {
   return { after, during, x };
 }
 
+/** So many points that their order takes a while. With `isDirect` the application waits for it. */
+export async function openLarge(renderer: ResolvedPlotRenderer, isDirect: boolean) {
+  const total = 1_500_000;
+  let state = 1;
+  const random = () => (state = Math.imul(state ^ state >>> 15, 0x2c1b_3c6d) + 0x9e37_79b9 | 0, (state >>> 0) / 2 ** 32);
+  const columns = {
+    color: Uint32Array.from({ length: total }, (_, row) => (Math.imul(row >>> 16, 0x9e37_7900) | 0x60) >>> 0), ids: [],
+    x: Float32Array.from({ length: total }, () => random() * random() * 8), y: { lat: Float32Array.from({ length: total }, () => 50 + random() * 6) },
+  };
+  const frames: { coarse: boolean; drawnPoints: number }[] = [];
+  plot = await createMapPlot(host, {
+    columns, onMetrics: ({ detail, phase }) => { if (phase === 'render') frames.push(JSON.parse(String(detail)) as typeof frames[number]); },
+    renderer, spec: { layers: [{ size: 1.5, type: 'point', yKey: 'lat' }] },
+  });
+  if (isDirect) plot.commands.render();
+  const find = () => ({
+    hover: plot.commands.hoverAtPoint({ pointerCssX: 300, pointerCssY: 300, source: 'shift-hover' })?.sourcePointIndex,
+    rows: plot.commands.selectRectangle({ bounds: { x: { max: 1, min: 0.98 }, y: { max: 52, min: 51 } } })?.selectedCount,
+  });
+  const early = find();
+  while (frames.at(-1)?.coarse !== false) await settle(20);
+  const late = find();
+  plot.commands.clearSelection();
+  plot.commands.setHoverSourceIndex(null);
+  await settle();
+  return { early, first: frames[0]!, last: frames.at(-1)!, late, total };
+}
+
 /** Marks near both poles in a small chart, which only a zoom below 0 shows together. */
 export async function openFarAway(renderer: ResolvedPlotRenderer) {
   const { cssText } = host.style;

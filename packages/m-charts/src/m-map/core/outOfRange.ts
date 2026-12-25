@@ -1,5 +1,6 @@
 import { toAltitude, unpackPoles, WORLD_UNITS } from './mercator.js';
 import type { MapScene } from './scene.js';
+import { hasPosition } from './spatialOrder.js';
 
 /** Rows that lie outside of the view, at the place of the edge that points to them. */
 export interface MapOutOfRangeMarker {
@@ -24,7 +25,7 @@ export function findOutOfRangeRows(
   const state = layers.find(({ layer }) => layer.type === 'point') ?? layers[0];
   const [halfWidth, halfHeight] = [camera.width / 2 - inset, camera.height / 2 - inset];
   if (state === undefined || halfWidth <= 0 || halfHeight <= 0) return [];
-  const { positions: { valid, x, y } } = state.order;
+  const { valid, x, y } = state.order.readPositions(rows);
   const { bearing, center } = camera.viewport;
   const turn = bearing * DEGREES;
   const [sin, cos] = [Math.sin(turn), Math.cos(turn)];
@@ -38,13 +39,13 @@ export function findOutOfRangeRows(
   const cells = new Map<number, { angle: number; count: number; distance: number; row: number; x: number; y: number }>();
   for (let index = 0; index < rows.length; index += 1) {
     const row = rows[index]!;
-    if (valid !== null && (valid[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
-    if (isInView((x[row]! - camera.originX) | 0, y[row]! - camera.originY, toAltitude(state.altitude, row))) continue;
+    if (!hasPosition(valid, index)) continue;
+    if (isInView((x[index]! - camera.originX) | 0, y[index]! - camera.originY, toAltitude(state.altitude, row))) continue;
     // Steps to the east and south. On a globe the shortest way starts in another direction.
-    let east = (x[row]! - camera.originX) | 0;
-    let south = y[row]! - camera.originY;
+    let east = (x[index]! - camera.originX) | 0;
+    let south = y[index]! - camera.originY;
     if (isGlobe) {
-      const latitude = Math.atan(Math.sinh(Math.PI * (1 - 2 * unpackPoles(y[row]!) / WORLD_UNITS)));
+      const latitude = Math.atan(Math.sinh(Math.PI * (1 - 2 * unpackPoles(y[index]!) / WORLD_UNITS)));
       const delta = east / WORLD_UNITS * 2 * Math.PI;
       east = Math.sin(delta) * Math.cos(latitude);
       south = Math.sin(centerLatitude) * Math.cos(latitude) * Math.cos(delta) - Math.cos(centerLatitude) * Math.sin(latitude);

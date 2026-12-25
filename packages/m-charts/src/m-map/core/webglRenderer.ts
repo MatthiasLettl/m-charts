@@ -1,7 +1,7 @@
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
-import { STROKE_WORDS, type MapBuffer } from './buffers.js';
+import { PART_ROWS, partWords, STROKE_WORDS, visitParts, type MapBuffer, type MapRowValues } from './buffers.js';
 import { MapRenderer, MAX_PENDING_FRAMES, type MapDrawMetrics, type MapRendererOptions } from './renderer.js';
 import type { MapFrame, MapPointPart, MapStrokePart } from './scene.js';
 import { POINT_FRAGMENT_SHADER, POINT_VERTEX_SHADER, STROKE_FRAGMENT_SHADER, STROKE_VERTEX_SHADER } from './shaders.js';
@@ -21,6 +21,13 @@ interface GpuBuffer {
   byteLength: number;
   /** Uploaded values. */
   length: number;
+  usedAt: number;
+  version: number;
+}
+
+/** Buffers for the rows that were visible so far. */
+interface GpuRows {
+  readonly parts: (Omit<GpuBuffer, 'usedAt' | 'version'> | undefined)[];
   usedAt: number;
   version: number;
 }
@@ -45,6 +52,7 @@ export class MapWebglRenderer extends MapRenderer {
   private pendingFrames: WebGLSync[] = [];
   private readonly points: Program;
   private readonly pointArray: WebGLVertexArrayObject;
+  private readonly rowValues = new Map<MapRowValues, GpuRows>();
   private readonly strokes: Program;
   private readonly strokeArray: WebGLVertexArrayObject;
   private readonly uniforms: WebGLBuffer;
@@ -125,11 +133,16 @@ export class MapWebglRenderer extends MapRenderer {
     return this.pendingFrames.length >= MAX_PENDING_FRAMES;
   }
 
+  protected uploadRows(source: MapRowValues, part: number): void {
+    if (!this.gl.isContextLost()) this.bindPart(source, part);
+  }
+
   protected release(): void {
     const { gl } = this;
     for (const signal of this.pendingFrames) gl.deleteSync(signal);
     this.gpuTimer.dispose();
     for (const { buffer } of this.buffers.values()) gl.deleteBuffer(buffer);
+    for (const rows of this.rowValues.values()) this.deleteParts(rows);
     for (const { texture } of this.flags.values()) gl.deleteTexture(texture);
     gl.deleteBuffer(this.uniforms);
     gl.deleteVertexArray(this.pointArray);
@@ -140,10 +153,7 @@ export class MapWebglRenderer extends MapRenderer {
 
   private drawPoints({ altitudes, flags, looks, positions, runs }: MapPointPart): number {
     const { gl } = this;
-    const positionBuffer = this.upload(positions);
-    const altitudeBuffer = altitudes && this.upload(altitudes);
-    const isUniform = looks.length === 2;
-    const lookBuffer = isUniform ? null : this.upload(looks);
+    const isUniform = 'data' in looks;
     gl.disable(gl.DEPTH_TEST);
     gl.useProgram(this.points.program);
     if (flags !== null) this.bindFlags(flags);
@@ -154,29 +164,30 @@ export class MapWebglRenderer extends MapRenderer {
     } else {
       gl.enableVertexAttribArray(1);
     }
-    if (altitudeBuffer === null) {
+    if (altitudes === null) {
       gl.disableVertexAttribArray(2);
       gl.vertexAttrib1f(2, 0);
     } else {
       gl.enableVertexAttribArray(2);
     }
-    for (let index = 0; index < runs.length; index += 2) {
-      const first = runs[index]!;
+    let drawCalls = 0;
+    visitParts(runs, (part, first, count) => {
       // WebGL2 has no first instance, so the attributes start there instead.
-      gl.uniform1ui(this.points.first, first);
-      gl.bindBuffer(gl.ARRAY_BUFFER, positionBuffer);
+      gl.uniform1ui(this.points.first, part * PART_ROWS + first);
+      this.bindPart(positions, part);
       gl.vertexAttribIPointer(0, 2, gl.UNSIGNED_INT, 8, first * 8);
-      if (lookBuffer !== null) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, lookBuffer);
+      if (!isUniform) {
+        this.bindPart(looks, part);
         gl.vertexAttribIPointer(1, 2, gl.UNSIGNED_INT, 8, first * 8);
       }
-      if (altitudeBuffer !== null) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, altitudeBuffer);
+      if (altitudes !== null) {
+        this.bindPart(altitudes, part);
         gl.vertexAttribPointer(2, 1, gl.FLOAT, false, 4, first * 4);
       }
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, runs[index + 1]!);
-    }
-    return runs.length / 2;
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+      drawCalls += 1;
+    });
+    return drawCalls;
   }
 
   private drawStrokes({ pixelRatio, sizeScale }: MapFrame, { count, isPath, maxWidth, points }: MapStrokePart): number {
@@ -227,6 +238,44 @@ export class MapWebglRenderer extends MapRenderer {
     return target.buffer;
   }
 
+  /** Binds the buffer of a part, with all of its values. */
+  private bindPart(source: MapRowValues, part: number): void {
+    const { gl } = this;
+    let rows = this.rowValues.get(source);
+    if (rows === undefined) this.rowValues.set(source, rows = { parts: [], usedAt: 0, version: source.version });
+    if (rows.version !== source.version) {
+      this.deleteParts(rows);
+      rows.version = source.version;
+    }
+    rows.usedAt = this.frameNumber;
+    const { size } = source;
+    const length = Math.min(PART_ROWS, source.length - part * PART_ROWS) * size;
+    let target = rows.parts[part];
+    if (target === undefined) {
+      const buffer = gl.createBuffer();
+      if (buffer === null) throw new Error('The map buffers could not be allocated.');
+      rows.parts[part] = target = { buffer, byteLength: 0, length: 0 };
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, target.buffer);
+    if (target.length >= length) return;
+    if (target.byteLength < length * 4) {
+      // Leaves room only when more values followed before.
+      target.byteLength = target.byteLength === 0 ? length * 4 : PART_ROWS * size * 4;
+      gl.bufferData(gl.ARRAY_BUFFER, target.byteLength, gl.STATIC_DRAW);
+      target.length = 0;
+    }
+    const count = length - target.length;
+    source.write(part * PART_ROWS + target.length / size, count / size, partWords);
+    gl.bufferSubData(gl.ARRAY_BUFFER, target.length * 4, partWords, 0, count);
+    this.uploadBytes += count * 4;
+    target.length = length;
+  }
+
+  private deleteParts({ parts }: GpuRows): void {
+    for (const part of parts) if (part !== undefined) this.gl.deleteBuffer(part.buffer);
+    parts.length = 0;
+  }
+
   /** One bit per row. A new filter always brings a new buffer. */
   private bindFlags(source: MapBuffer): void {
     const { gl } = this;
@@ -258,6 +307,11 @@ export class MapWebglRenderer extends MapRenderer {
       if (usedAt === this.frameNumber) continue;
       gl.deleteBuffer(buffer);
       this.buffers.delete(source);
+    }
+    for (const [source, rows] of this.rowValues) {
+      if (rows.usedAt === this.frameNumber) continue;
+      this.deleteParts(rows);
+      this.rowValues.delete(source);
     }
     for (const [source, { texture, usedAt }] of this.flags) {
       if (usedAt === this.frameNumber) continue;
