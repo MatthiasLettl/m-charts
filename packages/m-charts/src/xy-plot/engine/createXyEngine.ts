@@ -157,6 +157,7 @@ export function createXyEngine<
   let activeReferenceLineDraggingId: string | null = null;
   let viewportGeneration = 0;
   let dataDomain = options.dataDomain ?? chart.calculateDomain(options.columns, options.spec);
+  let isDomainGiven = options.dataDomain !== undefined;
   const context: XyChartContext<Options, Renderer> = {
     emit: (event, payload) => emitter.emit(event as keyof XyEngineEvents, payload as never),
     getOptions: () => optionsState,
@@ -1498,6 +1499,10 @@ export function createXyEngine<
       if (next && next !== optionsState.columns && !boundColumns.has(next)) {
         resetColumnIndexes(next);
       }
+      // Only the X range is read, and hidden rows do not change it.
+      const keepsDomain = next !== undefined && boundColumns.has(next) && boundColumns.has(optionsState.columns) &&
+        next.x === optionsState.columns.x && partialOptions.dataDomain === undefined && !isDomainGiven &&
+        (partialOptions.spec === undefined || partialOptions.spec === optionsState.spec);
       const previousSelectedSourceIndices = optionsState.selectedSourceIndices;
       const selectionRepeated = isVisibleLinkedRows(partialOptions.selectedSourceIndices);
       if (
@@ -1514,10 +1519,11 @@ export function createXyEngine<
         ...partialOptions,
         ...(nextReferenceLines === undefined ? {} : { referenceLines: nextReferenceLines }),
       };
-      if (
+      if (!keepsDomain && (
         partialOptions.columns !== undefined || partialOptions.spec !== undefined ||
         partialOptions.dataDomain !== undefined
-      ) {
+      )) {
+        isDomainGiven = partialOptions.dataDomain !== undefined;
         dataDomain = partialOptions.dataDomain ??
           chart.calculateDomain(optionsState.columns, optionsState.spec);
       }

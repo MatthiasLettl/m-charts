@@ -1,4 +1,4 @@
-import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { createBlockReader, measureColumn } from '../../client-data-view/core/columnScan.js';
 import type {
   XyPlotSpec,
   XyColumns,
@@ -325,20 +325,7 @@ export function observedRange(
   x?: ArrayLike<number>,
 ): XyRange | undefined {
   if (column === undefined || column.length === 0) return undefined;
-
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  for (let index = 0; index < column.length; index += 1) {
-    if (!clientRowIsActive(activeMask, index)) continue;
-    const value = column[index];
-    if (!Number.isFinite(value) || (x !== undefined && !Number.isFinite(x[index]))) {
-      continue;
-    }
-    min = Math.min(min, value);
-    max = Math.max(max, value);
-  }
-
-  return Number.isFinite(min) ? { min, max } : undefined;
+  return measureColumn(column.length, createBlockReader(column), activeMask, x && createBlockReader(x));
 }
 
 function rangeForEncodedCategories(axis: XyEncodedAxis): XyRange {

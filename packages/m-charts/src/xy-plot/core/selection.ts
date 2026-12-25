@@ -1,6 +1,8 @@
+import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeTest, runBlocks } from '../../client-data-view/core/columnScan.js';
+import { combineRowMasks, countRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { resolveRowId } from './sourceSelection.js';
 import {
-  classifyPolygonCell, createPolygonGrid, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE, resolvePolygonGridSize,
+  classifyPolygonCell, createOutlineTest, createPolygonGrid, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE, resolvePolygonGridSize, type PolygonGrid,
 } from './polygonGrid.js';
 import { getKnownXOrder, getXScanRange } from './xOrder.js';
 import type { XyColumns } from './types.js';
@@ -78,18 +80,16 @@ export function estimateXySelectionCandidateCount(
     return 0;
   }
 
-  const xRange = normalizeRange(bounds.x);
   const ordered = getKnownXOrder(columns);
   if (ordered !== null) {
-    const { endIndex, startIndex } = getXScanRange(ordered, xRange);
+    const { endIndex, startIndex } = getXScanRange(ordered, normalizeRange(bounds.x));
     return Math.max(0, endIndex - startIndex);
   }
 
-  let count = 0;
-  for (let row = 0; row < columns.x.length; row += 1) {
-    if (isWithin(columns.x[row]!, xRange)) count += 1;
-  }
-  return count;
+  const { max, min } = limitRange(bounds.x);
+  const rows = new Uint32Array(rowMaskLength(columns.x.length));
+  runBlocks(createRangeTest(createBlockReader(columns.x), min, max), 0, columns.x.length, rows);
+  return countRowMask(rows);
 }
 
 export function selectXySourceIndicesInPolygon(
@@ -115,22 +115,19 @@ export function selectXySourceIndicesInPolygon(
   return { diagnostics: { bounds, candidateCount }, sourceIndices };
 }
 
-/** Exact membership with one grid lookup for rows away from the polygon sides. */
-function createPolygonTest(
-  points: readonly XySelectionPoint[],
-  rowCount: number,
-): (x: number, y: number) => boolean {
-  const exact = (x: number, y: number) => isPointInPolygon({ x, y }, points);
-  // Building the grid only pays off for more rows than a small plot has.
-  const grid = rowCount < 4096 ? null : createPolygonGrid(points, resolvePolygonGridSize(rowCount));
-  if (grid === null) return exact;
-  return (x, y) => {
-    const cell = classifyPolygonCell(grid, x, y);
-    return cell === POLYGON_CELL_EDGE ? exact(x, y) : cell === POLYGON_CELL_INSIDE;
-  };
+interface PolygonTest {
+  readonly grid: PolygonGrid | null;
+  /** The exact test, without the grid. */
+  isInside(x: number, y: number): boolean;
 }
 
-interface SelectionShape {
+function createPolygonTest(points: readonly XySelectionPoint[], rowCount: number): PolygonTest {
+  // Building the grid only pays off for more rows than a small plot has.
+  const grid = rowCount < 4096 ? null : createPolygonGrid(points, resolvePolygonGridSize(rowCount));
+  return { grid, isInside: (grid && createOutlineTest(points, true)) ?? ((x, y) => isPointInPolygon({ x, y }, points)) };
+}
+
+export interface RowShape {
   readonly points?: readonly XySelectionPoint[];
   readonly x: { readonly max: number; readonly min: number };
   readonly y: { readonly max: number; readonly min: number };
@@ -153,65 +150,138 @@ interface RowTest {
 export function createRowTest(
   columns: SelectionColumns,
   y: XyColumns['x'],
-  shape: SelectionShape,
+  shape: RowShape,
   checkOrder = true,
 ): RowTest {
   const { activeMask, x } = columns;
   const xRange = normalizeRange(shape.x);
   const yRange = normalizeRange(shape.y);
-  const isInside = shape.points === undefined ? undefined : createPolygonTest(shape.points, x.length);
-  // A missing X order would need a full sort. One pass over the rows is
-  // cheaper and returns them in source order.
-  const ordered = getKnownXOrder(columns, checkOrder);
-  const { endIndex, startIndex } = ordered === null
-    ? { endIndex: x.length, startIndex: 0 }
-    : getXScanRange(ordered, xRange);
+  const polygon = shape.points === undefined ? undefined : createPolygonTest(shape.points, x.length);
+  const isInside = (xValue: number, yValue: number) => {
+    if (polygon === undefined) return true;
+    const cell = polygon.grid === null ? POLYGON_CELL_EDGE : classifyPolygonCell(polygon.grid, xValue, yValue);
+    return cell === POLYGON_CELL_EDGE ? polygon.isInside(xValue, yValue) : cell === POLYGON_CELL_INSIDE;
+  };
   const test: RowTest = {
     candidateCount: 0,
-    endIndex,
+    ...getSearchRange(columns, xRange, checkOrder),
     matches(row) {
       const value = x[row]!;
       if (!isWithin(value, xRange)) return false;
       test.candidateCount += 1;
       if (activeMask !== undefined && ((activeMask[row >>> 5] ?? 0) & (1 << (row & 31))) === 0) return false;
-      return isWithin(y[row]!, yRange) && (isInside === undefined || isInside(value, y[row]!));
+      return isWithin(y[row]!, yRange) && isInside(value, y[row]!);
     },
-    order: ordered?.xOrder,
-    startIndex,
   };
   return test;
+}
+
+function getSearchRange(
+  columns: Pick<XyColumns, 'x' | 'xOrder'>, xRange: { readonly max: number; readonly min: number }, checkOrder: boolean,
+): Pick<RowTest, 'endIndex' | 'order' | 'startIndex'> {
+  // A missing X order would need a full sort. One pass over the rows is
+  // cheaper and returns them in source order.
+  const ordered = getKnownXOrder(columns, checkOrder);
+  return ordered === null
+    ? { endIndex: columns.x.length, startIndex: 0 }
+    : { ...getXScanRange(ordered, xRange), order: ordered.xOrder };
+}
+
+/** A search over positions, which are rows or places in the order of X. */
+export interface RowSearch {
+  /** Fills in while the search runs. */
+  readonly rows: RowMask;
+  readonly end: number;
+  readonly start: number;
+  /** Rows inside the X range so far. */
+  getCandidateCount(): number;
+  /** Searches some positions, `BLOCK_ROWS` at a time from the start on. */
+  run(from: number, to: number): void;
+}
+
+/** From here on it is faster to visit the rows of the range one by one than to scan all of them. */
+const MIN_SCAN_SHARE = 1 / 16;
+
+/**
+ * Prepares the search for the rows of a shape, whether a view shows them or
+ * not. `checkOrder` is the same as for `createRowTest`.
+ */
+export function createRowSearch(
+  columns: SelectionColumns, y: XyColumns['x'], shape: RowShape, checkOrder = true,
+): RowSearch {
+  const { x } = columns;
+  const rows = new Uint32Array(rowMaskLength(x.length));
+  const { endIndex, order, startIndex } = getSearchRange(columns, normalizeRange(shape.x), checkOrder);
+  // The display order of such a column leaves out single rows.
+  const isIndirect = (x as { generatedOverlapIndex?: boolean }).generatedOverlapIndex === true;
+  if (isIndirect || (order !== undefined && endIndex - startIndex < x.length * MIN_SCAN_SHARE)) {
+    const test = createRowTest({ ...columns, activeMask: undefined }, y, shape, checkOrder);
+    return {
+      end: endIndex,
+      getCandidateCount: () => test.candidateCount,
+      rows,
+      run(from, to) {
+        for (let index = from; index < to; index += 1) {
+          const row = order === undefined ? index : order[index]!;
+          if (test.matches(row)) rows[row >>> 5]! |= 1 << (row & 31);
+        }
+      },
+      start: startIndex,
+    };
+  }
+  const yRange = limitRange(shape.y);
+  const polygon = shape.points === undefined ? undefined : createPolygonTest(shape.points, x.length);
+  const search = createShapeTest(
+    { ...limitRange(shape.x), read: createBlockReader(x) },
+    { ...yRange, read: createBlockReader(y) },
+    polygon && {
+      grid: polygon.grid,
+      // The exact test accepts points right next to the outline.
+      isInside: (xValue, yValue) => yValue >= yRange.min && yValue <= yRange.max && polygon.isInside(xValue, yValue),
+    },
+  );
+  return {
+    end: order === undefined ? endIndex : x.length,
+    getCandidateCount: () => search.candidateCount,
+    rows,
+    run: (from, to) => runBlocks(search.test, from, to, rows),
+    start: order === undefined ? Math.floor(startIndex / BLOCK_ROWS) * BLOCK_ROWS : 0,
+  };
+}
+
+/** The range without the numbers that are not finite. */
+function limitRange(range: { readonly max: number; readonly min: number }): { max: number; min: number } {
+  const { max, min } = normalizeRange(range);
+  return { max: Math.min(max, Number.MAX_VALUE), min: Math.max(min, -Number.MAX_VALUE) };
 }
 
 function collectRows(
   columns: SelectionColumns,
   y: XyColumns['x'],
-  shape: SelectionShape,
+  shape: RowShape,
 ): { candidateCount: number; sourceIndices: Uint32Array } {
-  const { sourceIndex } = columns;
-  const test = createRowTest(columns, y, shape);
-  const { endIndex, order, startIndex } = test;
-  let rows = new Uint32Array(Math.min(1024, Math.max(0, endIndex - startIndex)));
-  let count = 0;
-  let ascending = true;
+  const search = createRowSearch(columns, y, shape);
+  search.run(search.start, search.end);
+  return { candidateCount: search.getCandidateCount(), sourceIndices: rowsToSourceIndices(search.rows, columns) };
+}
 
-  for (let index = startIndex; index < endIndex; index += 1) {
-    const row = order === undefined ? index : order[index]!;
-    if (!test.matches(row)) continue;
-    if (count === rows.length) {
-      const grown = new Uint32Array(Math.min(endIndex - startIndex, rows.length * 2));
-      grown.set(rows);
-      rows = grown;
-    }
-    const source = sourceIndex === undefined ? row : sourceIndex[row] ?? row;
-    if (count > 0 && source < rows[count - 1]!) ascending = false;
-    rows[count++] = source;
+/** Sorted source indices of the rows that are also active. */
+export function rowsToSourceIndices(
+  rows: RowMask,
+  { activeMask, sourceIndex }: Pick<SelectionColumns, 'activeMask' | 'sourceIndex'>,
+): Uint32Array {
+  const indices = rowMaskToIndices(
+    activeMask === undefined ? rows : combineRowMasks(rows, activeMask, 'intersect'),
+  );
+  if (sourceIndex === undefined) return indices;
+  let isSorted = true;
+  for (let index = 0; index < indices.length; index += 1) {
+    const row = indices[index]!;
+    const source = sourceIndex[row] ?? row;
+    if (index > 0 && source < indices[index - 1]!) isSorted = false;
+    indices[index] = source;
   }
-
-  const sourceIndices = rows.slice(0, count);
-  return {
-    candidateCount: test.candidateCount,
-    sourceIndices: ascending ? sourceIndices : sourceIndices.sort(),
-  };
+  return isSorted ? indices : indices.sort();
 }
 
 function isWithin(value: number, range: { readonly max: number; readonly min: number }): boolean {

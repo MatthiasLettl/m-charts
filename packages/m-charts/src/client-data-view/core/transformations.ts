@@ -1,3 +1,4 @@
+import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { BLOCK_ROWS, isBlockEmpty, isNumberArray, type BlockReader } from './columnScan.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createNumberReader, getColumnCodes, getTimeNumbers, type ColumnCache } from './fieldAccess.js';
@@ -5,7 +6,6 @@ import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
 import { compileNumberBlocks } from './numberBlocks.js';
 import { compareValues, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
 import { getRowMaskIndices, type RowMask } from './rowMask.js';
-import { sortRowsByValue } from './rowOrder.js';
 import type { ClientDataField, ClientDataTransformation, ClientDataValue } from './types.js';
 
 type Fields = Readonly<Record<string, ClientDataField>>;
@@ -187,7 +187,7 @@ function orderRows(partitions: readonly ClientDataField[], order: ClientDataFiel
   if (isInOrder(active, keys as readonly ArrayLike<number>[])) return { isSamePartition, rows: null };
   const rows = active.slice();
   // Every sort keeps the order of equal rows, so the last key comes first.
-  for (let index = keys.length - 1; index >= 0; index -= 1) sortRowsByValue(rows, keys[index]!);
+  for (let index = keys.length - 1; index >= 0; index -= 1) sortRows(rows, keys[index]!);
   return { isSamePartition, rows };
 }
 

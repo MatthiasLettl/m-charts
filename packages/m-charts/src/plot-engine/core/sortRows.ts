@@ -1,91 +1,90 @@
-const KEY_BITS = 32;
-const PASS_BITS = 11;
-const BUCKETS = 1 << PASS_BITS;
-/** Short lists are quicker to sort by insertion. */
-const MAX_INSERTION = 24;
+/** Shorter parts are sorted by insertion. */
+const SMALL = 48;
+const DIGIT = 11;
+const DIGITS = 1 << DIGIT;
+/** From here on a third pass costs less than sorting the rows that share a key. */
+const MANY = 1 << 20;
 
 /**
- * Sorts rows by their values, in place. Rows with equal values keep their order,
- * and no value may be NaN or infinite. A radix sort over whole numbers that
- * grow with the values: three passes over the rows instead of one per doubling.
+ * Sorts rows by their values, in place. Rows with equal values keep their
+ * order, and no value may be NaN or infinite. Spreads the values over whole numbers, which a radix sort
+ * brings into order without comparisons, and then sorts the few rows that
+ * share such a number by their exact values.
  */
 export function sortRows(rows: Uint32Array, values: ArrayLike<number>): Uint32Array {
-  sortPart(rows, values, 0, rows.length);
+  sortPart(rows, values);
   return rows;
 }
 
-function sortPart(rows: Uint32Array, values: ArrayLike<number>, start: number, end: number): void {
-  if (end - start > MAX_INSERTION) {
-    sortByKeys(rows.subarray(start, end), values);
-    return;
-  }
-  for (let index = start + 1; index < end; index += 1) {
-    const row = rows[index]!;
-    const value = values[row]!;
-    let at = index;
-    for (; at > start && values[rows[at - 1]!]! > value; at -= 1) rows[at] = rows[at - 1]!;
-    rows[at] = row;
-  }
-}
-
-function sortByKeys(rows: Uint32Array, values: ArrayLike<number>): void {
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
+function sortPart(rows: Uint32Array, values: ArrayLike<number>): void {
+  if (rows.length <= SMALL) return insertRows(rows, values, 0, rows.length);
   let isSorted = true;
-  let previous = min;
-  for (let index = 0; index < rows.length; index += 1) {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let index = 0, previous = -Infinity; index < rows.length; index += 1) {
     const value = values[rows[index]!]!;
+    if (value < previous) isSorted = false;
     if (value < min) min = value;
     if (value > max) max = value;
-    if (index > 0 && value < previous) isSorted = false;
     previous = value;
   }
   if (isSorted) return;
 
-  // Halves keep the span finite, whatever the values are.
-  const scale = (2 ** KEY_BITS - 1) / (max / 2 - min / 2) / 2;
-  let keys = new Uint32Array(rows.length);
-  const counts = Array.from({ length: Math.ceil(KEY_BITS / PASS_BITS) }, () => new Uint32Array(BUCKETS));
-  const [low, middle, high] = counts as [Uint32Array, Uint32Array, Uint32Array];
+  const passes = rows.length < MANY ? 2 : 3;
+  // Keeps the distance between the largest and between the smallest numbers there are within the range of a number.
+  const unit = max - min === Infinity ? 0.25 : max - min < 1e-290 ? 2 ** 300 : 1;
+  const scale = (2 ** Math.min(32, passes * DIGIT) - 1) / (max * unit - min * unit);
+  let keys: Uint32Array = new Uint32Array(rows.length);
+  const counts = new Uint32Array(DIGITS * passes);
   for (let index = 0; index < rows.length; index += 1) {
-    const key = Math.min(2 ** KEY_BITS - 1, (values[rows[index]!]! - min) * scale) >>> 0;
+    const key = (values[rows[index]!]! * unit - min * unit) * scale >>> 0;
     keys[index] = key;
-    low[key & (BUCKETS - 1)]! += 1;
-    middle[(key >>> PASS_BITS) & (BUCKETS - 1)]! += 1;
-    high[key >>> (2 * PASS_BITS)]! += 1;
+    for (let pass = 0; pass < passes; pass += 1) counts[pass * DIGITS + (key >>> pass * DIGIT & DIGITS - 1)]! += 1;
   }
-  let source: Uint32Array = rows;
+  let source = rows;
   let target: Uint32Array = new Uint32Array(rows.length);
-  let nextKeys = new Uint32Array(rows.length);
-  counts.forEach((count, pass) => {
-    distribute(source, target, keys, nextKeys, count, pass * PASS_BITS);
+  let nextKeys: Uint32Array = new Uint32Array(rows.length);
+  for (let pass = 0; pass < passes; pass += 1) {
+    moveRows(source, keys, target, nextKeys, counts.subarray(pass * DIGITS, (pass + 1) * DIGITS), pass * DIGIT);
     [source, target] = [target, source];
     [keys, nextKeys] = [nextKeys, keys];
-  });
+  }
   if (source !== rows) rows.set(source);
 
-  // Values that are too close for different keys.
-  for (let start = 0; start < rows.length;) {
-    let end = start + 1;
-    while (end < rows.length && keys[end] === keys[start]) end += 1;
-    if (end - start > 1) sortPart(rows, values, start, end);
+  for (let start = 0, end = 1; end <= rows.length; end += 1) {
+    if (end < rows.length && keys[end] === keys[start]) continue;
+    if (end - start > SMALL) sortPart(rows.subarray(start, end), values);
+    else if (end - start > 1) insertRows(rows, values, start, end);
     start = end;
   }
 }
 
-function distribute(
-  source: Uint32Array, target: Uint32Array, keys: Uint32Array, nextKeys: Uint32Array, counts: Uint32Array, shift: number,
+/** One pass of the radix sort. Turns the counts into the next free places. */
+function moveRows(
+  rows: Uint32Array, keys: Uint32Array, nextRows: Uint32Array, nextKeys: Uint32Array, counts: Uint32Array, shift: number,
 ): void {
-  let sum = 0;
-  for (let bucket = 0; bucket < BUCKETS; bucket += 1) {
-    const count = counts[bucket]!;
-    counts[bucket] = sum;
+  for (let digit = 0, sum = 0; digit < DIGITS; digit += 1) {
+    const count = counts[digit]!;
+    counts[digit] = sum;
     sum += count;
   }
-  for (let index = 0; index < source.length; index += 1) {
+  for (let index = 0; index < rows.length; index += 1) {
     const key = keys[index]!;
-    const at = counts[(key >>> shift) & (BUCKETS - 1)]!++;
+    const at = counts[key >>> shift & DIGITS - 1]!++;
     nextKeys[at] = key;
-    target[at] = source[index]!;
+    nextRows[at] = rows[index]!;
+  }
+}
+
+function insertRows(rows: Uint32Array, values: ArrayLike<number>, start: number, end: number): void {
+  for (let index = start + 1; index < end; index += 1) {
+    const row = rows[index]!;
+    const value = values[row]!;
+    let at = index;
+    while (at > start && values[rows[at - 1]!]! > value) {
+      rows[at] = rows[at - 1]!;
+      at -= 1;
+    }
+    rows[at] = row;
   }
 }

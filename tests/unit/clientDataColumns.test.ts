@@ -9,7 +9,6 @@ import { decodeClientField } from '../../packages/m-charts/src/client-data-view/
 import {
   createCachedClientDataViewEvaluator, evaluateClientDataPredicate, evaluateClientDataView,
 } from '../../packages/m-charts/src/client-data-view/core/evaluator.ts';
-import { sortRowsByValue } from '../../packages/m-charts/src/client-data-view/core/rowOrder.ts';
 import { createRowMask, isRowMaskEmpty, equalRowMasks } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
 
 let seed = 5;
@@ -203,19 +202,6 @@ for (const rowCount of [1, 31, 33, 2047, 2049, 5000]) {
       const expected = index === 0 ? NaN : Number(fields.bytes!.values[row]) - Number(fields.bytes!.values[rows[index - 1]!]);
       assert.equal(Number(difference!.values[row] ?? NaN), expected);
     });
-  }
-}
-
-// Rows in the order of their values, then of their numbers.
-for (const create of [
-  random, () => Math.floor(random() * 9), () => 1 + Math.floor(random() * 50) * Number.EPSILON,
-  () => pick([0, -0, 5e-324, -1e-300, 1.7e308, -1.7e308]), (row: number) => row === 5 ? 1e200 : random(),
-]) {
-  for (const length of [0, 1, 48, 300, 20_000]) {
-    const values = Float64Array.from({ length }, (_, row) => create(row));
-    const rows = Uint32Array.from({ length }, (_, row) => row);
-    sortRowsByValue(rows, values);
-    assert.deepEqual(rows, Uint32Array.from({ length }, (_, row) => row).sort((left, right) => values[left]! - values[right]! || left - right));
   }
 }
 

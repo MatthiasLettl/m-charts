@@ -8,8 +8,12 @@ const columns: Record<string, (length: number) => ArrayLike<number>> = {
   // Differences far below the resolution of 32 bits over the whole range.
   close: (length) => Float64Array.from({ length }, (_, index) => index % 5 === 0 ? 1e300 : 1.7e12 + Math.floor(random() * 50) / 1024),
   constant: (length) => new Float32Array(length).fill(7),
+  extreme: (length) => Float64Array.from({ length }, () => [0, -0, 5e-324, -1e-300, 1.7e308, -1.7e308][Math.floor(random() * 6)]!),
   floats: (length) => Float32Array.from({ length }, () => random() - 0.5),
+  oneFar: (length) => Float64Array.from({ length }, (_, index) => index === 5 ? 1e200 : random()),
   repeated: (length) => Int16Array.from({ length }, () => Math.floor(random() * 9) - 4),
+  // Less than one step of a 32-bit float apart.
+  similar: (length) => Float64Array.from({ length }, () => 1 + Math.floor(random() * 50) * Number.EPSILON),
   sorted: (length) => Float64Array.from({ length }, (_, index) => index / 3),
 };
 for (const [name, create] of Object.entries(columns)) {
