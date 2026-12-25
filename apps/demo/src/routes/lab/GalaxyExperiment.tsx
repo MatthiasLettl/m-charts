@@ -7,7 +7,7 @@ import { SECRET, type Stars } from '../../data/lab/galaxy.ts';
 import { loadLabRows } from '../../data/lab/loadLabRows.ts';
 import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
-import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
+import { getLabTexts, type LabText, type LabTexts } from '../../intl/texts/lab.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
 import { cn } from '../../lib/utils.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
@@ -61,7 +61,8 @@ export function GalaxyExperiment() {
   const [points, setPoints] = useLabParam('points', counts);
   const [look, setLook] = useLabParam('look', LOOKS);
   const [tool, setTool] = useState<'lasso' | 'move'>('move');
-  const [caption, setCaption] = useState<string | null>(null);
+  /** Written when it shows, as someone may change the language during a flight. */
+  const [caption, setCaption] = useState<{ readonly write: (t: LabTexts) => string } | null>(null);
   const [stars, setStars] = useState(0);
   const [note, setNote] = useState<StarDetails | null>(null);
   const [selected, setSelected] = useState<{ readonly count: number; readonly milliseconds: number } | null>(null);
@@ -130,26 +131,28 @@ export function GalaxyExperiment() {
   }, [stopFlight]);
 
   const showAround = useCallback(async (galaxy: Galaxy, signal: AbortSignal) => {
-    const say = (text: string | null) => { if (!signal.aborted) setCaption(text); };
+    const say = (write: (t: LabTexts) => string) => { if (!signal.aborted) setCaption({ write }); };
+    const count = galaxy.getStars().x.length;
     const home = galaxy.sky.home();
     const isStill = prefersReducedMotion();
     if (!isStill) {
-      say(t('{$count :number} stars.', { count: galaxy.getStars().x.length }));
+      say((t) => t('{$count :number} stars.', { count }));
       await galaxy.sky.fly(home, 3200);
       // The next stars arrive while nothing moves.
       await wait(900, signal);
-      say(t('{$count :number} stars. Each one is a row of data.', { count: galaxy.getStars().x.length }));
+      const all = galaxy.getStars().x.length;
+      say((t) => t('{$count :number} stars. Each one is a row of data.', { count: all }));
       await wait(1300, signal);
       if (signal.aborted) return;
       await galaxy.sky.fly(CLUSTER, 5200);
-      say(t('Close enough to pick one.'));
+      say((t) => t('Close enough to pick one.'));
       await wait(1700, signal);
       if (signal.aborted) return;
       await galaxy.sky.fly({ ...home, span: home.span * 1.02 }, 3400);
     }
-    say(t('Now you.'));
+    say((t) => t('Now you.'));
     await wait(2200, signal);
-  }, [t]);
+  }, []);
 
   // The other stars, and the first flight.
   useEffect(() => {
@@ -226,7 +229,7 @@ export function GalaxyExperiment() {
     <Stage
       background={toCssColor(SKY[themeMode])}
       busy={t('Placing the stars…')}
-      caption={caption}
+      caption={caption?.write(t) ?? null}
       controls={(
         <>
           <LabChoice label={t('Stars')} onChange={(next) => { setProblem(null); setPoints(next); }} options={[...counts].sort((a, b) => Number(a) - Number(b)).map((count) => [count, t.compact(Number(count))] as const)} testId="lab-points" value={points} />
@@ -248,8 +251,8 @@ export function GalaxyExperiment() {
       text={(
         <>
           {tool === 'lasso'
-            ? look === 'heatmap' ? t('Drag around stars to select them, scroll or pinch to zoom. One of them is not a star.') : t('Drag around stars to select them, scroll or pinch to zoom, click a star for its values. One of them is not a star.')
-            : look === 'heatmap' ? t('Drag to move, scroll or pinch to zoom. One of the stars is not a star.') : t('Drag to move, scroll or pinch to zoom, click a star for its values. One of them is not a star.')}{' '}
+            ? look === 'heatmap' ? t('Draw around stars to select them. Scroll or pinch to zoom. One of them is not a star.') : t('Draw around stars to select them. Scroll or pinch to zoom. Click a star to see its values. One of them is not a star.')
+            : look === 'heatmap' ? t('Drag to move. Scroll or pinch to zoom. One of the stars is not a star.') : t('Drag to move. Scroll or pinch to zoom. Click a star to see its values. One of them is not a star.')}{' '}
           <button
             className="pointer-events-auto inline min-h-0 border-0 bg-transparent p-0 text-[length:inherit] font-medium text-foreground underline decoration-border-strong underline-offset-4 shadow-none hover:bg-transparent hover:decoration-foreground"
             data-testid="lab-secret"
@@ -257,7 +260,7 @@ export function GalaxyExperiment() {
             onClick={() => {
               if (sky !== null) void fly(async (signal) => {
                 await sky.fly(toSecret(sky.home()), 6500);
-                if (!signal.aborted) setCaption(t('Found it: our logo, made of 6,000 stars.'));
+                if (!signal.aborted) setCaption({ write: (t) => t('Found it: our logo, made of 6,000 stars.') });
                 await wait(4000, signal);
               });
             }}

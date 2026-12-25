@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createEarth, travel } from '../../apps/demo/src/data/lab/earth.ts';
 import { createFlock, FLIGHTS } from '../../apps/demo/src/data/lab/flock.ts';
 import { createStars, SECRET, SECRET_STARS } from '../../apps/demo/src/data/lab/galaxy.ts';
-import { createHomes, FIRST_STRANGE } from '../../apps/demo/src/data/lab/homes.ts';
+import { createHomes, FIRST_STRANGE, KILOWATTS } from '../../apps/demo/src/data/lab/homes.ts';
 import { LAND_COLUMNS, readLand } from '../../apps/demo/src/data/lab/land.ts';
 import { breakLines, placeLetters } from '../../apps/demo/src/data/lab/letters.ts';
 import { createRandom, sortRows } from '../../apps/demo/src/data/lab/random.ts';
@@ -107,6 +107,8 @@ SENSOR_KEYS.forEach((key, index) => {
 const homes = createHomes(100, 25);
 assert.deepEqual([homes.hour[0], homes.hour[24], homes.home[24], homes.home[25]], [0, 24, 0, 1]);
 assert.ok(homes.habits.every((habit, home) => habit >= FIRST_STRANGE === home >= 91));
+// All readings are on the chart, as nobody can move it further.
+for (const [count, steps] of [[10_000, 481], [50_000, 97]] as const) assert.ok(createHomes(count, steps).power.every((power) => power > KILOWATTS.min && power < KILOWATTS.max));
 
 // A third of a flat map is land. Berlin is, the middle of the Atlantic is not.
 const land = readLand();

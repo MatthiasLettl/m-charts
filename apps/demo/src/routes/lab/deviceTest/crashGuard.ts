@@ -11,8 +11,8 @@ const attempt = <T,>(action: () => T): T | null => {
   }
 };
 
-/** Remembers the running level, so that a page that was closed by the browser can tell where it ended. */
-export const createCrashGuard = (getStore: () => Store = () => localStorage) => ({
+/** Remembers the running level, so that a page that was closed by the browser can tell where it ended. Another tab may test at the same time. */
+export const createCrashGuard = (getStore: () => Store = () => sessionStorage) => ({
   clear: () => { attempt(() => getStore().removeItem(KEY)); },
   enter: (count: number) => { attempt(() => getStore().setItem(KEY, String(count))); },
   /** The level that never finished, or null. */

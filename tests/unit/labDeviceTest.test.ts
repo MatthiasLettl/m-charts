@@ -45,6 +45,13 @@ meter.metrics({ detail, durationMs: 1, phase: 'render', visiblePointCount: 9 });
 meter.metrics({ detail: JSON.stringify({ profileOnly: true }), gpuDurationMs: 3, phase: 'render', visiblePointCount: 9 });
 await new Promise((resolve) => { setTimeout(resolve, 300); });
 assert.deepEqual([meter.getStats().gpuMs, meter.getStats().drawnPoints, meter.gaps.length], [3, 7, 0]);
+// Two drawings of a chart that starts are no movement.
+meter.reset();
+meter.draw();
+await new Promise((resolve) => { setTimeout(resolve, 20); });
+meter.draw();
+await new Promise((resolve) => { setTimeout(resolve, 260); });
+assert.deepEqual([meter.getStats().isMoving, meter.getStats().fps], [false, 0]);
 meter.reset();
 
 // A long wait counts, wherever it is. The short ones at both ends only depend on where the clock started.
@@ -60,6 +67,7 @@ assert.deepEqual([isNewPicture({ phase: 'render' }), isNewPicture({ phase: 'layo
 assert.deepEqual(moveRange({ max: 10, min: 0 }, { by: 0.5 }), { max: 15, min: 5 });
 assert.deepEqual(moveRange({ max: 24, min: 12 }, { by: 0.5, limits: { max: 24, min: 0 } }), { max: 24, min: 12 });
 assert.deepEqual(moveRange({ max: 20, min: 4 }, { factor: 9, limits: { max: 24, min: 0 } }), { max: 24, min: 0 });
+assert.deepEqual(moveRange({ max: 6, min: 5 }, { factor: 0.1, limits: { max: 24, min: 0, shortest: 0.5 } }), { max: 5.75, min: 5.25 });
 
 // The wall has no empty places and never the same chart twice.
 for (const count of [6, 12, 24, 48]) {

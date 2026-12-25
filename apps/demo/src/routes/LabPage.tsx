@@ -56,9 +56,16 @@ export function LabPage() {
   const tabsRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const tabs = tabsRef.current!;
-    const active = tabs.querySelector<HTMLElement>('[aria-current]')!;
-    tabs.scrollTo({ left: active.offsetLeft - (tabs.clientWidth - active.offsetWidth) / 2 });
-  }, [id]);
+    const show = () => {
+      const active = tabs.querySelector<HTMLElement>('[aria-current]')!;
+      tabs.scrollTo({ left: active.offsetLeft - (tabs.clientWidth - active.offsetWidth) / 2 });
+    };
+    // Also after a phone was turned, and with the names in another language.
+    const resizing = new ResizeObserver(show);
+    resizing.observe(tabs);
+    show();
+    return () => resizing.disconnect();
+  }, [id, t]);
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground roomy:h-dvh">
       <ExplorerHeader

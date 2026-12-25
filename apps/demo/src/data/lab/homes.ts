@@ -3,6 +3,8 @@ import { createRandom } from './random.ts';
 /** How a home uses electricity. The last three are strange. */
 export const HABITS = ['usual', 'solar', 'night', 'stuck', 'outage', 'pulse'] as const;
 export type Habit = (typeof HABITS)[number];
+/** No home uses or returns more than this. */
+export const KILOWATTS = { max: 5, min: -2.5 } as const;
 export const FIRST_STRANGE = HABITS.indexOf('stuck');
 
 /** One day of electricity, home after home, each from midnight to midnight. */

@@ -61,14 +61,14 @@ export const getLabTexts = createTexts({
   'Lasso': 'Lasso',
   'Fly again': 'Noch einmal fliegen',
   'Whole galaxy': 'Ganze Galaxie',
-  'Drag around stars to select them, scroll or pinch to zoom, click a star for its values. One of them is not a star.':
-    'Zieh um Sterne herum, um sie auszuwählen, zoome mit dem Mausrad oder zwei Fingern und klick einen Stern für seine Werte an. Einer davon ist kein Stern.',
-  'Drag around stars to select them, scroll or pinch to zoom. One of them is not a star.':
-    'Zieh um Sterne herum, um sie auszuwählen, und zoome mit dem Mausrad oder zwei Fingern. Einer davon ist kein Stern.',
-  'Drag to move, scroll or pinch to zoom. One of the stars is not a star.':
-    'Zieh, um dich zu bewegen, und zoome mit dem Mausrad oder zwei Fingern. Einer der Sterne ist kein Stern.',
-  'Drag to move, scroll or pinch to zoom, click a star for its values. One of them is not a star.':
-    'Zieh, um dich zu bewegen, zoome mit dem Mausrad oder zwei Fingern, klick auf einen Stern für seine Werte. Einer davon ist kein Stern.',
+  'Drag to move. Scroll or pinch to zoom. Click a star to see its values. One of them is not a star.':
+    'Zieh zum Verschieben. Zoome mit dem Mausrad oder zwei Fingern. Klick auf einen Stern, um seine Werte zu sehen. Einer davon ist kein Stern.',
+  'Drag to move. Scroll or pinch to zoom. One of the stars is not a star.':
+    'Zieh zum Verschieben. Zoome mit dem Mausrad oder zwei Fingern. Einer der Sterne ist kein Stern.',
+  'Draw around stars to select them. Scroll or pinch to zoom. Click a star to see its values. One of them is not a star.':
+    'Umkreise Sterne, um sie auszuwählen. Zoome mit dem Mausrad oder zwei Fingern. Klick auf einen Stern, um seine Werte zu sehen. Einer davon ist kein Stern.',
+  'Draw around stars to select them. Scroll or pinch to zoom. One of them is not a star.':
+    'Umkreise Sterne, um sie auszuwählen. Zoome mit dem Mausrad oder zwei Fingern. Einer davon ist kein Stern.',
   'Show me': 'Zeig ihn mir',
   'Found it: our logo, made of 6,000 stars.': 'Gefunden: unser Logo aus 6.000 Sternen.',
   'Fly into a galaxy': 'Flieg in eine Galaxie',
@@ -251,7 +251,7 @@ export const getLabTexts = createTexts({
   '{$count :number} lines': '{$count :number} Linien',
   'Reading {$count :number} electricity meters…': '{$count :number} Stromzähler werden abgelesen …',
   'One simulated day of electricity in {$count :number} homes. Nine of them behave strangely. Can you spot them?':
-    'Ein simulierter Tag im Stromverbrauch von {$count :number} Haushalten. Neun davon verhalten sich seltsam. Findest du sie?',
+    'Der Stromverbrauch von {$count :number} Haushalten an einem simulierten Tag. Neun davon verhalten sich seltsam. Findest du sie?',
   'Opacity of each line': 'Deckkraft jeder Linie',
   'Highlight': 'Hervorheben',
   'the habits': 'die Gewohnheiten',

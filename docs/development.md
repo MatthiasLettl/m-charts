@@ -67,7 +67,7 @@ The demo routes are:
   counts the pictures a chart really draws. The device test in `deviceTest` raises the
   number of points until two runs in a row are too slow, then looks for the reason with
   a quarter of the pixels, a quarter of the points and the other renderer. The test
-  never starts by itself
+  never starts by itself.
 - `/m-scatter`, `/m-line`, `/m-map`, `/m-histogram`, `/m-parallel` and `/m-table`, one route per chart, plus
   `/m-scatter-fixture`, `/m-histogram-fixture` and `/m-parallel-fixture`.
   `?renderer=auto|webgpu|webgl2` (Auto by default) and the switch in the top

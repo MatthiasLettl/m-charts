@@ -115,6 +115,8 @@ export function DeviceTestExperiment() {
     const watching = new ResizeObserver(() => { if (!isSameSize(room, countPixels(frame))) test.abort('resized'); });
     signal.addEventListener('abort', () => watching.disconnect(), { once: true });
     if (!signal.aborted) watching.observe(frame);
+    // Another screen, or a larger page: more pixels at the same size.
+    matchMedia(`(resolution: ${devicePixelRatio}dppx)`).addEventListener('change', () => test.abort('resized'), { signal });
     // More levels only belong to the ones before at the same size.
     const other = before.length > 0 && done !== null && (String(done.device.pixels) !== String(pixels) || !isSameSize(room, pixels)) ? done : null;
     if (other !== null) test.abort('resized');

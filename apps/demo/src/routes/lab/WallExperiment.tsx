@@ -1,11 +1,10 @@
 import { Pause, Play, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { diagnoseWebgpuSupport } from '@matthiaslettl/m-charts';
 
 import { Button } from '../../components/ui/button.tsx';
 import { loadLabRows } from '../../data/lab/loadLabRows.ts';
 import type { RideColumn } from '../../data/lab/rides.ts';
-import { isSmallDevice } from '../../data/loadTable.ts';
+import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
 import { cn } from '../../lib/utils.ts';
@@ -29,12 +28,19 @@ type Rows = keyof typeof ROWS;
 
 interface WallRun extends LabRun, Omit<Wall, 'dispose'> {}
 
+/** The number of charts has to be known before the first one starts, so the wall chooses as the library does. */
+async function findRenderer(): Promise<'webgl2' | 'webgpu'> {
+  const adapter = await navigator.gpu?.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null) ?? null;
+  // Some browsers offer WebGPU without the graphics card, while WebGL2 has it.
+  return adapter === null || (adapter.info.isFallbackAdapter && !drawsOnCpu()) ? 'webgl2' : 'webgpu';
+}
+
 export function WallExperiment() {
   const [renderer] = useDemoRenderer();
   const [found, setFound] = useState<'webgl2' | 'webgpu' | null>(renderer === 'auto' ? null : renderer);
   useEffect(() => {
     let isActive = true;
-    if (renderer === 'auto') void diagnoseWebgpuSupport().then(({ adapterAvailable }) => { if (isActive) setFound(adapterAvailable ? 'webgpu' : 'webgl2'); });
+    if (renderer === 'auto') void findRenderer().then((next) => { if (isActive) setFound(next); });
     return () => { isActive = false; };
   }, [renderer]);
   const chosen = renderer === 'auto' ? found : renderer;

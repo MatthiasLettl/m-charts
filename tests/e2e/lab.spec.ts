@@ -28,35 +28,39 @@ function watch(page: Page): string[] {
   return problems;
 }
 
-/** Whether something other than the background is on the stage. */
-async function countColors(page: Page, clip?: { height: number; width: number; x: number; y: number }): Promise<number> {
+type Clip = { height: number; width: number; x: number; y: number };
+/** All pixels of the stage or of a part of the page, as red, green, blue and alpha. */
+async function readPixels(page: Page, clip?: Clip): Promise<Buffer> {
   const picture = (await (clip === undefined ? page.getByTestId('lab-stage').screenshot() : page.screenshot({ clip }))).toString('base64');
-  return page.evaluate(async (source) => {
+  return Buffer.from(await page.evaluate(async (source) => {
     const image = new Image();
     image.src = `data:image/png;base64,${source}`;
     await image.decode();
-    const canvas = Object.assign(document.createElement('canvas'), { height: image.height, width: image.width });
-    const context = canvas.getContext('2d')!;
-    context.drawImage(image, 0, 0);
-    return new Set(new Uint32Array(context.getImageData(0, 0, image.width, image.height).data.buffer)).size;
-  }, picture);
-}
-
-/** How many pixels have almost this color. */
-async function countNear(page: Page, clip: { height: number; width: number; x: number; y: number }, color: readonly number[]): Promise<number> {
-  const picture = (await page.screenshot({ clip })).toString('base64');
-  return page.evaluate(async ([source, wanted]) => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${source}`;
-    await image.decode();
-    const canvas = Object.assign(document.createElement('canvas'), { height: image.height, width: image.width });
+    const canvas = new OffscreenCanvas(image.width, image.height);
     const context = canvas.getContext('2d')!;
     context.drawImage(image, 0, 0);
     const { data } = context.getImageData(0, 0, image.width, image.height);
-    let count = 0;
-    for (let at = 0; at < data.length; at += 4) if (wanted.every((part, index) => Math.abs(data[at + index]! - part) < 40)) count += 1;
-    return count;
-  }, [picture, color] as const);
+    const blob = new Blob([data]);
+    return new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve((reader.result as string).split(',')[1]!);
+      reader.readAsDataURL(blob);
+    });
+  }, picture), 'base64');
+}
+/** Whether something other than the background is there. */
+async function countColors(page: Page, clip?: Clip): Promise<number> {
+  const pixels = await readPixels(page, clip);
+  const colors = new Set<number>();
+  for (let at = 0; at < pixels.length; at += 4) colors.add(pixels.readUInt32LE(at));
+  return colors.size;
+}
+/** How many pixels have almost this color. */
+async function countNear(page: Page, clip: Clip, color: readonly number[]): Promise<number> {
+  const pixels = await readPixels(page, clip);
+  let count = 0;
+  for (let at = 0; at < pixels.length; at += 4) if (color.every((part, index) => Math.abs(pixels[at + index]! - part) < 40)) count += 1;
+  return count;
 }
 
 for (const renderer of RENDERERS) {
@@ -250,10 +254,16 @@ test('the device test stops within a second, and when the page is hidden', async
   await expect(page.getByTestId('lab-test-result')).toHaveCount(0);
   await page.setViewportSize({ height: 720, width: 900 });
   await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped because the chart was resized.');
+  // Another screen has other pixels at the same size.
+  await page.getByRole('button', { name: 'Test again' }).click();
+  await expect(page.getByTestId('lab-test-status')).toContainText('points');
+  const session = await page.context().newCDPSession(page);
+  await session.send('Emulation.setDeviceMetricsOverride', { deviceScaleFactor: 1.5, height: 720, mobile: false, width: 900 });
+  await expect(page.getByTestId('lab-test-result')).toHaveText('The test stopped because the chart was resized.');
 });
 
 test('after a crash, the device test tells where the last one ended', async ({ page }) => {
-  await page.addInitScript(() => { if (sessionStorage.getItem('seen') === null) { localStorage.setItem('m-charts-lab-test', '25000000'); sessionStorage.setItem('seen', 'yes'); } });
+  await page.addInitScript(() => { if (sessionStorage.getItem('seen') === null) { sessionStorage.setItem('m-charts-lab-test', '25000000'); sessionStorage.setItem('seen', 'yes'); } });
   await open(page, 'experiment=test&renderer=webgl2');
   await expect(page.getByTestId('lab-test-crash')).toContainText('25,000,000');
   await page.reload();
@@ -365,7 +375,9 @@ test('a graphics card that gives up ends the device test', async ({ page }) => {
 });
 
 test('nobody can move the stream and the lines to where nothing is', async ({ page }) => {
+  test.skip(!HAS_GPU, 'Each turn of the wheel takes seconds without a graphics card.');
   await page.setViewportSize({ height: 800, width: 1280 });
+  const getLabels = () => page.getByTestId('lab-stage').locator('svg text').allTextContents();
   const steer = async () => {
     const box = (await page.getByTestId('lab-plot').boundingBox())!;
     const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
@@ -376,7 +388,12 @@ test('nobody can move the stream and the lines to where nothing is', async ({ pa
       await page.waitForTimeout(300);
       await page.keyboard.up(key);
     }
-    for (let turn = 0; turn < 12; turn += 1) await page.mouse.wheel(0, 600);
+    for (let turn = 0; turn < 8; turn += 1) await page.mouse.wheel(0, -600);
+    await page.waitForTimeout(400);
+    // As close as it gets, all times still differ.
+    const near = (await getLabels()).filter((label) => /[:s]/u.test(label));
+    expect(new Set(near).size).toBe(near.length);
+    for (let turn = 0; turn < 40; turn += 1) await page.mouse.wheel(0, 600);
     await page.waitForTimeout(400);
     for (const button of ['left', 'middle'] as const) {
       await page.mouse.move(x, y);
@@ -386,16 +403,18 @@ test('nobody can move the stream and the lines to where nothing is', async ({ pa
     }
     await page.waitForTimeout(400);
   };
-  const getLabels = () => page.getByTestId('lab-stage').locator('svg text').allTextContents();
-
   await open(page, 'experiment=lines&renderer=webgl2&lines=few');
   await ready(page);
   await expect.poll(getLabels).toContain('24:00');
   await steer();
-  for (const label of await getLabels()) expect(label).toMatch(/^(([01]\d|2[0-4]):[0-5]\d|-?[0-4](\.\d)? kW|)$/u);
+  for (const label of await getLabels()) expect(label).toMatch(/^(([01]\d|2[0-4]):[0-5]\d|-?[0-5](\.\d)? kW|)$/u);
   // Fewer times fit on a phone.
   await page.setViewportSize({ height: 800, width: 360 });
   await expect.poll(async () => (await getLabels()).filter((label) => label.includes(':')).length).toBeLessThan(5);
+  // The experiment and the answer to a tap are on the screen as well.
+  await expect(page.getByRole('navigation', { name: 'Experiments' }).locator('[aria-current]')).toBeInViewport({ ratio: 1 });
+  await page.setViewportSize({ height: 714, width: 360 });
+  await expect(page.getByTestId('lab-home')).toBeInViewport({ ratio: 1 });
 
   await page.setViewportSize({ height: 800, width: 1280 });
   await open(page, 'experiment=stream&renderer=webgl2&rate=slow');

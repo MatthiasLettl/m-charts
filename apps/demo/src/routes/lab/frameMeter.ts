@@ -38,6 +38,8 @@ export const MAX_GAPS = 180;
 const REST_MS = 400;
 const PUBLISH_MS = 250;
 const WINDOW_MS = 1000;
+/** Two drawings of a chart that starts are no movement. */
+const SHORTEST_MS = 100;
 const IDLE: FrameStats = {
   cpuMs: null, drawnPoints: null, fps: 0, gpuMs: null, isMoving: false, slowestMs: 0, visiblePoints: null,
 };
@@ -88,7 +90,7 @@ export function createFrameMeter(): FrameMeter {
     const now = performance.now();
     const last = times.at(-1);
     times = times.filter((time) => now - time < WINDOW_MS);
-    const isMoving = last !== undefined && now - last < REST_MS && times.length > 1;
+    const isMoving = last !== undefined && now - last < REST_MS && last - times[0]! >= SHORTEST_MS;
     const recent = times.slice(1).map((time, index) => time - times[index]!);
     // At rest the last values stay, so that they can be read.
     stats = {

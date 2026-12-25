@@ -30,22 +30,29 @@ export const steerSky = (sky: Sky): Steering => ({
 });
 
 interface Range { readonly max: number; readonly min: number }
-/** Moves and stretches a range around its middle. With limits it never shows more than those. */
-export function moveRange({ max, min }: Range, { by = 0, factor = 1, limits = { max: Infinity, min: -Infinity } }: { by?: number; factor?: number; limits?: Range }): Range {
-  const span = Math.min((max - min) * factor, limits.max - limits.min);
+interface Limits extends Range { readonly shortest?: number }
+/** Moves and stretches a range around its middle. With limits it never shows more than those, or less than the shortest. */
+export function moveRange({ max, min }: Range, { by = 0, factor = 1, limits = { max: Infinity, min: -Infinity } }: { by?: number; factor?: number; limits?: Limits }): Range {
+  const span = Math.min(Math.max((max - min) * factor, limits.shortest ?? 0), limits.max - limits.min);
   const middle = (min + max) / 2 + by * (max - min);
   const start = Math.max(limits.min, Math.min(limits.max - span, middle - span / 2));
   return { max: start + span, min: start };
 }
 
-interface Limits { readonly x: Range; readonly y: Range }
 /** Nobody can drag, pinch or scroll a chart to where nothing is. */
-export function stayInside(plot: Pick<LinePlotInstance, 'commands' | 'on'>, plotId: string, getLimits: () => Limits) {
+export function stayInside(plot: Pick<LinePlotInstance, 'commands' | 'on'>, plotId: string, getLimits: (x: Range) => { readonly x: Limits; readonly y: Limits }) {
+  let last: { readonly x: Range; readonly y: Range } | null = null;
+  /** At the shortest, a zoom around the pointer would go on to the side. */
+  const stay = (now: Range, before: Range | undefined, limits: Limits) => (
+    before !== undefined && limits.shortest !== undefined && now.max - now.min < limits.shortest * 0.999 && before.max - before.min < limits.shortest * 1.001 ? before : moveRange(now, { limits })
+  );
   plot.on('viewportchange', ({ phase, reason, viewport }) => {
-    if (reason === 'programmatic' || reason === 'stream') return;
     const y = viewport.yByPlot[plotId]!;
-    const limits = getLimits();
-    const next = { x: moveRange(viewport.x, { limits: limits.x }), y: moveRange(y, { limits: limits.y }) };
+    const before = last;
+    last = { x: viewport.x, y };
+    if (reason === 'programmatic' || reason === 'stream') return;
+    const limits = getLimits(viewport.x);
+    const next = { x: stay(viewport.x, before?.x, limits.x), y: stay(y, before?.y, limits.y) };
     const isInside = [[next.x, viewport.x], [next.y, y]].every(([to, from]) => Math.abs(to!.min - from!.min) + Math.abs(to!.max - from!.max) < 1e-9 * (from!.max - from!.min) + 1e-12);
     if (!isInside) plot.commands.setViewport({ x: next.x, yByPlot: { [plotId]: next.y } }, 'programmatic', phase);
   });

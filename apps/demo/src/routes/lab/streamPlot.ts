@@ -94,7 +94,9 @@ export async function createStream(host: HTMLElement, { fail, formatTime, maxRow
     onFollow(null);
   });
   const getEnd = () => plot.streaming.getProgress().loadedCount / rowsPerSecond;
-  stayInside(plot, ID, () => ({ x: { max: Math.max(WINDOW_SECONDS, getEnd()), min: 0 }, y: SHOWN }));
+  /** The first seconds may have room after them, but only next to rows. */
+  const getLimits = (span: number) => ({ max: Math.max(getEnd(), Math.min(WINDOW_SECONDS, span)), min: 0, shortest: 20 / rowsPerSecond });
+  stayInside(plot, ID, ({ max, min }) => ({ x: getLimits(max - min), y: SHOWN }));
   let frame = requestAnimationFrame(function step() {
     frame = requestAnimationFrame(step);
     const end = getEnd();
@@ -113,7 +115,8 @@ export async function createStream(host: HTMLElement, { fail, formatTime, maxRow
   };
   const steer = (change: { by?: number; factor?: number }) => {
     follow(null);
-    const x = moveRange(plot.commands.getStateSnapshot().viewport.x, { ...change, limits: { max: Math.max(WINDOW_SECONDS, getEnd()), min: 0 } });
+    const { x: from } = plot.commands.getStateSnapshot().viewport;
+    const x = moveRange(from, { ...change, limits: getLimits((from.max - from.min) * (change.factor ?? 1)) });
     plot.commands.setViewport({ x, yByPlot: { [ID]: SHOWN } }, 'programmatic');
   };
   return {

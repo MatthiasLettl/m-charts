@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDefaultLineAxes, createDefaultLineBindings, createLinePlot, type LinePlotInstance } from '@matthiaslettl/m-charts';
 
 import { createLazyIndexedArray } from '../../data/identity.ts';
-import { FIRST_STRANGE, HABITS, type Habit, type Homes } from '../../data/lab/homes.ts';
+import { FIRST_STRANGE, HABITS, KILOWATTS, type Habit, type Homes } from '../../data/lab/homes.ts';
 import { loadLabRows } from '../../data/lab/loadLabRows.ts';
 import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
@@ -37,7 +37,10 @@ const getColor = (themeMode: ThemeMode, habit: Habit) => COLORS[themeMode][habit
 const LEGEND = ['usual', 'solar', 'night'] as const satisfies readonly Habit[];
 
 const ID = 'power';
-const VIEWPORT = { x: { max: 24, min: 0 }, yByPlot: { [ID]: { max: 4, min: -2 } } };
+/** The whole day, with every reading in it. Closer than the shortest, all times and values at the axes would read the same. */
+const DAY = { max: 24, min: 0, shortest: 0.25 };
+const POWER = { ...KILOWATTS, shortest: 0.5 };
+const VIEWPORT = { x: { max: DAY.max, min: DAY.min }, yByPlot: { [ID]: { max: POWER.max, min: POWER.min } } };
 
 interface Look { readonly opacity: number; readonly shows: 'all' | 'strange' }
 interface Lines extends LabRun { readonly homes: Homes; readonly plot: LinePlotInstance; readonly setLook: (look: Look) => void }
@@ -86,9 +89,9 @@ export function LinesExperiment() {
     const axes = createDefaultLineAxes({ formatTick: ({ axis, value }) => formatRef.current(axis, value), yTickCount: 4, yTitle: false });
     plot.use(axes);
     const stopFitting = fitTicks(host, axes, 7);
-    stayInside(plot, ID, () => ({ x: VIEWPORT.x, y: VIEWPORT.yByPlot[ID]! }));
+    stayInside(plot, ID, () => ({ x: DAY, y: POWER }));
     plot.use(createDefaultLineBindings({
-      gestures: { click: 'inspect', 'double-click': 'undo', drag: 'zoom', move: 'inspect', 'right-drag': false, 'touch-drag': 'pan', 'touch-hold-drag': false, 'touch-tap': 'inspect', wheel: { action: 'zoom', axisMode: 'xy' } },
+      gestures: { click: 'inspect', 'ctrl+right-drag': false, 'ctrl+shift+right-drag': false, 'double-click': 'undo', drag: 'zoom', move: 'inspect', 'right-drag': false, 'shift+right-drag': false, 'touch-drag': 'pan', 'touch-hold-drag': false, 'touch-tap': 'inspect', wheel: { action: 'zoom', axisMode: 'xy' } },
       inputElement: host, suppressContextMenu: true,
     }));
     return {
@@ -121,12 +124,12 @@ export function LinesExperiment() {
           />
           <LabSlider format={(value) => t.number(value / 100, { style: 'percent' })} label={t('Opacity of each line')} max={60} min={1} onChange={setOpacity} step={1} testId="lab-opacity" value={opacity} />
           <LabChoice label={t('Highlight')} onChange={setShows} options={[['all', t('the habits')], ['strange', t('the strange ones')]]} testId="lab-highlight" value={shows} />
-          <p className="m-0 flex h-5 w-full items-center gap-2 text-[0.8125rem] text-muted-foreground tabular-nums min-[90rem]:ml-auto min-[90rem]:h-9 min-[90rem]:w-auto" data-testid="lab-home">
+          <p className="m-0 flex h-5 w-full items-center gap-2 text-[0.8125rem] leading-5 max-sm:-order-1 max-sm:h-10 max-sm:items-start text-muted-foreground tabular-nums min-[90rem]:ml-auto min-[90rem]:h-9 min-[90rem]:w-auto" data-testid="lab-home">
             {hover === null || habit === null ? t('Tap or point at a line') : (
               <>
-                <span aria-hidden="true" className="size-2 rounded-full" style={{ background: `rgb(${getColor(themeMode, habit).join(' ')})` }} />
-                <span className="text-foreground">{t('Home {$home :number}', { home: hover.home + 1 })}</span>
-                {t(HABIT_NAMES[habit])} · {formatClock(hover.hour)} · {t('{$value} kW', { value: t.number(hover.power, { maximumFractionDigits: 2, minimumFractionDigits: 2 }) })}
+                <span aria-hidden="true" className="size-2 shrink-0 rounded-full max-sm:mt-1.5" style={{ background: `rgb(${getColor(themeMode, habit).join(' ')})` }} />
+                <span className="whitespace-nowrap text-foreground">{t('Home {$home :number}', { home: hover.home + 1 })}</span>
+                <span>{t(HABIT_NAMES[habit])} · <span className="whitespace-nowrap">{formatClock(hover.hour)} · {t('{$value} kW', { value: t.number(hover.power, { maximumFractionDigits: 2, minimumFractionDigits: 2 }) })}</span></span>
               </>
             )}
           </p>
@@ -160,11 +163,10 @@ export function LinesExperiment() {
 }
 
 function steer({ commands }: LinePlotInstance): Steering {
-  const [allX, allY] = [VIEWPORT.x, VIEWPORT.yByPlot[ID]!];
   const move = (right: number, up: number, factor: number) => {
     const { x, yByPlot } = commands.getStateSnapshot().viewport;
     commands.setViewport({
-      x: moveRange(x, { by: right, factor, limits: allX }), yByPlot: { [ID]: moveRange(yByPlot[ID]!, { by: up, factor, limits: allY }) },
+      x: moveRange(x, { by: right, factor, limits: DAY }), yByPlot: { [ID]: moveRange(yByPlot[ID]!, { by: up, factor, limits: POWER }) },
     }, 'programmatic');
   };
   return { home: () => commands.setViewport(VIEWPORT, 'programmatic'), pan: (right, up) => move(right, up, 1), zoom: (factor) => move(0, 0, factor) };
