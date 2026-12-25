@@ -224,17 +224,17 @@ export class ScatterDensityLayer {
     this.selected = createTexture(this.formats[1], 'selected');
   }
 
+  /** Adds some points of each plot. The first ones of a frame replace the sums of the last one. */
   accumulate(
     encoder: GPUCommandEncoder,
     plots: readonly ScatterDensityPlot[],
-    pointCount: number,
-    look: ScatterDensityLook,
+    { count, first }: { readonly count: number; readonly first: number },
     timestampWrites?: GPURenderPassTimestampWrites,
   ): void {
     const { color, selected } = this;
     if (color === null || selected === null) return;
     const attachment = (texture: GPUTexture) => ({
-      clearValue: { a: 0, b: 0, g: 0, r: 0 }, loadOp: 'clear', storeOp: 'store', view: texture.createView(),
+      clearValue: { a: 0, b: 0, g: 0, r: 0 }, loadOp: first === 0 ? 'clear' : 'load', storeOp: 'store', view: texture.createView(),
     } as const);
     const pass = encoder.beginRenderPass({
       colorAttachments: [attachment(color), attachment(selected)],
@@ -247,13 +247,13 @@ export class ScatterDensityLayer {
       if (width <= 0 || height <= 0) continue;
       pass.setScissorRect(left, top, width, height);
       pass.setBindGroup(0, bindGroup);
-      pass.draw(pointCount);
+      pass.draw(count, 1, first);
     }
     pass.end();
-    for (const plot of plots) this.countBlocks(encoder, plot, look);
   }
 
-  private countBlocks(
+  /** Call it once all points are added. Glyphs look at the sums around them. */
+  countBlocks(
     encoder: GPUCommandEncoder, { fullCount, id, rect }: ScatterDensityPlot, { opacity, radius, selectedColor }: ScatterDensityLook,
   ): void {
     const { color, device } = this;
@@ -294,7 +294,7 @@ export class ScatterDensityLayer {
     pass.end();
   }
 
-  /** Call `accumulate` before. */
+  /** Call `accumulate` and `countBlocks` before. */
   draw(pass: GPURenderPassEncoder, { id, rect }: ScatterDensityPlot): void {
     const { color, device, selected } = this;
     const plot = this.plots.get(id);

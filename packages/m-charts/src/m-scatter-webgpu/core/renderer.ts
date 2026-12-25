@@ -274,6 +274,9 @@ function learnRowDuration(durationMs: number, rows: number): void {
   msPerRow += (Math.min(1e-4, Math.max(1e-7, durationMs / rows)) - msPerRow) / 2;
 }
 
+/** Rows for the GPU at once, so that they take about this long. */
+const getMaxPhaseRows = (sliceMs: number) => Math.round(Math.min(MAX_PHASE_ROWS, Math.max(MAX_PHASE_ROWS / 16, sliceMs / msPerRow)));
+
 interface CachedFrameSnapshot {
   readonly overscan: number;
   /** Where the plots are in the texture. */
@@ -1596,12 +1599,20 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       ? undefined
       : { ...timingFrame.timestampWrites, endOfPassWriteIndex: undefined };
     if (densityPlots.length > 0) {
-      gpu.densityLayer!.accumulate(frame.encoder, densityPlots, visibleCount, {
-        opacity: normalizeFastScatterOpacityScale(options.opacityScale),
-        radius: Math.max(1, gpu.styles.usualPointSize * userPointSizeScale * this.devicePixelRatio),
-        selectedColor: theme.selectedOverlayColor,
-      }, startWrites);
-      startWrites = undefined;
+      const maxRows = getMaxPhaseRows(frame.sliceMs);
+      for (let first = 0; first < visibleCount; first += maxRows) {
+        const count = Math.min(maxRows, visibleCount - first);
+        yield count * densityPlots.length;
+        gpu.densityLayer!.accumulate(frame.encoder, densityPlots, { count, first }, startWrites);
+        startWrites = undefined;
+      }
+      for (const plot of densityPlots) {
+        gpu.densityLayer!.countBlocks(frame.encoder, plot, {
+          opacity: normalizeFastScatterOpacityScale(options.opacityScale),
+          radius: Math.max(1, gpu.styles.usualPointSize * userPointSizeScale * this.devicePixelRatio),
+          selectedColor: theme.selectedOverlayColor,
+        });
+      }
     }
 
     const view = this.cacheReady ? gpu.workView : gpu.cacheView;
@@ -1756,7 +1767,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           pointIndexBase: 0,
         });
         const phases = createCoveragePhases(visibleRange.start, visibleRange.end, {
-          maxRows: Math.min(MAX_PHASE_ROWS, Math.max(MAX_PHASE_ROWS / 16, frame.sliceMs / msPerRow)),
+          maxRows: getMaxPhaseRows(frame.sliceMs),
           order: selectedPass || gpu.styles.hasOneColor ? 'any' : gpu.xSorted ? 'sorted' : 'last-first',
           share: selectedPass ? share * gpu.selectedCount / options.columns.x.length : share,
         });
