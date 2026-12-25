@@ -1,3 +1,4 @@
+import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import type { LinePicture } from './lineField.js';
 
 /** Time for counting before a picture at rest, so that small data is exact at once. */
@@ -29,7 +30,6 @@ export class LineFieldLoop<I> {
   private frame = 0;
   private idle: ReturnType<typeof setTimeout> | undefined;
   private lastWork = -Infinity;
-  private port: MessagePort | null = null;
   private posted = false;
   private resolveInteractive!: () => void;
   private readonly settling: (() => void)[] = [];
@@ -82,7 +82,6 @@ export class LineFieldLoop<I> {
     this.skip();
     if (this.frame !== 0) cancelAnimationFrame(this.frame);
     clearTimeout(this.idle);
-    this.port?.close();
   }
 
   private present({ complete, exact, pictures }: ReturnType<LoopField<I>['update']>): number {
@@ -128,17 +127,6 @@ export class LineFieldLoop<I> {
       return;
     }
     this.posted = true;
-    const waiting = this.field.waiting();
-    if (waiting !== null) {
-      void waiting.then(this.step, this.step);
-      return;
-    }
-    // Unlike timers, messages are not delayed in nested calls.
-    if (this.port === null) {
-      const { port1, port2 } = new MessageChannel();
-      port1.onmessage = this.step;
-      this.port = port2;
-    }
-    this.port.postMessage(null);
+    void (this.field.waiting() ?? yieldToPage()).then(this.step, this.step);
   }
 }

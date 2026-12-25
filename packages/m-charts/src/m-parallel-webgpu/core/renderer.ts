@@ -1,3 +1,4 @@
+import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import { BrushSelection } from '../../m-parallel/core/brushSelection.js';
 import {
   normalizeParallelBrushIntervals,
@@ -605,16 +606,4 @@ function sameRows(left: Uint32Array | undefined, right: Uint32Array | undefined)
   if (left === undefined || right === undefined || left.length !== right.length) return false;
   for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
   return true;
-}
-
-/** Unlike timers, messages are not delayed in nested calls or background tabs. */
-function yieldToPage(): Promise<void> {
-  return new Promise((resolve) => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => {
-      port1.close();
-      resolve();
-    };
-    port2.postMessage(null);
-  });
 }
