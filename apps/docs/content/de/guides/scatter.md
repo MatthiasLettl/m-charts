@@ -104,12 +104,13 @@ Soll das Mausrad stattdessen zoomen, [ändere die Geste](/guides/gestures/).
 
 ## Was dich bei vielen Punkten erwartet
 
-- Bis zu einer Million sichtbare Punkte pro Teildiagramm werden immer alle gezeichnet.
-- Darüber zeichnet WebGL2 weiterhin jeden Punkt, sobald die Ansicht stillsteht. WebGPU zeichnet eine
-  feste Stichprobe von bis zu einer Million Punkten, mit den Extremwerten, den größten Zeichen und
-  jeder Kategorie. Beim Hineinzoomen erscheint der Rest.
-- Auswahl und Zählungen umfassen immer alle Zeilen, egal, was gezeichnet ist.
-- Während du ziehst, verschieben beide manchmal kurz das letzte Bild.
+- Jeder Punkt im sichtbaren Bereich ist zu sehen, mit WebGPU und WebGL2 und bei jeder Zahl von Zeilen.
+- Spätere Zeilen liegen über früheren. Es gibt eine Ausnahme: Sind mehr als eine Million sichtbare
+  Zeilen nach X sortiert und haben eigene Farben, gilt eine feste gemischte Reihenfolge. Sonst würden
+  die Punkte rechts die links davon verdecken.
+- Auswahl und Zählungen umfassen immer alle Zeilen.
+- Während sich die Ansicht bewegt, verschiebt ein Diagramm mit vielen Punkten das letzte Bild, bis das
+  nächste fertig ist. Das gilt für Gesten und für deine eigenen Animationen.
 
 [Warum es schnell ist](/explanation/how-it-works/) erklärt die Gründe, und
 [Tempo](/guides/speed/), was du auf langsamen Rechnern tun kannst.

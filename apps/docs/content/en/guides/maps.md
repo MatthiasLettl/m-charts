@@ -177,9 +177,10 @@ Mountains and buildings never hide your data, since the plot lies above the map.
 
 ## Many rows
 
-- **Points.** Up to 3 million points per layer are drawn one by one. Above that,
-  the plot draws an even sample of the area in view, and zooming in shows every
-  row again. Hover and selection always use all rows.
+- **Points.** Up to 3 million points per layer are drawn at once. Above that, you
+  first see an even sample, and as soon as the view rests the plot adds all other
+  rows within a moment. Hover and selection always use all rows, and every selected
+  point shows.
 - **Paths.** Rows that are less than a pixel away from the one before are left
   out, since nobody could see them. The plot prepares these levels while it is idle.
   Until one is ready you see a coarser one for a moment. Above about 1 million
@@ -187,7 +188,7 @@ Mountains and buildings never hide your data, since the plot lies above the map.
   or when many paths are very short, you see an even sample of the ways between rows.
 - **Directions and direct routes.** Up to 500,000 per layer are drawn one by one,
   and fewer when they are long curves or cross a globe. Above that, the plot draws
-  an even sample as for points. Hover and selection use all rows here too.
+  an even sample, also at rest. Hover and selection use all rows here too.
 - **While the view moves,** it draws fewer points if the computer needs that.
 
 The [benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md#maps)

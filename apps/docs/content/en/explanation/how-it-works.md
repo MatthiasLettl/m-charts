@@ -55,7 +55,7 @@ Asking a coarse summary of the picture before drawing goes back to
 | Scatter | Every visible point, except those that others cover |
 | Bubbles, heatmap and density | Every row is counted |
 | Lines | The first, lowest, highest and last value per pixel column, except where other lines cover them |
-| Map | MAP_ROW_EN |
+| Map | Every visible point, except those that others cover. An even sample of more than 4 million visible rows of paths, or 500,000 directions |
 | Histogram | Every row is counted |
 | Parallel coordinates | Every row counts for each pair of axes. Lines with a large share of the rows are drawn as lines |
 | Table | Only the rows in view, or bars over many rows in the overview |
@@ -68,7 +68,8 @@ row.
 While you drag, a chart has about 8 to 16 milliseconds per image, since screens show 60 to 120
 of them per second. If the full picture takes
 longer, the library moves the last one, which was drawn a little larger than the window, and
-prepares the next one in slices beside it. The exact one follows as soon as you stop.
+prepares the next one in slices beside it. That one takes its place as soon as it is complete,
+usually many times per second.
 
 This is about more than looks. In [a study](https://doi.org/10.1109/TVCG.2014.2346452) by Zhicheng
 Liu and Jeffrey Heer (2014), half a second of extra delay was enough for people to look at less of

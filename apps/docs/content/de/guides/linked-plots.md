@@ -79,8 +79,9 @@ beiden um.
 Verknüpfte Diagramme folgen einer Geste, während sie läuft. Histogramme zählen Bereiche auf einer
 Spalte, also auf einer parallelen Achse oder in einem Histogramm, aus vorbereiteten Tabellen. Jeder
 Schritt kostet so bei jeder Größe deutlich weniger als eine Millisekunde. Diagramme, die einzelne Zeilen
-zeichnen, folgen bis `previewRowLimit` Zeilen, standardmäßig 1.000.000, und ändern sich darüber erst am
-Ende der Geste. Dieselbe Grenze gilt für Histogramme mit mehr als 64 Farben, oder mit so vielen Balken,
+zeichnen, folgen bis `previewRowLimit` Zeilen, standardmäßig 10.000.000, und ändern sich darüber erst am
+Ende der Geste. Bei vielen Zeilen können sie der Geste ein paar Bilder hinterher sein, und Diagramme
+außerhalb des Bildschirms folgen später. Dieselbe Grenze gilt für Histogramme mit mehr als 64 Farben, oder mit so vielen Balken,
 dass eine Tabelle mehr als 8 Millionen Felder bräuchte.
 
 Eine Geste bereitet die Tabellen mit ihrem Beginn vor, bei parallelen Koordinaten mit der ersten

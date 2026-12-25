@@ -58,7 +58,7 @@ Miller, 1993). Diagramme mit Tausenden Linien arbeiten genauso, mit
 | Streudiagramm | Jeder sichtbare Punkt, außer denen, die andere verdecken |
 | Blasen, Heatmap und Dichte | Jede Zeile wird gezählt |
 | Linien | Der erste, kleinste, größte und letzte Wert pro Pixelspalte, außer wo andere Linien sie verdecken |
-| Karte | MAP_ROW_DE |
+| Karte | Jeder sichtbare Punkt, außer denen, die andere verdecken. Ab 4 Millionen sichtbaren Zeilen von Wegen oder 500.000 Richtungen eine gleichmäßige Stichprobe |
 | Histogramm | Jede Zeile wird gezählt |
 | Parallele Koordinaten | Jede Zeile zählt für jedes Paar von Achsen. Linien mit einem großen Anteil der Zeilen erscheinen als Linien |
 | Tabelle | Nur die sichtbaren Zeilen, oder in der Übersicht Balken über viele Zeilen |
@@ -70,7 +70,7 @@ Das betrifft nur das Bild. Auswahl, Filter, Zählungen und Exporte arbeiten imme
 Während du ziehst, hat ein Diagramm etwa 8 bis 16 Millisekunden pro Bild, denn Bildschirme zeigen 60
 bis 120 Bilder in der Sekunde. Dauert das vollständige Bild länger, verschiebt die Bibliothek das
 letzte, das etwas größer als das Fenster gezeichnet wurde, und bereitet daneben in kleinen Schritten
-das nächste vor. Das genaue folgt, sobald du anhältst.
+das nächste vor. Das nimmt seinen Platz ein, sobald es fertig ist, meist viele Male pro Sekunde.
 
 Dabei geht es um mehr als die Optik. In [einer Studie](https://doi.org/10.1109/TVCG.2014.2346452) von
 Zhicheng Liu und Jeffrey Heer (2014) reichte eine halbe Sekunde zusätzliche Verzögerung, damit

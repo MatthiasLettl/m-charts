@@ -133,12 +133,13 @@ To zoom with the wheel instead, [change the gesture](/guides/gestures/).
 
 ## What to expect with many points
 
-- Up to a million visible points per subplot are always all drawn.
-- Above that, WebGL2 still draws every point once the view stands still. WebGPU
-  draws a fixed selection of up to a million points, which keeps the extremes, the
-  largest marks and every category. Zooming in shows the rest.
-- Selections and counts always cover all rows, no matter what is drawn.
-- While you drag, both renderers may move the last image for a moment.
+- Every point in view shows, in both renderers and however many rows there are.
+- Later rows lie on top of earlier ones. There is one exception: if more than a million
+  visible rows are sorted by X and have their own colors, a fixed mixed order takes
+  its place. Otherwise the points on the right would cover those on the left.
+- Selections and counts always cover all rows.
+- While the view moves, a plot with many points moves the last image until the next one is
+  complete. This goes for gestures and for your own animations.
 
 [How it works](/explanation/how-it-works/) explains the reasons, and
 [Speed](/guides/speed/) what you can do on slow computers.
