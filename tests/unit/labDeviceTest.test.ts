@@ -74,10 +74,13 @@ await new Promise((resolve) => { setTimeout(resolve, 260); });
 assert.deepEqual([meter.getStats().cpuMs, meter.getStats().visiblePoints, meter.getStats().drawnPoints], [5, 13, 11]);
 // While they start one after the other, nothing moves.
 meter.reset();
-meter.note({ durationMs: 2, phase: 'render', visiblePointCount: 9 }, 'a');
-await new Promise((resolve) => { setTimeout(resolve, 150); });
-meter.note({ durationMs: 2, phase: 'render', visiblePointCount: 9 }, 'b');
+meter.settle(Infinity);
+for (const chart of ['a', 'b', 'a', 'b']) {
+  meter.metrics({ durationMs: 2, phase: 'render', visiblePointCount: 9 }, chart);
+  await new Promise((resolve) => { setTimeout(resolve, 60); });
+}
 assert.deepEqual([meter.getStats().visiblePoints, meter.getStats().isMoving, meter.getStats().slowestMs, meter.gaps.length], [18, false, 0, 0]);
+meter.settle(0);
 // What one of them needs from the graphics card is not what the picture needs.
 assert.equal(meter.getStats().gpuMs, undefined);
 meter.reset();

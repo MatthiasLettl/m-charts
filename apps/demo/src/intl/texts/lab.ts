@@ -38,8 +38,8 @@ export const getLabTexts = createTexts({
   'Largest texture': 'Größte Textur',
   'Largest buffer': 'Größter Puffer',
   'No browser tells a page how much memory is free or how warm the device is.': 'Kein Browser verrät einer Seite, wie viel Speicher frei ist oder wie warm das Gerät ist.',
-  'Time between the last pictures. Below the line it is smoother than 60 per second. Without movement the chart draws nothing.':
-    'Zeit zwischen den letzten Bildern. Unter der Linie sind es mehr als 60 pro Sekunde. Ohne Bewegung zeichnet das Diagramm nichts.',
+  'Time between the last pictures. Below the line it is smoother than 60 per second. The chart only draws when something changes, so a slow mouse wheel leaves gaps, too.':
+    'Zeit zwischen den letzten Bildern. Unter der Linie sind es mehr als 60 pro Sekunde. Das Diagramm zeichnet nur, wenn sich etwas ändert, deshalb macht auch ein langsames Mausrad Lücken.',
 
   'The memory of this browser is not enough for {$count :number} stars. The ones you see stay.': 'Der Speicher dieses Browsers reicht nicht für {$count :number} Sterne. Die sichtbaren bleiben.',
   '{$count :number} stars could not be loaded. The ones you see stay.': '{$count :number} Sterne ließen sich nicht laden. Die sichtbaren bleiben.',

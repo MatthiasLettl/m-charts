@@ -33,6 +33,8 @@ export interface LabTools {
 
 /** Time for the browser to restore a WebGL2 context before the experiment starts again. */
 const RESTORE_MS = 1000;
+/** The first pictures after the start still bring the rest of the rows, the colors and the size. */
+const SETTLE_MS = 500;
 
 /** Browsers name it differently, and workers only pass the text on. */
 export const isMemoryError = (error: unknown): boolean => (error instanceof RangeError && !/call stack/iu.test(error.message))
@@ -75,12 +77,14 @@ export function useLabRun<Run extends LabRun>(create: (host: HTMLElement, tools:
       setProgress(null);
       setFailure(isMemoryError(error) ? 'memory' : 'other');
     };
+    meter.settle(Infinity);
     create(host, { fail, meter, onProgress: (share) => { if (!signal.aborted) setProgress(share); }, signal }).then((next) => {
       if (signal.aborted || hasFailed) {
         next.dispose();
         return;
       }
       created = next;
+      meter.settle(performance.now() + SETTLE_MS);
       setProgress(null);
       setRun(next);
     }, fail);

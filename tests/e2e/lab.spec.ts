@@ -579,6 +579,8 @@ test('the stream stands still on request', async ({ page }) => {
   const still = await axis();
   await page.waitForTimeout(1500);
   expect(await axis()).toBe(still);
+  // Rows that arrive are no movement.
+  await expect(page.getByTestId('lab-hud')).toContainText('At rest');
   await expect(page.getByTestId('lab-follow').getByRole('radio', { checked: true })).toHaveText('your view');
 });
 

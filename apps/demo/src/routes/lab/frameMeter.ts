@@ -32,9 +32,11 @@ export interface FrameMeter {
   readonly getStats: () => FrameStats;
   /** Several charts on one page need a name each. */
   readonly metrics: (event: DrawMetrics, chart?: string) => void;
-  /** What a chart shows while others still start. That is no movement. */
-  readonly note: (event: DrawMetrics, chart: string) => void;
+  /** A picture that is no movement, as when new rows arrive. */
+  readonly note: (event: DrawMetrics, chart?: string) => void;
   readonly reset: () => void;
+  /** Until this time, pictures are part of the start and no movement. */
+  readonly settle: (until: number) => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
@@ -92,13 +94,15 @@ export function createFrameMeter(): FrameMeter {
   /** Whether the newest value of `cpu` belongs to the picture that is being drawn. */
   let isCounted = false;
   const pictures = new Map<string, DrawMetrics>();
+  let settlesAt = 0;
   /** Whether several charts make up the picture, as they have names. */
   let isShared = false;
   const publish = () => {
     const now = performance.now();
     const last = times.at(-1);
     times = times.filter((time) => now - time < WINDOW_MS);
-    const isMoving = last !== undefined && now - last < REST_MS && last - times[0]! >= SHORTEST_MS;
+    // Two pictures may be the first rows and then all of them.
+    const isMoving = last !== undefined && times.length > 2 && now - last < REST_MS && last - times[0]! >= SHORTEST_MS;
     const recent = times.slice(1).map((time, index) => time - times[index]!);
     /** All charts together. */
     const sum = (read: (event: DrawMetrics) => number | null | undefined) =>
@@ -120,12 +124,15 @@ export function createFrameMeter(): FrameMeter {
   };
   const remember = (event: DrawMetrics, chart: string) => {
     isShared ||= chart !== '';
-    if (event.visiblePointCount !== undefined && !isOldPicture(event)) pictures.set(chart, event);
+    if (event.gpuTimerSupported === false) gpuMs = null;
+    if (event.gpuDurationMs !== undefined) gpuMs = event.gpuDurationMs;
+    if (event.phase === 'render' && !isLaterReport(event) && event.visiblePointCount !== undefined && !isOldPicture(event)) pictures.set(chart, event);
   };
   const meter: FrameMeter = {
     draw() {
       const now = performance.now();
       const last = times.at(-1);
+      if (now < settlesAt) return;
       // Several drawings within one frame of the screen are one picture.
       if (isDrawn) return;
       isDrawn = true;
@@ -143,13 +150,11 @@ export function createFrameMeter(): FrameMeter {
     gaps,
     getStats: () => stats,
     metrics(event, chart = '') {
-      if (event.gpuTimerSupported === false) gpuMs = null;
-      if (event.gpuDurationMs !== undefined) {
-        gpuMs = event.gpuDurationMs;
-        // It may come long after the last picture.
-        if (timer === 0) publish();
+      if (event.phase !== 'render' || isLaterReport(event) || performance.now() < settlesAt) {
+        // The time of the graphics card may come long after the last picture.
+        meter.note(event, chart);
+        return;
       }
-      if (event.phase !== 'render' || isLaterReport(event)) return;
       remember(event, chart);
       meter.draw();
       if (event.durationMs === undefined) return;
@@ -157,8 +162,7 @@ export function createFrameMeter(): FrameMeter {
       else cpu.push(event.durationMs);
       isCounted = true;
     },
-    note(event, chart) {
-      if (event.phase !== 'render' || isLaterReport(event)) return;
+    note(event, chart = '') {
       remember(event, chart);
       if (timer === 0) publish();
     },
@@ -172,9 +176,11 @@ export function createFrameMeter(): FrameMeter {
       gpuMs = undefined;
       pictures.clear();
       isShared = false;
+      settlesAt = 0;
       stats = IDLE;
       for (const listener of listeners) listener();
     },
+    settle(until) { settlesAt = until; },
     subscribe(listener) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

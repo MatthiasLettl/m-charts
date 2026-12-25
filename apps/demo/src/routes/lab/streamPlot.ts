@@ -5,7 +5,7 @@ import {
 import { createSensors, SENSOR_KEYS, SENSOR_RANGE as SHOWN } from '../../data/lab/sensors.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { getLineTheme } from '../../theme/plotTheme.ts';
-import type { FrameMeter } from './frameMeter.ts';
+import { isNewPicture, type FrameMeter } from './frameMeter.ts';
 import { fitTicks, moveRange, stayInside, type Steering } from './steering.ts';
 import { reportLoss, type PlotInfo } from './useLabRun.ts';
 
@@ -67,7 +67,17 @@ export async function createStream(host: HTMLElement, { fail, formatTime, maxRow
     viewport: { x: { max: WINDOW_SECONDS, min: 0 }, yByPlot: { [ID]: SHOWN } }, viewportPolicy: 'preserve',
   });
   plot.streaming.done.catch((error: unknown) => { if (!receiving.signal.aborted) fail(error); });
-  plot.on('metrics', meter.metrics);
+  let hasMoved = false;
+  plot.on('viewportchange', () => { hasMoved = true; });
+  // While the view stands still, the chart waits for some rows before it draws them. That is not slow.
+  plot.on('metrics', (event) => {
+    if (!hasMoved || !isNewPicture(event)) {
+      meter.note(event);
+      return;
+    }
+    hasMoved = false;
+    meter.metrics(event);
+  });
   reportLoss(plot, fail);
   const axes = createDefaultLineAxes({
     formatTick({ axis, value }) {

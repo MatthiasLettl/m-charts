@@ -91,6 +91,9 @@ export function DeviceTestExperiment() {
   // A test can also start when the picture behind it could not.
   const info = run?.info ?? (failure === null ? null : done?.device.info ?? null);
 
+  // The name says nothing in browsers that hide it.
+  const isSoftware = info?.software === true || (info?.renderer !== 'webgpu' && drawsOnCpu());
+
   const start = async (counts: readonly number[], before: readonly StepResult[] = []) => {
     if (info === null || testRef.current !== null) return;
     const test = new AbortController();
@@ -114,7 +117,7 @@ export function DeviceTestExperiment() {
     const screenMs = await measureScreen(signal);
     // Without the graphics card, the comparison would draw for minutes.
     const other = info.renderer === 'webgpu' ? (drawsOnCpu() ? IN_SOFTWARE : null) : await until(findWebgpuProblem(), signal).catch(() => NOT_STARTED);
-    const hasOtherRenderer = other === null || (other === IN_SOFTWARE && info.software === true);
+    const hasOtherRenderer = other === null || (other === IN_SOFTWARE && isSoftware);
     // The controls of the running test have their place by now. All levels get the same size, also when the bars of a phone come or go.
     const frame = stage.parentElement!;
     // In low windows the picture gets the room.
@@ -132,7 +135,7 @@ export function DeviceTestExperiment() {
     const last = before.length > 0 && done !== null && (String(done.device.pixels) !== String(pixels) || !isSameSize(room, pixels)) ? done : null;
     if (last !== null) test.abort('resized');
     const device: DeviceInfo = last?.device ?? {
-      gpu: shortenGpuName(info.gpu), info, isSoftware: info.software === true, looks, pixels, renderer: info.renderer,
+      gpu: shortenGpuName(info.gpu), info, isSoftware, looks, pixels, renderer: info.renderer,
     };
     const report = last !== null ? { ...last.report, end: signal.reason as StopReason } : await runDeviceTest({
       before, counts, hasOtherRenderer, screenMs, signal,
@@ -165,8 +168,7 @@ export function DeviceTestExperiment() {
     setRunning(null);
   }, [create]);
 
-  // The name says nothing in browsers that hide it.
-  const levels = info?.software === true || (info?.renderer !== 'webgpu' && drawsOnCpu()) ? CPU_LEVELS : isSmall ? SMALL_LEVELS : LEVELS;
+  const levels = isSoftware ? CPU_LEVELS : isSmall ? SMALL_LEVELS : LEVELS;
   const lastCount = done?.report.steps.at(-1)?.count;
   // The levels only belong together when everything else stays the same.
   const canGoOn = done?.report.end === 'top' && done.report.later === null && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
