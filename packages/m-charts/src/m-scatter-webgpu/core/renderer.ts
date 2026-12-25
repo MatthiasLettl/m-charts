@@ -41,6 +41,7 @@ import { WebgpuTimestampProfiler, type WebgpuTimestampFrame } from '../../plot-e
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import { createCoveragePhases, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
 import {
   FAST_SCATTER_WEBGPU_AGGREGATE_SHADER,
@@ -848,6 +849,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     await this.ready;
     // A frame in work submits its next part as soon as the GPU is idle.
     do {
+      await this.clientViewResourceTask;
       if (this.context !== null) await waitForGpuWork(this.context.device.queue);
     } while (this.exactFrame !== null);
   }
@@ -1007,11 +1009,26 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const task = Promise.resolve().then(async () => {
       while (!this.disposed && this.gpu !== null && this.clientViewEvaluation !== null &&
         this.gpu.clientViewAppliedEvaluation !== this.clientViewEvaluation) {
+        // During a brush in a linked chart, each picture is finished before the next one takes the latest rows.
+        if (this.exactFrame !== null && this.followsBrush(this.clientViewEvaluation)) {
+          await waitForGpuWork(this.context!.device.queue);
+          continue;
+        }
         await this.materializeClientViewResources(this.clientViewEvaluation);
       }
     }).finally(() => { this.clientViewResourceTask = null; });
     this.clientViewResourceTask = task;
     return task;
+  }
+
+  /** Whether only the rows change, and the last picture can stay until the next one is ready. */
+  private followsBrush({ activeMask, renderColumns, sourceStyleMode, styles }: FastScatterClientViewEvaluation): boolean {
+    const shown = this.gpu?.clientViewAppliedEvaluation;
+    return this.cacheReady && shown != null && isPreviewRowMask(activeMask) &&
+      normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points' &&
+      shown.styles === styles && shown.sourceStyleMode === sourceStyleMode && shown.renderColumns.color === renderColumns.color &&
+      shown.renderColumns.x === renderColumns.x &&
+      Object.keys(renderColumns.y).every((key) => shown.renderColumns.y[key] === renderColumns.y[key]);
   }
 
   private async materializeClientViewResources(
@@ -1025,6 +1042,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const nextBuffers = new Set<GPUBuffer>();
     const previous = gpu.clientViewAppliedEvaluation;
     const sameMask = previous?.activeMask === evaluation.activeMask;
+    const followsBrush = this.followsBrush(evaluation);
     let viewUploadBytes = sameMask ? 0 : evaluation.activeMask.byteLength;
     let committed = false;
     let computedStyles: ScatterPointStyles | null = null;
@@ -1112,8 +1130,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       if (!sameCoordinates || !sameMask) this.aggregationProvider.reset();
       this.aggregationRun.cancel();
       this.aggregateDirty = true;
-      this.cacheReady = false;
-      this.cacheSnapshot = null;
+      if (!followsBrush) {
+        this.cacheReady = false;
+        this.cacheSnapshot = null;
+      }
       this.sampleReady = false;
       this.exactRequested = true;
       this.emitMetrics({
@@ -1239,7 +1259,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.drawCachedFrame();
       return;
     }
-    this.drawExactFrame();
+    this.drawExactFrame(this.cacheReady && isPreviewRowMask(this.options.columns.activeMask) ? GESTURE_SLICE_MS : EXACT_SLICE_MS);
   }
 
   private drawExactFrame(sliceMs = EXACT_SLICE_MS): void {

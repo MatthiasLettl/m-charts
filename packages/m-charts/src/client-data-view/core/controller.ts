@@ -1,7 +1,7 @@
 import { createClientDataFingerprint } from './fingerprint.js';
 import { createEvaluation, extendEvaluation } from './evaluation.js';
 import { createCachedClientDataViewEvaluator } from './evaluator.js';
-import { assertRowMask, combineRowMasks, getRowMaskCount, type RowMask } from './rowMask.js';
+import { assertRowMask, combineRowMasks, getRowMaskCount, isPreviewRowMask, markPreviewRowMask, type RowMask } from './rowMask.js';
 import type {
   ClientDataView,
   ClientDataViewChangeEvent,
@@ -61,6 +61,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
     const { fields, metrics, revision, styles } = evaluation;
     // Without own filters, linked views have one mask and share what changes in it.
     const activeMask = metrics.activeRowCount === dataset.rowCount ? rowMask : combineRowMasks(evaluation.activeMask, rowMask, 'intersect');
+    if (isPreviewRowMask(rowMask)) markPreviewRowMask(activeMask);
     const masked = createEvaluation({
       activeMask, fields, metrics: { ...metrics, activeRowCount: getRowMaskCount(activeMask) }, revision, styles,
     });

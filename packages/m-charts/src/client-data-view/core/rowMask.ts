@@ -96,6 +96,18 @@ export function rowMaskToIndices(mask: RowMask): Uint32Array {
   return rows;
 }
 
+const previews = new WeakSet<RowMask>();
+
+/** Whether these rows belong to a gesture that still runs, so that a chart may show them step by step. */
+export function isPreviewRowMask(mask: RowMask | undefined): boolean {
+  return mask !== undefined && previews.has(mask);
+}
+
+export function markPreviewRowMask(mask: RowMask, isPreview = true): void {
+  if (isPreview) previews.add(mask);
+  else previews.delete(mask);
+}
+
 const indicesByMask = new WeakMap<RowMask, Uint32Array>();
 
 /** The same list on every call, for masks that no longer change. */

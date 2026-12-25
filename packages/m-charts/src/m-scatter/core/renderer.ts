@@ -7,6 +7,7 @@ import { createSelectionBits } from './selectionBits.js';
 import { getVisibleRows } from './visibleRows.js';
 import { isScatterXSorted } from './xOrder.js';
 import { boundScatterColumns } from './columnCache.js';
+import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
@@ -299,8 +300,13 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private easterEggPoints: EasterEggPoints | null = null;
   private easterEggPlayback: FastScatterEasterEggPlayback | null = null;
   private firstCanvasRenderScheduleMs: number | null = null;
+  /** Rows or a selection from the brush of a linked chart, for the next picture. */
+  private followsBrush = false;
+  private followEndTimer?: number;
   private gestureActive = false;
   private gestureEndTimer?: number;
+  private rowsDirty = false;
+  private selectionDirty = false;
   /** Finished frames to move during a gesture. Null when the GPU cannot hold them. */
   private images?: ScatterInteractionImages | null;
   private imageShown = false;
@@ -466,6 +472,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.aggregationProvider.reset();
       this.deleteAggregateBuffers();
       this.uploadColumnsWithMetrics(this.options.columns, this.options.spec);
+      this.rowsDirty = false;
       this.updateSelection(this.selectedSourceIndices ?? new Uint32Array(0));
       this.hoverSourceIndex = normalizeHoverSourceIndex(
         this.options.hoverSourceIndex,
@@ -474,24 +481,30 @@ export class FastScatterWebglRenderer implements FastScatterController {
       this.aggregateBuffersDirty = true;
     }
 
+    const stylesChanged = previous.color !== nextColumns.color || previous.shape !== nextColumns.shape ||
+      previous.opacity !== nextColumns.opacity || previous.rotation !== nextColumns.rotation ||
+      previous.size !== nextColumns.size;
+    const rowsChanged = reuseCoordinates && previous.activeMask !== nextColumns.activeMask;
+    // Pictures of the next rows, while the images stay as they are.
+    const followsBrush = rowsChanged && !stylesChanged && isPreviewRowMask(nextColumns.activeMask) &&
+      normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
     if (reuseCoordinates && (columnsChanged || themeChanged)) {
-      if (previous.activeMask !== nextColumns.activeMask) {
+      if (rowsChanged) {
         this.aggregationProvider.reset();
-        this.points.setActive(nextColumns.activeMask);
-        if (!selectionChanged && this.selectedSourceIndices?.length) this.updateSelection(this.selectedSourceIndices);
+        this.rowsDirty = true;
+        this.selectionDirty = this.selectionDirty || Boolean(this.selectedSourceIndices?.length);
+        this.followBrush(followsBrush);
       }
-      if (previous.color !== nextColumns.color || previous.shape !== nextColumns.shape ||
-          previous.opacity !== nextColumns.opacity || previous.rotation !== nextColumns.rotation ||
-          previous.size !== nextColumns.size) {
-        this.points.setStyles(nextColumns);
-      }
+      if (stylesChanged) this.points.setStyles(nextColumns);
     }
 
     if (selectionChanged) {
       this.selectedSourceIndices = options.selectedSourceIndices;
-      this.updateSelection(options.selectedSourceIndices ?? new Uint32Array(0));
+      this.selectionDirty = true;
       this.aggregateBuffersDirty = true;
     }
+
+    if ((rowsChanged || selectionChanged) && !followsBrush) this.updateRows();
 
     if (hoverChanged) {
       this.updateHoverSourceIndex(options.hoverSourceIndex ?? null);
@@ -535,11 +548,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
       if (heatmapPaletteChanged || pointSizeScaleChanged || themeChanged) this.aggregateColorsDirty = true;
       if (columnsChanged || specChanged || visualizationModeChanged || aggregationChanged) this.aggregationRun.cancel();
       if (
-        columnsChanged ||
+        (columnsChanged && !followsBrush) ||
         specChanged ||
         focusedPlotChanged ||
         navigatorChanged ||
-        selectionChanged ||
+        (selectionChanged && !followsBrush) ||
         renderingModeChanged ||
         overviewModeChanged ||
         visualizationModeChanged ||
@@ -575,6 +588,24 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private endGesture(): void {
     this.gestureActive = false;
     if (this.imageShown) this.scheduleDraw();
+  }
+
+  /** During a brush in a linked chart, the plot shows finished pictures. Then it draws every point again. */
+  private followBrush(follows: boolean): void {
+    window.clearTimeout(this.followEndTimer);
+    this.followsBrush = follows;
+    if (!follows) return;
+    this.followEndTimer = window.setTimeout(() => {
+      this.followsBrush = false;
+      if (this.imageShown || this.rowsDirty || this.images?.building) this.scheduleDraw();
+    }, GESTURE_END_MS);
+  }
+
+  /** An image in work must not change its rows halfway, so new ones wait for the next draw. */
+  private updateRows(): void {
+    if (this.rowsDirty) this.points.setActive(this.options.columns.activeMask);
+    if (this.selectionDirty) this.updateSelection(this.selectedSourceIndices ?? new Uint32Array(0));
+    this.rowsDirty = false;
   }
 
   /** The finished images no longer match the options. */
@@ -718,6 +749,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.aggregationRun.cancel();
     this.originRun.cancel();
     window.clearTimeout(this.previewTimer);
+    window.clearTimeout(this.followEndTimer);
     window.clearTimeout(this.gestureEndTimer);
     window.clearTimeout(this.nextImageTimer);
     window.cancelAnimationFrame(this.nextImageFrame);
@@ -860,7 +892,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private drawImageFrame(renderPlan: FastScatterSubplotRenderPlan, startedAt: number): boolean {
     const { images } = this;
     const { items } = renderPlan;
-    if (!this.gestureActive || this.easterEggPlayback !== null || !images?.matches(items)) return false;
+    const followsBrush = this.followsBrush && this.shownViewport === this.options.viewport;
+    if (!(this.gestureActive || followsBrush) || this.easterEggPlayback !== null || !images?.matches(items)) return false;
     const displayMode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
     // Past the image only the background shows, unless one frame may draw everything.
     if (!images.overlaps(items) && !(displayMode === 'points' && this.exceedsFrameBudget)) return false;
@@ -868,18 +901,21 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (displayMode !== 'points' && startedAt - at > Math.max(AGGREGATE_GESTURE_INTERVAL_MS, 3 * durationMs)) {
       return false;
     }
-    images.finishStep();
-    this.clearCanvas();
-    this.composeImage(renderPlan);
-    this.gl.disable(this.gl.SCISSOR_TEST);
-    this.imageShown = true;
+    const showsNewRows = images.finishStep() && followsBrush;
+    if (showsNewRows || this.gestureActive) {
+      this.clearCanvas();
+      this.composeImage(renderPlan);
+      this.gl.disable(this.gl.SCISSOR_TEST);
+      this.imageShown = true;
+    }
     if (displayMode === 'points') {
-      if (!images.building && (images.isStale || images.isOutdated(items))) this.startImage(renderPlan);
+      const isOutdated = images.isStale || this.rowsDirty || this.selectionDirty || (this.gestureActive && images.isOutdated(items));
+      if (!images.building && isOutdated) this.startImage(renderPlan, this.gestureActive ? undefined : 0);
       this.images?.drawStep();
       if (this.images?.building) this.scheduleDraw();
     }
     this.gl.flush();
-    if (this.shownViewport === this.options.viewport) return true;
+    if (this.shownViewport === this.options.viewport && !showsNewRows) return true;
     this.shownViewport = this.options.viewport;
     this.options.onViewportRender?.(this.options.viewport);
     this.emitMetrics({
@@ -901,6 +937,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** Starts an image whose sides reach past the plots by a share of their size. */
   private startImage(renderPlan: FastScatterSubplotRenderPlan, margin?: number): void {
+    this.updateRows();
     const scene = this.resolvePointScene(renderPlan);
     this.withImages((images) => images.start(renderPlan.items, this.canvas.width, this.canvas.height,
       (items, target) => this.drawPointsInSteps(scene, items, target, { getMaxRows: () => images.rowsPerStep }), margin));
@@ -936,7 +973,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     if (points ? !this.exceedsFrameBudget && this.slowFrames < 2 : durationMs <= SLOW_FRAME_MS) {
       // An older image would show counts of another view.
       this.images?.invalidate();
-      if (points && this.gestureActive) this.startFrameProbe(this.countRowsToDraw(renderPlan));
+      if (points && (this.gestureActive || this.followsBrush)) this.startFrameProbe(this.countRowsToDraw(renderPlan));
       return;
     }
     this.images?.cancelBuild();
@@ -1273,6 +1310,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   ): number {
     // An image in work uses the same textures.
     this.images?.cancelBuild();
+    this.updateRows();
     const target = { framebuffer: null, height: this.canvas.height };
     let drawCalls = 0;
     const steps = this.drawPointsInSteps(scene, items, target, { getMaxRows: () => Number.POSITIVE_INFINITY, skipPlotId });
@@ -2070,6 +2108,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   }
 
   private updateSelection(selectedSourceIndices: Uint32Array): void {
+    this.selectionDirty = false;
     const startedAt = performance.now();
     const { activeMask, sourceIndex, x } = this.options.columns;
     const pointCount = x.length;
