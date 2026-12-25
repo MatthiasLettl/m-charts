@@ -117,8 +117,10 @@
 }
 
 /* The large words of the lab come and go softly. */
+/* The halo keeps the words readable on bright stars. */
 .lab-caption {
   animation: lab-caption 500ms ease-out both;
+  text-shadow: 0 0 0.15em var(--background), 0 0 0.4em var(--background), 0 0 0.9em var(--background);
 }
 
 @keyframes lab-caption {

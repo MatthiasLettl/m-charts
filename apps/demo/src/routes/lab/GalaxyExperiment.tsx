@@ -70,7 +70,7 @@ export function GalaxyExperiment() {
     const isShow = !hasFlown && !prefersReducedMotion();
     let opacityScale = 1;
     const dim = (width: number) => {
-      const next = current.x.length > FIRST || latestRef.current.look !== 'density' ? 1 : width > 1.4 ? 0.4 : width > 0.4 ? 0.7 : 1;
+      const next = current.x.length > FIRST || latestRef.current.look !== 'density' ? 1 : width > 1.4 ? (host.clientWidth < 700 ? 0.25 : 0.4) : width > 0.4 ? 0.7 : 1;
       if (next === opacityScale) return;
       opacityScale = next;
       sky?.plot.update({ opacityScale });

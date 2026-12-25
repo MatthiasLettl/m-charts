@@ -138,7 +138,7 @@ export function DeviceTestExperiment() {
       {running !== null ? (
         <div className="pointer-events-none absolute top-3 left-4 z-10 roomy:top-28 roomy:left-5"><LiveResults results={running.results} t={t} /></div>
       ) : run === null ? null : (
-        <div className="relative z-10 grid min-h-full place-items-center p-4 roomy:absolute roomy:inset-0 roomy:overflow-auto roomy:pt-28 roomy:pb-8">
+        <div className="relative z-10 grid min-h-full grid-cols-[minmax(0,1fr)] place-items-center p-4 roomy:absolute roomy:inset-0 roomy:overflow-auto roomy:pt-28 roomy:pb-8">
           <div className="w-full max-w-[46rem] rounded-2xl border border-border bg-card p-5 text-foreground shadow-lg sm:p-7" data-testid="lab-test-card">
             {done === null ? (
               <>
@@ -213,11 +213,11 @@ function Result({ device, onAgain, onMore, report, t }: {
       <h2 className="m-0 mt-2 text-2xl font-semibold tracking-tight text-balance sm:text-3xl" data-testid="lab-test-result">{headline}</h2>
       {steps.length === 0 ? null : (
         <div className="-mx-5 mt-5 overflow-x-auto px-5 sm:-mx-7 sm:px-7">
-          <table className="w-full border-collapse text-[0.8125rem] whitespace-nowrap tabular-nums">
+          <table className="w-full border-collapse text-[0.8125rem] tabular-nums sm:whitespace-nowrap">
             <thead>
-              <tr className="text-left text-xs text-muted-foreground [&>th]:pr-4 [&>th]:pb-2 [&>th]:font-medium">
+              <tr className="text-left text-xs text-muted-foreground align-bottom [&>th]:pr-2.5 [&>th]:pb-2 [&>th]:font-medium sm:[&>th]:pr-4">
                 <th scope="col">{t('Points')}</th>
-                <th className="w-full min-w-32" scope="col">{t('Slowest pictures')}</th>
+                <th className="w-full sm:min-w-32" scope="col">{t('Slowest pictures')}</th>
                 <th className="text-right" scope="col">{t('Per second')}</th>
                 <th className="text-right" scope="col">{t('Start')}</th>
                 <th className="text-right" scope="col">{t('Complete')}</th>
@@ -226,7 +226,7 @@ function Result({ device, onAgain, onMore, report, t }: {
             </thead>
             <tbody>
               {steps.map((step) => (
-                <tr className="border-t border-border [&>*]:py-2 [&>*]:pr-4" key={step.count}>
+                <tr className="border-t border-border whitespace-nowrap [&>*]:py-2 [&>*]:pr-2.5 sm:[&>*]:pr-4" key={step.count}>
                   <th className="text-left font-medium" scope="row">{t.compact(step.count)}</th>
                   <td><TimeBar isOver={step.count === report.failedAt} text={formatMs(step.slowestMs, t)} value={step.slowestMs} /></td>
                   <td className="text-right">{t.number(Math.round(step.fps))}</td>
@@ -274,12 +274,12 @@ function Result({ device, onAgain, onMore, report, t }: {
 function TimeBar({ isOver, text, value }: { isOver: boolean; text: string; value: number }) {
   const full = SLOW_MS * 1.5;
   return (
-    <span className="flex items-center gap-2">
-      <span aria-hidden="true" className="relative h-2.5 flex-1 rounded-xs bg-muted">
+    <span className="flex items-center gap-2 max-sm:flex-col-reverse max-sm:items-stretch max-sm:gap-1">
+      <span aria-hidden="true" className="relative h-2.5 max-sm:h-1.5 max-sm:flex-none sm:flex-1 rounded-xs bg-muted">
         <span className={cn('absolute inset-y-0 left-0 rounded-xs', isOver ? 'bg-amber-500' : 'bg-emerald-600 dark:bg-emerald-400')} style={{ width: `${Math.min(1, value / full) * 100}%` }} />
         <span className="absolute -inset-y-1 w-px bg-foreground/60" style={{ left: `${SLOW_MS / full * 100}%` }} />
       </span>
-      <span className="w-13 text-right">{text}</span>
+      <span className="sm:w-13 sm:text-right">{text}</span>
     </span>
   );
 }
