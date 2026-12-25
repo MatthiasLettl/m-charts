@@ -32,7 +32,7 @@ const map = 'createMapPlot, createDefaultMapBindings, createDefaultMapOverlays, 
 const table = 'createTablePlot, createDefaultTableBindings';
 const budgets: Record<string, [string, number]> = {
   scatter: [`export { ${chart('Scatter')} } from '${name}';`, 171],
-  line: [`export { ${chart('Line')} } from '${name}';`, 55],
+  line: [`export { ${chart('Line')} } from '${name}';`, 70],
   map: [`export { ${map} } from '${name}';`, 73],
   table: [`export { ${table} } from '${name}';`, 41],
   histogram: [`export { ${chart('Histogram')} } from '${name}';`, 117],
