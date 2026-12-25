@@ -12,7 +12,6 @@ import {
   createHistogramLayout,
   findHistogramPlotRectAtPoint,
   locateHistogramBinAtPixel,
-  materializeHistogramBinSourceIndices,
   histogramPixelToAxis,
   normalizeHistogramViewport,
   panHistogramViewportFromDrag,
@@ -50,9 +49,9 @@ import {
   type HistogramViewportChangeReason,
   type HistogramRendererOptions,
 } from '../core/index.js';
-import { createBinSizeLookup, getRequestedBinSize } from '../core/aggregation.js';
-import { histogramIndexKey } from '../core/aggregationPlanner.js';
-import { collectSourceIndices, sortUniqueSourceIndices } from '../core/sourceIndices.js';
+import { createBinSizeLookup, getRequestedBinSize, readHistogramBinRows } from '../core/aggregation.js';
+import { histogramIndexKey } from '../core/histogramRows.js';
+import { collectSourceIndices, getCollectedMask } from '../core/sourceIndices.js';
 import { isVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import type { HistogramPlotCommands } from './histogramCommands.js';
 import type {
@@ -381,7 +380,7 @@ export function createHistogramEngine(
       if (!hit?.bin.membership?.sourceIndicesAvailable || !columns?.sourceIndex) return hit;
       const count = Math.min(hit.bin.membership.count, DEFAULT_SELECTION_SAMPLE_SIZE);
       if (hit.binRef.sampleIds?.length === count) return hit;
-      const indices = materializeHistogramBinSourceIndices(hit.subplot, hit.binIndex).subarray(0, count);
+      const indices = readHistogramBinRows(hit.subplot, hit.binIndex, { isOrdered: true, limit: count });
       return { ...hit, binRef: { ...hit.binRef, sampleIds: materializeSampleIds(indices, columns) } };
     },
     getCanvas() {
@@ -1548,7 +1547,7 @@ export function createHistogramEngine(
         available = false;
         continue;
       }
-      const sourceIndices = materializeHistogramBinSourceIndices(match.subplot, match.binIndex);
+      const sourceIndices = readHistogramBinRows(match.subplot, match.binIndex, { isOrdered: false, limit: Infinity });
       if (sourceIndices.length < match.bin.membership.count) {
         available = false;
         continue;
@@ -2088,7 +2087,7 @@ function normalizeSourceIndices(
     const value = Math.floor(rawValue);
     if (Number.isSafeInteger(value) && value >= 0) values[length++] = value;
   }
-  return sortUniqueSourceIndices(values.subarray(0, length));
+  return collectSourceIndices([values.subarray(0, length)]);
 }
 
 function areSourceIndexArraysEqual(
@@ -2126,9 +2125,9 @@ function resolveSelectedSourceIndicesForSelection(
   if (!input.result.sourceIndicesAvailable) {
     return input.kind === 'append' ? state.selectedSourceIndices : new Uint32Array(0);
   }
-  return input.kind === 'append'
-    ? mergeSourceIndices(state.selectedSourceIndices, input.result.sourceIndices)
-    : normalizeSourceIndices(input.result.sourceIndices);
+  const { sourceIndices } = input.result;
+  if (input.kind === 'append') return mergeSourceIndices(state.selectedSourceIndices, sourceIndices);
+  return getCollectedMask(sourceIndices) === undefined ? normalizeSourceIndices(sourceIndices) : sourceIndices;
 }
 
 function resolveSelectionSourceCount(

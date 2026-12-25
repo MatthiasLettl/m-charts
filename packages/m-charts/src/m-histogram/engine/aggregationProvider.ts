@@ -1,86 +1,24 @@
-import {
-  prepareHistogramAggregationState,
-  resolveHistogramContinuousBinSize,
-  type HistogramAggregationBuildMetrics,
-  type HistogramAggregationPreparedState,
-  type HistogramAggregationRequest,
-  type HistogramAggregationSet,
-  type HistogramBin,
-  type HistogramColumns,
-  type HistogramParameterSpec,
-  type HistogramPlotSpec,
-  type HistogramPreparedContinuousPlan,
-  type HistogramRange,
-  type HistogramSubplotBins,
+import type {
+  HistogramAggregationPreparedState,
+  HistogramAggregationRequest,
+  HistogramAggregationSet,
+  HistogramColumns,
+  HistogramParameterSpec,
+  HistogramPlotSpec,
+  HistogramSubplotId,
 } from '../core/index.js';
 import {
-  buildHistogramBins,
-  createBinSizeLookup,
-  createContinuousBinPlan,
-  getRequestedBinSize,
+  buildHistogramBins, createBinSizeLookup, createCategoryBinPlan, type CachedSubplot, type HistogramBuildCounters,
 } from '../core/aggregation.js';
-import { histogramIndexKey } from '../core/aggregationPlanner.js';
+import { isCategoryParameter, prepareHistogramRows } from '../core/aggregationPlanner.js';
+import { HistogramRows, histogramIndexKey, registerHistogramRows } from '../core/histogramRows.js';
+import { runInSlices } from '../../plot-engine/core/rowWork.js';
 import type { HistogramAggregationProvider } from './types.js';
 import {
-  getAggregationWasm,
   hasSourceIndexOutsideRowRange,
   type AggregationBackend,
   type ResolvedAggregationBackend,
 } from '../../plot-engine/core/aggregationWasm.js';
-
-const INVALID_RESULT = 0xffff_ffff;
-const DEFAULT_PACKED_COLOR = 0xffff_ffff;
-
-interface HistogramWasmExports extends WebAssembly.Exports {
-  memory: WebAssembly.Memory;
-  histogram_session_reset(pointCount: number, columnCount: number): void;
-  histogram_column_reserve(slot: number, kind: number, byteLength: number): number;
-  histogram_column_prepare_index(
-    slot: number,
-    domainMin: number,
-    domainMax: number,
-  ): number;
-  histogram_set_color(enabled: number): number;
-  histogram_set_active_mask(enabled: number): number;
-  histogram_set_source_index(enabled: number): number;
-  histogram_results_reset(): void;
-  histogram_selection_reserve(length: number): number;
-  histogram_set_selection(pointer: number, length: number): void;
-  histogram_build(
-    slot: number,
-    domainMin: number,
-    domainMax: number,
-    binSize: number,
-    globalIndexStart: number,
-    totalBinCount: number,
-    visibleBinCount: number,
-    visibleMin: number,
-    visibleMax: number,
-    hoverSourceIndex: bigint,
-    categorical: number,
-    includeMembership: number,
-  ): number;
-  histogram_counts_ptr(index: number): number;
-  histogram_counts_len(index: number): number;
-  histogram_color_counts_ptr(index: number): number;
-  histogram_color_counts_len(index: number): number;
-  histogram_color_offsets_ptr(index: number): number;
-  histogram_color_offsets_len(index: number): number;
-  histogram_color_values_ptr(index: number): number;
-  histogram_color_values_len(index: number): number;
-  histogram_selected_counts_ptr(index: number): number;
-  histogram_selected_counts_len(index: number): number;
-  histogram_source_indices_ptr(index: number): number;
-  histogram_source_indices_len(index: number): number;
-  histogram_hovered_ptr(index: number): number;
-  histogram_hovered_len(index: number): number;
-  histogram_invalid_count(index: number): number;
-  histogram_out_of_domain_count(index: number): number;
-  histogram_total_count(index: number): number;
-  histogram_visited_count(index: number): number;
-  histogram_domain_min(index: number): number;
-  histogram_domain_max(index: number): number;
-}
 
 export interface HistogramAggregationDiagnostics {
   backend: ResolvedAggregationBackend;
@@ -94,36 +32,34 @@ export interface HistogramAggregationDiagnostics {
   setupMs: number;
 }
 
-interface CachedWasmSubplot {
-  readonly metrics: HistogramAggregationBuildMetrics;
-  readonly parameterKey: string;
-  readonly planKey: string;
-  readonly subplot: HistogramSubplotBins;
+interface Preparation {
+  readonly columns: HistogramColumns;
+  /** Why the Rust loops cannot be used for these columns. */
+  readonly fallbackReason: string | undefined;
+  readonly parameters: readonly HistogramParameterSpec[];
+  readonly rows: HistogramRows;
+  readonly schema: string;
+  readonly state: HistogramAggregationPreparedState;
 }
 
 export class AutoHistogramAggregationProvider implements HistogramAggregationProvider {
-  readonly binSizeScope = 'subplot';
   private buildCount = 0;
-  private columns: HistogramColumns | null = null;
-  private parameterSchemaKey = '';
-  private typescriptPreparation: { key: object; schema: string; state: HistogramAggregationPreparedState } | null = null;
+  private readonly cache = new Map<HistogramSubplotId, CachedSubplot>();
+  private counters: HistogramBuildCounters = { countedRows: 0, reusedSubplots: 0 };
   private fallbackReason: string | undefined;
-  private indexedRowCount = 0;
   private lastBuildMs = 0;
-  private lastHoverSourceIndex: number | null = null;
-  private lastPlotSpec: HistogramAggregationRequest['plotSpec'] | null = null;
-  private lastReusedSubplotCount = 0;
-  private lastSelectedSourceIndices = new Uint32Array(0);
-  private lastVisitedRowCount = 0;
-  private parameterSlotByKey = new Map<string, number>();
+  /** The rows that are put in order at the moment. */
+  private orderedRows: HistogramRows | null = null;
+  private preparation: Preparation | null = null;
   private resolvedBackend: ResolvedAggregationBackend;
+  private selection: { readonly ids: HistogramAggregationRequest['selectedSourceIndices']; readonly isOutside: boolean } | null = null;
   private setupBytes = 0;
   private setupMs = 0;
-  private subplotCache = new Map<string, CachedWasmSubplot>();
-  private wasm: HistogramWasmExports | null = null;
-  private wasmPreparedState: HistogramAggregationPreparedState | null = null;
 
-  constructor(private readonly requestedBackend: AggregationBackend = 'auto') {
+  constructor(
+    private readonly requestedBackend: AggregationBackend = 'auto',
+    readonly binSizeScope: 'parameter' | 'subplot' = 'subplot',
+  ) {
     this.resolvedBackend = requestedBackend === 'typescript' ? 'typescript' : 'rust-wasm';
   }
 
@@ -131,23 +67,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     columns: HistogramColumns,
     spec: Pick<HistogramPlotSpec, 'parameters'>,
   ): HistogramAggregationPreparedState {
-    if (this.requestedBackend !== 'typescript') {
-      const setup = this.setupWasm(columns, spec.parameters);
-      if (setup !== null) {
-        this.typescriptPreparation = null;
-        return setup;
-      }
-    }
-    this.resolvedBackend = 'typescript';
-    this.wasmPreparedState = null;
-    const schema = JSON.stringify(spec.parameters);
-    const key = histogramIndexKey(columns);
-    if (this.typescriptPreparation?.key === key && this.typescriptPreparation.schema === schema) {
-      return this.typescriptPreparation.state;
-    }
-    const state = prepareHistogramAggregationState(columns, spec);
-    this.typescriptPreparation = { key, schema, state };
-    return state;
+    return this.getPreparation(columns, spec.parameters).state;
   }
 
   build(
@@ -155,28 +75,20 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     request: HistogramAggregationRequest,
   ): HistogramAggregationSet {
     const startedAt = performance.now();
-    this.lastReusedSubplotCount = 0;
-    this.lastVisitedRowCount = 0;
-    let result: HistogramAggregationSet | null = null;
-    if (this.requestedBackend !== 'typescript') {
-      result = this.buildWasm(columns, request);
+    const { rows, state } = this.getPreparation(columns, request.plotSpec.parameters);
+    if (this.resolvedBackend === 'rust-wasm' && this.selectsOutside(columns, request.selectedSourceIndices)) {
+      this.useTypescript('Selected source indices outside the row range require the exact TypeScript backend.');
     }
-    if (result === null) {
-      this.resolvedBackend = 'typescript';
-      result = buildHistogramBins(columns, {
-        ...request,
-        preparedState:
-          request.preparedState !== undefined &&
-          request.preparedState !== this.wasmPreparedState
-            ? request.preparedState
-            : prepareHistogramAggregationState(columns, request.plotSpec),
-      });
-    } else {
-      this.resolvedBackend = 'rust-wasm';
-      this.fallbackReason = undefined;
-    }
+    this.counters = { countedRows: 0, reusedSubplots: 0 };
+    const result = buildHistogramBins(columns, { ...request, preparedState: state }, {
+      binSizes: createBinSizeLookup(request.binSizes, this.binSizeScope === 'parameter'),
+      cache: this.cache,
+      isWasm: this.resolvedBackend === 'rust-wasm',
+      rows,
+    }, this.counters);
     this.buildCount += 1;
     this.lastBuildMs = performance.now() - startedAt;
+    this.putInOrder(rows);
     return {
       ...result,
       metrics: { ...result.metrics, aggregateBuildMs: this.lastBuildMs },
@@ -184,13 +96,9 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   }
 
   dispose(): void {
-    this.columns = null;
-    this.typescriptPreparation = null;
-    this.lastPlotSpec = null;
-    this.parameterSlotByKey.clear();
-    this.subplotCache.clear();
-    this.wasm = null;
-    this.wasmPreparedState = null;
+    this.cache.clear();
+    this.preparation = null;
+    this.selection = null;
   }
 
   getDiagnostics(): HistogramAggregationDiagnostics {
@@ -198,615 +106,110 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
       backend: this.resolvedBackend,
       buildCount: this.buildCount,
       ...(this.fallbackReason === undefined ? {} : { fallbackReason: this.fallbackReason }),
-      indexedRowCount: this.indexedRowCount,
+      indexedRowCount: this.preparation?.rows.countOrderedRows() ?? 0,
       lastBuildMs: this.lastBuildMs,
-      lastReusedSubplotCount: this.lastReusedSubplotCount,
-      lastVisitedRowCount: this.lastVisitedRowCount,
+      lastReusedSubplotCount: this.counters.reusedSubplots,
+      lastVisitedRowCount: this.counters.countedRows,
       setupBytes: this.setupBytes,
       setupMs: this.setupMs,
     };
   }
 
-  private setupWasm(
-    columns: HistogramColumns,
-    parameters: readonly HistogramParameterSpec[],
-  ): HistogramAggregationPreparedState | null {
-    const startedAt = performance.now();
-    if (typeof WebAssembly === 'undefined' || columns.ids.length > 0xffff_ffff) {
-      return this.fallback('WebAssembly is unavailable or the row count exceeds uint32.');
-    }
-    if (columns.activeMask !== undefined && columns.activeMask.length !== Math.ceil(columns.ids.length / 32)) {
-      return this.fallback('Rust/WASM requires a visibility mask matching the resident row count.');
-    }
-    if (
-      parameters.some((parameter) => {
-        const column = columns.valuesByParameter[parameter.key];
-        return parameter.domain === undefined ||
-          !isWasmColumn(column, columns.ids.length) ||
-          !isWasmParameter(parameter, column);
-      })
-    ) {
-      return this.fallback(
-        'Rust/WASM requires typed columns, explicit domains, and sequentially encoded unsigned-integer categories.',
-      );
-    }
-    if (
-      columns.color !== undefined &&
-      (!(columns.color instanceof Uint32Array) ||
-        columns.color.length !== columns.ids.length)
-    ) {
-      return this.fallback(
-        'Rust/WASM color stacks require one packed rgba32 value per record.',
-      );
-    }
-    const schemaKey = JSON.stringify(parameters);
-    if (this.wasm !== null && this.wasmPreparedState !== null && this.columns !== null &&
-      histogramIndexKey(this.columns) === histogramIndexKey(columns) &&
-      this.columns.sourceIndex === columns.sourceIndex && this.parameterSchemaKey === schemaKey) {
-      // A view update changes masks/colors, never the immutable sorted indexes.
-      let bytes = 0;
-      if (this.columns.color !== columns.color) {
-        const pointer = this.wasm.histogram_set_color(columns.color === undefined ? 0 : 1);
-        if (columns.color !== undefined) { copyBytes(this.wasm.memory, pointer, columns.color); bytes += columns.color.byteLength; }
-      }
-      if (this.columns.activeMask !== columns.activeMask) {
-        const pointer = this.wasm.histogram_set_active_mask(columns.activeMask === undefined ? 0 : 1);
-        if (columns.activeMask !== undefined) { copyBytes(this.wasm.memory, pointer, columns.activeMask); bytes += columns.activeMask.byteLength; }
-      }
-      this.setupBytes = bytes;
-      this.setupMs = performance.now() - startedAt;
-      this.columns = columns;
-      this.subplotCache.clear();
-      this.lastPlotSpec = null;
-      return this.wasmPreparedState;
-    }
-    try {
-      const instance = new WebAssembly.Instance(getAggregationWasm().module);
-      const wasm = instance.exports as HistogramWasmExports;
-      validateWasm(wasm);
-      wasm.histogram_session_reset(columns.ids.length, parameters.length);
-      this.parameterSlotByKey.clear();
-      this.subplotCache.clear();
-      this.lastHoverSourceIndex = null;
-      this.lastPlotSpec = null;
-      this.lastSelectedSourceIndices = new Uint32Array(0);
-      let setupBytes = 0;
-      let indexedRowCount = 0;
-      for (let slot = 0; slot < parameters.length; slot += 1) {
-        const parameter = parameters[slot]!;
-        const column = columns.valuesByParameter[parameter.key] as WasmHistogramColumn;
-        const pointer = wasm.histogram_column_reserve(
-          slot,
-          getWasmColumnKind(column),
-          column.byteLength,
-        );
-        copyBytes(wasm.memory, pointer, column);
-        setupBytes += column.byteLength;
-        if (parameter.kind !== 'categorical' && parameter.kind !== 'boolean') {
-          const domain = normalizeRange(parameter.domain!);
-          const indexedRows = wasm.histogram_column_prepare_index(
-            slot,
-            domain.min,
-            domain.max,
-          );
-          if (indexedRows === INVALID_RESULT) {
-            throw new Error(`Rust/WASM could not index histogram parameter ${parameter.key}.`);
-          }
-          indexedRowCount += indexedRows;
-          setupBytes += indexedRows * Uint32Array.BYTES_PER_ELEMENT;
-        }
-        this.parameterSlotByKey.set(parameter.key, slot);
-      }
-      if (columns.color !== undefined) {
-        const pointer = wasm.histogram_set_color(1);
-        copyBytes(wasm.memory, pointer, columns.color);
-        setupBytes += columns.color.byteLength;
-      }
-      if (columns.activeMask !== undefined) {
-        const pointer = wasm.histogram_set_active_mask(1);
-        copyBytes(wasm.memory, pointer, columns.activeMask);
-        setupBytes += columns.activeMask.byteLength;
-      }
-      if (columns.sourceIndex !== undefined) {
-        const pointer = wasm.histogram_set_source_index(1);
-        copyBytes(wasm.memory, pointer, columns.sourceIndex);
-        setupBytes += columns.sourceIndex.byteLength;
-      }
-      this.columns = columns;
-      this.parameterSchemaKey = schemaKey;
-      this.indexedRowCount = indexedRowCount;
-      this.wasm = wasm;
-      this.setupBytes = setupBytes;
-      this.setupMs = performance.now() - startedAt;
+  private getPreparation(columns: HistogramColumns, parameters: readonly HistogramParameterSpec[]): Preparation {
+    const known = this.preparation;
+    const preparation = known?.columns === columns && known.parameters === parameters
+      ? known : this.createPreparation(columns, parameters, known);
+    this.preparation = preparation;
+    if (this.requestedBackend === 'typescript' || preparation.fallbackReason !== undefined) {
+      this.useTypescript(preparation.fallbackReason);
+    } else {
       this.fallbackReason = undefined;
-      this.wasmPreparedState = createLightweightPreparedState(parameters);
-      return this.wasmPreparedState;
-    } catch (error) {
-      return this.fallback(
-        error instanceof Error ? error.message : 'Rust/WASM setup failed.',
-      );
+      this.resolvedBackend = 'rust-wasm';
+      preparation.rows.setBackend('rust-wasm');
     }
+    return preparation;
   }
 
-  private buildWasm(
-    columns: HistogramColumns,
-    request: HistogramAggregationRequest,
-  ): HistogramAggregationSet | null {
-    if (
-      columns.sourceIndex !== undefined &&
-      hasSourceIndexOutsideRowRange(
-        request.selectedSourceIndices,
-        columns.ids.length,
-      )
-    ) {
-      this.fallbackReason =
-        'Selected source indices outside the row range require the exact TypeScript backend.';
-      return null;
+  /** A view changes masks and colors, never the numbers and their order. */
+  private createPreparation(
+    columns: HistogramColumns, parameters: readonly HistogramParameterSpec[], known: Preparation | null,
+  ): Preparation {
+    const startedAt = performance.now();
+    const isSameData = known !== null && histogramIndexKey(known.columns) === histogramIndexKey(columns);
+    const rows = isSameData ? known.rows : new HistogramRows(columns.valuesByParameter, columns.ids.length);
+    const schema = JSON.stringify(parameters);
+    const fallbackReason = this.requestedBackend === 'typescript' ? undefined : findFallbackReason(columns, parameters, rows);
+    if (!isSameData) {
+      this.cache.clear();
+      registerHistogramRows(columns, rows);
     }
-    if (
-      this.wasm === null || this.columns !== columns ||
-      this.parameterSlotByKey.size !== request.plotSpec.parameters.length
-    ) {
-      if (this.setupWasm(columns, request.plotSpec.parameters) === null) return null;
-    }
-    const wasm = this.wasm!;
-    const hoverSourceIndex = normalizeOptionalHover(request.hoverSourceIndex);
-    const selectedSourceIndices = normalizeSelection(
-      request.selectedSourceIndices,
-      columns.ids.length,
-    );
-    const selectionChanged = !areUint32ArraysEqual(
-      this.lastSelectedSourceIndices,
-      selectedSourceIndices,
-    );
-    if (
-      this.lastPlotSpec !== request.plotSpec ||
-      this.lastHoverSourceIndex !== hoverSourceIndex ||
-      selectionChanged
-    ) {
-      this.subplotCache.clear();
-      this.lastPlotSpec = request.plotSpec;
-      this.lastHoverSourceIndex = hoverSourceIndex;
-      if (selectionChanged) {
-        this.lastSelectedSourceIndices = selectedSourceIndices.slice();
-      }
-    }
-    wasm.histogram_results_reset();
-    if (selectionChanged) setSelection(wasm, selectedSourceIndices);
-    const parameterByKey = new Map(
-      request.plotSpec.parameters.map((parameter) => [parameter.key, parameter]),
-    );
-    const binSizeByKey = createBinSizeLookup(request.binSizes);
-    const subplots: HistogramSubplotBins[] = [];
-    let binCount = 0;
-    let invalidValueCount = 0;
-    let outOfDomainValueCount = 0;
-    let totalCount = 0;
-    let colorSegmentCount = 0;
-    let reusedSubplotCount = 0;
-    let visitedRowCount = 0;
-    const includeMembership = request.includeMembership !== false;
-    for (const subplot of request.plotSpec.subplots) {
-      const parameter = parameterByKey.get(subplot.parameterKey);
-      const slot = this.parameterSlotByKey.get(subplot.parameterKey);
-      if (parameter?.domain === undefined || slot === undefined) return null;
-      const plan = createWasmPlan(
-        parameter,
-        parameter.domain,
-        request.viewport?.subplotById[subplot.id]?.x,
-        getRequestedBinSize(binSizeByKey, subplot.id, subplot.parameterKey),
-      );
-      const planKey = createWasmPlanKey(plan);
-      const cached = this.subplotCache.get(subplot.id);
-      if (
-        cached !== undefined &&
-        cached.parameterKey === parameter.key &&
-        cached.planKey === planKey &&
-        (!includeMembership || cached.subplot.sourceIndicesAvailable)
-      ) {
-        // Different requests can clamp to the same grid. Reuse its buffers
-        // while reporting the current request without changing old snapshots.
-        subplots.push(cached.subplot.continuousBinResolution?.requestedBinSize === plan.resolution?.requestedBinSize
-          ? cached.subplot
-          : { ...cached.subplot, continuousBinResolution: plan.resolution });
-        binCount += cached.metrics.binCount;
-        colorSegmentCount += cached.metrics.colorSegmentCount;
-        invalidValueCount += cached.metrics.invalidValueCount;
-        outOfDomainValueCount += cached.metrics.outOfDomainValueCount;
-        totalCount += cached.metrics.totalCount;
-        reusedSubplotCount += 1;
-        continue;
-      }
-      const index = wasm.histogram_build(
-        slot,
-        plan.domain.min,
-        plan.domain.max,
-        plan.binSize,
-        plan.globalIndexStart,
-        plan.totalBinCount,
-        plan.binCount,
-        plan.candidateMin,
-        plan.candidateMax,
-        normalizeHover(request.hoverSourceIndex),
-        parameter.kind === 'categorical' || parameter.kind === 'boolean' ? 1 : 0,
-        includeMembership ? 1 : 0,
-      );
-      if (index === INVALID_RESULT) return null;
-      const counts = readU32(
-        wasm.memory.buffer,
-        wasm.histogram_counts_ptr(index),
-        wasm.histogram_counts_len(index),
-      );
-      const selectedCounts = readU32(
-        wasm.memory.buffer,
-        wasm.histogram_selected_counts_ptr(index),
-        wasm.histogram_selected_counts_len(index),
-      );
-      const hovered = readU8(
-        wasm.memory.buffer,
-        wasm.histogram_hovered_ptr(index),
-        wasm.histogram_hovered_len(index),
-      );
-      const colorCounts = readU32(
-        wasm.memory.buffer,
-        wasm.histogram_color_counts_ptr(index),
-        wasm.histogram_color_counts_len(index),
-      );
-      const colorOffsets = readU32(
-        wasm.memory.buffer,
-        wasm.histogram_color_offsets_ptr(index),
-        wasm.histogram_color_offsets_len(index),
-      );
-      const colorValues = readU32(
-        wasm.memory.buffer,
-        wasm.histogram_color_values_ptr(index),
-        wasm.histogram_color_values_len(index),
-      );
-      const sourceIndices = includeMembership
-        ? readU32(
-            wasm.memory.buffer,
-            wasm.histogram_source_indices_ptr(index),
-            wasm.histogram_source_indices_len(index),
-          )
-        : undefined;
-      let offset = 0;
-      const bins: HistogramBin[] = Array.from(counts, (count, localIndex) => {
-        const min = plan.min + localIndex * plan.binSize;
-        const max = localIndex === counts.length - 1
-          ? plan.max
-          : Math.min(plan.domain.max, min + plan.binSize);
-        const colorStart = colorOffsets[localIndex] ?? 0;
-        const colorEnd = colorOffsets[localIndex + 1] ?? colorStart;
-        let stackStart = 0;
-        // Without a color column, leave the stack empty so the theme's bar color applies.
-        const stack = Array.from(
-          { length: this.columns?.color === undefined ? 0 : Math.max(0, colorEnd - colorStart) },
-          (_, colorIndex) => {
-            const flatIndex = colorStart + colorIndex;
-            const segmentCount = colorCounts[flatIndex] ?? 0;
-            const segment = {
-              color: colorValues[flatIndex] ?? DEFAULT_PACKED_COLOR,
-              count: segmentCount,
-              endCount: stackStart + segmentCount,
-              startCount: stackStart,
-            };
-            stackStart += segmentCount;
-            return segment;
-          },
-        );
-        const bin: HistogramBin = {
-          descriptor: {
-            ...(plan.categories?.[plan.globalIndexStart + localIndex] === undefined
-              ? {}
-              : { category: plan.categories[plan.globalIndexStart + localIndex] }),
-            center: (min + max) / 2,
-            index: plan.globalIndexStart + localIndex,
-            max,
-            min,
-            parameterKey: parameter.key,
-            subplotId: subplot.id,
-          },
-          hovered: hovered[localIndex] === 1,
-          membership: { count, offset, sourceIndicesAvailable: includeMembership },
-          selectedCount: selectedCounts[localIndex] ?? 0,
-          stack,
-          totalCount: count,
-        };
-        offset += count;
-        return bin;
-      });
-      const subplotInvalid = wasm.histogram_invalid_count(index);
-      const subplotOutOfDomain = wasm.histogram_out_of_domain_count(index);
-      const subplotTotal = wasm.histogram_total_count(index);
-      const populatedMin = wasm.histogram_domain_min(index);
-      const populatedMax = wasm.histogram_domain_max(index);
-      const subplotColorSegmentCount = bins.reduce(
-        (sum, bin) => sum + bin.stack.length,
-        0,
-      );
-      const nextSubplot: HistogramSubplotBins = {
-        binCount: bins.length,
-        bins,
-        continuousBinResolution: plan.resolution,
-        dataMode: 'histogram',
-        ...(parameter.kind === 'categorical' || parameter.kind === 'boolean' ||
-        !Number.isFinite(populatedMin) || !Number.isFinite(populatedMax)
-          ? {}
-          : { domain: normalizeRange({ min: populatedMin, max: populatedMax }) }),
-        parameterKey: parameter.key,
-        sourceIndices,
-        sourceIndicesAvailable: includeMembership,
-        sourceIndicesState: includeMembership ? 'available' : 'pending',
-        subplotId: subplot.id,
-      };
-      const metrics: HistogramAggregationBuildMetrics = {
-        binCount: bins.length,
-        colorSegmentCount: subplotColorSegmentCount,
-        excludedValueCount: subplotInvalid + subplotOutOfDomain,
-        invalidValueCount: subplotInvalid,
-        missingValueCount: 0,
-        outOfDomainValueCount: subplotOutOfDomain,
-        sourceIndexCount: subplotTotal,
-        totalCount: subplotTotal,
-      };
-      this.subplotCache.set(subplot.id, {
-        metrics,
-        parameterKey: parameter.key,
-        planKey,
-        subplot: nextSubplot,
-      });
-      binCount += metrics.binCount;
-      colorSegmentCount += metrics.colorSegmentCount;
-      invalidValueCount += metrics.invalidValueCount;
-      outOfDomainValueCount += metrics.outOfDomainValueCount;
-      totalCount += metrics.totalCount;
-      visitedRowCount += wasm.histogram_visited_count(index);
-      subplots.push(nextSubplot);
-    }
-    this.lastReusedSubplotCount = reusedSubplotCount;
-    this.lastVisitedRowCount = visitedRowCount;
+    const added = [
+      known?.columns.color === columns.color ? undefined : columns.color,
+      known?.columns.activeMask === columns.activeMask ? undefined : columns.activeMask,
+      ...(isSameData ? [] : [columns.sourceIndex, ...parameters.map(({ key }) => columns.valuesByParameter[key])]),
+    ];
+    this.setupBytes = this.requestedBackend === 'typescript' || fallbackReason !== undefined ? 0
+      : added.reduce((bytes, array) => bytes + (ArrayBuffer.isView(array) ? array.byteLength : 0), 0);
+    this.setupMs = performance.now() - startedAt;
     return {
-      metrics: {
-        binCount,
-        colorSegmentCount,
-        excludedValueCount: invalidValueCount + outOfDomainValueCount,
-        invalidValueCount,
-        missingValueCount: 0,
-        outOfDomainValueCount,
-        sourceIndexCount: totalCount,
-        totalCount,
-      },
-      mode: 'histogram',
-      pointCount: columns.ids.length,
-      subplots,
+      columns, fallbackReason, parameters, rows, schema,
+      state: isSameData && known.schema === schema ? known.state : prepareHistogramRows(rows, { parameters }),
     };
   }
 
-  private fallback(reason: string): null {
-    this.columns = null;
+  private useTypescript(reason: string | undefined): void {
     this.fallbackReason = reason;
-    this.indexedRowCount = 0;
-    this.lastHoverSourceIndex = null;
-    this.lastPlotSpec = null;
-    this.lastSelectedSourceIndices = new Uint32Array(0);
     this.resolvedBackend = 'typescript';
-    this.wasm = null;
-    this.wasmPreparedState = null;
-    this.subplotCache.clear();
-    return null;
+    this.preparation?.rows.setBackend('typescript');
   }
-}
 
-function createWasmPlan(
-  parameter: HistogramParameterSpec,
-  rawDomain: HistogramRange,
-  rawVisibleRange: HistogramRange | undefined,
-  requestedBinSize: number | null,
-) {
-  if (parameter.kind === 'categorical' || parameter.kind === 'boolean') {
-    const categories = [...(parameter.categories ?? [])].sort(
-      (first, second) =>
-        (first.order ?? first.encoded) - (second.order ?? second.encoded),
-    );
-    const domain = { min: -0.5, max: categories.length - 0.5 };
-    return {
-      binCount: categories.length,
-      binSize: 1,
-      candidateMax: domain.max,
-      candidateMin: domain.min,
-      categories,
-      domain,
-      globalIndexStart: 0,
-      max: domain.max,
-      min: domain.min,
-      resolution: undefined,
-      totalBinCount: categories.length,
-    };
-  }
-  const domain = normalizeRange(rawDomain);
-  const visibleRange = normalizeRange({
-    min: Math.max(domain.min, rawVisibleRange?.min ?? domain.min),
-    max: Math.min(domain.max, rawVisibleRange?.max ?? domain.max),
-  });
-  const resolution = resolveHistogramContinuousBinSize({
-    parameter,
-    requestedBinSize,
-    visibleRange,
-  });
-  return {
-    ...createContinuousBinPlan(domain, resolution),
-    candidateMax: resolution.visibleRange.max,
-    candidateMin: resolution.visibleRange.min,
-    resolution,
-  };
-}
-
-function createWasmPlanKey(plan: ReturnType<typeof createWasmPlan>): string {
-  return [
-    plan.domain.min,
-    plan.domain.max,
-    plan.binSize,
-    plan.globalIndexStart,
-    plan.totalBinCount,
-    plan.binCount,
-    plan.candidateMin,
-    plan.candidateMax,
-    plan.min,
-    plan.max,
-    plan.categories === undefined ? 'continuous' : 'category',
-  ].join('\u0000');
-}
-
-type WasmHistogramColumn =
-  | Float32Array
-  | Float64Array
-  | Uint8Array
-  | Uint16Array
-  | Uint32Array;
-
-function isWasmParameter(
-  parameter: HistogramParameterSpec,
-  column: WasmHistogramColumn,
-): boolean {
-  if (parameter.kind === 'numeric' || parameter.kind === 'datetime-ns') return true;
-  if (
-    !(column instanceof Uint8Array) &&
-    !(column instanceof Uint16Array) &&
-    !(column instanceof Uint32Array)
-  ) return false;
-  const categories = [...(parameter.categories ?? [])].sort(
-    (first, second) =>
-      (first.order ?? first.encoded) - (second.order ?? second.encoded),
-  );
-  return categories.length > 0 &&
-    categories.every((category, index) => category.encoded === index);
-}
-
-function getWasmColumnKind(column: WasmHistogramColumn): number {
-  if (column instanceof Float32Array) return 1;
-  if (column instanceof Float64Array) return 2;
-  if (column instanceof Uint8Array) return 3;
-  if (column instanceof Uint16Array) return 4;
-  return 5;
-}
-
-function createLightweightPreparedState(
-  parameters: readonly HistogramParameterSpec[],
-): HistogramAggregationPreparedState {
-  return {
-    parameterPlanByKey: new Map(parameters.map((parameter) => [
-      parameter.key,
-      {
-        domain: {
-          excludedValueCount: 0,
-          invalidValueCount: 0,
-          missingValueCount: 0,
-          outOfDomainValueCount: 0,
-          range: normalizeRange(parameter.domain!),
-        },
-        kind: 'continuous',
-        parameter,
-        rowIndicesBySortedValue: new Uint32Array(0),
-        sortedValues: new Float64Array(0),
-      } satisfies HistogramPreparedContinuousPlan,
-    ])),
-  };
-}
-
-function setSelection(
-  wasm: HistogramWasmExports,
-  array: Uint32Array,
-): void {
-  const pointer = wasm.histogram_selection_reserve(array.length);
-  if (array.length > 0) copyBytes(wasm.memory, pointer, array);
-  wasm.histogram_set_selection(pointer, array.length);
-}
-
-function normalizeSelection(
-  values: HistogramAggregationRequest['selectedSourceIndices'],
-  rowCount: number,
-): Uint32Array {
-  if (values === undefined) return new Uint32Array(0);
-  if (
-    values instanceof Uint32Array &&
-    values.every((value) => value < rowCount)
-  ) {
-    return values;
-  }
-  const normalized: number[] = [];
-  for (const value of values) {
-    if (Number.isSafeInteger(value) && value >= 0 && value < rowCount) {
-      normalized.push(value);
+  private selectsOutside(columns: HistogramColumns, ids: HistogramAggregationRequest['selectedSourceIndices']): boolean {
+    if (columns.sourceIndex === undefined || ids === undefined) return false;
+    // Only sets and lists can change in place.
+    if (this.selection === null || this.selection.ids !== ids || !(ids instanceof Uint32Array)) {
+      this.selection = { ids, isOutside: hasSourceIndexOutsideRowRange(ids, columns.ids.length) };
     }
+    return this.selection.isOutside;
   }
-  return new Uint32Array(normalized);
-}
 
-function areUint32ArraysEqual(left: Uint32Array, right: Uint32Array): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false;
+  /** Later views need the order of the rows. The first image does not wait for it. */
+  private putInOrder(rows: HistogramRows): void {
+    if (this.orderedRows === rows || rows.isInOrder() || typeof requestAnimationFrame !== 'function') return;
+    this.orderedRows = rows;
+    const finish = () => { if (this.orderedRows === rows) this.orderedRows = null; };
+    // Without the memory for it, a build that needs the order reports the error.
+    void runInSlices(rows.work(), () => this.preparation?.rows === rows, true).then(finish, finish);
   }
-  return true;
 }
 
-function validateWasm(wasm: HistogramWasmExports): void {
-  if (
-    !(wasm.memory instanceof WebAssembly.Memory) ||
-    typeof wasm.histogram_build !== 'function' ||
-    typeof wasm.histogram_column_prepare_index !== 'function' ||
-    typeof wasm.histogram_results_reset !== 'function' ||
-    typeof wasm.histogram_source_indices_ptr !== 'function' ||
-    typeof wasm.histogram_visited_count !== 'function'
-  ) throw new Error('The embedded histogram WASM exports are invalid.');
+function findFallbackReason(
+  columns: HistogramColumns, parameters: readonly HistogramParameterSpec[], rows: HistogramRows,
+): string | undefined {
+  if (typeof WebAssembly === 'undefined' || columns.ids.length > 0xffff_ffff) {
+    return 'WebAssembly is unavailable or the row count exceeds uint32.';
+  }
+  if (columns.activeMask !== undefined && columns.activeMask.length !== Math.ceil(columns.ids.length / 32)) {
+    return 'Rust/WASM requires a visibility mask matching the resident row count.';
+  }
+  if (!parameters.every((parameter) => isWasmParameter(parameter, columns))) {
+    return 'Rust/WASM requires typed columns, explicit domains, and sequentially encoded unsigned-integer categories.';
+  }
+  if (columns.color !== undefined && (!(columns.color instanceof Uint32Array) || columns.color.length !== columns.ids.length)) {
+    return 'Rust/WASM color stacks require one packed rgba32 value per record.';
+  }
+  try {
+    rows.setBackend('rust-wasm');
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : 'Rust/WASM setup failed.';
+  }
 }
 
-function copyBytes(
-  memory: WebAssembly.Memory,
-  pointer: number,
-  value: ArrayBufferView,
-): void {
-  new Uint8Array(memory.buffer, pointer, value.byteLength).set(
-    new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
-  );
-}
-
-function readU32(buffer: ArrayBuffer, pointer: number, length: number): Uint32Array {
-  return new Uint32Array(buffer, pointer, length).slice();
-}
-
-function readU8(buffer: ArrayBuffer, pointer: number, length: number): Uint8Array {
-  return new Uint8Array(buffer, pointer, length).slice();
-}
-
-function isWasmColumn(
-  column: HistogramColumns['valuesByParameter'][string] | undefined,
-  length: number,
-): column is WasmHistogramColumn {
-  return (
-    (column instanceof Float32Array ||
-      column instanceof Float64Array ||
-      column instanceof Uint8Array ||
-      column instanceof Uint16Array ||
-      column instanceof Uint32Array) &&
-    column.length === length
-  );
-}
-
-function normalizeRange(range: HistogramRange): HistogramRange {
-  const min = Number.isFinite(range.min) ? range.min : 0;
-  const max = Number.isFinite(range.max) ? range.max : min + 1;
-  if (max > min) return { max, min };
-  return { min, max: min + 1 };
-}
-
-function normalizeHover(value?: number | null): bigint {
-  const normalized = normalizeOptionalHover(value);
-  return normalized === null ? -1n : BigInt(normalized);
-}
-
-function normalizeOptionalHover(value?: number | null): number | null {
-  return value === undefined || value === null || !Number.isSafeInteger(value) || value < 0
-    ? null
-    : value;
+function isWasmParameter(parameter: HistogramParameterSpec, columns: HistogramColumns): boolean {
+  const column = columns.valuesByParameter[parameter.key];
+  if (parameter.domain === undefined || column?.length !== columns.ids.length) return false;
+  const isIndex = column instanceof Uint8Array || column instanceof Uint16Array || column instanceof Uint32Array;
+  if (!isCategoryParameter(parameter)) return isIndex || column instanceof Float32Array || column instanceof Float64Array;
+  const categories = parameter.categories === undefined ? [] : createCategoryBinPlan(parameter).categories;
+  return isIndex && categories.length > 0 && categories.every(({ encoded }, index) => encoded === index);
 }

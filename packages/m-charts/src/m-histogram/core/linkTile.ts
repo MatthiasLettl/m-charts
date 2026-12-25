@@ -1,13 +1,10 @@
 import { objectKey, type LinkTile, type LinkTileRequest } from '../../client-data-view/core/linkAdapter.js';
 import {
-  calculateHistogramDomain,
-  createCategoryBinPlan,
-  createContinuousBinPlan,
-  getCategoryBinIndex,
-  getContinuousBinIndex,
-  readPackedColorAtRow,
-  toFiniteNumber,
+  copyHistogramSubplot, createBinGrid, createCategoryBinRows, createContinuousBinPlan,
 } from './aggregation.js';
+import { isCategoryParameter, measureHistogramDomain, normalizeRange } from './aggregationPlanner.js';
+import { getHistogramRows, type HistogramRows } from './histogramRows.js';
+import type { BinGrid, NumberColumn } from './rowPasses.js';
 import type {
   HistogramAggregationSet, HistogramBin, HistogramColorStackSegment, HistogramColumns, HistogramParameterSpec,
   HistogramSubplotBins,
@@ -37,25 +34,21 @@ export function createHistogramRowBins(
   parameter: HistogramParameterSpec,
   subplot: HistogramBinLayout,
 ): RowBins {
-  const column = columns.valuesByParameter[parameter.key]!;
-  const rowCount = columns.ids.length;
-  const bins = subplot.bins.length < 0x7fff ? new Int16Array(rowCount) : new Int32Array(rowCount);
-  if (parameter.kind === 'categorical' || parameter.kind === 'boolean') {
-    const plan = createCategoryBinPlan(parameter);
-    for (let row = 0; row < rowCount; row += 1) bins[row] = getCategoryBinIndex(column[row], plan);
-    return bins;
-  }
-  const resolution = subplot.continuousBinResolution;
-  const plan = createContinuousBinPlan(calculateHistogramDomain(columns, parameter).range, resolution);
-  // Bins at the edge of the view only count their visible rows.
-  const min = resolution?.visibleRange.min ?? plan.min;
-  const max = resolution?.visibleRange.max ?? plan.max;
-  for (let row = 0; row < rowCount; row += 1) {
-    const raw = column[row];
-    const value = typeof raw === 'number' ? raw : raw == null ? Number.NaN : toFiniteNumber(raw) ?? Number.NaN;
-    bins[row] = value >= min && value <= max ? getContinuousBinIndex(value, plan) : -1;
-  }
+  const rows = getHistogramRows(columns);
+  const { grid, values } = getBinnedValues(rows, parameter, subplot);
+  const bins = subplot.bins.length < 0x7fff ? new Int16Array(values.length) : new Int32Array(values.length);
+  rows.getPasses().assign(values, grid, (block, firstRow) => bins.set(block, firstRow));
   return bins;
+}
+
+function getBinnedValues(
+  rows: HistogramRows, parameter: HistogramParameterSpec, subplot: HistogramBinLayout,
+): { readonly grid: BinGrid; readonly values: NumberColumn } {
+  if (isCategoryParameter(parameter)) return createCategoryBinRows(rows, parameter);
+  const resolution = subplot.continuousBinResolution;
+  const domain = parameter.domain ? normalizeRange(parameter.domain) : measureHistogramDomain(rows, parameter).range;
+  const plan = createContinuousBinPlan(domain, resolution);
+  return { grid: createBinGrid(plan, resolution?.visibleRange ?? plan), values: rows.getNumbers(parameter.key)!.rows.values };
 }
 
 /** Changes with everything that assigns rows to bins, but not with the counts. */
@@ -84,11 +77,11 @@ export function createHistogramTile(
   { always, base, dimension, maxCellCount }: LinkTileRequest,
 ): LinkTile | null {
   const { aggregation, columns, selected } = input;
-  const rowCount = columns.ids.length;
-  const colors = createColorIndex(columns, rowCount);
-  if (colors === null) return null;
+  const rows = getHistogramRows(columns);
+  const colors = rows.getColors(columns) ?? { codes: null, palette: new Uint32Array(1) };
+  if (typeof colors === 'function' || colors.palette.length > MAX_COLOR_COUNT) return null;
   // The last channel counts selected rows.
-  const channelCount = colors.values.length + (selected === null ? 0 : 1);
+  const channelCount = colors.palette.length + (selected === null ? 0 : 1);
   const offsets: number[] = [];
   let width = 0;
   for (const subplot of aggregation.subplots) {
@@ -98,57 +91,39 @@ export function createHistogramTile(
   const cellCount = width * (dimension.stepCount + 1);
   if (cellCount > maxCellCount) return null;
 
-  const steps = dimension.createSteps();
-  const sums = new Uint32Array(cellCount);
-  const constant = new Uint32Array(width);
-  aggregation.subplots.forEach((subplot, index) => {
-    const parameter = input.parameters.find((candidate) => candidate.key === subplot.parameterKey);
-    if (parameter === undefined || columns.valuesByParameter[parameter.key] === undefined) return;
-    const bins = createHistogramRowBins(columns, parameter, subplot);
-    const offset = offsets[index]!;
-    for (let row = 0; row < rowCount; row += 1) {
-      const bin = bins[row]!;
-      if (bin < 0) continue;
-      const word = row >>> 5;
-      const bit = 1 << (row & 31);
-      let cell = offset + bin * channelCount;
-      const counted = always !== null && (always[word]! & bit) !== 0;
-      let target = constant;
-      if (!counted) {
-        const step = steps[row]!;
-        if (step < 0 || (base !== null && (base[word]! & bit) === 0)) continue;
-        target = sums;
-        cell += (step + 1) * width;
-      }
-      const color = colors.byRow === null ? 0 : colors.byRow[row]!;
-      target[cell + color]! += 1;
-      if (selected !== null && (selected[word]! & bit) !== 0) target[cell + channelCount - 1]! += 1;
-    }
+  const sums = rows.getPasses().countTile({
+    always, base, channelCount, codes: colors.codes, selected,
+    grids: aggregation.subplots.flatMap((subplot, index) => {
+      const parameter = input.parameters.find((candidate) => candidate.key === subplot.parameterKey);
+      if (parameter === undefined || columns.valuesByParameter[parameter.key] === undefined) return [];
+      return { ...getBinnedValues(rows, parameter, subplot), offset: offsets[index]! };
+    }),
+    stepCount: dimension.stepCount, steps: dimension.createSteps(), width,
   });
-  for (let cell = width; cell < cellCount; cell += 1) sums[cell]! += sums[cell - width]!;
 
+  const { palette } = colors;
   return {
     cellCount,
     show(ranges) {
-      const counts = constant.slice();
+      const counts = sums.slice(0, width);
       for (const [start, end] of ranges) {
+        if (end === 0) continue;
         for (let cell = 0; cell < width; cell += 1) {
-          counts[cell]! += sums[end * width + cell]! - sums[start * width + cell]!;
+          counts[cell]! += sums[end * width + cell]! - (start === 0 ? 0 : sums[start * width + cell]!);
         }
       }
       let totalCount = 0;
-      const subplots = aggregation.subplots.map((subplot, index): HistogramSubplotBins => ({
-        ...subplot,
+      const subplots = aggregation.subplots.map((subplot, index) => copyHistogramSubplot(subplot, {
         bins: subplot.bins.map((bin, binIndex): HistogramBin => {
           const cell = offsets[index]! + binIndex * channelCount;
           let count = 0;
-          for (let color = 0; color < colors.values.length; color += 1) count += counts[cell + color]!;
+          for (let color = 0; color < palette.length; color += 1) count += counts[cell + color]!;
           totalCount += count;
           return {
             ...bin,
             membership: { count, offset: 0, sourceIndicesAvailable: false },
             selectedCount: selected === null ? 0 : counts[cell + channelCount - 1]!,
-            stack: columns.color === undefined ? [] : createStack(bin, colors, counts, cell),
+            stack: columns.color === undefined ? [] : createStack(bin, palette, counts, cell),
             totalCount: count,
           };
         }),
@@ -165,49 +140,20 @@ export function createHistogramTile(
   };
 }
 
-interface ColorIndex {
-  readonly byRow: Uint8Array | null;
-  readonly indexByValue: ReadonlyMap<number, number>;
-  readonly values: readonly number[];
-}
-
-function createColorIndex(columns: HistogramColumns, rowCount: number): ColorIndex | null {
-  const { color, colorFormat } = columns;
-  if (color === undefined) return { byRow: null, indexByValue: new Map(), values: [0] };
-  const byRow = new Uint8Array(rowCount);
-  const indexByValue = new Map<number, number>();
-  let lastValue = -1;
-  let lastIndex = 0;
-  for (let row = 0; row < rowCount; row += 1) {
-    const value = readPackedColorAtRow(color, colorFormat, row);
-    if (value !== lastValue) {
-      lastValue = value;
-      const known = indexByValue.get(value);
-      if (known === undefined) {
-        if (indexByValue.size === MAX_COLOR_COUNT) return null;
-        indexByValue.set(value, indexByValue.size);
-      }
-      lastIndex = known ?? indexByValue.size - 1;
-    }
-    byRow[row] = lastIndex;
-  }
-  return { byRow, indexByValue, values: [...indexByValue.keys()] };
-}
-
 function createStack(
-  bin: HistogramBin, colors: ColorIndex, counts: Uint32Array, cell: number,
+  bin: HistogramBin, palette: Uint32Array, counts: Uint32Array, cell: number,
 ): HistogramColorStackSegment[] {
   const stack: HistogramColorStackSegment[] = [];
   let startCount = 0;
   const add = (index: number) => {
     const count = counts[cell + index]!;
     if (count === 0) return;
-    stack.push({ color: colors.values[index]!, count, endCount: startCount + count, startCount });
+    stack.push({ color: palette[index]!, count, endCount: startCount + count, startCount });
     startCount += count;
   };
   // Keep the order of the visible bar, so colors do not jump while dragging.
-  const known = new Set(bin.stack.map((segment) => colors.indexByValue.get(segment.color)!));
+  const known = new Set(bin.stack.map((segment) => palette.indexOf(segment.color)));
   for (const index of known) add(index);
-  for (let index = 0; index < colors.values.length; index += 1) if (!known.has(index)) add(index);
+  for (let index = 0; index < palette.length; index += 1) if (!known.has(index)) add(index);
   return stack;
 }

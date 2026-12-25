@@ -1,24 +1,12 @@
+import { HistogramRows } from './histogramRows.js';
 import type {
   HistogramColumns,
   HistogramParameterKey,
   HistogramParameterSpec,
   HistogramPlotSpec,
   HistogramRange,
-  HistogramValueColumn,
   HistogramViewport,
 } from './types.js';
-
-// Only projections of an immutable client view can share a sorted index
-// across column objects. A fresh raw object may wrap refilled buffers.
-const projectionKeys = new WeakMap<HistogramColumns, HistogramColumns['valuesByParameter']>();
-
-export function registerHistogramProjection(columns: HistogramColumns): void {
-  projectionKeys.set(columns, columns.valuesByParameter);
-}
-
-export function histogramIndexKey(columns: HistogramColumns): object {
-  return projectionKeys.get(columns) ?? columns;
-}
 
 export interface HistogramCalculatedDomain {
   readonly excludedValueCount: number;
@@ -59,159 +47,85 @@ export interface HistogramContinuousVisibleWindow {
   readonly visibleRange: HistogramRange;
 }
 
+const rowsByState = new WeakMap<HistogramAggregationPreparedState, HistogramRows>();
+
 export function prepareHistogramAggregationState(
   columns: HistogramColumns,
   plotSpec: Pick<HistogramPlotSpec, 'parameters'>,
 ): HistogramAggregationPreparedState {
-  const parameterPlanByKey = new Map<
-    HistogramParameterKey,
-    HistogramPreparedParameterPlan
-  >();
+  return prepareHistogramRows(new HistogramRows(columns.valuesByParameter, columns.ids.length), plotSpec);
+}
 
-  for (const parameter of plotSpec.parameters) {
-    const domain = calculatePreparedHistogramDomain(columns.valuesByParameter[parameter.key], parameter);
-    if (parameter.kind === 'categorical' || parameter.kind === 'boolean') {
-      parameterPlanByKey.set(parameter.key, {
-        domain,
-        kind: 'category',
-        parameter,
-      });
-      continue;
-    }
+/** @internal A state only finds out what a build asks for. */
+export function prepareHistogramRows(
+  rows: HistogramRows,
+  plotSpec: Pick<HistogramPlotSpec, 'parameters'>,
+): HistogramAggregationPreparedState {
+  const state = {
+    parameterPlanByKey: new Map(plotSpec.parameters.map((parameter) => [parameter.key, createParameterPlan(rows, parameter)])),
+  };
+  rowsByState.set(state, rows);
+  return state;
+}
 
-    parameterPlanByKey.set(
-      parameter.key,
-      prepareContinuousParameterPlan(columns.valuesByParameter[parameter.key], parameter, domain),
-    );
-  }
+/** @internal Undefined for a state from somewhere else, or for other columns. */
+export function getPreparedRows(
+  state: HistogramAggregationPreparedState | undefined, columns: HistogramColumns,
+): HistogramRows | undefined {
+  const rows = state && rowsByState.get(state);
+  return rows?.valuesByParameter === columns.valuesByParameter ? rows : undefined;
+}
 
+function createParameterPlan(rows: HistogramRows, parameter: HistogramParameterSpec): HistogramPreparedParameterPlan {
+  let domain: HistogramCalculatedDomain | undefined;
+  const getDomain = () => domain ??= measureHistogramDomain(rows, parameter);
+  if (isCategoryParameter(parameter)) return { get domain() { return getDomain(); }, kind: 'category', parameter };
+
+  let sorted: Pick<HistogramPreparedContinuousPlan, 'rowIndicesBySortedValue' | 'sortedValues'> | undefined;
+  const getSorted = () => {
+    if (sorted !== undefined) return sorted;
+    const numbers = rows.getNumbers(parameter.key)?.rows;
+    const rowIndicesBySortedValue = numbers?.readInOrder(getDomain().range) ?? new Uint32Array(0);
+    const sortedValues = Float64Array.from(rowIndicesBySortedValue, (row) => numbers!.values[row]!);
+    return sorted = { rowIndicesBySortedValue, sortedValues };
+  };
   return {
-    parameterPlanByKey,
+    get domain() { return getDomain(); },
+    kind: 'continuous',
+    parameter,
+    get rowIndicesBySortedValue() { return getSorted().rowIndicesBySortedValue; },
+    get sortedValues() { return getSorted().sortedValues; },
   };
 }
 
-function calculatePreparedHistogramDomain(
-  column: HistogramValueColumn | undefined,
-  parameter: HistogramParameterSpec,
+export const isCategoryParameter = ({ kind }: HistogramParameterSpec): boolean => kind === 'categorical' || kind === 'boolean';
+
+/** @internal */
+export function measureHistogramDomain(rows: HistogramRows, parameter: HistogramParameterSpec): HistogramCalculatedDomain {
+  const given = parameter.domain && normalizeRange(parameter.domain);
+  if (given === undefined && isCategoryParameter(parameter)) {
+    const encoded = (parameter.categories ?? []).map((category, index) => category.encoded ?? index);
+    return createDomain(encoded.length === 0 ? { max: 1, min: 0 } : {
+      max: encoded.reduce((max, value) => Math.max(max, value), -Infinity),
+      min: encoded.reduce((min, value) => Math.min(min, value), Infinity),
+    });
+  }
+  const numbers = rows.getNumbers(parameter.key);
+  if (numbers === null) return createDomain(given ?? { max: 1, min: 0 });
+  const extent = numbers.rows.measure(given ?? { max: Number.MAX_VALUE, min: -Number.MAX_VALUE });
+  return createDomain(
+    given ?? { max: Number.isFinite(extent.max) ? extent.max : 1, min: Number.isFinite(extent.min) ? extent.min : 0 },
+    extent.invalidCount - numbers.missingCount, numbers.missingCount, extent.outsideCount,
+  );
+}
+
+function createDomain(
+  range: HistogramRange, invalidValueCount = 0, missingValueCount = 0, outOfDomainValueCount = 0,
 ): HistogramCalculatedDomain {
-  if (parameter.domain !== undefined) {
-    if (column === undefined) {
-      return {
-        excludedValueCount: 0,
-        invalidValueCount: 0,
-        missingValueCount: 0,
-        outOfDomainValueCount: 0,
-        range: normalizeRange(parameter.domain),
-      };
-    }
-    let invalidValueCount = 0;
-    let missingValueCount = 0;
-    let outOfDomainValueCount = 0;
-    const range = normalizeRange(parameter.domain);
-    for (let rowIndex = 0; rowIndex < column.length; rowIndex += 1) {
-      const rawValue = column[rowIndex];
-      if (rawValue === null || rawValue === undefined) {
-        missingValueCount += 1;
-        continue;
-      }
-      const value =
-        typeof rawValue === 'number'
-          ? rawValue
-          : typeof rawValue === 'bigint'
-            ? Number(rawValue)
-            : Number.NaN;
-      if (!Number.isFinite(value)) {
-        invalidValueCount += 1;
-        continue;
-      }
-      if (value < range.min || value > range.max) {
-        outOfDomainValueCount += 1;
-      }
-    }
-    return {
-      excludedValueCount: invalidValueCount + missingValueCount + outOfDomainValueCount,
-      invalidValueCount,
-      missingValueCount,
-      outOfDomainValueCount,
-      range,
-    };
-  }
-
-  if (parameter.kind === 'categorical' || parameter.kind === 'boolean') {
-    const categories = parameter.categories ?? [];
-    if (categories.length === 0) {
-      return {
-        excludedValueCount: 0,
-        invalidValueCount: 0,
-        missingValueCount: 0,
-        outOfDomainValueCount: 0,
-        range: { max: 1, min: 0 },
-      };
-    }
-
-    let min = Number.POSITIVE_INFINITY;
-    let max = Number.NEGATIVE_INFINITY;
-    for (let index = 0; index < categories.length; index += 1) {
-      const encoded = categories[index]?.encoded ?? index;
-      min = Math.min(min, encoded);
-      max = Math.max(max, encoded);
-    }
-
-    return {
-      excludedValueCount: 0,
-      invalidValueCount: 0,
-      missingValueCount: 0,
-      outOfDomainValueCount: 0,
-      range: normalizeRange({ max, min }),
-    };
-  }
-
-  if (column === undefined) {
-    return {
-      excludedValueCount: 0,
-      invalidValueCount: 0,
-      missingValueCount: 0,
-      outOfDomainValueCount: 0,
-      range: { max: 1, min: 0 },
-    };
-  }
-
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  let invalidValueCount = 0;
-  let missingValueCount = 0;
-
-  for (let rowIndex = 0; rowIndex < column.length; rowIndex += 1) {
-    const rawValue = column[rowIndex];
-    if (rawValue === null || rawValue === undefined) {
-      missingValueCount += 1;
-      continue;
-    }
-
-    const value =
-      typeof rawValue === 'number'
-        ? rawValue
-        : typeof rawValue === 'bigint'
-          ? Number(rawValue)
-          : Number.NaN;
-    if (!Number.isFinite(value)) {
-      invalidValueCount += 1;
-      continue;
-    }
-
-    min = Math.min(min, value);
-    max = Math.max(max, value);
-  }
-
   return {
-    excludedValueCount: invalidValueCount + missingValueCount,
-    invalidValueCount,
-    missingValueCount,
-    outOfDomainValueCount: 0,
-    range: normalizeRange({
-      max: Number.isFinite(max) ? max : 1,
-      min: Number.isFinite(min) ? min : 0,
-    }),
+    excludedValueCount: invalidValueCount + missingValueCount + outOfDomainValueCount,
+    invalidValueCount, missingValueCount, outOfDomainValueCount,
+    range: normalizeRange(range),
   };
 }
 
@@ -220,88 +134,21 @@ export function resolveContinuousVisibleWindow(
   viewport: HistogramViewport | undefined,
   subplotId: string,
 ): HistogramContinuousVisibleWindow {
-  const viewportRange = viewport?.subplotById[subplotId]?.x;
-  const domainRange = plan.domain.range;
-  const unclippedVisibleMin = viewportRange?.min ?? domainRange.min;
-  const unclippedVisibleMax = viewportRange?.max ?? domainRange.max;
-  const visibleMin = Math.max(domainRange.min, Math.min(unclippedVisibleMin, unclippedVisibleMax));
-  const visibleMax = Math.min(domainRange.max, Math.max(unclippedVisibleMin, unclippedVisibleMax));
-
-  if (visibleMax <= visibleMin) {
-    return {
-      candidateEnd: 0,
-      candidateStart: 0,
-      visibleRange: {
-        max: domainRange.max,
-        min: domainRange.min,
-      },
-    };
-  }
-
-  return {
-    candidateEnd: upperBound(plan.sortedValues, visibleMax),
-    candidateStart: lowerBound(plan.sortedValues, visibleMin),
-    visibleRange: {
-      max: visibleMax,
-      min: visibleMin,
-    },
+  const visible = clipToDomain(plan.domain.range, viewport?.subplotById[subplotId]?.x);
+  return visible === null ? { candidateEnd: 0, candidateStart: 0, visibleRange: plan.domain.range } : {
+    candidateEnd: upperBound(plan.sortedValues, visible.max),
+    candidateStart: lowerBound(plan.sortedValues, visible.min),
+    visibleRange: visible,
   };
 }
 
-function prepareContinuousParameterPlan(
-  column: HistogramValueColumn | undefined,
-  parameter: HistogramParameterSpec,
-  domain: HistogramCalculatedDomain,
-): HistogramPreparedContinuousPlan {
-  if (column === undefined) {
-    return {
-      domain,
-      kind: 'continuous',
-      parameter,
-      rowIndicesBySortedValue: new Uint32Array(0),
-      sortedValues: new Float64Array(0),
-    };
-  }
-
-  const sortable: Array<{ readonly rowIndex: number; readonly value: number }> = [];
-  for (let rowIndex = 0; rowIndex < column.length; rowIndex += 1) {
-    const rawValue = column[rowIndex];
-    if (rawValue === null || rawValue === undefined) {
-      continue;
-    }
-
-    const value =
-      typeof rawValue === 'number'
-        ? rawValue
-        : typeof rawValue === 'bigint'
-          ? Number(rawValue)
-          : Number.NaN;
-    if (!Number.isFinite(value)) {
-      continue;
-    }
-    if (value < domain.range.min || value > domain.range.max) {
-      continue;
-    }
-
-    sortable.push({ rowIndex, value });
-  }
-
-  sortable.sort((left, right) => left.value - right.value);
-  const rowIndicesBySortedValue = new Uint32Array(sortable.length);
-  const sortedValues = new Float64Array(sortable.length);
-
-  for (let index = 0; index < sortable.length; index += 1) {
-    rowIndicesBySortedValue[index] = sortable[index]?.rowIndex ?? 0;
-    sortedValues[index] = sortable[index]?.value ?? 0;
-  }
-
-  return {
-    domain,
-    kind: 'continuous',
-    parameter,
-    rowIndicesBySortedValue,
-    sortedValues,
-  };
+/** @internal The part of the domain that is in view, or null. */
+export function clipToDomain(domain: HistogramRange, view: HistogramRange | undefined): HistogramRange | null {
+  const first = view?.min ?? domain.min;
+  const last = view?.max ?? domain.max;
+  const min = Math.max(domain.min, Math.min(first, last));
+  const max = Math.min(domain.max, Math.max(first, last));
+  return max > min ? { max, min } : null;
 }
 
 function lowerBound(values: Float64Array, target: number): number {
@@ -332,7 +179,7 @@ function upperBound(values: Float64Array, target: number): number {
   return low;
 }
 
-function normalizeRange(range: HistogramRange): HistogramRange {
+export function normalizeRange(range: HistogramRange): HistogramRange {
   const min = Number.isFinite(range.min) ? range.min : 0;
   const max = Number.isFinite(range.max) ? range.max : min + 1;
   return max > min ? { max, min } : { max: min + 1, min };

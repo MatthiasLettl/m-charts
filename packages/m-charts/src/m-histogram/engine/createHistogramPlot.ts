@@ -2,8 +2,6 @@ import { prepareHistogramBinding } from './clientBinding.js';
 import { createWebGlContextLifecycle } from '../../plot-engine/core/index.js';
 import {
   HistogramWebglRenderer,
-  buildHistogramAggregation,
-  prepareHistogramAggregationState,
 } from '../core/index.js';
 import { AutoHistogramAggregationProvider } from './aggregationProvider.js';
 import { createHistogramEngine } from './createHistogramEngine.js';
@@ -17,17 +15,13 @@ export function createHistogramPlot(
   options: HistogramPlotOptions,
 ): HistogramPlotInstance {
   const binding = prepareHistogramBinding(options);
+  // Without a choice, named bin sizes hold for all subplots of a parameter, as they always did here.
   const aggregationProvider = options.aggregationBackend === undefined
-    ? undefined
+    ? new AutoHistogramAggregationProvider('typescript', 'parameter')
     : new AutoHistogramAggregationProvider(options.aggregationBackend);
   let renderer: HistogramWebglRenderer | undefined;
   const plot = createHistogramEngine(hostElement, { ...options, ...binding?.initial }, {
-    aggregationProvider: aggregationProvider ?? {
-      binSizeScope: 'parameter',
-      build: buildHistogramAggregation,
-      dispose: () => {},
-      prepare: prepareHistogramAggregationState,
-    },
+    aggregationProvider,
     assertAvailable(currentOptions) {
       if (currentOptions.forceWebglUnavailable) {
         throw new Error(WEBGL_UNAVAILABLE_MESSAGE);
@@ -61,6 +55,6 @@ export function createHistogramPlot(
   plot.use(() => () => { renderer = undefined; });
   return Object.assign(plot, {
     getGpuInfo: () => renderer?.getGpuInfo() ?? {},
-    ...(aggregationProvider && { getAggregationDiagnostics: () => aggregationProvider.getDiagnostics() }),
+    ...(options.aggregationBackend !== undefined && { getAggregationDiagnostics: () => aggregationProvider.getDiagnostics() }),
   });
 }

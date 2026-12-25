@@ -5,7 +5,7 @@ import {
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
 import { composeClientRowColors, uniformClientColor } from '../../client-data-view/core/chartProjection.js';
-import { registerHistogramProjection } from './aggregationPlanner.js';
+import { registerHistogramProjection } from './histogramRows.js';
 import type { HistogramColumns, HistogramValueColumn } from './types.js';
 
 export interface HistogramClientViewBinding {
