@@ -61,6 +61,13 @@ function createFakePlot(
   };
 }
 
+/** An adapter for a plot that only shows single rows. */
+function withoutTiles(view: ClientDataView) {
+  return {
+    clear() {}, getSelection: () => null, observe: () => ({ dispose() {} }), rowCount, setHighlight() {}, showSelection() {}, view,
+  };
+}
+
 function gesture(rows: number[], kind: LinkGesture['kind'] = 'replace'): LinkGesture {
   return { kind, rows: () => createRowMask(rows, rowCount) };
 }
@@ -558,6 +565,59 @@ assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);
   assert.deepEqual(again.rows, [1, 2]);
   connection.dispose();
   assert.deepEqual(again.rows, all);
+}
+
+// A range with a test for its outer steps finds the same rows as `rows()`, without calling it.
+{
+  const { link, plots: [a, b] } = connect();
+  const stepOf = Int16Array.from({ length: rowCount }, (_, row) => row % 11 === 10 ? -1 : row % 10);
+  let stepCalls = 0;
+  const dimension = { createSteps: () => { stepCalls += 1; return stepOf; }, key: 'exact', stepCount: 10 };
+  const show = (steps: readonly (readonly [number, number])[], partialSteps: readonly number[], matches: (row: number) => boolean) => a.listener.preview({
+    kind: 'replace', range: { dimension, exact: { matches, partialSteps }, steps }, rows: () => assert.fail('not needed'),
+  });
+  // The fake plots count ranges themselves, so ask for the rows of the link.
+  const plain = createClientDataView({ dataset: { fields: {}, rowCount } });
+  registerLinkAdapter(plain, withoutTiles(plain));
+  link.connect('d', plain as unknown as Parameters<typeof link.connect>[1]);
+  for (const [first, end] of [[2, 6], [3, 6], [0, 10], [7, 9]] as const) {
+    show([[first, end]], [first], (row) => row % 2 === 0);
+    nextFrame();
+    const expected = all.filter((row) => stepOf[row]! >= first && stepOf[row]! < end && (stepOf[row] !== first || row % 2 === 0));
+    assert.deepEqual(visible(plain), expected);
+  }
+  assert.equal(stepCalls, 1, 'one gesture looks up the steps once');
+  assert.ok(b.previews > 0);
+  link.dispose();
+}
+
+// A frame without time left goes on in the next one, and the last shape reaches every plot.
+{
+  const { link, plots } = connect();
+  const [a, b, c] = plots;
+  const now = performance.now;
+  let time = 0;
+  performance.now = () => time;
+  try {
+    for (const plot of [b, c]) plot.view.on('change', () => { time += 20; });
+    a.listener.preview(gesture([1, 2]));
+    nextFrame();
+    assert.deepEqual([b.rows, c.rows], [[1, 2], all], 'one plot per frame');
+    a.listener.preview(gesture([1]));
+    nextFrame();
+    assert.deepEqual([b.rows, c.rows], [[1, 2], [1]], 'the plot that waits comes first');
+    nextFrame();
+    assert.deepEqual([b.rows, c.rows], [[1], [1]]);
+    nextFrame();
+    assert.equal(frames.length, 0, 'nothing is left to do');
+    a.listener.preview(gesture([3]));
+    nextFrame();
+    a.listener.commit(gesture([4]));
+    assert.deepEqual([b.rows, c.rows], [[4], [4]], 'a commit reaches all plots at once');
+    nextFrame();
+    assert.deepEqual([b.rows, c.rows], [[4], [4]]);
+  } finally { performance.now = now; }
+  link.dispose();
 }
 
 console.log('plot link tests passed');

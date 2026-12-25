@@ -99,7 +99,9 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     return {
       keepEmpty: descriptors.length > 0,
       kind,
-      range: only && { ...getRange(only.subplot), steps: collectRuns(only.marks) },
+      range: only && {
+        ...getRange(only.subplot), exact: { matches: () => true, partialSteps: [] }, steps: collectRuns(only.marks),
+      },
       rows() {
         const mask = new Uint32Array(Math.ceil(rowCount / 32));
         for (const { marks, subplot } of found) {

@@ -77,6 +77,17 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
     };
   }
 
+  /** The brushes end within steps. Undefined when they reach values that no step has. */
+  function createExactTest(axis: string, brushes: readonly ParallelActiveBrushInterval[]): NonNullable<LinkGesture['range']>['exact'] {
+    const values = getBuffers().rawValuesByAxis[axis]!;
+    const { max, min, toStep } = getSteps(axis);
+    if (brushes.some((brush) => brush.min < min || brush.max > max)) return undefined;
+    return {
+      matches: (row) => brushes.some((brush) => values[row]! >= brush.min && values[row]! <= brush.max),
+      partialSteps: brushes.flatMap((brush) => [toStep(brush.min), toStep(brush.max)]),
+    };
+  }
+
   function createGesture(intervals: ParallelBrushIntervals, committed: ParallelBrushIntervals): LinkGesture {
     const brushes = normalize(intervals);
     const before = normalize(committed);
@@ -90,7 +101,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
       kind: 'replace',
       range: axis === undefined || dragged.length === 0
         ? undefined
-        : { ...getRange(axis, brushes), steps: mergeSteps(dragged, getSteps(axis)) },
+        : { ...getRange(axis, brushes), exact: createExactTest(axis, dragged), steps: mergeSteps(dragged, getSteps(axis)) },
       rows: () => findRows(brushes),
     };
   }
