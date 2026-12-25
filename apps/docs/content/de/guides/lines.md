@@ -99,6 +99,7 @@ stammt aus
 [M4: A Visualization-Oriented Time Series Data Aggregation](https://doi.org/10.14778/2732951.2732953)
 von Jugel, Jerzak, Hackenbroich und Markl (2014). Die Umsetzung ist unsere eigene.
 
-Alle Linien zusammen bekommen bis zu 1,5 Millionen Punkte pro Bild, und weniger, während sich die
-Ansicht bewegt, falls der Rechner das braucht. Bei Tausenden langen Linien teilen sich benachbarte
-Pixel dann vier Punkte. Die Spitzen bleiben.
+Bei vielen Linien zeichnet das Diagramm die vordersten zuerst und lässt weg, was sie verdecken. Braucht
+ein Bild mehr als etwa 750.000 Punkte, teilen sich bei den Linien weiter hinten benachbarte Pixel
+vier Punkte. Die Spitzen bleiben. Während sich die Ansicht bewegt, verschiebt die Grafikkarte ein Bild,
+das etwas größer als das Fenster ist, und das Diagramm bereitet daneben das nächste vor.

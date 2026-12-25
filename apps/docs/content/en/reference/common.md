@@ -19,8 +19,9 @@ height and the options of the chart.
 
 ::api{name="ScatterPlotOptions" only="renderer,signal,sharedGpu,clientView,theme"}
 
-Tables only take `signal`, `clientView` and `theme` of these. Scatter plots, histograms and parallel
-coordinates also have `aggregationBackend`, which picks what counts the rows.
+Tables only take `signal`, `clientView` and `theme` of these. Histograms also have
+`aggregationBackend`, which picks what counts the bars. Scatter plots and parallel coordinates still
+take it, but it changes nothing in the picture.
 
 ## The instance
 

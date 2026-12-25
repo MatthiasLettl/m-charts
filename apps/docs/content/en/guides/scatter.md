@@ -57,8 +57,12 @@ There are three ways to style points, from simple to flexible:
 
 ## Bubbles, heatmap and density
 
-With many points per pixel, single points say little. `visualizationMode` counts
-them instead:
+A plot shows every point in view, also with 25 million of them. Points that others cover
+completely are left out while drawing, which changes nothing in the picture
+([how it works](/explanation/how-it-works/#nothing-that-others-cover)).
+
+With many points per pixel, single points still say little, because you only see the
+topmost ones. `visualizationMode` counts them instead:
 
 ```ts modes
 plot.update({ visualizationMode: 'heatmap', heatmapBinSizePx: 12, heatmapPalette: 'viridis' });
@@ -69,8 +73,8 @@ plot.update({ visualizationMode: 'points', overviewMode: 'density' });
 - `heatmap` colors cells by the number of points in them.
 - `bubble` draws a circle per group of points, sized by their number.
 - `overviewMode: 'density'` stays with points, but shows a density image while more
-  than about a million of them are visible. It keeps the colors of the points. After
-  zooming in, you see single points again.
+  than about a million of them are visible. It keeps the colors of the points, and points
+  without neighbors stay as large as before. After zooming in, you see single points again.
 
 The count changes as you zoom. `plot.commands.getAggregation()` returns it.
 

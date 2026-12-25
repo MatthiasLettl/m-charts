@@ -109,7 +109,7 @@ assert.ok(getColumns(24, 1440, 700) > getColumns(24, 390, 600));
 
 // The device test.
 const result = (step: Step, values: Partial<StepResult> = {}): StepResult => ({
-  completeMs: 20, drawnPoints: step.count, fps: 60, selectMs: 5, slowestMs: 17, startMs: 30, ...step, ...values,
+  completeMs: 20, fps: 60, selectMs: 5, slowestMs: 17, startMs: 30, ...step, ...values,
 });
 /** Runs the test with made-up measurements. */
 async function test(measure: (step: Step, runs: readonly Step[]) => StepResult | Promise<StepResult>, control = new AbortController(), setup: Partial<DeviceTestSetup> = {}) {
@@ -178,9 +178,6 @@ assert.equal(describeHeadline(slow.report, t), 'Smooth up to 10,000 points.');
 assert.equal(describeHeadline(fast.report, t), 'No limit found up to 100,000 points.');
 assert.equal(describeHeadline(broken.report, t), 'Even the smallest level was too much for this device.');
 assert.ok(describeNotes(warm.report, device, t).some((note) => note.includes('slower')));
-assert.ok(!describeNotes(fast.report, device, t).some((note) => note.includes('at most a million')));
-const sample = await test((step) => result(step, { drawnPoints: 500 }));
-assert.ok(describeNotes(sample.report, device, t).some((note) => note.includes('at most a million')));
 // The pictures per second can be fine while single ones take too long. The words name what counted.
 assert.ok(describeNotes(slow.report, device, t).some((note) => note.includes('longer than 35\u00A0ms')));
 // Two bad runs can be bad in different ways.
@@ -192,7 +189,7 @@ assert.ok(!describeNotes({ ...fast.report, screenMs: 0 }, device, t).some((note)
 // What both runs share decides what is compared, not a second problem of the last one.
 const shared = await test((step, runs) => result(step, step.count < 5000 ? {} : step.isSmall ? { completeMs: 100, slowestMs: 90 } : { completeMs: runs.length === 3 ? 1500 : 20, slowestMs: 90 }));
 assert.deepEqual([shared.report.end, shared.report.cause], ['slow', 'points']);
-// Only what ran is mentioned, and the sample of the other renderer only when that one helped.
+// Only what ran is mentioned.
 const alone = await test((step) => result(step, { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }), undefined, { hasOtherRenderer: false });
 assert.equal(alone.report.cause, 'unknown');
 assert.ok(!describeNotes(alone.report, device, t).some((note) => note.includes('renderer')));
@@ -200,9 +197,8 @@ const uncompared = await test((step) => { if (step.isSmall || step.isOtherRender
 assert.deepEqual([uncompared.report.cause, uncompared.report.variants.length], ['unknown', 0]);
 assert.ok(describeNotes(uncompared.report, device, t).some((note) => note.includes('cause is unclear')) && !describeNotes(uncompared.report, device, t).some((note) => note.includes('Neither')));
 for (const isBetter of [true, false]) {
-  const sampled = await test((step) => result(step, step.isOtherRenderer ? { drawnPoints: 500, slowestMs: isBetter ? 17 : 90 } : { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }));
-  assert.equal(sampled.report.cause, isBetter ? 'renderer' : 'unknown');
-  assert.equal(describeNotes(sampled.report, device, t).some((note) => note.includes('at most a million')), isBetter);
+  const compared = await test((step) => result(step, step.isOtherRenderer ? { slowestMs: isBetter ? 17 : 90 } : { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }));
+  assert.equal(compared.report.cause, isBetter ? 'renderer' : 'unknown');
 }
 assert.match(writeReport(slow.report, device, getLabTexts('de')), /Test GPU · 100 × 50 px/u);
 

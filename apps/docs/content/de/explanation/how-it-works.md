@@ -23,9 +23,11 @@ Deine Spalten werden einmal hochgeladen. Beim Zoomen und Verschieben ändern sic
 die der Grafikkarte sagen, welchen Teil sie zeigen soll. Eine Auswahl schickt eine Markierung pro
 Zeile, ein Filter ein Bit.
 
-Die Balken eines Histogramms und die Felder einer Heatmap zählt der Prozessor, mit Code, der nach
-[WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly) übersetzt wurde. Nur das
-Ergebnis, ein paar tausend Rechtecke, geht an die Grafikkarte.
+Die Balken eines Histogramms, die Felder einer Heatmap und die Gruppen der Blasen zählt der Prozessor,
+in kleinen Schritten zwischen zwei Bildern, damit keine Geste darauf wartet. Nur das Ergebnis, ein paar
+tausend Formen, geht an die Grafikkarte. Histogramme zählen einmal und ordnen die Zeilen danach im
+Hintergrund. Ein anderer Ausschnitt oder eine Auswahl braucht dann nur noch ein paar Blicke in diese
+Ordnung statt eines Durchgangs durch alle Zeilen.
 
 ## Nicht mehr Zeichen als Pixel
 
@@ -36,28 +38,39 @@ wie mit allen Werten. Das zeigen die Autoren dieses Verfahrens in
 [M4](https://doi.org/10.14778/2732951.2732953) (Jugel und andere, 2014). Vorbereitete Tabellen mit den
 kleinsten und größten Werten machen das Suchen in jeder Zoomstufe schnell.
 
-Dieselbe Idee steckt auch an anderen Stellen:
+## Nichts, was andere verdecken
+
+Zehn Millionen Punkte in einem Fenster mit zwei Millionen Pixeln liegen zum größten Teil übereinander.
+Du siehst die letzten, und die übrigen kosten Zeit, ohne das Bild zu verändern. Ein Streudiagramm
+zeichnet seine Zeilen deshalb in Portionen, die obersten zuerst, und merkt sich, welche Pixel voll sind.
+Die Grafikkarte sieht dort zuerst nach und lässt jeden Punkt weg, der nur volle Pixel treffen würde. Das
+Bild ist dasselbe, als wäre jeder Punkt nacheinander gezeichnet worden.
+
+Vor dem Zeichnen eine grobe Zusammenfassung des Bildes zu fragen, geht auf
+[Hierarchical Z-Buffer Visibility](https://doi.org/10.1145/166117.166147) zurück (Greene, Kass und
+Miller, 1993). Diagramme mit Tausenden Linien arbeiten genauso, mit
+[Masken pro Pixel](https://doi.org/10.1145/237170.237207) (Greene, 1996).
+
+## Was du bei vielen Zeilen siehst
 
 | Diagramm | Bei sehr vielen Zeilen |
 | --- | --- |
-| Linien | Der erste, kleinste, größte und letzte Wert pro Pixelspalte |
-| Streudiagramm, WebGL2 | Jeder sichtbare Punkt, sobald die Ansicht stillsteht |
-| Streudiagramm, WebGPU | Eine feste Stichprobe von bis zu einer Million sichtbaren Punkten, mit den Extremwerten und jeder Kategorie |
-| Karte | Eine gleichmäßige Stichprobe des sichtbaren Gebiets. Wege behalten die Zeilen, die ihre Form bestimmen |
+| Streudiagramm | Jeder sichtbare Punkt, außer denen, die andere verdecken |
+| Blasen, Heatmap und Dichte | Jede Zeile wird gezählt |
+| Linien | Der erste, kleinste, größte und letzte Wert pro Pixelspalte, außer wo andere Linien sie verdecken |
+| Karte | MAP_ROW_DE |
 | Histogramm | Jede Zeile wird gezählt |
-| Parallele Koordinaten | Jede Zeile zählt für die Dichte, darüber liegen 120.000 echte Linien |
+| Parallele Koordinaten | Jede Zeile zählt für jedes Paar von Achsen. Linien mit einem großen Anteil der Zeilen erscheinen als Linien |
 | Tabelle | Nur die sichtbaren Zeilen, oder in der Übersicht Balken über viele Zeilen |
 
 Das betrifft nur das Bild. Auswahl, Filter, Zählungen und Exporte arbeiten immer mit jeder Zeile.
-Weniger zu zeichnen ist der einzige Weg, schnell zu sein, und es zu verschweigen wäre unehrlich. Darum
-gibt es diese Seite.
 
 ## Bewegung geht vor
 
 Während du ziehst, hat ein Diagramm etwa 8 bis 16 Millisekunden pro Bild, denn Bildschirme zeigen 60
 bis 120 Bilder in der Sekunde. Dauert das vollständige Bild länger, verschiebt die Bibliothek das
-letzte, das etwas größer als das Fenster gezeichnet wurde, und zeichnet das genaue, sobald du
-anhältst.
+letzte, das etwas größer als das Fenster gezeichnet wurde, und bereitet daneben in kleinen Schritten
+das nächste vor. Das genaue folgt, sobald du anhältst.
 
 Dabei geht es um mehr als die Optik. In [einer Studie](https://doi.org/10.1109/TVCG.2014.2346452) von
 Zhicheng Liu und Jeffrey Heer (2014) reichte eine halbe Sekunde zusätzliche Verzögerung, damit

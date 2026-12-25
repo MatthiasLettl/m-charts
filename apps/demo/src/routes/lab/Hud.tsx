@@ -79,13 +79,12 @@ function Diagnosis({ facts, host, info, meter, stats, t }: {
   const limits = useLimits(host, info);
   const milliseconds = (value: number) => t('{$value} ms', { value: t.number(value, { maximumFractionDigits: 1, minimumFractionDigits: 1 }) });
   const { drawnPoints, visiblePoints } = stats;
-  const isSample = drawnPoints !== null && visiblePoints !== null && drawnPoints < visiblePoints;
   const rows: readonly (readonly [string, string | null])[] = [
     ...facts.map(({ label, value }) => [label, value] as const),
     [t('Points processed'), visiblePoints === null ? null : t.number(visiblePoints)],
     // WebGL2 does not say how many a filter leaves.
     [t('Of these drawn'), drawnPoints === null || info?.renderer !== 'webgpu' ? null
-      : isSample ? t('{$count :number}, a sample. Zoom in and you see all of them.', { count: drawnPoints }) : t('all')],
+      : drawnPoints === visiblePoints ? t('all, except hidden ones') : t.number(drawnPoints)],
     [t('One picture in 20 took longer than'), stats.slowestMs === 0 ? null : milliseconds(stats.slowestMs)],
     [t('JavaScript per picture'), stats.cpuMs === null ? null : stats.cpuMs < 0.1 ? t('less than {$value}', { value: milliseconds(0.1) }) : milliseconds(stats.cpuMs)],
     [t('Graphics card per picture'), stats.gpuMs === undefined ? null : stats.gpuMs === null ? t('not reported by this browser') : milliseconds(stats.gpuMs)],

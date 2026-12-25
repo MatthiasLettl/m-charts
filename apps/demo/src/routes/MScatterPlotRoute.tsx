@@ -3135,7 +3135,7 @@ export function MScatterPlotRoute() {
                           : t('Streaming uses the same renderer, axes, interaction bindings, and display modes. Browser-local batches use IndexedDB or the seeded worker; static HTTP batches arrive from small binary pages.')}
                     </p>
                     <p className="compact-note">
-                      {rendererBackend === 'webgpu' ? `${t('Denser views use a deterministic representative sample above one million points per subplot.')} ` : ''}
+                      {t('Every point in view is drawn, except where others cover it completely.')}{' '}
                       {t('Rectangle and lasso selection evaluate every source record.')}
                     </p>
                     {pagedDataset && webgpuStreamKind === null && !useHttpWebgpuDataset &&

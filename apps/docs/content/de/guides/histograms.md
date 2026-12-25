@@ -84,4 +84,6 @@ offen hältst.
 - WebAssembly zählt, wenn jeder Parameter eine `domain` und ein typisiertes Array hat und Kategorien ab 0
   nummeriert sind. Sonst zählt JavaScript, langsamer und mit denselben Balken.
   `plot.getDiagnostics().aggregationBackend` sagt dir, wer gezählt hat.
-- Herauszoomen und breitere Balken nutzen die sortierten Werte vom ersten Zählen wieder.
+- Das erste Bild zählt alle Zeilen einmal. Danach bringt das Diagramm sie im Hintergrund in eine
+  Reihenfolge, und spätere Ausschnitte, Auswahlen und Filter brauchen keinen Durchgang durch alle Zeilen
+  mehr.

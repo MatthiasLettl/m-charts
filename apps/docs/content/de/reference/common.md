@@ -20,8 +20,9 @@ und die Optionen des Diagramms.
 
 ::api{name="ScatterPlotOptions" only="renderer,signal,sharedGpu,clientView,theme"}
 
-Tabellen nehmen davon nur `signal`, `clientView` und `theme`. Streudiagramme, Histogramme und parallele
-Koordinaten haben außerdem `aggregationBackend`. Es legt fest, was die Zeilen zählt.
+Tabellen nehmen davon nur `signal`, `clientView` und `theme`. Histogramme haben außerdem
+`aggregationBackend`. Es legt fest, was die Balken zählt. Streudiagramme und parallele Koordinaten nehmen
+es weiterhin an, am Bild ändert es aber nichts.
 
 ## Die Instanz
 

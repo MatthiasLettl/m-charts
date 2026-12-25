@@ -1919,7 +1919,7 @@ test('m-scatter WebGPU combines its selected primary size with the fixed seconda
   await datasetDetails.getByText('Dataset details', { exact: true }).click();
   await expect(datasetDetails).toHaveAttribute('open', '');
   await expect(datasetDetails).toContainText(
-    'Denser views use a deterministic representative sample',
+    'Every point in view is drawn',
   );
 
   const tableModeControl = page.getByTestId('scatter-webgpu-table-mode');

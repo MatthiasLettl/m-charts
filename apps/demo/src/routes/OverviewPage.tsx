@@ -31,7 +31,7 @@ const ROLES = [
   ['Data', 'Bins, filters and transforms the rows you loaded', 'Where rows come from and which ones to load'],
   [
     'Drawing',
-    'Draws your data on WebGPU or WebGL2, and can switch to samples or density when a view gets too dense',
+    'Draws your data on WebGPU or WebGL2, leaves out only what nobody could see, and can show the density instead',
     'The color and opacity of each row, and for points also size and shape',
   ],
   [

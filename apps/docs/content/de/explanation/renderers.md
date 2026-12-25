@@ -41,23 +41,22 @@ Eine Tabelle zeichnet Text auf ein normales Canvas. Sie braucht keines von beide
 | --- | --- | --- |
 | Browser | Aktuelles Chrome und Edge, Safari ab macOS 26 und iOS 26, Firefox je nach System ([Liste](https://caniuse.com/webgpu)) | Alle aktuellen ([Liste](https://caniuse.com/webgl2)) |
 | Seite | Nur [über HTTPS und auf `localhost`](https://developer.mozilla.org/en-US/docs/Web/Security/Defenses/Secure_Contexts) | Jede |
-| Streudiagramm mit über einer Million sichtbaren Punkten | Eine Stichprobe von einer Million | Alle, sobald die Ansicht stillsteht |
 | Mehrere Diagramme | Können sich [ein Gerät](/guides/linked-plots/#eine-grafikkarte-gemeinsam-nutzen) und ihre Spalten teilen | Jedes hat ein eigenes |
 | Rechtecke und Lassos im Hintergrund | Auf der Grafikkarte, bei Streudiagrammen ab 100.000 Zeilen | In kleinen Schritten auf dem Prozessor |
-| Größte Zahl an Zeilen | Hängt vom Speicher ab | Auch von der größten Textur, meist über 200 Millionen |
 
-Linien, Karten, Histogramme und parallele Koordinaten sehen gleich aus. Geglättete Kanten können
-minimal abweichen.
+Alle Diagramme sehen mit beiden gleich aus. Geglättete Kanten können minimal abweichen.
 
 ## Wer zählt
 
-Unabhängig davon entscheidet `aggregationBackend`, wer Balken, Blasen und Heatmaps zählt:
+Unabhängig davon entscheidet `aggregationBackend`, wer die Balken eines Histogramms zählt:
 
-- `'auto'`, der Standard, nimmt WebAssembly und sonst JavaScript.
+- `'auto'`, der Standard, nimmt [WebAssembly](https://developer.mozilla.org/en-US/docs/WebAssembly)
+  und sonst JavaScript.
 - `'typescript'` nimmt immer JavaScript, zum Beispiel wenn deine Sicherheitsregeln WebAssembly
   verbieten.
 
 Beide liefern dieselben Zahlen. `plot.getDiagnostics().aggregationBackend` sagt, wer gezählt hat.
+Blasen und Heatmaps zählt JavaScript, das dafür genauso schnell ist.
 
 ## Wenn die Grafikkarte verloren geht
 

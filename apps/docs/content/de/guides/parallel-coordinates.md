@@ -57,9 +57,12 @@ Ein Zoom ändert nicht, welche Zeilen ausgewählt sind.
 ## Viele Linien
 
 Bis zu zwei Millionen Teilstücke, das sind etwa 500.000 Zeilen mit fünf Achsen, zeichnet das Diagramm
-jede Linie. Darüber würden einzelne Linien nur noch die Fläche füllen. Dann zählt es alle Zeilen
-zwischen je zwei Achsen, zeichnet die Anzahlen als Dichte und legt bis zu 120.000 echte Linien
-darüber.
+jede Linie. Darüber würden einzelne Linien nur noch die Fläche füllen. Dann zählt es für je zwei
+benachbarte Achsen, wie viele Zeilen von welchem Pixel zu welchem anderen führen, und zeichnet diese
+Anzahlen. Jede Zeile steckt im Bild, und Linien mit einem großen Anteil der Zeilen bleiben scharf.
+
+Während jemand eine Achse zieht oder zoomt, zeichnet das Diagramm aus denselben Anzahlen. Darum bleibt
+es auch mit 25 Millionen Zeilen flüssig.
 
 Diese Optionen ändern das. Sie lassen sich nur beim Anlegen setzen:
 
@@ -67,8 +70,8 @@ Diese Optionen ändern das. Sie lassen sich nur beim Anlegen setzen:
 | --- | --- | --- |
 | `renderMode` | `'auto'` | `'direct'` zeichnet immer jede Linie, `'density'` nur die Anzahlen. |
 | `directSegmentLimit` | 2.000.000 | Wo `auto` wechselt. |
-| `representativeRecordLimit` | 120.000 | Echte Linien über der Dichte. |
-| `binResolution` | 256 | Stufen pro Achse beim Zählen. |
+| `binResolution` | Eine pro Pixelzeile | Stufen pro Achse beim Zählen. |
+| `representativeRecordLimit` | 120.000 | Linien, die für alle Zeilen stehen, falls WebGL2 auf diesem Gerät nicht zählen kann. |
 
 Auswahl und Hover umfassen immer alle Zeilen. Hältst du die Umschalttaste und bewegst die Maus, leuchtet
 jede Linie nahe am Zeiger auf, auch solche, die in der Dichte verborgen sind.

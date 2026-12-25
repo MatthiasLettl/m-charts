@@ -4,7 +4,7 @@ import type { PlotRenderer } from '@matthiaslettl/m-charts';
 import { createLazyIndexedArray } from '../../../data/identity.ts';
 import { loadLabRows } from '../../../data/lab/loadLabRows.ts';
 import { animate, getFlightPlace, wait, type Place } from '../camera.ts';
-import { getGaps, isNewPicture, median, quantile, readDrawnPoints, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
+import { getGaps, isNewPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
 import { AXES, createSky, getSkyTheme, type Sky } from '../skyPlot.ts';
 import type { PlotInfo } from '../useLabRun.ts';
 import type { Step, StepResult } from './runDeviceTest.ts';
@@ -50,14 +50,11 @@ export async function measureScreen(signal: AbortSignal): Promise<number> {
 /** The pictures with new points. Ones that only move the last picture say nothing about the number of points. */
 function countPictures() {
   const times: number[] = [];
-  let latest = null as DrawMetrics | null;
   let onNext = () => {};
   return {
-    getDrawnPoints: () => (latest === null ? null : readDrawnPoints(latest)),
     metrics(event: DrawMetrics) {
       if (!isNewPicture(event)) return;
       times.push(performance.now());
-      latest = event;
       onNext();
     },
     next: (signal: AbortSignal) => until(new Promise<void>((resolve, reject) => {
@@ -161,12 +158,11 @@ export async function measureStep({ count, isOtherRenderer = false, isSmall = fa
     await showAll(0.05);
     const completeMs = performance.now() - committedAt;
     await showAll(0);
-    const drawnPoints = pictures.getDrawnPoints();
 
     const selectedAt = performance.now();
     await until(plot.commands.selectLassoAsync({ kind: 'replace', plotId, points: LASSO, signal, yKey: 'y' }), signal);
     return {
-      completeMs, count, drawnPoints, fps: 1000 * gaps.length / gaps.reduce((sum, gap) => sum + gap, 0), isOtherRenderer, isSmall,
+      completeMs, count, fps: 1000 * gaps.length / gaps.reduce((sum, gap) => sum + gap, 0), isOtherRenderer, isSmall,
       selectMs: performance.now() - selectedAt, slowestMs: quantile(gaps, 0.95), startMs,
     };
   } finally {

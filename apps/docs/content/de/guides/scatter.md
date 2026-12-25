@@ -51,15 +51,20 @@ Du kannst Punkte auf drei Arten gestalten, von einfach bis flexibel:
 
 ## Blasen, Heatmap und Dichte
 
-Bei vielen Punkten pro Pixel sagen einzelne Punkte wenig. `visualizationMode` zählt sie stattdessen:
+Ein Diagramm zeigt jeden Punkt im sichtbaren Bereich, auch bei 25 Millionen. Punkte, die andere ganz
+verdecken, lässt es beim Zeichnen weg. Am Bild ändert das nichts
+([so funktioniert es](/explanation/how-it-works/#nichts-was-andere-verdecken)).
+
+Bei vielen Punkten pro Pixel sagen einzelne trotzdem wenig, weil du nur die obersten siehst.
+`visualizationMode` zählt sie stattdessen:
 
 ::code{name="modes"}
 
 - `heatmap` färbt Felder nach der Zahl der Punkte darin.
 - `bubble` zeichnet einen Kreis pro Gruppe von Punkten, je mehr Punkte, desto größer.
 - `overviewMode: 'density'` bleibt bei Punkten, zeigt aber ein Dichtebild, solange mehr als etwa eine
-  Million davon sichtbar ist. Die Farben der Punkte bleiben erhalten. Nach dem Hineinzoomen siehst du
-  wieder einzelne Punkte.
+  Million davon sichtbar ist. Die Farben der Punkte bleiben erhalten, und Punkte ohne Nachbarn bleiben
+  so groß wie vorher. Nach dem Hineinzoomen siehst du wieder einzelne Punkte.
 
 Beim Zoomen wird neu gezählt. `plot.commands.getAggregation()` liefert das Ergebnis.
 

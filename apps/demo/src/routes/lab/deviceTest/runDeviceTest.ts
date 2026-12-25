@@ -10,8 +10,6 @@ export interface Step {
 export interface StepResult extends Step {
   /** From the last change until the picture shows all it can. */
   readonly completeMs: number;
-  /** Fewer than `count` when the chart draws a sample. */
-  readonly drawnPoints: number | null;
   readonly fps: number;
   readonly selectMs: number;
   /** Only one picture in twenty took longer. */

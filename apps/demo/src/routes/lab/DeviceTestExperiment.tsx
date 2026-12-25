@@ -25,13 +25,13 @@ import { isMemoryError, useLabRun, type LabRun, type LabTools, type PlotInfo } f
 
 const LEVELS = [1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000] as const;
 /** Only after asking, as they need a lot of memory. */
-const HUGE_LEVELS = [50_000_000, 100_000_000] as const;
+const HUGE_LEVELS = [50_000_000, 100_000_000, 250_000_000] as const;
 const SMALL_LEVELS = [200_000, 500_000, 1_000_000, 2_500_000, 5_000_000] as const;
 /** Without a graphics card the page stands still for each picture, so these are small enough to cancel at any time. */
 const CPU_LEVELS = [1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000] as const;
 const LOOKS = ['points', 'density'] as const;
-/** The least it takes, in the page and on the graphics card: coordinates and colors, and for WebGL2 the size, shape and state of each point. */
-const BYTES_PER_POINT = { webgl2: 37, webgpu: 24 } as const;
+/** The least it takes: coordinates and colors, in the page and on the graphics card. */
+const BYTES_PER_POINT = 24;
 
 type Phase = 'cause' | 'levels' | 'repeat';
 interface Running {
@@ -226,7 +226,7 @@ export function DeviceTestExperiment() {
                   <Button className="max-sm:w-full" data-testid="lab-test-start" onClick={() => void start(levels)} onKeyDown={ignoreRepeats} ref={startRef} size="lg"><Gauge aria-hidden="true" />{t('Start the test')}</Button>
                 </div>
                 <p className="m-0 mt-3 text-[0.8125rem] text-muted-foreground">
-                  {looks === 'points' ? t('Points: like a normal scatter plot. WebGPU draws a sample when there are more than a million.') : t('Density: counts the points in each pixel when more than a million are visible. Much harder for the graphics card.')}
+                  {looks === 'points' ? t('Points: like a normal scatter plot. The graphics card leaves out points that others cover completely.') : t('Density: counts the points in each pixel when more than a million are visible. Much harder for the graphics card.')}
                 </p>
               </>
             ) : (
@@ -340,7 +340,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
         </Button>
         {onMore === null ? null : (
           <Button data-testid="lab-test-more" disabled={!isReady} onClick={onMore} variant="outline">
-            <ChevronsUp aria-hidden="true" />{t('Go on to 100 million (at least {$gigabytes :number} GB of memory)', { gigabytes: 100_000_000 * BYTES_PER_POINT[device.renderer] / 1e9 })}
+            <ChevronsUp aria-hidden="true" />{t('Go on to 250 million (at least {$gigabytes :number} GB of memory)', { gigabytes: 250_000_000 * BYTES_PER_POINT / 1e9 })}
           </Button>
         )}
         <Button disabled={!isReady} onClick={onAgain} variant="outline"><RotateCcw aria-hidden="true" />{t('Test again')}</Button>

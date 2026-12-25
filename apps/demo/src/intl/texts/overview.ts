@@ -28,8 +28,8 @@ export const getOverviewTexts = createTexts({
   'Bins, filters and transforms the rows you loaded': 'Fasst die geladenen Zeilen zusammen, filtert und rechnet sie um',
   'Where rows come from and which ones to load': 'Woher die Zeilen kommen und welche geladen werden',
   'Drawing': 'Zeichnen',
-  'Draws your data on WebGPU or WebGL2, and can switch to samples or density when a view gets too dense':
-    'Zeichnet deine Daten mit WebGPU oder WebGL2 und kann auf Stichproben oder Dichte wechseln, wenn es zu eng wird',
+  'Draws your data on WebGPU or WebGL2, leaves out only what nobody could see, and can show the density instead':
+    'Zeichnet deine Daten mit WebGPU oder WebGL2, lässt nur weg, was niemand sehen könnte, und kann stattdessen die Dichte zeigen',
   'The color and opacity of each row, and for points also size and shape': 'Farbe und Deckkraft jeder Zeile, bei Punkten auch Größe und Form',
   'Interaction': 'Bedienung',
   'Zooms, pans, selects and shows what is under the pointer, with default gestures for mouse and touch':
@@ -112,6 +112,6 @@ export const getOverviewTexts = createTexts({
 export const overviewLinkTexts = {
   'm-charts gives you fast building blocks, not a ready-made dashboard. Your coding agent can build the rest: {#link}the documentation{/link} also comes as a single file for it.':
     'm-charts liefert dir schnelle Bausteine, kein fertiges Dashboard. Den Rest kann dein Coding-Agent bauen: {#link}Die Doku{/link} gibt es für ihn auch als eine einzige Datei.',
-  'When a view gets too dense, a chart can draw a sample or the density instead of single rows. Selections still use all rows. The picture of the map uses data from {#link}OpenStreetMap{/link}.':
-    'Wird es zu eng, kann ein Diagramm eine Stichprobe oder die Dichte statt einzelner Zeilen zeichnen. Eine Auswahl nutzt trotzdem alle Zeilen. Das Bild der Karte verwendet Daten von {#link}OpenStreetMap{/link}.',
+  'Where many rows share a pixel, a chart leaves out what others cover, or shows the density instead. Selections still use all rows. The picture of the map uses data from {#link}OpenStreetMap{/link}.':
+    'Wo sich viele Zeilen ein Pixel teilen, lässt ein Diagramm weg, was andere verdecken, oder zeigt stattdessen die Dichte. Eine Auswahl nutzt trotzdem alle Zeilen. Das Bild der Karte verwendet Daten von {#link}OpenStreetMap{/link}.',
 } as const;
