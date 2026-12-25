@@ -5,7 +5,7 @@ import { encodeScatterSelectionOutline } from '../../packages/m-charts/src/m-sca
 import {
   rowsToSourceIndices, selectScatterRows, type ScatterSelectionShape,
 } from '../../packages/m-charts/src/m-scatter/core/asyncSelection.js';
-import { createPolygonGrid } from '../../packages/m-charts/src/m-scatter/core/polygonGrid.js';
+import { createPolygonGrid } from '../../packages/m-charts/src/xy-plot/core/polygonGrid.js';
 
 const rowCount = 200_000;
 let seed = 1;

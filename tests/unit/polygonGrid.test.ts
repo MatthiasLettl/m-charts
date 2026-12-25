@@ -11,7 +11,7 @@ import {
   createPolygonGrid,
   POLYGON_CELL_EDGE,
   POLYGON_CELL_INSIDE,
-} from '../../packages/m-charts/src/m-scatter/core/polygonGrid.ts';
+} from '../../packages/m-charts/src/xy-plot/core/polygonGrid.ts';
 
 let seed = 7;
 const random = () => (seed = (seed * 1_664_525 + 1_013_904_223) >>> 0) / 2 ** 32;
