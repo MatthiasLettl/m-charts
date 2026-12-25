@@ -863,6 +863,41 @@ export async function measureLonePoint(renderer: ResolvedPlotRenderer) {
   }
 }
 
+/** Distance in pixels between a row of a year in milliseconds and its place in views of a few seconds. */
+export async function measureDeepPoint(renderer: ResolvedPlotRenderer) {
+  const rowCount = 20_000;
+  const step = 365 * 864e5 / rowCount;
+  const x = Float64Array.from({ length: rowCount }, (_, row) => 1.7e12 + row * step + 0.25);
+  const host = createHost(600, 400);
+  const plot = await createScatterPlot(host, {
+    axisMode: 'xy', columns: { ids: createIds(rowCount), x, y: { y: new Float32Array(rowCount).fill(0.5) } }, mode: 'select',
+    navigatorCssPx: 0, preserveDrawingBuffer: true, renderer,
+    spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
+    viewport: { x: { max: 1.7e12 + rowCount * step, min: 1.7e12 }, yByPlot: { y: unit } },
+  });
+  try {
+    const { heightCssPx, widthCssPx, xCssPx, yCssPx } = plot.commands.getLayout().plotRects[0]!;
+    const errors: number[] = [];
+    for (const row of [19_003, 7001, 12_345]) {
+      plot.commands.setViewport({ x: { max: x[row]! + 700, min: x[row]! - 300 }, yByPlot: { y: unit } });
+      await settle();
+      plot.commands.render();
+      if (renderer === 'webgpu') await frame();
+      const bitmap = await createImageBitmap(host.querySelector('canvas')!);
+      const copy = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+      copy.drawImage(bitmap, 0, 0);
+      const { data } = copy.getImageData(Math.round(xCssPx), Math.round(yCssPx + heightCssPx / 2), Math.floor(widthCssPx), 1);
+      const columns = Array.from({ length: data.length / 4 }, (_, index) => index).filter((index) => data[index * 4]! < 160);
+      const middle = columns.reduce((sum, index) => sum + index + 0.5, 0) / columns.length;
+      errors.push(Math.abs(middle - (0.3 * widthCssPx + xCssPx - Math.round(xCssPx))));
+    }
+    return errors;
+  } finally {
+    plot.dispose();
+    host.remove();
+  }
+}
+
 export async function createGesturePlots(renderer: ResolvedPlotRenderer) {
   const plots = await createLinkedPlots(renderer, 120_000, { bindings: true });
   const events: string[] = [];

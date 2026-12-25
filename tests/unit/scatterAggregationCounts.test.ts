@@ -3,7 +3,7 @@ import {
   buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation,
 } from '../../packages/m-charts/src/m-scatter/core/aggregation.js';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
-import type { AggregationWork } from '../../packages/m-charts/src/m-scatter/core/aggregationRun.js';
+import type { RowWork } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import type {
   FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns, FastScatterRange,
 } from '../../packages/m-charts/src/m-scatter/core/types.js';
@@ -11,7 +11,7 @@ import { buildFastScatterWebgpuBubbleAggregation } from '../../packages/m-charts
 
 let seed = 11;
 const random = () => (seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
-const finish = (work: AggregationWork): FastScatterAggregationSet => {
+const finish = (work: RowWork<FastScatterAggregationSet>): FastScatterAggregationSet => {
   for (;;) {
     const step = work.next();
     if (step.done) return step.value;

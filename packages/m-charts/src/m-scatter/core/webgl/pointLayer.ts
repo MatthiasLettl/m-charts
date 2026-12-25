@@ -1,11 +1,13 @@
+import type { RowWork } from '../../../plot-engine/core/rowWork.js';
 import { COVERAGE_GLSL } from '../../../plot-engine/core/webglCoverage.js';
 import { createWebglProgram } from '../../../plot-engine/core/webglProgram.js';
 import {
   createColorPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getCommonForm, hasOwnColors, hasOwnForms, isPackedColor, packForms, ROTATION_STEPS,
 } from '../pointStyles.js';
+import { findNearerOrigin, getNarrowestYRanges } from '../nearOrigin.js';
 import { scatterColumnOrigin } from '../transforms.js';
 import type { FastScatterPlotRect } from '../transforms.js';
-import type { FastScatterPointColumns, FastScatterRange } from '../types.js';
+import type { FastScatterPointColumns, FastScatterRange, FastScatterViewport } from '../types.js';
 
 type Color = readonly [number, number, number, number];
 
@@ -155,7 +157,7 @@ interface Program {
 }
 
 interface Column {
-  readonly buffer: WebGLBuffer;
+  buffer: WebGLBuffer;
   /** Stored values are relative to it. Unknown before the first finite value. */
   origin: number | undefined;
 }
@@ -165,6 +167,12 @@ interface PlotColumn extends Column {
   readonly points: WebGLVertexArrayObject;
   /** One instance per row, created with the first large mark. */
   squares?: WebGLVertexArrayObject;
+}
+
+interface CoarseColumn {
+  readonly column: Column;
+  readonly origin: number;
+  readonly values: ArrayLike<number>;
 }
 
 /** How points of all plots look. */
@@ -265,6 +273,51 @@ export class ScatterWebglPoints {
     let bytes = write(this.x, columns.x);
     for (const [yKey, column] of this.plots) bytes += write(column, columns.y[yKey]!);
     return bytes + this.setStyles(columns, from);
+  }
+
+  /** Columns whose values are too coarse for a view of `size` pixels, and the origin that they need. */
+  findCoarseColumns(
+    columns: FastScatterPointColumns, viewport: FastScatterViewport, plots: Iterable<{ plotId: string; yKey: string }>,
+    size: { readonly height: number; readonly width: number },
+  ): CoarseColumn[] {
+    const coarse: CoarseColumn[] = [];
+    const add = (column: Column | undefined, values: ArrayLike<number> | undefined, range: FastScatterRange, sizePx: number) => {
+      const origin = findNearerOrigin(range, column?.origin ?? 0, sizePx);
+      if (column !== undefined && values !== undefined && origin !== undefined) coarse.push({ column, origin, values });
+    };
+    add(this.x, columns.x, viewport.x, size.width);
+    for (const [yKey, range] of getNarrowestYRanges(plots, viewport)) add(this.plots.get(yKey), columns.y[yKey], range, size.height);
+    return coarse;
+  }
+
+  *moveOrigins(columns: readonly CoarseColumn[]): RowWork<object> {
+    for (const column of columns) yield* this.moveOrigin(column);
+    return columns;
+  }
+
+  /** Writes a column on the side, and draws it once it is complete. */
+  private *moveOrigin({ column, origin, values }: CoarseColumn): RowWork<void> {
+    const { gl } = this;
+    const buffer = gl.createBuffer();
+    const previous = column.buffer;
+    try {
+      const chunk = new Float32Array(Math.min(CHUNK_ROWS, values.length));
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, Math.max(this.capacity, values.length) * 4, gl.STATIC_DRAW);
+      for (let row = 0; row < values.length; row += chunk.length) {
+        const rows = Math.min(chunk.length, values.length - row);
+        subtract(chunk, values, row, rows, origin);
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferSubData(gl.ARRAY_BUFFER, row * 4, chunk, 0, rows);
+        yield;
+      }
+      column.buffer = buffer;
+      column.origin = origin;
+      for (const [, plot] of this.plots) this.bindPlot(plot);
+    } finally {
+      gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      gl.deleteBuffer(column.buffer === buffer ? previous : buffer);
+    }
   }
 
   setStyles(columns: FastScatterPointColumns, from = 0): number {
@@ -481,9 +534,7 @@ export class ScatterWebglPoints {
   private writeValues({ buffer, origin = 0 }: Column, values: ArrayLike<number>, start: number, end: number): number {
     if (origin === 0 && values instanceof Float32Array) return this.write(buffer, values.subarray(start, end), start, end);
     const chunk = new Float32Array(Math.min(CHUNK_ROWS, end - start));
-    return this.writeChunks(buffer, chunk, start, end, (target, row, rows) => {
-      for (let index = 0; index < rows; index += 1) target[index] = values[row + index]! - origin;
-    });
+    return this.writeChunks(buffer, chunk, start, end, (target, row, rows) => subtract(target, values, row, rows, origin));
   }
 
   /** Every column has four bytes per row. */
@@ -547,6 +598,10 @@ export class ScatterWebglPoints {
     }
     this.plots.clear();
   }
+}
+
+function subtract(target: Float32Array, values: ArrayLike<number>, start: number, rows: number, origin: number): void {
+  for (let index = 0; index < rows; index += 1) target[index] = values[start + index]! - origin;
 }
 
 function getRadius({ pointScale, selectedGrowth }: ScatterPointLook, isSelected: boolean): [number, number] {

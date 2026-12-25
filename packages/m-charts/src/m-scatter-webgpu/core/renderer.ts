@@ -58,7 +58,9 @@ import {
 } from '../../m-scatter/core/asyncSelection.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
 import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
-import { AggregationRun } from '../../m-scatter/core/aggregationRun.js';
+import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { WorkRun } from '../../plot-engine/core/workRun.js';
+import { findNearerOrigin, getNarrowestYRanges } from '../../m-scatter/core/nearOrigin.js';
 import { isCachedViewOutdated } from '../../m-scatter/core/cachedView.js';
 import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
 import { createSelectionBits } from '../../m-scatter/core/selectionBits.js';
@@ -273,7 +275,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private aggregationBackend: 'external' | 'typescript' = 'typescript';
   private readonly aggregationBackendPreference: FastScatterWebgpuAggregationBackend;
   private readonly aggregationProvider = new ScatterAggregationProvider();
-  private readonly aggregationRun = new AggregationRun();
+  private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly originRun = new WorkRun<ReadonlyMap<EncodedColumn, EncodedColumn>>();
   private animationFrame = 0;
   private canceledFrameCount = 0;
   private exactFrame: ExactFrame | null = null;
@@ -469,6 +472,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       return;
     }
 
+    this.originRun.cancel();
     const grew = nextPointCapacity > gpu.pointCapacity;
     if (grew) {
       this.cancelExactFrame();
@@ -964,6 +968,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     }
     this.totalSourceUploadBytes += next.uploadBytes;
     this.sourceBufferBuildCount += 1;
+    this.originRun.cancel();
     this.gpu = next;
     this.builtVersion = version;
     if (this.clientViewEvaluation !== null) {
@@ -1081,6 +1086,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         evaluation.activeMask.byteLength,
       );
       this.cancelExactFrame();
+      this.originRun.cancel();
       const previousBuffers = gpu.clientViewBuffers;
       gpu.clientViewBuffers = nextBuffers;
       gpu.clientViewAppliedEvaluation = evaluation;
@@ -1252,10 +1258,45 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.exactRequested = false;
     // The canvas keeps what it shows until the first counts are there.
     if (!this.prepareAggregate(context.device, gpu)) return;
+    this.sharpenPositions(context.device, gpu);
     const encoder = context.device.createCommandEncoder({ label: 'm-scatter-webgpu/frame' });
     const frame: ExactFrame = { encoder, rows: 0, sliceMs, steps: this.encodeExactFrame(() => frame, context, gpu) };
     this.exactFrame = frame;
     this.continueExactFrame(context, frame);
+  }
+
+  /** Moves the origin of columns that are too coarse for this view. Many rows take several frames. */
+  private sharpenPositions(device: GPUDevice, gpu: GpuResources): void {
+    if (this.originRun.busy || normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points') return;
+    const { canvas } = this.rendererOptions;
+    const { viewport } = this.options;
+    const coarse: { column: EncodedColumn; encoding: ColumnEncoding }[] = [];
+    const add = (column: EncodedColumn, range: FastScatterRange, sizePx: number) => {
+      const offset = column.values === undefined || column.storageMode !== 0
+        ? undefined : findNearerOrigin(range, column.encoding.offset, sizePx);
+      if (offset !== undefined) coarse.push({ column, encoding: { offset, scale: range.max - range.min } });
+    };
+    if (gpu.xIndexedMode === 0) add(gpu.x, viewport.x, canvas.width);
+    for (const [yKey, range] of getNarrowestYRanges(gpu.plots, viewport)) {
+      add(gpu.plots.find((plot) => plot.yKey === yKey)!.y, range, canvas.height);
+    }
+    if (coarse.length === 0) return;
+    const move = (moved: ReadonlyMap<EncodedColumn, EncodedColumn>) => {
+      this.cancelExactFrame();
+      for (const [column, next] of moved) {
+        if (gpu.clientViewBuffers.delete(column.buffer)) gpu.clientViewBuffers.add(next.buffer);
+        releaseEncodedColumn({ ...column });
+        Object.assign(column, next);
+      }
+      recreatePlotBindGroups(device, gpu);
+    };
+    const work = moveColumns(device, coarse, gpu.pointCapacity);
+    const moved = this.originRun.start(work, (result) => {
+      move(result);
+      this.exactRequested = true;
+      this.scheduleDraw();
+    });
+    if (moved !== null) move(moved);
   }
 
   /** Buffers and textures of the frame may change after this. */
@@ -2230,6 +2271,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.gpuTimer = null;
     this.deleteEasterEggResources();
     this.exactFrame = null;
+    this.originRun.cancel();
     this.context = null;
     this.gpu = null;
     lifecycle?.onContextLost?.(info);
@@ -2246,6 +2288,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   private destroyResources(): void {
     this.cancelExactFrame();
+    this.originRun.cancel();
     this.deleteAggregateResources();
     this.deleteEasterEggResources();
     this.aggregationProvider.reset();
@@ -2908,6 +2951,40 @@ async function createEncodedColumn(
     storageMode: compactUint8 ? 1 : compactUint16 ? 2 : 0,
     values,
   };
+}
+
+/** Writes columns with other encodings, next to those that are drawn meanwhile. */
+function* moveColumns(
+  device: GPUDevice, columns: readonly { readonly column: EncodedColumn; readonly encoding: ColumnEncoding }[], capacity: number,
+): RowWork<Map<EncodedColumn, EncodedColumn>> {
+  const moved = new Map<EncodedColumn, EncodedColumn>();
+  let isDone = false;
+  try {
+    for (const { column, encoding } of columns) {
+      const values = column.values!;
+      const buffer = device.createBuffer({
+        label: column.buffer.label,
+        mappedAtCreation: true,
+        size: encodedColumnAllocationBytes(0, Math.max(capacity, values.length)),
+        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,
+      });
+      moved.set(column, { ...column, buffer, encoding, release: undefined, reused: false });
+      const target = new Float32Array(buffer.getMappedRange());
+      for (let row = 0; row < values.length; row += ROWS_PER_STEP) {
+        encodeRows(target, values, row, Math.min(values.length, row + ROWS_PER_STEP), encoding);
+        yield;
+      }
+      buffer.unmap();
+    }
+    isDone = true;
+    return moved;
+  } finally {
+    if (!isDone) for (const { buffer } of moved.values()) buffer.destroy();
+  }
+}
+
+function encodeRows(target: Float32Array, values: ArrayLike<number>, start: number, end: number, { offset, scale }: ColumnEncoding): void {
+  for (let row = start; row < end; row += 1) target[row] = (values[row]! - offset) / scale;
 }
 
 function growGpuPointResources(

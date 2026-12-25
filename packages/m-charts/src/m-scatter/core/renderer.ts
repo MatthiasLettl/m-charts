@@ -9,7 +9,7 @@ import { isScatterXSorted } from './xOrder.js';
 import { boundScatterColumns } from './columnCache.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
-import { AggregationRun } from './aggregationRun.js';
+import { WorkRun } from '../../plot-engine/core/workRun.js';
 import {
   BUBBLE_INSTANCE_BYTES, createBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, type BubbleSource,
 } from './bubbleLayer.js';
@@ -270,7 +270,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private aggregateColorsDirty = false;
   private aggregationBackend: 'typescript' | 'external' = 'typescript';
   private readonly aggregationProvider = new ScatterAggregationProvider();
-  private readonly aggregationRun = new AggregationRun();
+  private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
+  private readonly originRun = new WorkRun<object>();
   private bubbleBuffers: BubbleBuffers[] = [];
   private bubblePlots: BubblePlot[] = [];
   private heatmapBuffers: HeatmapAggregateBuffers[] = [];
@@ -577,6 +578,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const startedAt = performance.now();
     const grow = count > this.streamCapacity;
     if (grow) this.streamCapacity = Math.max(count, capacity);
+    this.originRun.cancel();
     const uploadBytes = this.points.append(columns, startPoint, this.streamCapacity);
     this.options = { ...this.options, columns };
     if (this.selectedSourceIndices?.length) {
@@ -690,6 +692,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
     this.disposed = true;
     this.aggregationRun.cancel();
+    this.originRun.cancel();
     window.clearTimeout(this.previewTimer);
     window.clearTimeout(this.gestureEndTimer);
     window.clearTimeout(this.nextImageTimer);
@@ -723,6 +726,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const startedAt = performance.now();
     this.slowFrames = 0;
     this.streamCapacity = 0;
+    this.originRun.cancel();
     this.plotColumns = spec.plots.map(({ id, yKey }) => ({ plotId: id, yKey }));
     const uploadBytes = this.points.setColumns(columns, spec.plots.map(({ yKey }) => yKey));
     this.points.setActive(columns.activeMask);
@@ -947,6 +951,22 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.slowFrameProbe = undefined;
   }
 
+  /** Moves the origin of columns that are too coarse for this view. Many rows take several frames. */
+  private sharpenPositions(complete: boolean): void {
+    if (this.originRun.busy && !complete) return;
+    const coarse = this.points.findCoarseColumns(this.options.columns, this.options.viewport, this.plotColumns, this.canvas);
+    if (coarse.length === 0) return;
+    const work = this.points.moveOrigins(coarse);
+    if (complete) {
+      this.originRun.complete(work);
+    } else {
+      this.originRun.start(work, () => {
+        this.dropImages();
+        this.scheduleDraw();
+      });
+    }
+  }
+
   private draw(complete = false): void {
     if (
       this.widthCssPx <= 0 ||
@@ -971,6 +991,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       visualizationMode === 'points' ? null : visualizationMode;
     // The canvas keeps what it shows until the first result is there.
     if (aggregateMode !== null && !this.prepareAggregate(renderPlan, aggregateMode, complete)) return;
+    if (aggregateMode === null) this.sharpenPositions(complete);
     let drawCalls = 0;
     const previousGpuTiming = this.gpuTimer.poll();
 

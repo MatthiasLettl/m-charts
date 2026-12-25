@@ -123,6 +123,14 @@ for (const renderer of renderers) {
     expect(crowd).toBeLessThan(5);
   });
 
+  test(`${renderer} draws points at their place deep in a year of milliseconds`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const errors = await page.evaluate(
+      async ({ fixture, renderer }) => (await import(fixture)).measureDeepPoint(renderer), { fixture, renderer },
+    );
+    for (const error of errors) expect(error).toBeLessThan(1);
+  });
+
   test(`${renderer} previews, commits and cancels a linked lasso`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
     // Space must not scroll the page.
