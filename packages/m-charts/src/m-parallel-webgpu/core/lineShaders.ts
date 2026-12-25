@@ -48,16 +48,12 @@ fn entry(row: u32, column: u32, axis: Axis, count: u32) -> u32 {
   return clamp(u32(max(position, 0.0)), 3u, count + 2u);
 }
 
-@compute @workgroup_size(256)
-fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-  let row = group.x * 256u + local;
-  if (row >= uniforms.rows) { return; }
-  let source = uniforms.start + row;
-  if (uniforms.masked != 0u && (mask[source >> 5u] & (1u << (source & 31u))) == 0u) { return; }
+/** Adds a line with step 1, or takes it away with step -1. Counts wrap, so the sign does not matter. */
+fn addLine(row: u32, step: u32) {
   let cell = entry(row, uniforms.columnB, uniforms.b, uniforms.countB) * (uniforms.countA + 4u) +
     entry(row, uniforms.columnA, uniforms.a, uniforms.countA);
   if (CHANNELS == 1u) {
-    atomicAdd(&table[cell], 1u);
+    atomicAdd(&table[cell], step);
     return;
   }
   let color = colors[row];
@@ -65,10 +61,28 @@ fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
   if (alpha == 0u) { return; }
   let weight = alpha + (alpha >> 7u);
   let shift = 8u + uniforms.colorShift;
-  atomicAdd(&table[cell * 4u], ((color & 255u) * weight + 128u) >> shift);
-  atomicAdd(&table[cell * 4u + 1u], (((color >> 8u) & 255u) * weight + 128u) >> shift);
-  atomicAdd(&table[cell * 4u + 2u], (((color >> 16u) & 255u) * weight + 128u) >> shift);
-  atomicAdd(&table[cell * 4u + 3u], max(1u, alpha >> uniforms.colorShift));
+  atomicAdd(&table[cell * 4u], (((color & 255u) * weight + 128u) >> shift) * step);
+  atomicAdd(&table[cell * 4u + 1u], ((((color >> 8u) & 255u) * weight + 128u) >> shift) * step);
+  atomicAdd(&table[cell * 4u + 2u], ((((color >> 16u) & 255u) * weight + 128u) >> shift) * step);
+  atomicAdd(&table[cell * 4u + 3u], max(1u, alpha >> uniforms.colorShift) * step);
+}
+
+@compute @workgroup_size(256)
+fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+  let row = group.x * 256u + local;
+  if (row >= uniforms.rows) { return; }
+  let source = uniforms.start + row;
+  if (uniforms.masked != 0u && (mask[source >> 5u] & (1u << (source & 31u))) == 0u) { return; }
+  addLine(row, 1u);
+}
+
+/** Goes through rows of a page that a brush has changed. The highest bit marks rows to take away. */
+@compute @workgroup_size(256)
+fn change(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+  let index = group.x * 256u + local;
+  if (index >= uniforms.rows) { return; }
+  let row = mask[uniforms.start + index];
+  addLine(row & 0x7fffffffu, select(1u, 0xffffffffu, (row >> 31u) == 1u));
 }
 `;
 

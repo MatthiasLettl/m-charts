@@ -203,8 +203,8 @@ export class ParallelLineField<T extends LineTable, I> {
 
   /**
    * Draws what changed, at most `limit` pictures of the best quality.
-   * `complete` tells whether every pair shows its current ranges, `exact`
-   * whether nothing is left to count or to draw.
+   * `complete` tells whether every pair shows its current ranges, maybe with
+   * the rows of the last picture, `exact` whether nothing is left to count or to draw.
    */
   update(limit = 4): { changed: boolean; complete: boolean; exact: boolean; pictures: LinePicture<I>[] } {
     const hurry = this.hurries();
@@ -238,10 +238,10 @@ export class ParallelLineField<T extends LineTable, I> {
           const coarse = lines || !hurry ? 1 : this.coarse;
           const viewKey = this.viewKey(area, coarse);
           const { drawn } = slot;
-          const same = drawn !== null && drawn.source === source && drawn.viewKey === viewKey &&
-            sameRange(drawn.a, a.range) && sameRange(drawn.b, b.range);
+          const fits = drawn !== null && drawn.viewKey === viewKey && sameRange(drawn.a, a.range) && sameRange(drawn.b, b.range);
+          const same = fits && drawn.source === source;
           const fine = lines || (matches && !hurry && fineDraws < limit);
-          if (source === null) complete = false;
+          if (source === null) complete &&= fits;
           else if (!same || (fine && !drawn.fine)) {
             changed = true;
             if (!lines && fine) fineDraws++;

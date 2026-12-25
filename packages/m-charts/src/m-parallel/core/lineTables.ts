@@ -239,6 +239,8 @@ export interface LineCountInput {
   shiftA: number;
   shiftB: number;
   shiftColors?: number;
+  /** -1 takes the listed rows away again. */
+  sign?: 1 | -1;
   /** Counts may wrap at 2^32, so the sign does not matter. */
   table: Int32Array;
   valuesA: Values;
@@ -247,7 +249,8 @@ export interface LineCountInput {
 
 /** Adds the lines of rows `from` to `to`, or of `rows[from]` to `rows[to]`, to their cells. */
 export function countLines(input: LineCountInput, from: number, to: number, rows?: Uint32Array): void {
-  if (rows !== undefined) countListedLines(input, rows, from, to);
+  if (rows !== undefined && input.colors !== undefined) countListedColoredLines(input, rows, from, to);
+  else if (rows !== undefined) countListedLines(input, rows, from, to);
   else if (input.colors !== undefined) countColoredLines(input, from, to);
   else if (input.mask !== undefined) countMaskedLines(input, from, to);
   else countAllLines(input, from, to);
@@ -305,7 +308,7 @@ function countMaskedLines(input: LineCountInput, from: number, to: number): void
 }
 
 function countListedLines(
-  { a, b, shiftA, shiftB, table, valuesA, valuesB }: LineCountInput, rows: Uint32Array, from: number, to: number,
+  { a, b, shiftA, shiftB, sign = 1, table, valuesA, valuesB }: LineCountInput, rows: Uint32Array, from: number, to: number,
 ): void {
   const { above: aboveA, high: highA, low: lowA, offset: offsetA, scale: scaleA } = createLookup(a);
   const { above: aboveB, high: highB, low: lowB, offset: offsetB, scale: scaleB } = createLookup(b);
@@ -317,7 +320,7 @@ function countListedLines(
     const column = x >= lowA && x <= highA ? x | 0 : outside(x, lowA, aboveA);
     const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
     const cell = (Math.imul(line, width) + column) | 0;
-    table[cell] = (table[cell]! + 1) | 0;
+    table[cell] = (table[cell]! + sign) | 0;
   }
 }
 
@@ -346,6 +349,32 @@ function countColoredLines(input: LineCountInput, from: number, to: number): voi
     table[cell + 1] = (table[cell + 1]! + ((Math.imul((color >>> 8) & 255, weight) + 128) >> (8 + drop))) | 0;
     table[cell + 2] = (table[cell + 2]! + ((Math.imul((color >>> 16) & 255, weight) + 128) >> (8 + drop))) | 0;
     table[cell + 3] = (table[cell + 3]! + Math.max(1, alpha >> drop)) | 0;
+  }
+}
+
+function countListedColoredLines(input: LineCountInput, rows: Uint32Array, from: number, to: number): void {
+  const { a, b, shiftA, shiftB, sign = 1, table, valuesA, valuesB } = input;
+  const colors = input.colors!;
+  const shiftColors = input.shiftColors ?? 0;
+  const drop = input.colorShift ?? 0;
+  const { above: aboveA, high: highA, low: lowA, offset: offsetA, scale: scaleA } = createLookup(a);
+  const { above: aboveB, high: highB, low: lowB, offset: offsetB, scale: scaleB } = createLookup(b);
+  const width = lineTableSize(a);
+  for (let index = from; index < to; index++) {
+    const row = rows[index]!;
+    const color = colors[row - shiftColors]! | 0;
+    const alpha = color >>> 24;
+    if (alpha === 0) continue;
+    const x = valuesA[row - shiftA]! * scaleA + offsetA;
+    const y = valuesB[row - shiftB]! * scaleB + offsetB;
+    const column = x >= lowA && x <= highA ? x | 0 : outside(x, lowA, aboveA);
+    const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
+    const cell = (Math.imul(line, width) + column) << 2;
+    const weight = alpha + (alpha >>> 7);
+    table[cell] = (table[cell]! + sign * ((Math.imul(color & 255, weight) + 128) >> (8 + drop))) | 0;
+    table[cell + 1] = (table[cell + 1]! + sign * ((Math.imul((color >>> 8) & 255, weight) + 128) >> (8 + drop))) | 0;
+    table[cell + 2] = (table[cell + 2]! + sign * ((Math.imul((color >>> 16) & 255, weight) + 128) >> (8 + drop))) | 0;
+    table[cell + 3] = (table[cell + 3]! + sign * Math.max(1, alpha >> drop)) | 0;
   }
 }
 

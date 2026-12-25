@@ -7,6 +7,7 @@ import {
 } from '../../client-data-view/index.js';
 import { composeClientRowColors } from '../../client-data-view/core/chartProjection.js';
 import type { ParallelBuffers, ParallelRawValuesByAxis } from './buffers.js';
+import { boundParallelBuffers } from './keptLineCounts.js';
 
 export interface ParallelClientViewBinding {
   readonly view: ClientDataView;
@@ -103,6 +104,7 @@ export function evaluateParallelClientView(
     // Packed pages encode source styles; transformed styling must be repacked.
     webgpuPackedData: styleBuffers === source.styleBuffers ? coordinates.webgpuPackedData : undefined,
   } });
+  boundParallelBuffers.add(result.buffers);
   caches.set(binding, { source, fields: evaluation.fields, mapping, coordinates, result, fallback });
   return result;
 }

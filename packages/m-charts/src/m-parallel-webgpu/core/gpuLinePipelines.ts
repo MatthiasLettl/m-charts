@@ -25,7 +25,9 @@ const RENDER_STEPS = {
   second: { code: LINE_SECOND_SUMS_SHADER },
 } satisfies Record<string, RenderStep>;
 
-const COMPUTE_STEPS = { columns: LINE_SUM_SHADER, count: LINE_COUNT_SHADER, heavyCells: LINE_HEAVY_CELLS_SHADER, rows: LINE_SUM_SHADER };
+const COMPUTE_STEPS = {
+  change: LINE_COUNT_SHADER, columns: LINE_SUM_SHADER, count: LINE_COUNT_SHADER, heavyCells: LINE_HEAVY_CELLS_SHADER, rows: LINE_SUM_SHADER,
+};
 
 /** Creates the pipelines of the line pictures when they are needed, or ahead of time without blocking. */
 export class GpuLinePipelines {

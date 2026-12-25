@@ -1,4 +1,5 @@
 import { CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from './lineCounting.js';
+import { KeptLineCounts } from './keptLineCounts.js';
 import type { LineBackend, LineCountTask, LinePicture, LineTable, LineView } from './lineField.js';
 import { LINE_LAYERS } from './lineField.js';
 import {
@@ -251,6 +252,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   private readonly targets = new Map<string, Target>();
   private edgeTexture: { texture: WebGLTexture; width: number } | null = null;
   private fences: WebGLSync[] = [];
+  private readonly keptCounts = new KeptLineCounts<Int32Array>();
   private spareTable: Int32Array | undefined;
   /** Bytes of tables, pictures and working textures. */
   gpuBytes = 0;
@@ -292,7 +294,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
 
   count(request: LineCountRequest): LineCountTask<WebglLineTable> {
     const { gl } = this;
-    let counter: CpuLineCount | null = new CpuLineCount(request, this.spareTable);
+    let counter: CpuLineCount | null = new CpuLineCount(request, this.spareTable, this.keptCounts);
     this.spareTable = undefined;
     let texture: WebGLTexture | null = null;
     let line = 0;
@@ -341,6 +343,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   }
 
   releaseWorkspace(): void {
+    this.keptCounts.rest();
     this.spareTable = undefined;
     for (const target of this.targets.values()) this.releaseTarget(target);
     this.targets.clear();
@@ -596,6 +599,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   dispose(): void {
     const { gl } = this;
     this.releaseWorkspace();
+    this.keptCounts.clear();
     if (this.edgeTexture !== null) gl.deleteTexture(this.edgeTexture.texture);
     for (const fence of this.fences) gl.deleteSync(fence);
     for (const { program } of this.programs.values()) gl.deleteProgram(program);

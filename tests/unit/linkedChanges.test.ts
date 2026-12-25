@@ -6,6 +6,10 @@ import { CategoryBinRows, NumberBinRows, NumberRows } from '../../packages/m-cha
 import {
   createTypescriptKernel, RowPasses, type NumberColumn, type RowColors,
 } from '../../packages/m-charts/src/m-histogram/core/rowPasses.js';
+import { boundParallelBuffers, KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/keptLineCounts.js';
+import { countActiveRows, CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.js';
+import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.js';
+import { createParallelWebgpuBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.js';
 import { LineLevels } from '../../packages/m-charts/src/m-line/core/lineLevels.js';
 
 // While somebody brushes a linked chart, the others only add and remove the rows that changed.
@@ -111,5 +115,57 @@ function* brush(steps: number): Generator<RowMask> {
       assert.equal(levels.last(start, end), fresh.last(start, end));
       assert.equal(levels.firstMissing(start, end), fresh.firstMissing(start, end));
     }
+  }
+}
+
+// Lines between two axes, which are kept from a quarter of a million rows on.
+{
+  const count = 270_011;
+  const column = () => Float32Array.from({ length: count }, () => random() < 0.01 ? Number.NaN : random() ** 2 * 100);
+  const color = new Uint8Array(count * 4).map((_, index) => index % 28 === 3 ? 0 : random() * 256);
+  const source = createParallelWebgpuBuffers({
+    axisOrder: ['a', 'b'], color, colorFormat: 'rgba8', ids: { length: count } as unknown as string[], valuesByAxis: { a: column(), b: column() },
+  });
+  const steps = [createRowGrid(90), createRowGrid(61)].map((grid) => createRowSteps({ max: 80, min: 10 }, grid));
+  for (const styled of [false, true]) {
+    let followed = 0;
+    const kept = new KeptLineCounts<Int32Array>();
+    const take = kept.take.bind(kept);
+    kept.take = (request) => {
+      const earlier = take(request);
+      if (earlier !== null) followed += 1;
+      return earlier;
+    };
+    let from = 0.3;
+    let spare: Int32Array | undefined;
+    for (let step = 0; step < 24; step += 1) {
+      from = step % 9 === 8 ? random() * 0.7 : from + (random() - 0.5) * 0.04;
+      const activeMask = new Uint32Array(Math.ceil(count / 32));
+      for (let row = 0; row < count; row += 1) {
+        const share = row / count * 0.5 + (Math.imul(row, 0x9e3779b1) >>> 0) / 2 ** 33;
+        if (share > from && share < from + 0.3) activeMask[row >>> 5]! |= 1 << (row & 31);
+      }
+      const buffers = { ...source, activeMask, styleBuffers: styled ? source.styleBuffers : undefined };
+      // Buffers of an app may change in place, so their counts do not stay.
+      if (step % 7 !== 6) boundParallelBuffers.add(buffers);
+      const request: LineCountRequest = {
+        a: steps[step === 20 ? 1 : 0]!, axisA: 'a', axisB: 'b', b: steps[1]!, motion: false,
+        layer: { buffers, count: countActiveRows(activeMask, count), styled, version: step },
+      };
+      const counter = new CpuLineCount(request, spare, kept);
+      // A count that is given up halfway must not leave its counts behind.
+      if (step === 12) {
+        assert.equal(counter.run(0), false);
+        spare = counter.table;
+        continue;
+      }
+      while (!counter.run(step % 2 === 0 ? 0 : Infinity)) assert.ok(counter.started);
+      const expected = new CpuLineCount(request);
+      assert.ok(expected.run(Infinity));
+      assert.deepEqual(counter.table, expected.table, `step ${step}, with colors: ${styled}`);
+      assert.deepEqual(counter.heavy, expected.heavy);
+      spare = counter.table;
+    }
+    assert.ok(followed > 8, `${followed} counts have followed the brush`);
   }
 }

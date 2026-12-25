@@ -1,4 +1,5 @@
 import type { ParallelBuffers } from './buffers.js';
+import type { KeptLineCounts } from './keptLineCounts.js';
 import {
   countLines,
   createRowPlacer,
@@ -49,6 +50,15 @@ function listedRows({ masks, rows }: LineRows): Uint32Array | undefined {
   return masks === undefined ? rows : undefined;
 }
 
+/** Rows to go through: a range, or a list. Listed rows are taken away again with sign -1. */
+interface RowPass {
+  mask?: Uint32Array;
+  rows?: Uint32Array;
+  sign?: 1 | -1;
+  table: Int32Array;
+  total: number;
+}
+
 /** Counts one table on the CPU, in slices that keep the page responsive. */
 export class CpuLineCount {
   readonly channels: 1 | 4;
@@ -57,52 +67,44 @@ export class CpuLineCount {
   readonly height: number;
   readonly table: Int32Array;
   readonly width: number;
-  private nextRow = 0;
+  /** Counts of an earlier brush that this one goes on from. */
+  private counts: Int32Array | undefined;
   private nextLine = 0;
+  private nextPass = 0;
+  private nextRow = 0;
+  private passes: RowPass[] | undefined;
   private valuesA: Float64Array | undefined;
   private valuesB: Float64Array | undefined;
   private colors: Uint32Array | undefined;
 
-  constructor(private readonly request: LineCountRequest, reuse?: Int32Array) {
+  constructor(private readonly request: LineCountRequest, private readonly reuse?: Int32Array, private readonly kept?: KeptLineCounts<Int32Array>) {
     this.channels = request.layer.styled ? 4 : 1;
     this.colorShift = this.channels === 4 ? lineColorShift(request.layer.buffers.recordCount) : 0;
     this.heavy = { cells: [], threshold: heavyThreshold(request.layer.count, request.motion, this.channels === 4 ? 255 / 2 ** this.colorShift : 1) };
     this.width = lineTableSize(request.a);
     this.height = lineTableSize(request.b);
     const length = this.width * this.height * this.channels;
-    if (reuse !== undefined && reuse.length === length) this.table = reuse.fill(0);
-    else this.table = new Int32Array(length);
+    this.table = reuse?.length === length ? reuse : new Int32Array(length);
   }
 
   get started(): boolean {
-    return this.nextRow > 0;
+    return this.passes !== undefined;
   }
 
   /** Works until `deadline`, at least one step. Returns whether the table is complete. */
   run(deadline: number): boolean {
-    const { a, axisA, axisB, b, layer } = this.request;
-    const { buffers } = layer;
-    const rows = listedRows(layer);
-    const total = rows === undefined ? buffers.recordCount : rows.length;
-    while (this.nextRow < total) {
-      const from = this.nextRow;
-      const to = Math.min(total, from + ROWS_PER_STEP);
-      const first = rows === undefined ? from : rows[from]!;
-      const last = rows === undefined ? to : rows[to - 1]! + 1;
-      // A compact view of listed rows is read as a whole range, which may be longer than one step.
-      const scratch = (current: Float64Array | undefined) =>
-        current !== undefined && current.length >= last - first ? current : new Float64Array(Math.max(ROWS_PER_STEP, last - first));
-      const valuesA = readLineValues(buffers.rawValuesByAxis[axisA], first, last, () => (this.valuesA = scratch(this.valuesA)));
-      const valuesB = readLineValues(buffers.rawValuesByAxis[axisB], first, last, () => (this.valuesB = scratch(this.valuesB)));
-      const style = this.channels === 4
-        ? readLineColors(buffers, first, last, () => (this.colors ??= new Uint32Array(ROWS_PER_STEP))) : null;
-      countLines({
-        a, b, mask: lineMask(layer, axisA), table: this.table,
-        shiftA: valuesA.shift, shiftB: valuesB.shift, valuesA: valuesA.values, valuesB: valuesB.values,
-        ...(style === null ? {} : { colors: style.colors, colorShift: this.colorShift, shiftColors: style.shift }),
-      }, from, to, rows);
-      this.nextRow = to;
-      if (performance.now() >= deadline) return false;
+    this.passes ??= this.plan();
+    for (; this.nextPass < this.passes.length; this.nextPass++, this.nextRow = 0) {
+      const pass = this.passes[this.nextPass]!;
+      while (this.nextRow < pass.total) {
+        this.count(pass);
+        if (performance.now() >= deadline) return false;
+      }
+    }
+    if (this.nextLine === 0 && this.kept?.follows(this.request)) {
+      if (this.counts === undefined) this.counts = this.table.slice();
+      else this.table.set(this.counts);
+      this.kept.keep(this.request, this.counts, this.counts.byteLength);
     }
     while (this.nextLine < this.height) {
       const to = Math.min(this.height, this.nextLine + Math.ceil(CELLS_PER_STEP / (this.width * this.channels)));
@@ -111,6 +113,45 @@ export class CpuLineCount {
       if (to < this.height && performance.now() >= deadline) return false;
     }
     return true;
+  }
+
+  private plan(): RowPass[] {
+    const { request, table } = this;
+    const earlier = this.kept?.take(request) ?? null;
+    if (earlier !== null) {
+      const { change: { added, removed }, counts } = earlier;
+      this.counts = counts;
+      return [
+        { rows: removed, sign: -1, table: counts, total: removed.length },
+        { rows: added, table: counts, total: added.length },
+      ];
+    }
+    if (table === this.reuse) table.fill(0);
+    const { layer } = request;
+    const mask = lineMask(layer, request.axisA);
+    const rows = listedRows(layer);
+    return [{ ...(mask ? { mask } : {}), ...(rows ? { rows } : {}), table, total: rows?.length ?? layer.buffers.recordCount }];
+  }
+
+  private count({ mask, rows, sign = 1, table, total }: RowPass): void {
+    const { a, axisA, axisB, b, layer: { buffers } } = this.request;
+    const from = this.nextRow;
+    const to = Math.min(total, from + ROWS_PER_STEP);
+    const first = rows === undefined ? from : rows[from]!;
+    const last = rows === undefined ? to : rows[to - 1]! + 1;
+    // A compact view of listed rows is read as a whole range, which may be longer than one step.
+    const scratch = (current: Float64Array | undefined) =>
+      current !== undefined && current.length >= last - first ? current : new Float64Array(Math.max(ROWS_PER_STEP, last - first));
+    const valuesA = readLineValues(buffers.rawValuesByAxis[axisA], first, last, () => (this.valuesA = scratch(this.valuesA)));
+    const valuesB = readLineValues(buffers.rawValuesByAxis[axisB], first, last, () => (this.valuesB = scratch(this.valuesB)));
+    const style = this.channels === 4
+      ? readLineColors(buffers, first, last, () => (this.colors ??= new Uint32Array(Math.max(ROWS_PER_STEP, last - first)))) : null;
+    countLines({
+      a, b, mask, sign, table,
+      shiftA: valuesA.shift, shiftB: valuesB.shift, valuesA: valuesA.values, valuesB: valuesB.values,
+      ...(style === null ? {} : { colors: style.colors, colorShift: this.colorShift, shiftColors: style.shift }),
+    }, from, to, rows);
+    this.nextRow = to;
   }
 }
 
@@ -138,7 +179,11 @@ export function gatherLines(
   let index = from;
   for (; index < total && count < capacity; index++) {
     const row = rows === undefined ? index : rows[index]!;
-    if (mask !== undefined && (mask[row >>> 5]! & (1 << (row & 31))) === 0) continue;
+    if (mask !== undefined && (mask[row >>> 5]! & (1 << (row & 31))) === 0) {
+      // A brush can leave long runs of rows without lines.
+      if (rows === undefined && mask[row >>> 5] === 0) index = Math.min(total - 1, row | 31);
+      continue;
+    }
     if (style !== null) {
       const color = style(row);
       if (color >>> 24 === 0) continue;
