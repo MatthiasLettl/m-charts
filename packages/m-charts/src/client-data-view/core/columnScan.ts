@@ -93,6 +93,25 @@ export function writeRange(
   trimBlock(count, out, at);
 }
 
+/** Rows with a value inside at least one of the ranges, both ends included. */
+export function findRowsInRanges(
+  values: ArrayLike<ClientDataValue>, rowCount: number, ranges: readonly { readonly max: number; readonly min: number }[],
+): Uint32Array {
+  const rows = new Uint32Array(Math.ceil(rowCount / 32));
+  const block = new Float64Array(BLOCK_ROWS);
+  const words = new Uint32Array(BLOCK_WORDS);
+  const read = createBlockReader(values);
+  for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
+    const count = Math.min(BLOCK_ROWS, rowCount - start);
+    read(start, count, block);
+    for (const { max, min } of ranges) {
+      writeRange(block, count, min, max, words, 0);
+      for (let word = 0; word < Math.ceil(count / 32); word += 1) rows[(start >>> 5) + word]! |= words[word]!;
+    }
+  }
+  return rows;
+}
+
 /** Rows whose left value is less than the right one, or with `equal` not greater. */
 export function writeLess(
   left: Float64Array, right: Float64Array, count: number, equal: boolean, out: Uint32Array, at: number,

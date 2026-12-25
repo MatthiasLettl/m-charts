@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
+import { findRowsInRanges } from '../../packages/m-charts/src/client-data-view/core/columnScan.js';
 import { getRowMaskChange } from '../../packages/m-charts/src/client-data-view/core/rowMaskChange.js';
 import { CategoryBinRows, NumberBinRows, NumberRows } from '../../packages/m-charts/src/m-histogram/core/binRows.js';
 import {
@@ -10,6 +11,7 @@ import { boundParallelBuffers, KeptLineCounts } from '../../packages/m-charts/sr
 import { countActiveRows, CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.js';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.js';
 import { createParallelWebgpuBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.js';
+import { createSelectionBits } from '../../packages/m-charts/src/m-scatter/core/selectionBits.js';
 import { LineLevels } from '../../packages/m-charts/src/m-line/core/lineLevels.js';
 
 // While somebody brushes a linked chart, the others only add and remove the rows that changed.
@@ -168,4 +170,20 @@ function* brush(steps: number): Generator<RowMask> {
     }
     assert.ok(followed > 8, `${followed} counts have followed the brush`);
   }
+}
+
+// Rows in ranges of a column, also with missing values and next to the end of a block.
+{
+  const ranges = [{ max: 30, min: 12.5 }, { max: 80, min: 28 }, { max: 99, min: 99 }];
+  const expected = createRowMask(createRows((row) => row).filter((row) =>
+    ranges.some(({ max, min }) => values[row]! >= min && values[row]! <= max)), rowCount);
+  assert.deepEqual(findRowsInRanges(values, rowCount, ranges), expected);
+  assert.deepEqual(findRowsInRanges(Array.from(values), rowCount, ranges), expected);
+}
+
+// The bits of selected rows, of which some come twice and others arrive later.
+{
+  const ids = Uint32Array.from([5, 5, 64, 99, 100, 131]);
+  const { bitset, count, pending } = createSelectionBits(ids, 100, undefined, undefined, 128);
+  assert.deepEqual([rowMaskToIndices(bitset), count, pending], [Uint32Array.of(5, 64, 99, 100), 3, true]);
 }

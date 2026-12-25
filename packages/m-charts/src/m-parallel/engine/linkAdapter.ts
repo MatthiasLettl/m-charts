@@ -1,4 +1,5 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
+import { findRowsInRanges } from '../../client-data-view/core/columnScan.js';
 import { combineRowMasks, createRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
@@ -31,15 +32,7 @@ export function registerParallelLink(plot: ParallelFastPlotInstance, { getBuffer
   function findRows(brushes: readonly ParallelActiveBrushInterval[]): RowMask {
     let result: RowMask | null = null;
     for (const axis of new Set(brushes.map((brush) => brush.parameter))) {
-      const values = getBuffers().rawValuesByAxis[axis]!;
-      const mask = new Uint32Array(Math.ceil(rowCount / 32));
-      for (const { max, min, parameter } of brushes) {
-        if (parameter !== axis) continue;
-        for (let row = 0; row < rowCount; row += 1) {
-          const value = values[row]!;
-          if (value >= min && value <= max) mask[row >>> 5]! |= 1 << (row & 31);
-        }
-      }
+      const mask = findRowsInRanges(getBuffers().rawValuesByAxis[axis]!, rowCount, brushes.filter(({ parameter }) => parameter === axis));
       result = result === null ? mask : combineRowMasks(result, mask, 'intersect');
     }
     return result ?? new Uint32Array(Math.ceil(rowCount / 32));

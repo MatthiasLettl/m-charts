@@ -1,3 +1,4 @@
+import { countBits } from '../../client-data-view/core/rowMask.js';
 import { createSourceSelection } from './sourceSelection.js';
 
 /**
@@ -25,17 +26,17 @@ export function createSelectionBits(
       }
     }
   } else {
-    for (const id of ids) {
+    for (let index = 0; index < ids.length; index++) {
+      const id = ids[index]!;
       const row = inverse ? inverse[id] : id;
       if (row === undefined || row >= capacity) continue;
-      const word = row >>> 5;
-      const bit = 1 << (row & 31);
-      if ((bitset[word]! & bit) === 0) {
-        bitset[word] |= bit;
-        if (row < pointCount) count++;
-        else pending = true;
-      }
+      bitset[row >>> 5]! |= 1 << (row & 31);
+      if (row >= pointCount) pending = true;
     }
+    // An ID can be there twice, so the bits tell the number of rows.
+    const words = pointCount >>> 5;
+    for (let word = 0; word < words; word++) count += countBits(bitset[word]!);
+    if (pointCount & 31) count += countBits(bitset[words]! & ((1 << (pointCount & 31)) - 1));
   }
   return { bitset, count, pending };
 }

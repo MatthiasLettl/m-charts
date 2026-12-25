@@ -85,11 +85,11 @@ export function selectParallelRecordIdsByBrushes(
   return selection.result;
 }
 
-/** Missing and infinite values fail both comparisons, because brushes are finite. */
+/** Missing and infinite values fail both comparisons, because brushes are finite. A processor would guess wrong for many branches. */
 function markInside(values: ArrayLike<number>, from: number, count: number, min: number, max: number, matches: Uint8Array): void {
   for (let row = 0; row < count; row++) {
     const value = values[from + row]!;
-    if (value >= min && value <= max) matches[row] = 1;
+    matches[row]! |= Number(value >= min) & Number(value <= max);
   }
 }
 
