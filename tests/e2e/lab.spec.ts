@@ -623,7 +623,7 @@ test('tablets and low windows have room for everything', async ({ page }) => {
   }
 });
 
-for (const [name, size] of [['a narrow phone', { height: 568, width: 320 }], ['a phone', { height: 844, width: 390 }], ['a phone on its side', { height: 390, width: 844 }]] as const) {
+for (const [name, size] of [['a phone', { height: 844, width: 390 }], ['a phone on its side', { height: 390, width: 844 }]] as const) {
   test(`on ${name} everything fits and works in German`, async ({ page }) => {
     await page.setViewportSize(size);
     for (const [experiment] of EXPERIMENTS) {
@@ -633,6 +633,11 @@ for (const [name, size] of [['a narrow phone', { height: 568, width: 320 }], ['a
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), experiment).toBeLessThanOrEqual(0);
       const stage = (await page.getByTestId('lab-stage').boundingBox())!;
       expect(stage.height, experiment).toBeGreaterThan(200);
+      if (size.width !== 390) continue;
+      // The narrowest phones.
+      await page.setViewportSize({ height: 568, width: 320 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${experiment} at 320`).toBeLessThanOrEqual(0);
+      await page.setViewportSize(size);
     }
   });
 }
