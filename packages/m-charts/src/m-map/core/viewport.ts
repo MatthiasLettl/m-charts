@@ -18,24 +18,50 @@ export function isMapBounds(viewport: MapBounds | MapViewport): viewport is MapB
   return 'x' in viewport && 'y' in viewport;
 }
 
-/** Smallest area with every mark that the visible layers draw. Null without any. */
-export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapBounds | null {
-  let [minY, maxY] = [Infinity, -Infinity];
-  // Longitudes form a circle. The area leaves out the widest empty part of it.
-  const slots = 720;
-  const used = new Uint8Array(slots);
-  const lows = new Float64Array(slots).fill(Infinity);
-  const highs = new Float64Array(slots).fill(-Infinity);
-  let altitude = 0;
-  const add = (longitude: number, latitude: number) => {
-    if (latitude < minY) minY = latitude;
-    if (latitude > maxY) maxY = latitude;
+/** Longitudes form a circle. The area leaves out the widest empty part of it, so every half degree has limits of its own. */
+class Extent {
+  readonly highs = new Float64Array(720).fill(-Infinity);
+  readonly lows = new Float64Array(720).fill(Infinity);
+  maxY = -Infinity;
+  minY = Infinity;
+
+  add(longitude: number, latitude: number): void {
+    const { highs, lows } = this;
+    if (latitude < this.minY) this.minY = latitude;
+    if (latitude > this.maxY) this.maxY = latitude;
     const wrapped = wrapLongitude(longitude);
-    const slot = Math.min(slots - 1, Math.floor((wrapped + 180) * slots / 360));
-    used[slot] = 1;
+    const slot = Math.min(719, Math.floor((wrapped + 180) * 2));
     if (wrapped < lows[slot]!) lows[slot] = wrapped;
     if (wrapped > highs[slot]!) highs[slot] = wrapped;
-  };
+  }
+
+  /** The same for whole columns, where most longitudes need no other copy of the world. */
+  addRows(x: ArrayLike<number>, y: ArrayLike<number>, mask: Uint32Array | undefined): void {
+    const { highs, lows } = this;
+    let { maxY, minY } = this;
+    for (let row = 0; row < x.length; row += 1) {
+      const longitude = x[row]!;
+      const latitude = y[row]!;
+      if (mask !== undefined && (mask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
+      if (longitude >= -180 && longitude < 180 && latitude >= -90 && latitude <= 90) {
+        if (latitude < minY) minY = latitude;
+        if (latitude > maxY) maxY = latitude;
+        const slot = (longitude + 180) * 2 | 0;
+        if (longitude < lows[slot]!) lows[slot] = longitude;
+        if (longitude > highs[slot]!) highs[slot] = longitude;
+      } else if (isPosition(longitude, latitude)) {
+        this.add(longitude, latitude);
+      }
+    }
+    this.maxY = Math.max(maxY, this.maxY);
+    this.minY = Math.min(minY, this.minY);
+  }
+}
+
+/** Smallest area with every mark that the visible layers draw. Null without any. */
+export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapBounds | null {
+  const extent = new Extent();
+  let altitude = 0;
   const { activeMask, y: values } = columns;
   const seen = new Set<string>();
   for (const layer of spec.layers) {
@@ -50,6 +76,10 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
     if (x === undefined || y === undefined) continue;
     const heights = [layer.altitudeKey, layer.type === 'segment' ? layer.endAltitudeKey : undefined]
       .flatMap((name) => name === undefined ? [] : values[name] ?? []);
+    if (!isStroke && heights.length === 0) {
+      extent.addRows(x, y, activeMask);
+      continue;
+    }
     for (let row = 0; row < x.length; row += 1) {
       if (!isPosition(x[row]!, y[row]!)) continue;
       if (activeMask !== undefined && (activeMask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
@@ -57,15 +87,16 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
         // Without an end there is no stroke.
         const end = getStrokeEnd(layer, columns, row);
         if (end === null || !isPosition(end.x, end.y)) continue;
-        add(end.x, end.y);
-        if (layer.type === 'ray') for (const peak of getRayPeaks(layer, columns, row, { x: x[row]!, y: y[row]! })) add(peak.x, peak.y);
+        extent.add(end.x, end.y);
+        if (layer.type === 'ray') for (const peak of getRayPeaks(layer, columns, row, { x: x[row]!, y: y[row]! })) extent.add(peak.x, peak.y);
       }
-      add(x[row]!, y[row]!);
+      extent.add(x[row]!, y[row]!);
       for (const height of heights) if (height[row]! > altitude && height[row]! < Infinity) altitude = height[row]!;
     }
   }
+  const { highs, lows, maxY, minY } = extent;
   if (minY > maxY) return null;
-  const filled = [...used.keys()].filter((slot) => used[slot] === 1);
+  const filled = [...lows.keys()].filter((slot) => lows[slot]! < Infinity);
   let start = filled[0]!;
   let end = filled.at(-1)!;
   let widest = lows[start]! + 360 - highs[end]!;

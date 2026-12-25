@@ -49,6 +49,28 @@ export function latToRowUnits(latitude: number): number {
   return packPoles((0.5 - Math.log((1 + sine) / (1 - sine)) / (4 * Math.PI)) * WORLD_UNITS);
 }
 
+/** Cubic curves through the exact values up to this latitude. Beyond it they would need more parts. */
+const CURVE_LATITUDE = 80;
+const CURVE_PARTS = 4096;
+const CURVE_SCALE = CURVE_PARTS / (2 * CURVE_LATITUDE);
+/** The curves are at most 0.0025 steps off. */
+const CURVE_ERROR = 0.004;
+let curves: Float64Array | null = null;
+
+function createCurves(): Float64Array {
+  const values = new Float64Array(CURVE_PARTS * 4);
+  const slope = (latitude: number) => -WORLD_UNITS / (2 * Math.PI) / Math.cos(latitude * DEGREES) * DEGREES / CURVE_SCALE;
+  for (let part = 0; part < CURVE_PARTS; part += 1) {
+    const [from, to] = [part / CURVE_SCALE - CURVE_LATITUDE, (part + 1) / CURVE_SCALE - CURVE_LATITUDE];
+    const [start, end] = [latToUnits(from), latToUnits(to)];
+    const [startSlope, endSlope] = [slope(from), slope(to)];
+    values.set([
+      start, startSlope, 3 * (end - start) - 2 * startSlope - endSlope, 2 * (start - end) + startSlope + endSlope,
+    ], part * 4);
+  }
+  return values;
+}
+
 export const unitsToLon = (units: number): number => (units / WORLD_UNITS - 0.5) * 360;
 
 export const unitsToLat = (units: number): number =>
@@ -87,7 +109,10 @@ export interface MapPositions {
 /** Longitudes and latitudes in degrees as integers, one per row. */
 export function encodePositions(
   longitudes: ArrayLike<number>, latitudes: ArrayLike<number>,
-  { isTail = false, previous, start = 0 }: {
+  { capacity = 0, end, isTail = false, previous, start = 0 }: {
+    /** Rows that will follow. By default none. */
+    readonly capacity?: number;
+    readonly end?: number;
     /** The arrays begin with the row `start`. */
     readonly isTail?: boolean;
     /** Positions of the rows before `start`, in arrays with room for more. */
@@ -96,13 +121,13 @@ export function encodePositions(
   } = {},
 ): MapPositions {
   const offset = isTail ? start : 0;
-  const count = longitudes.length + offset;
+  const count = end ?? longitudes.length + offset;
   let x = previous?.x;
   let y = previous?.y;
   if (x === undefined || y === undefined || x.length < count) {
-    const capacity = previous === undefined ? count : Math.max(count, previous.x.length * 2);
-    x = new Uint32Array(capacity);
-    y = new Uint32Array(capacity);
+    const length = Math.max(count, capacity, previous === undefined ? 0 : previous.x.length * 2);
+    x = new Uint32Array(length);
+    y = new Uint32Array(length);
     if (previous !== undefined) {
       x.set(previous.x.subarray(0, start));
       y.set(previous.y.subarray(0, start));
@@ -110,12 +135,24 @@ export function encodePositions(
   }
   let valid = previous?.valid ?? null;
   if (valid !== null && valid.length * 32 < count) valid = resizeMask(valid, x.length);
+  const parts = curves ??= createCurves();
   for (let row = start; row < count; row += 1) {
     const longitude = longitudes[row - offset]!;
     const latitude = latitudes[row - offset]!;
     if (isPosition(longitude, latitude)) {
       x[row] = Math.floor(lonToUnits(longitude)) >>> 0;
-      y[row] = latToRowUnits(latitude);
+      let units = -1;
+      if (latitude > -CURVE_LATITUDE && latitude < CURVE_LATITUDE) {
+        const place = (latitude + CURVE_LATITUDE) * CURVE_SCALE;
+        const part = place | 0;
+        const share = place - part;
+        const at = part * 4;
+        const value = ((parts[at + 3]! * share + parts[at + 2]!) * share + parts[at + 1]!) * share + parts[at]!;
+        const whole = value >>> 0;
+        // Close to a whole number the exact value can be on the other side.
+        if (value - whole > CURVE_ERROR && value - whole < 1 - CURVE_ERROR) units = whole;
+      }
+      y[row] = units < 0 ? latToRowUnits(latitude) : units;
       if (valid !== null) valid[row >>> 5]! |= 1 << (row & 31);
     } else {
       if (valid === null) {
