@@ -56,6 +56,15 @@ export function countRowMask(mask: RowMask): number {
   return count;
 }
 
+const counts = new WeakMap<RowMask, number>();
+
+/** The same as `countRowMask`, for masks that no longer change. */
+export function getRowMaskCount(mask: RowMask): number {
+  let count = counts.get(mask);
+  if (count === undefined) counts.set(mask, count = countRowMask(mask));
+  return count;
+}
+
 export function isRowMaskEmpty(mask: RowMask): boolean {
   for (let index = 0; index < mask.length; index += 1) if (mask[index] !== 0) return false;
   return true;
@@ -104,5 +113,18 @@ export function combineRowMasks(left: RowMask, right: RowMask, operation: RowMas
   if (operation === 'union') for (let i = 0; i < mask.length; i += 1) mask[i]! |= right[i]!;
   else if (operation === 'subtract') for (let i = 0; i < mask.length; i += 1) mask[i]! &= ~right[i]!;
   else for (let i = 0; i < mask.length; i += 1) mask[i]! &= right[i]!;
+  return mask;
+}
+
+type Combinations = WeakMap<RowMask, WeakMap<RowMask, RowMask>>;
+const combinations: Record<'intersect' | 'union', Combinations> = { intersect: new WeakMap(), union: new WeakMap() };
+
+/** The same mask on every call, for masks that no longer change. Charts that share it also share what they derive from it. */
+export function getCombinedRowMask(left: RowMask, right: RowMask, operation: 'intersect' | 'union'): RowMask {
+  const all = combinations[operation];
+  let known = all.get(left);
+  if (known === undefined) all.set(left, known = new WeakMap());
+  let mask = known.get(right);
+  if (mask === undefined) known.set(right, mask = combineRowMasks(left, right, operation));
   return mask;
 }

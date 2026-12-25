@@ -2,8 +2,8 @@ import {
   checkClientViewRowMask, getClientViewFilterMask, releaseClientViewRowMask,
 } from '../client-data-view/core/controller.js';
 import {
-  assertRowCount, assertRowMask, combineRowMasks, countRowMask, createRowMask, equalRowMasks, isRowMaskEmpty, rowMaskToIndices,
-  type RowMask,
+  assertRowCount, assertRowMask, combineRowMasks, createRowMask, equalRowMasks, getCombinedRowMask, getRowMaskCount, isRowMaskEmpty,
+  rowMaskToIndices, type RowMask,
 } from '../client-data-view/core/rowMask.js';
 import {
   CELL_EDGE, CELL_INSIDE, createCellSearch, createRowsTest, MIN_CELL_SEARCH_ROWS, type CellSearch,
@@ -206,7 +206,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       if (id === without || (resolve === 'crossfilter' && id === target)) continue;
       result = result === null
         ? rows
-        : combineRowMasks(result, rows, resolve === 'union' ? 'union' : 'intersect');
+        : getCombinedRowMask(result, rows, resolve === 'union' ? 'union' : 'intersect');
     }
     return result;
   }
@@ -586,7 +586,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
     },
     getCount(id) {
       const mask = resolveMask(id);
-      return mask === null ? rowCount : countRowMask(mask);
+      return mask === null ? rowCount : getRowMaskCount(mask);
     },
     getRowMask: (id) => resolveMask(id)?.slice() ?? null,
     getSelection(id) {
