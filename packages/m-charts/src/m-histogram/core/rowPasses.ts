@@ -162,9 +162,10 @@ export class RowPasses {
 
   /**
    * Counts by cell. The first `width` cells are for the rows that always count,
-   * and those after them for the steps, each with the steps before it.
+   * and those after them for the steps, each with the steps before it. The
+   * counts of several parts of the rows add up. A part starts with a block.
    */
-  countTile(input: TileInput): Uint32Array {
+  countTile(input: TileInput, from = 0, to = Infinity): Uint32Array {
     const { always, base, codes, selected, steps } = input;
     this.kernel.beginTile(input.width, input.stepCount);
     for (const { grid, offset, values } of input.grids) {
@@ -172,7 +173,7 @@ export class RowPasses {
       const block = this.kernel.getBlock();
       if (always === null) block.always.fill(0);
       if (base === null) block.base.fill(0xffff_ffff);
-      forEachBlock(values.length, (start, end) => {
+      forEachBlock(Math.min(to, values.length), (start, end) => {
         block.values.set(values.subarray(start, end));
         block.steps.set(steps.subarray(start, end));
         if (always !== null) readMask(always, start, end, block.always);
@@ -180,14 +181,14 @@ export class RowPasses {
         if (codes !== null) block.codes.set(codes.subarray(start, end));
         if (selected !== null) readMask(selected, start, end, block.selected);
         this.kernel.tile(end - start, input.width, offset, input.channelCount, codes !== null, selected !== null);
-      });
+      }, from);
     }
     return this.kernel.endTile(input.width);
   }
 }
 
-function forEachBlock(rowCount: number, visit: (start: number, end: number) => void): void {
-  for (let start = 0; start < rowCount; start += BLOCK_ROWS) visit(start, Math.min(rowCount, start + BLOCK_ROWS));
+function forEachBlock(rowCount: number, visit: (start: number, end: number) => void, from = 0): void {
+  for (let start = from; start < rowCount; start += BLOCK_ROWS) visit(start, Math.min(rowCount, start + BLOCK_ROWS));
 }
 
 function readMask(mask: RowMask, start: number, end: number, target: Uint32Array): void {

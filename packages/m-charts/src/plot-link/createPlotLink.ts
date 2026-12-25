@@ -12,6 +12,7 @@ import { markSteps } from '../client-data-view/core/columnScan.js';
 import { disposeAll, toDisposable, type Disposable } from '../plot-engine/core/disposable.js';
 import { createEmitter, type Unsubscribe } from '../plot-engine/core/emitter.js';
 import { createLatestRafScheduler } from '../plot-engine/core/scheduler.js';
+import { yieldToPage } from '../plot-engine/core/rowWork.js';
 import { PreviewFrames } from './previewFrames.js';
 import {
   getLinkAdapter, objectKey, type LinkAdapter, type LinkDimension, type LinkGesture, type LinkRange, type LinkTile,
@@ -150,6 +151,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
   /** In selection order. The masks are never changed in place. */
   const selections = new Map<string, RowMask>();
   const tiles = new Map<string, LinkTile | null>();
+  const countingTiles = new Set<LinkTile>();
   const scheduler = createLatestRafScheduler<{ id: string; gesture: PreviewGesture }>(
     ({ id, gesture }, timestamp) => {
       frames.begin(timestamp);
@@ -352,7 +354,21 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
       cells -= cached?.cellCount ?? 0;
     }
     tiles.set(key, tile);
+    if (tile?.work !== undefined) void finishTile(key, tile);
     return tile;
+  }
+
+  /** Counts the rows of a large tile while the page keeps working. */
+  async function finishTile(key: string, tile: LinkTile): Promise<void> {
+    countingTiles.add(tile);
+    try {
+      do await yieldToPage(); while (tiles.get(key) === tile && !tile.work!());
+    } catch (error) {
+      if (tiles.get(key) === tile) tiles.set(key, null);
+      reportError(error, 'previewed');
+    }
+    countingTiles.delete(tile);
+    if (current !== null && !scheduler.pending) scheduler.schedule(current);
   }
 
   function getSteps({ createSteps, key }: LinkDimension): NonNullable<typeof steps> {
@@ -424,6 +440,7 @@ export function createPlotLink(options: CreatePlotLinkOptions): PlotLink {
         if (!previewing) return;
       }
       const tile = usesTile ? getTile(target, id, range, kind === 'append') : null;
+      if (tile !== null && countingTiles.has(tile)) continue;
       if (tile === null && usesMask) {
         followers.push(target);
         continue;

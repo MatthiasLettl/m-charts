@@ -53,6 +53,8 @@ export interface LinkListener {
 
 export interface LinkTile {
   readonly cellCount: number;
+  /** Counts some more rows. The tile can show ranges once this is true. Without it, all rows are counted. */
+  work?(): boolean;
   show(steps: readonly (readonly [number, number])[]): void;
 }
 

@@ -4,7 +4,7 @@ import {
 } from './aggregation.js';
 import { isCategoryParameter, measureHistogramDomain, normalizeRange } from './aggregationPlanner.js';
 import { getHistogramRows, type HistogramRows } from './histogramRows.js';
-import type { BinGrid, NumberColumn } from './rowPasses.js';
+import { BLOCK_ROWS, type BinGrid, type NumberColumn } from './rowPasses.js';
 import type {
   HistogramAggregationSet, HistogramBin, HistogramColorStackSegment, HistogramColumns, HistogramParameterSpec,
   HistogramSubplotBins,
@@ -12,6 +12,10 @@ import type {
 
 /** More colors than this would make the tiles too large to be useful. */
 const MAX_COLOR_COUNT = 64;
+
+/** Up to this many rows are counted at once, which takes some milliseconds. More of them take turns with the page. */
+const MAX_ROWS_AT_ONCE = 1 << 20;
+const ROWS_PER_STEP = 1 << 18;
 
 type RowBins = Int16Array | Int32Array;
 
@@ -91,7 +95,8 @@ export function createHistogramTile(
   const cellCount = width * (dimension.stepCount + 1);
   if (cellCount > maxCellCount) return null;
 
-  const sums = rows.getPasses().countTile({
+  const rowCount = columns.ids.length;
+  const createInput = () => ({
     always, base, channelCount, codes: colors.codes, selected,
     grids: aggregation.subplots.flatMap((subplot, index) => {
       const parameter = input.parameters.find((candidate) => candidate.key === subplot.parameterKey);
@@ -100,10 +105,26 @@ export function createHistogramTile(
     }),
     stepCount: dimension.stepCount, steps: dimension.createSteps(), width,
   });
+  let countInput: ReturnType<typeof createInput> | null = null;
+  let countedRows = 0;
+  let sums: Uint32Array = new Uint32Array(0);
+  const work = () => {
+    countInput ??= createInput();
+    // Each step also adds all cells, so more of them need larger steps.
+    const end = countedRows + (rowCount <= MAX_ROWS_AT_ONCE ? rowCount : Math.max(ROWS_PER_STEP, Math.ceil(cellCount / BLOCK_ROWS) * BLOCK_ROWS));
+    const part = rows.getPasses().countTile(countInput, countedRows, end);
+    if (countedRows === 0) sums = part;
+    else for (let cell = 0; cell < sums.length; cell += 1) sums[cell]! += part[cell]!;
+    countedRows = end;
+    if (end >= rowCount) countInput = null;
+    return end >= rowCount;
+  };
+  const isReady = rowCount <= MAX_ROWS_AT_ONCE && work();
 
   const { palette } = colors;
   return {
     cellCount,
+    ...(isReady ? {} : { work }),
     show(ranges) {
       const counts = sums.slice(0, width);
       for (const [start, end] of ranges) {
