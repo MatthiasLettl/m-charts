@@ -68,10 +68,6 @@ export class ValueOrder {
     return this.isAscending || this.root !== null;
   }
 
-  get byteLength(): number {
-    return this.rows?.byteLength ?? 0;
-  }
-
   finish(): void {
     runNow(this.partitionWork);
   }

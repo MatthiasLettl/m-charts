@@ -38,10 +38,10 @@ impl Grid {
         value >= self.min && value <= self.max
     }
 
-    /// Dividing by the size, and not multiplying by its inverse, keeps values
-    /// on an edge in the same bin as in TypeScript.
     /// The bin, or one of two places after the last one: for visible rows without
     /// a bin, and for all others. Without branches, since any row can be hidden.
+    /// Dividing by the size, and not multiplying by its inverse, keeps values
+    /// on an edge in the same bin as in TypeScript.
     #[inline(always)]
     fn place(&self, value: f64) -> usize {
         let bin = ((value - self.origin) / self.size).floor() - self.first_bin;

@@ -852,3 +852,56 @@ export async function createGesturePlots(renderer: ResolvedPlotRenderer) {
   Object.assign(globalThis, { gesture: state });
   return state.box;
 }
+
+/** Counts and pixels of the same view, before and after the rows are in order. */
+export async function exerciseHistogramOrder(renderer: ResolvedPlotRenderer) {
+  const rowCount = 1_000_000;
+  const { x, z } = createColumns(rowCount);
+  const palette = [0x2563ebff, 0x059669ff, 0xd97706ff];
+  const color = Uint32Array.from(x, (value) => palette[Math.floor(value * 3)]!);
+  const host = createHost();
+  const plot = await createHistogramPlot(host, {
+    aggregationBackend: 'auto', columns: { color, colorFormat: 'rgba32', ids: createIds(rowCount), valuesByParameter: { z } }, renderer,
+    spec: {
+      mode: 'histogram', parameters: [{ domain: unit, key: 'z', kind: 'numeric', label: 'Z' }],
+      subplots: [{ id: 'z', label: 'Z', parameterKey: 'z' }],
+    },
+  });
+  const { y } = plot.commands.getStateSnapshot().viewport.subplotById.z!;
+  const show = async (view: { max: number; min: number }) => {
+    plot.commands.setViewport({ subplotById: { z: { x: view, y } } });
+    plot.commands.render();
+    const bitmap = await createImageBitmap(host.querySelector('canvas')!);
+    const copy = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+    copy.drawImage(bitmap, 0, 0);
+    const { bins } = plot.commands.getStateSnapshot().aggregation.subplots[0]!;
+    return { bins, pixels: copy.getImageData(0, 0, bitmap.width, bitmap.height).data };
+  };
+  const view = { max: 0.7, min: 0.2 };
+  try {
+    const early = await show(view);
+    for (let i = 0; i < 600 && plot.getAggregationDiagnostics!().indexedRowCount < rowCount; i += 1) await frame();
+    await settle();
+    await show(unit);
+    const late = await show(view);
+    const stacks = late.bins.map(() => palette.map(() => 0));
+    for (let row = 0; row < rowCount; row += 1) {
+      if (z[row]! < view.min || z[row]! > view.max) continue;
+      const bin = late.bins.findLastIndex(({ descriptor }) => descriptor.min <= z[row]!);
+      stacks[bin]![palette.indexOf(color[row]!)]! += 1;
+    }
+    const read = (bins: typeof late.bins) => bins.map(({ stack }) =>
+      palette.map((entry) => stack.find((segment) => segment.color === entry)?.count ?? 0));
+    const event = plot.commands.selectBins({ binIndices: [3], subplotId: 'z' });
+    return {
+      hasSameCounts: [early, late].map(({ bins }) => read(bins).join() === stacks.join()),
+      hasSamePixels: early.pixels.every((channel, index) => channel === late.pixels[index]),
+      indexed: plot.getAggregationDiagnostics!().indexedRowCount,
+      isDrawn: new Set(late.pixels).size > 20,
+      selected: event!.selectedSourceCount === stacks[3]!.reduce((sum, count) => sum + count, 0),
+    };
+  } finally {
+    plot.dispose();
+    host.remove();
+  }
+}

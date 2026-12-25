@@ -169,6 +169,16 @@ for (const renderer of renderers) {
   });
 }
 
+for (const renderer of renderers) {
+  test(`${renderer} histogram shows the same before and after its rows are in order`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const result = await page.evaluate(
+      async ({ fixture, renderer }) => (await import(fixture)).exerciseHistogramOrder(renderer), { fixture, renderer },
+    );
+    expect(result).toEqual({ hasSameCounts: [true, true], hasSamePixels: true, indexed: 1_000_000, isDrawn: true, selected: true });
+  });
+}
+
 test('plots share one WebGPU device and equal columns', async ({ page }) => {
   test.skip(!hardware);
   const result = await page.evaluate(async (fixture) => (await import(fixture)).exerciseSharedGpu(), fixture);

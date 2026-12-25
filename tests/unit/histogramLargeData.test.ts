@@ -57,7 +57,7 @@ for (const [shape, values] of Object.entries(columnsByShape)) {
     order.sort(start, start + 100);
   }
   assert.deepEqual(order.getRows() ?? Uint32Array.from(expected.keys()), Uint32Array.from(expected), shape);
-  assert.equal(order.byteLength, shape === 'ascending' || shape === 'constant' ? 0 : expected.length * 4);
+  assert.equal(order.getRows() === null, shape === 'ascending' || shape === 'constant', shape);
   for (let check = 0; check < 40; check += 1) {
     const [start, end] = [random(), random()].map((share) => Math.floor(share * (expected.length + 1))).sort((a, b) => a - b);
     const rows = expected.slice(start, end).filter((row) => row % 3 === 0);
