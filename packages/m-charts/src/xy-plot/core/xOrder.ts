@@ -7,17 +7,33 @@ type XColumns = Pick<XyColumns, 'x' | 'xOrder'>;
 // The caller owns the original row order and may reuse the underlying storage.
 const projections = new WeakMap<XColumns['x'], Uint32Array | null>();
 
+const unsorted = new WeakSet<XColumns['x']>();
+
+// Other indexes belong to a revision, and are gone once the values change.
+const revisions = new WeakMap<XColumns['x'], object>();
+
 export function invalidateXOrder(values: XColumns['x']): void {
   projections.delete(values);
+  unsorted.delete(values);
+  revisions.delete(values);
+}
+
+/** An object that stays the same until the app changes the values. */
+export function getXRevision(values: XColumns['x']): object {
+  let revision = revisions.get(values);
+  if (revision === undefined) revisions.set(values, revision = {});
+  return revision;
 }
 
 export function isXSorted(values: XColumns['x'], start = 0): boolean {
   if ((values as { generatedOverlapIndex?: boolean }).generatedOverlapIndex) return true;
   const known = projections.get(values);
   if (known !== undefined) return known === null;
-  if (!isSortedXRange(values, start, values.length)) return false;
-  projections.set(values, null);
-  return true;
+  if (unsorted.has(values)) return false;
+  const isSorted = isSortedXRange(values, start, values.length);
+  if (isSorted) projections.set(values, null);
+  else unsorted.add(values);
+  return isSorted;
 }
 
 /** The prefix before start has already been checked. Include the join. */

@@ -7,6 +7,7 @@ export {
   withProjectedXOrder,
   getPointIndexAtXOrder,
   createXValueReader,
+  getXRevision,
   getXScanRange,
   lowerBoundByX,
   upperBoundByX,

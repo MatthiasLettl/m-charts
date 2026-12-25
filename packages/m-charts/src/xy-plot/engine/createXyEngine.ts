@@ -67,6 +67,7 @@ import type {
   XyRendererAppendOptions,
   XyRendererOptions,
 } from './types.js';
+import { setHoverPreparation } from './hoverPreparation.js';
 import type { XyLassoSelectionRequest, XyPlotCommands, XyRectangleSelectionRequest } from './commands.js';
 import type {
   XyBrushEvent,
@@ -1039,6 +1040,10 @@ export function createXyEngine<
   };
 
   Object.assign(commands, chart.commands?.(context));
+  setHoverPreparation(commands, (pointerCssX, pointerCssY) => {
+    const plot = disposed ? null : commands.getPlotRectAtPoint(pointerCssX, pointerCssY);
+    return plot === null ? null : chart.prepareHover?.(plot.id, context) ?? null;
+  });
 
   interface ShapeSelection {
     kind?: XySelectionKind;
@@ -1602,6 +1607,7 @@ export function createXyEngine<
     const nextColumns = columns as XyDisplayColumns;
     const axesChanged = previousColumns.axisByColumn !== nextColumns.axisByColumn ||
       previousColumns.xKey !== nextColumns.xKey;
+    chart.extendColumns?.(optionsState.columns, columns);
     optionsState = { ...optionsState, columns, dataDomain: nextDomain };
     dataDomain = nextDomain;
     if (domainChanged) refreshNavigatorOverlay();

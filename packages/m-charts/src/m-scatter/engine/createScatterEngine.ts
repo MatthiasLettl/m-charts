@@ -1,5 +1,7 @@
 import { getBubbleRadii, getMaxBubbleCount } from '../core/bubbleLayer.js';
 import { collectHeatmapRows } from '../core/heatmap.js';
+import { continueHoverGrids } from '../core/hoverGrid.js';
+import { prepareScatterHover } from '../core/hoverLookup.js';
 import {
   appendXyEngineData, createXyEngine, finishXyEngineData,
 } from '../../xy-plot/engine/createXyEngine.js';
@@ -101,11 +103,13 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
   },
   getMarkerOffset: getPointVisualCenterOffsetCssPx,
   getYKeys: (plot, yKey) => [yKey ?? plot.yKey],
+  extendColumns: continueHoverGrids,
   hoverAtPoint(request, context) {
     const options = context.getOptions();
-    if ((options.visualizationMode ?? 'points') === 'heatmap') {
-      return { hover: lookupAggregateHoverAtPoint(request, context) };
-    }
+    const aggregateHover = lookupAggregateHoverAtPoint(request, context);
+    if (aggregateHover !== null || options.visualizationMode === 'heatmap') return { hover: aggregateHover };
+    // Rows between the bubbles are part of a bubble.
+    if (options.visualizationMode === 'bubble' && getShownAggregation(context) !== null) return { hover: null };
     const renderer = context.getRenderer();
     const { diagnostics, hit } = lookupFastScatterNearestPoint({
       columns: options.columns,
@@ -120,8 +124,6 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
       spec: options.spec,
       viewport: options.viewport,
     });
-    const aggregateHover = lookupAggregateHoverAtPoint(request, context);
-    if (aggregateHover !== null) return { hover: aggregateHover };
     const hover = hit === null ? null : {
       canvasPoint: hit.canvasPoint,
       candidateCount: diagnostics.candidateCount,
@@ -151,6 +153,11 @@ const scatterChart: XyChart<FastScatterEngineOptions, FastScatterRendererLike> =
     };
   },
   name: 'Fast scatter',
+  prepareHover(plotId, context) {
+    const { columns, hoverIndex, spec, visualizationMode = 'points' } = context.getOptions();
+    const plot = spec.plots.find(({ id }) => id === plotId);
+    return plot === undefined || visualizationMode !== 'points' ? null : prepareScatterHover(columns, plot.yKey, hoverIndex);
+  },
   overlayClassName: 'scatter-fast-engine-overlay',
   renderSnapshot: (context) => ({ aggregation: context.getRenderer()?.getAggregation?.() ?? null }),
   selectAggregates: selectHeatmapCells,
