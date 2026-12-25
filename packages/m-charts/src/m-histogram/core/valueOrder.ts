@@ -3,7 +3,7 @@ import type { ColumnExtent, NumberColumn } from './rowPasses.js';
 
 const STEP_ROWS = 8192;
 const CELL_COUNT = 1 << 16;
-const BUCKET_ROWS = 8192;
+const BUCKET_ROWS = 2048;
 /** More buckets than this slow down the pass that fills them. */
 const MAX_BUCKETS = 8192;
 /** A larger bucket is split again instead of being sorted at once. */
