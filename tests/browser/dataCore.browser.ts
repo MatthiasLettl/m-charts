@@ -18,7 +18,7 @@ export function createHost(width = 400, height = 300) {
 }
 
 /** Ids that take no memory. */
-const createIds = (length: number) => new Proxy([] as string[], {
+export const createIds = (length: number) => new Proxy([] as string[], {
   get: (target, key) => key === 'length' ? length
     : typeof key === 'string' && /^\d+$/.test(key) ? key : Reflect.get(target, key) as unknown,
 });
