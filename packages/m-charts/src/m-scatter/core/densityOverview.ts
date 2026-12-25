@@ -17,9 +17,9 @@ export const SCATTER_DENSITY_MIN_ALPHA = 0.35;
  * few points never look fuller than places with many. To find neighbors, points
  * are counted in blocks whose sides are this many times the radius of a glyph.
  */
-const BLOCK_RADII = 4;
-export const SCATTER_DENSITY_MIN_BLOCK_SIZE = 4;
-const MAX_BLOCK_SIZE = 16;
+const BLOCK_RADII = 10;
+export const SCATTER_DENSITY_MIN_BLOCK_SIZE = 8;
+const MAX_BLOCK_SIZE = 32;
 /** Selected points must stand out where they are few among many. */
 export const SCATTER_DENSITY_MIN_SELECTED_ALPHA = 0.6;
 

@@ -112,15 +112,17 @@ for (const renderer of renderers) {
     expect(result.zoomed.overview).toBe('points');
   });
 
-  test(`${renderer} shows a glyph for a point that is alone in the density overview`, async ({ page }) => {
+  test(`${renderer} shows glyphs for points without neighbors in the density overview`, async ({ page }) => {
     test.skip(renderer === 'webgpu' && !hardware);
-    const { crowd, lone, overview } = await page.evaluate(
+    const { group, lone, overview, stack } = await page.evaluate(
       async ({ fixture, renderer }) => (await import(fixture)).measureLonePoint(renderer), { fixture, renderer },
     );
     expect(overview).toBe('density');
     expect(lone).toBeGreaterThan(20);
-    expect(crowd).toBeGreaterThan(0);
-    expect(crowd).toBeLessThan(5);
+    // Many points at one place look like one, and points that are close share the area of one.
+    expect(stack).toBe(lone);
+    expect(group).toBeGreaterThan(10);
+    expect(group).toBeLessThan(lone * 1.5);
   });
 
   test(`${renderer} draws points at their place deep in a year of milliseconds`, async ({ page }) => {

@@ -841,6 +841,11 @@ export async function measureLonePoint(renderer: ResolvedPlotRenderer) {
   const columns = { color: new Uint32Array(rowCount).fill(0x2563ebff), x: new Float32Array(rowCount).fill(0.2), y: new Float32Array(rowCount).fill(0.2) };
   columns.x[7] = 0.7;
   columns.y[7] = 0.7;
+  // 16 points in four rows, 4 pixels apart at most.
+  for (let index = 0; index < 16; index += 1) {
+    columns.x[20 + index] = 0.45 + (index % 4) * 0.006;
+    columns.y[20 + index] = 0.45 + Math.floor(index / 4) * 0.006;
+  }
   const { frames, host, plot } = await createDensityPlot(renderer, rowCount, { columns });
   try {
     await settle();
@@ -856,7 +861,7 @@ export async function measureLonePoint(renderer: ResolvedPlotRenderer) {
       for (let i = 0; i < data.length; i += 4) if (data[i + 2]! - data[i]! > 40) filled += 1;
       return filled;
     };
-    return { crowd: count(0.2), lone: count(0.7), overview: frames.overview };
+    return { group: count(0.459), lone: count(0.7), overview: frames.overview, stack: count(0.2) };
   } finally {
     plot.dispose();
     host.remove();
