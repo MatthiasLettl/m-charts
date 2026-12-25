@@ -21,6 +21,19 @@ export function Hud<Run extends LabRun>({ facts, info, session }: { facts: reado
   const t = useTexts(getLabTexts);
   const id = useId();
   const [isOpen, setIsOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  // It stays open while someone plays with the chart, to watch the numbers. Escape closes it.
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const close = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      event.preventDefault();
+      setIsOpen(false);
+      buttonRef.current?.focus();
+    };
+    document.addEventListener('keydown', close, true);
+    return () => document.removeEventListener('keydown', close, true);
+  }, [isOpen]);
   const { hostRef, meter } = session;
   const stats = useSyncExternalStore(meter.subscribe, meter.getStats);
   const short = facts.filter(({ isShort }) => isShort);
@@ -33,6 +46,7 @@ export function Hud<Run extends LabRun>({ facts, info, session }: { facts: reado
         className="inline-flex h-9 min-h-0 items-center gap-2 rounded-full border border-border bg-card px-3 text-[0.8125rem] font-medium text-foreground tabular-nums shadow-xs hover:bg-accent"
         data-testid="lab-hud"
         onClick={() => setIsOpen((open) => !open)}
+        ref={buttonRef}
         type="button"
       >
         <span aria-hidden="true" className={cn('size-2 rounded-full', info === null ? 'bg-muted-foreground' : info.software === true ? 'bg-amber-500' : stats.isMoving ? 'bg-emerald-500' : 'bg-muted-foreground/50')} />

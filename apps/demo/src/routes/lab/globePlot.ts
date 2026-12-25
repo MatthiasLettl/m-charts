@@ -4,7 +4,9 @@ import { createLazyIndexedArray } from '../../data/identity.ts';
 import { travel, type Earth } from '../../data/lab/earth.ts';
 import { createRandom } from '../../data/lab/random.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
+import { prefersReducedMotion } from './camera.ts';
 import type { FrameMeter } from './frameMeter.ts';
+import type { Steering } from './steering.ts';
 import type { PlotInfo } from './useLabRun.ts';
 
 /** The radius of the globe at zoom 0, in CSS pixels. */
@@ -25,6 +27,7 @@ export interface Globe {
   readonly reset: () => void;
   readonly setMotion: (motion: Motion) => void;
   readonly setPlanes: (count: number) => void;
+  readonly steering: Steering;
 }
 
 export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLElement; earthHost: HTMLElement; planeHost: HTMLElement }, earth: Earth, {
@@ -122,15 +125,24 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     if (reason !== 'programmatic') onSteer();
   });
   plot.use(createDefaultMapBindings({ gestures: { click: false, move: false, 'right-drag': false, 'shift+drag': false, 'touch-hold-drag': false, 'touch-tap': false }, inputElement: earthHost.parentElement!, preset: 'maps', suppressContextMenu: true }));
+  let home = getHome();
   let size = `${earthHost.clientWidth}x${earthHost.clientHeight}`;
   const resizing = new ResizeObserver(() => {
     const next = `${earthHost.clientWidth}x${earthHost.clientHeight}`;
     if (next === size || earthHost.clientWidth === 0) return;
     size = next;
-    plot.commands.setViewport({ ...plot.commands.getStateSnapshot().viewport, zoom: getHome().zoom }, 'programmatic');
+    const { viewport } = plot.commands.getStateSnapshot();
+    const isHome = Math.abs(viewport.zoom - home.zoom) < 0.02;
+    home = getHome();
+    plot.commands.setViewport(isHome ? { ...viewport, zoom: home.zoom } : viewport, 'programmatic');
   });
   resizing.observe(earthHost);
   follow();
+  const reset = () => plot.commands.setViewport({ ...getHome(), center: plot.commands.getStateSnapshot().viewport.center }, 'programmatic', 'commit', { durationMs: prefersReducedMotion() ? 0 : 600 });
+  const steer = (change: (viewport: MapViewport) => MapViewport) => {
+    onSteer();
+    plot.commands.setViewport(change(plot.commands.getStateSnapshot().viewport), 'programmatic');
+  };
   return {
     dispose() {
       cancelAnimationFrame(frame);
@@ -139,7 +151,7 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
       plot.dispose();
     },
     info: plot.getDiagnostics(), plot,
-    reset: () => plot.commands.setViewport({ ...getHome(), center: plot.commands.getStateSnapshot().viewport.center }, 'programmatic', 'commit', { durationMs: 600 }),
+    reset,
     setMotion(next) {
       motion = next;
       wake();
@@ -147,6 +159,16 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     setPlanes(next) {
       planeCount = next;
       movePlanes();
+    },
+    steering: {
+      home: reset,
+      pan: (right, up) => steer((viewport) => {
+        // A globe that fills the picture turns half around over its whole width.
+        const degrees = 180 * 2 ** (home.zoom - viewport.zoom);
+        const x = viewport.center.x + right * degrees;
+        return { ...viewport, center: { x: (x + 540) % 360 - 180, y: Math.max(-85, Math.min(85, viewport.center.y + up * degrees)) } };
+      }),
+      zoom: (factor) => steer((viewport) => ({ ...viewport, zoom: Math.max(home.zoom - 1, Math.min(16, viewport.zoom - Math.log2(factor))) })),
     },
   };
 }

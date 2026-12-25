@@ -1,7 +1,6 @@
 /** What a chart reports about one drawing. */
 export interface DrawMetrics {
   readonly detail?: string;
-  readonly drawCalls?: number;
   readonly durationMs?: number;
   readonly gpuDurationMs?: number;
   readonly phase: string;
@@ -11,7 +10,6 @@ export interface DrawMetrics {
 export interface FrameStats {
   /** Milliseconds of JavaScript for one drawing. */
   readonly cpuMs: number | null;
-  readonly drawCalls: number | null;
   /** Fewer than the visible ones when the chart draws a sample. */
   readonly drawnPoints: number | null;
   readonly fps: number;
@@ -41,7 +39,7 @@ const REST_MS = 400;
 const PUBLISH_MS = 250;
 const WINDOW_MS = 1000;
 const IDLE: FrameStats = {
-  cpuMs: null, drawCalls: null, drawnPoints: null, fps: 0, gpuMs: null, isMoving: false, slowestMs: 0, visiblePoints: null,
+  cpuMs: null, drawnPoints: null, fps: 0, gpuMs: null, isMoving: false, slowestMs: 0, visiblePoints: null,
 };
 
 /** Only WebGPU tells how many points it drew. WebGL2 draws all of them. */
@@ -49,6 +47,22 @@ function readDrawnPoints(detail: string | undefined, visible: number | null): nu
   if (detail === undefined) return visible;
   const { lodPointCount } = JSON.parse(detail) as { lodPointCount?: number };
   return lodPointCount ?? visible;
+}
+
+/** While the points of the next picture are on their way, WebGPU moves the last one. */
+const isOldPicture = ({ detail }: DrawMetrics) => detail?.includes('"cachedInteractionFrame":true') === true;
+/** WebGPU reports the same picture once more when it knows how long the graphics card took. */
+const isLaterReport = ({ detail }: DrawMetrics) => detail?.includes('"profileOnly":true') === true;
+/** Whether the chart drew its points anew. */
+export const isNewPicture = (event: DrawMetrics) => event.phase === 'render' && !isOldPicture(event) && !isLaterReport(event);
+
+/** Times between pictures. Also counts how long nothing came before the first and after the last one, if that was the longest wait. */
+export function getGaps(times: readonly number[], from: number, until: number): readonly number[] {
+  const first = times[0];
+  if (first === undefined) return [until - from];
+  const gaps = times.slice(1).map((time, index) => time - times[index]!);
+  const longest = Math.max(0, ...gaps);
+  return [...gaps, ...[first - from, until - times.at(-1)!].filter((gap) => gap > longest)];
 }
 
 /** The value that a share of all others stays below. */
@@ -60,7 +74,7 @@ export function quantile(values: readonly number[], share: number): number {
 export const median = (values: readonly number[]) => quantile(values, 0.5);
 
 /** Counts the pictures a chart really draws, not how often the browser could. */
-export function createFrameMeter(maxGaps = MAX_GAPS): FrameMeter {
+export function createFrameMeter(): FrameMeter {
   const listeners = new Set<() => void>();
   const gaps: number[] = [];
   let times: number[] = [];
@@ -69,7 +83,6 @@ export function createFrameMeter(maxGaps = MAX_GAPS): FrameMeter {
   let isDrawn = false;
   let cpu: number[] = [];
   let gpuMs: number | null = null;
-  let drawCalls: number | null = null;
   let detail: string | undefined;
   let visiblePoints: number | null = null;
   const publish = () => {
@@ -80,7 +93,7 @@ export function createFrameMeter(maxGaps = MAX_GAPS): FrameMeter {
     const recent = times.slice(1).map((time, index) => time - times[index]!);
     // At rest the last values stay, so that they can be read.
     stats = {
-      cpuMs: cpu.length === 0 ? stats.cpuMs : median(cpu), drawCalls, drawnPoints: readDrawnPoints(detail, visiblePoints), gpuMs, isMoving,
+      cpuMs: cpu.length === 0 ? stats.cpuMs : median(cpu), drawnPoints: readDrawnPoints(detail, visiblePoints), gpuMs, isMoving,
       fps: isMoving ? Math.round((times.length - 1) / (times.at(-1)! - times[0]!) * 1000) : stats.fps,
       slowestMs: isMoving ? quantile(recent, 0.95) : stats.slowestMs,
       visiblePoints,
@@ -102,7 +115,7 @@ export function createFrameMeter(maxGaps = MAX_GAPS): FrameMeter {
       requestAnimationFrame(() => { isDrawn = false; });
       if (last !== undefined && now - last < REST_MS) {
         gaps.push(now - last);
-        if (gaps.length > maxGaps) gaps.shift();
+        if (gaps.length > MAX_GAPS) gaps.shift();
       } else {
         times = [];
       }
@@ -115,8 +128,7 @@ export function createFrameMeter(maxGaps = MAX_GAPS): FrameMeter {
       if (event.gpuDurationMs !== undefined) gpuMs = event.gpuDurationMs;
       if (event.phase !== 'render') return;
       if (event.durationMs !== undefined) cpu.push(event.durationMs);
-      if (event.drawCalls !== undefined) drawCalls = event.drawCalls;
-      if (event.visiblePointCount !== undefined) {
+      if (event.visiblePointCount !== undefined && !isOldPicture(event)) {
         visiblePoints = event.visiblePointCount;
         detail = event.detail;
       }
@@ -133,7 +145,6 @@ export function createFrameMeter(maxGaps = MAX_GAPS): FrameMeter {
       times = [];
       cpu = [];
       gpuMs = null;
-      drawCalls = null;
       detail = undefined;
       visiblePoints = null;
       stats = IDLE;

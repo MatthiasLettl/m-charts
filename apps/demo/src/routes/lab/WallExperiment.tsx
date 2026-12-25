@@ -150,10 +150,13 @@ function Matches({ onClear, rowCount, run }: { onClear: () => void; rowCount: nu
   useEffect(() => {
     if (run === null) return undefined;
     let frame = 0;
-    const stop = run.link.on('change', () => {
+    const count = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => setFound(run.link.getCount()));
-    });
+    };
+    const stop = run.link.on('change', count);
+    // The time of day may have come before.
+    count();
     return () => {
       stop();
       cancelAnimationFrame(frame);
@@ -194,6 +197,10 @@ function DayControl({ isPlaying, onPlay, run }: { isPlaying: boolean; onPlay: (i
     });
     return () => cancelAnimationFrame(frame);
   }, [isPlaying, run, show]);
+  // A new wall takes over the time that the last one stood at.
+  const isStillRef = useRef(false);
+  useEffect(() => { isStillRef.current = !isPlaying && from !== null; }, [from, isPlaying]);
+  useEffect(() => { if (run !== null && isStillRef.current) show(placeRef.current); }, [run, show]);
   useEffect(() => run?.link.on('change', () => { if (run.link.getSelection('day') === null) setFrom(null); }), [run]);
   const clock = (hour: number) => `${String(Math.floor(hour) % DAY_HOURS).padStart(2, '0')}:${String(Math.floor(hour % 1 * 60)).padStart(2, '0')}`;
   const value = from === null ? t('all day') : t('{$from} to {$to}', { from: clock(from), to: clock(from + WINDOW_HOURS) });

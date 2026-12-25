@@ -37,9 +37,13 @@ export const getLabTexts = createTexts({
   'Time between the last pictures. Below the line it is smoother than 60 per second. Without movement the chart draws nothing.':
     'Zeit zwischen den letzten Bildern. Unter der Linie sind es mehr als 60 pro Sekunde. Ohne Bewegung zeichnet das Diagramm nichts.',
 
+  'The memory of this browser is not enough for {$count :number} stars. The ones you see stay.': 'Der Speicher dieses Browsers reicht nicht für {$count :number} Sterne. Die sichtbaren bleiben.',
+  '{$count :number} stars could not be loaded. The ones you see stay.': '{$count :number} Sterne ließen sich nicht laden. Die sichtbaren bleiben.',
+  'Close': 'Schließen',
+  'Chart: arrow keys move, plus and minus zoom, 0 shows everything': 'Diagramm: Pfeiltasten verschieben, Plus und Minus zoomen, 0 zeigt alles',
   'Placing the stars…': 'Die Sterne werden verteilt …',
   '{$count :number} stars.': '{$count :number} Sterne.',
-  '{$count :number} stars. Each one is a row of data.': '{$count :number} Sterne. Jeder ist eine Zeile Daten.',
+  '{$count :number} stars. Each one is a row of data.': '{$count :number} Sterne. Jeder Stern ist eine Datenzeile.',
   'Close enough to pick one.': 'Nah genug, um einen anzufassen.',
   'Now you.': 'Jetzt du.',
   'Stars': 'Sterne',
@@ -49,7 +53,7 @@ export const getLabTexts = createTexts({
   'Points': 'Punkte',
   'Heatmap': 'Heatmap',
   'Drag to': 'Ziehen',
-  'Move': 'Bewegt',
+  'Move': 'Verschieben',
   'Lasso': 'Lasso',
   'Fly again': 'Noch einmal fliegen',
   'Whole galaxy': 'Ganze Galaxie',
@@ -77,14 +81,14 @@ export const getLabTexts = createTexts({
   'Last time the page closed at {$count :number} points. That is probably where the memory of this browser ends.':
     'Beim letzten Mal schloss sich die Seite bei {$count :number} Punkten. Vermutlich endet dort der Speicher dieses Browsers.',
   'How many points can this device handle?': 'Wie viele Punkte schafft dieses Gerät?',
-  'The test flies through a galaxy from {$from :number} to {$to :number} points, and every picture is drawn anew. It takes less than a minute. Keep this page visible.':
+  'The test flies through a galaxy of {$from :number} to {$to :number} points, and every picture is drawn anew. It takes less than a minute. Keep this page visible.':
     'Der Test fliegt durch eine Galaxie mit {$from :number} bis {$to :number} Punkten und zeichnet jedes Bild neu. Er dauert weniger als eine Minute. Lass diese Seite sichtbar.',
   'What it draws': 'Was er zeichnet',
   'Start the test': 'Test starten',
   'Points: like a normal scatter plot. WebGPU draws a sample when there are more than a million.':
-    'Punkte: wie ein normales Streudiagramm. WebGPU zeichnet ab einer Million eine Stichprobe.',
+    'Punkte: wie ein normales Streudiagramm. WebGPU zeichnet bei mehr als einer Million eine Stichprobe.',
   'Density: counts every single point again for every picture. Much harder for the graphics card.':
-    'Dichte: zählt für jedes Bild jeden einzelnen Punkt neu. Viel härter für die Grafikkarte.',
+    'Dichte: zählt für jedes Bild jeden einzelnen Punkt neu. Das fordert die Grafikkarte viel stärker.',
   'Measuring the screen…': 'Der Bildschirm wird gemessen …',
   'Once more from the start, to see if the device got slower': 'Noch einmal von vorn: Ist das Gerät langsamer geworden?',
   '{$count :number} points': '{$count :number} Punkte',
@@ -112,9 +116,11 @@ export const getLabTexts = createTexts({
   'Even the smallest level was too much for this device.': 'Schon die kleinste Stufe war zu viel für dieses Gerät.',
   'No limit found up to {$count :number} points.': 'Bis {$count :number} Punkte keine Grenze gefunden.',
   'Smooth up to {$count :number} points.': 'Flüssig bis {$count :number} Punkte.',
-  'With {$count :number} it fell below 30 pictures per second, twice in a row.': 'Mit {$count :number} waren es zweimal hintereinander weniger als 30 Bilder pro Sekunde.',
+  'With {$count :number} more than one picture in 20 took longer than {$limit :number} ms, twice in a row. That is when movement starts to look torn.':
+    'Mit {$count :number} dauerte zweimal hintereinander mehr als eins von 20 Bildern länger als {$limit :number} ms. Ab da ruckelt die Bewegung.',
   'With {$count :number} the complete picture took longer than a second, twice in a row.': 'Mit {$count :number} dauerte das vollständige Bild zweimal hintereinander länger als eine Sekunde.',
   'With {$count :number} the memory of the browser ran out.': 'Mit {$count :number} reichte der Speicher des Browsers nicht mehr.',
+  'With {$count :number} the graphics card gave up.': 'Mit {$count :number} gab die Grafikkarte auf.',
   'With {$count :number} the chart did not start.': 'Mit {$count :number} startete das Diagramm nicht.',
   'A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.':
     'Ein Viertel der Pixel half am meisten: Die Grafikkarte muss zu viele Pixel füllen. Ein kleineres Fenster ist schneller.',
@@ -122,13 +128,15 @@ export const getLabTexts = createTexts({
   'The other renderer helped most. You can switch in the header.': 'Der andere Renderer half am meisten. Du kannst oben in der Kopfzeile wechseln.',
   'Neither fewer pixels nor fewer points nor the other renderer helped much. Other programs or the processor may be the limit.':
     'Weder weniger Pixel noch weniger Punkte noch der andere Renderer halfen viel. Vielleicht bremsen andere Programme oder der Prozessor.',
+  'Neither fewer pixels nor fewer points helped much. Other programs or the processor may be the limit.':
+    'Weder weniger Pixel noch weniger Punkte halfen viel. Vielleicht bremsen andere Programme oder der Prozessor.',
   'This browser draws without the graphics card. With one it would be much faster.': 'Dieser Browser zeichnet ohne Grafikkarte. Mit einer wäre es viel schneller.',
   'WebGPU draws at most a million points at once, chosen so that the shape stays. WebGL2 draws all of them. Selecting always checks every point.':
     'WebGPU zeichnet höchstens eine Million Punkte auf einmal und wählt sie so, dass die Form bleibt. WebGL2 zeichnet alle. Eine Auswahl prüft immer jeden Punkt.',
   'At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.':
     'Am Ende brauchte die erste Stufe {$share} länger als zu Beginn. Das Gerät wurde langsamer, zum Beispiel durch Wärme.',
-  '19 of 20 pictures were faster than the bar. The line marks 30 per second. Complete: how long all points take to appear once the camera stops.':
-    '19 von 20 Bildern waren schneller als der Balken. Der Strich steht für 30 pro Sekunde. Vollständig: wie lange alle Punkte brauchen, sobald die Kamera hält.',
+  '19 of 20 pictures were faster than the bar. The line marks the limit of {$limit :number} ms. Complete: how long all points take to appear once the camera stops.':
+    '19 von 20 Bildern waren schneller als der Balken. Der Strich steht für die Grenze von {$limit :number} ms. Vollständig: wie lange alle Punkte brauchen, sobald die Kamera hält.',
   'This screen shows {$count :number} pictures per second, so nothing can be faster.': 'Dieser Bildschirm zeigt {$count :number} Bilder pro Sekunde, schneller geht es also nicht.',
 
   'Your rules': 'Deine Regeln',
@@ -145,7 +153,7 @@ export const getLabTexts = createTexts({
   'zooms': 'zoomt',
   'selects': 'wählt aus',
   'Match your rule': 'Passen zu deiner Regel',
-  'Time for a new rule': 'Zeit für eine neue Regel',
+  'The last rule took': 'Dauer der letzten Regel',
   'You decide how each row looks and what each gesture does. Move the slider and watch both the stars and the code.':
     'Du bestimmst, wie jede Zeile aussieht und was jede Geste tut. Schieb den Regler und beobachte die Sterne und den Code.',
   '{$matches :number} stars match. Done in {$time :number} ms.': '{$matches :number} Sterne passen. Fertig in {$time :number} ms.',
@@ -195,7 +203,7 @@ export const getLabTexts = createTexts({
   'New places in every picture': 'Neue Orte in jedem Bild',
   'Now write something of your own.': 'Jetzt schreib selbst etwas.',
   'Every point is a row of data and gets a new place in every single picture. Type something, then chase the points with your pointer or finger.':
-    'Jeder Punkt ist eine Zeile Daten und bekommt in jedem einzelnen Bild einen neuen Ort. Tipp etwas ein und scheuch die Punkte dann mit der Maus oder dem Finger.',
+    'Jeder Punkt ist eine Datenzeile und bekommt in jedem einzelnen Bild einen neuen Ort. Tipp etwas ein und scheuch die Punkte dann mit der Maus oder dem Finger.',
 
   'Data stream': 'Datenstrom',
   'Connecting the sensors…': 'Die Sensoren werden verbunden …',
@@ -229,7 +237,7 @@ export const getLabTexts = createTexts({
   'Highlight': 'Hervorheben',
   'the habits': 'die Gewohnheiten',
   'the strange ones': 'die seltsamen',
-  'Point at a line': 'Zeig auf eine Linie',
+  'Tap or point at a line': 'Tipp oder zeig auf eine Linie',
   'Home {$home :number}': 'Haushalt {$home :number}',
   '{$value} kW': '{$value} kW',
   'Usual day': 'Gewöhnlicher Tag',

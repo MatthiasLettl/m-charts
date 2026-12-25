@@ -1,5 +1,5 @@
-import { Maximize, Plane, Sparkles, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Maximize, Plane, Sparkles, TriangleAlert, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
 import { createLazyIndexedArray } from '../../data/identity.ts';
@@ -9,17 +9,20 @@ import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
+import { cn } from '../../lib/utils.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { prefersReducedMotion, wait, type Place } from './camera.ts';
 import { DragShape } from './DragShape.tsx';
 import { LabChoice } from './LabControls.tsx';
+import { PlotHost } from './PlotHost.tsx';
+import { PROGRESS } from './progress.ts';
 import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky } from './skyPlot.ts';
 import { Stage } from './Stage.tsx';
 import { StarNote, type StarDetails } from './StarNote.tsx';
+import { steerSky, useSteeringKeys } from './steering.ts';
 import { useLabParam } from './useLabParam.ts';
-import { useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
-import { useSkyKeys } from './useSkyKeys.ts';
+import { isMemoryError, useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
 
 const FIRST = 1_000_000;
 const LARGE = ['5000000', '1000000', '10000000'] as const;
@@ -34,7 +37,7 @@ const LOOK_NAMES = { density: 'Density', heatmap: 'Heatmap', points: 'Points' } 
 const CLUSTER: Place = { span: 0.075, x: 0.8, y: -0.427 };
 const toSecret = ({ span }: Place): Place => ({ span: SECRET.radius * (span > 2.2 ? 5 : 3), x: SECRET.x, y: SECRET.y });
 
-interface Galaxy extends LabRun { readonly change: (stars: Stars) => void; readonly getStars: () => Stars; readonly sky: Sky }
+interface Galaxy extends LabRun { readonly change: (stars: Stars) => void; readonly dim: () => void; readonly getStars: () => Stars; readonly sky: Sky }
 
 const toColumns = (stars: Stars, themeMode: ThemeMode) => ({
   color: stars[themeMode], colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(stars.x.length, String), size: stars.size, x: stars.x, y: { y: stars.y },
@@ -43,6 +46,9 @@ const toLook = (look: Look) => ({
   heatmapBinSizePx: 6, heatmapPalette: 'magma' as const, overviewMode: look === 'points' ? 'points' as const : 'density' as const,
   pointSizeScale: 0.5, visualizationMode: look === 'heatmap' ? look : 'points' as const,
 });
+
+/** What there is to say about the stars, above them. */
+const PILL = 'absolute top-3 left-1/2 z-10 m-0 inline-flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card py-1 pr-1 pl-4 text-[0.8125rem] whitespace-nowrap tabular-nums shadow-sm roomy:top-5 roomy:max-lg:top-36';
 
 // Once per visit. Afterwards the button starts it again.
 let hasFlown = false;
@@ -59,6 +65,9 @@ export function GalaxyExperiment() {
   const [stars, setStars] = useState(0);
   const [note, setNote] = useState<StarDetails | null>(null);
   const [selected, setSelected] = useState<{ readonly count: number; readonly milliseconds: number } | null>(null);
+  /** From 0 to 1 while more stars are on their way. */
+  const [arriving, setArriving] = useState<number | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
   const flightRef = useRef<AbortController | null>(null);
   const latestRef = useRef({ look, themeMode });
   useEffect(() => { latestRef.current = { look, themeMode }; }, [look, themeMode]);
@@ -69,30 +78,35 @@ export function GalaxyExperiment() {
     const { look: startLook, themeMode: startTheme } = latestRef.current;
     const isShow = !hasFlown && !prefersReducedMotion();
     let opacityScale = 1;
-    const dim = (width: number) => {
+    /** A few stars leave room between them, and many would glare without the density. */
+    const dim = () => {
+      if (sky === null) return;
+      const { max, min } = sky.plot.commands.getStateSnapshot().viewport.x;
+      const width = max - min;
       const next = current.x.length > FIRST || latestRef.current.look !== 'density' ? 1 : width > 1.4 ? (host.clientWidth < 700 ? 0.25 : 0.4) : width > 0.4 ? 0.7 : 1;
       if (next === opacityScale) return;
       opacityScale = next;
-      sky?.plot.update({ opacityScale });
+      sky.plot.update({ opacityScale });
     };
     let sky: Sky | null = null;
     sky = await createSky(host, {
       canvasLabel: 'Galaxy', columns: toColumns(current, startTheme), meter, radius: 1, renderer, signal, theme: getSkyTheme(startTheme),
-      // A few stars leave room between them, and many would glare without the density.
-      onViewportChange: (viewport, _reason, phase) => { if (phase === 'commit') dim(viewport.x.max - viewport.x.min); },
       ...(isShow ? { start: (home: Place) => ({ ...home, span: home.span * 2.4 }) } : {}), ...toLook(startLook),
     });
-    const { x } = sky.plot.commands.getStateSnapshot().viewport;
-    dim(x.max - x.min);
+    sky.plot.on('viewportchange', ({ phase }) => { if (phase === 'commit') dim(); });
+    dim();
     setStars(current.x.length);
     return {
       change(next) {
+        // The same row is another star from now on.
+        sky.plot.commands.clearSelection();
+        setNote(null);
+        sky.plot.update({ columns: toColumns(next, latestRef.current.themeMode) });
         current = next;
-        opacityScale = 1;
-        sky.plot.update({ columns: toColumns(next, latestRef.current.themeMode), opacityScale });
+        dim();
         setStars(next.x.length);
       },
-      dispose: sky.dispose, getStars: () => current, info: sky.plot.getDiagnostics(), sky,
+      dim, dispose: sky.dispose, getStars: () => current, info: sky.plot.getDiagnostics(), sky,
     };
   }, [counts, renderer]);
   const session = useLabRun(create);
@@ -102,8 +116,9 @@ export function GalaxyExperiment() {
   const stopFlight = useCallback(() => {
     flightRef.current?.abort();
     flightRef.current = null;
+    sky?.stopFlight();
     setCaption(null);
-  }, []);
+  }, [sky]);
   /** One flight at a time, and none once someone else steers. */
   const fly = useCallback(async (plan: (signal: AbortSignal) => Promise<unknown>) => {
     flightRef.current?.abort();
@@ -120,15 +135,17 @@ export function GalaxyExperiment() {
     const isStill = prefersReducedMotion();
     if (!isStill) {
       say(t('{$count :number} stars.', { count: galaxy.getStars().x.length }));
-      await galaxy.sky.fly(home, 3200, signal);
+      await galaxy.sky.fly(home, 3200);
       // The next stars arrive while nothing moves.
       await wait(900, signal);
       say(t('{$count :number} stars. Each one is a row of data.', { count: galaxy.getStars().x.length }));
       await wait(1300, signal);
-      await galaxy.sky.fly(CLUSTER, 5200, signal);
+      if (signal.aborted) return;
+      await galaxy.sky.fly(CLUSTER, 5200);
       say(t('Close enough to pick one.'));
       await wait(1700, signal);
-      await galaxy.sky.fly({ ...home, span: home.span * 1.02 }, 3400, signal);
+      if (signal.aborted) return;
+      await galaxy.sky.fly({ ...home, span: home.span * 1.02 }, 3400);
     }
     say(t('Now you.'));
     await wait(2200, signal);
@@ -139,12 +156,21 @@ export function GalaxyExperiment() {
     if (run === null) return;
     const loading = new AbortController();
     if (run.getStars().x.length !== Number(points)) {
-      loadLabRows({ count: Number(points), kind: 'stars' }, loading.signal).then(run.change, (error: unknown) => {
-        if (!loading.signal.aborted) console.warn(error);
-      });
+      const { signal } = loading;
+      loadLabRows({ count: Number(points), kind: 'stars' }, signal, setArriving).then((next) => { if (!signal.aborted) run.change(next); }).catch((error: unknown) => {
+        if (signal.aborted) return;
+        console.warn(error);
+        const count = Number(points);
+        setProblem(isMemoryError(error) ? t('The memory of this browser is not enough for {$count :number} stars. The ones you see stay.', { count })
+          : t('{$count :number} stars could not be loaded. The ones you see stay.', { count }));
+        setPoints(String(run.getStars().x.length));
+      }).finally(() => { if (!signal.aborted) setArriving(null); });
     }
-    return () => loading.abort();
-  }, [points, run]);
+    return () => {
+      loading.abort();
+      setArriving(null);
+    };
+  }, [points, run, setPoints, t]);
   const showAroundRef = useRef(showAround);
   useEffect(() => { showAroundRef.current = showAround; }, [showAround]);
   useEffect(() => {
@@ -155,7 +181,10 @@ export function GalaxyExperiment() {
   }, [fly, run, stopFlight]);
 
   useEffect(() => { run?.sky.plot.update({ columns: toColumns(run.getStars(), themeMode), theme: getSkyTheme(themeMode) }); }, [run, themeMode]);
-  useEffect(() => { sky?.plot.update(toLook(look)); }, [look, sky]);
+  useEffect(() => {
+    run?.sky.plot.update(toLook(look));
+    run?.dim();
+  }, [look, run]);
   useEffect(() => {
     sky?.setGestures({
       click: 'event', 'double-click': false, drag: tool === 'lasso' ? 'select' : 'pan', 'shift+move': false, 'touch-double-tap': false,
@@ -189,7 +218,7 @@ export function GalaxyExperiment() {
       setNote(null);
     };
   }, [run, stopFlight]);
-  useSkyKeys(sky, hostRef, stopFlight);
+  useSteeringKeys(hostRef, useMemo(() => (sky === null ? null : steerSky(sky)), [sky]), stopFlight);
 
   return (
     <Stage
@@ -198,14 +227,14 @@ export function GalaxyExperiment() {
       caption={caption}
       controls={(
         <>
-          <LabChoice label={t('Stars')} onChange={setPoints} options={[...counts].sort((a, b) => Number(a) - Number(b)).map((count) => [count, t.compact(Number(count))] as const)} testId="lab-points" value={points} />
+          <LabChoice label={t('Stars')} onChange={(next) => { setProblem(null); setPoints(next); }} options={[...counts].sort((a, b) => Number(a) - Number(b)).map((count) => [count, t.compact(Number(count))] as const)} testId="lab-points" value={points} />
           <LabChoice label={t('Shown as')} onChange={setLook} options={LOOKS.map((value) => [value, t(LOOK_NAMES[value])] as const)} testId="lab-look" value={look} />
           <LabChoice label={t('Drag to')} onChange={setTool} options={[['move', t('Move')], ['lasso', t('Lasso')]]} testId="lab-tool" value={tool} />
           <div className="flex gap-2 max-sm:w-full">
             <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={run === null} onClick={() => { if (run !== null) void fly((signal) => showAround(run, signal)); }} title={t('Fly again')} variant="outline">
               <Plane aria-hidden="true" /><span className="sm:max-xl:sr-only">{t('Fly again')}</span>
             </Button>
-            <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={sky === null} onClick={() => { if (sky !== null) void fly((signal) => sky.fly(sky.home(), 1400, signal)); }} title={t('Whole galaxy')} variant="outline">
+            <Button className="h-9 pointer-coarse:h-10 px-3 max-sm:flex-1" disabled={sky === null} onClick={() => { if (sky !== null) void fly(() => sky.fly(sky.home(), 1400)); }} title={t('Whole galaxy')} variant="outline">
               <Maximize aria-hidden="true" /><span className="sm:max-xl:sr-only">{t('Whole galaxy')}</span>
             </Button>
           </div>
@@ -223,7 +252,7 @@ export function GalaxyExperiment() {
             disabled={sky === null}
             onClick={() => {
               if (sky !== null) void fly(async (signal) => {
-                await sky.fly(toSecret(sky.home()), prefersReducedMotion() ? 0 : 6500, signal);
+                await sky.fly(toSecret(sky.home()), 6500);
                 if (!signal.aborted) setCaption(t('Found it: our logo, made of 6,000 stars.'));
                 await wait(4000, signal);
               });
@@ -237,12 +266,21 @@ export function GalaxyExperiment() {
       title={t('Fly into a galaxy')}
     >
       <div className="absolute" style={BLEED}>
-        <div className="size-full outline-hidden focus-visible:outline-2" data-testid="lab-plot" ref={hostRef} tabIndex={0} />
+        <PlotHost hostRef={hostRef} />
         <DragShape plot={sky?.plot ?? null} />
         {note === null ? null : <StarNote note={note} />}
       </div>
-      {selected === null ? null : (
-        <p className="absolute top-3 left-1/2 z-10 m-0 inline-flex -translate-x-1/2 items-center gap-2 rounded-full border border-border bg-card py-1 pr-1 pl-4 text-[0.8125rem] whitespace-nowrap tabular-nums shadow-sm md:top-5" data-testid="lab-selected" role="status">
+      {problem !== null ? (
+        <p className={cn(PILL, 'w-max max-w-[calc(100%-1.5rem)] rounded-xl pl-3 whitespace-normal roomy:max-w-88')} data-testid="lab-problem" role="alert">
+          <TriangleAlert aria-hidden="true" className="size-4 shrink-0 text-amber-600 dark:text-amber-400" />{problem}
+          <Button aria-label={t('Close')} className="size-7 rounded-full" onClick={() => setProblem(null)} size="icon" variant="ghost"><X aria-hidden="true" /></Button>
+        </p>
+      ) : arriving !== null ? (
+        <p className={cn(PILL, 'py-2 pr-4')} data-testid="lab-arriving" role="status">
+          {t('Placing the stars…')}<progress aria-label={t('Placing the stars…')} className={cn(PROGRESS, 'w-24')} max={1} value={arriving} />
+        </p>
+      ) : selected === null ? null : (
+        <p className={PILL} data-testid="lab-selected" role="status">
           {t('{$count :number} stars selected in {$time :number} ms', { count: selected.count, time: Math.max(1, Math.round(selected.milliseconds)) })}
           <Button aria-label={t('Clear selection')} className="size-7 rounded-full" onClick={() => sky?.plot.commands.clearSelection()} size="icon" variant="ghost"><X aria-hidden="true" /></Button>
         </p>

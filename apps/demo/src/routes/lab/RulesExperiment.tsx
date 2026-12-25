@@ -1,5 +1,5 @@
 import { Check, ChevronDown, Copy } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
 import { Code } from '../../components/ui/code.tsx';
@@ -14,11 +14,12 @@ import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { createRuler } from './createRuler.ts';
 import { DragShape } from './DragShape.tsx';
 import { LabChoice, LabSlider } from './LabControls.tsx';
+import { PlotHost } from './PlotHost.tsx';
 import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky } from './skyPlot.ts';
 import { Stage } from './Stage.tsx';
+import { steerSky, useSteeringKeys } from './steering.ts';
 import { useLabParam } from './useLabParam.ts';
 import { useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
-import { useSkyKeys } from './useSkyKeys.ts';
 
 const DRAGS = ['pan', 'zoom', 'select'] as const;
 type Drag = (typeof DRAGS)[number];
@@ -32,7 +33,7 @@ interface Rules extends LabRun { readonly apply: (rule: Parameters<ReturnType<ty
 /** The code behind what is on the stage, as an application would write it. */
 function writeCode(above: number, look: RuleLook, drag: Drag, note: string): string {
   const rule = {
-    alone: `const activeMask = new Uint32Array(rows / 32);
+    alone: `const activeMask = new Uint32Array(Math.ceil(rows / 32));
 for (let row = 0; row < rows; row += 1) {
   if (kelvin[row] > ${above}) {
     activeMask[row >>> 5] |= 1 << (row & 31);
@@ -71,29 +72,26 @@ export function RulesExperiment() {
   const [drag, setDrag] = useState<Drag>('pan');
   const [result, setResult] = useState<{ readonly matches: number; readonly milliseconds: number } | null>(null);
   const isDark = themeMode === 'dark';
+  const themeRef = useRef(themeMode);
+  useEffect(() => { themeRef.current = themeMode; }, [themeMode]);
 
-  const create = useCallback(async (host: HTMLElement, { meter, onProgress, signal }: LabTools): Promise<Rules> => {
+  const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Rules> => {
     onProgress(0);
     const stars = await loadLabRows({ count, kind: 'stars' }, signal, onProgress);
     onProgress(null);
     const own = { colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(count, String), size: stars.size, x: stars.x, y: { y: stars.y } };
     const sky = await createSky(host, {
-      canvasLabel: 'Galaxy', columns: { ...own, color: stars[themeMode] }, meter, radius: 1,
+      canvasLabel: 'Galaxy', columns: { ...own, color: stars[themeRef.current] }, meter, radius: 1,
       // New looks for every row reach the graphics card sooner with WebGL2.
-      renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(themeMode),
+      renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(themeRef.current),
     });
-    let startedAt = 0;
-    const show = ({ matches, ...columns }: RuleResult) => {
-      sky.plot.update({ columns: { ...own, color: stars[themeMode], ...columns } });
+    const show = ({ matches, ...columns }: RuleResult, startedAt: number) => {
+      sky.plot.update({ columns: { ...own, color: stars[themeRef.current], ...columns } });
       setResult({ matches, milliseconds: performance.now() - startedAt });
-      startedAt = performance.now();
     };
-    const ruler = createRuler({ size: stars.size, temperature: stars.temperature }, show);
+    const ruler = createRuler({ size: stars.size, temperature: stars.temperature }, show, fail);
     return {
-      apply(rule) {
-        startedAt = performance.now();
-        ruler.apply(rule);
-      },
+      apply: ruler.apply,
       dispose() {
         ruler.dispose();
         sky.dispose();
@@ -101,22 +99,22 @@ export function RulesExperiment() {
       },
       info: sky.plot.getDiagnostics(), sky,
     };
-  }, [count, renderer, themeMode]);
+  }, [count, renderer]);
   const session = useLabRun(create);
   const { hostRef, run } = session;
   const sky = run?.sky ?? null;
+  useEffect(() => { sky?.plot.update({ theme: getSkyTheme(themeMode) }); }, [sky, themeMode]);
   useEffect(() => { run?.apply({ above, isDark, look }); }, [above, isDark, look, run]);
   useEffect(() => {
     sky?.setGestures({ 'double-click': false, drag, 'touch-drag': drag, wheel: { action: 'zoom', axisMode: 'xy' } });
     if (drag !== 'select') sky?.plot.commands.clearSelection();
   }, [drag, sky]);
-  useSkyKeys(sky, hostRef, stop);
+  useSteeringKeys(hostRef, useMemo(() => (sky === null ? null : steerSky(sky)), [sky]));
 
   const chooseLook = (next: RuleLook) => {
     setLook(next);
-    if (sky === null) return;
-    if (next === 'shape') void sky.fly(CLOSE, 1600, new AbortController().signal);
-    else if (look === 'shape') void sky.fly(sky.home(), 1200, new AbortController().signal);
+    if (next === 'shape') void sky?.fly(CLOSE, 1600);
+    else if (look === 'shape') void sky?.fly(sky.home(), 1200);
   };
   const code = useMemo(() => writeCode(above, look, drag, t('Your rule, for {$count :number} rows', { count })), [above, count, drag, look, t]);
   return (
@@ -135,7 +133,7 @@ export function RulesExperiment() {
         { isShort: true, label: t('Stars'), value: t('{$count :number} stars', { count }) },
         ...(result === null ? [] : [
           { label: t('Match your rule'), value: t.number(result.matches) },
-          { label: t('Time for a new rule'), value: t('{$value} ms', { value: t.number(Math.round(result.milliseconds)) }) },
+          { label: t('The last rule took'), value: t('{$value} ms', { value: t.number(Math.round(result.milliseconds)) }) },
         ]),
       ]}
       isImmersive
@@ -144,7 +142,7 @@ export function RulesExperiment() {
       title={t('Your rules')}
     >
       <div className="absolute" style={BLEED}>
-        <div className="size-full outline-hidden focus-visible:outline-2" data-testid="lab-plot" ref={hostRef} tabIndex={0} />
+        <PlotHost hostRef={hostRef} />
         <DragShape plot={sky?.plot ?? null} />
       </div>
       {run === null ? null : <CodePanel code={code} status={result === null ? '' : t('{$matches :number} stars match. Done in {$time :number} ms.', { matches: result.matches, time: Math.round(result.milliseconds) })} />}
@@ -152,13 +150,11 @@ export function RulesExperiment() {
   );
 }
 
-const stop = () => {};
-
 /** Next to the stars on wide screens, and folded up below the controls on all others. */
 function CodePanel({ code, status }: { code: string; status: string }) {
   const t = useTexts(getLabTexts);
   return (
-    <aside aria-label={t('The code for this')} className="absolute top-24 right-5 z-10 hidden w-[27rem] rounded-xl border border-border bg-card shadow-lg xl:roomy:block">
+    <aside aria-label={t('The code for this')} className="absolute top-24 right-5 z-10 hidden w-[27rem] rounded-xl border border-border bg-card shadow-lg spacious:block">
       <CodeText code={code} />
       <p className="m-0 border-t border-border px-4 py-2.5 text-xs text-muted-foreground tabular-nums" data-testid="lab-rule-status">{status}</p>
     </aside>
@@ -168,7 +164,7 @@ function CodePanel({ code, status }: { code: string; status: string }) {
 function CodeFold({ code }: { code: string }) {
   const t = useTexts(getLabTexts);
   return (
-    <details className="group w-full xl:roomy:hidden" data-testid="lab-code-fold">
+    <details className="group w-full spacious:hidden" data-testid="lab-code-fold">
       <summary className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 text-[0.8125rem] font-medium [&::-webkit-details-marker]:hidden">
         <ChevronDown aria-hidden="true" className="size-4 transition-transform group-open:rotate-180" />{t('The code for this')}
       </summary>

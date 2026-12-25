@@ -1,20 +1,24 @@
 import type { Rule, RuleResult, RuleRows } from '../../data/lab/rules.ts';
+import RulesWorker from '../../data/lab/rules.worker.ts?worker&inline';
 
 /**
  * Applies rules in a worker, one after the other. While one runs, only the latest of the others waits, so a slider
  * never builds up a queue.
  */
-export function createRuler(rows: RuleRows, onResult: (result: RuleResult) => void) {
-  const worker = new Worker(new URL('../../data/lab/rules.worker.ts', import.meta.url), { type: 'module' });
+export function createRuler(rows: RuleRows, onResult: (result: RuleResult, startedAt: number) => void, onError: (error: Error) => void) {
+  const worker = new RulesWorker();
+  worker.onerror = (event) => onError(new Error(event.message || 'The worker did not start.'));
   worker.postMessage({ rows });
   let isBusy = false;
+  let startedAt = 0;
   let next: Rule | null = null;
   const send = (rule: Rule) => {
     isBusy = true;
+    startedAt = performance.now();
     worker.postMessage({ rule });
   };
   worker.onmessage = ({ data }: MessageEvent<RuleResult>) => {
-    onResult(data);
+    onResult(data, startedAt);
     isBusy = false;
     if (next === null) return;
     const rule = next;

@@ -23,7 +23,7 @@ export function LabBanner({ labTo }: { labTo: string }) {
       <div className="relative p-5 max-lg:border-t max-lg:border-border sm:p-8 lg:flex lg:min-h-[27rem] lg:max-w-[29rem] lg:flex-col lg:justify-center lg:p-12">
         <h2 className="m-0 text-[1.75rem] leading-[1.15] font-semibold tracking-[-0.02em] text-balance sm:text-4xl" id="lab-banner-title">{t('How far does your device go?')}</h2>
         <p className="m-0 mt-4 text-base leading-relaxed text-pretty text-muted-foreground">
-          {t('Fly into a galaxy of five million stars, let half a million new rows arrive per second, or write your name with points. The device test shows where the limit is, and why.')}
+          {t('Fly into a galaxy of millions of stars, let half a million new rows arrive per second, or write your name with points. The device test shows where the limit is, and why.')}
         </p>
         <div className="mt-6 grid gap-2.5 sm:flex">
           <Button asChild size="lg"><Link to={labTo}>{t('Open the lab')}<ArrowRight aria-hidden="true" /></Link></Button>

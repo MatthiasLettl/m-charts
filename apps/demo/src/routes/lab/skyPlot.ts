@@ -1,7 +1,7 @@
 import { createDefaultScatterBindings, createScatterPlot, type DefaultScatterBindingsOptions, type ScatterPlotInstance, type ScatterPlotOptions } from '@matthiaslettl/m-charts';
 
 import type { ThemeMode } from '../../state/themeMode.ts';
-import { animate, easeInOut, fitSpan, getFlightPlace, toPlace, toViewport, type Place } from './camera.ts';
+import { animate, easeInOut, fitSpan, getFlightPlace, prefersReducedMotion, toPlace, toViewport, type Place } from './camera.ts';
 import type { FrameMeter } from './frameMeter.ts';
 
 /** Room that scatter plots keep free for their axes, in CSS pixels. */
@@ -37,14 +37,15 @@ const getRect = (host: HTMLElement) => ({
 
 export interface Sky {
   readonly dispose: () => void;
-  /** Ends when someone else moves the picture. */
-  readonly fly: (to: Place, durationMs: number, signal: AbortSignal, ease?: (share: number) => number) => Promise<boolean>;
+  /** Ends when someone else moves the picture. Without motion it is there at once. */
+  readonly fly: (to: Place, durationMs: number) => Promise<boolean>;
   readonly getPlace: () => Place;
   readonly home: () => Place;
   readonly plot: ScatterPlotInstance;
   readonly plotId: string;
   readonly setGestures: (gestures: NonNullable<DefaultScatterBindingsOptions['gestures']>) => void;
   readonly show: (place: Place) => void;
+  readonly stopFlight: () => void;
 }
 
 /** A picture of stars that anyone can move through, with the same scale in both directions. */
@@ -70,25 +71,38 @@ export async function createSky(host: HTMLElement, { meter, radius, start, ...op
   resizing.observe(host);
   plot.on('viewportrender', meter.draw);
   plot.on('metrics', meter.metrics);
-  plot.on('viewportchange', ({ viewport }) => { place = toPlace(viewport as ReturnType<typeof toViewport>, ID); });
+  let flight: AbortController | null = null;
+  const stopFlight = () => {
+    flight?.abort();
+    flight = null;
+  };
+  plot.on('viewportchange', ({ phase, reason, viewport }) => {
+    place = toPlace(viewport as ReturnType<typeof toViewport>, ID);
+    // A turn of the wheel ends a moment later, when the next flight may have started already.
+    if (reason !== 'programmatic' && phase === 'preview') stopFlight();
+  });
   let binding: { dispose: () => void } | null = null;
   let isDisposed = false;
-  const show = (next: Place, phase: 'commit' | 'preview' = 'commit') => plot.commands.setViewport(toViewport(next, size, ID), 'programmatic', phase);
+  const move = (next: Place, phase: 'commit' | 'preview' = 'commit') => plot.commands.setViewport(toViewport(next, size, ID), 'programmatic', phase);
   return {
     dispose() {
       if (isDisposed) return;
       isDisposed = true;
+      stopFlight();
       resizing.disconnect();
       plot.dispose();
     },
-    async fly(to, durationMs, signal, ease = easeInOut) {
+    async fly(to, durationMs) {
+      stopFlight();
+      const own = new AbortController();
+      flight = own;
       const from = place;
       // WebGPU draws every picture anew. WebGL2 moves the last one in between, which is faster with many points.
       const every = plot.renderer === 'webgpu' ? 1 : 8;
       let frame = 0;
-      return animate(durationMs, signal, (share) => {
+      return animate(prefersReducedMotion() ? 0 : durationMs, own.signal, (share) => {
         frame += 1;
-        show(getFlightPlace(from, to, ease(share)), share === 1 || frame % every === 0 ? 'commit' : 'preview');
+        move(getFlightPlace(from, to, easeInOut(share)), share === 1 || frame % every === 0 ? 'commit' : 'preview');
       });
     },
     getPlace: () => place,
@@ -97,6 +111,10 @@ export async function createSky(host: HTMLElement, { meter, radius, start, ...op
       binding?.dispose();
       binding = plot.use(createDefaultScatterBindings({ asyncSelection: true, easterEgg: false, gestures, inputElement: host, suppressContextMenu: true }));
     },
-    show,
+    show(next) {
+      stopFlight();
+      move(next);
+    },
+    stopFlight,
   };
 }

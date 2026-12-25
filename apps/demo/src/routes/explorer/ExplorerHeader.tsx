@@ -54,9 +54,9 @@ export function ExplorerHeader({ gpu, links: ownLinks, openButton, overviewTo, r
       <div className="flex h-14 min-w-0 items-center gap-3 px-3 sm:px-4">
         <BrandLink to={overviewTo} />
         {sentence === null ? null : (
-          <p className="m-0 min-w-0 truncate text-[0.8125rem] text-muted-foreground max-sm:hidden md:max-lg:hidden" data-testid="explorer-sentence">{sentence}</p>
+          <p className="m-0 min-w-0 truncate text-[0.8125rem] text-muted-foreground max-sm:hidden" data-testid="explorer-sentence">{sentence}</p>
         )}
-        <nav aria-label={t('Site')} className="ml-auto flex shrink-0 items-center gap-0.5 max-md:hidden">
+        <nav aria-label={t('Site')} className="ml-auto flex shrink-0 items-center gap-0.5 max-lg:hidden">
           <Popover aria-label={t('Renderer')} content={drawnBy} size="sm" variant="ghost">
             <span
               aria-hidden="true"
@@ -70,9 +70,9 @@ export function ExplorerHeader({ gpu, links: ownLinks, openButton, overviewTo, r
           <LanguageSwitch />
           <ThemeModeSwitch />
         </nav>
-        <div className="flex shrink-0 items-center gap-1 max-md:ml-auto">
+        <div className="flex shrink-0 items-center gap-1 max-lg:ml-auto">
           {openButton}
-          <span className="md:hidden">
+          <span className="lg:hidden">
             <Popover
               aria-label={t('Menu')}
               content={(

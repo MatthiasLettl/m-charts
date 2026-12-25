@@ -214,6 +214,127 @@ test('too little memory and a lost graphics card end in words or in a new start'
   await expect.poll(() => countColors(page), { timeout: 20_000 }).toBeGreaterThan(40);
 });
 
+test('stars that do not arrive leave the ones before, and say so', async ({ page }) => {
+  await page.addInitScript(() => {
+    const Real = window.Worker;
+    Object.assign(window, { isFull: false });
+    window.Worker = class extends Real {
+      constructor(...values: ConstructorParameters<typeof Worker>) {
+        if ((window as unknown as { isFull: boolean }).isFull) throw new RangeError('Array buffer allocation failed');
+        super(...values);
+      }
+    };
+  });
+  await open(page, `renderer=webgl2${HAS_GPU ? '&points=1000000' : ''}`);
+  await ready(page);
+  const stars = page.getByTestId('lab-points');
+  const before = await stars.getByRole('radio', { checked: true }).textContent();
+  await page.getByTestId('lab-tool').getByText('Lasso').click();
+  await page.mouse.move(540, 300);
+  await page.mouse.down();
+  for (const [x, y] of [[740, 300], [740, 450], [540, 450], [540, 310]] as const) await page.mouse.move(x, y, { steps: 4 });
+  await page.mouse.up();
+  await expect(page.getByTestId('lab-selected')).toBeVisible();
+  await page.evaluate(() => { Object.assign(window, { isFull: true }); });
+  await stars.getByRole('radio', { checked: false }).last().click();
+  await expect(page.getByRole('alert')).toContainText('The ones you see stay.');
+  await expect(stars.getByRole('radio', { checked: true })).toHaveText(before!);
+  await page.getByRole('button', { name: 'Close' }).click();
+  await expect(page.getByTestId('lab-selected')).toBeVisible();
+  // A million stars take minutes without a graphics card.
+  if (!HAS_GPU) return;
+  // The same rows are other stars after a change.
+  await page.evaluate(() => { Object.assign(window, { isFull: false }); });
+  await stars.getByRole('radio', { checked: false }).last().click();
+  await expect(page.getByTestId('lab-selected')).toHaveCount(0);
+  await expect(page.getByTestId('lab-arriving')).toHaveCount(0);
+});
+
+test('a graphics card that gives up ends the device test', async ({ page }) => {
+  await open(page, 'experiment=test&renderer=webgl2');
+  await page.getByTestId('lab-test-start').click();
+  await expect(page.getByTestId('lab-test-status')).toContainText('points');
+  await expect(page.getByTestId('lab-stage').locator('canvas').first()).toBeVisible();
+  await page.waitForTimeout(500);
+  await page.evaluate(() => {
+    for (const canvas of document.querySelectorAll<HTMLCanvasElement>('[data-testid="lab-stage"] canvas')) canvas.getContext('webgl2')?.getExtension('WEBGL_lose_context')?.loseContext();
+  });
+  await expect(page.getByTestId('lab-test-card')).toContainText('the graphics card gave up');
+});
+
+test('the wall keeps its time of day', async ({ page }) => {
+  test.skip(!HAS_GPU, 'Twelve charts with 300,000 rows each take minutes without a graphics card.');
+  await open(page, 'experiment=wall&renderer=webgl2');
+  await expect(page.getByTestId('lab-hour')).toBeEnabled({ timeout: 30_000 });
+  await page.getByTestId('lab-hour').press('End');
+  const matches = page.getByTestId('lab-matches');
+  await expect(matches).not.toContainText('100,000 of');
+  await page.getByTestId('lab-rides').getByRole('radio', { checked: false }).first().click();
+  await expect(matches).toContainText('of 300,000');
+  await expect(matches).not.toContainText('300,000 of');
+});
+
+test('the stream stands still on request', async ({ page }) => {
+  await open(page, 'experiment=stream&renderer=webgl2&rate=slow');
+  await ready(page);
+  await expect(page.getByTestId('lab-arrived')).toContainText('rows');
+  const axis = async () => (await page.getByTestId('lab-stage').textContent())!;
+  const start = await axis();
+  // Nothing moves before the first rows have filled the picture.
+  await expect.poll(axis, { timeout: 20_000 }).not.toBe(start);
+  await page.getByTestId('lab-follow').getByText('your view').click();
+  await page.waitForTimeout(300);
+  const still = await axis();
+  await page.waitForTimeout(1500);
+  expect(await axis()).toBe(still);
+  await expect(page.getByTestId('lab-follow').getByRole('radio', { checked: true })).toHaveText('your view');
+});
+
+test('the keyboard moves the stream, the globe and the lines, and closes the diagnosis', async ({ page }) => {
+  for (const experiment of ['stream', 'globe', 'lines']) {
+    await open(page, `experiment=${experiment}&renderer=webgl2`);
+    await ready(page);
+    await expect(isBusy(page)).toHaveCount(0, { timeout: 30_000 });
+    if (experiment === 'stream') await page.getByTestId('lab-follow').getByText('your view').click();
+    if (experiment === 'globe') await page.getByTestId('lab-motion').getByText('nothing').click();
+    await page.waitForTimeout(500);
+    const picture = async () => (await page.getByTestId('lab-stage').screenshot()).toString('base64');
+    await page.getByTestId('lab-plot').focus();
+    const before = await picture();
+    await page.keyboard.press('+');
+    await page.keyboard.press('ArrowRight');
+    await expect.poll(async () => (await picture()) === before, experiment).toBe(false);
+  }
+  const hud = page.getByTestId('lab-hud');
+  await hud.click();
+  await expect(page.getByTestId('lab-diagnosis')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('lab-diagnosis')).toHaveCount(0);
+  await expect(hud).toBeFocused();
+});
+
+test('tablets and low windows have room for everything', async ({ page }) => {
+  for (const width of [768, 1024]) {
+    await page.setViewportSize({ height: 900, width });
+    for (const path of ['/lab', '/explorer']) {
+      await page.goto(`${path}?renderer=webgl2&lang=de`);
+      await expect(page.getByRole('banner')).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${path} at ${width}`).toBeLessThanOrEqual(0);
+    }
+  }
+  await open(page, 'experiment=rules&renderer=webgl2&look=alone');
+  for (const size of [{ height: 600, width: 1280 }, { height: 720, width: 1280 }]) {
+    await page.setViewportSize(size);
+    const code = page.getByRole('complementary');
+    if (size.height < 720) await expect(code).toHaveCount(0);
+    else {
+      await expect(code).toBeVisible({ timeout: 30_000 });
+      const [panel, controls] = [(await code.boundingBox())!, (await page.getByTestId('lab-controls').boundingBox())!];
+      expect(panel.y + panel.height).toBeLessThan(controls.y);
+    }
+  }
+});
+
 for (const [name, size] of [['a phone', { height: 844, width: 390 }], ['a phone on its side', { height: 390, width: 844 }]] as const) {
   test(`on ${name} everything fits and works in German`, async ({ page }) => {
     await page.setViewportSize(size);

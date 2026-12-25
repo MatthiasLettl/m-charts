@@ -24,6 +24,8 @@ export interface LabSession<Run extends LabRun> {
 }
 
 export interface LabTools {
+  /** Ends an experiment that already runs, and tells why. */
+  readonly fail: (error: unknown) => void;
   readonly meter: FrameMeter;
   readonly onProgress: (share: number | null) => void;
   readonly signal: AbortSignal;
@@ -58,7 +60,16 @@ export function useLabRun<Run extends LabRun>(create: (host: HTMLElement, tools:
       restoring = window.setTimeout(restart, RESTORE_MS);
     }, { capture: true, signal });
     host.addEventListener('webglcontextrestored', () => clearTimeout(restoring), { capture: true, signal });
-    create(host, { meter, onProgress: (share) => { if (!signal.aborted) setProgress(share); }, signal }).then((next) => {
+    const fail = (error: unknown) => {
+      if (signal.aborted) return;
+      console.warn(error);
+      created?.dispose();
+      created = null;
+      setRun(null);
+      setProgress(null);
+      setFailure(isMemoryError(error) ? 'memory' : 'other');
+    };
+    create(host, { fail, meter, onProgress: (share) => { if (!signal.aborted) setProgress(share); }, signal }).then((next) => {
       if (signal.aborted) {
         next.dispose();
         return;
@@ -66,12 +77,7 @@ export function useLabRun<Run extends LabRun>(create: (host: HTMLElement, tools:
       created = next;
       setProgress(null);
       setRun(next);
-    }, (error: unknown) => {
-      if (signal.aborted) return;
-      console.warn(error);
-      setProgress(null);
-      setFailure(isMemoryError(error) ? 'memory' : 'other');
-    });
+    }, fail);
     return () => {
       running.abort(new DOMException('The experiment ended.', 'AbortError'));
       clearTimeout(restoring);

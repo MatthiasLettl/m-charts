@@ -14,8 +14,8 @@ export const getOverviewTexts = createTexts({
 
   'Lab': 'Lab',
   'How far does your device go?': 'Wie viel schafft dein Gerät?',
-  'Fly into a galaxy of five million stars, let half a million new rows arrive per second, or write your name with points. The device test shows where the limit is, and why.':
-    'Flieg in eine Galaxie aus fünf Millionen Sternen, lass jede Sekunde eine halbe Million neue Zeilen ankommen oder schreib deinen Namen mit Punkten. Der Gerätetest zeigt, wo die Grenze liegt und warum.',
+  'Fly into a galaxy of millions of stars, let half a million new rows arrive per second, or write your name with points. The device test shows where the limit is, and why.':
+    'Flieg in eine Galaxie aus Millionen Sternen, lass jede Sekunde eine halbe Million neue Zeilen ankommen oder schreib deinen Namen mit Punkten. Der Gerätetest zeigt, wo die Grenze liegt und warum.',
   'Open the lab': 'Lab öffnen',
   'Test my device': 'Mein Gerät testen',
 

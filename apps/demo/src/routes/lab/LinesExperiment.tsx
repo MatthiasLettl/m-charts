@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createDefaultLineAxes, createDefaultLineBindings, createLinePlot, type LinePlotInstance } from '@matthiaslettl/m-charts';
 
 import { createLazyIndexedArray } from '../../data/identity.ts';
 import { FIRST_STRANGE, HABITS, type Habit, type Homes } from '../../data/lab/homes.ts';
 import { loadLabRows } from '../../data/lab/loadLabRows.ts';
-import { isSmallDevice } from '../../data/loadTable.ts';
+import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
@@ -13,12 +13,16 @@ import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { getLineTheme } from '../../theme/plotTheme.ts';
 import { DragShape } from './DragShape.tsx';
 import { LabChoice, LabSlider } from './LabControls.tsx';
+import { PlotHost } from './PlotHost.tsx';
 import { Stage } from './Stage.tsx';
+import { moveRange, useSteeringKeys, type Steering } from './steering.ts';
 import { useLabParam } from './useLabParam.ts';
 import { useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
 
 /** More lines have fewer points each, so that a page can hold them. */
-const SIZES = { few: { homes: 1000, steps: 1441 }, many: { homes: 10_000, steps: 481 }, most: { homes: 50_000, steps: 97 } } as const;
+const SIZES: Readonly<Record<'few' | 'many' | 'most', { readonly homes: number; readonly steps: number }>> = { few: { homes: 1000, steps: 1441 }, many: { homes: 10_000, steps: 481 }, most: { homes: 50_000, steps: 97 } };
+/** A phone starts with less than a million points. */
+const SMALL_SIZES: typeof SIZES = { few: { homes: 1000, steps: 241 }, many: { homes: 10_000, steps: 97 }, most: SIZES.most };
 type Size = keyof typeof SIZES;
 /** Lines that lie on top of each other need to be faint, or they turn into one area. */
 const OPACITY: Readonly<Record<Size, number>> = { few: 25, many: 6, most: 2 };
@@ -44,8 +48,8 @@ export function LinesExperiment() {
   const [renderer] = useDemoRenderer();
   const [isSmall] = useState(isSmallDevice);
   const sizes = isSmall ? ['few', 'many'] as const : ['few', 'many', 'most'] as const;
-  const [size, setSize] = useLabParam<Size>('lines', sizes, isSmall ? 'few' : 'many');
-  const { homes: count, steps } = isSmall ? { ...SIZES[size], steps: Math.min(241, SIZES[size].steps) } : SIZES[size];
+  const [size, setSize] = useLabParam<Size>('lines', sizes, drawsOnCpu() ? 'few' : 'many');
+  const { homes: count, steps } = (isSmall ? SMALL_SIZES : SIZES)[size];
   const [opacity, setOpacity] = useState(OPACITY[size]);
   const [shows, setShows] = useLabParam('show', ['all', 'strange'] as const);
   const [hover, setHover] = useState<{ readonly home: number; readonly hour: number; readonly power: number } | null>(null);
@@ -98,6 +102,7 @@ export function LinesExperiment() {
   }, [count, renderer, size, steps, themeMode]);
   const session = useLabRun(create);
   const { hostRef, run } = session;
+  useSteeringKeys(hostRef, useMemo(() => (run === null ? null : steer(run.plot)), [run]));
   useEffect(() => { run?.setLook({ opacity, shows }); }, [opacity, run, shows]);
   const habit = hover === null || run === null ? null : HABITS[run.homes.habits[hover.home]!]!;
   return (
@@ -112,7 +117,7 @@ export function LinesExperiment() {
           <LabSlider format={(value) => t.number(value / 100, { style: 'percent' })} label={t('Opacity of each line')} max={60} min={1} onChange={setOpacity} step={1} testId="lab-opacity" value={opacity} />
           <LabChoice label={t('Highlight')} onChange={setShows} options={[['all', t('the habits')], ['strange', t('the strange ones')]]} testId="lab-highlight" value={shows} />
           <p className="m-0 flex h-9 pointer-coarse:h-10 items-center gap-2 text-[0.8125rem] text-muted-foreground tabular-nums sm:ml-auto" data-testid="lab-home">
-            {hover === null || habit === null ? t('Point at a line') : (
+            {hover === null || habit === null ? t('Tap or point at a line') : (
               <>
                 <span aria-hidden="true" className="size-2 rounded-full" style={{ background: `rgb(${getColor(themeMode, habit).join(' ')})` }} />
                 <span className="text-foreground">{t('Home {$home :number}', { home: hover.home + 1 })}</span>
@@ -142,11 +147,22 @@ export function LinesExperiment() {
       title={t('{$count :number} lines', { count })}
     >
       <div className="absolute inset-y-0 right-0 -left-8 sm:left-0">
-        <div className="size-full" data-testid="lab-plot" ref={hostRef} />
+        <PlotHost hostRef={hostRef} />
         <DragShape plot={run?.plot ?? null} />
       </div>
     </Stage>
   );
+}
+
+function steer({ commands }: LinePlotInstance): Steering {
+  const [allX, allY] = [VIEWPORT.x, VIEWPORT.yByPlot[ID]!];
+  const move = (right: number, up: number, factor: number) => {
+    const { x, yByPlot } = commands.getStateSnapshot().viewport;
+    commands.setViewport({
+      x: moveRange(x, { by: right, factor, limits: allX }), yByPlot: { [ID]: moveRange(yByPlot[ID]!, { by: up, factor, limits: allY }) },
+    }, 'programmatic');
+  };
+  return { home: () => commands.setViewport(VIEWPORT, 'programmatic'), pan: (right, up) => move(right, up, 1), zoom: (factor) => move(0, 0, factor) };
 }
 
 function formatClock(hour: number): string {

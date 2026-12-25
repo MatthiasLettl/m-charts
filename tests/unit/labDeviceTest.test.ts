@@ -4,8 +4,9 @@ import { getLabTexts } from '../../apps/demo/src/intl/texts/lab.ts';
 import { easeInOut, fitSpan, getFlightPlace, toPlace, toViewport } from '../../apps/demo/src/routes/lab/camera.ts';
 import { createCrashGuard } from '../../apps/demo/src/routes/lab/deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, writeReport, type DeviceInfo } from '../../apps/demo/src/routes/lab/deviceTest/describeReport.ts';
-import { findCause, runDeviceTest, type Step, type StepResult } from '../../apps/demo/src/routes/lab/deviceTest/runDeviceTest.ts';
-import { quantile } from '../../apps/demo/src/routes/lab/frameMeter.ts';
+import { findCause, runDeviceTest, type DeviceTestSetup, type Step, type StepResult } from '../../apps/demo/src/routes/lab/deviceTest/runDeviceTest.ts';
+import { getGaps, isNewPicture, quantile } from '../../apps/demo/src/routes/lab/frameMeter.ts';
+import { moveRange } from '../../apps/demo/src/routes/lab/steering.ts';
 import { getColumns, getTiles } from '../../apps/demo/src/routes/lab/wall.ts';
 
 // The camera keeps the shape of the picture, and shows everything on wide and narrow screens.
@@ -27,6 +28,20 @@ for (let share = 0; share <= 1; share += 0.05) {
 
 assert.deepEqual([quantile([], 0.95), quantile([5], 0.95), quantile([4, 1, 3, 2], 0.5)], [0, 5, 2]);
 
+// A long wait counts, wherever it is. The short ones at both ends only depend on where the clock started.
+assert.deepEqual(getGaps([110, 120, 620, 630], 100, 635), [10, 500, 10]);
+assert.deepEqual(getGaps([110, 120], 100, 900), [10, 780]);
+assert.deepEqual(getGaps([], 100, 2300), [2200]);
+// WebGPU moves the last picture while the next one is not ready, and reports each one twice.
+const picture = (detail: object) => isNewPicture({ detail: JSON.stringify(detail), phase: 'render' });
+assert.deepEqual([picture({ cachedInteractionFrame: false }), picture({ cachedInteractionFrame: true }), picture({ profileOnly: true })], [true, false, false]);
+assert.deepEqual([isNewPicture({ phase: 'render' }), isNewPicture({ phase: 'layout' })], [true, false]);
+
+// The keyboard never leaves the data.
+assert.deepEqual(moveRange({ max: 10, min: 0 }, { by: 0.5 }), { max: 15, min: 5 });
+assert.deepEqual(moveRange({ max: 24, min: 12 }, { by: 0.5, limits: { max: 24, min: 0 } }), { max: 24, min: 12 });
+assert.deepEqual(moveRange({ max: 20, min: 4 }, { factor: 9, limits: { max: 24, min: 0 } }), { max: 24, min: 0 });
+
 // The wall has no empty places and never the same chart twice.
 for (const count of [6, 12, 24, 48]) {
   assert.equal(new Set(getTiles(count).map(({ id }) => id)).size, count);
@@ -39,11 +54,11 @@ const result = (step: Step, values: Partial<StepResult> = {}): StepResult => ({
   completeMs: 20, drawnPoints: step.count, fps: 60, renderer: 'webgpu', selectMs: 5, slowestMs: 17, startMs: 30, ...step, ...values,
 });
 /** Runs the test with made-up measurements. */
-async function test(measure: (step: Step, runs: readonly Step[]) => StepResult | Promise<StepResult>, control = new AbortController()) {
+async function test(measure: (step: Step, runs: readonly Step[]) => StepResult | Promise<StepResult>, control = new AbortController(), setup: Partial<DeviceTestSetup> = {}) {
   const runs: Step[] = [];
   const report = await runDeviceTest({
-    counts: [1, 10, 100].map((count) => count * 1000), hasOtherRenderer: true, isMemoryError: (error) => error instanceof RangeError,
-    measure: async (step) => { runs.push(step); return measure(step, runs); }, onStep: () => {}, screenMs: 1000 / 60, signal: control.signal,
+    counts: [1, 10, 100].map((count) => count * 1000), hasOtherRenderer: true, explain: (error) => (error instanceof RangeError ? 'memory' : 'failed'),
+    measure: async (step) => { runs.push(step); return measure(step, runs); }, onStep: () => {}, screenMs: 1000 / 60, signal: control.signal, ...setup,
   });
   return { report, runs };
 }
@@ -64,6 +79,19 @@ assert.deepEqual([late.report.end, late.report.failedAt, late.report.cause], ['i
 
 const full = await test((step) => { if (step.count > 5000) throw new RangeError('Array buffer allocation failed'); return result(step); });
 assert.deepEqual([full.report.end, full.report.failedAt, full.report.steps.length], ['memory', 10_000, 1]);
+// After that no other chart starts, not even a small one.
+const fullLater = await test((step) => { if (step.count > 50_000) throw new RangeError('Array buffer allocation failed'); return result(step); });
+assert.deepEqual([fullLater.report.end, fullLater.runs.length], ['memory', 3]);
+const fullSearch = await test((step) => { if (step.isSmall) throw new RangeError('Array buffer allocation failed'); return result(step, { slowestMs: step.count > 5000 ? 90 : 17 }); });
+assert.deepEqual([fullSearch.report.end, fullSearch.report.failedAt, fullSearch.report.cause, fullSearch.runs.length], ['slow', 10_000, null, 4]);
+
+// A browser that saves power shows 30 pictures per second, whatever the chart does.
+const saving = await test((step) => result(step, { fps: 30, slowestMs: 36 }), undefined, { screenMs: 1000 / 30 });
+assert.equal(saving.report.end, 'top');
+// The next levels belong to the ones before, and the first of those runs again.
+const more = await test((step) => result(step), undefined, { before: fast.report.steps, counts: [500_000] });
+assert.deepEqual([more.report.steps.length, more.runs.map(({ count }) => count)], [4, [500_000, 1000]]);
+
 const broken = await test(() => { throw new Error('no'); });
 assert.deepEqual([broken.report.end, broken.report.failedAt], ['failed', 1000]);
 
@@ -82,7 +110,7 @@ assert.equal(findCause(base, [result({ count: 1000, isOtherRenderer: true }, { s
 
 // The words say what happened, and that a sample is a sample.
 const t = getLabTexts('en');
-const device: DeviceInfo = { gpu: 'Test GPU', isSoftware: false, looks: 'points', pixels: [100, 50], renderer: 'webgpu' };
+const device: DeviceInfo = { gpu: 'Test GPU', info: { renderer: 'webgpu' } as DeviceInfo['info'], isSoftware: false, looks: 'points', pixels: [100, 50], renderer: 'webgpu' };
 assert.equal(describeHeadline(slow.report, t), 'Smooth up to 10,000 points.');
 assert.equal(describeHeadline(fast.report, t), 'No limit found up to 100,000 points.');
 assert.equal(describeHeadline(broken.report, t), 'Even the smallest level was too much for this device.');
@@ -90,6 +118,14 @@ assert.ok(describeNotes(warm.report, device, t).some((note) => note.includes('sl
 assert.ok(!describeNotes(fast.report, device, t).some((note) => note.includes('at most a million')));
 const sample = await test((step) => result(step, { drawnPoints: 500 }));
 assert.ok(describeNotes(sample.report, device, t).some((note) => note.includes('at most a million')));
+// The pictures per second can be fine while single ones take too long. The words name what counted.
+assert.ok(describeNotes(slow.report, device, t).some((note) => note.includes('longer than 35 ms')));
+// Only what ran is mentioned, also when only the other renderer drew a sample.
+const alone = await test((step) => result(step, { slowestMs: step.count > 50_000 || step.count === 25_000 ? 90 : 17 }), undefined, { hasOtherRenderer: false });
+assert.equal(alone.report.cause, 'unknown');
+assert.ok(!describeNotes(alone.report, device, t).some((note) => note.includes('renderer')));
+const otherSample = await test((step) => result(step, step.isOtherRenderer ? { drawnPoints: 500 } : { slowestMs: step.count > 50_000 ? 90 : 17 }));
+assert.ok(describeNotes(otherSample.report, device, t).some((note) => note.includes('at most a million')));
 assert.match(writeReport(slow.report, device, getLabTexts('de')), /Test GPU · 100 × 50 px/u);
 
 // A level that never finished is known until someone cleared it.

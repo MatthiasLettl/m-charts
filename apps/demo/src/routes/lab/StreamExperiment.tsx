@@ -9,8 +9,10 @@ import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { LabChoice, LabField } from './LabControls.tsx';
+import { PlotHost } from './PlotHost.tsx';
 import { PROGRESS } from './progress.ts';
 import { Stage } from './Stage.tsx';
+import { useSteeringKeys } from './steering.ts';
 import { createStream, SENSOR_COLORS, type Stream } from './streamPlot.ts';
 import { useLabParam } from './useLabParam.ts';
 import { useLabRun, type LabTools } from './useLabRun.ts';
@@ -43,6 +45,7 @@ export function StreamExperiment() {
   }, [maxRows, renderer, rowsPerSecond, themeMode]);
   const session = useLabRun(create);
   const { hostRef, restart, run } = session;
+  useSteeringKeys(hostRef, run?.steering ?? null);
   return (
     <Stage
       busy={t('Connecting the sensors…')}
@@ -51,7 +54,7 @@ export function StreamExperiment() {
           <LabChoice<Rate> label={t('New rows per second')} onChange={setRate} options={rates.map((value) => [value, t.number(RATES[value])] as const)} testId="lab-rate" value={rate} />
           <LabChoice<'all' | 'latest' | 'own'>
             label={t('Show')}
-            onChange={(what) => { if (what !== 'own') run?.follow(what); }}
+            onChange={(what) => run?.follow(what === 'own' ? null : what)}
             options={[['latest', t('the latest')], ['all', t('everything')], ['own', t('your view')]]} testId="lab-follow" value={follows ?? 'own'}
           />
           <Arrived maxRows={maxRows} onRestart={restart} run={run} />
@@ -65,7 +68,7 @@ export function StreamExperiment() {
       text={t('Five simulated earthquake sensors that never stop measuring. Scroll or pinch to zoom into any moment, down to single measurements, while new ones keep pouring in.')}
       title={t('Data stream')}
     >
-      <div className="absolute inset-y-0 right-0 -left-6 sm:left-0"><div className="size-full" data-testid="lab-plot" ref={hostRef} /></div>
+      <div className="absolute inset-y-0 right-0 -left-6 sm:left-0"><PlotHost hostRef={hostRef} /></div>
       {run === null ? null : (
         <ul className="pointer-events-none absolute top-3 bottom-12 left-0 m-0 w-20 list-none p-0 sm:w-24">
           {SENSOR_KEYS.map((key, index) => (

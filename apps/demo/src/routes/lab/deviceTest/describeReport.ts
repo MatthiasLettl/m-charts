@@ -1,9 +1,12 @@
 import type { LabTexts } from '../../../intl/texts/lab.ts';
 import { SITE_URL } from '../../../pageMeta.ts';
+import type { PlotInfo } from '../useLabRun.ts';
 import { SLOWER, type TestReport } from './runDeviceTest.ts';
 
 export interface DeviceInfo {
   readonly gpu: string | null;
+  /** What the chart said about itself. */
+  readonly info: PlotInfo;
   readonly isSoftware: boolean;
   readonly looks: 'density' | 'points';
   readonly pixels: readonly [width: number, height: number];
@@ -28,18 +31,21 @@ export function describeHeadline(report: TestReport, t: LabTexts): string {
 
 /** Why it ended there, and what else to know about the numbers. */
 export function describeNotes(report: TestReport, { isSoftware, looks }: DeviceInfo, t: LabTexts): readonly string[] {
-  const { cause, end, failedAt, screenMs, slowdown, steps } = report;
+  const { cause, end, failedAt, limitMs, screenMs, slowdown, steps, variants } = report;
   const count = failedAt ?? 0;
-  const isSample = steps.some(({ count: all, drawnPoints }) => drawnPoints !== null && drawnPoints < all * 0.9);
+  const isSample = [...steps, ...variants].some(({ count: all, drawnPoints }) => drawnPoints !== null && drawnPoints < all * 0.9);
   const notes = [
-    end === 'slow' ? t('With {$count :number} it fell below 30 pictures per second, twice in a row.', { count }) : null,
+    end === 'slow' ? t('With {$count :number} more than one picture in 20 took longer than {$limit :number} ms, twice in a row. That is when movement starts to look torn.', { count, limit: Math.round(limitMs) }) : null,
     end === 'incomplete' ? t('With {$count :number} the complete picture took longer than a second, twice in a row.', { count }) : null,
     end === 'memory' ? t('With {$count :number} the memory of the browser ran out.', { count }) : null,
+    end === 'lost' ? t('With {$count :number} the graphics card gave up.', { count }) : null,
     end === 'failed' ? t('With {$count :number} the chart did not start.', { count }) : null,
     cause === 'pixels' ? t('A quarter of the pixels helped most: the graphics card has too many pixels to fill. A smaller window is faster.') : null,
     cause === 'points' ? t('A quarter of the points helped most: the number of points is the limit.') : null,
     cause === 'renderer' ? t('The other renderer helped most. You can switch in the header.') : null,
-    cause === 'unknown' ? t('Neither fewer pixels nor fewer points nor the other renderer helped much. Other programs or the processor may be the limit.') : null,
+    cause !== 'unknown' ? null : variants.some(({ isOtherRenderer }) => isOtherRenderer)
+      ? t('Neither fewer pixels nor fewer points nor the other renderer helped much. Other programs or the processor may be the limit.')
+      : t('Neither fewer pixels nor fewer points helped much. Other programs or the processor may be the limit.'),
     isSoftware ? t('This browser draws without the graphics card. With one it would be much faster.') : null,
     isSample && looks === 'points' ? t('WebGPU draws at most a million points at once, chosen so that the shape stays. WebGL2 draws all of them. Selecting always checks every point.') : null,
     slowdown !== null && slowdown > SLOWER ? t('At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.', {

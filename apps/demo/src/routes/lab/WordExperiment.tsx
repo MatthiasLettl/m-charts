@@ -52,6 +52,26 @@ interface Writing extends LabRun {
   readonly write: (word: string, flight: Flight) => void;
 }
 
+/** The bar that Safari lays over the page above its keyboard, and some room. */
+const KEYBOARD_BAR_PX = 68;
+/** Phones only make room for the keyboard. A field at the lower end would hide behind the bar above it. */
+function liftAboveKeyboard(field: HTMLElement) {
+  const view = window.visualViewport;
+  if (view === null) return;
+  const lift = () => {
+    if (view.height > innerHeight * 0.85) return;
+    const hidden = field.getBoundingClientRect().bottom + KEYBOARD_BAR_PX - view.offsetTop - view.height;
+    if (hidden > 0) scrollBy({ top: hidden });
+  };
+  view.addEventListener('resize', lift);
+  // The browser moves the page as well, a moment later.
+  view.addEventListener('scroll', lift);
+  field.addEventListener('blur', () => {
+    view.removeEventListener('resize', lift);
+    view.removeEventListener('scroll', lift);
+  }, { once: true });
+}
+
 export function WordExperiment() {
   const t = useTexts(getLabTexts);
   const { themeMode } = useThemeMode();
@@ -204,8 +224,13 @@ export function WordExperiment() {
           <LabField className="w-64 max-sm:w-full" label={t('Your text')}>
             <input
               aria-label={t('Your text')} autoComplete="off"
-              className="m-0 h-9 pointer-coarse:h-10 w-full rounded-lg border border-input bg-transparent px-3 text-base text-foreground shadow-xs outline-hidden placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 sm:text-sm"
+              className="m-0 h-9 w-full pointer-coarse:h-10 rounded-lg border border-input bg-transparent px-3 text-base text-foreground shadow-xs outline-hidden placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/40 sm:text-sm"
               data-testid="lab-word" enterKeyHint="done" maxLength={MAX_LENGTH} onChange={({ target }) => type(target.value)}
+              // The first letter replaces the word that was there for show.
+              onFocus={({ target }) => {
+                if (!hasTypedRef.current) target.select();
+                liftAboveKeyboard(target);
+              }}
               onKeyDown={({ currentTarget, key }) => { if (key === 'Enter') currentTarget.blur(); }}
               placeholder={t('A word, a name, an emoji')} spellCheck={false} value={word}
             />

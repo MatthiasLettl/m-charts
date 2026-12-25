@@ -28,22 +28,27 @@ export function getFlightPlace(from: Place, to: Place, share: number): Place {
 
 export const prefersReducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-/** Calls `step` once per frame with the share of the time that has passed. Stops with the signal. */
+/** Calls `step` once per frame with the share of the time that has passed. Stops with the signal, also while the page is hidden and has no frames. */
 export function animate(durationMs: number, signal: AbortSignal, step: (share: number) => void): Promise<boolean> {
   return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve(false);
+      return;
+    }
     let startedAt: number | null = null;
+    let frame = 0;
+    signal.addEventListener('abort', () => {
+      cancelAnimationFrame(frame);
+      resolve(false);
+    }, { once: true });
     const tick = (now: number) => {
-      if (signal.aborted) {
-        resolve(false);
-        return;
-      }
       startedAt ??= now;
       const share = durationMs <= 0 ? 1 : Math.min(1, (now - startedAt) / durationMs);
       step(share);
       if (share >= 1) resolve(true);
-      else requestAnimationFrame(tick);
+      else frame = requestAnimationFrame(tick);
     };
-    requestAnimationFrame(tick);
+    frame = requestAnimationFrame(tick);
   });
 }
 

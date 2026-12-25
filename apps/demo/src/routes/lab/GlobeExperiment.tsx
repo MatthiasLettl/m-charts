@@ -9,8 +9,10 @@ import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { prefersReducedMotion } from './camera.ts';
 import { createGlobe, type Globe, type Motion } from './globePlot.ts';
 import { LabChoice, LabSlider } from './LabControls.tsx';
+import { PlotHost } from './PlotHost.tsx';
 import { SKY, toCssColor } from './skyPlot.ts';
 import { Stage } from './Stage.tsx';
+import { useSteeringKeys } from './steering.ts';
 import { useLabParam } from './useLabParam.ts';
 import { useLabRun, type LabTools } from './useLabRun.ts';
 
@@ -44,6 +46,7 @@ export function GlobeExperiment() {
   }, [count, maxPlanes, renderer, themeMode]);
   const session = useLabRun(create);
   const { hostRef, run } = session;
+  useSteeringKeys(hostRef, run?.steering ?? null);
   useEffect(() => { run?.setPlanes(planes); }, [planes, run]);
   useEffect(() => { run?.setMotion(motion); }, [motion, run]);
   return (
@@ -71,7 +74,7 @@ export function GlobeExperiment() {
     >
       <div className="absolute rounded-full" ref={ballRef} style={{ ...BALL[themeMode], visibility: run === null ? 'hidden' : 'visible' }} />
       <div className="absolute inset-0 touch-none">
-        <div className="absolute inset-0"><div className="size-full" data-testid="lab-plot" ref={hostRef} /></div>
+        <div className="absolute inset-0"><PlotHost hostRef={hostRef} /></div>
         <div className="pointer-events-none absolute inset-0"><div className="size-full" ref={planesRef} /></div>
       </div>
     </Stage>

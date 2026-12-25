@@ -6,6 +6,7 @@ import { createSensors, SENSOR_KEYS } from '../../data/lab/sensors.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
 import { getLineTheme } from '../../theme/plotTheme.ts';
 import type { FrameMeter } from './frameMeter.ts';
+import { moveRange, type Steering } from './steering.ts';
 import type { PlotInfo } from './useLabRun.ts';
 
 /** From the first sensor at the top to the last one at the bottom. */
@@ -21,9 +22,11 @@ const SHOWN = { max: 4.75, min: -0.75 };
 
 export interface Stream {
   readonly dispose: () => void;
-  readonly follow: (what: 'all' | 'latest') => void;
+  /** With null it stays where it is. */
+  readonly follow: (what: 'all' | 'latest' | null) => void;
   readonly getRowCount: () => number;
   readonly info: PlotInfo;
+  readonly steering: Steering;
 }
 
 /** Rows that keep coming until the memory for them is full. */
@@ -96,18 +99,25 @@ export async function createStream(host: HTMLElement, { formatTime, maxRows, met
     const x = { max: Math.max(WINDOW_SECONDS, next), min: following === 'all' ? 0 : Math.max(0, next - WINDOW_SECONDS) };
     plot.commands.setViewport({ x, yByPlot: { [ID]: SHOWN } }, 'programmatic');
   });
+  const follow = (what: 'all' | 'latest' | null) => {
+    following = what;
+    shownEnd = 0;
+    onFollow(what);
+  };
+  const steer = (change: { by?: number; factor?: number }) => {
+    follow(null);
+    const x = moveRange(plot.commands.getStateSnapshot().viewport.x, { ...change, limits: { max: Math.max(WINDOW_SECONDS, getEnd()), min: 0 } });
+    plot.commands.setViewport({ x, yByPlot: { [ID]: SHOWN } }, 'programmatic');
+  };
   return {
     dispose() {
       cancelAnimationFrame(frame);
       receiving.abort();
       plot.dispose();
     },
-    follow(what) {
-      following = what;
-      shownEnd = 0;
-      onFollow(what);
-    },
+    follow,
     getRowCount: () => plot.streaming.getProgress().loadedCount,
     info: plot.getDiagnostics(),
+    steering: { home: () => follow('latest'), pan: (right) => steer({ by: right }), zoom: (factor) => steer({ factor }) },
   };
 }

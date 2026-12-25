@@ -14,7 +14,7 @@ import type { LabRun, LabSession } from './useLabRun.ts';
  * The place of an experiment: its name, what it draws, and at most three controls. A picture that fills the
  * page has them on top of it where there is room. Everywhere else they stand above and below.
  */
-export function Stage<Run extends LabRun>({ background, busy, caption, children, controls, facts, isImmersive = false, session, stageClassName, text, title }: {
+export function Stage<Run extends LabRun>({ background, busy, caption, children, controls, facts, hidesState = false, isImmersive = false, session, stageClassName, text, title }: {
   background?: string;
   /** What happens while there is nothing to see. */
   busy: string;
@@ -24,6 +24,8 @@ export function Stage<Run extends LabRun>({ background, busy, caption, children,
   children: ReactNode;
   controls: ReactNode;
   facts: readonly Fact[];
+  /** While something else on the picture is more important than how the chart is doing. */
+  hidesState?: boolean;
   isImmersive?: boolean;
   session: LabSession<Run>;
   stageClassName?: string;
@@ -42,7 +44,7 @@ export function Stage<Run extends LabRun>({ background, busy, caption, children,
     <section aria-labelledby="lab-title" className="relative flex min-h-0 flex-1 flex-col" style={style}>
       {isImmersive ? (
         // Keeps the words readable on a bright picture.
-        <div aria-hidden="true" className="pointer-events-none absolute top-0 left-0 z-5 h-56 w-[38rem] cramped:hidden" style={{ background: `radial-gradient(ellipse at 0 0, ${background} 35%, transparent 70%)`, opacity: 0.85 }} />
+        <div aria-hidden="true" className="pointer-events-none absolute top-0 left-0 z-5 h-56 w-[38rem] cramped:hidden" style={{ background: `radial-gradient(ellipse at 0 0, ${background} 45%, transparent 71%)`, opacity: 0.9 }} />
       ) : null}
       <div className={cn(
         'z-20 grid grid-cols-[minmax(0,1fr)_auto] gap-x-6 px-4 pt-3 pb-3 sm:px-5',
@@ -54,18 +56,24 @@ export function Stage<Run extends LabRun>({ background, busy, caption, children,
         <div className="sm:row-span-2"><Hud facts={facts} info={run?.info ?? null} session={session} /></div>
         <p className={cn('m-0 mt-0.5 text-[0.8125rem] leading-snug text-pretty text-muted-foreground max-sm:col-span-2 max-sm:mt-2', isImmersive ? 'max-w-[26rem] roomy:mt-1 roomy:text-sm' : 'max-w-[52rem]')}>{text}</p>
       </div>
-      <div className={cn('relative min-h-[min(16rem,80dvh)] flex-1 overflow-hidden', stageClassName)} data-testid="lab-stage">
+      <div className={cn(
+        'relative min-h-[min(16rem,80dvh)] flex-1 overflow-hidden',
+        // Parts of the chart lie outside of the stage, and its own outline with them.
+        'has-[[data-steers]:focus-visible]:after:pointer-events-none has-[[data-steers]:focus-visible]:after:absolute has-[[data-steers]:focus-visible]:after:inset-0 has-[[data-steers]:focus-visible]:after:z-10 has-[[data-steers]:focus-visible]:after:border-2 has-[[data-steers]:focus-visible]:after:border-ring',
+        stageClassName,
+      )}
+        data-testid="lab-stage">
         {children}
         {caption === undefined || caption === null ? null : (
           <p
             aria-live="polite"
-            className="lab-caption pointer-events-none absolute inset-x-4 bottom-6 z-10 m-0 text-center text-xl font-semibold tracking-tight text-balance text-foreground roomy:bottom-32 roomy:text-4xl"
+            className="lab-caption pointer-events-none absolute inset-x-4 bottom-6 z-10 m-0 text-center text-xl font-semibold tracking-tight text-balance text-foreground roomy:bottom-32 roomy:max-lg:bottom-52 roomy:text-4xl"
             data-testid="lab-caption"
           >
             {caption}
           </p>
         )}
-        {run !== null ? null : (
+        {run !== null || hidesState ? null : (
           <div className="pointer-events-none absolute inset-0 z-10 grid place-items-center p-6 text-center">
             {failure === null ? (
               <p className="m-0 grid justify-items-center gap-3 text-sm text-muted-foreground" role="status">

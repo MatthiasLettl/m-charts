@@ -22,7 +22,9 @@ export interface StepResult extends Step {
 }
 
 /** Why the test stopped where it did. */
-export type EndReason = 'aborted' | 'failed' | 'hidden' | 'incomplete' | 'memory' | 'slow' | 'top';
+export type EndReason = Problem | 'aborted' | 'hidden' | 'incomplete' | 'slow' | 'top';
+/** What an error of a level means. */
+export type Problem = 'failed' | 'lost' | 'memory';
 export type Cause = 'points' | 'pixels' | 'renderer' | 'unknown';
 
 export interface TestReport {
@@ -31,6 +33,8 @@ export interface TestReport {
   readonly end: EndReason;
   /** The level that did not work, or null. */
   readonly failedAt: number | null;
+  /** One picture in twenty may take longer than this many milliseconds. */
+  readonly limitMs: number;
   /** Milliseconds between two pictures of the screen. */
   readonly screenMs: number;
   readonly steps: readonly StepResult[];
@@ -39,8 +43,8 @@ export interface TestReport {
   readonly variants: readonly StepResult[];
 }
 
-/** 30 pictures per second. Below that movement looks torn. */
-export const SLOW_MS = 1000 / 30;
+/** 30 pictures per second, with a little room for clocks that are not exact. Below that movement looks torn. */
+export const SLOW_MS = 35;
 export const INCOMPLETE_MS = 1000;
 /** A variant has to be clearly faster to count as the cause. */
 const HELPS = 0.75;
@@ -49,9 +53,11 @@ export const SLOWER = 1.15;
 export type StopReason = 'aborted' | 'hidden';
 
 export interface DeviceTestSetup {
+  /** Levels that ran before, when this test goes on where that one ended. */
+  readonly before?: readonly StepResult[];
   readonly counts: readonly number[];
   readonly hasOtherRenderer: boolean;
-  readonly isMemoryError: (error: unknown) => boolean;
+  readonly explain: (error: unknown) => Problem;
   readonly measure: (step: Step, signal: AbortSignal) => Promise<StepResult>;
   readonly onStep: (step: Step, phase: 'cause' | 'levels' | 'repeat', results: readonly StepResult[]) => void;
   readonly screenMs: number;
@@ -59,13 +65,15 @@ export interface DeviceTestSetup {
   readonly signal: AbortSignal;
 }
 
-const judge = ({ completeMs, slowestMs }: StepResult): 'incomplete' | 'slow' | null => (
-  completeMs > INCOMPLETE_MS ? 'incomplete' : slowestMs > SLOW_MS ? 'slow' : null
+/** Some browsers only show 30 pictures per second to save power. That is no limit of the chart. */
+const getLimit = (screenMs: number) => Math.max(SLOW_MS, screenMs * 1.5);
+const judge = ({ completeMs, slowestMs }: StepResult, limitMs: number): 'incomplete' | 'slow' | null => (
+  completeMs > INCOMPLETE_MS ? 'incomplete' : slowestMs > limitMs ? 'slow' : null
 );
 
 /** What helped most, if it helped enough. */
 export function findCause(base: StepResult, variants: readonly StepResult[]): Cause {
-  const measureOf = judge(base) === 'incomplete' ? (step: StepResult) => step.completeMs : (step: StepResult) => step.slowestMs;
+  const measureOf = base.completeMs > INCOMPLETE_MS ? (step: StepResult) => step.completeMs : (step: StepResult) => step.slowestMs;
   let [cause, best]: [Cause, number] = ['unknown', HELPS];
   for (const variant of variants) {
     const share = measureOf(variant) / measureOf(base);
@@ -78,40 +86,41 @@ export function findCause(base: StepResult, variants: readonly StepResult[]): Ca
  * Raises the number of points until two runs in a row are too slow, looks for the reason, and runs the first level
  * again. It knows nothing about browsers: `measure` does the work.
  */
-export async function runDeviceTest({ counts, hasOtherRenderer, isMemoryError, measure, onStep, screenMs, signal }: DeviceTestSetup): Promise<TestReport> {
-  const steps: StepResult[] = [];
+export async function runDeviceTest({ before = [], counts, explain, hasOtherRenderer, measure, onStep, screenMs, signal }: DeviceTestSetup): Promise<TestReport> {
+  const limitMs = getLimit(screenMs);
+  const steps: StepResult[] = [...before];
   const variants: StepResult[] = [];
   let failedAt: number | null = null;
   let slowdown: number | null = null;
   let cause: Cause | null = null;
-  const finish = (end: EndReason): TestReport => ({ cause, end, failedAt, screenMs, slowdown, steps, variants });
+  const finish = (end: EndReason): TestReport => ({ cause, end, failedAt, limitMs, screenMs, slowdown, steps, variants });
   const stopped = () => finish(signal.reason === 'hidden' ? 'hidden' : 'aborted');
-  /** Null when the step did not work. */
-  const attempt = async (step: Step, phase: 'cause' | 'levels' | 'repeat') => {
+  const attempt = async (step: Step, phase: 'cause' | 'levels' | 'repeat'): Promise<StepResult | Problem> => {
     onStep(step, phase, steps);
     try {
-      return { error: null, result: await measure(step, signal) };
+      return await measure(step, signal);
     } catch (error) {
-      return { error, result: null };
+      return explain(error);
     }
   };
 
   let end: EndReason = 'top';
   let limit: StepResult | null = null;
   for (const count of counts) {
+    if (signal.aborted) return stopped();
     let run = await attempt({ count }, 'levels');
     // One bad run can be another program. Two are not.
-    if (!signal.aborted && run.result !== null && judge(run.result) !== null) run = await attempt({ count }, 'levels');
+    if (!signal.aborted && typeof run !== 'string' && judge(run, limitMs) !== null) run = await attempt({ count }, 'levels');
     if (signal.aborted) return stopped();
-    if (run.result === null) {
+    if (typeof run === 'string') {
+      // Nothing more after that. The next chart could take the whole page with it.
       failedAt = count;
-      end = isMemoryError(run.error) ? 'memory' : 'failed';
-      break;
+      return finish(run);
     }
-    steps.push(run.result);
-    const problem = judge(run.result);
+    steps.push(run);
+    const problem = judge(run, limitMs);
     if (problem !== null) {
-      [failedAt, end, limit] = [count, problem, run.result];
+      [failedAt, end, limit] = [count, problem, run];
       break;
     }
   }
@@ -120,19 +129,20 @@ export async function runDeviceTest({ counts, hasOtherRenderer, isMemoryError, m
     const { count } = limit;
     const plans: readonly Step[] = [{ count, isSmall: true }, { count: Math.round(count / 4) }, ...(hasOtherRenderer ? [{ count, isOtherRenderer: true }] : [])];
     for (const plan of plans) {
-      const { result } = await attempt(plan, 'cause');
+      const run = await attempt(plan, 'cause');
       if (signal.aborted) return stopped();
-      if (result !== null) variants.push(result);
+      if (run === 'memory' || run === 'lost') return finish(end);
+      if (typeof run !== 'string') variants.push(run);
     }
     cause = findCause(limit, variants);
   }
 
   const first = steps[0];
   if (first !== undefined && steps.length > 1) {
-    const { result } = await attempt({ count: first.count }, 'repeat');
+    const run = await attempt({ count: first.count }, 'repeat');
     if (signal.aborted) return stopped();
     // A screen shows nothing faster than its own rate, so smaller changes would be chance.
-    if (result !== null) slowdown = Math.max(result.slowestMs, screenMs) / Math.max(first.slowestMs, screenMs);
+    if (typeof run !== 'string') slowdown = Math.max(run.slowestMs, screenMs) / Math.max(first.slowestMs, screenMs);
   }
   return finish(end);
 }

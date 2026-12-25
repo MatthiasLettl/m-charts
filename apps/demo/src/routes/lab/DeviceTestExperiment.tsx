@@ -14,8 +14,8 @@ import { useWebgpuSupport } from '../../state/webgpuSupport.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { createCrashGuard } from './deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, formatMs, writeReport, type DeviceInfo } from './deviceTest/describeReport.ts';
-import { measureScreen, measureStep } from './deviceTest/measureStep.ts';
-import { runDeviceTest, SLOW_MS, type Step, type StepResult, type TestReport } from './deviceTest/runDeviceTest.ts';
+import { GraphicsLostError, measureScreen, measureStep } from './deviceTest/measureStep.ts';
+import { runDeviceTest, type Step, type StepResult, type TestReport } from './deviceTest/runDeviceTest.ts';
 import { LabChoice } from './LabControls.tsx';
 import { PROGRESS } from './progress.ts';
 import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky } from './skyPlot.ts';
@@ -32,7 +32,13 @@ const LOOKS = ['points', 'density'] as const;
 const BYTES_PER_POINT = 24;
 
 type Phase = 'cause' | 'levels' | 'repeat';
-interface Running { readonly phase: Phase | 'screen'; readonly results: readonly StepResult[]; readonly step: Step | null }
+interface Running {
+  readonly phase: Phase | 'screen';
+  readonly results: readonly StepResult[];
+  /** The share of the test that is done, from 0 to 1. */
+  readonly share: number;
+  readonly step: Step | null;
+}
 
 const guard = createCrashGuard();
 
@@ -47,6 +53,7 @@ export function DeviceTestExperiment() {
   const [done, setDone] = useState<{ readonly device: DeviceInfo; readonly report: TestReport } | null>(null);
   const [crashedAt, setCrashedAt] = useState(guard.read);
   const testRef = useRef<AbortController | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   // Told once is enough.
   useEffect(() => guard.clear(), []);
 
@@ -60,36 +67,47 @@ export function DeviceTestExperiment() {
     return { dispose: sky.dispose, info: sky.plot.getDiagnostics(), sky };
   }, [renderer, themeMode]);
   const session = useLabRun(create);
-  const { hostRef, meter, restart, run } = session;
+  const { failure, hostRef, meter, restart, run } = session;
+  // A test can also start when the picture behind it could not.
+  const info = run?.info ?? (failure === null ? null : done?.device.info ?? null);
 
   const start = async (counts: readonly number[], before: readonly StepResult[] = []) => {
-    if (run === null || testRef.current !== null) return;
-    const { info } = run;
+    if (info === null || testRef.current !== null) return;
     const test = new AbortController();
     testRef.current = test;
     const { signal } = test;
-    const hide = () => { if (document.hidden) test.abort('hidden'); };
+    const hide = () => {
+      if (!document.hidden) return;
+      test.abort('hidden');
+      // The browser may end a hidden page without another word.
+      guard.clear();
+    };
     document.addEventListener('visibilitychange', hide, { signal });
     // Leaving the page is no crash.
     window.addEventListener('pagehide', guard.clear, { signal });
     setCrashedAt(null);
     setDone(null);
-    setRunning({ phase: 'screen', results: before, step: null });
-    run.dispose();
-    const stage = hostRef.current!;
+    setRunning({ phase: 'screen', results: before, share: 0.02, step: null });
+    run?.dispose();
+    const stage = stageRef.current!;
+    const screenMs = await measureScreen(signal);
+    // The controls of the running test have their place by now.
     const scale = devicePixelRatio;
     const device: DeviceInfo = {
-      gpu: shortenGpuName(info.gpu), isSoftware: info.software === true, looks, renderer: info.renderer,
+      gpu: shortenGpuName(info.gpu), info, isSoftware: info.software === true, looks, renderer: info.renderer,
       pixels: [Math.round((stage.clientWidth + BLEED.left + BLEED.right) * scale), Math.round((stage.clientHeight + BLEED.top + BLEED.bottom) * scale)],
     };
-    const screenMs = await measureScreen(signal);
     const report = await runDeviceTest({
-      counts, hasOtherRenderer: info.renderer === 'webgpu' || support === 'available', isMemoryError, screenMs, signal,
+      before, counts, hasOtherRenderer: info.renderer === 'webgpu' || support === 'available', screenMs, signal,
+      explain: (error) => (isMemoryError(error) ? 'memory' : error instanceof GraphicsLostError ? 'lost' : 'failed'),
       async measure(step, stepSignal) {
         guard.enter(step.count);
         return measureStep(step, { looks, meter, renderer: info.renderer, signal: stepSignal, stage, themeMode });
       },
-      onStep: (step, phase, results) => { if (!signal.aborted) setRunning({ phase, results: [...before, ...results], step }); },
+      onStep(step, phase, results) {
+        const share = phase === 'levels' ? (results.length - before.length + 0.5) / (counts.length + 1) : (counts.length + 0.5) / (counts.length + 1);
+        if (!signal.aborted) setRunning({ phase, results: [...results], share, step });
+      },
     });
     guard.clear();
     if (testRef.current !== test) return;
@@ -97,7 +115,7 @@ export function DeviceTestExperiment() {
     // Ends the listeners above.
     test.abort('aborted');
     setRunning(null);
-    setDone({ device, report: { ...report, steps: [...before, ...report.steps] } });
+    setDone({ device, report });
     restart();
   };
   // Nothing goes on when the experiment, the theme or the renderer changes.
@@ -110,7 +128,8 @@ export function DeviceTestExperiment() {
 
   const levels = isSmall ? SMALL_LEVELS : LEVELS;
   const lastCount = done?.report.steps.at(-1)?.count;
-  const canGoOn = done?.report.end === 'top' && !isSmall && lastCount === LEVELS.at(-1);
+  // The levels only belong together when everything else stays the same.
+  const canGoOn = done?.report.end === 'top' && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === info?.renderer && done.device.looks === looks;
   return (
     <Stage
       background={toCssColor(SKY[themeMode])}
@@ -121,23 +140,27 @@ export function DeviceTestExperiment() {
             <p className="m-0 truncate text-sm font-medium text-foreground" data-testid="lab-test-status">{describeRunning(running, t)}</p>
             <progress
               aria-label={t('Progress of the test')} className={cn(PROGRESS, 'mt-2 w-full')}
-              max={levels.length + 1} value={running.phase === 'levels' ? running.results.length + 0.5 : running.phase === 'screen' ? 0.1 : levels.length + 0.5}
+              max={1} value={running.share}
             />
           </div>
           <Button className="shrink-0" data-testid="lab-test-cancel" onClick={() => testRef.current?.abort('aborted')} variant="outline"><X aria-hidden="true" />{t('Cancel')}</Button>
         </div>
       )}
       facts={[]}
+      hidesState={running !== null || done !== null}
       isImmersive
       session={session}
       stageClassName={cn(running === null && 'cramped:overflow-x-clip cramped:overflow-y-visible')}
       text={t('Draws more and more points until this device cannot keep up, and says why. Nothing leaves your browser.')}
       title={t('Device test')}
     >
-      <div className="absolute" style={BLEED}><div className="size-full" ref={hostRef} /></div>
+      <div className="absolute" style={BLEED}>
+        <div className="absolute inset-0"><div className="size-full" ref={hostRef} /></div>
+        <div className="absolute inset-0" ref={stageRef} />
+      </div>
       {running !== null ? (
         <div className="pointer-events-none absolute top-3 left-4 z-10 roomy:top-28 roomy:left-5"><LiveResults results={running.results} t={t} /></div>
-      ) : run === null ? null : (
+      ) : run === null && done === null ? null : (
         <div className="relative z-10 grid min-h-full grid-cols-[minmax(0,1fr)] place-items-center p-4 roomy:absolute roomy:inset-0 roomy:overflow-auto roomy:pt-28 roomy:pb-8">
           <div className="w-full max-w-[46rem] rounded-2xl border border-border bg-card p-5 text-foreground shadow-lg sm:p-7" data-testid="lab-test-card">
             {done === null ? (
@@ -150,7 +173,7 @@ export function DeviceTestExperiment() {
                 )}
                 <h2 className="m-0 text-2xl font-semibold tracking-tight text-balance sm:text-3xl">{t('How many points can this device handle?')}</h2>
                 <p className="m-0 mt-3 text-[0.9375rem] leading-relaxed text-pretty text-muted-foreground">
-                  {t('The test flies through a galaxy from {$from :number} to {$to :number} points, and every picture is drawn anew. It takes less than a minute. Keep this page visible.', { from: levels[0], to: levels.at(-1)! })}
+                  {t('The test flies through a galaxy of {$from :number} to {$to :number} points, and every picture is drawn anew. It takes less than a minute. Keep this page visible.', { from: levels[0], to: levels.at(-1)! })}
                 </p>
                 <div className="mt-6 flex flex-wrap items-end gap-4">
                   <LabChoice label={t('What it draws')} onChange={setLooks} options={[['points', t('Points')], ['density', t('Density')]]} testId="lab-test-look" value={looks} />
@@ -163,7 +186,7 @@ export function DeviceTestExperiment() {
             ) : (
               <Result
                 device={done.device}
-                onAgain={() => { setDone(null); void start(levels); }}
+                onAgain={info === null ? null : () => void start(levels)}
                 onMore={canGoOn ? () => void start(HUGE_LEVELS, done.report.steps) : null}
                 report={done.report}
                 t={t}
@@ -199,7 +222,7 @@ function LiveResults({ results, t }: { results: readonly StepResult[]; t: LabTex
 }
 
 function Result({ device, onAgain, onMore, report, t }: {
-  device: DeviceInfo; onAgain: () => void; onMore: (() => void) | null; report: TestReport; t: LabTexts;
+  device: DeviceInfo; onAgain: (() => void) | null; onMore: (() => void) | null; report: TestReport; t: LabTexts;
 }) {
   const [isCopied, setIsCopied] = useState(false);
   const text = useMemo(() => writeReport(report, device, t), [device, report, t]);
@@ -218,7 +241,7 @@ function Result({ device, onAgain, onMore, report, t }: {
               <tr className="text-left text-xs text-muted-foreground align-bottom [&>th]:pr-2.5 [&>th]:pb-2 [&>th]:font-medium sm:[&>th]:pr-4">
                 <th scope="col">{t('Points')}</th>
                 <th className="w-full sm:min-w-32" scope="col">{t('Slowest pictures')}</th>
-                <th className="text-right" scope="col">{t('Per second')}</th>
+                <th className="text-right max-sm:hidden" scope="col">{t('Per second')}</th>
                 <th className="text-right" scope="col">{t('Start')}</th>
                 <th className="text-right" scope="col">{t('Complete')}</th>
                 <th className="pr-0! text-right" scope="col">{t('Selection')}</th>
@@ -228,8 +251,8 @@ function Result({ device, onAgain, onMore, report, t }: {
               {steps.map((step) => (
                 <tr className="border-t border-border whitespace-nowrap [&>*]:py-2 [&>*]:pr-2.5 sm:[&>*]:pr-4" key={step.count}>
                   <th className="text-left font-medium" scope="row">{t.compact(step.count)}</th>
-                  <td><TimeBar isOver={step.count === report.failedAt} text={formatMs(step.slowestMs, t)} value={step.slowestMs} /></td>
-                  <td className="text-right">{t.number(Math.round(step.fps))}</td>
+                  <td><TimeBar isOver={step.slowestMs > report.limitMs} limit={report.limitMs} text={formatMs(step.slowestMs, t)} value={step.slowestMs} /></td>
+                  <td className="text-right max-sm:hidden">{t.number(Math.round(step.fps))}</td>
                   <td className="text-right">{formatMs(step.startMs, t)}</td>
                   <td className="text-right">{formatMs(step.completeMs, t)}</td>
                   <td className="pr-0! text-right">{formatMs(step.selectMs, t)}</td>
@@ -241,7 +264,7 @@ function Result({ device, onAgain, onMore, report, t }: {
       )}
       {steps.length === 0 ? null : (
         <p className="m-0 mt-2.5 text-xs text-pretty text-muted-foreground">
-          {t('19 of 20 pictures were faster than the bar. The line marks 30 per second. Complete: how long all points take to appear once the camera stops.')}
+          {t('19 of 20 pictures were faster than the bar. The line marks the limit of {$limit :number} ms. Complete: how long all points take to appear once the camera stops.', { limit: Math.round(report.limitMs) })}
         </p>
       )}
       <ul className="m-0 mt-5 grid list-none gap-1.5 p-0 text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
@@ -264,20 +287,20 @@ function Result({ device, onAgain, onMore, report, t }: {
             <ChevronsUp aria-hidden="true" />{t('Go on to 100 million (about {$gigabytes :number} GB of memory)', { gigabytes: 100_000_000 * BYTES_PER_POINT / 1e9 })}
           </Button>
         )}
-        <Button onClick={onAgain} variant="outline"><RotateCcw aria-hidden="true" />{t('Test again')}</Button>
+        <Button disabled={onAgain === null} onClick={() => onAgain?.()} variant="outline"><RotateCcw aria-hidden="true" />{t('Test again')}</Button>
       </div>
     </>
   );
 }
 
 /** Up to the line it is fast enough. */
-function TimeBar({ isOver, text, value }: { isOver: boolean; text: string; value: number }) {
-  const full = SLOW_MS * 1.5;
+function TimeBar({ isOver, limit, text, value }: { isOver: boolean; limit: number; text: string; value: number }) {
+  const full = limit * 1.5;
   return (
     <span className="flex items-center gap-2 max-sm:flex-col-reverse max-sm:items-stretch max-sm:gap-1">
       <span aria-hidden="true" className="relative h-2.5 max-sm:h-1.5 max-sm:flex-none sm:flex-1 rounded-xs bg-muted">
         <span className={cn('absolute inset-y-0 left-0 rounded-xs', isOver ? 'bg-amber-500' : 'bg-emerald-600 dark:bg-emerald-400')} style={{ width: `${Math.min(1, value / full) * 100}%` }} />
-        <span className="absolute -inset-y-1 w-px bg-foreground/60" style={{ left: `${SLOW_MS / full * 100}%` }} />
+        <span className="absolute -inset-y-1 w-px bg-foreground/60" style={{ left: `${limit / full * 100}%` }} />
       </span>
       <span className="sm:w-13 sm:text-right">{text}</span>
     </span>

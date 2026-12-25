@@ -37,6 +37,8 @@ export function LabPage() {
     const to = createThemeAwareTo('/lab', search, themePreference, { preserveKeys: ['renderer'] });
     return experiment === EXPERIMENTS[0]!.id ? to : `${to}${to.includes('?') ? '&' : '?'}experiment=${experiment}`;
   };
+  // Code and results use it later, and then the lab asks for nothing from the network any more.
+  useEffect(() => { void document.fonts.load('1em "Geist Mono Variable"').catch(() => {}); }, []);
   const tabsRef = useRef<HTMLElement>(null);
   useEffect(() => {
     const tabs = tabsRef.current!;

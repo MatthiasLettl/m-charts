@@ -38,6 +38,8 @@
 /* Room for the controls of the lab on top of its picture. A phone held sideways has none. */
 @custom-variant roomy (@media (min-width: 48rem) and (min-height: 36rem));
 @custom-variant cramped (@media not all and (min-width: 48rem) and (min-height: 36rem));
+/* Also room for a panel next to it, above the controls. */
+@custom-variant spacious (@media (min-width: 80rem) and (min-height: 45rem));
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /* shadcn/ui token mapping onto the existing CSS variables in styles.css. */

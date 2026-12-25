@@ -2,6 +2,7 @@ import type { Earth } from './earth.ts';
 import type { Stars } from './galaxy.ts';
 import type { Homes } from './homes.ts';
 import type { Rides } from './rides.ts';
+import LabWorker from './lab.worker.ts?worker&inline';
 import type { Swarm } from './swarm.ts';
 
 export type LabRequest =
@@ -12,10 +13,11 @@ interface LabRows { readonly earth: Earth; readonly homes: Homes; readonly rides
 export type LabReply = { readonly share: number } | { readonly rows: LabRows[keyof LabRows] };
 
 /** Asks a worker for rows. The page stays usable meanwhile, and the worker ends with the answer or the signal. */
-export function loadLabRows<Request extends LabRequest>(
+export async function loadLabRows<Request extends LabRequest>(
   request: Request, signal: AbortSignal, onProgress: (share: number) => void = () => {},
 ): Promise<LabRows[Request['kind']]> {
-  const worker = new Worker(new URL('./lab.worker.ts', import.meta.url), { type: 'module' });
+  // Part of the page, so that a new number of rows asks for nothing from the network.
+  const worker = new LabWorker();
   return new Promise<LabRows[Request['kind']]>((resolve, reject) => {
     const abort = () => reject(signal.reason);
     signal.addEventListener('abort', abort, { once: true });

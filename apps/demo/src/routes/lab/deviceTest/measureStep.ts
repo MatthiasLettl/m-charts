@@ -4,7 +4,7 @@ import type { PlotRenderer } from '@matthiaslettl/m-charts';
 import { createLazyIndexedArray } from '../../../data/identity.ts';
 import { loadLabRows } from '../../../data/lab/loadLabRows.ts';
 import { animate, getFlightPlace, wait, type Place } from '../camera.ts';
-import { createFrameMeter, median, quantile, type FrameMeter } from '../frameMeter.ts';
+import { getGaps, isNewPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
 import { createSky, getSkyTheme, type Sky } from '../skyPlot.ts';
 import type { Step, StepResult } from './runDeviceTest.ts';
 
@@ -12,25 +12,69 @@ const WARM_UP_MS = 700;
 const FLIGHT_MS = 2200;
 /** Lets the browser return the memory of the last level. */
 const REST_MS = 250;
-const MANY_GAPS = 2000;
+/** No chart needs that long. Something went wrong without a word. */
+const NO_PICTURE_MS = 20_000;
 
-const nextFrame = () => new Promise<number>((resolve) => { requestAnimationFrame(resolve); });
+/** The driver or the browser took the graphics card away, usually because it had too much to do or to hold. */
+export class GraphicsLostError extends Error {}
+
+/** Ends with the signal, even when the work itself never does, as frames do not come while the page is hidden. */
+const until = <T,>(work: Promise<T>, signal: AbortSignal) => new Promise<T>((resolve, reject) => {
+  const stop = () => reject(signal.reason);
+  if (signal.aborted) {
+    stop();
+    return;
+  }
+  signal.addEventListener('abort', stop, { once: true });
+  work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop));
+});
 
 /** Milliseconds between two pictures of this screen, without any chart. */
 export async function measureScreen(signal: AbortSignal): Promise<number> {
-  const gaps: number[] = [];
-  let last = await nextFrame();
-  while (gaps.length < 45 && !signal.aborted) {
-    const now = await nextFrame();
-    gaps.push(now - last);
-    last = now;
-  }
-  return median(gaps);
+  const times: number[] = [];
+  await until(new Promise<void>((resolve) => {
+    requestAnimationFrame(function tick(now) {
+      times.push(now);
+      if (times.length > 45 || signal.aborted) resolve();
+      else requestAnimationFrame(tick);
+    });
+  }), signal).catch(() => {});
+  return median(times.slice(1).map((time, index) => time - times[index]!));
+}
+
+/** The pictures with new points. Ones that only move the last picture say nothing about the number of points. */
+function countPictures() {
+  const times: number[] = [];
+  let latest = null as DrawMetrics | null;
+  let onNext = () => {};
+  return {
+    getDrawnPoints(): number | null {
+      if (latest === null) return null;
+      // Only WebGPU tells how many it drew. WebGL2 draws all of them.
+      const { lodPointCount } = JSON.parse(latest.detail ?? '{}') as { lodPointCount?: number };
+      return lodPointCount ?? latest.visiblePointCount ?? null;
+    },
+    metrics(event: DrawMetrics) {
+      if (!isNewPicture(event)) return;
+      times.push(performance.now());
+      latest = event;
+      onNext();
+    },
+    next: (signal: AbortSignal) => until(new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('The chart drew nothing.')), NO_PICTURE_MS);
+      onNext = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    }), signal),
+    times,
+  };
 }
 
 /** Waits until the graphics card has done all it was asked for. */
-async function drain({ plot }: Sky, host: HTMLElement) {
-  if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
+async function drain({ plot }: Sky, host: HTMLElement, signal: AbortSignal) {
+  if ('waitForGpuIdle' in plot) await until((plot.waitForGpuIdle as () => Promise<void>)(), signal);
   if (plot.renderer !== 'webgl2') return;
   for (const canvas of host.querySelectorAll('canvas')) {
     const gl = canvas.getContext('webgl2');
@@ -49,65 +93,72 @@ function getTrip(home: Place): (share: number) => Place {
 }
 
 /** Draws one level on `stage` and takes the times. Leaves the stage empty. */
-export async function measureStep({ count, isOtherRenderer = false, isSmall = false }: Step, { looks, meter, renderer, signal, stage, themeMode }: {
+export async function measureStep({ count, isOtherRenderer = false, isSmall = false }: Step, { looks, meter, renderer, signal: testSignal, stage, themeMode }: {
   looks: 'density' | 'points';
-  /** Also shows the running level to the visitor. */
+  /** Shows the running level to the visitor. */
   meter: FrameMeter;
   renderer: Exclude<PlotRenderer, 'auto'>;
   signal: AbortSignal;
   stage: HTMLElement;
   themeMode: ThemeMode;
 }): Promise<StepResult> {
-  const rows = await loadLabRows({ count, isDark: themeMode === 'dark', kind: 'swarm' }, signal);
+  const rows = await loadLabRows({ count, isDark: themeMode === 'dark', kind: 'swarm' }, testSignal);
   const host = document.createElement('div');
   // Half the width and height, enlarged to the same size.
   host.style.cssText = isSmall ? 'width:50%;height:50%;transform:scale(2);transform-origin:0 0' : 'width:100%;height:100%';
   stage.replaceChildren(host);
-  const own = createFrameMeter(MANY_GAPS);
+  const level = new AbortController();
+  const { signal } = level;
+  const stop = () => level.abort(testSignal.reason);
+  testSignal.addEventListener('abort', stop, { once: true });
+  const pictures = countPictures();
   let sky: Sky | null = null;
   try {
     const startedAt = performance.now();
     sky = await createSky(host, {
       canvasLabel: '', columns: { color: rows.color, colorFormat: 'rgba32', ids: createLazyIndexedArray(count, String), x: rows.x, y: { y: rows.y } },
-      meter: { ...own, draw() { own.draw(); meter.draw(); }, metrics(event) { own.metrics(event); meter.metrics(event); } },
-      opacityScale: looks === 'points' ? 0.5 : 1, overviewMode: looks, pointSizeScale: 0.35, radius: 1,
+      meter, onMetrics: pictures.metrics, opacityScale: looks === 'points' ? 0.5 : 1, overviewMode: looks, pointSizeScale: 0.35, radius: 1,
       renderer: isOtherRenderer ? (renderer === 'webgpu' ? 'webgl2' : 'webgpu') : renderer, signal, theme: getSkyTheme(themeMode),
     });
-    await sky.plot.ready;
-    await drain(sky, host);
+    const { plot, plotId, show } = sky;
+    plot.on('contextlost', () => level.abort(new GraphicsLostError('The graphics card is gone.')));
+    if (pictures.times.length === 0) await pictures.next(signal);
+    await drain(sky, host, signal);
     const startMs = performance.now() - startedAt;
 
-    const { show } = sky;
     const trip = getTrip(sky.home());
+    /** Resolves once the last place is on the screen, with all points that belong there. */
+    const showAll = async (share: number) => {
+      const drawn = pictures.next(signal);
+      show(trip(share));
+      await drawn;
+      await drain(sky!, host, signal);
+    };
     await animate(WARM_UP_MS, signal, (share) => show(trip(share * 0.3)));
-    own.reset();
+    signal.throwIfAborted();
+    pictures.times.length = 0;
     const flownAt = performance.now();
     await animate(FLIGHT_MS, signal, (share) => show(trip(share)));
-    const flownMs = performance.now() - flownAt;
-    const gaps = [...own.gaps];
+    signal.throwIfAborted();
+    const gaps = getGaps(pictures.times, flownAt, performance.now());
 
     const committedAt = performance.now();
-    show(trip(0));
-    await nextFrame();
-    await drain(sky, host);
+    await showAll(0.05);
     const completeMs = performance.now() - committedAt;
-    const { drawnPoints } = own.readNow();
+    await showAll(0);
+    const drawnPoints = pictures.getDrawnPoints();
 
     const selectedAt = performance.now();
-    await sky.plot.commands.selectLassoAsync({ kind: 'replace', plotId: sky.plotId, points: LASSO, signal, yKey: 'y' });
-    const selectMs = performance.now() - selectedAt;
-    signal.throwIfAborted();
+    await until(plot.commands.selectLassoAsync({ kind: 'replace', plotId, points: LASSO, signal, yKey: 'y' }), signal);
     return {
-      completeMs, count, drawnPoints, isOtherRenderer, isSmall, renderer: sky.plot.renderer, selectMs, startMs,
-      // Too slow for a single pair of pictures.
-      fps: gaps.length === 0 ? 1000 / flownMs : 1000 * gaps.length / gaps.reduce((sum, gap) => sum + gap, 0),
-      slowestMs: gaps.length === 0 ? flownMs : quantile(gaps, 0.95),
+      completeMs, count, drawnPoints, fps: 1000 * gaps.length / gaps.reduce((sum, gap) => sum + gap, 0), isOtherRenderer, isSmall,
+      renderer: plot.renderer, selectMs: performance.now() - selectedAt, slowestMs: quantile(gaps, 0.95), startMs,
     };
   } finally {
+    testSignal.removeEventListener('abort', stop);
     sky?.dispose();
-    own.reset();
     host.remove();
-    await wait(REST_MS, signal);
+    await wait(REST_MS, testSignal);
   }
 }
 
