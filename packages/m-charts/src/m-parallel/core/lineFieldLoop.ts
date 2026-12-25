@@ -7,9 +7,13 @@ const PATIENT_MS = 40;
 /** Counting per task at rest and per frame while an axis moves. */
 const REST_MS = 8;
 const MOTION_MS = 4;
+/** Time without changes after which memory for drawing is freed. */
+const IDLE_MS = 1_000;
 
 interface LoopField<I> {
   hurries(): boolean;
+  rest(): void;
+  waiting(): Promise<void> | null;
   update(): { changed: boolean; complete: boolean; exact: boolean; pictures: LinePicture<I>[] };
   work(deadline: number): boolean;
 }
@@ -20,12 +24,15 @@ export class LineFieldLoop<I> {
   readonly interactive: Promise<void>;
   /** Whether every pair of axes has had a picture. */
   complete = false;
+  private dirty = false;
   private disposed = false;
   private frame = 0;
+  private idle: ReturnType<typeof setTimeout> | undefined;
   private lastWork = -Infinity;
   private port: MessagePort | null = null;
   private posted = false;
   private resolveInteractive!: () => void;
+  private readonly settling: (() => void)[] = [];
 
   constructor(private readonly field: LoopField<I>, private readonly show: (pictures: LinePicture<I>[]) => number) {
     this.interactive = new Promise((resolve) => { this.resolveInteractive = resolve; });
@@ -49,20 +56,51 @@ export class LineFieldLoop<I> {
     return this.complete ? draws : null;
   }
 
+  /** Draws again soon, for rows or colors that have changed. */
+  refresh(): void {
+    this.dirty = true;
+    this.schedule();
+  }
+
+  /** Resolves when nothing is left to count, or with the next picture while an axis moves. */
+  settle(): Promise<void> {
+    this.schedule();
+    return new Promise((resolve) => {
+      if (this.disposed) resolve();
+      else this.settling.push(resolve);
+    });
+  }
+
+  /** Lets others go on without a picture, because nothing is visible. */
+  skip(): void {
+    this.resolveInteractive();
+    for (const resolve of this.settling.splice(0)) resolve();
+  }
+
   dispose(): void {
     this.disposed = true;
+    this.skip();
     if (this.frame !== 0) cancelAnimationFrame(this.frame);
+    clearTimeout(this.idle);
     this.port?.close();
   }
 
   private present({ complete, exact, pictures }: ReturnType<LoopField<I>['update']>): number {
     const draws = this.show(pictures);
+    this.dirty = false;
     if (complete && !this.complete) {
       this.complete = true;
       this.resolveInteractive();
     }
-    if (!exact) this.schedule();
+    this.goOn(complete, exact);
     return draws;
+  }
+
+  private goOn(complete: boolean, exact: boolean): void {
+    if (exact || (complete && this.field.hurries())) for (const resolve of this.settling.splice(0)) resolve();
+    clearTimeout(this.idle);
+    if (!exact) this.schedule();
+    else if (!this.disposed) this.idle = setTimeout(() => this.field.rest(), IDLE_MS);
   }
 
   private count(duration: number): boolean {
@@ -79,8 +117,8 @@ export class LineFieldLoop<I> {
     const finished = this.count(hurry ? MOTION_MS : REST_MS);
     if (hurry && !finished) return this.schedule();
     const result = this.field.update();
-    if (result.changed) this.present(result);
-    else if (!result.exact) this.schedule();
+    if (result.changed || this.dirty) this.present(result);
+    else this.goOn(result.complete, result.exact);
   };
 
   private schedule(): void {
@@ -89,13 +127,18 @@ export class LineFieldLoop<I> {
       this.frame = requestAnimationFrame(this.step);
       return;
     }
+    this.posted = true;
+    const waiting = this.field.waiting();
+    if (waiting !== null) {
+      void waiting.then(this.step, this.step);
+      return;
+    }
     // Unlike timers, messages are not delayed in nested calls.
     if (this.port === null) {
       const { port1, port2 } = new MessageChannel();
       port1.onmessage = this.step;
       this.port = port2;
     }
-    this.posted = true;
     this.port.postMessage(null);
   }
 }

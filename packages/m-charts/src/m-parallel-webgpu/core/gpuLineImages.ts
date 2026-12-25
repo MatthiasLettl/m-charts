@@ -1,0 +1,538 @@
+import { CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { LINE_BLOCK_1, LINE_BLOCK_2, lineSumScale, type LineComposite } from '../../m-parallel/core/lineDrawing.js';
+import {
+  LINE_LAYERS, type LineBackend, type LineCountTask, type LinePicture, type LineTable, type LineView,
+} from '../../m-parallel/core/lineField.js';
+import { LINE_TABLE_EXTRA, lineColorShift, lineTableSize, resolveLineRange, type AxisSteps, type LineRange } from '../../m-parallel/core/lineTables.js';
+import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
+import type { ParallelGpuPages } from './gpuPages.js';
+import {
+  LINE_CELLS_SHADER, LINE_COMPOSITE_SHADER, LINE_COUNT_SHADER, LINE_DRAW_SHADER, LINE_FIRST_SUMS_SHADER,
+  LINE_PICTURE_SHADER, LINE_SECOND_SUMS_SHADER, LINE_SUM_SHADER, LINE_VALUE_STEPS,
+} from './lineShaders.js';
+
+/** Fewer rows are counted on the CPU at once. */
+const GPU_COUNT_ROWS = 200_000;
+/** Longest share of a frame that counting may take on the GPU. */
+const GPU_COUNT_MS = 6;
+/** Tables are kept if counting again takes longer than this. */
+const QUICK_COUNT_MS = 4;
+/** Rows that show how fast the GPU counts. */
+const MEASURED_ROWS = 2 ** 20;
+/** Largest number of stored value steps that may fall on one step of a table. */
+const EXACT_STEPS = LINE_VALUE_STEPS / 8;
+const MOTION_STEPS = LINE_VALUE_STEPS / 2;
+const ARENA_BYTES = 2 ** 20;
+const WORKGROUP_ROWS = 256;
+
+export interface GpuLineTable extends LineTable {
+  readonly buffer: GPUBuffer;
+  readonly channels: 1 | 4;
+  /** Color units per opaque row. */
+  readonly colorUnit: number;
+}
+
+export interface GpuLineImage {
+  readonly channels: 1 | 4;
+  coarse: number;
+  readonly height: number;
+  /** Stored value of one line. */
+  scale: number;
+  readonly texture: GPUTexture;
+  readonly view: GPUTextureView;
+  readonly width: number;
+}
+
+/** Counts lines on the GPU, or on the CPU where 16 bits per value are not enough, and draws them with WebGPU. */
+export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
+  /** Uniforms and row edges of the work that is not submitted yet. */
+  private readonly arena: GPUBuffer;
+  private readonly afterSubmit: (() => void)[] = [];
+  private readonly arenaData = new ArrayBuffer(ARENA_BYTES);
+  private arenaUsed = 0;
+  private readonly empty: GPUTexture;
+  private encoder: GPUCommandEncoder | null = null;
+  private framesBehind = 0;
+  private readonly masks: { buffer: GPUBuffer; version: number }[] = [];
+  private readonly pipelines = new Map<string, GPUComputePipeline | GPURenderPipeline>();
+  private rowsPerMs = 1_000_000;
+  private spare: GPUBuffer | null = null;
+  private readonly targets = new Map<string, GPUTexture>();
+  private disposed = false;
+  gpuBytes = 0;
+  /** Rows that are in graphics memory, if any. */
+  pages: ParallelGpuPages | null = null;
+
+  constructor(private readonly device: GPUDevice, private readonly format: GPUTextureFormat) {
+    this.arena = device.createBuffer({
+      label: 'parallel line arguments', size: ARENA_BYTES,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM,
+    });
+    this.empty = device.createTexture({ format: 'r16float', size: [1, 1], usage: GPUTextureUsage.TEXTURE_BINDING });
+  }
+
+  maxSteps(others: number, channels: 1 | 4): number {
+    const { maxBufferSize, maxStorageBufferBindingSize, maxTextureDimension2D } = this.device.limits;
+    const cells = Math.min(maxBufferSize, maxStorageBufferBindingSize) / (4 * channels);
+    return Math.min(maxTextureDimension2D, Math.floor(cells / (others + LINE_TABLE_EXTRA))) - LINE_TABLE_EXTRA;
+  }
+
+  isBehind(): boolean {
+    return this.framesBehind >= 3;
+  }
+
+  countsQuickly(layer: LineRows): boolean {
+    const { pages } = this;
+    return pages !== null && pages.ready && !pages.clamped && layer.buffers.recordCount < this.rowsPerMs * QUICK_COUNT_MS;
+  }
+
+  count(request: LineCountRequest): LineCountTask<GpuLineTable> {
+    return this.countsOnGpu(request) ? this.countOnGpu(request) : this.countOnCpu(request);
+  }
+
+  releaseTable({ buffer }: GpuLineTable): void {
+    if (this.spare === null) this.spare = buffer;
+    else this.discard(() => {
+      this.gpuBytes -= buffer.size;
+      buffer.destroy();
+    });
+  }
+
+  releaseImage({ channels, height, texture, width }: GpuLineImage): void {
+    this.discard(() => {
+      this.gpuBytes -= width * height * channels * 2;
+      texture.destroy();
+    });
+  }
+
+  drawLines(
+    image: GpuLineImage | null, layer: LineRows, axisA: string, axisB: string, rangeA: LineRange, rangeB: LineRange, view: LineView,
+  ): GpuLineImage {
+    const { area } = view;
+    const result = this.reuseImage(image, layer.styled ? 4 : 1, view, 1);
+    result.scale = 1;
+    const { colors, count, positions } = gatherLines(layer, axisA, axisB, rangeA, rangeB);
+    const place = (x: number) => (x - area.left) / (area.right - area.left) * 2 - 1;
+    this.reserve(256);
+    const uniforms = this.push(new Float32Array([place(area.start), place(area.end)]));
+    const pass = this.beginPass(result.view, true);
+    if (count > 0) {
+      const pipeline = this.renderPipeline(`lines ${result.channels}`, LINE_DRAW_SHADER, result.texture.format, {}, true);
+      const vertices = this.createBuffer(count * 16, GPUBufferUsage.VERTEX, 'parallel lines', true);
+      new Float32Array(vertices.getMappedRange(0, count * 8)).set(positions.subarray(0, count * 2));
+      const packed = new Uint32Array(vertices.getMappedRange(count * 8, count * 8));
+      if (colors === null) packed.fill(0xffff_ffff);
+      else packed.set(colors.subarray(0, count * 2));
+      vertices.unmap();
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.bind(pipeline, [{ buffer: this.arena, offset: uniforms, size: 16 }]));
+      pass.setVertexBuffer(0, vertices, 0, count * 8);
+      pass.setVertexBuffer(1, vertices, count * 8, count * 8);
+      pass.draw(count * 2);
+      this.discard(() => vertices.destroy());
+    }
+    pass.end();
+    return result;
+  }
+
+  drawTable(image: GpuLineImage | null, table: GpuLineTable, layer: LineRows, edges: Uint32Array, view: LineView): GpuLineImage {
+    const { channels } = table;
+    const { area, coarse, grid } = view;
+    const result = this.reuseImage(image, channels, view, coarse);
+    const size = grid.count;
+    const width = (area.end - area.start) / coarse;
+    const slope = 1 / width;
+    const samples = Math.max(1, Math.ceil(size * slope));
+    const fine = view.fine && (size + LINE_BLOCK_2) * 2 <= this.device.limits.maxTextureDimension2D ? 2 : 1;
+    const scale = channels === 4 ? lineSumScale(layer.count, size * slope) / table.colorUnit : 1;
+    result.scale = channels === 4 ? 1 / (scale * table.colorUnit) : 1;
+    this.reserve(8 * 256 + edges.byteLength);
+
+    const constants = { CHANNELS: channels };
+    const format = channels === 4 ? 'rgba16float' : 'r32float';
+    const draw = (
+      target: GPUTextureView, columns: number, rows: number, name: string, shader: string, targetFormat: GPUTextureFormat,
+      uniforms: ArrayBuffer, resources: GPUBindingResource[], scissor?: readonly [number, number],
+    ) => {
+      const pipeline = this.renderPipeline(`${name} ${channels}`, shader, targetFormat, name === 'cells' ? constants : {});
+      const pass = this.beginPass(target, scissor === undefined || scissor[0] === 0);
+      pass.setViewport(0, 0, columns, rows, 0, 1);
+      if (scissor !== undefined) pass.setScissorRect(scissor[0], 0, scissor[1] - scissor[0], rows);
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.bind(pipeline, [{ buffer: this.arena, offset: this.push(new Uint8Array(uniforms)), size: 32 }, ...resources]));
+      pass.draw(3);
+      pass.end();
+    };
+
+    const cells = this.target(`cells ${format}`, format, size, size);
+    const cellUniforms = new ArrayBuffer(32);
+    new Uint32Array(cellUniforms).set([lineTableSize(table.a), size]);
+    new Float32Array(cellUniforms).set([slope, scale], 2);
+    draw(cells.createView(), size, size, 'cells', LINE_CELLS_SHADER, format, cellUniforms, [
+      { buffer: table.buffer }, { buffer: this.arena, offset: this.push(edges), size: edges.byteLength },
+    ]);
+
+    const sums = (block: number) => [Math.ceil(size / block) * (block + 1), (size + block) * fine] as const;
+    const firstSize = sums(LINE_BLOCK_1);
+    const secondSize = sums(LINE_BLOCK_2);
+    const first = this.target(`first ${format}`, format, ...firstSize).createView();
+    const second = this.target(`second ${format}`, format, ...secondSize).createView();
+    const middle = Math.max(0, Math.min(result.width, Math.ceil(((area.start + area.end) / 2 - area.left) / coarse - 0.5)));
+    for (const swap of [0, 1]) {
+      const from = swap === 0 ? 0 : middle;
+      const to = swap === 0 ? middle : result.width;
+      if (to <= from) continue;
+      const uniforms = new ArrayBuffer(32);
+      new Int32Array(uniforms).set([size, fine, swap, samples]);
+      new Float32Array(uniforms).set([1 / width, (area.left - area.start) / coarse / width], 4);
+      draw(first, ...firstSize, 'first', LINE_FIRST_SUMS_SHADER, format, uniforms, [cells.createView()]);
+      draw(second, ...secondSize, 'second', LINE_SECOND_SUMS_SHADER, format, uniforms, [first]);
+      draw(result.view, result.width, result.height, 'picture', LINE_PICTURE_SHADER, result.texture.format, uniforms, [second], [from, to]);
+    }
+    return result;
+  }
+
+  composite(target: GPUTexture, pictures: readonly LinePicture<GpuLineImage>[], look: LineComposite): number {
+    const { background } = look;
+    const { height } = target;
+    const visible = pictures.filter(({ area, images }) => area.right > area.left && images.some((image) => image !== null));
+    this.reserve(visible.length * 256);
+    const uniforms = visible.map(({ area, images }) => {
+      const data = new ArrayBuffer(144);
+      const floats = new Float32Array(data);
+      floats.set(background);
+      look.colors.forEach((color, layer) => floats.set(color, 4 + layer * 4));
+      floats.set(look.first, 16);
+      floats.set(look.strength, 20);
+      floats.set(images.map((image) => image?.scale ?? 1), 24);
+      const integers = new Int32Array(data);
+      integers.set(images.map((image) => image?.coarse ?? 0), 28);
+      integers.set([area.left, height, images[0]?.channels === 4 ? 1 : 0], 32);
+      floats[35] = look.gray;
+      return this.push(new Uint8Array(data));
+    });
+    const pass = this.commands().beginRenderPass({
+      colorAttachments: [{
+        clearValue: { a: background[3]!, b: background[2]!, g: background[1]!, r: background[0]! },
+        loadOp: 'clear', storeOp: 'store', view: target.createView(),
+      }],
+    });
+    if (visible.length > 0) {
+      const pipeline = this.renderPipeline('composite', LINE_COMPOSITE_SHADER, this.format);
+      pass.setPipeline(pipeline);
+      visible.forEach(({ area, images }, index) => {
+        pass.setScissorRect(area.left, 0, area.right - area.left, height);
+        pass.setBindGroup(0, this.bind(pipeline, [
+          { buffer: this.arena, offset: uniforms[index]!, size: 144 },
+          ...Array.from({ length: LINE_LAYERS }, (_, layer) => images[layer]?.view ?? this.empty.createView()),
+        ]));
+        pass.draw(3);
+      });
+    }
+    pass.end();
+    this.flush();
+    this.framesBehind++;
+    void waitForGpuWork(this.device.queue).finally(() => { this.framesBehind--; });
+    return visible.length;
+  }
+
+  releaseWorkspace(): void {
+    this.flush();
+    if (this.spare !== null) {
+      this.gpuBytes -= this.spare.size;
+      this.spare.destroy();
+      this.spare = null;
+    }
+    for (const texture of this.targets.values()) this.releaseTarget(texture);
+    this.targets.clear();
+  }
+
+  dispose(): void {
+    this.releaseWorkspace();
+    this.disposed = true;
+    for (const { buffer } of this.masks) buffer.destroy();
+    this.arena.destroy();
+    this.empty.destroy();
+  }
+
+  private countsOnGpu({ a, axisA, axisB, b, layer, motion }: LineCountRequest): boolean {
+    const { pages } = this;
+    const { buffers, count, rows } = layer;
+    // Waiting for rows that load takes less time than counting them on the CPU as well.
+    if (pages === null || pages.clamped || (rows === undefined ? buffers.recordCount : count) < GPU_COUNT_ROWS) return false;
+    return [[a, axisA], [b, axisB]].every(([steps, axis]) => {
+      const { domain } = resolveLineRange(buffers, axis as string, {});
+      return (steps as AxisSteps).scale * (domain.max - domain.min) <= (motion ? MOTION_STEPS : EXACT_STEPS);
+    });
+  }
+
+  private countOnCpu(request: LineCountRequest): LineCountTask<GpuLineTable> {
+    let counter: CpuLineCount | null = new CpuLineCount(request);
+    return {
+      get started() { return counter?.started ?? true; },
+      cancel() { counter = null; },
+      run: (deadline) => {
+        if (counter === null || !counter.run(deadline)) return null;
+        const { channels, colorShift, table } = counter;
+        const buffer = this.createTable(table.byteLength, false);
+        // Earlier work may still read the buffer, and writes overtake it.
+        this.flush();
+        this.device.queue.writeBuffer(buffer, 0, table as Int32Array<ArrayBuffer>);
+        counter = null;
+        return { a: request.a, b: request.b, buffer, channels, colorUnit: 255 / 2 ** colorShift, version: request.layer.version };
+      },
+    };
+  }
+
+  private countOnGpu(request: LineCountRequest): LineCountTask<GpuLineTable> {
+    const { a, b, layer } = request;
+    const { buffers } = layer;
+    const channels = layer.styled ? 4 : 1;
+    const colorShift = channels === 4 ? lineColorShift(buffers.recordCount) : 0;
+    const pages = this.pages!;
+    const width = lineTableSize(a);
+    const height = lineTableSize(b);
+    const mask = this.rowMask(layer);
+    let buffer: GPUBuffer | null = null;
+    const { generation } = pages;
+    let nextPage = 0;
+    let done = false;
+    const task = {
+      get failed() { return pages.generation !== generation || pages.clamped; },
+      started: false,
+      waiting: pages.loading as Promise<void> | null,
+      cancel: () => {
+        done = true;
+        if (buffer !== null) this.releaseTable({ buffer } as GpuLineTable);
+      },
+      run: (): GpuLineTable | null => {
+        if (task.waiting !== null || task.failed || done || this.disposed) return null;
+        task.started = true;
+        buffer ??= this.createTable(width * height * channels * 4, true);
+        const pipeline = this.computePipeline(`count ${channels}`, LINE_COUNT_SHADER, 'count', { COLORED: channels === 4 ? 1 : 0 });
+        const budget = Math.max(2 ** 20, this.rowsPerMs * GPU_COUNT_MS);
+        this.reserve((pages.pages.length + 2) * 256);
+        const pass = this.commands().beginComputePass({ label: 'parallel line counts' });
+        pass.setPipeline(pipeline);
+        let rows = 0;
+        while (nextPage < pages.pages.length && rows < budget) {
+          const page = pages.pages[nextPage]!;
+          pass.setBindGroup(0, this.bind(pipeline, [
+            { buffer: this.arena, offset: this.push(this.countUniforms(request, page, mask !== null, colorShift)), size: 80 },
+            { buffer: page.values }, { buffer: mask ?? page.values }, { buffer }, { buffer: page.colors ?? page.values },
+          ]));
+          pass.dispatchWorkgroups(Math.ceil(page.count / WORKGROUP_ROWS));
+          rows += page.count;
+          nextPage++;
+        }
+        pass.end();
+        const complete = nextPage >= pages.pages.length;
+        if (complete) this.encodeSums(buffer, width, height, channels);
+        this.flush();
+        if (!complete || rows >= MEASURED_ROWS) {
+          const submitted = performance.now();
+          const counted = waitForGpuWork(this.device.queue).then(() => {
+            this.rowsPerMs = Math.max(100_000, rows / Math.max(0.5, performance.now() - submitted));
+          });
+          if (!complete) {
+            task.waiting = counted.then(() => { task.waiting = null; });
+            return null;
+          }
+        }
+        done = true;
+        return { a, b, buffer, channels, colorUnit: 255 / 2 ** colorShift, version: layer.version };
+      },
+    };
+    const ready = () => { task.waiting = null; };
+    void task.waiting?.then(ready, ready);
+    return task;
+  }
+
+  private countUniforms(
+    { a, axisA, axisB, b, layer }: LineCountRequest, page: { count: number; start: number }, masked: boolean, colorShift: number,
+  ): Uint32Array {
+    const { buffers } = layer;
+    const data = new Uint32Array(20);
+    const floats = new Float32Array(data.buffer);
+    const writeAxis = (steps: AxisSteps, axis: string, at: number) => {
+      const { domain } = resolveLineRange(buffers, axis, {});
+      const scale = steps.scale * (domain.max - domain.min) / LINE_VALUE_STEPS;
+      const offset = steps.offset + LINE_TABLE_EXTRA - 1;
+      const entry = (value: number) => (value - steps.origin) * steps.scale + offset;
+      // Half a stored step of slack keeps a value that equals the end of the range inside.
+      floats.set([scale, entry(domain.min), entry(steps.low) - scale * 0.51, entry(steps.high) + scale * 0.51], at);
+    };
+    writeAxis(a, axisA, 0);
+    writeAxis(b, axisB, 4);
+    data.set([
+      a.count, b.count, this.pages!.column(axisA), this.pages!.column(axisB), buffers.axisCount, page.count, page.start,
+      masked ? 1 : 0, colorShift,
+    ], 8);
+    return data;
+  }
+
+  private encodeSums(buffer: GPUBuffer, width: number, height: number, channels: 1 | 4): void {
+    const uniforms = this.push(new Uint32Array([width, height, 0, 0]));
+    for (const [entryPoint, count] of [['rows', height], ['columns', width]] as const) {
+      const pipeline = this.computePipeline(`${entryPoint} ${channels}`, LINE_SUM_SHADER, entryPoint, { CHANNELS: channels });
+      const pass = this.commands().beginComputePass({ label: `parallel line sums, ${entryPoint}` });
+      pass.setPipeline(pipeline);
+      pass.setBindGroup(0, this.bind(pipeline, [{ buffer: this.arena, offset: uniforms, size: 16 }, { buffer }]));
+      pass.dispatchWorkgroups(Math.ceil(count / 64));
+      pass.end();
+    }
+  }
+
+  /** One bit per counted row, or null if all rows count. */
+  private rowMask({ buffers, rows, version }: LineRows): GPUBuffer | null {
+    if (rows === undefined && buffers.activeMask === undefined) return null;
+    const existing = this.masks.find((mask) => mask.version === version);
+    if (existing !== undefined) return existing.buffer;
+    let bits = buffers.activeMask;
+    if (rows !== undefined) {
+      bits = new Uint32Array(Math.ceil(buffers.recordCount / 32));
+      for (let index = 0; index < rows.length; index++) {
+        const row = rows[index]!;
+        bits[row >>> 5]! |= 1 << (row & 31);
+      }
+    }
+    const buffer = this.createBuffer(bits!.byteLength, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'parallel counted rows');
+    this.device.queue.writeBuffer(buffer, 0, bits as Uint32Array<ArrayBuffer>);
+    this.gpuBytes += buffer.size;
+    this.masks.push({ buffer, version });
+    if (this.masks.length > LINE_LAYERS) {
+      const oldest = this.masks.shift()!.buffer;
+      this.gpuBytes -= oldest.size;
+      this.discard(() => oldest.destroy());
+    }
+    return buffer;
+  }
+
+  private createTable(size: number, clear: boolean): GPUBuffer {
+    const { spare } = this;
+    if (spare !== null && spare.size === size) {
+      this.spare = null;
+      if (clear) this.commands().clearBuffer(spare);
+      return spare;
+    }
+    this.gpuBytes += size;
+    return this.createBuffer(size, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST, 'parallel line table');
+  }
+
+  private createBuffer(size: number, usage: number, label: string, mappedAtCreation = false): GPUBuffer {
+    return this.device.createBuffer({ label, mappedAtCreation, size: Math.max(16, size), usage });
+  }
+
+  private reuseImage(image: GpuLineImage | null, channels: 1 | 4, { area, height }: LineView, coarse: number): GpuLineImage {
+    const width = Math.ceil((area.right - area.left) / coarse);
+    const rows = Math.ceil(height / coarse);
+    if (image !== null && image.channels === channels && image.width === width && image.height === rows) return image;
+    if (image !== null) this.releaseImage(image);
+    const texture = this.device.createTexture({
+      format: channels === 4 ? 'rgba16float' : 'r16float', label: 'parallel line picture', size: [width, rows],
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.gpuBytes += width * rows * channels * 2;
+    return { channels, coarse, height: rows, scale: 1, texture, view: texture.createView(), width };
+  }
+
+  /** A working texture of at least this size. */
+  private target(name: string, format: GPUTextureFormat, width: number, height: number): GPUTexture {
+    const current = this.targets.get(name);
+    if (current !== undefined && current.width >= width && current.height >= height) return current;
+    if (current !== undefined) this.discard(() => this.releaseTarget(current));
+    const texture = this.device.createTexture({
+      format, label: `parallel ${name}`, size: [width, height],
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    this.gpuBytes += width * height * (format === 'r32float' ? 4 : 8);
+    this.targets.set(name, texture);
+    return texture;
+  }
+
+  private releaseTarget(texture: GPUTexture): void {
+    this.gpuBytes -= texture.width * texture.height * (texture.format === 'r32float' ? 4 : 8);
+    texture.destroy();
+  }
+
+  private beginPass(view: GPUTextureView, clear: boolean): GPURenderPassEncoder {
+    return this.commands().beginRenderPass({
+      colorAttachments: [{ clearValue: [0, 0, 0, 0], loadOp: clear ? 'clear' : 'load', storeOp: 'store', view }],
+    });
+  }
+
+  private commands(): GPUCommandEncoder {
+    return this.encoder ??= this.device.createCommandEncoder({ label: 'parallel lines' });
+  }
+
+  /** Copies arguments and returns their offset in the arena. */
+  private push(data: Float32Array | Uint8Array | Uint32Array): number {
+    const offset = this.arenaUsed;
+    new Uint8Array(this.arenaData, offset, data.byteLength).set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+    this.arenaUsed += Math.ceil(data.byteLength / 256) * 256;
+    return offset;
+  }
+
+  /** Submits earlier work if the arena has no room for `bytes`. */
+  private reserve(bytes: number): void {
+    if (this.arenaUsed + bytes > ARENA_BYTES) this.flush();
+  }
+
+  /** Destroys something that the work so far may still use. */
+  private discard(release: () => void): void {
+    if (this.encoder === null) release();
+    else this.afterSubmit.push(release);
+  }
+
+  private flush(): void {
+    if (this.encoder !== null) {
+      if (this.arenaUsed > 0) this.device.queue.writeBuffer(this.arena, 0, this.arenaData, 0, this.arenaUsed);
+      this.device.queue.submit([this.encoder.finish()]);
+      this.encoder = null;
+      this.arenaUsed = 0;
+    }
+    for (const release of this.afterSubmit.splice(0)) release();
+  }
+
+  private bind(pipeline: GPUComputePipeline | GPURenderPipeline, resources: GPUBindingResource[]): GPUBindGroup {
+    return this.device.createBindGroup({
+      entries: resources.map((resource, binding) => ({ binding, resource })), layout: pipeline.getBindGroupLayout(0),
+    });
+  }
+
+  private computePipeline(name: string, code: string, entryPoint: string, constants: Record<string, number>): GPUComputePipeline {
+    let pipeline = this.pipelines.get(name) as GPUComputePipeline | undefined;
+    if (pipeline === undefined) {
+      pipeline = this.device.createComputePipeline({
+        compute: { constants, entryPoint, module: this.device.createShaderModule({ code, label: `parallel line ${name}` }) },
+        label: `parallel line ${name}`, layout: 'auto',
+      });
+      this.pipelines.set(name, pipeline);
+    }
+    return pipeline;
+  }
+
+  private renderPipeline(
+    name: string, code: string, format: GPUTextureFormat, constants: Record<string, number> = {}, lines = false,
+  ): GPURenderPipeline {
+    let pipeline = this.pipelines.get(name) as GPURenderPipeline | undefined;
+    if (pipeline === undefined) {
+      const module = this.device.createShaderModule({ code, label: `parallel line ${name}` });
+      const add: GPUBlendComponent = { dstFactor: 'one', operation: 'add', srcFactor: 'one' };
+      pipeline = this.device.createRenderPipeline({
+        fragment: { constants, entryPoint: 'fragmentMain', module, targets: [{ format, ...(lines ? { blend: { alpha: add, color: add } } : {}) }] },
+        label: `parallel line ${name}`, layout: 'auto',
+        primitive: { topology: lines ? 'line-list' : 'triangle-list' },
+        vertex: {
+          entryPoint: 'vertexMain', module,
+          ...(lines ? { buffers: [
+            { arrayStride: 4, attributes: [{ format: 'float32', offset: 0, shaderLocation: 0 }] },
+            { arrayStride: 4, attributes: [{ format: 'unorm8x4', offset: 0, shaderLocation: 1 }] },
+          ] } : {}),
+        },
+      });
+      this.pipelines.set(name, pipeline);
+    }
+    return pipeline;
+  }
+}

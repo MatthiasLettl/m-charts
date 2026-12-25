@@ -231,10 +231,10 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   private spareTable: Int32Array | undefined;
   /** Bytes of tables, pictures and working textures. */
   gpuBytes = 0;
-  readonly maxSteps: number;
+  private readonly maxTextureSize: number;
 
   constructor(private readonly gl: WebGL2RenderingContext) {
-    this.maxSteps = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE)) - LINE_TABLE_EXTRA;
+    this.maxTextureSize = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
     this.vao = required(gl.createVertexArray());
     this.lineVao = required(gl.createVertexArray());
     this.positionBuffer = required(gl.createBuffer());
@@ -252,6 +252,10 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   static unavailable(gl: WebGL2RenderingContext): string | null {
     return gl.getExtension('EXT_color_buffer_float') === null
       ? 'The WebGL2 extension EXT_color_buffer_float is unavailable.' : null;
+  }
+
+  maxSteps(): number {
+    return this.maxTextureSize - LINE_TABLE_EXTRA;
   }
 
   count(request: LineCountRequest): LineCountTask<WebglLineTable> {
@@ -301,7 +305,6 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     this.gl.deleteFramebuffer(image.framebuffer);
   }
 
-  /** Frees memory that only counting and drawing tables need. */
   releaseWorkspace(): void {
     this.spareTable = undefined;
     for (const target of this.targets.values()) this.releaseTarget(target);
@@ -382,7 +385,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const width = (area.end - area.start) / coarse;
     const slope = 1 / width;
     const samples = Math.max(1, Math.ceil(size * slope));
-    const fine = view.fine && (size + LINE_BLOCK_2) * 2 <= this.maxSteps ? 2 : 1;
+    const fine = view.fine && (size + LINE_BLOCK_2) * 2 <= this.maxTextureSize ? 2 : 1;
     const scale = channels === 4 ? lineSumScale(layer.count, size * slope) / table.colorUnit : 1;
     result.scale = channels === 4 ? 1 / (scale * table.colorUnit) : 1;
     gl.disable(gl.BLEND);

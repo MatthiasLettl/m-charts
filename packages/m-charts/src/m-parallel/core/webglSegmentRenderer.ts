@@ -258,7 +258,10 @@ export class ParallelWebgl2SegmentRenderer {
   /** Draws the current state, or returns null until there is a first complete picture. */
   draw(): ParallelWebgl2RendererDrawMetrics | null {
     const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    if (rect.width <= 0 || rect.height <= 0) {
+      this.loop?.skip();
+      return null;
+    }
     const started = performance.now();
     const pixelRatio = Math.max(1, window.devicePixelRatio || 1);
     const width = Math.max(1, Math.floor(rect.width * pixelRatio));

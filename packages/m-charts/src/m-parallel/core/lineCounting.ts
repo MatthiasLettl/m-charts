@@ -34,6 +34,8 @@ export interface LineCountRequest {
   axisB: string;
   b: AxisSteps;
   layer: LineRows;
+  /** For pictures while an axis moves, which need no exact steps. */
+  motion: boolean;
 }
 
 function lineMask({ buffers, masks, rows }: LineRows, axis: string): Uint32Array | undefined {

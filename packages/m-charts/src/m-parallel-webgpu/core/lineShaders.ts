@@ -1,0 +1,272 @@
+import { PARALLEL_DENSITY_VALUE_STEPS } from '../../m-parallel/core/density.js';
+import { LINE_BLOCK_1, LINE_BLOCK_2, LINE_COUNT_LIMIT } from '../../m-parallel/core/lineDrawing.js';
+
+// Each shader has a twin in GLSL in `webglLineImages.ts`, which explains the method.
+const FULLSCREEN = /* wgsl */ `
+@vertex
+fn vertexMain(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+  return vec4<f32>(f32((index << 1u) & 2u) * 2.0 - 1.0, f32(index & 2u) * 2.0 - 1.0, 0.0, 1.0);
+}
+`;
+
+/** Counts the rows of one page. The entries of a table are explained in `lineTables.ts`. */
+export const LINE_COUNT_SHADER = /* wgsl */ `
+struct Axis {
+  /** Entry of a stored value: value * scale + offset. */
+  scale: f32,
+  offset: f32,
+  low: f32,
+  high: f32,
+}
+struct Uniforms {
+  a: Axis,
+  b: Axis,
+  countA: u32,
+  countB: u32,
+  columnA: u32,
+  columnB: u32,
+  axisCount: u32,
+  rows: u32,
+  start: u32,
+  masked: u32,
+  colorShift: u32,
+}
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<storage, read> values: array<u32>;
+@group(0) @binding(2) var<storage, read> mask: array<u32>;
+@group(0) @binding(3) var<storage, read_write> table: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read> colors: array<u32>;
+override COLORED: bool = false;
+
+fn entry(row: u32, column: u32, axis: Axis, count: u32) -> u32 {
+  let index = row * uniforms.axisCount + column;
+  let value = (values[index >> 1u] >> ((index & 1u) * 16u)) & 65535u;
+  if (value == 65535u) { return 1u; }
+  let position = f32(value) * axis.scale + axis.offset;
+  if (position < axis.low) { return 2u; }
+  if (position > axis.high) { return count + 3u; }
+  return clamp(u32(max(position, 0.0)), 3u, count + 2u);
+}
+
+@compute @workgroup_size(256)
+fn count(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+  let row = group.x * 256u + local;
+  if (row >= uniforms.rows) { return; }
+  let source = uniforms.start + row;
+  if (uniforms.masked != 0u && (mask[source >> 5u] & (1u << (source & 31u))) == 0u) { return; }
+  let cell = entry(row, uniforms.columnB, uniforms.b, uniforms.countB) * (uniforms.countA + 4u) +
+    entry(row, uniforms.columnA, uniforms.a, uniforms.countA);
+  if (!COLORED) {
+    atomicAdd(&table[cell], 1u);
+    return;
+  }
+  let color = colors[row];
+  let alpha = color >> 24u;
+  if (alpha == 0u) { return; }
+  let weight = alpha + (alpha >> 7u);
+  let shift = 8u + uniforms.colorShift;
+  atomicAdd(&table[cell * 4u], ((color & 255u) * weight + 128u) >> shift);
+  atomicAdd(&table[cell * 4u + 1u], (((color >> 8u) & 255u) * weight + 128u) >> shift);
+  atomicAdd(&table[cell * 4u + 2u], (((color >> 16u) & 255u) * weight + 128u) >> shift);
+  atomicAdd(&table[cell * 4u + 3u], max(1u, alpha >> uniforms.colorShift));
+}
+`;
+
+/** Turns counts into sums over all entries to the lower left, first along rows, then along columns. */
+export const LINE_SUM_SHADER = /* wgsl */ `
+struct Uniforms { width: u32, height: u32 }
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<storage, read_write> table: array<u32>;
+override CHANNELS: u32 = 1u;
+
+fn add(start: u32, step: u32, count: u32) {
+  var sum = vec4<u32>(0u);
+  for (var i = 0u; i < count; i++) {
+    let cell = (start + i * step) * CHANNELS;
+    for (var channel = 0u; channel < CHANNELS; channel++) {
+      sum[channel] += table[cell + channel];
+      table[cell + channel] = sum[channel];
+    }
+  }
+}
+@compute @workgroup_size(64)
+fn rows(@builtin(global_invocation_id) id: vec3<u32>) {
+  if (id.x < uniforms.height) { add(id.x * uniforms.width, 1u, uniforms.width); }
+}
+@compute @workgroup_size(64)
+fn columns(@builtin(global_invocation_id) id: vec3<u32>) {
+  if (id.x < uniforms.width) { add(id.x, uniforms.width, uniforms.height); }
+}
+`;
+
+export const LINE_CELLS_SHADER = /* wgsl */ `${FULLSCREEN}
+struct Uniforms { width: u32, size: u32, slope: f32, scale: f32 }
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<storage, read> table: array<u32>;
+@group(0) @binding(2) var<storage, read> edges: array<u32>;
+override CHANNELS: u32 = 1u;
+
+fn sums(x: u32, y: u32) -> vec4<u32> {
+  let cell = (y * uniforms.width + x) * CHANNELS;
+  if (CHANNELS == 1u) { return vec4<u32>(table[cell], 0u, 0u, 0u); }
+  return vec4<u32>(table[cell], table[cell + 1u], table[cell + 2u], table[cell + 3u]);
+}
+@fragment
+fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+  let cell = vec2<u32>(position.xy);
+  let left = edges[cell.x];
+  let right = edges[cell.x + 1u];
+  let bottom = edges[uniforms.size + 1u + cell.y];
+  let top = edges[uniforms.size + 2u + cell.y];
+  if (left == right || bottom == top) { return vec4<f32>(0.0); }
+  let sum = sums(right, top) - sums(left, top) - sums(right, bottom) + sums(left, bottom);
+  return vec4<f32>(sum) * uniforms.scale * max(1.0, abs(f32(cell.x) - f32(cell.y)) * uniforms.slope);
+}
+`;
+
+const SUM_UNIFORMS = /* wgsl */ `
+struct Uniforms { size: i32, fine: i32, swap: u32, samples: i32, columnScale: f32, columnOffset: f32 }
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var source: texture_2d<f32>;
+`;
+
+export const LINE_FIRST_SUMS_SHADER = /* wgsl */ `${FULLSCREEN}${SUM_UNIFORMS}
+const L = ${LINE_BLOCK_1};
+@fragment
+fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+  let pixel = vec2<i32>(position.xy);
+  let block = pixel.x / (L + 1);
+  let slope = f32(pixel.x - block * (L + 1)) / f32(L);
+  let unit = 1.0 / f32(uniforms.fine);
+  let start = f32(pixel.y) * unit - f32(L / 2);
+  var sum = vec4<f32>(0.0);
+  for (var i = 0; i < L; i++) {
+    let along = block * L + i;
+    let low = start - slope * (f32(i) + 0.5 - f32(L / 2));
+    let cross = i32(ceil(low - 0.5));
+    if (along >= uniforms.size || cross < 0 || cross >= uniforms.size || f32(cross) + 0.5 >= low + unit) { continue; }
+    sum += textureLoad(source, select(vec2<i32>(cross, along), vec2<i32>(along, cross), uniforms.swap != 0u), 0);
+  }
+  return sum;
+}
+`;
+
+export const LINE_SECOND_SUMS_SHADER = /* wgsl */ `${FULLSCREEN}${SUM_UNIFORMS}
+const K = ${LINE_BLOCK_1};
+const L = ${LINE_BLOCK_2};
+@fragment
+fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+  let pixel = vec2<i32>(position.xy);
+  let block = pixel.x / (L + 1);
+  let slope = f32(pixel.x - block * (L + 1)) / f32(L);
+  let start = pixel.y - (L / 2) * uniforms.fine + (K / 2) * uniforms.fine;
+  let column = i32(slope * f32(K) + 0.5);
+  let blocks = (uniforms.size + K - 1) / K;
+  let height = (uniforms.size + K) * uniforms.fine;
+  var sum = vec4<f32>(0.0);
+  for (var i = 0; i < L / K; i++) {
+    let along = block * (L / K) + i;
+    let cross = start + i32(floor(0.5 - slope * ((f32(i) + 0.5) * f32(K) - f32(L / 2)) * f32(uniforms.fine)));
+    if (along >= blocks || cross < 0 || cross >= height) { continue; }
+    sum += textureLoad(source, vec2<i32>(along * (K + 1) + column, cross), 0);
+  }
+  return sum;
+}
+`;
+
+export const LINE_PICTURE_SHADER = /* wgsl */ `${FULLSCREEN}${SUM_UNIFORMS}
+const L = ${LINE_BLOCK_2};
+@fragment
+fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+  let pixel = vec2<i32>(position.xy);
+  let blocks = (uniforms.size + L - 1) / L;
+  let height = (uniforms.size + L) * uniforms.fine;
+  let fine = f32(uniforms.fine);
+  let row = f32(pixel.y);
+  var sum = vec4<f32>(0.0);
+  for (var i = 0; i < uniforms.samples; i++) {
+    var t = clamp((f32(pixel.x) + (f32(i) + 0.5) / f32(uniforms.samples)) * uniforms.columnScale + uniforms.columnOffset, 0.0, 1.0);
+    if (uniforms.swap != 0u) { t = 1.0 - t; }
+    let stretch = 1.0 / (1.0 - t);
+    let column = i32(min(1.0, t * stretch) * f32(L) + 0.5);
+    for (var block = 0; block < blocks; block++) {
+      let low = (row - t * f32(block * L + L / 2)) * stretch * fine;
+      let first = max(0, i32(ceil(low - 0.5)) + (L / 2) * uniforms.fine);
+      let end = min(height, i32(ceil(low + stretch * fine - 0.5)) + (L / 2) * uniforms.fine);
+      for (var cross = first; cross < end; cross++) {
+        sum += textureLoad(source, vec2<i32>(block * (L + 1) + column, cross), 0);
+      }
+    }
+  }
+  return min(sum / f32(uniforms.samples), vec4<f32>(${LINE_COUNT_LIMIT.toFixed(1)}));
+}
+`;
+
+/** Pictures have their first row at the bottom, like in WebGL. */
+export const LINE_DRAW_SHADER = /* wgsl */ `
+struct Uniforms { start: f32, end: f32 }
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+struct Vertex {
+  @builtin(position) position: vec4<f32>,
+  @location(0) color: vec4<f32>,
+}
+@vertex
+fn vertexMain(@builtin(vertex_index) index: u32, @location(0) y: f32, @location(1) color: vec4<f32>) -> Vertex {
+  return Vertex(vec4<f32>(select(uniforms.end, uniforms.start, (index & 1u) == 0u), 1.0 - 2.0 * y, 0.0, 1.0), color);
+}
+@fragment
+fn fragmentMain(input: Vertex) -> @location(0) vec4<f32> {
+  return vec4<f32>(input.color.rgb * input.color.a, input.color.a);
+}
+`;
+
+export const LINE_COMPOSITE_SHADER = /* wgsl */ `${FULLSCREEN}
+struct Uniforms {
+  background: vec4<f32>,
+  colors: array<vec4<f32>, 3>,
+  first: vec4<f32>,
+  strength: vec4<f32>,
+  scale: vec4<f32>,
+  coarse: vec4<i32>,
+  left: i32,
+  height: i32,
+  styled: u32,
+  gray: f32,
+}
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var image0: texture_2d<f32>;
+@group(0) @binding(2) var image1: texture_2d<f32>;
+@group(0) @binding(3) var image2: texture_2d<f32>;
+
+fn over(below: vec3<f32>, color: vec3<f32>, lines: f32, layer: i32) -> vec3<f32> {
+  if (lines <= 0.0) { return below; }
+  let clear = pow(1.0 - uniforms.first[layer], min(lines, 1.0)) * pow(1.0 - uniforms.colors[layer].a, max(lines - 1.0, 0.0));
+  return mix(below, color, (1.0 - clear) * uniforms.strength[layer]);
+}
+@fragment
+fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+  let pixel = vec2<i32>(i32(position.x) - uniforms.left, uniforms.height - 1 - i32(position.y));
+  var color = uniforms.background.rgb;
+  if (uniforms.coarse.x > 0) {
+    let sum = textureLoad(image0, pixel / uniforms.coarse.x, 0);
+    var line = uniforms.colors[0].rgb;
+    var lines = sum.r;
+    if (uniforms.styled != 0u) {
+      lines = sum.a;
+      if (lines > 0.0) { line = sum.rgb / lines; }
+    }
+    line = mix(line, vec3<f32>(dot(line, vec3<f32>(0.2126, 0.7152, 0.0722))), uniforms.gray);
+    color = over(color, line, lines * uniforms.scale.x, 0);
+  }
+  if (uniforms.coarse.y > 0) {
+    color = over(color, uniforms.colors[1].rgb, textureLoad(image1, pixel / uniforms.coarse.y, 0).r * uniforms.scale.y, 1);
+  }
+  if (uniforms.coarse.z > 0) {
+    color = over(color, uniforms.colors[2].rgb, textureLoad(image2, pixel / uniforms.coarse.z, 0).r * uniforms.scale.z, 2);
+  }
+  return vec4<f32>(color, uniforms.background.a);
+}
+`;
+
+/** Entries of a stored 16-bit value per unit of the domain. */
+export const LINE_VALUE_STEPS = PARALLEL_DENSITY_VALUE_STEPS;

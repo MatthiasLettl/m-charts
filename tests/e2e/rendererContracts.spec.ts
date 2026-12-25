@@ -615,21 +615,27 @@ test('WebGL2 parallel switches to hybrid density above the direct limit and keep
     };
     getDensityDiagnostics(): { densityVisible: boolean; lastAggregationPairCount: number; renderMode: string };
   };
-  const mount = (options: { rows: number; directSegmentLimit?: number; withoutFloatBlend?: boolean }) => page.evaluate(
+  const mount = (options: { rows: number; directSegmentLimit?: number; missingExtension?: string }) => page.evaluate(
     async ({ fixture, options }) => (await import(fixture)).mountDensityParallel('webgl2', options), { fixture, options });
   const dispose = () => page.evaluate(() => (window as unknown as { densityParallel: { dispose(): void } }).densityParallel.dispose());
   // 4 adjacent pairs: a 40,000-segment limit draws up to 10,000 rows directly.
   const below = await mount({ rows: 10_000, directSegmentLimit: 40_000 });
   expect(below.diagnostics).toMatchObject({ renderer: 'webgl2', renderMode: 'direct', densityVisible: false });
   await dispose();
-  // A context without float blending never fails to render: it draws directly.
-  const fallback = await mount({ rows: 12_000, directSegmentLimit: 40_000, withoutFloatBlend: true });
-  expect(fallback.density).toMatchObject({ renderMode: 'direct', densityFallbackReason: expect.stringMatching(/EXT_float_blend/) });
+  // Many phones cannot blend 32-bit floats, which the density does not need.
+  const phone = await mount({ rows: 12_000, directSegmentLimit: 40_000, missingExtension: 'EXT_float_blend' });
+  expect(phone.density).toMatchObject({ renderMode: 'hybrid', densityVisible: true });
+  await dispose();
+  // A context without float textures to draw to never fails to render: it draws directly.
+  const fallback = await mount({ rows: 12_000, directSegmentLimit: 40_000, missingExtension: 'EXT_color_buffer_float' });
+  expect(fallback.density).toMatchObject({ renderMode: 'direct', densityFallbackReason: expect.stringMatching(/EXT_color_buffer_float/) });
   await dispose();
 
   const { box, diagnostics, density } = await mount({ rows: 12_000, directSegmentLimit: 40_000 });
-  expect(diagnostics).toMatchObject({ renderer: 'webgl2', renderMode: 'hybrid', densityVisible: true, binCount: 4 * 259 ** 2 });
-  expect(density).toMatchObject({ binResolution: 256, directRecordCount: 10_000, representativeRecordCount: 12_000 });
+  // One bin per row of pixels along the axis, which takes up 88% of the height, and three for other values.
+  const binResolution = Math.round(box.height * 0.88);
+  expect(diagnostics).toMatchObject({ renderer: 'webgl2', renderMode: 'hybrid', densityVisible: true, binCount: 4 * (binResolution + 3) ** 2 });
+  expect(density).toMatchObject({ binResolution, directRecordCount: 10_000, representativeRecordCount: 12_000 });
   const before = await page.screenshot({ clip: box });
   // Zooming the first axis re-aggregates only the pair next to it.
   await page.evaluate(async (fixture) => {
@@ -729,7 +735,8 @@ test('parallel density follows record colors that a client view adds and removes
     const colors = await page.evaluate(async ({ fixture, png }) => (await import(fixture)).countDensityColors(png),
       { fixture, png: styled.toString('base64') });
     expect(colors.blue).toBeGreaterThan(0.05);
-    expect(colors.orange, `${renderer} keeps 4% opaque records visible`).toBeGreaterThan(0.02);
+    // They show where no opaque records are. Where both meet, the opaque ones have 25 times their weight.
+    expect(colors.orange, `${renderer} keeps 4% opaque records visible`).toBeGreaterThan(0.005);
     expect(colors.green, `${renderer} ignores fully transparent records`).toBe(0);
     shots[renderer] = [plain, styled];
   }
@@ -742,9 +749,9 @@ test('parallel density follows record colors that a client view adds and removes
   }
 });
 
-test('WebGL2 preserves parallel lines across texture rows and uploads only the zoomed axis', async ({ page }) => {
-  const result = await page.evaluate(async (url) => (await import(url)).checkParallelTextureBoundary(), fixture);
-  expect(result).toEqual({ identical: true, moved: true, highlighted: true, columnsUploaded: 1, draws: [2, 4] });
+test('WebGL2 draws the last of many parallel rows like the first and zooms without uploads', async ({ page }) => {
+  const result = await page.evaluate(async (url) => (await import(url)).checkParallelLastRow(), fixture);
+  expect(result).toEqual({ identical: true, moved: true, highlighted: true, uploads: 0 });
 });
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {

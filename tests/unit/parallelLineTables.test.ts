@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+
+import { BrushSelection, selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
+import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
+import { readColumnRange } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
+import { CpuLineCount, countActiveRows, gatherLines, normalizeLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
+import {
+  createMotionSteps, createRowGrid, createRowSteps, lineDisplayValue, lineTableSize, resolveLineRange, stepsCover, stepsMatch, writeRowEdges,
+  type AxisSteps, type LineRange, type RowGrid,
+} from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
+import { copyMaskBits, maskOffset, packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
+
+let seed = 11;
+const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+const count = 70_000;
+const special = [Number.NaN, 0, 100, 25, 75, 50];
+const column = () => Float32Array.from(
+  { length: count }, () => random() < 0.02 ? special[Math.floor(random() * special.length)]! : random() * 100);
+const a = column();
+const b = column();
+const color = new Uint8Array(count * 4).map((_, index) => index % 4 === 3 ? (index % 28 === 3 ? 0 : Math.floor(random() * 256)) : Math.floor(random() * 256));
+const activeMask = new Uint32Array(Math.ceil(count / 32)).map((_, word) => word % 9 < 3 ? 0xffff_ffff : Math.floor(random() * 2 ** 32));
+const buffers = createParallelWebgpuBuffers({
+  axisOrder: ['a', 'b'], color, colorFormat: 'rgba8', ids: { length: count } as unknown as string[], valuesByAxis: { a, b },
+});
+const visible = (row: number) => ((activeMask[row >>> 5]! >>> (row & 31)) & 1) === 1;
+
+/** The row of pixels that a value lies in, straight from its position. */
+function pixelRow(value: number, range: LineRange, grid: RowGrid): number {
+  const display = lineDisplayValue(value, range);
+  return value >= range.min && value <= range.max ? Math.min(
+    Math.floor(display / grid.size + 1 / 32), Math.floor(lineDisplayValue(range.max, range) / grid.size + 1 / 32)) : Math.floor(display / grid.size);
+}
+
+function countRows(layer: LineRows, axisA: AxisSteps, axisB: AxisSteps, rangeA: LineRange, rangeB: LineRange, grid: RowGrid, deadline = Infinity) {
+  const counter = new CpuLineCount({ a: axisA, axisA: 'a', axisB: 'b', b: axisB, layer, motion: false });
+  while (!counter.run(deadline)) assert.ok(counter.started);
+  const { channels, table } = counter;
+  const edges = [new Uint32Array(grid.count + 1), new Uint32Array(grid.count + 1)];
+  writeRowEdges(axisA, rangeA, grid, edges[0]!);
+  writeRowEdges(axisB, rangeB, grid, edges[1]!);
+  assert.equal(edges[0]!.at(-1), lineTableSize(axisA) - 1, 'the last edge includes the values above the range');
+  const at = (x: number, y: number, channel: number) => table[(y * lineTableSize(axisA) + x) * channels + channel]!;
+  return (left: number, right: number, channel = 0) => (
+    at(edges[0]![left + 1]!, edges[1]![right + 1]!, channel) - at(edges[0]![left]!, edges[1]![right + 1]!, channel) -
+    at(edges[0]![left + 1]!, edges[1]![right]!, channel) + at(edges[0]![left]!, edges[1]![right]!, channel)) >>> 0;
+}
+
+function reference(rows: Iterable<number>, rangeA: LineRange, rangeB: LineRange, grid: RowGrid): Uint32Array {
+  const cells = new Uint32Array(grid.count * grid.count);
+  for (const row of rows) cells[pixelRow(b[row]!, rangeB, grid) * grid.count + pixelRow(a[row]!, rangeA, grid)]!++;
+  return cells;
+}
+
+const all = Array.from({ length: count }, (_, row) => row);
+const layers: [string, LineRows, number[]][] = [
+  ['all rows', { buffers, count, styled: false, version: 1 }, all],
+  ['visible rows', { buffers: { ...buffers, activeMask }, count: countActiveRows(activeMask, count), styled: false, version: 2 }, all.filter(visible)],
+  ['listed rows', { buffers, count: 3, rows: Uint32Array.of(5, 900, 69_999), styled: false, version: 3 }, [5, 900, 69_999]],
+];
+const views: [LineRange, LineRange][] = [
+  [{ max: 100, min: 0 }, { max: 100, min: 0 }],
+  [{ max: 75, min: 25 }, { max: 100, min: 0 }],
+  [{ max: 61.5, min: 60.25 }, { max: 75, min: -20 }],
+];
+for (const height of [37, 100]) {
+  const grid = createRowGrid(height);
+  for (const [rangeA, rangeB] of views) {
+    for (const [name, layer, rows] of layers) {
+      const lines = countRows(layer, createRowSteps(rangeA, grid), createRowSteps(rangeB, grid), rangeA, rangeB, grid, name === 'all rows' ? -Infinity : Infinity);
+      const expected = reference(rows, rangeA, rangeB, grid);
+      let total = 0;
+      for (let right = 0; right < height; right++) for (let left = 0; left < height; left++) {
+        assert.equal(lines(left, right), expected[right * height + left], `${name}, ${height} rows, cell ${left}, ${right}`);
+        total += lines(left, right);
+      }
+      assert.equal(total, layer.count, 'no line is lost');
+    }
+  }
+}
+
+// Color sums hold what each visible row adds, and fully transparent rows add nothing.
+{
+  const grid = createRowGrid(37);
+  const range = { max: 100, min: 0 };
+  const steps = createRowSteps(range, grid);
+  const lines = countRows({ buffers: { ...buffers, activeMask }, count, styled: true, version: 4 }, steps, steps, range, range, grid);
+  const expected = new Float64Array(37 * 37 * 4);
+  const rowsOf = new Uint32Array(37 * 37);
+  for (const row of all.filter(visible)) {
+    const alpha = color[row * 4 + 3]!;
+    if (alpha === 0) continue;
+    const cell = pixelRow(b[row]!, range, grid) * 37 + pixelRow(a[row]!, range, grid);
+    rowsOf[cell]!++;
+    for (let channel = 0; channel < 3; channel++) expected[cell * 4 + channel]! += color[row * 4 + channel]! * alpha / 255;
+    expected[cell * 4 + 3]! += alpha;
+  }
+  for (let right = 0; right < 37; right++) for (let left = 0; left < 37; left++) for (let channel = 0; channel < 4; channel++) {
+    const cell = right * 37 + left;
+    assert.ok(Math.abs(lines(left, right, channel) - expected[cell * 4 + channel]!) <= 1.01 * rowsOf[cell]!, 'each row rounds by one unit at most');
+  }
+}
+
+// A table for a gesture answers for every range inside of it, off by one row at most.
+{
+  const grid = createRowGrid(100);
+  const domain = { max: 100, min: 0 };
+  const start = { max: 60, min: 40 };
+  const motion = createMotionSteps(start, domain, grid, 4096);
+  const fixed = createRowSteps(domain, grid);
+  assert.ok(stepsCover(motion, start, domain, 0.1));
+  assert.ok(!stepsCover(motion, { max: 95, min: 80 }, domain));
+  assert.ok(!stepsMatch(motion, start, grid) && stepsMatch(createRowSteps(start, grid), start, grid));
+  const range = { max: 66, min: 35.5 };
+  const lines = countRows(layers[0]![1], motion, fixed, range, domain, grid);
+  const expected = reference(all, range, domain, grid);
+  const total = (cells: (left: number, right: number) => number, to: number) => {
+    let sum = 0;
+    for (let right = 0; right < 100; right++) for (let left = 0; left < to; left++) sum += cells(left, right);
+    return sum;
+  };
+  for (let row = 8; row < 96; row++) {
+    const lower = total((left, right) => expected[right * 100 + left]!, row);
+    const upper = total((left, right) => expected[right * 100 + left]!, Math.min(100, row + 2));
+    const found = total(lines, Math.min(100, row + 1));
+    assert.ok(found >= lower && found <= upper, `row ${row} of a picture in motion`);
+  }
+  assert.equal(total(lines, 100), count);
+}
+
+// Lines that are drawn one by one end where the tables have them.
+{
+  const { count: drawn, next, positions } = gatherLines(layers[1]![1], 'a', 'b', views[1]![0], views[1]![1], 0, 1_000);
+  assert.equal(drawn, 1_000);
+  const rows = all.filter(visible).slice(0, 1_000);
+  assert.equal(next, rows.at(-1)! + 1);
+  rows.forEach((row, index) => {
+    assert.equal(positions[index * 2], Math.fround(lineDisplayValue(a[row]!, views[1]![0])));
+    assert.equal(positions[index * 2 + 1], Math.fround(lineDisplayValue(b[row]!, views[1]![1])));
+  });
+}
+
+// Lists lose hidden, unknown and repeated rows; masks count their set bits.
+assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Uint32Array.of(9, 3, 3, count, 4))], [3, 4, 9]);
+{
+  const rows = Uint32Array.from({ length: 200 }, (_, index) => index);
+  assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask }, rows)], [...rows].filter(visible));
+  assert.equal(countActiveRows(activeMask, count), all.filter(visible).length);
+  assert.equal(countActiveRows(activeMask, 131), all.slice(0, 131).filter(visible).length);
+}
+
+// Brushes find the same rows as a check of each row, in one go or in slices.
+{
+  const brushes = { a: [{ max: 25, min: 10 }, { max: 50, min: 75 }], b: { max: 100, min: 50 } };
+  const inside = (row: number) => ((a[row]! >= 10 && a[row]! <= 25) || (a[row]! >= 50 && a[row]! <= 75)) && b[row]! >= 50 && b[row]! <= 100;
+  assert.deepEqual([...selectParallelRecordIdsByBrushes(buffers, brushes).sourceIndices], all.filter(inside));
+  const sliced = new BrushSelection({ ...buffers, activeMask }, brushes);
+  let slices = 1;
+  while (!sliced.run(-Infinity)) slices++;
+  assert.equal(slices, Math.ceil(count / 16_384));
+  assert.deepEqual([...sliced.result.sourceIndices], all.filter((row) => visible(row) && inside(row)));
+  assert.equal(sliced.result.selectedCount, sliced.result.sourceIndices.length);
+  assert.equal(selectParallelRecordIdsByBrushes(buffers, {}).selectedCount, count);
+}
+
+// Pages hold shares of the domain in 16 bits. Missing values and values outside of it stand out.
+{
+  const source: Pick<ParallelBuffers, 'axisCount' | 'axisOrder' | 'domainsByAxis' | 'rawValuesByAxis'> = {
+    axisCount: 3, axisOrder: ['x', 'y', 'constant'],
+    domainsByAxis: { constant: { max: 7, min: 7, span: 0 }, x: { max: 10, min: 0, span: 10 }, y: { max: 1, min: -1, span: 2 } },
+    rawValuesByAxis: {
+      constant: Float64Array.of(7, 7, Number.NaN, 7), x: Float64Array.of(0, 5, 10, Number.NaN), y: Float32Array.of(-1, 0, 1, Number.NaN),
+    },
+  };
+  const values = new Uint16Array(9);
+  assert.equal(packValues(source, 1, 3, values), false);
+  assert.deepEqual([...values], [32_767, 32_767, 32_767, 65_534, 65_534, 65_535, 65_535, 65_535, 32_767]);
+  source.domainsByAxis.x = { max: 9, min: 0, span: 9 };
+  assert.equal(packValues(source, 1, 3, values), true);
+  assert.equal(values[3], 65_534);
+  const target = new Uint32Array(3);
+  copyMaskBits(activeMask, 45, 70, target);
+  for (let bit = 0; bit < 70; bit++) assert.equal((target[bit >>> 5]! >>> (bit & 31)) & 1, Number(visible(45 + bit)));
+  assert.equal(maskOffset(5, 3), 32);
+}
+
+// The range of a typed column skips missing values and leaves infinite ones to the slow path with its error.
+assert.deepEqual(readColumnRange(Float32Array.of(3, Number.NaN, -2, 8, 1)), { max: 8, min: -2, missing: 1 });
+assert.deepEqual(readColumnRange(Uint8Array.of(3, 1)), { max: 3, min: 1, missing: 0 });
+assert.equal(readColumnRange(Float64Array.of(3, Number.POSITIVE_INFINITY)), null);
+assert.throws(() => createParallelWebgpuBuffers({
+  axisOrder: ['a'], ids: ['x'], valuesByAxis: { a: Float32Array.of(Number.NEGATIVE_INFINITY) },
+}), /finite number or missing/);
+assert.deepEqual(resolveLineRange({ axisOrder: ['a'], domainsByAxis: { a: { max: 7, min: 7, span: 0 } } }, 'a', {}).range, { max: 7.5, min: 6.5 });
+
+console.log('parallel line table tests passed');

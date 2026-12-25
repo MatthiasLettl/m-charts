@@ -12,6 +12,7 @@ import {
   type ParallelWebgl2HoverOverlayRendererOptions,
   type ParallelWebgl2HoverUpdateMetrics,
 } from '../../m-parallel/core/index.js';
+import { hasDerivedNormalizedValues } from '../../m-parallel/core/buffers.js';
 import type { ParallelFastHoverRendererLike } from '../../m-parallel/engine/index.js';
 import type { ParallelFastTheme } from '../../m-parallel/core/index.js';
 
@@ -72,7 +73,7 @@ export class ParallelCanvasHoverRenderer implements ParallelFastHoverRendererLik
         const domain = this.buffers.domainsByAxis[axis];
         const viewport = this.axisViewports[axis];
         const projected = viewport != null && domain !== undefined;
-        const derived = projected || this.buffers.normalizedValuesDerivedFromRaw === true;
+        const derived = projected || hasDerivedNormalizedValues(this.buffers, axis);
         const values = derived ? this.buffers.rawValuesByAxis[axis] :
           this.buffers.normalizedValuesByAxis[axis];
         const compactGetter = (values as ParallelCompactNumericView | undefined)?.__parallelCompactGetValue;

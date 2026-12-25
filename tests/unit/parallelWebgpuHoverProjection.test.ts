@@ -15,19 +15,8 @@ import {
 import {
   createParallelWebgpuInspectionResult,
   resolveParallelWebgpuHoverPairRange,
-  resolveParallelWebgpuHoverSourceIndex,
   resolveParallelWebgpuInspectionGeometry,
 } from '../../packages/m-charts/src/m-parallel-webgpu/core/inspection.ts';
-
-assert.equal(resolveParallelWebgpuHoverSourceIndex(7), 7);
-assert.equal(
-  resolveParallelWebgpuHoverSourceIndex(1, new Uint32Array([11, 42, 73])),
-  42,
-);
-assert.equal(
-  resolveParallelWebgpuHoverSourceIndex(3, new Uint32Array([11, 42, 73])),
-  null,
-);
 
 const missingBuffers = createParallelWebgpuBuffers({
   axes: [

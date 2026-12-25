@@ -2,7 +2,7 @@ import { createScatterGlWithStyles } from '../m-scatter/engine/createScatterPlot
 import { readStylePages } from './scatterStyles.js';
 import type { ScatterPlotInstance as ScatterInstance } from '../m-scatter/engine/index.js';
 import { createHistogramPlot as createHistogramGl, type HistogramPlotInstance as HistogramInstance } from '../m-histogram/engine/index.js';
-import { createParallelGl } from '../m-parallel/engine/createParallelPlot.js';
+import { mountParallelGl } from '../m-parallel/engine/createParallelPlot.js';
 import type { ParallelPlotInstance as ParallelInstance } from '../m-parallel/engine/index.js';
 import { createScatterWebgpuPlot, resolveScatterStyleColumns } from '../m-scatter-webgpu/engine/createScatterWebgpuPlot.js';
 import { createHistogramWebgpuPlot } from '../m-histogram-webgpu/engine/createHistogramWebgpuPlot.js';
@@ -109,7 +109,7 @@ export async function createParallelPlot(host: HTMLElement, options: ParallelPlo
   const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
   const plot = await mountPlot<ParallelInstance>({ renderer, signal },
     () => createParallelWebgpuPlot(host, settings),
-    () => createParallelGl(host, settings, 'overlap'),
+    () => mountParallelGl(host, settings),
   );
   const getDiagnostics = plot.getDiagnostics;
   return Object.assign(plot, {

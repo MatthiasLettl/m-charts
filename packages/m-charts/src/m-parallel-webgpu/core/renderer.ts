@@ -1,185 +1,98 @@
-import type { ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
-import { ParallelGpuHoverOverlay } from './gpuHoverOverlay.js';
-import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { BrushSelection } from '../../m-parallel/core/brushSelection.js';
 import {
   normalizeParallelBrushIntervals,
-  selectParallelRecordIdsByBrushes,
   type ParallelAxisViewports,
   type ParallelBrushIntervals,
   type ParallelBrushSelectionResult,
   type ParallelBuffers,
   type ParallelFastTheme,
   type ParallelNearestRecordResult,
-  type ParallelRawValuesByAxis,
   type ParallelWebgpuPackedPage,
   type ParallelWebgl2RendererDrawMetrics,
   type ParallelWebgl2RendererSetupMetrics,
   type ParallelWebgl2SelectedUpdateMetrics,
 } from '../../m-parallel/core/index.js';
-import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
-import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
-import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
-import { promptGpuSignal, waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
-import {
-  PARALLEL_WEBGPU_COMPUTE_SHADER,
-  PARALLEL_WEBGPU_DIRECT_SHADER,
-  PARALLEL_WEBGPU_HOVER_SHADER,
-  PARALLEL_WEBGPU_RENDER_SHADER,
-  PARALLEL_WEBGPU_SELECTION_SHADER,
-} from './shaders.js';
-import { selectParallelRecordsFromCandidateMask } from './selectionCandidates.js';
-import {
-  createParallelRepresentativeSourceIndices,
-  resolveParallelRepresentativeSourceIndices,
-} from '../../m-parallel/core/representativeSampling.js';
-import {
-  packParallelWebgpuRefinedViewportValues,
-} from './refinedValues.js';
-import {
-  createParallelWebgpuInspectionResult,
-  resolveParallelWebgpuHoverPairRange,
-  resolveParallelWebgpuHoverSourceIndex,
-  resolveParallelWebgpuInspectionGeometry,
-} from './inspection.js';
-import type {
-  ParallelWebgpuDiagnostics,
-  ParallelWebgpuRendererOptions,
-} from './types.js';
-import { ParallelWebgpuWasmSelectionSession } from './wasmSelection.js';
 import {
   normalizeParallelDensityBinResolution,
-  PARALLEL_DENSITY_DEFAULT_REPRESENTATIVE_RECORD_LIMIT,
-  PARALLEL_DENSITY_REPRESENTATIVE_ALPHA,
-  PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA,
+  PARALLEL_DENSITY_BASE_ALPHA,
+  PARALLEL_DENSITY_SELECTED_ALPHA,
   PARALLEL_DENSITY_SPECIAL_BIN_COUNT,
-  packParallelDensityStyle,
-  quantizeParallelDensityColor,
+  PARALLEL_DENSITY_VALUE_STEPS,
+  PARALLEL_DIRECT_LINE_ALPHA,
   resolveParallelDirectRecordCount,
   resolveParallelRenderMode,
   resolveParallelRepresentativeRecordCount,
 } from '../../m-parallel/core/density.js';
+import { inspectParallelColumns, type ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
+import { countActiveRows, normalizeLineRows, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { createLineComposite } from '../../m-parallel/core/lineDrawing.js';
+import { ParallelLineField } from '../../m-parallel/core/lineField.js';
+import { LineFieldLoop } from '../../m-parallel/core/lineFieldLoop.js';
+import type { ParallelFastRendererLike } from '../../m-parallel/engine/index.js';
+import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
+import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
+import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { ParallelGpuInspection } from './gpuInspection.js';
+import { GpuLineImages, type GpuLineImage, type GpuLineTable } from './gpuLineImages.js';
+import { ParallelGpuPages } from './gpuPages.js';
+import {
+  createParallelWebgpuInspectionResult,
+  resolveParallelWebgpuHoverPairRange,
+  resolveParallelWebgpuInspectionGeometry,
+} from './inspection.js';
+import type { ParallelWebgpuDiagnostics, ParallelWebgpuRendererOptions } from './types.js';
+import { ParallelWebgpuWasmSelectionSession } from './wasmSelection.js';
 
-const BIN_WORDS = 8;
-const BIN_BYTES = BIN_WORDS * Uint32Array.BYTES_PER_ELEMENT;
-const AXIS_CONFIG_BYTES = 64;
-const COMPUTE_UNIFORM_BYTES = 64;
-const RENDER_UNIFORM_BYTES = 80;
-const DIRECT_UNIFORM_BYTES = 48;
-const HOVER_UNIFORM_BYTES = 64;
-const EMPTY_BUFFER_BYTES = 16;
-const MAX_BRUSH_INTERVALS_PER_AXIS = 4;
-const DEFAULT_REPRESENTATIVE_RECORD_LIMIT = PARALLEL_DENSITY_DEFAULT_REPRESENTATIVE_RECORD_LIMIT;
-const SPECIAL_AXIS_BIN_COUNT = PARALLEL_DENSITY_SPECIAL_BIN_COUNT;
 const DEFAULT_THEME: ParallelFastTheme = {
   backgroundColor: [1, 1, 1, 1],
   lineColor: [25 / 255, 95 / 255, 170 / 255, 1],
   preselectedColor: [234 / 255, 179 / 255, 8 / 255, 0.7],
   selectedColor: [0.98, 0.72, 0.08, 0.95],
 };
+const AXIS_CONFIG_WORDS = 4;
+/** Selection work per task on the main thread. */
+const SELECTION_MS = 8;
+/** Stored steps per pixel that finding rows under the pointer needs. Deeper zooms read the exact values. */
+const HOVER_STEPS = 1;
+/** Fewer rows are searched on the CPU at once. */
+const GPU_HOVER_ROWS = 100_000;
 
-interface ParallelGpuPage {
-  computeBindGroup?: GPUBindGroup;
-  computeUniformBuffer?: GPUBuffer;
-  count: number;
-  directBindGroup: GPUBindGroup;
-  directUniformBuffer: GPUBuffer;
-  selectionBindGroup?: GPUBindGroup;
-  start: number;
-  representativeOnly?: boolean;
-  representativeSourceIndices?: Uint32Array;
-  sourceIndicesBuffer: GPUBuffer;
-  sourceIndicesOffset?: number;
-  styleBuffer: GPUBuffer;
-  valueEncoding: 1 | 2;
-  valuesBuffer: GPUBuffer;
-}
-
-interface ParallelHoverScratch {
-  resultBuffer: GPUBuffer;
-  readBuffer: GPUBuffer;
-  groupBuffer: GPUBuffer;
-  uniformBuffer: GPUBuffer;
-  uniformData: ArrayBuffer;
-  bindings: Array<{
-    values: GPUBuffer; indices: GPUBuffer; offset: number; pipeline: GPUComputePipeline;
-    overlayKeys?: GPUBuffer; bindGroup: GPUBindGroup; sourceBindGroup?: GPUBindGroup;
-  }>;
-}
-
-interface ParallelGpuResources {
-  hoverScratch?: ParallelHoverScratch;
-  axisBuffer: GPUBuffer;
-  binBuffer: GPUBuffer;
-  binByteLength: number;
-  computeBindGroupLayout: GPUBindGroupLayout;
-  computePipeline: GPUComputePipeline;
-  directBindGroupLayout: GPUBindGroupLayout;
-  directPipeline: GPURenderPipeline;
-  directPages: ParallelGpuPage[];
-  staticDirectPages: ParallelGpuPage[];
-  hoverBindGroupLayout: GPUBindGroupLayout;
-  hoverDistancePipeline: GPUComputePipeline;
-  hoverSourcePipeline: GPUComputePipeline;
-  pages: ParallelGpuPage[];
-  preselectedMaskBuffer: GPUBuffer;
-  renderBindGroup: GPUBindGroup;
-  renderPipeline: GPURenderPipeline;
-  renderUniformBuffer: GPUBuffer;
-  selectionClearPipeline: GPUComputePipeline;
-  selectionBindGroupLayout: GPUBindGroupLayout;
-  selectionPipeline: GPUComputePipeline;
-  selectedMaskBuffer: GPUBuffer;
-}
-
-interface ParallelPairRange {
-  count: number;
-  start: number;
-}
-
-interface ParallelHoverCandidate {
-  sourceIndices: Uint32Array;
-  distancePx: number;
-  sourceIndex: number;
+interface Gpu {
+  axes: GPUBuffer;
+  context: LeasedWebgpuContext;
+  field: ParallelLineField<GpuLineTable, GpuLineImage>;
+  images: GpuLineImages;
+  inspection: ParallelGpuInspection;
+  loop: LineFieldLoop<GpuLineImage>;
+  pages: ParallelGpuPages;
 }
 
 export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
+  /** Resolves with the first complete picture. */
   readonly interactive: Promise<void>;
+  /** Resolves when all rows are in graphics memory and the picture is exact. */
   readonly ready: Promise<void>;
   readonly setupMetrics: ParallelWebgl2RendererSetupMetrics;
 
-  private hoverOverlay: ParallelGpuHoverOverlay | null = null;
-  private readonly hoverMembership = new WeakMap<Uint32Array, { mask?: Uint32Array<ArrayBuffer>; buffers: ParallelBuffers; viewport: number; gpu: ParallelGpuResources; preparedVersion?: number }>();
-  private aggregationInFlight: Promise<void> | null = null;
-  private aggregationRequested = false;
-  private aggregationRequestedRange: ParallelPairRange | null = null;
-  private axisViewportVersion = 0;
-  private axisViewports: ParallelAxisViewports = {};
-  private pendingViewportPairRange: ParallelPairRange | null = null;
-  private staleDensityPairs = new Map<number, number>();
   private brushIntervals: ParallelBrushIntervals = {};
-  private context: LeasedWebgpuContext | null = null;
-  private disposed = false;
-  private densityVisible = false;
-  private gpu: ParallelGpuResources | null = null;
-  private clientUpdateTask: Promise<void> | null = null;
-  private requestedClientBuffers: ParallelBuffers | null = null;
+  private brushActive = false;
+  private clientUpdate: Promise<void> | null = null;
   private clientViewUploadBytes = 0;
-  private totalSourceUploadBytes = 0;
-  private sourceBufferBuildCount = 0;
+  private disposed = false;
+  private gpu: Gpu | null = null;
+  private readonly hits = new WeakMap<Uint32Array, { gpu: Gpu; preparedVersion?: number; version: number }>();
   private lineOpacityScale: number;
-  private preselectedSourceIndices: Uint32Array;
-  private selectedSourceIndices: Uint32Array<ArrayBufferLike> =
-    new Uint32Array(0);
-  private selectionFromBrushes = false;
-  private selectionAggregationRequested: boolean | null = null;
+  private requestedBuffers: ParallelBuffers | null = null;
+  private readonly rows: (LineRows | null)[] = [null, null, null];
+  private selection = 0;
+  private sourceBuilds = 0;
+  private sourceUploadBytes = 0;
   private theme: ParallelFastTheme;
+  private version = 0;
+  private viewports: ParallelAxisViewports = {};
   private wasmSelection: ParallelWebgpuWasmSelectionSession | null = null;
-  private resolveInteractive!: () => void;
-  private rejectInteractive!: (error: unknown) => void;
-  private resolveReady!: () => void;
-  private rejectReady!: (error: unknown) => void;
-
-  private diagnostics: ParallelWebgpuDiagnostics;
+  private diagnostics: Omit<ParallelWebgpuDiagnostics, 'binCount' | 'binResolution' | 'densityVisible' | 'lastAggregationMs' | 'lastAggregationPairCount' |
+    'pageCount' | 'residentBytes' | 'uploadBytes'>;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -188,443 +101,153 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   ) {
     this.theme = options.theme ?? DEFAULT_THEME;
     this.lineOpacityScale = normalizeOpacityScale(options.lineOpacityScale);
-    this.preselectedSourceIndices = buffers.preselectedSourceIndices;
-    const resolution = normalizeResolution(options.binResolution);
-    const pairCount = Math.max(0, buffers.axisCount - 1);
-    const logicalResolution = resolution + SPECIAL_AXIS_BIN_COUNT;
-    const binCount = pairCount * logicalResolution * logicalResolution;
-    const directRecordCount = resolveDirectRecordCount(
-      buffers,
-      options.directSegmentLimit,
-    );
-    const renderMode = resolveRenderMode(buffers, options);
-    const representativeRecordCount = resolveRepresentativeRecordCount(
-      buffers,
-      options.representativeRecordLimit,
-    );
+    const renderMode = resolveParallelRenderMode(capacityOf(buffers), buffers.axisCount, options);
+    const segmentCount = Math.max(0, buffers.axisCount - 1) * buffers.recordCount;
     this.setupMetrics = {
       blendMode: 'src-alpha-one-minus-src-alpha',
       densityMode: 'webgpu-pairwise-screen-bin-continuous-color',
-      lineAlpha: 0.1,
+      lineAlpha: renderMode === 'direct' ? PARALLEL_DIRECT_LINE_ALPHA : PARALLEL_DENSITY_BASE_ALPHA,
       lineOpacityScale: this.lineOpacityScale,
-      selectedLineAlpha: 0.92,
-      segmentCount: pairCount * buffers.recordCount,
-      uploadMs: 0,
-      vertexCount: pairCount * buffers.recordCount * 2,
+      selectedLineAlpha: PARALLEL_DENSITY_SELECTED_ALPHA,
+      segmentCount, uploadMs: 0, vertexCount: segmentCount * 2,
     };
     this.diagnostics = {
       aggregationBackend: 'typescript',
       aggregationBackendPreference: options.aggregationBackend ?? 'auto',
       backend: 'webgpu',
-      binCount,
-      binResolution: resolution,
       coordinateQuantizationBits: 16,
-      refinedCoordinatePrecisionBits: 32,
-      densityVisible: false,
-      directRecordCount,
+      directRecordCount: resolveParallelDirectRecordCount(buffers.recordCount, buffers.axisCount, options.directSegmentLimit),
       hoverFallbackCount: 0,
-      hoverSearchRecordCount:
-        renderMode === 'hybrid' ? representativeRecordCount : buffers.recordCount,
+      hoverSearchRecordCount: buffers.recordCount,
       initialized: false,
-      lastAggregationMs: 0,
-      lastAggregationPairCount: pairCount,
       lastHoverResolveMs: 0,
       lastHoverUsedFullPopulation: false,
       lastRenderMs: 0,
-      pageCount: 0,
+      refinedCoordinatePrecisionBits: 32,
       refinedRecordCount: 0,
       refinementQualifiedRecordCount: 0,
       refinementStride: 1,
       renderMode,
-      representativeRecordCount,
-      residentBytes: 0,
+      representativeRecordCount: resolveParallelRepresentativeRecordCount(capacityOf(buffers), options.representativeRecordLimit),
       selectedCount: 0,
-      styleMode:
-        buffers.styleBuffers === undefined
-          ? 'uniform'
-          : 'continuous-aggregate-plus-representatives',
+      styleMode: styleModeOf(buffers),
       timestampQuerySupported: false,
-      uploadBytes: 0,
     };
-    this.interactive = new Promise<void>((resolve, reject) => {
-      this.resolveInteractive = resolve;
-      this.rejectInteractive = reject;
+    this.updateRows();
+    let resolveInteractive!: () => void;
+    let rejectInteractive!: (error: unknown) => void;
+    this.interactive = new Promise((resolve, reject) => {
+      resolveInteractive = resolve;
+      rejectInteractive = reject;
     });
-    this.ready = new Promise<void>((resolve, reject) => {
-      this.resolveReady = resolve;
-      this.rejectReady = reject;
-    });
-    void this.ready.catch(() => undefined);
-    void this.initialize().catch((error: unknown) => {
+    this.ready = this.initialize(resolveInteractive);
+    this.ready.catch((error: unknown) => {
       if (this.disposed) return;
-      this.rejectInteractive(error);
-      this.rejectReady(error);
+      rejectInteractive(error);
       options.lifecycle?.onError?.(error);
     });
   }
 
   getDiagnostics(): ParallelWebgpuDiagnostics {
+    const { buffers, gpu } = this;
+    const pairCount = Math.max(0, buffers.axisCount - 1);
+    const binResolution = this.binResolution ?? gpu?.field.resolution ?? 0;
     return {
-      ...this.diagnostics, densityVisible: this.densityVisible, ...readWebgpuGpuInfo(this.context?.adapter),
+      ...this.diagnostics,
+      binCount: pairCount * (binResolution + PARALLEL_DENSITY_SPECIAL_BIN_COUNT) ** 2,
+      binResolution,
+      densityVisible: this.diagnostics.renderMode !== 'direct' && gpu?.loop.complete === true,
+      lastAggregationMs: gpu?.field.countMs ?? 0,
+      lastAggregationPairCount: gpu?.field.countedPairs ?? 0,
+      pageCount: gpu?.pages.pages.length ?? 0,
+      residentBytes: gpu === null ? 0 : gpu.pages.bytes + gpu.images.gpuBytes,
+      uploadBytes: gpu?.pages.uploadBytes ?? 0,
+      ...readWebgpuGpuInfo(gpu?.context.adapter),
     };
   }
 
-  /** @internal Adds one decoder-prepared page without rebuilding resident GPU state. */
-  async appendPackedPage(
-    packedPage: ParallelWebgpuPackedPage,
-    nextBuffers: ParallelBuffers,
-  ): Promise<void> {
+  /** @internal Adds rows that a decoder has packed already. */
+  async appendPackedPage(packedPage: ParallelWebgpuPackedPage, nextBuffers: ParallelBuffers): Promise<void> {
     await this.interactive;
-    await this.waitForAggregationIdle();
-    const gpu = this.gpu;
-    const context = this.context;
-    if (this.disposed || gpu === null || context === null) return;
-    const previousRecordCount = this.buffers.recordCount;
-    const previousStreamingCapacity = Math.max(
-      previousRecordCount,
-      this.buffers.webgpuPackedData?.streamingCapacity ?? previousRecordCount,
-    );
-    const streamingCapacity = Math.max(
-      previousRecordCount,
-      nextBuffers.webgpuPackedData?.streamingCapacity ?? nextBuffers.recordCount,
-    );
+    await this.gpu?.pages.loading;
+    const { buffers, gpu } = this;
+    if (this.disposed || gpu === null) return;
+    const capacity = capacityOf(buffers);
     if (
-      packedPage.start !== previousRecordCount ||
-      packedPage.count <= 0 ||
-      nextBuffers.recordCount !== previousRecordCount + packedPage.count ||
-      nextBuffers.axisCount !== this.buffers.axisCount ||
-      nextBuffers.axisOrder.some((axis, index) => axis !== this.buffers.axisOrder[index]) ||
-      streamingCapacity !== previousStreamingCapacity ||
-      nextBuffers.recordCount > streamingCapacity
-    ) {
-      throw new Error('The streamed parallel page is incompatible with the resident renderer.');
-    }
+      packedPage.start !== buffers.recordCount || packedPage.count <= 0 ||
+      nextBuffers.recordCount !== buffers.recordCount + packedPage.count ||
+      nextBuffers.axisCount !== buffers.axisCount ||
+      nextBuffers.axisOrder.some((axis, index) => axis !== buffers.axisOrder[index]) ||
+      Math.max(buffers.recordCount, nextBuffers.webgpuPackedData?.streamingCapacity ?? nextBuffers.recordCount) !== capacity ||
+      nextBuffers.recordCount > capacity
+    ) throw new Error('The streamed parallel page is incompatible with the resident renderer.');
 
-    Object.assign(this.buffers, nextBuffers);
+    // The plot and the renderer share this object.
+    Object.assign(buffers, nextBuffers);
     this.wasmSelection = null;
-    const page = createPackedGpuPage({
-      axisBuffer: gpu.axisBuffer,
-      axisCount: this.buffers.axisCount,
-      binBuffer: gpu.binBuffer,
-      computeBindGroupLayout: gpu.computeBindGroupLayout,
-      count: packedPage.count,
-      densityStyles: packedPage.densityStyles,
-      device: context.device,
-      directBindGroupLayout: gpu.directBindGroupLayout,
-      preselectedMaskBuffer: gpu.preselectedMaskBuffer,
-      selectedMaskBuffer: gpu.selectedMaskBuffer,
-      selectionBindGroupLayout: gpu.selectionBindGroupLayout,
-      start: packedPage.start,
-      values: packedPage.values,
-    });
-    gpu.pages.push(page);
-
-    const addedResidentBytes = packedPage.values.byteLength +
-      packedPage.densityStyles.byteLength + COMPUTE_UNIFORM_BYTES +
-      DIRECT_UNIFORM_BYTES;
-    let addedUploadBytes = packedPage.values.byteLength +
-      packedPage.densityStyles.byteLength;
-    if (this.diagnostics.renderMode === 'hybrid') {
-      const representativePage = gpu.staticDirectPages.find(
-        (candidate) => candidate.representativeOnly === true,
-      );
-      if (representativePage === undefined) {
-        throw new Error('The streamed parallel representative page is unavailable.');
-      }
-      const existingSourceIndices =
-        representativePage.representativeSourceIndices ?? new Uint32Array(0);
-      const remainingCapacity = Math.max(
-        0,
-        this.diagnostics.representativeRecordCount - existingSourceIndices.length,
-      );
-      const representativeCount = Math.min(
-        packedPage.count,
-        remainingCapacity,
-        Math.max(
-          1,
-          Math.round(
-            (packedPage.count / streamingCapacity) *
-            this.diagnostics.representativeRecordCount,
-          ),
-        ),
-      );
-      const nextSourceIndices = createUniformSourceIndicesForRange(
-          packedPage.start,
-          packedPage.count,
-          representativeCount,
-        );
-      const allSourceIndices = new Uint32Array(
-        existingSourceIndices.length + nextSourceIndices.length,
-      );
-      allSourceIndices.set(existingSourceIndices);
-      allSourceIndices.set(nextSourceIndices, existingSourceIndices.length);
-      const representativeValues = packParallelWebgpuRefinedViewportValues(
-        this.buffers,
-        allSourceIndices,
-        this.axisViewports,
-      );
-      const representativeStyles = packSampledStyles(
-        this.buffers,
-        this.theme,
-        allSourceIndices,
-      );
-      if (representativeValues.byteLength > 0) {
-        context.device.queue.writeBuffer(
-          representativePage.valuesBuffer,
-          0,
-          representativeValues,
-        );
-      }
-      if (representativeStyles.byteLength > 0) {
-        context.device.queue.writeBuffer(
-          representativePage.styleBuffer,
-          0,
-          representativeStyles,
-        );
-      }
-      if (allSourceIndices.byteLength > 0) {
-        context.device.queue.writeBuffer(
-          representativePage.sourceIndicesBuffer,
-          0,
-          allSourceIndices,
-        );
-      }
-      representativePage.count = allSourceIndices.length;
-      representativePage.representativeSourceIndices = allSourceIndices;
-      addedUploadBytes += representativeValues.byteLength +
-        representativeStyles.byteLength + allSourceIndices.byteLength;
-    } else {
-      gpu.staticDirectPages.push(page);
-    }
-    gpu.directPages = gpu.staticDirectPages;
-    const pairCount = Math.max(0, this.buffers.axisCount - 1);
+    gpu.pages.append(packedPage);
+    this.updateRows();
     this.diagnostics = {
       ...this.diagnostics,
-      directRecordCount: resolveDirectRecordCount(
-        this.buffers,
-        this.options.directSegmentLimit,
-      ),
-      hoverSearchRecordCount:
-        this.diagnostics.renderMode === 'hybrid'
-          ? gpu.staticDirectPages.reduce((sum, candidate) => sum + candidate.count, 0)
-          : this.buffers.recordCount,
-      pageCount: gpu.pages.length,
-      residentBytes: this.diagnostics.residentBytes + addedResidentBytes,
-      uploadBytes: this.diagnostics.uploadBytes + addedUploadBytes,
+      directRecordCount: resolveParallelDirectRecordCount(buffers.recordCount, buffers.axisCount, this.options.directSegmentLimit),
+      hoverSearchRecordCount: buffers.recordCount,
     };
-    this.setupMetrics.segmentCount = pairCount * this.buffers.recordCount;
-    this.setupMetrics.vertexCount = pairCount * this.buffers.recordCount * 2;
-    if (this.buffers.recordCount >= streamingCapacity) {
-      await this.aggregate(this.selectionFromBrushes);
-    } else {
-      await this.aggregateAppendedPage(page);
-    }
+    this.setupMetrics.segmentCount = Math.max(0, buffers.axisCount - 1) * buffers.recordCount;
+    this.setupMetrics.vertexCount = this.setupMetrics.segmentCount * 2;
+    gpu.loop.refresh();
+    if (buffers.recordCount >= capacity) await this.settle();
   }
 
   getClientViewStatus() {
-    return { pending: this.requestedClientBuffers !== null, viewUploadBytes: this.clientViewUploadBytes, sourceUploadBytes: 0, totalSourceUploadBytes: this.totalSourceUploadBytes, sourceBufferBuildCount: this.sourceBufferBuildCount };
+    return {
+      pending: this.requestedBuffers !== null, sourceBufferBuildCount: this.sourceBuilds, sourceUploadBytes: 0,
+      totalSourceUploadBytes: this.sourceUploadBytes, viewUploadBytes: this.clientViewUploadBytes,
+    };
   }
 
-  /** Updates projected coordinates, visibility and styles on the resident device. */
+  /** Shows other values, colors or visible rows of the same data. */
   updateClientViewBuffers(buffers: ParallelBuffers): Promise<void> {
     if (buffers.recordCount !== this.buffers.recordCount || buffers.axisOrder !== this.buffers.axisOrder) {
       return Promise.reject(new TypeError('Client views must retain the source row count and axes.'));
     }
-    this.requestedClientBuffers = buffers;
-    if (this.clientUpdateTask !== null) return this.clientUpdateTask;
-    const task = Promise.resolve().then(async () => {
-      await this.ready;
-      while (!this.disposed && this.requestedClientBuffers !== null) {
-        await this.waitForAggregationIdle();
-        const next = this.requestedClientBuffers;
-        const previous = this.buffers;
-        const gpu = this.gpu; const context = this.context;
-        if (next === null || gpu === null || context === null) return;
-        if (this.disposed || this.gpu !== gpu) return;
-        const coordinatesChanged = next.rawValuesByAxis !== previous.rawValuesByAxis || next.domainsByAxis !== previous.domainsByAxis;
-        const visibilityChanged = next.activeMask !== previous.activeMask;
-        const stylesChanged = next.styleBuffers !== previous.styleBuffers;
-        this.buffers = next;
-        let uploadBytes = 0;
-        for (const page of gpu.pages) {
-          if (coordinatesChanged) {
-            const values = packRecordMajorValues(next, page.start, page.count);
-            context.device.queue.writeBuffer(page.valuesBuffer, 0, values);
-            uploadBytes += values.byteLength;
-          } else if (visibilityChanged) {
-            const mask = packClientVisibility(next, page.start, page.count);
-            const maskOffset = Math.max(1, Math.ceil(page.count * next.axisCount / 2)) * 4;
-            context.device.queue.writeBuffer(page.valuesBuffer, maskOffset, mask);
-            uploadBytes += mask.byteLength;
-          }
-          if (stylesChanged) {
-            const styles = packDensityStyles(next, this.theme, page.start, page.count);
-            context.device.queue.writeBuffer(page.styleBuffer, 0, styles);
-            uploadBytes += styles.byteLength;
-          }
-        }
-        for (const page of gpu.staticDirectPages) {
-          if (!page.representativeOnly) continue;
-          const indices = coordinatesChanged || visibilityChanged
-            ? await createParallelRepresentativeSourceIndices(next, this.diagnostics.representativeRecordCount)
-            : page.representativeSourceIndices!;
-          if (this.disposed || this.gpu !== gpu) return;
-          if (coordinatesChanged || visibilityChanged) {
-            const values = packParallelWebgpuRefinedViewportValues(next, indices, this.axisViewports);
-            context.device.queue.writeBuffer(page.valuesBuffer, 0, values);
-            if (indices.length) context.device.queue.writeBuffer(page.sourceIndicesBuffer, 0, new Uint32Array(indices));
-            uploadBytes += values.byteLength + indices.byteLength;
-          }
-          if (stylesChanged || coordinatesChanged || visibilityChanged) {
-            const styles = packSampledStyles(next, this.theme, indices);
-            context.device.queue.writeBuffer(page.styleBuffer, 0, styles);
-            uploadBytes += styles.byteLength;
-          }
-          page.count = indices.length;
-          page.representativeSourceIndices = indices;
-        }
-        gpu.directPages = gpu.staticDirectPages;
-        if (coordinatesChanged && this.options.aggregationBackend !== 'typescript') {
-          this.wasmSelection = ParallelWebgpuWasmSelectionSession.create(next);
-        }
-        this.writeAxisConfigs();
-        this.writeMask('selected', this.selectedSourceIndices);
-        this.writeMask('preselected', this.preselectedSourceIndices);
-        await this.aggregate(this.selectionFromBrushes);
-        await waitForGpuWork(context.device.queue);
-        this.clientViewUploadBytes = uploadBytes;
-        this.diagnostics = { ...this.diagnostics,
-          aggregationBackend: this.wasmSelection === null ? 'typescript' : 'rust-wasm',
-          styleMode: next.styleBuffers === undefined ? 'uniform' : 'continuous-aggregate-plus-representatives' };
-        if (this.requestedClientBuffers === next) this.requestedClientBuffers = null;
-      }
-    }).finally(() => {
-      this.clientUpdateTask = null;
-      this.requestedClientBuffers = null;
-      this.drainAggregationRequests();
-      this.draw();
+    this.requestedBuffers = buffers;
+    this.clientUpdate ??= this.applyClientViews().finally(() => {
+      this.clientUpdate = null;
+      this.requestedBuffers = null;
     });
-    this.clientUpdateTask = task;
-    return task;
+    return this.clientUpdate;
   }
 
   /** Wait for work already submitted to this plot's GPU queue. */
   async waitForGpuIdle(): Promise<void> {
     await this.ready;
-    if (this.context !== null) await waitForGpuWork(this.context.device.queue);
+    await this.settle();
+    if (this.gpu !== null) await waitForGpuWork(this.gpu.context.device.queue);
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.destroyGpuResources();
-    this.context?.release();
-    this.context = null;
+    this.version++;
+    this.releaseGpu();
   }
 
+  /** Draws the current state, or returns null until there is a first complete picture. */
   draw(): ParallelWebgl2RendererDrawMetrics | null {
-    if (this.disposed || this.requestedClientBuffers !== null || this.context === null || this.gpu === null) return null;
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return null;
+    const { gpu } = this;
+    if (this.disposed || gpu === null) return null;
+    if (!this.isVisible()) {
+      gpu.loop.skip();
+      return null;
+    }
     const startedAt = performance.now();
     this.syncCanvasSize();
-    this.writeRenderUniform();
-    const { device, canvasContext } = this.context;
-    const encoder = device.createCommandEncoder({
-      label: 'parallel WebGPU frame encoder',
-    });
-    const pass = encoder.beginRenderPass({
-      colorAttachments: [{
-        clearValue: rgbaObject(this.theme.backgroundColor),
-        loadOp: 'clear',
-        storeOp: 'store',
-        view: canvasContext.getCurrentTexture().createView(),
-      }],
-    });
-    let drawCallCount = 0;
-    if (this.densityVisible && this.diagnostics.renderMode !== 'direct') {
-      pass.setPipeline(this.gpu.renderPipeline);
-      pass.setBindGroup(0, this.gpu.renderBindGroup);
-      drawCallCount += this.drawDensity(pass, 0, 1);
-    }
-    if (this.diagnostics.renderMode !== 'density') {
-      pass.setPipeline(this.gpu.directPipeline);
-      for (const page of this.gpu.directPages) {
-        const representativeCount = this.writeDirectUniform(page);
-        if (representativeCount === 0) continue;
-        pass.setBindGroup(0, page.directBindGroup);
-        pass.draw(
-          2,
-          representativeCount * Math.max(0, this.buffers.axisCount - 1),
-        );
-        drawCallCount += 1;
-      }
-    }
-    if (this.densityVisible && this.diagnostics.binCount > 0) {
-      pass.setPipeline(this.gpu.renderPipeline);
-      pass.setBindGroup(0, this.gpu.renderBindGroup);
-      // Preselected, then selected paths: both above every unselected line.
-      drawCallCount += this.drawDensity(pass, 1, 2);
-    }
-    pass.end();
-    device.queue.submit([encoder.finish()]);
+    gpu.field.resize(this.canvas.width, this.canvas.height);
+    const drawCallCount = gpu.loop.draw();
+    if (drawCallCount === null) return null;
     const redrawMs = performance.now() - startedAt;
-    this.diagnostics = { ...this.diagnostics, lastRenderMs: redrawMs };
-    this.options.onMetrics?.({
-      aggregationResolution: this.diagnostics.binResolution,
-      densityBinCount: this.diagnostics.binCount,
-      directRecordCount: this.diagnostics.directRecordCount,
-      drawCallCount,
-      rendererKind: 'webgpu-parallel-density',
-      rendererRedrawMs: redrawMs,
-      rendererState: 'ready',
-      webgpuResidentBytes: this.diagnostics.residentBytes,
-      webgpuUploadBytes: this.diagnostics.uploadBytes,
-    });
+    this.reportDraw(drawCallCount, redrawMs);
     return { drawCallCount, redrawMs };
-  }
-
-  /** Keep untouched pairs visible while changed axes await their density pass. */
-  private drawDensity(
-    pass: GPURenderPassEncoder,
-    firstMode: number,
-    modeCount: number,
-  ): number {
-    if (this.staleDensityPairs.size === 0) {
-      pass.draw(2, this.diagnostics.binCount * modeCount, 0,
-        this.diagnostics.binCount * firstMode);
-      return 1;
-    }
-    const pairCount = Math.max(0, this.buffers.axisCount - 1);
-    const binsPerPair = (this.diagnostics.binResolution + SPECIAL_AXIS_BIN_COUNT) ** 2;
-    let draws = 0;
-    for (let mode = firstMode; mode < firstMode + modeCount; mode += 1) {
-      for (let pair = 0; pair < pairCount;) {
-        if (this.staleDensityPairs.has(pair)) {
-          pair += 1;
-          continue;
-        }
-        const start = pair;
-        while (pair < pairCount && !this.staleDensityPairs.has(pair)) pair += 1;
-        pass.draw(2, (pair - start) * binsPerPair, 0,
-          mode * this.diagnostics.binCount + start * binsPerPair);
-        draws += 1;
-      }
-    }
-    return draws;
-  }
-
-  private writeRepresentativeCoordinates(): void {
-    if (this.gpu === null || this.context === null) return;
-    for (const page of this.gpu.staticDirectPages) {
-      if (!page.representativeOnly || page.representativeSourceIndices === undefined) continue;
-      const values = packParallelWebgpuRefinedViewportValues(
-        this.buffers, page.representativeSourceIndices, this.axisViewports,
-      );
-      if (values.byteLength > 0) {
-        this.context.device.queue.writeBuffer(page.valuesBuffer, 0, values);
-      }
-    }
   }
 
   setHoverFocusActive(): boolean {
@@ -633,1355 +256,298 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
 
   updateLineOpacityScale(lineOpacityScale: number): void {
     this.lineOpacityScale = normalizeOpacityScale(lineOpacityScale);
-    this.draw();
+    this.gpu?.loop.refresh();
   }
 
-  updatePreselectedSourceIndices(
-    _buffers: ParallelBuffers,
-    preselectedSourceIndices: Uint32Array,
-  ): void {
-    if (uint32ArraysEqual(this.preselectedSourceIndices, preselectedSourceIndices)) {
-      return;
-    }
-    this.preselectedSourceIndices = preselectedSourceIndices;
-    this.writeMask('preselected', preselectedSourceIndices);
-    this.scheduleAggregation();
+  updatePreselectedSourceIndices(_buffers: ParallelBuffers, indices: Uint32Array): void {
+    this.setMarkedRows(1, indices);
   }
 
-  updateSelectedSourceIndices(
-    _buffers: ParallelBuffers,
-    selectedSourceIndices: Uint32Array,
-  ): ParallelWebgl2SelectedUpdateMetrics {
+  updateSelectedSourceIndices(_buffers: ParallelBuffers, indices: Uint32Array): ParallelWebgl2SelectedUpdateMetrics {
     const startedAt = performance.now();
-    const nextSelectionFromBrushes =
-      normalizeParallelBrushIntervals(
-        this.brushIntervals,
-        this.buffers.axisOrder,
-      ).length > 0;
-    const selectionAlreadyRendered =
-      this.selectionFromBrushes === nextSelectionFromBrushes &&
-      uint32ArraysEqual(selectedSourceIndices, this.selectedSourceIndices);
-    this.selectedSourceIndices = selectedSourceIndices;
-    this.selectionFromBrushes = nextSelectionFromBrushes;
-    const maskStartedAt = performance.now();
-    if (!selectionAlreadyRendered) {
-      this.writeMask('selected', selectedSourceIndices);
-      this.scheduleSelectionAggregation(false);
-    }
-    const maskBuildMs = performance.now() - maskStartedAt;
-    this.diagnostics = {
-      ...this.diagnostics,
-      selectedCount: selectedSourceIndices.length,
-    };
+    this.updateBrushState();
+    this.setMarkedRows(2, indices);
+    this.diagnostics = { ...this.diagnostics, selectedCount: indices.length };
     const updateMs = performance.now() - startedAt;
-    const selectedSegmentCount =
-      selectedSourceIndices.length * Math.max(0, this.buffers.axisCount - 1);
+    const segments = indices.length * Math.max(0, this.buffers.axisCount - 1);
     return {
-      bufferCreationMs: 0,
-      gpuUploadMs: 0,
-      maskBuildMs,
-      maskGpuUploadMs: 0,
-      selectedLineAlpha: 0.92,
-      selectedRecordCount: selectedSourceIndices.length,
-      selectedSegmentCount,
-      selectedVertexCount: selectedSegmentCount * 2,
-      updateMs,
+      bufferCreationMs: 0, gpuUploadMs: 0, maskBuildMs: updateMs, maskGpuUploadMs: 0,
+      selectedLineAlpha: PARALLEL_DENSITY_SELECTED_ALPHA, selectedRecordCount: indices.length,
+      selectedSegmentCount: segments, selectedVertexCount: segments * 2, updateMs,
     };
   }
 
   updateTheme(theme: ParallelFastTheme | undefined): void {
     this.theme = theme ?? DEFAULT_THEME;
-    if (
-      this.buffers.styleBuffers === undefined &&
-      this.context !== null &&
-      this.gpu !== null
-    ) {
-      if (this.diagnostics.renderMode === 'direct') {
-        for (const page of this.gpu.pages) {
-          this.context.device.queue.writeBuffer(
-            page.styleBuffer,
-            0,
-            packDensityStyles(this.buffers, this.theme, page.start, page.count),
-          );
-        }
-      } else {
-        for (const page of this.gpu.directPages) {
-          const sourceIndices = page.representativeSourceIndices;
-          if (sourceIndices === undefined) continue;
-          this.context.device.queue.writeBuffer(
-            page.styleBuffer,
-            0,
-            packSampledStyles(this.buffers, this.theme, sourceIndices),
-          );
-        }
-      }
-      this.draw();
-      return;
-    }
-    this.draw();
+    this.gpu?.loop.refresh();
   }
 
-  updateAxisViewports(
-    axisViewports: ParallelAxisViewports,
-    options: { phase: 'commit' | 'preview' } = { phase: 'commit' },
-  ): void {
-    const changedPairRange = changedViewportPairRange(
-      this.axisViewports,
-      axisViewports,
-      this.buffers.axisOrder,
-    );
-    this.pendingViewportPairRange = mergePairRanges(
-      this.pendingViewportPairRange,
-      changedPairRange,
-    );
-    for (let axisIndex = 0; axisIndex < this.buffers.axisCount; axisIndex += 1) {
-      const axis = this.buffers.axisOrder[axisIndex]!;
-      if (viewportRangeEquals(this.axisViewports[axis], axisViewports[axis])) continue;
-      if (axisIndex > 0) {
-        this.staleDensityPairs.set(axisIndex - 1, this.axisViewportVersion + 1);
-      }
-      if (axisIndex < this.buffers.axisCount - 1) {
-        this.staleDensityPairs.set(axisIndex, this.axisViewportVersion + 1);
-      }
-    }
-    this.axisViewports = axisViewports;
-    if (changedPairRange !== null) {
-      this.axisViewportVersion += 1;
-      // Reproject the same source rows, including overflow and missing values.
-      this.writeRepresentativeCoordinates();
-      this.writeAxisConfigs();
-    }
-    if (options.phase === 'commit') {
-      const pairRange = this.pendingViewportPairRange;
-      this.pendingViewportPairRange = null;
-      if (pairRange !== null) {
-        this.scheduleAggregation(pairRange);
-      }
-    }
+  updateAxisViewports(viewports: ParallelAxisViewports, options?: { phase: 'commit' | 'preview' }): void {
+    if (this.buffers.axisOrder.some((axis) => this.viewports[axis]?.min !== viewports[axis]?.min ||
+        this.viewports[axis]?.max !== viewports[axis]?.max)) this.version++;
+    this.viewports = viewports;
+    this.gpu?.field.setAxes(this.buffers, viewports, options?.phase === 'preview');
+    this.gpu?.loop.refresh();
   }
 
   updateBrushIntervals(brushIntervals: ParallelBrushIntervals): void {
     this.brushIntervals = brushIntervals;
-    this.selectionFromBrushes =
-      normalizeParallelBrushIntervals(brushIntervals, this.buffers.axisOrder)
-        .length > 0;
-    this.writeAxisConfigs();
+    this.updateBrushState();
+    this.gpu?.loop.refresh();
   }
 
-  async selectByBrushes(
-    buffers: ParallelBuffers,
-    brushIntervals: ParallelBrushIntervals,
-  ): Promise<ParallelBrushSelectionResult> {
-    if (this.clientUpdateTask !== null) await this.clientUpdateTask;
+  async selectByBrushes(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals): Promise<ParallelBrushSelectionResult> {
+    const request = ++this.selection;
+    await this.clientUpdate;
     this.brushIntervals = brushIntervals;
-    this.selectionFromBrushes = true;
-    this.writeAxisConfigs();
-    await this.waitForAggregationIdle();
-    const useCandidateMask =
-      this.wasmSelection === null &&
-      gpuCandidateMaskCoversBrushIntervals(buffers, brushIntervals);
-    const selectionAggregation = this.aggregateSelection(true, useCandidateMask);
-    const trackedAggregation = selectionAggregation.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.aggregationInFlight = trackedAggregation;
-    let candidateMask: Uint32Array | null;
-    try {
-      candidateMask = await selectionAggregation;
-    } finally {
-      if (this.aggregationInFlight === trackedAggregation) {
-        this.aggregationInFlight = null;
-        this.drainAggregationRequests();
-      }
+    this.updateBrushState();
+    let result = this.wasmSelection?.select(brushIntervals, buffers.activeMask);
+    if (result === undefined) {
+      const selection = new BrushSelection(buffers, brushIntervals);
+      while (!selection.run(performance.now() + SELECTION_MS)) await yieldToPage();
+      result = selection.result;
     }
-
-    // The GPU mask is a padded candidate set. Exact Float64-compatible public
-    // selection only revisits those candidates instead of scanning every row.
-    await yieldToMainThread();
-    const exact =
-      this.wasmSelection?.select(brushIntervals, buffers.activeMask) ??
-      (candidateMask === null
-        ? selectParallelRecordIdsByBrushes(buffers, brushIntervals)
-        : selectParallelRecordsFromCandidateMask(
-            buffers,
-            brushIntervals,
-            candidateMask,
-          ));
-    this.selectedSourceIndices = exact.sourceIndices;
-    this.diagnostics = { ...this.diagnostics, selectedCount: exact.selectedCount };
-    return exact;
+    if (request === this.selection && !this.disposed) {
+      this.setMarkedRows(2, result.sourceIndices);
+      this.diagnostics = { ...this.diagnostics, selectedCount: result.selectedCount };
+    }
+    return result;
   }
 
-  async resolveInspection(
-    query: ParallelInspectionQuery,
-  ): Promise<ParallelNearestRecordResult | null> {
-    if (this.requestedClientBuffers !== null || query.isCurrent?.() === false) return null;
+  async resolveInspection(query: ParallelInspectionQuery): Promise<ParallelNearestRecordResult | null> {
+    if (query.isCurrent?.() === false) return null;
     const startedAt = performance.now();
-    const buffers = this.buffers;
-    const viewportVersion = this.axisViewportVersion;
-    const gpu = this.gpu;
-    // A consistent, narrow CSS-pixel radius reveals overlap without snapping
-    // across empty space. Honor callers requesting an even tighter tolerance.
-    const result = await this.resolveInspectionOnGpu({
-      ...query,
-      maxDistancePx: Math.min(3, Math.max(0, query.maxDistancePx)),
-    });
+    const { version } = this;
+    // A small radius in CSS pixels finds all lines at a point without
+    // reaching across empty space.
+    const near = { ...query, maxDistancePx: Math.min(3, Math.max(0, query.maxDistancePx)) };
+    const isCurrent = () => this.version === version && !this.disposed;
+    const result = await (this.inspectsOnGpu(near)
+      ? this.inspectOnGpu(this.gpu!, near, version)
+      : inspectParallelColumns(this.buffers, near, this.viewports, isCurrent));
     this.diagnostics = {
-      ...this.diagnostics,
-      lastHoverResolveMs: performance.now() - startedAt,
+      ...this.diagnostics, hoverSearchRecordCount: this.buffers.recordCount,
+      lastHoverResolveMs: performance.now() - startedAt, lastHoverUsedFullPopulation: true,
     };
-    return this.disposed || this.buffers !== buffers || this.gpu !== gpu ||
-      this.axisViewportVersion !== viewportVersion || this.requestedClientBuffers !== null
-      ? null : result;
+    return isCurrent() ? result : null;
   }
 
-  private async resolveInspectionOnGpu(
-    query: ParallelInspectionQuery,
-  ): Promise<ParallelNearestRecordResult | null> {
-    this.diagnostics = {
-      ...this.diagnostics,
-      lastHoverUsedFullPopulation: false,
-    };
-    const gpu = this.gpu;
-    const context = this.context;
-    if (
-      gpu === null ||
-      context === null ||
-      this.buffers.axisCount < 2 ||
-      this.buffers.recordCount === 0
-    ) {
-      return null;
-    }
-    const pairRange = resolveParallelWebgpuHoverPairRange(
-      this.buffers.axisCount,
-      query.axisPosition,
-      query.maxDistancePx,
-      query.plotWidthPx,
-    );
-    // Once density is visible it represents the full active population, even
-    // when a representative line already passes exactly under the pointer.
-    const fullPopulation = this.diagnostics.renderMode !== 'hybrid' || this.densityVisible;
-    const candidate = await this.resolveHoverCandidateOnGpu(
-      query,
-      pairRange,
-      fullPopulation ? gpu.pages : gpu.directPages,
-    );
-    this.diagnostics = {
-      ...this.diagnostics,
-      lastHoverUsedFullPopulation: fullPopulation,
-      hoverSearchRecordCount: fullPopulation
-        ? this.buffers.recordCount
-        : gpu.directPages.reduce((count, page) => count + page.count, 0),
-    };
-    return this.createInspectionFromHoverCandidate(query, pairRange, candidate);
-  }
-
-  private createInspectionFromHoverCandidate(
-    query: ParallelInspectionQuery,
-    pairRange: ParallelPairRange,
-    candidate: ParallelHoverCandidate | null,
-  ): ParallelNearestRecordResult | null {
-    if (candidate === null) return null;
-    const geometry = resolveParallelWebgpuInspectionGeometry(
-      this.buffers,
-      candidate.sourceIndex,
-      query,
-      this.axisViewports,
-      pairRange,
-    );
-    if (geometry === null || geometry.distancePx > query.maxDistancePx) {
-      return null;
-    }
-    return {
-      ...createParallelWebgpuInspectionResult(
-        this.buffers,
-        candidate.sourceIndex,
-        geometry.pair,
-        query.axisPosition,
-        geometry.distancePx,
-        this.axisViewports,
-      ),
-      sourceIndices: candidate.sourceIndices,
-      hitRadiusPx: query.maxDistancePx,
-    };
-  }
-
-  private async resolveHoverCandidateOnGpu(
-    query: ParallelInspectionQuery,
-    pairRange: ParallelPairRange,
-    hoverPages: ParallelGpuPage[],
-  ): Promise<ParallelHoverCandidate | null> {
-    const gpu = this.gpu;
-    const context = this.context;
-    if (
-      gpu === null ||
-      context === null ||
-      pairRange.count === 0 ||
-      hoverPages.length === 0
-    ) {
-      return null;
-    }
-    const groupCount = hoverPages.reduce((count, page) => count + Math.ceil(page.count / 256), 0);
-    const groupBytes = Math.max(EMPTY_BUFFER_BYTES, groupCount * 16);
-    // One bit per source row: bounded readback with no cap on matched records.
-    const resultBytes = 16 + Math.ceil(this.buffers.recordCount / 32) * 4;
-    const uniformStride = Math.max(HOVER_UNIFORM_BYTES, context.device.limits.minUniformBufferOffsetAlignment);
-    const uniformBytes = Math.max(1, hoverPages.length) * uniformStride;
-    // Lease scratch storage: overlapping programmatic lookups cannot share mapped buffers.
-    let scratch = gpu.hoverScratch;
-    gpu.hoverScratch = undefined;
-    if (scratch !== undefined && (scratch.groupBuffer.size < groupBytes || scratch.resultBuffer.size < resultBytes || scratch.uniformBuffer.size < uniformBytes)) {
-      destroyParallelHoverScratch(scratch);
-      scratch = undefined;
-    }
-    scratch ??= {
-      resultBuffer: createBuffer(context.device, resultBytes, GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE, 'parallel hover result'),
-      readBuffer: createBuffer(context.device, resultBytes, GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ, 'parallel hover readback'),
-      groupBuffer: createBuffer(context.device, groupBytes, GPUBufferUsage.STORAGE, 'parallel hover workgroup results'),
-      uniformBuffer: createBuffer(context.device, uniformBytes, GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM, 'parallel hover uniforms'),
-      uniformData: new ArrayBuffer(uniformBytes),
-      bindings: [],
-    };
-    const { resultBuffer, readBuffer, groupBuffer, uniformBuffer, uniformData, bindings } = scratch;
-    try {
-      const encoder = context.device.createCommandEncoder({ label: 'parallel hover lookup and projection' });
-      const overlay = this.buffers.recordCount >= 4096
-        ? this.hoverOverlay ??= new ParallelGpuHoverOverlay(context.device, context.format) : null;
-      const prepared = overlay?.prepare(encoder, this.canvas.width, this.canvas.height, this.buffers.axisCount);
-      const pickingPipeline = overlay?.pickingPipeline ?? gpu.hoverDistancePipeline;
-      const pickingLayout = overlay?.pickingPipeline.getBindGroupLayout(0) ?? gpu.hoverBindGroupLayout;
-      const bindGroups: GPUBindGroup[] = [];
-      let sourceBindGroup: GPUBindGroup | undefined;
-      let groupOffset = 0;
-      for (let pageIndex = 0; pageIndex < hoverPages.length; pageIndex += 1) {
-        const page = hoverPages[pageIndex]!;
-        const uniformOffset = pageIndex * uniformStride;
-        const uints = new Uint32Array(uniformData, uniformOffset, HOVER_UNIFORM_BYTES / 4);
-        const floats = new Float32Array(uniformData, uniformOffset, HOVER_UNIFORM_BYTES / 4);
-        uints[0] = page.count;
-        uints[1] = page.start;
-        uints[2] = this.buffers.axisCount;
-        uints[3] = pairRange.start;
-        floats[4] = query.axisPosition;
-        floats[5] = query.normalizedValue;
-        floats[6] = query.plotWidthPx;
-        floats[7] = query.plotHeightPx;
-        uints[8] = page.valueEncoding;
-        uints[9] = page.representativeOnly === true ? 1 : 0;
-        uints[10] = pairRange.count;
-        uints[11] = page.representativeOnly !== true && this.buffers.activeMask !== undefined ? 1 : 0;
-        uints[12] = groupOffset;
-        uints[13] = groupCount;
-        floats[14] = query.maxDistancePx * query.maxDistancePx;
-        uints[15] = prepared?.resolution ?? 0;
-        groupOffset += Math.ceil(page.count / 256);
-        const cached = bindings[pageIndex];
-        const overlayKeys = (prepared?.entries[1]?.resource as GPUBufferBinding | undefined)?.buffer;
-        // Buffer identity changes only on growth/reconfiguration, not pointer movement.
-        if (cached !== undefined && cached.values === page.valuesBuffer && cached.indices === page.sourceIndicesBuffer &&
-          cached.offset === (page.sourceIndicesOffset ?? 0) && cached.pipeline === pickingPipeline &&
-          cached.overlayKeys === overlayKeys) {
-          bindGroups.push(cached.bindGroup);
-          if (pageIndex === 0) sourceBindGroup = cached.sourceBindGroup;
-          continue;
-        }
-        const entries: GPUBindGroupEntry[] = [
-          { binding: 0, resource: { buffer: page.valuesBuffer } },
-          { binding: 1, resource: { buffer: gpu.axisBuffer } },
-          { binding: 2, resource: { buffer: uniformBuffer, offset: uniformOffset, size: HOVER_UNIFORM_BYTES } },
-          { binding: 3, resource: { buffer: resultBuffer } },
-          { binding: 4, resource: { buffer: page.sourceIndicesBuffer, offset: page.sourceIndicesOffset ?? 0 } },
-          { binding: 5, resource: { buffer: groupBuffer } },
-        ];
-        if (pageIndex === 0) sourceBindGroup = context.device.createBindGroup({ entries, layout: gpu.hoverBindGroupLayout });
-        const bindGroup = context.device.createBindGroup({
-          entries: prepared === undefined ? entries : [...entries, ...prepared.entries], layout: pickingLayout,
-        });
-        bindings[pageIndex] = { values: page.valuesBuffer, indices: page.sourceIndicesBuffer,
-          offset: page.sourceIndicesOffset ?? 0, pipeline: pickingPipeline, overlayKeys, bindGroup,
-          sourceBindGroup: pageIndex === 0 ? sourceBindGroup : undefined };
-        bindGroups.push(bindGroup);
-      }
-      context.device.queue.writeBuffer(uniformBuffer, 0, uniformData, 0, uniformBytes);
-      encoder.clearBuffer(resultBuffer);
-      let pass = encoder.beginComputePass({
-        label: 'parallel hover distance pass',
-      });
-      pass.setPipeline(pickingPipeline);
-      for (let index = 0; index < hoverPages.length; index += 1) {
-        pass.setBindGroup(0, bindGroups[index]!);
-        pass.dispatchWorkgroups(Math.ceil(hoverPages[index]!.count / 256));
-      }
-      pass.end();
-      pass = encoder.beginComputePass({
-        label: 'parallel hover source pass',
-      });
-      pass.setPipeline(gpu.hoverSourcePipeline);
-      pass.setBindGroup(0, sourceBindGroup!);
-      pass.dispatchWorkgroups(1);
-      pass.end();
-      encoder.copyBufferToBuffer(resultBuffer, 0, readBuffer, 0, resultBytes);
-      context.device.queue.submit([encoder.finish()]);
-      await promptGpuSignal(context.device.queue, readBuffer.mapAsync(GPUMapMode.READ));
-      // Submitted work cannot be revoked. Skip expanding the overlap bitset
-      // when the pointer or the viewport has invalidated this lookup.
-      if (query.isCurrent?.() === false) return null;
-      const result = new Uint32Array(readBuffer.getMappedRange(0, resultBytes));
-      const distancePx = Math.sqrt(
-        new Float32Array(new Uint32Array([result[0]!]).buffer)[0]!,
-      );
-      const sourceIndex = resolveParallelWebgpuHoverSourceIndex(
-        result[1]!,
-      );
-      if (
-        sourceIndex === null ||
-        sourceIndex === 0xffff_ffff ||
-        sourceIndex >= this.buffers.recordCount ||
-        distancePx > query.maxDistancePx
-      ) {
-        return null;
-      }
-      // Count is reduced with the nearest hit on the GPU; no CPU popcount scan.
-      const matchCount = result[2]!;
-      const matches = new Uint32Array(matchCount);
-      expandHoverMask(result, matches);
-      this.hoverMembership.set(matches, { buffers: this.buffers, viewport: this.axisViewportVersion, gpu, preparedVersion: prepared?.version });
-      return { distancePx, sourceIndex, sourceIndices: matches };
-    } finally {
-      readBuffer.unmap();
-      if (!this.disposed && this.gpu === gpu && gpu.hoverScratch === undefined) {
-        gpu.hoverScratch = scratch;
-      } else {
-        destroyParallelHoverScratch(scratch);
-      }
-    }
-  }
-
-  /** @internal Draw dense hover groups using the resident GPU coordinates. */
+  /** @internal Draws rows that were found under the pointer from the values in graphics memory. */
   drawHoverGroup(canvas: HTMLCanvasElement, sourceIndices: Uint32Array, color: readonly number[]): boolean {
-    const match = this.hoverMembership.get(sourceIndices);
-    if (match === undefined || this.context === null || this.gpu === null ||
-      match.gpu !== this.gpu || match.buffers !== this.buffers || match.viewport !== this.axisViewportVersion) return false;
-    this.hoverOverlay ??= new ParallelGpuHoverOverlay(this.context.device, this.context.format);
-    if (match.preparedVersion !== undefined && this.hoverOverlay.drawPrepared(
-      canvas, match.preparedVersion, this.buffers.axisCount, color,
-    )) return true;
-    // Only stale/concurrent results need membership re-upload. Decode ordinary
-    // queries directly from mapped memory, avoiding a multi-megabyte mask copy.
-    if (match.mask === undefined) {
-      match.mask = new Uint32Array(4 + Math.ceil(this.buffers.recordCount / 32));
-      for (const sourceIndex of sourceIndices) {
-        match.mask[4 + (sourceIndex >>> 5)]! |= 1 << (sourceIndex & 31);
-      }
-    }
-    this.hoverOverlay.draw(canvas, {
-      axisBuffer: this.gpu.axisBuffer, axisCount: this.buffers.axisCount,
-      pages: this.diagnostics.renderMode === 'hybrid' && !this.densityVisible ? this.gpu.directPages : this.gpu.pages,
-      membership: match.mask, activeMask: this.buffers.activeMask !== undefined, color,
-    });
+    const hit = this.hits.get(sourceIndices);
+    const { gpu } = this;
+    if (hit === undefined || gpu === null || hit.gpu !== gpu || hit.version !== this.version) return false;
+    gpu.inspection.drawGroup(
+      canvas, gpu.pages.pages, this.buffers.recordCount, this.buffers.axisCount, sourceIndices, hit.preparedVersion, color);
     return true;
   }
 
-  private async initialize(): Promise<void> {
+  private get binResolution(): number | undefined {
+    const { binResolution } = this.options;
+    return binResolution === undefined ? undefined : normalizeParallelDensityBinResolution(binResolution);
+  }
+
+  private async initialize(resolveInteractive?: () => void): Promise<void> {
     const context = await leaseWebgpuContext({
-      alphaMode: 'opaque',
-      canvas: this.canvas,
-      onDeviceLost: (info) => this.handleDeviceLost(info),
-      requestTimestampQuery: this.options.requestTimestampQuery,
-      sharedGpu: this.options.sharedGpu,
+      alphaMode: 'opaque', canvas: this.canvas, onDeviceLost: (info) => this.handleDeviceLost(info),
+      requestTimestampQuery: this.options.requestTimestampQuery, sharedGpu: this.options.sharedGpu,
     });
     if (this.disposed) {
       context.release();
       return;
     }
-    this.context = context;
-    const gpu = await this.createGpuResources(context);
-    this.sourceBufferBuildCount += 1;
-    this.totalSourceUploadBytes += this.diagnostics.uploadBytes;
-    if (this.disposed || this.context !== context) {
-      destroyParallelGpuResources(gpu);
-      return;
-    }
-    this.gpu = gpu;
-    this.writeRepresentativeCoordinates();
-    if (this.options.aggregationBackend !== 'typescript') {
-      this.wasmSelection = ParallelWebgpuWasmSelectionSession.create(
-        this.buffers,
-      );
-      this.diagnostics = {
-        ...this.diagnostics,
-        aggregationBackend:
-          this.wasmSelection === null ? 'typescript' : 'rust-wasm',
-      };
-    }
-    this.writeAxisConfigs();
-    this.writeMask('selected', this.selectedSourceIndices);
-    this.writeMask('preselected', this.preselectedSourceIndices);
-    if (
-      this.diagnostics.renderMode === 'hybrid' &&
-      gpu.directPages.some((page) => page.count > 0)
-    ) {
-      this.draw();
-      await waitForGpuWork(context.device.queue);
-      if (this.disposed || this.context !== context || this.gpu !== gpu) return;
-      this.resolveInteractive();
-    }
-    await this.aggregate(false);
+    const gpu = this.gpu = this.createGpu(context);
+    this.updateWasmSelection();
+    if (resolveInteractive !== undefined) void gpu.loop.interactive.then(resolveInteractive);
+    void gpu.pages.load();
+    this.draw();
+    await gpu.pages.loading;
+    if (this.gpu !== gpu) return;
+    this.sourceBuilds++;
+    this.sourceUploadBytes += gpu.pages.uploadBytes;
+    gpu.loop.refresh();
+    await gpu.loop.interactive;
+    await this.settle();
     await waitForGpuWork(context.device.queue);
-    if (this.disposed || this.context !== context || this.gpu !== gpu) return;
+    if (this.gpu !== gpu) return;
     this.diagnostics = {
-      ...this.diagnostics,
-      deviceLimits: context.limits,
-      initialized: true,
-      pageCount: gpu.pages.length,
-      timestampQuerySupported: context.timestampQuerySupported,
+      ...this.diagnostics, deviceLimits: context.limits, initialized: true, timestampQuerySupported: context.timestampQuerySupported,
     };
-    this.resolveInteractive();
-    this.resolveReady();
+  }
+
+  private createGpu(context: LeasedWebgpuContext): Gpu {
+    const { device, format } = context;
+    const images = new GpuLineImages(device, format);
+    const field = new ParallelLineField(images, this.diagnostics.renderMode === 'direct' ? undefined : this.binResolution);
+    const loop = new LineFieldLoop<GpuLineImage>(field, (pictures) => images.composite(
+      context.canvasContext.getCurrentTexture(), pictures,
+      createLineComposite(this.theme, this.setupMetrics.lineAlpha, this.lineOpacityScale,
+        this.brushActive || this.rows[2] !== null, this.buffers.styleBuffers !== undefined),
+    ));
+    const pages = new ParallelGpuPages(device, this.buffers, async () => {
+      await yieldToPage();
+      while (field.hurries()) await new Promise((resolve) => setTimeout(resolve, 30));
+    });
+    images.pages = pages;
+    const axes = device.createBuffer({
+      label: 'parallel axes', size: Math.max(1, this.buffers.axisCount) * AXIS_CONFIG_WORDS * 4,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
+    });
+    this.rows.forEach((rows, layer) => field.setLayer(layer, rows));
+    field.setAxes(this.buffers, this.viewports);
+    return { axes, context, field, images, inspection: new ParallelGpuInspection(device, format, axes), loop, pages };
+  }
+
+  private releaseGpu(): void {
+    const { gpu } = this;
+    if (gpu === null) return;
+    this.gpu = null;
+    gpu.loop.dispose();
+    gpu.field.dispose();
+    gpu.inspection.dispose();
+    gpu.pages.dispose();
+    gpu.images.dispose();
+    gpu.axes.destroy();
+    gpu.context.release();
   }
 
   private handleDeviceLost(info: GPUDeviceLostInfo): void {
     if (this.disposed) return;
-    this.destroyGpuResources();
-    this.context = null;
+    this.version++;
+    this.releaseGpu();
     this.diagnostics = { ...this.diagnostics, initialized: false };
     this.options.lifecycle?.onContextLost?.(info);
     if (info.reason === 'destroyed') return;
     void this.initialize().then(
-      () => this.options.lifecycle?.onContextRestored?.(),
-      (error: unknown) => this.options.lifecycle?.onError?.(error),
+      () => { if (!this.disposed) this.options.lifecycle?.onContextRestored?.(); },
+      (error: unknown) => { if (!this.disposed) this.options.lifecycle?.onError?.(error); },
     );
   }
 
-  private async createGpuResources(
-    context: LeasedWebgpuContext,
-  ): Promise<ParallelGpuResources> {
-    const { device } = context;
-    const pairCount = Math.max(1, this.buffers.axisCount - 1);
-    const maximumBinBytes = Math.min(
-      context.limits.maxBufferSize,
-      context.limits.maxStorageBufferBindingSize,
-    );
-    const maximumLogicalResolution = Math.max(
-      SPECIAL_AXIS_BIN_COUNT + 1,
-      Math.floor(Math.sqrt(maximumBinBytes / (BIN_BYTES * pairCount))),
-    );
-    const resolution = Math.max(
-      1,
-      Math.min(
-        this.diagnostics.binResolution,
-        maximumLogicalResolution - SPECIAL_AXIS_BIN_COUNT,
-      ),
-    );
-    const binCount =
-      Math.max(0, this.buffers.axisCount - 1) *
-      (resolution + SPECIAL_AXIS_BIN_COUNT) *
-      (resolution + SPECIAL_AXIS_BIN_COUNT);
-    this.diagnostics = {
-      ...this.diagnostics,
-      binCount,
-      binResolution: resolution,
-    };
-    const binByteLength = Math.max(
-      EMPTY_BUFFER_BYTES,
-      binCount * BIN_BYTES,
-    );
-    const binBuffer = createBuffer(
-      device,
-      binByteLength,
-      GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-      'parallel density bins',
-    );
-    const maskRecordCapacity = Math.max(
-      this.buffers.recordCount,
-      this.buffers.webgpuPackedData?.streamingCapacity ?? 0,
-    );
-    const maskByteLength = Math.max(
-      EMPTY_BUFFER_BYTES,
-      Math.ceil(maskRecordCapacity / 32) * Uint32Array.BYTES_PER_ELEMENT,
-    );
-    const selectedMaskBuffer = createBuffer(
-      device,
-      maskByteLength,
-      GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,
-      'parallel selected membership',
-    );
-    const preselectedMaskBuffer = createBuffer(
-      device,
-      maskByteLength,
-      GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-      'parallel preselected membership',
-    );
-    const axisBuffer = createBuffer(
-      device,
-      Math.max(EMPTY_BUFFER_BYTES, this.buffers.axisCount * AXIS_CONFIG_BYTES),
-      GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-      'parallel axis configs',
-    );
-    const computeBindGroupLayout = device.createBindGroupLayout({
-      entries: [
-        storageEntry(0, false, GPUShaderStage.COMPUTE),
-        storageEntry(1, false, GPUShaderStage.COMPUTE),
-        storageEntry(2, true, GPUShaderStage.COMPUTE),
-        storageEntry(3, true, GPUShaderStage.COMPUTE),
-        storageEntry(4, false, GPUShaderStage.COMPUTE),
-        storageEntry(5, false, GPUShaderStage.COMPUTE),
-        uniformEntry(6, GPUShaderStage.COMPUTE),
-      ],
-      label: 'parallel compute bindings',
-    });
-    const computePipeline = device.createComputePipeline({
-      compute: {
-        entryPoint: 'aggregate',
-        module: device.createShaderModule({
-          code: PARALLEL_WEBGPU_COMPUTE_SHADER,
-          label: 'parallel density compute shader',
-        }),
-      },
-      layout: device.createPipelineLayout({
-        bindGroupLayouts: [computeBindGroupLayout],
-      }),
-      label: 'parallel density compute pipeline',
-    });
-    const selectionBindGroupLayout = device.createBindGroupLayout({
-      entries: [
-        storageEntry(0, false, GPUShaderStage.COMPUTE),
-        storageEntry(1, true, GPUShaderStage.COMPUTE),
-        storageEntry(2, true, GPUShaderStage.COMPUTE),
-        storageEntry(3, false, GPUShaderStage.COMPUTE),
-        uniformEntry(4, GPUShaderStage.COMPUTE),
-      ],
-      label: 'parallel selection compute bindings',
-    });
-    const selectionModule = device.createShaderModule({
-      code: PARALLEL_WEBGPU_SELECTION_SHADER,
-      label: 'parallel selection compute shader',
-    });
-    const selectionPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [selectionBindGroupLayout],
-    });
-    const selectionClearPipeline = device.createComputePipeline({
-      compute: { entryPoint: 'clearSelected', module: selectionModule },
-      layout: selectionPipelineLayout,
-      label: 'parallel selected-bin clear pipeline',
-    });
-    const selectionPipeline = device.createComputePipeline({
-      compute: { entryPoint: 'selectRecords', module: selectionModule },
-      layout: selectionPipelineLayout,
-      label: 'parallel selection compute pipeline',
-    });
-    const renderLayout = device.createBindGroupLayout({
-      entries: [
-        storageEntry(0, false, GPUShaderStage.VERTEX),
-        uniformEntry(1, GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT),
-      ],
-      label: 'parallel density render bindings',
-    });
-    const renderUniformBuffer = createBuffer(
-      device,
-      RENDER_UNIFORM_BYTES,
-      GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
-      'parallel render uniform',
-    );
-    const renderBindGroup = device.createBindGroup({
-      entries: [
-        { binding: 0, resource: { buffer: binBuffer } },
-        { binding: 1, resource: { buffer: renderUniformBuffer } },
-      ],
-      layout: renderLayout,
-    });
-    const renderPipeline = createLinePipeline(
-      device,
-      context.format,
-      renderLayout,
-      PARALLEL_WEBGPU_RENDER_SHADER,
-      'parallel density render pipeline',
-    );
-    const directBindGroupLayout = device.createBindGroupLayout({
-      entries: [
-        storageEntry(0, false, GPUShaderStage.VERTEX),
-        storageEntry(1, false, GPUShaderStage.VERTEX),
-        storageEntry(2, false, GPUShaderStage.VERTEX),
-        uniformEntry(3, GPUShaderStage.VERTEX),
-      ],
-      label: 'parallel direct render bindings',
-    });
-    const directPipeline = createLinePipeline(
-      device,
-      context.format,
-      directBindGroupLayout,
-      PARALLEL_WEBGPU_DIRECT_SHADER,
-      'parallel direct render pipeline',
-    );
-    const hoverBindGroupLayout = device.createBindGroupLayout({
-      entries: [
-        storageEntry(0, false, GPUShaderStage.COMPUTE),
-        storageEntry(1, false, GPUShaderStage.COMPUTE),
-        uniformEntry(2, GPUShaderStage.COMPUTE),
-        storageEntry(3, true, GPUShaderStage.COMPUTE),
-        storageEntry(4, false, GPUShaderStage.COMPUTE),
-        storageEntry(5, true, GPUShaderStage.COMPUTE),
-      ],
-      label: 'parallel hover bindings',
-    });
-    const hoverModule = device.createShaderModule({
-      code: PARALLEL_WEBGPU_HOVER_SHADER,
-      label: 'parallel hover reduction shader',
-    });
-    const hoverPipelineLayout = device.createPipelineLayout({
-      bindGroupLayouts: [hoverBindGroupLayout],
-    });
-    const hoverDistancePipeline = device.createComputePipeline({
-      compute: { entryPoint: 'findDistance', module: hoverModule },
-      label: 'parallel hover distance pipeline',
-      layout: hoverPipelineLayout,
-    });
-    const hoverSourcePipeline = device.createComputePipeline({
-      compute: { entryPoint: 'findSource', module: hoverModule },
-      label: 'parallel hover source pipeline',
-      layout: hoverPipelineLayout,
-    });
-    const bytesPerRecord = Math.max(
-      4,
-      Math.ceil(this.buffers.axisCount / 2) * Uint32Array.BYTES_PER_ELEMENT,
-    );
-    const maximumPageBytes = Math.min(
-      context.limits.maxBufferSize,
-      context.limits.maxStorageBufferBindingSize,
-      16 * 1024 * 1024,
-    );
-    const recordsPerPage = Math.max(
-      1,
-      // CPU packing also serves callers without prepared pages. Yield between
-      // bounded chunks instead of blocking on several million rows at a time.
-      Math.min(250_000, Math.floor(maximumPageBytes / bytesPerRecord)),
-    );
-    const pages: ParallelGpuPage[] = [];
-    let residentBytes =
-      binByteLength + maskByteLength * 2 +
-      Math.max(EMPTY_BUFFER_BYTES, this.buffers.axisCount * AXIS_CONFIG_BYTES) +
-      RENDER_UNIFORM_BYTES;
-    let uploadBytes = 0;
-    const appendPage = (
-      start: number,
-      count: number,
-      packedValues: Uint32Array,
-      packedStyles: Uint32Array,
-    ) => {
-      const expectedValueWords = Math.max(
-        1,
-        Math.ceil((count * this.buffers.axisCount) / 2),
-      );
-      const expectedStyleWords = Math.max(1, Math.ceil(count / 2));
-      if (
-        packedValues.length !== expectedValueWords + (this.buffers.activeMask === undefined ? 0 : Math.ceil(count / 32)) ||
-        packedStyles.length !== expectedStyleWords
-      ) {
-        throw new Error(
-          `Parallel packed page ${start} has invalid coordinate or style lengths.`,
-        );
-      }
-      const valuesBuffer = createBufferWithData(
-        device,
-        packedValues,
-        GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-        'parallel normalized values page',
-      );
-      const styleBuffer = createBufferWithData(
-        device,
-        packedStyles,
-        GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-        'parallel styles page',
-      );
-      const computeUniformBuffer = createBuffer(
-        device,
-        COMPUTE_UNIFORM_BYTES,
-        GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
-        'parallel compute page uniform',
-      );
-      const directUniformBuffer = createBuffer(
-        device,
-        DIRECT_UNIFORM_BYTES,
-        GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
-        'parallel direct page uniform',
-      );
-      const computeBindGroup = device.createBindGroup({
-        entries: [
-          { binding: 0, resource: { buffer: valuesBuffer } },
-          { binding: 1, resource: { buffer: styleBuffer } },
-          { binding: 2, resource: { buffer: binBuffer } },
-          { binding: 3, resource: { buffer: selectedMaskBuffer } },
-          { binding: 4, resource: { buffer: preselectedMaskBuffer } },
-          { binding: 5, resource: { buffer: axisBuffer } },
-          { binding: 6, resource: { buffer: computeUniformBuffer } },
-        ],
-        layout: computeBindGroupLayout,
-      });
-      const directBindGroup = device.createBindGroup({
-        entries: [
-          { binding: 0, resource: { buffer: valuesBuffer } },
-          { binding: 1, resource: { buffer: styleBuffer } },
-          { binding: 2, resource: { buffer: axisBuffer } },
-          { binding: 3, resource: { buffer: directUniformBuffer } },
-        ],
-        layout: directBindGroupLayout,
-      });
-      const selectionBindGroup = device.createBindGroup({
-        entries: [
-          { binding: 0, resource: { buffer: valuesBuffer } },
-          { binding: 1, resource: { buffer: binBuffer } },
-          { binding: 2, resource: { buffer: selectedMaskBuffer } },
-          { binding: 3, resource: { buffer: axisBuffer } },
-          { binding: 4, resource: { buffer: computeUniformBuffer } },
-        ],
-        layout: selectionBindGroupLayout,
-      });
-      pages.push({
-        computeBindGroup,
-        computeUniformBuffer,
-        count,
-        directBindGroup,
-        directUniformBuffer,
-        selectionBindGroup,
-        sourceIndicesBuffer: valuesBuffer,
-        start,
-        styleBuffer,
-        valueEncoding: 1,
-        valuesBuffer,
-      });
-      residentBytes +=
-        valuesBuffer.size + styleBuffer.size +
-        COMPUTE_UNIFORM_BYTES + DIRECT_UNIFORM_BYTES;
-      uploadBytes += packedValues.byteLength;
-      uploadBytes += packedStyles.byteLength;
-    };
-    let nextStart = 0;
-    const packedData = this.buffers.webgpuPackedData;
-    if (packedData !== undefined) {
-      for await (const page of packedData.createPages()) {
-        if (
-          page.start !== nextStart || page.count <= 0 ||
-          page.start + page.count > this.buffers.recordCount
-        ) {
-          throw new Error(
-            `Parallel packed page starts at ${page.start}; expected ${nextStart}.`,
-          );
-        }
-        let values = page.values;
-        if (this.buffers.activeMask !== undefined) {
-          const mask = packClientVisibility(this.buffers, page.start, page.count);
-          values = new Uint32Array(page.values.length + mask.length);
-          values.set(page.values);
-          values.set(mask, page.values.length);
-        }
-        appendPage(page.start, page.count, values, page.densityStyles);
-        nextStart += page.count;
-        await yieldToMainThread();
-      }
+  private async applyClientViews(): Promise<void> {
+    await this.interactive;
+    // Only the latest view matters when they come faster than pictures.
+    while (!this.disposed && this.requestedBuffers !== null) {
+      const next = this.requestedBuffers;
+      const { gpu } = this;
+      const before = gpu?.pages.uploadBytes ?? 0;
+      const { rawValuesByAxis } = this.buffers;
+      this.buffers = next;
+      if (rawValuesByAxis !== next.rawValuesByAxis) this.updateWasmSelection();
+      gpu?.pages.update(next);
+      this.updateRows();
+      this.diagnostics = { ...this.diagnostics, styleMode: styleModeOf(next) };
+      gpu?.loop.refresh();
+      await gpu?.pages.loading;
+      await this.settle();
+      this.clientViewUploadBytes = (gpu?.pages.uploadBytes ?? 0) - before;
+      if (this.requestedBuffers === next) return;
     }
-    for (let start = nextStart; start < this.buffers.recordCount; start += recordsPerPage) {
-      const count = Math.min(recordsPerPage, this.buffers.recordCount - start);
-      appendPage(
-        start,
-        count,
-        packRecordMajorValues(this.buffers, start, count),
-        packDensityStyles(this.buffers, this.theme, start, count),
-      );
-      await yieldToMainThread();
+  }
+
+  /** Resolves when the picture shows the latest rows. */
+  private async settle(): Promise<void> {
+    if (this.gpu !== null && this.isVisible()) await this.gpu.loop.settle();
+  }
+
+  private updateRows(): void {
+    const { buffers } = this;
+    this.setRows(0, {
+      buffers, count: countActiveRows(buffers.activeMask, buffers.recordCount), styled: buffers.styleBuffers !== undefined, version: 0,
+    });
+    for (const layer of [1, 2]) {
+      const rows = this.rows[layer]?.rows;
+      if (rows !== undefined) this.setRows(layer, this.markedRows(rows));
     }
-    const usesRepresentativePage =
-      this.diagnostics.renderMode === 'hybrid';
-    const representativePage = usesRepresentativePage
-      ? await createRepresentativeGpuPage({
-          axisBuffer,
-          axisViewports: this.axisViewports,
-          buffers: this.buffers,
-          capacity: this.diagnostics.representativeRecordCount,
-          directBindGroupLayout,
-          device,
-          theme: this.theme,
-          sourceIndices: await resolveParallelRepresentativeSourceIndices(
-            this.buffers, this.diagnostics.representativeRecordCount),
-        })
-      : null;
-    const staticDirectPages = usesRepresentativePage
-      ? [representativePage!]
-      : pages;
-    const directPages = staticDirectPages;
-    if (usesRepresentativePage) {
-      const directPage = directPages[0]!;
-      residentBytes +=
-        directPage.valuesBuffer.size + directPage.styleBuffer.size +
-        directPage.sourceIndicesBuffer.size +
-        DIRECT_UNIFORM_BYTES;
-      uploadBytes += directPage.valuesBuffer.size + directPage.styleBuffer.size +
-        directPage.sourceIndicesBuffer.size;
-    }
-    this.diagnostics = {
-      ...this.diagnostics,
-      binCount,
-      pageCount: pages.length,
-      residentBytes,
-      uploadBytes,
-    };
+    this.gpu?.field.setAxes(buffers, this.viewports);
+  }
+
+  private setMarkedRows(layer: number, indices: Uint32Array): void {
+    const rows = this.markedRows(indices);
+    const previous = this.rows[layer]?.rows;
+    if (!sameRows(previous, rows?.rows)) this.setRows(layer, rows);
+    this.gpu?.loop.refresh();
+  }
+
+  private markedRows(indices: Uint32Array): LineRows | null {
+    const { buffers } = this;
+    const rows = normalizeLineRows(buffers, indices);
+    return rows.length === 0 ? null : { buffers, count: rows.length, rows, styled: false, version: 0 };
+  }
+
+  private setRows(layer: number, rows: LineRows | null): void {
+    this.rows[layer] = rows === null ? null : { ...rows, version: ++this.version };
+    this.gpu?.field.setLayer(layer, this.rows[layer]!);
+  }
+
+  /** A copy of the data in WebAssembly is no faster than reading the columns, so it needs an explicit request. */
+  private updateWasmSelection(): void {
+    this.wasmSelection = this.options.aggregationBackend === 'rust-wasm' ? ParallelWebgpuWasmSelectionSession.create(this.buffers) : null;
+    this.diagnostics = { ...this.diagnostics, aggregationBackend: this.wasmSelection === null ? 'typescript' : 'rust-wasm' };
+  }
+
+  private updateBrushState(): void {
+    this.brushActive = normalizeParallelBrushIntervals(this.brushIntervals, this.buffers.axisOrder).length > 0;
+  }
+
+  /** Whether 16 bits per value place each line within half a pixel. */
+  private inspectsOnGpu({ axisPosition, maxDistancePx, plotHeightPx, plotWidthPx }: ParallelInspectionQuery): boolean {
+    const { buffers, gpu, viewports } = this;
+    if (gpu === null || !gpu.pages.ready || gpu.pages.clamped || buffers.recordCount < GPU_HOVER_ROWS) return false;
+    const { count, start } = resolveParallelWebgpuHoverPairRange(buffers.axisCount, axisPosition, maxDistancePx, plotWidthPx);
+    return buffers.axisOrder.slice(start, start + count + 1).every((axis) => {
+      const viewport = viewports[axis];
+      const domain = buffers.domainsByAxis[axis]!;
+      return viewport == null || domain.span <= 0 ||
+        PARALLEL_DENSITY_VALUE_STEPS * (viewport.max - viewport.min) / domain.span >= HOVER_STEPS * plotHeightPx;
+    });
+  }
+
+  private async inspectOnGpu(gpu: Gpu, query: ParallelInspectionQuery, version: number): Promise<ParallelNearestRecordResult | null> {
+    const { buffers, viewports } = this;
+    if (buffers.axisCount < 2 || query.plotWidthPx <= 0 || query.plotHeightPx <= 0) return null;
+    const pairRange = resolveParallelWebgpuHoverPairRange(buffers.axisCount, query.axisPosition, query.maxDistancePx, query.plotWidthPx);
+    this.writeAxes(gpu);
+    const hit = await gpu.inspection.find(gpu.pages.pages, buffers.recordCount, buffers.axisCount, query, pairRange, this.canvas);
+    if (hit === null || this.version !== version) return null;
+    const geometry = resolveParallelWebgpuInspectionGeometry(buffers, hit.sourceIndex, query, viewports, pairRange);
+    if (geometry === null || geometry.distancePx > query.maxDistancePx) return null;
+    this.hits.set(hit.sourceIndices, { gpu, preparedVersion: hit.preparedVersion, version });
     return {
-      axisBuffer,
-      binBuffer,
-      binByteLength,
-      computeBindGroupLayout,
-      computePipeline,
-      directBindGroupLayout,
-      directPipeline,
-      directPages,
-      staticDirectPages,
-      hoverBindGroupLayout,
-      hoverDistancePipeline,
-      hoverSourcePipeline,
-      pages,
-      preselectedMaskBuffer,
-      renderBindGroup,
-      renderPipeline,
-      renderUniformBuffer,
-      selectionClearPipeline,
-      selectionBindGroupLayout,
-      selectionPipeline,
-      selectedMaskBuffer,
+      ...createParallelWebgpuInspectionResult(buffers, hit.sourceIndex, geometry.pair, query.axisPosition, geometry.distancePx, viewports),
+      hitRadiusPx: query.maxDistancePx, sourceIndices: hit.sourceIndices,
     };
   }
 
-  private scheduleAggregation(pairRange?: ParallelPairRange): void {
-    if (this.disposed || this.gpu === null) return;
-    if (pairRange === undefined) this.densityVisible = false;
-    if (this.aggregationInFlight !== null || this.clientUpdateTask !== null) {
-      this.aggregationRequestedRange = this.aggregationRequested
-        ? mergeRequestedPairRanges(this.aggregationRequestedRange, pairRange)
-        : pairRange ?? null;
-      this.aggregationRequested = true;
-      return;
-    }
-    this.aggregationInFlight = this.aggregate(
-      this.selectionFromBrushes,
-      pairRange,
-    ).finally(() => {
-      this.aggregationInFlight = null;
-      this.drainAggregationRequests();
-    });
-  }
-
-  private async aggregateAppendedPage(page: ParallelGpuPage): Promise<void> {
-    const gpu = this.gpu;
-    const context = this.context;
-    if (this.disposed || gpu === null || context === null) return;
-    if (this.diagnostics.renderMode === 'direct') {
-      this.densityVisible = false;
-      this.draw();
-      await waitForGpuWork(context.device.queue);
-      return;
-    }
-    const startedAt = performance.now();
-    const pairCount = Math.max(0, this.buffers.axisCount - 1);
-    writeComputeUniform(
-      context.device,
-      page,
-      this.buffers.axisCount,
-      this.diagnostics.binResolution,
-      this.selectionFromBrushes,
-      0,
-      { count: pairCount, start: 0 },
-      this.selectedSourceIndices.length > 0,
-      this.preselectedSourceIndices.length > 0,
-      this.buffers.styleBuffers === undefined,
-    );
-    const encoder = context.device.createCommandEncoder({
-      label: 'parallel streamed page aggregation encoder',
-    });
-    const pass = encoder.beginComputePass({
-      label: 'parallel streamed page aggregation pass',
-    });
-    pass.setPipeline(gpu.computePipeline);
-    pass.setBindGroup(0, page.computeBindGroup!);
-    pass.dispatchWorkgroups(Math.ceil(page.count / 256));
-    pass.end();
-    context.device.queue.submit([encoder.finish()]);
-    await waitForGpuWork(context.device.queue);
-    this.densityVisible = true;
-    this.diagnostics = {
-      ...this.diagnostics,
-      lastAggregationMs: performance.now() - startedAt,
-      lastAggregationPairCount: pairCount,
-    };
-    this.options.onMetrics?.({
-      aggregationResolution: this.diagnostics.binResolution,
-      densityBinCount: this.diagnostics.binCount,
-      rendererKind: 'webgpu-parallel-density',
-      rendererState: 'ready',
-    });
-    this.draw();
-  }
-
-  private scheduleSelectionAggregation(selectionFromBrushes: boolean): void {
-    if (this.disposed || this.gpu === null) return;
-    if (this.aggregationInFlight !== null || this.clientUpdateTask !== null) {
-      this.selectionAggregationRequested = selectionFromBrushes;
-      return;
-    }
-    this.aggregationInFlight = this.aggregateSelection(
-      selectionFromBrushes,
-      false,
-    ).then(() => undefined).finally(() => {
-      this.aggregationInFlight = null;
-      this.drainAggregationRequests();
-    });
-  }
-
-  private drainAggregationRequests(): void {
-    if (this.clientUpdateTask !== null) return;
-    if (this.aggregationRequested) {
-      const pairRange = this.aggregationRequestedRange;
-      this.aggregationRequested = false;
-      this.aggregationRequestedRange = null;
-      this.selectionAggregationRequested = null;
-      this.scheduleAggregation(pairRange ?? undefined);
-    } else if (this.selectionAggregationRequested !== null) {
-      const selectionFromBrushes = this.selectionAggregationRequested;
-      this.selectionAggregationRequested = null;
-      this.scheduleSelectionAggregation(selectionFromBrushes);
-    }
-  }
-
-  private async waitForAggregationIdle(): Promise<void> {
-    while (this.aggregationInFlight !== null) {
-      await this.aggregationInFlight;
-    }
-  }
-
-  private async aggregateSelection(
-    selectionFromBrushes: boolean,
-    readCandidateMask: boolean,
-  ): Promise<Uint32Array | null> {
-    const gpu = this.gpu;
-    const context = this.context;
-    if (
-      this.disposed ||
-      gpu === null ||
-      context === null ||
-      gpu.pages.length === 0
-    ) {
-      return null;
-    }
-    const firstSelectionBindGroup = gpu.pages[0]!.selectionBindGroup;
-    if (firstSelectionBindGroup === undefined) return null;
-    const startedAt = performance.now();
-    if (selectionFromBrushes) {
-      context.device.queue.writeBuffer(
-        gpu.selectedMaskBuffer,
-        0,
-        new Uint8Array(gpu.selectedMaskBuffer.size),
-      );
-    }
-    for (const page of gpu.pages) {
-      writeComputeUniform(
-        context.device,
-        page,
-        this.buffers.axisCount,
-        this.diagnostics.binResolution,
-        selectionFromBrushes,
-        this.diagnostics.binCount,
-      );
-    }
-    const readBuffer = readCandidateMask
-      ? createBuffer(
-          context.device,
-          gpu.selectedMaskBuffer.size,
-          GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
-          'parallel selection candidate readback',
-        )
-      : null;
-    const encoder = context.device.createCommandEncoder({
-      label: 'parallel selection aggregation encoder',
-    });
-    let pass = encoder.beginComputePass({
-      label: 'parallel selected-bin clear pass',
-    });
-    pass.setPipeline(gpu.selectionClearPipeline);
-    pass.setBindGroup(0, firstSelectionBindGroup);
-    pass.dispatchWorkgroups(Math.ceil(this.diagnostics.binCount / 256));
-    pass.end();
-    if (selectionFromBrushes || this.selectedSourceIndices.length > 0) {
-      pass = encoder.beginComputePass({
-        label: 'parallel selection aggregation pass',
-      });
-      pass.setPipeline(gpu.selectionPipeline);
-      for (const page of gpu.pages) {
-        if (page.selectionBindGroup === undefined) continue;
-        pass.setBindGroup(0, page.selectionBindGroup);
-        pass.dispatchWorkgroups(Math.ceil(page.count / 256));
-      }
-      pass.end();
-    }
-    if (readBuffer !== null) {
-      encoder.copyBufferToBuffer(
-        gpu.selectedMaskBuffer,
-        0,
-        readBuffer,
-        0,
-        gpu.selectedMaskBuffer.size,
-      );
-    }
-    context.device.queue.submit([encoder.finish()]);
-    this.draw();
-    let candidateMask: Uint32Array | null = null;
-    if (readBuffer !== null) {
-      await promptGpuSignal(context.device.queue, readBuffer.mapAsync(GPUMapMode.READ));
-      candidateMask = new Uint32Array(readBuffer.getMappedRange().slice(0));
-      readBuffer.unmap();
-      readBuffer.destroy();
-    } else {
-      await waitForGpuWork(context.device.queue);
-    }
-    this.diagnostics = {
-      ...this.diagnostics,
-      lastAggregationMs: performance.now() - startedAt,
-    };
-    this.options.onMetrics?.({
-      aggregationResolution: this.diagnostics.binResolution,
-      densityBinCount: this.diagnostics.binCount,
-      rendererKind: 'webgpu-parallel-density',
-      rendererState: 'ready',
-    });
-    return candidateMask;
-  }
-
-  private async aggregate(
-    selectionFromBrushes: boolean,
-    pairRange?: ParallelPairRange,
-  ): Promise<void> {
-    const gpu = this.gpu;
-    const context = this.context;
-    if (this.disposed || gpu === null || context === null) return;
-    const startedAt = performance.now();
-    const axisViewportVersion = this.axisViewportVersion;
-    const densityPairVersions = new Map(this.staleDensityPairs);
-    if (selectionFromBrushes) {
-      context.device.queue.writeBuffer(
-        gpu.selectedMaskBuffer,
-        0,
-        new Uint8Array(gpu.selectedMaskBuffer.size),
-      );
-    }
-    const totalPairCount = Math.max(0, this.buffers.axisCount - 1);
-    const activePairRange = clampPairRange(
-      pairRange ?? { count: totalPairCount, start: 0 },
-      totalPairCount,
-    );
-    const binsPerPair =
-      (this.diagnostics.binResolution + SPECIAL_AXIS_BIN_COUNT) ** 2;
-    const clearOffset = activePairRange.start * binsPerPair * BIN_BYTES;
-    const clearByteLength = activePairRange.count * binsPerPair * BIN_BYTES;
-    if (clearByteLength > 0) {
-      context.device.queue.writeBuffer(
-        gpu.binBuffer,
-        clearOffset,
-        new Uint8Array(clearByteLength),
-      );
-    }
-    const encoder = context.device.createCommandEncoder({
-      label: 'parallel density aggregation encoder',
-    });
-    const pass = encoder.beginComputePass({
-      label: 'parallel density aggregation pass',
-    });
-    pass.setPipeline(gpu.computePipeline);
-    for (const page of gpu.pages) {
-      writeComputeUniform(
-        context.device,
-        page,
-        this.buffers.axisCount,
-        this.diagnostics.binResolution,
-        selectionFromBrushes,
-        0,
-        activePairRange,
-        this.selectedSourceIndices.length > 0,
-        this.preselectedSourceIndices.length > 0,
-        this.buffers.styleBuffers === undefined,
-      );
-      pass.setBindGroup(0, page.computeBindGroup!);
-      pass.dispatchWorkgroups(Math.ceil(page.count / 256));
-    }
-    pass.end();
-    context.device.queue.submit([encoder.finish()]);
-    await waitForGpuWork(context.device.queue);
-    if (
-      axisViewportVersion === this.axisViewportVersion &&
-      !this.aggregationRequested
-    ) {
-      this.densityVisible = true;
-    }
-    // A later zoom on another axis must not leave this completed pair hidden.
-    for (let pair = activePairRange.start; pair < activePairRange.start + activePairRange.count; pair += 1) {
-      if (this.staleDensityPairs.get(pair) === densityPairVersions.get(pair)) {
-        this.staleDensityPairs.delete(pair);
-      }
-    }
-    this.diagnostics = {
-      ...this.diagnostics,
-      hoverSearchRecordCount: this.diagnostics.renderMode === 'hybrid'
-        ? gpu.directPages.reduce((sum, page) => sum + page.count, 0)
-        : this.buffers.recordCount,
-      lastAggregationMs: performance.now() - startedAt,
-      lastAggregationPairCount: activePairRange.count,
-    };
-    this.options.onMetrics?.({
-      aggregationResolution: this.diagnostics.binResolution,
-      densityBinCount: this.diagnostics.binCount,
-      rendererKind: 'webgpu-parallel-density',
-      rendererState: 'ready',
-    });
-    this.draw();
-  }
-
-  private writeAxisConfigs(): void {
-    if (this.gpu === null || this.context === null) return;
-    const data = new ArrayBuffer(
-      Math.max(EMPTY_BUFFER_BYTES, this.buffers.axisCount * AXIS_CONFIG_BYTES),
-    );
-    const floats = new Float32Array(data);
-    const uints = new Uint32Array(data);
-    const normalizedBrushes = groupBrushesByAxis(
-      this.buffers,
-      this.brushIntervals,
-    );
-    for (let axisIndex = 0; axisIndex < this.buffers.axisCount; axisIndex += 1) {
-      const axis = this.buffers.axisOrder[axisIndex]!;
-      const domain = this.buffers.domainsByAxis[axis]!;
-      const viewport = this.axisViewports[axis] ?? domain;
-      const floatOffset = (axisIndex * AXIS_CONFIG_BYTES) / 4;
+  private writeAxes({ axes, context, pages }: Gpu): void {
+    const { axisOrder, domainsByAxis } = this.buffers;
+    const data = new ArrayBuffer(axes.size);
+    axisOrder.forEach((axis, index) => {
+      const domain = domainsByAxis[axis]!;
+      const viewport = this.viewports[axis];
+      const share = (value: number) => (value - domain.min) / domain.span;
       // Rows of a constant axis are stored as 0.5; the full range centers them.
-      floats[floatOffset] = domain.span > 0 ? normalizeRaw(viewport.min, domain) : 0;
-      floats[floatOffset + 1] = domain.span > 0 ? normalizeRaw(viewport.max, domain) : 1;
-      floats[floatOffset + 2] = 0;
-      floats[floatOffset + 3] = 1;
-      const brushes = normalizedBrushes[axis] ?? [];
-      for (
-        let brushIndex = 0;
-        brushIndex < Math.min(MAX_BRUSH_INTERVALS_PER_AXIS, brushes.length);
-        brushIndex += 1
-      ) {
-        const brush = brushes[brushIndex]!;
-        floats[floatOffset + 4 + brushIndex * 2] = brush.min;
-        floats[floatOffset + 5 + brushIndex * 2] = brush.max;
-      }
-      uints[floatOffset + 12] = Math.min(
-        MAX_BRUSH_INTERVALS_PER_AXIS,
-        brushes.length,
-      );
-      const metadata = this.buffers.axisMetadataByAxis?.[axis];
-      uints[floatOffset + 13] =
-        metadata?.kind === 'categorical' || metadata?.kind === 'boolean' ? 1 : 0;
-      uints[floatOffset + 14] = this.axisViewports[axis] == null ? 0 : 1;
-      uints[floatOffset + 15] = this.buffers.activeMask === undefined ? 0 : 1;
-    }
-    this.context.device.queue.writeBuffer(this.gpu.axisBuffer, 0, data);
+      const range = viewport != null && domain.span > 0 ? [share(viewport.min), share(viewport.max)] : [0, 1];
+      new Float32Array(data).set(range, index * AXIS_CONFIG_WORDS);
+      new Uint32Array(data)[index * AXIS_CONFIG_WORDS + 2] = pages.column(axis);
+    });
+    context.device.queue.writeBuffer(axes, 0, data);
   }
 
-  private writeMask(
-    kind: 'preselected' | 'selected',
-    sourceIndices: Uint32Array,
-  ): void {
-    if (this.gpu === null || this.context === null) return;
-    const target =
-      kind === 'selected'
-        ? this.gpu.selectedMaskBuffer
-        : this.gpu.preselectedMaskBuffer;
-    const words = new Uint32Array(Math.max(4, Math.ceil(this.buffers.recordCount / 32)));
-    for (const sourceIndex of sourceIndices) {
-      if (sourceIndex >= this.buffers.recordCount || !clientRowIsActive(this.buffers.activeMask, sourceIndex)) continue;
-      words[sourceIndex >>> 5] |= 1 << (sourceIndex & 31);
-    }
-    this.context.device.queue.writeBuffer(
-      target,
-      0,
-      words,
-    );
+  private reportDraw(drawCallCount: number, redrawMs: number): void {
+    this.diagnostics = { ...this.diagnostics, lastRenderMs: redrawMs };
+    if (this.options.onMetrics === undefined) return;
+    const { binCount, binResolution, directRecordCount, residentBytes, uploadBytes } = this.getDiagnostics();
+    this.options.onMetrics({
+      aggregationResolution: binResolution, densityBinCount: binCount, directRecordCount, drawCallCount,
+      rendererKind: 'webgpu-parallel-density', rendererRedrawMs: redrawMs, rendererState: 'ready',
+      webgpuResidentBytes: residentBytes, webgpuUploadBytes: uploadBytes,
+    });
   }
 
-  private writeRenderUniform(): void {
-    if (this.gpu === null || this.context === null) return;
-    const data = new ArrayBuffer(RENDER_UNIFORM_BYTES);
-    const uints = new Uint32Array(data);
-    const floats = new Float32Array(data);
-    uints[0] = this.buffers.axisCount;
-    uints[1] = this.diagnostics.binResolution;
-    uints[2] = Math.max(0, this.buffers.axisCount - 1);
-    uints[3] = this.diagnostics.binCount;
-    floats[4] = this.lineOpacityScale;
-    uints[5] = this.hasActiveSelection() ? 1 : 0;
-    floats[6] = Math.max(1, this.canvas.width);
-    floats[7] = Math.max(1, this.canvas.height);
-    writeColor(
-      floats,
-      8,
-      this.buffers.styleBuffers === undefined
-        ? quantizedUniformDensityColor(this.theme.lineColor)
-        : this.theme.lineColor,
-    );
-    writeColor(floats, 12, this.theme.preselectedColor);
-    writeColor(floats, 16, this.theme.selectedColor);
-    this.context.device.queue.writeBuffer(this.gpu.renderUniformBuffer, 0, data);
-  }
-
-  private writeDirectUniform(page: ParallelGpuPage): number {
-    if (this.context === null) return 0;
-    const direct = this.diagnostics.renderMode === 'direct';
-    if (page.representativeOnly === true) {
-      const data = new ArrayBuffer(DIRECT_UNIFORM_BYTES);
-      const uints = new Uint32Array(data);
-      const floats = new Float32Array(data);
-      uints[0] = page.count;
-      uints[1] = this.buffers.axisCount;
-      uints[2] = Math.max(0, this.buffers.axisCount - 1);
-      uints[3] = 1;
-      uints[4] = page.count;
-      floats[5] = PARALLEL_DENSITY_REPRESENTATIVE_ALPHA * this.lineOpacityScale;
-      floats[6] = this.hasActiveSelection() ? PARALLEL_DENSITY_REPRESENTATIVE_FOCUS_ALPHA : 1;
-      uints[7] = page.valueEncoding;
-      uints[8] = this.buffers.styleBuffers === undefined ? 1 : 0;
-      uints[9] = packRgba8(this.theme.lineColor);
-      this.context.device.queue.writeBuffer(page.directUniformBuffer, 0, data);
-      return page.count;
-    }
-    const totalBudget = direct
-      ? this.buffers.recordCount
-      : this.options.representativeRecordLimit ??
-        DEFAULT_REPRESENTATIVE_RECORD_LIMIT;
-    const pageBudget = Math.max(
-      1,
-      Math.round((page.count / Math.max(1, this.buffers.recordCount)) * totalBudget),
-    );
-    const stride = Math.max(1, Math.ceil(page.count / pageBudget));
-    const representativeCount = Math.ceil(page.count / stride);
-    const data = new ArrayBuffer(DIRECT_UNIFORM_BYTES);
-    const uints = new Uint32Array(data);
-    const floats = new Float32Array(data);
-    uints[0] = page.count;
-    uints[1] = this.buffers.axisCount;
-    uints[2] = Math.max(0, this.buffers.axisCount - 1);
-    uints[3] = stride;
-    uints[4] = representativeCount;
-    floats[5] = (direct ? 0.055 : 0.12) * this.lineOpacityScale;
-    floats[6] = this.hasActiveSelection() ? 0.42 : 1;
-    uints[7] = page.valueEncoding;
-    uints[8] = this.buffers.styleBuffers === undefined ? 1 : 0;
-    uints[9] = packRgba8(this.theme.lineColor);
-    uints[10] = this.buffers.activeMask === undefined ? 0 : 1;
-    uints[11] = 1;
-    this.context.device.queue.writeBuffer(page.directUniformBuffer, 0, data);
-    return representativeCount;
-  }
-
-  private hasActiveSelection(): boolean {
-    return this.selectionFromBrushes || this.selectedSourceIndices.length > 0;
+  private isVisible(): boolean {
+    const { height, width } = this.canvas.getBoundingClientRect();
+    return width > 0 && height > 0;
   }
 
   private syncCanvasSize(): void {
@@ -1992,575 +558,6 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     if (this.canvas.width !== width) this.canvas.width = width;
     if (this.canvas.height !== height) this.canvas.height = height;
   }
-
-  private destroyGpuResources(): void {
-    this.hoverOverlay?.dispose();
-    this.hoverOverlay = null;
-    const gpu = this.gpu;
-    if (gpu === null) return;
-    destroyParallelGpuResources(gpu);
-    this.gpu = null;
-  }
-}
-
-// Keep the hot bit scan separate from the async GPU readback. The first
-// four words are the result header, then one bit per source row in order.
-function expandHoverMask(result: Uint32Array, matches: Uint32Array): void {
-  let matchIndex = 0;
-  for (let word = 4; word < result.length; word += 1) {
-    let bits = result[word]!;
-    while (bits !== 0) {
-      const bit = 31 - Math.clz32(bits & -bits);
-      matches[matchIndex++] = (word - 4) * 32 + bit;
-      bits = (bits & (bits - 1)) >>> 0;
-    }
-  }
-}
-
-function destroyParallelHoverScratch(scratch: ParallelHoverScratch): void {
-  scratch.resultBuffer.destroy();
-  scratch.readBuffer.destroy();
-  scratch.groupBuffer.destroy();
-  scratch.uniformBuffer.destroy();
-}
-
-function destroyParallelGpuResources(gpu: ParallelGpuResources): void {
-  if (gpu.hoverScratch !== undefined) destroyParallelHoverScratch(gpu.hoverScratch);
-  gpu.axisBuffer.destroy();
-  gpu.binBuffer.destroy();
-  gpu.preselectedMaskBuffer.destroy();
-  gpu.renderUniformBuffer.destroy();
-  gpu.selectedMaskBuffer.destroy();
-  const pages = new Set([
-    ...gpu.pages,
-    ...gpu.staticDirectPages,
-  ]);
-  const pageBuffers = new Set<GPUBuffer>();
-  for (const page of pages) {
-    page.computeUniformBuffer?.destroy();
-    page.directUniformBuffer.destroy();
-    pageBuffers.add(page.styleBuffer);
-    pageBuffers.add(page.valuesBuffer);
-    pageBuffers.add(page.sourceIndicesBuffer);
-  }
-  for (const buffer of pageBuffers) buffer.destroy();
-}
-
-function createLinePipeline(
-  device: GPUDevice,
-  format: GPUTextureFormat,
-  bindGroupLayout: GPUBindGroupLayout,
-  code: string,
-  label: string,
-): GPURenderPipeline {
-  const module = device.createShaderModule({ code, label: `${label} shader` });
-  return device.createRenderPipeline({
-    fragment: {
-      entryPoint: 'fragmentMain',
-      module,
-      targets: [{
-        blend: {
-          alpha: {
-            dstFactor: 'one-minus-src-alpha',
-            operation: 'add',
-            srcFactor: 'one',
-          },
-          color: {
-            dstFactor: 'one-minus-src-alpha',
-            operation: 'add',
-            srcFactor: 'src-alpha',
-          },
-        },
-        format,
-      }],
-    },
-    label,
-    layout: device.createPipelineLayout({ bindGroupLayouts: [bindGroupLayout] }),
-    primitive: { topology: 'line-list' },
-    vertex: { entryPoint: 'vertexMain', module },
-  });
-}
-
-function createBuffer(
-  device: GPUDevice,
-  size: number,
-  usage: GPUBufferUsageFlags,
-  label: string,
-): GPUBuffer {
-  return device.createBuffer({
-    label,
-    size: alignTo4(Math.max(EMPTY_BUFFER_BYTES, size)),
-    usage,
-  });
-}
-
-function createBufferWithData(
-  device: GPUDevice,
-  data: Uint32Array,
-  usage: GPUBufferUsageFlags,
-  label: string,
-): GPUBuffer {
-  const buffer = device.createBuffer({
-    label,
-    mappedAtCreation: true,
-    size: alignTo4(Math.max(EMPTY_BUFFER_BYTES, data.byteLength)),
-    usage,
-  });
-  new Uint32Array(buffer.getMappedRange(), 0, data.length).set(data);
-  buffer.unmap();
-  return buffer;
-}
-
-function createPackedGpuPage(options: {
-  axisBuffer: GPUBuffer;
-  axisCount: number;
-  binBuffer: GPUBuffer;
-  computeBindGroupLayout: GPUBindGroupLayout;
-  count: number;
-  densityStyles: Uint32Array;
-  device: GPUDevice;
-  directBindGroupLayout: GPUBindGroupLayout;
-  preselectedMaskBuffer: GPUBuffer;
-  selectedMaskBuffer: GPUBuffer;
-  selectionBindGroupLayout: GPUBindGroupLayout;
-  start: number;
-  values: Uint32Array;
-}): ParallelGpuPage {
-  const expectedValueWords = Math.max(
-    1,
-    Math.ceil((options.count * options.axisCount) / 2),
-  );
-  const expectedStyleWords = Math.max(1, Math.ceil(options.count / 2));
-  if (
-    options.values.length !== expectedValueWords ||
-    options.densityStyles.length !== expectedStyleWords
-  ) {
-    throw new Error(`Parallel packed page ${options.start} has invalid coordinate or style lengths.`);
-  }
-  const valuesBuffer = createBufferWithData(
-    options.device,
-    options.values,
-    GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-    'parallel streamed normalized values page',
-  );
-  const styleBuffer = createBufferWithData(
-    options.device,
-    options.densityStyles,
-    GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-    'parallel streamed styles page',
-  );
-  const computeUniformBuffer = createBuffer(
-    options.device,
-    COMPUTE_UNIFORM_BYTES,
-    GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
-    'parallel streamed compute uniform',
-  );
-  const directUniformBuffer = createBuffer(
-    options.device,
-    DIRECT_UNIFORM_BYTES,
-    GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
-    'parallel streamed direct uniform',
-  );
-  return {
-    computeBindGroup: options.device.createBindGroup({
-      entries: [
-        { binding: 0, resource: { buffer: valuesBuffer } },
-        { binding: 1, resource: { buffer: styleBuffer } },
-        { binding: 2, resource: { buffer: options.binBuffer } },
-        { binding: 3, resource: { buffer: options.selectedMaskBuffer } },
-        { binding: 4, resource: { buffer: options.preselectedMaskBuffer } },
-        { binding: 5, resource: { buffer: options.axisBuffer } },
-        { binding: 6, resource: { buffer: computeUniformBuffer } },
-      ],
-      layout: options.computeBindGroupLayout,
-    }),
-    computeUniformBuffer,
-    count: options.count,
-    directBindGroup: options.device.createBindGroup({
-      entries: [
-        { binding: 0, resource: { buffer: valuesBuffer } },
-        { binding: 1, resource: { buffer: styleBuffer } },
-        { binding: 2, resource: { buffer: options.axisBuffer } },
-        { binding: 3, resource: { buffer: directUniformBuffer } },
-      ],
-      layout: options.directBindGroupLayout,
-    }),
-    directUniformBuffer,
-    selectionBindGroup: options.device.createBindGroup({
-      entries: [
-        { binding: 0, resource: { buffer: valuesBuffer } },
-        { binding: 1, resource: { buffer: options.binBuffer } },
-        { binding: 2, resource: { buffer: options.selectedMaskBuffer } },
-        { binding: 3, resource: { buffer: options.axisBuffer } },
-        { binding: 4, resource: { buffer: computeUniformBuffer } },
-      ],
-      layout: options.selectionBindGroupLayout,
-    }),
-    sourceIndicesBuffer: valuesBuffer,
-    start: options.start,
-    styleBuffer,
-    valueEncoding: 1,
-    valuesBuffer,
-  };
-}
-
-function createUniformSourceIndicesForRange(
-  start: number,
-  count: number,
-  limit: number,
-): Uint32Array {
-  const sampleCount = Math.min(count, Math.max(0, Math.floor(limit)));
-  if (sampleCount === 0) return new Uint32Array(0);
-  if (sampleCount === count) {
-    return Uint32Array.from({ length: count }, (_, index) => start + index);
-  }
-  const result = new Uint32Array(sampleCount);
-  const denominator = Math.max(1, sampleCount - 1);
-  for (let index = 0; index < sampleCount; index += 1) {
-    result[index] = start + Math.floor((index * (count - 1)) / denominator);
-  }
-  return result;
-}
-
-async function createRepresentativeGpuPage(options: {
-  axisBuffer: GPUBuffer;
-  axisViewports: ParallelAxisViewports;
-  buffers: ParallelBuffers;
-  capacity?: number;
-  device: GPUDevice;
-  directBindGroupLayout: GPUBindGroupLayout;
-  sourceIndices: Uint32Array;
-  theme: ParallelFastTheme;
-}): Promise<ParallelGpuPage> {
-  const { sourceIndices } = options;
-  const count = sourceIndices.length;
-  const capacity = Math.max(count, options.capacity ?? count);
-  const packedValues = packParallelWebgpuRefinedViewportValues(
-    options.buffers,
-    sourceIndices,
-    options.axisViewports,
-  );
-  const packedStyles = packSampledStyles(
-    options.buffers,
-    options.theme,
-    sourceIndices,
-  );
-  const valuesBuffer = createBuffer(
-    options.device,
-    Math.max(1, capacity * options.buffers.axisCount) *
-      Uint32Array.BYTES_PER_ELEMENT,
-    GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-    'parallel representative values',
-  );
-  const styleBuffer = createBuffer(
-    options.device,
-    Math.max(1, capacity) * Uint32Array.BYTES_PER_ELEMENT,
-    GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-    'parallel representative styles',
-  );
-  options.device.queue.writeBuffer(valuesBuffer, 0, packedValues);
-  options.device.queue.writeBuffer(styleBuffer, 0, packedStyles);
-  const sourceIndicesBuffer = createBuffer(
-    options.device,
-    Math.max(1, capacity) * Uint32Array.BYTES_PER_ELEMENT,
-    GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
-    'parallel representative source indices',
-  );
-  if (sourceIndices.byteLength > 0) {
-    options.device.queue.writeBuffer(
-      sourceIndicesBuffer,
-      0,
-      new Uint32Array(sourceIndices),
-    );
-  }
-  const directUniformBuffer = createBuffer(
-    options.device,
-    DIRECT_UNIFORM_BYTES,
-    GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM,
-    'parallel representative direct uniform',
-  );
-  return {
-    count,
-    directBindGroup: options.device.createBindGroup({
-      entries: [
-        { binding: 0, resource: { buffer: valuesBuffer } },
-        { binding: 1, resource: { buffer: styleBuffer } },
-        { binding: 2, resource: { buffer: options.axisBuffer } },
-        { binding: 3, resource: { buffer: directUniformBuffer } },
-      ],
-      layout: options.directBindGroupLayout,
-    }),
-    directUniformBuffer,
-    representativeOnly: true,
-    representativeSourceIndices: sourceIndices,
-    sourceIndicesBuffer,
-    start: 0,
-    styleBuffer,
-    valueEncoding: 2,
-    valuesBuffer,
-  };
-}
-
-function packSampledStyles(
-  buffers: ParallelBuffers,
-  theme: ParallelFastTheme,
-  sourceIndices: Uint32Array,
-): Uint32Array<ArrayBuffer> {
-  const count = sourceIndices.length;
-  const result = new Uint32Array(new ArrayBuffer(Math.max(1, count) * 4));
-  const colors = buffers.styleBuffers?.color;
-  const packedGetter = getParallelPackedRgbaGetter(colors);
-  const fallback = theme.lineColor;
-  for (let sampleIndex = 0; sampleIndex < count; sampleIndex += 1) {
-    const sourceIndex = sourceIndices[sampleIndex]!;
-    if (packedGetter !== null) {
-      result[sampleIndex] = packedGetter(sourceIndex);
-      continue;
-    }
-    const offset = sourceIndex * 4;
-    const red = colors?.[offset] ?? Math.round(fallback[0] * 255);
-    const green = colors?.[offset + 1] ?? Math.round(fallback[1] * 255);
-    const blue = colors?.[offset + 2] ?? Math.round(fallback[2] * 255);
-    const alpha = colors?.[offset + 3] ?? Math.round(fallback[3] * 255);
-    result[sampleIndex] =
-      (red | (green << 8) | (blue << 16) | (alpha << 24)) >>> 0;
-  }
-  return result;
-}
-
-function storageEntry(
-  binding: number,
-  writable: boolean,
-  visibility: GPUShaderStageFlags,
-): GPUBindGroupLayoutEntry {
-  return {
-    binding,
-    buffer: { type: writable ? 'storage' : 'read-only-storage' },
-    visibility,
-  };
-}
-
-function uniformEntry(
-  binding: number,
-  visibility: GPUShaderStageFlags,
-): GPUBindGroupLayoutEntry {
-  return { binding, buffer: { type: 'uniform' }, visibility };
-}
-
-function packClientVisibility(buffers: ParallelBuffers, start: number, count: number): Uint32Array<ArrayBuffer> {
-  const mask = new Uint32Array(Math.ceil(count / 32));
-  for (let row = 0; row < count; row += 1) {
-    if (clientRowIsActive(buffers.activeMask, start + row)) mask[row >>> 5]! |= 1 << (row & 31);
-  }
-  return mask;
-}
-
-function packRecordMajorValues(
-  buffers: ParallelBuffers,
-  start: number,
-  count: number,
-): Uint32Array<ArrayBuffer> {
-  const valueCount = count * buffers.axisCount;
-  const maskOffset = Math.max(1, Math.ceil(valueCount / 2));
-  const maskWords = buffers.activeMask === undefined ? 0 : Math.ceil(count / 32);
-  const packed = new Uint32Array(
-    new ArrayBuffer((maskOffset + maskWords) * 4),
-  );
-  const readers = createParallelNormalizedValueReaders(buffers);
-  for (let recordOffset = 0; recordOffset < count; recordOffset += 1) {
-    if (maskWords > 0 && clientRowIsActive(buffers.activeMask, start + recordOffset)) packed[maskOffset + (recordOffset >>> 5)]! |= 1 << (recordOffset & 31);
-    for (let axisIndex = 0; axisIndex < buffers.axisCount; axisIndex += 1) {
-      const linearIndex = recordOffset * buffers.axisCount + axisIndex;
-      const normalized = readers[axisIndex]!(start + recordOffset);
-      writeQuantizedValue(packed, linearIndex, normalized);
-    }
-  }
-  return packed;
-}
-
-function writeQuantizedValue(
-  packed: Uint32Array,
-  linearIndex: number,
-  normalized: number,
-): void {
-  const quantized = Number.isFinite(normalized)
-    ? Math.round(Math.max(0, Math.min(1, normalized)) * 65534)
-    : 65535;
-  const wordIndex = linearIndex >>> 1;
-  const shift = (linearIndex & 1) * 16;
-  packed[wordIndex] = (packed[wordIndex]! | (quantized << shift)) >>> 0;
-}
-
-function packDensityStyles(
-  buffers: ParallelBuffers,
-  theme: ParallelFastTheme,
-  start: number,
-  count: number,
-): Uint32Array<ArrayBuffer> {
-  const colors = buffers.styleBuffers?.color;
-  const packedGetter = getParallelPackedRgbaGetter(colors);
-  const fallback = theme.lineColor;
-  const result = new Uint32Array(
-    new ArrayBuffer(Math.max(1, Math.ceil(count / 2)) * 4),
-  );
-
-  for (let offset = 0; offset < count; offset += 1) {
-    const sourceIndex = start + offset;
-    const colorOffset = sourceIndex * 4;
-    const rgba = packedGetter?.(sourceIndex);
-    const red = rgba === undefined
-      ? colors?.[colorOffset] ?? Math.round(fallback[0] * 255)
-      : rgba & 255;
-    const green = rgba === undefined
-      ? colors?.[colorOffset + 1] ?? Math.round(fallback[1] * 255)
-      : (rgba >>> 8) & 255;
-    const blue = rgba === undefined
-      ? colors?.[colorOffset + 2] ?? Math.round(fallback[2] * 255)
-      : (rgba >>> 16) & 255;
-    const alpha = rgba === undefined
-      ? colors?.[colorOffset + 3] ?? Math.round(fallback[3] * 255)
-      : rgba >>> 24;
-    const packed = packParallelDensityStyle(red, green, blue, alpha);
-    const pairIndex = offset >>> 1;
-    result[pairIndex] = offset % 2 === 0
-      ? packed
-      : (result[pairIndex]! | (packed << 16)) >>> 0;
-  }
-
-  return result;
-}
-
-function createParallelNormalizedValueReaders(
-  buffers: ParallelBuffers,
-): Array<(sourceIndex: number) => number> {
-  return buffers.axisOrder.map((axis) => {
-    const readRaw = createParallelRawValueReader(
-      buffers.rawValuesByAxis[axis]!,
-    );
-    const domain = buffers.domainsByAxis[axis]!;
-
-    if (domain.span === 0) {
-      return (sourceIndex: number) =>
-        Number.isFinite(readRaw(sourceIndex)) ? 0.5 : Number.NaN;
-    }
-    return (sourceIndex: number) => {
-      const raw = readRaw(sourceIndex);
-      return Number.isFinite(raw)
-        ? (raw - domain.min) / domain.span
-        : Number.NaN;
-    };
-  });
-}
-
-function createParallelRawValueReader(
-  values: ParallelRawValuesByAxis[string],
-): (sourceIndex: number) => number {
-  const compactGetter = (
-    values as typeof values & {
-      __parallelCompactGetValue?: (index: number) => number;
-    }
-  ).__parallelCompactGetValue;
-  return compactGetter === undefined
-    ? (sourceIndex: number) => values[sourceIndex] ?? Number.NaN
-    : compactGetter;
-}
-
-function getParallelPackedRgbaGetter(
-  colors: { readonly [index: number]: number } | undefined,
-): ((sourceIndex: number) => number) | null {
-  return (
-    colors as typeof colors & {
-      __parallelCompactGetPackedRgba?: (sourceIndex: number) => number;
-    }
-  )?.__parallelCompactGetPackedRgba ?? null;
-}
-
-function groupBrushesByAxis(
-  buffers: ParallelBuffers,
-  brushIntervals: ParallelBrushIntervals,
-): Record<string, { max: number; min: number }[]> {
-  const result: Record<string, { max: number; min: number }[]> = {};
-  for (const brush of normalizeParallelBrushIntervals(
-    brushIntervals,
-    buffers.axisOrder,
-  )) {
-    const domain = buffers.domainsByAxis[brush.parameter];
-    if (domain === undefined) continue;
-    (result[brush.parameter] ??= []).push({
-      max: normalizeRaw(brush.max, domain),
-      min: normalizeRaw(brush.min, domain),
-    });
-  }
-  return result;
-}
-
-function gpuCandidateMaskCoversBrushIntervals(
-  buffers: ParallelBuffers,
-  brushIntervals: ParallelBrushIntervals,
-): boolean {
-  const counts = new Map<string, number>();
-  for (const brush of normalizeParallelBrushIntervals(
-    brushIntervals,
-    buffers.axisOrder,
-  )) {
-    const count = (counts.get(brush.parameter) ?? 0) + 1;
-    if (count > MAX_BRUSH_INTERVALS_PER_AXIS) return false;
-    counts.set(brush.parameter, count);
-  }
-  return true;
-}
-
-function writeComputeUniform(
-  device: GPUDevice,
-  page: ParallelGpuPage,
-  axisCount: number,
-  resolution: number,
-  selectionFromBrushes: boolean,
-  binCount = 0,
-  pairRange?: ParallelPairRange,
-  selectedMaskActive = false,
-  preselectedMaskActive = false,
-  uniformStyle = false,
-): void {
-  const values = new Uint32Array(COMPUTE_UNIFORM_BYTES / 4);
-  values[0] = page.count;
-  values[1] = page.start;
-  values[2] = axisCount;
-  values[3] = resolution;
-  values[4] = pairRange?.count ?? Math.max(0, axisCount - 1);
-  values[5] = selectionFromBrushes ? 1 : 0;
-  values[6] = pairRange?.start ?? binCount;
-  values[7] = selectedMaskActive ? 1 : 0;
-  values[8] = preselectedMaskActive ? 1 : 0;
-  values[9] = uniformStyle ? 1 : 0;
-  device.queue.writeBuffer(page.computeUniformBuffer!, 0, values);
-}
-
-function changedViewportPairRange(
-  previous: ParallelAxisViewports,
-  next: ParallelAxisViewports,
-  axisOrder: readonly string[],
-): ParallelPairRange | null {
-  let start = Number.POSITIVE_INFINITY;
-  let end = Number.NEGATIVE_INFINITY;
-  const pairCount = Math.max(0, axisOrder.length - 1);
-
-  for (let axisIndex = 0; axisIndex < axisOrder.length; axisIndex += 1) {
-    const axis = axisOrder[axisIndex]!;
-    if (viewportRangeEquals(previous[axis], next[axis])) continue;
-    start = Math.min(start, Math.max(0, axisIndex - 1));
-    end = Math.max(end, Math.min(pairCount - 1, axisIndex));
-  }
-
-  return start <= end ? { count: end - start + 1, start } : null;
-}
-
-function viewportRangeEquals(
-  left: { max: number; min: number } | null | undefined,
-  right: { max: number; min: number } | null | undefined,
-): boolean {
-  if (left == null || right == null) return left == null && right == null;
-  return left.min === right.min && left.max === right.max;
 }
 
 /** Compatibility helper for callers estimating a viewport population; zoom no longer resamples. */
@@ -2591,119 +588,33 @@ export function calculateParallelWebgpuRefinementStride(
   return Math.max(1, Math.ceil(estimatedQualifiedCount / safetyBudget));
 }
 
-function mergePairRanges(
-  left: ParallelPairRange | null,
-  right: ParallelPairRange | null,
-): ParallelPairRange | null {
-  if (left === null) return right;
-  if (right === null) return left;
-  const start = Math.min(left.start, right.start);
-  const end = Math.max(left.start + left.count, right.start + right.count);
-  return { count: end - start, start };
+function capacityOf({ recordCount, webgpuPackedData }: ParallelBuffers): number {
+  return Math.max(recordCount, webgpuPackedData?.streamingCapacity ?? 0);
 }
 
-function mergeRequestedPairRanges(
-  existing: ParallelPairRange | null,
-  next: ParallelPairRange | undefined,
-): ParallelPairRange | null {
-  if (existing === null || next === undefined) return null;
-  return mergePairRanges(existing, next);
-}
-
-function clampPairRange(
-  range: ParallelPairRange,
-  pairCount: number,
-): ParallelPairRange {
-  const start = Math.max(0, Math.min(pairCount, range.start));
-  const end = Math.max(start, Math.min(pairCount, range.start + range.count));
-  return { count: end - start, start };
-}
-
-function writeColor(
-  target: Float32Array,
-  offset: number,
-  color: readonly [number, number, number, number],
-): void {
-  target.set(color, offset);
-}
-
-function quantizedUniformDensityColor(
-  color: readonly [number, number, number, number],
-): [number, number, number, number] {
-  const [red, green, blue, alpha] = quantizeParallelDensityColor(color);
-  return [red, green, blue, -alpha - 1];
-}
-
-function packRgba8(
-  color: readonly [number, number, number, number],
-): number {
-  const byte = (value: number) =>
-    Math.round(Math.max(0, Math.min(1, value)) * 255);
-  return (
-    byte(color[0]) |
-    (byte(color[1]) << 8) |
-    (byte(color[2]) << 16) |
-    (byte(color[3]) << 24)
-  ) >>> 0;
-}
-
-function normalizeRaw(
-  value: number,
-  domain: { min: number; span: number },
-): number {
-  return domain.span > 0 ? (value - domain.min) / domain.span : 0.5;
-}
-
-function resolveDirectRecordCount(
-  buffers: ParallelBuffers,
-  limit?: number,
-): number {
-  return resolveParallelDirectRecordCount(buffers.recordCount, buffers.axisCount, limit);
-}
-
-function effectiveRecordCount(buffers: ParallelBuffers): number {
-  return Math.max(buffers.recordCount, buffers.webgpuPackedData?.streamingCapacity ?? 0);
-}
-
-function resolveRepresentativeRecordCount(
-  buffers: ParallelBuffers,
-  limit?: number,
-): number {
-  return resolveParallelRepresentativeRecordCount(effectiveRecordCount(buffers), limit);
-}
-
-function resolveRenderMode(
-  buffers: ParallelBuffers,
-  options: ParallelWebgpuRendererOptions,
-): ParallelWebgpuDiagnostics['renderMode'] {
-  return resolveParallelRenderMode(effectiveRecordCount(buffers), buffers.axisCount, options);
-}
-
-function normalizeResolution(value: number | undefined): number {
-  return normalizeParallelDensityBinResolution(value);
+function styleModeOf({ styleBuffers }: ParallelBuffers): ParallelWebgpuDiagnostics['styleMode'] {
+  return styleBuffers === undefined ? 'uniform' : 'continuous-aggregate-plus-representatives';
 }
 
 function normalizeOpacityScale(value: number | undefined): number {
   return value !== undefined && Number.isFinite(value) ? Math.max(0, value) : 1;
 }
 
-function rgbaObject(color: readonly [number, number, number, number]): GPUColor {
-  return { a: color[3], b: color[2], g: color[1], r: color[0] };
-}
-
-function alignTo4(value: number): number {
-  return Math.ceil(value / 4) * 4;
-}
-
-function uint32ArraysEqual(left: Uint32Array, right: Uint32Array): boolean {
+function sameRows(left: Uint32Array | undefined, right: Uint32Array | undefined): boolean {
   if (left === right) return true;
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    if (left[index] !== right[index]) return false;
-  }
+  if (left === undefined || right === undefined || left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index++) if (left[index] !== right[index]) return false;
   return true;
 }
 
-function yieldToMainThread(): Promise<void> {
-  return new Promise((resolve) => globalThis.setTimeout(resolve, 0));
+/** Unlike timers, messages are not delayed in nested calls or background tabs. */
+function yieldToPage(): Promise<void> {
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = () => {
+      port1.close();
+      resolve();
+    };
+    port2.postMessage(null);
+  });
 }

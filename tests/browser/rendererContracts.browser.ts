@@ -1391,7 +1391,8 @@ export async function inspectExpandedMissingValues() {
   } finally { plot.dispose(); }
 }
 
-export function checkParallelTextureBoundary() {
+/** The first and the last row draw the same line, and a zoom uploads no column of the data. */
+export function checkParallelLastRow() {
   const count = 4097;
   const draw = (row: number) => {
     const values = new Float32Array(count);
@@ -1406,10 +1407,10 @@ export function checkParallelTextureBoundary() {
     const renderer = new ParallelWebgl2SegmentRenderer(canvas, buffers, { preserveDrawingBuffer: true });
     const gl = canvas.getContext('webgl2')!;
     const upload = gl.texSubImage2D;
-    let columnsUploaded = 0;
+    let uploads = 0;
     gl.texSubImage2D = new Proxy(upload, {
       apply(target, context, args) {
-        if (args[7] === gl.FLOAT) columnsUploaded++;
+        uploads++;
         return Reflect.apply(target, context, args);
       },
     });
@@ -1417,13 +1418,13 @@ export function checkParallelTextureBoundary() {
       renderer.draw();
       const original = canvas.toDataURL();
       renderer.updateAxisViewports({ y: { min: 0, max: 0.5 } });
-      const base = renderer.draw();
+      renderer.draw();
       const zoomed = canvas.toDataURL();
       renderer.updateSelectedSourceIndices(buffers, new Uint32Array([row]));
-      const overlay = renderer.draw();
+      renderer.draw();
       const selected = canvas.toDataURL();
       checkGL('webgl2');
-      return { original, zoomed, selected, columnsUploaded, draws: [base?.drawCallCount, overlay?.drawCallCount] };
+      return { original, zoomed, selected, uploads };
     } finally {
       gl.texSubImage2D = upload;
       renderer.dispose();
@@ -1436,8 +1437,7 @@ export function checkParallelTextureBoundary() {
     identical: first.original === last.original && first.zoomed === last.zoomed && first.selected === last.selected,
     moved: last.original !== last.zoomed,
     highlighted: last.zoomed !== last.selected,
-    columnsUploaded: last.columnsUploaded,
-    draws: last.draws,
+    uploads: last.uploads,
   };
 }
 
@@ -1660,7 +1660,7 @@ type DensityParallelPlot = Awaited<ReturnType<typeof createParallelPlot>>;
  */
 export async function mountDensityParallel(
   renderer: ResolvedPlotRenderer,
-  options: { rows: number; renderMode?: 'density' | 'direct'; directSegmentLimit?: number; withoutFloatBlend?: boolean; clientView?: boolean; constantAxis?: boolean },
+  options: { rows: number; renderMode?: 'density' | 'direct'; directSegmentLimit?: number; missingExtension?: string; clientView?: boolean; constantAxis?: boolean },
 ) {
   const axes = ['a', 'b', 'c', 'd', 'e', ...options.constantAxis ? ['f'] : []];
   let seed = 3;
@@ -1680,9 +1680,9 @@ export async function mountDensityParallel(
   const buffers = createParallelPlotBuffers(densityInput);
   const view = createParallelClientDataView({ buffers });
   const getExtension = WebGL2RenderingContext.prototype.getExtension;
-  if (options.withoutFloatBlend) {
+  if (options.missingExtension !== undefined) {
     WebGL2RenderingContext.prototype.getExtension = function (this: WebGL2RenderingContext, name: string) {
-      return name === 'EXT_float_blend' ? null : Reflect.apply(getExtension, this, [name]);
+      return name === options.missingExtension ? null : Reflect.apply(getExtension, this, [name]);
     } as typeof getExtension;
   }
   let plot: DensityParallelPlot;

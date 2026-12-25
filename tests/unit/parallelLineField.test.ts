@@ -1,0 +1,205 @@
+import assert from 'node:assert/strict';
+
+import type { ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
+import type { LineCountRequest, LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
+import { LINE_PAUSE_MS, ParallelLineField, type LineBackend, type LineTable } from '../../packages/m-charts/src/m-parallel/core/lineField.ts';
+import { LineFieldLoop } from '../../packages/m-charts/src/m-parallel/core/lineFieldLoop.ts';
+
+interface Table extends LineTable { id: number; motion: boolean; pair: string }
+interface Image { source: string }
+
+let time = 1_000;
+performance.now = () => time;
+
+const axisOrder = ['a', 'b', 'c', 'd'];
+const buffers = {
+  axisCount: 4, axisOrder, domainsByAxis: Object.fromEntries(axisOrder.map((axis) => [axis, { max: 100, min: 0, span: 100 }])),
+  recordCount: 1_000_000,
+} as unknown as ParallelBuffers;
+const rows = (version: number, count = 1_000_000): LineRows => ({ buffers, count, styled: false, version });
+
+function createField() {
+  const log: string[] = [];
+  const live = new Set<Table>();
+  let id = 0;
+  let duration = 1;
+  const backend: LineBackend<Table, Image> = {
+    maxSteps: () => 8_192,
+    isBehind: () => false,
+    count({ a, axisA, axisB, b, layer, motion }: LineCountRequest) {
+      let left = duration;
+      let started = false;
+      return {
+        get started() { return started; },
+        cancel() { log.push(`cancel ${axisA}${axisB}`); },
+        run(deadline) {
+          started = true;
+          const spent = Math.min(left, deadline - time);
+          time += spent;
+          left -= spent;
+          if (left > 0) return null;
+          log.push(`${motion ? 'motion' : 'exact'} ${axisA}${axisB}${layer.version > 1 ? ` v${layer.version}` : ''}`);
+          const table = { a, b, id: id++, motion, pair: axisA + axisB, version: layer.version };
+          live.add(table);
+          return table;
+        },
+      };
+    },
+    drawLines: (_image, _layer, axisA, axisB) => {
+      log.push(`lines ${axisA}${axisB}`);
+      return { source: `lines ${axisA}${axisB}` };
+    },
+    drawTable: (_image, table) => ({ source: `${table.motion ? 'motion' : 'exact'} ${table.pair} v${table.version}` }),
+    releaseImage() {},
+    releaseTable: (table) => { assert.ok(live.delete(table), 'a table is released once'); },
+    releaseWorkspace: () => { log.push('rest'); },
+  };
+  const field = new ParallelLineField(backend);
+  field.setAxes(buffers, {});
+  field.resize(900, 600);
+  const take = () => log.splice(0);
+  const sources = () => {
+    const { pictures, ...state } = field.update();
+    return { ...state, sources: pictures.map(({ images }) => images[0]?.source ?? null) };
+  };
+  return { field, live, setDuration: (next: number) => { duration = next; }, sources, take };
+}
+
+// All pairs are counted once, and only pairs next to a zoomed axis again.
+{
+  const { field, sources, take } = createField();
+  field.setLayer(0, rows(1));
+  assert.equal(sources().complete, false);
+  field.work(Infinity);
+  assert.deepEqual(take(), ['exact ab', 'exact bc', 'exact cd']);
+  assert.deepEqual(sources(), { changed: true, complete: true, exact: true, sources: ['exact ab v1', 'exact bc v1', 'exact cd v1'] });
+  assert.equal(sources().changed, false);
+  assert.equal(field.countedPairs, 3);
+  field.setAxes(buffers, { a: { max: 70, min: 30 } });
+  assert.equal(sources().exact, false);
+  field.work(Infinity);
+  assert.deepEqual(take(), ['exact ab']);
+  assert.equal(field.countedPairs, 1);
+  assert.equal(sources().exact, true);
+}
+
+// A drag counts both neighbors once, stays complete without new counts and gets exact after a pause.
+{
+  const { field, live, sources, take } = createField();
+  field.setLayer(0, rows(1));
+  field.work(Infinity);
+  sources();
+  take();
+  for (let step = 0; step < 20; step++) {
+    time += 8;
+    field.setAxes(buffers, { b: { max: 70 + step / 2, min: 30 + step / 2 } }, true);
+    const before = sources();
+    assert.equal(before.complete, true, 'an older table bridges the time until the first count');
+    assert.equal(before.sources[2], 'exact cd v1');
+    field.work(time + 4);
+    assert.deepEqual(sources().sources.slice(0, 2), ['motion ab v1', 'motion bc v1']);
+  }
+  assert.deepEqual(take(), ['motion ab', 'motion bc'], 'moving the range costs no new counts');
+  assert.ok(field.hurries());
+  time += LINE_PAUSE_MS + 1;
+  assert.ok(!field.hurries());
+  field.work(Infinity);
+  assert.deepEqual(take(), ['exact ab', 'exact bc'], 'a paused drag gets its exact picture');
+  assert.equal(sources().exact, true);
+  field.setAxes(buffers, { b: { max: 79.5, min: 39.5 } }, false);
+  sources();
+  assert.deepEqual([...live].filter(({ motion }) => motion), [], 'tables of a gesture are released after it');
+}
+
+// Work for a range that is gone stops. New rows replace a picture only once they are counted.
+{
+  const { field, setDuration, sources, take } = createField();
+  field.setLayer(0, rows(1));
+  field.work(Infinity);
+  sources();
+  take();
+  setDuration(20);
+  field.setAxes(buffers, { a: { max: 50, min: 0 } });
+  field.work(time + 8);
+  field.setAxes(buffers, { a: { max: 40, min: 0 } });
+  field.work(time + 8);
+  assert.deepEqual(take(), ['cancel ab']);
+  field.work(Infinity);
+  assert.deepEqual(take(), ['exact ab']);
+  sources();
+  field.setLayer(0, rows(2));
+  field.work(time + 8);
+  assert.deepEqual(sources(), { changed: false, complete: true, exact: false, sources: ['exact ab v1', 'exact bc v1', 'exact cd v1'] });
+  // Rows that keep changing still get pictures of a version in between.
+  field.setLayer(0, rows(3));
+  field.work(time + 14);
+  assert.deepEqual(take(), ['exact ab v2']);
+  assert.equal(sources().sources[0], 'exact ab v2');
+  field.work(Infinity);
+  assert.deepEqual(take(), ['exact ab v3', 'exact bc v3', 'exact cd v3']);
+  assert.equal(sources().exact, true);
+}
+
+// Pairs that stay neighbors keep their counts when the axes change places.
+{
+  const { field, sources, take } = createField();
+  field.setLayer(0, rows(1));
+  field.work(Infinity);
+  sources();
+  take();
+  field.setAxes({ ...buffers, axisOrder: ['c', 'd', 'a', 'b'] }, {});
+  field.work(Infinity);
+  assert.deepEqual(take(), ['exact da']);
+  assert.deepEqual(sources().sources, ['exact cd v1', 'exact da v1', 'exact ab v1']);
+}
+
+// A few rows are drawn line by line, and an empty layer has no picture.
+{
+  const { field, live, take } = createField();
+  field.setLayer(0, rows(1));
+  field.setLayer(2, rows(5, 40));
+  field.work(Infinity);
+  assert.deepEqual(take(), ['exact ab', 'exact bc', 'exact cd']);
+  assert.ok(field.update().pictures.every(({ images }) => images[1] === null && images[2]!.source.startsWith('lines')));
+  take();
+  field.setLayer(2, null);
+  assert.ok(field.update().pictures.every(({ images }) => images[2] === null));
+  field.dispose();
+  assert.equal(live.size, 0);
+}
+
+// Tables stay in memory only if they are much smaller than the values they were counted from.
+for (const [count, tables] of [[1_000_000, 3], [200_000, 0]] as const) {
+  const { field, live, sources } = createField();
+  field.setLayer(0, rows(1, count));
+  field.work(Infinity);
+  assert.equal(sources().exact, true);
+  assert.equal(live.size, tables);
+}
+
+// The loop frees working memory once nothing has changed for a while.
+{
+  const { field, take } = createField();
+  const loop = new LineFieldLoop(field, () => 1);
+  field.setLayer(0, rows(1));
+  assert.equal(loop.draw(), 1);
+  await loop.interactive;
+  take();
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  loop.draw();
+  await new Promise((resolve) => setTimeout(resolve, 700));
+  assert.deepEqual(take(), [], 'a new picture starts the wait again');
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.deepEqual(take(), ['rest']);
+  loop.draw();
+  loop.dispose();
+  await new Promise((resolve) => setTimeout(resolve, 1_100));
+  assert.deepEqual(take(), [], 'nothing runs after disposal');
+
+  const unseen = new LineFieldLoop(field, () => 1);
+  unseen.skip();
+  await unseen.interactive;
+  assert.equal(unseen.complete, false, 'a hidden plot does not hold up its start');
+}
+
+console.log('parallel line field tests passed');
