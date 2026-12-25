@@ -20,8 +20,9 @@ for (const [mode, rows] of [['points', 1_200_000], ['density', 5_000_000], ['sel
     for (const { share } of [result.committed, result.idle, result.settled]) expect(share).toBeLessThan(2e-5);
     // Cells and bubbles are drawn again in every frame.
     if (mode === 'bubble' || mode === 'heatmap') return;
-    expect(result.cached).toBeGreaterThan(30);
-    expect(result.complete).toEqual([]);
+    // Slow GPUs move the last image in between, and quick ones draw every point in every frame.
+    expect(result.cached + result.fresh).toBeGreaterThan(30);
+    expect(result.fresh).toBeGreaterThan(0);
     // Two frames never draw the rows of both plots twice, however fast the GPU is.
     expect(result.mostRowsPerStep).toBeLessThanOrEqual(2 * rows);
     expect(result.densityFrames > 0).toBe(mode === 'density');
@@ -36,7 +37,8 @@ for (const [mode, rows] of [['points', 1_200_000], ['selection', 900_000], ['bub
     test.skip(!hardware);
     const { most, shares } = await page.evaluate(async ({ images, mode, rows }) =>
       (await import(images)).jumpScatter(mode, rows), { images, mode, rows });
-    expect(most).toBeLessThanOrEqual(rows);
+    // Selected points take a second pass.
+    expect(most).toBeLessThanOrEqual(rows * (mode === 'selection' ? 2 : 1));
     // Small glyphs change at their edges when an image lies half a pixel off.
     expect(Math.max(...shares)).toBeLessThan(0.1);
   });

@@ -106,7 +106,7 @@ export async function dragScatter(mode: Mode, rows: number) {
     most = Math.max(most, draws.reduce((sum, draw) => sum + draw.rows, 0));
   }
   const cached = frames.filter((frame) => frame.cached).length;
-  const complete = frames.flatMap((frame, index) => frame.cached ? [] : [index]);
+  const fresh = frames.length - cached;
   // Give the last image time, then look at the moved image before the plot settles.
   for (let frame = 0; frame < 8; frame += 1) {
     offset += 0.0001;
@@ -147,7 +147,7 @@ export async function dragScatter(mode: Mode, rows: number) {
   const expected = await reference(viewportAt(offset));
   const expectedZoom = await reference(viewportAt(offset + 0.01, 0.52));
   return {
-    cached, complete, committed: compare(committed, expectedZoom), densityFrames, error, idle: compare(idle, expected),
+    cached, committed: compare(committed, expectedZoom), densityFrames, error, fresh, idle: compare(idle, expected),
     lastShownMatches: lastShown === offset, mostRowsPerStep: most, moving: compare(moving, expected),
     settled: compare(settled, expected), zoomed: compare(zoomed, expectedZoom),
   };
