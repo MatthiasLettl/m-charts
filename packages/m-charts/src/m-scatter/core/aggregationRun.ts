@@ -1,4 +1,4 @@
-import { yieldToPage } from '../../plot-engine/core/pauses.js';
+import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import type { FastScatterAggregationSet } from './types.js';
 
 export type AggregationWork = Generator<void, FastScatterAggregationSet>;

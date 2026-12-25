@@ -1,5 +1,5 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { yieldToPage } from '../../plot-engine/core/pauses.js';
+import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import {
   classifyPolygonCell, createPolygonGrid, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE, POLYGON_CELL_OUTSIDE, type PolygonGrid,
 } from '../../xy-plot/core/polygonGrid.js';

@@ -1,7 +1,9 @@
 import { combineRowMasks, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
-import { yieldToPage } from '../../plot-engine/core/pauses.js';
+import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import { createPolygonGrid, type PolygonGrid } from './polygonGrid.js';
 import { createRowTest, type SelectionColumns } from './selection.js';
+
+export { yieldToPage };
 
 /** Fewer rows are faster on the CPU than a round trip to the GPU. */
 const MIN_GPU_ROWS = 100_000;

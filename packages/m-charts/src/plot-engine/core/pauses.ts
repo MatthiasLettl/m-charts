@@ -1,14 +1,4 @@
-/** Unlike timers, messages are not delayed in nested calls or background tabs. */
-export function yieldToPage(): Promise<void> {
-  return new Promise((resolve) => {
-    const { port1, port2 } = new MessageChannel();
-    port1.onmessage = () => {
-      port1.close();
-      resolve();
-    };
-    port2.postMessage(null);
-  });
-}
+import { yieldToPage } from './rowWork.js';
 
 /** Work this long at once still leaves time for input and drawing. */
 const MAX_WORK_MS = 10;
