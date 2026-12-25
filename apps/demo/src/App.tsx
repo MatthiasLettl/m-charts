@@ -7,6 +7,7 @@ import { OverviewPage } from './routes/OverviewPage.tsx';
 
 // The start page does not wait for the code of the charts.
 const ExplorerPage = lazy(async () => ({ default: (await import('./routes/ExplorerPage.tsx')).ExplorerPage }));
+const LabPage = lazy(async () => ({ default: (await import('./routes/LabPage.tsx')).LabPage }));
 const NotFoundPage = lazy(async () => ({ default: (await import('./routes/NotFoundPage.tsx')).NotFoundPage }));
 const MParallelPlotRoute = lazy(async () => ({ default: (await import('./routes/MParallelPlotRoute.tsx')).MParallelPlotRoute }));
 const MParallelPackageFixture = lazy(async () => ({ default: (await import('./routes/MParallelPackageFixture.tsx')).MParallelPackageFixture }));
@@ -84,6 +85,7 @@ export default function App() {
         <Routes>
           <Route path="/" element={<OverviewPage />} />
           <Route path="/explorer" element={<ExplorerPage />} />
+          <Route path="/lab" element={<LabPage />} />
           <Route path="/m-scatter" element={<MScatterPlotRoute />} />
           <Route path="/m-scatter-fixture" element={<MScatterPackageFixture />} />
           <Route path="/m-line" element={<MLinePlotRoute />} />

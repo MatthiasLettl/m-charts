@@ -163,7 +163,7 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
   await expect(meta('property="og:image"')).toHaveAttribute('content', `${site}/preview-explorer.jpg`);
   await expect(meta('property="og:url"')).toHaveAttribute('content', `${site}/`);
   await expect(meta('name="twitter:card"')).toHaveAttribute('content', 'summary_large_image');
-  for (const [asset, type] of [['/preview-explorer.jpg', 'image/jpeg'], ['/apple-touch-icon.png', 'image/png']] as const) {
+  for (const [asset, type] of [['/preview-explorer.jpg', 'image/jpeg'], ['/preview-lab.jpg', 'image/jpeg'], ['/apple-touch-icon.png', 'image/png']] as const) {
     const response = await request.get(asset);
     expect(response.ok(), asset).toBe(true);
     expect(response.headers()['content-type'], asset).toContain(type);
@@ -176,6 +176,7 @@ test('pages set their title, canonical link and share preview tags', async ({ pa
     ['/m-map', 'Map'],
     ['/m-histogram', 'Histogram'],
     ['/explorer', 'Explorer'],
+    ['/lab', 'Lab'],
     ['/linked', 'Explorer', '/explorer'],
     ['/M-Parallel/', 'Parallel coordinates', '/m-parallel'],
   ]) {

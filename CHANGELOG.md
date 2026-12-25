@@ -4,6 +4,22 @@ This changelog documents the standalone `m-charts` repository, beginning with
 its initial migration. Entries are ordered newest first, and released entries
 should remain unchanged.
 
+## Unreleased
+
+### Demo
+
+- A lab at https://m-charts.matthiaslettl.com/lab with eight experiments: fly into a galaxy
+  of up to 10 million stars, style millions of rows with a rule of your own, link up to 48
+  charts, write with a million points, follow half a million new rows per second, turn a
+  globe with thousands of planes, and compare up to 50,000 lines. Every experiment tells how
+  fast it draws, what it draws with, and what slows it down.
+- The lab tests your device with 1 to 25 million points, or up to 100 million on request. It
+  says where the limit is and why, and the result is text to copy.
+
+### Logo
+
+- m-charts has a new logo, in the demo, the documentation and the link previews.
+
 ## 1.4.0
 
 A drag over rows of a table now zooms like in the charts. Updating from 1.3.0 needs no

@@ -1,0 +1,128 @@
+import assert from 'node:assert/strict';
+
+import { createEarth, travel } from '../../apps/demo/src/data/lab/earth.ts';
+import { createFlock, FLIGHTS } from '../../apps/demo/src/data/lab/flock.ts';
+import { createStars, SECRET, SECRET_STARS } from '../../apps/demo/src/data/lab/galaxy.ts';
+import { createHomes, FIRST_STRANGE, KILOWATTS } from '../../apps/demo/src/data/lab/homes.ts';
+import { LAND_COLUMNS, readLand } from '../../apps/demo/src/data/lab/land.ts';
+import { breakLines, placeLetters } from '../../apps/demo/src/data/lab/letters.ts';
+import { createRandom, sortRows } from '../../apps/demo/src/data/lab/random.ts';
+import { createRangeMask, createRides, findRow, RIDE_DOMAINS } from '../../apps/demo/src/data/lab/rides.ts';
+import { applyRule, RULE_COLORS } from '../../apps/demo/src/data/lab/rules.ts';
+import { createSensors, SENSOR_KEYS, SENSOR_RANGE } from '../../apps/demo/src/data/lab/sensors.ts';
+import { createSwarm } from '../../apps/demo/src/data/lab/swarm.ts';
+
+const isSorted = (values: ArrayLike<number>) => Array.from(values).every((value, row, all) => row === 0 || all[row - 1]! <= value);
+const range = (values: ArrayLike<number>) => Array.from(values).reduce<[number, number]>(([low, high], value) => [Math.min(low, value), Math.max(high, value)], [Infinity, -Infinity]);
+
+// Rows in the order of their values, also with negative ones and doubles.
+const values = Float32Array.of(3, -1, 0, -7.5, 3, 1e9, -1e-9);
+const order = sortRows(values);
+assert.deepEqual([...new Set(order)].length, values.length);
+assert.ok(isSorted(Array.from(order, (row) => values[row]!)));
+
+// The galaxy comes out the same every time, sorted for the chart, with the logo hidden in it.
+const stars = createStars(60_000);
+assert.deepEqual(createStars(60_000), stars);
+assert.ok(isSorted(stars.x));
+const hidden = stars.x.reduce((sum, x, row) => sum + Number(Math.hypot(x - SECRET.x, stars.y[row]! - SECRET.y) < SECRET.radius * 1.5), 0);
+assert.ok(hidden >= SECRET_STARS * 0.9, `the logo has ${hidden} stars`);
+assert.ok(stars.temperature.every((kelvin) => kelvin >= 1000 && kelvin <= 40_000));
+
+// The rows for the device test need no sorting, and there are exactly as many as asked for.
+for (const count of [1000, 700_001]) {
+  const swarm = createSwarm(count, true);
+  assert.deepEqual([swarm.x.length, swarm.y.length, swarm.color.length], [count, count, count]);
+  assert.ok(isSorted(swarm.x));
+  assert.ok(swarm.color.every((color) => color !== 0));
+}
+
+// All three looks of a rule agree about the rows they change.
+const rows = { size: Float32Array.of(1, 2, 3), temperature: Uint16Array.of(4000, 9000, 9001) };
+assert.deepEqual(applyRule(rows, { above: 9000, isDark: true, look: 'color' }), { color: Uint32Array.of(RULE_COLORS.dark[0], RULE_COLORS.dark[0], RULE_COLORS.dark[1]), matches: 1 });
+assert.deepEqual(applyRule(rows, { above: 4000, isDark: false, look: 'alone' }), { activeMask: Uint32Array.of(0b110), matches: 2 });
+const triangles = applyRule(rows, { above: 9000, isDark: true, look: 'shape' });
+assert.deepEqual([...triangles.shape!], [0, 0, 2]);
+assert.ok(triangles.size![2]! > rows.size[2]!);
+
+// Rides of one day, inside of what the charts show.
+const rides = createRides(20_000);
+assert.ok(isSorted(rides.hour));
+for (const column of Object.keys(RIDE_DOMAINS) as (keyof typeof RIDE_DOMAINS)[]) {
+  const { max, min } = RIDE_DOMAINS[column];
+  const inside = rides[column].reduce((sum, value) => sum + Number(value >= min && value <= max), 0);
+  assert.ok(inside > 0.98 * rides[column].length, `${column}: ${inside} rides are inside`);
+}
+assert.deepEqual([findRow(Float32Array.of(1, 2, 2, 5), 2), findRow(Float32Array.of(1, 2), 9), findRow(Float32Array.of(1, 2), 0)], [1, 2, 0]);
+for (const [start, end] of [[0, 0], [0, 100], [3, 4], [31, 33], [32, 64], [5, 99], [50, 40]] as const) {
+  const mask = createRangeMask(100, start, end);
+  const bits = Array.from({ length: 100 }, (_, row) => (mask[row >>> 5]! >>> (row & 31)) & 1);
+  assert.deepEqual(bits, Array.from({ length: 100 }, (_, row) => Number(row >= start && row < end)), `${start} to ${end}`);
+}
+
+// Letters: two bars of ink. Points stay in them, from left to right, and touch both ends.
+const alpha = new Uint8Array(40 * 10);
+for (let row = 2; row < 8; row += 1) for (const column of [4, 5, 34, 35]) alpha[row * 40 + column] = 255;
+const places = placeLetters({ alpha, height: 10, width: 40 }, 4000, { height: 1, width: 4 })!;
+const clean = Array.from(places.x).filter((_, point) => Math.abs(places.y[point]!) <= 0.5);
+const [left, right] = range(clean);
+assert.ok(left > -2.4 && left < -1.9 && right > 1.9 && right < 2.4, `${left} to ${right}`);
+assert.ok(clean.filter((x) => Math.abs(x) < 1.5).length < 0.01 * clean.length);
+assert.equal(placeLetters({ alpha: new Uint8Array(400), height: 10, width: 40 }, 10, { height: 1, width: 4 }), null);
+assert.deepEqual(breakLines('  one   two ', 1), ['one two']);
+assert.deepEqual(breakLines('Millionen Punkte', 2), ['Millionen', 'Punkte']);
+assert.deepEqual(breakLines('one', 3), ['one']);
+assert.equal(breakLines('a bb ccc dddd eeeee', 3).length, 3);
+assert.equal(breakLines('a bb ccc dddd eeeee', 3).join(' '), 'a bb ccc dddd eeeee');
+
+// Every flight ends where the points belong.
+const random = createRandom(1);
+const from = { x: Float32Array.from({ length: 200 }, () => random()), y: Float32Array.from({ length: 200 }, () => random()) };
+const to = { x: from.x.map((x) => 1 - x), y: from.y.map((y) => -y) };
+for (const flight of FLIGHTS) {
+  const flock = createFlock(from);
+  flock.send(to, flight);
+  let steps = 0;
+  while (flock.step(null)) assert.ok((steps += 1) < 1500, `${flight} never rests`);
+  const now = flock.getPlaces();
+  assert.ok(now.x.every((x, point) => Math.hypot(x - to.x[point]!, now.y[point]! - to.y[point]!) < 0.05), flight);
+  // The pointer pushes its neighbors away.
+  const pointer = { x: to.x[0]! + 0.01, y: to.y[0]! };
+  for (let step = 0; step < 60; step += 1) flock.step(pointer);
+  assert.ok(Math.hypot(flock.getPlaces().x[0]! - pointer.x, flock.getPlaces().y[0]! - pointer.y) > 0.03);
+}
+
+// Even the strongest quakes stay on the chart, for as long as it runs.
+const long = createSensors(1000);
+for (let batch = 0; batch < 10_000; batch += 1) for (const values of Object.values(long.read(100).values)) assert.ok(values.every((value) => value > SENSOR_RANGE.min && value < SENSOR_RANGE.max));
+// Sensors go on where the last rows ended.
+const sensors = createSensors(1000);
+const first = sensors.read(1500);
+const second = sensors.read(500);
+assert.ok(isSorted([...first.time, ...second.time]));
+assert.ok(Math.abs(second.time.at(-1)! - 2) < 0.01);
+SENSOR_KEYS.forEach((key, index) => {
+  const mean = second.values[key].reduce((sum, value) => sum + value, 0) / 500;
+  assert.ok(Math.abs(mean - (4 - index)) < 0.5, `${key} swings around ${mean}`);
+});
+
+// Nine homes are strange, and they come last.
+const homes = createHomes(100, 25);
+assert.deepEqual([homes.hour[0], homes.hour[24], homes.home[24], homes.home[25]], [0, 24, 0, 1]);
+assert.ok(homes.habits.every((habit, home) => habit >= FIRST_STRANGE === home >= 91));
+// All readings are on the chart, as nobody can move it further.
+for (const [count, steps] of [[10_000, 481], [50_000, 97]] as const) assert.ok(createHomes(count, steps).power.every((power) => power > KILOWATTS.min && power < KILOWATTS.max));
+
+// A third of a flat map is land. Berlin is, the middle of the Atlantic is not.
+const land = readLand();
+const isLand = (longitude: number, latitude: number) => land[Math.floor((90 - latitude) * 2) * LAND_COLUMNS + Math.floor((longitude + 180) * 2)] === 1;
+assert.deepEqual([isLand(13.4, 52.5), isLand(-100, 40), isLand(134, -25), isLand(-35, 30), isLand(-150, 0)], [true, true, true, false, false]);
+
+// Lights and routes share the rows of one table.
+const earth = createEarth(2000);
+assert.equal(earth.lightLatitude.filter((latitude) => !Number.isNaN(latitude)).length, 2000);
+assert.ok(earth.longitude.every((longitude, row) => Number.isNaN(earth.lightLatitude[row]!) !== Number.isNaN(earth.routeLatitude[row]!) && Math.abs(longitude) <= 540));
+// Halfway from the equator at 0 degrees to the one at 90 degrees.
+const out = new Float64Array(3);
+travel({ angle: Math.PI / 2, from: [1, 0, 0], to: [0, 1, 0] }, 0.5, out);
+assert.ok(Math.abs(out[0]! - 45) < 1e-9 && Math.abs(out[1]!) < 1e-9 && out[2]! > 0);

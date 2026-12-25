@@ -19,6 +19,8 @@
 @source "./lib";
 @source "./routes/ExplorerPage.tsx";
 @source "./routes/explorer";
+@source "./routes/LabPage.tsx";
+@source "./routes/lab";
 @source "./routes/line";
 @source "./routes/map";
 @source "./routes/table";
@@ -33,6 +35,11 @@
 @source "./routes/DemoRouteChrome.tsx";
 @source "./theme";
 
+/* Room for the controls of the lab on top of its picture. A phone held sideways has none, and below 72rem they may need two rows. */
+@custom-variant roomy (@media ((min-width: 72rem) and (min-height: 36rem)) or ((min-width: 48rem) and (min-height: 48rem)));
+@custom-variant cramped (@media (not ((min-width: 72rem) and (min-height: 36rem))) and (not ((min-width: 48rem) and (min-height: 48rem))));
+/* Also room for a panel next to it, above the controls. */
+@custom-variant spacious (@media (min-width: 80rem) and (min-height: 45rem));
 @custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 /* shadcn/ui token mapping onto the existing CSS variables in styles.css. */
@@ -108,6 +115,26 @@
 @keyframes ruler-draw {
   from {
     clip-path: inset(0 100% 0 0);
+  }
+}
+
+/* The large words of the lab come and go softly. */
+/* The halo keeps the words readable on bright stars. */
+.lab-caption {
+  animation: lab-caption 500ms ease-out both;
+  text-shadow: 0 0 0.15em var(--background), 0 0 0.4em var(--background), 0 0 0.9em var(--background);
+}
+
+@keyframes lab-caption {
+  from {
+    opacity: 0;
+    transform: translateY(0.5rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lab-caption {
+    animation: none;
   }
 }
 

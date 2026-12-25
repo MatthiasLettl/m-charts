@@ -4,6 +4,7 @@ import { createTexts } from '../createTexts.ts';
 export const getCommonTexts = createTexts({
   'Page not found — m-charts': 'Seite nicht gefunden — m-charts',
   'm-charts — WebGL2 & WebGPU charts': 'm-charts — Diagramme mit WebGL2 und WebGPU',
+  'Lab (WebGL2 & WebGPU) — m-charts': 'Lab (WebGL2 und WebGPU) — m-charts',
   'Explorer (WebGL2 & WebGPU) — m-charts': 'Explorer (WebGL2 und WebGPU) — m-charts',
   'Histogram (WebGL2 & WebGPU) — m-charts': 'Histogramm (WebGL2 und WebGPU) — m-charts',
   'Line chart (WebGL2 & WebGPU) — m-charts': 'Liniendiagramm (WebGL2 und WebGPU) — m-charts',

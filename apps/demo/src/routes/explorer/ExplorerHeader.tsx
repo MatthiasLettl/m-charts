@@ -15,14 +15,17 @@ import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { LanguageOptions, LanguageSwitch } from '../../intl/LanguageSwitch.tsx';
 import { getExplorerTexts } from '../../intl/texts/explorer.ts';
 
-/** One slim line: the name, what it is, and where to read more. */
-export function ExplorerHeader({ gpu, openButton, overviewTo, renderer, showSentence }: {
+/** One slim line for the explorer and the lab: the name, what it is, and where to read more. */
+export function ExplorerHeader({ gpu, isPinned = true, links: ownLinks, openButton, overviewTo, renderer, sentence }: {
   gpu: DemoGpu | null;
+  /** Whether it stays in sight when the page moves. */
+  isPinned?: boolean;
+  links: ReactNode;
   openButton: ReactNode;
   overviewTo: string;
   /** What draws the charts, or null while they start. */
   renderer: ResolvedDemoRenderer | null;
-  showSentence: boolean;
+  sentence: ReactNode;
 }) {
   const t = useTexts(getExplorerTexts);
   const docsUrl = useDocsUrl();
@@ -30,6 +33,7 @@ export function ExplorerHeader({ gpu, openButton, overviewTo, renderer, showSent
   const links = (
     <>
       <Button asChild size="sm" variant="ghost"><Link to={overviewTo}>{t('Overview')}</Link></Button>
+      {ownLinks}
       <Button asChild size="sm" variant="ghost"><a href={docsUrl} rel="noreferrer" target="_blank">{t('Docs')}</a></Button>
       <Button asChild size="sm" variant="ghost">
         <a href={REPOSITORY_URL} rel="noreferrer" target="_blank"><GithubMark />GitHub</a>
@@ -48,18 +52,13 @@ export function ExplorerHeader({ gpu, openButton, overviewTo, renderer, showSent
     </div>
   );
   return (
-    <header className="top-0 z-30 border-b border-border bg-card md:sticky">
+    <header className={cn('top-0 z-30 border-b border-border bg-card', isPinned && 'md:sticky')}>
       <div className="flex h-14 min-w-0 items-center gap-3 px-3 sm:px-4">
         <BrandLink to={overviewTo} />
-        {showSentence ? (
-          <p className="m-0 min-w-0 truncate text-[0.8125rem] text-muted-foreground max-sm:hidden md:max-lg:hidden" data-testid="explorer-sentence">
-            <span className="xl:hidden">{t('Charts for millions of points')}</span>
-            <span className="hidden xl:inline">
-              {t('Charts for millions of points in the browser. m-charts draws and selects. Your app decides the rest.')}
-            </span>
-          </p>
-        ) : null}
-        <nav aria-label={t('Site')} className="ml-auto flex shrink-0 items-center gap-0.5 max-md:hidden">
+        {sentence === null ? null : (
+          <p className="m-0 min-w-0 truncate text-[0.8125rem] text-muted-foreground max-sm:hidden" data-testid="explorer-sentence">{sentence}</p>
+        )}
+        <nav aria-label={t('Site')} className="ml-auto flex shrink-0 items-center gap-0.5 max-lg:hidden">
           <Popover aria-label={t('Renderer')} content={drawnBy} size="sm" variant="ghost">
             <span
               aria-hidden="true"
@@ -73,9 +72,9 @@ export function ExplorerHeader({ gpu, openButton, overviewTo, renderer, showSent
           <LanguageSwitch />
           <ThemeModeSwitch />
         </nav>
-        <div className="flex shrink-0 items-center gap-1 max-md:ml-auto">
+        <div className="flex shrink-0 items-center gap-1 max-lg:ml-auto">
           {openButton}
-          <span className="md:hidden">
+          <span className="lg:hidden">
             <Popover
               aria-label={t('Menu')}
               content={(

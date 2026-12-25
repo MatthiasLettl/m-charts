@@ -1,7 +1,7 @@
 import { categoryDomain, type ChartColumns, type ExplorerTable, type TableColumn } from './explorerTable.ts';
 
 /** Name, longitude, latitude, share of the traffic, direction of the landings and meters above the sea. */
-const AIRPORTS = [
+export const AIRPORTS = [
   ['Frankfurt', 8.5608, 50.0389, 10, 249.6, 111], ['London', -0.4614, 51.47, 10, 270, 25], ['Paris', 2.55, 49.0097, 8, 266, 119],
   ['Amsterdam', 4.7639, 52.3086, 7, 184, -3], ['Munich', 11.7861, 48.3538, 5, 263, 453], ['Madrid', -3.5676, 40.4936, 6, 323, 610],
   ['Rome', 12.2389, 41.8003, 4, 163, 4], ['Istanbul', 28.7414, 41.2753, 8, 354, 99], ['Vienna', 16.5697, 48.1103, 3, 296, 183],

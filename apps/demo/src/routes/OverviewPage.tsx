@@ -12,6 +12,7 @@ import { useThemeMode } from '../theme/ThemeModeProvider.tsx';
 import { BrandLink, GithubMark } from './DemoRouteChrome.tsx';
 import { ChartGallery } from './overview/ChartGallery.tsx';
 import { ExplorerTour } from './overview/ExplorerTour.tsx';
+import { LabBanner } from './overview/LabBanner.tsx';
 import { QuickStart } from './overview/QuickStart.tsx';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { LanguageSwitch } from '../intl/LanguageSwitch.tsx';
@@ -56,6 +57,7 @@ export function OverviewPage() {
   const { search } = useLocation();
   const { themePreference } = useThemeMode();
   const explorerTo = createThemeAwareTo('/explorer', search, themePreference, { preserveKeys: ['renderer'] });
+  const labTo = createThemeAwareTo('/lab', search, themePreference, { preserveKeys: ['renderer'] });
 
   return (
     <div className="flex min-h-screen flex-col overflow-x-clip bg-background text-foreground">
@@ -64,6 +66,7 @@ export function OverviewPage() {
           <BrandLink to={createThemeAwareTo('/', search, themePreference)} />
           <nav aria-label={t('Site')} className="-mr-2 flex items-center gap-0.5">
             <Button asChild className="max-sm:hidden" size="sm" variant="ghost"><Link to={explorerTo}>{t('Explorer')}</Link></Button>
+            <Button asChild className="max-sm:hidden" size="sm" variant="ghost"><Link to={labTo}>{t('Lab')}</Link></Button>
             <Button asChild size="sm" variant="ghost">
               <a href={docsUrl} rel="noreferrer" target="_blank">{t('Docs')}</a>
             </Button>
@@ -110,6 +113,8 @@ export function OverviewPage() {
           </div>
           <div className={WIDTH}><ExplorerTour explorerTo={explorerTo} /></div>
         </div>
+
+        <div className={cn(WIDTH, 'pt-18 lg:pt-28')}><LabBanner labTo={labTo} /></div>
 
         <Section
           id="role"

@@ -28,6 +28,11 @@ const pages = {
     preview: EXPLORER_PREVIEW,
     title: 'Explorer (WebGL2 & WebGPU) — m-charts',
   },
+  '/lab': {
+    description: 'Fly into a galaxy of millions of stars, watch half a million rows arrive per second, and find out how many points your device can handle. All in the browser.',
+    preview: { alt: 'm-charts: a spiral galaxy made of five million points.', image: '/preview-lab.jpg' },
+    title: 'Lab (WebGL2 & WebGPU) — m-charts',
+  },
   '/m-histogram': {
     description: 'Try an interactive histogram on WebGL2 or WebGPU: zoom, brush, and select bins over millions of records in the browser.',
     preview: { alt: 'm-charts: histogram of a million values, with bars stacked by category.', image: '/preview-histogram.jpg' },
