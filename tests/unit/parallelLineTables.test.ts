@@ -5,7 +5,7 @@ import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../package
 import { readColumnRange } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
 import { CpuLineCount, countActiveRows, gatherLines, normalizeLineRows, sampleLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import {
-  countLines, createMotionSteps, createRowGrid, createRowPlacer, createRowSteps, lineColorShift, lineDisplayValue, lineTableSize, LINE_HEAVY_CELLS, resolveLineRange, stepsCover, stepsMatch,
+  countLines, createMotionSteps, createRowGrid, createRowPlacer, createRowSteps, lineColorShift, lineDisplayValue, lineTableSize, heavyCellLimit, resolveLineRange, stepsCover, stepsMatch,
   writeEntryRows, writeRowEdges,
   type AxisSteps, type LineRange, type RowGrid,
 } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
@@ -33,8 +33,8 @@ function pixelRow(value: number, range: LineRange, grid: RowGrid): number {
     Math.floor(display / grid.size + 1 / 32), Math.floor(lineDisplayValue(range.max, range) / grid.size + 1 / 32)) : Math.floor(display / grid.size);
 }
 
-function countRows(layer: LineRows, axisA: AxisSteps, axisB: AxisSteps, rangeA: LineRange, rangeB: LineRange, grid: RowGrid, deadline = Infinity) {
-  const counter = new CpuLineCount({ a: axisA, axisA: 'a', axisB: 'b', b: axisB, layer, motion: false });
+function countRows(layer: LineRows, axisA: AxisSteps, axisB: AxisSteps, rangeA: LineRange, rangeB: LineRange, grid: RowGrid, deadline = Infinity, motion = false) {
+  const counter = new CpuLineCount({ a: axisA, axisA: 'a', axisB: 'b', b: axisB, layer, motion });
   while (!counter.run(deadline)) assert.ok(counter.started);
   const { channels, heavy, table } = counter;
   const width = lineTableSize(axisA);
@@ -46,7 +46,9 @@ function countRows(layer: LineRows, axisA: AxisSteps, axisB: AxisSteps, rangeA: 
   const rowsB = new Uint32Array(lineTableSize(axisB));
   writeEntryRows(edges[0]!, grid.count, rowsA);
   writeEntryRows(edges[1]!, grid.count, rowsB);
-  assert.ok(heavy.cells.length / (channels + 1) <= LINE_HEAVY_CELLS);
+  assert.ok(heavy.cells.length / (channels + 1) <= heavyCellLimit(motion));
+  // Few cells are all drawn as lines. The largest count holds all rows that are not.
+  assert.equal(heavy.threshold === 1, table.at(-1) === 0);
   const heavySums = new Float64Array(grid.count * grid.count * channels);
   for (let index = 0; index < heavy.cells.length; index += channels + 1) {
     const cell = heavy.cells[index]!;
@@ -82,36 +84,40 @@ for (const height of [37, 100]) {
   const grid = createRowGrid(height);
   for (const [rangeA, rangeB] of views) {
     for (const [name, layer, rows] of layers) {
-      const lines = countRows(layer, createRowSteps(rangeA, grid), createRowSteps(rangeB, grid), rangeA, rangeB, grid, name === 'all rows' ? -Infinity : Infinity);
       const expected = reference(rows, rangeA, rangeB, grid);
-      let total = 0;
-      for (let right = 0; right < height; right++) for (let left = 0; left < height; left++) {
-        assert.equal(lines(left, right), expected[right * height + left], `${name}, ${height} rows, cell ${left}, ${right}`);
-        total += lines(left, right);
+      // In motion fewer cells are drawn as lines, so that some stay in the table.
+      for (const motion of [false, true]) {
+        const deadline = name === 'all rows' ? -Infinity : Infinity;
+        const lines = countRows(layer, createRowSteps(rangeA, grid), createRowSteps(rangeB, grid), rangeA, rangeB, grid, deadline, motion);
+        let total = 0;
+        for (let right = 0; right < height; right++) for (let left = 0; left < height; left++) {
+          assert.equal(lines(left, right), expected[right * height + left], `${name}, ${height} rows, cell ${left}, ${right}`);
+          total += lines(left, right);
+        }
+        assert.equal(total, layer.count, 'no line is lost');
       }
-      assert.equal(total, layer.count, 'no line is lost');
     }
   }
 }
 
 // Color sums hold what each visible row adds, and fully transparent rows add nothing.
-{
-  const grid = createRowGrid(37);
+for (const height of [37, 100]) {
+  const grid = createRowGrid(height);
   const range = { max: 100, min: 0 };
   const steps = createRowSteps(range, grid);
-  const lines = countRows({ buffers: { ...buffers, activeMask }, count, styled: true, version: 4 }, steps, steps, range, range, grid);
-  const expected = new Float64Array(37 * 37 * 4);
-  const rowsOf = new Uint32Array(37 * 37);
+  const lines = countRows({ buffers: { ...buffers, activeMask }, count, styled: true, version: 4 }, steps, steps, range, range, grid, Infinity, height > 64);
+  const expected = new Float64Array(height * height * 4);
+  const rowsOf = new Uint32Array(height * height);
   for (const row of all.filter(visible)) {
     const alpha = color[row * 4 + 3]!;
     if (alpha === 0) continue;
-    const cell = pixelRow(b[row]!, range, grid) * 37 + pixelRow(a[row]!, range, grid);
+    const cell = pixelRow(b[row]!, range, grid) * height + pixelRow(a[row]!, range, grid);
     rowsOf[cell]!++;
     for (let channel = 0; channel < 3; channel++) expected[cell * 4 + channel]! += color[row * 4 + channel]! * alpha / 255;
     expected[cell * 4 + 3]! += alpha;
   }
-  for (let right = 0; right < 37; right++) for (let left = 0; left < 37; left++) for (let channel = 0; channel < 4; channel++) {
-    const cell = right * 37 + left;
+  for (let right = 0; right < height; right++) for (let left = 0; left < height; left++) for (let channel = 0; channel < 4; channel++) {
+    const cell = right * height + left;
     assert.ok(Math.abs(lines(left, right, channel) - expected[cell * 4 + channel]!) <= 1.01 * rowsOf[cell]!, 'each row rounds by one unit at most');
   }
 }
@@ -197,6 +203,40 @@ for (const grid of [createRowGrid(100), createRowGrid(100, 1, 20)]) {
     assert.equal(positions[index * 2], Math.fround(middle(a[row]!, rangeA)));
     assert.equal(positions[index * 2 + 1], Math.fround(middle(b[row]!, rangeB)));
   });
+}
+
+// Listed rows of compact columns are read on their own, not with all rows between them.
+{
+  let reads = 0;
+  const read = <T extends ArrayLike<number>>(values: T) => (row: number) => {
+    reads++;
+    return values[row]!;
+  };
+  const packed = new Uint32Array(color.buffer);
+  const compact = {
+    ...buffers,
+    rawValuesByAxis: {
+      a: { __parallelCompactGetValue: read(a), __parallelCompactNumericView: true, length: count },
+      b: { __parallelCompactGetValue: read(b), __parallelCompactNumericView: true, length: count },
+    },
+    styleBuffers: { ...buffers.styleBuffers!, color: { __parallelCompactGetPackedRgba: read(packed), __parallelCompactRgbaView: true, length: count * 4 } },
+  } as unknown as ParallelBuffers;
+  const steps = createRowSteps({ max: 100, min: 0 }, createRowGrid(100));
+  const listed = Uint32Array.from({ length: count / 100 }, (_, index) => index * 100 + index % 7);
+  for (const styled of [false, true]) {
+    const run = (source: ParallelBuffers) => {
+      const layer = { buffers: source, count: listed.length, rows: listed, styled, version: 1 };
+      const counter = new CpuLineCount({ a: steps, axisA: 'a', axisB: 'b', b: steps, layer, motion: false });
+      assert.ok(counter.run(Infinity));
+      return counter;
+    };
+    reads = 0;
+    const counter = run(compact);
+    assert.equal(reads, listed.length * (styled ? 3 : 2));
+    const expected = run(buffers);
+    assert.deepEqual(counter.table, expected.table);
+    assert.deepEqual(counter.heavy, expected.heavy);
+  }
 }
 
 // Values far from zero lie in the same rows of pixels as the same values next to it. Times in microseconds need all of their digits.

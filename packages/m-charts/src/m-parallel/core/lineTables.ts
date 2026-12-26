@@ -250,6 +250,8 @@ export interface LineCountInput {
   shiftA: number;
   shiftB: number;
   shiftColors?: number;
+  /** Numbers of the listed rows, if `rows` are only their places in gathered values. */
+  rowNumbers?: Uint32Array;
   /** -1 takes the listed rows away again. */
   sign?: 1 | -1;
   /** Counts may wrap at 2^32, so the sign does not matter. */
@@ -381,7 +383,7 @@ function countColoredLines(input: LineCountInput, from: number, to: number): voi
 }
 
 function countListedColoredLines(input: LineCountInput, rows: Uint32Array, from: number, to: number): void {
-  const { a, b, shiftA, shiftB, sign = 1, table, valuesA, valuesB } = input;
+  const { a, b, rowNumbers = rows, shiftA, shiftB, sign = 1, table, valuesA, valuesB } = input;
   const colors = input.colors!;
   const shiftColors = input.shiftColors ?? 0;
   const shift = 16 + (input.colorShift ?? 0);
@@ -400,7 +402,7 @@ function countListedColoredLines(input: LineCountInput, rows: Uint32Array, from:
     const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
     const cell = (Math.imul(line, width) + column) << 2;
     const weight = alpha * 257 + 1;
-    const place = (Math.imul(row, GOLDEN_RATIO) >>> placeShift) << 8;
+    const place = (Math.imul(rowNumbers[index]!, GOLDEN_RATIO) >>> placeShift) << 8;
     table[cell] = (table[cell]! + sign * ((Math.imul(color & 255, weight) + place) >> shift)) | 0;
     table[cell + 1] = (table[cell + 1]! + sign * ((Math.imul((color >>> 8) & 255, weight) + place) >> shift)) | 0;
     table[cell + 2] = (table[cell + 2]! + sign * ((Math.imul((color >>> 16) & 255, weight) + place) >> shift)) | 0;
@@ -409,13 +411,18 @@ function countListedColoredLines(input: LineCountInput, rows: Uint32Array, from:
 }
 
 /** At most this many cells are heavy, for exact pictures and for pictures in motion. */
-export const LINE_HEAVY_CELLS = 2 ** 16;
-export const LINE_HEAVY_CELLS_IN_MOTION = 2 ** 12;
+const LINE_HEAVY_CELLS = 2 ** 16;
+const LINE_HEAVY_CELLS_IN_MOTION = 2 ** 12;
+
+export function heavyCellLimit(motion: boolean): number {
+  return motion ? LINE_HEAVY_CELLS_IN_MOTION : LINE_HEAVY_CELLS;
+}
 
 /**
  * Cells with a large share of the lines stay out of the sums and are drawn as
  * real lines. They cover the background, so that a pixel in the wrong row
- * would show. Only `LINE_HEAVY_CELLS` cells can hold that share of all rows.
+ * would show. Only as many cells as the limit can hold that share of all rows.
+ * If there are no more cells than that, all of them are drawn as lines.
  */
 export interface HeavyCells {
   /** The number of each cell, followed by its counts. */
@@ -425,8 +432,17 @@ export interface HeavyCells {
 }
 
 export function heavyThreshold(count: number, motion: boolean, unit = 1): number {
-  const lines = Math.ceil(count / (motion ? LINE_HEAVY_CELLS_IN_MOTION : LINE_HEAVY_CELLS));
+  const lines = Math.ceil(count / heavyCellLimit(motion));
   return lines > 1 ? lines * unit : 1;
+}
+
+/** Whether at most `limit` cells of a table have lines. */
+export function hasFewCells(table: Int32Array, channels: 1 | 4, limit: number): boolean {
+  let count = 0;
+  for (let index = channels - 1; index < table.length; index += channels) {
+    if (table[index] !== 0 && ++count > limit) return false;
+  }
+  return true;
 }
 
 /** Turns counts into sums over all entries to the lower left, for table rows `from` to `to`, and moves heavy cells to their list. */

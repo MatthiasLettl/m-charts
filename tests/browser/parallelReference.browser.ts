@@ -1,3 +1,4 @@
+import { packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.js';
 import { createParallelPlot, createParallelPlotBuffers } from '../../packages/m-charts/src/plots/index.js';
 import type { ParallelAxisViewports } from '../../packages/m-charts/src/plots/index.js';
 
@@ -173,6 +174,105 @@ export async function compareCrossingColors({ renderer, rows }: { renderer: 'web
   } finally {
     plot.dispose();
   }
+}
+
+/** Pixels where many lines are missing, or that are painted without any, next to a slanted edge of a crowd of lines. */
+export async function countRaggedPixels({ height: cssHeight, renderer }: { height: number; renderer: 'webgl2' | 'webgpu' }) {
+  const rows = 600_000;
+  let seed = 17;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const start = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : random() * 100);
+  const end = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : 5.5 + random() * 94.5);
+  const host = document.querySelector<HTMLElement>('#host')!;
+  host.style.height = `${cssHeight}px`;
+  const plot = await createParallelPlot(host, {
+    buffers: createParallelPlotBuffers({ axisOrder: ['start', 'end'], ids: { length: rows } as unknown as string[], valuesByAxis: { end, start } }),
+    renderMode: 'density', renderer,
+  });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const canvas = host.querySelector('canvas')!;
+    const { height, width } = canvas;
+    const copy = new OffscreenCanvas(width, height).getContext('2d')!;
+    plot.commands.render();
+    copy.drawImage(canvas, 0, 0);
+    const drawn = copy.getImageData(0, 0, width, height).data;
+    const place = (value: number) => Math.floor((0.08 + value * 0.0088) * height + 1 / 32);
+    const cells = new Map<number, number>();
+    for (let row = 2; row < rows; row++) {
+      const cell = place(start[row]!) * height + place(end[row]!);
+      cells.set(cell, (cells.get(cell) ?? 0) + 1);
+    }
+    const lines = new Uint32Array(width * height);
+    for (const [cell, count] of cells) {
+      const a = Math.floor(cell / height) + 0.5;
+      const step = (cell % height + 0.5 - a) / width;
+      for (let x = 0; x < width; x++) lines[(height - 1 - Math.floor(a + step * (x + 0.5))) * width + x]! += count;
+    }
+    let ragged = 0;
+    for (let at = 0; at < lines.length; at++) {
+      const red = drawn[at * 4]!;
+      if (lines[at]! >= 10 ? red > 240 : lines[at] === 0 && red < 160) ragged++;
+    }
+    return { cells: cells.size, ragged };
+  } finally {
+    plot.dispose();
+    host.style.height = '';
+  }
+}
+
+/** Share of pixels that differ between a plot whose rows arrive in thousands of small pages and one that packs them itself. */
+export async function compareSmallPages() {
+  const pageRows = 64;
+  const rows = 4_200 * pageRows;
+  const start = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : Math.floor(row / pageRows) % 2 * 60 + 20);
+  const end = Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : Math.floor(row / pageRows) % 3 * 30 + 15);
+  const color = new Uint8Array(rows * 4);
+  // Only the first row of each page is visible, and hardly so.
+  for (let row = 0; row < rows; row += pageRows) color.set([128, 0, 0, 1], row * 4);
+  const buffers = createParallelPlotBuffers({
+    axisOrder: ['start', 'end'], color, colorFormat: 'rgba8', ids: { length: rows } as unknown as string[], valuesByAxis: { end, start },
+  });
+  const webgpuPackedData = {
+    async *createPages() {
+      for (let first = 0; first < rows; first += pageRows) {
+        const values = new Uint32Array(pageRows);
+        packValues(buffers, first, pageRows, new Uint16Array(values.buffer));
+        yield { count: pageRows, densityStyles: new Uint32Array(pageRows / 2), start: first, values };
+      }
+    },
+  };
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const draw = async (source: typeof buffers) => {
+    const plot = await createParallelPlot(host, { buffers: source, renderMode: 'density', renderer: 'webgpu' });
+    try {
+      let previous = '';
+      for (let same = 0; same < 4;) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        plot.commands.render();
+        const picture = host.querySelector('canvas')!.toDataURL();
+        same = picture === previous ? same + 1 : 0;
+        previous = picture;
+      }
+      const image = new Image();
+      image.src = previous;
+      await image.decode();
+      const copy = new OffscreenCanvas(image.width, image.height).getContext('2d')!;
+      copy.drawImage(image, 0, 0);
+      return copy.getImageData(0, 0, image.width, image.height).data;
+    } finally {
+      plot.dispose();
+    }
+  };
+  const expected = await draw(buffers);
+  const drawn = await draw({ ...buffers, webgpuPackedData });
+  let differs = 0;
+  let painted = 0;
+  for (let at = 0; at < expected.length; at += 4) {
+    if (expected[at]! - expected[at + 1]! > 30) painted++;
+    if (Math.max(Math.abs(expected[at]! - drawn[at]!), Math.abs(expected[at + 1]! - drawn[at + 1]!)) > 2) differs++;
+  }
+  return { differs: differs / (expected.length / 4), painted: painted / (expected.length / 4) };
 }
 
 /**

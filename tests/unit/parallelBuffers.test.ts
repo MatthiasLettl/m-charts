@@ -12,6 +12,7 @@ import {
   serializeParallelSelectedIdsForExport,
 } from '../../apps/demo/src/data/parallelBuffers.ts';
 import type { ParallelDataset, ParallelRecord } from '../../apps/demo/src/data/types.ts';
+import { readParallelNormalizedValue } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 
 const dataset = makeDataset([
   makeRecord('alpha', 10, 100, 0, 50, 500),
@@ -76,6 +77,20 @@ assert.deepEqual(Array.from(buffers.normalizedValuesByAxis.memoryUsage), [
   0.5,
   0.5,
 ]);
+
+// Columns are made when they are read. Nobody notices that, not even in frozen buffers.
+{
+  const lazy = createParallelBuffers(dataset);
+  const read = () => dataset.records.map((_, row) => readParallelNormalizedValue(lazy, 'throughput', row));
+  const before = read();
+  Object.freeze(lazy.normalizedValuesByAxis);
+  Object.freeze(lazy);
+  const column = lazy.normalizedValuesByAxis.throughput;
+  assert.strictEqual(lazy.normalizedValuesByAxis.throughput, column);
+  assert.strictEqual(lazy.lineSeriesBuffers, lazy.lineSeriesBuffers);
+  assert.deepEqual(before, Array.from(column));
+  assert.deepEqual(read(), before);
+}
 
 assert.equal(buffers.lineSeriesBuffers.pointsPerRecord, 6);
 assert.equal(buffers.lineSeriesBuffers.sampleCount, 18);

@@ -6,6 +6,8 @@ import {
   LINE_BLOCK_1,
   LINE_BLOCK_2,
   LINE_COUNT_LIMIT,
+  LINE_EDGE_LINES,
+  lineCrowd,
   lineSumScale,
   type LineComposite,
 } from './lineDrawing.js';
@@ -127,20 +129,42 @@ uniform bool u_swap;
 uniform int u_samples;
 uniform float u_width;
 uniform bool u_shares;
+uniform sampler2D u_cells;
+uniform float u_crowd;
+uniform vec4 u_lines;
 const int L = ${LINE_BLOCK_2};
-void main() {
-  ivec2 pixel = ivec2(gl_FragCoord.xy);
+/** Place of a sample between the axes, from the one that the lines spread from. */
+float place(int i) {
+  float t = min(1.0, (floor(gl_FragCoord.x) + (float(i) + 0.5) / float(u_samples)) / u_width);
+  return u_swap ? 1.0 - t : t;
+}
+/** Adds up cell by cell instead of block by block. */
+vec4 exactSum(float row) {
+  vec4 sum = vec4(0.0);
+  for (int i = 0; i < u_samples; i++) {
+    float t = place(i);
+    float stretch = 1.0 / (1.0 - t);
+    for (int along = 0; along < u_size; along++) {
+      float low = (row - t * (float(along) + 0.5)) * stretch;
+      int end = min(u_size, int(ceil(low + stretch - 0.5)));
+      for (int cross = max(0, int(ceil(low - 0.5))); cross < end; cross++) {
+        sum += texelFetch(u_cells, u_swap ? ivec2(along, cross) : ivec2(cross, along), 0);
+      }
+    }
+  }
+  return sum;
+}
+/** Adds up block by block, with the shares of blocks that reach into other rows if wanted. */
+vec4 blockSum(float row) {
   int blocks = (u_size + L - 1) / L;
   int height = (u_size + L) * u_fine;
   float fine = float(u_fine);
   float reach = u_shares ? fine * 0.5 : 0.0;
   vec4 sum = vec4(0.0);
   for (int i = 0; i < u_samples; i++) {
-    float t = min(1.0, (float(pixel.x) + (float(i) + 0.5) / float(u_samples)) / u_width);
-    if (u_swap) t = 1.0 - t;
+    float t = place(i);
     float stretch = 1.0 / (1.0 - t);
     int column = int(min(1.0, t * stretch) * float(L) + 0.5);
-    float row = float(pixel.y);
     for (int block = 0; block < blocks; block++) {
       float low = (row - t * float(block * L + L / 2)) * stretch * fine;
       float high = low + stretch * fine;
@@ -152,6 +176,18 @@ void main() {
         sum += texelFetch(u_source, ivec2(block * (L + 1) + column, cross), 0) * share;
       }
     }
+  }
+  return sum;
+}
+void main() {
+  float row = floor(gl_FragCoord.y);
+  vec4 sum = blockSum(row);
+  float here = dot(sum, u_lines);
+  if (here < u_crowd) {
+    // Blocks can be a row of pixels off, which shows where some lines end next to none.
+    float below = dot(blockSum(row - 1.0), u_lines);
+    float above = dot(blockSum(row + 1.0), u_lines);
+    if (here == 0.0 ? max(below, above) >= ${LINE_EDGE_LINES.toFixed(1)} : here >= ${LINE_EDGE_LINES.toFixed(1)} && min(below, above) == 0.0) sum = exactSum(row);
   }
   outColor = min(sum / float(u_samples), vec4(${LINE_COUNT_LIMIT.toFixed(1)}));
 }
@@ -545,6 +581,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const first = this.target(`first ${kind}`, channels, ...firstSize);
     const second = this.target(`second ${kind}`, channels, ...secondSize);
     const middle = Math.ceil(width / 2 - 0.5);
+    const perLine = 1 / (scale * unit * samples);
     for (const swap of [0, 1]) {
       const from = swap === 0 ? 0 : middle;
       const to = swap === 0 ? middle : result.width;
@@ -565,6 +602,11 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
         gl.uniform1i(uniform('u_swap'), swap);
         gl.uniform1i(uniform('u_samples'), samples);
         gl.uniform1i(uniform('u_shares'), picture === target ? 0 : 1);
+        gl.uniform1i(uniform('u_cells'), 1);
+        gl.uniform1f(uniform('u_crowd'), picture === target && view.fine ? lineCrowd(layer.count) : 0);
+        gl.uniform4f(uniform('u_lines'), channels === 1 ? perLine : 0, 0, 0, channels === 1 ? 0 : perLine);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, cells.texture);
         gl.uniform1f(uniform('u_width'), width);
         gl.enable(gl.SCISSOR_TEST);
         gl.scissor(from, 0, to - from, result.height);

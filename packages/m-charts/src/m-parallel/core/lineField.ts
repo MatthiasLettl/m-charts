@@ -310,7 +310,7 @@ export class ParallelLineField<T extends LineTable, I> {
     for (let index = 0; index < pair; index++) {
       if (this.axes[index]!.name === a && this.axes[index + 1]!.name === b) earlier++;
     }
-    return `${layer}\n${a}\n${b}\n${earlier}`;
+    return JSON.stringify([layer, a, b, earlier]);
   }
 
   private slot(key: string): Slot<T, I> {

@@ -4,6 +4,8 @@ import type { KeptLineCounts } from './keptLineCounts.js';
 import {
   countLines,
   createRowPlacer,
+  hasFewCells,
+  heavyCellLimit,
   heavyThreshold,
   lineColorShift,
   lineTableSize,
@@ -77,6 +79,7 @@ export class CpuLineCount {
   private valuesA: Float64Array | undefined;
   private valuesB: Float64Array | undefined;
   private colors: Uint32Array | undefined;
+  private places: Uint32Array | undefined;
 
   constructor(private readonly request: LineCountRequest, private readonly reuse?: Int32Array, private readonly kept?: KeptLineCounts<Int32Array>) {
     this.channels = request.layer.styled ? 4 : 1;
@@ -107,6 +110,7 @@ export class CpuLineCount {
       else this.table.set(this.counts);
       this.kept.keep(this.request, this.counts, this.counts.byteLength);
     }
+    if (this.nextLine === 0 && hasFewCells(this.table, this.channels, heavyCellLimit(this.request.motion))) this.heavy.threshold = 1;
     while (this.nextLine < this.height) {
       const to = Math.min(this.height, this.nextLine + Math.ceil(CELLS_PER_STEP / (this.width * this.channels)));
       sumLineTable(this.table, this.width, this.channels, this.nextLine, to, this.heavy);
@@ -137,22 +141,43 @@ export class CpuLineCount {
   private count({ mask, rows, sign = 1, table, total }: RowPass): void {
     const { a, axisA, axisB, b, layer: { buffers } } = this.request;
     const from = this.nextRow;
-    const to = Math.min(total, from + ROWS_PER_STEP);
-    const first = rows === undefined ? from : rows[from]!;
-    const last = rows === undefined ? to : rows[to - 1]! + 1;
-    // A compact view of listed rows is read as a whole range, which may be longer than one step.
-    const scratch = <T extends Float64Array | Uint32Array>(current: T | undefined, Column: new (length: number) => T) =>
-      current !== undefined && current.length >= last - first ? current : new Column(Math.max(ROWS_PER_STEP, last - first));
-    const valuesA = readLineValues(buffers.rawValuesByAxis[axisA], first, last, () => (this.valuesA = scratch(this.valuesA, Float64Array)));
-    const valuesB = readLineValues(buffers.rawValuesByAxis[axisB], first, last, () => (this.valuesB = scratch(this.valuesB, Float64Array)));
-    const style = this.channels === 4
-      ? readLineColors(buffers, first, last, () => (this.colors = scratch(this.colors, Uint32Array))) : null;
+    const to = this.nextRow = Math.min(total, from + ROWS_PER_STEP);
+    const columnA = buffers.rawValuesByAxis[axisA];
+    const columnB = buffers.rawValuesByAxis[axisB];
+    if (rows !== undefined && !(ArrayBuffer.isView(columnA) && ArrayBuffer.isView(columnB) && (this.channels === 1 || getPackedColors(buffers)))) {
+      this.countGathered(rows.subarray(from, to), table, sign);
+      return;
+    }
+    const valuesA = readLineValues(columnA, from, to, () => (this.valuesA ??= new Float64Array(ROWS_PER_STEP)));
+    const valuesB = readLineValues(columnB, from, to, () => (this.valuesB ??= new Float64Array(ROWS_PER_STEP)));
+    const style = this.channels === 1 ? null : readLineColors(buffers, from, to, () => (this.colors ??= new Uint32Array(ROWS_PER_STEP)));
     countLines({
       a, b, mask, sign, table,
       shiftA: valuesA.shift, shiftB: valuesB.shift, valuesA: valuesA.values, valuesB: valuesB.values,
       ...(style === null ? {} : { colors: style.colors, colorShift: this.colorShift, shiftColors: style.shift }),
     }, from, to, rows);
-    this.nextRow = to;
+  }
+
+  /** Listed rows of a compact view are read one by one, as they can lie far apart. */
+  private countGathered(rowNumbers: Uint32Array, table: Int32Array, sign: 1 | -1): void {
+    const { a, axisA, axisB, b, layer: { buffers } } = this.request;
+    const count = rowNumbers.length;
+    const readA = createValueReader(buffers, axisA);
+    const readB = createValueReader(buffers, axisB);
+    const valuesA = this.valuesA ??= new Float64Array(ROWS_PER_STEP);
+    const valuesB = this.valuesB ??= new Float64Array(ROWS_PER_STEP);
+    const places = this.places ??= Uint32Array.from({ length: ROWS_PER_STEP }, (_, index) => index);
+    for (let index = 0; index < count; index++) valuesA[index] = readA(rowNumbers[index]!);
+    for (let index = 0; index < count; index++) valuesB[index] = readB(rowNumbers[index]!);
+    let colors: Uint32Array | undefined;
+    if (this.channels === 4) {
+      const readColor = createColorReader(buffers);
+      colors = this.colors ??= new Uint32Array(ROWS_PER_STEP);
+      for (let index = 0; index < count; index++) colors[index] = readColor(rowNumbers[index]!);
+    }
+    countLines({
+      a, b, colorShift: this.colorShift, rowNumbers, shiftA: 0, shiftB: 0, sign, table, valuesA, valuesB, ...(colors ? { colors } : {}),
+    }, 0, count, places);
   }
 }
 
@@ -166,12 +191,8 @@ export function gatherLines(
   const capacity = Math.min(limit, layer.count, total - from);
   const positions = new Float32Array(capacity * 2);
   const colors = layer.styled ? new Uint32Array(capacity * 2) : null;
-  const read = (axis: string) => {
-    const values = buffers.rawValuesByAxis[axis] as { __parallelCompactGetValue?: (row: number) => number; readonly [row: number]: number } | undefined;
-    return values?.__parallelCompactGetValue ?? ((row: number) => values?.[row] ?? Number.NaN);
-  };
-  const readA = read(axisA);
-  const readB = read(axisB);
+  const readA = createValueReader(buffers, axisA);
+  const readB = createValueReader(buffers, axisB);
   const placeA = createRowPlacer(rangeA, grid);
   const placeB = createRowPlacer(rangeB, grid);
   const style = colors === null ? null : createColorReader(buffers);
@@ -197,11 +218,23 @@ export function gatherLines(
   return { colors, count, next: index, positions };
 }
 
+function createValueReader(buffers: ParallelBuffers, axis: string): (row: number) => number {
+  const values = buffers.rawValuesByAxis[axis] as { __parallelCompactGetValue?: (row: number) => number; readonly [row: number]: number } | undefined;
+  return values?.__parallelCompactGetValue ?? ((row) => values?.[row] ?? Number.NaN);
+}
+
 function createColorReader(buffers: ParallelBuffers): (row: number) => number {
+  const colors = getPackedColors(buffers);
+  if (colors !== null) return (row) => colors[row]!;
   const scratch = new Uint32Array(1);
-  const direct = readLineColors(buffers, 0, 0, () => scratch);
-  if (direct !== null && direct.colors !== scratch) return (row) => direct.colors[row]!;
   return (row) => readLineColors(buffers, row, row + 1, () => scratch)!.colors[0]!;
+}
+
+/** All colors as they are in memory, or null if they have to be put together. */
+function getPackedColors(buffers: ParallelBuffers): Uint32Array | null {
+  const scratch = new Uint32Array(0);
+  const colors = readLineColors(buffers, 0, 0, () => scratch)?.colors;
+  return colors === undefined || colors === scratch ? null : colors;
 }
 
 /** `rows` without rows that are hidden, missing or listed twice, in ascending order. */

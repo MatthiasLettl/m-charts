@@ -15,6 +15,18 @@ const cases = {
   'a plot that was hidden while it counted': { hides: true, rows: 250_000, viewports: { v0: { max: 90, min: 10 } } },
 };
 
+test('webgpu parallel plots look the same when their rows arrive in thousands of small pages', async ({ page }) => {
+  test.skip(!hardware);
+  const errors: string[] = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  page.on('console', (message) => { if (message.type() === 'error') errors.push(message.text()); });
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  const result = await page.evaluate(async (fixture) => (await import(fixture)).compareSmallPages(), fixture);
+  expect(errors).toEqual([]);
+  expect(result.painted).toBeGreaterThan(0.002);
+  expect(result.differs).toBe(0);
+});
+
 for (const renderer of ['webgl2', 'webgpu'] as const) {
   // Few rows are drawn one by one, others from their counts.
   for (const rows of [20_000, 200_000]) {
@@ -25,6 +37,18 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
         { fixture, options: { renderer, rows } });
       expect(result.mixed).toBeGreaterThan(0.05);
       expect(result.far).toBeLessThan(0.05);
+    });
+  }
+
+  // Few different lines are all drawn as lines, many are added up in blocks.
+  for (const height of [200, 500]) {
+    test(`${renderer} parallel plots draw clean edges with a height of ${height} pixels`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).countRaggedPixels(options),
+        { fixture, options: { height, renderer } });
+      expect(result.cells > 65_536).toBe(height > 200);
+      expect(result.ragged).toBeLessThan(10);
     });
   }
 

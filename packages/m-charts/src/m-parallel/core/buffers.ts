@@ -955,11 +955,15 @@ function createNormalizedValuesByAxis(
 function defineLazy<T extends object, K extends keyof T>(target: T, key: K, compute: () => T[K]): void {
   const define = (descriptor: PropertyDescriptor) =>
     Object.defineProperty(target, key, { configurable: true, enumerable: true, ...descriptor });
+  let result: { value: T[K] } | undefined;
   define({
     get() {
-      const value = compute();
-      define({ value, writable: true });
-      return value;
+      if (result === undefined) {
+        result = { value: compute() };
+        // An object that the app has frozen keeps the getter.
+        if (Object.getOwnPropertyDescriptor(target, key)!.configurable) define({ ...result, writable: true });
+      }
+      return result.value;
     },
     set(value: T[K]) { define({ value, writable: true }); },
   });
@@ -996,7 +1000,9 @@ export function readParallelNormalizedValue(
     : compactGetter(recordIndex);
   const domain = buffers.domainsByAxis[parameter];
   if (!Number.isFinite(raw) || domain === undefined) return Number.NaN;
-  return domain.span === 0 ? 0.5 : (raw - domain.min) / domain.span;
+  const value = domain.span === 0 ? 0.5 : (raw - domain.min) / domain.span;
+  // The same value before and after the column has been made.
+  return buffers.normalizedValuesDerivedFromRaw === true ? value : Math.fround(value);
 }
 
 export function createParallelLineSeriesBuffers(

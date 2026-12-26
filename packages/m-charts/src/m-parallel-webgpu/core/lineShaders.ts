@@ -1,5 +1,5 @@
 import { PARALLEL_DENSITY_VALUE_STEPS } from '../../m-parallel/core/density.js';
-import { LINE_BLOCK_1, LINE_BLOCK_2, LINE_COUNT_LIMIT } from '../../m-parallel/core/lineDrawing.js';
+import { LINE_BLOCK_1, LINE_BLOCK_2, LINE_COUNT_LIMIT, LINE_EDGE_LINES } from '../../m-parallel/core/lineDrawing.js';
 
 // Each shader has a twin in GLSL in `webglLineImages.ts`, which explains the method.
 const FULLSCREEN = /* wgsl */ `
@@ -30,6 +30,8 @@ struct Uniforms {
   start: u32,
   masked: u32,
   colorShift: u32,
+  /** Number of the first row of the page. */
+  firstRow: u32,
 }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read> values: array<u32>;
@@ -62,7 +64,7 @@ fn addLine(row: u32, step: u32) {
   let shift = 16u + uniforms.colorShift;
   // As in countColoredLines: every row rounds at another place.
   let weight = alpha * 257u + 1u;
-  let place = ((row * 0x9e3779b1u) >> (40u - shift)) << 8u;
+  let place = (((uniforms.firstRow + row) * 0x9e3779b1u) >> (40u - shift)) << 8u;
   atomicAdd(&table[cell * 4u], (((color & 255u) * weight + place) >> shift) * step);
   atomicAdd(&table[cell * 4u + 1u], ((((color >> 8u) & 255u) * weight + place) >> shift) * step);
   atomicAdd(&table[cell * 4u + 2u], ((((color >> 16u) & 255u) * weight + place) >> shift) * step);
@@ -124,9 +126,28 @@ fn columns(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 `;
 
-/** Moves cells with a large share of the lines from the table to a list that is drawn as lines. */
+/** Counts the cells that have lines. */
+export const LINE_FILLED_CELLS_SHADER = /* wgsl */ `
+struct Uniforms { width: u32, height: u32 }
+@group(0) @binding(0) var<uniform> uniforms: Uniforms;
+@group(0) @binding(1) var<storage, read> table: array<u32>;
+@group(0) @binding(2) var<storage, read_write> filled: atomic<u32>;
+override CHANNELS: u32 = 1u;
+
+@compute @workgroup_size(64)
+fn filledCells(@builtin(global_invocation_id) id: vec3<u32>) {
+  if (id.x >= uniforms.height) { return; }
+  var count = 0u;
+  for (var column = 0u; column < uniforms.width; column++) {
+    count += select(0u, 1u, table[(id.x * uniforms.width + column) * CHANNELS + CHANNELS - 1u] != 0u);
+  }
+  atomicAdd(&filled, count);
+}
+`;
+
+/** Moves cells with a large share of the lines from the table to a list that is drawn as lines, or all cells if they fit. */
 export const LINE_HEAVY_CELLS_SHADER = /* wgsl */ `
-struct Uniforms { width: u32, height: u32, threshold: u32 }
+struct Uniforms { width: u32, height: u32, threshold: u32, limit: u32 }
 struct Heavy {
   vertexCount: u32,
   lines: atomic<u32>,
@@ -137,6 +158,7 @@ struct Heavy {
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read_write> table: array<u32>;
 @group(0) @binding(2) var<storage, read_write> heavy: Heavy;
+@group(0) @binding(3) var<storage, read> filled: u32;
 override CHANNELS: u32 = 1u;
 
 @compute @workgroup_size(256)
@@ -144,7 +166,7 @@ fn heavyCells(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
   let column = group.x * 256u + local;
   if (column >= uniforms.width) { return; }
   let cell = group.y * uniforms.width + column;
-  if (table[cell * CHANNELS + CHANNELS - 1u] < uniforms.threshold) { return; }
+  if (table[cell * CHANNELS + CHANNELS - 1u] < select(uniforms.threshold, 1u, filled <= uniforms.limit)) { return; }
   let at = atomicAdd(&heavy.lines, 1u) * (CHANNELS + 1u);
   heavy.cells[at] = cell;
   for (var channel = 0u; channel < CHANNELS; channel++) {
@@ -180,7 +202,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 `;
 
 const SUM_UNIFORMS = /* wgsl */ `
-struct Uniforms { size: i32, fine: i32, swap: u32, samples: i32, width: f32, shares: u32 }
+struct Uniforms { size: i32, fine: i32, swap: u32, samples: i32, width: f32, shares: u32, crowd: f32, lines: vec4<f32> }
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var source: texture_2d<f32>;
 `;
@@ -230,23 +252,42 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 `;
 
 export const LINE_PICTURE_SHADER = /* wgsl */ `${FULLSCREEN}${SUM_UNIFORMS}
+@group(0) @binding(2) var cells: texture_2d<f32>;
 const L = ${LINE_BLOCK_2};
-@fragment
-fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
-  let pixel = vec2<i32>(position.xy);
+/** Place of a sample between the axes, from the one that the lines spread from. */
+fn place(column: f32, i: i32) -> f32 {
+  let t = min(1.0, (column + (f32(i) + 0.5) / f32(uniforms.samples)) / uniforms.width);
+  return select(t, 1.0 - t, uniforms.swap != 0u);
+}
+/** Adds up cell by cell instead of block by block. */
+fn exactSum(pixel: vec2<f32>) -> vec4<f32> {
+  var sum = vec4<f32>(0.0);
+  for (var i = 0; i < uniforms.samples; i++) {
+    let t = place(pixel.x, i);
+    let stretch = 1.0 / (1.0 - t);
+    for (var along = 0; along < uniforms.size; along++) {
+      let low = (pixel.y - t * (f32(along) + 0.5)) * stretch;
+      let end = min(uniforms.size, i32(ceil(low + stretch - 0.5)));
+      for (var cross = max(0, i32(ceil(low - 0.5))); cross < end; cross++) {
+        sum += textureLoad(cells, select(vec2<i32>(cross, along), vec2<i32>(along, cross), uniforms.swap != 0u), 0);
+      }
+    }
+  }
+  return sum;
+}
+/** Adds up block by block, with the shares of blocks that reach into other rows if wanted. */
+fn blockSum(pixel: vec2<f32>) -> vec4<f32> {
   let blocks = (uniforms.size + L - 1) / L;
   let height = (uniforms.size + L) * uniforms.fine;
   let fine = f32(uniforms.fine);
   let reach = select(0.0, fine * 0.5, uniforms.shares != 0u);
-  let row = f32(pixel.y);
   var sum = vec4<f32>(0.0);
   for (var i = 0; i < uniforms.samples; i++) {
-    var t = min(1.0, (f32(pixel.x) + (f32(i) + 0.5) / f32(uniforms.samples)) / uniforms.width);
-    if (uniforms.swap != 0u) { t = 1.0 - t; }
+    let t = place(pixel.x, i);
     let stretch = 1.0 / (1.0 - t);
     let column = i32(min(1.0, t * stretch) * f32(L) + 0.5);
     for (var block = 0; block < blocks; block++) {
-      let low = (row - t * f32(block * L + L / 2)) * stretch * fine;
+      let low = (pixel.y - t * f32(block * L + L / 2)) * stretch * fine;
       let high = low + stretch * fine;
       let first = max(0, i32(ceil(low - reach - 0.5)) + (L / 2) * uniforms.fine);
       let end = min(height, i32(ceil(high + reach - 0.5)) + (L / 2) * uniforms.fine);
@@ -255,6 +296,21 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
         let part = max(0.0, min(middle + reach, high) - max(middle - reach, low)) / fine;
         sum += textureLoad(source, vec2<i32>(block * (L + 1) + column, cross), 0) * select(1.0, part, uniforms.shares != 0u);
       }
+    }
+  }
+  return sum;
+}
+@fragment
+fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+  let pixel = floor(position.xy);
+  var sum = blockSum(pixel);
+  let here = dot(sum, uniforms.lines);
+  if (here < uniforms.crowd) {
+    // Blocks can be a row of pixels off, which shows where some lines end next to none.
+    let below = dot(blockSum(pixel - vec2<f32>(0.0, 1.0)), uniforms.lines);
+    let above = dot(blockSum(pixel + vec2<f32>(0.0, 1.0)), uniforms.lines);
+    if ((here == 0.0 && max(below, above) >= ${LINE_EDGE_LINES.toFixed(1)}) || (here >= ${LINE_EDGE_LINES.toFixed(1)} && min(below, above) == 0.0)) {
+      sum = exactSum(pixel);
     }
   }
   return min(sum / f32(uniforms.samples), vec4<f32>(${LINE_COUNT_LIMIT.toFixed(1)}));

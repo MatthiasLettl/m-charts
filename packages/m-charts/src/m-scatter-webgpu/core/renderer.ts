@@ -466,6 +466,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       (options.heatmapBinSizePx !== undefined && options.heatmapBinSizePx !== previous.heatmapBinSizePx) ||
       (options.spec !== undefined && options.spec !== previous.spec) ||
       (options.visualizationMode !== undefined && options.visualizationMode !== previous.visualizationMode);
+    /** Counts in the background are of no use any more. */
+    const countsObsolete =
+      (options.aggregation !== undefined && options.aggregation !== previous.aggregation) ||
+      (options.columns !== undefined && options.columns !== previous.columns) ||
+      (options.spec !== undefined && options.spec !== previous.spec) ||
+      (options.visualizationMode !== undefined && options.visualizationMode !== previous.visualizationMode);
     const aggregateVisualChanged =
       (options.pointSizeScale !== undefined && options.pointSizeScale !== previous.pointSizeScale) ||
       (options.heatmapPalette !== undefined && options.heatmapPalette !== previous.heatmapPalette) ||
@@ -479,6 +485,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
     if (selectionChanged) this.aggregationProvider.forgetSelection();
     if (aggregateDataChanged) this.aggregateDirty = true;
+    if (countsObsolete) this.aggregationRun.cancel();
     if (aggregateVisualChanged) this.aggregateVisualDirty = true;
 
     if (rebuild && this.context !== null) {

@@ -662,12 +662,23 @@ export async function selectWhileCounting(renderer: ResolvedPlotRenderer) {
     host.style.display = '';
     commands.resize();
     await settle();
+    // Cells that the app brings along take the place of those that are still counted.
+    const counted = commands.getAggregation();
+    if (counted?.kind !== 'heatmap') throw new Error('The heatmap has no cells.');
+    const cells = counted.subplots[0]!;
+    const own = { ...counted, subplots: [{ ...cells, counts: new Uint32Array(cells.cellCount), populatedCellCount: 0 }] };
+    commands.setViewport({ x: { max: 0.71, min: 0.1 }, yByPlot: { y: unit } });
+    for (let frame = 0; frame < 2; frame++) await new Promise((resolve) => requestAnimationFrame(resolve));
+    plot.update({ aggregation: own });
+    const external = [select().length, (await commands.selectRectangleAsync({ bounds, plotId: 'y' }))!.sourceIndices.length];
+    await settle();
+    external.push(select().length);
     plot.update({ visualizationMode: 'bubble' });
     const early = commands.getAggregation()?.kind ?? null;
     const bubbles = select();
     let inside = 0;
     for (let row = 0; row < rows; row++) if (x[row]! < 0.5 && x[row]! >= 0.13 && y[row]! >= 0.2 && y[row]! <= 0.7) inside++;
-    return { bubbles: bubbles.length === inside, early, filtered, hidden, zoomed };
+    return { bubbles: bubbles.length === inside, early, external, filtered, hidden, zoomed };
   } finally {
     host.style.display = '';
     plot.dispose();

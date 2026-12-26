@@ -452,7 +452,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     test.skip(renderer === 'webgpu' && !hardware);
     const result = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).selectWhileCounting(renderer), { fixture, renderer });
     expect(result).toEqual({
-      bubbles: true, early: null, filtered: { count: expect.any(Number), same: true }, hidden: true, zoomed: { count: expect.any(Number), same: true },
+      bubbles: true, early: null, external: [0, 0, 0], filtered: { count: expect.any(Number), same: true }, hidden: true, zoomed: { count: expect.any(Number), same: true },
     });
     expect(result.filtered.count).toBeGreaterThan(400_000);
   });

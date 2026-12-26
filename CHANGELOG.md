@@ -51,8 +51,8 @@ from 8 to 55. All numbers are in the
 - **Client views** filter, style and calculate in blocks of rows, several times faster.
 - **Hovering** in a scatter plot of unsorted rows no longer blocks the page. The first time took
   0.6 seconds with 25 million rows.
-- Charts need less memory in the page and on the graphics card. A scatter plot adds 123 KiB instead of
-  165 to your page, compressed, histograms and parallel coordinates a little less than before, lines 71
+- Charts need less memory in the page and on the graphics card. A scatter plot adds 124 KiB instead of
+  165 to your page, compressed, histograms and parallel coordinates about as much as before, lines 71
   instead of 54, and maps 94 instead of 70. `@matthiaslettl/m-charts` still has no dependencies apart
   from types.
 
@@ -71,6 +71,8 @@ from 8 to 55. All numbers are in the
   Lines that many rows share are drawn as lines. Where colored groups cross, a pixel shows the mean
   color of all its rows, not the rows that come last. `representativeRecordLimit` only matters where
   WebGL2 cannot count.
+- `calculateFastScatterWebgpuLodPointIndex` and the sample behind `representativeRecordLimit` still pick
+  one row from each group, but another one.
 - On maps with more than 100,000 points, an even sample lies on top, the same at every zoom. Before,
   neighbors covered each other like scales, which hid the shapes and colors of most points.
 - Rows selected in a heatmap are listed in the order of the data, not cell by cell.

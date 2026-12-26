@@ -1,12 +1,12 @@
 import type { RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
 import { KeptLineCounts } from '../../m-parallel/core/keptLineCounts.js';
 import { CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from '../../m-parallel/core/lineCounting.js';
-import { LINE_BLOCK_1, LINE_BLOCK_2, lineSumScale, type LineComposite } from '../../m-parallel/core/lineDrawing.js';
+import { LINE_BLOCK_1, LINE_BLOCK_2, lineCrowd, lineSumScale, type LineComposite } from '../../m-parallel/core/lineDrawing.js';
 import {
   LINE_LAYERS, type LineBackend, type LineCountTask, type LinePicture, type LineTable, type LineView,
 } from '../../m-parallel/core/lineField.js';
 import {
-  heavyThreshold, LINE_HEAVY_CELLS, LINE_HEAVY_CELLS_IN_MOTION, LINE_TABLE_EXTRA, lineColorShift, lineTableSize, resolveLineRange, writeEntryRows,
+  heavyCellLimit, heavyThreshold, LINE_TABLE_EXTRA, lineColorShift, lineTableSize, resolveLineRange, writeEntryRows,
   type AxisSteps, type LineRange,
 } from '../../m-parallel/core/lineTables.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
@@ -27,6 +27,8 @@ const EXACT_STEPS = LINE_VALUE_STEPS / 8;
 const MOTION_STEPS = LINE_VALUE_STEPS / 2;
 const ARENA_BYTES = 2 ** 20;
 const WORKGROUP_ROWS = 256;
+/** A stream can bring thousands of small pages, and each takes a place in the arena. */
+const PAGES_PER_PASS = 1024;
 
 /** Rows of one page to count, or changed rows of it in a list. */
 interface PageRows {
@@ -72,6 +74,8 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   private readonly masks: { buffer: GPUBuffer; version: number }[] = [];
   private readonly pipelines: GpuLinePipelines;
   private rowsPerMs = 1_000_000;
+  /** Number of cells with lines in the table that was counted last. */
+  private readonly filledCells: GPUBuffer;
   private spare: GPUBuffer | null = null;
   /** Arguments of a draw call with one strip per heavy cell. */
   private readonly stripArguments: GPUBuffer;
@@ -89,6 +93,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       label: 'parallel line arguments', size: ARENA_BYTES,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE | GPUBufferUsage.UNIFORM,
     });
+    this.filledCells = this.createBuffer(4, GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE, 'parallel filled cells');
     this.stripArguments = this.createBuffer(16, GPUBufferUsage.COPY_DST | GPUBufferUsage.INDIRECT, 'parallel line strips', true);
     new Uint32Array(this.stripArguments.getMappedRange()).set([4]);
     this.stripArguments.unmap();
@@ -195,7 +200,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     this.reserve(12 * 256 + edges.byteLength + rows.byteLength);
     const target = this.lineTarget(result, view.fine && channels === 4);
     const shares = target !== result.texture && channels === 4 ? this.shareTarget(result) : null;
-    if (table.light) this.drawLightLines(shares === null ? [target] : [target, shares], result, table, edges, view, { fine, samples, scale, slope, width });
+    if (table.light) this.drawLightLines(shares === null ? [target] : [target, shares], result, table, edges, view, { crowd: lineCrowd(layer.count), fine, samples, scale, slope, width });
 
     const uniforms = new ArrayBuffer(16);
     new Float32Array(uniforms).set([scale, size, 0, result.width]);
@@ -254,11 +259,11 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
 
   /** Draws the table into the picture that counts its lines, and into the one of their shares if there is one. */
   private drawLightLines(
-    pictures: readonly GPUTexture[], { height, width: columns }: GpuLineImage, table: GpuLineTable, edges: Uint32Array, { grid }: LineView,
-    { fine, samples, scale, slope, width }: { fine: number; samples: number; scale: number; slope: number; width: number },
+    pictures: readonly GPUTexture[], { height, width: columns }: GpuLineImage, table: GpuLineTable, edges: Uint32Array, view: LineView,
+    { crowd, fine, samples, scale, slope, width }: { crowd: number; fine: number; samples: number; scale: number; slope: number; width: number },
   ): void {
     const { channels } = table;
-    const size = grid.count;
+    const size = view.grid.count;
     const format = channels === 4 ? 'rgba16float' : 'r32float';
     const draw = (
       target: GPUTexture, width: number, height: number, name: 'cells' | 'first' | 'picture' | 'second',
@@ -268,13 +273,13 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       const pass = this.beginPass(target, scissor === undefined || scissor[0] === 0, { height, width });
       if (scissor !== undefined) pass.setScissorRect(scissor[0], 0, scissor[1] - scissor[0], height);
       pass.setPipeline(pipeline);
-      pass.setBindGroup(0, this.bind(pipeline, [{ buffer: this.arena, offset: this.push(new Uint8Array(uniforms)), size: 32 }, ...resources]));
+      pass.setBindGroup(0, this.bind(pipeline, [{ buffer: this.arena, offset: this.push(new Uint8Array(uniforms)), size: 48 }, ...resources]));
       pass.draw(3);
       pass.end();
     };
 
     const cells = this.target(`cells ${format}`, format, size, size);
-    const cellUniforms = new ArrayBuffer(32);
+    const cellUniforms = new ArrayBuffer(48);
     new Uint32Array(cellUniforms).set([lineTableSize(table.a), size]);
     new Float32Array(cellUniforms).set([slope, scale], 2);
     draw(cells, size, size, 'cells', cellUniforms, [
@@ -291,14 +296,16 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       const from = swap === 0 ? 0 : middle;
       const to = swap === 0 ? middle : columns;
       if (to <= from) continue;
-      const uniforms = new ArrayBuffer(32);
+      const uniforms = new ArrayBuffer(48);
       new Int32Array(uniforms).set([size, fine, swap, samples]);
       new Float32Array(uniforms).set([width], 4);
+      new Float32Array(uniforms)[7 + channels] = 1 / (scale * (channels === 4 ? table.colorUnit : 1) * samples);
       draw(first, ...firstSize, 'first', uniforms, [cells.createView()]);
       draw(second, ...secondSize, 'second', uniforms, [first.createView()]);
       pictures.forEach((picture, shares) => {
         new Uint32Array(uniforms)[5] = shares;
-        draw(picture, columns, height, 'picture', uniforms, [second.createView()], [from, to]);
+        new Float32Array(uniforms)[6] = view.fine && shares === 0 ? crowd : 0;
+        draw(picture, columns, height, 'picture', uniforms, [second.createView(), cells.createView()], [from, to]);
       });
     }
   }
@@ -373,6 +380,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     for (const { buffer } of this.masks) buffer.destroy();
     this.arena.destroy();
     this.stripArguments.destroy();
+    this.filledCells.destroy();
     this.empty.destroy();
   }
 
@@ -458,11 +466,11 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
         const target = counts ?? buffer;
         const pipeline = this.pipelines.compute(entryPoint, channels);
         const budget = Math.max(2 ** 20, this.rowsPerMs * GPU_COUNT_MS);
-        this.reserve((rowsLeft.length + 2) * 256);
+        this.reserve((Math.min(rowsLeft.length, PAGES_PER_PASS) + 2) * 256);
         const pass = this.commands().beginComputePass({ label: 'parallel line counts' });
         pass.setPipeline(pipeline);
         let rows = 0;
-        while (rowsLeft.length > 0 && rows < budget) {
+        for (let pages = 0; pages < PAGES_PER_PASS && rowsLeft.length > 0 && rows < budget; pages++) {
           const next = rowsLeft.shift()!;
           const { page } = next;
           pass.setBindGroup(0, this.bind(pipeline, [
@@ -476,9 +484,8 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
         const complete = rowsLeft.length === 0;
         const colorUnit = 255 / 2 ** colorShift;
         const threshold = heavyThreshold(layer.count, motion, channels === 4 ? colorUnit : 1);
-        const heavy = complete
-          ? this.createHeavyCells(Math.max(1, Math.min(layer.count, motion ? LINE_HEAVY_CELLS_IN_MOTION : LINE_HEAVY_CELLS)) * (channels + 1))
-          : null;
+        const limit = Math.max(1, Math.min(layer.count, heavyCellLimit(motion)));
+        const heavy = complete ? this.createHeavyCells(limit * (channels + 1)) : null;
         if (heavy !== null) {
           if (counts !== null) this.commands().copyBufferToBuffer(counts, 0, buffer, 0, size);
           else if (this.gpuCounts.follows(request)) {
@@ -487,13 +494,14 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
           }
           if (counts !== null) this.gpuCounts.keep(request, counts, size);
           counts = null;
-          this.encodeSums(buffer, heavy, threshold, width, height, channels);
+          this.encodeSums(buffer, heavy, { limit, threshold }, width, height, channels);
         }
         this.flush();
         if (heavy === null || rows >= MEASURED_ROWS) {
           const submitted = performance.now();
           const counted = waitForGpuWork(this.device.queue).then(() => {
-            this.rowsPerMs = Math.max(100_000, rows / Math.max(0.5, performance.now() - submitted));
+            // Many small pages say little about the speed.
+            if (rows >= MEASURED_ROWS) this.rowsPerMs = Math.max(100_000, rows / Math.max(0.5, performance.now() - submitted));
           });
           if (heavy === null) {
             task.waiting = counted.then(() => { task.waiting = null; });
@@ -510,7 +518,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   }
 
   private countUniforms(
-    { a, axisA, axisB, b, layer }: LineCountRequest, page: { count: number; start: number }, masked: boolean, colorShift: number,
+    { a, axisA, axisB, b, layer }: LineCountRequest, { count, page, start }: PageRows, masked: boolean, colorShift: number,
   ): Uint32Array {
     const { buffers } = layer;
     const data = new Uint32Array(20);
@@ -526,28 +534,29 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     writeAxis(a, axisA, 0);
     writeAxis(b, axisB, 4);
     data.set([
-      a.count, b.count, this.pages!.column(axisA), this.pages!.column(axisB), buffers.axisCount, page.count, page.start,
-      masked ? 1 : 0, colorShift,
+      a.count, b.count, this.pages!.column(axisA), this.pages!.column(axisB), buffers.axisCount, count, start,
+      masked ? 1 : 0, colorShift, page.start,
     ], 8);
     return data;
   }
 
-  private encodeSums(buffer: GPUBuffer, heavy: GPUBuffer, threshold: number, width: number, height: number, channels: 1 | 4): void {
-    const uniforms = this.push(new Uint32Array([width, height, Math.ceil(threshold), 0]));
-    const pipeline = this.pipelines.compute('heavyCells', channels);
-    const pass = this.commands().beginComputePass({ label: 'parallel heavy cells' });
-    pass.setPipeline(pipeline);
-    pass.setBindGroup(0, this.bind(pipeline, [{ buffer: this.arena, offset: uniforms, size: 16 }, { buffer }, { buffer: heavy }]));
-    pass.dispatchWorkgroups(Math.ceil(width / 256), height);
-    pass.end();
-    for (const [entryPoint, count] of [['rows', height], ['columns', width]] as const) {
+  private encodeSums(
+    buffer: GPUBuffer, heavy: GPUBuffer, { limit, threshold }: { limit: number; threshold: number }, width: number, height: number, channels: 1 | 4,
+  ): void {
+    const uniforms = { buffer: this.arena, offset: this.push(new Uint32Array([width, height, Math.ceil(threshold), limit])), size: 16 };
+    const run = (entryPoint: 'columns' | 'filledCells' | 'heavyCells' | 'rows', others: readonly GPUBuffer[], ...groups: [number, number?]) => {
       const pipeline = this.pipelines.compute(entryPoint, channels);
-      const pass = this.commands().beginComputePass({ label: `parallel line sums, ${entryPoint}` });
+      const pass = this.commands().beginComputePass({ label: `parallel line table, ${entryPoint}` });
       pass.setPipeline(pipeline);
-      pass.setBindGroup(0, this.bind(pipeline, [{ buffer: this.arena, offset: uniforms, size: 16 }, { buffer }]));
-      pass.dispatchWorkgroups(Math.ceil(count / 64));
+      pass.setBindGroup(0, this.bind(pipeline, [uniforms, { buffer }, ...others.map((other) => ({ buffer: other }))]));
+      pass.dispatchWorkgroups(...groups);
       pass.end();
-    }
+    };
+    this.commands().clearBuffer(this.filledCells);
+    run('filledCells', [this.filledCells], Math.ceil(height / 64));
+    run('heavyCells', [heavy, this.filledCells], Math.ceil(width / 256), height);
+    run('rows', [], Math.ceil(height / 64));
+    run('columns', [], Math.ceil(width / 64));
   }
 
   /** Changed rows page by page, first the ones to take away. All pairs of axes share the list. */

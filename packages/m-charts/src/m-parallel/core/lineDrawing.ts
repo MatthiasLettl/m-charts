@@ -7,6 +7,7 @@ import {
   PARALLEL_DENSITY_SELECTED_ALPHA,
   PARALLEL_LONE_LINE_ALPHA,
 } from './density.js';
+import { heavyThreshold } from './lineTables.js';
 
 /**
  * How both renderers draw a table of line counts without drawing the lines.
@@ -22,6 +23,10 @@ import {
  * half along `a`. Every cell adds to exactly one row per column, so no line
  * gets lost or counts twice.
  *
+ * Blocks round, so a line can be a row of pixels off. Next to pixels without
+ * any line this would show as a ragged edge. There the picture at rest adds up
+ * cell by cell. If the table has few cells, all of them are drawn as lines.
+ *
  * With colors, a second picture adds up the share of every line in each pixel
  * that it touches. It tells the mean color, and the first one the number of
  * lines. Where two sets of lines cross, the numbers round at different places,
@@ -36,6 +41,14 @@ export const LINE_COUNT_LIMIT = 60_000;
 /** Factor that keeps color sums of `count` lines inside a 16-bit float. */
 export function lineSumScale(count: number, steepest: number): number {
   return Math.min(1, LINE_COUNT_LIMIT / (Math.max(1, count) * Math.max(1, steepest)));
+}
+
+/** Lines that are easy to see next to a pixel without any. */
+export const LINE_EDGE_LINES = 4;
+
+/** Pixels with this many lines are inside of a crowd, far more than the few cells at its edge can hold. */
+export function lineCrowd(count: number): number {
+  return 16 * Math.max(LINE_EDGE_LINES, heavyThreshold(count, false));
 }
 
 /** How the numbers of lines on a pixel become its color. */

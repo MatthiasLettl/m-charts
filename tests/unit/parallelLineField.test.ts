@@ -96,6 +96,13 @@ function createField() {
   take();
   field.work(Infinity);
   assert.deepEqual([take(), sources().changed], [[], false], 'nothing is left to do');
+  // Names of axes can contain any character.
+  const names = ['a\nb', 'c', 'a', 'b\nc'];
+  field.setAxes({ ...buffers, axisOrder: names, domainsByAxis: Object.fromEntries(names.map((name) => [name, buffers.domainsByAxis.a])) } as ParallelBuffers, {});
+  field.work(Infinity);
+  sources();
+  field.work(Infinity);
+  assert.deepEqual(sources().sources, ['exact a\nbc v1', 'exact ca v1', 'exact ab\nc v1']);
   field.dispose();
   assert.equal(live.size, 0);
 }
