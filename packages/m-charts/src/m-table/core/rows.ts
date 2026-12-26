@@ -1,28 +1,160 @@
-import { countRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countBits, countRowMask, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countMaskBlocks, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
 
-/** Which row is at which position. `order` is null when position and row are the same. */
+/** Which row is at which position. */
 export interface TableRowOrder {
   readonly count: number;
-  readonly order: Uint32Array | null;
+  /** Whether position and row are the same. */
+  readonly isPlain?: boolean;
+  /** -1 for a row that is hidden. */
+  getPosition(row: number): number;
+  getRow(position: number): number;
+  /** Marks the rows from one position up to another one, without the last. */
+  mark(from: number, to: number, rowCount: number): RowMask;
+  /** The same rows as a list, which is only valid until the next call. */
+  read(from: number, to: number): Uint32Array;
+  /** For pictures of many rows: a row that is close to the one at a position, when that is much faster. */
+  getNearRow?(position: number): number;
 }
 
 export const hasRow = (mask: RowMask, row: number): boolean => (mask[row >>> 5]! >>> (row & 31) & 1) === 1;
 
-/** Leaves out the rows that are not in the mask. */
-export function* filterOrder(sorted: Uint32Array | null, mask: RowMask | null, rowCount: number): RowWork<TableRowOrder> {
-  if (mask === null) return { count: rowCount, order: sorted };
-  if (sorted === null) {
-    const order = rowMaskToIndices(mask);
-    return order.length === rowCount ? { count: rowCount, order: null } : { count: order.length, order };
+export function createPlainOrder(count: number): TableRowOrder {
+  let list = new Uint32Array(0);
+  return {
+    count, getPosition: (row) => row >= 0 && row < count ? row : -1, getRow: (position) => position, isPlain: true,
+    mark(from, to, rowCount) {
+      const mask = new Uint32Array(rowMaskLength(rowCount));
+      markRange(mask, Math.max(0, from), Math.min(count, to));
+      return mask;
+    },
+    read(from, to) {
+      if (list.length < to - from) list = new Uint32Array(to - from);
+      for (let row = from; row < to; row += 1) list[row - from] = row;
+      return list.subarray(0, to - from);
+    },
+  };
+}
+
+function markRange(mask: RowMask, from: number, to: number): void {
+  for (let row = from; row < to;) {
+    if ((row & 31) === 0 && to - row >= 32) {
+      const words = (to - row) >>> 5;
+      mask.fill(0xffff_ffff, row >>> 5, (row >>> 5) + words);
+      row += words * 32;
+    } else {
+      mask[row >>> 5]! |= 1 << (row & 31);
+      row += 1;
+    }
   }
-  const order = new Uint32Array(countRowMask(mask));
+}
+
+/** Sorted rows. */
+export function createListedOrder(rows: Uint32Array): TableRowOrder {
+  return {
+    count: rows.length, getPosition: (row) => rows.indexOf(row), getRow: (position) => rows[position]!,
+    mark(from, to, rowCount) {
+      const mask = new Uint32Array(rowMaskLength(rowCount));
+      for (let position = Math.max(0, from), end = Math.min(rows.length, to); position < end; position += 1) {
+        mask[rows[position]! >>> 5]! |= 1 << (rows[position]! & 31);
+      }
+      return mask;
+    },
+    read: (from, to) => rows.subarray(from, to),
+  };
+}
+
+/** Words whose rows are counted together. */
+const COUNTED_WORDS = KERNEL_ROWS / 32;
+
+/**
+ * The marked rows in ascending order, without a list of them. It counts the
+ * rows before every block of words, and finds a row by its place among them (Jacobson,
+ * "Space-efficient static trees and graphs", FOCS 1989, https://doi.org/10.1109/SFCS.1989.63533).
+ */
+export function createMaskedOrder(mask: RowMask): TableRowOrder {
+  const starts = new Uint32Array(Math.ceil(mask.length / COUNTED_WORDS) + 1);
+  const counts = countMaskBlocks(mask) ?? Uint32Array.from({ length: starts.length - 1 }, (_, group) =>
+    countRowMask(mask.subarray(group * COUNTED_WORDS, (group + 1) * COUNTED_WORDS)));
+  for (let group = 1; group < starts.length; group += 1) starts[group] = starts[group - 1]! + counts[group - 1]!;
+  const count = starts.at(-1)!;
+  let list = new Uint32Array(0);
+  // Where the last search ended. The next position is often close to it.
+  let word = 0;
+  let before = 0;
+  /** Finds the word with a position, and how many rows are before it. */
+  const findWord = (position: number): void => {
+    let low = 0;
+    let high = starts.length - 2;
+    while (low < high) {
+      const middle = (low + high + 1) >>> 1;
+      if (starts[middle]! <= position) low = middle;
+      else high = middle - 1;
+    }
+    if (position < before || before < starts[low]!) {
+      before = starts[low]!;
+      word = low * COUNTED_WORDS;
+    }
+    for (let size = countBits(mask[word]!); before + size <= position; size = countBits(mask[word]!)) {
+      before += size;
+      word += 1;
+    }
+  };
+  const read = (from: number, to: number): Uint32Array => {
+    if (list.length < to - from) list = new Uint32Array(to - from);
+    if (to <= from) return list.subarray(0, 0);
+    findWord(from);
+    let place = before - from;
+    for (let at = word; place < to - from; at += 1) {
+      for (let bits = mask[at]!; bits !== 0 && place < to - from; place += 1) {
+        const bit = bits & -bits;
+        if (place >= 0) list[place] = at * 32 + 31 - Math.clz32(bit);
+        bits ^= bit;
+      }
+    }
+    return list.subarray(0, to - from);
+  };
+  return {
+    count,
+    getPosition(row) {
+      if (row < 0 || row >= mask.length * 32 || !hasRow(mask, row)) return -1;
+      const last = row >>> 5;
+      const group = Math.floor(last / COUNTED_WORDS);
+      let position = starts[group]!;
+      for (let index = group * COUNTED_WORDS; index < last; index += 1) position += countBits(mask[index]!);
+      return position + countBits(mask[last]! & (1 << (row & 31)) - 1);
+    },
+    getRow: (position) => read(position, position + 1)[0]!,
+    mark(from, to, rowCount) {
+      const [start, end] = [Math.max(0, from), Math.min(count, to)];
+      const rows = new Uint32Array(rowMaskLength(rowCount));
+      if (end <= start) return rows;
+      const [first, last] = [read(start, start + 1)[0]!, read(end - 1, end)[0]!];
+      markRange(rows, first, last + 1);
+      for (let index = first >>> 5; index <= last >>> 5; index += 1) rows[index]! &= mask[index]!;
+      return rows;
+    },
+    read,
+  };
+}
+
+/** Leaves out the rows that are not in the mask. `sorted` is null for rows in their own order. */
+export function* filterOrder(sorted: Uint32Array | null, mask: RowMask | null, rowCount: number): RowWork<TableRowOrder> {
+  if (mask === null) return sorted === null ? createPlainOrder(rowCount) : createListedOrder(sorted);
+  if (sorted === null) {
+    // An application can write into its mask later.
+    const own = resizeRowMask(mask, rowCount);
+    const order = createMaskedOrder(own === mask ? mask.slice() : own);
+    return order.count === rowCount ? createPlainOrder(rowCount) : order;
+  }
+  const rows = new Uint32Array(countRowMask(mask));
   let count = 0;
   for (let start = 0; start < sorted.length; start += ROWS_PER_STEP) {
-    count = keepRows(sorted, mask, order, start, Math.min(sorted.length, start + ROWS_PER_STEP), count);
+    count = keepRows(sorted, mask, rows, start, Math.min(sorted.length, start + ROWS_PER_STEP), count);
     yield;
   }
-  return { count, order };
+  return createListedOrder(rows);
 }
 
 // Browsers compile a loop much better outside of a generator.
@@ -35,33 +167,46 @@ function keepRows(sorted: Uint32Array, mask: RowMask, order: Uint32Array, from: 
   return place;
 }
 
+/** Leaves out rows that no longer exist. */
+export function clipOrder(order: TableRowOrder, rowCount: number): TableRowOrder {
+  return order.isPlain ? createPlainOrder(Math.min(order.count, rowCount)) : createListedOrder(order.read(0, order.count).filter((row) => row < rowCount));
+}
+
+/** New rows wait at the end. */
+export function appendRows(order: TableRowOrder, from: number, to: number): TableRowOrder {
+  if (order.isPlain && order.count === from) return createPlainOrder(to);
+  const { added = { from, order } } = order as AppendedOrder;
+  // Many batches still are a single step.
+  const { from: first, order: before } = added.from + order.count - added.order.count === from ? added : { from, order };
+  const { count: start } = before;
+  const count = start + to - first;
+  return {
+    added: { from: first, order: before }, count,
+    getPosition: (row) => row >= first && row < to ? start + row - first : before.getPosition(row),
+    getRow: (position) => position < start ? before.getRow(position) : first + position - start,
+    mark(low, high, rowCount) {
+      const mask = before.mark(low, Math.min(high, start), rowCount);
+      markRange(mask, first + Math.max(0, low - start), first + Math.min(count, high) - start);
+      return mask;
+    },
+    read(low, high) {
+      const rows = new Uint32Array(high - low);
+      if (low < start) rows.set(before.read(low, Math.min(high, start)));
+      for (let position = Math.max(low, start); position < high; position += 1) rows[position - low] = first + position - start;
+      return rows;
+    },
+  } as AppendedOrder;
+}
+
+interface AppendedOrder extends TableRowOrder {
+  readonly added: { readonly from: number; readonly order: TableRowOrder };
+}
+
 export function intersectMasks(left: RowMask | null | undefined, right: RowMask | null | undefined): RowMask | null {
   if (!left || !right) return left ?? right ?? null;
   const mask = left.slice();
   // A stream can add rows after a zoom. They are not part of it.
   for (let index = 0; index < mask.length; index += 1) mask[index]! &= right[index] ?? 0;
-  return mask;
-}
-
-/** Marks the rows from one position up to another one, without the last. */
-export function createPositionMask({ count, order }: TableRowOrder, from: number, to: number, rowCount: number): RowMask {
-  const mask = new Uint32Array(rowMaskLength(rowCount));
-  const start = Math.max(0, Math.min(from, to));
-  const end = Math.min(count, Math.max(from, to));
-  if (order !== null) {
-    for (let position = start; position < end; position += 1) mask[order[position]! >>> 5]! |= 1 << (order[position]! & 31);
-    return mask;
-  }
-  for (let row = start; row < end;) {
-    if ((row & 31) === 0 && end - row >= 32) {
-      const words = (end - row) >>> 5;
-      mask.fill(0xffff_ffff, row >>> 5, (row >>> 5) + words);
-      row += words * 32;
-    } else {
-      mask[row >>> 5]! |= 1 << (row & 31);
-      row += 1;
-    }
-  }
   return mask;
 }
 
@@ -75,9 +220,4 @@ export function resizeRowMask(mask: RowMask, rowCount: number): RowMask {
   next.set(mask.subarray(0, length));
   if (length > 0) next[length - 1]! &= last;
   return next;
-}
-
-export function findPosition({ count, order }: TableRowOrder, row: number): number {
-  if (order === null) return row >= 0 && row < count ? row : -1;
-  return order.indexOf(row);
 }

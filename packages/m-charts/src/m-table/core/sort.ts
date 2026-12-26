@@ -1,3 +1,4 @@
+import { isNumberArray, type NumberArray } from '../../client-data-view/core/columnScan.js';
 import type { ClientDataValue } from '../../client-data-view/core/types.js';
 import { sampleRows, type TableColumnSource } from './columns.js';
 import { ROWS_PER_STEP, type RowWork } from './work.js';
@@ -7,6 +8,8 @@ interface SortKeys {
   readonly high: Uint32Array | null;
   /** Whether the numbers are a copy that sorting may overwrite. */
   readonly isOwned?: boolean;
+  /** Whether larger numbers come first. */
+  readonly isReversed?: boolean;
   readonly low: Uint32Array;
   /** One byte per row, or null when every row has a value. */
   readonly missing: Uint8Array | null;
@@ -33,7 +36,7 @@ export function* sortRows(keys: readonly TableSortKey[], rowCount: number, local
   // The last column first, since every pass keeps the order of equal rows.
   for (const { isDescending, source } of [...keys].reverse()) {
     const sortKeys: SortKeys = yield* createSortKeys(source, rowCount, locale);
-    order = yield* sortByKeys(sortKeys, order, rowCount, isDescending);
+    order = yield* sortByKeys(sortKeys, order, rowCount, isDescending !== (sortKeys.isReversed ?? false));
   }
   return order;
 }
@@ -171,43 +174,61 @@ function scatter(
   }
 }
 
-function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: string): RowWork<SortKeys> {
-  const { axis, values } = source;
-  if (source.kind === 'categorical') return yield* createTextKeys(source, rowCount, locale);
+/** The array of a column when its numbers have the order of the values. With `isReversed`, larger numbers come first. */
+export function getOrderedNumbers({ axis, kind, values }: TableColumnSource): {
+  readonly isReversed: boolean; readonly values: BigInt64Array | BigUint64Array | NumberArray;
+} | null {
+  const isInteger = values instanceof BigInt64Array || values instanceof BigUint64Array;
+  if ((kind !== 'numeric' && kind !== 'datetime-ns') || !(isInteger || isNumberArray(values))) return null;
+  if (axis?.kind === 'numeric') {
+    const { encodedOffset = 0, encodedScale = 1 } = axis;
+    // Without a finite scale, the values are not the ones of the array.
+    return Number.isFinite(encodedOffset) && Number.isFinite(encodedScale) && encodedScale !== 0 ? { isReversed: encodedScale < 0, values } : null;
+  }
+  if (axis !== undefined && axis.kind !== 'datetime-ns' && axis.kind !== 'boolean') return null;
+  // Encoded times can be too coarse for close ones. The exact ones are in the list.
   const hasExactTimes = axis?.kind === 'datetime-ns' && Array.isArray(axis.epochNsValues) && axis.epochNsValues.length > 0;
-  if (source.kind === 'datetime-ns' && (hasExactTimes || !ArrayBuffer.isView(values)) && !(values instanceof BigInt64Array || values instanceof BigUint64Array)) {
-    // Encoded times can be too coarse for close ones. The exact ones are in the list.
-    const keys = yield* createBigIntKeys(source, rowCount);
-    if (keys !== null) return keys;
-  }
-  const isPlain = axis === undefined || axis.kind === 'boolean' || axis.kind === 'datetime-ns' ||
-    (axis.kind === 'numeric' && (axis.encodedScale ?? 1) === 1 && (axis.encodedOffset ?? 0) === 0);
-  if (isPlain && source.kind !== 'boolean') {
-    if (values instanceof Uint32Array) return { high: null, low: values, missing: null };
-    if (values instanceof Uint8Array || values instanceof Uint16Array) return { high: null, isOwned: true, low: new Uint32Array(values), missing: null };
-    if (values instanceof Int8Array || values instanceof Int16Array || values instanceof Int32Array) {
-      const low = new Uint32Array(values);
-      for (let row = 0; row < rowCount; row += 1) low[row]! ^= SIGN;
-      return { high: null, isOwned: true, low, missing: null };
-    }
-    if (values instanceof Float32Array) return yield* createSingleKeys(values, rowCount);
-    if (values instanceof BigInt64Array || values instanceof BigUint64Array) {
-      const words = new Uint32Array(values.buffer, values.byteOffset, rowCount * 2);
-      const low = new Uint32Array(rowCount);
-      const high = new Uint32Array(rowCount);
-      const sign = values instanceof BigInt64Array ? SIGN : 0;
-      for (let start = 0; start < rowCount; start += ROWS_PER_STEP) {
-        splitWords(words, low, high, sign, start, Math.min(rowCount, start + ROWS_PER_STEP));
-        yield;
-      }
-      return { high, isOwned: true, low, missing: null };
-    }
-  }
-  if (isPlain && source.kind === 'numeric' && Array.isArray(values)) {
+  return hasExactTimes && !isInteger ? null : { isReversed: false, values };
+}
+
+export function* createSortKeys(source: TableColumnSource, rowCount: number, locale?: string): RowWork<SortKeys> {
+  const { kind } = source;
+  if (kind === 'categorical') return yield* createTextKeys(source, rowCount, locale);
+  const numbers = getOrderedNumbers(source);
+  if (numbers !== null) return { ...yield* createArrayKeys(numbers.values, rowCount), isReversed: numbers.isReversed };
+  if (kind === 'numeric' || kind === 'datetime-ns') {
     const keys = yield* createBigIntKeys(source, rowCount);
     if (keys !== null) return keys;
   }
   return yield* createNumberKeys(source.readNumber!, rowCount);
+}
+
+function* createArrayKeys(values: BigInt64Array | BigUint64Array | NumberArray, rowCount: number): RowWork<SortKeys> {
+  if (values instanceof Uint32Array) return { high: null, low: values, missing: null };
+  if (values instanceof Float32Array) return yield* createSingleKeys(values, rowCount);
+  if (values instanceof Float64Array) return yield* createNumberKeys((row) => values[row]!, rowCount);
+  if (values instanceof BigInt64Array || values instanceof BigUint64Array) {
+    const words = new Uint32Array(values.buffer, values.byteOffset, rowCount * 2);
+    const low = new Uint32Array(rowCount);
+    const high = new Uint32Array(rowCount);
+    const sign = values instanceof BigInt64Array ? SIGN : 0;
+    for (let start = 0; start < rowCount; start += ROWS_PER_STEP) {
+      splitWords(words, low, high, sign, start, Math.min(rowCount, start + ROWS_PER_STEP));
+      yield;
+    }
+    return { high, isOwned: true, low, missing: null };
+  }
+  const low = new Uint32Array(rowCount);
+  const sign = values instanceof Int8Array || values instanceof Int16Array || values instanceof Int32Array ? SIGN : 0;
+  for (let start = 0; start < rowCount; start += ROWS_PER_STEP) {
+    readIntegers(values, low, sign, start, Math.min(rowCount, start + ROWS_PER_STEP));
+    yield;
+  }
+  return { high: null, isOwned: true, low, missing: null };
+}
+
+function readIntegers(values: ArrayLike<number>, low: Uint32Array, sign: number, from: number, to: number): void {
+  for (let row = from; row < to; row += 1) low[row] = values[row]! ^ sign;
 }
 
 /** Null when a value is no whole number of 64 bits, with or without a sign. */

@@ -170,7 +170,6 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('zoomAgain', () => plot.commands.setAxisViewports({ y: { max: 0.61, min: 0.4 } }));
       await run('brushFirst', () => plot.commands.previewBrushIntervals({ x: [{ max: 0.5, min: 0.2 }] }));
       await run('brushNext', () => plot.commands.previewBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] }));
-      drags.brushDrag = await drag((step) => parallel.plot.commands.previewBrushIntervals(interval(0.55 + step * 0.002)), scatter.view);
       await run('brushCommit', () => plot.commands.commitBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] }));
       await run('filter', () => view.addFilter(range));
       await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
