@@ -132,7 +132,7 @@ function* brush(steps: number): Generator<RowMask> {
   const steps = [createRowGrid(90), createRowGrid(61)].map((grid) => createRowSteps({ max: 80, min: 10 }, grid));
   for (const styled of [false, true]) {
     let followed = 0;
-    const kept = new KeptLineCounts<Int32Array>();
+    const kept = new KeptLineCounts<Int32Array>(() => Infinity);
     const take = kept.take.bind(kept);
     kept.take = (request) => {
       const earlier = take(request);
