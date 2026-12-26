@@ -11,7 +11,6 @@ import {
 } from '../../plot-engine/core/index.js';
 import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
-import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
 import { BrushSelection } from '../core/brushSelection.js';
 import {
   normalizeParallelBrushIntervals,
@@ -21,7 +20,6 @@ import type {
   ParallelActiveBrushInterval,
   ParallelAxisViewports,
   ParallelBrushIntervals,
-  ParallelBuffers,
   ParallelFastAxisMetadata,
   ParallelParameter,
   ParallelWebgpuPackedPage,
@@ -29,6 +27,9 @@ import type {
   ParallelWebgl2HoverUpdateMetrics,
   ParallelWebgl2RendererDrawMetrics,
 } from '../core/index.js';
+import { getMarkedRows } from '../core/brushSelection.js';
+import { MarkedRows } from '../core/markedRows.js';
+import type { ParallelBrushSelectionResult, ParallelBuffers, ParallelWebgl2SelectedUpdateMetrics } from '../core/index.js';
 import type { ParallelFastTheme } from '../core/webglSegmentRenderer.js';
 import type {
   ParallelFastBrushCommandOptions,
@@ -70,7 +71,6 @@ const DEFAULT_BASE_CANVAS_CLASS = 'parallel-fast-engine-canvas';
 const DEFAULT_BASE_CANVAS_LABEL = 'Parallel coordinate canvas';
 const DEFAULT_HOST_CLASS = 'parallel-fast-engine-host';
 const DEFAULT_HOVER_CANVAS_CLASS = 'parallel-fast-engine-hover-canvas';
-const DEFAULT_SELECTED_VISUAL_UPDATE_DELAY_MS = 100;
 
 const explicitSelections = new WeakSet<object>();
 
@@ -93,12 +93,33 @@ export interface ParallelStreamTarget {
   settle(): Promise<void>;
 }
 
+interface ParallelEngineInternals {
+  getSelectedRows(): MarkedRows;
+  /** Like the command, for rows that nobody has to list. */
+  selectRows(rows: MarkedRows): void;
+  /** Without `selected`, the selection stays. */
+  update(options: Partial<ParallelFastPlotOptions>, selected?: MarkedRows): void;
+}
+
+const internals = new WeakMap<ParallelFastPlotInstance, ParallelEngineInternals>();
+
+/** @internal */
+export function getParallelInternals(plot: ParallelFastPlotInstance): ParallelEngineInternals {
+  return internals.get(plot)!;
+}
+
 const streamTargets = new WeakMap<ParallelFastPlotInstance, ParallelStreamTarget>();
 
 /** @internal */
 export function getParallelStreamTarget(plot: ParallelFastPlotInstance): ParallelStreamTarget {
   return streamTargets.get(plot)!;
 }
+
+/** The renderers of this library take rows without a list. */
+type EngineRenderer = Omit<ParallelFastRendererLike, 'updateClientViewBuffers'> & {
+  updateClientViewBuffers?(buffers: ParallelBuffers, selected?: MarkedRows): Promise<void>;
+  updateSelectedRows?(selected: MarkedRows): ParallelWebgl2SelectedUpdateMetrics;
+};
 
 export interface ParallelEngineDependencies {
   attachContextLifecycle?: (
@@ -134,7 +155,8 @@ export function createParallelEngine(
   /** The canvases that wait for the graphics card. It gives each one back on its own. */
   const lostCanvases = new Set<HTMLCanvasElement>();
   let optionsState = normalizeOptions(options);
-  let renderer: ParallelFastRendererLike | null = null;
+  let selected = MarkedRows.list(optionsState.selectedSourceIndices);
+  let renderer: EngineRenderer | null = null;
   let hoverRenderer: ParallelFastHoverRendererLike | null = null;
   let renderState: ParallelFastRenderState = 'idle';
   let renderStateMessage: string | undefined;
@@ -160,7 +182,7 @@ export function createParallelEngine(
   /** The last request that a renderer has not answered yet. */
   let openSelectionRequest: number | null = null;
   /** The rows of the brushes and how many rows of the data they come from. */
-  let brushed: { growing: GrowingColumn<Uint32Array> | null; rowCount: number; rows: Uint32Array } | null = null;
+  let brushed: { rowCount: number; rows: MarkedRows } | null = null;
   let axisViewports = cloneAxisViewports(optionsState.axisViewports);
   let axisViewportPreviewOrigin: ParallelAxisViewports | null = null;
   // The committed brushes while a gesture previews other ones.
@@ -173,11 +195,8 @@ export function createParallelEngine(
       brushIntervals,
     );
     activeBrushes = initialSelection.activeBrushes;
-    brushed = { growing: null, rowCount: optionsState.buffers.recordCount, rows: initialSelection.sourceIndices };
-    optionsState = {
-      ...optionsState,
-      selectedSourceIndices: initialSelection.sourceIndices,
-    };
+    selected = getMarkedRows(initialSelection);
+    brushed = { rowCount: optionsState.buffers.recordCount, rows: selected };
   }
 
   const previousHostClassName = hostElement.className;
@@ -375,38 +394,13 @@ export function createParallelEngine(
 
   function computeSelectionForBrushIntervals(
     nextBrushIntervals: ParallelBrushIntervals,
-  ):
-    | ReturnType<typeof selectParallelRecordIdsByBrushes> & { computeMs: number }
-    | Promise<ReturnType<typeof selectParallelRecordIdsByBrushes> & { computeMs: number }> {
-    const startedAt = performance.now();
-    const activeSelectionBrushes = getActiveBrushes(
-      nextBrushIntervals,
-      optionsState.buffers,
-    );
-    const selectionResult =
-      activeSelectionBrushes.length === 0
-        ? {
-            activeBrushes: activeSelectionBrushes,
-            selectedCount: 0,
-            sourceIndexCreationMs: 0,
-            sourceIndices: new Uint32Array(0),
-          }
-        : renderer?.selectByBrushes !== undefined
-          ? renderer.selectByBrushes(optionsState.buffers, nextBrushIntervals)
-          : selectByBrushes(
-              optionsState.buffers,
-              nextBrushIntervals,
-            );
-    if (selectionResult instanceof Promise) {
-      return selectionResult.then((result) => ({
-        ...result,
-        computeMs: performance.now() - startedAt,
-      }));
+  ): ParallelBrushSelectionResult | Promise<ParallelBrushSelectionResult> {
+    const activeSelectionBrushes = getActiveBrushes(nextBrushIntervals, optionsState.buffers);
+    if (activeSelectionBrushes.length === 0) {
+      return { activeBrushes: activeSelectionBrushes, selectedCount: 0, sourceIndexCreationMs: 0, sourceIndices: new Uint32Array(0) };
     }
-    return {
-      ...selectionResult,
-      computeMs: performance.now() - startedAt,
-    };
+    return renderer?.selectByBrushes?.(optionsState.buffers, nextBrushIntervals) ??
+      selectByBrushes(optionsState.buffers, nextBrushIntervals);
   }
 
   function computeAndCommitSelection(
@@ -419,6 +413,7 @@ export function createParallelEngine(
     // A brush without rows changes the picture too, and some renderers show the rows of a brush on their own.
     hasAppliedSelectedVisual = true;
     const selectionBrushIntervals = cloneBrushIntervals(nextBrushIntervals);
+    const startedAt = performance.now();
     const { recordCount } = optionsState.buffers;
     const selectionResult = computeSelectionForBrushIntervals(
       selectionBrushIntervals,
@@ -429,9 +424,10 @@ export function createParallelEngine(
         (result) => {
           if (disposed || requestSequence !== selectionRequestSequence) return;
           openSelectionRequest = null;
-          brushed = { growing: null, rowCount: recordCount, rows: result.sourceIndices };
+          brushed = { rowCount: recordCount, rows: getMarkedRows(result) };
           commitSelectionResult(
             result,
+            performance.now() - startedAt,
             selectionBrushIntervals,
             reason,
             source,
@@ -447,9 +443,10 @@ export function createParallelEngine(
       );
       return;
     }
-    brushed = { growing: null, rowCount: recordCount, rows: selectionResult.sourceIndices };
+    brushed = { rowCount: recordCount, rows: getMarkedRows(selectionResult) };
     commitSelectionResult(
       selectionResult,
+      performance.now() - startedAt,
       selectionBrushIntervals,
       reason,
       source,
@@ -459,49 +456,38 @@ export function createParallelEngine(
 
   /** Looks for rows of the brushes among those that a stream has added since. */
   function selectAppendedRows(): void {
-    const { buffers, selectedSourceIndices } = optionsState;
+    const { buffers } = optionsState;
     const intervals = committedBrushIntervals ?? brushIntervals;
     // A renderer can still be looking, or the app has selected other rows.
-    if (openSelectionRequest === selectionRequestSequence || brushed === null || selectedSourceIndices !== brushed.rows ||
+    if (openSelectionRequest === selectionRequestSequence || brushed === null || selected !== brushed.rows ||
       brushed.rowCount >= buffers.recordCount || getActiveBrushes(intervals, buffers).length === 0) return;
     const startedAt = performance.now();
-    const selection = new BrushSelection(buffers, intervals, brushed.rowCount);
+    const selection = new BrushSelection(buffers, intervals, brushed);
     selection.run(Infinity);
+    const { result } = selection;
     brushed.rowCount = buffers.recordCount;
-    const added = selection.result;
-    if (added.selectedCount === 0) return;
-    if (brushed.growing === null) {
-      brushed.growing = new GrowingColumn(brushed.rows, Math.max(1024, brushed.rows.length * 2));
-      brushed.growing.append(brushed.rows);
-    }
-    brushed.growing.append(added.sourceIndices);
-    const sourceIndices = brushed.growing.view();
-    markAppended(sourceIndices, brushed.rows);
-    brushed.rows = sourceIndices;
-    commitSelectionResult({
-      ...added, computeMs: performance.now() - startedAt, selectedCount: sourceIndices.length, sourceIndices,
-    }, cloneBrushIntervals(intervals), 'set', 'command', { scheduleVisualUpdate: false });
+    if (result.selectedCount === selected.count) return;
+    brushed.rows = getMarkedRows(result);
+    markAppended(brushed.rows, selected);
+    commitSelectionResult(
+      result, performance.now() - startedAt, cloneBrushIntervals(intervals), 'set', 'command', { scheduleVisualUpdate: false });
     hasAppliedSelectedVisual = true;
-    renderer?.updateSelectedSourceIndices(buffers, sourceIndices);
+    showSelectedRows();
   }
 
   function commitSelectionResult(
-    selectionResult: ReturnType<typeof selectParallelRecordIdsByBrushes> & {
-      computeMs: number;
-    },
+    selectionResult: ParallelBrushSelectionResult,
+    computeMs: number,
     selectionBrushIntervals: ParallelBrushIntervals,
     reason: NonNullable<ParallelFastBrushCommandOptions['reason']>,
     source: NonNullable<ParallelFastBrushCommandOptions['source']>,
     options: { scheduleVisualUpdate: boolean },
   ): void {
-    optionsState = {
-      ...optionsState,
-      selectedSourceIndices: selectionResult.sourceIndices,
-    };
+    const rows = selected = getMarkedRows(selectionResult);
     emitter.emit('selectionchange', {
       activeBrushes: selectionResult.activeBrushes,
       brushIntervals: selectionBrushIntervals,
-      computeMs: selectionResult.computeMs,
+      computeMs,
       filters: createParallelSelectionFilters(
         selectionResult.activeBrushes,
         optionsState.buffers,
@@ -510,7 +496,7 @@ export function createParallelEngine(
       selectedCount: selectionResult.selectedCount,
       source,
       sourceIndexCreationMs: selectionResult.sourceIndexCreationMs ?? null,
-      sourceIndices: selectionResult.sourceIndices,
+      get sourceIndices() { return rows.rows; },
     });
     if (options.scheduleVisualUpdate) {
       scheduleSelectedVisualUpdate();
@@ -551,10 +537,10 @@ export function createParallelEngine(
   }
 
   function emitProgrammaticSelectionChange(
-    sourceIndices: Uint32Array,
     source: NonNullable<ParallelFastBrushCommandOptions['source']>,
     explicit = false,
   ): void {
+    const rows = selected;
     // A brush that is still being dragged selects nothing yet.
     const committed = committedBrushIntervals ?? brushIntervals;
     const committedBrushes = getActiveBrushes(committed, optionsState.buffers);
@@ -564,10 +550,10 @@ export function createParallelEngine(
       computeMs: 0,
       filters: createParallelSelectionFilters(committedBrushes, optionsState.buffers),
       reason: 'set',
-      selectedCount: sourceIndices.length,
+      selectedCount: rows.count,
       source,
       sourceIndexCreationMs: null,
-      sourceIndices,
+      get sourceIndices() { return rows.rows; },
     };
     if (explicit) explicitSelections.add(event);
     emitter.emit('selectionchange', event);
@@ -912,13 +898,24 @@ export function createParallelEngine(
     }
   }
 
+  function selectRows(rows: MarkedRows, source: ParallelFastBrushCommandOptions['source'] = 'command'): void {
+    if (disposed) return;
+    cancelScheduledSelectedVisualUpdate();
+    selected = rows;
+    setSelectedRows(source, true);
+  }
+
   /** Rows of an app replace those of a brush that a renderer is still looking for. */
   function setSelectedRows(source: NonNullable<ParallelFastBrushCommandOptions['source']>, explicit = false): void {
     const isSelecting = openSelectionRequest === selectionRequestSequence;
     selectionRequestSequence += 1;
-    emitProgrammaticSelectionChange(optionsState.selectedSourceIndices, source, explicit);
+    emitProgrammaticSelectionChange(source, explicit);
     if (isSelecting) applySelectedVisual();
     else scheduleSelectedVisualUpdate();
+  }
+
+  function showSelectedRows(): ParallelWebgl2SelectedUpdateMetrics | undefined {
+    return renderer?.updateSelectedRows?.(selected) ?? renderer?.updateSelectedSourceIndices(optionsState.buffers, selected.rows);
   }
 
   function applySelectedVisual(): void {
@@ -926,17 +923,9 @@ export function createParallelEngine(
     if (renderer === null || openSelectionRequest === selectionRequestSequence) {
       return;
     }
-    if (
-      optionsState.selectedSourceIndices.length === 0 &&
-      !hasAppliedSelectedVisual
-    ) {
-      return;
-    }
+    if (selected.count === 0 && !hasAppliedSelectedVisual) return;
     hasAppliedSelectedVisual = true;
-    const selectedMetrics = renderer.updateSelectedSourceIndices(
-      optionsState.buffers,
-      optionsState.selectedSourceIndices,
-    );
+    const selectedMetrics = showSelectedRows()!;
     const drawMetrics = renderer.draw();
     emitMetrics({
       drawCallCount: drawMetrics?.drawCallCount,
@@ -1111,6 +1100,7 @@ export function createParallelEngine(
   }
 
   function getStateSnapshot(): ParallelFastStateSnapshot {
+    const rows = selected;
     const expanded = optionsState.buffers.webglSegmentBuffers;
     const webgl = optionsState.rendererKind === 'webgl2-segments' ? renderer?.setupMetrics : undefined;
     const segmentCount = webgl?.segmentCount ?? expanded?.segmentCount ?? 0;
@@ -1134,10 +1124,10 @@ export function createParallelEngine(
       preselectedSourceIndices: optionsState.preselectedSourceIndices,
       render: getRenderSnapshot(),
       selection: {
-        selectedCount: optionsState.selectedSourceIndices.length,
-        sourceIndices: optionsState.selectedSourceIndices,
+        selectedCount: rows.count,
+        get sourceIndices() { return rows.rows; },
       },
-      selectedSourceIndices: optionsState.selectedSourceIndices,
+      get selectedSourceIndices() { return rows.rows; },
     };
   }
 
@@ -1369,12 +1359,7 @@ export function createParallelEngine(
       setAxisViewportState(nextAxisViewports, commandOptions);
     },
     setSelectedSourceIndices(sourceIndices, options) {
-      if (disposed) {
-        return;
-      }
-      cancelScheduledSelectedVisualUpdate();
-      optionsState = { ...optionsState, selectedSourceIndices: sourceIndices };
-      setSelectedRows(options?.source ?? 'command', true);
+      selectRows(MarkedRows.list(sourceIndices), options?.source);
     },
     updateLineOpacityScale(lineOpacityScale) {
       if (disposed || renderer === null) {
@@ -1430,10 +1415,14 @@ export function createParallelEngine(
     on(event, handler) {
       return emitter.on(event, handler);
     },
-    update(partialOptions) {
+    update(
+      partialOptions: Partial<ParallelFastPlotOptions>,
+      nextSelected = partialOptions.selectedSourceIndices && MarkedRows.list(partialOptions.selectedSourceIndices),
+    ) {
       if (disposed) {
         return;
       }
+      selected = nextSelected ?? selected;
       const previousBuffers = optionsState.buffers;
       const previousPreserveDrawingBuffer = optionsState.preserveDrawingBuffer;
       optionsState = normalizeOptions({ ...optionsState, ...partialOptions });
@@ -1458,7 +1447,11 @@ export function createParallelEngine(
           }
           hoverRenderer?.updateAxisViewports?.(axisViewports);
           emitRenderState('rendering');
-          void activeRenderer.updateClientViewBuffers!(requestedBuffers).then(() => {
+          // The rows of a brush change with the visible ones, so that one picture shows both.
+          const committedNow = committedBrushIntervals ?? brushIntervals;
+          const nextRows = getActiveBrushes(committedNow, requestedBuffers).length === 0
+            ? selected : getMarkedRows(selectByBrushes(requestedBuffers, committedNow));
+          void activeRenderer.updateClientViewBuffers!(requestedBuffers, nextRows).then(() => {
             if (disposed || optionsState.buffers !== requestedBuffers || renderer !== activeRenderer) return;
             activeRenderer.updateTheme(optionsState.theme);
             hoverRenderer?.updateTheme(optionsState.theme);
@@ -1471,7 +1464,7 @@ export function createParallelEngine(
             applyPreselectedVisual();
             if (committedBrushes.length === 0) {
               applySelectedVisual();
-              emitProgrammaticSelectionChange(optionsState.selectedSourceIndices, 'command');
+              emitProgrammaticSelectionChange('command');
             } else {
               computeAndCommitSelection(committed, 'set', 'command', {
                 scheduleVisualUpdate: activeRenderer.selectByBrushes === undefined,
@@ -1512,12 +1505,12 @@ export function createParallelEngine(
           emitter.emit('brushcommit', event as ParallelFastBrushEvent & { phase: 'commit' });
           emitter.emit('brushchange', event);
         }
-        if (activeBrushes.length === 0 && partialOptions.selectedSourceIndices !== undefined &&
+        if (activeBrushes.length === 0 && nextSelected !== undefined &&
           previousBuffers.activeMask !== undefined && optionsState.buffers.activeMask !== undefined) {
           // Other rows of a client view keep the selection, as `updateClientViewBuffers` does.
           selectionRequestSequence += 1;
           recreateRenderers();
-          emitProgrammaticSelectionChange(optionsState.selectedSourceIndices, 'command');
+          emitProgrammaticSelectionChange('command');
         } else if (optionsState.deferSelectionUntilRenderer) {
           selectionRequestSequence += 1;
           recreateRenderers();
@@ -1573,15 +1566,12 @@ export function createParallelEngine(
       ) {
         applyPreselectedVisual();
       }
-      if (partialOptions.selectedSourceIndices !== undefined) {
+      if (nextSelected !== undefined) {
         cancelScheduledSelectedVisualUpdate();
         if (partialOptions.brushIntervals === undefined) {
           setSelectedRows('command');
         } else {
-          emitProgrammaticSelectionChange(
-            optionsState.selectedSourceIndices,
-            'command',
-          );
+          emitProgrammaticSelectionChange('command');
           scheduleSelectedVisualUpdate();
         }
       }
@@ -1598,6 +1588,9 @@ export function createParallelEngine(
     },
   };
 
+  internals.set(instance, {
+    getSelectedRows: () => selected, selectRows, update: instance.update.bind(instance),
+  });
   streamTargets.set(instance, {
     append(buffers, packedPages) {
       if (disposed) return true;
@@ -1653,13 +1646,7 @@ function normalizeOptions(options: ParallelFastPlotOptions): RequiredOptions {
     preselectedSourceIndices:
       options.preselectedSourceIndices ?? options.buffers.preselectedSourceIndices,
     selectedSourceIndices: options.selectedSourceIndices ?? new Uint32Array(0),
-    selectedVisualUpdateDelayMs: Math.max(
-      0,
-      normalizeFinite(
-        options.selectedVisualUpdateDelayMs,
-        DEFAULT_SELECTED_VISUAL_UPDATE_DELAY_MS,
-      ),
-    ),
+    selectedVisualUpdateDelayMs: Math.max(0, normalizeFinite(options.selectedVisualUpdateDelayMs, 0)),
     deferSelectionUntilRenderer: options.deferSelectionUntilRenderer ?? false,
     rendererKind: options.rendererKind ?? 'webgl2-segments',
     skipWebglContextLifecycle: options.skipWebglContextLifecycle ?? false,

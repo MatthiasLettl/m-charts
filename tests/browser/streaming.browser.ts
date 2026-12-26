@@ -146,7 +146,7 @@ async function mount(
       ...shared,
       dataSource: {
         ...count, batches: map(batches, ({ count: size, ids = getIds(size), x, y, z }) => ({ columns: { axisOrder: ['x', 'y', 'z'], ids, valuesByAxis: { x, y, z } } })),
-        domainsByAxis: { x: unit, y: unit, z: unit },
+        domainsByAxis: Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, { ...unit, span: unit.max - unit.min }])),
       },
     });
     plot.use(createDefaultParallelBindings());

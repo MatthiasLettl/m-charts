@@ -1,5 +1,6 @@
 import { packValues } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.js';
-import { createParallelPlot, createParallelPlotBuffers } from '../../packages/m-charts/src/plots/index.js';
+import type { ClientStyleExpression } from '../../packages/m-charts/src/client-data-view/index.js';
+import { createParallelClientDataView, createParallelPlot, createParallelPlotBuffers } from '../../packages/m-charts/src/plots/index.js';
 import type { ParallelAxisViewports } from '../../packages/m-charts/src/plots/index.js';
 
 interface Case {
@@ -308,6 +309,87 @@ export async function compareSmallPages() {
     if (Math.max(Math.abs(expected[at]! - drawn[at]!), Math.abs(expected[at + 1]! - drawn[at + 1]!)) > 2) differs++;
   }
   return { differs: differs / (expected.length / 4), painted: painted / (expected.length / 4) };
+}
+
+const from = [59, 130, 246, 255];
+const to = [225, 29, 72, 96];
+const toHex = (color: readonly number[]) => `#${color.map((part) => part.toString(16).padStart(2, '0')).join('')}`;
+
+/**
+ * Compares a plot whose client view colors and filters the rows, step by step, with one that gets the colors of the
+ * visible rows as an array. Returns the largest difference of a pixel, and the share of pixels that are off by more than 3.
+ */
+export async function compareClientView({ colorBy, renderer }: { colorBy: 'axis' | 'codes' | 'column' | 'some rows'; renderer: 'webgl2' | 'webgpu' }) {
+  const rows = 300_000;
+  let seed = 23;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const column = () => Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : (random() + random()) * 50);
+  const valuesByAxis = { a: column(), b: column(), c: column() };
+  const other = Float32Array.from({ length: rows }, () => random() * 8 - 4);
+  const codes = Array.from({ length: rows }, () => ['x', 'y', 'z'][Math.floor(random() * 3)]!);
+  const palette = { x: from, y: to, z: [20, 160, 90, 255] };
+  const mix = (share: number) => from.map((part, index) => Math.floor(part + (to[index]! - part) * share + 0.5));
+  const colorOf = (row: number): readonly number[] => {
+    if (colorBy === 'codes') return palette[codes[row] as 'x'];
+    if (colorBy === 'column') return mix((other[row]! + 4) / 8);
+    return colorBy === 'some rows' && valuesByAxis.b[row]! >= 50 ? [20, 160, 90, 255] : mix(valuesByAxis.a[row]! / 100);
+  };
+  const ids = { length: rows } as unknown as string[];
+  const buffers = createParallelPlotBuffers({ axisOrder: ['a', 'b', 'c'], ids, valuesByAxis });
+  const view = createParallelClientDataView({ buffers, fields: { codes: { kind: 'categorical', values: codes }, other: { kind: 'numeric', values: other } } });
+  const range = [toHex(from), toHex(to)] as const;
+  const color: ClientStyleExpression = colorBy === 'codes'
+    ? { field: 'codes', op: 'categorical', values: Object.fromEntries(Object.entries(palette).map(([key, value]) => [key, toHex(value)])) }
+    : colorBy === 'column' ? { domain: [-4, 4], field: 'other', op: 'continuous', range } : { domain: [0, 100], field: 'a', op: 'continuous', range };
+  const filter = (max: number) => ({ id: 'c', predicate: { field: 'c', max, min: 20, op: 'between' as const } });
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 400));
+  const read = (plot: Awaited<ReturnType<typeof createParallelPlot>>) => {
+    const canvas = host.querySelector('canvas')!;
+    const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!;
+    plot.commands.render();
+    copy.drawImage(canvas, 0, 0);
+    return copy.getImageData(0, 0, canvas.width, canvas.height).data;
+  };
+  const stepwise = await createParallelPlot(host, { buffers, clientView: { view }, renderMode: 'density', renderer });
+  let drawn: Uint8ClampedArray;
+  try {
+    // Other colors first, and rows that come and go.
+    view.addStyle({ channels: { color: colorBy === 'column' ? { ...color, range: ['#000000', '#ffffff'] } as ClientStyleExpression : { op: 'constant', value: '#ff00ff' } }, id: 'color' });
+    view.addFilter(filter(90));
+    await wait();
+    view.updateStyle('color', { channels: { color }, id: 'color' });
+    if (colorBy === 'some rows') view.addStyle({ channels: { color: { op: 'constant', value: toHex([20, 160, 90, 255]) } }, id: 'some', when: { field: 'b', op: 'gte', value: 50 } });
+    await wait();
+    for (const max of [88, 80, 82]) {
+      view.updateFilter('c', filter(max));
+      await wait();
+    }
+    drawn = read(stepwise);
+  } finally {
+    stepwise.dispose();
+  }
+  const colors = new Uint8Array(rows * 4);
+  for (let row = 0; row < rows; row++) if (valuesByAxis.c[row]! >= 20 && valuesByAxis.c[row]! <= 82) colors.set(colorOf(row), row * 4);
+  const plain = await createParallelPlot(host, {
+    buffers: createParallelPlotBuffers({ axisOrder: ['a', 'b', 'c'], color: colors, colorFormat: 'rgba8', ids, valuesByAxis }), renderMode: 'density', renderer,
+  });
+  try {
+    await wait();
+    const expected = read(plain);
+    let far = 0;
+    let most = 0;
+    let painted = 0;
+    for (let at = 0; at < expected.length; at += 4) {
+      const difference = Math.max(...[0, 1, 2].map((channel) => Math.abs(expected[at + channel]! - drawn[at + channel]!)));
+      most = Math.max(most, difference);
+      if (difference > 3) far++;
+      if (expected[at]! < 250) painted++;
+    }
+    return { far: far / (expected.length / 4), most, painted: painted / (expected.length / 4) };
+  } finally {
+    plain.dispose();
+  }
 }
 
 /**

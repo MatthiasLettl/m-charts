@@ -109,10 +109,10 @@ for (const isExpected of [false, true]) {
     axisOrder: ['a', 'b'], ...(styled && { color: color.subarray(0, count * 4), colorFormat: 'rgba8' as const }),
     ids: { length: count } as unknown as string[], valuesByAxis: { a: values.a.subarray(0, count), b: values.b.subarray(0, count) },
   });
-  const selected = Uint32Array.from({ length: total / 2 }, (_, index) => index * 2);
+  const selected = new Uint32Array(Math.ceil(total / 32)).fill(0x5555_5555);
   const [a, b] = [createRowGrid(90), createRowGrid(61)].map((grid) => createRowSteps({ max: 80, min: 10 }, grid));
   for (const styled of [false, true]) {
-    const kept = new KeptLineCounts<Int32Array>();
+    const kept = new KeptLineCounts<Int32Array>(() => Infinity);
     const take = kept.take.bind(kept);
     let followed = 0;
     kept.take = (request) => {
@@ -126,10 +126,10 @@ for (const isExpected of [false, true]) {
       const buffers = show(count, styled);
       // The two layers of a chart, and other steps after a zoom.
       for (const layer of [0, 1]) {
-        const rows = layer === 0 ? undefined : selected.subarray(0, count >>> 1);
+        const marked = layer === 0 ? undefined : selected.slice(0, Math.ceil(count / 32));
         const request: LineCountRequest = {
           a: a!, axisA: 'a', axisB: 'b', b: count > 600_000 ? a! : b!, motion: false,
-          layer: { buffers, count: rows?.length ?? count, ...(rows && { rows }), styled: styled && layer === 0, version: version++ },
+          layer: { buffers: { ...buffers, activeMask: marked }, count: marked ? Math.ceil(count / 2) : count, layer, styled: styled && layer === 0, version: version++ },
         };
         const counter = new CpuLineCount({ ...request, layer: { ...request.layer, series: series[layer]! } }, undefined, kept);
         while (!counter.run(0)) assert.ok(counter.started);
