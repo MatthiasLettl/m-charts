@@ -368,5 +368,10 @@ assert.deepEqual(
   resolveLineRange({ axisOrder: ['a'], domainsByAxis: { a: { max: -Infinity, min: Infinity, span: -Infinity } } }, 'a', {}).range,
   { max: 0.5, min: -0.5 }, 'an axis without values has a range that can be drawn',
 );
+for (const viewport of [{ max: Infinity, min: 0 }, { max: 3, min: Number.NaN }, { max: 1, min: 2 }]) {
+  assert.deepEqual(
+    resolveLineRange({ axisOrder: ['a'], domainsByAxis: { a: { max: 9, min: 1, span: 8 } } }, 'a', { a: viewport }).range, { max: 9, min: 1 },
+  );
+}
 
 console.log('parallel line table tests passed');

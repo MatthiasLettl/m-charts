@@ -180,7 +180,8 @@ export function resolveLineRange(
   }
   const domain = { max, min };
   const viewport = viewports[axis];
-  return { domain, range: viewport && viewport.max > viewport.min ? { max: viewport.max, min: viewport.min } : domain };
+  const span = viewport ? viewport.max - viewport.min : 0;
+  return { domain, range: span > 0 && span < Infinity ? { max: viewport!.max, min: viewport!.min } : domain };
 }
 
 /** Raw values of one axis in display units, from 0 at the lower edge of the canvas to 1. */

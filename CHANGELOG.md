@@ -108,6 +108,8 @@ from 8 to 55. All numbers are in the
 - With WebGPU, rows that your app selected in parallel coordinates right after a brush could be replaced by
   those of the brush.
 - With WebGL2, a brush without any rows did not dim the density of parallel coordinates until the next change.
+- `createParallelBuffers` returned an infinite domain for an axis without any values. It goes from 0 to 0 now, as
+  with `createParallelPlotBuffers`.
 - Scatter streams that paused while the GPU was busy did not show their last rows until the next change.
 - Streams of parallel coordinates drew all values of an axis as 0 when its batches came as
   `Float64Array`.

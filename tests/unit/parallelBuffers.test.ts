@@ -24,10 +24,14 @@ const buffers = createParallelBuffers(dataset, {
   includeWebglSegmentBuffers: true,
 });
 
-assert.deepEqual(
-  createLibraryBuffers(makeDataset([makeRecord('a', Number.NaN, 1, 1, 1, 1), makeRecord('b', Number.NaN, 2, 1, 1, 1)])).domainsByAxis.throughput,
-  { max: 0, min: 0, span: 0 }, 'an axis without values has a finite domain',
-);
+// An axis without values has a finite domain. An axis that is shown twice keeps its values.
+{
+  const some = makeDataset([Number.NaN, Number.NaN, 30, 50].map((latency, row) => makeRecord(`r${row}`, Number.NaN, latency, 1, 1, 1)));
+  const { domainsByAxis } = createLibraryBuffers({
+    ...some, metadata: { ...some.metadata, attributes: { ...some.metadata.attributes, parameters: ['throughput', 'latency', 'throughput', 'latency'] } },
+  });
+  assert.deepEqual(domainsByAxis, { latency: { max: 50, min: 30, span: 20 }, throughput: { max: 0, min: 0, span: 0 } });
+}
 
 assert.equal(buffers.recordCount, 3);
 assert.equal(buffers.axisCount, 5);
