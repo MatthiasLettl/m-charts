@@ -47,6 +47,7 @@ export type TableFileProblem =
   | 'This file has no columns with numbers, dates or a few repeated values.'
   | 'This file has no rows.'
   | 'This file is empty.'
+  | 'This file needs more memory than this browser has.'
   | 'This file only has nested columns.'
   | 'This is not a CSV or Parquet file.';
 

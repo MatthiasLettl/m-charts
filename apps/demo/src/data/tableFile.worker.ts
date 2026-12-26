@@ -101,8 +101,14 @@ async function read({ input, limits, showsRows, size }: TableFileQuestion): Prom
     }));
   } catch (error) {
     if (!(error instanceof TableFileError)) console.error(error);
-    scope.postMessage({ problem: error instanceof TableFileError ? error.problem : null, type: 'error' });
+    scope.postMessage({ problem: findProblem(error), type: 'error' });
   }
+}
+
+/** Every browser has its own words for memory that it cannot get, and another worker only sends the text. */
+function findProblem(error: unknown): TableFileProblem | null {
+  if (error instanceof TableFileError) return error.problem;
+  return /out of memory|allocation failed|grow (?:instance )?memory/iu.test(String(error)) ? 'This file needs more memory than this browser has.' : null;
 }
 
 if (scope.name === PART_READER) readParts();
