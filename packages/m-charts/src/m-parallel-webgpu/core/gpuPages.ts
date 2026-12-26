@@ -84,6 +84,15 @@ export class ParallelGpuPages {
     return this.columns.get(axis)!;
   }
 
+  /** The first and the last stored value of a range. The first one is larger if there is none. */
+  storedRange(axis: string, { max, min }: { max: number; min: number }): readonly [first: number, last: number] {
+    const domain = this.buffers.domainsByAxis[axis]!;
+    if (min > domain.max || max < domain.min) return [1, 0];
+    const { offset, origin, scale } = packedSteps(this.buffers, axis);
+    const step = (value: number) => Math.min(MISSING - 1, Math.max(0, Math.floor((value - origin) * scale + offset)));
+    return scale === 0 ? [0, MISSING - 1] : [step(min), step(max)];
+  }
+
   /** Where shaders find the colors of a page, and the palette. */
   colorResources({ colors, values }: ParallelGpuPage): GPUBufferBinding[] {
     return [{ buffer: colors ?? values }, { buffer: this.palette ?? values }];

@@ -61,6 +61,24 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(together).toBeCloseTo(apart, 3);
   });
 
+  // The CPU finds the rows of a dragged brush for fewer rows, a shader for more.
+  for (const [rows, filters] of [[300_000, false], [1_200_000, false], [1_200_000, true]] as const) {
+    test(`${renderer} parallel plots show ${rows} rows of a brush while it is dragged${filters ? ' next to a filter' : ''}`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareDraggedBrushes(options),
+        { fixture, options: { filters, renderer, rows } });
+      expect(errors).toEqual([]);
+      expect(result).toMatchObject({ cancelled: 0, committed: 0, selectedCount: 0 });
+      expect(result.changed).toBeGreaterThan(0.2);
+      expect(result.dragged).toBeLessThan(0.001);
+      expect(result.other).toBeLessThan(0.001);
+    });
+  }
+
   for (const colorBy of ['axis', 'codes', 'column', 'some rows']) {
     test(`${renderer} parallel plots show the colors and rows of a client view like those of the data: ${colorBy}`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);

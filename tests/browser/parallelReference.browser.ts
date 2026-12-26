@@ -393,6 +393,82 @@ export async function compareClientView({ colorBy, renderer }: { colorBy: 'axis'
 }
 
 /**
+ * Drags brushes and compares the pictures: while the drag goes on with the ones of the same brushes set at once, after a
+ * cancel with the ones before it, and after the end again. Returns the shares of pixels that are off by more than 3.
+ */
+export async function compareDraggedBrushes({ filters, renderer, rows }: { filters: boolean; renderer: 'webgl2' | 'webgpu'; rows: number }) {
+  let seed = 31;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const column = () => Float32Array.from({ length: rows }, (_, row) => row < 2 ? row * 100 : row % 40 === 0 ? Number.NaN : (random() + random()) * 50);
+  const buffers = createParallelPlotBuffers({
+    axisOrder: ['a', 'b', 'c'], ids: { length: rows } as unknown as string[],
+    valuesByAxis: { a: column(), b: column(), c: Uint8Array.from({ length: rows }, () => random() * 101) },
+  });
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 500));
+  const create = async () => {
+    if (!filters) return createParallelPlot(host, { buffers, renderMode: 'density', renderer });
+    const view = createParallelClientDataView({ buffers });
+    view.addFilter({ id: 'c', predicate: { field: 'c', max: 70, min: 0, op: 'between' } });
+    return createParallelPlot(host, { buffers, clientView: { view }, renderMode: 'density', renderer });
+  };
+  const read = (plot: Awaited<ReturnType<typeof create>>) => {
+    const canvas = host.querySelector('canvas')!;
+    const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!;
+    plot.commands.render();
+    copy.drawImage(canvas, 0, 0);
+    return copy.getImageData(0, 0, canvas.width, canvas.height).data;
+  };
+  const farPixels = (left: Uint8ClampedArray, right: Uint8ClampedArray) => {
+    let far = 0;
+    for (let at = 0; at < left.length; at++) if (Math.abs(left[at]! - right[at]!) > 3) far++;
+    return far / left.length;
+  };
+  const first = { a: { max: 45, min: 20 } };
+  const last = { a: [{ max: 40, min: 10 }, { max: 90, min: 70 }], b: { max: 60, min: 30.5 }, c: [{ max: 20, min: 3 }, { max: 66, min: 40 }] };
+  let expected: Uint8ClampedArray;
+  let selectedCount: number;
+  const plain = await create();
+  try {
+    plain.commands.commitBrushIntervals(last);
+    await wait();
+    expected = read(plain);
+    selectedCount = plain.commands.getStateSnapshot().selection.selectedCount;
+  } finally {
+    plain.dispose();
+  }
+  const plot = await create();
+  try {
+    await wait();
+    const without = read(plot);
+    for (let max = 30; max <= 45; max++) {
+      plot.commands.previewBrushIntervals({ a: { max, min: 20 } });
+      await new Promise(requestAnimationFrame);
+    }
+    await wait();
+    const dragged = read(plot);
+    plot.commands.cancelBrushPreview();
+    await wait();
+    const cancelled = read(plot);
+    plot.commands.commitBrushIntervals(first);
+    await wait();
+    const committed = read(plot);
+    plot.commands.previewBrushIntervals(last);
+    await wait();
+    const other = read(plot);
+    plot.commands.commitBrushIntervals(last);
+    await wait();
+    return {
+      cancelled: farPixels(cancelled, without), changed: farPixels(dragged, without), committed: farPixels(read(plot), expected),
+      dragged: farPixels(dragged, committed), other: farPixels(other, expected),
+      selectedCount: plot.commands.getStateSnapshot().selection.selectedCount - selectedCount,
+    };
+  } finally {
+    plot.dispose();
+  }
+}
+
+/**
  * Steps of a slanted line may sit one pixel further. So `missing` and `extra`
  * are shares of pixels that differ from all pixels around them in the other
  * picture, and `tone` is the largest difference between averages of 16 by 16.
