@@ -85,7 +85,7 @@ How to name categories and times on an axis is described under
 
 ## From a server, only what is needed
 
-A chart takes 25 million rows, and a database may have more. Then load the aggregate or
+A chart takes tens of millions of rows, and a database may have more. Then load the aggregate or
 the range that people look at. `viewportchange` with `phase: 'commit'` tells you the
 visible range, and the `filters` in `selectionchange` describe a selection as conditions
 for your query:

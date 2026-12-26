@@ -309,8 +309,8 @@ factory aliases, shared option shape, bindings, overlays, commands, events,
 callback payloads, and shared CSS hooks. Existing integrations can switch the
 import from `@matthiaslettl/m-charts/m-scatter` to `@matthiaslettl/m-charts/m-scatter-webgpu`; WebGPU startup
 and device recovery then report through the shared lifecycle events. Its
-creation-only renderer options, asynchronous startup gates, and representative
-high-density point rendering are the documented backend-specific additions.
+creation-only renderer options and asynchronous startup gates are the documented
+backend-specific additions.
 The histogram engine follows the same separation: `m-histogram` remains the
 unchanged WebGL2-compatible entry point, while `m-histogram-webgpu` is its
 export/type superset and swaps in the asynchronous WebGPU renderer.
@@ -329,6 +329,31 @@ Dense hover groups combine GPU picking and segment projection in one pass with
 screen-bounded geometry storage. Hover draws reuse this GPU result without
 re-uploading membership or scanning the dataset again. Parallel client controls retain worker-packed upload pages and
 lazy semantic columns to avoid blocking large-dataset startup.
+
+### Drawing many rows
+
+A picture stands for every row, and the work depends on the pixels. Each chart has its own way
+there, in its `core` folder. The comments in the files name the papers behind them.
+
+| Chart | How | Start reading at |
+| --- | --- | --- |
+| Scatter points, map points | Draws rows in phases and leaves out marks that others cover | `plot-engine/core/coverage.ts`, `webglCoverage.ts`, `plot-engine-webgpu/core/coverage.ts` |
+| Heatmaps, bubbles | Count all rows in slices, then draw a few thousand marks | `m-scatter/core/heatmap.ts`, `bubbles.ts`, `bubblePlaces.ts` |
+| Density overview | Adds up all points per block of pixels on the GPU | `m-scatter/core/densityOverview.ts` |
+| Lines | Prepared peaks per pixel column, in pictures that the GPU moves | `m-line/core/lineLevels.ts`, `linePicture.ts`, `lineCover.ts` |
+| Map paths | Prepared levels without details below a pixel | `m-map/core/pathDetail.ts` |
+| Histograms | Order the values once, then look up each bin | `m-histogram/core/valueOrder.ts`, `orderedRanks.ts` |
+| Parallel coordinates | Count the rows between two axes per pair of pixels, on the GPU | `m-parallel/core/lineField.ts`, `lineCounting.ts` |
+| Linked plots | Look only at the rows that a brush adds or removes | `plot-link/previewFrames.ts` and the client views |
+
+Some rules hold for all of them:
+
+- A moving view never waits. The last picture moves, and a new view does not cancel the picture
+  in work.
+- Work on many rows is a generator that yields every few milliseconds. `workRun.ts` and
+  `pauses.ts` run it between two frames. GPU work comes in parts as well, sized by its measured time.
+- A picture at rest is exact, except for maps with more than 4 million rows of paths or 500,000
+  directions. Tests compare it with a plain drawing of every row, in both renderers.
 
 Keep reusable `core` and `engine` modules independent of React, React Router,
 demo routes, generated fixtures, app state, theme modules, local environment

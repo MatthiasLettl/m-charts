@@ -4,21 +4,22 @@ description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen reali
 source: 8b4fb124cd04
 ---
 
-Mit den Standards fühlt sich eine Million Zeilen auf jedem Rechner der letzten Jahre sofort an, und 10 bis
-25 Millionen gehen auf einem guten. Diese Seite ist für die Fälle, in denen das nicht reicht.
+Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
+auf jedem guten Rechner. Diese Seite ist für die Fälle, in denen das nicht reicht.
 
 ## Wie viele Zeilen
 
 | | Realistisch |
 | --- | --- |
 | Handys | 1 Million |
-| Bürolaptops ohne Grafikkarte | 1 bis 3 Millionen |
-| Aktuelle Laptops und Desktop-Rechner | 10 bis 25 Millionen |
+| Bürolaptops ohne Grafikkarte | 5 Millionen |
+| Aktuelle Laptops und Desktop-Rechner | 25 Millionen, bei Streudiagrammen und Karten bis 100 Millionen |
 
 Zwei Zahlen entscheiden. **Speicher:** Jede Zeile braucht 4 Byte pro `Float32`-Spalte in deiner Seite und
 etwa noch einmal so viel auf der Grafikkarte. **Pixel:** Ein großes Fenster auf einem hochauflösenden
 Bildschirm kostet mehr als zusätzliche Zeilen. Gemessene Zahlen stehen in den
-[Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
+[Messungen](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), und der
+[Gerätetest](https://m-charts.matthiaslettl.com/lab) der Demo findet die Grenze deines eigenen Rechners.
 
 ## Wird die Grafikkarte überhaupt genutzt?
 
@@ -39,7 +40,8 @@ falls verfügbar“ aus.
 
 ## Die Daten vorbereiten
 
-- **Sortiere nach X.** Streudiagramme und Linien starten dann schneller.
+- **Sortiere nach X.** Linien starten dann schneller, und Streudiagramme finden den Punkt unter dem Zeiger
+  sofort.
 - **Nimm `Float32Array`**, wo sieben Stellen reichen.
 - **Übergib, was du weißt.** `dataDomain` bei Streudiagrammen und Linien und `domain` bei Histogrammen
   sparen je einen Durchlauf über alle Zeilen.

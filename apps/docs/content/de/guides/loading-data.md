@@ -62,7 +62,7 @@ Wie du Kategorien und Zeiten auf einer Achse benennst, steht unter
 
 ## Von einem Server nur das Nötige
 
-Ein Diagramm nimmt 25 Millionen Zeilen, und eine Datenbank hat vielleicht mehr. Lade dann die
+Ein Diagramm nimmt viele Millionen Zeilen, und eine Datenbank hat vielleicht noch mehr. Lade dann die
 Zusammenfassung oder den Bereich, den jemand ansieht. `viewportchange` mit `phase: 'commit'` nennt dir
 den sichtbaren Bereich, und `filters` in `selectionchange` beschreibt eine Auswahl als Bedingungen für
 deine Abfrage:

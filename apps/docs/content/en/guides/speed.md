@@ -3,21 +3,23 @@ title: Speed
 description: What makes a chart fast or slow, how many rows are realistic, and how to find the cause when it stutters.
 ---
 
-With the defaults, a million rows feel instant on any computer of the last years, and 10 to
-25 million work on a good one. This page is for the cases where that is not enough.
+With the defaults, 5 million rows are fluid even on an office laptop from 2016, and 25 million on
+any good computer. This page is for the cases where that is not enough.
 
 ## How many rows
 
 | | Realistic |
 | --- | --- |
 | Phones | 1 million |
-| Office laptops without a graphics card | 1 to 3 million |
-| Current laptops and desktop computers | 10 to 25 million |
+| Office laptops without a graphics card | 5 million |
+| Current laptops and desktop computers | 25 million, and up to 100 million in scatter plots and maps |
 
 Two numbers decide. **Memory:** each row takes 4 bytes per `Float32` column in your page, and
 about the same on the graphics card. **Pixels:** a large window on a high-resolution screen
 costs more than more rows do. Measured numbers are in the
-[benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md).
+[benchmarks](https://github.com/MatthiasLettl/m-charts/blob/main/docs/benchmarks.md), and the
+[device test](https://m-charts.matthiaslettl.com/lab) of the demo finds the limit of your own
+computer.
 
 ## Is the graphics card used at all?
 
@@ -42,7 +44,8 @@ acceleration when available" is off.
 
 ## Prepare the data
 
-- **Sort by X.** Scatter plots and lines start faster then.
+- **Sort by X.** Lines start faster then, and scatter plots find the point under the pointer at
+  once.
 - **Use `Float32Array`** where seven digits are enough.
 - **Pass what you know.** `dataDomain` in scatter plots and lines and `domain` in histograms
   each save a scan over all rows.

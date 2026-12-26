@@ -27,9 +27,8 @@ Befehle, Ereignisse und Gesten sind die der normalen Diagramme.
 ## Was anders ist
 
 - **Nichts weicht aus.** Höre auf `renderstatechange` und `contextlost`, oder warte bei WebGPU auf `ready`.
-- **WebGL2 zählt mit JavaScript**, außer du setzt `aggregationBackend: 'auto'`.
-- **Histogramme mit WebGL2** wenden eine Balkenbreite auf alle Teildiagramme eines Parameters an, außer du
-  setzt `aggregationBackend`.
+- **Histogramme mit WebGL2** zählen mit JavaScript und wenden eine Balkenbreite auf alle Teildiagramme
+  eines Parameters an, außer du setzt `aggregationBackend`.
 - **WebGPU** kann mehr: `interactive` ist mit dem ersten Bild erfüllt, `ready` mit dem vollständigen,
   `getWebgpuDiagnostics()` zeigt Zeiten und Speicher, und `waitForGpuIdle()` wartet auf alle bisherige
   Arbeit.
