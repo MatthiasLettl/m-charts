@@ -126,9 +126,9 @@ export function buildHistogramAggregation(
   // Callers may write to their arrays between two calls.
   rows.forgetRequest();
   const selected = request.selectedSourceIndices;
-  const result = buildHistogramBins(columns, {
+  // New arrays, as the rows of a mask or a selection are known by their array.
+  const result = buildHistogramBins({ ...columns, activeMask: columns.activeMask?.slice() }, {
     ...request,
-    // A new array, as the rows of a selection are known by their array.
     ...(selected instanceof Uint32Array && { selectedSourceIndices: selected.slice() }),
   }, {
     // Preserve the parameter-wide defaults of the original WebGL2 helper.

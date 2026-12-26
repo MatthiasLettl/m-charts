@@ -169,6 +169,8 @@ interface AggregatePlotResources {
   readonly cellHeightPx: number;
   readonly cellWidthPx: number;
   readonly instances: AggregateInstances;
+  /** Bubbles never get larger than that. */
+  readonly maxRadiusPx: number;
   readonly plotId: string;
   readonly uniformBuffer: GPUBuffer;
   readonly yKey: string;
@@ -1420,7 +1422,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (frame === null) return;
     this.exactFrame = null;
     this.canceledFrameCount += 1;
-    frame.timing?.cancel();
+    frame.timing?.cancel?.();
   }
 
   /** Hands the steps of a frame to the GPU, as many at once as it finishes in a short time. */
@@ -1729,6 +1731,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
             canvasWidth: gpu.cacheWidth,
             cellHeightPx: aggregatePlot.cellHeightPx,
             cellWidthPx: aggregatePlot.cellWidthPx,
+            maxRadiusPx: aggregatePlot.maxRadiusPx,
             mode: visualizationMode,
             devicePixelRatio: this.devicePixelRatio,
             opacityScale: normalizeFastScatterOpacityScale(options.opacityScale),
@@ -2042,7 +2045,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           instances = createAggregateInstances(device, data, source.aggregateCount, origin, source);
           uploadBytes += data.byteLength;
         }
-        return createAggregatePlot(device, gpu, subplot, instances, radii.single, radii.perRow);
+        return createAggregatePlot(device, gpu, subplot, instances, radii.single, radii.perRow, radii.max);
       });
     } else {
       const palette = normalizeFastScatterHeatmapPalette(this.options.heatmapPalette);
@@ -2473,7 +2476,7 @@ function createAggregateInstances(
 
 function createAggregatePlot(
   device: GPUDevice, gpu: GpuResources, { plotId, yKey }: { readonly plotId: string; readonly yKey: string },
-  instances: AggregateInstances, cellWidthPx: number, cellHeightPx: number,
+  instances: AggregateInstances, cellWidthPx: number, cellHeightPx: number, maxRadiusPx = 0,
 ): AggregatePlotResources {
   const uniformBuffer = device.createBuffer({
     label: `m-scatter-webgpu/aggregate/${plotId}/uniforms`,
@@ -2487,7 +2490,7 @@ function createAggregatePlot(
       { binding: 1, resource: { buffer: instances.buffer } },
     ],
   });
-  return { bindGroup, cellHeightPx, cellWidthPx, instances, plotId, uniformBuffer, yKey };
+  return { bindGroup, cellHeightPx, cellWidthPx, instances, maxRadiusPx, plotId, uniformBuffer, yKey };
 }
 
 function deleteAggregatePlots(plots: readonly AggregatePlotResources[], kept: readonly AggregatePlotResources[] = []): void {
@@ -2591,6 +2594,7 @@ interface AggregateUniformInput {
   cellHeightPx: number;
   cellWidthPx: number;
   devicePixelRatio: number;
+  maxRadiusPx?: number;
   mode: 'bubble' | 'heatmap' | 'point';
   opacityScale: number;
   plotHeight: number;
@@ -2638,7 +2642,7 @@ function writeAggregateUniforms(
     input.opacityScale,
     input.theme.alphaScaleMultiplier ?? 1,
   ], 28);
-  values.set([input.cellWidthPx, input.cellHeightPx, 0, 0], 32);
+  values.set([input.cellWidthPx, input.cellHeightPx, input.maxRadiusPx ?? 0, 0], 32);
   device.queue.writeBuffer(buffer, 0, values);
 }
 

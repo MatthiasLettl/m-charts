@@ -10,7 +10,7 @@ export interface FastScatterBubbleProgram {
     color: WebGLUniformLocation;
     hoverOverlayColor: WebGLUniformLocation;
     opacityScale: WebGLUniformLocation;
-    /** Device pixels of a bubble with one row, and of every further row. */
+    /** Device pixels of a bubble with one row, of every further row, and of the largest one. */
     radii: WebGLUniformLocation;
     selectedOverlayColor: WebGLUniformLocation;
     themeAlphaScaleMultiplier: WebGLUniformLocation;
@@ -63,7 +63,7 @@ in vec2 a_corner;
 uniform vec2 u_xRange;
 uniform vec2 u_yRange;
 uniform vec4 u_color;
-uniform vec2 u_radii;
+uniform vec3 u_radii;
 uniform float u_opacityScale;
 uniform float u_themeAlphaScaleMultiplier;
 uniform float u_themeColorMixAmount;
@@ -77,22 +77,20 @@ out float v_selectedFraction;
 out vec2 v_local;
 
 void main() {
-  float xSpan = max(u_xRange.y - u_xRange.x, 0.000000001);
-  float ySpan = max(u_yRange.y - u_yRange.x, 0.000000001);
+  float xSpan = max(u_xRange.y - u_xRange.x, 1e-30);
+  float ySpan = max(u_yRange.y - u_yRange.x, 1e-30);
   float clipX = ((a_bubble.x - u_xRange.x) / xSpan) * 2.0 - 1.0;
   float clipY = ((a_bubble.y - u_yRange.x) / ySpan) * 2.0 - 1.0;
-  float radiusPx = max(u_radii.x + u_radii.y * a_bubble.z, 1.0);
+  // While the view moves, bubbles come in that were not there when the radii were chosen.
+  float radiusPx = max(min(u_radii.x + u_radii.y * a_bubble.z, u_radii.z), 1.0);
   vec2 glyphClipSize = vec2(
     (radiusPx / max(u_viewportSizePx.x, 1.0)) * 2.0,
     (radiusPx / max(u_viewportSizePx.y, 1.0)) * 2.0
   );
+  // The buffer has all bubbles, also those that the counts for this view leave out.
   bool culled =
-    abs(clipX) > 1000000.0 ||
-    abs(clipY) > 1000000.0 ||
-    clipX < -1.0 - glyphClipSize.x ||
-    clipX > 1.0 + glyphClipSize.x ||
-    clipY < -1.0 - glyphClipSize.y ||
-    clipY > 1.0 + glyphClipSize.y;
+    a_bubble.x < u_xRange.x || a_bubble.x > u_xRange.y ||
+    a_bubble.y < u_yRange.x || a_bubble.y > u_yRange.y;
 
   v_color = vec4(
     mix(u_color.rgb, u_themeColorMixColor, clamp(u_themeColorMixAmount, 0.0, 1.0)),
@@ -198,8 +196,8 @@ out float v_selectedFraction;
 out vec2 v_local;
 
 void main() {
-  float xSpan = max(u_xRange.y - u_xRange.x, 0.000000001);
-  float ySpan = max(u_yRange.y - u_yRange.x, 0.000000001);
+  float xSpan = max(u_xRange.y - u_xRange.x, 1e-30);
+  float ySpan = max(u_yRange.y - u_yRange.x, 1e-30);
   float clipX = ((a_centerX - u_xRange.x) / xSpan) * 2.0 - 1.0;
   float clipY = ((a_centerY - u_yRange.x) / ySpan) * 2.0 - 1.0;
   float clipHalfWidth = (a_halfWidthAxis / xSpan) * 2.0;

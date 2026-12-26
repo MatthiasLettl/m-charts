@@ -1,7 +1,7 @@
 export interface WebgpuTimestampFrame {
   readonly timestampWrites: GPURenderPassTimestampWrites;
   /** For a frame that is not submitted. */
-  cancel(): void;
+  cancel?(): void;
   resolve(encoder: GPUCommandEncoder): void;
   submitted(): void;
 }
@@ -33,8 +33,12 @@ export class WebgpuTimestampProfiler {
 
   /** All profilers of a device share their queries, so the number of slots has no effect anymore. */
   constructor(device: GPUDevice, supported: boolean, slotCount?: number);
-  constructor(device: GPUDevice, readonly supported: boolean) {
+  constructor(device: GPUDevice, supported: boolean) {
     this.entry = supported ? getQueries(device) : null;
+  }
+
+  get supported(): boolean {
+    return this.entry !== null;
   }
 
   beginFrame(onComplete?: (durationMs: number) => void): WebgpuTimestampFrame | null {

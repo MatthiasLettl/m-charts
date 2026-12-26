@@ -53,7 +53,10 @@ export function prepareHistogramAggregationState(
   columns: HistogramColumns,
   plotSpec: Pick<HistogramPlotSpec, 'parameters'>,
 ): HistogramAggregationPreparedState {
-  return prepareHistogramRows(new HistogramRows(columns.valuesByParameter, columns.ids.length), plotSpec);
+  const state = prepareHistogramRows(new HistogramRows(columns.valuesByParameter, columns.ids.length), plotSpec);
+  // Reads everything now, so that a plan stays as it is when the caller writes to the columns afterwards.
+  for (const plan of state.parameterPlanByKey.values()) Object.values(plan);
+  return state;
 }
 
 /** @internal A state only finds out what a build asks for. */

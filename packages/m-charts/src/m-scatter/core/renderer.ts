@@ -1745,7 +1745,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     gl.uniform3f(uniforms.themeColorMixColor, mix[0] / 255, mix[1] / 255, mix[2] / 255);
     gl.uniform2f(uniforms.xRange, sharedXRange.min - buffers.origin.x, sharedXRange.max - buffers.origin.x);
     gl.uniform2f(uniforms.yRange, yRange.min - buffers.origin.y, yRange.max - buffers.origin.y);
-    gl.uniform2f(uniforms.radii, radii.single * pixelRatio, radii.perRow * pixelRatio);
+    gl.uniform3f(uniforms.radii, radii.single * pixelRatio, radii.perRow * pixelRatio, radii.max * pixelRatio);
     gl.uniform2f(uniforms.viewportSizePx, deviceRect.widthCssPx, deviceRect.heightCssPx);
     gl.bindVertexArray(buffers.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffers.buffer);

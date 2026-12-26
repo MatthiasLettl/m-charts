@@ -52,8 +52,8 @@ export class LineLookup {
 
   constructor(private readonly area: LineLookupArea) {
     const { heightPx, leftPx, pointerX, widthPx, xEnd, xMax, xMin, yMax, yMin } = area;
-    this.scaleX = widthPx / Math.max(1e-9, xMax - xMin);
-    this.scaleY = heightPx / Math.max(1e-9, yMax - yMin);
+    this.scaleX = widthPx / Math.max(1e-300, xMax - xMin);
+    this.scaleY = heightPx / Math.max(1e-300, yMax - yMin);
     // Rows outside of the view only matter for the segments that lead to them.
     this.reachStart = Math.max(xMin, xMin + (pointerX - REACH_CSS_PX - leftPx) / this.scaleX);
     this.reachEnd = Math.min(xEnd, xMin + (pointerX + REACH_CSS_PX - leftPx) / this.scaleX);

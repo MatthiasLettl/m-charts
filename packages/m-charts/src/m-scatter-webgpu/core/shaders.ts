@@ -472,7 +472,7 @@ struct AggregateUniforms {
   themeMix: vec4f,
   borderColor: vec4f,
   params: vec4f,
-  // In CSS pixels. Cells: their size. Bubbles: the radius with one row, and of every further row.
+  // In CSS pixels. Cells: their size. Bubbles: the radius with one row, of every further row, and the largest one.
   cellSize: vec4f,
 };
 
@@ -492,7 +492,8 @@ fn readInstance(index: u32) -> AggregateInstance {
   if (uniforms.params.x < 0.5) {
     let bubble = bitcast<vec4f>(instances[index]);
     let hovered = select(0.0, 1.0, bubble.w >= 2.0);
-    let radius = uniforms.cellSize.x + uniforms.cellSize.y * bubble.z;
+    // While the view moves, bubbles come in that were not there when the radii were chosen.
+    let radius = min(uniforms.cellSize.x + uniforms.cellSize.y * bubble.z, uniforms.cellSize.z);
     return AggregateInstance(bubble.xy, vec2f(radius), 0u, bubble.w - 2.0 * hovered, hovered);
   }
   let place = bitcast<vec4f>(instances[index * 2u]);
@@ -565,8 +566,12 @@ fn aggregateVertex(
     bubbleMode,
   );
   let themeAlpha = select(1.0, uniforms.params.w, bubbleMode);
+  // The buffer has all bubbles, also those that the counts for this view leave out.
+  let isOutside = bubbleMode && (
+    any(instance.center < uniforms.ranges.xz) || any(instance.center > uniforms.ranges.yw)
+  );
   var output: AggregateVertexOutput;
-  output.position = vec4f(clip, 0.0, 1.0);
+  output.position = select(vec4f(clip, 0.0, 1.0), vec4f(2.0, 2.0, 0.0, 1.0), isOutside);
   output.color = vec4f(mixedRgb, rawColor.a * uniforms.params.z * themeAlpha);
   output.local = corner;
   output.selectedFraction = clamp(instance.selectedFraction, 0.0, 1.0);

@@ -17,7 +17,7 @@ const MAX_PER_CELL = 4;
 const SCAN_WORDS = BLOCK_ROWS / 32;
 
 export type BubbleColumns = Pick<
-  FastScatterPointColumns, 'activeMask' | 'color' | 'colorFormat' | 'sourceIndex' | 'x' | 'y'
+  FastScatterPointColumns, 'activeMask' | 'color' | 'colorFormat' | 'sourceIndex' | 'x' | 'xOrder' | 'y'
 >;
 
 /** Selected rows by row, and how many of them every place has. */
@@ -86,8 +86,9 @@ export function* collectBubbles(
   }
   yield;
   const bounds = { xMax, xMin, yMax, yMin };
-  const { x: xValues } = columns;
-  const rows = getVisibleRows(xValues, view.xRange, isScatterXSorted(xValues));
+  const { x: xValues, xOrder } = columns;
+  // An order from the app tells nothing about the rows themselves.
+  const rows = getVisibleRows(xValues, view.xRange, xOrder === undefined && isScatterXSorted(xValues));
   // Half of the limit is left for places with several rows, unless they need less.
   const limit = Math.max(view.limit - placeCount, Math.floor(view.limit / 2));
   const singles = new PixelPicker(limit, rows.end - rows.start > limit, selection !== null, view, bounds);

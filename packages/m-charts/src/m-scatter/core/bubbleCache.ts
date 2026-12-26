@@ -4,7 +4,7 @@ import {
   collectBubbles, countSelectedPlaces, filterBubbles, selectBubbles,
   type BubbleColumns, type BubbleCounts, type BubbleSelection, type BubbleView,
 } from './bubbles.js';
-import { createSelectionBits } from './selectionBits.js';
+import { SelectedRows } from './selectionBits.js';
 
 const EVERYTHING = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE };
 
@@ -21,7 +21,7 @@ interface Entry {
 export class BubbleCache {
   private readonly entries = new Map<string, Entry>();
 
-  constructor(private readonly keepsAll = true) {}
+  constructor(private readonly keepsAll = true, private readonly selectedRows = new SelectedRows()) {}
 
   *collect(
     columns: BubbleColumns, yValues: ArrayLike<number>, selected: Uint32Array | undefined, view: BubbleView,
@@ -31,8 +31,8 @@ export class BubbleCache {
     const { places } = entry;
     if (selected === undefined || selected.length === 0) entry.selected = undefined;
     else if (entry.selected?.sourceIndices !== selected) {
-      const { bitset } = createSelectionBits(selected, columns.x.length, columns.sourceIndex);
-      const selection = yield* countSelectedPlaces(columns, yValues, places, bitset);
+      const bits = yield* this.selectedRows.find(selected, columns);
+      const selection = yield* countSelectedPlaces(columns, yValues, places, bits);
       entry.selected = { selection, sourceIndices: selected };
     }
     const selection = entry.selected?.selection ?? null;

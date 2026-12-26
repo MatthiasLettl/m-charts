@@ -5,7 +5,7 @@ import {
 } from '../../packages/m-charts/src/m-scatter/core/aggregation.js';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
 import { BubbleCache } from '../../packages/m-charts/src/m-scatter/core/bubbleCache.js';
-import type { RowWork } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
+import { ROWS_PER_STEP, type RowWork } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import type {
   FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns, FastScatterRange,
 } from '../../packages/m-charts/src/m-scatter/core/types.js';
@@ -195,5 +195,57 @@ for (const length of [0, 1, 40, 20_000]) {
     assert.deepEqual(span(), expected[index]!.span());
     assert.deepEqual(aggregation.subplots, expected[index]!.aggregation.subplots);
     assert.ok(aggregation.metrics.resultBytes > 4_000);
+  }
+}
+
+// An order from the app counts more than what is known about the values from before.
+{
+  const x = Float64Array.of(0, 1, 2, 3);
+  const xOrder = Uint32Array.of(0, 1, 2, 3);
+  const columns = { ids: [], x, xOrder, y: { y: Float64Array.of(0, 0, 0, 0) } } as FastScatterPointColumns;
+  const view = { max: 0.5, min: 0 };
+  const request = { xRange: view, subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: view }] };
+  for (const row of [0, 3]) {
+    for (const { subplots: [subplot] } of [
+      buildFastScatterBubbleAggregation({ ...columns, xOrder: undefined, x: x.slice() }, { ...request, mode: 'bubble' }),
+      buildFastScatterBubbleAggregation(columns, { ...request, mode: 'bubble' }),
+      buildFastScatterWebgpuBubbleAggregation(columns, { ...request, mode: 'bubble' }),
+      buildFastScatterHeatmapAggregation(columns, { ...request, heatBinPx: 10, mode: 'heatmap' }),
+    ]) assert.deepEqual([...subplot!.sourceIndices], [row]);
+    // Now the first row is the last one of the view.
+    x.reverse();
+    xOrder.reverse();
+  }
+}
+
+// Finding the rows of external IDs pauses, and happens once for all subplots and views.
+for (const mode of ['bubble', 'heatmap'] as const) {
+  const length = 5 * ROWS_PER_STEP;
+  const values = Float64Array.from({ length }, (_, row) => row / length);
+  let reads = 0;
+  const sourceIndex = new Proxy(Uint32Array.from(values, (_, row) => 4_000_000 - row * 3), { get: (target, key) => {
+    if (typeof key === 'string' && /^[0-9]/.test(key)) reads += 1;
+    const value: unknown = Reflect.get(target, key);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  const columns = { ids: [], sourceIndex, x: values, y: { left: values, right: values.slice() } } as unknown as FastScatterPointColumns;
+  const provider = new ScatterAggregationProvider();
+  const selectedSourceIndices = Uint32Array.from({ length: 5_000 }, (_, index) => 4_000_000 - index * 6);
+  for (const [max, expectedReads] of [[1, length], [0.5, 0]] as const) {
+    const view = { max, min: 0 };
+    const work = provider.start(columns, {
+      ...(mode === 'heatmap' ? { heatBinPx: 10, mode } : { mode }), selectedSourceIndices, xRange: view,
+      subplots: ['left', 'right'].map((yKey) => ({ plotHeightPx: 100, plotId: yKey, plotWidthPx: 100, yKey, yRange: view })),
+    });
+    let total = 0;
+    for (let step = work.next(); ; step = work.next()) {
+      assert.ok(reads <= ROWS_PER_STEP);
+      total += reads;
+      reads = 0;
+      if (step.done !== true) continue;
+      for (const { selectedCounts } of step.value.subplots) assert.equal(selectedCounts.reduce((sum, count) => sum + count, 0), 5_000);
+      break;
+    }
+    assert.equal(total, expectedReads);
   }
 }

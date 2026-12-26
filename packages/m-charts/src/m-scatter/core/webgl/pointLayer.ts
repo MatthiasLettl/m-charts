@@ -82,7 +82,7 @@ void main() {
   gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
   if ((u_hasActive && !isMarked(u_active, row)) || (u_isSelected && !isMarked(u_selected, row))) return;
   vec2 position = (vec2(a_x, a_y) - vec2(u_xRange.x, u_yRange.x)) /
-    max(vec2(u_xRange.y - u_xRange.x, u_yRange.y - u_yRange.x), vec2(0.000000001));
+    max(vec2(u_xRange.y - u_xRange.x, u_yRange.y - u_yRange.x), vec2(1e-30));
   float radius = max(unpackHalf2x16(a_form).y * u_radius.x + u_radius.y, 1.0);
   vec2 margin = radius / u_plot.zw;
   // Also false for values that are not finite.

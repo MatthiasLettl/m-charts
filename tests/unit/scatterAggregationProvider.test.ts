@@ -116,3 +116,12 @@ for (let i = 0; i < selected.length; i++) {
   assert.equal(lookup.has(0xffff_ffff - i), i % 2 === 0);
 }
 assert.equal(selected[0], 0xffff_ffff);
+for (const rowCount of [10, 10_000, 1_000_000]) {
+  const ids = Uint32Array.from({ length: 5_000 }, (_, index) => Math.imul(index, 0x9e37_79b1) >>> (index % 3 * 8));
+  const some = createSourceSelection(ids, rowCount);
+  const expected = new Set(ids);
+  for (let index = 0; index < 20_000; index += 1) {
+    const id = Math.imul(index, 0x9e37_79b1) >>> (index % 3 * 8);
+    assert.equal(some.has(id), expected.has(id));
+  }
+}

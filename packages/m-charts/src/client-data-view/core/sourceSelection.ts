@@ -1,9 +1,22 @@
+import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
+import { sortRowsInSteps } from '../../plot-engine/core/sortRows.js';
+
 /** Membership only, independent of the order or density of external source IDs. */
 export type SourceSelection = Pick<ReadonlySet<number>, 'has'>;
 
+type SourceIds = Uint32Array | readonly number[];
+
+/** One bit for every possible ID costs no more than two numbers per selected one. */
+const MAX_BITS_PER_ID = 64;
+
 const empty: SourceSelection = { has: () => false };
 
-export function createSourceSelection(ids: Uint32Array | readonly number[] | undefined, rowCount: number): SourceSelection {
+export function createSourceSelection(ids: SourceIds | undefined, rowCount: number): SourceSelection {
+  return runNow(createSourceSelectionInSteps(ids, rowCount));
+}
+
+/** The same with pauses in between. */
+export function* createSourceSelectionInSteps(ids: SourceIds | undefined, rowCount: number): RowWork<SourceSelection> {
   if (!ids?.length) return empty;
   // Non-integer filters still need exact numeric comparison.
   if (ids.length <= 4096 || (!(ids instanceof Uint32Array) && !ids.every(isUint32))) {
@@ -11,34 +24,38 @@ export function createSourceSelection(ids: Uint32Array | readonly number[] | und
   }
 
   // A Set of millions of boxed numbers is expensive and can exceed the JS
-  // engine's maximum collection size. Dense IDs need just one bit per row.
-  const bits = new Uint32Array(Math.ceil(rowCount / 32));
-  let outside = 0;
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i]!;
-    if (id >= rowCount) outside++;
-    else bits[id >>> 5] |= 1 << (id & 31);
+  // engine's maximum collection size. IDs close to each other need just one bit.
+  const limit = Math.max(rowCount, ids.length * MAX_BITS_PER_ID);
+  let size = 0;
+  let farCount = 0;
+  for (let index = 0; index < ids.length; index += 1) {
+    const id = ids[index]!;
+    if (id >= limit) farCount += 1;
+    else if (id >= size) size = id + 1;
+    if (index % ROWS_PER_STEP === 0) yield;
   }
-  const sparse = new Uint32Array(outside);
-  if (outside) {
-    for (let i = 0, j = 0; i < ids.length; i++) {
-      const id = ids[i]!;
-      if (id >= rowCount) sparse[j++] = id;
-    }
-    sparse.sort();
+  const bits = new Uint32Array(Math.ceil(size / 32));
+  const farPlaces = new Uint32Array(farCount);
+  for (let index = 0, next = 0; index < ids.length; index += 1) {
+    const id = ids[index]!;
+    if (id < limit) bits[id >>> 5]! |= 1 << (id & 31);
+    else farPlaces[next++] = index;
+    if (index % ROWS_PER_STEP === 0) yield;
   }
+  yield* sortRowsInSteps(farPlaces, ids);
+  const far = farPlaces.map((place) => ids[place]!);
   return {
     has(id) {
       if (!isUint32(id)) return false;
-      if (id < rowCount) return (bits[id >>> 5]! & (1 << (id & 31))) !== 0;
+      if (id < size) return (bits[id >>> 5]! & (1 << (id & 31))) !== 0;
       let lo = 0;
-      let hi = sparse.length;
+      let hi = far.length;
       while (lo < hi) {
         const mid = (lo + hi) >>> 1;
-        if (sparse[mid]! < id) lo = mid + 1;
+        if (far[mid]! < id) lo = mid + 1;
         else hi = mid;
       }
-      return sparse[lo] === id;
+      return far[lo] === id;
     },
   };
 }

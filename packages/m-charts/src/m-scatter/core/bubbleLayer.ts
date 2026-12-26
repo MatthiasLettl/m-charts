@@ -96,15 +96,15 @@ export function getMaxBubbleCount(subplots: readonly { readonly counts: ArrayLik
   return maxCount;
 }
 
-/** The radius of a bubble with one row, and what every further row adds. */
+/** The radius of a bubble with one row, what every further row adds, and the radius with the most rows. */
 export function getBubbleRadii(
   maxCount: number, plotWidthPx: number, plotHeightPx: number, scale: number,
-): { perRow: number; single: number } {
+): { max: number; perRow: number; single: number } {
   const plotLimit = Math.min(MAX_RADIUS_CAP_PX, Math.max(0, Math.min(plotWidthPx, plotHeightPx)) * MAX_RADIUS_RATIO);
   const countLimit = maxCount <= 1
     ? MIN_RADIUS_PX
     : MIN_RADIUS_PX + COUNT_TWO_RADIUS_DELTA_PX + Math.sqrt(Math.max(0, maxCount - 2)) * MAX_RADIUS_COUNT_STEP_PX;
   const max = Math.min(plotLimit, countLimit) * scale;
   const single = Math.min(MIN_RADIUS_PX * scale, max);
-  return { perRow: maxCount <= 1 ? 0 : (max - single) / (maxCount - 1), single };
+  return { max, perRow: maxCount <= 1 ? 0 : (max - single) / (maxCount - 1), single };
 }

@@ -1,12 +1,12 @@
 import { BLOCK_ROWS, createRowBlock, isAscending, type RowBlock } from './rowBlocks.js';
-import { createSelectionBits } from './selectionBits.js';
+import type { SelectedRows } from './selectionBits.js';
 import { getVisibleRows } from './visibleRows.js';
 import { isScatterXSorted } from './xOrder.js';
 import type {
   FastScatterHeatmapSubplotAggregation, FastScatterPointColumns, FastScatterRange,
 } from './types.js';
 
-export type HeatmapColumns = Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x' | 'y'>;
+export type HeatmapColumns = Pick<FastScatterPointColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>;
 
 export interface HeatmapGrid {
   readonly xBinCount: number;
@@ -43,7 +43,7 @@ type HeatmapCounts = Pick<
  */
 export function* countHeatmapRows(
   columns: HeatmapColumns, yValues: ArrayLike<number> | undefined, grid: HeatmapGrid,
-  selectedSourceIndices: Uint32Array | undefined, hoverRows: readonly number[],
+  selectedSourceIndices: Uint32Array | undefined, selectedRows: SelectedRows, hoverRows: readonly number[],
 ): Generator<void, HeatmapCounts & { attach(aggregation: FastScatterHeatmapSubplotAggregation): void }> {
   const cellCount = grid.xBinCount * grid.yBinCount;
   const counts = new Uint32Array(cellCount);
@@ -52,9 +52,10 @@ export function* countHeatmapRows(
   if (yValues === undefined) {
     return { attach: () => undefined, counts, hovered, populatedCellCount: 0, selectedCounts };
   }
-  const { sourceIndex, x } = columns;
+  const { sourceIndex, x, xOrder } = columns;
   const rows: HeatmapRows = {
-    ...getVisibleRows(x, grid.xRange, isScatterXSorted(x)),
+    // An order from the app tells nothing about the rows themselves.
+    ...getVisibleRows(x, grid.xRange, xOrder === undefined && isScatterXSorted(x)),
     block: createRowBlock(columns, yValues),
     firstRows: new Uint32Array(cellCount * FIRST_ROWS),
     grid,
@@ -68,10 +69,10 @@ export function* countHeatmapRows(
     yield;
   }
   if (selectedSourceIndices !== undefined && selectedSourceIndices.length > 0) {
-    const { bitset } = createSelectionBits(selectedSourceIndices, x.length, sourceIndex);
-    for (let word = rows.start >>> 5; word < bitset.length; word += ROW_YIELD_WORDS) {
+    const bits = yield* selectedRows.find(selectedSourceIndices, columns);
+    for (let word = rows.start >>> 5; word < bits.length; word += ROW_YIELD_WORDS) {
       yield;
-      countMarkedRows(columns, yValues, grid, bitset.subarray(word, word + ROW_YIELD_WORDS), word * 32, selectedCounts);
+      countMarkedRows(columns, yValues, grid, bits.subarray(word, word + ROW_YIELD_WORDS), word * 32, selectedCounts);
     }
   }
   for (const row of hoverRows) {

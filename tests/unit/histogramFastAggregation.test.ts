@@ -366,6 +366,39 @@ assert.deepEqual(
   assert.notDeepEqual(build().counts, second.counts);
 }
 
+// The same with a mask of several words, and with categories.
+{
+  const rowCount = 64;
+  const activeMask = new Uint32Array(2).fill(0xffff_ffff);
+  const rows = Float64Array.from({ length: rowCount }, (_, row) => row % 2);
+  const columns: HistogramColumns = { activeMask, ids: new Array<string>(rowCount).fill(''), valuesByParameter: { category: rows, value: rows } };
+  const plotSpec: HistogramAggregationRequest['plotSpec'] = {
+    parameters: [
+      { domain: { max: 2, min: 0 }, key: 'value', kind: 'numeric', label: 'Value' },
+      { categories: [{ encoded: 0, label: 'Even', value: 0 }, { encoded: 1, label: 'Odd', value: 1 }], key: 'category', kind: 'categorical', label: 'Category' },
+    ],
+    subplots: ['value', 'category'].map((key) => ({ id: key, label: key, parameterKey: key })),
+  };
+  const preparedState = prepareHistogramAggregationState(columns, plotSpec);
+  const read = () => buildHistogramAggregation(columns, {
+    binSizes: [{ binSize: 1, mode: 'continuous', parameterKey: 'value', subplotId: 'value' }], plotSpec, preparedState,
+  }).subplots.map(({ bins }) => bins.map(({ totalCount }) => totalCount));
+  assert.deepEqual(read(), [[32, 32], [32, 32]]);
+  activeMask.fill(0);
+  assert.deepEqual(read(), [[0, 0], [0, 0]]);
+  activeMask[1] = 0b111;
+  assert.deepEqual(read(), [[2, 1], [2, 1]]);
+
+  // A plan stays as it is, too.
+  const values = Float64Array.of(3, 1, 2);
+  const plan = prepareHistogramAggregationState({ ids: ['', '', ''], valuesByParameter: { value: values } }, {
+    parameters: [{ key: 'value', kind: 'numeric', label: 'Value' }],
+  }).parameterPlanByKey.get('value')!;
+  values.fill(50);
+  assert.deepEqual(plan.domain.range, { max: 3, min: 1 });
+  assert.deepEqual('sortedValues' in plan && [...plan.sortedValues], [1, 2, 3]);
+}
+
 // Callers may write to their arrays, also to the ones that a selection returned.
 {
   const rowCount = 20_000;

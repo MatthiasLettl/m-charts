@@ -88,6 +88,9 @@ from 8 to 55. All numbers are in the
 - WebGPU draws selected cells of heatmaps and their borders like WebGL2.
 - WebGPU scatter plots drew points in the wrong places in views that show less than a 10^12th of the
   range of all values.
+- Scatter plots with WebGL2 and line charts drew the wrong scale when a view spans less than a
+  billionth, as with capacities in farads.
+- Scatter plots with WebGL2 ignored `rotationRadians`. Only `rotation` turned their marks.
 - Scatter streams that paused while the GPU was busy did not show their last rows until the next change.
 - Streams of parallel coordinates drew all values of an axis as 0 when its batches came as
   `Float64Array`.

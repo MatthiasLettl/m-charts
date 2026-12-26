@@ -2,6 +2,7 @@ import { countHeatmapRows, getHeatmapCellBounds, listHeatmapRows, type HeatmapCo
 import { BubbleCache } from './bubbleCache.js';
 import { setAllBubbles } from './bubbleLayer.js';
 import { BubbleRows, type BubbleColumns } from './bubbles.js';
+import { SelectedRows } from './selectionBits.js';
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
 import { runNow } from '../../plot-engine/core/rowWork.js';
 import type {
@@ -61,7 +62,7 @@ export function buildFastScatterAggregation(
 }
 
 export function buildFastScatterBubbleAggregation(
-  columns: BubbleColumns & Pick<FastScatterPointColumns, 'xOrder'>,
+  columns: BubbleColumns,
   request: FastScatterBubbleAggregationRequest,
 ): FastScatterBubbleAggregationSet {
   return snapshotAggregation(runNow(countBubbleAggregation(columns, request, Number.POSITIVE_INFINITY)));
@@ -120,7 +121,7 @@ export function* countBubbleAggregation(
 }
 
 export function buildFastScatterHeatmapAggregation(
-  columns: HeatmapColumns & Pick<FastScatterPointColumns, 'xOrder'>,
+  columns: HeatmapColumns,
   request: FastScatterHeatmapAggregationRequest,
 ): FastScatterHeatmapAggregationSet {
   return snapshotAggregation(runNow(countHeatmapAggregation(columns, request)));
@@ -128,7 +129,7 @@ export function buildFastScatterHeatmapAggregation(
 
 /** @internal Like {@link buildFastScatterHeatmapAggregation}, with a chance to pause every few thousand rows. */
 export function* countHeatmapAggregation(
-  columns: HeatmapColumns, request: FastScatterHeatmapAggregationRequest,
+  columns: HeatmapColumns, request: FastScatterHeatmapAggregationRequest, selectedRows = new SelectedRows(),
 ): Generator<void, FastScatterHeatmapAggregationSet> {
   const clock = new WorkClock();
   const hoverRows = findSourceRows(columns, normalizeOptionalSourceIndex(request.hoverSourceIndex));
@@ -146,7 +147,7 @@ export function* countHeatmapAggregation(
       yRange,
     };
     const { attach, ...counts } = yield* clock.measure(countHeatmapRows(
-      columns, columns.y[subplot.yKey], grid, request.selectedSourceIndices, hoverRows,
+      columns, columns.y[subplot.yKey], grid, request.selectedSourceIndices, selectedRows, hoverRows,
     ));
     const aggregation: FastScatterHeatmapSubplotAggregation = withLazyColumns<FastScatterHeatmapSubplotAggregation>({
       ...counts,

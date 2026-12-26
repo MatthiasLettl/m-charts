@@ -1,4 +1,4 @@
-import { createScatterClientDataView, createScatterPlot, createScatterStreamingPlot } from '@matthiaslettl/m-charts/plots';
+import { createLinePlot, createScatterClientDataView, createScatterPlot, createScatterStreamingPlot } from '@matthiaslettl/m-charts/plots';
 
 type Mode = 'points' | 'density' | 'selection' | 'bubble' | 'heatmap';
 interface Frame { cached: boolean; drawCalls: number }
@@ -432,4 +432,62 @@ export async function resizeMarks(renderer: 'webgl2' | 'webgpu', visualizationMo
     plot.dispose();
   }
   return { changed: compare(pictures[1]!, pictures[2]!).share, settled: compare(pictures[1]!, pictures[0]!).share };
+}
+
+/**
+ * Zooms in until a bubble with 1,000 times as many rows as all others is out of view, and moves the edge of the
+ * view next to it. Compares both with a plot that does not have these rows.
+ */
+export async function leaveBubbleOutside(renderer: 'webgl2' | 'webgpu') {
+  const mount = async (farRows: number, x: { max: number; min: number }) => {
+    const xValues = [0.25, 0.5, 0.5, 0.75, ...new Array<number>(farRows).fill(1.25)];
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', columns: {
+        ids: [], x: Float64Array.from(xValues), y: { a: Float64Array.from(xValues, (value) => value === 0.75 ? 0.25 : 0.5) },
+      }, mode: 'pan', renderer, visualizationMode: 'bubble',
+      spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport: { x, yByPlot: { a: range(0, 1) } },
+    } as Parameters<typeof createScatterPlot>[1]);
+    await (plot as { ready?: Promise<void> }).ready;
+    await wait(300);
+    return plot;
+  };
+  const read = async (farRows: number) => {
+    const plot = await mount(farRows, range(0, 2));
+    const pictures: Uint8Array[] = [];
+    for (const max of [1, 1.249, 1.25]) {
+      plot.commands.setViewport({ x: { max, min: 0 }, yByPlot: { a: range(0, 1) } }, 'programmatic', 'commit');
+      await wait(300);
+      pictures.push(await readScreen());
+    }
+    plot.dispose();
+    return pictures;
+  };
+  const [few, many] = [await read(0), await read(2_000)];
+  return { colorCount: countColors(few[0]!), shares: few.map((pixels, index) => compare(pixels, many[index]!).share) };
+}
+
+/** Draws the same data in units of 1 and of about a 10^12th. Powers of two only change the exponents. */
+export async function shrinkUnits(renderer: 'webgl2' | 'webgpu', chart: 'line' | Mode) {
+  const pictures: Uint8Array[] = [];
+  for (const unit of [1, 2 ** -40]) {
+    const columns = createColumns(chart === 'line' ? 400 : 20_000, 0);
+    const scale = (values: Float32Array) => Float64Array.from(values, (value) => value * unit);
+    const options = {
+      axisMode: 'xy', columns: { ...columns, x: chart === 'line' ? scale(columns.x).sort() : scale(columns.x), y: { a: scale(columns.y.a) } },
+      mode: 'pan', renderer, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' },
+      viewport: { x: range(0, unit), yByPlot: { a: range(0, unit) } },
+    };
+    const plot = chart === 'line'
+      ? await createLinePlot(host, options as Parameters<typeof createLinePlot>[1])
+      : await createScatterPlot(host, { ...options, visualizationMode: chart } as Parameters<typeof createScatterPlot>[1]);
+    await (plot as { ready?: Promise<void> }).ready;
+    await wait(400);
+    // Only the data, as the numbers at the axes are not the same.
+    for (const element of host.querySelectorAll<HTMLElement>('*')) element.style.visibility = 'hidden';
+    const [canvas] = [...host.querySelectorAll('canvas')].sort((left, right) => right.width * right.height - left.width * left.height);
+    canvas!.style.visibility = 'visible';
+    pictures.push(await readScreen());
+    plot.dispose();
+  }
+  return { colorCount: countColors(pictures[0]!), share: compare(pictures[0]!, pictures[1]!).share };
 }

@@ -109,6 +109,28 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
   }
 }
 
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} leaves out bubbles beyond the edge of the view`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const { colorCount, shares } = await page.evaluate(async ({ images, renderer }) =>
+      (await import(images)).leaveBubbleOutside(renderer), { images, renderer });
+    expect(colorCount).toBeGreaterThan(2);
+    // On the edge it belongs to the view.
+    expect(shares).toEqual([0, 0, expect.any(Number)]);
+    expect(shares[2]).toBeGreaterThan(0.001);
+  });
+  for (const chart of ['points', 'bubble', 'heatmap', 'line'] as const) {
+    if (chart === 'line' && renderer === 'webgpu') continue;
+    test(`${renderer} draws ${chart} of tiny values like large ones`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const { colorCount, share } = await page.evaluate(async ({ chart, images, renderer }) =>
+        (await import(images)).shrinkUnits(renderer, chart), { chart, images, renderer });
+      expect(colorCount).toBeGreaterThan(2);
+      expect(share).toBe(0);
+    });
+  }
+}
+
 for (const chart of ['scatter', 'line', 'histogram', 'parallel'] as const) {
   test(`${chart} reports its GPU and prefers WebGL2 on a GPU to WebGPU in software`, async ({ page }) => {
     test.skip(!hardware);
