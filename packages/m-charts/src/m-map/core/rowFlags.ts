@@ -1,8 +1,6 @@
 import { countBits, type RowMask } from '../../client-data-view/core/rowMask.js';
-import { BLOCK_ROWS, nextBufferVersion, PART_FLAG_WORDS, PART_ROWS } from './buffers.js';
+import { BLOCK_ROWS, CHUNK_ROWS, nextBufferVersion, PART_FLAG_WORDS, PART_ROWS } from './buffers.js';
 
-/** Rows whose flags are read together. */
-const CHUNK_ROWS = 2048;
 const CHUNK_WORDS = CHUNK_ROWS / 32;
 
 /** One bit per position in an order for the rows that a mask lets through. Only the parts that something needs are read. */
@@ -16,17 +14,23 @@ export class RowFlags {
     this.words = new Uint32Array(Math.max(1, Math.ceil(length / PART_ROWS)) * PART_FLAG_WORDS);
   }
 
-  /** The flags of a part, see `PART_ROWS`. */
-  readPart(part: number): Uint32Array {
-    this.read(part * PART_ROWS, Math.min(this.length, (part + 1) * PART_ROWS));
-    return this.words.subarray(part * PART_FLAG_WORDS, (part + 1) * PART_FLAG_WORDS);
+  /** The words with the flags from the position `from`, a multiple of 32, to `to`. */
+  readRange(from: number, to: number): Uint32Array {
+    this.read(from, to);
+    return this.words.subarray(from / 32, Math.ceil(to / 32));
+  }
+
+  /** The words of a block. */
+  readBlock(block: number): readonly [number, number] {
+    const word = block * (BLOCK_ROWS / 32);
+    this.read(block * BLOCK_ROWS, Math.min(this.length, (block + 1) * BLOCK_ROWS));
+    return [this.words[word]!, this.words[word + 1]!];
   }
 
   /** How many rows of a block the mask lets through. */
   countBlock(block: number): number {
-    const word = block * (BLOCK_ROWS / 32);
-    this.read(block * BLOCK_ROWS, Math.min(this.length, (block + 1) * BLOCK_ROWS));
-    return countBits(this.words[word]!) + countBits(this.words[word + 1]!);
+    const [low, high] = this.readBlock(block);
+    return countBits(low) + countBits(high);
   }
 
   private read(from: number, to: number): void {

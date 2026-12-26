@@ -10,7 +10,7 @@ export interface MapBuffer {
 }
 
 /**
- * Values per row that a renderer asks for in parts of `PART_ROWS`, once it
+ * Values per row that a renderer asks for in chunks of `CHUNK_ROWS`, once it
  * draws them for the first time. So they need no copy outside of the GPU.
  */
 export interface MapRowValues {
@@ -29,8 +29,45 @@ export const BLOCK_ROWS = 64;
 export const PART_ROWS = 131_072;
 /** With one bit per row. */
 export const PART_FLAG_WORDS = PART_ROWS / 32;
+/** Rows whose values are written and uploaded together. */
+export const CHUNK_ROWS = 2048;
 /** Values of one part on their way to the GPU. */
 export const partWords = new Uint32Array(PART_ROWS * 2);
+
+/** Which rows of a buffer are on the GPU already. */
+export class UploadedRows {
+  /** From the first one of each chunk on. */
+  private readonly counts: Uint16Array;
+
+  constructor(rows: number) {
+    this.counts = new Uint16Array(Math.ceil(rows / CHUNK_ROWS));
+  }
+
+  /** Forgets everything, such as for a new buffer. */
+  clear(): void {
+    this.counts.fill(0);
+  }
+
+  /** Calls `upload` for everything that is missing in the chunks with these rows. The buffer has `length` rows. */
+  complete(first: number, count: number, length: number, upload: (first: number, count: number) => void): void {
+    const { counts } = this;
+    let from = 0;
+    let to = 0;
+    for (let chunk = Math.floor(first / CHUNK_ROWS); chunk * CHUNK_ROWS < first + count; chunk += 1) {
+      const start = chunk * CHUNK_ROWS;
+      const end = Math.min(length, start + CHUNK_ROWS);
+      const known = start + counts[chunk]!;
+      if (known === end) continue;
+      if (known !== to) {
+        if (to > from) upload(from, to - from);
+        from = known;
+      }
+      to = end;
+      counts[chunk] = end - start;
+    }
+    if (to > from) upload(from, to - from);
+  }
+}
 
 /** Splits runs of rows, one after the other as first row and count, where a new part begins. */
 export function visitParts(runs: readonly number[], visit: (part: number, first: number, count: number) => void): void {
@@ -76,11 +113,12 @@ const MAX_WIDTH = 8191;
 export const packStrokeStyle = (widthCssPx: number, dash: number, rank: number): number =>
   (Math.min(MAX_WIDTH, Math.max(1, Math.round(widthCssPx * WIDTH_STEPS_PER_PX))) | dash << 13 | (rank & 0xffff) << 16) >>> 0;
 
+export const RADIUS_STEPS_PER_PX = 16;
 /** Style of a point: 12 bits radius in 1/16 pixel, 3 bits shape, 1 bit turns with the map, 16 bits angle. */
 export const packPointStyle = (radiusCssPx: number, shape: number, radians: number, turnsWithMap: boolean): number => {
   const turns = radians / (2 * Math.PI);
   const angle = Number.isFinite(turns) ? Math.floor((turns - Math.floor(turns)) * 65_536) & 0xffff : 0;
-  return (Math.min(4095, Math.max(0, Math.round(radiusCssPx * 16))) | (shape & 7) << 12 | Number(turnsWithMap) << 15 | angle << 16) >>> 0;
+  return (Math.min(4095, Math.max(0, Math.round(radiusCssPx * RADIUS_STEPS_PER_PX))) | (shape & 7) << 12 | Number(turnsWithMap) << 15 | angle << 16) >>> 0;
 };
 
 /** Points of strokes that grow as needed, with the row that each of them belongs to. A width of 0 ends a stroke at this point. */

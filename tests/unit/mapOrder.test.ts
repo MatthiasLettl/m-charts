@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { ColumnHash } from '../../packages/m-charts/src/m-map/core/columnHash.ts';
 import { createKernelOrder } from '../../packages/m-charts/src/m-map/core/kernelOrder.ts';
 import { canUseKernels, type PositionSource } from '../../packages/m-charts/src/m-map/core/mapKernels.ts';
-import { PART_ROWS } from '../../packages/m-charts/src/m-map/core/buffers.ts';
+
 import { latToRowUnits, lonToUnits, type MapPositions } from '../../packages/m-charts/src/m-map/core/mercator.ts';
 import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { PathLevels, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathLevels.ts';
@@ -52,7 +52,7 @@ const same = (left: ArrayLike<unknown>, right: ArrayLike<unknown>, message: stri
   for (let row = 0; row < latitudes.length; row += 1) if (isValid(whole, row) && (grown.x[row] !== whole.x[row] || grown.y[row] !== whole.y[row])) assert.fail(`row ${row}`);
 }
 
-const getFlag = (flags: RowFlags, position: number) => flags.readPart(Math.floor(position / PART_ROWS))[position % PART_ROWS >>> 5]! >>> (position & 31) & 1;
+const getFlag = (flags: RowFlags, position: number) => flags.readBlock(Math.floor(position / 64))[position >>> 5 & 1]! >>> (position & 31) & 1;
 
 /** What the order has to be, without any thought about speed. */
 function createReference(positions: MapPositions) {

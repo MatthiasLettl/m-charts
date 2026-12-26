@@ -4,6 +4,7 @@ import { ColumnHash } from './columnHash.js';
 import { createKernelOrder } from './kernelOrder.js';
 import { canUseKernels, type PositionSource } from './mapKernels.js';
 import type { MapPositions } from './mercator.js';
+import type { PointSource } from './pointCulling.js';
 import { createFullMask, encodePositions } from './positions.js';
 import { RowFlags } from './rowFlags.js';
 import {
@@ -72,10 +73,25 @@ export interface DrawnRows {
   readonly rows: Uint32Array;
   /** By area. */
   readonly runs: readonly Runs[];
+  /** Null for a sample. */
+  readonly source: PointSource | null;
   /** X and Y by position. */
   readonly values: MapRowValues;
   /** Drawn rows stand for this many rows. */
   readonly weight: number;
+}
+
+export interface DrawOptions {
+  /** Rows that show until the order is ready. */
+  readonly draftRows?: number;
+  readonly ends?: MapPositions;
+  /** Whether a frame can prepare the rows of some runs with these values. Otherwise it gets a coarser sample. */
+  readonly hasRoom?: (values: MapRowValues, runs: readonly Runs[]) => boolean;
+  /** Up to `limit` rows need no sample then, and more of them come as `allRuns`. */
+  readonly isAtRest?: boolean;
+  readonly limit?: number;
+  /** Other rows than the visible ones, such as selected rows. The bits of this object never change. */
+  readonly mask?: RowMask | undefined;
 }
 
 export interface PositionColumns {
@@ -271,36 +287,34 @@ export class PointOrder {
    * more than `budget`. With `ends` every row is a line to its end.
    */
   getDrawn(
-    areas: readonly (UnitArea | null)[], originX: number, originY: number, budget: number, { ends, isAtRest = false, limit = Infinity, mask = this.mask }: {
-      readonly ends?: MapPositions;
-      /** Up to `limit` rows need no sample then, and more of them come as `allRuns`. */
-      readonly isAtRest?: boolean;
-      readonly limit?: number;
-      /** Other rows than the visible ones, such as selected rows. The bits of this object never change. */
-      readonly mask?: RowMask;
-    } = {},
+    areas: readonly (UnitArea | null)[], originX: number, originY: number, budget: number,
+    { draftRows = DRAFT_ROWS, ends, hasRoom = () => true, isAtRest = false, limit = Infinity, mask = this.mask }: DrawOptions = {},
   ): DrawnRows {
     if (!this.isSorted && this.rowCount > MAX_DIRECT_ROWS) {
       this.start();
       const { draft } = this;
-      const { runs, ...drawn } = this.draft = draft ?? this.createDraft();
+      const { runs, ...drawn } = this.draft = draft ?? this.createDraft(draftRows);
       return { ...drawn, runs: areas.map(() => runs[0]!) };
     }
     this.draft = null;
     const sparse = mask === undefined || ends !== undefined ? null : this.getSparseOrder(mask);
-    if (sparse?.isReady === true) return { ...sparse.getDrawn(areas, originX, originY, budget, { isAtRest, limit }), kept: this.values };
+    if (sparse?.isReady === true) return { ...sparse.getDrawn(areas, originX, originY, budget, { hasRoom, isAtRest, limit }), kept: this.values };
     const visible = areas.map((area) => this.findVisible(area, originX, originY, mask, ends));
     const count = Math.max(...visible.map((blocks) => blocks.count));
     const size = limit === Infinity ? 0 : Math.max(...visible.map((blocks) => blocks.size));
     const isComplete = isAtRest && count <= limit && size <= limit * HIDDEN_ROWS;
-    const steps = isComplete ? 0 : Math.max(this.getSteps(count, budget), this.getSteps(size, budget * HIDDEN_ROWS));
+    let steps = isComplete ? 0 : Math.max(this.getSteps(count, budget), this.getSteps(size, budget * HIDDEN_ROWS));
+    const getRuns = () => visible.map(({ blocks }) => this.getRuns(blocks, steps));
+    let runs = getRuns();
+    for (const last = this.getMostSteps(); steps < last && !hasRoom(this.values, runs); runs = getRuns()) steps += 1;
     return {
-      allRuns: isAtRest && !isComplete ? visible.map(({ blocks }) => this.getRuns(blocks, 0)) : null,
+      allRuns: isAtRest && !(isComplete && steps === 0) ? visible.map(({ blocks }) => this.getRuns(blocks, 0)) : null,
       flags: this.getFlags(mask),
       isDraft: false,
       kept: null,
       rows: this.rows,
-      runs: visible.map(({ blocks }) => this.getRuns(blocks, steps)),
+      runs,
+      source: { blocks: this.blocks, places: this.places },
       values: this.values,
       weight: 2 ** steps,
     };
@@ -322,8 +336,11 @@ export class PointOrder {
 
   /** How often a sample leaves out every second row to stay below a budget. */
   private getSteps(count: number, budget: number): number {
-    const mostSteps = this.tail.some(({ isSampled }) => isSampled) ? getSampleSteps(this.count) : this.starts.length - 1;
-    return Math.min(mostSteps, getSteps(count, budget));
+    return Math.min(this.getMostSteps(), getSteps(count, budget));
+  }
+
+  private getMostSteps(): number {
+    return this.tail.some(({ isSampled }) => isSampled) ? getSampleSteps(this.count) : this.starts.length - 1;
   }
 
   /**
@@ -606,8 +623,8 @@ export class PointOrder {
     return known?.version === this.version ? known : undefined;
   }
 
-  /** One of every so many visible rows. */
-  private createDraft(): DrawnRows {
+  /** One of every so many visible rows, up to `maxRows`. */
+  private createDraft(maxRows: number): DrawnRows {
     const { columns, known, mask, rowCount } = this;
     const valid = columns === null ? known!.valid : null;
     const getWord = mask === undefined && valid === null ? null
@@ -619,7 +636,7 @@ export class PointOrder {
       count = 0;
       for (let index = 0; index < words; index += 1) count += countBits(getWord(index));
     }
-    const weight = 2 ** getSteps(count, DRAFT_ROWS);
+    const weight = 2 ** getSteps(count, Math.min(DRAFT_ROWS, maxRows));
     const picked = new Uint32Array(Math.ceil(count / weight));
     let total = 0;
     const getPlace = () => Math.min(count - 1, total * weight + pickInGroup(total, weight));
@@ -650,7 +667,7 @@ export class PointOrder {
     }
     this.version += 1;
     return {
-      allRuns: null, flags: null, isDraft: true, kept: null, rows: picked, runs: [length === 0 ? [] : [0, length]], weight,
+      allRuns: null, flags: null, isDraft: true, kept: null, rows: picked, runs: [length === 0 ? [] : [0, length]], source: null, weight,
       values: createRowValues(2, length, (start, size, out) => out.set(words32.subarray(start * 2, (start + size) * 2))),
     };
   }

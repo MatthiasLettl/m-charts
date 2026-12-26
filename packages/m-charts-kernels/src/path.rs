@@ -49,8 +49,19 @@ const POLAR_STEPS: u32 = 0x4_0000;
 const POLAR_STRETCH: f64 =
     (14.0 - core::f64::consts::PI) / (2.0 * core::f64::consts::PI) * 16_384.0;
 
-fn is_polar(y: u32) -> bool {
+pub fn is_polar(y: u32) -> bool {
     !(POLAR_STEPS..=u32::MAX - POLAR_STEPS + 1).contains(&y)
+}
+
+/// Y on a flat map, which ends before the poles.
+pub fn to_flat(y: u32) -> f64 {
+    if !is_polar(y) {
+        f64::from(y)
+    } else if y < POLAR_STEPS {
+        0.0
+    } else {
+        4_294_967_296.0
+    }
 }
 
 impl Last {

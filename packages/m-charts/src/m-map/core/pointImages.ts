@@ -1,6 +1,7 @@
 import { COVERAGE_BLOCK_ROWS, getCoverageLevels } from '../../plot-engine/core/coverage.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
-import { visitParts } from './buffers.js';
+import { CHUNK_ROWS, createRowValues, RADIUS_STEPS_PER_PX, visitParts, type MapRowValues } from './buffers.js';
+import { PointCuller, type PointView, type ShownPoints } from './pointCulling.js';
 import type { MapFrame, MapImage, MapPart, MapPointPart } from './scene.js';
 import { MAP_UNIFORM_BYTES, writeMapUniforms } from './uniforms.js';
 
@@ -19,6 +20,8 @@ const SAME_TIME_MS = 1;
 const MAX_PENDING_STEPS = 2;
 /** Uploads and commands of one task. */
 const TASK_MS = 5;
+/** Rows between two looks at the clock. */
+const UPLOAD_ROWS = CHUNK_ROWS * 8;
 /** Views that change in every frame need no image. */
 const START_DELAY_MS = 24;
 /** More rows of a stream than this need a new image. Until then they are drawn above the last one. */
@@ -42,8 +45,8 @@ export interface PointImageBackend {
   endImage(): MapImage;
   /** Frees what only drawing needs. */
   releaseImageWork(): void;
-  /** Everything of the rows in one part, see `PART_ROWS`. */
-  uploadRows(source: MapPointPart, part: number): void;
+  /** Everything of some rows in one part, see `PART_ROWS`. */
+  uploadRows(source: MapPointPart, part: number, first: number, count: number): void;
   /** Resolves when the GPU is done with everything so far. */
   waitForGpu(): Promise<unknown>;
 }
@@ -69,19 +72,27 @@ interface Work {
   readonly group: Group;
 }
 
+interface Found {
+  /** Null when others hide too few of the points. */
+  readonly points: ShownPoints | null;
+  readonly view: PointView;
+}
+
 export type SceneFrame = MapFrame & { readonly parts: readonly MapPart[] };
 
 /**
  * Images of point layers with more rows than one frame can draw. A frame shows
  * a sample of them at first, and the other rows follow below it in steps that
- * take a few milliseconds each. The steps leave out marks that are covered
- * already, see `coverage.ts`. Any change stops the work.
+ * take a few milliseconds each. Most hidden rows never get to the GPU, see
+ * `pointCulling.ts`, and the steps leave out marks that are covered already, see
+ * `coverage.ts`. Any change stops the work.
  */
 export class PointImages {
   /** The newest one first. */
   private images: readonly GroupImage[] = [];
   private releaseTimer: ReturnType<typeof setTimeout> | undefined;
   /** Steps that the GPU finished at about the same time, and the limit before them. */
+  private found: readonly Found[] = [];
   private finished = { at: 0, count: 0, rows: 0, startedAt: 0, stepRows: START_STEP_ROWS };
   private stepRows = START_STEP_ROWS;
   private work: Work | null = null;
@@ -148,24 +159,34 @@ export class PointImages {
   private drawNow(frame: MapFrame, { parts }: Group): MapImage {
     // The work under way uses the same textures.
     this.work = null;
+    const culling = this.cull(frame, parts, Infinity);
+    let next = culling.next();
+    while (next.done !== true) next = culling.next();
     this.begin(frame, parts);
-    for (const step of createSteps(parts, getFirstRows(frame, parts), () => MAX_STEP_ROWS)) this.backend.drawImageStep(frame, step);
+    for (const step of createSteps(next.value, getFirstRows(frame, parts), () => MAX_STEP_ROWS)) this.backend.drawImageStep(frame, step);
     return this.end();
   }
 
   private async run(work: Work): Promise<void> {
     const { backend } = this;
-    const { frame, group, group: { parts } } = work;
+    const { frame, group } = work;
     // The first step would seem to take longer when the GPU still has frames to draw.
     await Promise.all([new Promise((resolve) => { setTimeout(resolve, START_DELAY_MS); }), backend.waitForGpu()]);
     if (this.work !== work) return;
+    const culling = this.cull(frame, group.parts, TASK_MS);
+    let next = culling.next();
+    for (; next.done !== true; next = culling.next()) {
+      await yieldToPage();
+      if (this.work !== work) return;
+    }
+    const parts = next.value;
     this.begin(frame, parts);
     const pending: Promise<void>[] = [];
     let endsAt = performance.now() + TASK_MS;
     for (const step of createSteps(parts, getFirstRows(frame, parts), () => this.stepRows)) {
       for (const { part, runs } of step.draws) {
-        for (const index of listParts(runs)) {
-          backend.uploadRows(part, index);
+        for (const [index, first, count] of splitRuns(runs)) {
+          backend.uploadRows(part, index, first, count);
           if (performance.now() < endsAt) continue;
           await yieldToPage();
           if (this.work !== work) return;
@@ -186,6 +207,33 @@ export class PointImages {
     this.work = null;
     this.images = [{ group, image: this.end() }, ...this.images];
     this.onReady();
+  }
+
+  /** Leaves out the rows that others hide. Stops after each `budgetMs`. */
+  private* cull(frame: MapFrame, parts: readonly MapPointPart[], budgetMs: number): Generator<undefined, readonly MapPointPart[]> {
+    const found: Found[] = [];
+    const shown: MapPointPart[] = [];
+    for (const part of parts) {
+      const view = createPointView(frame, part);
+      if (view === null) {
+        shown.push(part);
+        continue;
+      }
+      let own = [...this.found, ...found].find((known) => isSameView(known.view, view));
+      if (own === undefined) {
+        const culler = PointCuller.create(view);
+        while (culler?.advance(budgetMs) === false) yield;
+        own = { points: culler?.finish() ?? null, view };
+      }
+      found.push(own);
+      const { points } = own;
+      shown.push(points === null ? part : {
+        ...part, altitudes: null, flags: null, looks: 'data' in part.looks ? part.looks : reverse(points.looks, points.count),
+        positions: reverse(points.places, points.count), runs: [0, points.count],
+      });
+    }
+    this.found = found;
+    return shown;
   }
 
   private begin(frame: MapFrame, parts: readonly MapPointPart[]): void {
@@ -218,6 +266,28 @@ export class PointImages {
     }
   }
 }
+
+/** @internal Null when nothing can be left out. */
+export function createPointView(frame: MapFrame, { copy, flags, haloColor, haloPx, maxRadius, opacity, positions, runs, source }: MapPointPart): PointView | null {
+  if (source === null) return null;
+  const { camera, heightPx, pixelRatio, widthPx } = frame;
+  const scale = frame.sizeScale * pixelRatio;
+  return {
+    ...source, camera, copy, flags, haloAlpha: haloColor && haloColor[3] * opacity, haloPx: haloPx * pixelRatio, heightPx, maxRadiusPx: maxRadius * scale,
+    opacity, runs, stepPx: scale / RADIUS_STEPS_PER_PX, version: positions.version, widthPx,
+  };
+}
+
+const isSameView = (left: PointView, right: PointView): boolean => equalValues(left.runs, right.runs) &&
+  Object.entries(left).every(([key, value]) => key === 'readLooks' || key === 'runs' || value === right[key as keyof PointView]);
+
+/** Pairs from the front to the back in the order of the GPU. */
+const reverse = (pairs: Uint32Array, length: number): MapRowValues => createRowValues(2, length, (start, count, out) => {
+  for (let index = 0, at = (length - 1 - start) * 2; index < count * 2; index += 2, at -= 2) {
+    out[index] = pairs[at]!;
+    out[index + 1] = pairs[at + 1]!;
+  }
+});
 
 const getRadiusPx = ({ pixelRatio, sizeScale }: MapFrame, { haloPx, maxRadius }: MapPointPart): number =>
   Math.max(1, maxRadius * sizeScale * pixelRatio) + haloPx * pixelRatio;
@@ -291,10 +361,13 @@ function getNewRuns(old: Group, group: Group): (readonly number[])[] | null {
   return found;
 }
 
-function listParts(runs: readonly number[]): ReadonlySet<number> {
-  const parts = new Set<number>();
-  visitParts(runs, (part) => parts.add(part));
-  return parts;
+/** Rows to upload one after the other: a part, the first row in it and their number. */
+export function* splitRuns(runs: readonly number[]): Generator<readonly [part: number, first: number, count: number], void> {
+  const pieces: [number, number, number][] = [];
+  visitParts(runs, (part, first, count) => pieces.push([part, first, count]));
+  for (const [part, first, count] of pieces) {
+    for (let from = first; from < first + count; from += UPLOAD_ROWS) yield [part, from, Math.min(UPLOAD_ROWS, first + count - from)];
+  }
 }
 
 /**

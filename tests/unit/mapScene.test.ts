@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import { createRowMask, rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
-import { PART_ROWS, WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
+import { WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { describeMapRow, lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
 import { latToRowUnits, lonToUnits, unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
@@ -288,7 +288,7 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   assert.deepEqual([...rowMaskToIndices(selectMapRows(scene, data, shape))], [1]);
 }
 
-const getFlag = (flags: RowFlags, position: number) => flags.readPart(Math.floor(position / PART_ROWS))[position % PART_ROWS >>> 5]! >>> (position & 31) & 1;
+const getFlag = (flags: RowFlags, position: number) => flags.readBlock(Math.floor(position / 64))[position >>> 5 & 1]! >>> (position & 31) & 1;
 
 // A sample does not follow patterns of the table: a filter of every second row, and a path that goes back and forth.
 {

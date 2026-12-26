@@ -24,6 +24,12 @@ const EDGES = [[0, 1], [1, 0], [-1, 0], [0, -1], [0.7, 0.7], [-0.7, 0.7], [0.7, 
 let seen = new Float32Array(2048);
 /** At most 8 MB. More candidates need a second look instead. */
 const MAX_SEEN = 2 ** 20;
+/** Candidates whose sizes and shapes are read together. */
+const BATCH_ROWS = 4096;
+const batchRows = new Uint32Array(BATCH_ROWS);
+const batchPlaces = new Float64Array(BATCH_ROWS * 2);
+const batchRadii = new Float32Array(BATCH_ROWS);
+const batchShapes = new Float32Array(BATCH_ROWS);
 
 export interface MapLookup {
   readonly source: MapHoverEvent['source'];
@@ -192,6 +198,23 @@ function findPoint(
   let best: Omit<Hit, 'stackCount'> | null = null;
   let anchorX = 0;
   let anchorY = 0;
+  let batched = 0;
+  const compare = () => {
+    looks.readForms(batchRows.subarray(0, batched), batchRadii.subarray(0, batched), batchShapes.subarray(0, batched));
+    for (let index = 0; index < batched; index += 1) {
+      const [px, py] = [batchPlaces[index * 2]!, batchPlaces[index * 2 + 1]!];
+      const radius = batchRadii[index]! * sizeScale;
+      const centerY = batchShapes[index] === PIN ? py - radius : py;
+      const centerDistance = Math.hypot(px - x, centerY - y);
+      const distance = Math.max(0, centerDistance - radius);
+      if (distance > reach || (best !== null && (distance > best.distance ||
+          (distance === best.distance && centerDistance > best.centerDistance)))) continue;
+      best = { canvasX: px, canvasY: centerY, centerDistance, distance, row: batchRows[index]! };
+      anchorX = px;
+      anchorY = py;
+    }
+    batched = 0;
+  };
   visit((row, px, py) => {
     if (count < MAX_SEEN) {
       if (count * 2 === seen.length) {
@@ -203,16 +226,13 @@ function findPoint(
       seen[count * 2 + 1] = py;
     }
     count += 1;
-    const radius = looks.getRadius(row) * sizeScale;
-    const centerY = looks.getShape(row) === PIN ? py - radius : py;
-    const centerDistance = Math.hypot(px - x, centerY - y);
-    const distance = Math.max(0, centerDistance - radius);
-    if (distance > reach || (best !== null && (distance > best.distance ||
-        (distance === best.distance && centerDistance > best.centerDistance)))) return;
-    best = { canvasX: px, canvasY: centerY, centerDistance, distance, row };
-    anchorX = px;
-    anchorY = py;
+    batchRows[batched] = row;
+    batchPlaces[batched * 2] = px;
+    batchPlaces[batched * 2 + 1] = py;
+    batched += 1;
+    if (batched === BATCH_ROWS) compare();
   });
+  compare();
   if (best === null) return { count, hit: null };
   let stackCount = 0;
   const addToStack = (px: number, py: number) => {

@@ -1,5 +1,5 @@
 import {
-  createMapBuffer, PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, visitParts, type MapBuffer, type MapRowValues,
+  createMapBuffer, PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, UploadedRows, visitParts, type MapBuffer, type MapRowValues,
 } from '../../m-map/core/buffers.js';
 import type { MovingImagePurpose, MovingImageStep } from '../../m-map/core/movingImages.js';
 import type { PointImageStep } from '../../m-map/core/pointImages.js';
@@ -32,7 +32,7 @@ interface GpuBuffer {
 
 /** Buffers for the rows that were visible so far. */
 interface GpuRows {
-  readonly parts: ({ readonly buffer: GPUBuffer; length: number } | undefined)[];
+  readonly parts: ({ readonly buffer: GPUBuffer; readonly uploaded: UploadedRows } | undefined)[];
   usedAt: number;
   version: number;
 }
@@ -41,8 +41,7 @@ interface GpuRows {
 interface GpuFlags {
   readonly buffer: GPUBuffer;
   readonly group: GPUBindGroup;
-  /** The ones that are uploaded. */
-  readonly parts: Set<number>;
+  readonly uploaded: UploadedRows;
   usedAt: number;
 }
 
@@ -202,12 +201,12 @@ export class MapWebgpuRenderer extends MapRenderer {
     return (this.gpu?.pendingFrames ?? 0) >= MAX_PENDING_FRAMES;
   }
 
-  uploadRows({ altitudes, flags, looks, positions }: MapPointPart, part: number): void {
+  uploadRows({ altitudes, flags, looks, positions }: MapPointPart, part: number, first: number, count: number): void {
     const { context, gpu } = this;
     if (context === null || gpu === null) return;
     const { device } = context;
-    for (const values of [positions, looks, altitudes]) if (values !== null && 'write' in values) this.uploadPart(device, gpu, values, part);
-    if (flags !== null) this.uploadFlags(device, this.getFlags(device, gpu, flags), flags, part);
+    for (const values of [positions, looks, altitudes]) if (values !== null && 'write' in values) this.uploadPart(device, gpu, values, part, first, count);
+    if (flags !== null) this.uploadFlags(device, this.getFlags(device, gpu, flags), flags, part * PART_ROWS + first, count);
   }
 
   beginImage({ heightPx, widthPx }: MapFrame, { levelCount }: { readonly levelCount: number }): void {
@@ -351,14 +350,14 @@ export class MapWebgpuRenderer extends MapRenderer {
     let drawCalls = 0;
     let bound = -1;
     visitParts(runs, (index, first, count) => {
+      if (own !== null) this.uploadFlags(device, own, flags!, index * PART_ROWS + first, count);
+      const buffers = [positions, looks, altitudes].map((values) => (
+        values !== null && 'write' in values ? this.uploadPart(device, gpu, values, index, first, count) : null));
       if (index !== bound) {
         bound = index;
         // The shader counts the rows from the start of the part.
         pass.setBindGroup(1, own?.group ?? gpu.noFlags, [own === null ? 0 : index * PART_FLAG_BYTES]);
-        if (own !== null) this.uploadFlags(device, own, flags!, index);
-        pass.setVertexBuffer(0, this.uploadPart(device, gpu, positions, index));
-        if (!isUniform) pass.setVertexBuffer(1, this.uploadPart(device, gpu, looks, index));
-        if (altitudes !== null) pass.setVertexBuffer(2, this.uploadPart(device, gpu, altitudes, index));
+        buffers.forEach((buffer, slot) => { if (buffer !== null) pass.setVertexBuffer(slot, buffer); });
       }
       pass.draw(4, count, 0, first);
       drawCalls += 1;
@@ -370,18 +369,19 @@ export class MapWebgpuRenderer extends MapRenderer {
     let target = gpu.flags.get(source);
     if (target === undefined) {
       const size = Math.max(1, Math.ceil(source.length / PART_ROWS)) * PART_FLAG_BYTES;
-      target = { ...createFlagBuffer(device, gpu.flagLayout, size), parts: new Set(), usedAt: 0 };
+      target = { ...createFlagBuffer(device, gpu.flagLayout, size), uploaded: new UploadedRows(source.length), usedAt: 0 };
       gpu.flags.set(source, target);
     }
     target.usedAt = this.frameNumber;
     return target;
   }
 
-  private uploadFlags(device: GPUDevice, { buffer, parts }: GpuFlags, source: RowFlags, part: number): void {
-    if (parts.has(part)) return;
-    parts.add(part);
-    device.queue.writeBuffer(buffer, part * PART_FLAG_BYTES, source.readPart(part) as Uint32Array<ArrayBuffer>);
-    this.uploadBytes += PART_FLAG_BYTES;
+  private uploadFlags(device: GPUDevice, { buffer, uploaded }: GpuFlags, source: RowFlags, firstRow: number, rowCount: number): void {
+    uploaded.complete(firstRow, rowCount, source.length, (first, count) => {
+      const words = source.readRange(first, first + count) as Uint32Array<ArrayBuffer>;
+      device.queue.writeBuffer(buffer, first / 8, words);
+      this.uploadBytes += words.byteLength;
+    });
   }
 
   private upload(device: GPUDevice, gpu: GpuResources, source: MapBuffer): GPUBuffer {
@@ -415,8 +415,8 @@ export class MapWebgpuRenderer extends MapRenderer {
     return target.buffer;
   }
 
-  /** The buffer of a part, with all of its values. */
-  private uploadPart(device: GPUDevice, gpu: GpuResources, source: MapRowValues, part: number): GPUBuffer {
+  /** The buffer of a part, with the values of some rows. */
+  private uploadPart(device: GPUDevice, gpu: GpuResources, source: MapRowValues, part: number, firstRow: number, rowCount: number): GPUBuffer {
     let rows = gpu.rowValues.get(source);
     if (rows === undefined) gpu.rowValues.set(source, rows = { parts: [], usedAt: 0, version: source.version });
     if (rows.version !== source.version) {
@@ -425,28 +425,27 @@ export class MapWebgpuRenderer extends MapRenderer {
     }
     rows.usedAt = this.frameNumber;
     const { size } = source;
-    const length = Math.min(PART_ROWS, source.length - part * PART_ROWS) * size;
+    const length = Math.min(PART_ROWS, source.length - part * PART_ROWS);
     let target = rows.parts[part];
-    if (target === undefined || target.buffer.size < length * 4) {
+    if (target === undefined || target.buffer.size < length * size * 4) {
       target?.buffer.destroy();
       rows.parts[part] = target = {
         buffer: device.createBuffer({
           label: 'map rows',
           // Leaves room only when more values followed before.
-          size: target === undefined ? length * 4 : PART_ROWS * size * 4,
+          size: (target === undefined ? length : PART_ROWS) * size * 4,
           usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.VERTEX,
         }),
-        length: 0,
+        uploaded: new UploadedRows(PART_ROWS),
       };
     }
-    const count = length - target.length;
-    if (count > 0) {
-      source.write(part * PART_ROWS + target.length / size, count / size, partWords);
-      device.queue.writeBuffer(target.buffer, target.length * 4, partWords, 0, count);
-      this.uploadBytes += count * 4;
-      target.length = length;
-    }
-    return target.buffer;
+    const { buffer, uploaded } = target;
+    uploaded.complete(firstRow, rowCount, length, (first, count) => {
+      source.write(part * PART_ROWS + first, count, partWords);
+      device.queue.writeBuffer(buffer, first * size * 4, partWords, 0, count * size);
+      this.uploadBytes += count * size * 4;
+    });
+    return buffer;
   }
 
   private async initialize(): Promise<void> {

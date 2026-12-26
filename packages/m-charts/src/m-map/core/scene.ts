@@ -5,14 +5,16 @@ import { findRow } from '../../xy-plot/core/sourceSelection.js';
 import { hasSameStyles } from '../../xy-plot/core/styleColumns.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import {
-  copyRowValues, createMapBuffer, createRowValues, STROKE_WORDS, StrokePoints, touchMapBuffer, type MapBuffer, type MapRowValues,
+  CHUNK_ROWS, copyRowValues, createMapBuffer, createRowValues, partWords, STROKE_WORDS, StrokePoints, touchMapBuffer, type MapBuffer, type MapRowValues,
 } from './buffers.js';
 import { MapCamera, type MapCameraState } from './camera.js';
+import { LookCache } from './lookCache.js';
 import { getWorldCopies, toAltitude, WORLD_UNITS, type MapPositions } from './mercator.js';
 import { PathDetail } from './pathDetail.js';
 import { PathLevels, STROKE_START, type ChosenLevel, type PathLevel } from './pathLevels.js';
 import { PathTable } from './pathTable.js';
-import { PointOrder, type DrawnRows } from './pointOrder.js';
+import type { PointSource } from './pointCulling.js';
+import { PointOrder, type DrawnRows, type DrawOptions } from './pointOrder.js';
 import type { RowFlags } from './rowFlags.js';
 import { RowLooks } from './rowLooks.js';
 import { BLOCK_ROWS, findBlocks, hasPosition, isInSample, pickInGroup } from './spatialOrder.js';
@@ -43,6 +45,9 @@ const HOVER_HALO_CSS_PX = 2.5;
 /** Preparing strokes for a preview takes at most this share of the time. */
 const PREVIEW_SHARE = 0.25;
 const FREE_PREPARE_MS = 5;
+/** What a frame may spend on the colors and styles of rows that were never drawn before. */
+const NEW_LOOKS_MS = 8;
+const MIN_NEW_LOOKS = 32_768;
 type HaloColor = readonly [number, number, number, number];
 
 interface MapPartBase {
@@ -76,6 +81,13 @@ export interface MapPointPart extends MapPartBase {
   readonly positions: MapRowValues;
   /** First row and number of rows, one after the other, from back to front. */
   readonly runs: readonly number[];
+  /** To leave out the rows that others hide. Null when that is not possible. */
+  readonly source: (PointSource & {
+    /** Changes with the opacities and styles of the points, and with their colors when these are not the same for all points. */
+    readonly looksKey: unknown;
+    /** Colors and styles for some positions, one after the other. */
+    readonly readLooks: (positions: Uint32Array, out: Uint32Array) => void;
+  }) | null;
 }
 
 export interface MapStrokePart extends MapPartBase {
@@ -183,11 +195,13 @@ export interface LayerData {
 
 /** Values of the rows with some positions, for the version of the positions. */
 type ValuesByPositions = WeakMap<MapRowValues, { readonly values: MapRowValues; readonly version: number }>;
+type LooksByPositions = WeakMap<MapRowValues, { readonly cache: LookCache; readonly version: number }>;
 
 interface LayerState extends LayerData {
   altitudes: ValuesByPositions;
   image: StrokeImage | null;
   lookBuffer: MapBuffer | null;
+  lookCaches: LooksByPositions;
   lookValues: ValuesByPositions;
   readonly points: StrokePoints;
   prepareMs: number;
@@ -303,6 +317,7 @@ export class MapScene {
       const old = layers[index];
       if (old === undefined || old.looks.isUniform !== state.looks.isUniform) return;
       state.altitudes = old.altitudes;
+      state.lookCaches = old.lookCaches;
       state.lookValues = old.lookValues;
       state.prepareMs = old.prepareMs;
     });
@@ -442,7 +457,7 @@ export class MapScene {
       const { layer } = state;
       if (last.altitude === state.altitude) state.altitudes = last.altitudes;
       const isTurned = layer.type === 'point' && layer.angleKey !== undefined && columns.y[layer.angleKey] !== previous.y[layer.angleKey];
-      if (!isTurned) [state.lookBuffer, state.lookValues] = [last.lookBuffer, last.lookValues];
+      if (!isTurned) [state.lookBuffer, state.lookCaches, state.lookValues] = [last.lookBuffer, last.lookCaches, last.lookValues];
     });
   }
 
@@ -496,6 +511,7 @@ export class MapScene {
         image: last?.image ?? null,
         layer,
         lookBuffer: null,
+        lookCaches: new WeakMap(),
         lookValues: new WeakMap(),
         looks: new RowLooks(layer, spec, index, columns, this.seriesCount, palette, old && { looks: old.looks, start }),
         order,
@@ -568,17 +584,20 @@ export class MapScene {
   /** All visible points of a layer, or the ones of a mask. */
   private createPointParts(state: LayerState, isPreview: boolean, mask?: RowMask): MapPointPart[] {
     const { layer, order } = state;
-    const { camera } = this;
-    const area = this.getArea(this.getMargin(state));
     const copies = this.getCopies();
-    const drawn = order.getDrawn(
-      copies.map((copy) => getCopyArea(area, copy)), camera.originX, camera.originY, mask === undefined ? this.previewPoints : this.previewPoints / 2,
-      { isAtRest: !isPreview, limit: mask === undefined ? MAX_POINTS : MAX_POINTS / 2, mask },
-    );
-    const { allRuns, flags, isDraft, kept, runs, values, weight } = drawn;
+    const drawn = this.getDrawn(state, { ...this.getRoom(state), isAtRest: !isPreview, limit: mask === undefined ? MAX_POINTS : MAX_POINTS / 2, mask });
+    const { allRuns, flags, isDraft, kept, rows, runs, values, weight } = drawn;
     if (values.length === 0) return [];
     if (isDraft || (isPreview && weight > 1)) this.isCoarse = true;
     const [altitudes, looks] = [this.getAltitudes(state, drawn), this.getLooks(state, drawn)];
+    const source = altitudes !== null || drawn.source === null ? null : {
+      ...drawn.source,
+      looksKey: 'data' in looks ? `${looks.data[0]! >>> 24} ${looks.data[1]!}` : looks,
+      readLooks: (positions: Uint32Array, out: Uint32Array) => {
+        if ('data' in looks) for (let index = 0; index < positions.length * 2; index += 1) out[index] = looks.data[index & 1]!;
+        else this.getLookCache(state, values).read(rows, positions, out, state.looks.writePoints);
+      },
+    };
     return copies.flatMap((copy, index) => (runs[index]!.length === 0 && !allRuns?.[index]?.length ? [] : [{
       allRuns: allRuns && allRuns[index]!,
       altitudes,
@@ -596,15 +615,47 @@ export class MapScene {
       opacity: this.options.opacityScale ?? 1,
       positions: values,
       runs: runs[index]!,
+      source,
       weight,
     }]));
   }
 
-  private getLooks(state: LayerState, drawn: DrawnRows): MapBuffer | MapRowValues {
+  private getDrawn(state: LayerState, options: DrawOptions): DrawnRows {
+    const { camera: { originX, originY }, previewPoints } = this;
+    const area = this.getArea(this.getMargin(state));
+    return state.order.getDrawn(
+      this.getCopies().map((copy) => getCopyArea(area, copy)), originX, originY, options.mask === undefined ? previewPoints : previewPoints / 2, options,
+    );
+  }
+
+  private getLooks(state: LayerState, { rows, values }: DrawnRows): MapBuffer | MapRowValues {
     const { looks } = state;
-    if (looks.isUniform) return state.lookBuffer ??= createMapBuffer(Uint32Array.of(looks.getColor(0), looks.getPointStyle(0)));
-    const { rows, values } = drawn;
-    return getValuesOf(state.lookValues, values, 2, (start, count, out) => looks.writePoints(rows, start, count, out));
+    if (looks.isUniform) {
+      if (state.lookBuffer === null) looks.writePoints(Uint32Array.of(0), (state.lookBuffer = createMapBuffer(new Uint32Array(2))).data as Uint32Array);
+      return state.lookBuffer;
+    }
+    const cache = this.getLookCache(state, values);
+    return getValuesOf(state.lookValues, values, 2, (start, count, out) => cache.readRange(rows, start, count, out, looks.writePoints));
+  }
+
+  private getLookCache({ lookCaches, looks }: LayerState, values: MapRowValues): LookCache {
+    let known = lookCaches.get(values);
+    if (known?.version !== values.version) lookCaches.set(values, known = { cache: new LookCache(looks.rowMs), version: values.version });
+    return known.cache;
+  }
+
+  /** So that a frame never waits for the looks of many rows that it is the first one to draw. */
+  private getRoom(state: LayerState): DrawOptions {
+    const { looks } = state;
+    if (looks.isUniform) return {};
+    const getMaxRows = (rowMs: number) => Math.max(MIN_NEW_LOOKS, NEW_LOOKS_MS / rowMs);
+    return {
+      draftRows: getMaxRows(looks.rowMs),
+      hasRoom: (values, runs) => {
+        const cache = this.getLookCache(state, values);
+        return runs.reduce((sum, own) => sum + cache.countMissing(own), 0) <= getMaxRows(cache.rowMs);
+      },
+    };
   }
 
   private getAltitudes({ altitude, altitudes }: LayerState, { rows, values }: DrawnRows): MapRowValues | null {
@@ -875,6 +926,24 @@ export class MapScene {
     return false;
   }
 
+  /** The same for the colors and styles of the points that a gesture shows. */
+  prepareLooks(budgetMs: number): boolean {
+    const endsAt = performance.now() + budgetMs;
+    for (const state of this.getLayers()) {
+      const { layer, looks, order } = state;
+      if (layer.type !== 'point' || looks.isUniform || !order.isReady) continue;
+      const { rows, runs, values } = this.getDrawn(state, {});
+      const cache = this.getLookCache(state, values);
+      for (const start of cache.findMissing(runs.flat())) {
+        const count = Math.min(CHUNK_ROWS, values.length - start);
+        if (cache.countMissing([start, 1]) <= CHUNK_ROWS - count) continue;
+        if (performance.now() >= endsAt) return true;
+        cache.readRange(rows, start, count, partWords, looks.writePoints);
+      }
+    }
+    return false;
+  }
+
   /** The points of a trace after its start and before its end. */
   private addTrace(
     out: StrokePoints, row: number, x: number, y: number, altitude: number, endAltitude: number, distance: number, weight = 1,
@@ -1061,12 +1130,11 @@ export class MapScene {
       if (marks.length === 0) return [];
       const words = new Uint32Array(marks.length * 2);
       const lookWords = new Uint32Array(marks.length * 2);
+      looks.writePoints(Uint32Array.from(marks), lookWords);
       const altitudes = state.altitude === undefined ? null : new Float32Array(marks.length);
       marks.forEach((row, index) => {
         words[index * 2] = x[index]!;
         words[index * 2 + 1] = y[index]!;
-        lookWords[index * 2] = looks.getColor(row);
-        lookWords[index * 2 + 1] = looks.getPointStyle(row);
         if (altitudes !== null) altitudes[index] = toAltitude(state.altitude, row);
       });
       part = {
@@ -1086,6 +1154,7 @@ export class MapScene {
         opacity: this.options.opacityScale ?? 1,
         positions: copyRowValues(2, words),
         runs: [0, marks.length],
+        source: null,
         weight: 1,
       };
     } else {
