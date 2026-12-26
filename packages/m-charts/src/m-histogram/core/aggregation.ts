@@ -105,6 +105,8 @@ interface SubplotResult {
   readonly subplot: HistogramSubplotBins;
 }
 
+const WHOLE_RANGE: HistogramRange = { max: Infinity, min: -Infinity };
+
 /** @internal The last counts of a subplot. Most changes only need some of them again. */
 export interface CachedSubplot extends SubplotResult {
   /** The bars before, for estimates while the counts of these are missing. */
@@ -156,6 +158,8 @@ export function withBuildMs(aggregation: HistogramAggregationSet, buildMs: numbe
 export interface HistogramBuildContext {
   readonly binSizes: ReadonlyMap<string, number>;
   readonly cache: Map<HistogramSubplotId, CachedSubplot>;
+  /** Whether other data replaces the last one, whose bars say nothing about it. Then there is no estimate. */
+  readonly isNewData?: boolean;
   /** The Rust backend always had its own answers for views next to the data and for category rows. */
   readonly isWasm: boolean;
   readonly preparedState?: HistogramAggregationPreparedState;
@@ -219,7 +223,7 @@ export function buildHistogramBins(
     const plan = !isCategoryParameter(parameter) ? planNumbers(parameter, subplot, request, context)
       : known?.plan.parameter === parameter ? known.plan : planCategories(parameter, subplot, rows);
     const isAvailable = request.includeMembership !== false || (isCategoryParameter(parameter) && !context.isWasm);
-    const result = updateSubplot(known, plan, subplot, filter, isAvailable, request.canWait === true, counters);
+    const result = updateSubplot(known, plan, subplot, filter, isAvailable, request.canWait === true && context.isNewData !== true, counters);
     cache.set(subplot.id, result);
     cached.push(result);
     // Different requests can clamp to the same grid. Reuse its bins while
@@ -293,16 +297,31 @@ function updateSubplot(
   // During a long gesture, some of the bars before never got their counts.
   const last = isSameColumn ? findCounted(known) : null;
   if (last !== null) last.before = null;
-  if (!canWait || last === null || current.bins.values.length < MIN_ROWS_TO_WAIT) counting.read();
   const overview = last?.overview && isWider(last.overview, last) ? last.overview : last;
   // Older bars are no longer needed.
   if (overview !== null) overview.overview = null;
-  const estimate = counting.isDone ? null : last!.plan.key === current.key ? last!.subplot.bins
-    : estimateBins({ binCount: current.bins.grid.binCount, describe: current.describe, visible: current.visible! }, [last!, overview!].map(getKnownBins));
+  if (!canWait || typeof filter.colors === 'function' || current.bins.values.length < MIN_ROWS_TO_WAIT) counting.read();
+  const estimate = counting.isDone ? null : last?.plan.key === current.key ? last.subplot.bins
+    : estimateSubplot(current, filter, [last, overview]);
   // A count that has not started yet has lost its turn.
-  const before = counting.isDone ? null : known!.counting.isStarted ? known! : known!.before;
+  const before = counting.isDone || !isSameColumn ? null : known.counting.isStarted ? known : known.before;
   const draft = { before, counting, estimate, filter, overview, plan: current };
   return Object.assign(createSubplotResult(draft, subplot, isAvailable, isSameCount ? undefined : counters), draft);
+}
+
+/** A sample of the rows fills the parts of the view that no bars have shown yet. */
+function estimateSubplot({ bins, describe, visible = WHOLE_RANGE }: SubplotPlan, filter: SubplotFilter, known: readonly (CachedSubplot | null)[]): readonly HistogramBin[] {
+  const bars = known.filter((other) => other !== null).map(getKnownBins);
+  if (!bars.some(({ visible: { max, min } }) => min <= visible.min && max >= visible.max)) {
+    const { counted: { counts, marked, stacks }, rowsPerSample } = bins.sample(filter);
+    bars.push({
+      bins: Array.from(counts, (totalCount, bin) => ({
+        descriptor: describe(bin), selectedCount: marked?.[bin] ?? 0, stack: stacks?.[bin] ?? [], totalCount,
+      })),
+      rowsPerSample, visible,
+    });
+  }
+  return estimateBins({ binCount: bins.grid.binCount, describe, visible }, bars);
 }
 
 function findCounted(subplot: CachedSubplot | null): CachedSubplot | null {
@@ -311,7 +330,7 @@ function findCounted(subplot: CachedSubplot | null): CachedSubplot | null {
 }
 
 function getKnownBins({ plan, subplot }: CachedSubplot): KnownBins {
-  return { bins: subplot.bins, visible: plan.visible ?? { max: Infinity, min: -Infinity } };
+  return { bins: subplot.bins, visible: plan.visible ?? WHOLE_RANGE };
 }
 
 function isWider({ plan: { visible: left } }: CachedSubplot, { plan: { visible: right } }: CachedSubplot): boolean {

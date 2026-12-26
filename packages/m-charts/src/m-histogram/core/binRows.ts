@@ -3,7 +3,7 @@ import { createRowRunner, type RowKernel } from '../../plot-engine/core/rowKerne
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import {
-  assignBins, countBins, followCounts, followMarks, hasRow, type BinCounts, type CountedRows, type NumberColumn,
+  assignBins, countBins, followCounts, followMarks, hasRow, type BinCounts, type CountedRows, type NumberColumn, type RowPart,
 } from './binCounts.js';
 import { classifyValue, createBinCells, getNext, type BinGrid } from './binGrid.js';
 import type { RowColors } from './colorClasses.js';
@@ -12,6 +12,9 @@ import type { HistogramColorStackSegment } from './types.js';
 
 /** Rows of one step, a multiple of those of a kernel. */
 const ROWS_PER_MARK = 1 << 20;
+/** A sample takes about a millisecond. Many parts find values that are only in some places. */
+const SAMPLE_PARTS = 64;
+const ROWS_PER_SAMPLE_PART = 1 << 14;
 
 /** Colors by row number, for charts with too many colors to count them. */
 export type ReadColor = (row: number) => number;
@@ -178,8 +181,24 @@ export class BinRows {
     });
   }
 
-  private finish({ colors, mask }: BinRequest, rows: CountedRows, counted: BinCounts): CountedBins {
+  private finish(request: BinRequest, rows: CountedRows, counted: BinCounts): CountedBins {
     this.known = { counted, rows };
+    return this.sumRows(request, rows, counted);
+  }
+
+  /** Counts a few rows from all over a long column. Each of them stands for `rowsPerSample` rows. */
+  sample({ colors, marks, mask }: BinRequest): { readonly counted: CountedBins; readonly rowsPerSample: number } {
+    const { grid, means: { usesKernels }, values } = this;
+    const step = Math.floor(values.length / SAMPLE_PARTS / 32) * 32;
+    const parts = Array.from({ length: SAMPLE_PARTS }, (_, part): RowPart => [part * step, part * step + ROWS_PER_SAMPLE_PART]);
+    const rows = { colors: typeof colors === 'function' ? null : colors, marks: marks instanceof SelectedRows ? null : marks, mask };
+    return {
+      counted: this.sumRows(rows, rows, runNow(countBins(values, grid, rows, usesKernels, parts))),
+      rowsPerSample: values.length / (SAMPLE_PARTS * ROWS_PER_SAMPLE_PART),
+    };
+  }
+
+  private sumRows({ colors, mask }: BinRequest, rows: CountedRows, counted: BinCounts): CountedBins {
     return {
       counts: sumClasses(counted, rows.colors, this.grid.binCount),
       dropped: counted.dropped,

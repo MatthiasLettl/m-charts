@@ -25,13 +25,21 @@ const columns: HistogramColumns = { color, ids: { length: rowCount } as unknown 
 const zoom = (x: HistogramRange, rest: Partial<HistogramBuildRequest> = {}): HistogramBuildRequest =>
   ({ canWait: true, plotSpec, viewport: { subplotById: { v: { x, y: { max: 1, min: 0 } } } }, ...rest });
 const readBins = ({ subplots }: HistogramAggregationSet) => subplots[0]!.bins.map(({ descriptor, selectedCount, stack, totalCount }) => ({ descriptor, selectedCount, stack, totalCount }));
+/** An assertion about the counts themselves would print all rows. */
+const isPending = (aggregation: HistogramAggregationSet) => getPendingCounts(aggregation) !== null;
 const buildPlain = (data: HistogramColumns, request: HistogramBuildRequest) => readBins(buildHistogramAggregation(data, { ...request, selectedSourceIndices: request.selectedRows?.getList() }));
 
 for (const usesKernels of [true, false]) {
   const provider = new AutoHistogramAggregationProvider('auto', 'subplot', usesKernels);
-  // Nobody knows anything about the first bars.
+  // The first bars come from a sample of the rows.
   const all = provider.build(columns, zoom({ max: 100, min: 0 }));
-  assert.equal(getPendingCounts(all), null);
+  assert.ok(isPending(all));
+  const sampled = getPendingCounts(all)!.estimate.subplots[0]!.bins;
+  buildPlain(columns, zoom({ max: 100, min: 0 })).forEach(({ stack, totalCount }, bin) => {
+    assert.ok(Math.abs(sampled[bin]!.totalCount - totalCount) < totalCount * 0.05);
+    assert.deepEqual(sampled[bin]!.stack.map(({ color }) => color).sort(), stack.map(({ color }) => color).sort());
+  });
+  assert.equal(await getPendingCounts(all)!.wait(() => true), true);
 
   const request = zoom({ max: 32, min: 7 });
   const pending = getPendingCounts(provider.build(columns, request))!;
@@ -50,9 +58,9 @@ for (const usesKernels of [true, false]) {
 
   // Who reads the bars of a build gets the real counts at once.
   const next = provider.build(columns, zoom({ max: 30, min: 5 }));
-  assert.ok(getPendingCounts(next));
+  assert.ok(isPending(next));
   assert.deepEqual(readBins(next), buildPlain(columns, zoom({ max: 30, min: 5 })));
-  assert.equal(getPendingCounts(next), null);
+  assert.ok(!isPending(next));
 
   // During a gesture, only the count that has started and the last one are done.
   const steps = [20, 21, 22, 23].map((max) => provider.build(columns, zoom({ max, min: 5 })));
@@ -69,14 +77,13 @@ for (const usesKernels of [true, false]) {
 
   // The widest view is still there on the way back.
   const back = provider.build(columns, zoom({ max: 100, min: 0 }));
-  assert.equal(getPendingCounts(back), null);
-  assert.equal(back.subplots[0], all.subplots[0]);
+  assert.ok(!isPending(back) && back.subplots[0] === all.subplots[0]);
 
   // Whole bars are selected without looking at a row, and stay selected in other views and masks.
   const view = provider.build(columns, zoom({ max: 50, min: 0 }));
   const selectedRows = selectHistogramBins(view.subplots[0]!, new Set([1, 2, 5]))!;
   const selected = provider.build(columns, zoom({ max: 50, min: 0 }, { selectedRows }));
-  assert.equal(getPendingCounts(selected), null);
+  assert.ok(!isPending(selected));
   assert.deepEqual(readBins(selected), buildPlain(columns, zoom({ max: 50, min: 0 }, { selectedRows })));
   assert.equal(selectedRows.count, selectedRows.getList().length);
   const activeMask = createRowMask(Array.from({ length: rowCount >> 1 }, (_, index) => index * 2), rowCount);
@@ -86,6 +93,8 @@ for (const usesKernels of [true, false]) {
     if (missing !== null) assert.equal(await missing.wait(() => true), true);
     assert.deepEqual(readBins(result), buildPlain(data, zoom(range, { selectedRows })));
   }
+  // Other data shares nothing with the bars before, and streams should not flicker.
+  assert.ok(!isPending(provider.build({ ...columns, valuesByParameter: { v: values.slice() } }, zoom({ max: 60, min: 3 }))));
   provider.dispose();
 }
 
@@ -103,9 +112,9 @@ const elsewhere: CountElsewhere = {
   prepare(next) { shown = next; },
 };
 const provider = new AutoHistogramAggregationProvider();
-provider.build(columns, zoom({ max: 100, min: 0 }));
+await getPendingCounts(provider.build(columns, zoom({ max: 100, min: 0 })))!.wait(() => true);
 provider.countElsewhere(elsewhere);
-assert.deepEqual(shown, [values]);
+assert.ok(shown.length === 1 && shown[0] === values);
 for (const max of [50, 51, 52]) {
   const result = provider.build(columns, zoom({ max, min: 1 }));
   assert.equal(await getPendingCounts(result)!.wait(() => true), true);

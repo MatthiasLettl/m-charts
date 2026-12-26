@@ -3,6 +3,8 @@ import type { HistogramBin, HistogramBinDescriptor, HistogramRange } from './typ
 /** Bars that are already counted, or an estimate of them. */
 export interface KnownBins {
   readonly bins: readonly HistogramBin[];
+  /** Rows that each counted one stands for. */
+  readonly rowsPerSample?: number;
   /** Bars at the edge of the view only count their visible rows. */
   readonly visible: HistogramRange;
 }
@@ -48,6 +50,6 @@ function addShares([first, ...rest]: readonly KnownBins[], from: number, to: num
   for (const bin of first.bins) {
     const [low, high] = [Math.max(bin.descriptor.min, first.visible.min), Math.min(bin.descriptor.max, first.visible.max)];
     const share = (Math.min(high, end) - Math.max(low, start)) / (high - low);
-    if (share > 0) add(bin, share);
+    if (share > 0) add(bin, share * (first.rowsPerSample ?? 1));
   }
 }

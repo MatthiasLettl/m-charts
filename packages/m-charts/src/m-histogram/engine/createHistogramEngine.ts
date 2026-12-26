@@ -1703,10 +1703,7 @@ function createInitialState(
     { aggregationProvider, binSizes, options, preparedAggregationState, selectedRows },
     { includeMembership: !deferMembership, viewport: options.viewport },
   );
-  const viewport = normalizeHistogramViewport(
-    options.viewport,
-    createDefaultHistogramViewport(aggregation),
-  );
+  const viewport = fitViewport(aggregation, (bars) => normalizeHistogramViewport(options.viewport, createDefaultHistogramViewport(bars)));
   return {
     aggregationProvider,
     aggregation,

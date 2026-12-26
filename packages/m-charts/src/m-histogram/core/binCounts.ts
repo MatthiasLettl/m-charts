@@ -67,9 +67,18 @@ export function measureNumbers(values: NumberColumn, min: number, max: number, u
   return { invalidCount, max: high, min: low, outsideCount };
 }
 
-/** Counts the rows of all bins, or only those from `from`, a multiple of 32, to `to`. */
+/** The rows from a multiple of 32 on. The last one does not belong to it. */
+export type RowPart = readonly [first: number, end: number];
+
+function splitRows(parts: readonly RowPart[], size: number): RowPart[] {
+  return parts.flatMap(([first, end]) => Array.from(
+    { length: Math.ceil((end - first) / size) }, (_, index): RowPart => [first + index * size, Math.min(end, first + (index + 1) * size)],
+  ));
+}
+
+/** Counts the rows of all bins, or only those in some parts of the column. */
 export function* countBins(
-  values: NumberColumn, grid: BinGrid, rows: CountedRows, usesKernels: boolean, from = 0, to = values.length,
+  values: NumberColumn, grid: BinGrid, rows: CountedRows, usesKernels: boolean, parts: readonly RowPart[] = [[0, values.length]],
 ): RowWork<BinCounts> {
   const classCount = rows.colors?.classes ? rows.colors.palette.length : 0;
   const cells = createBinCells(grid, values);
@@ -80,10 +89,10 @@ export function* countBins(
     marked: rows.marks === null ? undefined : toKernel(rows.marks, values.length),
     rows: toKernel(rows.mask, values.length),
   }) : null;
-  if (counter === null) return yield* countInLoops(values, grid, rows, classCount, from, to);
+  if (counter === null) return yield* countInLoops(values, grid, rows, classCount, parts);
   let sums: RowCounts | null = null;
-  for (let start = from; start < to; start += ROWS_PER_COUNT) {
-    const part = counter.count(start, Math.min(to, start + ROWS_PER_COUNT));
+  for (const [first, end] of splitRows(parts, ROWS_PER_COUNT)) {
+    const part = counter.count(first, end);
     if (sums === null) sums = part;
     else addCounts(sums, part);
     yield;
@@ -159,12 +168,11 @@ function setFirst({ firstRows, firstValues }: BinCounts, place: number, value: n
 }
 
 function* countInLoops(
-  values: NumberColumn, grid: BinGrid, { colors, marks, mask }: CountedRows, classCount: number, from: number, to: number,
+  values: NumberColumn, grid: BinGrid, { colors, marks, mask }: CountedRows, classCount: number, parts: readonly RowPart[],
 ): RowWork<BinCounts> {
   const result = createCounts(grid, classCount, marks !== null);
   const classes = new Uint32Array(classCount > 0 ? ROWS_PER_LOOP : 0);
-  for (let start = from; start < to; start += ROWS_PER_LOOP) {
-    const end = Math.min(to, start + ROWS_PER_LOOP);
+  for (const [start, end] of splitRows(parts, ROWS_PER_LOOP)) {
     if (classCount > 0) colors!.classes!.read(start, classes.subarray(0, end - start));
     for (let row = start; row < end; row += 1) {
       if (!hasRow(mask, row)) continue;
