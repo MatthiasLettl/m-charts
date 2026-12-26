@@ -24,7 +24,7 @@ export class ParallelGpuPages {
   loading: Promise<void> | null = null;
   /** Whether values outside of their domain had to be moved to its ends. */
   clamped = false;
-  /** Changes when the pages are loaded again. */
+  /** Changes when their values or colors are loaded again. */
   generation = 0;
   uploadBytes = 0;
   private columns = new Map<string, number>();
@@ -115,7 +115,10 @@ export class ParallelGpuPages {
         this.write(page.values, words, maskOffset(page.count, next.axisCount));
       }
     }
-    if (next.styleBuffers !== previous.styleBuffers) void this.run((current) => this.loadColors(current));
+    if (next.styleBuffers !== previous.styleBuffers) {
+      this.generation++;
+      void this.run((current) => this.loadColors(current));
+    }
   }
 
   /** Uses buffers that hold the same rows and possibly more. */

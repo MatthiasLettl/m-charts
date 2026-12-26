@@ -140,12 +140,12 @@ export class CpuLineCount {
     const first = rows === undefined ? from : rows[from]!;
     const last = rows === undefined ? to : rows[to - 1]! + 1;
     // A compact view of listed rows is read as a whole range, which may be longer than one step.
-    const scratch = (current: Float64Array | undefined) =>
-      current !== undefined && current.length >= last - first ? current : new Float64Array(Math.max(ROWS_PER_STEP, last - first));
-    const valuesA = readLineValues(buffers.rawValuesByAxis[axisA], first, last, () => (this.valuesA = scratch(this.valuesA)));
-    const valuesB = readLineValues(buffers.rawValuesByAxis[axisB], first, last, () => (this.valuesB = scratch(this.valuesB)));
+    const scratch = <T extends Float64Array | Uint32Array>(current: T | undefined, Column: new (length: number) => T) =>
+      current !== undefined && current.length >= last - first ? current : new Column(Math.max(ROWS_PER_STEP, last - first));
+    const valuesA = readLineValues(buffers.rawValuesByAxis[axisA], first, last, () => (this.valuesA = scratch(this.valuesA, Float64Array)));
+    const valuesB = readLineValues(buffers.rawValuesByAxis[axisB], first, last, () => (this.valuesB = scratch(this.valuesB, Float64Array)));
     const style = this.channels === 4
-      ? readLineColors(buffers, first, last, () => (this.colors ??= new Uint32Array(Math.max(ROWS_PER_STEP, last - first)))) : null;
+      ? readLineColors(buffers, first, last, () => (this.colors = scratch(this.colors, Uint32Array))) : null;
     countLines({
       a, b, mask, sign, table,
       shiftA: valuesA.shift, shiftB: valuesB.shift, valuesA: valuesA.values, valuesB: valuesB.values,
