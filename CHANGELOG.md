@@ -59,7 +59,8 @@ from 8 to 55. All numbers are in the
 
 ### Changed
 
-- Large scatter plots with WebGPU look fuller, since all points show.
+- Large scatter plots with WebGPU look fuller, since all points show, and their marks have sharp edges
+  like with WebGL2.
 - With more than a million visible rows that are sorted by X and have their own colors, a fixed mixed
   order decides which point lies on top. In the order of the rows, the points on the right would
   cover those on the left.
@@ -68,8 +69,9 @@ from 8 to 55. All numbers are in the
 - With more than a million bubbles, up to four stay per pixel instead of a random sample, so no place
   with data looks empty. Rows between bubbles no longer count as hovered.
 - Parallel coordinates with many rows count one bin per row of pixels by default, not 256.
-  Lines that many rows share are drawn as lines. `representativeRecordLimit` only matters where WebGL2
-  cannot count.
+  Lines that many rows share are drawn as lines. Where colored groups cross, a pixel shows the mean
+  color of all its rows, not the rows that come last. `representativeRecordLimit` only matters where
+  WebGL2 cannot count.
 - `aggregationBackend` has no effect in scatter plots anymore, since counting without WebAssembly is as
   fast. Histograms use it as before.
 

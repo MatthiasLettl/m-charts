@@ -112,7 +112,7 @@ export function* countBubbleAggregation(
 }
 
 export function buildFastScatterHeatmapAggregation(
-  columns: HeatmapColumns,
+  columns: HeatmapColumns & Pick<FastScatterPointColumns, 'xOrder'>,
   request: FastScatterHeatmapAggregationRequest,
 ): FastScatterHeatmapAggregationSet {
   return finish(countHeatmapAggregation(columns, request));

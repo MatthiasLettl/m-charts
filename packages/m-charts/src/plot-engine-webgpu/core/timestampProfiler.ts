@@ -31,6 +31,8 @@ export class WebgpuTimestampProfiler {
   private disposed = false;
   lastDurationMs: number | undefined;
 
+  /** All profilers of a device share their queries, so the number of slots has no effect anymore. */
+  constructor(device: GPUDevice, supported: boolean, slotCount?: number);
   constructor(device: GPUDevice, readonly supported: boolean) {
     this.entry = supported ? getQueries(device) : null;
   }

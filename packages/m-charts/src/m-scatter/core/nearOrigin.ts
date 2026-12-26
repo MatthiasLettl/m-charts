@@ -1,4 +1,4 @@
-import type { FastScatterRange, FastScatterViewport } from './types.js';
+import type { FastScatterRange } from './types.js';
 
 /** The largest error of a position on the screen. */
 const MAX_ERROR_PX = 1 / 8;
@@ -19,15 +19,43 @@ export function findNearerOrigin({ max, min }: FastScatterRange, origin: number,
   return reach * FLOAT_ERROR > pixel * MAX_ERROR_PX && pixel > 0 && Number.isFinite(middle) ? middle : undefined;
 }
 
-/** The narrowest view of every Y column, as plots with the same column share its origin. */
-export function getNarrowestYRanges(
-  plots: Iterable<{ readonly plotId: string; readonly yKey: string }>, viewport: FastScatterViewport,
-): Map<string, FastScatterRange> {
-  const ranges = new Map<string, FastScatterRange>();
-  for (const { plotId, yKey } of plots) {
-    const range = viewport.yByPlot[plotId];
-    const known = ranges.get(yKey);
-    if (range !== undefined && !(known !== undefined && known.max - known.min <= range.max - range.min)) ranges.set(yKey, range);
+/** A plot, or the X axis of all plots, and the column that it reads. */
+export interface OriginUser<Column> {
+  readonly column: Column;
+  readonly origin: number;
+  readonly range: FastScatterRange;
+  readonly sizePx: number;
+}
+
+export interface OriginMove<Column, User> {
+  readonly column: Column;
+  /** Whether nobody needs the column as it was. */
+  readonly isReplaced: boolean;
+  readonly origin: number;
+  readonly range: FastScatterRange;
+  readonly users: readonly User[];
+}
+
+/**
+ * New origins for columns that are too coarse for a view. One origin can serve many
+ * plots with the same column, but not two that are deep in different places of it.
+ */
+export function findOriginMoves<Column, User extends OriginUser<Column>>(users: readonly User[]): OriginMove<Column, User>[] {
+  const moves: OriginMove<Column, User>[] = [];
+  const isCoarse = ({ range, sizePx }: User, origin: number) => findNearerOrigin(range, origin, sizePx) !== undefined;
+  for (const column of new Set(users.map((user) => user.column))) {
+    const all = users.filter((user) => user.column === column);
+    // The origin of a narrow view is usually fine for a wide one, but not the other way around.
+    let coarse = all.filter((user) => isCoarse(user, user.origin))
+      .sort((left, right) => Math.abs(left.range.max - left.range.min) - Math.abs(right.range.max - right.range.min));
+    while (coarse.length > 0) {
+      const { origin: previous, range, sizePx } = coarse[0]!;
+      const origin = findNearerOrigin(range, previous, sizePx)!;
+      const served = all.filter((user) => user === coarse[0] || !isCoarse(user, origin));
+      const isReplaced = served.length === all.length;
+      moves.push({ column, isReplaced, origin, range, users: isReplaced ? all : served.filter((user) => coarse.includes(user)) });
+      coarse = coarse.filter((user) => !served.includes(user));
+    }
   }
-  return ranges;
+  return moves;
 }

@@ -5,7 +5,7 @@ import {
   createColorPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getCommonColor, getCommonForm, hasOwnForms, isPackedColor, isSameColor, packForms,
   ROTATION_STEPS,
 } from '../pointStyles.js';
-import { findNearerOrigin, getNarrowestYRanges } from '../nearOrigin.js';
+import { findOriginMoves, type OriginMove, type OriginUser } from '../nearOrigin.js';
 import { scatterColumnOrigin } from '../transforms.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterPointColumns, FastScatterRange, FastScatterViewport } from '../types.js';
@@ -165,6 +165,7 @@ interface Column {
 }
 
 interface PlotColumn extends Column {
+  readonly yKey: string;
   /** One vertex per row. */
   readonly points: WebGLVertexArrayObject;
   /** One instance per row, created with the first large mark. */
@@ -173,10 +174,17 @@ interface PlotColumn extends Column {
   stepped?: WebGLVertexArrayObject;
 }
 
-interface CoarseColumn {
-  readonly column: Column;
-  readonly origin: number;
-  readonly values: ArrayLike<number>;
+interface ColumnUser extends OriginUser<Column | PlotColumn> {
+  /** Unset for X. */
+  readonly plotId?: string;
+}
+
+type ColumnMove = OriginMove<Column | PlotColumn, ColumnUser> & { readonly values: ArrayLike<number> };
+
+/** A plot and its Y column. */
+export interface ScatterPlotColumn {
+  readonly plotId: string;
+  readonly yKey: string;
 }
 
 /** How points of all plots look. */
@@ -198,13 +206,13 @@ export interface ScatterPointRows {
   /** From `WebglCoverage.beginPhase`, 0 to draw all rows. */
   readonly coveredLevelCount?: number;
   readonly isSelected: boolean;
+  readonly plotId: string;
   /** The plot in the target, from its bottom left corner. */
   readonly rect: { readonly height: number; readonly width: number; readonly x: number; readonly y: number };
   readonly start: number;
   /** Draws `start`, `start + step`, and so on. */
   readonly step?: number;
   readonly xRange: FastScatterRange;
-  readonly yKey: string;
   readonly yRange: FastScatterRange;
 }
 
@@ -234,6 +242,7 @@ export class ScatterWebglPoints {
   private forms: WebGLBuffer | null = null;
   private readonly masks: { height: number; readonly texture: WebGLTexture }[];
   private readonly maxMarkPx: number;
+  /** By plot. Those with the same Y column share it, unless they need different origins. */
   private readonly plots = new Map<string, PlotColumn>();
   private readonly points: Program;
   private squares: Program | null = null;
@@ -253,18 +262,21 @@ export class ScatterWebglPoints {
   }
 
   /** Replaces all rows. Returns the uploaded bytes. */
-  setColumns(columns: FastScatterPointColumns, yKeys: readonly string[]): number {
+  setColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[]): number {
     this.deletePlots();
     this.capacity = 0;
     const count = columns.x.length;
     this.x.origin = scatterColumnOrigin(columns.x);
     let bytes = this.writeValues(this.x, columns.x, 0, count);
-    for (const yKey of new Set(yKeys)) {
+    for (const { plotId, yKey } of plots) {
       const values = columns.y[yKey];
       if (values === undefined) throw new Error(`Fast scatter y column "${yKey}" is missing.`);
-      const column = this.createPlotColumn(scatterColumnOrigin(values));
-      this.plots.set(yKey, column);
-      bytes += this.writeValues(column, values, 0, count);
+      let column = this.getPlotColumns().find((other) => other.yKey === yKey);
+      if (column === undefined) {
+        column = this.createPlotColumn(yKey, scatterColumnOrigin(values));
+        bytes += this.writeValues(column, values, 0, count);
+      }
+      this.plots.set(plotId, column);
     }
     return bytes + this.setStyles(columns);
   }
@@ -280,35 +292,32 @@ export class ScatterWebglPoints {
       return this.writeValues(column, values, from, values.length);
     };
     let bytes = write(this.x, columns.x);
-    for (const [yKey, column] of this.plots) bytes += write(column, columns.y[yKey]!);
+    for (const column of this.getPlotColumns()) bytes += write(column, columns.y[column.yKey]!);
     return bytes + this.setStyles(columns, from);
   }
 
-  /** Columns whose values are too coarse for a view of `size` pixels, and the origin that they need. */
-  findCoarseColumns(
-    columns: FastScatterPointColumns, viewport: FastScatterViewport, plots: Iterable<{ plotId: string; yKey: string }>,
-    size: { readonly height: number; readonly width: number },
-  ): CoarseColumn[] {
-    const coarse: CoarseColumn[] = [];
-    const add = (column: Column | undefined, values: ArrayLike<number> | undefined, range: FastScatterRange, sizePx: number) => {
-      const origin = findNearerOrigin(range, column?.origin ?? 0, sizePx);
-      if (column !== undefined && values !== undefined && origin !== undefined) coarse.push({ column, origin, values });
-    };
-    add(this.x, columns.x, viewport.x, size.width);
-    for (const [yKey, range] of getNarrowestYRanges(plots, viewport)) add(this.plots.get(yKey), columns.y[yKey], range, size.height);
-    return coarse;
+  /** Columns whose values are too coarse for a view of `size` pixels, and the origins that they need. */
+  findOriginMoves(
+    columns: FastScatterPointColumns, viewport: FastScatterViewport, size: { readonly height: number; readonly width: number },
+  ): ColumnMove[] {
+    const users: ColumnUser[] = [{ column: this.x, origin: this.x.origin ?? 0, range: viewport.x, sizePx: size.width }];
+    for (const [plotId, column] of this.plots) {
+      const range = viewport.yByPlot[plotId];
+      if (range !== undefined) users.push({ column, origin: column.origin ?? 0, plotId, range, sizePx: size.height });
+    }
+    return findOriginMoves<Column | PlotColumn, ColumnUser>(users)
+      .map((move) => ({ ...move, values: 'yKey' in move.column ? columns.y[move.column.yKey]! : columns.x }));
   }
 
-  *moveOrigins(columns: readonly CoarseColumn[]): RowWork<object> {
-    for (const column of columns) yield* this.moveOrigin(column);
-    return columns;
+  *moveOrigins(moves: readonly ColumnMove[]): RowWork<object> {
+    for (const move of moves) yield* this.moveOrigin(move);
+    return moves;
   }
 
   /** Writes a column on the side, and draws it once it is complete. */
-  private *moveOrigin({ column, origin, values }: CoarseColumn): RowWork<void> {
+  private *moveOrigin({ column, isReplaced, origin, users, values }: ColumnMove): RowWork<void> {
     const { gl } = this;
-    const buffer = gl.createBuffer();
-    const previous = column.buffer;
+    let buffer: WebGLBuffer | null = gl.createBuffer();
     try {
       const chunk = new Float32Array(Math.min(CHUNK_ROWS, values.length));
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -320,20 +329,33 @@ export class ScatterWebglPoints {
         gl.bufferSubData(gl.ARRAY_BUFFER, row * 4, chunk, 0, rows);
         yield;
       }
-      column.buffer = buffer;
-      column.origin = origin;
-      for (const [, plot] of this.plots) this.bindPlot(plot);
+      const next = isReplaced || !('yKey' in column) ? column : this.createPlotColumn(column.yKey, origin);
+      [next.buffer, buffer] = [buffer!, next.buffer];
+      next.origin = origin;
+      if (next !== column) this.replacePlotColumn(users, next as PlotColumn);
+      for (const plot of this.getPlotColumns()) this.bindPlot(plot);
     } finally {
       gl.bindBuffer(gl.ARRAY_BUFFER, null);
-      gl.deleteBuffer(column.buffer === buffer ? previous : buffer);
+      gl.deleteBuffer(buffer);
     }
+  }
+
+  private replacePlotColumn(users: readonly ColumnUser[], next: PlotColumn): void {
+    const previous = this.getPlotColumns();
+    for (const { plotId } of users) this.plots.set(plotId!, next);
+    const kept = this.getPlotColumns();
+    for (const column of previous) if (!kept.includes(column)) this.deletePlotColumn(column);
+  }
+
+  private getPlotColumns(): PlotColumn[] {
+    return [...new Set(this.plots.values())];
   }
 
   setStyles(columns: FastScatterPointColumns, from = 0): number {
     const { gl } = this;
     const bytes = this.setColors(columns, from) + this.setForms(columns, from);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
-    for (const [, plot] of this.plots) this.bindPlot(plot);
+    for (const plot of this.getPlotColumns()) this.bindPlot(plot);
     return bytes;
   }
 
@@ -400,10 +422,10 @@ export class ScatterWebglPoints {
 
   /** Draws rows into the bound framebuffer. The caller sets the scissor box to the plot. */
   draw(
-    { count, coveredLevelCount = 0, isSelected, rect, start, step = 1, xRange, yKey, yRange }: ScatterPointRows, look: ScatterPointLook,
+    { count, coveredLevelCount = 0, isSelected, plotId, rect, start, step = 1, xRange, yRange }: ScatterPointRows, look: ScatterPointLook,
   ): void {
     const { gl } = this;
-    const plot = this.plots.get(yKey);
+    const plot = this.plots.get(plotId);
     if (plot === undefined || count <= 0) return;
     const maxRadius = this.getMaxRadiusPx(look, isSelected);
     const isPoint = maxRadius * 2 + 2 <= this.maxMarkPx;
@@ -462,8 +484,8 @@ export class ScatterWebglPoints {
   }
 
   /** Binds the columns with one vertex per row, for other programs that use `SCATTER_MASK_GLSL`. */
-  bindRows(yKey: string) {
-    const plot = this.plots.get(yKey)!;
+  bindRows(plotId: string) {
+    const plot = this.plots.get(plotId)!;
     this.bindMasks();
     this.setConstants();
     this.gl.bindVertexArray(plot.points);
@@ -509,9 +531,9 @@ export class ScatterWebglPoints {
     };
   }
 
-  private createPlotColumn(origin: number | undefined): PlotColumn {
+  private createPlotColumn(yKey: string, origin: number | undefined): PlotColumn {
     const { gl } = this;
-    return { buffer: gl.createBuffer(), origin, points: gl.createVertexArray() };
+    return { buffer: gl.createBuffer(), origin, points: gl.createVertexArray(), yKey };
   }
 
   private bindPlot({ buffer, points }: PlotColumn): void {
@@ -615,12 +637,14 @@ export class ScatterWebglPoints {
   }
 
   private deletePlots(): void {
-    const { gl } = this;
-    for (const [, { buffer, points, squares, stepped }] of this.plots) {
-      gl.deleteBuffer(buffer);
-      for (const vertexArray of [points, squares, stepped]) gl.deleteVertexArray(vertexArray ?? null);
-    }
+    for (const column of this.getPlotColumns()) this.deletePlotColumn(column);
     this.plots.clear();
+  }
+
+  private deletePlotColumn({ buffer, points, squares, stepped }: PlotColumn): void {
+    const { gl } = this;
+    gl.deleteBuffer(buffer);
+    for (const vertexArray of [points, squares, stepped]) gl.deleteVertexArray(vertexArray ?? null);
   }
 }
 

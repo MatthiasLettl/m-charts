@@ -169,6 +169,7 @@ export interface FastScatterSelectedMaskBuildResult {
 }
 
 interface PartialFrame {
+  readonly columns: FastScatterPointColumns;
   readonly renderPlan: FastScatterSubplotRenderPlan;
   readonly viewport: FastScatterViewport;
 }
@@ -812,7 +813,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.isStreaming = false;
     this.originRun.cancel();
     this.plotColumns = spec.plots.map(({ id, yKey }) => ({ plotId: id, yKey }));
-    const uploadBytes = this.points.setColumns(columns, spec.plots.map(({ yKey }) => yKey));
+    const uploadBytes = this.points.setColumns(columns, this.plotColumns);
     this.points.setActive(columns.activeMask);
     this.emitMetrics({
       durationMs: performance.now() - startedAt,
@@ -1027,7 +1028,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
       if (this.gestureActive) this.startNextImage(this.createRenderPlan());
     } else if (partialFrame !== null) {
       this.draw(false, partialFrame);
-      if (this.options.viewport !== partialFrame.viewport) this.scheduleDraw();
+      const { columns, viewport } = this.options;
+      if (viewport !== partialFrame.viewport || columns !== partialFrame.columns) this.scheduleDraw();
     }
   }
 
@@ -1140,7 +1142,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     ) return false;
     this.startImage(renderPlan, 0);
     if (this.images?.building !== true) return false;
-    this.partialFrame = { renderPlan, viewport: this.options.viewport };
+    this.partialFrame = { columns: this.options.columns, renderPlan, viewport: this.options.viewport };
     this.continueImage();
     return true;
   }
@@ -1155,9 +1157,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
   /** Moves the origin of columns that are too coarse for this view. Many rows take several frames. */
   private sharpenPositions(complete: boolean): void {
     if (this.originRun.busy && !complete) return;
-    const coarse = this.points.findCoarseColumns(this.options.columns, this.options.viewport, this.plotColumns, this.canvas);
-    if (coarse.length === 0) return;
-    const work = this.points.moveOrigins(coarse);
+    const moves = this.points.findOriginMoves(this.options.columns, this.options.viewport, this.canvas);
+    if (moves.length === 0) return;
+    const work = this.points.moveOrigins(moves);
     if (complete) {
       this.originRun.complete(work);
     } else {
@@ -1434,7 +1436,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
         ? 1
         : estimateVisibleScatterPoints(this.options.columns, yKey, sharedXRange, yRange) / (end - start);
       for (const isSelected of this.selectedPointCount > 0 ? [false, true] : [false]) {
-        const plot = { isSelected, xRange: sharedXRange, yKey, yRange };
+        const plot = { isSelected, plotId, xRange: sharedXRange, yRange };
         if (coverage === null) {
           for (let row = start; row < end;) {
             const next = Math.min(end, row + getMaxRows());
@@ -1469,11 +1471,16 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   private getCoverage(): WebglCoverage | null {
     if (this.coverage === undefined) this.coverage = WebglCoverage.create(this.gl);
+    this.releaseCoverageLater();
+    return this.coverage;
+  }
+
+  private releaseCoverageLater(): void {
     window.clearTimeout(this.releaseTimer);
     this.releaseTimer = window.setTimeout(() => {
-      if (this.images?.building !== true) this.coverage?.release();
+      if (this.images?.building === true) this.releaseCoverageLater();
+      else this.coverage?.release();
     }, RELEASE_DELAY_MS);
-    return this.coverage;
   }
 
   private accumulateDensityRows(
@@ -1512,8 +1519,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     return [{
       deviceRect: item.deviceRect,
       fullCount: densityFullCounts![index]!,
+      plotId: item.plotId,
       xRange: item.sharedXRange,
-      yKey: item.yKey,
       yRange: item.yRange,
     }, { opacity: userOpacityScale, pixelRatio, points: this.points, theme }];
   }
@@ -1553,11 +1560,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const { color, currentX, currentY, points, size } = this.easterEggPoints ??= createEasterEggPoints(this.gl, frame.playback, theme);
     if (currentX.length === 0) return 0;
     updateFastScatterEasterEggPositions(frame.playback, frame.elapsedMs, currentX, currentY);
-    points.setColumns({ color, colorFormat: 'rgba8', ids: [], size, x: currentX, y: { y: currentY } }, ['y']);
+    points.setColumns({ color, colorFormat: 'rgba8', ids: [], size, x: currentX, y: { y: currentY } }, [{ plotId: 'y', yKey: 'y' }]);
     applyDeviceViewport(this.gl, this.canvas.height, frame.item.deviceRect);
     points.draw({
-      count: currentX.length, isSelected: false, rect: toGlRect(frame.item.deviceRect, this.canvas.height), start: 0,
-      xRange: { max: 1, min: 0 }, yKey: 'y', yRange: { max: 1, min: 0 },
+      count: currentX.length, isSelected: false, plotId: 'y', rect: toGlRect(frame.item.deviceRect, this.canvas.height), start: 0,
+      xRange: { max: 1, min: 0 }, yRange: { max: 1, min: 0 },
     }, {
       alpha: 1, colorMix: [1, 1, 1, 0], defaultColor: [1, 1, 1, 1], pointScale: pixelRatio, selectedColor: theme.selectedOverlayColor, selectedGrowth: 0,
     });

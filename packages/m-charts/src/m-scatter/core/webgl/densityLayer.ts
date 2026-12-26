@@ -179,7 +179,7 @@ export interface DensityPlot {
   readonly deviceRect: FastScatterPlotRect;
   readonly fullCount: number;
   readonly xRange: FastScatterRange;
-  readonly yKey: string;
+  readonly plotId: string;
   readonly yRange: FastScatterRange;
 }
 
@@ -237,7 +237,7 @@ export class ScatterWebglDensityLayer {
 
   /** Adds rows of one plot to the sums. `isFirst` starts new sums. */
   accumulate(
-    { deviceRect, xRange, yKey, yRange }: DensityPlot,
+    { deviceRect, plotId, xRange, yRange }: DensityPlot,
     { pixelRatio, points, theme }: DensityOptions,
     { firstRow, isFirst, rowCount }: { readonly firstRow: number; readonly isFirst: boolean; readonly rowCount: number },
   ): void {
@@ -256,7 +256,7 @@ export class ScatterWebglDensityLayer {
     gl.blendFunc(gl.ONE, gl.ONE);
     const accumulate = (name: string) => this.uniform(this.accumulateProgram, name);
     gl.useProgram(this.accumulateProgram);
-    const { hasActive, hasSelected, xOrigin, yOrigin } = points.bindRows(yKey);
+    const { hasActive, hasSelected, xOrigin, yOrigin } = points.bindRows(plotId);
     gl.uniform2f(accumulate('u_xRange'), xRange.min - xOrigin, xRange.max - xOrigin);
     gl.uniform2f(accumulate('u_yRange'), yRange.min - yOrigin, yRange.max - yOrigin);
     gl.uniform2f(accumulate('u_size'), width, height);

@@ -7,6 +7,7 @@ const contracts = `/@fs${resolve('tests/browser/rendererContracts.browser.ts')}`
 
 test.beforeEach(async ({ page }) => {
   await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  await page.exposeFunction('capture', async () => (await page.locator('#host').screenshot()).toString('base64'));
 });
 
 for (const [mode, rows] of [['points', 1_200_000], ['density', 5_000_000], ['selection', 1_200_000], ['bubble', 1_200_000], ['heatmap', 1_200_000]] as const) {
@@ -54,7 +55,37 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       // Views come faster than their pictures and must not cancel them.
       expect(result.new).toBeGreaterThan(10);
       expect(result.moved + result.new).toBeGreaterThan(60);
+      expect(result.colorCount).toBeGreaterThan(2);
       expect(result.settled.share).toBeLessThan(2e-5);
+    });
+  }
+}
+
+test('WebGL2 shows all rows of a stream that pauses while a frame is in work', async ({ page }) => {
+  test.skip(!hardware);
+  const { empty, first, last } = await page.evaluate(async (images) => (await import(images)).pauseStream(400_000), images);
+  expect(first).not.toEqual(empty);
+  expect(last).toEqual(first);
+});
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  test(`${renderer} plots with the same Y column can be deep in different places of it`, async ({ page }) => {
+    test.skip(!hardware);
+    const result = await page.evaluate(async ({ images, renderer }) =>
+      (await import(images)).shareColumn(renderer, 20_000), { images, renderer });
+    expect(result.colorCount).toBeGreaterThan(2);
+    expect(result.share).toBeLessThan(2e-5);
+  });
+}
+
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  for (const mode of ['bubble', 'points'] as const) {
+    test(`${renderer} ${mode} get another size`, async ({ page }) => {
+      test.skip(!hardware);
+      const { changed, settled } = await page.evaluate(async ({ images, mode, renderer }) =>
+        (await import(images)).resizeMarks(renderer, mode), { images, mode, renderer });
+      expect(changed).toBeGreaterThan(0.01);
+      expect(settled).toBe(0);
     });
   }
 }

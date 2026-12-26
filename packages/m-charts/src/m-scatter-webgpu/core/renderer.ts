@@ -62,7 +62,7 @@ import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProv
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
-import { findNearerOrigin, getNarrowestYRanges } from '../../m-scatter/core/nearOrigin.js';
+import { findOriginMoves, type OriginMove, type OriginUser } from '../../m-scatter/core/nearOrigin.js';
 import { isCachedViewNear, isCachedViewOutdated, locateInImage } from '../../m-scatter/core/cachedView.js';
 import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
 import { createSelectionBits } from '../../m-scatter/core/selectionBits.js';
@@ -113,6 +113,13 @@ interface PlotResources {
   yKey: string;
 }
 
+interface ColumnUser extends OriginUser<EncodedColumn> {
+  /** Unset for X. */
+  readonly plot: PlotResources | undefined;
+}
+
+type ColumnMove = OriginMove<EncodedColumn, ColumnUser>;
+
 interface GpuResources {
   aggregateBindGroupLayout: GPUBindGroupLayout;
   aggregatePipeline: GPURenderPipeline;
@@ -149,6 +156,7 @@ interface GpuResources {
   sourceX: EncodedColumn;
   xIndexedMode: 0 | 1 | 2;
   xSorted: boolean;
+  /** Columns of the client view, and of plots that need another origin than others with their column. */
   clientViewBuffers: Set<GPUBuffer>;
   clientViewAppliedEvaluation: FastScatterClientViewEvaluation | null;
   visibleBuffer: GPUBuffer;
@@ -311,7 +319,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private readonly aggregationBackendPreference: FastScatterWebgpuAggregationBackend;
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
-  private readonly originRun = new WorkRun<ReadonlyMap<EncodedColumn, EncodedColumn>>();
+  private readonly originRun = new WorkRun<ReadonlyMap<ColumnMove, EncodedColumn>>();
   private animationFrame = 0;
   private canceledFrameCount = 0;
   private isMoving = false;
@@ -451,6 +459,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       (options.spec !== undefined && options.spec !== previous.spec) ||
       (options.visualizationMode !== undefined && options.visualizationMode !== previous.visualizationMode);
     const aggregateVisualChanged =
+      (options.pointSizeScale !== undefined && options.pointSizeScale !== previous.pointSizeScale) ||
       (options.heatmapPalette !== undefined && options.heatmapPalette !== previous.heatmapPalette) ||
       (options.theme !== undefined && !areThemesEqual(options.theme, previous.theme) &&
         normalizeFastScatterVisualizationMode(
@@ -778,6 +787,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     return true;
   }
 
+  /** All plots show the same rows. */
+  isPointRendered(pointIndex: number, plotId?: string): boolean;
   isPointRendered(pointIndex: number): boolean {
     if (
       !Number.isInteger(pointIndex) || pointIndex < 0 ||
@@ -1379,27 +1390,36 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (this.originRun.busy || normalizeFastScatterVisualizationMode(this.options.visualizationMode) !== 'points') return;
     const { canvas } = this.rendererOptions;
     const { viewport } = this.options;
-    const coarse: { column: EncodedColumn; encoding: ColumnEncoding }[] = [];
-    const add = (column: EncodedColumn, range: FastScatterRange, sizePx: number) => {
-      const offset = column.values === undefined || column.storageMode !== 0
-        ? undefined : findNearerOrigin(range, column.encoding.offset, sizePx);
-      if (offset !== undefined) coarse.push({ column, encoding: { offset, scale: range.max - range.min } });
+    const users: ColumnUser[] = [];
+    const add = (column: EncodedColumn, range: FastScatterRange | undefined, sizePx: number, plot?: PlotResources) => {
+      if (range === undefined || column.values === undefined || column.storageMode !== 0) return;
+      users.push({ column, origin: column.encoding.offset, plot, range, sizePx });
     };
     if (gpu.xIndexedMode === 0) add(gpu.x, viewport.x, canvas.width);
-    for (const [yKey, range] of getNarrowestYRanges(gpu.plots, viewport)) {
-      add(gpu.plots.find((plot) => plot.yKey === yKey)!.y, range, canvas.height);
-    }
-    if (coarse.length === 0) return;
-    const move = (moved: ReadonlyMap<EncodedColumn, EncodedColumn>) => {
+    for (const plot of gpu.plots) add(plot.y, viewport.yByPlot[plot.plotId], canvas.height, plot);
+    const moves = findOriginMoves<EncodedColumn, ColumnUser>(users);
+    if (moves.length === 0) return;
+    const move = (moved: ReadonlyMap<ColumnMove, EncodedColumn>) => {
       this.cancelExactFrame();
-      for (const [column, next] of moved) {
-        if (gpu.clientViewBuffers.delete(column.buffer)) gpu.clientViewBuffers.add(next.buffer);
-        releaseEncodedColumn({ ...column });
-        Object.assign(column, next);
+      const previous = new Set(gpu.plots.map(({ y }) => y));
+      for (const [{ column, isReplaced, users }, next] of moved) {
+        if (isReplaced) {
+          if (gpu.clientViewBuffers.delete(column.buffer)) gpu.clientViewBuffers.add(next.buffer);
+          releaseEncodedColumn({ ...column });
+          Object.assign(column, next);
+          continue;
+        }
+        gpu.clientViewBuffers.add(next.buffer);
+        for (const { plot } of users) plot!.y = next;
+      }
+      for (const { sourceY, y } of gpu.plots) for (const column of [sourceY, y]) previous.delete(column);
+      for (const column of previous) {
+        gpu.clientViewBuffers.delete(column.buffer);
+        releaseEncodedColumn(column);
       }
       recreatePlotBindGroups(device, gpu);
     };
-    const work = moveColumns(device, coarse, gpu.pointCapacity);
+    const work = moveColumns(device, moves, gpu.pointCapacity);
     const moved = this.originRun.start(work, (result) => {
       move(result);
       this.exactRequested = true;
@@ -2009,6 +2029,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     plotRects: readonly FastScatterPlotRect[], aggregation: FastScatterAggregationSet | null,
   ): void {
     const rebuildStartedAt = performance.now();
+    // A frame in work still needs the buffers that go now.
+    this.cancelExactFrame();
     const previous = this.aggregatePlots;
     this.aggregation = aggregation;
     this.shownRects = plotRects;
@@ -3094,12 +3116,14 @@ async function createEncodedColumn(
 
 /** Writes columns with other encodings, next to those that are drawn meanwhile. */
 function* moveColumns(
-  device: GPUDevice, columns: readonly { readonly column: EncodedColumn; readonly encoding: ColumnEncoding }[], capacity: number,
-): RowWork<Map<EncodedColumn, EncodedColumn>> {
-  const moved = new Map<EncodedColumn, EncodedColumn>();
+  device: GPUDevice, moves: readonly ColumnMove[], capacity: number,
+): RowWork<Map<ColumnMove, EncodedColumn>> {
+  const moved = new Map<ColumnMove, EncodedColumn>();
   let isDone = false;
   try {
-    for (const { column, encoding } of columns) {
+    for (const move of moves) {
+      const { column, origin, range } = move;
+      const encoding = { offset: origin, scale: Math.abs(range.max - range.min) };
       const values = column.values!;
       const buffer = device.createBuffer({
         label: column.buffer.label,
@@ -3107,7 +3131,7 @@ function* moveColumns(
         size: encodedColumnAllocationBytes(0, Math.max(capacity, values.length)),
         usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC | GPUBufferUsage.STORAGE,
       });
-      moved.set(column, { ...column, buffer, encoding, release: undefined, reused: false });
+      moved.set(move, { ...column, buffer, encoding, release: undefined, reused: false });
       const target = new Float32Array(buffer.getMappedRange());
       for (let row = 0; row < values.length; row += ROWS_PER_STEP) {
         encodeRows(target, values, row, Math.min(values.length, row + ROWS_PER_STEP), encoding);
@@ -3170,6 +3194,7 @@ function growGpuPointResources(
 
   const oldColumns = [...replacements.keys()].map((column) => ({ ...column }));
   for (const [column, buffer] of replacements) {
+    if (gpu.clientViewBuffers.delete(column.buffer)) gpu.clientViewBuffers.add(buffer);
     column.buffer = buffer;
     column.release = undefined;
   }

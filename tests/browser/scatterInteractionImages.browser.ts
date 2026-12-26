@@ -1,4 +1,4 @@
-import { createScatterPlot } from '@matthiaslettl/m-charts/plots';
+import { createScatterPlot, createScatterStreamingPlot } from '@matthiaslettl/m-charts/plots';
 
 type Mode = 'points' | 'density' | 'selection' | 'bubble' | 'heatmap';
 interface Frame { cached: boolean; drawCalls: number }
@@ -50,6 +50,17 @@ function readPixels(gl: WebGL2RenderingContext) {
   gl.readPixels(0, 0, width, height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
   return pixels;
 }
+
+/** What the screen shows. A canvas of WebGPU is empty between its frames for everything else than the screen. */
+async function readScreen() {
+  const { capture } = window as unknown as { capture(): Promise<string> };
+  const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${await capture()}`)).blob());
+  const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
+  context.drawImage(bitmap, 0, 0);
+  return new Uint8Array(context.getImageData(0, 0, bitmap.width, bitmap.height).data.buffer);
+}
+
+const countColors = (pixels: Uint8Array) => new Set(new Uint32Array(pixels.buffer)).size;
 
 /** Share of the pixels that differ clearly, and the largest difference. */
 function compare(left: Uint8Array, right: Uint8Array) {
@@ -216,12 +227,6 @@ export async function flyScatter(renderer: 'webgl2' | 'webgpu', rows: number, re
     await (plot as { ready?: Promise<void> }).ready;
     return plot;
   };
-  const read = async () => {
-    const bitmap = await createImageBitmap(host.querySelector('canvas')!);
-    const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')!;
-    context.drawImage(bitmap, 0, 0);
-    return new Uint8Array(context.getImageData(0, 0, bitmap.width, bitmap.height).data.buffer);
-  };
   const viewAt = (step: number) => ({ x: range(0.1 + step * 0.003, 0.8 - step * 0.004), yByPlot: { a: range(0.1, 0.8 - step * 0.004) } });
 
   const plot = await mount(viewAt(0));
@@ -234,12 +239,108 @@ export async function flyScatter(renderer: 'webgl2' | 'webgpu', rows: number, re
   const shown = pictures;
   if (reason === 'preview') plot.commands.setViewport(viewAt(90), 'programmatic', 'commit');
   await wait(800);
-  const settled = await read();
+  const settled = await readScreen();
   plot.dispose();
   const still = await mount(viewAt(90));
   await wait(500);
-  const expected = await read();
+  const expected = await readScreen();
   still.dispose();
   host.style.width = '';
-  return { ...shown, settled: compare(settled, expected) };
+  return { ...shown, colorCount: countColors(expected), settled: compare(settled, expected) };
+}
+
+/** A stream on a slow GPU that stays open and pauses while a frame is in work. Reads a pixel with the first rows, one with the last ones, and one without rows. */
+export async function pauseStream(rows: number) {
+  const prototype = WebGL2RenderingContext.prototype;
+  const { fenceSync, getSyncParameter } = prototype;
+  const readyAt = new WeakMap<WebGLSync, number>();
+  prototype.fenceSync = function (...parameters) {
+    const sync = fenceSync.apply(this, parameters);
+    if (sync !== null) readyAt.set(sync, performance.now() + 250);
+    return sync;
+  };
+  prototype.getSyncParameter = function (sync, name) {
+    return performance.now() < (readyAt.get(sync) ?? 0) ? this.UNSIGNALED : getSyncParameter.call(this, sync, name);
+  };
+  let finish = () => {};
+  const { ids, x, y } = createColumns(rows, 0);
+  async function* batches() {
+    for (let batch = 0; batch < 5; batch += 1) {
+      yield { columns: {
+        ids: Array.from({ length: rows }, (_, row) => ids.at(row)!), x: x.map((value) => batch === 4 ? value + 2 : value), y: { a: y.a },
+      } };
+      // The last batch comes while the one before is in work.
+      await wait(batch === 3 ? 300 : 700);
+    }
+    await new Promise<void>((done) => { finish = done; });
+  }
+  const viewport = { x: range(0, 4), yByPlot: { a: range(0, 1) } };
+  const plot = await createScatterStreamingPlot(host, {
+    axisMode: 'xy', dataSource: { batches: batches(), domain: viewport, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' } },
+    mode: 'pan', renderer: 'webgl2', viewport, viewportPolicy: 'preserve',
+  });
+  try {
+    const width = Math.round(host.getBoundingClientRect().width * devicePixelRatio);
+    const { widthCssPx, xCssPx } = plot.commands.getLayout().plotRects[0]!;
+    for (const startedAt = performance.now(); ; await wait(500)) {
+      const pixels = await readScreen();
+      const line = Math.floor(pixels.length / 4 / width / 2) * width;
+      const read = (share: number) => {
+        const start = (line + Math.round((xCssPx + widthCssPx * share) * devicePixelRatio)) * 4;
+        return pixels.subarray(start, start + 3).join();
+      };
+      const [first, empty, last] = [read(0.15), read(0.45), read(0.65)];
+      if (last !== empty || performance.now() - startedAt > 12_000) return { empty, first, last };
+    }
+  } finally {
+    Object.assign(prototype, { fenceSync, getSyncParameter });
+    finish();
+    await plot.streaming.done;
+    plot.dispose();
+  }
+}
+
+/** Two plots that are deep in different places of the same Y column. Compares them with plots that have a column each. */
+export async function shareColumn(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const columns = createColumns(rows, 0);
+  const near = Float64Array.from(columns.y.a, (value, row) => row % 2 === 0 ? value * 2 : 1.7e12 + value * 2);
+  const read = async (yKeys: readonly [string, string]) => {
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', columns: { ...columns, y: { a: near, b: near.slice() } }, mode: 'pan', preserveDrawingBuffer: true, renderer,
+      spec: { plots: [{ id: 'low', label: 'Low', yKey: yKeys[0] }, { id: 'high', label: 'High', yKey: yKeys[1] }], xLabel: 'X' },
+      viewport: { x: range(0, 1), yByPlot: { high: range(1.7e12, 1e3), low: range(0, 1e3) } },
+    } as Parameters<typeof createScatterPlot>[1]);
+    await (plot as { ready?: Promise<void> }).ready;
+    // One plot after the other gets deep.
+    for (const size of [[2, 1e3], [2, 2], [0.5, 1]] as const) {
+      plot.commands.setViewport({ x: range(0, 1), yByPlot: { high: range(1.7e12, size[1]), low: range(0, size[0]) } }, 'programmatic', 'commit');
+      await wait(400);
+    }
+    const pixels = await readScreen();
+    plot.dispose();
+    return pixels;
+  };
+  const [shared, own] = [await read(['a', 'a']), await read(['a', 'b'])];
+  return { ...compare(shared, own), colorCount: countColors(own) };
+}
+
+/** Changes the size of the marks after the first frame. Compares it with a plot that had this size from the start. */
+export async function resizeMarks(renderer: 'webgl2' | 'webgpu', visualizationMode: 'bubble' | 'points') {
+  const columns = createColumns(2_000, 0);
+  const pictures: Uint8Array[] = [];
+  for (const sizes of [[2.5], [0.5, 2.5], [0.5]]) {
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', columns, mode: 'pan', pointSizeScale: sizes[0], renderer, visualizationMode,
+      spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport: { x: range(0, 1), yByPlot: { a: range(0, 1) } },
+    } as Parameters<typeof createScatterPlot>[1]);
+    await (plot as { ready?: Promise<void> }).ready;
+    await wait(300);
+    if (sizes.length > 1) {
+      plot.update({ pointSizeScale: sizes[1]! });
+      await wait(300);
+    }
+    pictures.push(await readScreen());
+    plot.dispose();
+  }
+  return { changed: compare(pictures[1]!, pictures[2]!).share, settled: compare(pictures[1]!, pictures[0]!).share };
 }
