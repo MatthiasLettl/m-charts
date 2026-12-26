@@ -1,4 +1,4 @@
-import { createScatterPlot, createScatterStreamingPlot } from '@matthiaslettl/m-charts/plots';
+import { createScatterClientDataView, createScatterPlot, createScatterStreamingPlot } from '@matthiaslettl/m-charts/plots';
 
 type Mode = 'points' | 'density' | 'selection' | 'bubble' | 'heatmap';
 interface Frame { cached: boolean; drawCalls: number }
@@ -335,6 +335,82 @@ export async function shareColumn(renderer: 'webgl2' | 'webgpu', rows: number) {
   };
   const [shared, own] = [await read(['a', 'a']), await read(['a', 'b'])];
   return { ...compare(shared, own), colorCount: countColors(own) };
+}
+
+/**
+ * Two plots of a client view that are deep in different places of the same Y column get other colors
+ * and rows while their columns still move to a near origin. Compares the result with a plot that has
+ * all of it from the start, and counts the columns that the GPU gets for a filter alone.
+ */
+export async function restyleDeepPlots(renderer: 'webgl2' | 'webgpu', rows: number, isCalculated: boolean) {
+  const source = createColumns(rows, 0);
+  const near = Float64Array.from(source.y.a, (value, row) => row % 2 === 0 ? value * 2 : 1.7e12 + value * 2);
+  const columns = { ...source, y: { a: near } };
+  const plots = [{ id: 'low', label: 'Low', yKey: 'a' }, { id: 'high', label: 'High', yKey: 'a' }];
+  // Plots that change places need other origins for both.
+  const viewAt = (low: number, high: number) => ({ x: range(0, 1), yByPlot: { high: range(high, 1), low: range(low, 0.5) } });
+  const mount = async (color: string, minX: number, viewport: ReturnType<typeof viewAt>) => {
+    const view = createScatterClientDataView({ columns } as Parameters<typeof createScatterClientDataView>[0]);
+    if (isCalculated) view.addTransformation({
+      expression: { left: { field: 'a', op: 'field' }, op: 'add', right: { op: 'literal', value: 0 } }, id: 'same', op: 'calculate', output: 'moved',
+    });
+    const style = (value: string) => ({ channels: { color: { op: 'constant', value } }, id: 'color', when: { field: 'x', op: 'lt', value: 0.5 } }) as const;
+    const filter = (value: number) => ({ id: 'rows', predicate: { field: 'x', op: 'gte', value }, stage: 'transformed' }) as const;
+    view.addStyle(style(color));
+    view.addFilter(filter(minX));
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', clientView: { view, ...(isCalculated && { yFieldByKey: { a: 'moved' } }) }, columns, mode: 'pan', preserveDrawingBuffer: true,
+      renderer, spec: { plots, xLabel: 'X' }, viewport,
+    } as Parameters<typeof createScatterPlot>[1]);
+    await (plot as { ready?: Promise<void> }).ready;
+    return { filter, plot, style, view };
+  };
+  const { now } = performance;
+  const start = now.call(performance);
+  const { postMessage } = MessagePort.prototype;
+  const changed = await mount('#000000', 0, viewAt(0, 1.7e12));
+  let movedColumns = 0;
+  try {
+    // Work takes many parts when the clock runs fast. The new colors arrive after the columns have moved.
+    performance.now = () => start + (now.call(performance) - start) * 100;
+    MessagePort.prototype.postMessage = function (message: unknown) {
+      const isUpload = new Error().stack!.includes('pauses.ts');
+      setTimeout(() => { postMessage.call(this, message); }, isUpload ? 300 : 0);
+    };
+    for (const [low, high, color] of [[1.7e12, 0, '#ff0000'], [0, 1.7e12, '#00ff00'], [1.7e12, 0, '#0000ff']] as const) {
+      changed.plot.commands.setViewport(viewAt(low, high), 'programmatic', 'commit');
+      await nextFrame();
+      await nextFrame();
+      changed.view.updateStyle('color', changed.style(color));
+      await wait(1_000);
+    }
+  } finally {
+    performance.now = now;
+    MessagePort.prototype.postMessage = postMessage;
+  }
+  await wait(300);
+  const device = 'GPUDevice' in globalThis ? GPUDevice.prototype : null;
+  const createBuffer = device?.createBuffer;
+  if (device !== null) device.createBuffer = function (descriptor) {
+    if (/\/[xy]\b/.test(descriptor.label ?? '')) movedColumns += 1;
+    return createBuffer!.call(this, descriptor);
+  };
+  try {
+    for (let step = 1; step <= 5; step += 1) {
+      changed.view.updateFilter('rows', changed.filter(step * 0.05));
+      await wait(100);
+    }
+    await wait(300);
+  } finally {
+    if (device !== null) Object.assign(device, { createBuffer });
+  }
+  const pixels = await readScreen();
+  changed.plot.dispose();
+  const { plot } = await mount('#0000ff', 0.25, viewAt(1.7e12, 0));
+  await wait(600);
+  const expected = await readScreen();
+  plot.dispose();
+  return { ...compare(pixels, expected), colorCount: countColors(expected), movedColumns };
 }
 
 /** Changes the size of the marks after the first frame. Compares it with a plot that had this size from the start. */

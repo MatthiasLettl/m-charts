@@ -158,8 +158,8 @@ fn getPosition(pointIndex: u32) -> vec2f {
   let xRange = uniforms.ranges.xy;
   let yRange = uniforms.ranges.zw;
   return vec2f(
-    (readX(pointIndex) - xRange.x) / max(xRange.y - xRange.x, 1e-12),
-    (readY(pointIndex) - yRange.x) / max(yRange.y - yRange.x, 1e-12),
+    (readX(pointIndex) - xRange.x) / max(xRange.y - xRange.x, 1e-30),
+    (readY(pointIndex) - yRange.x) / max(yRange.y - yRange.x, 1e-30),
   );
 }
 
@@ -427,8 +427,8 @@ fn compositeVertex(@builtin(vertex_index) vertexIndex: u32) -> CompositeOutput {
   let plotSize = uniforms.plotAndPadding.xy;
   let currentX = mix(uniforms.currentRanges.x, uniforms.currentRanges.y, corner.x);
   let currentY = mix(uniforms.currentRanges.w, uniforms.currentRanges.z, corner.y);
-  let cachedXSpan = max(uniforms.cachedRanges.y - uniforms.cachedRanges.x, 1e-12);
-  let cachedYSpan = max(uniforms.cachedRanges.w - uniforms.cachedRanges.z, 1e-12);
+  let cachedXSpan = max(uniforms.cachedRanges.y - uniforms.cachedRanges.x, 1e-30);
+  let cachedYSpan = max(uniforms.cachedRanges.w - uniforms.cachedRanges.z, 1e-30);
   let cachedNormalized = vec2f(
     (currentX - uniforms.cachedRanges.x) / cachedXSpan,
     (currentY - uniforms.cachedRanges.z) / cachedYSpan,
@@ -532,8 +532,8 @@ fn aggregateVertex(
     vec2f( 1.0,  1.0),
   );
   let corner = corners[vertexIndex];
-  let xSpan = max(uniforms.ranges.y - uniforms.ranges.x, 1e-12);
-  let ySpan = max(uniforms.ranges.w - uniforms.ranges.z, 1e-12);
+  let xSpan = max(uniforms.ranges.y - uniforms.ranges.x, 1e-30);
+  let ySpan = max(uniforms.ranges.w - uniforms.ranges.z, 1e-30);
   let canvasSize = max(uniforms.canvasAndOrigin.xy, vec2f(1.0));
   let plotOrigin = uniforms.canvasAndOrigin.zw;
   let plotSize = max(uniforms.plotAndScale.xy, vec2f(1.0));

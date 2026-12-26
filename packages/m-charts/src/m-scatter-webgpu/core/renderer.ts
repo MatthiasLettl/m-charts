@@ -556,6 +556,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         return;
       }
       this.cancelExactFrame();
+      // It would lack the new rows.
+      this.originRun.cancel();
       const previousX = gpu.x;
       gpu.x = nextX;
       gpu.sourceX = nextX;
@@ -1122,45 +1124,35 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     if (context === null || gpu === null || this.disposed) return;
     if (this.clientViewEvaluation !== evaluation) return;
     const startedAt = performance.now();
-    const nextBuffers = new Set<GPUBuffer>();
     const previous = gpu.clientViewAppliedEvaluation;
+    const { transformedX, transformedYKeys } = evaluation;
     const sameMask = previous?.activeMask === evaluation.activeMask;
     const followsBrush = this.followsBrush(evaluation);
     let viewUploadBytes = sameMask ? 0 : evaluation.activeMask.byteLength;
     let committed = false;
     let computedStyles: ScatterPointStyles | null = null;
+    // Plots keep their columns while the coordinates stay the same. An origin can
+    // move until the commit, so nothing before it may hold on to their buffers.
+    const keepsX = transformedX ? previous?.renderColumns.x === evaluation.renderColumns.x : previous?.transformedX !== true;
+    const keepsY = ({ yKey }: PlotResources) => transformedYKeys.has(yKey)
+      ? previous?.renderColumns.y[yKey] === evaluation.renderColumns.y[yKey]
+      : previous?.transformedYKeys.has(yKey) !== true;
+    const created: EncodedColumn[] = [];
+    const createColumn = async (values: ArrayLike<number>, name: string) => {
+      const column = await createEncodedColumn(
+        context.device, values, `m-scatter-webgpu/client-view/${name}`, gpu.pointCapacity,
+      );
+      created.push(column);
+      viewUploadBytes += column.byteLength;
+      return column;
+    };
     try {
-      const reuseX = previous?.renderColumns.x === evaluation.renderColumns.x;
-      const nextX = reuseX ? gpu.x : evaluation.transformedX
-        ? await createEncodedColumn(
-            context.device,
-            evaluation.renderColumns.x,
-            'm-scatter-webgpu/client-view/x',
-            gpu.pointCapacity,
-          )
-        : gpu.sourceX;
-      if (nextX !== gpu.sourceX) nextBuffers.add(nextX.buffer);
-      if (!reuseX && evaluation.transformedX) viewUploadBytes += nextX.byteLength;
-
+      const nextX = transformedX && !keepsX ? await createColumn(evaluation.renderColumns.x, 'x') : gpu.sourceX;
       const nextYByKey = new Map<string, EncodedColumn>();
       for (const plot of gpu.plots) {
-        if (nextYByKey.has(plot.yKey)) continue;
-        if (!evaluation.transformedYKeys.has(plot.yKey)) {
-          nextYByKey.set(plot.yKey, plot.sourceY);
-          continue;
-        }
         const values = evaluation.renderColumns.y[plot.yKey];
-        if (values === undefined) continue;
-        const reuseY = previous?.renderColumns.y[plot.yKey] === values;
-        const column = reuseY ? plot.y : await createEncodedColumn(
-          context.device,
-          values,
-          `m-scatter-webgpu/client-view/y/${plot.yKey}`,
-          gpu.pointCapacity,
-        );
-        nextYByKey.set(plot.yKey, column);
-        nextBuffers.add(column.buffer);
-        if (!reuseY) viewUploadBytes += column.byteLength;
+        if (keepsY(plot) || nextYByKey.has(plot.yKey) || !transformedYKeys.has(plot.yKey) || values === undefined) continue;
+        nextYByKey.set(plot.yKey, await createColumn(values, `y/${plot.yKey}`));
       }
 
       const reuseStyles = previous?.styles === evaluation.styles && previous?.sourceStyleMode === evaluation.sourceStyleMode &&
@@ -1187,30 +1179,30 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         evaluation.activeMask.byteLength,
       );
       this.cancelExactFrame();
-      this.originRun.cancel();
-      const previousBuffers = gpu.clientViewBuffers;
-      gpu.clientViewBuffers = nextBuffers;
+      const keepsCoordinates = keepsX && gpu.plots.every(keepsY);
+      if (!keepsCoordinates) this.originRun.cancel();
       gpu.clientViewAppliedEvaluation = evaluation;
-      gpu.x = nextX;
+      if (!keepsX) gpu.x = nextX;
       gpu.xIndexedMode = 0;
       gpu.xSorted = isScatterXSorted(evaluation.renderColumns.x);
-      for (const plot of gpu.plots) {
-        plot.y = nextYByKey.get(plot.yKey) ?? plot.sourceY;
-      }
+      for (const plot of gpu.plots) if (!keepsY(plot)) plot.y = nextYByKey.get(plot.yKey) ?? plot.sourceY;
+      const previousBuffers = gpu.clientViewBuffers;
+      gpu.clientViewBuffers = new Set([
+        ...(gpu.x === gpu.sourceX ? [] : [gpu.x.buffer]),
+        ...gpu.plots.filter(({ sourceY, y }) => y !== sourceY).map(({ y }) => y.buffer),
+      ]);
       const previousStyles = gpu.styles;
       if (!reuseStyles) gpu.styles = computedStyles ?? gpu.sourceStyles;
       recreatePlotBindGroups(context.device, gpu);
       committed = true;
       for (const buffer of previousBuffers) {
-        if (!nextBuffers.has(buffer)) buffer.destroy();
+        if (!gpu.clientViewBuffers.has(buffer)) buffer.destroy();
       }
       if (previousStyles !== gpu.styles && previousStyles !== gpu.sourceStyles) previousStyles.destroy();
 
       this.clientViewUploadBytes = viewUploadBytes;
       gpu.uploadBytes += viewUploadBytes;
-      const sameCoordinates = previous?.renderColumns.x === evaluation.renderColumns.x &&
-        Object.keys(evaluation.renderColumns.y).every((key) => previous.renderColumns.y[key] === evaluation.renderColumns.y[key]);
-      if (!sameCoordinates || !sameMask) this.aggregationProvider.reset();
+      if (!keepsCoordinates || !sameMask) this.aggregationProvider.reset();
       this.aggregationRun.cancel();
       this.aggregateDirty = true;
       if (!followsBrush) {
@@ -1238,9 +1230,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     } finally {
       if (!committed) {
         computedStyles?.destroy();
-        for (const buffer of nextBuffers) {
-          if (!gpu.clientViewBuffers.has(buffer)) buffer.destroy();
-        }
+        for (const { buffer } of created) buffer.destroy();
       }
     }
   }

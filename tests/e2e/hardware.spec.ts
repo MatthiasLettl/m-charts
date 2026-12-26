@@ -80,6 +80,21 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(result.colorCount).toBeGreaterThan(2);
     expect(result.share).toBeLessThan(2e-5);
   });
+
+  for (const isCalculated of [false, true]) {
+    test(`${renderer} plots keep ${isCalculated ? 'calculated ' : ''}columns with a near origin while styles and rows change`, async ({ page }) => {
+      test.skip(!hardware);
+      const errors: string[] = [];
+      page.on('console', (message) => { if (/destroyed|invalid/iu.test(message.text())) errors.push(message.text()); });
+      const result = await page.evaluate(async ({ images, isCalculated, renderer }) =>
+        (await import(images)).restyleDeepPlots(renderer, 300_000, isCalculated), { images, isCalculated, renderer });
+      expect(errors).toEqual([]);
+      expect(result.colorCount).toBeGreaterThan(2);
+      // A near origin may be off by an eighth of a pixel.
+      expect(result.share).toBeLessThan(5e-4);
+      expect(result.movedColumns).toBe(0);
+    });
+  }
 }
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
