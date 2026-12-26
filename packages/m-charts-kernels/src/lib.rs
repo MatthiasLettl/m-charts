@@ -164,6 +164,13 @@ fn count(mask: &Mask, rows: usize) -> u32 {
         .sum()
 }
 
+/// Turns four bits into four lanes.
+#[inline(always)]
+fn spread4(bits: u32) -> v128 {
+    let lanes = u32x4(1, 2, 4, 8);
+    i32x4_eq(v128_and(u32x4_splat(bits), lanes), lanes)
+}
+
 fn is_empty(mask: &Mask, rows: usize) -> bool {
     let words = mask.as_ptr().cast::<v128>();
     (0..rows.div_ceil(128)).all(|at| unsafe { !v128_any_true(v128_load(words.add(at))) })
