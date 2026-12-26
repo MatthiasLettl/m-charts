@@ -14,7 +14,7 @@ const writtenValues = new WeakMap<() => unknown, () => StyleValues | undefined>(
 /**
  * Columns that are written when something reads them. A copy has to keep them
  * that way, see `extendEvaluation`. `painting` gives the same values a block at
- * a time. The column of `previous` stays when it has the same painting. `first`
+ * a time. The column of `previous` stays when its painting does the same. `first`
  * has the first rows of the same columns, so that `write` only has to add the others.
  */
 export function defineStyleColumn<T extends StyleValues>(
@@ -26,17 +26,29 @@ export function defineStyleColumn<T extends StyleValues>(
   let get = () => written?.length === length ? written : written = write(written);
   writtenValues.set(get, () => written);
   if (painting !== undefined) {
-    const known = previous && getStylePainting(previous, keys[0]!);
-    if (known?.paints === painting.paints && isSameBase(known.base, painting.base)) {
-      get = Object.getOwnPropertyDescriptor(previous, keys[0]!)!.get as typeof get;
+    const known = previous?.x.length === length ? getStylePainting(previous, keys[0]!) : undefined;
+    if (known !== undefined && known.fade === painting.fade && isSameRule(known.base, painting.base) && isSameRule(known.paints, painting.paints)) {
+      get = Object.getOwnPropertyDescriptor(previous!, keys[0]!)!.get as typeof get;
     } else paintings.set(get, painting);
   }
   for (const key of keys) Object.defineProperty(columns, key, { configurable: true, enumerable: true, get });
 }
 
-function isSameBase(left: RowPainting['base'], right: RowPainting['base']): boolean {
-  return left === right || (typeof left !== 'number' && typeof right !== 'number' &&
-    left.buffer === right.buffer && left.byteOffset === right.byteOffset && left.length === right.length);
+/** Longer arrays are columns. */
+const MAX_LIST_LENGTH = 2 ** 16;
+
+/** Whether two descriptions of rules do the same. Columns count as the same when they are in the same place. */
+function isSameRule(left: unknown, right: unknown): boolean {
+  if (Object.is(left, right)) return true;
+  if (typeof left !== 'object' || typeof right !== 'object' || left === null || right === null || left.constructor !== right.constructor) return false;
+  if (ArrayBuffer.isView(left) && ArrayBuffer.isView(right)) {
+    const [first, second] = [left, right] as unknown as [Uint8Array, Uint8Array];
+    return first.length === second.length && ((first.buffer === second.buffer && first.byteOffset === second.byteOffset) ||
+      (first.length <= MAX_LIST_LENGTH && first.every((value, index) => Object.is(value, second[index]))));
+  }
+  const [first, second] = [left, right] as [Record<string, unknown>, Record<string, unknown>];
+  const keys = Object.keys(first);
+  return keys.length === Object.keys(second).length && keys.every((key) => key in second && isSameRule(first[key], second[key]));
 }
 
 /** Stays the same as long as the values of a column do, without writing them. */

@@ -6,11 +6,14 @@ import {
   COLOR_COLUMNS, createColorPacker, createFormPacker, DEFAULT_FORM, FORM_COLUMNS, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
   getFormStyle, getLargestSize, hasColumn, hasOwnForms, hasPainting, isPackedColor, isSameColor, ROTATION_STEPS,
 } from '../pointStyles.js';
-import { RampValues } from '../rampValues.js';
+import { describeColumn, findPaintColumn, getValueBytes, MAX_KEPT_BYTES, type ColumnLayer, type PaintColumn } from '../paintJob.js';
+import { RampValues, writeInBlocks } from '../rampValues.js';
+import { findLargestSize, planColors, planForms, type StylePlan } from '../stylePlan.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../nearOrigin.js';
 import { scatterColumnOrigin } from '../transforms.js';
 import type { FastScatterPlotRect } from '../transforms.js';
 import type { FastScatterPointColumns, FastScatterRange, FastScatterViewport } from '../types.js';
+import { WebglStylePainter } from './stylePainter.js';
 
 type Color = readonly [number, number, number, number];
 
@@ -238,6 +241,8 @@ interface NextStyles {
   bytes: number;
   color: Color;
   colors: StyleRows | null;
+  /** The columns that rules read. */
+  readonly columns: PaintColumn<WebGLBuffer>[];
   form: number;
   forms: StyleRows | null;
   maxPointSize: number;
@@ -330,6 +335,8 @@ export class ScatterWebglPoints {
   /** The color of all rows without `colors`. */
   private color: Color = [1, 1, 1, 1];
   private colors: StyleRows | null = null;
+  /** For the next change of a style. */
+  private columns: readonly PaintColumn<WebGLBuffer>[] = [];
   private corners: WebGLBuffer | null = null;
   /** The form of all rows without `forms`. */
   private form = DEFAULT_FORM;
@@ -339,6 +346,7 @@ export class ScatterWebglPoints {
   private readonly maxTexture: number;
   /** By plot. Those with the same Y column share it, unless they need different origins. */
   private readonly plots = new Map<string, PlotColumn>();
+  private painter: WebglStylePainter | null = null;
   private readonly points: Program;
   private squares: Program | null = null;
   private readonly x: Column;
@@ -362,8 +370,8 @@ export class ScatterWebglPoints {
     return runNow(this.writeColumns(columns, plots)).bytes;
   }
 
-  /** The same with pauses. Nothing can be drawn before the end. */
-  *writeColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[]): RowWork<{ readonly bytes: number }> {
+  /** The same with pauses. Nothing can be drawn before the end, or without styles before `writeStyles`. */
+  *writeColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[], hasStyles = true): RowWork<{ readonly bytes: number }> {
     this.deletePlots();
     this.capacity = 0;
     const count = columns.x.length;
@@ -381,11 +389,13 @@ export class ScatterWebglPoints {
       }
       this.plots.set(plotId, column);
     }
-    return { bytes: bytes + (yield* this.writeStyles(columns)).bytes };
+    if (hasStyles) bytes += (yield* this.writeStyles(columns)).bytes;
+    else this.deleteStyles();
+    return { bytes };
   }
 
   /** Adds the rows from `start` on. Returns the uploaded bytes. */
-  append(columns: FastScatterPointColumns, start: number, capacity: number): number {
+  append(columns: FastScatterPointColumns, start: number, capacity: number, hasStyles = true): number {
     this.isGrowing = true;
     if (capacity > this.capacity) this.grow(start, capacity);
     const write = (column: Column, values: FastScatterPointColumns['x']) => {
@@ -396,7 +406,7 @@ export class ScatterWebglPoints {
     if (columns.activeMask !== undefined) this.setActive(columns.activeMask, this.hasActive ? start >>> 5 : 0, capacity);
     let bytes = write(this.x, columns.x);
     for (const column of this.getPlotColumns()) bytes += write(column, columns.y[column.yKey]!);
-    return bytes + this.setStyles(columns, start);
+    return bytes + (hasStyles ? this.setStyles(columns, start) : 0);
   }
 
   /** Makes room for more rows. The first `count` ones move within the graphics memory. */
@@ -482,20 +492,27 @@ export class ScatterWebglPoints {
 
   /** The points keep their look until everything is on the GPU. Rows before `from` stay as they are. */
   *writeStyles(columns: FastScatterPointColumns, from = 0): RowWork<{ readonly bytes: number }> {
-    const next: NextStyles = { bytes: 0, color: this.color, colors: null, form: this.form, forms: null, maxPointSize: this.maxPointSize };
+    const next: NextStyles = { bytes: 0, color: this.color, colors: null, columns: [], form: this.form, forms: null, maxPointSize: this.maxPointSize };
     let isDone = false;
     try {
       yield* this.writeColors(columns, from, next);
       yield* this.writeForms(columns, from, next);
       isDone = true;
     } finally {
-      if (!isDone) for (const name of ['colors', 'forms'] as const) this.deleteStyleRows(next[name], this[name]);
+      if (!isDone) {
+        for (const name of ['colors', 'forms'] as const) this.deleteStyleRows(next[name], this[name]);
+        this.deleteColumns(next.columns, this.columns);
+      }
     }
     this.hasOwnColor = hasColumn(columns, 'color');
     for (const name of ['colors', 'forms'] as const) {
       this.deleteStyleRows(this[name], next[name]);
       this[name] = next[name];
     }
+    let keptBytes = 0;
+    const kept = next.columns.filter((column) => (keptBytes += getValueBytes(column) * columns.x.length) <= MAX_KEPT_BYTES);
+    this.deleteColumns(new Set([...this.columns, ...next.columns]), kept);
+    this.columns = kept;
     const { bytes, color, form, maxPointSize } = next;
     Object.assign(this, { color, form, maxPointSize });
     for (const plot of this.getPlotColumns()) this.bindPlot(plot);
@@ -515,7 +532,18 @@ export class ScatterWebglPoints {
     if (!this.isGrowing && style !== null && style.op !== 'constant' && (yield* this.writeLookup('colors', style, keys, next))) return;
     const count = columns.x.length;
     next.colors = this.getKnownRows('colors', keys, from);
-    if (next.colors !== null && from === 0) return;
+    const plan = from === 0 && hasPainting(columns, COLOR_COLUMNS) ? planColors(columns) : null;
+    if (next.colors !== null && from === 0) {
+      this.keepColumns(plan, next);
+      return;
+    }
+    if (plan !== null) {
+      const buffer = yield* this.paint(plan, columns, next);
+      if (buffer !== null) {
+        next.colors = { buffer, keys };
+        return;
+      }
+    }
     const start = next.colors === null ? 0 : from;
     next.colors = { buffer: next.colors?.buffer ?? this.gl.createBuffer(), keys };
     if (isPackedColor(columns)) {
@@ -545,7 +573,19 @@ export class ScatterWebglPoints {
     }
     const count = columns.x.length;
     next.forms = this.getKnownRows('forms', keys, from);
-    if (next.forms !== null && from === 0) return;
+    const plan = from === 0 && hasPainting(columns, FORM_COLUMNS) ? planForms(columns) : null;
+    if (next.forms !== null && from === 0) {
+      this.keepColumns(plan, next);
+      return;
+    }
+    if (plan !== null) {
+      const buffer = yield* this.paint(plan, columns, next);
+      if (buffer !== null) {
+        next.forms = { buffer, keys };
+        next.maxPointSize = yield* findLargestSize(plan, count);
+        return;
+      }
+    }
     const start = next.forms === null ? 0 : from;
     next.forms = { buffer: next.forms?.buffer ?? this.gl.createBuffer(), keys };
     if (start === 0) next.maxPointSize = 0;
@@ -554,6 +594,49 @@ export class ScatterWebglPoints {
     next.bytes += yield* this.writeChunks(next.forms.buffer!, chunk, start, count, (words, row, rows) => {
       next.maxPointSize = Math.max(next.maxPointSize, pack(words, row, rows));
     });
+  }
+
+  /** The words of all rows, worked out on the GPU. Null when only the page can do it. */
+  private *paint(plan: StylePlan, columns: FastScatterPointColumns, next: NextStyles): RowWork<WebGLBuffer | null> {
+    this.painter ??= new WebglStylePainter(this.gl);
+    const count = columns.x.length;
+    const painted = yield* this.painter.paint(plan, count, this.capacity, (layer) => this.getColumn(layer, count, next));
+    next.bytes += painted?.bytes ?? 0;
+    return painted?.buffer ?? null;
+  }
+
+  /** Words that stay will need their columns when their rules change. */
+  private keepColumns(plan: StylePlan | null, next: NextStyles): void {
+    for (const layer of plan?.layers ?? []) {
+      const column = layer.op === 'constant' ? undefined : findPaintColumn(this.columns, layer);
+      if (column !== undefined && !next.columns.includes(column)) next.columns.push(column);
+    }
+  }
+
+  /** A column of a rule, which is on the GPU already unless its values are new. */
+  private *getColumn(layer: ColumnLayer, rowCount: number, next: NextStyles): RowWork<PaintColumn<WebGLBuffer>> {
+    const { values } = layer;
+    const known = findPaintColumn([...next.columns, ...this.columns], layer);
+    if (known !== undefined) {
+      if (!next.columns.includes(known)) next.columns.push(known);
+      return known;
+    }
+    const shared = values instanceof Float32Array && this.findColumn(values);
+    if (shared) return { buffer: shared.buffer, values };
+    const { numbers, wordCount, write } = describeColumn(layer, rowCount);
+    const column = { buffer: this.gl.createBuffer(), numbers, values };
+    next.columns.push(column);
+    next.bytes += yield* this.writeChunks(column.buffer, new Uint32Array(Math.min(CHUNK_ROWS, wordCount)), 0, wordCount, write, wordCount);
+    return column;
+  }
+
+  /** X or Y, when the GPU has it as it is. */
+  private findColumn(values: Float32Array): Column | undefined {
+    return [this.x, ...this.getPlotColumns()].find(({ origin = 0, values: known }) => known === values && origin === 0);
+  }
+
+  private deleteColumns(columns: Iterable<PaintColumn<WebGLBuffer>>, kept: readonly PaintColumn<WebGLBuffer>[]): void {
+    for (const column of columns) if (!kept.includes(column)) this.gl.deleteBuffer(column.buffer);
   }
 
   /** The words that are on the GPU, if they stay the same up to `from`, or for all rows without it. */
@@ -576,8 +659,7 @@ export class ScatterWebglPoints {
       const numbers = new RampValues(style.values, style.ramp);
       const rows = next[name] = { buffer: gl.createBuffer(), keys, lookup: { numbers, style } };
       const count = style.values.length;
-      const column = numbers.isDirect && style.values instanceof Float32Array && [this.x, ...this.getPlotColumns()]
-        .find(({ origin = 0, values }) => values === style.values && origin === 0);
+      const column = numbers.isDirect && style.values instanceof Float32Array && this.findColumn(style.values);
       if (column) {
         gl.bindBuffer(gl.COPY_READ_BUFFER, column.buffer);
         gl.bindBuffer(gl.ARRAY_BUFFER, rows.buffer);
@@ -586,8 +668,8 @@ export class ScatterWebglPoints {
         gl.bindBuffer(gl.COPY_READ_BUFFER, null);
         return true;
       }
-      next.bytes += yield* this.writeChunks(rows.buffer, new Float32Array(Math.min(CHUNK_ROWS, count)), 0, count,
-        (target, row, length) => numbers.write(target, row, length));
+      next.bytes += yield* this.writeChunks(rows.buffer, new Uint32Array(Math.min(CHUNK_ROWS, count)), 0, count,
+        writeInBlocks(count, (words, row, length) => { numbers.write(words, row, length); }));
       return true;
     }
     const { palette, values } = style;
@@ -625,6 +707,13 @@ export class ScatterWebglPoints {
     gl.bindTexture(gl.TEXTURE_2D, codes);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, firstLine, CODES_WIDTH, lines, gl.RED_INTEGER, gl.UNSIGNED_INT, words);
     gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  private deleteStyles(): void {
+    for (const rows of [this.colors, this.forms]) this.deleteStyleRows(rows);
+    this.colors = this.forms = null;
+    this.deleteColumns(this.columns, []);
+    this.columns = [];
   }
 
   /** Deletes what `kept` does not use. */
@@ -737,7 +826,8 @@ export class ScatterWebglPoints {
     const { gl } = this;
     this.deletePlots();
     for (const buffer of [this.x.buffer, this.corners]) gl.deleteBuffer(buffer);
-    for (const rows of [this.colors, this.forms]) this.deleteStyleRows(rows);
+    this.deleteStyles();
+    this.painter?.dispose();
     for (const { texture } of this.masks) gl.deleteTexture(texture);
     gl.deleteProgram(this.points.program);
     gl.deleteProgram(this.squares?.program ?? null);
@@ -877,12 +967,13 @@ export class ScatterWebglPoints {
 
   private *writeChunks<T extends Float32Array | Uint32Array>(
     buffer: WebGLBuffer, chunk: T, start: number, end: number, fill: (target: T, row: number, rows: number) => void,
+    capacity = this.capacity,
   ): RowWork<number> {
     const { gl } = this;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     if (start === 0) {
-      const isGrowing = this.capacity > end;
-      gl.bufferData(gl.ARRAY_BUFFER, Math.max(this.capacity, end) * 4, isGrowing ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
+      const isGrowing = capacity > end;
+      gl.bufferData(gl.ARRAY_BUFFER, Math.max(capacity, end) * 4, isGrowing ? gl.DYNAMIC_DRAW : gl.STATIC_DRAW);
     }
     for (let row = start; row < end; row += chunk.length) {
       const rows = Math.min(chunk.length, end - row);

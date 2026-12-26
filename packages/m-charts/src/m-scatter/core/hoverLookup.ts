@@ -1,5 +1,5 @@
 import { getFirstHeatmapSourceIndices } from './heatmap.js';
-import { canSearchDirectly, getHoverGrid, getHoverRows, prepareHoverRows, visitRowsInBox, type HoverBox } from './hoverGrid.js';
+import { canSearchDirectly, findHoverRows, getHoverGrid, getHoverRows, prepareHoverRows, visitRowsInBox, type HoverBox } from './hoverGrid.js';
 import { createXyPointRef as createFastScatterPointRef } from '../../xy-plot/core/pointRef.js';
 import {
   getPointIndexAtXOrder, getXScanRange, isScatterXSorted, isSortedXRange, lowerBoundByX, upperBoundByX, withScatterXOrder,
@@ -547,7 +547,9 @@ export function lookupFastScatterNearestPoint(
   const [firstRow, endRow] = input.columns.xOrder === undefined ? [scanStartIndex, scanEndIndex] : [0, rowCount];
   const isDirect = isLarge && canSearchDirectly(input.columns.x, yColumn, endRow - firstRow);
   const builtGrid = isLarge && !isDirect ? getHoverGrid(input.columns, yColumn, plot.yKey) : null;
-  const near = isLarge && !isDirect && builtGrid === null ? getHoverRows(input.columns, yColumn, box) : null;
+  const isEligible = input.isPointEligible && ((row: number) => input.isPointEligible!(row, plot.id));
+  const near = !isLarge || builtGrid !== null ? null : (isDirect ? null : getHoverRows(input.columns, yColumn, box)) ??
+    (isDirect || !isOrdered ? findHoverRows(input.columns, yColumn, box, firstRow, endRow, isEligible) : null);
   const hoverGrid = ownGrid ?? builtGrid?.grid;
   if (compactHover !== undefined) {
     visitFastScatterCompactHoverCandidates(
@@ -574,10 +576,8 @@ export function lookupFastScatterNearestPoint(
   } else if (near !== null) {
     near.rows.forEach(considerPoint);
     visitRowsInBox(input.columns.x, yColumn, box, near.end, rowCount, considerPoint);
-  } else if (isDirect || (hoverGrid === undefined && !isOrdered)) {
-    visitRowsInBox(input.columns.x, yColumn, box, firstRow, endRow, considerPoint);
   } else if (hoverGrid === undefined) {
-    if (input.columns.xOrder === undefined && input.isPointEligible === undefined) {
+    if (input.columns.xOrder === undefined && (isLarge || input.isPointEligible === undefined)) {
       visitNearestSortedXFallbackCandidates(
         input.columns,
         scanStartIndex,

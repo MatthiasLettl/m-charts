@@ -309,6 +309,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<object>();
   private readonly styleRun = new WorkRun<object>();
+  /** Heat maps and bubbles do not show the styles of the rows, so these wait for the points. */
+  private stylesMissing = false;
   /** Puts the rows of a new chart on the GPU. Until then it shows some of them. */
   private readonly uploadRun = new WorkRun<{ readonly bytes: number }>();
   private uploadStartedAt = 0;
@@ -532,8 +534,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
       }
       if (stylesChanged) this.updateStyles(nextColumns);
       // The canvas can keep its picture until the new styles are there.
-      if (stylesChanged && !rowsChanged && this.styleRun.busy) columnsChanged = false;
+      if (stylesChanged && !rowsChanged && (this.styleRun.busy || this.stylesMissing)) columnsChanged = false;
     }
+    if (visualizationModeChanged) this.addMissingStyles();
 
     if (selectionChanged) {
       this.selectedRows = nextRows;
@@ -657,11 +660,27 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
   /** Many rows take several frames. Until then the points keep their look. */
   private updateStyles(columns: FastScatterPointColumns): void {
+    if (!this.showsPoints) {
+      this.styleRun.cancel();
+      this.stylesMissing = true;
+      return;
+    }
     this.completeUpload();
-    this.styleRun.start(this.points.writeStyles(columns), () => {
+    const result = this.styleRun.start(this.points.writeStyles(columns), () => {
+      this.stylesMissing = false;
       this.dropImages();
       this.scheduleDraw();
     });
+    if (result !== null) this.stylesMissing = false;
+  }
+
+  /** A run in the background does it otherwise. */
+  private addMissingStyles(): void {
+    if (this.stylesMissing && this.showsPoints && !this.styleRun.busy && !this.uploadRun.busy) this.updateStyles(this.options.columns);
+  }
+
+  private get showsPoints(): boolean {
+    return normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
   }
 
   /** The finished images no longer match the options. */
@@ -701,10 +720,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.originRun.cancel();
     this.styleRun.cancel();
     const { hasOwnColor } = this.points;
-    const uploadBytes = this.points.append(columns, startPoint, this.streamCapacity);
+    const uploadBytes = this.points.append(columns, startPoint, this.streamCapacity, !this.stylesMissing);
     // Rows without a color can change theirs when others get one.
     if (this.points.hasOwnColor !== hasOwnColor) this.dropImages();
     this.options = extendWithRows(this.options, { columns });
+    this.addMissingStyles();
     if (getRowsCount(this.selectedRows) > 0) {
       if (grow || this.selectionRun.busy) {
         this.updateSelection();
@@ -875,8 +895,11 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.styleRun.cancel();
     this.plotColumns = spec.plots.map(({ id, yKey }) => ({ plotId: id, yKey }));
     this.points.setActive(columns.activeMask);
-    const work = this.points.writeColumns(columns, this.plotColumns);
-    const sample = isFirst ? createScatterSample(columns, this.plotColumns.map(({ yKey }) => yKey)) : null;
+    const { showsPoints } = this;
+    this.stylesMissing = !showsPoints;
+    const work = this.points.writeColumns(columns, this.plotColumns, showsPoints);
+    const { activeMask, ids, x, y } = columns;
+    const sample = isFirst ? createScatterSample(showsPoints ? columns : { activeMask, ids, x, y }, this.plotColumns.map(({ yKey }) => yKey)) : null;
     if (sample === null) {
       this.finishUpload(this.uploadRun.complete(work)!.bytes);
       return;
@@ -906,6 +929,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
       uploadBytes,
       detail: JSON.stringify({ uploadBytes }),
     });
+    this.addMissingStyles();
   }
 
   private drawSample(plan: FastScatterSubplotRenderPlan, { count, points }: NonNullable<typeof this.sample>): void {
@@ -1354,6 +1378,12 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const { pixelRatio } = this;
     const { renderPlan, viewport } = partialFrame ?? { renderPlan: this.createRenderPlan(), viewport: this.options.viewport };
     if (complete) this.completeUpload();
+    if (this.stylesMissing && this.showsPoints) {
+      // The canvas keeps its picture until the points have their look.
+      if (!complete) return;
+      this.styleRun.complete();
+      this.stylesMissing = false;
+    }
     if (this.sample !== null && normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') {
       this.drawSample(renderPlan, this.sample);
       return;

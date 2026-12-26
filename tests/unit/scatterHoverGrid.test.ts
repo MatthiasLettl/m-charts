@@ -134,8 +134,8 @@ for (const [name, large, size] of cases) {
       };
       const pointer = { maxDistanceCssPx: NEAR, pointerCssX: 440 + (index - 1) * 5.3, pointerCssY: 270 + index * 3.1 };
       const box = getHoverBox(PLOT, viewport.x, viewport.yByPlot.p, pointer);
-      const look = () => lookupFastScatterNearestPoint({
-        ...pointer, columns: large, plotRects: [PLOT], spec: { plots: [PLOT], xLabel: 'x' }, viewport,
+      const look = (options: Partial<Parameters<typeof lookupFastScatterNearestPoint>[0]> = {}) => lookupFastScatterNearestPoint({
+        ...pointer, columns: large, plotRects: [PLOT], spec: { plots: [PLOT], xLabel: 'x' }, viewport, ...options,
       }).hit;
       // Forgets the grid and the rows of the last place.
       invalidateScatterXOrder(large.x);
@@ -150,6 +150,17 @@ for (const [name, large, size] of cases) {
       const found = look();
       assert.deepEqual([found?.pointIndex, found?.distancePx], [expected?.pointIndex, expected?.distancePx], `${name}, span ${span}`);
       hits += Number(found !== null);
+      if (found === null || index > 0) continue;
+      // Without the closest row, the next one follows, whether a mask or a renderer leaves it out.
+      invalidateScatterXOrder(large.x);
+      const closest = found.pointIndex;
+      const others = large.activeMask?.slice() ?? new Uint32Array(Math.ceil(large.x.length / 32)).fill(0xffffffff);
+      others[closest >>> 5]! &= ~(1 << (closest & 31));
+      const [masked, eligible] = [
+        look({ columns: { ...large, activeMask: others } }), look({ isPointEligible: (candidate) => candidate !== closest }),
+      ];
+      assert.notEqual(eligible?.pointIndex, closest);
+      assert.deepEqual([eligible?.pointIndex, eligible?.distancePx], [masked?.pointIndex, masked?.distancePx], `${name}, span ${span}, without the closest row`);
     }
   }
   invalidateScatterXOrder(large.x);

@@ -1,5 +1,6 @@
 import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { createRowRunner, type RowRunner } from '../../plot-engine/core/rowKernels.js';
+import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { BLOCK_ROWS, createRowBlock, type RowBlock } from './rowBlocks.js';
 import { getXRevision } from './xOrder.js';
@@ -17,8 +18,13 @@ const OUTLIER_SHARE = 0.005;
 const MAX_NEW_SHARE = 0.25;
 /** A kernel looks through this many rows in about a millisecond. */
 const STEP_ROWS = 2 ** 21;
+/** Once a box only has a few rows, a step can be this long. All cores then share it. */
+const MAX_STEP_ROWS = 8 * STEP_ROWS;
+const FEW_ROWS = 2 ** 12;
 /** Up to here it finds the rows near the pointer again for every hover. */
 const MAX_DIRECT_ROWS = 4 * STEP_ROWS;
+/** With all cores, this is faster than to wait for a grid and needs no memory. */
+const MAX_DIRECT_ROWS_ON_THREADS = 2 ** 27;
 /** A grid needs four bytes per row. With more rows, a kernel finds those near the pointer for every hover. */
 const MAX_GRID_ROWS = 2 ** 27;
 
@@ -96,6 +102,13 @@ function isSameBox(left: HoverBox, right: HoverBox): boolean {
   return (['x', 'y'] as const).every((axis) => left[axis].min === right[axis].min && left[axis].max === right[axis].max);
 }
 
+/** Finds the rows between `from` and `to` that can be the closest one right away. */
+export function findHoverRows(
+  columns: NearColumns, yValues: ArrayLike<number>, box: HoverBox, from: number, to: number, isShown?: (row: number) => boolean,
+): Pick<NearRows, 'end' | 'rows'> {
+  return { end: columns.x.length, rows: runNow(findNearestRows(columns, yValues, box, from, to, isShown)) };
+}
+
 /** Visits the rows inside of a box, without an index. */
 export function visitRowsInBox(
   x: FastScatterPointColumns['x'], yValues: ArrayLike<number>, box: HoverBox, from: number, to: number, visit: (row: number) => void,
@@ -105,7 +118,7 @@ export function visitRowsInBox(
 
 /** Whether a kernel finds the rows of a box fast enough to do it for every hover. */
 export function canSearchDirectly(x: ArrayLike<number>, yValues: ArrayLike<number>, rowCount: number): boolean {
-  return rowCount <= MAX_DIRECT_ROWS && createBoxRunner(x, yValues, { x: { max: 0, min: 0 }, y: { max: 0, min: 0 } }) !== null;
+  return rowCount <= (hasThreads([x, yValues]) ? MAX_DIRECT_ROWS_ON_THREADS : MAX_DIRECT_ROWS) && createBoxRunner(x, yValues, { x: { max: 0, min: 0 }, y: { max: 0, min: 0 } }) !== null;
 }
 
 /** Null when no kernel can do it. */
@@ -115,7 +128,7 @@ function createBoxRunner(x: ArrayLike<number>, yValues: ArrayLike<number>, box: 
 }
 
 function* findRowsInBox(
-  x: FastScatterPointColumns['x'], yValues: ArrayLike<number>, box: HoverBox, from: number, to: number,
+  x: FastScatterPointColumns['x'], yValues: ArrayLike<number>, box: HoverBox, from: number, to: number, stepRows = STEP_ROWS,
 ): RowWork<number[]> {
   const rows: number[] = [];
   const runner = createBoxRunner(x, yValues, box);
@@ -134,9 +147,9 @@ function* findRowsInBox(
     }
     return rows;
   }
-  marks ??= new Uint32Array(STEP_ROWS / 32);
-  for (let start = from - from % 32; start < to; start += STEP_ROWS) {
-    const end = Math.min(to, start + STEP_ROWS);
+  if (marks === undefined || marks.length < stepRows / 32) marks = new Uint32Array(stepRows / 32);
+  for (let start = from - from % 32; start < to; start += stepRows) {
+    const end = Math.min(to, start + stepRows);
     if (runner.run(start, end, marks, 0).markedCount > 0) {
       for (let index = 0; start + index * 32 < end; index += 1) {
         for (let word = marks[index]!; word !== 0; word &= word - 1) {
@@ -156,6 +169,7 @@ function* findRowsInBox(
  */
 function* findNearestRows(
   { activeMask, sourceIndex, x }: NearColumns, yValues: ArrayLike<number>, box: HoverBox, from: number, to: number,
+  isShown?: (row: number) => boolean,
 ): RowWork<number[]> {
   const [xCenter, yCenter] = [(box.x.min + box.x.max) / 2, (box.y.min + box.y.max) / 2];
   const [xReach, yReach] = [(box.x.max - box.x.min) / 2, (box.y.max - box.y.min) / 2];
@@ -165,17 +179,19 @@ function* findNearestRows(
   const near: { readonly distance: number; readonly row: number }[] = [];
   let best = 1;
   let bestRow = -1;
-  for (let start = from - from % 32; start < to; start += STEP_ROWS) {
+  for (let start = from - from % 32, step = STEP_ROWS, end; start < to; start = end) {
+    end = start + step;
     const reach = Math.min(1, best + slack);
     const rows = yield* findRowsInBox(x, yValues, {
       x: { max: xCenter + reach * xReach, min: xCenter - reach * xReach }, y: { max: yCenter + reach * yReach, min: yCenter - reach * yReach },
-    }, Math.max(from, start), Math.min(to, start + STEP_ROWS));
+    }, Math.max(from, start), Math.min(to, end), step);
+    step = rows.length < FEW_ROWS ? Math.min(MAX_STEP_ROWS, step * 2) : STEP_ROWS;
     for (const row of rows) {
       if (activeMask !== undefined && (activeMask[row >>> 5]! & (1 << (row & 31))) === 0) continue;
       // Of rows at the same place, the first one is shown.
       if (sourceIndex === undefined && x[row] === x[bestRow] && yValues[row] === yValues[bestRow]) continue;
       const distance = Math.hypot((x[row]! - xCenter) / xReach, (yValues[row]! - yCenter) / yReach);
-      if (distance > best + slack) continue;
+      if (distance > best + slack || isShown?.(row) === false) continue;
       near.push({ distance, row });
       if (distance >= best) continue;
       best = distance;

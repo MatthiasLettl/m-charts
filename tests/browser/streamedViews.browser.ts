@@ -106,6 +106,13 @@ export async function streamView({ batch, chart, isSorted = false, mode, positio
   await plot.streaming.done;
   await wait(500);
   const finished = await readScreen();
+  // Styles that a heat map did not show have to be there for the points.
+  const showPoints = async (shown: { update(options: never): void }) => {
+    shown.update({ visualizationMode: 'points' } as never);
+    await wait(700);
+    return readScreen();
+  };
+  const points = mode === undefined ? finished : await showPoints(plot);
   const { activeRowCount, rowCount } = view!.evaluate().metrics;
   plot.dispose();
 
@@ -114,9 +121,11 @@ export async function streamView({ batch, chart, isSorted = false, mode, positio
   const expected = await (chart === 'line' ? createLinePlot : createScatterPlot)(host, { ...options, clientView: { view: complete, yFieldByKey }, columns, spec } as never);
   await wait(700);
   const pixels = await readScreen();
+  const expectedPoints = mode === undefined ? pixels : await showPoints(expected);
   const expectedCount = complete.evaluate().metrics.activeRowCount;
   expected.dispose();
   return {
-    active: activeRowCount - expectedCount, colorCount: new Set(pixels).size, errors, finished: compare(finished, pixels), open: compare(open!, pixels), rowCount,
+    active: activeRowCount - expectedCount, colorCount: new Set(pixels).size, errors, finished: compare(finished, pixels), open: compare(open!, pixels),
+    points: compare(points, expectedPoints), rowCount,
   };
 }

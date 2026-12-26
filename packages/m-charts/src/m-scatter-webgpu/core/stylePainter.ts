@@ -1,36 +1,23 @@
+import {
+  BYTES, canPaint, CODES, CONSTANT, createPaintJob, getValueBytes, MAX_PAINT_COLUMNS, MAX_PAINT_LAYERS, NUMBER_RAMP,
+  type ColumnLayer, type PaintColumn,
+} from '../../m-scatter/core/paintJob.js';
 import { ROTATION_STEPS } from '../../m-scatter/core/pointStyles.js';
-import { RampValues } from '../../m-scatter/core/rampValues.js';
 import { findPlannedRows, type StyleLayer, type StylePlan } from '../../m-scatter/core/stylePlan.js';
-import type { KernelNumbers, KernelRamp, NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices } from '../../plot-engine/core/rowWork.js';
 import { writeWords } from '../../plot-engine-webgpu/core/upload.js';
 
-/** The other bindings are the results, the palettes and the rows of rules. Every device has eight. */
-const MAX_COLUMNS = 5;
-const MAX_LAYERS = 24;
 const WORKGROUP_ROWS = 256;
 /** A part of any column starts at a multiple of 256 bytes, and needs no more than 32 MB of a binding. */
 const PART_ROWS = 2 ** 23;
 const HEADER_WORDS = 8;
-const LAYER_WORDS = 16;
-
-const CONSTANT = 0;
-const BITS = 1;
-const BYTES = 2;
-const CODES = 3;
-const NUMBER_RAMP = 4;
-const COLOR_RAMP = 5;
-
 /** Does the same as `RowPainting`, `createColorPacker` and `createFormPacker` on the page. */
 const PAINT_WGSL = /* wgsl */ `
+// See PaintJob.
 struct Layer {
-  // What to do, the channel, the column, and how often its values fit into 32 bits, as a shift.
   how: vec4u,
-  // Whether a rule has marked the rows and where its bits start, a value or the start of a palette, and whether numbers are whole.
   what: vec4u,
-  // Where a ramp starts in two parts, a factor, and whether positions end at 0 and 1.
   place: vec4f,
-  // The first and the last color, or the first, last, smallest and largest number.
   ends: vec4u,
 };
 
@@ -40,19 +27,19 @@ struct Job {
   layerCount: u32,
   isColor: u32,
   bases: vec4u,
-  layers: array<Layer, ${MAX_LAYERS}>,
+  layers: array<Layer, ${MAX_PAINT_LAYERS}>,
 };
 
 @group(0) @binding(0) var<uniform> job: Job;
 @group(0) @binding(1) var<storage, read_write> results: array<u32>;
 @group(0) @binding(2) var<storage, read> palettes: array<u32>;
 @group(0) @binding(3) var<storage, read> marks: array<u32>;
-${Array.from({ length: MAX_COLUMNS }, (_, index) => `@group(0) @binding(${4 + index}) var<storage, read> column${index}: array<u32>;`).join('\n')}
+${Array.from({ length: MAX_PAINT_COLUMNS }, (_, index) => `@group(0) @binding(${4 + index}) var<storage, read> column${index}: array<u32>;`).join('\n')}
 
 fn readColumn(column: u32, at: u32) -> u32 {
   switch (column) {
-${Array.from({ length: MAX_COLUMNS - 1 }, (_, index) => `    case ${index}u: { return column${index}[at]; }`).join('\n')}
-    default: { return column${MAX_COLUMNS - 1}[at]; }
+${Array.from({ length: MAX_PAINT_COLUMNS - 1 }, (_, index) => `    case ${index}u: { return column${index}[at]; }`).join('\n')}
+    default: { return column${MAX_PAINT_COLUMNS - 1}[at]; }
   }
 }
 
@@ -84,7 +71,9 @@ fn fade(rgba: u32, opacity: u32) -> u32 {
 }
 
 fn packForm(shape: u32, rotation: u32, size: u32) -> u32 {
-  let half = select(0u, ((min(size, 0x477fe000u) + 0x1000u) >> 13u) - 0x1c000u, size >= 0x38800000u && size <= 0x7f800000u);
+  var half = ((min(size, 0x477fe000u) + 0x1000u) >> 13u) - 0x1c000u;
+  if (size > 0x7f800000u) { half = 0u; }
+  else if (size < 0x38800000u) { half = u32(floor(bitcast<f32>(size) * 16777216.0 + 0.5)); }
   let turn = select(0.0, floor(bitcast<f32>(rotation) * ${ROTATION_STEPS / (Math.PI * 2)} + 0.5), isFinite(rotation));
   return (half << 16u) | ((u32(i32(turn)) & ${ROTATION_STEPS - 1}u) << 3u) | (u32(bitcast<f32>(shape)) & 7u);
 }
@@ -142,78 +131,25 @@ function getPipeline(device: GPUDevice): Promise<GPUComputePipeline> {
   return pipeline;
 }
 
-/** A column on the GPU, as it is or as floats for its ramps. */
-export interface PaintColumn {
-  readonly buffer: GPUBuffer;
-  readonly numbers?: RampValues;
-  readonly values: KernelNumbers | NumberKernel;
-}
-
-export type ColumnLayer = Exclude<StyleLayer, { op: 'constant' }>;
-
-/** Whether a shader reads the values as they are. Ramps read 8 and 16 bits as numbers. */
-export const isRawColumn = ({ op, values }: ColumnLayer): boolean =>
-  values instanceof Float32Array || values instanceof Uint8Array || values instanceof Uint16Array || (op === 'bits' && values instanceof Uint32Array);
-
-const getValueBytes = ({ numbers, values }: PaintColumn): number => numbers || 'op' in values ? 4 : values.BYTES_PER_ELEMENT;
-
-const isInFloat = (value: number): boolean => value !== 0 && Number.isFinite(Math.fround(value));
-
-/** Whether 32-bit floats can tell where a ramp ends. */
-const isPlainRamp = ({ span }: KernelRamp): boolean => !Number.isFinite(span) || isInFloat(1 / span);
-
 /**
  * Writes the words of all rows on the GPU. `getColumn` uploads a column that is not there yet.
  * Null when only the page can work them out.
  */
 export async function paintStyles(
   device: GPUDevice, plan: StylePlan, rowCount: number, createTarget: () => GPUBuffer,
-  getColumn: (layer: ColumnLayer) => Promise<PaintColumn>,
+  getColumn: (layer: ColumnLayer) => Promise<PaintColumn<GPUBuffer>>,
 ): Promise<{ readonly buffer: GPUBuffer; readonly uploadBytes: number } | null> {
-  const { layers } = plan;
-  if (layers.length > MAX_LAYERS || new Set(layers.map((layer) => layer.op === 'constant' ? undefined : layer.values)).size > MAX_COLUMNS ||
-    layers.some((layer) => layer.op === 'ramp' && !isPlainRamp(layer.ramp))) return null;
+  if (!canPaint(plan)) return null;
   const [marks, pipeline] = await Promise.all([runInSlices(findPlannedRows(plan, rowCount), () => true), getPipeline(device)]);
-  if (marks === null) return null;
-  const columns: PaintColumn[] = [];
-  const places: number[] = [];
-  for (const layer of layers) {
-    if (layer.op === 'constant') {
-      places.push(0);
-      continue;
-    }
-    const column = await getColumn(layer);
-    if (!columns.includes(column)) columns.push(column);
-    places.push(columns.indexOf(column));
-  }
-  if (columns.length > MAX_COLUMNS) return null;
-
-  const job = new Uint32Array(HEADER_WORDS + MAX_LAYERS * LAYER_WORDS);
-  const floats = new Float32Array(job.buffer);
-  job.set([0, 0, layers.length, Number(plan.isColor), ...plan.bases]);
-  const palettes: number[] = [];
-  let markedLayers = 0;
-  for (const [index, layer] of layers.entries()) {
-    const at = HEADER_WORDS + index * LAYER_WORDS;
-    const width = layer.op === 'constant' ? 4 : getValueBytes(columns[places[index]!]!);
-    const op = layer.op === 'constant' ? CONSTANT : layer.op === 'codes' ? CODES : layer.op === 'bits' ? layer.isRedFirst ? BYTES : BITS
-      : 'colors' in layer.ramp.to ? COLOR_RAMP : NUMBER_RAMP;
-    job.set([op, layer.channel, places[index]!, width === 1 ? 2 : width === 2 ? 1 : 0], at);
-    if (layer.rows !== undefined) job.set([1, markedLayers++ * Math.ceil(rowCount / 32)], at + 4);
-    if (layer.op === 'constant') job[at + 6] = layer.value;
-    else if (layer.op === 'codes') {
-      job[at + 6] = palettes.length;
-      for (const value of layer.palette) palettes.push(value);
-    } else if (layer.op === 'ramp') {
-      const { ramp, ramp: { to } } = layer;
-      floats.set((columns[places[index]!]!.numbers ?? new RampValues(layer.values, ramp)).getPlace(ramp), at + 8);
-      if ('colors' in to) job.set(to.colors, at + 12);
-      else {
-        floats.set([...to.numbers, Math.max(to.min, -3e38), Math.min(to.max, 3e38)], at + 12);
-        job[at + 7] = Number(to.isWhole ?? false);
-      }
-    }
-  }
+  if (marks === null || marks.byteLength > device.limits.maxStorageBufferBindingSize) return null;
+  const columnsByLayer = new Map<StyleLayer, PaintColumn<GPUBuffer>>();
+  for (const layer of plan.layers) if (layer.op !== 'constant') columnsByLayer.set(layer, await getColumn(layer));
+  const job = createPaintJob(plan, columnsByLayer, Math.ceil(rowCount / 32));
+  if (job === null) return null;
+  const { columns, layers, palettes } = job;
+  const uniforms = new Uint32Array(HEADER_WORDS + layers.length);
+  uniforms.set([0, 0, plan.layers.length, Number(plan.isColor), ...plan.bases]);
+  uniforms.set(layers, HEADER_WORDS);
 
   const { queue } = device;
   const temporary: GPUBuffer[] = [];
@@ -223,18 +159,18 @@ export async function paintStyles(
     writeWords(queue, buffer, words);
     return buffer;
   };
-  const [paletteBuffer, markBuffer, empty] = [Uint32Array.from(palettes), marks, new Uint32Array(1)].map((words) => createBuffer(words)) as [GPUBuffer, GPUBuffer, GPUBuffer];
+  const [paletteBuffer, markBuffer, empty] = [palettes, marks, new Uint32Array(1)].map((words) => createBuffer(words)) as [GPUBuffer, GPUBuffer, GPUBuffer];
   const buffer = createTarget();
   const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/style-painter' });
   const pass = encoder.beginComputePass({ label: 'm-scatter-webgpu/style-painter' });
   pass.setPipeline(pipeline);
   for (let start = 0; start < rowCount; start += PART_ROWS) {
     const rows = Math.min(PART_ROWS, rowCount - start);
-    job.set([start, rows]);
+    uniforms.set([start, rows]);
     const part = (source: GPUBuffer, bytes: number) => ({ buffer: source, offset: start * bytes, size: Math.ceil(rows * bytes / 4) * 4 });
     const resources = [
-      { buffer: createBuffer(job, GPUBufferUsage.UNIFORM) }, part(buffer, 4), { buffer: paletteBuffer }, { buffer: markBuffer },
-      ...Array.from({ length: MAX_COLUMNS }, (_, index) => {
+      { buffer: createBuffer(uniforms, GPUBufferUsage.UNIFORM) }, part(buffer, 4), { buffer: paletteBuffer }, { buffer: markBuffer },
+      ...Array.from({ length: MAX_PAINT_COLUMNS }, (_, index) => {
         const column = columns[index];
         return column === undefined ? { buffer: empty } : part(column.buffer, getValueBytes(column));
       }),

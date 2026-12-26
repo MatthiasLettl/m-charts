@@ -7,6 +7,36 @@ const MAX_FLOAT = 3.4028234663852886e38;
 /** The bits of a 32-bit float. */
 const NOT_A_NUMBER = 0x7fc0_0000;
 
+const BLOCK_ROWS = 2 ** 22;
+
+/** Writes words for `count` rows from `start` on. */
+export type WriteRows = (words: Uint32Array, start: number, count: number) => void;
+
+/**
+ * Works words out for more rows at once than an upload takes, as kernels use all
+ * cores only then. The calls have to go through the rows in their order. `write`
+ * gets starts that are multiples of 32.
+ */
+export function writeInBlocks(rowCount: number, write: WriteRows): WriteRows {
+  let base = -1;
+  let block = new Uint32Array(0);
+  let written = -1;
+  return (words, start, count) => {
+    if (base < 0) {
+      base = start - start % 32;
+      block = new Uint32Array(Math.min(rowCount - base, BLOCK_ROWS));
+    }
+    for (let row = start; row < start + count;) {
+      const first = row - (row - base) % BLOCK_ROWS;
+      const end = Math.min(start + count, first + BLOCK_ROWS);
+      if (first !== written) write(block, first, Math.min(BLOCK_ROWS, rowCount - first));
+      written = first;
+      words.set(block.subarray(row - first, end - first), row - start);
+      row = end;
+    }
+  };
+}
+
 /** A column or a calculated number as 32-bit floats, for shaders that turn its values into styles. Another ramp needs no other floats. */
 export class RampValues {
   /** Values are relative to it. */
@@ -30,14 +60,16 @@ export class RampValues {
     return reach * 2 ** -24 <= Math.abs(span) * PRECISION;
   }
 
-  write(target: Float32Array, start: number, count: number): void {
+  /** Writes the bits of the floats. */
+  write(words: Uint32Array, start: number, count: number): void {
     const { offset, values } = this;
+    const target = new Float32Array(words.buffer, words.byteOffset, count);
     if (this.isDirect) {
       target.set((values as Float32Array).subarray(start, start + count));
       return;
     }
     this.painter ??= this.createPainter();
-    if (this.painter !== null) this.painter.paint(start, start + count, new Uint32Array(target.buffer, target.byteOffset, count), 0);
+    if (this.painter !== null) this.painter.paint(start, start + count, words, 0);
     // Without kernels, there are no calculated numbers either.
     else for (let index = 0; index < count; index += 1) target[index] = (values as KernelNumbers)[start + index]! - offset;
   }

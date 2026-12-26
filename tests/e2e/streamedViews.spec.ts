@@ -32,6 +32,7 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
       expect(result.colorCount).toBeGreaterThan(20);
       expect(result.open).toBeLessThan(1e-4);
       expect(result.finished).toBeLessThan(1e-4);
+      expect(result.points).toBeLessThan(1e-4);
     });
   }
 }
