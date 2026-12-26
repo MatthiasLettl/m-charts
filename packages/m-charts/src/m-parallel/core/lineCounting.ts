@@ -181,13 +181,18 @@ export class CpuLineCount {
   }
 }
 
+/** Number of rows that `gatherLines` looks through. */
+export function lineRowTotal(layer: LineRows): number {
+  return listedRows(layer)?.length ?? layer.buffers.recordCount;
+}
+
 /** Every line between two axes as heights of both ends, with one packed color per end. */
 export function gatherLines(
   layer: LineRows, axisA: string, axisB: string, rangeA: LineRange, rangeB: LineRange, grid: RowGrid, from = 0, limit = Infinity,
 ): { colors: Uint32Array | null; count: number; next: number; positions: Float32Array } {
   const { buffers } = layer;
   const rows = listedRows(layer);
-  const total = rows === undefined ? buffers.recordCount : rows.length;
+  const total = lineRowTotal(layer);
   const capacity = Math.min(limit, layer.count, total - from);
   const positions = new Float32Array(capacity * 2);
   const colors = layer.styled ? new Uint32Array(capacity * 2) : null;
@@ -291,7 +296,16 @@ export function sampleLineRows(layer: LineRows, limit: number): LineRows {
     for (let skip = position - before; skip > 0; skip--) rest &= rest - 1;
     rows[index] = word * 32 + 31 - Math.clz32(rest & -rest);
   }
-  return { ...layer, count: rows.length, rows };
+  return { ...layer, count: rows.length, rows, ...(layer.masks ? { masks: keepMarkedLines(layer.masks, rows) } : {}) };
+}
+
+/** Lines of the listed rows only, per axis where they start. */
+export function keepMarkedLines(masks: ReadonlyMap<string, Uint32Array>, rows: Uint32Array): Map<string, Uint32Array> {
+  return new Map(Array.from(masks, ([axis, mask]) => {
+    const marked = new Uint32Array(mask.length);
+    for (const row of rows) marked[row >>> 5]! |= mask[row >>> 5]! & (1 << (row & 31));
+    return [axis, marked];
+  }));
 }
 
 /** Rows a mask of `recordCount` bits leaves visible. */

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { BrushSelection, selectParallelRecordIdsByBrushes } from '../../packages/m-charts/src/m-parallel/core/brushSelection.ts';
 import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 import { readColumnRange } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
-import { CpuLineCount, countActiveRows, gatherLines, normalizeLineRows, sampleLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
+import { CpuLineCount, countActiveRows, gatherLines, lineRowTotal, normalizeLineRows, sampleLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import {
   countLines, createMotionSteps, createRowGrid, createRowPlacer, createRowSteps, lineColorShift, lineDisplayValue, lineTableSize, heavyCellLimit, resolveLineRange, stepsCover, stepsMatch,
   writeEntryRows, writeRowEdges,
@@ -298,6 +298,18 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
     assert.ok(sample.rows!.every((row, index) => known.has(row) && (index === 0 || row > sample.rows![index - 1]!)));
     const half = sample.rows!.filter((row) => row < count / 2).length;
     assert.ok(Math.abs(half - 2_500) < 60, `${half} rows of the first half`);
+  }
+  // Only some rows have a line from the first axis. Drawing in parts finds those of the sample, no matter how the parts end.
+  const masks = new Map([['a', everySecond], ['b', new Uint32Array(everySecond.length).fill(-1)]]);
+  const partial = sampleLineRows({ ...layer(), masks }, 5_000);
+  for (const [axis, listed] of [['a', partial.rows!.filter((row) => row % 2 === 1)], ['b', partial.rows!]] as const) {
+    let drawn = 0;
+    for (let next = 0; next < lineRowTotal(partial);) {
+      const lines = gatherLines(partial, axis, 'b', { max: 100, min: 0 }, { max: 100, min: 0 }, createRowGrid(720), next, 700);
+      drawn += lines.count;
+      next = lines.next;
+    }
+    assert.equal(drawn, listed.length, axis);
   }
   const odd = sampleLineRows(layer(), 5_000).rows!.filter((row) => row % 2 === 1).length;
   assert.ok(Math.abs(odd - 2_500) < 250, `${odd} odd rows`);

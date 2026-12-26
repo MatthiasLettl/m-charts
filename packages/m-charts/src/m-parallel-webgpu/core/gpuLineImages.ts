@@ -151,7 +151,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
     const { colors, count, positions } = gatherLines(layer, axisA, axisB, rangeA, rangeB, view.grid);
     const target = this.lineTarget(result, layer.styled);
     // Fewer lines leave most pixels to one of them.
-    const shares = target !== result.texture && count > result.height ? this.shareTarget(result) : null;
+    const shares = view.fine && target !== result.texture && count > result.height ? this.shareTarget(result) : null;
     this.reserve(256);
     const pass = this.beginPass(target, true, result);
     const vertices = count === 0 ? null : this.createBuffer(count * 16, GPUBufferUsage.VERTEX, 'parallel lines', true);

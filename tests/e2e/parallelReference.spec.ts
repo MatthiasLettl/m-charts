@@ -52,6 +52,15 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     });
   }
 
+  test(`${renderer} parallel plots keep a brush when the app selects other rows right after it`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+    const { apart, none, together } = await page.evaluate(async ({ fixture, renderer }) => (await import(fixture)).compareBrushWithoutRows({ renderer }),
+      { fixture, renderer });
+    expect(apart).toBeLessThan(none * 0.8);
+    expect(together).toBeCloseTo(apart, 3);
+  });
+
   for (const [name, options] of Object.entries(cases)) {
     test(`${renderer} parallel plots match a reference that draws each line: ${name}`, async ({ page }) => {
       test.skip(renderer === 'webgpu' && !hardware);

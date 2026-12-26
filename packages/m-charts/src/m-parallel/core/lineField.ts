@@ -1,5 +1,6 @@
 import type { ParallelAxisViewports, ParallelBuffers } from './buffers.js';
 import type { LineCountRequest, LineRows } from './lineCounting.js';
+import { LINE_COUNT_LIMIT } from './lineDrawing.js';
 import {
   createMotionSteps,
   createRowGrid,
@@ -247,7 +248,7 @@ export class ParallelLineField<T extends LineTable, I> {
           const { drawn } = slot;
           const fits = drawn !== null && drawn.viewKey === viewKey && sameRange(drawn.a, a.range) && sameRange(drawn.b, b.range);
           const same = fits && drawn.source === source;
-          const fine = lines || (matches && !hurry && fineDraws < limit);
+          const fine = lines ? !hurry || !layer.styled : matches && !hurry && fineDraws < limit;
           if (source === null) complete &&= fits;
           else if (!same || (fine && !drawn.fine)) {
             changed = true;
@@ -330,7 +331,8 @@ export class ParallelLineField<T extends LineTable, I> {
   }
 
   private drawsLines(layer: LineRows): boolean {
-    return layer.count * this.width <= LINE_PIXEL_LIMIT;
+    // Pictures cannot count more lines than that on a pixel.
+    return layer.count * this.width <= LINE_PIXEL_LIMIT && layer.count <= LINE_COUNT_LIMIT;
   }
 
   private pairArea(pair: number): LinePairArea {

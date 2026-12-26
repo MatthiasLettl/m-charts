@@ -221,6 +221,41 @@ export async function countRaggedPixels({ height: cssHeight, renderer }: { heigh
   }
 }
 
+/** How far the lines stand out from the background: at first, with a brush but no selected rows, and with both set at once. */
+export async function compareBrushWithoutRows({ renderer }: { renderer: 'webgl2' | 'webgpu' }) {
+  const rows = 5_000;
+  const column = (step: number) => Float32Array.from({ length: rows }, (_, row) => row * step % 101);
+  const buffers = createParallelPlotBuffers({
+    axisOrder: ['a', 'b'], ids: { length: rows } as unknown as string[], valuesByAxis: { a: column(37), b: column(53) },
+  });
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const measureStrength = async (steps: readonly ('brush' | 'rows' | 'wait')[]) => {
+    const plot = await createParallelPlot(host, { buffers, renderMode: 'density', renderer });
+    try {
+      for (const step of steps) {
+        if (step === 'brush') plot.commands.commitBrushIntervals({ a: { max: 40, min: 20 } });
+        else if (step === 'rows') plot.commands.setSelectedSourceIndices(new Uint32Array(0));
+        else await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      const canvas = host.querySelector('canvas')!;
+      const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!;
+      plot.commands.render();
+      copy.drawImage(canvas, 0, 0);
+      const { data } = copy.getImageData(0, 0, canvas.width, canvas.height);
+      let strength = 0;
+      for (let at = 0; at < data.length; at += 4) strength += Math.abs(data[at]! - data[0]!);
+      return strength / (data.length / 4);
+    } finally {
+      plot.dispose();
+    }
+  };
+  return {
+    apart: await measureStrength(['brush', 'wait', 'rows', 'wait']),
+    none: await measureStrength(['wait']),
+    together: await measureStrength(['brush', 'rows', 'wait']),
+  };
+}
+
 /** Share of pixels that differ between a plot whose rows arrive in thousands of small pages and one that packs them itself. */
 export async function compareSmallPages() {
   const pageRows = 64;

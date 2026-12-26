@@ -303,11 +303,10 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   async selectByBrushes(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals): Promise<ParallelBrushSelectionResult> {
     const request = ++this.selection;
     const isLatest = () => request === this.selection && !this.disposed;
+    // Right away, as the brush stays when the app selects other rows before this selection is ready.
+    this.brushIntervals = brushIntervals;
+    this.updateBrushState();
     await this.clientUpdate;
-    if (isLatest()) {
-      this.brushIntervals = brushIntervals;
-      this.updateBrushState();
-    }
     let result = this.wasmSelection?.select(brushIntervals, buffers.activeMask);
     if (result === undefined) {
       const selection = new BrushSelection(buffers, brushIntervals);

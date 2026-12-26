@@ -485,7 +485,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const lines = gatherLines(layer, axisA, axisB, rangeA, rangeB, view.grid);
     this.drawLineBatch(lines, { alpha: 1, color: [1, 1, 1, 1], premultiply: true });
     // Fewer lines leave most pixels to one of them.
-    const shares = target !== result.framebuffer && lines.count > result.height ? this.shareTarget(result) : null;
+    const shares = view.fine && target !== result.framebuffer && lines.count > result.height ? this.shareTarget(result) : null;
     if (shares !== null) {
       this.clear(shares, result);
       this.drawShares(shares, result, lines.count, { premultiply: true, scale: 1 }, () => {

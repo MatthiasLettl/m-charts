@@ -46,8 +46,8 @@ function createField() {
         },
       };
     },
-    drawLines: (_image, _layer, axisA, axisB) => {
-      log.push(`lines ${axisA}${axisB}`);
+    drawLines: (_image, _layer, axisA, axisB, _rangeA, _rangeB, { fine }) => {
+      log.push(`${fine ? '' : 'quick '}lines ${axisA}${axisB}`);
       return { source: `lines ${axisA}${axisB}` };
     },
     drawTable: (_image, table) => ({ source: `${table.motion ? 'motion' : 'exact'} ${table.pair} v${table.version}` }),
@@ -214,6 +214,30 @@ function createField() {
   assert.ok(field.update().pictures.every(({ images }) => images[2] === null));
   field.dispose();
   assert.equal(live.size, 0);
+}
+
+// Colored lines get their exact colors when a gesture pauses, others are complete right away.
+for (const styled of [false, true]) {
+  const { field, sources, take } = createField();
+  field.setLayer(0, { ...rows(1, 40), styled });
+  assert.equal(sources().exact, true);
+  take();
+  field.setAxes(buffers, { a: { max: 70, min: 30 } }, true);
+  assert.equal(sources().exact, !styled);
+  assert.deepEqual(take(), [styled ? 'quick lines ab' : 'lines ab']);
+  time += LINE_PAUSE_MS + 1;
+  assert.equal(sources().exact, true);
+  assert.deepEqual(take(), styled ? ['lines ab'] : []);
+}
+
+// On narrow plots, more lines than a pixel can hold are counted in tables.
+for (const [count, expected] of [[60_000, 'lines ab'], [70_000, 'exact ab']] as const) {
+  const { field, sources, take } = createField();
+  field.resize(150, 600);
+  field.setLayer(0, rows(1, count));
+  sources();
+  field.work(Infinity);
+  assert.equal(take()[0], expected);
 }
 
 // Tables stay in memory only if they are much smaller than the values they were counted from.

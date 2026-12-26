@@ -20,7 +20,7 @@ import {
   type ParallelRenderMode,
   type ParallelResolvedRenderMode,
 } from './density.js';
-import { countActiveRows, gatherLines, normalizeLineRows, sampleLineRows, type LineRows } from './lineCounting.js';
+import { countActiveRows, gatherLines, keepMarkedLines, lineRowTotal, normalizeLineRows, sampleLineRows, type LineRows } from './lineCounting.js';
 import { createLineComposite, type LineComposite } from './lineDrawing.js';
 import { ParallelLineField } from './lineField.js';
 import { LineFieldLoop } from './lineFieldLoop.js';
@@ -308,15 +308,7 @@ export class ParallelWebgl2SegmentRenderer {
 
   private setMarkedRows(layer: number, buffers: ParallelBuffers, indices: Uint32Array): number {
     const rows = normalizeLineRows(buffers, indices);
-    let masks: Map<string, Uint32Array> | undefined;
-    if (this.usesSegments()) {
-      masks = new Map();
-      for (const [axis, mask] of this.segmentMasks!) {
-        const marked = new Uint32Array(mask.length);
-        for (const row of rows) marked[row >>> 5]! |= mask[row >>> 5]! & (1 << (row & 31));
-        masks.set(axis, marked);
-      }
-    }
+    const masks = this.usesSegments() ? keepMarkedLines(this.segmentMasks!, rows) : undefined;
     this.setRows(layer, rows.length === 0 ? null : { buffers, count: rows.length, ...(masks ? { masks } : {}), rows, styled: false, version: 0 });
     return rows.length;
   }
@@ -343,10 +335,11 @@ export class ParallelWebgl2SegmentRenderer {
       const limit = Math.max(this.representativeLimit, resolveParallelDirectRecordCount(
         this.buffers.recordCount, this.buffers.axisCount, this.directSegmentLimit));
       const sample = layer.count <= limit ? layer : sampleLineRows(layer, limit);
+      const total = lineRowTotal(sample);
       const color = look.colors[index]!;
       for (const { a, area, b } of field.pairs()) {
         gl.viewport(area.left, 0, area.right - area.left, height);
-        for (let next = 0; next < (sample.rows?.length ?? this.buffers.recordCount);) {
+        for (let next = 0; next < total;) {
           const lines = gatherLines(sample, a.name, b.name, a.range, b.range, grid, next, FALLBACK_BATCH);
           images.drawLineBatch(lines, { alpha: color[3]! * look.strength[index]!, color: [color[0]!, color[1]!, color[2]!, 1], premultiply: false });
           next = lines.next;
