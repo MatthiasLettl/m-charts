@@ -8,6 +8,7 @@
 #![no_std]
 #![allow(static_mut_refs)]
 
+mod count;
 mod measure;
 mod paint;
 mod polygon;
@@ -86,6 +87,8 @@ const PAINT: u32 = 15;
 const PAINT_CODES: u32 = 16;
 const PAINT_RAMP: u32 = 17;
 const SWAP_PAINT: u32 = 18;
+const PAINT_CELLS: u32 = 19;
+const TALLY: u32 = 20;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -129,11 +132,18 @@ fn trim(mask: &mut Mask, rows: usize) {
     }
 }
 
-fn count(mask: &Mask, rows: usize) -> u32 {
+fn count_rows(mask: &Mask, rows: usize) -> u32 {
     mask[..rows.div_ceil(32)]
         .iter()
         .map(|word| word.count_ones())
         .sum()
+}
+
+/// Turns four bits into four lanes.
+#[inline(always)]
+fn spread4(bits: u32) -> v128 {
+    let lanes = u32x4(1, 2, 4, 8);
+    i32x4_eq(v128_and(u32x4_splat(bits), lanes), lanes)
 }
 
 fn is_empty(mask: &Mask, rows: usize) -> bool {
@@ -240,11 +250,11 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     }
                 }
                 SKIP_ALL => {
-                    if count(&masks[depth - 1], rows) as usize == rows {
+                    if count_rows(&masks[depth - 1], rows) as usize == rows {
                         at += op.a as usize;
                     }
                 }
-                COUNT => FOUND[0] = count(&masks[depth - 1], rows) as f64,
+                COUNT => FOUND[0] = count_rows(&masks[depth - 1], rows) as f64,
                 MEASURE => {
                     let (min, max, finite) = if is_empty(&masks[depth - 1], rows) {
                         (f64::INFINITY, f64::NEG_INFINITY, 0)
@@ -267,7 +277,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     }
                 }
                 // These take the rows from the stack.
-                PAINT | PAINT_CODES | PAINT_RAMP => {
+                PAINT | PAINT_CODES | PAINT_RAMP | PAINT_CELLS => {
                     depth -= 1;
                     let mask = &masks[depth];
                     if op.code == PAINT {
@@ -276,6 +286,17 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         let values = column(op.a);
                         if op.code == PAINT_CODES {
                             paint::codes(values, op.b, op.c as _, rows, mask, &mut PAINTED.0);
+                        } else if op.code == PAINT_CELLS {
+                            let cells = &*(op.c as *const count::Cells);
+                            count::paint(
+                                values,
+                                op.b,
+                                cells,
+                                op.min as u32,
+                                rows,
+                                mask,
+                                &mut PAINTED.0,
+                            );
                         } else {
                             paint::ramp(
                                 values,
@@ -288,9 +309,21 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         }
                     }
                 }
+                TALLY => {
+                    let marked = (op.max == 1.0).then(|| &masks[depth - 2]);
+                    count::tally(
+                        column(op.a),
+                        op.b,
+                        &*(op.c as *const count::Tally),
+                        rows,
+                        &masks[depth - 1],
+                        marked,
+                        &PAINTED.0,
+                    );
+                }
                 _ => unreachable(),
             }
         }
-        count(&masks[0], rows)
+        count_rows(&masks[0], rows)
     }
 }

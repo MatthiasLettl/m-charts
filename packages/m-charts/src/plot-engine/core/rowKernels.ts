@@ -71,6 +71,14 @@ export type RowPaint =
   /** All rows without a finite value stay as they are. */
   | { readonly op: 'ramp'; readonly ramp: KernelRamp; readonly rows: RowKernel; readonly values: KernelNumbers };
 
+/** Gives each marked row the number of its cell, counted from `first`. */
+export interface CellPaint {
+  readonly op: 'cells';
+  readonly cells: KernelCells;
+  readonly first: number;
+  readonly rows: RowKernel;
+}
+
 /** Values from `start` to `start + span` go from the first to the last color, or from the first to the last number. */
 export interface KernelRamp {
   readonly isClamped: boolean;
@@ -79,6 +87,17 @@ export interface KernelRamp {
   readonly to:
     | { readonly colors: readonly [first: number, last: number] }
     | { readonly max: number; readonly min: number; readonly numbers: readonly [first: number, last: number] };
+}
+
+/**
+ * Sorts values into cells between ascending numbers. A value is in cell `i + 1`
+ * from `starts[i]` up to the next start. All others are in cell zero, also those
+ * from the last start on. The starts have to be different ones, and 32-bit
+ * floats for a column of them.
+ */
+export interface KernelCells {
+  readonly starts: Float64Array;
+  readonly values: KernelNumbers;
 }
 
 export interface KernelResult {
@@ -114,9 +133,20 @@ const PAINT = 15;
 const PAINT_CODES = 16;
 const PAINT_RAMP = 17;
 const SWAP_PAINT = 18;
+const PAINT_CELLS = 19;
+const TALLY = 20;
 const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
 const F32 = 6;
 const POLYGON_BYTES = 88;
+const CELLS_BYTES = 56;
+const TALLY_BYTES = 80;
+/** Starts that one place of a guide can have. Each of them costs a step for every row. */
+const MAX_CELL_STEPS = 32;
+const MAX_GUIDE = 4096;
+/** How far from a whole number the position of a start can be. */
+const MAX_MARGIN = 0.25;
+/** Tables that rows without classes are counted in, in turns. */
+const TABLES = 4;
 
 export interface KernelModule {
   readonly module: WebAssembly.Module;
@@ -170,6 +200,8 @@ interface Step {
   readonly c?: number;
   /** Data that `c` points to. */
   readonly table?: Uint8Array;
+  /** Places in the table that point to other places in it. */
+  readonly pointers?: readonly number[];
   readonly min?: number | bigint;
   readonly max?: number | bigint;
   readonly zones?: KernelZones;
@@ -190,6 +222,8 @@ export interface KernelProgram {
   readonly foundCount: number;
   /** Steps that the zones of a column can decide. `at` is the byte that says so. */
   readonly zoned: readonly { readonly at: number; readonly step: ZonedStep }[];
+  /** Where the counts of a `RowCounting` are, after its steps. */
+  readonly tally?: number;
 }
 
 type ZonedStep = Pick<Extract<RowKernel, { readonly op: 'range' }>, 'max' | 'min'> & { readonly zones: KernelZones };
@@ -199,12 +233,13 @@ const typeOf = (values: KernelColumn): number =>
 
 const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
 
-/** Null for more columns or levels than a program can have. */
-function compile(kernel: RowKernel | RowPainting, base: number): KernelProgram | null {
+/** Null for more columns or levels than a program can have, or for cells that are too close to each other. */
+function compile(kernel: RowCounting | RowKernel | RowPainting, base: number): KernelProgram | null {
   const columns: ProgramColumn[] = [];
   let measureCount = 0;
   let depth = 0;
   let deepest = 0;
+  let isPossible = true;
   const slot = (values: KernelColumn, shift = 0): number => {
     const known = columns.findIndex((column) => column.values === values && column.shift === shift);
     return known >= 0 ? known : columns.push({ shift, values }) - 1;
@@ -239,7 +274,10 @@ function compile(kernel: RowKernel | RowPainting, base: number): KernelProgram |
       }
       case 'polygon': return [
         ...write(node.arg),
-        { a: slot(node.x), b: slot(node.y), code: POLYGON, table: createPolygonTable(node.polygon, typeOf(node.x), typeOf(node.y)) },
+        {
+          a: slot(node.x), b: slot(node.y), code: POLYGON, pointers: [48, 56, 60],
+          table: createPolygonTable(node.polygon, typeOf(node.x), typeOf(node.y)),
+        },
       ];
       case 'and':
       case 'or': {
@@ -257,22 +295,38 @@ function compile(kernel: RowKernel | RowPainting, base: number): KernelProgram |
       }
     }
   };
-  const paint = (node: RowPaint): Step[] => {
+  const paint = (node: CellPaint | RowPaint): Step[] => {
     const rows = node.op === 'ramp'
       ? write({ args: [node.rows, { max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: node.values }], op: 'and' })
       : write(node.rows);
     depth -= 1;
     if (node.op === 'constant') return [...rows, { a: node.value, code: PAINT }];
+    if (node.op === 'cells') {
+      const { values } = node.cells;
+      const table = createCellsTable(node.cells);
+      isPossible &&= table !== null;
+      return [...rows, { a: slot(values), b: typeOf(values), code: PAINT_CELLS, min: node.first, pointers: CELLS_POINTERS, table: table ?? undefined }];
+    }
     const values = { a: slot(node.values), b: typeOf(node.values) };
     return [...rows, node.op === 'codes'
       ? { ...values, code: PAINT_CODES, table: toBytes(node.palette) } : { ...values, code: PAINT_RAMP, table: createRampTable(node.ramp) }];
   };
-  const steps = 'op' in kernel ? write(kernel) : [
-    typeof kernel.base === 'number' ? { a: kernel.base, code: FILL_PAINT } : { a: slot(kernel.base), code: COPY_PAINT },
-    ...kernel.paints.flatMap(paint),
-    ...(kernel.isRedFirst ? [{ code: SWAP_PAINT }] : []),
+  const paintAll = ({ base: first, isRedFirst, paints }: RowPainting): Step[] => [
+    typeof first === 'number' ? { a: first, code: FILL_PAINT } : { a: slot(first), code: COPY_PAINT },
+    ...paints.flatMap(paint),
+    ...(isRedFirst ? [{ code: SWAP_PAINT }] : []),
   ];
-  if (columns.length > SLOT_COUNT || deepest > MAX_DEPTH || measureCount > MAX_MEASURED) return null;
+  const tally = ({ cells, classes, marked, rows }: RowCounting): Step[] => {
+    const table = createTallyTable(cells, classes?.count ?? 0);
+    isPossible &&= table !== null;
+    const steps = [...(marked === undefined ? [] : write(marked)), ...write(rows)];
+    const last: Step[] = [...(classes === undefined ? [] : paintAll(classes)), {
+      a: slot(cells.values), b: typeOf(cells.values), code: TALLY, max: Number(marked !== undefined), pointers: TALLY_POINTERS, table: table ?? undefined,
+    }];
+    return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+  };
+  const steps = 'op' in kernel ? write(kernel) : 'cells' in kernel ? tally(kernel) : paintAll(kernel);
+  if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || measureCount > MAX_MEASURED) return null;
 
   // Tables follow the steps, each at a multiple of 16 bytes.
   let size = steps.length * OP_BYTES;
@@ -284,7 +338,7 @@ function compile(kernel: RowKernel | RowPainting, base: number): KernelProgram |
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
   const zoned: KernelProgram['zoned'][number][] = [];
-  steps.forEach(({ a = 0, b = 0, c = 0, code, max = 0, min = 0, table, zones }, index) => {
+  steps.forEach(({ a = 0, b = 0, c = 0, code, max = 0, min = 0, pointers = [], table, zones }, index) => {
     const at = index * OP_BYTES;
     view.setUint32(at, code, true);
     view.setUint32(at + 4, a, true);
@@ -295,12 +349,15 @@ function compile(kernel: RowKernel | RowPainting, base: number): KernelProgram |
     if (typeof max === 'bigint') view.setBigInt64(at + 24, max, true);
     else view.setFloat64(at + 24, max, true);
     if (table !== undefined) {
-      bytes.set(table, tables[index]);
-      if (code === POLYGON) movePolygonTable(view, tables[index]!, base);
+      const start = tables[index]!;
+      bytes.set(table, start);
+      for (const pointer of pointers) view.setUint32(start + pointer, view.getUint32(start + pointer, true) + base + start, true);
     }
     if (zones !== undefined) zoned.push({ at: base + at + 12, step: { max: max as number, min: min as number, zones } });
   });
-  return { bytes, columns, foundCount: 1 + measureCount * 3, opCount: steps.length, zoned };
+  return {
+    bytes, columns, foundCount: 1 + measureCount * 3, opCount: steps.length, tally: 'cells' in kernel ? base + tables.at(-1)! : undefined, zoned,
+  };
 }
 
 /** What the zones of a column say about some rows: zero for no row, one for some and two for all. */
@@ -364,8 +421,92 @@ function createPolygonTable(
   return bytes;
 }
 
-function movePolygonTable(view: DataView, table: number, base: number): void {
-  for (const at of [48, 56, 60]) view.setUint32(table + at, view.getUint32(table + at, true) + base + table, true);
+const CELLS_POINTERS = [40, 48];
+/** The smallest value of each narrow type. */
+const FIRST_VALUES = [0, -128, 0, -32_768];
+
+/**
+ * One structure for the kernel, then the guide and the starts. The guide says
+ * for each place how many starts are in the places before it, so the starts
+ * that a value still needs to pass are those of its own place.
+ */
+function createCellsTable({ starts, values }: KernelCells, size = CELLS_BYTES): Uint8Array | null {
+  const type = typeOf(values);
+  const guideAt = Math.ceil(size / 16) * 16;
+  const last = starts.at(-1)!;
+  const first = starts[0]!;
+  if (type < FIRST_VALUES.length) {
+    const guide = new Uint32Array(type < 2 ? 256 : 0x1_0000);
+    let cell = 0;
+    for (let index = 0; index < guide.length; index += 1) {
+      while (index + FIRST_VALUES[type]! >= starts[cell]!) cell += 1;
+      guide[index] = cell === starts.length ? 0 : cell;
+    }
+    const bytes = new Uint8Array(guideAt + guide.byteLength);
+    new DataView(bytes.buffer).setUint32(40, guideAt, true);
+    bytes.set(toBytes(guide), guideAt);
+    return bytes;
+  }
+  const round = type === F32 ? Math.fround : Number;
+  const inner = starts.subarray(1, -1);
+  const span = inner.length > 0 ? inner.at(-1)! - inner[0]! : 0;
+  /** The cell between two starts gets this many positions. */
+  const plan = (placeCount: number) => {
+    const step = span / placeCount || 1;
+    const [low, scale] = [round((inner[0] ?? 0) - step * 2), round(1 / step)];
+    return { end: placeCount + 2, find: (start: number) => round(round(start - low) * scale), low, scale };
+  };
+  let { end, find, low, scale } = plan(Math.max(1, inner.length - 1));
+  // Rounding when the margin is added needs some room as well.
+  let margin = inner.reduce((most, start, index) => Math.max(most, Math.abs(find(start) - index - 2)), 0) * 2 + end * 2 ** -21;
+  let guide = new Uint32Array(0);
+  let stepCount = 1;
+  end = starts.length - 1;
+  if (!(margin < MAX_MARGIN)) {
+    margin = 0;
+    ({ end, find, low, scale } = plan(MAX_GUIDE));
+    guide = new Uint32Array(end + 1);
+    for (const start of inner) guide[Math.trunc(Math.max(1, Math.min(end, find(start))))]! += 1;
+    // The first start is before all positions.
+    let passed = 1;
+    guide.forEach((count, place) => {
+      guide[place] = passed;
+      passed += count;
+      stepCount = Math.max(stepCount, count);
+    });
+  }
+  if (!(stepCount <= MAX_CELL_STEPS && Number.isFinite(low) && scale > 0 && scale < Infinity)) return null;
+  const limits = (type === F32 ? Float32Array : Float64Array).of(...starts, Number.NaN);
+  const startsAt = Math.ceil((guideAt + guide.byteLength) / 16) * 16;
+  const bytes = new Uint8Array(startsAt + limits.byteLength);
+  const view = new DataView(bytes.buffer);
+  [first, last, low, scale, margin].forEach((value, index) => { view.setFloat64(index * 8, value, true); });
+  [guideAt, end, startsAt, stepCount].forEach((value, index) => { view.setUint32(40 + index * 4, value, true); });
+  bytes.set(toBytes(guide), guideAt);
+  bytes.set(toBytes(limits), startsAt);
+  return bytes;
+}
+
+const TALLY_POINTERS = [...CELLS_POINTERS, 56, 64, 68, 72];
+
+/** Where the counts are, in bytes from the start of the table. */
+function planTally(cellCount: number, classCount: number): Record<'counts' | 'end' | 'marked' | 'rows' | 'values', number> {
+  const values = Math.ceil(TALLY_BYTES / 16) * 16;
+  const counts = values + cellCount * classCount * 8;
+  const rows = counts + cellCount * (classCount || TABLES) * 4;
+  const marked = rows + cellCount * classCount * 4;
+  return { counts, end: marked + cellCount * 4, marked, rows, values };
+}
+
+/** Starts with the counts, whose places do not depend on the cells. */
+function createTallyTable(cells: KernelCells, classCount: number): Uint8Array | null {
+  const places = planTally(cells.starts.length, classCount);
+  const bytes = createCellsTable(cells, places.end);
+  if (bytes === null) return null;
+  const view = new DataView(bytes.buffer);
+  [places.counts, classCount, places.values, places.rows, places.marked].forEach((value, index) => { view.setUint32(56 + index * 4, value, true); });
+  new Float64Array(bytes.buffer, places.values, cells.starts.length * classCount).fill(Infinity);
+  return bytes;
 }
 
 /** Runs a kernel over parts of the rows. */
@@ -407,7 +548,7 @@ export interface RowPainting {
   readonly base: Uint32Array | number;
   /** Whether the first byte of the result is red, as in the arrays of an image. */
   readonly isRedFirst?: boolean;
-  readonly paints: readonly RowPaint[];
+  readonly paints: readonly (CellPaint | RowPaint)[];
 }
 
 export interface RowPainter {
@@ -423,6 +564,59 @@ export function createRowPainter(painting: RowPainting): RowPainter | null {
       run(from, to, (engine, start, end) => {
         out.set(new Uint32Array(engine.memory.buffer, engine.painted, end - start), at + start - from);
       });
+    },
+  };
+}
+
+/** Which rows to count, by the cell of their value. */
+export interface RowCounting {
+  readonly cells: KernelCells;
+  /** Counts the classes of each cell on their own. A painting gives each row the number of its class. */
+  readonly classes?: RowPainting & { readonly count: number };
+  /** Some of the rows that are counted once more, without classes. */
+  readonly marked?: RowKernel;
+  readonly rows: RowKernel;
+}
+
+/** Cell zero stays empty. */
+export interface RowCounts {
+  /** All classes of a cell, one cell after the other. */
+  readonly counts: Uint32Array;
+  /** The first row with the smallest value of each class in each cell. Both are empty without classes. */
+  readonly firstRows: Uint32Array;
+  readonly firstValues: Float64Array;
+  /** By cell, empty without marked rows. */
+  readonly marked: Uint32Array;
+}
+
+export interface RowCounter {
+  /** Counts the rows from `from`, a multiple of 32, to `to`. */
+  count(from: number, to: number): RowCounts;
+}
+
+/** Null when this browser or this counting needs the slower way. */
+export function createRowCounter(counting: RowCounting): RowCounter | null {
+  const { cells: { starts }, classes, marked } = counting;
+  const classCount = classes?.count ?? 0;
+  const run = prepare(counting);
+  return run && {
+    count(from, to) {
+      let result: RowCounts | undefined;
+      run(from, to, undefined, ({ memory: { buffer } }, table) => {
+        const places = planTally(starts.length, classCount);
+        const cellCount = starts.length * classCount;
+        const counts = new Uint32Array(buffer, table + places.counts, starts.length * (classCount || TABLES));
+        result = {
+          counts: classCount > 0 ? counts.slice()
+            : Uint32Array.from(starts, (_, cell) => counts.subarray(cell * TABLES, (cell + 1) * TABLES).reduce((sum, count) => sum + count, 0)),
+          firstRows: new Uint32Array(buffer, table + places.rows, cellCount).slice(),
+          firstValues: new Float64Array(buffer, table + places.values, cellCount).slice(),
+          marked: new Uint32Array(buffer, table + places.marked, marked === undefined ? 0 : starts.length).slice(),
+        };
+        result.counts.fill(0, 0, classCount || 1);
+        result.marked.fill(0, 0, 1);
+      });
+      return result!;
     },
   };
 }
@@ -451,12 +645,24 @@ interface BlockResults {
 
 /** Takes what a block left in the memory. */
 type BlockListener = (engine: Kernels, start: number, end: number) => void;
+/** Takes the counts of all blocks. */
+type TallyListener = (engine: Kernels, table: number) => void;
 
-function prepare(kernel: RowKernel | RowPainting): ((from: number, to: number, onBlock?: BlockListener) => BlockResults) | null {
+function prepare(
+  kernel: RowCounting | RowKernel | RowPainting,
+): ((from: number, to: number, onBlock?: BlockListener, onTally?: TallyListener) => BlockResults) | null {
   const engine = getKernels();
   const program = engine && compile(kernel, engine.base);
   return engine && program && reserve(engine, program)
-    ? (from, to, onBlock) => runBlocks(engine, program, from, to, onBlock) : null;
+    ? (from, to, onBlock, onTally) => {
+      const results = runBlocks(engine, program, from, to, onBlock);
+      if (program.tally !== undefined) {
+        onTally?.(engine, program.tally);
+        // The next run starts from zero again.
+        engine.program = undefined;
+      }
+      return results;
+    } : null;
 }
 
 function reserve({ base, memory }: Kernels, { bytes }: KernelProgram): boolean {
@@ -486,9 +692,11 @@ function runBlocks(engine: Kernels, program: KernelProgram, from: number, to: nu
     slots[slot]!.set((values as Float64Array).subarray(start >>> shift, Math.ceil(end / 2 ** shift)));
   };
   const results = new Float64Array(Math.ceil((to - from) / KERNEL_ROWS) * stride);
+  const view = new DataView(buffer);
   for (let block = 0; start < to; block += 1, start = end) {
     end = Math.min(to, start + KERNEL_ROWS);
     for (const { at, step } of program.zoned) bytes[at] = checkZones(step, start, end);
+    if (program.tally !== undefined) view.setUint32(program.tally + 76, start, true);
     found.fill(0);
     results[block * stride] = engine.run(base, program.opCount, end - start);
     results.set(found, block * stride + 1);
