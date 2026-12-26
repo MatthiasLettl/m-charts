@@ -15,6 +15,7 @@ mod numbers;
 mod order;
 mod paint;
 mod path;
+mod peaks;
 mod polygon;
 mod scan;
 mod values;
@@ -110,6 +111,8 @@ const TALLY: u32 = 28;
 const ADD_CELLS: u32 = 29;
 const COUNT_PLACES: u32 = 30;
 const KEEP_PLACES: u32 = 31;
+const FIND_PEAKS: u32 = 32;
+const CHECK_ORDER: u32 = 33;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
 
@@ -360,6 +363,13 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 ),
                 KEEP_PLACES => {
                     count::keep_marked(op.c as _, rows, &mut masks[depth - 1], &PAINTED.0);
+                }
+                FIND_PEAKS => {
+                    let out = &mut *(&raw mut PAINTED.0).cast();
+                    peaks::find(column(op.a), op.b, rows, &mut masks[depth - 1], out);
+                }
+                CHECK_ORDER => {
+                    FOUND[0] = f64::from(u8::from(peaks::is_ascending(column(op.a), op.b, rows)));
                 }
                 PACK => {
                     let steps = &*(op.c as *const lines::Steps);

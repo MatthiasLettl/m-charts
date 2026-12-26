@@ -1,4 +1,4 @@
-import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS, type RowPaint, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
 import { getStyleColumnKey, getStylePainting, type StyledColumns, type XyStyleColumn } from './styleColumns.js';
 
 /** Smaller tables get an array, which is quicker to read. */
@@ -43,30 +43,42 @@ export class RowStyles {
 
   /** No number from the row `start` on is larger, though all of them can be smaller. */
   getLargestNumber(start = 0): number {
-    const { painting } = this;
-    if (painting !== undefined) {
-      const { base, paints } = painting;
-      let max = typeof base === 'number' ? toNumber(base) : findLargest(new Float32Array(base.buffer, base.byteOffset, base.length), start);
-      for (const paint of paints) {
-        if (paint.op === 'constant') max = Math.max(max, toNumber(paint.value) || 0);
-        else if (paint.op === 'codes') for (const value of paint.palette) max = Math.max(max, toNumber(value) || 0);
-        else if (paint.op === 'ramp' && paint.ramp.isClamped && 'numbers' in paint.ramp.to) max = Math.max(max, ...paint.ramp.to.numbers);
-        else return this.measure(start);
-      }
-      return max;
-    }
-    return findLargest(this.values!, start);
+    return this.getPositiveRange(start)[1];
   }
 
-  private measure(start: number): number {
+  /** Every number above zero from the row `start` on is within this range, which can be larger than needed. Its end is zero without any. */
+  getPositiveRange(start = 0): readonly [min: number, max: number] {
+    const { painting } = this;
+    if (painting === undefined) return findRange(this.values!, start);
+    const { base, paints } = painting;
+    let [min, max] = typeof base === 'number'
+      ? findRange([toNumber(base)], 0) : findRange(new Float32Array(base.buffer, base.byteOffset, base.length), start);
+    const add = (value: number) => {
+      if (!(value > 0)) return;
+      min = Math.min(min, value);
+      max = Math.max(max, value);
+    };
+    for (const paint of paints) {
+      if (paint.op === 'constant') add(toNumber(paint.value));
+      else if (paint.op === 'codes') for (const bits of paint.palette) add(toNumber(bits));
+      else if (paint.op === 'ramp') for (const value of findRampEnds(paint)) add(value);
+      else return this.measure(start);
+    }
+    return [min, max];
+  }
+
+  private measure(start: number): readonly [min: number, max: number] {
+    let min = Infinity;
     let max = 0;
     const numbers = new Float32Array(WINDOW_ROWS);
     for (let row = start - start % WINDOW_ROWS; row < this.length; row += WINDOW_ROWS) {
       const end = Math.min(this.length, row + WINDOW_ROWS);
       this.painter!.paint(row, end, new Uint32Array(numbers.buffer), 0);
-      for (let index = 0; index < end - row; index += 1) if (numbers[index]! > max) max = numbers[index]!;
+      const own = findRange(numbers.subarray(0, end - row), 0);
+      min = Math.min(min, own[0]);
+      max = Math.max(max, own[1]);
     }
-    return max;
+    return [min, max];
   }
 
   private move(row: number): number {
@@ -83,15 +95,39 @@ function toNumber(value: number): number {
   return float[0]!;
 }
 
-function findLargest(values: ArrayLike<number>, start: number): number {
+/** The range of the values above zero. */
+function findRange(values: ArrayLike<number>, start: number): readonly [min: number, max: number] {
   if (values instanceof Float32Array && values.length - start >= MIN_KERNEL_ROWS) {
     const rows = values.subarray(start);
-    const range = createRowRunner({ arg: { op: 'all' }, op: 'measure', values: rows })?.run(0, rows.length).ranges[0];
-    if (range !== undefined) return Math.max(0, range.max);
+    const range = createRowRunner({
+      arg: { max: Number.MAX_VALUE, min: Number.MIN_VALUE, op: 'range', values: rows }, op: 'measure', values: rows,
+    })?.run(0, rows.length).ranges[0];
+    if (range !== undefined) return [range.min, Math.max(0, range.max)];
   }
+  let min = Infinity;
   let max = 0;
-  for (let row = start; row < values.length; row += 1) if (values[row]! > max) max = values[row]!;
-  return max;
+  for (let row = start; row < values.length; row += 1) {
+    const value = values[row]!;
+    if (!(value > 0)) continue;
+    if (value < min) min = value;
+    if (value > max) max = value;
+  }
+  return [min, max];
+}
+
+/** Numbers that all others of a ramp are between. */
+function findRampEnds({ ramp: { isClamped, span, start, to }, values }: Extract<RowPaint, { op: 'ramp' }>): readonly number[] {
+  if (!('numbers' in to)) return [];
+  const { max, min, numbers: [first, last] } = to;
+  // The smallest number above zero can be anywhere on a ramp that starts there.
+  const lowest = (ends: readonly number[]) => ends.some((end) => !(end > 0)) ? [Number.MIN_VALUE, ...ends] : ends;
+  if (isClamped) return lowest([first, last]);
+  const range = createRowRunner({ arg: { op: 'all' }, op: 'measure', values })?.run(0, values.length).ranges[0];
+  if (range === undefined || range.min > range.max) return [];
+  // A bit more on both sides, as the kernel rounds each step.
+  const ends = [range.min, range.max].map((value) => first + (value - start) / span * (last - first));
+  const room = Math.abs(ends[1]! - ends[0]!) * 1e-6;
+  return lowest([Math.min(...ends) - room, Math.max(...ends) + room].map((value) => Math.min(max, Math.max(min, value))));
 }
 
 /** Undefined without this column. Colors have to be packed. */
