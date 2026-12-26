@@ -30,9 +30,9 @@ export function createOperationColumns(rowCount: number, isShared = false) {
 /** The page works on something when it does not answer for this long. */
 const BUSY_MS = 7;
 
-/** Runs an operation and reports when its last picture was there, and how long the page did not answer. */
-function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown> | void) {
-  const results: Record<string, { blockedMs: number; doneMs: number; error?: string }> = {};
+/** Runs an operation and reports when its first and its last picture was there, and how long the page did not answer. */
+function createMeter(pictures: { first: number; last: number }, finishGpu: () => Promise<unknown> | void) {
+  const results: Record<string, { blockedMs: number; doneMs: number; error?: string; firstMs: number | null }> = {};
   return {
     results,
     async run(name: string, work: () => unknown) {
@@ -51,16 +51,20 @@ function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown
       port2.postMessage(0);
       await sleep(30);
       blocked = 0;
+      pictures.first = 0;
       const start = last = performance.now();
       let error: string | undefined;
       try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
       await finishGpu();
       const returned = performance.now();
       // Charts count and draw in several steps. The last picture counts.
-      while (performance.now() - Math.max(lastPicture(), busy, returned) < 250) await sleep(20);
+      while (performance.now() - Math.max(pictures.last, busy, returned) < 250) await sleep(20);
       running = false;
       port1.close();
-      results[name] = { blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), ...(error && { error }) };
+      results[name] = {
+        blockedMs: round(blocked), firstMs: pictures.first === 0 ? null : round(pictures.first - start),
+        doneMs: round(Math.max(pictures.last, returned) - start), ...(error && { error }),
+      };
     },
   };
 }
@@ -94,8 +98,11 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
   linkOptions: Partial<Parameters<typeof createPlotLink>[0]> = {}) {
   const { x, y, z } = createOperationColumns(rowCount, isShared);
   const ids = createIds(rowCount);
-  let picture = 0;
-  const onMetrics = () => { picture = performance.now(); };
+  const pictures = { first: 0, last: 0 };
+  const onMetrics = () => {
+    pictures.last = performance.now();
+    if (pictures.first === 0) pictures.first = pictures.last;
+  };
   // The charts with WebGL2 do not report the pictures that they draw between two frames.
   for (const name of ['drawArrays', 'drawArraysInstanced', 'drawElements'] as const) {
     const draw = WebGL2RenderingContext.prototype[name] as (...args: number[]) => void;
@@ -108,7 +115,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
   const finishGpu = async () => {
     for (const plot of plots) if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
   };
-  const { results, run } = createMeter(() => picture, finishGpu);
+  const { results, run } = createMeter(pictures, finishGpu);
   const size = chart === 'linked' ? [600, 400] as const : [1200, 800] as const;
   const sharedGpu = renderer === 'webgpu' && chart === 'linked' ? createSharedGpu() : undefined;
   const range = { id: 'z', predicate: { field: 'z', max: 0.7, min: 0.3, op: 'between' as const } };
