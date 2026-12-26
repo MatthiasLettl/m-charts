@@ -26,8 +26,8 @@ const MIN_STEPS = 2;
 const WAITING_BYTES = 2 ** 26;
 /** Tables are kept if counting again takes longer than this. */
 const QUICK_COUNT_MS = 4;
-/** Longer counts get a first picture from a sample of this many rows for all pairs together. */
-const DRAFT_COUNT_MS = 16;
+/** Counts that take longer than two frames get a first picture from a sample of this many rows for all pairs together. */
+const DRAFT_COUNT_MS = 32;
 const DRAFT_ROWS = 2 ** 22;
 const MIN_DRAFT_ROWS = 2 ** 18;
 /** Share of the visible range around it that a new motion table should still have. */

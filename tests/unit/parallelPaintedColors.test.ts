@@ -6,7 +6,9 @@ import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../package
 import { createParallelClientDataView, evaluateParallelClientView } from '../../packages/m-charts/src/m-parallel/core/clientView.ts';
 import { CpuLineCount, countActiveRows, gatherLines, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { createRowGrid, createRowSteps, readLineColors } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
-import { getPaintedRows } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.ts';
+import { readColumnRange, type NumericColumn } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
+import { createPalette, getOnlyColumn, getPaintedRows } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.ts';
+import { createColumnPacker } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
 import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 /** Colors that are painted part by part are the ones of the array for all rows. */
@@ -31,6 +33,12 @@ const rules: Record<string, ClientStyleRule[]> = {
   groups: [{ channels: { color: groups }, id: 'groups' }],
   numbers: [{ channels: { color: { ...ramp, domain: [0, 500], field: 'number' } }, id: 'numbers', when: { arg: { op: 'or', args: [between, polygon] }, op: 'not' } }],
   ramp: [{ channels: { color: ramp }, id: 'ramp' }],
+  rampOfSome: [{ channels: { color: ramp }, id: 'ramp', when: { field: 'a', max: 50, min: 10, op: 'between' } }],
+  someNumbers: [
+    { channels: { color: { ...ramp, domain: [100, 130], field: 'number' } }, id: 'ramp' },
+    { channels: { color: { op: 'constant', value: '#00ff00' } }, id: 'green', when: { field: 'number', op: 'in', values: [3, 110, 499] } },
+  ],
+  steepRamp: [{ channels: { color: { ...ramp, domain: [50, 50.01] } }, id: 'ramp' }],
   several: [
     { channels: { color: ramp }, id: 'ramp' },
     { channels: { color: groups }, id: 'groups', when: between },
@@ -44,12 +52,35 @@ const mask = new Uint32Array(Math.ceil(count / 32)).map((_, word) => word % 9 < 
 mask[mask.length - 1]! &= 2 ** (count % 32) - 1;
 const listed = Uint32Array.from({ length: 70_000 }, () => random() * count).sort();
 
+/** How far the colors of a palette may be off, or null for colors that need more than a palette. */
+const palettes: Record<string, number | null> = { constant: 0, faded: 0, groups: 0, numbers: null, ramp: 1, rampOfSome: null, several: null, someNumbers: 0, steepRamp: null };
+assert.deepEqual(Object.keys(palettes), Object.keys(rules).sort());
+
+function checkPalette(name: string, buffers: ParallelBuffers): void {
+  const { painter, painting } = getPaintedRows(buffers.styleBuffers)!;
+  const only = getOnlyColumn(painting);
+  const column = (only === undefined ? buffers.rawValuesByAxis.a : only) as NumericColumn | null;
+  const range = column && readColumnRange(column)!;
+  const palette = column && createPalette(painting, column, range!);
+  assert.equal(palette !== null, palettes[name] !== null, `${name} has a palette`);
+  if (palette === null) return;
+  const words = new Uint32Array(Math.ceil(count / 2));
+  createColumnPacker({ domainsByAxis: { column: { ...range!, span: range!.max - range!.min } }, rawValuesByAxis: { column: column as Float32Array } }, 'column')(0, count, words);
+  const stored = new Uint16Array(words.buffer, 0, count);
+  const colors = new Uint32Array(count);
+  painter.paint(0, count, colors);
+  const [expected, found] = [new Uint8Array(colors.buffer), new Uint8Array(Uint32Array.from(stored, (value) => palette[value]!).buffer)];
+  const farthest = expected.reduce((most, part, index) => Math.max(most, Math.abs(part - found[index]!)), 0);
+  assert.ok(farthest <= palettes[name]!, `${name} is off by ${farthest}`);
+}
+
 for (const [name, styles] of Object.entries(rules)) {
   const view = createParallelClientDataView({ buffers: source, fields });
   for (const rule of styles) view.addStyle(rule);
   const evaluation = evaluateParallelClientView({ view }, source);
   const painted = evaluation.buffers;
   assert.ok(getPaintedRows(painted.styleBuffers), `${name} needs no array`);
+  checkPalette(name, painted);
   const color = composeClientRowColors(evaluation, true, undefined, false, [25, 95, 170, 255])!;
   const plain: ParallelBuffers = { ...painted, styleBuffers: { color, colorFormat: 'rgba8', opacity: new Float32Array(0), styledRecordCount: count } };
   const lazyColor = Object.getOwnPropertyDescriptor(painted.styleBuffers, 'color')!;

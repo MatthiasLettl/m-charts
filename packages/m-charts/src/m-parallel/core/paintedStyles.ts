@@ -1,5 +1,8 @@
-import { createRowPainter, type RowKernel, type RowPaint, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
+import {
+  createRowPainter, type KernelNumbers, type RowKernel, type RowPaint, type RowPainter, type RowPainting,
+} from '../../plot-engine/core/rowKernels.js';
 import type { ParallelStyleBuffers } from './buffers.js';
+import { PARALLEL_DENSITY_VALUE_STEPS } from './density.js';
 
 interface PaintedRows {
   readonly painter: RowPainter;
@@ -37,44 +40,95 @@ export function createPaintedStyles(painting: RowPainting, rowCount: number): Pa
 
 /** The colors of single rows from all over the data. */
 export function paintListedRows(painting: RowPainting, rows: Uint32Array): Uint32Array {
-  const columns = new Map<ArrayBufferView, unknown>();
+  const picked = new Map<ArrayBufferView, KernelColumn>();
   /** The values of these rows only, so that the same painting works for them. */
-  const pick = <T extends BigInt64Array | Float64Array>(values: T): T => {
-    let picked = columns.get(values) as T | undefined;
-    if (picked === undefined) {
-      picked = new (values.constructor as new (length: number) => T)(rows.length);
-      for (let index = 0; index < rows.length; index++) picked[index] = values[rows[index]!]!;
-      columns.set(values, picked);
+  const pick = (values: KernelColumn): KernelColumn => {
+    let result = picked.get(values);
+    if (result === undefined) {
+      picked.set(values, result = createColumn(values, rows.length));
+      for (let index = 0; index < rows.length; index++) result[index] = (values as Float64Array)[rows[index]!]!;
     }
-    return picked;
+    return result;
   };
-  const pickNumbers = <T extends ArrayBufferView>(values: T) => pick(values as unknown as Float64Array) as unknown as T;
-  const pickRows = (kernel: RowKernel): RowKernel => {
+  const pickMask = (mask: Uint32Array) => {
+    const result = new Uint32Array(Math.ceil(rows.length / 32));
+    for (let index = 0; index < rows.length; index++) result[index >>> 5]! |= (mask[rows[index]! >>> 5]! >>> (rows[index]! & 31) & 1) << (index & 31);
+    return result;
+  };
+  return paintAll(replaceColumns(painting, pick, pickMask), rows.length);
+}
+
+/** The column that colors depend on, undefined if all rows have the same one, or null for more columns. */
+export function getOnlyColumn(painting: RowPainting): KernelColumn | null | undefined {
+  const columns = new Set<KernelColumn>();
+  let hasMask = false;
+  replaceColumns(painting, (values) => {
+    columns.add(values);
+    return values;
+  }, (mask) => {
+    hasMask = true;
+    return mask;
+  });
+  return hasMask || columns.size > 1 ? null : columns.values().next().value;
+}
+
+/** A stored value can be this part of a ramp off, which changes a color by one step at most. */
+const RAMP_PART = 2 ** -8;
+
+/**
+ * The colors of values that are stored in steps, as a graphics card has them, and at the end the one of no value.
+ * Null if the steps could mix up values with different colors.
+ */
+export function createPalette(painting: RowPainting, column: KernelColumn, { max, min }: { max: number; min: number }): Uint32Array | null {
+  if (column instanceof BigInt64Array) return null;
+  const isWhole = !(column instanceof Float32Array || column instanceof Float64Array);
+  const step = (max - min) / PARALLEL_DENSITY_VALUE_STEPS;
+  if (!(isWhole && step <= 1) && !painting.paints.every((paint) => paint.rows.op === 'all' &&
+    (paint.op === 'constant' || paint.op === 'ramp' && step <= Math.abs(paint.ramp.span) * RAMP_PART))) return null;
+  const values = createColumn(column, PARALLEL_DENSITY_VALUE_STEPS + 2);
+  for (let index = 0; index < values.length; index++) values[index] = isWhole ? Math.round(min + index * step) : min + index * step;
+  values[PARALLEL_DENSITY_VALUE_STEPS + 1] = NaN;
+  return paintAll(replaceColumns(painting, () => values, (mask) => mask), values.length);
+}
+
+type KernelColumn = BigInt64Array | KernelNumbers;
+
+function createColumn(values: KernelColumn, length: number): Float64Array {
+  return new (values.constructor as new (length: number) => Float64Array)(length);
+}
+
+function paintAll(painting: RowPainting, rowCount: number): Uint32Array {
+  const colors = new Uint32Array(rowCount);
+  createRowPainter(painting)!.paint(0, rowCount, colors);
+  return colors;
+}
+
+/** The same painting for other rows. */
+function replaceColumns(
+  { base, paints, ...painting }: RowPainting, replace: (values: KernelColumn) => KernelColumn, replaceMask: (mask: Uint32Array) => Uint32Array,
+): RowPainting {
+  const swap = <T extends KernelColumn>(values: T) => replace(values) as T;
+  const swapRows = (kernel: RowKernel): RowKernel => {
     switch (kernel.op) {
       case 'all':
       case 'none': return kernel;
-      case 'range': return { max: kernel.max, min: kernel.min, op: 'range', values: pickNumbers(kernel.values) };
-      case 'epochs': return { ...kernel, values: pick(kernel.values) };
-      case 'codes': return { ...kernel, values: pickNumbers(kernel.values) };
-      case 'members': return { ...kernel, values: pickNumbers(kernel.values) };
-      case 'polygon': return { ...kernel, arg: pickRows(kernel.arg), x: pickNumbers(kernel.x), y: pickNumbers(kernel.y) };
+      case 'range': return { max: kernel.max, min: kernel.min, op: 'range', values: swap(kernel.values) };
+      case 'epochs': return { ...kernel, values: swap(kernel.values) };
+      case 'codes': return { ...kernel, values: swap(kernel.values) };
+      case 'members': return { ...kernel, values: swap(kernel.values) };
+      case 'measure': return { ...kernel, arg: swapRows(kernel.arg), values: swap(kernel.values) };
+      case 'polygon': return { ...kernel, arg: swapRows(kernel.arg), x: swap(kernel.x), y: swap(kernel.y) };
       case 'and':
-      case 'or': return { ...kernel, args: kernel.args.map(pickRows) };
-      case 'mask': {
-        const mask = new Uint32Array(Math.ceil(rows.length / 32));
-        rows.forEach((row, index) => { mask[index >>> 5]! |= (kernel.mask[row >>> 5]! >>> (row & 31) & 1) << (index & 31); });
-        return { mask, op: 'mask' };
-      }
-      default: return { ...kernel, arg: pickRows(kernel.arg) };
+      case 'or': return { ...kernel, args: kernel.args.map(swapRows) };
+      case 'mask': return { mask: replaceMask(kernel.mask), op: 'mask' };
+      case 'not':
+      case 'count': return { ...kernel, arg: swapRows(kernel.arg) };
     }
   };
-  const pickPaint = (paint: RowPaint): RowPaint => {
-    const marked = pickRows(paint.rows);
-    if (paint.op === 'constant') return { ...paint, rows: marked };
-    return paint.op === 'codes' ? { ...paint, rows: marked, values: pickNumbers(paint.values) } : { ...paint, rows: marked, values: pickNumbers(paint.values) };
+  const swapPaint = (paint: RowPaint): RowPaint => {
+    const rows = swapRows(paint.rows);
+    if (paint.op === 'constant') return { ...paint, rows };
+    return paint.op === 'codes' ? { ...paint, rows, values: swap(paint.values) } : { ...paint, rows, values: swap(paint.values) };
   };
-  const { base, paints } = painting;
-  const colors = new Uint32Array(rows.length);
-  createRowPainter({ ...painting, base: typeof base === 'number' ? base : pickNumbers(base), paints: paints.map(pickPaint) })!.paint(0, rows.length, colors);
-  return colors;
+  return { ...painting, base: typeof base === 'number' ? base : swap(base), paints: paints.map(swapPaint) };
 }

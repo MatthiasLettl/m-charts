@@ -58,7 +58,7 @@ export class KeptLineCounts<T> {
   }
 
   /** Earlier counts and the rows to change in them or to add from a first one on, or null. The caller gives them back with `keep`. */
-  take(request: LineCountRequest): { change: RowMaskChange; counts: T } | { counts: T; from: number } | null {
+  take(request: LineCountRequest): { before?: RowMask; change: RowMaskChange; counts: T } | { counts: T; from: number } | null {
     if (!this.follows(request)) return null;
     const key = pairKey(request);
     const entry = this.kept.get(key);
@@ -99,7 +99,7 @@ export class KeptLineCounts<T> {
     for (const key of [...this.kept.keys()]) this.remove(key);
   }
 
-  private changeSince(entry: KeptCounts<T>, request: LineCountRequest): { change: RowMaskChange } | { from: number } | null {
+  private changeSince(entry: KeptCounts<T>, request: LineCountRequest): { before?: RowMask; change: RowMaskChange } | { from: number } | null {
     const { a, axisA, axisB, b, layer: { buffers, rows, series } } = request;
     if (!sameSteps(entry.a, a) || !sameSteps(entry.b, b) || entry.series !== series) return null;
     if (series !== undefined) {
@@ -110,7 +110,7 @@ export class KeptLineCounts<T> {
     if (entry.styles !== buffers.styleBuffers || entry.valuesA !== buffers.rawValuesByAxis[axisA] ||
       entry.valuesB !== buffers.rawValuesByAxis[axisB]) return null;
     const change = getRowMaskChange(entry.mask!, buffers.activeMask!);
-    return change !== null && change.count / CHANGED_ROWS_PER_MS < this.countMs(request) ? { change } : null;
+    return change !== null && change.count / CHANGED_ROWS_PER_MS < this.countMs(request) ? { before: entry.mask, change } : null;
   }
 
   private remove(key: string): void {
