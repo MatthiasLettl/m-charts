@@ -68,18 +68,13 @@ export function LinesExperiment() {
     onProgress(null);
     // Below 0.01, rounding would change the colors.
     const toFaint = (strength: number) => 0.008 + strength / 500;
-    const describe = ({ opacity: strength, shows: what }: Look) => ({
-      plots: [{ id: ID, label: '', yKey: 'power' }],
-      series: Array.from(habits, (code) => {
-        const habit = HABITS[code]!;
-        const isStrange = code >= FIRST_STRANGE;
-        return {
-          color: [...getColor(themeMode, habit), 255] as const, label: habit,
-          opacity: what === 'strange' && isStrange ? 1 : what === 'strange' ? toFaint(strength) : strength / 100, width: what === 'strange' && isStrange ? 2 : 1.25,
-        };
-      }),
-      xLabel: '',
-    });
+    const describe = ({ opacity: strength, shows: what }: Look) => {
+      const looks = HABITS.map((habit, code) => {
+        const isShown = what === 'strange' && code >= FIRST_STRANGE;
+        return { color: [...getColor(themeMode, habit), 255] as const, label: habit, opacity: isShown ? 1 : what === 'strange' ? toFaint(strength) : strength / 100, width: isShown ? 2 : 1.25 };
+      });
+      return { plots: [{ id: ID, label: '', yKey: 'power' }], series: Array.from(habits, (code) => looks[code]!), xLabel: '' };
+    };
     let look: Look = { opacity: OPACITY[size], shows: 'all' };
     const plot = await createLinePlot(host, {
       axisMode: 'xy', canvasLabel: '', columns: { ids: createLazyIndexedArray(rows.hour.length, String), series: rows.home, x: rows.hour, y: { power: rows.power } },
