@@ -69,9 +69,10 @@ try {
               const session = process.argv.includes('--profile') ? await page.context().newCDPSession(page) : undefined;
               await session?.send('Profiler.enable');
               await session?.send('Profiler.start');
-              const result = await page.evaluate(([chart, renderer, rows, mode, shared]) =>
+              const result = await page.evaluate(([chart, renderer, rows, mode, shared, limit]) =>
                 (globalThis as unknown as { benchmark: typeof import('../tests/browser/operations.browser.js') })
-                  .benchmark.measureOperations(chart as never, renderer as never, Number(rows), mode as never, shared === 'shared'), [chart, renderer, rows, mode, isShared ? 'shared' : ''])
+                  .benchmark.measureOperations(chart as never, renderer as never, Number(rows), mode as never, shared === 'shared', limit === '' ? {} : { previewRowLimit: Number(limit) }),
+              [chart, renderer, rows, mode, isShared ? 'shared' : '', list('preview-limit', '')[0]!])
                 .catch((error: Error) => ({ error: error.message.split('\n')[0] }));
               if (session) console.table(summarize((await session.send('Profiler.stop')).profile));
               if (process.argv.includes('--table')) {

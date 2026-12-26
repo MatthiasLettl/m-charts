@@ -23,8 +23,11 @@ interface Point {
 }
 
 export function resolvePolygonGridSize(candidateCount: number): number {
-  return candidateCount < 100_000 ? 64 : candidateCount < 2_000_000 ? 256 : 1024;
+  return candidateCount < 100_000 ? 64 : candidateCount < 2_000_000 ? 256 : 512;
 }
+
+/** Enough for the rounding of 32-bit floats, see `createPolygonTable`. */
+export const NARROW_REACH = 1 / 8;
 
 /**
  * Classifies the area around a polygon once, so most rows need one lookup
@@ -36,6 +39,8 @@ export function createPolygonGrid(
   points: readonly Point[], size: number,
   /** The cells to use. By default they fit the bounds of the polygon. */
   frame?: Pick<PolygonGrid, 'cellHeight' | 'cellWidth' | 'minX' | 'minY'>,
+  /** How far next to a side its edge cells reach, in cells. A test with rounded coordinates needs more. */
+  reach = 1,
 ): PolygonGrid | null {
   let minX = Infinity;
   let maxX = -Infinity;
@@ -86,22 +91,24 @@ export function createPolygonGrid(
     const startY = (start.y - originY) / cellHeight;
     const endX = (end.x - originX) / cellWidth;
     const endY = (end.y - originY) / cellHeight;
-    const firstRow = Math.max(0, Math.floor(Math.min(startY, endY)) - 1);
-    const lastRow = Math.min(size - 1, Math.floor(Math.max(startY, endY)) + 1);
+    // The exact test also accepts points this far away.
+    const around = reach + SEGMENT_EPSILON * Math.max(1, length > 0 ? 1 / length : 0) / minCell;
+    const firstRow = Math.max(0, Math.floor(Math.min(startY, endY) - around));
+    const lastRow = Math.min(size - 1, Math.floor(Math.max(startY, endY) + around));
     for (let row = firstRow; row <= lastRow; row += 1) {
-      // The part of the side within one row above and below this one.
+      // The part of the side next to this row.
       let from = 0;
       let to = 1;
       if (startY !== endY) {
-        const a = (row - 1 - startY) / (endY - startY);
-        const b = (row + 2 - startY) / (endY - startY);
+        const a = (row - around - startY) / (endY - startY);
+        const b = (row + 1 + around - startY) / (endY - startY);
         from = Math.max(0, Math.min(a, b));
         to = Math.min(1, Math.max(a, b));
       }
       const a = startX + (endX - startX) * from;
       const b = startX + (endX - startX) * to;
-      const firstColumn = Math.max(0, Math.floor(Math.min(a, b)) - 1);
-      const lastColumn = Math.min(size - 1, Math.floor(Math.max(a, b)) + 1);
+      const firstColumn = Math.max(0, Math.floor(Math.min(a, b) - around));
+      const lastColumn = Math.min(size - 1, Math.floor(Math.max(a, b) + around));
       if (lastColumn >= firstColumn) cells.fill(POLYGON_CELL_EDGE, row * size + firstColumn, row * size + lastColumn + 1);
     }
   }

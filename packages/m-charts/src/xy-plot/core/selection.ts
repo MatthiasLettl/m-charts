@@ -2,7 +2,7 @@ import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeSearch, runB
 import { combineRowMasks, countRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { resolveRowId } from './sourceSelection.js';
 import {
-  classifyPolygonCell, createOutlineTest, createPolygonGrid, createPolygonOutline, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE,
+  classifyPolygonCell, createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE,
   resolvePolygonGridSize, type PolygonGrid, type PolygonOutline,
 } from './polygonGrid.js';
 import { getKnownXOrder, getXScanRange } from './xOrder.js';
@@ -125,7 +125,7 @@ interface PolygonTest {
 
 function createPolygonTest(points: readonly XySelectionPoint[], rowCount: number): PolygonTest {
   // Building the grid only pays off for more rows than a small plot has.
-  const grid = rowCount < 4096 ? null : createPolygonGrid(points, resolvePolygonGridSize(rowCount));
+  const grid = rowCount < 4096 ? null : createPolygonGrid(points, resolvePolygonGridSize(rowCount), undefined, NARROW_REACH);
   const outline = grid && createPolygonOutline(points, true);
   return { grid, isInside: outline ? createOutlineTest(outline) : (x, y) => isPointInPolygon({ x, y }, points), outline };
 }

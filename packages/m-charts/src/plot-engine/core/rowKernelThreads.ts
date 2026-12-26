@@ -78,6 +78,11 @@ let threads: Threads | null | undefined;
 const isShared = ({ buffer }: ArrayBufferView): boolean =>
   typeof SharedArrayBuffer !== 'undefined' && buffer instanceof SharedArrayBuffer;
 
+/** Whether all cores can take part in a test of these columns. */
+export function hasThreads(columns: readonly ArrayLike<unknown>[]): boolean {
+  return threads != null && threads.ready.length > 0 && columns.every((values) => ArrayBuffer.isView(values) && isShared(values));
+}
+
 /** Starts the workers. They help from the next job on that comes after their answer. */
 function startThreads({ base, columns, found, mask, module, painted }: KernelModule): Threads | null {
   const count = Math.min(MAX_WORKERS, (globalThis.navigator?.hardwareConcurrency ?? 1) - 1);

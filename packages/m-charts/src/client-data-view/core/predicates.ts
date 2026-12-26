@@ -9,7 +9,7 @@ import {
 } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, getFieldLength } from './fieldDecoding.js';
 import { compileNumberBlocks, markMissing, type NumberBlockContext } from './numberBlocks.js';
-import { createOutlineTest, createPolygonGrid, createPolygonOutline, resolvePolygonGridSize } from './polygonGrid.js';
+import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, resolvePolygonGridSize } from './polygonGrid.js';
 import { createSourceSelection } from './sourceSelection.js';
 import type { ClientDataField, ClientDataPredicate, ClientDataValue } from './types.js';
 
@@ -305,7 +305,7 @@ function compilePolygon(
 ): BlockTest {
   const x = requireField(fields, xField);
   const y = requireField(fields, yField);
-  const grid = createPolygonGrid(points, resolvePolygonGridSize(getFieldLength(x)));
+  const grid = createPolygonGrid(points, resolvePolygonGridSize(getFieldLength(x)), undefined, NARROW_REACH);
   const outline = grid && createPolygonOutline(points, false);
   const column = (field: ClientDataField, min: number, size: number) => {
     const read = createNumberReader(field);
