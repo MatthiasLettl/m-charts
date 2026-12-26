@@ -368,8 +368,8 @@ export class ScatterWebglPoints {
     return runNow(this.writeColumns(columns, plots)).bytes;
   }
 
-  /** The same with pauses. Nothing can be drawn before the end. */
-  *writeColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[]): RowWork<{ readonly bytes: number }> {
+  /** The same with pauses. Nothing can be drawn before the end, or without styles before `writeStyles`. */
+  *writeColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[], hasStyles = true): RowWork<{ readonly bytes: number }> {
     this.deletePlots();
     this.capacity = 0;
     const count = columns.x.length;
@@ -387,11 +387,13 @@ export class ScatterWebglPoints {
       }
       this.plots.set(plotId, column);
     }
-    return { bytes: bytes + (yield* this.writeStyles(columns)).bytes };
+    if (hasStyles) bytes += (yield* this.writeStyles(columns)).bytes;
+    else this.deleteStyles();
+    return { bytes };
   }
 
   /** Adds the rows from `start` on. Returns the uploaded bytes. */
-  append(columns: FastScatterPointColumns, start: number, capacity: number): number {
+  append(columns: FastScatterPointColumns, start: number, capacity: number, hasStyles = true): number {
     if (capacity > this.capacity) this.grow(start, capacity);
     const write = (column: Column, values: FastScatterPointColumns['x']) => {
       column.origin ??= scatterColumnOrigin(values.subarray(start));
@@ -400,7 +402,7 @@ export class ScatterWebglPoints {
     };
     let bytes = write(this.x, columns.x);
     for (const column of this.getPlotColumns()) bytes += write(column, columns.y[column.yKey]!);
-    return bytes + this.setStyles(columns, start);
+    return bytes + (hasStyles ? this.setStyles(columns, start) : 0);
   }
 
   /** Makes room for more rows. The first `count` ones move within the graphics memory. */
@@ -703,6 +705,13 @@ export class ScatterWebglPoints {
     gl.bindTexture(gl.TEXTURE_2D, null);
   }
 
+  private deleteStyles(): void {
+    for (const rows of [this.colors, this.forms]) this.deleteStyleRows(rows);
+    this.colors = this.forms = null;
+    this.deleteColumns(this.columns, []);
+    this.columns = [];
+  }
+
   /** Deletes what `kept` does not use. */
   private deleteStyleRows(rows: StyleRows | null, kept: StyleRows | null = null): void {
     if (rows === null) return;
@@ -813,8 +822,7 @@ export class ScatterWebglPoints {
     const { gl } = this;
     this.deletePlots();
     for (const buffer of [this.x.buffer, this.corners]) gl.deleteBuffer(buffer);
-    for (const rows of [this.colors, this.forms]) this.deleteStyleRows(rows);
-    this.deleteColumns(this.columns, []);
+    this.deleteStyles();
     this.painter?.dispose();
     for (const { texture } of this.masks) gl.deleteTexture(texture);
     gl.deleteProgram(this.points.program);
