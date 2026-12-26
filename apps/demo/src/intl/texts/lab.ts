@@ -155,8 +155,10 @@ export const getLabTexts = createTexts({
   'This browser draws without the graphics card. With one it would be much faster.': 'Dieser Browser zeichnet ohne Grafikkarte. Mit einer wäre es viel schneller.',
   'At the end the first level took {$share} longer than at the start. The device got slower, for example from heat.':
     'Am Ende brauchte die erste Stufe {$share} länger als zu Beginn. Das Gerät wurde langsamer, zum Beispiel durch Wärme.',
-  '19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Drawn anew: how often every point got its new place. In between the chart moves the last picture. Complete: how long the finished picture takes once the camera stops.':
-    '19 von 20 Bildern brauchten höchstens die angezeigte Zeit. Der Strich steht für die Grenze von {$limit}\u00A0ms. Neu gezeichnet: wie oft jeder Punkt seinen neuen Ort bekam. Dazwischen bewegt das Diagramm das letzte Bild. Vollständig: wie lange das fertige Bild braucht, sobald die Kamera hält.',
+  '19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.':
+    '19 von 20 Bildern brauchten höchstens die angezeigte Zeit. Der Strich steht für die Grenze von {$limit}\u00A0ms. Vollständig: wie lange das fertige Bild braucht, sobald die Kamera hält.',
+  'Drawn anew: how often every point got its new place. In between the chart moves the last picture.':
+    'Neu gezeichnet: wie oft jeder Punkt seinen neuen Ort bekam. Dazwischen bewegt das Diagramm das letzte Bild.',
   'Before the test, this browser showed about {$count :number} pictures per second. No chart is faster than the screen.':
     'Vor dem Test zeigte dieser Browser rund {$count :number} Bilder pro Sekunde. Kein Diagramm ist schneller als der Bildschirm.',
 

@@ -320,7 +320,9 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
       )}
       {steps.length === 0 ? null : (
         <p className="m-0 mt-2.5 text-xs text-pretty text-muted-foreground">
-          {t('19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Drawn anew: how often every point got its new place. In between the chart moves the last picture. Complete: how long the finished picture takes once the camera stops.', { limit: String(Math.round(report.limitMs)) })}
+          {t('19 of 20 pictures took no longer than the time shown. The line marks the limit of {$limit}\u00A0ms. Complete: how long the finished picture takes once the camera stops.', { limit: String(Math.round(report.limitMs)) })}
+          {/* The column is hidden there, too. */}
+          <span className="max-sm:hidden"> {t('Drawn anew: how often every point got its new place. In between the chart moves the last picture.')}</span>
         </p>
       )}
       <ul className="m-0 mt-5 grid list-none gap-1.5 p-0 text-[0.8125rem] leading-relaxed text-pretty text-muted-foreground">
