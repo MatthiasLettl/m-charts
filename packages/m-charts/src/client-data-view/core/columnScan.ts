@@ -253,6 +253,23 @@ export function createColumnZones(length: number, read: BlockReader): ColumnZone
   return zones;
 }
 
+const SAMPLE_BLOCKS = 32;
+
+/** Whether blocks differ in a sample. Where each of them has values from everywhere, zones cannot decide one. */
+export function hasDifferentBlocks(length: number, read: BlockReader): boolean {
+  const step = Math.floor(length / SAMPLE_BLOCKS);
+  if (step < BLOCK_ROWS) return true;
+  const block = new Float64Array(BLOCK_ROWS);
+  const zones = Array.from({ length: SAMPLE_BLOCKS }, (_, index) => {
+    const found = new Float64Array(2);
+    read(index * step, BLOCK_ROWS, block);
+    measureBlock(block, BLOCK_ROWS, found);
+    return [found[0]!, found[1]!] as const;
+  });
+  const span = Math.max(...zones.map(([, max]) => max)) - Math.min(...zones.map(([min]) => min));
+  return zones.some(([min, max]) => !(max - min > span / 2));
+}
+
 /** Writes the smallest and largest finite value to `found` and returns how many are finite. */
 function measureBlock(values: Float64Array, count: number, found: Float64Array): number {
   let min = Infinity;

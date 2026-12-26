@@ -4,7 +4,7 @@ import { createRowRunner, type RowKernel } from '../../plot-engine/core/rowKerne
 import { runInSlices, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import {
-  assignBins, countBins, followCounts, followMarks, hasRow, type BinCounts, type CountedRows, type NumberColumn,
+  assignBins, countBins, followCounts, followMarks, hasRow, type BinCounts, type CountedRows, type NumberColumn, type RowPart,
 } from './binCounts.js';
 import { classifyValue, createBinCells, type BinGrid } from './binGrid.js';
 import type { RowColors } from './colorClasses.js';
@@ -13,6 +13,9 @@ import type { HistogramColorStackSegment } from './types.js';
 
 /** Rows of one step, a multiple of those of a kernel. */
 const ROWS_PER_MARK = 1 << 20;
+/** A sample takes about a millisecond. Many parts find values that are only in some places. */
+const SAMPLE_PARTS = 64;
+const ROWS_PER_SAMPLE_PART = 1 << 14;
 
 /** Colors by row number, for charts with too many colors to count them. */
 export type ReadColor = (row: number) => number;
@@ -28,8 +31,21 @@ export interface BinRequest {
 export interface CountMeans {
   /** WebAssembly gives the same counts. Without it, plain loops count. */
   readonly usesKernels: boolean;
-  /** Counts somewhere else, such as on the graphics card. Null when it cannot. */
-  countElsewhere?: (values: NumberColumn, grid: BinGrid, rows: CountedRows) => Promise<BinCounts | null>;
+  readonly elsewhere?: CountElsewhere;
+  /** Finishes with the last count that somebody waits for. */
+  last?: Promise<unknown>;
+  isDisposed?: boolean;
+}
+
+/** With so many rows, counting them takes a good part of a frame. */
+export const MIN_ROWS_TO_WAIT = 1 << 22;
+
+/** Counts on the graphics card. */
+export interface CountElsewhere {
+  /** The columns that a chart shows from now on. */
+  prepare(columns: readonly NumberColumn[]): void;
+  /** Null when it cannot, or not yet. */
+  count(values: NumberColumn, grid: BinGrid, rows: CountedRows): Promise<BinCounts | null>;
 }
 
 export interface CountedBins {
@@ -53,14 +69,20 @@ export class BinCounting {
   private counted: CountedBins | null = null;
   private finishedAt = 0;
   private startedAt = 0;
+  private hasTurn = false;
 
   constructor(
-    private readonly work: RowWork<CountedBins>,
-    private readonly elsewhere: ((isCurrent: () => boolean) => Promise<CountedBins | null>) | undefined,
+    private readonly work: RowWork<CountedBins>, private readonly means: CountMeans,
+    private readonly countElsewhere: () => Promise<CountedBins | null>,
   ) {}
 
   get isDone(): boolean {
     return this.counted !== null;
+  }
+
+  /** Whether the counts are there or on their way. */
+  get isStarted(): boolean {
+    return this.isDone || this.hasTurn;
   }
 
   /** Time from the first need of the counts until they were there. */
@@ -72,12 +94,24 @@ export class BinCounting {
     return runNow(this.count());
   }
 
-  /** False as soon as `isCurrent` says that nobody needs the counts any more. */
+  /**
+   * One count after the other, without those that nobody needs any more by
+   * then. One that has started is finished in any case: during a long gesture,
+   * the next estimates come from it. False when `isCurrent` is false in the end.
+   */
   async wait(isCurrent: () => boolean): Promise<boolean> {
     this.startedAt ||= performance.now();
-    const counted = await this.elsewhere?.(isCurrent).catch(() => null);
-    if (counted) this.finish(counted);
-    return isCurrent() && (await runInSlices(this.count(), isCurrent)) !== null;
+    const turn = (async () => {
+      await this.means.last;
+      if (this.isDone || !isCurrent()) return;
+      this.hasTurn = true;
+      const counted = await this.countElsewhere().catch(() => null);
+      if (counted) this.finish(counted);
+      else await runInSlices(this.count(), () => !this.means.isDisposed);
+    })();
+    this.means.last = turn.catch(() => undefined);
+    await turn;
+    return this.isDone && isCurrent();
   }
 
   private *count(): RowWork<CountedBins> {
@@ -101,18 +135,28 @@ export class BinCounting {
 export class BinRows {
   private known: { readonly counted: BinCounts; readonly rows: CountedRows } | null = null;
 
-  constructor(readonly values: NumberColumn, readonly grid: BinGrid, private readonly means: CountMeans) {}
+  /** A chart that shows the counts also needs what `measure` finds out. */
+  constructor(
+    readonly values: NumberColumn, readonly grid: BinGrid, private readonly means: CountMeans,
+    private readonly measure: () => RowWork<unknown> = function* () {},
+  ) {}
 
   count(request: BinRequest): BinCounting {
-    const { countElsewhere } = this.means;
-    const counting = new BinCounting(this.findCounts(request), countElsewhere && (async (isCurrent) => {
-      const rows = await runInSlices(findRows(request), isCurrent);
-      const counted = rows && typeof request.colors !== 'function' ? await countElsewhere(this.values, this.grid, rows) : null;
-      return counted && this.finish(request, rows!, counted);
-    }));
+    const counting = new BinCounting(this.findCounts(request), this.means, async () => {
+      const { elsewhere } = this.means;
+      if (elsewhere === undefined || typeof request.colors === 'function') return null;
+      const rows = (await runInSlices(this.prepare(request), () => true))!;
+      const counted = await elsewhere.count(this.values, this.grid, rows);
+      return counted && this.finish(request, rows, counted);
+    });
     // Then there is nothing to count.
     if (this.hasCounts(request) && (request.marks === null || request.marks === this.known!.rows.marks || this.isWhole(request))) counting.read();
     return counting;
+  }
+
+  private *prepare(request: BinRequest): RowWork<CountedRows> {
+    yield* this.measure();
+    return yield* findRows(request);
   }
 
   private hasCounts({ colors, mask }: BinRequest): boolean {
@@ -134,7 +178,7 @@ export class BinRows {
       const marked = sumClasses(counted, rows.colors, grid.binCount).map((count, bin) => bins.has(bin) ? count : 0);
       return this.finish(request, { ...rows, marks: null }, { ...counted, marked });
     }
-    const rows = yield* findRows(request);
+    const rows = yield* this.prepare(request);
     const { known } = this;
     const isSame = this.hasCounts(request);
     const counted = known === null ? null : isSame ? known.counted : yield* followCounts(values, grid, known.counted, known.rows, rows);
@@ -147,8 +191,24 @@ export class BinRows {
     });
   }
 
-  private finish({ colors, mask }: BinRequest, rows: CountedRows, counted: BinCounts): CountedBins {
+  private finish(request: BinRequest, rows: CountedRows, counted: BinCounts): CountedBins {
     this.known = { counted, rows };
+    return this.sumRows(request, rows, counted);
+  }
+
+  /** Counts a few rows from all over a long column. Each of them stands for `rowsPerSample` rows. */
+  sample({ colors, marks, mask }: BinRequest): { readonly counted: CountedBins; readonly rowsPerSample: number } {
+    const { grid, means: { usesKernels }, values } = this;
+    const step = Math.floor(values.length / SAMPLE_PARTS / 32) * 32;
+    const parts = Array.from({ length: SAMPLE_PARTS }, (_, part): RowPart => [part * step, part * step + ROWS_PER_SAMPLE_PART]);
+    const rows = { colors: typeof colors === 'function' ? null : colors, marks: marks instanceof SelectedRows ? null : marks, mask };
+    return {
+      counted: this.sumRows(rows, rows, runNow(countBins(values, grid, rows, usesKernels, parts))),
+      rowsPerSample: values.length / (SAMPLE_PARTS * ROWS_PER_SAMPLE_PART),
+    };
+  }
+
+  private sumRows({ colors, mask }: BinRequest, rows: CountedRows, counted: BinCounts): CountedBins {
     return {
       counts: sumClasses(counted, rows.colors, this.grid.binCount),
       dropped: counted.dropped,

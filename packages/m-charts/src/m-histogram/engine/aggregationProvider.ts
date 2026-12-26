@@ -44,6 +44,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   private counters: HistogramBuildCounters = { countedRows: 0, reusedSubplots: 0 };
   private lastBuildMs = 0;
   private lastPending: PendingCounts | null = null;
+  private lastRows: HistogramRows | null = null;
   private readonly means: { -readonly [Key in keyof CountMeans]: CountMeans[Key] };
   private preparation: Preparation | null = null;
   private setupBytes = 0;
@@ -59,8 +60,10 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   }
 
   /** @internal Counts somewhere else from now on, or here again. */
-  setCountElsewhere(countElsewhere: CountMeans['countElsewhere']): void {
-    this.means.countElsewhere = countElsewhere;
+  countElsewhere(elsewhere: CountMeans['elsewhere']): void {
+    if (this.requestedBackend !== 'auto') return;
+    this.means.elsewhere = elsewhere;
+    elsewhere?.prepare(Array.from(this.cache.values(), ({ plan }) => plan.bins.values));
   }
 
   prepare(
@@ -80,10 +83,12 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     const result = buildHistogramBins(columns, request, {
       binSizes: createBinSizeLookup(request.binSizes, this.binSizeScope === 'parameter'),
       cache: this.cache,
+      isNewData: this.lastRows !== null && this.lastRows !== rows,
       isWasm: this.requestedBackend !== 'typescript',
       preparedState: state,
       rows,
     }, this.counters);
+    this.lastRows = rows;
     this.buildCount += 1;
     this.lastBuildMs = performance.now() - startedAt;
     this.lastPending = getPendingCounts(result);
@@ -91,6 +96,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   }
 
   dispose(): void {
+    this.means.isDisposed = true;
     this.cache.clear();
     this.preparation = null;
   }

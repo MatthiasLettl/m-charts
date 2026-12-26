@@ -141,7 +141,7 @@ export function createHistogramTile(
     classes: RowColors, mask: RowMask | null, channel: number, to: number,
   ) => {
     const channels = classes.palette.length / (stepCount + 2);
-    const { counts } = runNow(countBins(values, grid, { colors: classes, marks: null, mask }, rows.means.usesKernels, countedRows, to));
+    const { counts } = runNow(countBins(values, grid, { colors: classes, marks: null, mask }, rows.means.usesKernels, [[countedRows, to]]));
     for (let place = 0; place < counts.length; place += 1) {
       const count = counts[place]!;
       if (count === 0) continue;

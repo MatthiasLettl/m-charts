@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 
 import {
-  createAllTest, createAnyTest, createBlockReader, createColumnZones, createNotTest, createRangeTest, createShapeSearch,
+  createAllTest, createAnyTest, createBlockReader, createColumnZones, createNotTest, createRangeTest, createShapeSearch, hasDifferentBlocks,
   measureColumn, runBlocks, type BlockTest,
 } from '../../packages/m-charts/src/client-data-view/core/columnScan.ts';
 import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH } from '../../packages/m-charts/src/client-data-view/core/polygonGrid.ts';
@@ -49,8 +49,10 @@ for (const Type of types) {
       assert.deepEqual(run({ ...range, zones: createKernelZones(values)! }, count).rows, expected);
       const measured = run({ arg: range, op: 'measure', values }, count).ranges[0]!;
       const inside = Array.from(values).filter((value) => value >= min && value <= max);
-      assert.equal(measured.min, inside.reduce((low, value) => Math.min(low, value), Infinity));
-      assert.equal(measured.max, inside.reduce((high, value) => Math.max(high, value), -Infinity));
+      // A sum with zero has no negative zero, which is the same number.
+      assert.equal(measured.min + 0, inside.reduce((low, value) => Math.min(low, value), Infinity) + 0);
+      assert.equal(measured.max + 0, inside.reduce((high, value) => Math.max(high, value), -Infinity) + 0);
+      assert.equal(measured.count, inside.length);
     }
     const members = Uint32Array.from({ length: 9 }, () => random() * 2 ** 32);
     assert.deepEqual(run({ members, op: 'members', values }, count).rows, mark(count, (row) => {
@@ -217,6 +219,18 @@ for (const Type of [Float32Array, Float64Array, Int16Array]) {
       assert.equal(search.candidateCount, countRowMask(mark(count, hasX)));
     }
   }
+}
+
+// Zones only pay off where the blocks of a column differ.
+{
+  const count = 200_000;
+  const create = (find: (row: number) => number) => createBlockReader(Float64Array.from({ length: count }, (_, row) => find(row)));
+  const mixed = Array.from({ length: count }, random);
+  const columns: [boolean, (row: number) => number][] = [
+    [false, (row) => mixed[row]!], [false, (row) => mixed[row]! + mixed[count - 1 - row]! + mixed[row ^ 1]!], [true, (row) => row], [true, () => 5], [true, () => Number.NaN],
+    [true, (row) => mixed[row]! + Math.floor(row / 20_000)], [true, (row) => row < count / 2 ? mixed[row]! : Number.NaN],
+  ];
+  for (const [isUseful, find] of columns) assert.equal(hasDifferentBlocks(count, create(find)), isUseful, String(find));
 }
 
 // Tests with a kernel and the loops behind them agree, with and without zones.

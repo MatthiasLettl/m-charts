@@ -1211,9 +1211,7 @@ export function MHistogramPlotRoute() {
     overlayResize.observe(host);
     subscriptions.push(() => overlayResize.disconnect());
     const mountedSnapshot = plot.commands.getStateSnapshot();
-    resetViewportSeedRef.current = cloneHistogramViewport(
-      createDefaultHistogramViewport(mountedSnapshot.aggregation),
-    );
+    resetViewportSeedRef.current = getDefaultViewportOnDemand(mountedSnapshot.aggregation);
     lastCommittedViewportRef.current = mountedSnapshot.viewport;
     viewportHistoryRef.current = [];
     suppressViewportHistoryRef.current = false;
@@ -1490,13 +1488,18 @@ export function MHistogramPlotRoute() {
     const newPlot = syncedPlotVersionRef.current !== plotVersion;
     syncedPlotVersionRef.current = plotVersion;
     if (newPlot && streamingDataset) return;
+    // And without a viewport in the URL, a new plot shows its default one.
+    if (newPlot && histMode === 'histogram' && viewportSearchKey === '') {
+      pendingViewportSyncRef.current = null;
+      return;
+    }
     const routeViewport =
       initialViewport ??
       (
         histMode === 'histogram'
           ? parseHistogramViewportSearchParams(
               new URLSearchParams(viewportSearchKey),
-              createDefaultHistogramViewport(
+              getDefaultViewportOnDemand(
                 plot.commands.getStateSnapshot().aggregation,
               ),
             )
@@ -1547,9 +1550,12 @@ export function MHistogramPlotRoute() {
     viewportSearchKey,
   ]);
 
-  const diagnostics = useMemo(
-    () =>
-      createDiagnostics(t, {
+  // Reading the counts of millions of rows before they are there stops the page, so only the open panel and tests do it.
+  const [showsMetrics, setShowsMetrics] = useState(false);
+  const readDiagnostics = useMemo(
+    () => {
+      let diagnostics: ReturnType<typeof createDiagnostics> | undefined;
+      return () => diagnostics ??= createDiagnostics(t, {
         activeContinuousBinResolution,
         activeContinuousSubplotId,
         activeRequestedBinSize,
@@ -1569,7 +1575,8 @@ export function MHistogramPlotRoute() {
         viewportSyncDiagnostics,
         aggregationDiagnostics,
         plotDiagnostics,
-      }),
+      });
+    },
     [
       t,
       activeContinuousBinResolution,
@@ -1605,7 +1612,7 @@ export function MHistogramPlotRoute() {
     window.__histogramFastBenchmarkTestHook = {
       getLastMetrics: () => metrics,
       getMetricHistory: () => metricsHistoryRef.current.slice(),
-      getRouteState: () => diagnostics.routeState,
+      getRouteState: () => readDiagnostics().routeState,
       selectRectangleForBenchmark: () => selectRectangleForBenchmark(plotRef.current),
       serializeSelectedIdsForBenchmark: () =>
         serializeSelectedIdsForBenchmark(plotRef.current, datasetState, selection),
@@ -1688,7 +1695,7 @@ export function MHistogramPlotRoute() {
         return true;
       },
     };
-    window.__histogramFastRouteStateTestHook = () => diagnostics.routeState;
+    window.__histogramFastRouteStateTestHook = () => readDiagnostics().routeState;
     window.__histogramFastSelectionTestHook = () => selection;
     window.__histogramFastHoverTestHook = () => hover;
     window.__histogramFastMeasurementTestHook = () => measurement;
@@ -1702,13 +1709,13 @@ export function MHistogramPlotRoute() {
   }, [
     clearPendingBinSizeState,
     datasetState,
-    diagnostics.routeState,
     focusedSubplotId,
     histMode,
     hover,
     measurement,
     metrics,
     queueBinSizeUpdate,
+    readDiagnostics,
     recordLastBinSizeCycle,
     recordRouteWrittenViewport,
     cancelPendingViewportWrite,
@@ -2292,11 +2299,11 @@ export function MHistogramPlotRoute() {
                   <h2>{t('Advanced diagnostics')}</h2>
                 </summary>
                 <div className="control-disclosure-body">
-                  <details className="control-disclosure">
+                  <details className="control-disclosure" onToggle={(event) => setShowsMetrics(event.currentTarget.open)}>
                     <summary>{t('Renderer and bin metrics')}</summary>
                     <div className="control-disclosure-body">
                       <dl className="diagnostic-list">
-                        {diagnostics.items.map(([label, value]) => (
+                        {(showsMetrics ? readDiagnostics().items : []).map(([label, value]) => (
                           <div key={label}>
                             <dt>{t.known(label)}</dt>
                             <dd>{value}</dd>
@@ -2837,6 +2844,18 @@ function createFilteredHistogramSearchKey(
     filtered.append(key, value);
   }
   return filtered.toString();
+}
+
+/** The default viewport, which reads the counts when somebody needs one of its ranges. */
+function getDefaultViewportOnDemand(aggregation: HistogramAggregationSet): HistogramViewport {
+  let viewport: HistogramViewport | undefined;
+  const read = (subplotId: HistogramSubplotId) => (viewport ??= createDefaultHistogramViewport(aggregation)).subplotById[subplotId]!;
+  return {
+    subplotById: Object.fromEntries(aggregation.subplots.map(({ subplotId }) => [subplotId, {
+      get x() { return read(subplotId).x; },
+      get y() { return read(subplotId).y; },
+    }])),
+  };
 }
 
 function parseHistogramViewportSearchParams(

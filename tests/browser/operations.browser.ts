@@ -99,7 +99,11 @@ function createMeter(pictures: { first: number; isCoarse: boolean; last: number 
       const start = last = performance.now();
       pictures.first = 0;
       let error: string | undefined;
-      try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
+      try { await work(); } catch (reason) {
+        // Without a chart, no other step can run.
+        if (name === 'start') throw reason;
+        error = String(reason).slice(0, 120);
+      }
       await finishGpu();
       const returned = performance.now();
       // Charts draw in several steps, and can count millions of rows in between. The last one counts.
@@ -218,6 +222,9 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('zoomAgain', () => plot.commands.setViewport({ subplotById: { z: { x: { max: 0.56, min: 0.45 }, y: axis } } }));
       await run('selectBins', () => plot.commands.selectBins({ binIndices: [3, 4, 5, 6], subplotId: 'z' }));
       await run('clear', () => plot.commands.clearSelection());
+      const widen = (binSize: number) => plot.commands.setBinSizes({ binSizes: [{ binSize, mode: 'continuous', parameterKey: 'z', subplotId: 'z' }] });
+      await run('binWidth', () => widen(0.002));
+      await run('binWidthNext', () => widen(0.0021));
       const between = { id: 'x', predicate: { field: 'x', max: 0.7, min: 0.3, op: 'between' as const } };
       await run('filter', () => view.addFilter(between));
       await run('filterAgain', () => view.updateFilter('x', { ...between, predicate: { ...between.predicate, max: 0.71 } }));

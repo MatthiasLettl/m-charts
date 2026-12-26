@@ -1,7 +1,7 @@
 ---
 title: Tempo
 description: Was ein Diagramm schnell oder langsam macht, wie viele Zeilen realistisch sind, und wie du die Ursache findest, wenn es ruckelt.
-source: 2c5bc45f4a21
+source: 1cc0b4ae85dd
 ---
 
 Mit den Standards sind 5 Millionen Zeilen selbst auf einem Bürolaptop von 2016 flüssig, und 25 Millionen
@@ -47,6 +47,27 @@ falls verfügbar“ aus.
   sparen je einen Durchlauf über alle Zeilen.
 - **Bereite sie in einem Worker vor,** damit die Seite beim Laden bedienbar bleibt. Mehr dazu unter
   [Große Dateien](/guides/loading-data/#große-dateien).
+
+## Alle Prozessorkerne nutzen
+
+Filter, Auswahl, Farben und Sortieren gehen durch alle Zeilen. Ab einer Million Zeilen verteilen die
+Diagramme diese Arbeit auf alle Prozessorkerne, wenn die Spalten in einem Speicher liegen, den jeder Kern
+lesen kann:
+
+::code{name="cores"}
+
+Auf einem Apple M4 Pro braucht ein Filter über eine Spalte mit 25 Millionen Zeilen dann 1 Millisekunde
+statt 6. Ohne gemeinsamen Speicher funktioniert alles genauso, auf einem Kern.
+
+Browser erlauben das nur auf Seiten, die
+[von anderen Quellen getrennt](https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated)
+sind. Dein Server schickt dafür zwei Kopfzeilen:
+
+::code{name="headers"}
+
+Sie halten auch Bilder, Frames und Skripte anderer Seiten fern, die dem nicht zustimmen. Probier deine Seite
+danach also aus. Setzt sie eine Content Security Policy, braucht diese `blob:` in
+[`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
 
 ## Speicher
 
