@@ -1,4 +1,4 @@
-import { countRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { countMaskedRows, type RowMask } from '../../client-data-view/core/rowMask.js';
 import {
   clipToDomain, getPreparedRows, isCategoryParameter, measureHistogramDomain, normalizeRange,
   type HistogramAggregationPreparedState, type HistogramCalculatedDomain,
@@ -328,7 +328,7 @@ function planCategories(parameter: HistogramParameterSpec, subplot: HistogramSub
     describe: (bin) => createCategoryBinDescriptor(subplot.id, parameter.key, bin, plan),
     key: 'categories',
     measure(_, totalCount, mask) {
-      const rest = (mask === null ? column.length : countRowMask(mask)) - totalCount;
+      const rest = (mask === null ? column.length : countMaskedRows(mask, column.length)) - totalCount;
       const missing = ArrayBuffer.isView(column) || rest === 0 ? 0 : bins.countValue(plan.categories.length + 1, mask);
       return { invalid: rest - missing, missing, outside: 0, rest };
     },

@@ -389,6 +389,13 @@ assert.deepEqual(
   activeMask[1] = 0b111;
   assert.deepEqual(read(), [[2, 1], [2, 1]]);
 
+  // Bits past the last row are no rows.
+  const short = buildHistogramAggregation(
+    { activeMask: new Uint32Array(1).fill(0xffff_ffff), ids: ['', '', ''], valuesByParameter: { category: Float64Array.of(0, 1, 7) } },
+    { plotSpec: { parameters: [plotSpec.parameters[1]!], subplots: [plotSpec.subplots[1]!] } },
+  );
+  assert.equal(short.metrics.excludedValueCount, 1);
+
   // A plan stays as it is, too.
   const values = Float64Array.of(3, 1, 2);
   const plan = prepareHistogramAggregationState({ ids: ['', '', ''], valuesByParameter: { value: values } }, {

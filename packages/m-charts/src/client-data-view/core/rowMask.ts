@@ -56,6 +56,13 @@ export function countRowMask(mask: RowMask): number {
   return count;
 }
 
+/** @internal Leaves out bits past the last row, which the masks of an application can have. */
+export function countMaskedRows(mask: RowMask, rowCount: number): number {
+  const words = rowCount >>> 5;
+  const rest = rowCount % 32 === 0 ? 0 : (mask[words] ?? 0) & lastWordBits(rowCount);
+  return countRowMask(mask.subarray(0, words)) + countBits(rest);
+}
+
 const counts = new WeakMap<RowMask, number>();
 
 /** The same as `countRowMask`, for masks that no longer change. */
