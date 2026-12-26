@@ -1,4 +1,4 @@
-import { createRowMask, rowMaskToIndices, type PlotLink, type RowMask } from '@matthiaslettl/m-charts';
+import { rowMaskToIndices, type PlotLink, type RowMask } from '@matthiaslettl/m-charts';
 import type { TableColumn } from '../../data/explorerTable.ts';
 import { drawsOnCpu } from '../../data/loadTable.ts';
 
@@ -53,7 +53,10 @@ export interface Selection {
 }
 
 /** Marking follows a drag up to this many rows, with and without a GPU. Above it the charts wait for its end. */
-const MAX_PREVIEW_ROWS = { cpu: 20_000, gpu: 1_000_000 } as const;
+const MAX_PREVIEW_ROWS = { cpu: 20_000, gpu: 5_000_000 } as const;
+/** When marking takes longer than this several times in a row, drags would lag behind the pointer. */
+const MAX_PREVIEW_MS = 60;
+const MAX_SLOW_PREVIEWS = 5;
 /** What clearing leaves, and it also ends a running drag. */
 export const NOTHING: SelectionState = { areas: [], count: null, isReplacing: false };
 const NO_ROWS = new Uint32Array(0);
@@ -75,6 +78,7 @@ export function createSelection({ columns, link, rowCount }: {
   let marked: RowMask | null = null;
   let shown: { mask: RowMask; rows: Uint32Array } | null = null;
   let frame = 0;
+  let slowPreviews = 0;
 
   const getAll = () => marked === null ? NO_ROWS : link.getRowMask() === null ? shown!.rows : rowMaskToIndices(marked);
   const set = (next: SelectionState, mask: RowMask | null | undefined) => {
@@ -129,11 +133,15 @@ export function createSelection({ columns, link, rowCount }: {
     preview(area, kind) {
       cancelAnimationFrame(frame);
       const isReplacing = kind === 'replace' && state.areas.length > 0;
-      if (rowCount > maxPreviewRows) {
-        if (isReplacing !== state.isReplacing) set({ ...state, isReplacing }, undefined);
+      if (rowCount > maxPreviewRows || slowPreviews >= MAX_SLOW_PREVIEWS) {
+        if (isReplacing !== state.isReplacing || marked !== selected) set({ ...state, isReplacing }, marked === selected ? undefined : selected);
         return;
       }
-      frame = requestAnimationFrame(() => set({ ...state, isReplacing }, add(area, kind)));
+      frame = requestAnimationFrame(() => {
+        const startedAt = performance.now();
+        set({ ...state, isReplacing }, add(area, kind));
+        slowPreviews = performance.now() - startedAt > MAX_PREVIEW_MS ? slowPreviews + 1 : 0;
+      });
     },
     show(mark) {
       marks.add(mark);
@@ -159,27 +167,50 @@ function hideFiltered(mask: RowMask, visible: RowMask | null) {
 
 function findRows({ points, rows, x, y }: Area, columns: ReadonlyMap<string, TableColumn['values']>, rowCount: number): RowMask {
   if (rows !== undefined) return rows;
-  const mask = createRowMask([], rowCount) as Uint32Array;
+  const mask = new Uint32Array(Math.ceil(rowCount / 32)).fill(-1);
+  if (rowCount % 32 > 0) mask[mask.length - 1] = 2 ** (rowCount % 32) - 1;
   const xValues = x && columns.get(x.key)!;
   const yValues = y && columns.get(y.key)!;
-  // A gap in the data compares as false.
-  const isIn = (value: number, { isOpen, max, min }: Side) => value >= min && (isOpen === true ? value < max : value <= max);
   const turn = x?.turn;
-  for (let row = 0; row < rowCount; row += 1) {
-    if (yValues !== undefined && !isIn(yValues[row]!, y!)) continue;
-    let value = xValues?.[row] ?? 0;
-    if (turn !== undefined) value += Math.ceil((x!.min - value) / turn) * turn;
-    // An area of more than a whole turn has some places twice.
-    for (; ; value += turn!) {
-      if (xValues !== undefined && !isIn(value, x!)) break;
-      if (points === undefined || isInside(points, value, yValues![row]!)) {
-        mask[row >>> 5]! |= 1 << (row & 31);
-        break;
+  if (y !== undefined) keepRange(mask, yValues!, y);
+  if (x !== undefined && turn === undefined) keepRange(mask, xValues!, x);
+  if (points === undefined && turn === undefined) return mask;
+  // Only the rows that are left need a closer look.
+  for (let index = 0; index < mask.length; index += 1) {
+    for (let bits = mask[index]!; bits !== 0; bits &= bits - 1) {
+      const row = index * 32 + 31 - Math.clz32(bits & -bits);
+      let value = xValues![row]!;
+      if (turn !== undefined) value += Math.ceil((x!.min - value) / turn) * turn;
+      let isFound = false;
+      // An area of more than a whole turn has some places twice.
+      for (; !isFound && isIn(value, x!); value += turn) {
+        isFound = points === undefined || isInside(points, value, yValues![row]!);
+        if (turn === undefined) break;
       }
-      if (turn === undefined) break;
+      if (!isFound) mask[index]! ^= bits & -bits;
     }
   }
   return mask;
+}
+
+/** A gap in the data compares as false. */
+const isIn = (value: number, { isOpen = false, max, min }: Side) => value >= min && (value < max || (value === max && !isOpen));
+
+/** Runs for millions of rows while someone drags, so it reads one column after the other. */
+function keepRange(mask: Uint32Array, values: TableColumn['values'], { isOpen = false, max, min }: Side) {
+  const isClosed = Number(!isOpen);
+  for (let index = 0; index < mask.length; index += 1) {
+    const word = mask[index]!;
+    if (word === 0) continue;
+    const first = index * 32;
+    let bits = 0;
+    for (let bit = 0; bit < 32; bit += 1) {
+      const value = values[first + bit]!;
+      // A branch per row would cost several times as much, as nobody can guess the next value.
+      bits |= (Number(value >= min) & (Number(value < max) | Number(value === max) & isClosed)) << bit;
+    }
+    mask[index] = word & bits;
+  }
 }
 
 /** Counts how often a line to the right crosses the outline. */
