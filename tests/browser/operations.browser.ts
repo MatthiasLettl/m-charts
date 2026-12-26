@@ -112,9 +112,12 @@ function createMeter(pictures: { first: number; isCoarse: boolean; last: number 
       }
       await finishGpu();
       const returned = performance.now();
-      // Charts count and draw in several steps. The last picture counts.
-      while (performance.now() - Math.max(pictures.last, busy, returned) < QUIET_MS ||
-        (pictures.isCoarse && performance.now() - returned < MAX_WAIT_MS)) await sleep(20);
+      // Charts count and draw in several steps. The last picture counts. Some browsers pause again and again without a reason.
+      const isOpen = (now: number) => {
+        const quiet = now - Math.max(pictures.last, returned);
+        return quiet < QUIET_MS || (quiet < QUIET_MS * 4 && now - busy < QUIET_MS) || (pictures.isCoarse && now - returned < MAX_WAIT_MS);
+      };
+      while (isOpen(performance.now())) await sleep(20);
       running = false;
       port1.close();
       results[name] = {

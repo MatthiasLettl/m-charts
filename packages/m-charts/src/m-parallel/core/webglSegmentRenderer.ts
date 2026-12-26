@@ -1,7 +1,9 @@
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { continues } from '../../plot-engine/core/appendedRows.js';
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
+import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import { getRowMaskIndices } from '../../client-data-view/core/rowMask.js';
+import { BrushSelection, getMarkedRows } from './brushSelection.js';
 import { inspectParallelColumns, type ParallelInspectionQuery } from './inspection.js';
 import {
   normalizeParallelBrushIntervals,
@@ -101,6 +103,8 @@ const DEFAULT_THEME: ParallelFastTheme = {
   preselectedColor: [234 / 255, 179 / 255, 8 / 255, 0.7],
   selectedColor: [0.98, 0.72, 0.08, 0.95],
 };
+/** Time for the rows of a brush per task. */
+const SELECTION_MS = 8;
 /** Lines per draw call where the context cannot add up lines. */
 const FALLBACK_BATCH = 65_536;
 
@@ -124,10 +128,15 @@ export class ParallelWebgl2SegmentRenderer {
   /** Changes with the view or the values, but not when a stream adds rows. */
   private version = 0;
   private rowsVersion = 0;
+  private disposed = false;
   private hoverFocusActive = false;
   private lineOpacityScale: number;
   private theme: ParallelFastTheme;
-  private brushActive = false;
+  private brushIntervals: ParallelBrushIntervals = {};
+  /** Brushes that are still being dragged, and their rows, shown instead of the selected ones. */
+  private previewed: ParallelBrushIntervals | null = null;
+  private previewedRows: MarkedRows | null = null;
+  private isFollowing = false;
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -215,7 +224,22 @@ export class ParallelWebgl2SegmentRenderer {
   }
 
   updateBrushIntervals(brushIntervals: ParallelBrushIntervals) {
-    this.brushActive = normalizeParallelBrushIntervals(brushIntervals, this.buffers.axisOrder).length > 0;
+    this.brushIntervals = brushIntervals;
+  }
+
+  /** @internal */
+  previewBrushes(brushIntervals: ParallelBrushIntervals | null): void {
+    this.previewed = brushIntervals;
+    if (brushIntervals !== null) {
+      if (!this.isFollowing) void this.followBrushes();
+      return;
+    }
+    const { previewedRows } = this;
+    if (previewedRows === null) return;
+    this.previewedRows = null;
+    const selected = this.marked[2];
+    if (selected == null || !hasSameRows(previewedRows, selected)) this.markLayer(2);
+    this.loop?.refresh();
   }
 
   async updateClientViewBuffers(next: ParallelBuffers, selected?: MarkedRows) {
@@ -223,6 +247,7 @@ export class ParallelWebgl2SegmentRenderer {
     this.version++;
     this.buffers = next;
     if (selected !== undefined) this.marked[2] = selected;
+    if (this.previewed !== null) this.previewBrushes({ ...this.previewed });
     if (previous.rawValuesByAxis !== next.rawValuesByAxis || previous.styleBuffers !== next.styleBuffers ||
         previous.activeMask !== next.activeMask || previous.recordCount !== next.recordCount) this.updateRows();
   }
@@ -249,6 +274,7 @@ export class ParallelWebgl2SegmentRenderer {
   }
 
   dispose() {
+    this.disposed = true;
     this.version++;
     this.loop?.dispose();
     this.field?.dispose();
@@ -275,6 +301,26 @@ export class ParallelWebgl2SegmentRenderer {
       selectedLineAlpha: PARALLEL_DENSITY_SELECTED_ALPHA, selectedRecordCount: count, selectedSegmentCount: segments,
       selectedVertexCount: segments * 2, updateMs,
     };
+  }
+
+  private async followBrushes(): Promise<void> {
+    this.isFollowing = true;
+    for (let shown: ParallelBrushIntervals | null = null; this.previewed !== shown;) {
+      shown = this.previewed!;
+      const selection = new BrushSelection(this.buffers, shown);
+      while (!selection.run(performance.now() + SELECTION_MS)) await yieldToPage();
+      if (this.previewed === null || this.disposed) break;
+      // Also rows of a brush that has moved on, so that a drag without a pause has pictures.
+      this.previewedRows = getMarkedRows(selection.result);
+      this.markLayer(2);
+      this.loop?.refresh();
+      await yieldToPage();
+    }
+    this.isFollowing = false;
+  }
+
+  private get brushActive(): boolean {
+    return normalizeParallelBrushIntervals(this.previewed ?? this.brushIntervals, this.buffers.axisOrder).length > 0;
   }
 
   /** Draws the current state, or returns null until there is a first complete picture. */
@@ -348,14 +394,17 @@ export class ParallelWebgl2SegmentRenderer {
     const previous = this.marked[layer]!;
     if (hasSameRows(previous, marked)) return;
     this.marked[layer] = marked;
-    this.markLayer(layer, continues(marked, previous) ? this.rows[layer]?.series ?? {} : undefined);
+    if (layer === 1 || this.previewedRows === null) this.markLayer(layer, continues(marked, previous) ? this.rows[layer]?.series ?? {} : undefined);
   }
 
   /** `series` is for rows that a stream adds to the ones before. */
   private markLayer(layer: number, series?: object): void {
     const { buffers } = this;
-    const marked = this.marked[layer];
-    if (marked == null) return;
+    const marked = (layer === 2 ? this.previewedRows : null) ?? this.marked[layer];
+    if (marked == null) {
+      if (this.rows[layer] !== null) this.setRows(layer, null);
+      return;
+    }
     const rows = createMarkedLayer(buffers, marked);
     if (rows !== null && this.usesSegments()) {
       const listed = rows.rows ?? getRowMaskIndices(rows.buffers.activeMask!);

@@ -29,7 +29,7 @@ const RENDER_STEPS = {
 } satisfies Record<string, RenderStep>;
 
 const COMPUTE_STEPS = {
-  change: LINE_COUNT_SHADER, columns: LINE_SUM_SHADER, count: LINE_COUNT_SHADER, filledCells: LINE_FILLED_CELLS_SHADER, heavyCells: LINE_HEAVY_CELLS_SHADER,
+  change: LINE_COUNT_SHADER, changeBrushed: LINE_COUNT_SHADER, columns: LINE_SUM_SHADER, count: LINE_COUNT_SHADER, countBrushed: LINE_COUNT_SHADER, filledCells: LINE_FILLED_CELLS_SHADER, heavyCells: LINE_HEAVY_CELLS_SHADER,
   rows: LINE_SUM_SHADER,
 };
 
@@ -80,6 +80,7 @@ export class GpuLinePipelines {
       }
       if (!countsOnGpu) continue;
       for (const name of Object.keys(COMPUTE_STEPS) as (keyof typeof COMPUTE_STEPS)[]) {
+        if (channels === 4 && name.endsWith('Brushed')) continue;
         add(`${name} ${channels}`, () => this.device.createComputePipelineAsync(this.computeDescriptor(name, channels)));
       }
     }

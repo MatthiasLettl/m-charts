@@ -1,7 +1,7 @@
 import { mixBits } from '../../plot-engine/core/mixBits.js';
 import { createRowRunner, MIN_KERNEL_ROWS, type LineCounter, type LineCounting } from '../../plot-engine/core/rowKernels.js';
 import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
-import type { ParallelBuffers } from './buffers.js';
+import type { ParallelBrushIntervals, ParallelBuffers } from './buffers.js';
 import { isNumericColumn } from './columnRange.js';
 import { createRowMask, getRowMaskIndices, rowMaskLength } from '../../client-data-view/core/rowMask.js';
 import { boundParallelBuffers, type KeptLineCounts } from './keptLineCounts.js';
@@ -41,6 +41,8 @@ const SAMPLE_RUN = 4096;
 
 /** Rows a layer draws: all active ones, or a list without duplicates. */
 export interface LineRows {
+  /** Only rows inside of these as well, which a graphics card can decide by itself. `count` is a guess then. */
+  brushes?: ParallelBrushIntervals;
   buffers: ParallelBuffers;
   count: number;
   /** Place among the layers of the plot. */
@@ -166,7 +168,8 @@ export class CpuLineCount {
       const { counts } = earlier;
       this.counts = counts;
       if ('from' in earlier) return [{ from: earlier.from, ...(mask ? { mask } : {}), table: counts, total: layer.buffers.recordCount }];
-      const { change: { added, removed } } = earlier;
+      // Only a graphics card counts rows without knowing which ones change.
+      const { added, removed } = earlier.change!;
       return [
         { rows: removed, sign: -1, table: counts, total: removed.length },
         { rows: added, table: counts, total: added.length },
