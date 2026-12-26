@@ -4,7 +4,7 @@ import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createColumnCache, type ColumnCache } from './fieldAccess.js';
 import { getFieldLength } from './fieldDecoding.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
-import { combineRowMasks, countRowMask, createFullRowMask, type RowMask } from './rowMask.js';
+import { combineRowMasks, createFullRowMask, getRowMaskCount, type RowMask } from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
 import { evaluateTransformation } from './transformations.js';
 import type {
@@ -118,7 +118,7 @@ function evaluateStages(
       activeMask,
       fields,
       metrics: {
-        activeRowCount: countRowMask(activeMask),
+        activeRowCount: getRowMaskCount(activeMask),
         backend: 'typescript',
         durationMs: performance.now() - startedAt,
         filterMs,
