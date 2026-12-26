@@ -11,8 +11,8 @@ any good computer. This page is for the cases where that is not enough.
 | | Realistic |
 | --- | --- |
 | Phones | 1 million |
-| Office laptops without a graphics card | 5 million |
-| Current laptops and desktop computers | 25 million, and up to 100 million in scatter plots and maps |
+| Office laptops without a separate graphics card | 5 million |
+| Current laptops and desktop computers | 25 million, and up to 100 million with enough memory |
 
 Two numbers decide. **Memory:** each row takes 4 bytes per `Float32` column in your page, and
 about the same on the graphics card. **Pixels:** a large window on a high-resolution screen

@@ -12,8 +12,8 @@ auf jedem guten Rechner. Diese Seite ist für die Fälle, in denen das nicht rei
 | | Realistisch |
 | --- | --- |
 | Handys | 1 Million |
-| Bürolaptops ohne Grafikkarte | 5 Millionen |
-| Aktuelle Laptops und Desktop-Rechner | 25 Millionen, bei Streudiagrammen und Karten bis 100 Millionen |
+| Bürolaptops ohne eigene Grafikkarte | 5 Millionen |
+| Aktuelle Laptops und Desktop-Rechner | 25 Millionen, mit genug Arbeitsspeicher bis 100 Millionen |
 
 Zwei Zahlen entscheiden. **Speicher:** Jede Zeile braucht 4 Byte pro `Float32`-Spalte in deiner Seite und
 etwa noch einmal so viel auf der Grafikkarte. **Pixel:** Ein großes Fenster auf einem hochauflösenden

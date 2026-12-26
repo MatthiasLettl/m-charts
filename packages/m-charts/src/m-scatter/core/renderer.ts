@@ -13,6 +13,7 @@ import { ScatterAggregationProvider } from './aggregationProvider.js';
 import { MAX_LIVE_BUBBLES } from './bubbles.js';
 import type { ScatterWasmAggregationDiagnostics } from './wasmAggregation.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
+import { createBubblePreview } from './bubblePreview.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, type BubbleSource,
 } from './bubbleLayer.js';
@@ -1592,19 +1593,28 @@ export class FastScatterWebglRenderer implements FastScatterController {
         return true;
       }
       this.aggregationBackend = 'typescript';
-      const work = this.aggregationProvider.start(this.options.columns, createFastScatterAggregationRequest({
+      const request = createFastScatterAggregationRequest({
         displayMode,
         heatmapBinSizePx: this.options.heatmapBinSizePx,
         hoverSourceIndex: null,
         renderPlan,
         selectedSourceIndices: this.selectedSourceIndices,
         viewport: this.options.viewport,
-      }));
+      });
+      const work = this.aggregationProvider.start(this.options.columns, request);
       const aggregation = complete ? this.aggregationRun.complete(work) : this.aggregationRun.start(work, (result) => {
         this.showAggregation(this.createRenderPlan(), displayMode, result);
         this.scheduleDraw();
       });
       if (aggregation !== null) this.showAggregation(renderPlan, displayMode, aggregation);
+      else if (!isShown) {
+        const preview = createBubblePreview(this.options.columns, request);
+        if (preview !== null) {
+          this.showAggregation(renderPlan, displayMode, preview);
+          // Nothing but the picture knows about the preview.
+          this.lastAggregation = null;
+        }
+      }
     } else if (complete && this.aggregationRun.busy) {
       this.showAggregation(renderPlan, displayMode, this.aggregationRun.complete());
     }

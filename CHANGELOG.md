@@ -7,7 +7,7 @@ should remain unchanged.
 ## Unreleased
 
 Charts now show every row instead of a sample, start several times faster, and stay fluid with many
-more rows, also on computers without a graphics card. Updating from 1.4.0 needs no code changes,
+more rows, also on laptops without a separate graphics card. Updating from 1.4.0 needs no code changes,
 since nothing was removed or renamed.
 
 @@TABLE@@

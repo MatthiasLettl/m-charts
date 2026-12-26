@@ -59,6 +59,7 @@ import {
 } from '../../m-scatter/core/asyncSelection.js';
 import { estimateVisibleScatterPoints, resolveScatterDensityOverview } from '../../m-scatter/core/densityOverview.js';
 import { ScatterAggregationProvider } from '../../m-scatter/core/aggregationProvider.js';
+import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { findNearerOrigin, getNarrowestYRanges } from '../../m-scatter/core/nearOrigin.js';
@@ -302,6 +303,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private aggregatedMode: 'bubble' | 'heatmap' | null = null;
   /** The layout that the shown counts belong to, or null before the first ones. */
   private shownRects: readonly FastScatterPlotRect[] | null = null;
+  /** Whether the bubbles are those of a sample, until all rows are counted. */
+  private showsPreview = false;
   private aggregatePlots: AggregatePlotResources[] = [];
   private aggregation: FastScatterAggregationSet | null = null;
   private aggregationBackend: 'external' | 'typescript' = 'typescript';
@@ -1975,9 +1978,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         xRange: this.options.viewport.x,
       };
       this.aggregationBackend = 'typescript';
-      const work = this.aggregationProvider.start(this.options.columns, mode === 'bubble' ? { ...common, mode } : {
+      const request = mode === 'bubble' ? { ...common, mode } : {
         ...common, mode, heatBinPx: normalizeHeatmapBinSize(this.options.heatmapBinSizePx),
-      });
+      };
+      const work = this.aggregationProvider.start(this.options.columns, request);
       const aggregation = this.aggregationRun.start(work, (result) => {
         if (this.disposed || this.gpu !== gpu) return;
         this.showAggregation(device, gpu, mode, plotRects, result);
@@ -1985,7 +1989,16 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         this.scheduleDraw();
       });
       if (aggregation !== null) this.showAggregation(device, gpu, mode, plotRects, aggregation);
-    } else if (this.aggregateVisualDirty && this.shownRects !== null) {
+      else if (this.shownRects === null) {
+        const preview = createBubblePreview(this.options.columns, request);
+        if (preview !== null) {
+          this.showAggregation(device, gpu, mode, plotRects, preview);
+          // Nothing but the picture knows about the preview.
+          this.aggregation = null;
+          this.showsPreview = true;
+        }
+      }
+    } else if (this.aggregateVisualDirty && this.shownRects !== null && !this.showsPreview) {
       this.showAggregation(device, gpu, mode, this.shownRects, this.aggregation);
     }
     return this.shownRects !== null;
@@ -1999,6 +2012,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const previous = this.aggregatePlots;
     this.aggregation = aggregation;
     this.shownRects = plotRects;
+    this.showsPreview = false;
     this.aggregateVisualDirty = false;
     if (aggregation === null) {
       this.deleteAggregatePlotResources();
@@ -2140,6 +2154,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.aggregation = null;
     this.aggregatedMode = null;
     this.shownRects = null;
+    this.showsPreview = false;
   }
 
   private deleteAggregatePlotResources(): void {
@@ -2330,6 +2345,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     context.device.queue.submit([encoder.finish()]);
     timingFrame?.submitted();
     this.submittedFrameCount += 1;
+    const completesFirstFrame = resolvesFirstFrame && !this.showsPreview;
     // The canvas shows this frame with the DOM changes of the current task.
     this.options.onViewportRender?.(this.options.viewport);
     if (exactFrame !== null) this.inFlightExactFrameCount += 1;
@@ -2345,7 +2361,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         this.interactiveFrameResolved = true;
         this.resolveInteractiveFrame();
       }
-      if (resolvesFirstFrame && !this.firstFrameResolved) {
+      if (completesFirstFrame && !this.firstFrameResolved) {
         this.firstFrameResolved = true;
         this.resolveFirstFrame();
       }
