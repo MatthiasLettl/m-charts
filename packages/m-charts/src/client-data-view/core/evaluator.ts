@@ -1,4 +1,5 @@
 import { createAllTest, findRows } from './columnScan.js';
+import { shareColumnCache } from './encoding.js';
 import { createEvaluation } from './evaluation.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createColumnCache, type ColumnCache } from './fieldAccess.js';
@@ -35,6 +36,7 @@ interface EvaluationCache {
 /** Internal controller evaluator: retain only the last successfully evaluated stages. */
 export function createCachedClientDataViewEvaluator(dataset: ClientDataSet) {
   const columnCache = createColumnCache();
+  shareColumnCache(Object.values(dataset.fields), columnCache);
   let previous: EvaluationCache | undefined;
   return (state: ClientDataViewState): ClientDataViewEvaluation => {
     const next = evaluateStages(dataset, state, columnCache, previous);

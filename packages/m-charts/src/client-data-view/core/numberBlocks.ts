@@ -1,7 +1,7 @@
 import { BINARY_STEPS, UNARY_STEPS, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { BLOCK_ROWS, BLOCK_WORDS, createRowReader, withNumber, type BlockReader, type BlockTest } from './columnScan.js';
 import { compileDataExpression } from './expressions.js';
-import { createNumberReader } from './fieldAccess.js';
+import { createNumberReader, getKernelTimes } from './fieldAccess.js';
 import type { ClientDataExpression, ClientDataField, ClientDataPredicate } from './types.js';
 
 export interface NumberBlockContext {
@@ -63,6 +63,10 @@ export function compileNumberBlocks(expression: ClientDataExpression, context: N
       }, kernelStep && input.number && { number: input.number, op: kernelStep });
     }
   }
+  if ('left' in expression && expression.op === 'subtract') {
+    const elapsed = getElapsed(expression.right, expression.left, fields);
+    if (elapsed !== undefined) return withNumber(createRowReader(read), elapsed);
+  }
   if ('left' in expression) {
     const left = compile(expression.left);
     const right = compile(expression.right);
@@ -117,6 +121,12 @@ export function compileNumberBlocks(expression: ClientDataExpression, context: N
     }
   }
   return createRowReader(read);
+}
+
+/** The time between two columns, or undefined when no kernel can tell it. */
+export function getElapsed(from: ClientDataExpression, to: ClientDataExpression, fields: NumberBlockContext['fields']): NumberKernel | undefined {
+  const [first, second] = [from, to].map((part) => part.op === 'field' && fields[part.field] ? getKernelTimes(fields[part.field]!) : undefined);
+  return first && second && { op: 'elapsed', times: [first, second] };
 }
 
 /** The same with one mark for missing values, for comparisons with them. */

@@ -42,9 +42,23 @@ export function isNumberArray(values: unknown): values is NumberArray {
 
 /** Reads any column. The copy gives every loop the same kind of array, whatever the column has. */
 export function createBlockReader(values: ArrayLike<ClientDataValue>): BlockReader {
+  if (values instanceof BigInt64Array) return createEpochReader(values);
   if (!isNumberArray(values)) return createRowReader((row) => values[row]);
   const read: BlockReader = (start, count, out) => { out.set(values.subarray(start, start + count)); };
   return Object.assign(read, { number: { op: 'column', values } as const, values });
+}
+
+const HIGH = 2 ** 32;
+
+/** Adds the halves of each integer, which rounds once as a conversion does and needs no object per row. */
+function createEpochReader(values: BigInt64Array): BlockReader {
+  const halves = new Int32Array(values.buffer, values.byteOffset, values.length * 2);
+  return withNumber((start, count, out) => {
+    for (let index = 0; index < count; index += 1) {
+      const at = (start + index) * 2;
+      out[index] = halves[at + 1]! * HIGH + (halves[at]! >>> 0);
+    }
+  }, { op: 'column', values });
 }
 
 export function withNumber(read: BlockReader, number: NumberKernel | undefined): BlockReader {

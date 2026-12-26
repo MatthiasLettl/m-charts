@@ -60,26 +60,24 @@ export function evaluateHistogramClientView(
     if (field === undefined) throw new TypeError(`Histogram client-view field for "${key}" is missing.`);
     const parameter = source.parameters?.find((p) => p.key === key);
     const projection = projectClientField(field, source.valuesByParameter[key]!, parameter);
-    const raw = projection.values;
     if (projection.changed) {
       parameters = [...(parameters ?? [])];
       const index = parameters.findIndex((p) => p.key === key);
       const projectedParameter: import('./types.js').HistogramParameterSpec = {
         key, label: parameter?.label ?? key, source: parameter?.source,
         ...projection.encoding,
-        epochNsValues: projection.encoding.epochNsValues?.map((v) => v ?? ''),
+        // A projection has a text for every row.
+        epochNsValues: projection.encoding.epochNsValues as readonly string[] | undefined,
       };
       if (index >= 0) (parameters as import('./types.js').HistogramParameterSpec[])[index] = projectedParameter;
       else (parameters as import('./types.js').HistogramParameterSpec[]).push(projectedParameter);
     }
     if (!projection.changed) {
       valuesByParameter[key] = source.valuesByParameter[key]!;
-    } else if (field.kind === 'categorical' || field.kind === 'boolean') {
-      valuesByParameter[key] = Uint32Array.from({ length: source.ids.length }, (_, row) =>
-        Number.isFinite(raw[row]) ? raw[row]! : 0xffff_ffff);
-    } else if (ArrayBuffer.isView(raw)) {
-      valuesByParameter[key] = raw as import('./types.js').HistogramNumericArray;
-    } else {
+    } else if (projection.getCodes) valuesByParameter[key] = projection.getCodes();
+    else if (ArrayBuffer.isView(projection.values)) valuesByParameter[key] = projection.values as unknown as import('./types.js').HistogramNumericArray;
+    else {
+      const raw = projection.values;
       valuesByParameter[key] = Float64Array.from({ length: source.ids.length }, (_, row) =>
         raw[row] != null ? Number(raw[row]) : NaN);
     }

@@ -1,13 +1,14 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { decodeClientField, isClientSource } from '../../client-data-view/core/encoding.js';
-import { getFormula } from '../../client-data-view/core/formulaColumn.js';
+import { getFormula, getValueFormula } from '../../client-data-view/core/formulaColumn.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet, type ClientDataView, type ClientDataViewState,
   type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
 import { createColumnSource, getColumnId, getColumnKey, getTableRowCount, NO_VALUES, resolveIndexDisplay, type TableColumnSource } from './columns.js';
 import { createRowLooks, createStyledLooks, type TableRowLooks } from './looks.js';
-import type { TableColumns, TablePlotSpec } from './types.js';
+import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
+import type { TableColumnKind, TableColumns, TablePlotSpec } from './types.js';
 
 /** Decoded columns of larger tables would need too much memory. They decode a value when it is read. */
 const MAX_DECODED_ROWS = 2_000_000;
@@ -65,6 +66,23 @@ export function getRowLooks(columns: TableColumns): TableRowLooks {
   return viewLooks.get(columns) ?? createRowLooks(columns);
 }
 
+const axesByCodes = new WeakMap<object, XyEncodedAxis>();
+
+/** The values of a formula stay the same when a filter hides some of them, so that the table keeps what it knows about them. */
+function createFieldSource(field: ClientDataField, rowCount: number, kind: TableColumnKind): TableColumnSource {
+  const column = getFormula(field)?.column ?? getValueFormula(field)?.column;
+  const codes = column !== undefined && 'codes' in column ? column.codes : null;
+  // An application gets every value as the formula has it.
+  const isPlain = codes?.values.every((value) => value === null || typeof value === (kind === 'boolean' ? 'boolean' : 'string'));
+  if (!codes || !isPlain || (kind !== 'categorical' && kind !== 'boolean')) return createColumnSource(column?.getValues() ?? field.values, rowCount, undefined, kind);
+  let axis = axesByCodes.get(codes);
+  if (axis === undefined) {
+    const categories = codes.values.flatMap((value, encoded) => value === null ? [] : [{ encoded, label: String(value), value }]);
+    axesByCodes.set(codes, axis = { categories, kind } as unknown as XyEncodedAxis);
+  }
+  return createColumnSource(codes.codes, rowCount, axis, kind);
+}
+
 /** @internal Reads a view. Columns that it does not change keep their arrays. */
 export function createTableViewReader({ fieldByKey, view }: TableClientViewBinding, columns: TableColumns) {
   const rowCount = getTableRowCount(columns);
@@ -85,7 +103,7 @@ export function createTableViewReader({ fieldByKey, view }: TableClientViewBindi
       const shown = own && resolveIndexDisplay(own, columns.axisByColumn?.[key]).values;
       const isUnchanged = own !== undefined && isClientSource(field, shown!);
       return [getColumnId(column), isUnchanged
-        ? createColumnSource(own, rowCount, columns.axisByColumn?.[key], kind) : createColumnSource(getFormula(field)?.column.getValues() ?? field.values, rowCount, undefined, kind ?? field.kind)];
+        ? createColumnSource(own, rowCount, columns.axisByColumn?.[key], kind) : createFieldSource(field, rowCount, kind ?? field.kind)];
     }));
     const mode = view.getState().sourceStyleMode ?? 'preserve';
     if (styled === null || styled.styles !== evaluation.styles || styled.key !== mode) {

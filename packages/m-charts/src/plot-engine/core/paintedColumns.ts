@@ -58,6 +58,10 @@ export function replaceColumns(
     if (kernel.op === 'number') return kernel;
     if (kernel.op === 'column') return { op: 'column', values: swap(kernel.values) };
     if (kernel.op === 'pick') return { ...kernel, number: swapNumber(kernel.number), otherwise: swapNumber(kernel.otherwise), rows: swapRows(kernel.rows) };
+    if (kernel.op === 'elapsed') {
+      const [from, to] = kernel.times.map((time) => 'epochs' in time ? { epochs: swap(time.epochs) } : { ...time, number: swapNumber(time.number) });
+      return { op: 'elapsed', times: [from!, to!] };
+    }
     return 'number' in kernel ? { ...kernel, number: swapNumber(kernel.number) } : { ...kernel, numbers: [swapNumber(kernel.numbers[0]), swapNumber(kernel.numbers[1])] };
   };
   const swapPaint = (paint: CellPaint | RowPaint): CellPaint | RowPaint => {

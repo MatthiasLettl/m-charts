@@ -1,16 +1,16 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
-  checkZones, compile, getOutputLength, GROUP_BYTES, KERNEL_ROWS, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TABLE_AT, TALLY_TABLES, TYPES, typeOf,
+  checkZones, compile, getKnownParts, getOutputLength, GROUP_BYTES, KERNEL_ROWS, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TABLE_AT, TALLY_TABLES, TYPES, typeOf,
   type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting,
-  type GroupTable, type NumberCounting, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowWriting,
+  type GroupTable, type NumberCounting, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowSubtraction, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
-import { createArrayLike, isShared, prepareThreads, runOnOtherThreads, runOnThreads } from './rowKernelThreads.js';
+import { createArrayLike, createSharedArray, isShared, prepareThreads, runOnOtherThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries,
-  type KernelNumbers, type KernelRamp, type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting, type RowKernel,
-  type RowPaint, type RowPainting, type RowWriting,
+  type KernelNumbers, type KernelRamp, type KernelTimes, type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting,
+  type RowKernel, type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
 /**
@@ -45,6 +45,9 @@ export interface Kernels extends KernelModule {
   program?: KernelProgram;
 }
 
+/** What kernels take from the browser. Its workers get the same ones. */
+const KERNEL_FUNCTIONS = { exp: Math.exp, log: Math.log, log10: Math.log10, pow: Math.pow };
+
 let kernels: Kernels | null | undefined;
 
 function getKernels(): Kernels | null {
@@ -59,7 +62,7 @@ function getKernels(): Kernels | null {
 }
 
 function createKernels(module: WebAssembly.Module): Kernels {
-  const instance = new WebAssembly.Instance(module, { host: { load: (slot: number) => { engine.load(slot); } } });
+  const instance = new WebAssembly.Instance(module, { host: { ...KERNEL_FUNCTIONS, load: (slot: number) => { engine.load(slot); } } });
   const { columns, first, found, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
     Record<'columns' | 'first' | 'found' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
   const engine: Kernels = {
@@ -220,6 +223,44 @@ export function createRowPainter(painting: FormPainting | RowPainting): RowPaint
     },
     paintRows: (rows, out) => { run(0, rows.length, { output: { at: 0, out, place: 'painted' }, rows }); },
   };
+}
+
+/** More parts than this need more memory than they save time, unless their rows are grouped. */
+export const MAX_KERNEL_PARTS = 2048;
+
+/**
+ * Writes a difference for each row, see `RowSubtraction`. With `order`, the rows follow each other as in this list. False when this browser or this
+ * calculation needs the slower way.
+ */
+export function writeDifferences(subtraction: Omit<RowSubtraction, 'known'>, rowCount: number, out: Float64Array, order?: Uint32Array): boolean {
+  const { isForward, parts } = subtraction;
+  const count = getKnownParts(parts);
+  const findEnds = count > MAX_KERNEL_PARTS ? null : prepare(subtraction);
+  if (findEnds === null) return false;
+  const size = count * 2;
+  const blockCount = Math.ceil(rowCount / KERNEL_ROWS);
+  const ends = createSharedArray(Float64Array, blockCount * size, rowCount);
+  findEnds(0, rowCount, { output: { at: 0, blockLength: size, out: ends, place: 'numbers' }, rows: order });
+  // What each block finds is what the next ones start with. The values can have the bits of integers, which only words keep.
+  const known = createSharedArray(Float64Array, blockCount * size, rowCount);
+  const [from, to] = [new Uint32Array(ends.buffer), new Uint32Array(known.buffer)];
+  const last = new Uint32Array(size * 2);
+  for (let step = 0; step < blockCount; step += 1) {
+    const at = (isForward ? blockCount - 1 - step : step) * size * 2;
+    to.set(last, at);
+    for (let part = 0; part < count; part += 1) {
+      const flag = (count + part) * 2 + 1;
+      if (from[at + flag] === 0) continue;
+      last[flag] = from[at + flag]!;
+      last[flag - 1] = from[at + flag - 1]!;
+      last[part * 2] = from[at + part * 2]!;
+      last[part * 2 + 1] = from[at + part * 2 + 1]!;
+    }
+  }
+  const subtract = prepare({ ...subtraction, known });
+  if (subtract === null) return false;
+  subtract(0, rowCount, { output: { at: 0, isScattered: order !== undefined, out, place: 'numbers' }, rows: order });
+  return true;
 }
 
 export interface RowPacker {
@@ -496,7 +537,7 @@ export function prepare(kernel: BlockKernel, engine = getKernels()): BlockRunner
     ({ ...places, from, groups: [], program, results: new Float64Array(Math.ceil((to - from) / KERNEL_ROWS) * stride), stride, tallies: [], to });
   const run = (from: number, to: number, places?: JobPlaces) => {
     const job = createJob(from, to, places);
-    if (job.rows !== undefined || runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) === null) {
+    if (runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) === null) {
       createBlockLoop(engine, job)(0, job.results.length / stride);
     }
     const { tally } = program;
@@ -543,8 +584,11 @@ function createBlockLoop(
   let start = from;
   let end = from;
   engine.load = (slot) => {
-    const { shift, values } = program.columns[slot]!;
-    if (rows !== undefined) gatherRows(values as Float64Array, shift, rows.subarray(start, end), slots[slot]!);
+    const { blockLength, shift, values } = program.columns[slot]!;
+    if (blockLength !== undefined) {
+      const first = (start - from) / KERNEL_ROWS * blockLength;
+      slots[slot]!.set((values as Float64Array).subarray(first, first + blockLength));
+    } else if (rows !== undefined) gatherRows(values as Float64Array, shift, rows.subarray(start, end), slots[slot]!);
     else slots[slot]!.set((values as Float64Array).subarray(start >>> shift, Math.ceil(end / 2 ** shift)));
   };
   return (firstBlock, endBlock) => {
@@ -558,6 +602,10 @@ function createBlockLoop(
       results.set(found, block * stride + 1);
       if (program.groups !== undefined && found[0]! > program.groups.limit) groups.push(splitGroups(engine, program.groups));
       if (output === undefined) continue;
+      if (output.isScattered && rows !== undefined) {
+        for (let index = start; index < end; index += 1) output.out[output.at + rows[index]!] = written![index - start]!;
+        continue;
+      }
       output.out.set(written!.subarray(0, getOutputLength(output, end - start)), output.at + getOutputLength(output, block * KERNEL_ROWS));
     }
   };
