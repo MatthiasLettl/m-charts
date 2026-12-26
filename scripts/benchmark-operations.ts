@@ -8,7 +8,7 @@ import { chromium, firefox, webkit } from '@playwright/test';
  *
  *   pnpm benchmark:operations --charts scatter,linked --renderers webgpu --rows 10000000
  *   pnpm benchmark:operations --charts scatter --modes heatmap,bubble --rows 100000000
- *   pnpm benchmark:operations --charts map --modes points,path
+ *   pnpm benchmark:operations --charts map --modes points,path,tracks
  *   pnpm benchmark:operations --charts line --modes points,series,unsorted
  *
  * `--shared` puts the columns into shared memory on a page that is isolated from other origins, so that all cores can test rows.

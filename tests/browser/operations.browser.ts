@@ -6,8 +6,8 @@ import {
 import { createHost, createIds, frame } from './dataCore.browser';
 
 export type OperationsChart = 'histogram' | 'line' | 'linked' | 'map' | 'parallel' | 'scatter' | 'table';
-/** Looks of a scatter plot, points or a path of a map, or how the rows of a line are ordered. */
-export type OperationsMode = 'bubble' | 'heatmap' | 'path' | 'points' | 'series' | 'unsorted';
+/** Looks of a scatter plot, points or paths of a map, or how the rows of a line are ordered. */
+export type OperationsMode = 'bubble' | 'heatmap' | 'path' | 'points' | 'series' | 'tracks' | 'unsorted';
 
 const unit = { max: 1, min: 0 };
 const round = (value: number) => Math.round(value * 10) / 10;
@@ -36,6 +36,28 @@ function toPositions({ x, y }: { x: Float32Array; y: Float32Array }): void {
     x[row] = -10 + 40 * x[row]!;
     y[row] = 35 + 25 * y[row]!;
   }
+}
+
+const TRACKS = 1000;
+
+/** Turns the columns into trips around Europe, one after the other, whose rows are close to each other. */
+function toTracks({ x, y, z }: { x: Float32Array; y: Float32Array; z: Float32Array }): Uint16Array {
+  toPositions({ x, y });
+  const series = new Uint16Array(x.length);
+  const size = Math.ceil(x.length / TRACKS);
+  let seed = 5;
+  const random = () => ((seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b_3c6d) + 0x9e37_79b9 | 0) >>> 0) / 2 ** 32 - 0.5;
+  for (let start = 0, track = 0; start < x.length; start += size, track += 1) {
+    let [longitude, latitude, speed, heading] = [x[start]!, y[start]!, z[start]!, random() * 6];
+    for (let row = start; row < Math.min(x.length, start + size); row += 1) {
+      heading += random() * 0.3;
+      speed = Math.min(1, Math.max(0, speed + random() * 0.02));
+      longitude += Math.cos(heading) * 0.0005 * speed;
+      latitude += Math.sin(heading) * 0.0003 * speed;
+      [x[row], y[row], z[row], series[row]] = [longitude, latitude, speed, track];
+    }
+  }
+  return series;
 }
 
 /** Times for a line: ascending, the same ones for each of 100 series, or in no order. */
@@ -214,14 +236,15 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('unfilter', () => view.removeFilter('z'));
       await run('color', () => view.addStyle(rule));
     } else if (chart === 'map') {
-      toPositions({ x, y });
-      const columns = { ids, x, y: { y } };
+      const series = mode === 'tracks' ? toTracks({ x, y, z }) : undefined;
+      if (series === undefined) toPositions({ x, y });
+      const columns = { ids, series, x, y: { y } };
       const view = createMapClientDataView({ columns, fields: { z: { kind: 'numeric', values: z } } });
       const whole = { center: { x: 10, y: 48.5 }, zoom: 3.6 };
       let plot!: Awaited<ReturnType<typeof createMapPlot>>;
       await run('start', async () => {
         plot = await createMapPlot(createHost(...size), {
-          clientView: { view }, columns, onMetrics: onMapMetrics, renderer, spec: { layers: [{ type: mode === 'path' ? 'line' : 'point', yKey: 'y' }] }, viewport: whole,
+          clientView: { view }, columns, onMetrics: onMapMetrics, renderer, spec: { layers: [{ type: mode === 'points' ? 'point' : 'line', yKey: 'y' }] }, viewport: whole,
         });
         plots.push(plot);
       });
