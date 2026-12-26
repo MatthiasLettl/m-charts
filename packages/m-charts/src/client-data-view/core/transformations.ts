@@ -1,3 +1,4 @@
+import { extendColumn, extendList } from '../../plot-engine/core/growingColumn.js';
 import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
 import { writeRows, type NumberKernel } from '../../plot-engine/core/rowKernels.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
@@ -7,7 +8,7 @@ import { createNumberReader, getColumnCodes, getTimeNumbers, type ColumnCache } 
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
 import { compileNumberBlocks } from './numberBlocks.js';
 import { compareValues, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
-import { getRowMaskIndices, type RowMask } from './rowMask.js';
+import { getRowMaskIndices, isRowMarked, type RowMask } from './rowMask.js';
 import type { ClientDataField, ClientDataTransformation, ClientDataValue } from './types.js';
 
 type Fields = Readonly<Record<string, ClientDataField>>;
@@ -21,18 +22,27 @@ interface TransformationContext {
   readonly compileNested: RowPredicateCompiler;
 }
 
+/** The result for the first `rowCount` rows, which have not changed. */
+interface KnownField {
+  readonly field: ClientDataField;
+  readonly rowCount: number;
+}
+
 /** Calculates the active rows. All others have no value. */
-export function evaluateTransformation(transformation: ClientDataTransformation, context: TransformationContext): ClientDataField {
+export function evaluateTransformation(
+  transformation: ClientDataTransformation, context: TransformationContext, known?: KnownField,
+): ClientDataField {
   const { activeMask, cache, compileNested, fields, rowCount } = context;
   if (transformation.op === 'calculate') {
     const readNumbers = compileNumberBlocks(transformation.expression, {
       compileBlocks: (predicate) => compileBlockTest(predicate, fields, compileNested, cache), compileRows: compileNested, fields,
     });
-    if (readNumbers !== null) return calculateNumbers(readNumbers, activeMask, rowCount);
+    if (readNumbers !== null) return calculateNumbers(readNumbers, activeMask, rowCount, known);
     const { kind, read } = compileDataExpression(transformation.expression, fields, compileNested);
-    const values = new Array<ClientDataValue>(rowCount).fill(null);
-    for (const row of getRowMaskIndices(activeMask)) values[row] = read(row);
-    return { kind, values };
+    const from = known?.rowCount ?? 0;
+    const values = new Array<ClientDataValue>(rowCount - from).fill(null);
+    for (let row = from; row < rowCount; row += 1) if (isRowMarked(activeMask, row)) values[row - from] = read(row);
+    return { kind, values: known === undefined ? values : extendList(known.field.values, values) };
   }
   const input = requireField(fields, transformation.input);
   if (input.kind !== 'numeric' && input.kind !== 'datetime-ns') {
@@ -48,14 +58,17 @@ export function evaluateTransformation(transformation: ClientDataTransformation,
     for (let index = 0; index < count; index += 1) out[index] = out[index]! * factor + offset;
   }, read.number && {
     numbers: [{ numbers: [read.number, { op: 'number', value: factor }], op: 'multiply' }, { op: 'number', value: offset }], op: 'add',
-  }), activeMask, rowCount);
+  }), activeMask, rowCount, known);
 }
 
-function calculateNumbers(read: BlockReader, activeMask: RowMask, rowCount: number): ClientDataField {
-  const values = createArrayLike(Float64Array, rowCount, read.number && findColumn(read.number));
-  if (read.number && writeRows({ number: read.number, rows: { mask: activeMask, op: 'mask' } }, rowCount, values)) return { kind: 'numeric', values };
+function calculateNumbers(read: BlockReader, activeMask: RowMask, rowCount: number, known: KnownField | undefined): ClientDataField {
+  const from = known === undefined ? 0 : known.rowCount - known.rowCount % BLOCK_ROWS;
+  const values = known === undefined
+    ? createArrayLike(Float64Array, rowCount, read.number && findColumn(read.number))
+    : extendColumn(known.field.values as Float64Array, rowCount, from);
+  if (read.number && writeRows({ number: read.number, rows: { mask: activeMask, op: 'mask' } }, rowCount, values, from)) return { kind: 'numeric', values };
   const block = new Float64Array(BLOCK_ROWS);
-  for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
+  for (let start = from; start < rowCount; start += BLOCK_ROWS) {
     const count = Math.min(BLOCK_ROWS, rowCount - start);
     if (isBlockEmpty(count, activeMask, start >>> 5)) {
       values.fill(NaN, start, start + count);
@@ -64,8 +77,7 @@ function calculateNumbers(read: BlockReader, activeMask: RowMask, rowCount: numb
     read(start, count, block);
     for (let index = 0; index < count; index += 1) {
       const value = block[index]!;
-      const isActive = (activeMask[(start + index) >>> 5]! >>> (index & 31) & 1) !== 0;
-      values[start + index] = isActive && value - value === 0 ? value : NaN;
+      values[start + index] = isRowMarked(activeMask, start + index) && value - value === 0 ? value : NaN;
     }
   }
   return { kind: 'numeric', values };

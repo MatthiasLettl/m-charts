@@ -230,6 +230,24 @@ export function createColumnZones(length: number, read: BlockReader): ColumnZone
   return zones;
 }
 
+/** The zones of a column that had only `known` rows before. */
+export function extendColumnZones(zones: ColumnZones, known: number, length: number, read: BlockReader): ColumnZones {
+  const first = Math.floor(known / zones.rows);
+  const start = first * zones.rows;
+  const rest: BlockReader = Object.assign(
+    (from: number, count: number, out: Float64Array) => { read(start + from, count, out); }, read.values && { values: read.values.subarray(start) },
+  );
+  const added = createColumnZones(length - start, rest);
+  if (added.rows !== zones.rows) return createColumnZones(length, read);
+  const join = <T extends Float64Array | Uint8Array>(before: T, after: T): T => {
+    const all = new (before.constructor as new (length: number) => T)(first + after.length);
+    all.set(before.subarray(0, first));
+    all.set(after, first);
+    return all;
+  };
+  return { max: join(zones.max, added.max), min: join(zones.min, added.min), rows: zones.rows, whole: join(zones.whole, added.whole) };
+}
+
 const SAMPLE_BLOCKS = 32;
 
 /** Whether blocks differ in a sample. Where each of them has values from everywhere, zones cannot decide one. */

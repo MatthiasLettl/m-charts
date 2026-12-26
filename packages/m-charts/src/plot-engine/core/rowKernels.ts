@@ -257,14 +257,14 @@ export function createLineCounter(): LineCounter | null {
 /**
  * Writes a number for each row, see `RowWriting`. Returns how many of them are
  * in `rows`, and for codes how many numbers stay the same. Null when this
- * browser or this calculation needs the slower way.
+ * browser or this calculation needs the slower way. `from` is a multiple of 32.
  */
 export function writeRows(
-  writing: RowWriting, rowCount: number, out: Float64Array | Uint8Array | Uint16Array,
+  writing: RowWriting, rowCount: number, out: Float64Array | Uint8Array | Uint16Array, from = 0,
 ): { readonly count: number; readonly markedCount: number } | null {
   const run = prepare(writing);
   if (run === null) return null;
-  const { results, stride } = run(0, rowCount, { output: { at: 0, out, place: writing.codes ? 'painted' : 'numbers' } });
+  const { results, stride } = run(from, rowCount, { output: { at: from, out, place: writing.codes ? 'painted' : 'numbers' } });
   let count = 0;
   let markedCount = 0;
   for (let at = 0; at < results.length; at += stride) {

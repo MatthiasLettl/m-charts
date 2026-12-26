@@ -3,7 +3,7 @@ import type { ClientDataSet, ClientDataViewEvaluation, ClientDataViewState } fro
 
 // Module worker entry. No application code, network access, or transferred source buffers.
 let dataset: ClientDataSet;
-let evaluate: ReturnType<typeof createCachedClientDataViewEvaluator>;
+let evaluate: ReturnType<typeof createCachedClientDataViewEvaluator>['evaluate'];
 let previous: ClientDataViewEvaluation | undefined;
 const scope = globalThis as unknown as {
   onmessage: (event: MessageEvent<{ id: number; dataset?: ClientDataSet; state: ClientDataViewState }>) => void;
@@ -13,7 +13,7 @@ scope.onmessage = ({ data }) => {
   try {
     if (data.dataset !== undefined) {
       dataset = data.dataset;
-      evaluate = createCachedClientDataViewEvaluator(dataset);
+      ({ evaluate } = createCachedClientDataViewEvaluator(dataset));
       previous = undefined;
     }
     const result = evaluate(data.state);

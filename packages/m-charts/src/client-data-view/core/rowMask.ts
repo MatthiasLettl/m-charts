@@ -1,5 +1,9 @@
+import { extendColumn } from '../../plot-engine/core/growingColumn.js';
+
 /** One bit per source row, least significant bit first. Bits past the row count stay zero. */
 export type RowMask = Uint32Array;
+
+export const isRowMarked = (mask: RowMask, row: number): boolean => (mask[row >>> 5]! >>> (row & 31) & 1) !== 0;
 
 export function assertRowCount(rowCount: number): void {
   if (!Number.isSafeInteger(rowCount) || rowCount < 0 || rowCount > 0xffff_ffff) {
@@ -16,8 +20,11 @@ function lastWordBits(rowCount: number): number {
   return rowCount % 32 === 0 ? 0xffff_ffff : 0xffff_ffff >>> (32 - rowCount % 32);
 }
 
-export function createFullRowMask(rowCount: number): RowMask {
-  const mask = new Uint32Array(rowMaskLength(rowCount)).fill(0xffff_ffff);
+/** `known` is the one of fewer rows. */
+export function createFullRowMask(rowCount: number, known?: RowMask): RowMask {
+  const length = rowMaskLength(rowCount);
+  const from = known === undefined ? 0 : Math.max(0, known.length - 1);
+  const mask = (known === undefined ? new Uint32Array(length) : extendColumn(known, length, from)).fill(0xffff_ffff, from);
   if (mask.length > 0) mask[mask.length - 1] = lastWordBits(rowCount);
   return setRowMaskCount(mask, rowCount);
 }
