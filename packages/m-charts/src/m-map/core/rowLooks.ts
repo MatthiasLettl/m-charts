@@ -28,6 +28,8 @@ export class RowLooks {
   readonly isUniform: boolean;
   /** Radius of the largest point or half the width of the widest stroke in CSS pixels. */
   readonly maxRadius: number;
+  /** Of the most transparent series, without the opacities of single rows. */
+  readonly opacity: number;
   private readonly angles: ArrayLike<number> | undefined;
   private readonly colors: Uint32Array;
   private readonly dashes: Uint8Array;
@@ -55,6 +57,7 @@ export class RowLooks {
       getLayerLook(spec, layerIndex, columns.series === undefined ? undefined : series, palette));
     this.colors = Uint32Array.from(looks, ({ color, opacity }) => packMapColor(color, opacity));
     this.opacities = Float32Array.from(looks, ({ opacity }) => opacity);
+    this.opacity = this.colors.reduce((least, color) => Math.min(least, (color >>> 24) / 255), 1);
     this.widths = Float32Array.from(looks, ({ width }) => width);
     this.dashes = Uint8Array.from(looks, ({ dash }) => dash);
     this.hasDashes = this.dashes.some((dash) => dash !== 0);
@@ -119,14 +122,19 @@ export class RowLooks {
     this.writePointStyles(rows, out);
   }
 
-  /** Color and style of the points of strokes. With `isRanked` strokes of later series are in front. */
-  paintStrokes({ count, rows, words }: StrokePoints, isRanked: boolean): void {
+  /**
+   * Color and style of the points of strokes. With `isRanked` strokes of later
+   * series are in front. A stroke that stands for others behind it is as
+   * opaque as all of them, which depends on the `opacity` of the layer.
+   */
+  paintStrokes({ count, rows, weights, words }: StrokePoints, isRanked: boolean, opacity = 1): void {
     const { dashes, series, sizes, widths } = this;
     const styles = Uint32Array.from(widths, (width, path) => packStrokeStyle(width, dashes[path]!, isRanked && series !== undefined ? path : 0));
     for (let start = 0; start < count; start += PART_ROWS) {
       const part = rows.subarray(start, Math.min(count, start + PART_ROWS));
       const out = words.subarray(start * STROKE_WORDS, (start + part.length) * STROKE_WORDS);
       this.writeColors(part, out, STROKE_WORDS, 2);
+      if (weights !== null) stackOpacities(out, weights.subarray(start, start + part.length), opacity);
       sizes?.readNumbers(part, partNumbers.subarray(0, part.length));
       for (let index = 0; index < part.length; index += 1) {
         const at = index * STROKE_WORDS + 3;
@@ -194,5 +202,23 @@ export class RowLooks {
   getWidth(row: number): number {
     const own = this.sizes?.getNumber(row) ?? 0;
     return own > 0 ? own : this.widths[this.getSeries(row)]!;
+  }
+}
+
+/** Opacity bytes of up to 64 strokes with one on top of the other, by the opacity byte of one of them. */
+const stacked = new Uint8Array(256 * 65);
+let stackedOpacity = -1;
+
+function stackOpacities(words: Uint32Array, weights: Uint8Array, opacity: number): void {
+  if (opacity !== stackedOpacity) {
+    stackedOpacity = opacity;
+    for (let index = 0; index < stacked.length; index += 1) {
+      stacked[index] = Math.round(255 * (1 - (1 - Math.min(1, index % 256 / 255 * opacity)) ** Math.max(1, Math.floor(index / 256))));
+    }
+  }
+  for (let index = 0; index < weights.length; index += 1) {
+    const at = index * STROKE_WORDS + 2;
+    const color = words[at]!;
+    words[at] = (color & 0xff_ffff | stacked[weights[index]! * 256 + (color >>> 24)]! << 24) >>> 0;
   }
 }

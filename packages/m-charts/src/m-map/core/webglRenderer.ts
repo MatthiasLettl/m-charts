@@ -4,7 +4,7 @@ import { WebglCoverage, type WebglCoverageImage } from '../../plot-engine/core/w
 import { createWebglProgram } from '../../plot-engine/core/webglProgram.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
 import { PART_FLAG_WORDS, PART_ROWS, partWords, STROKE_WORDS, visitParts, type MapBuffer, type MapRowValues } from './buffers.js';
-import type { MovingImageStep } from './movingImages.js';
+import type { MovingImagePurpose, MovingImageStep } from './movingImages.js';
 import type { PointImageStep } from './pointImages.js';
 import { MapRenderer, MAX_PENDING_FRAMES, type MapDrawMetrics, type MapRendererOptions } from './renderer.js';
 import type { RowFlags } from './rowFlags.js';
@@ -70,6 +70,7 @@ interface WebglImage extends MapImage {
 }
 
 interface WebglMovingImage extends MapImage {
+  readonly target: WebglMovingTarget;
   readonly texture: WebGLTexture;
 }
 
@@ -83,7 +84,7 @@ export class MapWebglRenderer extends MapRenderer {
   private markArray: WebGLVertexArrayObject | null = null;
   private marks: { readonly paddingPx: number; readonly program: MarkProgram } | null = null;
   private readonly markPrograms = new Map<boolean, MarkProgram>();
-  private movingTarget: WebglMovingTarget | null = null;
+  private readonly movingTargets = new Map<MovingImagePurpose, WebglMovingTarget>();
   /** Signals of the frames that the GPU has not finished. */
   private pendingFrames: WebGLSync[] = [];
   private readonly points: Program;
@@ -148,7 +149,7 @@ export class MapWebglRenderer extends MapRenderer {
       if (part.kind === 'image') {
         gl.disable(gl.DEPTH_TEST);
         if (part.ground === undefined) this.coverage!.draw(0, 0, (part.image as WebglImage).image);
-        else this.movingTarget!.draw((part.image as WebglMovingImage).texture, part.ground);
+        else (part.image as WebglMovingImage).target.draw((part.image as WebglMovingImage).texture, part.ground);
         for (const own of [...part.parts, ...part.kept ?? []]) this.keepRows(own);
         drawCalls += 1;
         continue;
@@ -226,18 +227,19 @@ export class MapWebglRenderer extends MapRenderer {
     this.coverage?.release();
   }
 
-  beginMovingImage({ heightPx, widthPx }: MapFrame): boolean {
+  beginMovingImage({ heightPx, widthPx }: MapFrame, purpose: MovingImagePurpose): boolean {
     const { gl } = this;
     if (gl.isContextLost()) return false;
-    this.movingTarget ??= new WebglMovingTarget(gl);
-    this.movingTarget.begin(widthPx, heightPx);
+    let target = this.movingTargets.get(purpose);
+    if (target === undefined) this.movingTargets.set(purpose, target = new WebglMovingTarget(gl));
+    target.begin(widthPx, heightPx);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     return true;
   }
 
-  drawMovingImageStep(frame: MapFrame, { draws }: MovingImageStep): void {
+  drawMovingImageStep(frame: MapFrame, { draws }: MovingImageStep, purpose: MovingImagePurpose): void {
     const { gl } = this;
-    this.movingTarget!.bind();
+    this.movingTargets.get(purpose)!.bind();
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.depthFunc(gl.LESS);
@@ -251,13 +253,14 @@ export class MapWebglRenderer extends MapRenderer {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  endMovingImage(): WebglMovingImage {
-    const texture = this.movingTarget!.end();
-    return { dispose: () => this.gl.deleteTexture(texture), texture };
+  endMovingImage(purpose: MovingImagePurpose): WebglMovingImage {
+    const target = this.movingTargets.get(purpose)!;
+    const texture = target.end();
+    return { dispose: () => this.gl.deleteTexture(texture), target, texture };
   }
 
-  releaseMovingImageWork(): void {
-    this.movingTarget?.release();
+  releaseMovingImageWork(purpose: MovingImagePurpose): void {
+    this.movingTargets.get(purpose)?.release();
   }
 
   waitForGpu(): Promise<void> {
@@ -289,7 +292,7 @@ export class MapWebglRenderer extends MapRenderer {
     gl.deleteVertexArray(this.strokeArray);
     gl.deleteVertexArray(this.markArray);
     this.coverage?.dispose();
-    this.movingTarget?.dispose();
+    for (const target of this.movingTargets.values()) target.dispose();
     for (const { program } of this.markPrograms.values()) gl.deleteProgram(program);
     gl.deleteProgram(this.points.program);
     gl.deleteProgram(this.strokes.program);

@@ -190,8 +190,9 @@ function* visitPath({ altitude }: LayerData, path: PathLevels, test: ShapeTest, 
 
 /** Ways that go past rows without a position or behind a filter. */
 function* visitBridges(altitude: ArrayLike<number> | undefined, path: PathLevels, test: ShapeTest, rows: RowMask): Generator<undefined, void> {
-  let level = path.advanceTo(0);
-  for (; level === null; level = path.advanceTo(0)) yield;
+  const job = path.getScale(0);
+  for (; job.level === null; job.advance()) yield;
+  const { level } = job;
   const { count, x, y } = level;
   const touched = findTouchedBlocks(level.blocks, test);
   for (let index = 0; index < touched.length; index += 2) {

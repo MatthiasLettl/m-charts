@@ -260,7 +260,7 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   assert.ok(sizes.length === 3 && sizes.every((size) => size > 1_000_000 && size <= 4_000_000), sizes.join());
 }
 
-// Paths that no scale makes short enough lose ways everywhere, not only at the end of the table.
+// Paths that no scale makes short enough only lose hidden ways, wherever they are in the table.
 {
   const total = 8_500_000;
   const data: MapColumns = {
@@ -271,8 +271,9 @@ const readPoints = (part: MapStrokePart) => Array.from({ length: part.count }, (
   scene.setCamera({ viewport: { center: { x: 10, y: 0 }, zoom: 5 } });
   scene.finishOrders();
   const part = scene.getFrame(false).parts[0] as MapStrokePart;
-  assert.ok(part.count > 1_000_000 && part.count <= 4_000_000, `${part.count}`);
-  assert.ok(unitsToLon(part.points.data[(part.count - 1) * 6]!) > 19.99);
+  const places = new Set(Array.from({ length: part.count }, (_, index) => Math.round(unitsToLon(part.points.data[index * 6]!))));
+  assert.ok(part.count < 1000, `${part.count}`);
+  assert.deepEqual([...places].sort((left, right) => left - right), [-1, 1, 20, 21]);
 }
 
 // A selection keeps the view that it started with. A rectangle around a globe has no outline on the ground.
@@ -319,20 +320,7 @@ const getFlag = (flags: RowFlags, position: number) => flags.readPart(Math.floor
   // An image of all rows takes its place.
   assert.equal(countVisible(allRuns!), total / 2);
 }
-for (const pitch of [0, 80]) {
-  const total = 5_000_000;
-  const data: MapColumns = {
-    ids: [], x: Float64Array.from({ length: total }, (_, row) => row % 2 * 2 - 1), y: { lat: new Float64Array(total).fill(0.5) },
-  };
-  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, { viewport: { center: { x: 0, y: 0 }, pitch, zoom: 6 } }, data);
-  scene.finishOrders();
-  const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
-  let ways = 0;
-  for (let index = 1; index < count; index += 1) ways += Number(words[index * 6] !== words[index * 6 - 6]);
-  assert.ok(count <= 4_000_000 && ways > count / 4, `${pitch} ${count} ${ways}`);
-}
-
-// A sample of a path only has ways that exist, also in the outlines of its selected rows.
+// Millions of strokes on top of each other: the ones that others hide are missing, also in the outlines of selected rows.
 for (const pitch of [0, 80]) {
   const total = 5_000_000;
   const data: MapColumns = {
@@ -343,59 +331,33 @@ for (const pitch of [0, 80]) {
   scene.update({ selectedRows: Uint32Array.from({ length: total }, (_, row) => row) });
   scene.finishOrders();
   const { parts } = scene.getFrame(false);
-  assert.equal(parts.length % 3, 0);
+  assert.ok(!scene.isCoarse && parts.length % 3 === 0);
   // The renderer repeats the same parts for other copies of the world.
   for (const { count, points: { data: words } } of parts.slice(0, 2).concat(parts.slice(-1)) as readonly MapStrokePart[]) {
-    let ways = 0;
-    let diagonals = 0;
+    const ways = new Map<string, number>();
     for (let at = 6; at < count * 6; at += 6) {
       if ((words[at - 3]! & 0x1fff) === 0) continue;
-      ways += 1;
-      diagonals += Number(words[at] !== words[at - 6] && words[at + 1] !== words[at - 5]);
+      const way = [words[at - 6], words[at - 5], words[at], words[at + 1]].join();
+      ways.set(way, (ways.get(way) ?? 0) + 1);
     }
-    assert.ok(count <= 4_000_000 && ways > 1_000_000 && diagonals === 0, `${pitch} ${count} ${ways} ${diagonals}`);
+    // The four sides of a square, each of them more than once.
+    assert.equal(ways.size, 4);
+    assert.ok([...ways.values()].every((times) => times > 1 && times < 100), `${pitch} ${[...ways.values()].join()}`);
   }
 }
 
-// Up to the horizon, a sample has the same share of close and distant paths, and there is none when all of them have room.
-for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const) {
-  const x = new Float64Array((close + distant) * 3).fill(NaN);
-  const lat = new Float64Array(x.length);
-  for (let path = 0; path < close + distant; path += 1) {
-    const width = path < close ? 0.01 : 10;
-    x[path * 3] = 8.6 - width;
-    x[path * 3 + 1] = 8.6 + width;
-    lat.fill(path < close ? 0 : 45, path * 3, path * 3 + 3);
-  }
-  const look = (zoom: number): MapCameraState => ({ viewport: { center: { x: 8.6, y: 0 }, pitch: 80, zoom } });
-  const scene = createScene({ layers: [{ type: 'line', yKey: 'lat' }] }, look(12), { ids: [], x, y: { lat } });
-  const countWays = (isPreview: boolean) => {
-    const { count, points: { data: words } } = scene.getFrame(isPreview).parts[0] as MapStrokePart;
-    let ways = 0;
-    for (let index = 1; index < count; index += 1) {
-      ways += Number((words[index * 6 - 3]! & 0x1fff) !== 0 && Math.abs(unitsToLon(words[index * 6]!) - unitsToLon(words[index * 6 - 6]!)) < 1);
-    }
-    return ways;
-  };
-  scene.finishOrders();
-  assert.equal(countWays(false), close);
-  scene.setCamera(look(13));
-  const moving = countWays(true);
-  assert.ok(moving > close / 4, `${moving}`);
-  assert.equal(countWays(false), close);
-}
-
-// Long ways of a sample still follow a globe. Both ends of these are on its back.
+// Long ways follow a globe. Both ends of these are on its back.
 {
   const total = 3_000_000;
   const data: MapColumns = { ids: [], x: Float64Array.from({ length: total }, (_, row) => (row % 2 === 0 ? -80 : 80)), y: { lat: new Float64Array(total) } };
   const scene = createScene(
     { layers: [{ type: 'line', yKey: 'lat' }] }, { projection: 'globe', viewport: { center: { x: 0, y: 0 }, zoom: 1.5 } }, data,
   );
+  scene.finishOrders();
   const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
   let middle = 0;
   for (let index = 0; index < count; index += 1) middle += Number(Math.abs(unitsToLon(words[index * 6]!)) < 40);
-  assert.ok(count <= 4_000_000 && middle > count / 4, `${count} ${middle}`);
+  assert.ok(count < 10_000 && middle > count / 4, `${count} ${middle}`);
 }
 
 // Paths in any order of the table: a small view has room for all of its ways.
@@ -428,7 +390,7 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
   assert.equal(scene.getFrame(false).parts.length, 5);
 }
 
-// Many short paths stay strokes. Larger squares would make dots of them.
+// Many short paths stay strokes.
 {
   const paths = 600_000;
   const x = new Float64Array(paths * 3).fill(NaN);
@@ -442,7 +404,7 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
   const { count, points: { data: words } } = scene.getFrame(false).parts[0] as MapStrokePart;
   let ways = 0;
   for (let index = 1; index < count; index += 1) ways += Number((words[index * 6 - 3]! & 0x1fff) !== 0 && words[index * 6] !== words[index * 6 - 6]);
-  assert.equal(ways, paths);
+  assert.ok(ways > paths / 4 && ways >= count / 2, `${ways} of ${count}`);
 }
 
 // The outlines of a large selection follow a change to a globe.
@@ -665,35 +627,29 @@ function createPathTable(x: Uint32Array, y: Uint32Array, series?: Uint8Array, se
   const table = createPathTable(x, y);
   const levels = [24, 22, 20, 18, 16, 0].map((shift) => new PathLevels(table, undefined, false).get(shift));
   const camera = new MapCamera({ viewport: { bearing: 45, center: { x: unitsToLon(x[0]!), y: unitsToLat(y[0]!) }, pitch: 80, zoom: 11 } }, 800, 600);
-  const detail = new PathDetail(camera, 1, 1);
+  const detail = new PathDetail(camera, 1);
   const drawn: number[] = [];
-  assert.ok(detail.visit(levels, undefined, { depth: 0, size: 1 }, (row) => drawn.push(row) > 0));
-  assert.deepEqual(drawn, [...new Set(drawn)].sort((left, right) => left - right));
-  assert.deepEqual(drawn.slice(0, 50), Array.from({ length: 50 }, (_, row) => row));
-  // The last rows are in the same large square.
-  assert.ok(drawn.at(-1)! > rowCount * 0.9);
-  assert.ok(drawn.length < rowCount * 0.85, `${drawn.length} rows`);
-  assert.ok(detail.suits(camera, 1));
-  // A sample of a filtered path has only its own rows.
-  const mask = Uint32Array.from({ length: Math.ceil(rowCount / 32) }, () => Math.floor(random() * 2 ** 32));
-  const filtered = [26, 24, 22, 20, 18, 0].map((shift) => new PathLevels(table, mask, false).get(shift));
-  const wide = new PathDetail(camera, 1, 8);
-  for (const size of [1, 2, 3, 7]) {
-    let last = false;
-    assert.ok(wide.visit(filtered, mask, { depth: 0, size }, (row, _x, _y, hasNext) => {
-      assert.ok(isActive(row, mask), `row ${row} in a sample of ${size}`);
-      last = hasNext;
-      return true;
-    }));
-    assert.equal(last, false);
+  const [coarsest] = levels as [PathLevel];
+  // In pieces, a row at the end of one also starts the next one.
+  for (let from = 0; from < coarsest.count; from += 10) {
+    let isWay = false;
+    detail.visit(levels, from, Math.min(coarsest.count, from + 10), (row, _x, _y, hasNext) => {
+      drawn.push(row);
+      isWay = hasNext;
+    });
+    assert.equal(isWay, false);
   }
-  const turned = new MapCamera({ viewport: { ...camera.viewport, bearing: 80 } }, 800, 600);
-  assert.ok(!detail.suits(turned, 1));
+  const rows = [...new Set(drawn)];
+  assert.deepEqual(rows, [...rows].sort((left, right) => left - right));
+  assert.deepEqual(rows.slice(0, 50), Array.from({ length: 50 }, (_, row) => row));
+  // The last rows are in the same large square.
+  assert.ok(rows.at(-1)! > rowCount * 0.9);
+  assert.ok(rows.length < rowCount * 0.85, `${rows.length} rows`);
   // To the east, the west of the world is only in view on its next copy.
-  const toEast = new PathDetail(new MapCamera({ viewport: { bearing: 70, center: { x: 8, y: 48 }, pitch: 75, zoom: 4 } }, 1074, 817), 1, 1);
+  const toEast = new PathDetail(new MapCamera({ viewport: { bearing: 70, center: { x: 8, y: 48 }, pitch: 75, zoom: 4 } }, 1074, 817), 1);
   const getSquare = (degrees: number) => toEast.getSquare(degrees / 360 * 2 ** 32, -(2 ** 28), 0);
   assert.ok(getSquare(10) > 0 && getSquare(-150) > getSquare(170));
-  const toNorth = new PathDetail(new MapCamera({ viewport: { center: { x: 8, y: 48 }, pitch: 60, zoom: 8 } }, 400, 800), 1, 1);
+  const toNorth = new PathDetail(new MapCamera({ viewport: { center: { x: 8, y: 48 }, pitch: 60, zoom: 8 } }, 400, 800), 1);
   assert.equal(toNorth.getSquare(-(2 ** 31), 0, 0), -1);
 }
 

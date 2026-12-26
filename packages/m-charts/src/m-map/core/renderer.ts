@@ -3,10 +3,11 @@ import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
 import { visitParts } from './buffers.js';
 import type { MapCameraState } from './camera.js';
-import { MovingImages, type MovingImageBackend, type MovingImageStep } from './movingImages.js';
+import { MovingImages, type MovingImageBackend, type MovingImagePurpose, type MovingImageStep } from './movingImages.js';
 import { PointImages, type PointImageBackend, type PointImageStep, type SceneFrame } from './pointImages.js';
 import { MapScene, type MapFrame, type MapImage, type MapPart, type MapPointPart, type MapSceneOptions } from './scene.js';
 import { resolveMapSpec } from './spec.js';
+import { StrokeImages } from './strokeImages.js';
 import type { MapColumns, MapLooks, MapMetricsEvent, MapPlotSpec } from './types.js';
 
 /** A gesture ends when the view stays the same for this long. */
@@ -55,6 +56,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   private hasSize = false;
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly images = new PointImages(this, () => this.scheduleDraw());
+  private readonly strokeImages = new StrokeImages(this, () => this.scheduleDraw());
   private isGesture = false;
   /** Whether the last frame moved an image. */
   private isMoved = false;
@@ -87,13 +89,13 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   /** @internal */
   abstract releaseImageWork(): void;
   /** @internal See `MovingImageBackend`. */
-  abstract beginMovingImage(frame: MapFrame): boolean;
+  abstract beginMovingImage(frame: MapFrame, purpose: MovingImagePurpose): boolean;
   /** @internal */
-  abstract drawMovingImageStep(frame: MapFrame, step: MovingImageStep): void;
+  abstract drawMovingImageStep(frame: MapFrame, step: MovingImageStep, purpose: MovingImagePurpose): void;
   /** @internal */
-  abstract endMovingImage(): MapImage;
+  abstract endMovingImage(purpose: MovingImagePurpose): MapImage;
   /** @internal */
-  abstract releaseMovingImageWork(): void;
+  abstract releaseMovingImageWork(purpose: MovingImagePurpose): void;
   /** @internal */
   abstract waitForGpu(): Promise<unknown>;
   /** Whether the GPU still has frames to draw. Another one would only show up later. */
@@ -184,6 +186,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     clearTimeout(this.streamTimer);
     clearTimeout(this.idleTimer);
     this.images.dispose();
+    this.strokeImages.dispose();
     this.moving.dispose();
     this.release();
     this.emitMetrics({ phase: 'dispose' });
@@ -209,6 +212,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   /** After the GPU was lost with everything on it. */
   protected resetImages(): void {
     this.images.reset();
+    this.strokeImages.reset();
     this.moving.reset();
   }
 
@@ -229,8 +233,15 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     const sceneFrame = moved ?? this.scene.getFrame(isPreview);
     void this.prepareOrders();
     const prepareMs = performance.now() - startedAt;
-    const { frame, hasSamples } = moved === null && this.canDraw() ? this.images.apply(sceneFrame as SceneFrame, { isComplete, isPreview })
-      : { frame: sceneFrame, hasSamples: false };
+    let frame: MapFrame = sceneFrame;
+    let hasSamples = false;
+    if (moved === null && this.canDraw()) {
+      const points = this.images.apply(sceneFrame as SceneFrame, { isComplete, isPreview });
+      // Images of a sample would only be for a moment.
+      const strokes = this.strokeImages.apply(points.frame, { isComplete, isPreview: isPreview || this.scene.isCoarse });
+      ({ frame } = strokes);
+      hasSamples = points.hasSamples || strokes.hasSamples;
+    }
     const metrics = this.drawFrame(frame);
     if (metrics === null) return;
     this.emitMetrics({

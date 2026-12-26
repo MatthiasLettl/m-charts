@@ -10,13 +10,14 @@ import {
 import { MapCamera, type MapCameraState } from './camera.js';
 import { getWorldCopies, toAltitude, WORLD_UNITS, type MapPositions } from './mercator.js';
 import { PathDetail } from './pathDetail.js';
-import { hidesPaths, MAX_SHIFT, PathLevels, STROKE_START, WAY_BUDGET, type PathLevel } from './pathLevels.js';
+import { PathLevels, STROKE_START, type ChosenLevel, type PathLevel } from './pathLevels.js';
 import { PathTable } from './pathTable.js';
 import { PointOrder, type DrawnRows } from './pointOrder.js';
 import type { RowFlags } from './rowFlags.js';
 import { RowLooks } from './rowLooks.js';
-import { BLOCK_ROWS, createWayTest, findBlocks, hasPosition, isInSample, pickInGroup } from './spatialOrder.js';
+import { BLOCK_ROWS, findBlocks, hasPosition, isInSample, pickInGroup } from './spatialOrder.js';
 import { countSeries, DEFAULT_MAP_THEME, type ResolvedMapLayer, type ResolvedMapSpec } from './spec.js';
+import { containsArea, coversView, NO_WAY, type PathView } from './strokeCulling.js';
 import { createStrokeEnds, getPieceUnits, StrokeTrace, type StrokeEnds } from './strokeTrace.js';
 import type { MapColumns, MapLooks, MapRayLayer, MapTheme } from './types.js';
 import { getVisibleUnits, type UnitArea } from './viewport.js';
@@ -27,10 +28,13 @@ const MIN_PREVIEW_POINTS = 125_000;
 const MAX_STROKE_POINTS = 1_000_000;
 /** More of them can exceed a buffer of the GPU. Then an even sample is better than nothing. */
 const MAX_BUFFER_POINTS = 4_000_000;
-/** One of how many ways of a path to look at, to tell how many of them have room. */
-const ESTIMATE_WAYS = 64;
-/** The first scale of a view up to the horizon, which finer ones follow near the camera. */
-const HORIZON_POINTS = 300_000;
+/** Strokes in front of another one that hide it, when they are not transparent. */
+const MIN_LAYERS = 4;
+const MAX_LAYERS = 64;
+/** The rest of a stroke behind so many others that nobody sees it. */
+const HIDDEN_OPACITY = 0.02;
+/** Rather more points than some strokes that are missing. */
+const ROOM_FOR_ALL = 4;
 const MAX_PREVIEW_STROKE_POINTS = 300_000;
 /** Highlights of more rows only cover the visible area, and points then come from the rows of their layer. */
 const MAX_HIGHLIGHTS = 250_000;
@@ -73,6 +77,8 @@ export interface MapPointPart extends MapPartBase {
 }
 
 export interface MapStrokePart extends MapPartBase {
+  /** All visible strokes from back to front, in parts with a number of points, when this one only has the ones in front. */
+  readonly all: ((getMaxPoints: () => number) => Iterable<MapStrokePart>) | null;
   readonly kind: 'stroke';
   readonly count: number;
   /** Paths have one color even where they cross themselves. */
@@ -121,23 +127,42 @@ export interface MapSceneOptions extends MapLooks {
 
 /** Strokes for an area around the view at one scale. */
 interface StrokeImage {
+  /** See `MapStrokePart`. */
+  readonly all: MapStrokePart['all'];
   /** Null contains the whole world. */
   readonly area: UnitArea | null;
   readonly buffer: MapBuffer;
   readonly count: number;
-  /** For a view up to the horizon. */
-  readonly detail: PathDetail | null;
   /** A preview that a frame without a gesture replaces. */
   readonly isReduced: boolean;
   readonly key: string;
-  /** The rows of a path that it shows. */
+  /** The rows of a path that it shows, and the view they were made for. */
   readonly level: PathLevel | null;
+  readonly view: PathView | null;
   /** What its colors come from. */
   looks: RowLooks;
   readonly maxWay: number;
+  /** The one of the layer when the colors were made. */
+  opacity: number;
   readonly originX: number;
   readonly originY: number;
   readonly weight: number;
+}
+
+/** Which ways of a path to draw. */
+interface WayOptions {
+  /** Paths of a pixel, one behind the other. */
+  readonly layers: number;
+  readonly mask?: RowMask | undefined;
+  readonly pieceUnits: number;
+  /** One of so many ways. */
+  readonly thinning: number;
+}
+
+/** A row of a level, and the run of blocks with it. */
+interface WayPlace {
+  readonly place: number;
+  readonly run: number;
 }
 
 /** What a layer needs to draw and to find its rows. */
@@ -160,8 +185,6 @@ type ValuesByPositions = WeakMap<MapRowValues, { readonly values: MapRowValues; 
 interface LayerState extends LayerData {
   altitudes: ValuesByPositions;
   image: StrokeImage | null;
-  /** Larger squares in a view up to the horizon, when it has too many rows. */
-  coarseness: number;
   lookBuffer: MapBuffer | null;
   lookValues: ValuesByPositions;
   readonly points: StrokePoints;
@@ -201,7 +224,7 @@ export class MapScene {
   private previewPoints = 1_000_000;
   private selectedMask: RowMask | null = null;
   private selection: Highlight | null = null;
-  private selectionDetails: readonly (PathDetail | null)[] = [];
+  private selectionLevels: readonly (PathLevel | null)[] = [];
   private selectionScale = '';
   private seriesCount = 0;
   private state: MapCameraState;
@@ -466,7 +489,6 @@ export class MapScene {
           [altitude, endAltitude === altitude ? undefined : endAltitude], old?.altitudeRange, old && start,
         ),
         altitudes: new WeakMap(),
-        coarseness: last?.coarseness ?? 1,
         endAltitude,
         ends,
         image: last?.image ?? null,
@@ -592,11 +614,14 @@ export class MapScene {
   private createStrokeParts(state: LayerState, isPreview: boolean): MapPart[] {
     const image = this.getStrokeImage(state, isPreview);
     if (image.count === 0) return [];
-    return [this.createStrokePart(state, image.buffer, image.count, image.weight, image.maxWay)];
+    const part = this.createStrokePart(state, image.buffer, image.count, image.weight, image.maxWay);
+    // The colors have it already.
+    return [{ ...part, all: image.all, ...(state.points.weights !== null && { opacity: 1 }) }];
   }
 
   private createStrokePart({ layer, looks, path }: LayerState, points: MapBuffer, count: number, weight: number, maxWay: number): MapStrokePart {
     return {
+      all: null,
       copy: 0,
       count,
       haloColor: null,
@@ -627,21 +652,21 @@ export class MapScene {
   private getStrokeImage(state: LayerState, isPreview: boolean): StrokeImage {
     const { camera } = this;
     const { looks, path, points } = state;
+    const { opacityScale: opacity = 1 } = this.options;
     const startedAt = performance.now();
-    const shift = this.getShift();
     const isGlobe = camera.globeness > 0;
-    const margin = this.getMargin(state);
-    const visible = this.getArea(margin);
-    const isDetailed = path !== undefined && visible === null && !isGlobe && path.isLarge(shift, MAX_STROKE_POINTS);
-    const key = `${shift} ${isGlobe} ${isDetailed} ${looks.hasDashes}`;
+    const visible = this.getArea(this.getMargin(state));
+    const view = path === undefined ? null : this.getPathView(state, visible, isPreview);
+    const key = `${this.getShift()} ${isGlobe} ${looks.hasDashes} ${view?.layers}`;
     const last = state.image;
     if (last !== null && last.key === key && (isPreview || !last.isReduced) &&
-        (last.detail === null ? containsArea(last, visible, camera) : last.detail.suits(camera, this.pixelRatio))) {
+        (last.view === null || last.level!.cover === null ? containsArea(last.area, last, visible, camera) : coversView(last.view, view!))) {
       this.isCoarse ||= last.isReduced;
-      if (last.looks !== looks) {
-        looks.paintStrokes(points, path !== undefined);
+      if (last.looks !== looks || (points.weights !== null && last.opacity !== opacity)) {
+        looks.paintStrokes(points, path !== undefined, opacity);
         touchMapBuffer(last.buffer);
         last.looks = looks;
+        last.opacity = opacity;
       }
       return last;
     }
@@ -654,35 +679,35 @@ export class MapScene {
     const area = visible === null ? null : growArea(visible, 0.5);
     const pieceUnits = isGlobe ? getPieceUnits(camera.radiusPx) : Infinity;
     const limit = isPreview ? MAX_PREVIEW_STROKE_POINTS : MAX_STROKE_POINTS;
-    let detail: PathDetail | null = null;
-    let level: PathLevel | null = null;
+    const chosen = path?.choose(view!);
+    // Still the same sample.
+    if (chosen?.isReady === false && last !== null && last.level === chosen.level && last.key === key && last.looks === looks &&
+        containsArea(last.area, last, visible, camera)) {
+      this.isCoarse = true;
+      return last;
+    }
+    let all: StrokeImage['all'] = null;
     let isReduced: boolean;
     let weight = 1;
-    if (path === undefined) {
+    if (chosen === undefined) {
       const drawn = this.addStrokes(state, points, area, pieceUnits, limit);
       weight = drawn.weight;
       isReduced = drawn.isDraft || (isPreview && weight > 1);
-    } else if (isDetailed) {
-      const { isReady, levels } = path.chooseScales(shift, HORIZON_POINTS);
-      const drawn = this.addDetailedPaths(state, points, levels, shift, isPreview);
-      ({ detail } = drawn);
-      level = levels.at(-1)!;
-      isReduced = !isReady || (isPreview && drawn.canRefine);
     } else {
-      const { originX, originY } = camera;
-      const chosen = path.choose({ area, isPreview, maxPoints: limit, originX, originY, shift });
-      const drawn = this.addPaths(state, points, area, pieceUnits, chosen.level, limit);
-      ({ level } = drawn);
-      isReduced = !chosen.isReady || (isPreview && (level.shift > shift || drawn.thinning > 1));
+      const { hasAll, thinning } = this.addPaths(state, points, chosen, pieceUnits);
+      isReduced = !chosen.isReady || (isPreview && thinning > 1);
+      if (!hasAll && chosen.isReady) all = (getMaxPoints) => this.createWays(state, chosen, pieceUnits, getMaxPoints);
     }
-    looks.paintStrokes(points, path !== undefined);
+    looks.paintStrokes(points, path !== undefined, opacity);
     this.isCoarse ||= isReduced;
     const buffer = last?.buffer ?? createMapBuffer(points.words, 0);
     buffer.data = points.words;
     buffer.length = points.count * STROKE_WORDS;
     touchMapBuffer(buffer);
+    const { originX, originY } = chosen?.view.camera ?? camera;
     state.image = {
-      area, buffer, count: points.count, detail, isReduced, key, level, looks, maxWay: points.maxWay, originX: camera.originX, originY: camera.originY, weight,
+      all, area: chosen === undefined ? area : chosen.view.area, buffer, count: points.count, isReduced, key, level: chosen?.level ?? null, looks,
+      maxWay: points.maxWay, opacity, originX, originY, view: chosen?.view ?? null, weight,
     };
     state.preparedAt = performance.now();
     // A view at rest has more points than the ones on the way.
@@ -690,139 +715,123 @@ export class MapScene {
     return state.image;
   }
 
-  /** Rows for a view up to the horizon, with as much detail as there are levels. With a mask only the ways that start at its rows. */
-  private addDetailedPaths(
-    state: LayerState, out: StrokePoints, levels: readonly PathLevel[], shift: number, isPreview: boolean, mask?: RowMask,
-  ): { readonly canRefine: boolean; readonly detail: PathDetail } {
-    // The squares can grow until they would hide short paths. After that there are fewer ways between rows.
-    const maxCoarseness = 2 ** (state.path!.getSample().findShift(null, 0, 0, shift, Math.min(MAX_SHIFT, shift + 8), 0) - shift);
-    let coarseness = Math.min(maxCoarseness, state.coarseness);
-    // Ways of a level with many rows are short enough to leave some of them out as a whole.
-    const known = levels.findIndex(({ count }) => count >= MAX_STROKE_POINTS);
-    const depth = known < 0 ? levels.length - 1 : known;
-    const createDetail = () => new PathDetail(this.camera, this.pixelRatio, coarseness);
-    // A few ways tell how many points all of them have, and how many when each of them is on its own.
-    const estimate = () => {
-      let [all, cuts] = [0, 0];
-      createDetail().visit(levels, mask, { depth, size: ESTIMATE_WAYS }, (_row, _x, _y, _hasNext, isCut = false) => {
-        if (isCut) cuts += 1;
-        else all += 1;
-        return true;
-      });
-      return { all: all * ESTIMATE_WAYS, alone: (all + cuts) * ESTIMATE_WAYS };
+  private getPathView({ altitudeRange: [low, high], looks }: LayerState, visible: UnitArea | null, isPreview: boolean, only?: RowMask): PathView {
+    const { camera, pixelRatio } = this;
+    const isGlobe = camera.globeness > 0;
+    const opacity = looks.opacity * (this.options.opacityScale ?? 1);
+    // As a power of 2, so that small changes keep the strokes.
+    const layers = 2 ** Math.ceil(Math.log2(Math.log(HIDDEN_OPACITY) / Math.log(1 - Math.min(0.99, Math.max(0.01, opacity)))));
+    return {
+      area: visible === null ? null : growArea(visible, 0.5),
+      camera,
+      copies: this.getCopies(),
+      detail: visible === null && !isGlobe ? new PathDetail(camera, pixelRatio) : null,
+      isOnScreen: visible === null || low !== 0 || high !== 0,
+      isPreview,
+      layers: Math.min(MAX_LAYERS, Math.max(MIN_LAYERS, layers)),
+      maxPoints: isPreview ? MAX_PREVIEW_STROKE_POINTS : MAX_STROKE_POINTS,
+      ...(only && { only }),
+      pixelRatio,
+      shift: this.getShift(),
+      visible,
     };
-    let points = estimate();
-    // Outlines have the same squares as the path, and views on the way the ones of the last view at rest.
-    if (!isPreview && mask === undefined) {
-      while (points.all > MAX_STROKE_POINTS && coarseness < maxCoarseness) {
-        coarseness *= 2;
-        points = estimate();
-      }
-      while (points.all < MAX_STROKE_POINTS / 2 && coarseness > 1) {
-        coarseness /= 2;
-        const finer = estimate();
-        if (finer.all > MAX_STROKE_POINTS) {
-          coarseness *= 2;
-          break;
-        }
-        points = finer;
-      }
-      state.coarseness = coarseness;
-    }
-    const limit = (isPreview ? MAX_PREVIEW_STROKE_POINTS : MAX_STROKE_POINTS) * WAY_BUDGET;
-    let thinning = points.all <= limit * 0.95 ? 1 : Math.max(2, Math.ceil(points.alone / limit * 1.05));
-    const distances = this.getDistances(state);
-    for (;;) {
-      const detail = createDetail();
-      out.clear();
-      const isComplete = detail.visit(levels, mask, { depth, size: thinning }, (row, x, y, hasNext) => {
-        out.add(x, y, row, hasNext, distances === null ? 0 : distances[row]!, toAltitude(state.altitude, row));
-        return out.count < limit;
-      });
-      if (isComplete) return { canRefine: thinning > 1 || (coarseness > 1 && points.all < MAX_STROKE_POINTS / 2), detail };
-      // The estimate was too low.
-      thinning = Math.max(2, Math.ceil(thinning * 1.5));
-    }
   }
 
   /**
-   * Draws the rows of a scale, or of a coarser one when that adds too many
-   * strokes for one frame. If that would hide short paths, it draws a sample of
-   * the ways between rows. With a mask only the ways that start at its rows.
+   * Draws the rows of a level. When some strokes hide others, it leaves out the
+   * ones behind the most others until the rest has room. With a mask only the
+   * ways that start at its rows.
    */
-  private addPaths(
-    state: LayerState, out: StrokePoints, area: UnitArea | null, pieceUnits: number, first: PathLevel, maxPoints: number, mask?: RowMask,
-  ): { readonly level: PathLevel; readonly thinning: number } {
-    const { camera: { originX, originY } } = this;
-    const { altitude, path } = state;
-    const maxShift = Math.min(MAX_SHIFT, this.getShift() + 8);
+  private addPaths(state: LayerState, out: StrokePoints, chosen: ChosenLevel, pieceUnits: number, mask?: RowMask): {
+    readonly hasAll: boolean; readonly thinning: number;
+  } {
+    const { level: { blocks, count, cover }, view: { area, camera: { originX, originY }, maxPoints } } = chosen;
+    const visible = findBlocks(blocks, area, originX, originY);
+    /** Rows by the number of paths in front of them. */
+    const sizes = new Uint32Array(NO_WAY + 1);
+    let total = 0;
+    for (let index = 0; index < visible.length; index += 2) {
+      const [from, end] = [visible[index]! * BLOCK_ROWS, Math.min(count, visible[index + 1]! * BLOCK_ROWS)];
+      total += end - from;
+      if (cover === null) sizes[0]! += end - from;
+      else for (let at = from; at < end; at += 1) sizes[cover.ranks[at]!]! += 1;
+    }
+    let layers = 1;
+    let size = sizes[0]!;
+    while (layers < NO_WAY && size + sizes[layers]! <= maxPoints) size += sizes[layers++]!;
+    // Every way of a sample has two points.
+    const limit = maxPoints * ROOM_FOR_ALL;
+    const thinning = size <= limit ? 1 : Math.ceil(size * 2 / limit);
+    out.clear();
+    this.addWays(state, out, chosen, { layers, mask, pieceUnits, thinning }, visible, { place: 0, run: 0 }, Infinity);
+    return { hasAll: size === total - sizes[NO_WAY]!, thinning };
+  }
+
+  /** Goes on with the ways of a level until there are `maxPoints` more or less. Null when nothing is left. */
+  private addWays(
+    state: LayerState, out: StrokePoints, { level: { count, cover, rows, x, y } }: ChosenLevel,
+    { layers, mask, pieceUnits, thinning }: WayOptions, runs: readonly number[], start: WayPlace, maxPoints: number,
+  ): WayPlace | null {
+    const { altitude } = state;
     const distances = this.getDistances(state);
-    let level = first;
-    let thinning = 1;
-    /** Whether no coarser scale takes the place of this one. */
-    let isLast = false;
-    for (;;) {
-      out.clear();
-      const { count, rows, x, y } = level;
-      const visible = findBlocks(level.blocks, area, originX, originY);
-      let size = 0;
-      for (let index = 0; index < visible.length; index += 2) size += (visible[index + 1]! - visible[index]!) * BLOCK_ROWS;
-      // Neighbors in the table can be far away from each other, so the blocks of many short paths can cover the world.
-      const isWayVisible = size > maxPoints ? createWayTest(level, area, originX, originY) : null;
-      const isEverything = isWayVisible === null && mask === undefined && thinning === 1;
-      const isDrawn = (index: number, row: number, next: number): boolean => isInSample(row, thinning) &&
-        (mask === undefined || (mask[row >>> 5]! >>> (row & 31) & 1) === 1) && (isWayVisible === null || isWayVisible(index, next));
-      const add = (index: number, row: number, isVisible: boolean) => {
-        out.add(x[index]!, y[index]!, row, isVisible, distances === null ? 0 : distances[row]!, toAltitude(altitude, row));
-      };
-      const getLimit = () => (isLast ? maxPoints * WAY_BUDGET : maxPoints);
-      let seen = 0;
-      /** Takes a coarser scale or fewer ways when there are too many points. */
-      const reduce = (): boolean => {
-        if (out.count <= getLimit()) return false;
-        if (!isLast) {
-          const coarser = level.shift + 2 > maxShift ? undefined : path!.getCoarser(level);
-          isLast = coarser === undefined || hidesPaths(level.lines, coarser.lines, count);
-          if (!isLast) {
-            level = coarser!;
-            return true;
-          }
+    /** The last ones stand for the ones behind them. An outline has none. */
+    const getWeight = (index: number): number =>
+      (cover === null || mask !== undefined || cover.ranks[index] !== layers - 1 ? 1 : cover.counts[index]! - layers + 1);
+    const add = (index: number, row: number, isVisible: boolean) => {
+      out.add(x[index]!, y[index]!, row, isVisible, distances === null ? 0 : distances[row]!, toAltitude(altitude, row), getWeight(index));
+    };
+    for (let { run, place } = start; run < runs.length; run += 2, place = 0) {
+      const end = Math.min(count, runs[run + 1]! * BLOCK_ROWS);
+      let isOpen = false;
+      for (let at = Math.max(place, runs[run]! * BLOCK_ROWS); at < end; at += 1) {
+        const entry = rows[at]!;
+        const row = entry & ~STROKE_START;
+        if (out.count >= maxPoints) {
+          if (isOpen) add(at, row, false);
+          return { place: at, run };
         }
-        const total = out.count * size / Math.max(1, seen);
-        if (total <= getLimit()) return false;
-        thinning = getThinning(total, getLimit(), thinning);
-        return true;
-      };
-      let isReduced = false;
-      for (let index = 0; index < visible.length && !isReduced; index += 2) {
-        const end = Math.min(count, visible[index + 1]! * BLOCK_ROWS);
-        let isOpen = false;
-        for (let at = visible[index]! * BLOCK_ROWS; at < end; at += 1) {
-          const entry = rows[at]!;
-          const row = entry & ~STROKE_START;
-          const hasNext = at + 1 < count && rows[at + 1]! < STROKE_START;
-          if (hasNext && (isEverything || isDrawn(at, row, at + 1))) {
-            add(at, row, true);
-            if (pieceUnits !== Infinity) {
-              const next = rows[at + 1]!;
-              this.trace.setLine(x[at]!, y[at]!, x[at + 1]!, y[at + 1]!, pieceUnits);
-              this.addTrace(out, row, x[at]!, y[at]!, toAltitude(altitude, row), toAltitude(altitude, next), distances === null ? 0 : distances[row]!);
-            }
-            isOpen = true;
-          } else if (isOpen) {
-            add(at, row, false);
-            isOpen = false;
-          } else if (!hasNext && entry >= STROKE_START && (isEverything || isDrawn(at, row, at))) {
-            // A path of one point is a dot.
-            add(at, row, true);
-            add(at, row, false);
+        const hasNext = at + 1 < count && rows[at + 1]! < STROKE_START;
+        const isDrawn = (hasNext || entry >= STROKE_START) && (cover === null || cover.ranks[at]! < layers) &&
+          (thinning === 1 || isInSample(row, thinning)) && (mask === undefined || hasPosition(mask, row));
+        if (isDrawn && hasNext) {
+          add(at, row, true);
+          if (pieceUnits !== Infinity) {
+            const next = rows[at + 1]!;
+            this.trace.setLine(x[at]!, y[at]!, x[at + 1]!, y[at + 1]!, pieceUnits);
+            this.addTrace(out, row, x[at]!, y[at]!, toAltitude(altitude, row), toAltitude(altitude, next), distances === null ? 0 : distances[row]!, getWeight(at));
           }
-          seen += 1;
-          if ((at & 1023) === 1023 && (isReduced = reduce())) break;
+          isOpen = true;
+        } else if (isOpen) {
+          add(at, row, false);
+          isOpen = false;
+        } else if (isDrawn) {
+          // A path of one point is a dot.
+          add(at, row, true);
+          add(at, row, false);
         }
-        if (isOpen && !isReduced) add(end, rows[end]!, false);
       }
-      if (!isReduced && !reduce()) return { level, thinning };
+      if (isOpen) add(end, rows[end]!, false);
+    }
+    return null;
+  }
+
+  /** All strokes of a level in parts with a number of points, from back to front. The next part uses the same memory. */
+  private* createWays(state: LayerState, chosen: ChosenLevel, pieceUnits: number, getMaxPoints: () => number): Generator<MapStrokePart, void> {
+    const { level: { blocks }, view: { area, camera: { originX, originY } } } = chosen;
+    const { opacityScale: opacity = 1 } = this.options;
+    const points = new StrokePoints();
+    const buffer = createMapBuffer(points.words, 0);
+    const visible = findBlocks(blocks, area, originX, originY);
+    let next: WayPlace | null = { place: 0, run: 0 };
+    while (next !== null) {
+      points.clear();
+      next = this.addWays(state, points, chosen, { layers: NO_WAY, pieceUnits, thinning: 1 }, visible, next, getMaxPoints());
+      if (points.count === 0) continue;
+      state.looks.paintStrokes(points, true);
+      buffer.data = points.words;
+      buffer.length = points.count * STROKE_WORDS;
+      touchMapBuffer(buffer);
+      yield { ...this.createStrokePart(state, buffer, points.count, 1, points.maxWay), opacity };
     }
   }
 
@@ -864,14 +873,16 @@ export class MapScene {
   }
 
   /** The points of a trace after its start and before its end. */
-  private addTrace(out: StrokePoints, row: number, x: number, y: number, altitude: number, endAltitude: number, distance: number): void {
+  private addTrace(
+    out: StrokePoints, row: number, x: number, y: number, altitude: number, endAltitude: number, distance: number, weight = 1,
+  ): void {
     const { trace } = this;
     let way = distance;
     for (let index = 1; index < trace.count - 1; index += 1) {
       way += Math.hypot(trace.x[index]! - trace.x[index - 1]!, trace.y[index]! - trace.y[index - 1]!);
       out.add(
         (x + trace.x[index]!) >>> 0, clampUnits(y + trace.y[index]!), row, true, way >>> 0,
-        altitude + (endAltitude - altitude) * index / (trace.count - 1),
+        altitude + (endAltitude - altitude) * index / (trace.count - 1), weight,
       );
     }
   }
@@ -888,7 +899,7 @@ export class MapScene {
     const { ends, order } = state;
     const { isDraft, rows, runs: [runs], weight } = order.getDrawn([area], camera.originX, camera.originY, maxPoints / 2, { ends });
     const total = runs!.reduce((sum, count, index) => sum + (index % 2 === 1 ? count : 0), 0);
-    const limit = maxPoints * WAY_BUDGET;
+    const limit = maxPoints * ROOM_FOR_ALL;
     for (let step = 1; ;) {
       const seen = this.addRuns(state, out, rows, runs!, step, pieceUnits, limit);
       if (out.count <= limit) return { isDraft, weight: weight * step };
@@ -970,15 +981,16 @@ export class MapScene {
     const last = this.selection;
     const isLarge = getRowsCount(this.options.selectedRows) > MAX_HIGHLIGHTS;
     const scaleKey = this.getScaleKey(isLarge);
-    const details = isLarge ? this.getLayers().map(({ image }) => image?.detail ?? null) : [];
-    if (last !== null && details.every((detail, index) => detail === (this.selectionDetails[index] ?? null)) && this.selectionScale === scaleKey &&
-        (last.window === null || containsArea(last.window, this.getArea(0), camera))) return last;
+    // Paths have the same strokes as in the layer.
+    const levels = isLarge ? this.getLayers().map(({ image }) => image?.level ?? null) : [];
+    if (last !== null && levels.every((level, index) => level === (this.selectionLevels[index] ?? null)) && this.selectionScale === scaleKey &&
+        (last.window === null || containsArea(last.window.area, last.window, this.getArea(0), camera))) return last;
     if (last !== null && isPreview) {
       this.isCoarse = true;
       return last;
     }
     this.selectionScale = scaleKey;
-    this.selectionDetails = details;
+    this.selectionLevels = levels;
     const mask = this.getSelectedMask();
     const halo = this.theme.selectedOverlayColor;
     if (!isLarge) {
@@ -999,11 +1011,9 @@ export class MapScene {
       if (layer.type === 'point' && order.isReady) return [];
       if (path !== undefined) {
         const points = new StrokePoints();
-        const { detail, level } = this.getStrokeImage(state, false);
-        // The same rows as the path itself, but not the last word until it is ready.
-        if (state.image!.isReduced) this.selectionScale = '';
-        if (detail !== null) this.addDetailedPaths(state, points, path.chooseScales(this.getShift(), HORIZON_POINTS).levels, this.getShift(), false, mask);
-        else this.addPaths(state, points, area, pieceUnits, level!, MAX_STROKE_POINTS, mask);
+        const chosen = path.choose(this.getPathView(state, this.getArea(this.getMargin(state)), false, mask));
+        if (!chosen.isReady) this.selectionScale = '';
+        this.addPaths(state, points, chosen, pieceUnits, mask);
         return this.createStrokeHighlight(state, points, halo, SELECTION_HALO_CSS_PX);
       }
       const rows: number[] = [];
@@ -1126,10 +1136,6 @@ function getValuesOf(known: ValuesByPositions, positions: MapRowValues, size: nu
   return Object.assign(entry.values, { length, write });
 }
 
-/** One of how many ways between rows has room. Ways of a sample do not share their ends. */
-const getThinning = (points: number, limit: number, last = 1): number =>
-  Math.max(last + 1, Math.ceil(points * (last === 1 ? 2 : last) / limit * 1.05));
-
 const clampUnits = (units: number) => Math.min(WORLD_UNITS - 1, Math.max(0, units));
 
 /** With the range of the rows before `start`. */
@@ -1168,15 +1174,4 @@ function growArea(area: UnitArea, share: number): UnitArea {
   const roomX = (area.maxX - area.minX) * share;
   const roomY = (area.maxY - area.minY) * share;
   return { maxX: area.maxX + roomX, maxY: area.maxY + roomY, minX: area.minX - roomX, minY: area.minY - roomY };
-}
-
-function containsArea(
-  { area, originX, originY }: { readonly area: UnitArea | null; readonly originX: number; readonly originY: number },
-  inner: UnitArea | null, camera: MapCamera,
-): boolean {
-  if (area === null) return true;
-  if (inner === null) return false;
-  const x = (camera.originX - originX) | 0;
-  const y = camera.originY - originY;
-  return inner.minX + x >= area.minX && inner.maxX + x <= area.maxX && inner.minY + y >= area.minY && inner.maxY + y <= area.maxY;
 }

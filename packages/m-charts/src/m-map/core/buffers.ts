@@ -89,16 +89,19 @@ export class StrokePoints {
   /** Steps to the east or west of the longest stroke. */
   maxWay = 0;
   rows = new Uint32Array(1024);
+  /** How many strokes one stands for, or null when none stands for others. */
+  weights: Uint8Array | null = null;
   words = new Uint32Array(1024 * STROKE_WORDS);
   private floats = new Float32Array(this.words.buffer);
 
   clear(): void {
     this.count = 0;
     this.maxWay = 0;
+    this.weights = null;
   }
 
   /** `RowLooks.paintStrokes` adds the color and the style. */
-  add(x: number, y: number, row: number, isVisible: boolean, distance: number, altitude: number): void {
+  add(x: number, y: number, row: number, isVisible: boolean, distance: number, altitude: number, weight = 1): void {
     const at = this.count * STROKE_WORDS;
     if (at + STROKE_WORDS > this.words.length) this.grow();
     const { words } = this;
@@ -112,6 +115,8 @@ export class StrokePoints {
     words[at + 4] = distance;
     this.floats[at + 5] = altitude;
     this.rows[this.count] = row;
+    if (weight > 1) this.weights ??= new Uint8Array(this.rows.length);
+    if (this.weights !== null) this.weights[this.count] = weight;
     this.count += 1;
   }
 
@@ -120,6 +125,11 @@ export class StrokePoints {
     const rows = new Uint32Array(this.rows.length * 2);
     words.set(this.words);
     rows.set(this.rows);
+    if (this.weights !== null) {
+      const weights = new Uint8Array(rows.length);
+      weights.set(this.weights);
+      this.weights = weights;
+    }
     this.words = words;
     this.rows = rows;
     this.floats = new Float32Array(words.buffer);

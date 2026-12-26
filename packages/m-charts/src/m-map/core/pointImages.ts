@@ -247,15 +247,20 @@ function findGroups(frame: SceneFrame): Group[] {
 
 /** Changes with everything that changes the image, except for the rows. */
 function getKey(frame: MapFrame, part: MapPointPart): number[] {
-  const uniforms = new ArrayBuffer(MAP_UNIFORM_BYTES);
-  writeMapUniforms(frame, part, uniforms);
   const { altitudes, flags, looks, positions } = part;
-  return [
-    ...new Uint32Array(uniforms), positions.version, ...('data' in looks ? looks.data : [looks.version]), altitudes?.version ?? 0, flags?.version ?? 0,
-  ];
+  return getPartKey(frame, part, [
+    positions.version, ...('data' in looks ? looks.data : [looks.version]), altitudes?.version ?? 0, flags?.version ?? 0,
+  ]);
 }
 
-const equalValues = (left: readonly number[], right: readonly number[]): boolean =>
+/** The view and the settings of a part, together with the versions of its data. */
+export function getPartKey(frame: MapFrame, part: MapPart, versions: readonly number[]): number[] {
+  const uniforms = new ArrayBuffer(MAP_UNIFORM_BYTES);
+  writeMapUniforms(frame, part, uniforms);
+  return [...new Uint32Array(uniforms), ...versions];
+}
+
+export const equalValues = (left: readonly number[], right: readonly number[]): boolean =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
 /** For each part the rows in front of the ones of an earlier group. Null when anything else is different. */
