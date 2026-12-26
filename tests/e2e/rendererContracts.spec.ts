@@ -13,7 +13,7 @@ test.beforeEach(async ({ page }) => {
   errors.set(page, messages);
   page.on('pageerror', (error) => messages.push(error.message));
   page.on('console', (message) => {
-    if (message.type() === 'error' || /INVALID_OPERATION|INVALID_VALUE|GPUValidationError/.test(message.text())) messages.push(message.text());
+    if (message.type() === 'error' || /INVALID_OPERATION|INVALID_VALUE|GPUValidationError|Invalid CommandBuffer/.test(message.text())) messages.push(message.text());
   });
   await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
 });

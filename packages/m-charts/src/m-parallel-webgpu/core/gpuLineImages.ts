@@ -262,7 +262,10 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   composite(target: GPUTexture, pictures: readonly LinePicture<GpuLineImage>[], look: LineComposite): number {
     const { background } = look;
     const { height } = target;
-    const visible = pictures.filter(({ area, images }) => area.right > area.left && images.some((image) => image !== null));
+    // The canvas can be smaller than these pictures until the next draw. A rectangle outside of it would also
+    // throw away the counts that are submitted together with this pass.
+    const visible = pictures.filter(({ area, images }) =>
+      area.right > area.left && area.right <= target.width && images.some((image) => image !== null));
     this.reserve(visible.length * 256);
     const uniforms = visible.map(({ area, images }) => {
       const data = new ArrayBuffer(144);

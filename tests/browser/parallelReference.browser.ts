@@ -4,6 +4,8 @@ import type { ParallelAxisViewports } from '../../packages/m-charts/src/plots/in
 interface Case {
   axes?: number;
   brush?: { max: number; min: number };
+  /** Hides the plot while it still counts. */
+  hides?: boolean;
   renderer: 'webgl2' | 'webgpu';
   rows: number;
   styled?: boolean;
@@ -17,7 +19,7 @@ const FIRST_ALPHA = 0.22;
 const SELECTED_ALPHA = 0.92 * 0.95;
 
 /** Compares the picture of a plot with one that adds up every line on its own. */
-export async function compareWithReference({ axes = 3, brush, renderer, rows, styled = false, viewports = {} }: Case) {
+export async function compareWithReference({ axes = 3, brush, hides = false, renderer, rows, styled = false, viewports = {} }: Case) {
   let seed = 11;
   const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
   const names = Array.from({ length: axes }, (_, axis) => `v${axis}`);
@@ -36,6 +38,12 @@ export async function compareWithReference({ axes = 3, brush, renderer, rows, st
   try {
     plot.commands.setAxisViewports(viewports);
     if (brush) plot.commands.commitBrushIntervals({ v0: brush });
+    if (hides) {
+      host.style.display = 'none';
+      plot.commands.resize();
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      host.style.display = '';
+    }
     await new Promise((resolve) => setTimeout(resolve, 400));
     const canvas = host.querySelector('canvas')!;
     const { height, width } = canvas;

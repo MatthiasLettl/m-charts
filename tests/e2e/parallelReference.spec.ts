@@ -11,6 +11,7 @@ const cases = {
   'many axes': { axes: 8, rows: 40_000 },
   'more rows than the CPU counts for WebGPU': { rows: 250_000 },
   'a few lines': { rows: 60 },
+  'a plot that was hidden while it counted': { hides: true, rows: 250_000, viewports: { v0: { max: 90, min: 10 } } },
 };
 
 for (const renderer of ['webgl2', 'webgpu'] as const) {
