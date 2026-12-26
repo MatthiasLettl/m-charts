@@ -206,12 +206,10 @@ export async function measureStream(request: StreamRequest) {
   let error: string | undefined;
   await plot.streaming.done.catch((reason) => { error = String(reason).slice(0, 200); });
   const arrivedAt = performance.now();
-  isArriving = isRunning = false;
+  isArriving = false;
   if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
   const idleAt = performance.now();
   // Charts draw in several steps. The last one counts.
-  isRunning = true;
-  port2.postMessage(0);
   while (performance.now() - Math.max(lastAt, idleAt) < 400) await sleep(20);
   isRunning = false;
   port1.close();
