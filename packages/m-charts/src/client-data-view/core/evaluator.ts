@@ -6,7 +6,7 @@ import { getFieldLength } from './fieldDecoding.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
 import { combineRowMasks, createFullRowMask, getRowMaskCount, type RowMask } from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
-import { evaluateTransformation } from './transformations.js';
+import { evaluateTransformation, type KnownFormulas } from './transformations.js';
 import type {
   ClientDataField,
   ClientDataPredicate,
@@ -24,6 +24,8 @@ interface EvaluationCache {
   allRows: RowMask | null;
   filters: string;
   transformations: string;
+  /** What the formulas of the state calculate, with or without a filter. */
+  formulas: KnownFormulas;
   postFilters: string;
   sourceMask: RowMask;
   styles: string;
@@ -85,11 +87,15 @@ function evaluateStages(
   const fields: Record<string, ClientDataField> = reuseTransformations
     ? previous.evaluation.fields
     : hasTransforms ? { ...dataset.fields } : dataset.fields;
+  const formulas: KnownFormulas = reuseTransformations ? previous.formulas : new Map();
   if (!reuseTransformations) {
     for (const transformation of state.transformations) {
       if (transformation.enabled === false) continue;
       fields[transformation.output] = evaluateTransformation(
-        transformation, { activeMask: sourceMask, cache: columnCache, compileNested: validatedPredicate, fields, rowCount },
+        transformation, {
+          activeMask: sourceMask, cache: columnCache, compileNested: validatedPredicate, fields,
+          formulas: { known: previous?.formulas ?? new Map(), used: formulas }, rowCount,
+        },
       );
     }
   }
@@ -109,7 +115,7 @@ function evaluateStages(
     ? previous.evaluation.styles
     : evaluateStyles(
       state.styles, fields, activeMask, rowCount, validatedPredicate, columnCache,
-      previous?.styles === stylesKey && previous.evaluation.fields === fields ? previous.evaluation.styles : undefined,
+      previous?.styles === stylesKey ? previous.evaluation : undefined,
     );
   const styleMs = reuseStyles ? 0 : performance.now() - styleStartedAt;
   return {
@@ -118,6 +124,7 @@ function evaluateStages(
     postFilters: postFiltersKey,
     sourceMask,
     transformations: transformationsKey,
+    formulas,
     styles: stylesKey,
     evaluation: createEvaluation({
       activeMask,

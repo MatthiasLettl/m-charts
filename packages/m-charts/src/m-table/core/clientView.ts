@@ -1,5 +1,6 @@
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
 import { decodeClientField, isClientSource } from '../../client-data-view/core/encoding.js';
+import { getFormula } from '../../client-data-view/core/formulaColumn.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet, type ClientDataView, type ClientDataViewState,
   type CreateClientDataViewOptions,
@@ -84,7 +85,7 @@ export function createTableViewReader({ fieldByKey, view }: TableClientViewBindi
       const shown = own && resolveIndexDisplay(own, columns.axisByColumn?.[key]).values;
       const isUnchanged = own !== undefined && isClientSource(field, shown!);
       return [getColumnId(column), isUnchanged
-        ? createColumnSource(own, rowCount, columns.axisByColumn?.[key], kind) : createColumnSource(field.values, rowCount, undefined, kind ?? field.kind)];
+        ? createColumnSource(own, rowCount, columns.axisByColumn?.[key], kind) : createColumnSource(getFormula(field)?.column.getValues() ?? field.values, rowCount, undefined, kind ?? field.kind)];
     }));
     const mode = view.getState().sourceStyleMode ?? 'preserve';
     if (styled === null || styled.styles !== evaluation.styles || styled.key !== mode) {

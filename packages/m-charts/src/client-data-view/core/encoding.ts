@@ -1,6 +1,7 @@
-import { createBlockReader, createRowReader, isNumberArray } from './columnScan.js';
+import { createBlockReader, createRowReader, isNumberArray, measureColumn } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
 import { getFieldDecoding, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
+import { getFormula } from './formulaColumn.js';
 import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
 export interface ClientAxisEncoding {
@@ -90,6 +91,7 @@ export function originalClientValues(field: ClientDataField): ArrayLike<number> 
 
 /** Whether a field shows a column as it is. Reads its own values last, as that can decode all of them. */
 export function isClientSource(field: ClientDataField, source: ArrayLike<ClientDataValue>): boolean {
+  if (getFormula(field) !== undefined) return false;
   return originalClientValues(field) === source || field.values === source;
 }
 
@@ -101,10 +103,14 @@ export function projectClientField(field: ClientDataField, source: ArrayLike<Cli
   if (isClientSource(field, source)) {
     return { values: source as ArrayLike<number>, encoding: encoding ?? { kind: field.kind }, changed: false };
   }
-  if (field.kind === 'numeric' && (field.values instanceof Float64Array || field.values instanceof Float32Array || field.values instanceof Uint32Array || field.values instanceof Uint16Array || field.values instanceof Uint8Array)) {
-    let min = Infinity; let max = -Infinity;
-    for (const value of field.values) if (Number.isFinite(value)) { min = Math.min(min, value); max = Math.max(max, value); }
-    return { changed: true, values: field.values, encoding: { kind: 'numeric', domain: { min: Number.isFinite(min) ? min : 0, max: Number.isFinite(max) ? max : 1 } } };
+  if (field.kind === 'numeric') {
+    // The values of hidden rows do not matter for the range, but they are there, so that a chart keeps the column after a filter.
+    const formula = getFormula(field);
+    const values = formula?.column.getValues() ?? field.values;
+    if (values instanceof Float64Array || values instanceof Float32Array || values instanceof Uint32Array || values instanceof Uint16Array || values instanceof Uint8Array) {
+      const domain = measureColumn(values.length, createBlockReader(values), formula?.activeMask) ?? { max: 1, min: 0 };
+      return { changed: true, encoding: { domain, kind: 'numeric' }, values };
+    }
   }
   const categories = field.kind === 'boolean'
     ? [{ encoded: 0, label: 'False', value: false }, { encoded: 1, label: 'True', value: true }]
