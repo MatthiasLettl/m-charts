@@ -62,6 +62,8 @@ export interface MapPointPart extends MapPartBase {
   /** The runs of all rows, when `runs` only has a sample until an image of them is ready. */
   readonly allRuns: readonly number[] | null;
   readonly altitudes: MapRowValues | null;
+  /** Objects that change with anything but the order of the rows. */
+  readonly contents: readonly unknown[];
   readonly flags: RowFlags | null;
   /** Of selected or hovered rows, which change more often than layers. */
   readonly isHighlight: boolean;
@@ -467,7 +469,7 @@ export class MapScene {
   /** `previous` are the layers before the rows from `start` were added. */
   private createLayers(previous: readonly LayerState[] = [], start = 0): LayerState[] {
     const { columns, spec } = this.options;
-    this.seriesCount = countSeries(columns.series);
+    this.seriesCount = countSeries(columns.series, start === 0 ? 1 : this.seriesCount, start);
     const palette = this.theme.layerColors;
     const layers: LayerState[] = [];
     spec.layers.forEach((layer, index) => {
@@ -495,7 +497,7 @@ export class MapScene {
         layer,
         lookBuffer: null,
         lookValues: new WeakMap(),
-        looks: new RowLooks(layer, spec, index, columns, this.seriesCount, palette),
+        looks: new RowLooks(layer, spec, index, columns, this.seriesCount, palette, old && { looks: old.looks, start }),
         order,
         path,
         points: last?.points ?? new StrokePoints(),
@@ -580,6 +582,7 @@ export class MapScene {
     return copies.flatMap((copy, index) => (runs[index]!.length === 0 && !allRuns?.[index]?.length ? [] : [{
       allRuns: allRuns && allRuns[index]!,
       altitudes,
+      contents: [order.contents, state.looks, state.altitude, mask],
       copy,
       flags,
       haloColor: null,
@@ -1069,6 +1072,7 @@ export class MapScene {
       part = {
         allRuns: null,
         altitudes: altitudes && copyRowValues(1, altitudes),
+        contents: [],
         copy: 0,
         flags: null,
         haloColor: null,

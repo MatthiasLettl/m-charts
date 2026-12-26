@@ -102,3 +102,17 @@ pub fn pack(a: v128, b: v128, c: v128, d: v128) -> u32 {
 pub fn join(low: v128, high: v128) -> v128 {
     i32x4_shuffle::<0, 2, 4, 6>(low, high)
 }
+
+/// Whole numbers from zero to 2^32 in the lower half of each lane.
+#[inline(always)]
+pub fn whole(value: v128) -> v128 {
+    // From 2^52 on, the last bits of a float are a whole number. The compiler does the conversion that WebAssembly has
+    // for this one number at a time.
+    f64x2_add(value, f64x2_splat(4_503_599_627_370_496.0))
+}
+
+/// Four numbers from zero on without their fractions.
+#[inline(always)]
+pub fn truncate(low: v128, high: v128) -> v128 {
+    join(whole(f64x2_floor(low)), whole(f64x2_floor(high)))
+}

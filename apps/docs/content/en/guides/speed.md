@@ -52,6 +52,32 @@ acceleration when available" is off.
 - **Prepare in a worker,** so that the page stays usable while loading. See
   [Large files](/guides/loading-data/#large-files).
 
+## Use all processor cores
+
+Filters, selections, colors and sorting go through all rows. From a million rows on, the charts
+share this work between all processor cores, if the columns are in memory that every core can read:
+
+```ts cores
+const byteLength = rowCount * Float32Array.BYTES_PER_ELEMENT;
+const fare = new Float32Array(globalThis.crossOriginIsolated ? new SharedArrayBuffer(byteLength) : new ArrayBuffer(byteLength));
+```
+
+On an Apple M4 Pro, a filter on a column with 25 million rows then takes 1 millisecond instead of 6. Without
+shared memory everything works the same, on one core.
+
+Browsers only allow it on pages that are
+[cross-origin isolated](https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated).
+Your server sends two headers for that:
+
+```http headers
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+They also keep out images, frames and scripts from other sites that do not agree to it, so try the page
+afterwards. If your site sets a content security policy, it needs `blob:` in
+[`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
+
 ## Memory
 
 Text needs the most. A million ids are around 50 MB, while a million numbers are 4 MB. For

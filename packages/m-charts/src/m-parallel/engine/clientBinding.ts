@@ -1,7 +1,8 @@
 import { validateBinding } from '../../client-data-view/core/validateBinding.js';
 import { evaluateParallelClientView } from '../core/clientView.js';
-import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
+import { MarkedRows } from '../core/markedRows.js';
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { getParallelInternals } from './createParallelEngine.js';
 import { registerParallelLink } from './linkAdapter.js';
 import type { ParallelFastPlotInstance, ParallelFastPlotOptions } from './types.js';
 
@@ -27,7 +28,7 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
     }),
     attach(plot: ParallelFastPlotInstance) {
       plot.use(() => validateBinding(clientView.view, buffers.recordCount, fields));
-      const update = plot.update.bind(plot);
+      const { getSelectedRows, update } = getParallelInternals(plot);
       plot.on('brushpreview', () => { previewsBrushes = true; });
       plot.on('brushcommit', () => { previewsBrushes = false; });
       plot.on('brushcancel', () => { previewsBrushes = false; });
@@ -36,14 +37,15 @@ export function prepareParallelBinding(options: ParallelFastPlotOptions) {
         evaluation = evaluate();
         const snapshot = plot.commands.getStateSnapshot();
         repeatsBrushes = true;
+        const { selectedSourceIndices } = mutable;
+        const selected = selectedSourceIndices ? MarkedRows.list(selectedSourceIndices)
+          : highlight === null ? getSelectedRows() : MarkedRows.linked(highlight, evaluation.activeMask, buffers.recordCount);
         try { update({
           ...(previewsBrushes ? {} : { brushIntervals: snapshot.brush.brushIntervals }),
           axisViewports: snapshot.axisViewports,
-          selectedSourceIndices: highlight === null
-            ? snapshot.selectedSourceIndices : getVisibleLinkedRows(highlight, evaluation.activeMask),
           inspection: null,
           ...mutable, buffers: evaluation.buffers,
-        }); } finally { repeatsBrushes = false; }
+        }, selected); } finally { repeatsBrushes = false; }
         const next = evaluation.buffers.rawValuesByAxis;
         // The brushes stay on the axes, so other values mean other rows.
         if (buffers.axisOrder.some((axis) => rawValuesByAxis[axis] !== next[axis])) link.selectBrushesAgain();

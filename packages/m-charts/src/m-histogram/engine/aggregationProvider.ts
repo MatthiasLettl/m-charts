@@ -16,6 +16,7 @@ import { prepareHistogramRows } from '../core/aggregationPlanner.js';
 import { histogramColorKey, HistogramRows, histogramIndexKey, registerHistogramRows } from '../core/histogramRows.js';
 import type { HistogramAggregationProvider } from './types.js';
 import type { AggregationBackend, ResolvedAggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { hasRowKernels } from '../../plot-engine/core/rowKernels.js';
 
 export interface HistogramAggregationDiagnostics {
@@ -44,6 +45,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   private counters: HistogramBuildCounters = { countedRows: 0, reusedSubplots: 0 };
   private lastBuildMs = 0;
   private lastPending: PendingCounts | null = null;
+  private lastRows: HistogramRows | null = null;
   private readonly means: { -readonly [Key in keyof CountMeans]: CountMeans[Key] };
   private preparation: Preparation | null = null;
   private setupBytes = 0;
@@ -59,8 +61,10 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   }
 
   /** @internal Counts somewhere else from now on, or here again. */
-  setCountElsewhere(countElsewhere: CountMeans['countElsewhere']): void {
-    this.means.countElsewhere = countElsewhere;
+  countElsewhere(elsewhere: CountMeans['elsewhere']): void {
+    if (this.requestedBackend !== 'auto') return;
+    this.means.elsewhere = elsewhere;
+    elsewhere?.prepare(Array.from(this.cache.values(), ({ plan }) => plan.bins.values));
   }
 
   prepare(
@@ -80,10 +84,12 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     const result = buildHistogramBins(columns, request, {
       binSizes: createBinSizeLookup(request.binSizes, this.binSizeScope === 'parameter'),
       cache: this.cache,
+      isNewData: this.lastRows !== null && this.lastRows !== rows,
       isWasm: this.requestedBackend !== 'typescript',
       preparedState: state,
       rows,
     }, this.counters);
+    this.lastRows = rows;
     this.buildCount += 1;
     this.lastBuildMs = performance.now() - startedAt;
     this.lastPending = getPendingCounts(result);
@@ -91,6 +97,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   }
 
   dispose(): void {
+    this.means.isDisposed = true;
     this.cache.clear();
     this.preparation = null;
   }
@@ -121,10 +128,13 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   ): Preparation {
     const startedAt = performance.now();
     const isSameData = known !== null && histogramIndexKey(known.columns) === histogramIndexKey(columns);
-    const rows = isSameData ? known.rows : new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
+    const isLonger = !isSameData && known !== null && continues(columns, known.columns);
+    const rows = isSameData ? known.rows : isLonger ? known.rows.extend(columns)
+      : new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
     const schema = JSON.stringify(parameters);
     if (!isSameData) {
-      this.cache.clear();
+      if (!isLonger) this.cache.clear();
+      else if (this.lastRows === known.rows) this.lastRows = rows;
       registerHistogramRows(columns, rows);
     }
     const added = [

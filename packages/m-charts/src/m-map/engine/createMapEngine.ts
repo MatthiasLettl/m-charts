@@ -5,9 +5,10 @@ import { releaseCanvasContext } from '../../plot-engine/core/canvasContext.js';
 import {
   brushEventNameForPhase, createEmitter, createResizeLifecycle, DisposableStack, toDisposable, type Disposable,
 } from '../../plot-engine/core/index.js';
+import { runInSlices, runNow } from '../../plot-engine/core/rowWork.js';
 import { boundColumns, resetColumnIndexes } from '../../xy-plot/core/columnCache.js';
 import type { XyEncodedAxis } from '../../xy-plot/core/encodedAxis.js';
-import { getVisibleRows, materializeXySelectedIdSample, mergeRows } from '../../xy-plot/core/selection.js';
+import { findVisibleRows, materializeXySelectedIdSample, mergeRows } from '../../xy-plot/core/selection.js';
 import { normalizeHoverSourceIndex, resolveRowId } from '../../xy-plot/core/sourceSelection.js';
 import type { XyColumns, XySelectionDimension, XySelectionKind } from '../../xy-plot/core/types.js';
 import { normalizeWheelDeltaY, WHEEL_ZOOM_SENSITIVITY } from '../../xy-plot/core/zoom.js';
@@ -526,7 +527,7 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
     const shapeRows = selectMapRows(renderer.scene, columns, shape, camera);
     return commitSelection({
       durationMs: performance.now() - startedAt, filter, kind: kind ?? 'replace', mode: 'source-indices',
-      rows: getVisibleRows(shapeRows, columns as XyColumns), shapeRows, tool,
+      rows: runNow(findVisibleRows(shapeRows, columns as XyColumns)), shapeRows, tool,
     });
   }
 
@@ -556,9 +557,12 @@ export function createMapEngine(hostElement: HTMLElement, options: MapEngineOpti
         boundColumns.has(columns as XyColumns) && boundColumns.has(current as XyColumns) &&
         current.x === columns.x && Object.keys(columns.y).every((key) => current.y[key] === columns.y[key])
       ))) continue;
+      const visibleRows = await runInSlices(findVisibleRows(rows, current as XyColumns), isCurrent);
+      if (visibleRows === null) return null;
+      if (optionsState.columns !== current) continue;
       return commitSelection({
         durationMs: performance.now() - startedAt, filter, kind: request.kind ?? 'replace', mode: 'asynchronous',
-        rows: getVisibleRows(rows, current as XyColumns), shapeRows: rows, tool,
+        rows: visibleRows, shapeRows: rows, tool,
       });
     }
     return selectShape(shape, request.kind, tool, camera);

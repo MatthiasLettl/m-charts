@@ -357,12 +357,17 @@ export class ScatterWebglPoints {
 
   /** Replaces all rows. Returns the uploaded bytes. */
   setColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[]): number {
+    return runNow(this.writeColumns(columns, plots)).bytes;
+  }
+
+  /** The same with pauses. Nothing can be drawn before the end. */
+  *writeColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[]): RowWork<{ readonly bytes: number }> {
     this.deletePlots();
     this.capacity = 0;
     const count = columns.x.length;
     this.x.origin = scatterColumnOrigin(columns.x);
     this.x.values = columns.x;
-    let bytes = this.writeValues(this.x, columns.x, 0, count);
+    let bytes = yield* this.writeValues(this.x, columns.x, 0, count);
     for (const { plotId, yKey } of plots) {
       const values = columns.y[yKey];
       if (values === undefined) throw new Error(`Fast scatter y column "${yKey}" is missing.`);
@@ -370,27 +375,45 @@ export class ScatterWebglPoints {
       if (column === undefined) {
         column = this.createPlotColumn(yKey, scatterColumnOrigin(values));
         column.values = values;
-        bytes += this.writeValues(column, values, 0, count);
+        bytes += yield* this.writeValues(column, values, 0, count);
       }
       this.plots.set(plotId, column);
     }
-    return bytes + this.setStyles(columns);
+    return { bytes: bytes + (yield* this.writeStyles(columns)).bytes };
   }
 
   /** Adds the rows from `start` on. Returns the uploaded bytes. */
   append(columns: FastScatterPointColumns, start: number, capacity: number): number {
-    const isGrown = capacity > this.capacity;
-    this.capacity = Math.max(capacity, this.capacity);
-    // A larger buffer has to be filled again.
-    const from = isGrown ? 0 : start;
+    if (capacity > this.capacity) this.grow(start, capacity);
     const write = (column: Column, values: FastScatterPointColumns['x']) => {
       column.origin ??= scatterColumnOrigin(values.subarray(start));
       column.values = values;
-      return this.writeValues(column, values, from, values.length);
+      return runNow(this.writeValues(column, values, start, values.length));
     };
     let bytes = write(this.x, columns.x);
     for (const column of this.getPlotColumns()) bytes += write(column, columns.y[column.yKey]!);
-    return bytes + this.setStyles(columns, from);
+    return bytes + this.setStyles(columns, start);
+  }
+
+  /** Makes room for more rows. The first `count` ones move within the graphics memory. */
+  private grow(count: number, capacity: number): void {
+    const { gl } = this;
+    this.capacity = capacity;
+    const enlarge = (previous: WebGLBuffer): WebGLBuffer => {
+      const buffer = gl.createBuffer();
+      gl.bindBuffer(gl.COPY_READ_BUFFER, previous);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+      gl.bufferData(gl.ARRAY_BUFFER, capacity * 4, gl.DYNAMIC_DRAW);
+      gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.ARRAY_BUFFER, 0, 0, count * 4);
+      gl.deleteBuffer(previous);
+      return buffer;
+    };
+    for (const column of [this.x, ...this.getPlotColumns()]) column.buffer = enlarge(column.buffer);
+    for (const name of ['colors', 'forms'] as const) {
+      const rows = this[name];
+      if (rows?.buffer && rows.lookup === undefined) this[name] = { ...rows, buffer: enlarge(rows.buffer) };
+    }
+    gl.bindBuffer(gl.COPY_READ_BUFFER, null);
   }
 
   /** Columns whose values are too coarse for a view of `size` pixels, and the origins that they need. */
@@ -825,10 +848,14 @@ export class ScatterWebglPoints {
     if (bind(SIZE_VALUE, forms?.lookup ? forms.buffer : null)) gl.vertexAttribPointer(SIZE_VALUE, 1, gl.FLOAT, false, stride, offset);
   }
 
-  private writeValues({ buffer, origin = 0 }: Column, values: ArrayLike<number>, start: number, end: number): number {
-    if (origin === 0 && values instanceof Float32Array) return this.write(buffer, values.subarray(start, end), start, end);
+  private *writeValues({ buffer, origin = 0 }: Column, values: ArrayLike<number>, start: number, end: number): RowWork<number> {
+    const isDirect = origin === 0 && values instanceof Float32Array;
+    if (isDirect && end - start <= CHUNK_ROWS) return this.write(buffer, values.subarray(start, end), start, end);
     const chunk = new Float32Array(Math.min(CHUNK_ROWS, end - start));
-    return runNow(this.writeChunks(buffer, chunk, start, end, (target, row, rows) => subtract(target, values, row, rows, origin)));
+    return yield* this.writeChunks(buffer, chunk, start, end, (target, row, rows) => {
+      if (isDirect) target.set(values.subarray(row, row + rows));
+      else subtract(target, values, row, rows, origin);
+    });
   }
 
   /** Every column has four bytes per row. */

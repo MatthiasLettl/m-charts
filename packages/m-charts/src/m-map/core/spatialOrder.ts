@@ -322,14 +322,20 @@ function spread(value: number): number {
   return (bits | bits << 1) & 0x5555_5555;
 }
 
-/** Bounds of the rows by position. `previous` are blocks that are full already. */
-export function createPlaceBlocks(places: Uint32Array, count: number, previous: Blocks = new Uint32Array(0)): Blocks {
+/** Bounds of the rows by position. */
+export function createPlaceBlocks(places: Uint32Array, count: number): Blocks {
   const blocks = new Uint32Array(Math.ceil(count / BLOCK_ROWS) * 4);
-  blocks.set(previous);
-  for (let at = previous.length; at < blocks.length; at += 4) {
+  fillPlaceBlocks(blocks, places, 0, count);
+  return blocks;
+}
+
+/** The same for the blocks between two positions. The first one is the start of a block. */
+export function fillPlaceBlocks(blocks: Blocks, places: Uint32Array, from: number, to: number): void {
+  for (let start = from; start < to; start += BLOCK_ROWS) {
+    const at = start / BLOCK_ROWS * 4;
     let [minX, maxX, minY, maxY] = [0xffff_ffff, 0, 0xffff_ffff, 0];
-    const end = Math.min(count, (at / 4 + 1) * BLOCK_ROWS) * 2;
-    for (let index = at / 4 * BLOCK_ROWS * 2; index < end; index += 2) {
+    const end = Math.min(to, start + BLOCK_ROWS) * 2;
+    for (let index = start * 2; index < end; index += 2) {
       const x = places[index]!;
       const y = places[index + 1]!;
       if (x < minX) minX = x;
@@ -342,7 +348,6 @@ export function createPlaceBlocks(places: Uint32Array, count: number, previous: 
     blocks[at + 2] = minY;
     blocks[at + 3] = maxY;
   }
-  return blocks;
 }
 
 /** Bounds of the rows of `order`, and with `ends` of lines from every row to its end. `previous` are blocks that are full already. */

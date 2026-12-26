@@ -105,10 +105,12 @@ async function read({ input, limits, showsRows, size }: TableFileQuestion): Prom
   }
 }
 
-/** Every browser has its own words for memory that it cannot get, and another worker only sends the text. */
+/** Every browser has its own words for missing memory and lost connections, and another worker only sends the text. */
 function findProblem(error: unknown): TableFileProblem | null {
   if (error instanceof TableFileError) return error.problem;
-  return /out of memory|allocation failed|grow (?:instance )?memory/iu.test(String(error)) ? 'This file needs more memory than this browser has.' : null;
+  const text = String(error);
+  if (/out of memory|allocation failed|grow (?:instance )?memory/iu.test(text)) return 'This file needs more memory than this browser has.';
+  return /failed to fetch|network|load failed|input stream/iu.test(text) ? 'The connection broke off before the end of the file.' : null;
 }
 
 if (scope.name === PART_READER) readParts();

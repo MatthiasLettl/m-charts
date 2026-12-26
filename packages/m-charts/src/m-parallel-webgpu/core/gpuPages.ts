@@ -1,20 +1,58 @@
-import type { ParallelBuffers, ParallelRawValuesByAxis } from '../../m-parallel/core/index.js';
+import type { ParallelBuffers, ParallelRawValuesByAxis, ParallelWebgpuPackedPage } from '../../m-parallel/core/index.js';
 import { readLineColors, readLineValues } from '../../m-parallel/core/lineTables.js';
+import { isNumericColumn, readColumnRange, type NumericColumn } from '../../m-parallel/core/columnRange.js';
 import { PARALLEL_DENSITY_VALUE_STEPS } from '../../m-parallel/core/density.js';
+import { createPalette, getOnlyColumn, getPaintedRows } from '../../m-parallel/core/paintedStyles.js';
+import { createRowPacker, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { isShared } from '../../plot-engine/core/rowKernelThreads.js';
 
 const MISSING = 65_535;
-const MAX_PAGE_ROWS = 2 ** 18;
-const MAX_PAGE_BYTES = 2 ** 24;
+const MAX_PAGE_ROWS = 2 ** 22;
+/** Browsers copy parts of this size several times faster than larger ones. */
+const UPLOAD_BYTES = 2 ** 19;
+/** Time for loading between two looks at what else is to do. */
+const LOAD_MS = 8;
+/** Rows that get their colors at once, enough for all cores to help. */
+const COLOR_ROWS = 2 ** 20;
+const MAX_STREAM_PAGE_ROWS = 2 ** 18;
+const MAX_STREAM_PAGE_BYTES = 2 ** 24;
+/** Room of the first page that a stream adds. Later ones get as much as all rows before them. */
+const MIN_STREAM_PAGE_ROWS = 2 ** 12;
 /** Rows converted at once, so that both columns and page stay in the cache. */
 const PACK_ROWS = 8_192;
 
-/** Rows of the chart in graphics memory: 16 bits per value, row by row, then one bit per visible row. */
+/** How the values of an axis are stored. */
+export interface StoredColumn {
+  /** Bits of the columns before it in the same row, and of one value. */
+  readonly before: number;
+  readonly bits: 8 | 16;
+  /** Whether these are the values of the data themselves, and not steps along the domain. */
+  readonly exact: boolean;
+  /** The value that is stored as 0, and the distance to the one that is stored as 1. */
+  readonly first: number;
+  readonly step: number;
+}
+
+/** Rows of the chart in graphics memory. A stream has them row by row, other data column by column. */
 export interface ParallelGpuPage {
-  /** Packed colors, one word per row. */
+  /** Rows that fit. A stream fills the last page before it adds another one. */
+  capacity: number;
+  /** Packed colors, one word per row, or with a palette the values that it has colors for. */
   colors: GPUBuffer | null;
+  /** The value of a row and a column starts at bit `row * rowStep * bits + before * columnStep`. */
+  columnStep: number;
   count: number;
+  rowStep: number;
   start: number;
   values: GPUBuffer;
+}
+
+/** The column that a palette has colors for: one of an axis, or one that is stored instead of the colors. */
+interface ColorColumn {
+  axis: string | undefined;
+  range: { max: number; min: number };
+  stored: StoredColumn;
+  values: unknown;
 }
 
 /** Loads the rows in small steps and keeps them up to date. */
@@ -27,7 +65,16 @@ export class ParallelGpuPages {
   /** Changes when their values or colors are loaded again. */
   generation = 0;
   uploadBytes = 0;
-  private columns = new Map<string, number>();
+  private colorColumn: ColorColumn | null = null;
+  private columns = new Map<string, StoredColumn>();
+  /** A stream packs its rows, so that all of them are stored in steps. */
+  private isStream = false;
+  /** Whether the values are still to be loaded, or again. */
+  private needsValues = true;
+  private rowBits = 0;
+  /** The colors of all stored values. */
+  private palette: GPUBuffer | null = null;
+  private copiesShared = false;
   private version = 0;
 
   constructor(
@@ -47,44 +94,65 @@ export class ParallelGpuPages {
   }
 
   get bytes(): number {
-    return this.pages.reduce((sum, { colors, values }) => sum + values.size + (colors?.size ?? 0), 0);
+    return this.pages.reduce((sum, { colors, values }) => sum + values.size + (colors?.size ?? 0), this.palette?.size ?? 0);
   }
 
-  /** Position of an axis within a stored row. */
-  column(axis: string): number {
+  column(axis: string): StoredColumn {
     return this.columns.get(axis)!;
   }
 
+  /** The first and the last stored value of a range. The first one is larger if there is none. */
+  storedRange(axis: string, { max, min }: { max: number; min: number }): readonly [first: number, last: number] {
+    if (this.column(axis).exact) return min > MISSING || max < 0 ? [1, 0] : [Math.max(0, Math.ceil(min)), Math.min(MISSING, Math.floor(max))];
+    const domain = this.buffers.domainsByAxis[axis]!;
+    if (min > domain.max || max < domain.min) return [1, 0];
+    const { offset, origin, scale } = packedSteps(this.buffers, axis);
+    const step = (value: number) => Math.min(MISSING - 1, Math.max(0, Math.floor((value - origin) * scale + offset)));
+    return scale === 0 ? [0, MISSING - 1] : [step(min), step(max)];
+  }
+
+  /** Where and how a page has the values of a column, for shaders. */
+  place({ columnStep, rowStep }: ParallelGpuPage, { before, bits, exact }: StoredColumn): readonly [start: number, step: number, mask: number, missing: number] {
+    return [before * columnStep, bits * rowStep, 2 ** bits - 1, exact ? MISSING + 1 : MISSING];
+  }
+
+  /** Where shaders find the colors of a page, and the palette. */
+  colorResources({ colors, values }: ParallelGpuPage): GPUBufferBinding[] {
+    return [{ buffer: colors ?? values }, { buffer: this.palette ?? values }];
+  }
+
+  /** The same for the values that the palette has colors for, or zeros without one. */
+  colorPlace(page: ParallelGpuPage): readonly number[] {
+    if (this.colorColumn === null) return [0, 0, 0, 0];
+    const { axis, stored } = this.colorColumn;
+    return this.place(axis === undefined ? { ...page, columnStep: 1, rowStep: 1 } : page, stored);
+  }
+
   load(): Promise<void> {
+    this.needsValues = true;
     return this.run(async (current) => {
-      const { buffers } = this;
       this.clear();
-      if (buffers.webgpuPackedData !== undefined) {
-        for await (const page of buffers.webgpuPackedData.createPages()) {
+      // A stream can add rows in the meantime.
+      while (this.rowCount < this.buffers.recordCount && this.buffers.webgpuPackedData !== undefined) {
+        const loaded = this.rowCount;
+        for await (const page of this.buffers.webgpuPackedData.createPages()) {
           if (!current()) return;
+          if (page.start < loaded) continue;
           this.append(page);
           await this.pause();
           if (!current()) return;
         }
+        if (this.rowCount === loaded) break;
       }
-      const pageRows = Math.max(32, Math.min(MAX_PAGE_ROWS, MAX_PAGE_BYTES / (buffers.axisCount * 2)) & ~31);
-      for (let start = this.rowCount; start < buffers.recordCount; start += pageRows) {
-        const count = Math.min(pageRows, buffers.recordCount - start);
-        const page = this.createPage(start, count);
-        const maskStart = maskOffset(count, buffers.axisCount);
-        this.clamped = packValues(buffers, start, count, new Uint16Array(page.values.getMappedRange(0, maskStart))) || this.clamped;
-        this.writeMask(page, new Uint32Array(page.values.getMappedRange(maskStart)));
-        page.values.unmap();
-        this.pages.push(page);
-        await this.pause();
-        if (!current()) return;
-      }
+      if (!await this.loadColumns(current)) return;
+      this.needsValues = false;
+      this.findColors();
       await this.loadColors(current);
     });
   }
 
   /** Adds rows that a decoder has packed already. */
-  append({ count, densityStyles, start, values }: { count: number; densityStyles: Uint32Array; start: number; values: Uint32Array }): void {
+  private append({ count, densityStyles, start, values }: ParallelWebgpuPackedPage): void {
     const { axisCount, recordCount } = this.buffers;
     if (start !== this.rowCount || count <= 0 || start + count > recordCount) {
       throw new Error(`Parallel packed page starts at ${start}; expected ${this.rowCount}.`);
@@ -92,38 +160,88 @@ export class ParallelGpuPages {
     if (values.length !== Math.max(1, Math.ceil(count * axisCount / 2)) || densityStyles.length !== Math.max(1, Math.ceil(count / 2))) {
       throw new Error(`Parallel packed page ${start} has invalid coordinate or style lengths.`);
     }
-    const page = this.createPage(start, count);
-    new Uint32Array(page.values.getMappedRange(0, values.byteLength)).set(values);
-    this.writeMask(page, new Uint32Array(page.values.getMappedRange(maskOffset(count, axisCount))));
-    page.values.unmap();
-    this.pages.push(page);
-    if (this.buffers.styleBuffers !== undefined && this.loading === null) this.writeColors(page);
+    const last = this.pages.at(-1);
+    if (last !== undefined && last.count + count <= last.capacity && last.count * axisCount % 2 === 0) {
+      this.write(last.values, values, last.count * axisCount * 2);
+      this.addRows(last, count);
+      return;
+    }
+    const page = this.createPage(start, count, this.pages.length === 0 ? count : this.streamPageRows(count));
+    this.write(page.values, values);
+    this.finishPage(page);
   }
 
   /** Takes over other values, colors or visible rows of the same number of rows. */
   update(next: ParallelBuffers): void {
     const previous = this.buffers;
     this.buffers = next;
-    if (next.rawValuesByAxis !== previous.rawValuesByAxis || next.domainsByAxis !== previous.domainsByAxis || this.loading !== null) {
+    if (next.rawValuesByAxis !== previous.rawValuesByAxis || next.domainsByAxis !== previous.domainsByAxis || this.needsValues) {
       void this.load();
       return;
     }
-    if (next.activeMask !== previous.activeMask) {
-      for (const page of this.pages) {
-        const words = new Uint32Array(Math.ceil(page.count / 32));
-        this.writeMask(page, words);
-        this.write(page.values, words, maskOffset(page.count, next.axisCount));
-      }
-    }
     if (next.styleBuffers !== previous.styleBuffers) {
       this.generation++;
-      void this.run((current) => this.loadColors(current));
+      if (!this.findColors()) void this.run((current) => this.loadColors(current));
     }
   }
 
-  /** Uses buffers that hold the same rows and possibly more. */
-  extend(next: ParallelBuffers): void {
+  /**
+   * Writes a palette if the colors only depend on one column. Returns whether this column is stored
+   * already, or on its way, so that other colors need no more than that.
+   */
+  private findColors(): boolean {
+    const { colorColumn: previous, device } = this;
+    const painting = getPaintedRows(this.buffers.styleBuffers)?.painting;
+    const values = painting && getOnlyColumn(painting);
+    const next = painting === undefined || values === null ? null : this.findColorColumn(values);
+    const colors = next && createPalette(painting!, next.values as NumericColumn, next.stored);
+    this.colorColumn = colors && next;
+    if (colors === null) {
+      this.palette?.destroy();
+      this.palette = null;
+      return false;
+    }
+    this.palette ??= device.createBuffer({ label: 'parallel palette', size: colors.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
+    this.write(this.palette, colors);
+    return next === previous;
+  }
+
+  private findColorColumn(values: unknown): ColorColumn | null {
+    const { colorColumn: known, buffers: { axisOrder, domainsByAxis, rawValuesByAxis } } = this;
+    if (known !== null && (known.values === values || values === undefined)) return known;
+    const axis = values === undefined ? axisOrder[0] : axisOrder.find((name) => rawValuesByAxis[name] === values);
+    if (axis !== undefined) return { axis, range: domainsByAxis[axis]!, stored: this.column(axis), values: rawValuesByAxis[axis] };
+    const range = isNumericColumn(values) ? readColumnRange(values) : null;
+    return range && { axis, range, stored: createStoredColumn(values, range), values };
+  }
+
+  /** Uses buffers that hold the same rows and more of them at the end. A decoder may have packed those already. */
+  extend(next: ParallelBuffers, packedPages: readonly ParallelWebgpuPackedPage[]): void {
     this.buffers = next;
+    if (!this.isStream) {
+      this.isStream = true;
+      if ([...this.columns.values()].some(({ exact }) => exact)) void this.load();
+    }
+    // While pages load, the new rows follow them.
+    if (this.loading !== null) return;
+    for (const page of packedPages) this.append(page);
+    while (this.rowCount < next.recordCount) {
+      const last = this.pages.at(-1);
+      const left = next.recordCount - this.rowCount;
+      if (last === undefined || last.count === last.capacity) {
+        const capacity = this.streamPageRows(left);
+        this.addPage(Math.min(left, capacity), capacity);
+        continue;
+      }
+      const count = Math.min(left, last.capacity - last.count);
+      // Buffers are written in whole words, and a row can end within one.
+      const from = last.count & ~1;
+      const rows = last.count + count - from;
+      const packed = new Uint32Array(Math.ceil(rows * next.axisCount / 2));
+      this.clamped = packValues(next, last.start + from, rows, new Uint16Array(packed.buffer)) || this.clamped;
+      this.write(last.values, packed, from * next.axisCount * 2);
+      this.addRows(last, count);
+    }
   }
 
   dispose(): void {
@@ -140,47 +258,139 @@ export class ParallelGpuPages {
     return loading;
   }
 
-  private async loadColors(current: () => boolean): Promise<void> {
-    for (const page of [...this.pages]) {
-      if (this.buffers.styleBuffers === undefined) {
-        page.colors?.destroy();
-        page.colors = null;
-        continue;
+  /** Loads the columns of all rows that are left, page by page. Returns false if other rows are to load by now. */
+  private async loadColumns(current: () => boolean): Promise<boolean> {
+    const { limits } = this.device;
+    let paused = performance.now();
+    while (this.rowCount < this.buffers.recordCount) {
+      const { buffers, rowCount: start } = this;
+      const pageBytes = Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize);
+      // Shaders count bits with 32 bits.
+      const pageRows = Math.min(MAX_PAGE_ROWS, Math.floor(Math.min(pageBytes, 2 ** 28) / (buffers.axisCount * 2))) & ~31;
+      const page = this.createPage(start, Math.min(pageRows, buffers.recordCount - start));
+      const { count, values } = Object.assign(page, { columnStep: (page.count + 3) & ~3, rowStep: 1 });
+      const scratch = new Uint32Array(Math.min(UPLOAD_BYTES / 4, page.columnStep / 2));
+      for (const axis of buffers.axisOrder) {
+        const column = this.column(axis);
+        const read = createColumnReader(buffers, axis, column, scratch);
+        const step = scratch.byteLength * 8 / column.bits;
+        for (let from = 0; from < count; from += step) {
+          const { bytes, clamped } = read(start + from, start + Math.min(count, from + step));
+          this.clamped ||= clamped;
+          this.write(values, bytes, (column.before * page.columnStep + from * column.bits) / 8);
+          if (performance.now() - paused < LOAD_MS) continue;
+          await this.pause();
+          if (!current()) {
+            values.destroy();
+            return false;
+          }
+          paused = performance.now();
+        }
       }
-      this.writeColors(page);
-      await this.pause();
-      if (!current()) return;
+      this.pages.push(page);
+    }
+    return true;
+  }
+
+  private get streamPageLimit(): number {
+    return Math.max(32, Math.min(MAX_STREAM_PAGE_ROWS, MAX_STREAM_PAGE_BYTES / (this.buffers.axisCount * 2)) & ~31);
+  }
+
+  /** Room of a page, so that a stream of small parts does not end in thousands of pages. */
+  private streamPageRows(count: number): number {
+    return Math.max(count, Math.min(this.streamPageLimit, Math.max(MIN_STREAM_PAGE_ROWS, this.rowCount)) & ~31);
+  }
+
+  /** Packs the next rows straight into a new page. */
+  private addPage(count: number, capacity = count): void {
+    const { buffers, rowCount: start } = this;
+    const page = this.createPage(start, count, capacity);
+    const packed = new Uint32Array(Math.ceil(count * buffers.axisCount / 2));
+    this.clamped = packValues(buffers, start, count, new Uint16Array(packed.buffer)) || this.clamped;
+    this.write(page.values, packed);
+    this.finishPage(page);
+  }
+
+  private finishPage(page: ParallelGpuPage): void {
+    this.pages.push(page);
+    if (this.buffers.styleBuffers !== undefined && this.loading === null) this.writeColors(page);
+  }
+
+  private addRows(page: ParallelGpuPage, count: number): void {
+    const from = page.count;
+    page.count += count;
+    if (this.buffers.styleBuffers !== undefined) this.writeColors(page, from);
+  }
+
+  private async loadColors(current: () => boolean): Promise<void> {
+    let paused = performance.now();
+    let words: Uint32Array | undefined;
+    const scratch = () => (words ??= new Uint32Array(COLOR_ROWS + 32));
+    const { colorColumn } = this;
+    const read = colorColumn && createColumnReader(
+      { domainsByAxis: { color: { ...colorColumn.range, span: 0 } }, rawValuesByAxis: { color: colorColumn.values as Float64Array } }, 'color', colorColumn.stored, scratch());
+    for (const page of [...this.pages]) {
+      page.colors?.destroy();
+      page.colors = null;
+      if (this.buffers.styleBuffers === undefined || colorColumn?.axis !== undefined) continue;
+      const { count, start } = page;
+      for (let from = 0; from < count; from += COLOR_ROWS) {
+        const to = Math.min(count, from + COLOR_ROWS);
+        if (read === null) this.writeColors(page, from, to, scratch);
+        else {
+          const { bits } = colorColumn!.stored;
+          this.writeParts(page.colors ??= this.createColors(Math.ceil(page.capacity * bits / 32)), read(start + from, start + to).bytes, from * bits / 8);
+        }
+        if (performance.now() - paused < LOAD_MS) continue;
+        await this.pause();
+        if (!current()) return;
+        paused = performance.now();
+      }
     }
   }
 
-  private writeColors(page: ParallelGpuPage): void {
-    const { count, start } = page;
-    page.colors ??= this.device.createBuffer({
-      label: 'parallel row colors', size: Math.max(16, count * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
+  private writeColors(page: ParallelGpuPage, from = 0, to = page.count, scratch: () => Uint32Array = () => new Uint32Array(to - from + 32)): void {
+    const count = to - from;
+    const start = page.start + from;
+    page.colors ??= this.createColors(page.capacity);
+    const { colors, shift } = readLineColors(this.buffers, start, start + count, scratch)!;
+    this.writeParts(page.colors, colors.subarray(start - shift, start - shift + count), from * 4);
+  }
+
+  private createColors(words: number): GPUBuffer {
+    return this.device.createBuffer({
+      label: 'parallel row colors', size: Math.max(16, words * 4), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
     });
-    const colors = readLineColors(this.buffers, start, start + count, () => new Uint32Array(count))!;
-    this.write(page.colors, colors.colors.subarray(start - colors.shift, start - colors.shift + count));
   }
 
-  private write(buffer: GPUBuffer, data: Uint32Array, offset = 0): void {
-    this.device.queue.writeBuffer(buffer, offset, data as Uint32Array<ArrayBuffer>);
+  private writeParts(buffer: GPUBuffer, data: Uint8Array | Uint32Array, offset: number): void {
+    const step = UPLOAD_BYTES / data.BYTES_PER_ELEMENT;
+    for (let from = 0; from < data.length; from += step) this.write(buffer, data.subarray(from, from + step), offset + from * data.BYTES_PER_ELEMENT);
+  }
+
+  private write(buffer: GPUBuffer, data: Uint8Array | Uint32Array, offset = 0): void {
     this.uploadBytes += data.byteLength;
+    if (!this.copiesShared || !isShared(data)) {
+      try {
+        this.device.queue.writeBuffer(buffer, offset, data as Uint8Array<ArrayBuffer>);
+        return;
+      } catch (error) {
+        if (!isShared(data)) throw error;
+        // Not every browser reads shared memory here.
+        this.copiesShared = true;
+      }
+    }
+    this.device.queue.writeBuffer(buffer, offset, data.slice() as Uint8Array<ArrayBuffer>);
   }
 
-  private writeMask({ count, start }: ParallelGpuPage, target: Uint32Array): void {
-    const { activeMask } = this.buffers;
-    if (activeMask === undefined) target.fill(0xffff_ffff);
-    else copyMaskBits(activeMask, start, count, target);
-  }
-
-  private createPage(start: number, count: number): ParallelGpuPage {
-    const size = maskOffset(count, this.buffers.axisCount) + Math.ceil(count / 32) * 4;
-    this.uploadBytes += size;
+  /** A page for values row by row. */
+  private createPage(start: number, count: number, capacity = count): ParallelGpuPage {
+    const { axisCount } = this.buffers;
     return {
-      colors: null, count, start,
+      capacity, colors: null, columnStep: 1, count, rowStep: axisCount, start,
       values: this.device.createBuffer({
-        label: 'parallel row values', mappedAtCreation: true, size: Math.max(16, size),
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
+        // Each column starts at a whole word.
+        label: 'parallel row values', size: Math.max(16, ((capacity + 3) & ~3) * this.rowBits / 8), usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
       }),
     };
   }
@@ -191,35 +401,25 @@ export class ParallelGpuPages {
       page.colors?.destroy();
     }
     this.pages.length = 0;
+    this.palette?.destroy();
+    this.palette = null;
+    this.colorColumn = null;
     this.generation++;
-    this.columns = new Map(this.buffers.axisOrder.map((axis, column) => [axis, column]));
+    this.isStream ||= this.buffers.webgpuPackedData !== undefined;
+    this.columns.clear();
+    this.rowBits = 0;
+    for (const axis of this.buffers.axisOrder) {
+      const column = createStoredColumn(this.isStream ? undefined : this.buffers.rawValuesByAxis[axis], this.buffers.domainsByAxis[axis]!, this.rowBits);
+      this.columns.set(axis, column);
+      this.rowBits += column.bits;
+    }
     this.clamped = false;
-  }
-}
-
-/** Byte position of the visibility bits, a multiple of eight as mapped ranges need it. */
-export function maskOffset(count: number, axisCount: number): number {
-  return Math.max(1, Math.ceil(count * axisCount / 4)) * 8;
-}
-
-/** Copies `count` bits from any position to the start of `target`. */
-export function copyMaskBits(mask: Uint32Array, start: number, count: number, target: Uint32Array): void {
-  const first = start >>> 5;
-  const shift = start & 31;
-  const words = Math.ceil(count / 32);
-  if (shift === 0) {
-    target.set(mask.subarray(first, first + words));
-    return;
-  }
-  for (let word = 0; word < words; word++) {
-    target[word] = (mask[first + word]! >>> shift) | ((mask[first + word + 1] ?? 0) << (32 - shift));
   }
 }
 
 /** Writes rows as shares of their domains in 1/65534 steps. Returns whether a value lies outside of its domain. */
 export function packValues(
-  buffers: Pick<ParallelBuffers, 'axisCount' | 'axisOrder' | 'domainsByAxis' | 'rawValuesByAxis'>,
-  start: number, count: number, target: Uint16Array,
+  buffers: PackedBuffers & Pick<ParallelBuffers, 'axisCount' | 'axisOrder'>, start: number, count: number, target: Uint16Array,
 ): boolean {
   let clamped = false;
   let scratch: Float64Array | undefined;
@@ -228,23 +428,73 @@ export function packValues(
     for (let axis = 0; axis < buffers.axisCount; axis++) {
       const name = buffers.axisOrder[axis]!;
       const values: ParallelRawValuesByAxis[string] | undefined = buffers.rawValuesByAxis[name];
-      const { max, min } = buffers.domainsByAxis[name] ?? { max: 0, min: 0 };
       const column = readLineValues(values, start + from, start + from + rows, () => (scratch ??= new Float64Array(PACK_ROWS)));
-      // The only value of a constant axis lies in the middle.
-      const scale = max > min ? PARALLEL_DENSITY_VALUE_STEPS / (max - min) : 0;
-      const offset = max > min ? 0.5 : PARALLEL_DENSITY_VALUE_STEPS / 2;
-      clamped = packColumn(column.values, start + from - column.shift, rows, min, scale, offset, target, from * buffers.axisCount + axis, buffers.axisCount) || clamped;
+      clamped = packColumn(column.values, start + from - column.shift, rows, packedSteps(buffers, name), target, from * buffers.axisCount + axis, buffers.axisCount) || clamped;
     }
   }
   return clamped;
 }
 
+type PackedBuffers = Pick<ParallelBuffers, 'domainsByAxis' | 'rawValuesByAxis'>;
+
+function packedSteps({ domainsByAxis }: PackedBuffers, axis: string): { offset: number; origin: number; scale: number } {
+  const { max, min } = domainsByAxis[axis] ?? { max: 0, min: 0 };
+  // The only value of a constant axis lies in the middle.
+  return max > min ? { offset: 0.5, origin: min, scale: PARALLEL_DENSITY_VALUE_STEPS / (max - min) }
+    : { offset: PARALLEL_DENSITY_VALUE_STEPS / 2, origin: min, scale: 0 };
+}
+
+/** Compact columns are stored as they are, others in steps along their range. */
+export function createStoredColumn(values: unknown, { max, min }: { max: number; min: number }, before = 0): StoredColumn {
+  if (values instanceof Uint16Array) return { before, bits: 16, exact: true, first: 0, step: 1 };
+  if (values instanceof Uint8Array || values instanceof Uint8ClampedArray) return { before, bits: 8, exact: true, first: 0, step: 1 };
+  return { before, bits: 16, exact: false, first: min, step: max > min ? (max - min) / PARALLEL_DENSITY_VALUE_STEPS : 0 };
+}
+
+/** Reads the rows `from` to `to` as they are stored, in whole words and if possible without a copy. */
+function createColumnReader(
+  buffers: PackedBuffers, axis: string, { bits, exact }: StoredColumn, scratch: Uint32Array,
+): (from: number, to: number) => { bytes: Uint8Array; clamped: boolean } {
+  const target = new Uint8Array(scratch.buffer);
+  if (!exact) {
+    const pack = createColumnPacker(buffers, axis);
+    return (from, to) => ({ clamped: pack(from, to, scratch), bytes: target.subarray(0, Math.ceil((to - from) / 2) * 4) });
+  }
+  const { buffer, byteLength, byteOffset } = buffers.rawValuesByAxis[axis] as Uint8Array | Uint16Array;
+  const values = new Uint8Array(buffer, byteOffset, byteLength);
+  return (from, to) => {
+    const bytes = values.subarray(from * bits / 8, to * bits / 8);
+    if (bytes.length % 4 === 0) return { bytes, clamped: false };
+    target.set(bytes);
+    return { bytes: target.subarray(0, (bytes.length + 3) & ~3), clamped: false };
+  };
+}
+
+/** Writes the rows `from` to `to` of one axis like `packValues`, one after the other. */
+export function createColumnPacker(buffers: PackedBuffers, axis: string): (from: number, to: number, words: Uint32Array) => boolean {
+  const values: ParallelRawValuesByAxis[string] | undefined = buffers.rawValuesByAxis[axis];
+  const steps = packedSteps(buffers, axis);
+  const packer = isNumericColumn(values) && values.length >= MIN_KERNEL_ROWS ? createRowPacker({ ...steps, values }) : null;
+  if (packer !== null) return (from, to, words) => packer.pack(from, to, words);
+  const scratch = new Float64Array(PACK_ROWS);
+  return (from, to, words) => {
+    const target = new Uint16Array(words.buffer, words.byteOffset);
+    let clamped = false;
+    for (let start = from; start < to; start += PACK_ROWS) {
+      const count = Math.min(PACK_ROWS, to - start);
+      const column = readLineValues(values, start, start + count, () => scratch);
+      clamped = packColumn(column.values, start - column.shift, count, steps, target, start - from, 1) || clamped;
+    }
+    return clamped;
+  };
+}
+
 function packColumn(
-  values: ArrayLike<number>, from: number, count: number, min: number, scale: number, offset: number, target: Uint16Array, at: number, stride: number,
+  values: ArrayLike<number>, from: number, count: number, { offset, origin, scale }: ReturnType<typeof packedSteps>, target: Uint16Array, at: number, stride: number,
 ): boolean {
   let outside = 0;
   for (let row = 0, to = at; row < count; row++, to += stride) {
-    const step = (values[from + row]! - min) * scale + offset;
+    const step = (values[from + row]! - origin) * scale + offset;
     if (step >= 0 && step < MISSING) target[to] = step;
     else if (Number.isFinite(step)) {
       target[to] = step < 0 ? 0 : MISSING - 1;

@@ -2,6 +2,7 @@ import { FIELD_OF_VIEW, GLOBE_ZOOM, MapCamera, normalizeBearing, resolveMapViewp
 import {
   clampLatitude, EARTH_CIRCUMFERENCE_METERS, isPosition, latToRowUnits, latToUnits, lonToUnits, MAX_LATITUDE, unitsToLat, unitsToLon, WORLD_UNITS, wrapLongitude,
 } from './mercator.js';
+import { observedRange } from '../../xy-plot/core/transforms.js';
 import { getRayPeaks, getStrokeEnd } from './strokeTrace.js';
 import type { MapBounds, MapColumns, MapPlotSpec, MapProjection, MapViewport, ResolvedMapViewport } from './types.js';
 
@@ -113,6 +114,39 @@ export function calculateMapDomain(columns: MapColumns, spec: MapPlotSpec): MapB
   const max = highs[end]!;
   return { ...(altitude > 0 && { altitude }), x: { max: max < min ? max + 360 : max, min }, y: { max: maxY, min: minY } };
 }
+
+/** The area with more rows, for example those of a stream. */
+export function extendMapDomain(bounds: MapBounds | null, added: MapColumns, spec: MapPlotSpec): MapBounds | null {
+  return isInside(bounds, added, spec) ? bounds : mergeMapBounds(bounds, calculateMapDomain(added, spec));
+}
+
+/** Whether rows cannot make the area larger. Reading only their smallest and largest values is much faster than placing all of them. */
+function isInside(bounds: MapBounds | null, { x, y }: MapColumns, { layers }: MapPlotSpec): boolean {
+  if (bounds === null) return false;
+  const isWithin = (values: ArrayLike<number> | undefined, { max, min }: { readonly max: number; readonly min: number }) => {
+    const range = observedRange(values);
+    return range === undefined || (range.min >= min && range.max <= max);
+  };
+  return layers.every((layer) => layer.visible === false || (
+    layer.type !== 'ray' && layer.type !== 'segment' && layer.altitudeKey === undefined &&
+    isWithin(layer.xKey === undefined ? x : y[layer.xKey], bounds.x) && isWithin(y[layer.yKey], bounds.y)
+  ));
+}
+
+/** Longitudes form a circle, so the second area moves to where both together stay smallest. */
+function mergeMapBounds(left: MapBounds | null, right: MapBounds | null): MapBounds | null {
+  if (left === null || right === null) return left ?? right;
+  const altitude = Math.max(left.altitude ?? 0, right.altitude ?? 0);
+  const shared = { ...(altitude > 0 && { altitude }), y: mergeRange(left.y, right.y) };
+  const [x] = [0, -360, 360]
+    .map((shift) => ({ max: Math.max(left.x.max, right.x.max + shift), min: Math.min(left.x.min, right.x.min + shift) }))
+    .sort((first, second) => first.max - first.min - (second.max - second.min));
+  if (x!.max - x!.min >= 360) return { ...shared, x: { max: 180, min: -180 } };
+  const offset = x!.min < -180 ? 360 : x!.min >= 180 ? -360 : 0;
+  return { ...shared, x: { max: x!.max + offset, min: x!.min + offset } };
+}
+
+const mergeRange = (left: MapBounds['y'], right: MapBounds['y']) => ({ max: Math.max(left.max, right.max), min: Math.min(left.min, right.min) });
 
 /** The closest view that shows all of `bounds`. */
 export function fitMapBounds(

@@ -1,4 +1,5 @@
-import { CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from './lineCounting.js';
+import { createLineCounter, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
+import { CPU_ROWS_PER_MS, CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from './lineCounting.js';
 import { KeptLineCounts } from './keptLineCounts.js';
 import type { LineBackend, LineCountTask, LinePicture, LineTable, LineView } from './lineField.js';
 import { LINE_LAYERS } from './lineField.js';
@@ -15,8 +16,8 @@ import { LINE_TABLE_EXTRA, lineTableSize, writeEntryRows, type AxisSteps, type L
 
 export interface WebglLineTable extends LineTable {
   readonly channels: 1 | 4;
-  /** Color units per opaque row. */
-  readonly colorUnit: number;
+  /** What an opaque line adds to its cell, less for a line that stands for others too. */
+  readonly unit: number;
   /** Cells that are drawn as lines, and whether the table holds others. */
   readonly heavy: readonly number[];
   readonly light: boolean;
@@ -348,8 +349,9 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
   private edgeTexture: { texture: WebGLTexture; width: number } | null = null;
   private fences: WebGLSync[] = [];
   private lateFrames = 0;
-  private readonly keptCounts = new KeptLineCounts<Int32Array>();
-  private spareTable: Int32Array | undefined;
+  private readonly keptCounts = new KeptLineCounts<Int32Array>(({ layer }) => this.countMs(layer));
+  /** Memory for the table that is counted at the moment. */
+  private counter: LineCounter | null | undefined;
   /** Bytes of tables, pictures and working textures. */
   gpuBytes = 0;
   private readonly maxTextureSize: number;
@@ -394,23 +396,30 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     return this.maxTextureSize - LINE_TABLE_EXTRA;
   }
 
+  countMs({ buffers }: LineRows): number {
+    return buffers.recordCount / CPU_ROWS_PER_MS;
+  }
+
+  continues(request: LineCountRequest): boolean {
+    return this.keptCounts.has(request);
+  }
+
   count(request: LineCountRequest): LineCountTask<WebglLineTable> {
     const { gl } = this;
-    let counter: CpuLineCount | null = new CpuLineCount(request, this.spareTable, this.keptCounts);
-    this.spareTable = undefined;
+    if (request.layer.buffers.recordCount >= MIN_KERNEL_ROWS) this.counter ??= createLineCounter();
+    let counter: CpuLineCount | null = new CpuLineCount(request, this.counter, this.keptCounts);
     let texture: WebGLTexture | null = null;
     let line = 0;
     return {
       get started() { return counter?.started ?? true; },
       cancel: () => {
-        this.spareTable = counter?.table;
         counter = null;
         if (texture !== null) gl.deleteTexture(texture);
       },
       run: (deadline) => {
         if (counter === null || !counter.run(deadline)) return null;
-        const { channels, colorShift, heavy, height, table, width } = counter;
-        const bytes = new Uint32Array(table.buffer);
+        const { channels, heavy, height, table, unit, width } = counter;
+        const counts = new Uint32Array(table.buffer, table.byteOffset, table.length);
         texture ??= this.createTexture(channels === 4 ? gl.RGBA32UI : gl.R32UI, width, height);
         gl.bindTexture(gl.TEXTURE_2D, texture);
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
@@ -418,16 +427,15 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
         while (line < height) {
           const count = Math.min(lines, height - line);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, line, width, count, channels === 4 ? gl.RGBA_INTEGER : gl.RED_INTEGER,
-            gl.UNSIGNED_INT, bytes, line * width * channels);
+            gl.UNSIGNED_INT, counts, line * width * channels);
           line += count;
           if (line < height && performance.now() >= deadline) return null;
         }
-        this.gpuBytes += bytes.byteLength;
-        this.spareTable = table;
+        this.gpuBytes += counts.byteLength;
         counter = null;
         return {
-          a: request.a, b: request.b, channels, colorUnit: 255 / 2 ** colorShift, heavy: heavy.cells, light: heavy.threshold > 1,
-          texture, version: request.layer.version,
+          a: request.a, b: request.b, channels, heavy: heavy.cells, light: heavy.threshold > 1,
+          texture, unit, version: request.layer.version,
         };
       },
     };
@@ -446,7 +454,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
 
   releaseWorkspace(): void {
     this.keptCounts.rest();
-    this.spareTable = undefined;
+    this.counter = undefined;
     for (const target of this.targets.values()) this.releaseTarget(target);
     this.targets.clear();
   }
@@ -529,7 +537,7 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
 
   drawTable(image: WebglLineImage | null, table: WebglLineTable, layer: LineRows, edges: Uint32Array, view: LineView): WebglLineImage {
     const { gl } = this;
-    const { channels } = table;
+    const { channels, unit } = table;
     const { area, coarse, grid } = view;
     const result = this.reuseImage(image, channels, view, coarse);
     const size = grid.count;
@@ -538,7 +546,6 @@ export class WebglLineImages implements LineBackend<WebglLineTable, WebglLineIma
     const slope = 1 / width;
     const samples = Math.max(1, Math.ceil(size * slope));
     const fine = view.fine && (size + LINE_BLOCK_2) * 2 <= this.maxTextureSize ? 2 : 1;
-    const unit = channels === 4 ? table.colorUnit : 1;
     const scale = lineSumScale(layer.count, size * slope) / unit;
     result.scale = 1 / (scale * unit);
     const target = this.lineTarget(result, view.fine && channels === 4);

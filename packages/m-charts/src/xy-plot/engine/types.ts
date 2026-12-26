@@ -167,7 +167,6 @@ export interface XyChart<Options extends XyEngineOptions, Renderer extends XyRen
   readonly overlayClassName: string;
   /** Starts the test ids of the canvas and the overlay. */
   readonly testId: string;
-  calculateDomain(columns: XyColumns, spec: XyPlotSpec): XyDataDomain;
   /** False while no single points are drawn that could get a marker. */
   canMarkPoints?(options: Options): boolean;
   /** Commands that only this chart has. */
@@ -188,9 +187,15 @@ export interface XyChart<Options extends XyEngineOptions, Renderer extends XyRen
   /** Describes a row that the app chose. By default the first column with a value in it. */
   hoverAtRow?(row: number, plotId: string, context: XyChartContext<Options, Renderer>): XyHoverEvent | null;
   /** Builds what a fast hover needs, or returns null when it is there. */
-  prepareHover?(plotId: string, context: XyChartContext<Options, Renderer>): Promise<unknown> | null;
+  prepareHover?(
+    plotId: string, context: XyChartContext<Options, Renderer>, pointer: { pointerCssX: number; pointerCssY: number },
+  ): Promise<unknown> | null;
   /** Selects what is drawn instead of single rows. Null means the rows inside the shape. */
   selectAggregates?(shape: XyChartShape, context: XyChartContext<Options, Renderer>): XyChartSelection | null;
+  /** The same without blocking the page. Null once `isCurrent` is false. */
+  selectAggregatesAsync?(
+    shape: XyChartShape, context: XyChartContext<Options, Renderer>, isCurrent: () => boolean,
+  ): Promise<XyChartSelection | null>;
   showsAggregates?(context: XyChartContext<Options, Renderer>): boolean;
   /** Additional fields of `getRenderSnapshot` and `getStateSnapshot`. */
   renderSnapshot?(context: XyChartContext<Options, Renderer>): object;

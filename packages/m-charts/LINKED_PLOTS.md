@@ -169,9 +169,10 @@ its own, its words would count as row numbers. `createRowMask` and
 Linked plots follow a gesture while it runs. Histograms count ranges on one
 column (a parallel axis or a histogram brush) from prepared tables, so each
 step costs well under a millisecond at any size. Plots that draw single rows
-follow up to `previewRowLimit` rows, 10,000,000 by default, and change at the
-end of the gesture above it. With many rows they can be a few frames behind the
-gesture, and plots that are out of view follow later. The same limit applies to histograms with more than
+follow at any size as well. With many rows they can be a few frames behind the
+gesture, and plots that are out of view follow later. To let them change only at
+the end of a gesture, set `previewRowLimit` to the number of rows from which that
+should happen. The limit also applies to histograms with more than
 64 colors, or with so many bins that a table would need more than 8 million cells.
 
 A gesture prepares the tables with its start, on parallel coordinates with its
@@ -263,7 +264,7 @@ How to use it is described in [Linked plots](#linked-plots).
 | --- | --- | --- |
 | `rowCount` (required) | `number` | Number of rows that all linked charts share. |
 | `resolve` | `'crossfilter' \| 'intersect' \| 'single' \| 'union'` | Defaults to `crossfilter`. |
-| `previewRowLimit` | `number` | While a gesture is running, plots that draw single rows follow it up to this many rows. Above it they change when the gesture ends. Histograms follow ranges on one column at any size. Defaults to 10,000,000, where linked plots can be a few frames behind the pointer. |
+| `previewRowLimit` | `number` | While a gesture is running, plots that draw single rows follow it up to this many rows. Above it they change when the gesture ends. Histograms follow ranges on one column at any size. Without a limit, plots with more than 10,000,000 rows follow as long as the browser keeps up. |
 
 ### Methods
 

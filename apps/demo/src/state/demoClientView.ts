@@ -1,19 +1,18 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { createClientDataViewWorkerEvaluator, type ClientDataAsyncEvaluator, type ClientDataViewInstance, type ClientDataField } from '@matthiaslettl/m-charts';
 
-export function demoClientFields(count: number, sourceIndices?: Uint32Array): Record<string, ClientDataField> {
-  const rows = sourceIndices ?? new Uint32Array(count);
-  const group = new Uint8Array(count);
-  const reference = new Uint8Array(count);
-  for (let row = 0; row < count; row++) {
-    if (sourceIndices === undefined) rows[row] = row;
-    group[row] = row % 5;
-    reference[row] = row % 17 === 0 ? 1 : 0;
-  }
+import { loadRows } from '../data/loadRows.ts';
+import { rowFieldMaker } from '../data/rowFields.ts';
+
+export type DemoClientFields = Readonly<Record<'group' | 'isReferenceMember' | 'sourceRow', ClientDataField>>;
+
+/** Three values per row that only the filters use. */
+export async function loadDemoClientFields(rows: number, signal: AbortSignal): Promise<DemoClientFields> {
+  const { group, isReferenceMember, sourceRow } = await loadRows(rowFieldMaker, { rows }, signal);
   return {
-    sourceRow: { kind: 'numeric', values: rows },
     group: { kind: 'categorical', values: group },
-    isReferenceMember: { kind: 'boolean', values: reference },
+    isReferenceMember: { kind: 'boolean', values: isReferenceMember },
+    sourceRow: { kind: 'numeric', values: sourceRow },
   };
 }
 export function useClientViewState(view: ClientDataViewInstance | undefined) {

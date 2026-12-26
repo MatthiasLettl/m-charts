@@ -1,5 +1,6 @@
 import { prepareHistogramBinding } from '../../m-histogram/engine/clientBinding.js';
 import { createHistogramEngine } from '../../m-histogram/engine/createHistogramEngine.js';
+import { GpuCounter } from '../core/gpuCounter.js';
 import {
   HistogramWebgpuAggregationProvider,
   HistogramWebgpuRenderer,
@@ -54,6 +55,12 @@ export function createHistogramWebgpuPlot(
         requestTimestampQuery,
         sharedGpu,
       });
+      let counter: GpuCounter | undefined;
+      nextRenderer.onDevice = (context) => {
+        counter?.dispose();
+        counter = context === null ? undefined : new GpuCounter(context);
+        aggregationProvider.countElsewhere(counter);
+      };
       renderer = nextRenderer;
       // The renderer reports initialization failures through its lifecycle;
       // this promise hook only advances the shared engine readiness state.

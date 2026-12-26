@@ -9,6 +9,7 @@
 #![allow(static_mut_refs)]
 
 mod count;
+mod lines;
 mod measure;
 mod numbers;
 mod order;
@@ -46,6 +47,8 @@ static mut MASKS: Masks = Masks([[0; WORDS]; DEPTH]);
 /// Results next to the masks: a count, and then the smallest value, the largest value and the number of finite values of each measured column.
 static mut FOUND: [f64; RESULTS] = [0.0; RESULTS];
 static mut LOADED: u32 = 0;
+/// The number of the first row of the current block.
+static mut FIRST_ROW: u32 = 0;
 
 #[link(wasm_import_module = "host")]
 unsafe extern "C" {
@@ -107,6 +110,8 @@ const TALLY: u32 = 28;
 const ADD_CELLS: u32 = 29;
 const COUNT_PLACES: u32 = 30;
 const KEEP_PLACES: u32 = 31;
+const PACK: u32 = 40;
+const COUNT_LINES: u32 = 41;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -126,6 +131,11 @@ pub extern "C" fn mask() -> *const u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn painted() -> *const u32 {
     &raw const PAINTED as _
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn first() -> *mut u32 {
+    &raw mut FIRST_ROW
 }
 
 #[unsafe(no_mangle)]
@@ -334,6 +344,7 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         column(op.a),
                         op.b,
                         &*(op.c as *const count::Tally),
+                        FIRST_ROW,
                         rows,
                         &masks[depth - 1],
                         marked,
@@ -342,12 +353,32 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                 }
                 COUNT_PLACES => count::places(
                     &*(op.c as *const count::Places),
+                    FIRST_ROW,
                     rows,
                     &masks[depth - 1],
                     &PAINTED.0,
                 ),
                 KEEP_PLACES => {
                     count::keep_marked(op.c as _, rows, &mut masks[depth - 1], &PAINTED.0);
+                }
+                PACK => {
+                    let steps = &*(op.c as *const lines::Steps);
+                    let out = (&raw mut PAINTED.0).cast();
+                    FOUND[0] = f64::from(u8::from(lines::pack(column(op.a), steps, rows, out)));
+                }
+                COUNT_LINES => {
+                    depth -= 1;
+                    if !is_empty(&masks[depth], rows) {
+                        let lines = &*(op.c as *const lines::Lines);
+                        let (a, b) = (column(op.a), column(op.b));
+                        let colors = match lines.has_colors {
+                            0 => a,
+                            1 => column(lines.colors),
+                            _ => (&raw const PAINTED.0).cast(),
+                        };
+                        let mask = &masks[depth];
+                        lines::count(a, b, colors.cast(), lines, FIRST_ROW, rows, mask);
+                    }
                 }
                 NUMBERS_OF => {
                     values::copy(column(op.a), op.b, &mut numbers[number_depth][..rows]);

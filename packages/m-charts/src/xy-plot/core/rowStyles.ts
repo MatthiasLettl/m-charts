@@ -1,4 +1,4 @@
-import { createRowPainter, createRowRunner, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, createRowRunner, MIN_KERNEL_ROWS, type RowPainter, type RowPainting } from '../../plot-engine/core/rowKernels.js';
 import { getStyleColumnKey, getStylePainting, type StyledColumns, type XyStyleColumn } from './styleColumns.js';
 
 /** Smaller tables get an array, which is quicker to read. */
@@ -41,27 +41,27 @@ export class RowStyles {
     else for (let index = 0; index < rows.length; index += 1) out[index] = this.values![rows[index]!]!;
   }
 
-  /** No number is larger, though all of them can be smaller. */
-  getLargestNumber(): number {
+  /** No number from the row `start` on is larger, though all of them can be smaller. */
+  getLargestNumber(start = 0): number {
     const { painting } = this;
     if (painting !== undefined) {
       const { base, paints } = painting;
-      let max = typeof base === 'number' ? toNumber(base) : findLargest(new Float32Array(base.buffer, base.byteOffset, base.length));
+      let max = typeof base === 'number' ? toNumber(base) : findLargest(new Float32Array(base.buffer, base.byteOffset, base.length), start);
       for (const paint of paints) {
         if (paint.op === 'constant') max = Math.max(max, toNumber(paint.value) || 0);
         else if (paint.op === 'codes') for (const value of paint.palette) max = Math.max(max, toNumber(value) || 0);
         else if (paint.op === 'ramp' && paint.ramp.isClamped && 'numbers' in paint.ramp.to) max = Math.max(max, ...paint.ramp.to.numbers);
-        else return this.measure();
+        else return this.measure(start);
       }
       return max;
     }
-    return findLargest(this.values!);
+    return findLargest(this.values!, start);
   }
 
-  private measure(): number {
+  private measure(start: number): number {
     let max = 0;
     const numbers = new Float32Array(WINDOW_ROWS);
-    for (let row = 0; row < this.length; row += WINDOW_ROWS) {
+    for (let row = start - start % WINDOW_ROWS; row < this.length; row += WINDOW_ROWS) {
       const end = Math.min(this.length, row + WINDOW_ROWS);
       this.painter!.paint(row, end, new Uint32Array(numbers.buffer), 0);
       for (let index = 0; index < end - row; index += 1) if (numbers[index]! > max) max = numbers[index]!;
@@ -83,13 +83,14 @@ function toNumber(value: number): number {
   return float[0]!;
 }
 
-function findLargest(values: ArrayLike<number>): number {
-  if (values instanceof Float32Array) {
-    const range = createRowRunner({ arg: { op: 'all' }, op: 'measure', values })?.run(0, values.length).ranges[0];
+function findLargest(values: ArrayLike<number>, start: number): number {
+  if (values instanceof Float32Array && values.length - start >= MIN_KERNEL_ROWS) {
+    const rows = values.subarray(start);
+    const range = createRowRunner({ arg: { op: 'all' }, op: 'measure', values: rows })?.run(0, rows.length).ranges[0];
     if (range !== undefined) return Math.max(0, range.max);
   }
   let max = 0;
-  for (let row = 0; row < values.length; row += 1) if (values[row]! > max) max = values[row]!;
+  for (let row = start; row < values.length; row += 1) if (values[row]! > max) max = values[row]!;
   return max;
 }
 

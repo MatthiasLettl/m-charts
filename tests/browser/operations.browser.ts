@@ -5,7 +5,8 @@ import {
 } from '@matthiaslettl/m-charts';
 import { createHost, createIds, frame } from './dataCore.browser';
 
-export type OperationsChart = 'histogram' | 'line' | 'linked' | 'map' | 'parallel' | 'scatter' | 'table';
+/** `axes` is a parallel plot with twelve axes. */
+export type OperationsChart = 'axes' | 'histogram' | 'line' | 'linked' | 'map' | 'parallel' | 'scatter' | 'table';
 /** Looks of a scatter plot, points or paths of a map, or how the rows of a line are ordered. */
 export type OperationsMode = 'bubble' | 'heatmap' | 'path' | 'points' | 'series' | 'tracks' | 'unsorted';
 
@@ -76,38 +77,53 @@ function createTimes(rowCount: number, mode: OperationsMode, isShared: boolean) 
 /** The last frame of a map can still show a sample after this time. */
 const MAX_WAIT_MS = 30_000;
 
+/** The page works on something when it does not answer for this long. */
+const BUSY_MS = 7;
+
 /** Runs an operation and reports when its first and its last picture were there, and how long the page did not answer. */
 function createMeter(pictures: { first: number; isCoarse: boolean; last: number }, finishGpu: () => Promise<unknown> | void) {
-  const lastPicture = () => pictures.last;
-  const results: Record<string, { blockedMs: number; doneMs: number; error?: string; firstMs: number }> = {};
+  const results: Record<string, { blockedMs: number; doneMs: number; error?: string; firstMs: number | null }> = {};
   return {
     results,
     async run(name: string, work: () => unknown) {
       let last = performance.now();
       let blocked = 0;
+      let busy = 0;
       let running = true;
       const { port1, port2 } = new MessageChannel();
       port1.onmessage = () => {
         const now = performance.now();
         blocked = Math.max(blocked, now - last);
+        if (now - last > BUSY_MS) busy = now;
         last = now;
         if (running) setTimeout(() => port2.postMessage(0));
       };
       port2.postMessage(0);
       await sleep(30);
       blocked = 0;
+      pictures.first = 0;
       const start = last = performance.now();
       pictures.first = 0;
       let error: string | undefined;
-      try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
+      try { await work(); } catch (reason) {
+        // Without a chart, no other step can run.
+        if (name === 'start') throw reason;
+        error = String(reason).slice(0, 120);
+      }
       await finishGpu();
       const returned = performance.now();
-      // Charts draw in several steps, and can count millions of rows in between. The last one counts.
-      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < QUIET_MS ||
-        (pictures.isCoarse && performance.now() - returned < MAX_WAIT_MS)) await sleep(20);
+      // Charts count and draw in several steps. The last picture counts. Some browsers pause again and again without a reason.
+      const isOpen = (now: number) => {
+        const quiet = now - Math.max(pictures.last, returned);
+        return quiet < QUIET_MS || (quiet < QUIET_MS * 2 && now - busy < QUIET_MS) || (pictures.isCoarse && now - returned < MAX_WAIT_MS);
+      };
+      while (isOpen(performance.now())) await sleep(20);
       running = false;
       port1.close();
-      results[name] = { blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), firstMs: round(Math.max(0, pictures.first - start)), ...(error && { error }) };
+      results[name] = {
+        blockedMs: round(blocked), firstMs: pictures.first === 0 ? null : round(pictures.first - start),
+        doneMs: round(Math.max(pictures.last, returned) - start), ...(error && { error }),
+      };
     },
   };
 }
@@ -142,9 +158,9 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
   const { x, y, z } = createOperationColumns(rowCount, isShared);
   const ids = createIds(rowCount);
   const pictures = { first: 0, isCoarse: false, last: 0 };
-  const onMetrics = (event: object) => {
+  const onMetrics = () => {
     pictures.last = performance.now();
-    if ('phase' in event && event.phase === 'render') pictures.first ||= pictures.last;
+    pictures.first ||= pictures.last;
   };
   const onMapMetrics = ({ detail, phase }: { detail?: string; phase: string }) => {
     if (phase !== 'render') return;
@@ -152,6 +168,22 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     pictures.first ||= pictures.last;
     pictures.isCoarse = (JSON.parse(detail!) as { coarse: boolean }).coarse;
   };
+  // The charts with WebGL2 do not report the pictures that they draw between two frames.
+  for (const name of ['drawArrays', 'drawArraysInstanced', 'drawElements'] as const) {
+    const draw = WebGL2RenderingContext.prototype[name] as (...args: number[]) => void;
+    WebGL2RenderingContext.prototype[name] = function (this: WebGL2RenderingContext, ...args: number[]) {
+      onMetrics();
+      draw.apply(this, args);
+    };
+  }
+  // The ones with WebGPU report only some pictures, but each needs a new texture.
+  if (typeof GPUCanvasContext !== 'undefined') {
+    const { getCurrentTexture } = GPUCanvasContext.prototype;
+    GPUCanvasContext.prototype.getCurrentTexture = function () {
+      if (pictures.first === 0) pictures.first = performance.now();
+      return getCurrentTexture.call(this);
+    };
+  }
   const plots: { dispose(): void; hostElement: HTMLElement }[] = [];
   const finishGpu = async () => {
     for (const plot of plots) if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
@@ -183,8 +215,10 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     plots.push(plot);
     return { plot, view };
   };
-  const createParallel = async () => {
-    const buffers = createParallelPlotBuffers({ axisOrder: ['x', 'y', 'z'], ids, valuesByAxis: { x, y, z } });
+  const createParallel = async (axisCount = 3) => {
+    const axisOrder = ['x', 'y', 'z', ...Array.from({ length: axisCount - 3 }, (_, axis) => `axis ${axis}`)];
+    const valuesByAxis = Object.fromEntries(axisOrder.map((axis, index) => [axis, index < 3 ? [x, y, z][index]! : [x, y, z][index % 3]!.slice().reverse()]));
+    const buffers = createParallelPlotBuffers({ axisOrder, ids, valuesByAxis });
     const view = createParallelClientDataView({ buffers });
     const plot = await createParallelPlot(createHost(...size), { buffers, clientView: { view }, onMetrics, renderer, sharedGpu });
     plots.push(plot);
@@ -218,24 +252,35 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('zoomAgain', () => plot.commands.setViewport({ subplotById: { z: { x: { max: 0.56, min: 0.45 }, y: axis } } }));
       await run('selectBins', () => plot.commands.selectBins({ binIndices: [3, 4, 5, 6], subplotId: 'z' }));
       await run('clear', () => plot.commands.clearSelection());
+      const widen = (binSize: number) => plot.commands.setBinSizes({ binSizes: [{ binSize, mode: 'continuous', parameterKey: 'z', subplotId: 'z' }] });
+      await run('binWidth', () => widen(0.002));
+      await run('binWidthNext', () => widen(0.0021));
       const between = { id: 'x', predicate: { field: 'x', max: 0.7, min: 0.3, op: 'between' as const } };
       await run('filter', () => view.addFilter(between));
       await run('filterAgain', () => view.updateFilter('x', { ...between, predicate: { ...between.predicate, max: 0.71 } }));
       await run('unfilter', () => view.removeFilter('x'));
       await run('color', () => view.addStyle({ ...rule, channels: { color: { ...rule.channels.color, field: 'x' } } }));
-    } else if (chart === 'parallel') {
+    } else if (chart === 'parallel' || chart === 'axes') {
       let parallel!: Awaited<ReturnType<typeof createParallel>>;
-      await run('start', async () => { parallel = await createParallel(); });
+      await run('start', async () => { parallel = await createParallel(chart === 'axes' ? 12 : 3); });
       const { plot, view } = parallel;
+      /** The plot looks for the rows of its brush again. */
+      const select = (work: () => void) => new Promise<void>((resolve) => {
+        const stop = plot.on('selectionchange', () => { stop(); resolve(); });
+        work();
+      });
       await run('zoomAxis', () => plot.commands.setAxisViewports({ y: { max: 0.6, min: 0.4 } }));
       await run('zoomAgain', () => plot.commands.setAxisViewports({ y: { max: 0.61, min: 0.4 } }));
       await run('brushFirst', () => plot.commands.previewBrushIntervals({ x: [{ max: 0.5, min: 0.2 }] }));
       await run('brushNext', () => plot.commands.previewBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] }));
-      await run('brushCommit', () => plot.commands.commitBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] }));
-      await run('filter', () => view.addFilter(range));
-      await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
-      await run('unfilter', () => view.removeFilter('z'));
-      await run('color', () => view.addStyle(rule));
+      await run('brushCommit', () => select(() => plot.commands.commitBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] })));
+      await run('brushMove', () => select(() => plot.commands.commitBrushIntervals({ x: [{ max: 0.53, min: 0.2 }] })));
+      await run('filter', () => select(() => view.addFilter(range)));
+      await run('filterAgain', () => select(() => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } })));
+      await run('unfilter', () => select(() => view.removeFilter('z')));
+      await run('color', () => select(() => view.addStyle(rule)));
+      await run('colorAgain', () => select(() => view.updateStyle('color', { ...rule, channels: { color: { ...rule.channels.color, range: ['#0f766e', '#e11d48'] } } })));
+      await run('brushClear', () => select(() => plot.commands.clearBrushes()));
     } else if (chart === 'map') {
       const series = mode === 'tracks' ? toTracks({ x, y, z }) : undefined;
       if (series === undefined) toPositions({ x, y });

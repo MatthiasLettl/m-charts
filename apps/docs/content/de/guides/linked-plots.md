@@ -1,7 +1,7 @@
 ---
 title: Verknüpfte Diagramme
 description: Lass eine Auswahl in einem Diagramm alle anderen filtern, mit Vorschau beim Ziehen und einer gemeinsam genutzten Grafikkarte.
-source: a1bea7b178a7
+source: 40d3d798089b
 ---
 
 `createPlotLink` verbindet Streudiagramme, Linien, Karten, Histogramme, parallele Koordinaten und
@@ -78,11 +78,12 @@ beiden um.
 
 Verknüpfte Diagramme folgen einer Geste, während sie läuft. Histogramme zählen Bereiche auf einer
 Spalte, also auf einer parallelen Achse oder in einem Histogramm, aus vorbereiteten Tabellen. Jeder
-Schritt kostet so bei jeder Größe deutlich weniger als eine Millisekunde. Diagramme, die einzelne Zeilen
-zeichnen, folgen bis `previewRowLimit` Zeilen, standardmäßig 10.000.000, und ändern sich darüber erst am
-Ende der Geste. Bei vielen Zeilen können sie der Geste ein paar Bilder hinterher sein, und Diagramme
-außerhalb des Bildschirms folgen später. Dieselbe Grenze gilt für Histogramme mit mehr als 64 Farben, oder mit so vielen Balken,
-dass eine Tabelle mehr als 8 Millionen Felder bräuchte.
+Schritt kostet so bei jeder Größe deutlich weniger als eine Millisekunde. Auch Diagramme, die einzelne
+Zeilen zeichnen, folgen bei jeder Größe. Bei vielen Zeilen können sie der Geste ein paar Bilder hinterher
+sein, und Diagramme außerhalb des Bildschirms folgen später. Sollen sie sich erst am Ende einer Geste
+ändern, setz `previewRowLimit` auf die Zahl der Zeilen, ab der das gelten soll. Die Grenze gilt auch für
+Histogramme mit mehr als 64 Farben, oder mit so vielen Balken, dass eine Tabelle mehr als 8 Millionen Felder
+bräuchte.
 
 Eine Geste bereitet die Tabellen mit ihrem Beginn vor, bei parallelen Koordinaten mit der ersten
 Bewegung. Soll es früher geschehen, ruf `link.prepare(id)` auf, zum Beispiel wenn ein Diagramm ins Bild

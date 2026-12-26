@@ -75,6 +75,8 @@ export class ParallelGpuHoverOverlay {
   draw(target: HTMLCanvasElement, options: {
     axisBuffer: GPUBuffer;
     axisCount: number;
+    /** One bit per visible row, or null if all are. */
+    mask: GPUBuffer | null;
     pages: readonly ParallelGpuPage[];
     /** Four header words followed by one membership bit per source record. */
     membership: Uint32Array<ArrayBuffer>;
@@ -96,7 +98,7 @@ export class ParallelGpuHoverOverlay {
       const uniform = this.pageUniforms[i] ??= this.buffer(64, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
       const data = new Uint32Array(16);
       data[0] = page.count; data[1] = page.start; data[2] = options.axisCount;
-      data[12] = prepared.resolution;
+      data.set([prepared.resolution, page.rowStep, page.columnStep, options.mask === null ? 0 : 1], 12);
       device.queue.writeBuffer(uniform, 0, data);
       compute.setBindGroup(0, device.createBindGroup({
         layout: this.compute.getBindGroupLayout(0), entries: [
@@ -105,6 +107,7 @@ export class ParallelGpuHoverOverlay {
           { binding: 2, resource: { buffer: uniform } },
           { binding: 3, resource: { buffer: this.mask } },
           ...prepared.entries,
+          { binding: 8, resource: { buffer: options.mask ?? options.axisBuffer } },
         ],
       }));
       compute.dispatchWorkgroups(Math.ceil(page.count / 256));

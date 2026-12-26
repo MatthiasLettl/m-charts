@@ -2,12 +2,9 @@ import { countRowMask, rowMaskToIndices, type RowMask } from './rowMask.js';
 
 /** The rows of a mask that no longer changes. The list of them is only written when something reads it. */
 export class RowList {
-  readonly count: number;
   private list: Uint32Array | null = null;
 
-  constructor(readonly mask: RowMask, readonly rowCount: number) {
-    this.count = countRowMask(mask);
-  }
+  constructor(readonly mask: RowMask, readonly rowCount: number, readonly count = countRowMask(mask)) {}
 
   getFirstRows(limit: number): Uint32Array {
     const rows = new Uint32Array(Math.min(limit, this.count));

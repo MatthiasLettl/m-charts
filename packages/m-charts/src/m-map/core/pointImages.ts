@@ -49,6 +49,8 @@ export interface PointImageBackend {
 }
 
 interface Group {
+  /** Everything but the order of the rows, by part. */
+  readonly contents: readonly (readonly unknown[])[];
   readonly from: number;
   /** For each part, without its rows. */
   readonly keys: readonly (readonly number[])[];
@@ -86,6 +88,10 @@ export class PointImages {
 
   constructor(private readonly backend: PointImageBackend, private readonly onReady: () => void) {}
 
+  get isWorking(): boolean {
+    return this.work !== null;
+  }
+
   /** Replaces samples with images of all rows, as far as they are ready. `isComplete` draws the missing ones at once. */
   apply(frame: SceneFrame, { isComplete, isPreview }: { readonly isComplete: boolean; readonly isPreview: boolean }): {
     readonly frame: MapFrame; readonly hasSamples: boolean;
@@ -98,8 +104,10 @@ export class PointImages {
     for (const group of (isPreview ? [] : findGroups(frame)).reverse()) {
       const { from, to } = group;
       // A stream adds rows in front of the ones that an image has.
-      let image = this.images.find((known) => getNewRuns(known.group, group) !== null);
-      const newRuns = image === undefined ? [] : getNewRuns(image.group, group)!;
+      let image = this.images.find((known) => getNewRuns(known.group, group) !== null) ??
+        // The same rows in another order look the same.
+        this.images.find(({ group: { contents } }) => contents.length === group.contents.length && contents.every((values, index) => equalValues(values, group.contents[index]!)));
+      const newRuns = (image && getNewRuns(image.group, group)) ?? [];
       let newParts = group.parts.flatMap((part, index) => (newRuns[index]?.length ? [{ ...part, runs: newRuns[index] }] : []));
       // Rows of the parts before the last one would be in front of the wrong ones.
       const isExact = image !== undefined && newRuns.slice(0, -1).every(({ length }) => length === 0);
@@ -240,10 +248,15 @@ function findGroups(frame: SceneFrame): Group[] {
     if (start < 0) continue;
     while (own.at(-1)!.allRuns === null) own.pop();
     const complete = own.slice(start).map((part) => (part.allRuns === null ? part : { ...part, allRuns: null, runs: part.allRuns, weight: 1 }));
-    groups.push({ from: from + start, keys: complete.map((part) => getKey(frame, part)), parts: complete, to: from + own.length });
+    const keys = complete.map((part) => getKey(frame, part));
+    groups.push({
+      contents: complete.map((part, index) => [...keys[index]!.slice(0, UNIFORM_WORDS), ...part.contents]), from: from + start, keys, parts: complete, to: from + own.length,
+    });
   }
   return groups;
 }
+
+const UNIFORM_WORDS = MAP_UNIFORM_BYTES / 4;
 
 /** Changes with everything that changes the image, except for the rows. */
 function getKey(frame: MapFrame, part: MapPointPart): number[] {
@@ -260,7 +273,7 @@ export function getPartKey(frame: MapFrame, part: MapPart, versions: readonly nu
   return [...new Uint32Array(uniforms), ...versions];
 }
 
-export const equalValues = (left: readonly number[], right: readonly number[]): boolean =>
+export const equalValues = (left: readonly unknown[], right: readonly unknown[]): boolean =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
 /** For each part the rows in front of the ones of an earlier group. Null when anything else is different. */

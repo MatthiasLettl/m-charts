@@ -10,6 +10,10 @@ const cases = {
   'a deep zoom': { rows: 60_000, viewports: { v0: { max: 50.5, min: 50 }, v1: { max: 41, min: 40 } } },
   'a selection in a zoomed view': { brush: { max: 80, min: 70 }, rows: 60_000, viewports: { v0: { max: 90, min: 30 } } },
   'many axes': { axes: 8, rows: 40_000 },
+  'compact columns': { compact: true, rows: 250_000, styled: true },
+  'a deep zoom into compact columns': {
+    brush: { max: 51_000, min: 30_010 }, compact: true, rows: 250_000, viewports: { v0: { max: 30_100, min: 30_000.5 }, v1: { max: 41_000, min: 20_000 } },
+  },
   'more rows than the CPU counts for WebGPU': { rows: 250_000 },
   'a few lines': { rows: 60 },
   'a plot that was hidden while it counted': { hides: true, rows: 250_000, viewports: { v0: { max: 90, min: 10 } } },
@@ -60,6 +64,43 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     expect(apart).toBeLessThan(none * 0.8);
     expect(together).toBeCloseTo(apart, 3);
   });
+
+  // The CPU finds the rows of a dragged brush for fewer rows, a shader for more.
+  for (const [rows, filters, compact] of [[300_000, false], [1_200_000, false], [1_200_000, true], [1_200_000, true, true]] as const) {
+    const name = `${rows} rows of ${compact ? 'compact columns in ' : ''}a brush while it is dragged${filters ? ' next to a filter' : ''}`;
+    test(`${renderer} parallel plots show ${name}`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareDraggedBrushes(options),
+        { fixture, options: { compact, filters, renderer, rows } });
+      expect(errors).toEqual([]);
+      const { selected, selectedCount } = result;
+      expect(selected).toBeGreaterThan(rows / 100);
+      expect(result).toMatchObject({ cancelled: 0, committed: 0, events: [{ count: selected, rows: selected }], selectedCount: selected });
+      expect(selectedCount).toBe(selected);
+      expect(result.changed).toBeGreaterThan(0.2);
+      expect(result.dragged).toBeLessThan(0.001);
+      expect(result.other).toBeLessThan(0.001);
+    });
+  }
+
+  for (const colorBy of ['axis', 'codes', 'column', 'some rows']) {
+    test(`${renderer} parallel plots show the colors and rows of a client view like those of the data: ${colorBy}`, async ({ page }) => {
+      test.skip(renderer === 'webgpu' && !hardware);
+      const errors: string[] = [];
+      page.on('pageerror', (error) => errors.push(error.message));
+      page.on('console', (message) => { if (['error', 'warning'].includes(message.type())) errors.push(message.text()); });
+      await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+      const result = await page.evaluate(async ({ fixture, options }) => (await import(fixture)).compareClientView(options),
+        { fixture, options: { colorBy, renderer } });
+      expect(errors).toEqual([]);
+      expect(result.painted).toBeGreaterThan(0.2);
+      expect(result.far).toBeLessThan(0.001);
+    });
+  }
 
   for (const [name, options] of Object.entries(cases)) {
     test(`${renderer} parallel plots match a reference that draws each line: ${name}`, async ({ page }) => {

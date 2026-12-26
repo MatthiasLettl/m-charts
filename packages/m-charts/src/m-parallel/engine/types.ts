@@ -16,6 +16,7 @@ import type {
   ParallelWebgl2RendererSetupMetrics,
   ParallelWebgl2SegmentRendererOptions,
   ParallelWebgl2SelectedUpdateMetrics,
+  ParallelWebgpuPackedPage,
 } from '../core/index.js';
 import type { ParallelFastTheme, ParallelWebgl2DensityDiagnostics } from '../core/webglSegmentRenderer.js';
 import type { ParallelRenderMode } from '../core/density.js';
@@ -57,11 +58,17 @@ export interface ParallelFastRendererLike {
   updateTheme(theme: ParallelFastTheme | undefined): void;
   /** @internal Optional resident-buffer update for creation-bound client views. */
   updateClientViewBuffers?(buffers: ParallelBuffers): Promise<void>;
+  /** @internal Shows rows that a stream has added at the end. Returns false if they need a call of `draw`. */
+  appendRows?(buffers: ParallelBuffers, packedPages: readonly ParallelWebgpuPackedPage[]): boolean;
+  /** @internal Resolves when the picture shows all rows. */
+  settle?(): Promise<void>;
   updateAxisViewports?(
     axisViewports: ParallelAxisViewports,
     options?: { phase: 'commit' | 'preview' },
   ): void;
   updateBrushIntervals?(brushIntervals: ParallelBrushIntervals): void;
+  /** @internal Shows the rows inside of brushes that are still being dragged instead of the selected ones, until it gets null. */
+  previewBrushes?(brushIntervals: ParallelBrushIntervals | null): void;
   selectByBrushes?(
     buffers: ParallelBuffers,
     brushIntervals: ParallelBrushIntervals,
@@ -155,7 +162,7 @@ export interface ParallelFastPlotOptions {
   representativeRecordLimit?: number;
   /** Source rows shown as selected. */
   selectedSourceIndices?: Uint32Array;
-  /** Waits this long before drawing a new selection, so fast changes are drawn once. */
+  /** Waits this long before drawing a new selection, so fast changes are drawn once. Default: 0. */
   selectedVisualUpdateDelayMs?: number;
   skipWebglContextLifecycle?: boolean;
   /** Defers initial brush selection until an asynchronous renderer is ready. */
