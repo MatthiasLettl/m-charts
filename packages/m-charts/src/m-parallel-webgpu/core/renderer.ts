@@ -26,7 +26,7 @@ import {
   resolveParallelRepresentativeRecordCount,
 } from '../../m-parallel/core/density.js';
 import { inspectParallelColumns, type ParallelInspectionQuery } from '../../m-parallel/core/inspection.js';
-import { countActiveRows, createMarkedLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
+import { countVisibleRows, createMarkedLayer, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { createLineComposite } from '../../m-parallel/core/lineDrawing.js';
 import { ParallelLineField } from '../../m-parallel/core/lineField.js';
 import { LineFieldLoop } from '../../m-parallel/core/lineFieldLoop.js';
@@ -520,7 +520,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private updateRows(): void {
     const { buffers } = this;
     this.setRows(0, {
-      buffers, count: countActiveRows(buffers.activeMask, buffers.recordCount), styled: buffers.styleBuffers !== undefined, version: 0,
+      buffers, count: countVisibleRows(buffers), styled: buffers.styleBuffers !== undefined, version: 0,
     });
     for (const layer of [1, 2]) if (this.marked[layer] !== null || this.previewed !== null) this.markLayer(layer);
     this.gpu?.field.setAxes(buffers, this.viewports);

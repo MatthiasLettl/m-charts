@@ -1,7 +1,7 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { createLineCounter, MIN_KERNEL_ROWS, type LineCounter } from '../../plot-engine/core/rowKernels.js';
 import { BrushSelection } from '../../m-parallel/core/brushSelection.js';
-import { boundParallelBuffers, KeptLineCounts, type CountedRows } from '../../m-parallel/core/keptLineCounts.js';
+import { boundParallelBuffers, KeptLineCounts, showsAllRows, type CountedRows } from '../../m-parallel/core/keptLineCounts.js';
 import { countActiveRows, CPU_ROWS_PER_MS, CpuLineCount, gatherLines, type LineCountRequest, type LineRows } from '../../m-parallel/core/lineCounting.js';
 import { LINE_BLOCK_1, LINE_BLOCK_2, lineCrowd, lineSumScale, type LineComposite } from '../../m-parallel/core/lineDrawing.js';
 import {
@@ -79,7 +79,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
   private readonly cpuCounts = new KeptLineCounts<Int32Array>(({ layer }) => layer.buffers.recordCount / CPU_ROWS_PER_MS);
   /** Memory for the table that the CPU counts at the moment. */
   private counter: LineCounter | null | undefined;
-  private readonly gpuCounts = new KeptLineCounts<GPUBuffer>(({ layer }) => layer.buffers.recordCount / this.rowsPerMs, (buffer) => this.releaseCounts(buffer));
+  private readonly gpuCounts = new KeptLineCounts<GPUBuffer>(({ layer }) => layer.buffers.recordCount / this.rowsPerMs, (buffer) => this.releaseCounts(buffer), true);
   private readonly masks: { bits: RowMask; buffer: GPUBuffer; version: number | undefined }[] = [];
   private readonly pipelines: GpuLinePipelines;
   private rowsPerMs = 1_000_000;
@@ -496,7 +496,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       const budget = Math.max(2 ** 20, this.rowsPerMs * GPU_COUNT_MS);
       this.reserve((Math.min(rowsLeft.length, PAGES_PER_PASS) + 2) * 256 + BRUSH_BYTES);
       const source = this.rowMask(layer);
-      const beforeMask = before?.mask === undefined ? null : this.maskBuffer(before.mask);
+      const beforeMask = before?.mask === undefined || before.showsAll ? null : this.maskBuffer(before.mask);
       const brushes = changes ? this.pushBrushes(layer, before) : undefined;
       const pass = this.commands().beginComputePass({ label: 'parallel line counts' });
       pass.setPipeline(pipeline);
@@ -635,7 +635,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
         const [first, last] = pages.storedRange(range.parameter, range);
         return [column.before, column.bits, first | last << 16, Number(all[index + 1]?.parameter !== range.parameter)];
       })) as [number[], number[]];
-    data.set([now.length / 4, earlier.length / 4, Number(before !== null), Number(before?.mask !== undefined), ...now, ...earlier]);
+    data.set([now.length / 4, earlier.length / 4, Number(before !== null), Number(before?.mask !== undefined && !before.showsAll), ...now, ...earlier]);
     return { buffer: this.arena, offset: this.push(data), size: BRUSH_BYTES };
   }
 
@@ -664,7 +664,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
       data.set([...pages.colorPlace(page), a.count, b.count, ...bases], 16);
     }
     data.set([
-      count, start, Number(buffers.activeMask !== undefined), colorShift, page.start, Math.min(page.count, buffers.recordCount - page.start), page.rowStep, page.columnStep,
+      count, start, Number(!showsAllRows(buffers)), colorShift, page.start, Math.min(page.count, buffers.recordCount - page.start), page.rowStep, page.columnStep,
     ], 24);
     return { buffer: this.arena, offset: this.push(data), size: UNIFORM_BYTES };
   }
@@ -696,8 +696,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
 
   /** One bit per visible row, or null if all rows are. */
   rowMask({ buffers, version }: LineRows): GPUBuffer | null {
-    const { activeMask } = buffers;
-    return activeMask === undefined ? null : this.maskBuffer(activeMask, boundParallelBuffers.has(buffers) ? undefined : version);
+    return showsAllRows(buffers) ? null : this.maskBuffer(buffers.activeMask!, boundParallelBuffers.has(buffers) ? undefined : version);
   }
 
   /** With a version, an app may have written other rows into the mask since. */

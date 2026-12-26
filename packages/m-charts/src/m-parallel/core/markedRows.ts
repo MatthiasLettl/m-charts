@@ -1,4 +1,4 @@
-import { getRowMaskCount, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import { createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
 import type { ParallelBrushIntervals } from './buffers.js';
@@ -52,7 +52,10 @@ export function hasSameRows(left: MarkedRows | null | undefined, right: MarkedRo
 export function intersectRows(mask: RowMask, activeMask: RowMask | undefined, rowCount: number): { count: number; mask: RowMask } {
   const both = new Uint32Array(rowMaskLength(rowCount));
   const runner = rowCount < MIN_KERNEL_ROWS ? null : createRowRunner({ args: (activeMask ? [mask, activeMask] : [mask]).map((rows) => ({ mask: rows, op: 'mask' })), op: 'and' });
-  if (runner !== null) return { count: runner.run(0, rowCount, both).markedCount, mask: both };
+  if (runner !== null) {
+    const count = runner.run(0, rowCount, both).markedCount;
+    return { count, mask: setRowMaskCount(both, count) };
+  }
   for (let word = 0; word < both.length; word++) both[word] = mask[word]! & (activeMask?.[word] ?? -1);
   if (rowCount % 32 !== 0) both[both.length - 1]! &= 0xffff_ffff >>> (32 - rowCount % 32);
   return { count: getRowMaskCount(both), mask: both };
