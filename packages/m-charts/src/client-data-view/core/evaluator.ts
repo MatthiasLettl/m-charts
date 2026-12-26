@@ -4,7 +4,7 @@ import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createColumnCache, type ColumnCache } from './fieldAccess.js';
 import { getFieldLength } from './fieldDecoding.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
-import { combineRowMasks, createFullRowMask, getRowMaskCount, type RowMask } from './rowMask.js';
+import { combineRowMasks, createFullRowMask, getRowMaskCount, setRowMaskCount, type RowMask } from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
 import { evaluateTransformation } from './transformations.js';
 import type {
@@ -72,8 +72,7 @@ function evaluateStages(
       .map(({ predicate }) => compileBlockTest(predicate, fields, validatedPredicate, columnCache));
     if (tests.length === 0) return null;
     const mask = new Uint32Array(Math.ceil(rowCount / 32));
-    runBlocks(createAllTest(tests), 0, rowCount, mask);
-    return mask;
+    return setRowMaskCount(mask, runBlocks(createAllTest(tests), 0, rowCount, mask));
   };
 
   const filterStartedAt = performance.now();

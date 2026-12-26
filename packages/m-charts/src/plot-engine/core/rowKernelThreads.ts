@@ -103,6 +103,8 @@ function addCounts(table, counts, from, to) {
 interface Threads {
   /** The ones that answered. */
   readonly ready: Worker[];
+  /** Resolves when all of them answered or failed. */
+  readonly settled: Promise<void>;
   /** For marks and colors on their way to memory that is not shared. */
   output: SharedArrayBuffer | null;
 }
@@ -126,11 +128,27 @@ export function hasThreads(columns: readonly ArrayLike<unknown>[]): boolean {
   return threads != null && threads.ready.length > 0 && columns.every((values) => ArrayBuffer.isView(values) && isShared(values));
 }
 
+/** Longer than workers take to start on a page that is not busy. */
+const MAX_START_MS = 150;
+
+/** Starts the workers before the first job for these columns. Resolves when they can help, or at once when they never will. */
+export async function prepareThreads(columns: Iterable<unknown>, getModule: () => KernelModule | null): Promise<void> {
+  if (threads === undefined) {
+    let isUseful = false;
+    for (const values of columns) isUseful ||= ArrayBuffer.isView(values) && isShared(values) && (values as Uint8Array).length >= MIN_ROWS;
+    const module = isUseful ? getModule() : null;
+    if (module === null) return;
+    threads = startThreads(module);
+  }
+  if (threads !== null) await Promise.race([threads.settled, new Promise((resolve) => { setTimeout(resolve, MAX_START_MS); })]);
+}
+
 /** Starts the workers. They help from the next job on that comes after their answer. */
 function startThreads({ base, columns, first, found, mask, module, numbers, painted }: KernelModule): Threads | null {
   const count = Math.min(MAX_WORKERS, (globalThis.navigator?.hardwareConcurrency ?? 1) - 1);
   if (typeof Worker === 'undefined' || count < 1) return null;
-  const started: Threads = { output: null, ready: [] };
+  let settleAll!: () => void;
+  const started: Threads = { output: null, ready: [], settled: new Promise((resolve) => { settleAll = resolve; }) };
   const url = URL.createObjectURL(new Blob([WORKER_SOURCE], { type: 'text/javascript' }));
   let openCount = count;
   try {
@@ -138,7 +156,9 @@ function startThreads({ base, columns, first, found, mask, module, numbers, pain
       const worker = new Worker(url, { name: 'm-charts kernels' });
       const settle = () => {
         openCount -= 1;
-        if (openCount === 0) URL.revokeObjectURL(url);
+        if (openCount > 0) return;
+        URL.revokeObjectURL(url);
+        settleAll();
       };
       worker.onmessage = () => {
         started.ready.push(worker);

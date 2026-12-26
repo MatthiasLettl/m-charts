@@ -24,8 +24,14 @@ export const PARALLEL_WEBGPU_HOVER_SHADER = /* wgsl */ `
 struct AxisConfig {
   /** Visible shares of the domain. */
   view: vec2<f32>,
-  /** Place of the axis within a stored row. */
-  column: u32,
+  /** Share of the domain of a stored value: value * scale + offset. */
+  scale: f32,
+  offset: f32,
+  /** Bits of the columns before it in the same row, and of one value. */
+  before: u32,
+  bits: u32,
+  /** The value that stands for none. */
+  missing: u32,
   _padding: u32,
 }
 
@@ -34,11 +40,13 @@ fn isActiveRow(row: u32) -> bool {
   return uniforms.masked == 0u || (activeRows[source >> 5u] & (1u << (source & 31u))) != 0u;
 }
 
-/** Share of the domain, or -1 for a missing value. */
+const MISSING_SHARE = -3e38;
+/** Share of the domain, or MISSING_SHARE for no value. */
 fn readValue(localIndex: u32, axisIndex: u32) -> f32 {
-  let linearIndex = localIndex * uniforms.rowStep + axes[axisIndex].column * uniforms.columnStep;
-  let quantized = (values[linearIndex >> 1u] >> ((linearIndex & 1u) * 16u)) & 65535u;
-  return select(f32(quantized) / 65534.0, -1.0, quantized == 65535u);
+  let axis = axes[axisIndex];
+  let bit = localIndex * uniforms.rowStep * axis.bits + axis.before * uniforms.columnStep;
+  let stored = extractBits(values[bit >> 5u], bit & 31u, axis.bits);
+  return select(f32(stored) * axis.scale + axis.offset, MISSING_SHARE, stored == axis.missing);
 }
 
 struct HoverUniform {
@@ -99,7 +107,7 @@ fn reduceNearest(localId: u32, candidate: vec2<u32>, count: u32) -> vec2<u32> {
 }
 
 fn displayValue(value: f32, axis: AxisConfig) -> f32 {
-  if (value < 0.0) { return ${WGSL_MISSING_DISPLAY}; }
+  if (value == MISSING_SHARE) { return ${WGSL_MISSING_DISPLAY}; }
   if (value < axis.view.x - ${WGSL_VIEW_SLACK}) { return ${WGSL_BELOW_DISPLAY}; }
   if (value > axis.view.y + ${WGSL_VIEW_SLACK}) { return ${WGSL_ABOVE_DISPLAY}; }
   let projected = clamp(

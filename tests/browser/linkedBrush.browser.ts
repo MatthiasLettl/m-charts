@@ -229,10 +229,11 @@ export async function compareLinkedBrushes(options: Options) {
       if (follower && shown[follower]) await compare(shown[follower], marked, false);
     }
     if (random() < 0.2) {
-      // The chart itself shows what is inside of a brush, too.
-      if (source === 'parallel') plots.parallel.commands.cancelBrushPreview();
       link.cancelPreview();
-    } else selections.set(source, brush(source, min, max, 'end'));
+      // The link does not end the brush of the chart itself, which shows its rows as well.
+      plots.parallel.commands.cancelBrushPreview();
+    }
+    else selections.set(source, brush(source, min, max, 'end'));
     await wait(300);
     await linked.finish();
     const mask = toMask([...selections.values()]);

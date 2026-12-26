@@ -50,7 +50,7 @@ export async function createScatterStreamingPlot(
   checkStream(options);
   const { renderer, ...stream } = options;
   return mountScatterStream(host, stream, (element, settings, webglColumns) =>
-    mountPlot<ScatterInstance>({ renderer, signal: options.signal },
+    mountPlot<ScatterInstance>({ renderer, signal: options.signal }, settings.columns,
       () => createScatterWebgpuPlot(element, settings),
       () => createScatterGlWithStyles(element, {
         ...settings, aggregationBackend: settings.aggregationBackend ?? 'auto',

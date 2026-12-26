@@ -1,3 +1,4 @@
+import { prepareRowKernels } from '../../plot-engine/core/rowKernels.js';
 import { createClientDataFingerprint } from './fingerprint.js';
 import { createEvaluation, extendEvaluation } from './evaluation.js';
 import { createCachedClientDataViewEvaluator } from './evaluator.js';
@@ -49,6 +50,8 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
   const validators = new Set<Parameters<ClientDataView['validateWith']>[0]>();
   const listeners = new Map<EventName, Set<ClientDataViewListener>>();
   let cachedEvaluation: ClientDataViewEvaluation | null = null;
+  // The first filter should already find all cores at work.
+  void prepareRowKernels(Object.values(dataset.fields).map(({ values }) => values));
 
   function evaluate(nextState: ClientDataViewState): ClientDataViewEvaluation {
     return withRowMask(evaluateState(nextState));

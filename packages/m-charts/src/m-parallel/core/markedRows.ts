@@ -1,6 +1,7 @@
 import { getRowMaskCount, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { getVisibleLinkedRows } from '../../client-data-view/core/linkAdapter.js';
 import { createRowRunner, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import type { ParallelBrushIntervals } from './buffers.js';
 
 /** Rows that a plot marks. They are only listed once something reads the list, which takes four bytes per row. */
 export class MarkedRows {
@@ -10,8 +11,10 @@ export class MarkedRows {
     readonly count: number,
     private readonly read: () => Uint32Array,
     /** Has the same rows, all of them visible in `activeMask`. */
-    readonly mask?: RowMask,
+    private ownMask?: RowMask | (() => RowMask),
     readonly activeMask?: RowMask,
+    /** Has the same visible rows. A graphics card finds them by itself, so that nothing needs the mask. */
+    readonly brushes?: ParallelBrushIntervals,
   ) {}
 
   static list(rows: Uint32Array): MarkedRows {
@@ -24,6 +27,11 @@ export class MarkedRows {
     return new MarkedRows(count, () => getVisibleLinkedRows(selection, activeMask), mask, activeMask);
   }
 
+  get mask(): RowMask | undefined {
+    if (typeof this.ownMask === 'function') this.ownMask = this.ownMask();
+    return this.ownMask;
+  }
+
   get rows(): Uint32Array {
     return this.list ??= this.read();
   }
@@ -33,6 +41,7 @@ export class MarkedRows {
 export function hasSameRows(left: MarkedRows | null | undefined, right: MarkedRows): boolean {
   if (left == null || left.count !== right.count) return false;
   if (left === right || left.count === 0) return true;
+  if (left.brushes !== undefined || right.brushes !== undefined) return left.brushes === right.brushes && left.activeMask === right.activeMask;
   if (left.mask !== undefined || right.mask !== undefined) return left.mask === right.mask;
   const [rows, others] = [left.rows, right.rows];
   for (let index = 0; index < rows.length; index++) if (rows[index] !== others[index]) return false;

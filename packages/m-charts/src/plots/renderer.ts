@@ -1,5 +1,6 @@
 import type { ResolvedAggregationBackend } from '../plot-engine/core/aggregationWasm.js';
 import { hasHardwareWebgl2, readWebgpuGpuInfo, type GpuInfo } from '../plot-engine/core/gpuInfo.js';
+import { prepareRowKernels } from '../plot-engine/core/rowKernels.js';
 import { WEBGPU_UNAVAILABLE_MESSAGE } from '../plot-engine-webgpu/core/context.js';
 
 type Computation = ResolvedAggregationBackend | 'external';
@@ -89,14 +90,28 @@ async function findWebgpuObstacle(gpu: GPU): Promise<Error | undefined> {
   return undefined;
 }
 
+/** With fewer rows, one core has read a column before the other ones are awake. */
+const MIN_ROWS_TO_WAIT = 2 ** 25;
+
+/** All cores help with the first look at the columns, if they are in shared memory. */
+async function prepareColumns(source: object | undefined): Promise<void> {
+  const columns = Object.values(source ?? {}).flatMap((value: unknown) =>
+    ArrayBuffer.isView(value) ? [value] : typeof value === 'object' && value !== null && !Array.isArray(value) ? Object.values(value) as unknown[] : [])
+    .filter((value) => ArrayBuffer.isView(value)) as Uint8Array[];
+  const isPrepared = prepareRowKernels(columns);
+  if (columns.some(({ length }) => length >= MIN_ROWS_TO_WAIT)) await isPrepared;
+}
+
 /** Decide once, before the caller can attach bindings or append a second batch. */
 export async function mountPlot<T extends Plot>(
-  { renderer = 'auto', signal }: RendererOptions,
+  { renderer = 'auto', signal }: RendererOptions, columns: object | undefined,
   webgpu: () => T & Ready,
   webgl2: () => T | Promise<T>,
 ): Promise<T & RendererInfo> {
   validateRenderer(renderer);
   signal?.throwIfAborted();
+  const isPrepared = prepareColumns(columns);
+  if (renderer !== 'auto') await untilAborted(isPrepared, signal);
   let failure: unknown;
   if (renderer !== 'webgl2') {
     if (!globalThis.navigator?.gpu) {
@@ -106,8 +121,9 @@ export async function mountPlot<T extends Plot>(
       let plot: (T & Ready) | undefined;
       try {
         if (renderer === 'auto') {
-          const obstacle = await untilAborted(findWebgpuObstacle(navigator.gpu)
-            .catch((error: unknown) => new Error(WEBGPU_UNAVAILABLE_MESSAGE, { cause: error })), signal);
+          const [obstacle] = await untilAborted(Promise.all([
+            findWebgpuObstacle(navigator.gpu).catch((error: unknown) => new Error(WEBGPU_UNAVAILABLE_MESSAGE, { cause: error })), isPrepared,
+          ]), signal);
           if (obstacle) throw obstacle;
         }
         plot = webgpu();

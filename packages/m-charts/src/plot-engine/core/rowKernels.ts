@@ -5,7 +5,7 @@ import {
   type RowPacking, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
-import { runOnThreads } from './rowKernelThreads.js';
+import { prepareThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
@@ -93,6 +93,14 @@ export function openKernelMemory(bytes: number): KernelMemory | null {
   engine.program = undefined;
   const { base, columns, exports, mask, memory: { buffer }, numbers, painted } = engine;
   return { base, buffer, columns, exports, mask, numbers, painted };
+}
+
+/**
+ * Starts threads for these columns before the first job, which would otherwise run on one core.
+ * Resolves when they can help, or at once when they never will.
+ */
+export function prepareRowKernels(columns: Iterable<unknown>): Promise<void> {
+  return prepareThreads(columns, getKernels);
 }
 
 export interface KernelResult {

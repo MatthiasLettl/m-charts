@@ -3,7 +3,7 @@ import {
 } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
-import { countBits } from './rowMask.js';
+import { countBits, countRowMask } from './rowMask.js';
 import type { ClientDataValue } from './types.js';
 
 /**
@@ -495,11 +495,12 @@ export function createRowwiseTest(matches: (row: number) => boolean): BlockTest 
   };
 }
 
-/** Runs a test over rows from `from` to `to`, which starts at a block. */
-export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array): void {
+/** Runs a test over rows from `from` to `to`, which starts at a block. Returns how many of them it marks. */
+export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array): number {
   const runner: RowRunner | null = test.kernel === undefined || to - from < MIN_KERNEL_ROWS ? null : createRowRunner(test.kernel);
-  if (runner !== null) runner.run(from, to, out);
-  else runLoops(test, from, to, out);
+  if (runner !== null) return runner.run(from, to, out).markedCount;
+  runLoops(test, from, to, out);
+  return countRowMask(out.subarray(from >>> 5, Math.ceil(to / 32)));
 }
 
 function runLoops(test: BlockTest, from: number, to: number, out: Uint32Array): void {

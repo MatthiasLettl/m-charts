@@ -8,7 +8,7 @@ import { CpuLineCount, countActiveRows, gatherLines, type LineRows } from '../..
 import { createRowGrid, createRowSteps, readLineColors } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { readColumnRange, type NumericColumn } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
 import { createPalette, getOnlyColumn, getPaintedRows } from '../../packages/m-charts/src/m-parallel/core/paintedStyles.ts';
-import { createColumnPacker } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
+import { createColumnPacker, createStoredColumn } from '../../packages/m-charts/src/m-parallel-webgpu/core/gpuPages.ts';
 import { createLineCounter } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
 
 /** Colors that are painted part by part are the ones of the array for all rows. */
@@ -63,22 +63,30 @@ const listed = Uint32Array.from({ length: 70_000 }, () => random() * count).sort
 const palettes: Record<string, number | null> = { calculated: 0, compared: null, constant: 0, faded: 0, groups: 0, numbers: null, ramp: 1, rampOfSome: null, several: null, someNumbers: 0, steepRamp: null };
 assert.deepEqual(Object.keys(palettes), Object.keys(rules).sort());
 
+let exactPalettes = 0;
 function checkPalette(name: string, buffers: ParallelBuffers): void {
   const { painter, painting } = getPaintedRows(buffers.styleBuffers)!;
   const only = getOnlyColumn(painting);
   const column = (only === undefined ? buffers.rawValuesByAxis.a : only) as NumericColumn | null;
   const range = column && readColumnRange(column)!;
-  const palette = column && createPalette(painting, column, range!);
+  const palette = column && createPalette(painting, column, createStoredColumn(undefined, range!));
   assert.equal(palette !== null, palettes[name] !== null, `${name} has a palette`);
   if (palette === null) return;
   const words = new Uint32Array(Math.ceil(count / 2));
   createColumnPacker({ domainsByAxis: { column: { ...range!, span: range!.max - range!.min } }, rawValuesByAxis: { column: column as Float32Array } }, 'column')(0, count, words);
-  const stored = new Uint16Array(words.buffer, 0, count);
   const colors = new Uint32Array(count);
   painter.paint(0, count, colors);
-  const [expected, found] = [new Uint8Array(colors.buffer), new Uint8Array(Uint32Array.from(stored, (value) => palette[value]!).buffer)];
-  const farthest = expected.reduce((most, part, index) => Math.max(most, Math.abs(part - found[index]!)), 0);
-  assert.ok(farthest <= palettes[name]!, `${name} is off by ${farthest}`);
+  const expected = new Uint8Array(colors.buffer);
+  const check = (stored: ArrayLike<number>, table: Uint32Array, limit: number) => {
+    const found = new Uint8Array(Uint32Array.from({ length: count }, (_, row) => table[stored[row]!]!).buffer);
+    const farthest = expected.reduce((most, part, index) => Math.max(most, Math.abs(part - found[index]!)), 0);
+    assert.ok(farthest <= limit, `${name} is off by ${farthest}`);
+  };
+  check(new Uint16Array(words.buffer, 0, count), palette, palettes[name]!);
+  const asIs = createStoredColumn(column, range!);
+  if (!asIs.exact) return;
+  exactPalettes++;
+  check(column, createPalette(painting, column, asIs)!, 0);
 }
 
 for (const [name, styles] of Object.entries(rules)) {
@@ -145,3 +153,5 @@ for (const [name, styles] of Object.entries(rules)) {
   const values = rawValuesByAxis.b as Float32Array;
   assert.deepEqual(new Uint32Array((styleBuffers!.color as Uint8Array).buffer), packed.map((rgba, row) => values[row]! >= 20 && values[row]! <= 60 ? 0xff00_00ff : rgba));
 }
+
+assert.ok(exactPalettes > 0, "some colors come from a column that is stored as it is");
