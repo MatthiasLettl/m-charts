@@ -205,8 +205,8 @@ export async function measureInteraction({
     const plot = await createParallelPlot(host, {
       buffers: createParallelWebgpuBuffers(axes === 2 ? { axisOrder: ['x', 'y'], ids, valuesByAxis: { x, y } } : createAxes(x, y, axes, ids)), onMetrics: metrics, renderer,
     });
-    const move = (offset: number) => plot.commands.setAxisViewports({ y: range(0.1 + offset, 0.6) });
-    return { commit: move, move, plot };
+    const move = (phase: 'commit' | 'preview') => (offset: number) => plot.commands.setAxisViewports({ y: range(0.1 + offset, 0.6) }, { phase });
+    return { commit: move('commit'), move: move('preview'), plot };
   };
 
   const startedAt = performance.now();

@@ -111,6 +111,30 @@ function createField() {
   assert.deepEqual([...live].filter(({ motion }) => motion), [], 'tables of a gesture are released after it');
 }
 
+// An app that moves an axis step by step names no gesture and gets the same pictures. The end frees them.
+{
+  const { field, live, sources, take } = createField();
+  field.setLayer(0, rows(1));
+  field.work(Infinity);
+  sources();
+  time += 1_000;
+  take();
+  for (let step = 0; step < 20; step++) {
+    field.setAxes(buffers, { b: { max: 70 + step / 2, min: 30 + step / 2 } });
+    assert.equal(field.hurries(), step >= 2, 'one or two changes are exact at once');
+    field.work(Infinity);
+    sources();
+    time += 8;
+  }
+  assert.deepEqual(take(), ['exact ab', 'exact bc', 'exact ab', 'exact bc', 'motion ab', 'motion bc']);
+  time += LINE_PAUSE_MS;
+  field.work(Infinity);
+  assert.equal(sources().exact, true);
+  assert.deepEqual(take(), ['exact ab', 'exact bc']);
+  field.rest();
+  assert.deepEqual([...live].filter(({ motion }) => motion), []);
+}
+
 // Work for a range that is gone stops. New rows replace a picture only once they are counted.
 {
   const { field, setDuration, sources, take } = createField();

@@ -19,6 +19,8 @@ import {
 export const LINE_PIXEL_LIMIT = 2 ** 24;
 /** A paused gesture gets its exact picture after this time. */
 export const LINE_PAUSE_MS = 90;
+/** Changes in a row after which more are likely. */
+const MIN_STEPS = 2;
 /** Bytes of tables that may wait for their pictures. */
 const WAITING_BYTES = 2 ** 26;
 /** Share of the visible range around it that a new motion table should still have. */
@@ -116,6 +118,8 @@ export class ParallelLineField<T extends LineTable, I> {
   private readonly layers: (LineRows | null)[] = [null, null, null];
   private lastChange = 0;
   private moving = false;
+  /** Quick changes in a row that nobody announced as a gesture. */
+  private steps = 0;
   private readonly movedAxes = new Set<string>();
   private slots = new Map<string, Slot<T, I>>();
   private task: Task<T, I> | null = null;
@@ -147,11 +151,14 @@ export class ParallelLineField<T extends LineTable, I> {
       this.movedAxes.add(name);
     }
     if (changed) {
-      this.lastChange = performance.now();
+      const now = performance.now();
+      this.steps = !moving && now - this.lastChange < LINE_PAUSE_MS ? this.steps + 1 : 0;
+      this.lastChange = now;
       this.counted.clear();
       this.countMs = 0;
     }
-    this.moving = moving;
+    // An app that moves an axis step by step gets the pictures of a gesture.
+    this.moving = moving || (changed && this.steps >= MIN_STEPS);
   }
 
   /** Rows of one layer, or null for none. Pictures of older rows stay until newer ones are ready. */
@@ -282,6 +289,12 @@ export class ParallelLineField<T extends LineTable, I> {
 
   /** Frees memory that is of no use while nothing changes. */
   rest(): void {
+    if (this.steps > 0) {
+      // Nobody tells when the steps of an app end.
+      this.steps = 0;
+      this.moving = false;
+      this.update();
+    }
     this.backend.releaseWorkspace();
   }
 

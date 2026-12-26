@@ -11,6 +11,7 @@ import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import type { AggregationBackend } from '../../plot-engine/core/aggregationWasm.js';
 import { ScatterAggregationProvider } from './aggregationProvider.js';
 import { MAX_LIVE_BUBBLES } from './bubbles.js';
+import type { ScatterWasmAggregationDiagnostics } from './wasmAggregation.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, type BubbleSource,
@@ -744,7 +745,8 @@ export class FastScatterWebglRenderer implements FastScatterController {
     return readWebglGpuInfo(this.gl);
   }
 
-  getAggregationDiagnostics() {
+  /** `rust-wasm` is no longer among the answers, but callers may compare with it. */
+  getAggregationDiagnostics(): { backend: 'external' | 'rust-wasm' | 'typescript'; wasm: ScatterWasmAggregationDiagnostics | undefined } {
     return { backend: this.aggregationBackend, wasm: undefined };
   }
 
