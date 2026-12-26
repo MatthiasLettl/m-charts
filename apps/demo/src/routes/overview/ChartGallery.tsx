@@ -4,6 +4,7 @@ import { Link, useLocation } from 'react-router-dom';
 
 import { SegmentedControl, SegmentedControlItem } from '../../components/ui/segmented-control.tsx';
 import { cn, FOCUS_OUTLINE } from '../../lib/utils.ts';
+import { getDemoSizes } from '../../state/demoRows.ts';
 import {
   getOverviewRendererChoice, setOverviewRendererChoice, type OverviewRenderer,
 } from '../../state/overviewRendererChoice.ts';
@@ -19,7 +20,7 @@ const PICTURES = import.meta.glob<string>('../../assets/card-*.webp', { eager: t
 
 const RENDERER_LABEL: Readonly<Record<OverviewRenderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 const WEBGPU_STATUS = {
-  available: 'up to 100M rows', checking: 'checking…', unavailable: 'not available',
+  available: 'up to {$count} rows', checking: 'checking…', unavailable: 'not available',
 } as const satisfies Record<WebgpuSupport, string>;
 
 type Params = Readonly<Record<string, string>>;
@@ -208,7 +209,7 @@ function RendererChoice({ onChoose, renderer, support }: {
           value={value}
         >
           <span className="text-[0.8125rem] font-semibold">{RENDERER_LABEL[value]}</span>
-          <span id={`${id}-${value}`}>{value === 'webgpu' ? t(WEBGPU_STATUS[support]) : t('in every browser')}</span>
+          <span id={`${id}-${value}`}>{value === 'webgpu' ? t(WEBGPU_STATUS[support], { count: t.compact(getDemoSizes().at(-1)!) }) : t('in every browser')}</span>
         </SegmentedControlItem>
       ))}
     </SegmentedControl>
