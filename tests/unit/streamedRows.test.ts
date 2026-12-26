@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+
+import type { HistogramColumns, HistogramPlotSpec } from '../../packages/m-charts/src/m-histogram/core/index.ts';
+import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
+import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
+import { GrowingColumn, PagedList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
+
+let seed = 5;
+const random = () => {
+  seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0;
+  return (seed >>> 0) / 2 ** 32;
+};
+
+// A column that grows has the same numbers as one array with all parts, whatever the parts are.
+for (const isExpected of [false, true]) {
+  for (const width of [1, 4]) {
+    const column = new GrowingColumn(new Uint16Array(0), 10, { isExpected, width });
+    const all: number[] = [];
+    let longest = 0;
+    for (let round = 0; round < 300; round += 1) {
+      const part = Uint16Array.from({ length: Math.floor(random() * 40) * width * (round === 200 ? 100 : 1) }, () => random() * 65_536);
+      const before = column.view();
+      column.append(part);
+      all.push(...part);
+      assert.deepEqual([...before], all.slice(0, before.length), 'parts before stay as they are');
+      longest = Math.max(longest, part.length);
+    }
+    assert.deepEqual([...column.view()], all);
+    assert.deepEqual([...column.view(100)], all.slice(100 * width));
+    assert.ok(column.capacity * width >= all.length && column.capacity * width < Math.max(all.length, longest) * 2 + 10 * width);
+  }
+}
+{
+  const list = new PagedList<string>();
+  for (let part = 0; part < 5; part += 1) list.append(Array.from({ length: 30_000 }, (_, index) => `${part}:${index}`));
+  const view = list.view();
+  list.append(['late']);
+  assert.equal(view.length, 150_000);
+  assert.equal(view[70_001], '2:10001');
+  assert.equal(view[150_000], undefined);
+  assert.deepEqual([...list.view(149_999)], ['4:29999', 'late']);
+}
+
+// Bins that only count new rows are the same as bins that count all rows.
+const spec: HistogramPlotSpec = {
+  mode: 'histogram',
+  parameters: [
+    { key: 'free', kind: 'numeric', label: 'Free' },
+    { domain: { max: 0.8, min: 0 }, key: 'fixed', kind: 'numeric', label: 'Fixed' },
+    { domain: { max: 3, min: 0 }, key: 'mixed', kind: 'numeric', label: 'Mixed' },
+    { categories: [{ encoded: 0, label: 'A', value: 'a' }, { encoded: 1, label: 'B', value: 'b' }], key: 'text', kind: 'categorical', label: 'Text' },
+    { categories: [{ encoded: 0, label: 'A', value: 0 }, { encoded: 1, label: 'B', value: 1 }], domain: { max: 1, min: 0 }, key: 'code', kind: 'categorical', label: 'Code' },
+  ],
+  subplots: ['free', 'fixed', 'mixed', 'text', 'code'].map((key) => ({ id: key, label: key, parameterKey: key })),
+} as HistogramPlotSpec;
+const wasmSpec = { ...spec, parameters: [spec.parameters[1]!, spec.parameters[4]!], subplots: [spec.subplots[1]!, spec.subplots[4]!] };
+
+const total = 40_000;
+const colorCounts = [0, 1, 3, 300];
+for (const colorCount of colorCounts) {
+  const source = {
+    code: Uint8Array.from({ length: total }, () => random() * 3),
+    fixed: Float32Array.from({ length: total }, () => (random() < 0.01 ? NaN : random() * 1.1 - 0.1)),
+    free: Float64Array.from({ length: total }, (_, row) => (random() < 0.01 ? Infinity : random() * (row < 20_000 ? 5 : 9))),
+    mixed: Array.from({ length: total }, () => (random() < 0.1 ? null : random() < 0.1 ? 'x' : random() < 0.1 ? 2n : random() * 3)),
+    text: Array.from({ length: total }, () => ['a', 'b', 'c', null, undefined][Math.floor(random() * 5)]),
+  };
+  // Later rows have colors that earlier ones do not have.
+  const color = Uint32Array.from({ length: total }, (_, row) => 0xff + (Math.floor(random() * Math.min(colorCount, 1 + row / 4000)) << 8));
+  const ids = new Array<string>(total).fill('');
+  const show = (count: number): HistogramColumns => ({
+    ...(colorCount > 0 && { color: color.subarray(0, count), colorFormat: 'rgba32' as const }),
+    ids: ids.slice(0, count),
+    valuesByParameter: Object.fromEntries(Object.entries(source).map(([key, values]) =>
+      [key, ArrayBuffer.isView(values) ? values.subarray(0, count) : values.slice(0, count)])),
+  });
+  for (const [backend, plotSpec] of [['typescript', spec], ['auto', wasmSpec]] as const) {
+    const selections = [undefined, Uint32Array.from({ length: 900 }, () => random() * total)];
+    const streamed = new AutoHistogramAggregationProvider(backend);
+    let columns: HistogramColumns | undefined;
+    let count = 0;
+    let selectedSourceIndices: Uint32Array | undefined;
+    for (let step = 0; count < total; step += 1) {
+      count = Math.min(total, count + 1 + Math.floor(random() * 6000));
+      const next = show(count);
+      if (columns !== undefined) markAppended(next, columns);
+      columns = next;
+      if (step % 4 === 0) selectedSourceIndices = selections[step / 4 % 2];
+      const request = {
+        hoverSourceIndex: 77, includeMembership: false, plotSpec, selectedSourceIndices,
+        // Another view needs new bins.
+        ...(step % 5 === 4 && { viewport: { subplotById: { fixed: { x: { max: 0.6, min: 0.2 }, y: { max: 1, min: 0 } } } } }),
+      };
+      const found = streamed.build(columns, { ...request, preparedState: streamed.prepare(columns, plotSpec) });
+      const { metrics, subplots } = new AutoHistogramAggregationProvider(backend).build(show(count), request);
+      const label = `${backend}, ${colorCount} colors, ${count} rows`;
+      assert.deepEqual(found.subplots.map(({ bins, domain }) => ({ bins, domain })), subplots.map(({ bins, domain }) => ({ bins, domain })), label);
+      assert.deepEqual({ ...found.metrics, aggregateBuildMs: 0 }, { ...metrics, aggregateBuildMs: 0 }, label);
+    }
+    assert.equal(streamed.getDiagnostics().backend, backend === 'typescript' ? 'typescript' : 'rust-wasm');
+    streamed.dispose();
+  }
+}
+
+console.log('Streamed row tests passed');

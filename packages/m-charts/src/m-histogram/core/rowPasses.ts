@@ -1,4 +1,5 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
+import { GrowingColumn } from '../../plot-engine/core/growingColumn.js';
 
 export type NumberColumn =
   | Float32Array | Float64Array | Int8Array | Int16Array | Int32Array
@@ -117,17 +118,19 @@ export class RowPasses {
     return this.kernel.endMeasure();
   }
 
-  count(values: NumberColumn, grid: BinGrid, mask: RowMask | null, colors: RowColors | null): BinCounts {
+  count(values: NumberColumn, grid: BinGrid, mask: RowMask | null, colors: RowColors | null, from = 0): BinCounts {
     const codes = colors?.codes ?? null;
     this.kernel.setGrid(grid);
     this.kernel.beginCount(codes === null ? 0 : colors!.palette.length);
     const block = this.kernel.getBlock();
     forEachBlock(values.length, (start, end) => {
       block.values.set(values.subarray(start, end));
+      if (start < from) block.values.fill(Number.NaN, 0, from - start);
       if (codes !== null) block.codes.set(codes.subarray(start, end));
       if (mask !== null) readMask(mask, start, end, block.base);
       this.kernel.count(mask === null ? end - start : this.kernel.hideRows(end - start), start);
-    });
+      // Masks have a word for 32 rows.
+    }, from - from % 32);
     return this.kernel.endCount();
   }
 
@@ -142,22 +145,29 @@ export class RowPasses {
     });
   }
 
-  /** Null with too many colors. */
-  encodeColors(rowCount: number, readColors: (start: number, target: Uint32Array) => void): RowColors | null {
+  /** Adds the codes of all rows after the ones that `codes` has. Null with too many colors. */
+  encodeColors(
+    rowCount: number, readColors: (start: number, target: Uint32Array) => void,
+    codes: GrowingColumn<Uint8Array> = new GrowingColumn(new Uint8Array(0), rowCount), known?: Uint32Array,
+  ): RowColors | null {
     this.kernel.beginColors();
     const block = this.kernel.getBlock();
-    const codes = new Uint8Array(rowCount);
-    for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
+    if (known !== undefined) {
+      // Known colors keep their codes.
+      block.colors.set(known);
+      this.kernel.encodeColors(known.length);
+    }
+    for (let start = codes.view().length; start < rowCount; start += BLOCK_ROWS) {
       const count = Math.min(BLOCK_ROWS, rowCount - start);
       readColors(start, block.colors.subarray(0, count));
       if (!this.kernel.encodeColors(count)) {
         this.kernel.endColors();
         return null;
       }
-      codes.set(block.codes.subarray(0, count), start);
+      codes.append(block.codes.subarray(0, count));
     }
     const palette = this.kernel.endColors();
-    return { codes: palette.length > 1 ? codes : null, palette };
+    return { codes: palette.length > 1 ? codes.view() : null, palette };
   }
 
   /**
