@@ -10,7 +10,7 @@ import { chromium, firefox, webkit } from '@playwright/test';
  *   node scripts/benchmark-files.ts --files rides.csv,rides.parquet
  *   node scripts/benchmark-files.ts --files rides.csv --browsers chromium,firefox,webkit --isolated no,yes
  *
- * `firstMs` is when all charts show rows of the file, `readMs` when the page has all rows, and `doneMs` when all
+ * `firstMs` is when all charts show rows of the file, for large files a sample of them, `readMs` when the page has all rows, and `doneMs` when all
  * charts show them. `blockedMs` is the longest time in which the page did not answer. With `--isolated yes` the
  * server sends the headers that allow SharedArrayBuffer. `--dist` measures another build.
  */
@@ -65,12 +65,13 @@ for (const isolated of list('isolated', 'no')) {
                 const now = performance.now();
                 if (times.start > 0 && times.done === 0) {
                   times.longest = Math.max(times.longest, now - last);
-                  const isReady = document.querySelector('main[data-charts="ready"]') !== null;
+                  // Charts of a sample cover those of a large file at first.
+                  const charts = [...document.querySelectorAll('main')].map((main) => main.dataset.charts === 'ready');
                   const hasFile = document.querySelector('[data-testid="explorer-file"]') !== null;
                   const isReading = document.querySelector('progress') !== null;
-                  if (times.first === 0 && hasFile && isReady) times.first = now;
+                  if (times.first === 0 && hasFile && charts.includes(true)) times.first = now;
                   if (times.read === 0 && hasFile && !isReading) times.read = now;
-                  if (hasFile && !isReading && isReady) times.done = now;
+                  if (hasFile && !isReading && charts.length === 1 && charts[0] && !document.querySelector('[inert]')) times.done = now;
                 }
                 last = now;
                 setTimeout(() => channel.port2.postMessage(0), 1);

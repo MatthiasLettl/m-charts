@@ -165,6 +165,7 @@ export const getExplorerTexts = createTexts({
   'Two to {$count} columns': 'Zwei bis {$count} Spalten',
   'Hold an axis, then drag along it to select.': 'Halte eine Achse und zieh dann daran entlang, um auszuwählen.',
   'Reset zoom': 'Zoom zurücksetzen',
+  'Drawing all {$count :number} {$rows}…': 'Alle {$count :number} {$rows} werden gezeichnet …',
   'Drawing…': 'Wird gezeichnet …',
   'This chart could not start in this browser.': 'Dieses Diagramm konnte in diesem Browser nicht starten.',
 

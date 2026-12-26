@@ -36,6 +36,8 @@ export interface ExplorerTable {
   readonly rowCount: number;
   /** What a row is called, in the plural. */
   readonly rowsLabel: string;
+  /** Rows of the whole table for each one here, 1 by default. */
+  readonly step?: number;
 }
 
 /** What each plot shows, as column keys. The visitor can change all of it. */
@@ -277,6 +279,27 @@ export function findPlaces(columns: readonly TableColumn[]): PlaceColumns | null
     if (latitude !== undefined) return { x: key, y: latitude.key };
   }
   return null;
+}
+
+/** Enough for the look of a chart with many more, and drawn in a moment. */
+const SAMPLE_ROWS = 2_000_000;
+
+/** Every so many rows of a large table, with the axes of all of them, or null when drawing all of them is quick, too. */
+export function sampleRows<Table extends ExplorerTable>(table: Table): Table | null {
+  const step = Math.floor(table.rowCount / SAMPLE_ROWS);
+  if (step < 3) return null;
+  const rowCount = Math.ceil(table.rowCount / step);
+  const columns = table.columns.map((column): TableColumn => {
+    const values = new (column.values.constructor as Float64ArrayConstructor)(rowCount);
+    let missing = 0;
+    for (let row = 0; row < rowCount; row += 1) {
+      const value = column.values[row * step]!;
+      values[row] = value;
+      if (Number.isNaN(value)) missing += 1;
+    }
+    return { ...column, missing, values };
+  });
+  return { ...table, columns, rowCount, step };
 }
 
 export function suggestCharts({ columns }: ExplorerTable): ChartColumns {
