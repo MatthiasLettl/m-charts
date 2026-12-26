@@ -364,5 +364,9 @@ assert.throws(() => createParallelWebgpuBuffers({
   axisOrder: ['a'], ids: ['x'], valuesByAxis: { a: Float32Array.of(Number.NEGATIVE_INFINITY) },
 }), /finite number or missing/);
 assert.deepEqual(resolveLineRange({ axisOrder: ['a'], domainsByAxis: { a: { max: 7, min: 7, span: 0 } } }, 'a', {}).range, { max: 7.5, min: 6.5 });
+assert.deepEqual(
+  resolveLineRange({ axisOrder: ['a'], domainsByAxis: { a: { max: -Infinity, min: Infinity, span: -Infinity } } }, 'a', {}).range,
+  { max: 0.5, min: -0.5 }, 'an axis without values has a range that can be drawn',
+);
 
 console.log('parallel line table tests passed');

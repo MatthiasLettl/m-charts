@@ -40,19 +40,26 @@ export class BubbleCache {
     if (!this.keepsAll || places.count + places.singleCount > view.limit) {
       return { all: null, bubbles: yield* collectBubbles(columns, yValues, places, selection, view), places };
     }
-    if (entry.all === undefined) {
+    // The bubbles of a whole view share their memory with these, and an app can transfer them to a worker.
+    if (entry.all === undefined || isTransferred(entry.all)) {
       const bubbles = yield* collectBubbles(
         columns, yValues, places, null, { ...view, hoverRows: [], xRange: EVERYTHING, yRange: EVERYTHING },
       );
       entry.all = { ...bubbles, ...measureBubbles(bubbles) };
+      if (entry.selected !== undefined) entry.selected.all = undefined;
       yield;
     }
     let { all } = entry;
     if (entry.selected !== undefined) {
+      if (entry.selected.all && isTransferred(entry.selected.all)) entry.selected.all = undefined;
       entry.selected.all ??= { ...all, ...yield* selectBubbles(all, entry.selected.selection) };
       all = entry.selected.all;
     }
     const bubbles = yield* filterBubbles(all, columns, yValues, view);
     return { all: (yield* canCullOnGpu(all, view.xRange, view.yRange)) ? all : null, bubbles, places };
   }
+}
+
+function isTransferred({ aggregateCount, centerX, centerY, counts, selectedCounts }: AllCounts): boolean {
+  return [centerX, centerY, counts, selectedCounts].some(({ length }) => length < aggregateCount);
 }

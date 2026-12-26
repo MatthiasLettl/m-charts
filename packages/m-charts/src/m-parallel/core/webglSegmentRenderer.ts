@@ -335,6 +335,7 @@ export class ParallelWebgl2SegmentRenderer {
       const limit = Math.max(this.representativeLimit, resolveParallelDirectRecordCount(
         this.buffers.recordCount, this.buffers.axisCount, this.directSegmentLimit));
       const sample = layer.count <= limit ? layer : sampleLineRows(layer, limit);
+      if (sample.count === 0) return;
       const total = lineRowTotal(sample);
       const color = look.colors[index]!;
       for (const { a, area, b } of field.pairs()) {

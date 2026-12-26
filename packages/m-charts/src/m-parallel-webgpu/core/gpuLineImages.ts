@@ -483,7 +483,7 @@ export class GpuLineImages implements LineBackend<GpuLineTable, GpuLineImage> {
         pass.end();
         const complete = rowsLeft.length === 0;
         const colorUnit = 255 / 2 ** colorShift;
-        const threshold = heavyThreshold(layer.count, motion, channels === 4 ? colorUnit : 1);
+        const threshold = heavyThreshold(layer.count, motion, channels === 4 ? Math.ceil(colorUnit) : 1);
         const limit = Math.max(1, Math.min(layer.count, heavyCellLimit(motion)));
         const heavy = complete ? this.createHeavyCells(limit * (channels + 1)) : null;
         if (heavy !== null) {

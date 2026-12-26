@@ -189,12 +189,16 @@ function withLazyColumns<T extends object>(
 ): T {
   const result = { ...known } as T;
   for (const key of Object.keys(columns) as Extract<keyof T, LazyColumn>[]) {
+    let value: Uint32Array | undefined;
     Object.defineProperty(result, key, {
       configurable: true,
       enumerable: true,
       get() {
-        const value = columns[key].call(result);
-        Object.defineProperty(result, key, { configurable: true, enumerable: true, value, writable: true });
+        value ??= columns[key].call(result);
+        // A result that the app has frozen keeps the getter.
+        if (Object.getOwnPropertyDescriptor(result, key)!.configurable) {
+          Object.defineProperty(result, key, { configurable: true, enumerable: true, value, writable: true });
+        }
         return value;
       },
     });

@@ -12,7 +12,7 @@ import {
   serializeParallelSelectedIdsForExport,
 } from '../../apps/demo/src/data/parallelBuffers.ts';
 import type { ParallelDataset, ParallelRecord } from '../../apps/demo/src/data/types.ts';
-import { readParallelNormalizedValue } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
+import { createParallelBuffers as createLibraryBuffers, readParallelNormalizedValue } from '../../packages/m-charts/src/m-parallel/core/buffers.ts';
 
 const dataset = makeDataset([
   makeRecord('alpha', 10, 100, 0, 50, 500),
@@ -23,6 +23,11 @@ const dataset = makeDataset([
 const buffers = createParallelBuffers(dataset, {
   includeWebglSegmentBuffers: true,
 });
+
+assert.deepEqual(
+  createLibraryBuffers(makeDataset([makeRecord('a', Number.NaN, 1, 1, 1, 1), makeRecord('b', Number.NaN, 2, 1, 1, 1)])).domainsByAxis.throughput,
+  { max: 0, min: 0, span: 0 }, 'an axis without values has a finite domain',
+);
 
 assert.equal(buffers.recordCount, 3);
 assert.equal(buffers.axisCount, 5);

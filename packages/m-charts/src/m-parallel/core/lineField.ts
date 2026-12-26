@@ -91,6 +91,7 @@ export interface LinePicture<I> {
 interface Slot<T, I> {
   image: I | null;
   drawn: { a: LineRange; b: LineRange; exact: boolean; fine: boolean; source: unknown; version: number; viewKey: string } | null;
+  layer: number;
   motion: T | null;
   rest: T | null;
 }
@@ -168,7 +169,7 @@ export class ParallelLineField<T extends LineTable, I> {
     this.counted.clear();
     this.countMs = 0;
     if (this.layers[index] === null) {
-      for (const [key, slot] of this.slots) if (key.startsWith(`${index}\n`)) this.releaseSlot(key, slot);
+      for (const [key, slot] of this.slots) if (slot.layer === index) this.releaseSlot(key, slot);
     }
   }
 
@@ -236,7 +237,7 @@ export class ParallelLineField<T extends LineTable, I> {
         if (!layer) continue;
         const key = this.slotKey(index, pair);
         used.add(key);
-        const slot = this.slot(key);
+        const slot = this.slot(key, index);
         if (!this.isSettled(slot, layer, pair)) {
           const lines = this.drawsLines(layer);
           const table = lines ? null : this.bestTable(slot, a, b);
@@ -314,9 +315,9 @@ export class ParallelLineField<T extends LineTable, I> {
     return JSON.stringify([layer, a, b, earlier]);
   }
 
-  private slot(key: string): Slot<T, I> {
+  private slot(key: string, layer: number): Slot<T, I> {
     let slot = this.slots.get(key);
-    if (slot === undefined) this.slots.set(key, slot = { drawn: null, image: null, motion: null, rest: null });
+    if (slot === undefined) this.slots.set(key, slot = { drawn: null, image: null, layer, motion: null, rest: null });
     return slot;
   }
 
@@ -396,7 +397,7 @@ export class ParallelLineField<T extends LineTable, I> {
       for (const pair of pairs) {
         const a = this.axes[pair]!;
         const b = this.axes[pair + 1]!;
-        const slot = this.slot(this.slotKey(index, pair));
+        const slot = this.slot(this.slotKey(index, pair), index);
         const needed = this.neededSteps(slot, layer, pair);
         if (needed === null) continue;
         return {

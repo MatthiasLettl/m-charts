@@ -307,7 +307,7 @@ export function createParallelBuffers(
   for (const parameter of axisOrder) {
     const domain = domainsByAxis[parameter];
 
-    if (recordCount === 0) {
+    if (missingValueCountByAxis[parameter] === recordCount) {
       domain.min = 0;
       domain.max = 0;
     }

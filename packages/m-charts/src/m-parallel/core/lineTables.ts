@@ -170,8 +170,9 @@ export function resolveLineRange(
   buffers: Pick<ParallelBuffers, 'axisOrder' | 'domainsByAxis'>, axis: string, viewports: ParallelAxisViewports,
 ): { domain: LineRange; range: LineRange } {
   const source = buffers.domainsByAxis[axis];
-  let min = source?.min ?? 0;
-  let max = source?.max ?? 0;
+  // The domain of an axis without any value can be infinite.
+  let min = Number.isFinite(source?.min) ? source!.min : 0;
+  let max = Number.isFinite(source?.max) ? source!.max : min;
   if (!(max > min)) {
     const half = Math.max(0.5, Math.abs(min) * 1e-6);
     max = min + half;

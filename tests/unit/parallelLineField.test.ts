@@ -216,6 +216,26 @@ function createField() {
   assert.equal(live.size, 0);
 }
 
+// Rows of a cleared layer never come back, even while other rows are still being counted.
+{
+  const { field, live, setDuration } = createField();
+  const images = () => field.update().pictures.map(({ images: [, , brush] }) => brush?.source ?? null);
+  field.setLayer(0, rows(1));
+  field.setLayer(2, rows(5, 500_000));
+  field.work(Infinity);
+  assert.deepEqual(images(), ['exact ab v5', 'exact bc v5', 'exact cd v5']);
+  setDuration(20);
+  field.setLayer(0, rows(2));
+  field.work(time + 8);
+  field.setLayer(2, null);
+  assert.deepEqual([...live].filter(({ version }) => version === 5), [], 'its tables are released');
+  assert.deepEqual(images(), [null, null, null]);
+  field.setLayer(2, rows(6, 400_000));
+  assert.deepEqual(images(), [null, null, null], 'the new rows have not been counted');
+  field.work(Infinity);
+  assert.deepEqual(images(), ['exact ab v6', 'exact bc v6', 'exact cd v6']);
+}
+
 // Colored lines get their exact colors when a gesture pauses, others are complete right away.
 for (const styled of [false, true]) {
   const { field, sources, take } = createField();

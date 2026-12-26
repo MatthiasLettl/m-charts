@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {
-  buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation, countBubbleAggregation,
+  buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation, collectFastScatterAggregationTransferables, countBubbleAggregation,
   getFastScatterBubbleAggregateMembershipSpan, getFastScatterHeatmapCellMembershipSpan,
 } from '../../packages/m-charts/src/m-scatter/core/aggregation.js';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
@@ -356,5 +356,28 @@ for (const mode of ['bubble', 'heatmap'] as const) {
     }));
     assert.equal(all !== null, isShared, `${max} ${yMax}`);
     assert.equal(bubbles.aggregateCount, max === 86_400_000 && yMax === 5 ? 2 : 1);
+  }
+}
+
+// An app can freeze a result, or transfer it to a worker while the chart goes on with the same data.
+{
+  const columns = { ids: [], x: Float64Array.of(0, 1, 1, 2), y: { y: Float64Array.of(0, 1, 1, 2) } } as FastScatterPointColumns;
+  const provider = new ScatterAggregationProvider();
+  const build = (max: number, mode: 'bubble' | 'heatmap', selectedSourceIndices?: Uint32Array) => finish(provider.start(columns, {
+    ...(mode === 'heatmap' ? { heatBinPx: 50, mode } : { mode }), selectedSourceIndices, xRange: { max, min: 0 },
+    subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: { max: 2, min: 0 } }],
+  }));
+  for (const mode of ['bubble', 'heatmap'] as const) {
+    const subplot = Object.freeze(build(2, mode).subplots[0]!);
+    assert.deepEqual([...subplot.sourceIndices], [0, 1, 2, 3]);
+    assert.equal(subplot.membershipOffsets, subplot.membershipOffsets);
+  }
+  for (const selected of [undefined, Uint32Array.of(1), undefined]) {
+    const result = build(2, 'bubble', selected);
+    assert.deepEqual([...result.subplots[0]!.counts], [1, 2, 1]);
+    structuredClone(result, { transfer: collectFastScatterAggregationTransferables(result) });
+    assert.equal(result.subplots[0]!.counts.length, 0);
+    const next = build(1, 'bubble', selected).subplots[0]!;
+    assert.deepEqual([[...next.counts], [...next.selectedCounts]], [[1, 2], [0, selected ? 1 : 0]]);
   }
 }
