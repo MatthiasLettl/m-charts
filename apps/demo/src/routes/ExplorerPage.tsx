@@ -1,9 +1,9 @@
 import { FileUp, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 
 import { Button } from '../components/ui/button.tsx';
-import { findPlaces, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
+import { findPlaces, sampleRows, suggestCharts, suitsLines, type ChartColumns, type ExplorerTable } from '../data/explorerTable.ts';
 import { isSmallDevice, loadSampleTable, loadTableFile, TableReadError, type FileTable } from '../data/loadTable.ts';
 import { createSampleTable, SAMPLE_CHARTS, type SampleId } from '../data/sampleTables.ts';
 import { useDemoRenderer } from '../state/demoRenderer.ts';
@@ -54,7 +54,16 @@ const EMPTY: Readonly<Record<SampleId, ExplorerTable>> = {
   flights: createSampleTable('flights', 0), rides: createSampleTable('rides', 0), wind: createSampleTable('wind', 0),
 };
 
-interface Opened { readonly charts: ChartColumns; readonly id: number; readonly mode: XyMode; readonly table: FileTable }
+interface Opened {
+  readonly charts: ChartColumns;
+  readonly id: number;
+  readonly mode: XyMode;
+  /** Charts of so many rows take a while. Until they are ready, charts of a sample cover them. */
+  readonly sample: FileTable | null;
+  /** Whether the charts of all rows have started. The sample comes first. */
+  readonly showsAll: boolean;
+  readonly table: FileTable;
+}
 interface Sample { readonly id: SampleId; readonly table: ExplorerTable }
 interface Reading { readonly name: string; readonly share: number }
 
@@ -112,7 +121,8 @@ export function ExplorerPage() {
       const charts = suggestCharts(table);
       const [x, y, color] = [charts.x, charts.y, charts.color].map((key) => table.columns.find((column) => column.key === key));
       const mode = suitsLines(x!, y!, color ?? null) ? 'line' : 'points';
-      setOpened((before) => ({ charts, id: (before?.id ?? 0) + 1, mode, table }));
+      const sample = sampleRows(table);
+      setOpened((before) => ({ charts, id: (before?.id ?? 0) + 1, mode, sample, showsAll: sample === null, table }));
       setReading(null);
       // The page keeps one table in memory.
       setLoaded({ id: sampleId, table: EMPTY[sampleId] });
@@ -128,8 +138,12 @@ export function ExplorerPage() {
     setReading(null);
   };
   const isDragging = useFileDrop(openFile);
+  const showAll = useCallback(() => setOpened((before) => before && { ...before, showsAll: true }), []);
+  const dropSample = useCallback(() => setOpened((before) => before && { ...before, sample: null }), []);
 
-  const table = useMemo(() => (opened === null ? translateSample(sample, t) : translateFile(opened.table, t)), [opened, sample, t]);
+  const [fileTable, fileSample] = [opened?.table ?? null, opened?.sample ?? null];
+  const table = useMemo(() => (fileTable === null ? translateSample(sample, t) : translateFile(fileTable, t)), [fileTable, sample, t]);
+  const cover = useMemo(() => fileSample && translateFile(fileSample, t), [fileSample, t]);
   const { mode } = SAMPLES[sampleId];
   const filters = useMemo(() => SAMPLES[sampleId].filters.map((filter) => ({ ...filter, label: t(filter.label) })), [sampleId, t]);
   const openButton = (
@@ -159,6 +173,46 @@ export function ExplorerPage() {
     </>
   );
 
+  const getCharts = (shown: ExplorerTable, part: 'all' | 'sample') => (
+    <ExplorerCharts
+      charts={opened?.charts ?? sampleCharts[sampleId]}
+      notice={notice}
+      onChartsChange={(charts) => (opened === null ? setSampleCharts((all) => ({ ...all, [sampleId]: charts })) : setOpened({ ...opened, charts }))}
+      onDrawn={setDrawn}
+      quickFilters={opened === null ? filters : NO_FILTERS}
+      renderer={renderer}
+      size={opened !== null || sample.rowCount === 0 ? null : (
+        <select
+          aria-label={t('Sample')}
+          className="-ml-1 min-h-0 min-w-0 shrink text-ellipsis border-transparent bg-transparent py-0.5 pr-7 pl-1 text-lg text-muted-foreground shadow-none hover:border-transparent hover:bg-muted max-md:text-base"
+          onChange={({ target: { value } }) => setSearchParams((params) => {
+            const [id, count] = value.split(' ');
+            if (id === 'rides') params.delete('sample');
+            else params.set('sample', id!);
+            if (count === String(defaultCount)) params.delete('points');
+            else params.set('points', count!);
+            return params;
+          })}
+          value={`${sampleId} ${rowCount}`}
+        >
+          {SAMPLE_IDS.map((id) => (
+            <optgroup key={id} label={t.known(EMPTY[id].name)}>
+              {[...new Set([...ROW_COUNTS, rowCount])].sort((a, b) => a - b).map((count) => (
+                <option key={count} value={`${id} ${count}`}>{t('{$count :number} {$rows}', { count, rows: t.known(EMPTY[id].rowsLabel) })}</option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+      )}
+      startMode={opened?.mode ?? mode}
+      key={`${opened === null ? `${sampleId}-${sample.rowCount}` : `file-${opened.id}`} ${renderer} ${part}`}
+      onReady={part === 'sample' ? showAll : cover === null ? undefined : dropSample}
+      status={part === 'sample' ? t('Drawing all {$count :number} {$rows}…', { count: table.rowCount, rows: table.rowsLabel })
+        : !waits ? null : sampleFailed ? t('The sample could not be prepared in this browser.') : t('Preparing {$count :number} {$rows}…', { count: rowCount, rows: table.rowsLabel })}
+      table={shown}
+    />
+  );
+
   return (
     <div className="flex min-h-dvh flex-col bg-background text-foreground lg:h-dvh lg:min-h-[60rem] xl:min-h-[48rem]">
       <ExplorerHeader
@@ -176,41 +230,11 @@ export function ExplorerPage() {
           </>
         )}
       />
-      <ExplorerCharts
-        charts={opened?.charts ?? sampleCharts[sampleId]}
-        key={`${opened === null ? `${sampleId}-${sample.rowCount}` : `file-${opened.id}`} ${renderer}`}
-        notice={notice}
-        onChartsChange={(charts) => (opened === null ? setSampleCharts((all) => ({ ...all, [sampleId]: charts })) : setOpened({ ...opened, charts }))}
-        onDrawn={setDrawn}
-        quickFilters={opened === null ? filters : NO_FILTERS}
-        renderer={renderer}
-        size={opened !== null || sample.rowCount === 0 ? null : (
-          <select
-            aria-label={t('Sample')}
-            className="-ml-1 min-h-0 min-w-0 shrink text-ellipsis border-transparent bg-transparent py-0.5 pr-7 pl-1 text-lg text-muted-foreground shadow-none hover:border-transparent hover:bg-muted max-md:text-base"
-            onChange={({ target: { value } }) => setSearchParams((params) => {
-              const [id, count] = value.split(' ');
-              if (id === 'rides') params.delete('sample');
-              else params.set('sample', id!);
-              if (count === String(defaultCount)) params.delete('points');
-              else params.set('points', count!);
-              return params;
-            })}
-            value={`${sampleId} ${rowCount}`}
-          >
-            {SAMPLE_IDS.map((id) => (
-              <optgroup key={id} label={t.known(EMPTY[id].name)}>
-                {[...new Set([...ROW_COUNTS, rowCount])].sort((a, b) => a - b).map((count) => (
-                  <option key={count} value={`${id} ${count}`}>{t('{$count :number} {$rows}', { count, rows: t.known(EMPTY[id].rowsLabel) })}</option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-        )}
-        startMode={opened?.mode ?? mode}
-        status={!waits ? null : sampleFailed ? t('The sample could not be prepared in this browser.') : t('Preparing {$count :number} {$rows}…', { count: rowCount, rows: table.rowsLabel })}
-        table={table}
-      />
+      {/* Both lie on top of each other, so that nothing flickers when all rows take the place of the sample. */}
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] *:col-start-1 *:row-start-1 *:flex *:min-h-0 *:flex-col">
+        {opened !== null && !opened.showsAll ? null : <div key="all">{getCharts(table, 'all')}</div>}
+        {cover === null ? null : <div className="z-10 bg-background" inert key="sample">{getCharts(cover, 'sample')}</div>}
+      </div>
       <input
         accept={FILE_TYPES}
         aria-label={t('CSV or Parquet file')}
@@ -331,5 +355,5 @@ function listNames(names: readonly string[], t: ExplorerTexts): string {
 
 function formatBytes(bytes: number, t: ExplorerTexts): string {
   if (bytes < 1000) return t('{$count :number} bytes', { count: bytes });
-  return bytes < 1e6 ? `${t.fixed(bytes / 1000, 0)} KB` : `${t.fixed(bytes / 1e6, 1)} MB`;
+  return bytes < 1e6 ? `${t.fixed(bytes / 1000, 0)} KB` : bytes < 1e9 ? `${t.fixed(bytes / 1e6, 1)} MB` : `${t.fixed(bytes / 1e9, 2)} GB`;
 }
