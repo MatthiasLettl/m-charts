@@ -64,19 +64,20 @@ import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { defineRows, extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner } from '../../plot-engine/core/rowKernels.js';
-import { type RowWork } from '../../plot-engine/core/rowWork.js';
+import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../../m-scatter/core/nearOrigin.js';
 import { isCachedViewNear, isCachedViewOutdated, locateInImage } from '../../m-scatter/core/cachedView.js';
 import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
 import { createSelectionBits, createSelectionBitsInSteps, getKnownBits, type SelectionBits } from '../../m-scatter/core/selectionBits.js';
-import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
+import { checkScatterXOrder, isScatterXSorted } from '../../m-scatter/core/xOrder.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from '../../m-scatter/core/bubbleLayer.js';
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-scatter/core/bubbles.js';
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
 import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } from './pointLayer.js';
+import { countBubblesWithGpu } from './bubbleCounter.js';
 import { countHeatmapWithGpu, findCellRowsWithGpu } from './heatmapCounter.js';
 import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
@@ -939,6 +940,21 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         // Without the device, for example after it was lost, the processor counts.
         .catch(() => null);
     },
+    countBubbles: ({ selection, x: xValues, yKey, yValues, ...query }, isWanted) => {
+      const known = this.#getCountColumns(yKey, xValues, yValues);
+      if (known === null || known.gpu.clientViewAppliedEvaluation !== this.clientViewEvaluation) return null;
+      const { device, gpu, isCurrent, x, y } = known;
+      const { visibleBuffer: visible } = gpu;
+      // The renderer can still look for the selected rows, which are known here.
+      const own = selection === null || !this.selectionRun.busy ? null
+        : device.createBuffer({ size: selection.bitset.byteLength, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE });
+      if (own !== null) writeWords(device.queue, own, selection!.bitset);
+      const selected = selection === null ? null : own ?? gpu.selectedBuffer;
+      return countBubblesWithGpu(
+        device, { ...query, selection, x: xValues, yKey, yValues }, { selected, visible, x, y },
+        () => isWanted() && isCurrent() && gpu.visibleBuffer === visible && (selected === null || selected === own || gpu.selectedBuffer === selected),
+      ).catch(() => null).finally(() => own?.destroy());
+    },
     findRepeatedRows: (yKey, xValues, yValues) => {
       const known = this.#getCountColumns(yKey, xValues, yValues);
       return known && findRepeatedRowsWithGpu(known.device, { rowCount: xValues.length, x: known.x, y: known.y }, known.isCurrent).catch(() => null);
@@ -1313,6 +1329,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     };
     try {
       const nextX = transformedX && !keepsX ? await createColumn(evaluation.renderColumns.x, 'x') : gpu.sourceX;
+      if (nextX !== gpu.sourceX) await runInSlices(checkScatterXOrder(evaluation.renderColumns.x), () => this.clientViewEvaluation === evaluation);
       const nextYByKey = new Map<string, EncodedColumn>();
       for (const plot of gpu.plots) {
         const values = evaluation.renderColumns.y[plot.yKey];
@@ -2996,6 +3013,7 @@ async function createGpuResources(
         ? ScatterPointStyles.fromColumns(device, columns, pointCapacity, { isIndexed: indexedStyle })
         : ScatterPointStyles.fromPacked(device, packedStyles, columns.x.length, pointCapacity, signal),
       createSourceMapping(columns),
+      indexedXMode === 0 ? runInSlices(checkScatterXOrder(columns.x), () => !signal?.aborted) : null,
       Promise.all(yKeys.map(async (yKey) => {
         const values = columns.y[yKey];
         if (values === undefined) throw new Error(`Fast scatter y column "${yKey}" is missing.`);
@@ -3010,7 +3028,7 @@ async function createGpuResources(
     for (const task of columnTasks) void task.then(releaseEncodedColumn, () => undefined);
     throw error;
   }
-  const [x, styles, sourceMapping, encodedYColumns] = created;
+  const [x, styles, sourceMapping, , encodedYColumns] = created;
   const yByKey = new Map<string, EncodedColumn>(encodedYColumns);
   const selectedBuffer = device.createBuffer({
     label: 'm-scatter-webgpu/selected-indices',

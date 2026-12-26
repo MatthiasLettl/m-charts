@@ -3,8 +3,8 @@ import { runNow, type RowWork } from '../../../plot-engine/core/rowWork.js';
 import { COVERAGE_GLSL } from '../../../plot-engine/core/webglCoverage.js';
 import { createWebglProgram } from '../../../plot-engine/core/webglProgram.js';
 import {
-  createColorPacker, createFormPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
-  getFormStyle, getLargestSize, hasColumn, hasOwnForms, isPackedColor, isSameColor, ROTATION_STEPS,
+  COLOR_COLUMNS, createColorPacker, createFormPacker, DEFAULT_FORM, FORM_COLUMNS, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
+  getFormStyle, getLargestSize, hasColumn, hasOwnForms, hasPainting, isPackedColor, isSameColor, ROTATION_STEPS,
 } from '../pointStyles.js';
 import { RampValues } from '../rampValues.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../nearOrigin.js';
@@ -502,7 +502,7 @@ export class ScatterWebglPoints {
     const keys = getColorKeys(columns);
     const style = from === 0 ? getColorStyle(columns) : null;
     if (from === 0 || this.colors === null) {
-      const common = style === null ? getCommonColor(columns, from) : style.op === 'constant' ? unpackColor(style.value) : null;
+      const common = style === null ? hasPainting(columns, COLOR_COLUMNS) ? null : getCommonColor(columns, from) : style.op === 'constant' ? unpackColor(style.value) : null;
       if (common !== null && (from === 0 || isSameColor(common, this.color))) {
         next.color = common;
         return;
@@ -527,7 +527,7 @@ export class ScatterWebglPoints {
     const style = from === 0 ? getFormStyle(columns) : null;
     if (from === 0 || this.forms === null) {
       const common = !hasOwnForms(columns) ? { form: DEFAULT_FORM, size: DEFAULT_POINT_SIZE }
-        : style === null ? getCommonForm(columns, from)
+        : style === null ? hasPainting(columns, FORM_COLUMNS) ? null : getCommonForm(columns, from)
           : style.op === 'constant' ? { form: style.value, size: getLargestSize(style) } : null;
       if (common !== null && (from === 0 || common.form === this.form)) {
         next.form = common.form;

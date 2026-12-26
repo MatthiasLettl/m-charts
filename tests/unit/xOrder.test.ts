@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 
-import { withXOrder } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
+import { runInSlices, runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
+import { checkXOrder, invalidateXOrder, isSortedXRange, isXSorted, withXOrder } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
 
 function sortSlowly(values: Float64Array): number[] {
   return Array.from(values, (_, row) => row).sort((left, right) => {
@@ -25,5 +26,29 @@ for (const values of cases) {
   const { xOrder } = withXOrder({ x });
   assert.deepEqual(Array.from(xOrder ?? x.keys()), sortSlowly(x));
 }
+
+// Many rows are checked in steps, with the same answer.
+const STEP = 2 ** 22;
+const COUNT = 2 * STEP + 5;
+const changes: Record<string, number>[] = [
+  {}, { 0: 9 }, { 1: 0 }, { [STEP]: 1 }, { [STEP + 1]: 1 }, { [2 * STEP]: 1 }, { [COUNT - 1]: 1 },
+  { 0: -Infinity }, { [STEP]: -Infinity }, { [COUNT - 1]: Infinity }, { 5: Infinity }, { [COUNT - 1]: Number.NaN }, { [STEP]: Number.NaN },
+  { [COUNT - 2]: Number.NaN, [COUNT - 1]: -Infinity },
+];
+for (const Values of [Float32Array, Float64Array, Uint32Array, Uint16Array]) {
+  for (const change of changes) {
+    const values = new Values(COUNT + 1).subarray(1).map((_, row) => 2 + Math.floor(row / 200));
+    for (const [row, value] of Object.entries(change)) values[Number(row)] = value;
+    const expected = isSortedXRange(values, 0, COUNT);
+    assert.equal(runNow(checkXOrder(values)), expected, `${Values.name} ${JSON.stringify(change)}`);
+    assert.equal(isXSorted(values), expected);
+  }
+}
+const changing = new Float32Array(COUNT);
+const check = checkXOrder(changing);
+check.next();
+changing[0] = 1;
+invalidateXOrder(changing);
+assert.equal(await runInSlices(check, () => true), false, 'values can change meanwhile');
 
 console.log('X order tests passed');

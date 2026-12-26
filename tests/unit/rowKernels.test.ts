@@ -2,10 +2,11 @@ import assert from 'node:assert/strict';
 
 import {
   createAllTest, createAnyTest, createBlockReader, createColumnZones, createNotTest, createRangeTest, createShapeSearch, hasDifferentBlocks,
-  measureColumn, runBlocks, type BlockTest,
+  measureColumn, measureColumnInSteps, runBlocks, type BlockTest,
 } from '../../packages/m-charts/src/client-data-view/core/columnScan.ts';
 import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH } from '../../packages/m-charts/src/client-data-view/core/polygonGrid.ts';
 import { countRowMask, createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.ts';
+import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 import {
   createKernelZones, createRowCounter, createRowPacker, createRowPainter, createRowRunner, hasRowKernels, KERNEL_ROWS, type KernelNumbers, type RowKernel,
 } from '../../packages/m-charts/src/plot-engine/core/rowKernels.ts';
@@ -270,6 +271,19 @@ for (const Type of [Float32Array, Float64Array, Int16Array]) {
     assert.deepEqual(fast, slow);
     const other = createBlockReader(Float64Array.from({ length: count }, (_, row) => row % 3 === 0 ? NaN : row));
     assert.deepEqual(measureColumn(count, read, fast, other), measureColumn(count, (start, size, out) => read(start, size, out), fast, other));
+  }
+}
+
+// The smallest and largest value are the same in steps, also of values that no kernel reads.
+{
+  const count = 2 ** 22 + 77;
+  const values = Float32Array.from({ length: count }, (_, row) => row % 7 === 0 ? NaN : row % 11 === 0 ? Infinity : random() - 0.5);
+  [values[count - 1], values[1]] = [-3, 4];
+  const plain = Array.from(values.subarray(0, 40_000));
+  for (const column of [values, Uint16Array.from({ length: count }, (_, row) => 9 + row % 50_000), plain, [NaN, Infinity], []]) {
+    let [max, min] = [-Infinity, Infinity];
+    for (const value of column) if (Number.isFinite(value)) [max, min] = [Math.max(max, value), Math.min(min, value)];
+    assert.deepEqual(runNow(measureColumnInSteps(column)), min <= max ? { max, min } : undefined);
   }
 }
 
