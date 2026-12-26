@@ -1,7 +1,13 @@
 import { sortRows } from '../../plot-engine/core/sortRows.js';
+import { isNumberArray } from '../../client-data-view/core/columnScan.js';
+import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import type { XyColumns } from './types.js';
 
 type XColumns = Pick<XyColumns, 'x' | 'xOrder'>;
+
+/** Rows that are checked in a few milliseconds. */
+const CHECK_ROWS = 2 ** 22;
 
 // Share a lazy projection across hover, selection, summaries and aggregation.
 // The caller owns the original row order and may reuse the underlying storage.
@@ -31,6 +37,29 @@ export function isXSorted(values: XColumns['x'], start = 0): boolean {
   if (known !== undefined) return known === null;
   if (unsorted.has(values)) return false;
   const isSorted = isSortedXRange(values, start, values.length);
+  if (isSorted) projections.set(values, null);
+  else unsorted.add(values);
+  return isSorted;
+}
+
+/** Finds the answer of `isXSorted` with pauses, before somebody needs it at once. */
+export function* checkXOrder(values: XColumns['x']): RowWork<boolean> {
+  const last = values.length - 1;
+  if (last < CHECK_ROWS || projections.has(values) || unsorted.has(values) || !isNumberArray(values)) return isXSorted(values);
+  const revision = getXRevision(values);
+  const runner = createRowRunner({
+    numbers: [{ op: 'column', values: values.subarray(0, last) }, { op: 'column', values: values.subarray(1) }], op: 'lte',
+  });
+  let isSorted = true;
+  for (let start = 0; start < last && isSorted; start += CHECK_ROWS) {
+    const end = Math.min(last, start + CHECK_ROWS);
+    // The loop decides about values that are not finite. Negative infinity could only come first here.
+    isSorted = (values[start] !== -Infinity && runner?.run(start, end).markedCount === end - start) ||
+      isSortedXRange(values, start, end + 1);
+    yield;
+  }
+  // The app may have changed the values meanwhile.
+  if (getXRevision(values) !== revision) return isXSorted(values);
   if (isSorted) projections.set(values, null);
   else unsorted.add(values);
   return isSorted;

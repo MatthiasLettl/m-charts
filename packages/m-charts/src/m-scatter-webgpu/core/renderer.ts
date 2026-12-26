@@ -64,13 +64,13 @@ import { createScatterSample } from '../../m-scatter/core/scatterSample.js';
 import { createBubblePreview } from '../../m-scatter/core/bubblePreview.js';
 import { defineRows, extendWithRows, getRows, getRowsCount, listRows } from '../../client-data-view/core/rowList.js';
 import { createRowPainter, createRowRunner } from '../../plot-engine/core/rowKernels.js';
-import { type RowWork } from '../../plot-engine/core/rowWork.js';
+import { runInSlices, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../../m-scatter/core/nearOrigin.js';
 import { isCachedViewNear, isCachedViewOutdated, locateInImage } from '../../m-scatter/core/cachedView.js';
 import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
 import { createSelectionBits, createSelectionBitsInSteps, getKnownBits, type SelectionBits } from '../../m-scatter/core/selectionBits.js';
-import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
+import { checkScatterXOrder, isScatterXSorted } from '../../m-scatter/core/xOrder.js';
 import {
   BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getAppBubbles, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from '../../m-scatter/core/bubbleLayer.js';
@@ -1306,6 +1306,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     };
     try {
       const nextX = transformedX && !keepsX ? await createColumn(evaluation.renderColumns.x, 'x') : gpu.sourceX;
+      if (nextX !== gpu.sourceX) await runInSlices(checkScatterXOrder(evaluation.renderColumns.x), () => this.clientViewEvaluation === evaluation);
       const nextYByKey = new Map<string, EncodedColumn>();
       for (const plot of gpu.plots) {
         const values = evaluation.renderColumns.y[plot.yKey];
@@ -2932,6 +2933,7 @@ async function createGpuResources(
         ? ScatterPointStyles.fromColumns(device, columns, pointCapacity, { isIndexed: indexedStyle })
         : ScatterPointStyles.fromPacked(device, packedStyles, columns.x.length, pointCapacity, signal),
       createSourceMapping(columns),
+      indexedXMode === 0 ? runInSlices(checkScatterXOrder(columns.x), () => !signal?.aborted) : null,
       Promise.all(yKeys.map(async (yKey) => {
         const values = columns.y[yKey];
         if (values === undefined) throw new Error(`Fast scatter y column "${yKey}" is missing.`);
@@ -2946,7 +2948,7 @@ async function createGpuResources(
     for (const task of columnTasks) void task.then(releaseEncodedColumn, () => undefined);
     throw error;
   }
-  const [x, styles, sourceMapping, encodedYColumns] = created;
+  const [x, styles, sourceMapping, , encodedYColumns] = created;
   const yByKey = new Map<string, EncodedColumn>(encodedYColumns);
   const selectedBuffer = device.createBuffer({
     label: 'm-scatter-webgpu/selected-indices',
