@@ -28,7 +28,8 @@ export function getScatterDensityBlockSize(radiusCssPx: number): number {
   return Math.min(MAX_BLOCK_SIZE, Math.max(SCATTER_DENSITY_MIN_BLOCK_SIZE, Math.ceil(radiusCssPx * BLOCK_RADII)));
 }
 
-const SAMPLE_ROWS = 65_536;
+/** Random rows are slow to read, and every frame needs this number. */
+const SAMPLE_ROWS = 16_384;
 const GOLDEN_RATIO = 0.618_033_988_749_895;
 /** A half float cannot add ones past 2048. */
 const MAX_FULL_COUNT = 2048;
