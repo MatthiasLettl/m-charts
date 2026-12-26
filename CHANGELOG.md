@@ -118,6 +118,8 @@ from 8 to 55. All numbers are in the
 ### Demo
 
 - The explorer marks the rows of a drag in all charts up to 5 million rows, before up to 1 million.
+- The pages of the scatter plot and the histogram answer while they load. With 10 million rows, they stood
+  still for 23 and 10 seconds before.
 - A lab at https://m-charts.matthiaslettl.com/lab with eight experiments: fly into a galaxy
   of up to 25 million stars, style millions of rows with a rule of your own, link up to 48
   charts, write with a million points, follow half a million new rows per second, turn a

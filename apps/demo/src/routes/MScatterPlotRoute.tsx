@@ -3,7 +3,7 @@ import { DatabaseZap } from 'lucide-react';
 import { StreamingViewportControls } from '../components/StreamingViewportControls';
 import { getStreamingViewport } from '../data/streamingViewport';
 import { ClientPipelinePanel, ClientPipelineState, ClientViewItemList } from '../components/ClientPipelinePanel';
-import { createDemoAsyncEvaluator, useDisposeClientView } from '../state/demoClientView';
+import { createDemoAsyncEvaluator, demoClientFields, useDisposeClientView } from '../state/demoClientView';
 import {
   startTransition,
   useCallback,
@@ -117,7 +117,6 @@ import {
   createFastScatterViewportWithSharedX,
   createFastScatterSourceDisplayFields,
   createFastScatterMeasurementDisplayFields,
-  createFastScatterNavigatorSummary,
   createFastScatterSelectionState,
   createDefaultFastScatterViewport,
   createFastScatterLayout,
@@ -944,21 +943,12 @@ export function MScatterPlotRoute() {
     if (
       clientViewColumns === null
     ) return null;
-    const pointCount = clientViewColumns.x.length;
-    const isReferenceMember = new Uint8Array(pointCount);
-    for (let index = 0; index < pointCount; index += 1) {
-      if (index % 17 === 0) isReferenceMember[index] = 1;
-    }
-    const fields: Record<string, { kind: 'numeric' | 'boolean' | 'categorical'; values: ArrayLike<number> }> = {
-      sourceRow: { kind: 'numeric', values: Uint32Array.from({ length: pointCount }, (_, i) => i) },
-      glyphGroup: { kind: 'categorical', values: Uint8Array.from({ length: pointCount }, (_, i) => i % 5) },
-      isReferenceMember: { kind: 'boolean', values: isReferenceMember },
-    };
+    const { group: glyphGroup, isReferenceMember, sourceRow } = demoClientFields(clientViewColumns.x.length);
     return createFastScatterClientDataView({
       columns: clientViewColumns,
       datasetKey: 'scatter-webgpu-demo',
-      fingerprint: true, asyncEvaluator: createDemoAsyncEvaluator(),
-      fields,
+      asyncEvaluator: createDemoAsyncEvaluator(),
+      fields: { glyphGroup, isReferenceMember, sourceRow },
     });
   }, [clientViewColumns]);
   useDisposeClientView(clientView);
@@ -7835,19 +7825,12 @@ function PlaceholderChartShell({
       const columns = webgpuStreamingColumnsRef?.current ?? plottedDataset.columns;
       const domain = plottedDataset.domain?.x ??
         calculateFastScatterDomain(columns, plottedDataset.spec).x;
-      const summaryPromise = webgpuStreamingSource === undefined
-        ? Promise.resolve(createFastScatterNavigatorSummary({
-            binCount,
-            domain,
-            x: columns.x,
-          }))
-        : createFastScatterNavigatorSummaryCooperatively({
-            binCount,
-            domain,
-            isCancelled: () => cancelled,
-            x: columns.x,
-          });
-      void summaryPromise.then((summary) => {
+      void createFastScatterNavigatorSummaryCooperatively({
+        binCount,
+        domain,
+        isCancelled: () => cancelled,
+        x: columns.x,
+      }).then((summary) => {
         if (cancelled || summary === null) return;
         setNavigatorSummary(summary);
         onRendererMetrics((previous) =>

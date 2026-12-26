@@ -752,7 +752,7 @@ export function MHistogramPlotRoute() {
     if (datasetState.status !== 'loaded' || datasetState.streamingSource !== undefined || histMode !== 'histogram' || datasetState.columns === undefined) return undefined;
     const columns = datasetState.columns;
     return { view: createHistogramClientDataView({ columns, datasetKey: 'histogram-webgpu-demo',
-      fingerprint: true, asyncEvaluator: createDemoAsyncEvaluator(), fields: demoClientFields(columns.ids.length, columns.sourceIndex) }) };
+      asyncEvaluator: createDemoAsyncEvaluator(), fields: demoClientFields(columns.ids.length, columns.sourceIndex) }) };
   }, [datasetState, histMode]);
   useDisposeClientView(clientViewBinding?.view);
   const binSizes = useMemo(() => {
