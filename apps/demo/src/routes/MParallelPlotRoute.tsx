@@ -483,8 +483,9 @@ export function MParallelPlotRoute() {
     setSeenStreamRendererKey(streamRendererKey);
     if (streamRendererKey !== null && datasetState.status === 'loaded') setDatasetState({ status: 'loading' });
   }
-  // This does not hold back the loading, so a renderer switch keeps the loaded rows.
+  // This only holds back a stream, so a renderer switch keeps loaded rows.
   const webglCapacityError = useRowCheck(expectedRenderer === 'webgl2' && webgpuStreamingKind !== 'function' ? webgpuPointCount : null, 'webgl2');
+  const waitsForCheck = webgpuStreaming && webglCapacityError !== null;
   const [streamingViewport, setStreamingViewport] = useState<ReturnType<typeof getStreamingViewport>>(null);
   const webgpuStreamingSource =
     datasetState.status === 'loaded' && datasetState.datasetKind === 'generated'
@@ -590,6 +591,7 @@ export function MParallelPlotRoute() {
   }, []);
 
   useEffect(() => {
+    if (waitsForCheck) return;
     let isActive = true;
     const startedAt = performance.now();
     const controller = new AbortController();
@@ -664,6 +666,7 @@ export function MParallelPlotRoute() {
     // A stream is consumed once. A renderer switch replays it from the start.
     streamRendererKey,
     tableMode,
+    waitsForCheck,
     webgpuPointCount,
     webgpuStreaming,
     webgpuStreamingKind,
@@ -1167,7 +1170,7 @@ export function MParallelPlotRoute() {
       <section className="workspace">
         <div className="workspace-grid parallel-workspace-grid">
           <section className="parallel-main-panel" aria-label={t('Parallel fast chart panel')}>
-            {datasetState.status === 'loading' ? (
+            {datasetState.status === 'loading' && typeof webglCapacityError !== 'string' ? (
               <div className="workspace-placeholder" role="status">
                 {t('Loading parallel dataset...')}
               </div>
@@ -1177,7 +1180,7 @@ export function MParallelPlotRoute() {
                 {t.known(datasetState.message)}
               </div>
             ) : null}
-            {datasetState.status === 'loaded' && typeof webglCapacityError === 'string' ? (
+            {datasetState.status !== 'error' && typeof webglCapacityError === 'string' ? (
               <div className="workspace-placeholder lc-status-error" role="alert">
                 {webglCapacityError}
               </div>

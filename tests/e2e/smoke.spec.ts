@@ -2028,10 +2028,12 @@ test('histogram axis labels fit the plotting area on narrow and wide screens', a
 });
 
 test('m-histogram x axes never show the same label twice', async ({ page }) => {
-  // The generated demo data spans about 2.5 days, where dates alone repeat.
+  // The rows of the file span about four minutes, where dates alone repeat.
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    await page.goto('/m-histogram?renderer=webgl2');
+    await page.goto(
+      '/m-histogram?renderer=webgl2&__e2eScatterFastSchemaDataset=1&__e2eScatterFastSchemaDataUrl=/data/scatter-fast-e2e.json&__e2eScatterFastSchemaUrl=/data/scatter-fast-e2e-schema.json',
+    );
     await expect(page.getByTestId('histogram-fast-route-host')).toHaveAttribute('data-render-state', 'ready', {
       timeout: 30_000,
     });

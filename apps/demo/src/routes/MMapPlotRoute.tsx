@@ -10,7 +10,7 @@ import {
 
 import { ClientViewControls } from '../components/ClientViewControls.tsx';
 import { StreamingViewportControls } from '../components/StreamingViewportControls.tsx';
-import { listFlights, RAISED_FACTOR } from '../data/flights.ts';
+import { FLIGHTS_START_MS, listFlights, RAISED_FACTOR } from '../data/flights.ts';
 import { createFlightBatches, loadFlightColumns } from '../data/mapDemoData.ts';
 import { getStreamingViewport } from '../data/streamingViewport.ts';
 import { createDemoAsyncEvaluator, type DemoClientFields, loadDemoClientFields, useDisposeClientView } from '../state/demoClientView.ts';
@@ -605,7 +605,9 @@ const getTryItems = (gestures: MapGesturePreset, t: MapTexts) => [
 ];
 
 function createCsv({ ids, series, x, y }: MapColumns, rows: Uint32Array, getName: (series: number) => string): string {
-  const keys = ['latitude', 'altitude', 'heading', 'speed', 'time'];
-  const lines = Array.from(rows, (row) => [ids[row], getName(series?.[row] ?? 0), x[row], ...keys.map((key) => y[key]![row])].join(','));
-  return [['id', 'flight', 'longitude', ...keys].join(','), ...lines].join('\n');
+  const keys = ['latitude', 'altitude', 'heading', 'speed'];
+  const lines = Array.from(rows, (row) => [
+    ids[row], getName(series?.[row] ?? 0), x[row], ...keys.map((key) => y[key]![row]), Math.round(FLIGHTS_START_MS + y.hour![row]! * 3_600_000),
+  ].join(','));
+  return [['id', 'flight', 'longitude', ...keys, 'time'].join(','), ...lines].join('\n');
 }
