@@ -37,7 +37,7 @@ const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int3
 let kernels, load;
 onmessage = ({ data }) => {
   if (data.module) {
-    const { exports } = new WebAssembly.Instance(data.module, { host: { load: (slot) => load(slot) } });
+    const { exports } = new WebAssembly.Instance(data.module, { host: { exp: Math.exp, load: (slot) => load(slot), log: Math.log, log10: Math.log10, pow: Math.pow } });
     kernels = { ...data, exports };
     postMessage(0);
     return;

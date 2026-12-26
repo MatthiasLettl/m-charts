@@ -9,7 +9,7 @@ import { prepareThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelRamp,
-  type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
+  type KernelTimes, type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
 /**
@@ -44,6 +44,9 @@ interface Kernels extends KernelModule {
   program?: KernelProgram;
 }
 
+/** What kernels take from the browser. Its workers get the same ones. */
+const KERNEL_FUNCTIONS = { exp: Math.exp, log: Math.log, log10: Math.log10, pow: Math.pow };
+
 let kernels: Kernels | null | undefined;
 
 function getKernels(): Kernels | null {
@@ -58,7 +61,7 @@ function getKernels(): Kernels | null {
 }
 
 function createKernels(module: WebAssembly.Module): Kernels {
-  const instance = new WebAssembly.Instance(module, { host: { load: (slot: number) => { engine.load(slot); } } });
+  const instance = new WebAssembly.Instance(module, { host: { ...KERNEL_FUNCTIONS, load: (slot: number) => { engine.load(slot); } } });
   const { columns, first, found, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
     Record<'columns' | 'first' | 'found' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
   const engine: Kernels = {

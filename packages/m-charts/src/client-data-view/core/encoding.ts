@@ -1,6 +1,8 @@
-import { createBlockReader, createRowReader, isNumberArray } from './columnScan.js';
+import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { createBlockReader, createRowReader, isNumberArray, measureColumn, withNumber } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
 import { getFieldDecoding, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
+import { getFormula } from './formulaColumn.js';
 import type { ClientDataField, ClientDataFieldKind, ClientDataValue } from './types.js';
 
 export interface ClientAxisEncoding {
@@ -52,13 +54,22 @@ function createDecoding(values: ArrayLike<ClientDataValue>, kind: ClientDataFiel
   const isNumbers = compactRead !== undefined || isNumberArray(values);
   const read = compactRead === undefined ? createBlockReader(values) : createRowReader(compactRead);
   const hasOwnTimes = kind === 'datetime-ns' && Boolean(epochNsValues?.length);
+  const apply = (op: 'add' | 'multiply', first: NumberKernel, second: number): NumberKernel => ({ numbers: [first, { op: 'number', value: second }], op });
   const convert = kind === 'numeric' ? (value: number) => value * encodedScale + encodedOffset
     : kind === 'datetime-ns' && isNumbers && origin !== null && !hasOwnTimes
       ? (value: number) => Math.round(value * encodedScaleMs * 1_000_000) : null;
+  // The same steps as in `convert`.
+  const number = read.number && (kind === 'numeric' ? apply('add', apply('multiply', read.number, encodedScale), encodedOffset)
+    : { number: apply('multiply', apply('multiply', read.number, encodedScaleMs), 1_000_000), op: 'round' } as const);
   return {
     hasOwnTimes,
     length: values.length,
-    numbers: convert && { convert, isFalling: (kind === 'numeric' ? encodedScale : encodedScaleMs) < 0, read },
+    numbers: convert && {
+      convert, isFalling: (kind === 'numeric' ? encodedScale : encodedScaleMs) < 0, read, result: withNumber((start, count, out) => {
+        read(start, count, out);
+        for (let index = 0; index < count; index += 1) out[index] = convert(out[index]!);
+      }, number),
+    },
     origin: origin ?? undefined,
     readSource,
     source: values,
@@ -90,6 +101,7 @@ export function originalClientValues(field: ClientDataField): ArrayLike<number> 
 
 /** Whether a field shows a column as it is. Reads its own values last, as that can decode all of them. */
 export function isClientSource(field: ClientDataField, source: ArrayLike<ClientDataValue>): boolean {
+  if (getFormula(field) !== undefined) return false;
   return originalClientValues(field) === source || field.values === source;
 }
 
@@ -101,10 +113,14 @@ export function projectClientField(field: ClientDataField, source: ArrayLike<Cli
   if (isClientSource(field, source)) {
     return { values: source as ArrayLike<number>, encoding: encoding ?? { kind: field.kind }, changed: false };
   }
-  if (field.kind === 'numeric' && (field.values instanceof Float64Array || field.values instanceof Float32Array || field.values instanceof Uint32Array || field.values instanceof Uint16Array || field.values instanceof Uint8Array)) {
-    let min = Infinity; let max = -Infinity;
-    for (const value of field.values) if (Number.isFinite(value)) { min = Math.min(min, value); max = Math.max(max, value); }
-    return { changed: true, values: field.values, encoding: { kind: 'numeric', domain: { min: Number.isFinite(min) ? min : 0, max: Number.isFinite(max) ? max : 1 } } };
+  if (field.kind === 'numeric') {
+    // The values of hidden rows do not matter for the range, but they are there, so that a chart keeps the column after a filter.
+    const formula = getFormula(field);
+    const values = formula?.column.getValues() ?? field.values;
+    if (values instanceof Float64Array || values instanceof Float32Array || values instanceof Uint32Array || values instanceof Uint16Array || values instanceof Uint8Array) {
+      const domain = measureColumn(values.length, createBlockReader(values), formula?.activeMask) ?? { max: 1, min: 0 };
+      return { changed: true, encoding: { domain, kind: 'numeric' }, values };
+    }
   }
   const categories = field.kind === 'boolean'
     ? [{ encoded: 0, label: 'False', value: false }, { encoded: 1, label: 'True', value: true }]

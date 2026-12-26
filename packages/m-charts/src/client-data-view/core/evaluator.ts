@@ -1,14 +1,15 @@
-import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
+import { markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { BLOCK_ROWS, createAllTest, runBlocks } from './columnScan.js';
 import { createEvaluation } from './evaluation.js';
 import { compileDataExpression, datetimeBigInt } from './expressions.js';
 import { createColumnCache, followColumn, type ColumnCache } from './fieldAccess.js';
 import { getFieldLength } from './fieldDecoding.js';
+import { getFormula } from './formulaColumn.js';
 import { compileBlockTest, compilePredicate, requireField, toBoolean } from './predicates.js';
 import { countRowMask, createFullRowMask, getRowMaskCount, rowMaskLength, setRowMaskCount, type RowMask } from './rowMask.js';
 import { evaluateStyles, parseColor, STYLE_CHANNELS } from './styles.js';
-import { evaluateTransformation } from './transformations.js';
+import { evaluateTransformation, type KnownFormulas } from './transformations.js';
 import type {
   ClientDataField,
   ClientDataPredicate,
@@ -24,6 +25,8 @@ import type {
 interface EvaluationCache {
   filters: string;
   transformations: string;
+  /** What the formulas of the state calculate, with or without a filter. */
+  formulas: KnownFormulas;
   postFilters: string;
   sourceMask: RowMask;
   styles: string;
@@ -114,24 +117,29 @@ function evaluateStages(
   const fields: Record<string, ClientDataField> = reuseTransformations
     ? previous!.evaluation.fields
     : hasTransforms ? { ...dataset.fields } : dataset.fields;
-  /** Whether nothing changed in the rows that were there before. */
-  let isAppended = isLonger && hasSameStyles;
+  const formulas: KnownFormulas = reuseTransformations ? previous!.formulas : new Map();
+  /** Whether nothing changed in the fields of the rows that were there before. */
+  let keepsFirstRows = isLonger && hasSameTransformations;
   if (!reuseTransformations) {
     for (const [index, transformation] of state.transformations.entries()) {
       if (transformation.enabled === false) continue;
-      const known = isLonger && hasSameTransformations ? previous.outputs[index] : undefined;
+      const known = keepsFirstRows ? previous!.outputs[index] : undefined;
       const field = evaluateTransformation(
-        transformation, { activeMask: sourceMask, cache: columnCache, compileNested: validatedPredicate, fields, rowCount },
-        known && { field: known, rowCount: knownRows },
+        transformation, {
+          activeMask: sourceMask, cache: columnCache, compileNested: validatedPredicate, fields,
+          formulas: { known: previous?.formulas ?? new Map(), used: formulas }, rowCount,
+        }, known,
       );
       outputs[index] = fields[transformation.output] = field;
       if (known === undefined) continue;
-      if (continues(field.values, known.values)) followColumn(field, known, columnCache);
-      else isAppended = false;
+      // A new row can change the difference of an earlier one, and with it all that follows from it.
+      if (transformation.op === 'difference') keepsFirstRows = false;
+      else if ((getFormula(field) === undefined) === (getFormula(known) === undefined)) followColumn(field, known, columnCache);
     }
   }
   const transformationMs = reuseTransformations ? 0 : performance.now() - transformationStartedAt;
 
+  const isAppended = keepsFirstRows && hasSameStyles;
   const postStartedAt = performance.now();
   const activeMask = reusePostFilters ? previous!.evaluation.activeMask
     : filter(transformedFilters, fields, isAppended ? previous!.evaluation.activeMask : undefined, sourceMask) ?? sourceMask;
@@ -142,8 +150,7 @@ function evaluateStages(
     ? previous!.evaluation.styles
     : evaluateStyles(
       state.styles, fields, activeMask, rowCount, validatedPredicate, columnCache,
-      previous?.styles === stylesKey && previous.evaluation.fields === fields ? previous.evaluation.styles : undefined,
-      isAppended ? previous!.evaluation.styles : undefined,
+      previous?.styles === stylesKey ? previous.evaluation : undefined, isAppended ? previous!.evaluation.styles : undefined,
     );
   const styleMs = reuseStyles ? 0 : performance.now() - styleStartedAt;
   const evaluation = createEvaluation({
@@ -162,7 +169,9 @@ function evaluateStages(
     styles,
   });
   if (isAppended) markAppended(evaluation, previous!.evaluation);
-  return { evaluation, filters: filtersKey, outputs, postFilters: postFiltersKey, sourceMask, styles: stylesKey, transformations: transformationsKey };
+  return {
+    evaluation, filters: filtersKey, formulas, outputs, postFilters: postFiltersKey, sourceMask, styles: stylesKey, transformations: transformationsKey,
+  };
 }
 
 export function evaluateClientDataPredicate(

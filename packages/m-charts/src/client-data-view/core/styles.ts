@@ -3,10 +3,12 @@ import { createRowPainter, KERNEL_ROWS, type KernelRamp, type RowKernel, type Ro
 import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockReader, type BlockTest } from './columnScan.js';
 import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
+import { getFieldIdentity } from './formulaColumn.js';
 import { canonicalValue, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
 import { getRowMaskCount, type RowMask } from './rowMask.js';
+import { findFields } from './transformations.js';
 import type {
-  ClientComputedStyleChannel, ClientComputedStyles, ClientDataField, ClientDataValue, ClientStyleChannel, ClientStyleExpression, ClientStyleRule, ClientStyleValue,
+  ClientComputedStyleChannel, ClientComputedStyles, ClientDataField, ClientDataValue, ClientDataViewEvaluation, ClientStyleChannel, ClientStyleExpression, ClientStyleRule, ClientStyleValue,
 } from './types.js';
 
 export const STYLE_CHANNELS: readonly ClientStyleChannel[] = ['color', 'opacity', 'rotation', 'shape', 'size'];
@@ -33,8 +35,8 @@ const MAX_CACHED_VALUES = 4096;
 export function evaluateStyles(
   rules: readonly ClientStyleRule[], fields: Readonly<Record<string, ClientDataField>>, activeMask: RowMask, rowCount: number,
   compileNested: RowPredicateCompiler, cache: ColumnCache,
-  /** Styles of the same rules and fields, for other rows. */
-  known?: ClientComputedStyles,
+  /** Results of the same rules, for other rows. */
+  known?: Pick<ClientDataViewEvaluation, 'fields' | 'styles'>,
   /** Styles of the same rules for the first rows, which have not changed. */
   before?: ClientComputedStyles,
 ): ClientComputedStyles {
@@ -64,13 +66,19 @@ export function evaluateStyles(
       }
       return { assigned, values, ...(constant === null ? {} : { constant: values[0] ?? constant }) };
     };
+    const isKnown = known?.styles[channel] && findFields(channelRules.map(({ channels, when }) => [channels[channel], when]))
+      .every((name) => isSameField(known.fields[name], fields[name]));
     const paints = rowCount < MIN_PAINTED_ROWS ? null
-      : known?.[channel] && getStylePaints(known[channel]) || createPaints(channelRules, { cache, channel, compileTest, fields });
-    if (paints !== null) Object.assign(result, { [channel]: createPaintedChannel(paints, () => write(), channelRules, channel, showsAll) });
-    else Object.assign(result, { [channel]: write(before?.[channel] && getStylePaints(before[channel]) === undefined ? before[channel] : undefined) });
+      : isKnown && getStylePaints(known.styles[channel]!) || createPaints(channelRules, { cache, channel, compileTest, fields });
+    const first = before?.[channel];
+    Object.assign(result, { [channel]: paints === null ? write(first && getStylePaints(first) === undefined ? first : undefined)
+      : createPaintedChannel(paints, () => writePaints(paints, channel, activeMask, rowCount) ?? write(), channelRules, channel, showsAll) });
   }
   return result;
 }
+
+const isSameField = (left: ClientDataField | undefined, right: ClientDataField | undefined): boolean =>
+  left === right || left !== undefined && right !== undefined && getFieldIdentity(left) === getFieldIdentity(right);
 
 /** With fewer rows, writing all of them at once costs nothing. */
 const MIN_PAINTED_ROWS = KERNEL_ROWS;
@@ -84,6 +92,30 @@ const paintsByChannel = new WeakMap<object, readonly RowPaint[]>();
 /** The steps that give all rows their style, or undefined when only the arrays of the channel have it. */
 export function getStylePaints(channel: ClientComputedStyleChannel<ArrayBufferView>): readonly RowPaint[] | undefined {
   return paintsByChannel.get(channel);
+}
+
+/** The arrays of a channel for the active rows. Null when this browser needs the loops. */
+function writePaints(
+  paints: readonly RowPaint[], channel: ClientStyleChannel, activeMask: RowMask, rowCount: number,
+): ClientComputedStyleChannel<Float32Array | Uint8Array | Uint32Array> | null {
+  const active = paints.map((paint) => ({ ...paint, rows: { args: [{ mask: activeMask, op: 'mask' }, getPaintedRows(paint)], op: 'and' } as const }));
+  const painters = [active.map(({ rows }) => ({ op: 'constant', rows, value: 1 }) as const), active]
+    .map((steps) => createRowPainter({ base: 0, paints: steps }));
+  if (painters.includes(null)) return null;
+  const [assigned, bits] = painters.map((painter) => {
+    const words = new Uint32Array(rowCount);
+    painter!.paint(0, rowCount, words);
+    return words;
+  }) as [Uint32Array<ArrayBuffer>, Uint32Array<ArrayBuffer>];
+  const numbers = new Float32Array(bits.buffer);
+  return { assigned: new Uint8Array(assigned), values: channel === 'color' ? bits : channel === 'shape' ? new Uint8Array(numbers) : numbers };
+}
+
+/** The rows that a paint changes. */
+export function getPaintedRows(paint: RowPaint): RowKernel {
+  const limits = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE };
+  return paint.op === 'ramp' ? { args: [paint.rows, { ...limits, op: 'range', values: paint.values }], op: 'and' }
+    : paint.op === 'formula' ? { args: [paint.rows, { ...limits, number: paint.number, op: 'between' }], op: 'and' } : paint.rows;
 }
 
 /** Writes the arrays only when something reads them. */

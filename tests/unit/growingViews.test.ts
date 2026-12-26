@@ -139,6 +139,7 @@ for (const [name, state] of Object.entries(states)) {
   let count = 1_000;
   const view = createClientDataView({ dataset: read(count, true), state });
   let previous = view.evaluate();
+  // Later results of the formulas have to be right also when nobody has read the earlier ones.
   for (const next of [1_001, 5_000, 40_000, 40_020, 77_777, 125_000, ROWS]) {
     count = next;
     // The table of the names is full in this step, and only then are all rows written once.
@@ -149,6 +150,24 @@ for (const [name, state] of Object.entries(states)) {
     if (count !== 40_020) assertComplete(evaluation, count, state, `${name} with ${count} rows`);
     previous = evaluation;
   }
+}
+
+// The first new row changes the last difference before it, and what a formula makes of that.
+{
+  const state: State = {
+    filters: [], styles: [],
+    transformations: [
+      { direction: 'forward', id: 'step', input: 'double', op: 'difference', output: 'step' },
+      { factor: 3, id: 'scaled', input: 'step', offset: 1, op: 'affine', output: 'scaled' },
+      { factor: 2, id: 'other', input: 'double', offset: 0, op: 'affine', output: 'other' },
+    ],
+  };
+  const view = createClientDataView({ dataset: read(10_000), state });
+  const first = view.evaluate();
+  void first.fields.scaled!.values;
+  const evaluation = append(view, 20_000, true);
+  assert.ok(!continues(evaluation, first));
+  assertComplete(evaluation, 20_000, state, 'differences');
 }
 
 // Changes of the view go on with the rows of that time.

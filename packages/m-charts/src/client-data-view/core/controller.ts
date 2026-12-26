@@ -1,6 +1,7 @@
 import { continues, markAppended } from '../../plot-engine/core/appendedRows.js';
 import { extendColumn } from '../../plot-engine/core/growingColumn.js';
 import { prepareRowKernels } from '../../plot-engine/core/rowKernels.js';
+import { getSourceColumn } from './fieldDecoding.js';
 import { createClientDataFingerprint } from './fingerprint.js';
 import { createEvaluation, extendEvaluation } from './evaluation.js';
 import { createCachedClientDataViewEvaluator } from './evaluator.js';
@@ -67,7 +68,7 @@ export function createClientDataView(options: CreateClientDataViewOptions): Clie
   const listeners = new Map<EventName, Set<ClientDataViewListener>>();
   let cachedEvaluation: ClientDataViewEvaluation | null = null;
   // The first filter should already find all cores at work.
-  void prepareRowKernels(Object.values(dataset.fields).map(({ values }) => values));
+  void prepareRowKernels(Object.values(dataset.fields).map(getSourceColumn));
 
   function evaluate(nextState: ClientDataViewState): ClientDataViewEvaluation {
     return withRowMask(evaluator.evaluate(nextState));
