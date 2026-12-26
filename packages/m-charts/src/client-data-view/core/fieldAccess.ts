@@ -1,5 +1,5 @@
 import {
-  createBlockReader, createColumnZones, createRowReader, fillBlock, isNumberArray, withKernel, type BlockReader, type BlockTest,
+  createBlockReader, createColumnZones, createRowReader, fillBlock, hasDifferentBlocks, isNumberArray, withKernel, type BlockReader, type BlockTest,
   type ColumnZones, type NumberArray,
 } from './columnScan.js';
 import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
@@ -20,8 +20,8 @@ export interface ColumnCache {
   readonly zones: ZoneMap;
 }
 
-/** Null for a column that was read once. One pass alone does not pay for the zones. */
-type ZoneMap = WeakMap<object, ColumnZones | null>;
+/** One pass over a column does not pay for its zones, and no number of them does for values without any order. */
+type ZoneMap = WeakMap<object, ColumnZones | 'read once' | 'useless'>;
 
 export function createColumnCache(): ColumnCache {
   return { codes: new WeakMap(), epochs: new WeakMap(), timeZones: new WeakMap(), zones: new WeakMap() };
@@ -111,9 +111,10 @@ export function getColumnKey(field: ClientDataField): object {
 /** The zones of a column, from the second filter on. */
 function getColumnZones(zones: ZoneMap, key: object, length: number, read: BlockReader): ColumnZones | undefined {
   let known = zones.get(key);
-  if (known === null) known = createColumnZones(length, read);
-  zones.set(key, known ?? null);
-  return known;
+  if (known === undefined) known = 'read once';
+  else if (known === 'read once') known = hasDifferentBlocks(length, read) ? createColumnZones(length, read) : 'useless';
+  zones.set(key, known);
+  return typeof known === 'string' ? undefined : known;
 }
 
 /** A small number for each row, and the value that each of them stands for. */
