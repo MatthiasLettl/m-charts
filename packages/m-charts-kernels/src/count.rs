@@ -133,6 +133,59 @@ impl Four for Doubles {
     }
 }
 
+/// Rows of a place that a tooltip shows.
+const FIRST_ROWS: u32 = 5;
+
+/// Counts for each number that a painting can give to a row, and the first and the last rows with it.
+#[repr(C)]
+pub struct Places {
+    counts: *mut u32,
+    first_rows: *mut u32,
+    last_rows: *mut u32,
+    /// The row that the block starts with.
+    row: u32,
+}
+
+pub unsafe fn places(places: &Places, rows: usize, mask: &Mask, painted: &Painted) {
+    let mut add = |row: usize| unsafe {
+        let place = painted[row] as usize;
+        let count = *places.counts.add(place);
+        *places.counts.add(place) = count + 1;
+        let row = places.row + row as u32;
+        if count < FIRST_ROWS {
+            *places
+                .first_rows
+                .add(place * FIRST_ROWS as usize + count as usize) = row;
+        }
+        *places.last_rows.add(place) = row;
+    };
+    for (word, &bits) in mask[..rows.div_ceil(32)].iter().enumerate() {
+        if bits == u32::MAX {
+            (word * 32..word * 32 + 32).for_each(&mut add);
+            continue;
+        }
+        let mut rest = bits;
+        while rest != 0 {
+            add(word * 32 + rest.trailing_zeros() as usize);
+            rest &= rest - 1;
+        }
+    }
+}
+
+/// Clears the rows whose number has a zero in `marks`.
+pub unsafe fn keep_marked(marks: *const u32, rows: usize, mask: &mut Mask, painted: &Painted) {
+    for (word, bits) in mask[..rows.div_ceil(32)].iter_mut().enumerate() {
+        let mut rest = *bits;
+        while rest != 0 {
+            let bit = rest.trailing_zeros();
+            let place = painted[word * 32 + bit as usize];
+            let is_marked = unsafe { *marks.add(place as usize / 32) } >> (place % 32) & 1;
+            *bits &= !((is_marked ^ 1) << bit);
+            rest &= rest - 1;
+        }
+    }
+}
+
 #[inline(always)]
 unsafe fn gather(from: *const u32, at: v128) -> v128 {
     unsafe {

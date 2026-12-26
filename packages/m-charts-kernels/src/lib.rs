@@ -103,6 +103,8 @@ const TO_CODES: u32 = 26;
 const PAINT_CELLS: u32 = 27;
 const TALLY: u32 = 28;
 const ADD_CELLS: u32 = 29;
+const COUNT_PLACES: u32 = 30;
+const KEEP_PLACES: u32 = 31;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -335,6 +337,15 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         marked,
                         &PAINTED.0,
                     );
+                }
+                COUNT_PLACES => count::places(
+                    &*(op.c as *const count::Places),
+                    rows,
+                    &masks[depth - 1],
+                    &PAINTED.0,
+                ),
+                KEEP_PLACES => {
+                    count::keep_marked(op.c as _, rows, &mut masks[depth - 1], &PAINTED.0);
                 }
                 NUMBERS_OF => {
                     values::copy(column(op.a), op.b, &mut numbers[number_depth][..rows]);

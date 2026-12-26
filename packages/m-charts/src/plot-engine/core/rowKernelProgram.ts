@@ -61,6 +61,8 @@ export type RowKernel =
   | { readonly op: 'eq' | 'lt' | 'lte' | 'ne'; readonly numbers: readonly [NumberKernel, NumberKernel] }
   /** Also counts the rows of `arg`, see `KernelResult.count`. */
   | { readonly op: 'count'; readonly arg: RowKernel }
+  /** The rows of `arg` whose place has a bit in `marks`. Does not work for the rows of a painting. */
+  | { readonly op: 'places'; readonly arg: RowKernel; readonly marks: Uint32Array; readonly places: RowPainting }
   /** Also finds the smallest and largest finite value in the rows of `arg`. */
   | { readonly op: 'measure'; readonly arg: RowKernel; readonly values: KernelNumbers };
 
@@ -144,6 +146,16 @@ export interface RowCounting {
   readonly rows: RowKernel;
 }
 
+/** Counts rows by a number that a painting gives them, and finds the first and the last ones. */
+export interface PlaceCounting {
+  /** Their numbers have to be below `count`. */
+  readonly places: RowPainting & { readonly count: number };
+  readonly rows: RowKernel;
+}
+
+/** The first rows of a place that a count finds. */
+export const PLACE_ROWS = 5;
+
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
 const MAX_DEPTH = 16;
@@ -180,6 +192,8 @@ const TO_CODES = 26;
 const PAINT_CELLS = 27;
 const TALLY = 28;
 const ADD_CELLS = 29;
+const COUNT_PLACES = 30;
+const KEEP_PLACES = 31;
 /** In the order of `numbers.rs`. */
 export const UNARY_STEPS = ['abs', 'ceil', 'floor', 'negate', 'round', 'sqrt'] as const;
 export const BINARY_STEPS = ['add', 'subtract', 'multiply', 'divide', 'max', 'min', 'coalesce'] as const;
@@ -192,6 +206,9 @@ const CELLS_BYTES = 56;
 /** Where a tally has the row that its block starts with, and its counts. */
 const TALLY_ROW = 76;
 const TALLY_BYTES = 80;
+/** Where a count of places has the row that its block starts with, and its counts. */
+const PLACES_ROW = 12;
+const PLACES_BYTES = 16;
 /** Starts that one place of a guide can have. Each of them costs a step for every row. */
 const MAX_CELL_STEPS = 32;
 const MAX_GUIDE = 4096;
@@ -229,7 +246,7 @@ export interface KernelProgram {
   readonly foundCount: number;
   /** Steps that the zones of a column can decide. `at` is the byte that says so. */
   readonly zoned: readonly { readonly at: number; readonly step: ZonedStep }[];
-  /** The counts of a `RowCounting`, in bytes from its first step, and the place for the first row of a block. */
+  /** The counts of a `RowCounting` or `PlaceCounting`, in bytes from its first step, and the place for the first row of a block. */
   readonly tally?: { readonly end: number; readonly rowAt: number; readonly start: number };
 }
 
@@ -244,7 +261,7 @@ const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.b
 const isIn = <T extends string>(names: readonly T[], op: string): op is T => (names as readonly string[]).includes(op);
 
 /** Null for more columns or levels than a program can have, or for cells that are too close to each other. */
-export function compile(kernel: RowCounting | RowKernel | RowPainting | RowWriting, base: number): KernelProgram | null {
+export function compile(kernel: PlaceCounting | RowCounting | RowKernel | RowPainting | RowWriting, base: number): KernelProgram | null {
   const columns: ProgramColumn[] = [];
   let measureCount = 0;
   let depth = 0;
@@ -319,6 +336,11 @@ export function compile(kernel: RowCounting | RowKernel | RowPainting | RowWriti
         measureCount += 1;
         return steps;
       }
+      case 'places': {
+        const steps = write(node.arg);
+        const last = [...paintAll(node.places), { code: KEEP_PLACES, table: toBytes(node.marks) }];
+        return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+      }
       case 'polygon': return [
         ...write(node.arg),
         {
@@ -376,7 +398,15 @@ export function compile(kernel: RowCounting | RowKernel | RowPainting | RowWriti
     }];
     return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
   };
-  const steps = 'op' in kernel ? write(kernel) : 'cells' in kernel ? tally(kernel) : 'number' in kernel ? [
+  const countPlaces = ({ places, rows }: PlaceCounting): Step[] => {
+    const table = new Uint8Array(PLACES_BYTES + planPlaces(places.count).end);
+    const { firstRows, lastRows } = planPlaces(places.count);
+    new Uint32Array(table.buffer).set([0, firstRows, lastRows].map((at) => PLACES_BYTES + at));
+    const steps = write(rows);
+    const last = [...paintAll(places), { code: COUNT_PLACES, pointers: [0, 4, 8], table }];
+    return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+  };
+  const steps = 'op' in kernel ? write(kernel) : 'cells' in kernel ? tally(kernel) : 'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? [
     ...calculate(kernel.number), ...write(kernel.rows), { code: KEEP },
     ...(kernel.codes ? [{ a: typeOf(new kernel.codes()), code: TO_CODES }] : []),
   ] : paintAll(kernel);
@@ -413,7 +443,10 @@ export function compile(kernel: RowCounting | RowKernel | RowPainting | RowWriti
   return {
     bytes, columns, foundCount: 1 + measureCount * 3, opCount: steps.length,
     tally: 'cells' in kernel
-      ? { end: tallyAt + TALLY_BYTES + planTally(kernel).end, rowAt: tallyAt + TALLY_ROW, start: tallyAt + TALLY_BYTES } : undefined,
+      ? { end: tallyAt + TALLY_BYTES + planTally(kernel).end, rowAt: tallyAt + TALLY_ROW, start: tallyAt + TALLY_BYTES }
+      : 'rows' in kernel && 'places' in kernel
+        ? { end: tallyAt + PLACES_BYTES + planPlaces(kernel.places.count).end, rowAt: tallyAt + PLACES_ROW, start: tallyAt + PLACES_BYTES }
+        : undefined,
     zoned,
   };
 }
@@ -556,6 +589,10 @@ export function planTally({ cells, classes }: RowCounting): Record<'counts' | 'e
   const marked = rows + cellCount * classCount * 4;
   return { counts, end: marked + cellCount * 4, marked, rows };
 }
+
+/** The same for a `PlaceCounting`, whose counts come first. */
+export const planPlaces = (count: number): Record<'end' | 'firstRows' | 'lastRows', number> =>
+  ({ end: count * (2 + PLACE_ROWS) * 4, firstRows: count * 8, lastRows: count * 4 });
 
 /** Starts with the smallest values and the counts, whose places do not depend on the cells. */
 function createTallyTable(counting: RowCounting): Uint8Array | null {

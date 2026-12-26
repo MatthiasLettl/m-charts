@@ -1,14 +1,14 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
-  checkZones, compile, KERNEL_ROWS, planTally, TALLY_TABLES, TYPES, typeOf, type KernelNumbers, type KernelProgram, type KernelZones,
-  type RowCounting, type RowKernel, type RowPainting, type RowWriting,
+  checkZones, compile, KERNEL_ROWS, PLACE_ROWS, planPlaces, planTally, TALLY_TABLES, TYPES, typeOf,
+  type KernelNumbers, type KernelProgram, type KernelZones, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
 import { runOnThreads } from './rowKernelThreads.js';
 
 export {
-  BINARY_STEPS, KERNEL_ROWS, UNARY_STEPS, type CellPaint, type KernelCells, type KernelNumbers, type KernelZones, type NumberKernel, type RowCounting,
-  type RowKernel, type RowPaint, type RowPainting, type RowWriting,
+  BINARY_STEPS, KERNEL_ROWS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type KernelCells, type KernelNumbers, type KernelRamp, type KernelZones,
+  type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel, type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
 /**
@@ -196,6 +196,59 @@ export function createRowCounter(counting: RowCounting): RowCounter | null {
   };
 }
 
+export interface PlaceCounts {
+  readonly counts: Uint32Array;
+  /** The lowest rows of each place in ascending order, `PLACE_ROWS` places for each of them. Only as many as it has rows are filled. */
+  readonly firstRows: Uint32Array;
+  readonly lastRows: Uint32Array;
+}
+
+export const createPlaceCounts = (count: number): PlaceCounts =>
+  ({ counts: new Uint32Array(count), firstRows: new Uint32Array(count * PLACE_ROWS), lastRows: new Uint32Array(count) });
+
+export interface PlaceCounter {
+  /** Counts the rows from `from`, a multiple of 32, to `to`, and adds them to `sums`. */
+  add(sums: PlaceCounts, from: number, to: number): void;
+}
+
+/** Null when this browser or this counting needs the slower way. */
+export function createPlaceCounter(counting: PlaceCounting): PlaceCounter | null {
+  const run = prepare(counting);
+  const { count } = counting.places;
+  const { firstRows, lastRows } = planPlaces(count);
+  return run && {
+    add(sums, from, to) {
+      for (const { buffer, byteOffset } of run(from, to).tallies) {
+        addPlaces(sums, {
+          counts: new Uint32Array(buffer, byteOffset, count), firstRows: new Uint32Array(buffer, byteOffset + firstRows, count * PLACE_ROWS),
+          lastRows: new Uint32Array(buffer, byteOffset + lastRows, count),
+        });
+      }
+    },
+  };
+}
+
+function addPlaces({ counts, firstRows, lastRows }: PlaceCounts, part: PlaceCounts): void {
+  for (let place = 0; place < counts.length; place += 1) {
+    const count = part.counts[place]!;
+    if (count === 0) continue;
+    const start = place * PLACE_ROWS;
+    let known = Math.min(PLACE_ROWS, counts[place]!);
+    // Threads take turns, so that rows of one can lie between those of another one.
+    for (let from = start; from < start + Math.min(PLACE_ROWS, count); from += 1) {
+      const row = part.firstRows[from]!;
+      let at = start + known;
+      if (known < PLACE_ROWS) known += 1;
+      else if (row > firstRows[at - 1]!) break;
+      else at -= 1;
+      for (; at > start && firstRows[at - 1]! > row; at -= 1) firstRows[at] = firstRows[at - 1]!;
+      firstRows[at] = row;
+    }
+    counts[place]! += count;
+    lastRows[place] = Math.max(lastRows[place]!, part.lastRows[place]!);
+  }
+}
+
 /** The smallest and largest finite value of each block, so that ranges can skip or accept whole blocks. */
 export function createKernelZones(values: KernelNumbers): KernelZones | null {
   const run = prepare({ arg: { op: 'all' }, op: 'measure', values });
@@ -239,7 +292,7 @@ export interface BlockJob extends BlockResults {
 }
 
 function prepare(
-  kernel: RowCounting | RowKernel | RowPainting | RowWriting,
+  kernel: PlaceCounting | RowCounting | RowKernel | RowPainting | RowWriting,
 ): ((from: number, to: number, output?: BlockOutput) => BlockResults) | null {
   const engine = getKernels();
   const program = engine && compile(kernel, engine.base);

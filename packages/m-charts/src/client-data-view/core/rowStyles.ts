@@ -1,4 +1,4 @@
-import type { KernelNumbers, KernelRamp, RowKernel, RowPaint, RowPainting } from '../../plot-engine/core/rowKernels.js';
+import type { KernelNumbers, KernelRamp, RowKernel, RowPainting } from '../../plot-engine/core/rowKernels.js';
 
 type Codes = Uint8Array | Uint16Array;
 
@@ -20,7 +20,7 @@ export function getRowStyle({ base, paints }: Pick<RowPainting, 'base' | 'paints
       for (const paint of paints) {
         const isMarked = marksCode(paint.rows, values, code);
         if (isMarked === false) continue;
-        if (isMarked === undefined || paint.op === 'ramp' || (paint.op === 'codes' && paint.values !== values)) return null;
+        if (isMarked === undefined || paint.op === 'cells' || paint.op === 'ramp' || (paint.op === 'codes' && paint.values !== values)) return null;
         style = paint.op === 'constant' ? paint.value : paint.palette[code]!;
       }
       if (style === undefined) return null;
@@ -42,7 +42,7 @@ export function getRowStyle({ base, paints }: Pick<RowPainting, 'base' | 'paints
 }
 
 /** The first codes that something depends on, and how many there are. */
-function findCodes(paints: readonly RowPaint[]): { count: number; values: Codes } | undefined {
+function findCodes(paints: RowPainting['paints']): { count: number; values: Codes } | undefined {
   const inKernel = (kernel: RowKernel): ReturnType<typeof findCodes> => {
     if (kernel.op === 'codes') return { count: kernel.marks.length, values: kernel.values };
     if (kernel.op === 'not') return inKernel(kernel.arg);
