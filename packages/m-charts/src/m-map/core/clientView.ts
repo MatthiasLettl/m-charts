@@ -5,6 +5,7 @@ import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import {
   createXyClientDataSet, evaluateXyClientView, type CreateXyClientDataViewOptions, type XyClientViewBinding, type XyClientViewEvaluation,
 } from '../../xy-plot/core/clientView.js';
+import { renameSizeToWidth } from '../../xy-plot/core/styleColumns.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import type { MapColumns, MapPlotSpec } from './types.js';
 
@@ -45,6 +46,5 @@ export function createMapViewSource(columns: MapColumns, hasPoints: boolean): Xy
 export function evaluateMapClientView(binding: MapClientViewBinding, source: XyColumns, hasPoints: boolean): XyClientViewEvaluation {
   const evaluation = evaluateXyClientView(binding, source, [0, 0, 0, 0], 0, false);
   if (hasPoints) return evaluation;
-  const { size: width, ...interactionColumns } = evaluation.interactionColumns;
-  return extendEvaluation(evaluation, { interactionColumns: { ...interactionColumns, width } as XyColumns });
+  return extendEvaluation(evaluation, { interactionColumns: renameSizeToWidth(evaluation.interactionColumns) });
 }

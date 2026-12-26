@@ -107,7 +107,10 @@ function evaluateStages(
   const styleStartedAt = performance.now();
   const styles = reuseStyles
     ? previous.evaluation.styles
-    : evaluateStyles(state.styles, fields, activeMask, rowCount, validatedPredicate, columnCache);
+    : evaluateStyles(
+      state.styles, fields, activeMask, rowCount, validatedPredicate, columnCache,
+      previous?.styles === stylesKey && previous.evaluation.fields === fields ? previous.evaluation.styles : undefined,
+    );
   const styleMs = reuseStyles ? 0 : performance.now() - styleStartedAt;
   return {
     allRows,

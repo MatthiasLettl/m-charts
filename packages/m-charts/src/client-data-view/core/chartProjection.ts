@@ -77,7 +77,7 @@ export function createClientRowPainting(
   sourceOpacity?: Float32Array,
   /** Whether red comes first in memory, instead of 0xRRGGBBAA. */
   isRedFirst = false,
-): RowPainting | null {
+): ClientRowPainting | null {
   const { color, opacity } = evaluation.styles;
   const source = preserve ? sourceColor : undefined;
   if (color === undefined || preserve && sourceOpacity !== undefined && sourceOpacity.length > 0) return null;
@@ -87,6 +87,10 @@ export function createClientRowPainting(
   if (paints === undefined || paints.includes(null)) return null;
   const base = packColor(fallback, 0, fallback) >>> 0;
   return { base: source ?? (opacity === undefined ? base : fadeColor(base, opacity.constant!)), isRedFirst, paints: paints as readonly RowPaint[] };
+}
+
+export interface ClientRowPainting extends RowPainting {
+  readonly paints: readonly RowPaint[];
 }
 
 function fadeColor(rgba: number, opacity: number): number {

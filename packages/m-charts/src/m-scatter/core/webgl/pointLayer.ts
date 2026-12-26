@@ -1,10 +1,12 @@
-import type { RowWork } from '../../../plot-engine/core/rowWork.js';
+import type { RowStyle } from '../../../client-data-view/core/rowStyles.js';
+import { runNow, type RowWork } from '../../../plot-engine/core/rowWork.js';
 import { COVERAGE_GLSL } from '../../../plot-engine/core/webglCoverage.js';
 import { createWebglProgram } from '../../../plot-engine/core/webglProgram.js';
 import {
-  createColorPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getCommonColor, getCommonForm, hasOwnForms, isPackedColor, isSameColor, packForms,
-  ROTATION_STEPS,
+  createColorPacker, createFormPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
+  getFormStyle, getLargestSize, hasColumn, hasOwnForms, isPackedColor, isSameColor, ROTATION_STEPS,
 } from '../pointStyles.js';
+import { RampValues } from '../rampValues.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../nearOrigin.js';
 import { scatterColumnOrigin } from '../transforms.js';
 import type { FastScatterPlotRect } from '../transforms.js';
@@ -23,9 +25,19 @@ const Y = 1;
 const COLOR = 2;
 const FORM = 3;
 const CORNER = 4;
+const COLOR_VALUE = 5;
+const SIZE_VALUE = 6;
 const ACTIVE_UNIT = 0;
 const SELECTED_UNIT = 1;
 const COVERAGE_UNIT = 2;
+const COLOR_CODES_UNIT = 3;
+const FORM_CODES_UNIT = 4;
+/** Codes are in a texture, four or two in each texel. The words for them are in its first texels. */
+const CODES_WIDTH = 8_192;
+const PALETTE_TEXELS = 65_536;
+/** Where the words of the rows come from. For codes it is how many rows share a texel, as a shift. */
+const FROM_WORDS = 0;
+const FROM_RAMP = 3;
 
 export const SCATTER_MASK_GLSL = `
 uniform bool u_hasActive;
@@ -37,15 +49,63 @@ bool isMarked(highp usampler2D mask, int row) {
 }
 `;
 
+/** Reads styles that follow from a code or a number of the row. */
+const LOOKUP_GLSL = `
+uint lookUp(highp usampler2D codes, int shift, int row) {
+  int at = ${PALETTE_TEXELS} + (row >> shift);
+  uint word = texelFetch(codes, ivec2(at % ${CODES_WIDTH}, at / ${CODES_WIDTH}), 0).r;
+  int bits = 32 >> shift;
+  int code = int((word >> uint((row & ((1 << shift) - 1)) * bits)) & ((1u << uint(bits)) - 1u));
+  return texelFetch(codes, ivec2(code % ${CODES_WIDTH}, code / ${CODES_WIDTH}), 0).r;
+}
+bool isFinite(float value) {
+  return (floatBitsToUint(value) & 0x7f800000u) != 0x7f800000u;
+}
+// The start of the ramp in two parts, then a factor, and whether positions end at 0 and 1.
+float getPosition(float value, vec4 place) {
+  float position = (value - place.x - place.y) * place.z;
+  return place.w != 0.0 ? clamp(position, 0.0, 1.0) : position;
+}
+`;
+
+/** \`readColor\` for programs that bind the rows with \`bindRows\`. */
+export const SCATTER_COLOR_GLSL = `
+layout(location = ${COLOR}) in vec4 a_color;
+layout(location = ${COLOR_VALUE}) in float a_colorValue;
+uniform int u_colorSource;
+uniform highp usampler2D u_colorCodes;
+uniform vec4 u_colorPlace;
+// The first and the last color, and the one of rows without a value, from 0 to 255.
+uniform vec4 u_colorEnds[3];
+${LOOKUP_GLSL}
+vec4 readColor(int row) {
+  if (u_colorSource == ${FROM_WORDS}) return a_color;
+  if (u_colorSource != ${FROM_RAMP}) {
+    uint word = lookUp(u_colorCodes, u_colorSource, row);
+    return vec4(uvec4(word, word >> 8, word >> 16, word >> 24) & 255u) / 255.0;
+  }
+  if (!isFinite(a_colorValue)) return u_colorEnds[2] / 255.0;
+  float position = getPosition(a_colorValue, u_colorPlace);
+  return clamp(floor(u_colorEnds[0] + (u_colorEnds[1] - u_colorEnds[0]) * position + 0.5), 0.0, 255.0) / 255.0;
+}
+`;
+
 // Points need one vertex per row. Squares only draw marks that are larger than the points of a GPU.
 const VERTEX_SHADER = `
 precision highp float;
 precision highp int;
 layout(location = ${X}) in float a_x;
 layout(location = ${Y}) in float a_y;
-layout(location = ${COLOR}) in vec4 a_color;
 // See packForm.
 layout(location = ${FORM}) in uint a_form;
+layout(location = ${SIZE_VALUE}) in float a_sizeValue;
+uniform int u_formSource;
+uniform highp usampler2D u_formCodes;
+uniform vec4 u_sizePlace;
+// The first and the last size, the smallest and the largest.
+uniform vec4 u_sizeEnds;
+// The form of rows without a value.
+uniform uint u_formBase;
 uniform vec2 u_xRange;
 uniform vec2 u_yRange;
 // Bottom left corner and size of the plot in the target.
@@ -71,6 +131,7 @@ out vec2 v_local;
 flat out vec3 v_mark;
 #endif
 ${SCATTER_MASK_GLSL}
+${SCATTER_COLOR_GLSL}
 ${COVERAGE_GLSL}
 void main() {
 #ifdef SQUARES
@@ -83,17 +144,25 @@ void main() {
   if ((u_hasActive && !isMarked(u_active, row)) || (u_isSelected && !isMarked(u_selected, row))) return;
   vec2 position = (vec2(a_x, a_y) - vec2(u_xRange.x, u_yRange.x)) /
     max(vec2(u_xRange.y - u_xRange.x, u_yRange.y - u_yRange.x), vec2(1e-9));
-  float radius = max(unpackHalf2x16(a_form).y * u_radius.x + u_radius.y, 1.0);
+  uint form = u_formSource == ${FROM_WORDS} ? a_form
+    : u_formSource == ${FROM_RAMP} ? u_formBase : lookUp(u_formCodes, u_formSource, row);
+  float size = unpackHalf2x16(form).y;
+  if (u_formSource == ${FROM_RAMP} && isFinite(a_sizeValue)) {
+    size = clamp(mix(u_sizeEnds.x, u_sizeEnds.y, getPosition(a_sizeValue, u_sizePlace)), u_sizeEnds.z, u_sizeEnds.w);
+    // As precise as in packForm, so that marks look the same.
+    size = uintBitsToFloat((floatBitsToUint(size) + 0x1000u) & 0xffffe000u);
+  }
+  float radius = max(size * u_radius.x + u_radius.y, 1.0);
   vec2 margin = radius / u_plot.zw;
   // Also false for values that are not finite.
   if (!(all(greaterThanEqual(position, -margin)) && all(lessThanEqual(position, 1.0 + margin)))) return;
   // The target can hold more than 1, so the opacity ends here.
-  vec4 color = a_color * u_tint;
+  vec4 color = readColor(row) * u_tint;
   float alpha = u_isSelected ? u_selectedColor.a : min(color.a * u_alpha, 1.0);
   if (alpha <= 0.0) return;
   vec2 center = position * u_plot.zw;
-  float angle = float((a_form >> 3u) & ${ROTATION_STEPS - 1}u) * ${(Math.PI * 2 / ROTATION_STEPS).toFixed(12)};
-  v_shape = int(a_form & 7u);
+  float angle = float((form >> 3u) & ${ROTATION_STEPS - 1}u) * ${(Math.PI * 2 / ROTATION_STEPS).toFixed(12)};
+  v_shape = int(form & 7u);
   // A circle looks the same with every rotation.
   bool isTurned = v_shape != 0 && angle != 0.0;
   float reach = isTurned ? radius * ${TURNED_REACH.toFixed(6)} : radius;
@@ -149,9 +218,30 @@ void main() {
 `;
 
 const UNIFORMS = [
-  'alpha', 'colorMix', 'coveredLevelCount', 'firstRow', 'hasActive', 'isSelected', 'padding', 'plot', 'radius',
-  'selectedColor', 'step', 'tint', 'xRange', 'yRange',
+  'alpha', 'colorEnds', 'colorMix', 'colorPlace', 'colorSource', 'coveredLevelCount', 'firstRow', 'formBase', 'formSource', 'hasActive',
+  'isSelected', 'padding', 'plot', 'radius', 'selectedColor', 'sizeEnds', 'sizePlace', 'step', 'tint', 'xRange', 'yRange',
 ] as const;
+
+type StyleLookup = Extract<RowStyle, { op: 'codes' | 'ramp' }>;
+
+/** The colors or the forms of the rows on the GPU. */
+interface StyleRows {
+  /** Words of the rows, or the numbers of a ramp. */
+  readonly buffer: WebGLBuffer | null;
+  readonly codes?: WebGLTexture;
+  readonly keys: readonly unknown[];
+  readonly lookup?: { readonly numbers?: RampValues; readonly style: StyleLookup };
+}
+
+/** What `setStyles` changes at once when everything is on the GPU. */
+interface NextStyles {
+  bytes: number;
+  color: Color;
+  colors: StyleRows | null;
+  form: number;
+  forms: StyleRows | null;
+  maxPointSize: number;
+}
 
 interface Program {
   readonly program: WebGLProgram;
@@ -162,6 +252,8 @@ interface Column {
   buffer: WebGLBuffer;
   /** Stored values are relative to it. Unknown before the first finite value. */
   origin: number | undefined;
+  /** What the buffer holds. */
+  values?: ArrayLike<number>;
 }
 
 interface PlotColumn extends Column {
@@ -235,13 +327,14 @@ export class ScatterWebglPoints {
   private capacity = 0;
   /** The color of all rows without `colors`. */
   private color: Color = [1, 1, 1, 1];
-  private colors: WebGLBuffer | null = null;
+  private colors: StyleRows | null = null;
   private corners: WebGLBuffer | null = null;
   /** The form of all rows without `forms`. */
   private form = DEFAULT_FORM;
-  private forms: WebGLBuffer | null = null;
+  private forms: StyleRows | null = null;
   private readonly masks: { height: number; readonly texture: WebGLTexture }[];
   private readonly maxMarkPx: number;
+  private readonly maxTexture: number;
   /** By plot. Those with the same Y column share it, unless they need different origins. */
   private readonly plots = new Map<string, PlotColumn>();
   private readonly points: Program;
@@ -250,6 +343,7 @@ export class ScatterWebglPoints {
 
   constructor(private readonly gl: WebGL2RenderingContext) {
     this.maxMarkPx = Number((gl.getParameter(gl.ALIASED_POINT_SIZE_RANGE) as Float32Array)[1]);
+    this.maxTexture = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
     this.points = this.createProgram(false);
     this.x = { buffer: gl.createBuffer(), origin: undefined };
     this.masks = [0, 1].map(() => {
@@ -263,22 +357,29 @@ export class ScatterWebglPoints {
 
   /** Replaces all rows. Returns the uploaded bytes. */
   setColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[]): number {
+    return runNow(this.writeColumns(columns, plots)).bytes;
+  }
+
+  /** The same with pauses. Nothing can be drawn before the end. */
+  *writeColumns(columns: FastScatterPointColumns, plots: readonly ScatterPlotColumn[]): RowWork<{ readonly bytes: number }> {
     this.deletePlots();
     this.capacity = 0;
     const count = columns.x.length;
     this.x.origin = scatterColumnOrigin(columns.x);
-    let bytes = this.writeValues(this.x, columns.x, 0, count);
+    this.x.values = columns.x;
+    let bytes = yield* this.writeValues(this.x, columns.x, 0, count);
     for (const { plotId, yKey } of plots) {
       const values = columns.y[yKey];
       if (values === undefined) throw new Error(`Fast scatter y column "${yKey}" is missing.`);
       let column = this.getPlotColumns().find((other) => other.yKey === yKey);
       if (column === undefined) {
         column = this.createPlotColumn(yKey, scatterColumnOrigin(values));
-        bytes += this.writeValues(column, values, 0, count);
+        column.values = values;
+        bytes += yield* this.writeValues(column, values, 0, count);
       }
       this.plots.set(plotId, column);
     }
-    return bytes + this.setStyles(columns);
+    return { bytes: bytes + (yield* this.writeStyles(columns)).bytes };
   }
 
   /** Adds the rows from `start` on. Returns the uploaded bytes. */
@@ -286,7 +387,8 @@ export class ScatterWebglPoints {
     if (capacity > this.capacity) this.grow(start, capacity);
     const write = (column: Column, values: FastScatterPointColumns['x']) => {
       column.origin ??= scatterColumnOrigin(values.subarray(start));
-      return this.writeValues(column, values, start, values.length);
+      column.values = values;
+      return runNow(this.writeValues(column, values, start, values.length));
     };
     let bytes = write(this.x, columns.x);
     for (const column of this.getPlotColumns()) bytes += write(column, columns.y[column.yKey]!);
@@ -307,8 +409,10 @@ export class ScatterWebglPoints {
       return buffer;
     };
     for (const column of [this.x, ...this.getPlotColumns()]) column.buffer = enlarge(column.buffer);
-    this.colors &&= enlarge(this.colors);
-    this.forms &&= enlarge(this.forms);
+    for (const name of ['colors', 'forms'] as const) {
+      const rows = this[name];
+      if (rows?.buffer && rows.lookup === undefined) this[name] = { ...rows, buffer: enlarge(rows.buffer) };
+    }
     gl.bindBuffer(gl.COPY_READ_BUFFER, null);
   }
 
@@ -348,6 +452,7 @@ export class ScatterWebglPoints {
       const next = isReplaced || !('yKey' in column) ? column : this.createPlotColumn(column.yKey, origin);
       [next.buffer, buffer] = [buffer!, next.buffer];
       next.origin = origin;
+      next.values = values;
       if (next !== column) this.replacePlotColumn(users, next as PlotColumn);
       for (const plot of this.getPlotColumns()) this.bindPlot(plot);
     } finally {
@@ -368,49 +473,161 @@ export class ScatterWebglPoints {
   }
 
   setStyles(columns: FastScatterPointColumns, from = 0): number {
-    const { gl } = this;
-    const bytes = this.setColors(columns, from) + this.setForms(columns, from);
-    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    return runNow(this.writeStyles(columns, from)).bytes;
+  }
+
+  /** The points keep their look until everything is on the GPU. Rows before `from` stay as they are. */
+  *writeStyles(columns: FastScatterPointColumns, from = 0): RowWork<{ readonly bytes: number }> {
+    const next: NextStyles = { bytes: 0, color: this.color, colors: null, form: this.form, forms: null, maxPointSize: this.maxPointSize };
+    let isDone = false;
+    try {
+      yield* this.writeColors(columns, from, next);
+      yield* this.writeForms(columns, from, next);
+      isDone = true;
+    } finally {
+      if (!isDone) for (const name of ['colors', 'forms'] as const) this.deleteStyleRows(next[name], this[name]);
+    }
+    this.hasOwnColor = hasColumn(columns, 'color');
+    for (const name of ['colors', 'forms'] as const) {
+      this.deleteStyleRows(this[name], next[name]);
+      this[name] = next[name];
+    }
+    const { bytes, color, form, maxPointSize } = next;
+    Object.assign(this, { color, form, maxPointSize });
     for (const plot of this.getPlotColumns()) this.bindPlot(plot);
-    return bytes;
+    return { bytes };
   }
 
-  private setColors(columns: FastScatterPointColumns, from: number): number {
-    this.hasOwnColor = columns.color !== undefined;
+  private *writeColors(columns: FastScatterPointColumns, from: number, next: NextStyles): RowWork<void> {
+    const keys = getColorKeys(columns);
+    const style = from === 0 ? getColorStyle(columns) : null;
     if (from === 0 || this.colors === null) {
-      const common = getCommonColor(columns, from);
+      const common = style === null ? getCommonColor(columns, from) : style.op === 'constant' ? unpackColor(style.value) : null;
       if (common !== null && (from === 0 || isSameColor(common, this.color))) {
-        this.colors = this.deleteBuffer(this.colors);
-        this.color = common;
-        return 0;
+        next.color = common;
+        return;
       }
     }
+    if (style !== null && style.op !== 'constant' && (yield* this.writeLookup('colors', style, keys, next))) return;
     const count = columns.x.length;
-    const start = this.colors === null ? 0 : from;
-    this.colors ??= this.gl.createBuffer();
-    if (isPackedColor(columns)) return this.write(this.colors, (columns.color as Uint8Array).subarray(start * 4, count * 4), start, count);
+    next.colors = this.getKnownRows('colors', keys, from);
+    if (next.colors !== null && from === 0) return;
+    const start = next.colors === null ? 0 : from;
+    next.colors = { buffer: next.colors?.buffer ?? this.gl.createBuffer(), keys };
+    if (isPackedColor(columns)) {
+      next.bytes += this.write(next.colors.buffer!, (columns.color as Uint8Array).subarray(start * 4, count * 4), start, count);
+      return;
+    }
     const chunk = new Uint32Array(Math.min(CHUNK_ROWS, count - start));
-    return this.writeChunks(this.colors, chunk, start, count, createColorPacker(columns));
+    next.bytes += yield* this.writeChunks(next.colors.buffer!, chunk, start, count, createColorPacker(columns));
   }
 
-  private setForms(columns: FastScatterPointColumns, from: number): number {
+  private *writeForms(columns: FastScatterPointColumns, from: number, next: NextStyles): RowWork<void> {
+    const keys = getFormKeys(columns);
+    const style = from === 0 ? getFormStyle(columns) : null;
     if (from === 0 || this.forms === null) {
-      const common = hasOwnForms(columns) ? getCommonForm(columns, from) : { form: DEFAULT_FORM, size: DEFAULT_POINT_SIZE };
+      const common = !hasOwnForms(columns) ? { form: DEFAULT_FORM, size: DEFAULT_POINT_SIZE }
+        : style === null ? getCommonForm(columns, from)
+          : style.op === 'constant' ? { form: style.value, size: getLargestSize(style) } : null;
       if (common !== null && (from === 0 || common.form === this.form)) {
-        this.forms = this.deleteBuffer(this.forms);
-        this.form = common.form;
-        this.maxPointSize = common.size;
-        return 0;
+        next.form = common.form;
+        next.maxPointSize = common.size;
+        return;
       }
     }
+    if (style !== null && style.op !== 'constant' && (yield* this.writeLookup('forms', style, keys, next))) {
+      next.maxPointSize = getLargestSize(style);
+      return;
+    }
     const count = columns.x.length;
-    const start = this.forms === null ? 0 : from;
-    this.forms ??= this.gl.createBuffer();
-    if (start === 0) this.maxPointSize = 0;
+    next.forms = this.getKnownRows('forms', keys, from);
+    if (next.forms !== null && from === 0) return;
+    const start = next.forms === null ? 0 : from;
+    next.forms = { buffer: next.forms?.buffer ?? this.gl.createBuffer(), keys };
+    if (start === 0) next.maxPointSize = 0;
     const chunk = new Uint32Array(Math.min(CHUNK_ROWS, count - start));
-    return this.writeChunks(this.forms, chunk, start, count, (words, row, rows) => {
-      this.maxPointSize = Math.max(this.maxPointSize, packForms(words, columns, row, rows));
+    const pack = createFormPacker(columns);
+    next.bytes += yield* this.writeChunks(next.forms.buffer!, chunk, start, count, (words, row, rows) => {
+      next.maxPointSize = Math.max(next.maxPointSize, pack(words, row, rows));
     });
+  }
+
+  /** The words that are on the GPU, if they stay the same up to `from`, or for all rows without it. */
+  private getKnownRows(name: 'colors' | 'forms', keys: readonly unknown[], from: number): StyleRows | null {
+    const known = this[name];
+    return known !== null && known.lookup === undefined && (from > 0 || known.keys.every((key, index) => key !== undefined && key === keys[index]))
+      ? known : null;
+  }
+
+  /** Puts the codes or numbers of the rows on the GPU, unless they are there. False when they do not fit into a texture. */
+  private *writeLookup(name: 'colors' | 'forms', style: StyleLookup, keys: readonly unknown[], next: NextStyles): RowWork<boolean> {
+    const { gl } = this;
+    const known = this[name];
+    const isKnown = known?.lookup?.style.op === style.op && known.lookup.style.values === style.values;
+    if (style.op === 'ramp') {
+      if (isKnown && known.lookup!.numbers!.isPreciseFor(style.ramp)) {
+        next[name] = { ...known, keys, lookup: { ...known.lookup, style } };
+        return true;
+      }
+      const numbers = new RampValues(style.values, style.ramp);
+      const rows = next[name] = { buffer: gl.createBuffer(), keys, lookup: { numbers, style } };
+      const count = style.values.length;
+      const column = numbers.isDirect && style.values instanceof Float32Array && [this.x, ...this.getPlotColumns()]
+        .find(({ origin = 0, values }) => values === style.values && origin === 0);
+      if (column) {
+        gl.bindBuffer(gl.COPY_READ_BUFFER, column.buffer);
+        gl.bindBuffer(gl.ARRAY_BUFFER, rows.buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, count * 4, gl.STATIC_DRAW);
+        gl.copyBufferSubData(gl.COPY_READ_BUFFER, gl.ARRAY_BUFFER, 0, 0, count * 4);
+        gl.bindBuffer(gl.COPY_READ_BUFFER, null);
+        return true;
+      }
+      next.bytes += yield* this.writeChunks(rows.buffer, new Float32Array(Math.min(CHUNK_ROWS, count)), 0, count,
+        (target, row, length) => numbers.write(target, row, length));
+      return true;
+    }
+    const { palette, values } = style;
+    const perTexel = 4 / values.BYTES_PER_ELEMENT;
+    const height = Math.ceil((PALETTE_TEXELS + Math.ceil(values.length / perTexel)) / CODES_WIDTH);
+    if (height > this.maxTexture || CODES_WIDTH > this.maxTexture) return false;
+    const codes = isKnown ? known.codes! : gl.createTexture();
+    next[name] = { buffer: null, codes, keys, lookup: { style } };
+    if (!isKnown) {
+      gl.bindTexture(gl.TEXTURE_2D, codes);
+      for (const filter of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, filter, gl.NEAREST);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R32UI, CODES_WIDTH, height);
+      gl.bindTexture(gl.TEXTURE_2D, null);
+      const lines = CHUNK_ROWS / CODES_WIDTH;
+      const words = new Uint32Array(CHUNK_ROWS);
+      const bytes = new Uint8Array(words.buffer);
+      for (let line = PALETTE_TEXELS / CODES_WIDTH; line < height; line += lines) {
+        const first = (line * CODES_WIDTH - PALETTE_TEXELS) * perTexel;
+        const part = values.subarray(first, first + CHUNK_ROWS * perTexel);
+        bytes.set(new Uint8Array(part.buffer, part.byteOffset, part.byteLength));
+        this.writeCodes(codes, line, Math.min(lines, height - line), words);
+        next.bytes += part.byteLength;
+        yield;
+      }
+    }
+    const words = new Uint32Array(PALETTE_TEXELS);
+    words.set(palette);
+    this.writeCodes(codes, 0, Math.ceil(palette.length / CODES_WIDTH), words);
+    next.bytes += palette.byteLength;
+    return true;
+  }
+
+  private writeCodes(codes: WebGLTexture, firstLine: number, lines: number, words: Uint32Array): void {
+    const { gl } = this;
+    gl.bindTexture(gl.TEXTURE_2D, codes);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, firstLine, CODES_WIDTH, lines, gl.RED_INTEGER, gl.UNSIGNED_INT, words);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+  }
+
+  /** Deletes what `kept` does not use. */
+  private deleteStyleRows(rows: StyleRows | null, kept: StyleRows | null = null): void {
+    if (rows === null) return;
+    if (rows.buffer !== kept?.buffer) this.gl.deleteBuffer(rows.buffer);
+    if (rows.codes !== kept?.codes) this.gl.deleteTexture(rows.codes ?? null);
   }
 
   /** One bit per row, or undefined when all rows are visible. */
@@ -464,6 +681,8 @@ export class ScatterWebglPoints {
     gl.uniform1i(uniforms.hasActive, this.hasActive ? 1 : 0);
     gl.uniform1i(uniforms.coveredLevelCount, coveredLevelCount);
     this.bindMasks();
+    this.setColorSource((name) => uniforms[name]);
+    this.setFormSource(uniforms);
     this.setConstants();
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
@@ -499,10 +718,12 @@ export class ScatterWebglPoints {
     return this.hasOwnColor ? [1, 1, 1, 1] : defaultColor;
   }
 
-  /** Binds the columns with one vertex per row, for other programs that use `SCATTER_MASK_GLSL`. */
-  bindRows(plotId: string) {
+  /** Binds the columns with one vertex per row, for other programs that use `SCATTER_MASK_GLSL` and `SCATTER_COLOR_GLSL`. */
+  bindRows(plotId: string, locate: (name: string) => WebGLUniformLocation | null) {
     const plot = this.plots.get(plotId)!;
     this.bindMasks();
+    this.gl.uniform1i(locate('colorCodes'), COLOR_CODES_UNIT);
+    this.setColorSource(locate);
     this.setConstants();
     this.gl.bindVertexArray(plot.points);
     return { hasActive: this.hasActive, hasSelected: this.hasSelected, xOrigin: this.x.origin ?? 0, yOrigin: plot.origin ?? 0 };
@@ -511,26 +732,53 @@ export class ScatterWebglPoints {
   dispose(): void {
     const { gl } = this;
     this.deletePlots();
-    for (const buffer of [this.x.buffer, this.colors, this.forms, this.corners]) gl.deleteBuffer(buffer);
+    for (const buffer of [this.x.buffer, this.corners]) gl.deleteBuffer(buffer);
+    for (const rows of [this.colors, this.forms]) this.deleteStyleRows(rows);
     for (const { texture } of this.masks) gl.deleteTexture(texture);
     gl.deleteProgram(this.points.program);
     gl.deleteProgram(this.squares?.program ?? null);
   }
 
+  /** Also binds the codes of the styles. */
   private bindMasks(): void {
     const { gl } = this;
-    this.masks.forEach(({ texture }, unit) => {
+    for (const [unit, texture] of [
+      [ACTIVE_UNIT, this.masks[ACTIVE_UNIT]!.texture], [SELECTED_UNIT, this.masks[SELECTED_UNIT]!.texture],
+      [COLOR_CODES_UNIT, this.colors?.codes ?? null], [FORM_CODES_UNIT, this.forms?.codes ?? null],
+    ] as const) {
       gl.activeTexture(gl.TEXTURE0 + unit);
       gl.bindTexture(gl.TEXTURE_2D, texture);
-    });
+    }
     gl.activeTexture(gl.TEXTURE0);
+  }
+
+  private setColorSource(locate: (name: 'colorEnds' | 'colorPlace' | 'colorSource') => WebGLUniformLocation | null): void {
+    const { gl } = this;
+    const lookup = this.colors?.lookup;
+    gl.uniform1i(locate('colorSource'), getSource(lookup?.style));
+    if (lookup?.style.op !== 'ramp' || !('colors' in lookup.style.ramp.to)) return;
+    const { base, ramp, ramp: { to: { colors } } } = lookup.style as typeof lookup.style & { ramp: { to: { colors: readonly number[] } } };
+    gl.uniform4f(locate('colorPlace'), ...lookup.numbers!.getPlace(ramp));
+    gl.uniform4fv(locate('colorEnds'), [...colors, base].flatMap((word) => unpackColor(word).map((part) => Math.round(part * 255))));
+  }
+
+  private setFormSource(uniforms: Program['uniforms']): void {
+    const { gl } = this;
+    const lookup = this.forms?.lookup;
+    gl.uniform1i(uniforms.formSource, getSource(lookup?.style));
+    if (lookup?.style.op !== 'ramp' || !('numbers' in lookup.style.ramp.to)) return;
+    const { base, ramp, ramp: { to } } = lookup.style;
+    gl.uniform1ui(uniforms.formBase, base);
+    gl.uniform4f(uniforms.sizePlace, ...lookup.numbers!.getPlace(ramp));
+    if ('numbers' in to) gl.uniform4f(uniforms.sizeEnds, ...to.numbers, to.min, Math.min(to.max, 3e38));
   }
 
   /** Columns that are missing have the same value for all rows. It belongs to the context, not to a vertex array. */
   private setConstants(): void {
     const { gl } = this;
     if (this.colors === null) gl.vertexAttrib4f(COLOR, ...this.color);
-    if (this.forms === null) gl.vertexAttribI4ui(FORM, this.form, 0, 0, 0);
+    // Without a buffer, only this tells that the column has integers.
+    if (this.forms === null || this.forms.lookup !== undefined) gl.vertexAttribI4ui(FORM, this.form, 0, 0, 0);
   }
 
   private createProgram(hasSquares: boolean): Program {
@@ -538,7 +786,10 @@ export class ScatterWebglPoints {
     const head = `#version 300 es\n${hasSquares ? '#define SQUARES\n' : ''}`;
     const program = createWebglProgram(gl, head + VERTEX_SHADER, head + FRAGMENT_SHADER);
     gl.useProgram(program);
-    for (const [name, unit] of [['active', ACTIVE_UNIT], ['selected', SELECTED_UNIT], ['coveredLevels', COVERAGE_UNIT]] as const) {
+    for (const [name, unit] of [
+      ['active', ACTIVE_UNIT], ['selected', SELECTED_UNIT], ['coveredLevels', COVERAGE_UNIT], ['colorCodes', COLOR_CODES_UNIT],
+      ['formCodes', FORM_CODES_UNIT],
+    ] as const) {
       gl.uniform1i(gl.getUniformLocation(program, `u_${name}`), unit);
     }
     return {
@@ -564,7 +815,7 @@ export class ScatterWebglPoints {
     const { gl } = this;
     gl.bindVertexArray(vertexArray);
     this.bindColumns(buffer, firstRow, step);
-    for (const location of [X, Y, COLOR, FORM]) gl.vertexAttribDivisor(location, 1);
+    for (const location of [X, Y, COLOR, FORM, COLOR_VALUE, SIZE_VALUE]) gl.vertexAttribDivisor(location, 1);
     if (this.corners === null) {
       this.corners = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, this.corners);
@@ -590,14 +841,21 @@ export class ScatterWebglPoints {
     };
     if (bind(X, this.x.buffer)) gl.vertexAttribPointer(X, 1, gl.FLOAT, false, stride, offset);
     if (bind(Y, y)) gl.vertexAttribPointer(Y, 1, gl.FLOAT, false, stride, offset);
-    if (bind(COLOR, this.colors)) gl.vertexAttribPointer(COLOR, 4, gl.UNSIGNED_BYTE, true, stride, offset);
-    if (bind(FORM, this.forms)) gl.vertexAttribIPointer(FORM, 1, gl.UNSIGNED_INT, stride, offset);
+    const [colors, forms] = [this.colors, this.forms];
+    if (bind(COLOR, colors?.lookup ? null : colors?.buffer ?? null)) gl.vertexAttribPointer(COLOR, 4, gl.UNSIGNED_BYTE, true, stride, offset);
+    if (bind(FORM, forms?.lookup ? null : forms?.buffer ?? null)) gl.vertexAttribIPointer(FORM, 1, gl.UNSIGNED_INT, stride, offset);
+    if (bind(COLOR_VALUE, colors?.lookup ? colors.buffer : null)) gl.vertexAttribPointer(COLOR_VALUE, 1, gl.FLOAT, false, stride, offset);
+    if (bind(SIZE_VALUE, forms?.lookup ? forms.buffer : null)) gl.vertexAttribPointer(SIZE_VALUE, 1, gl.FLOAT, false, stride, offset);
   }
 
-  private writeValues({ buffer, origin = 0 }: Column, values: ArrayLike<number>, start: number, end: number): number {
-    if (origin === 0 && values instanceof Float32Array) return this.write(buffer, values.subarray(start, end), start, end);
+  private *writeValues({ buffer, origin = 0 }: Column, values: ArrayLike<number>, start: number, end: number): RowWork<number> {
+    const isDirect = origin === 0 && values instanceof Float32Array;
+    if (isDirect && end - start <= CHUNK_ROWS) return this.write(buffer, values.subarray(start, end), start, end);
     const chunk = new Float32Array(Math.min(CHUNK_ROWS, end - start));
-    return this.writeChunks(buffer, chunk, start, end, (target, row, rows) => subtract(target, values, row, rows, origin));
+    return yield* this.writeChunks(buffer, chunk, start, end, (target, row, rows) => {
+      if (isDirect) target.set(values.subarray(row, row + rows));
+      else subtract(target, values, row, rows, origin);
+    });
   }
 
   /** Every column has four bytes per row. */
@@ -613,9 +871,9 @@ export class ScatterWebglPoints {
     return values.byteLength;
   }
 
-  private writeChunks<T extends Float32Array | Uint32Array>(
+  private *writeChunks<T extends Float32Array | Uint32Array>(
     buffer: WebGLBuffer, chunk: T, start: number, end: number, fill: (target: T, row: number, rows: number) => void,
-  ): number {
+  ): RowWork<number> {
     const { gl } = this;
     gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
     if (start === 0) {
@@ -625,7 +883,9 @@ export class ScatterWebglPoints {
     for (let row = start; row < end; row += chunk.length) {
       const rows = Math.min(chunk.length, end - row);
       fill(chunk, row, rows);
+      gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
       gl.bufferSubData(gl.ARRAY_BUFFER, row * 4, chunk, 0, rows);
+      yield;
     }
     return Math.max(0, end - start) * 4;
   }
@@ -647,11 +907,6 @@ export class ScatterWebglPoints {
     gl.activeTexture(gl.TEXTURE0);
   }
 
-  private deleteBuffer(buffer: WebGLBuffer | null): null {
-    this.gl.deleteBuffer(buffer);
-    return null;
-  }
-
   private deletePlots(): void {
     for (const column of this.getPlotColumns()) this.deletePlotColumn(column);
     this.plots.clear();
@@ -662,6 +917,16 @@ export class ScatterWebglPoints {
     gl.deleteBuffer(buffer);
     for (const vertexArray of [points, squares, stepped]) gl.deleteVertexArray(vertexArray ?? null);
   }
+}
+
+function unpackColor(word: number): Color {
+  return [0, 8, 16, 24].map((shift) => (word >>> shift & 255) / 255) as unknown as Color;
+}
+
+/** See `FROM_WORDS`. */
+function getSource(style: StyleLookup | undefined): number {
+  if (style === undefined) return FROM_WORDS;
+  return style.op === 'ramp' ? FROM_RAMP : 3 - style.values.BYTES_PER_ELEMENT;
 }
 
 function subtract(target: Float32Array, values: ArrayLike<number>, start: number, rows: number, origin: number): void {

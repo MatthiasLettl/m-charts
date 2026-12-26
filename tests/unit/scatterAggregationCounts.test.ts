@@ -5,7 +5,10 @@ import {
 } from '../../packages/m-charts/src/m-scatter/core/aggregation.js';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
 import { BubbleCache } from '../../packages/m-charts/src/m-scatter/core/bubbleCache.js';
+import { findBubblePlaces } from '../../packages/m-charts/src/m-scatter/core/bubblePlaces.js';
+import { collectBubbles } from '../../packages/m-charts/src/m-scatter/core/bubbles.js';
 import { SelectedRows } from '../../packages/m-charts/src/m-scatter/core/selectionBits.js';
+import { createRowMask } from '../../packages/m-charts/src/client-data-view/core/rowMask.js';
 import { createSourceSelectionInSteps } from '../../packages/m-charts/src/client-data-view/core/sourceSelection.js';
 import { ROWS_PER_STEP, runNow as finish } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import type {
@@ -414,5 +417,43 @@ for (const isSorted of [false, true]) {
   for (const [end, max] of [[1, 10], [20_000, 10], [20_001, 10], [45_000, 8], [45_000, 8], [count, 8]] as const) {
     provider.append();
     assert.deepEqual(build(provider, end, max), build(new ScatterAggregationProvider(), end, max), `${isSorted} ${end}`);
+  }
+}
+
+// Another filter only counts the places again that several rows share, with the same result.
+{
+  const length = 60_000;
+  for (const Type of [Float32Array, Float64Array, Array] as const) {
+    const pick = (places: number) => Type.from({ length } as ArrayLike<number>, (_, row) => row % 1_000 === 7 ? NaN : row < 40_000 ? Math.floor(random() * places) / places : random());
+    const [x, y] = [pick(200), pick(150)] as [Float32Array, Float32Array];
+    const provider = new ScatterAggregationProvider();
+    const request = {
+      mode: 'bubble' as const, selectedSourceIndices: Uint32Array.from({ length: 900 }, (_, index) => index * 61), xRange: { max: 0.9, min: 0.1 },
+      subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: { max: 0.8, min: 0 } }],
+    };
+    for (const share of [1, 0.5, 0.01, 0, 0.9, undefined]) {
+      const activeMask = share === undefined ? undefined : createRowMask(Array.from({ length }, (_, row) => row).filter(() => random() < share), length);
+      const columns = { ...activeMask && { activeMask }, ids: [], x, y: { y } } as FastScatterPointColumns;
+      provider.forgetFilter();
+      assert.deepEqual(finish(provider.start(columns, request)).subplots, buildFastScatterBubbleAggregation(columns, request).subplots);
+    }
+  }
+}
+
+// A kernel leaves out rows of pixels that take no more bubbles. The loop for other columns picks the same ones.
+{
+  const count = 3 * 2 ** 20 + 77;
+  const [x, y] = Array.from({ length: 2 }, () => Float32Array.from({ length: count }, () => random() < 0.001 ? Number.NaN : (random() + random()) / 2));
+  const loops = [Array.from(x!), Array.from(y!)];
+  const bits = createRowMask(Array.from({ length: 600 }, (_, index) => index * 5_003), count);
+  for (const [selection, min] of [[null, 0], [null, 0.4], [{ bits, counts: new Uint32Array(count) }, 0.1]] as const) {
+    const [kernel, loop] = [[x!, y!], loops].map(([xValues, yValues]) => {
+      const columns = { ids: [], x: xValues!, y: { y: yValues! } } as unknown as FastScatterPointColumns;
+      return finish(collectBubbles(columns, yValues!, finish(findBubblePlaces({ x: x! }, y!)), selection, {
+        hoverRows: [], limit: 20_000, plotHeightPx: 60, plotId: 'y', plotWidthPx: 80, xRange: { max: 0.9, min }, yKey: 'y', yRange: { max: 0.8, min },
+      }));
+    });
+    assert.ok(kernel!.totalAggregateCount > 4 * kernel!.aggregateCount);
+    assert.deepEqual(kernel, loop);
   }
 }

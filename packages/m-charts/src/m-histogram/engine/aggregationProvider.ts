@@ -84,7 +84,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     const result = buildHistogramBins(columns, request, {
       binSizes: createBinSizeLookup(request.binSizes, this.binSizeScope === 'parameter'),
       cache: this.cache,
-      isNewData: this.lastRows !== null && !continues(rows, this.lastRows),
+      isNewData: this.lastRows !== null && this.lastRows !== rows,
       isWasm: this.requestedBackend !== 'typescript',
       preparedState: state,
       rows,
@@ -129,11 +129,12 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     const startedAt = performance.now();
     const isSameData = known !== null && histogramIndexKey(known.columns) === histogramIndexKey(columns);
     const isLonger = !isSameData && known !== null && continues(columns, known.columns);
-    const rows = isSameData ? known.rows : isLonger ? known.rows.extend(columns, known.columns)
+    const rows = isSameData ? known.rows : isLonger ? known.rows.extend(columns)
       : new HistogramRows(columns.valuesByParameter, columns.ids.length, undefined, this.means);
     const schema = JSON.stringify(parameters);
     if (!isSameData) {
       if (!isLonger) this.cache.clear();
+      else if (this.lastRows === known.rows) this.lastRows = rows;
       registerHistogramRows(columns, rows);
     }
     const added = [

@@ -2,57 +2,41 @@ import type { LineColumns, LineStreamSource } from '@matthiaslettl/m-charts';
 
 import type { LineTexts } from '../intl/texts/line.ts';
 import { createLazyIndexedArray } from './identity.ts';
-import { prepareScatterWebgpuDemoStream } from './scatterWebgpuStreaming.ts';
-import type { TurbineRequest, TurbineRows } from './windTurbines.ts';
-import { createRowWorker } from './workerRows.ts';
+import { loadRows, makeRowChunks } from './loadRows.ts';
+import { openScatterStream } from './scatterData.ts';
+import { type TurbineRequest, turbineRowMaker, type TurbineRows } from './windTurbines.ts';
 
-// Small enough that a batch never takes longer than a frame.
-const BATCH_ROWS = 65_536;
-const createId = (row: number) => `row-${row + 1}`;
+export type TurbineChoice = Pick<TurbineRequest, 'rows' | 'turbines'>;
+const createRequest = (choice: TurbineChoice): TurbineRequest => ({
+  ...choice, columns: ['expected', 'gearbox', 'outside', 'power', ...(choice.turbines > 1 ? ['series' as const] : []), 'time', 'wind'],
+});
 
-function createTurbineWorker(signal: AbortSignal) {
-  signal.throwIfAborted();
-  return createRowWorker<TurbineRequest, TurbineRows>(new Worker(new URL('./windTurbines.worker.ts', import.meta.url), { type: 'module' }), signal);
-}
-
-const toColumns = ({ series, time, y }: TurbineRows, firstRow: number): LineColumns => ({
-  ids: createLazyIndexedArray(time.length, (row) => createId(firstRow + row)),
+const toColumns = ({ expected, gearbox, outside, power, series, time, wind }: TurbineRows, firstRow = 0): LineColumns => ({
+  ids: createLazyIndexedArray(time!.length, (row) => `row-${firstRow + row + 1}`),
   ...(series === undefined ? {} : { series }),
-  x: time,
+  x: time!,
   xKey: 'time',
-  y,
+  y: { expected: expected!, gearbox: gearbox!, outside: outside!, power: power!, wind: wind! },
 });
 
 /** All rows at once. */
-export async function loadTurbineColumns(start: TurbineRequest, signal: AbortSignal): Promise<LineColumns> {
-  const worker = createTurbineWorker(signal);
-  try {
-    return toColumns((await worker.ask({ count: start.rows, start }))!, 0);
-  } finally {
-    worker.stop();
-  }
-}
+export const loadTurbineColumns = async (choice: TurbineChoice, signal: AbortSignal): Promise<LineColumns> =>
+  toColumns(await loadRows(turbineRowMaker, createRequest(choice), signal));
 
 /** The same rows, batch by batch. */
-export function createTurbineBatches(start: TurbineRequest, signal: AbortSignal): LineStreamSource['batches'] {
-  return {
-    async *[Symbol.asyncIterator]() {
-      const worker = createTurbineWorker(signal);
-      try {
-        let rows = await worker.ask({ count: BATCH_ROWS, start });
-        for (let row = 0; rows !== null; row += rows.time.length, rows = await worker.ask({ count: BATCH_ROWS })) {
-          yield { columns: toColumns(rows, row) };
-        }
-      } finally {
-        worker.stop();
-      }
-    },
-  };
-}
+export const createTurbineBatches = (choice: TurbineChoice, signal: AbortSignal): LineStreamSource['batches'] => ({
+  async *[Symbol.asyncIterator]() {
+    let firstRow = 0;
+    for await (const rows of makeRowChunks(turbineRowMaker, createRequest(choice), signal)) {
+      yield { columns: toColumns(rows, firstRow) };
+      firstRow += rows.time!.length;
+    }
+  },
+});
 
 /** The stream that also feeds the scatter plot. Only its signal has the shape of a line. */
 export async function loadServerSource(signal: AbortSignal, t: LineTexts): Promise<LineStreamSource> {
-  const { source } = await prepareScatterWebgpuDemoStream({ kind: 'function', pointCount: 0, signal });
+  const { source } = await openScatterStream({ kind: 'function', rows: 0, secondary: [], signal });
   return {
     batches: {
       async *[Symbol.asyncIterator]() {

@@ -69,22 +69,6 @@ export class GrowingColumn<T extends NumberColumn = NumberColumn> {
   }
 }
 
-/** Numbers that can get more. Those that never do need no longer array. */
-export interface GrownValues<T extends NumberColumn> {
-  readonly growing?: GrowingColumn<T>;
-  readonly values: T;
-}
-
-/** The earlier values stay as they are. */
-export function appendValues<T extends NumberColumn>({ growing, values }: GrownValues<T>, added: T): GrownValues<T> {
-  if (growing === undefined) {
-    growing = new GrowingColumn(values, values.length, { isExpected: true });
-    growing.append(values);
-  }
-  growing.append(added);
-  return { growing, values: growing.view() };
-}
-
 /** Finds the part with a row, among parts that arrive one after the other and stay as they are. */
 export class Parts<P> {
   length = 0;

@@ -228,7 +228,11 @@ export async function compareLinkedBrushes(options: Options) {
       const follower = NAMES.find((name) => name !== 'histogram' && !marked.has(name));
       if (follower && shown[follower]) await compare(shown[follower], marked, false);
     }
-    if (random() < 0.2) link.cancelPreview();
+    if (random() < 0.2) {
+      link.cancelPreview();
+      // The link does not end the brush of the chart itself, which shows its rows as well.
+      plots.parallel.commands.cancelBrushPreview();
+    }
     else selections.set(source, brush(source, min, max, 'end'));
     await wait(300);
     await linked.finish();

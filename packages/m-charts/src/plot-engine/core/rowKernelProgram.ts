@@ -61,6 +61,8 @@ export type RowKernel =
   | { readonly op: 'eq' | 'lt' | 'lte' | 'ne'; readonly numbers: readonly [NumberKernel, NumberKernel] }
   /** Also counts the rows of `arg`, see `KernelResult.count`. */
   | { readonly op: 'count'; readonly arg: RowKernel }
+  /** The rows of `arg` whose place has a bit in `marks`. Does not work for the rows of a painting. */
+  | { readonly op: 'places'; readonly arg: RowKernel; readonly marks: Uint32Array; readonly places: RowPainting }
   /** Also finds the smallest and largest finite value in the rows of `arg`. */
   | { readonly op: 'measure'; readonly arg: RowKernel; readonly values: KernelNumbers };
 
@@ -126,28 +128,20 @@ export interface KernelCells {
 }
 
 /** Later paints win over earlier ones, and over `base`. */
-export interface RowPainting<Paint = RowPaint> {
+export interface RowPainting {
   /** For all rows, or the bits of each row. */
   readonly base: Uint32Array | number;
   /** Whether the first byte of the result is red, as in the arrays of an image. */
   readonly isRedFirst?: boolean;
-  readonly paints: readonly Paint[];
+  readonly paints: readonly (CellPaint | RowPaint)[];
 }
 
-/** Gives each row the number that the column has for it. */
-export interface CodePaint {
-  readonly op: 'numbers';
-  readonly values: Uint8Array | Uint16Array;
-}
-
-/** Can also give each row a number that follows from its cell. */
-export type CellPainting = RowPainting<CellPaint | CodePaint | RowPaint>;
 
 /** Which rows to count, by the cell of their value. */
 export interface RowCounting {
   readonly cells: KernelCells;
-  /** Counts the classes of each cell on their own. A painting gives each row the number of its class. */
-  readonly classes?: CellPainting & { readonly count: number };
+  /** Counts the classes of each cell on their own. A painting gives each row the number of its class, unless a column has it. */
+  readonly classes?: RowPainting & { readonly codes?: Uint8Array | Uint16Array; readonly count: number };
   /** Some of the rows that are counted once more, without classes. */
   readonly marked?: RowKernel;
   readonly rows: RowKernel;
@@ -158,6 +152,16 @@ export interface NumberCounting {
   readonly counted: Int8Array | Int16Array | Uint8Array | Uint16Array;
   readonly rows: RowKernel;
 }
+
+/** Counts rows by a number that a painting gives them, and finds the first and the last ones. */
+export interface PlaceCounting {
+  /** Their numbers have to be below `count`. */
+  readonly places: RowPainting & { readonly count: number };
+  readonly rows: RowKernel;
+}
+
+/** The first rows of a place that a count finds. */
+export const PLACE_ROWS = 5;
 
 /** Positions along a column: `(value - origin) * scale + offset`. */
 export interface KernelSteps {
@@ -171,6 +175,23 @@ export interface KernelSteps {
 export interface RowPacking {
   readonly steps: KernelSteps;
 }
+
+/** Finds the smallest and the largest value of each group of rows, see `PEAK_GROUPS`. */
+export interface PeakSearch {
+  readonly peaks: KernelNumbers;
+  /** They need finite values. */
+  readonly rows: RowKernel;
+}
+
+/** Whether no value of a block is smaller than the one before. */
+export interface OrderCheck {
+  readonly ascending: KernelNumbers;
+}
+
+/** Rows of the smallest groups with peaks of their own. */
+export const PEAK_ROWS = 128;
+/** What a block writes: the rows of the smallest and the largest value of each group, first of `PEAK_ROWS` rows, then of four times as many. */
+export const PEAK_WORDS = 1024;
 
 /** The entry of a line of a table is the whole part of a position from `low` to `high`, otherwise two below, `above`, or one for no value. */
 export interface KernelEntries extends KernelSteps {
@@ -189,6 +210,9 @@ export interface LineCounting {
   /** Length of one line of the table. */
   readonly width: number;
 }
+
+export type BlockKernel =
+  | LineCounting | NumberCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -226,12 +250,16 @@ const TO_CODES = 26;
 const PAINT_CELLS = 27;
 const TALLY = 28;
 const ADD_CELLS = 29;
-const COUNT_NUMBERS = 30;
+const COUNT_PLACES = 30;
+const KEEP_PLACES = 31;
 /** In the order of `numbers.rs`. */
 export const UNARY_STEPS = ['abs', 'ceil', 'floor', 'negate', 'round', 'sqrt'] as const;
 export const BINARY_STEPS = ['add', 'subtract', 'multiply', 'divide', 'max', 'min', 'coalesce'] as const;
 /** One for less, two for equal, four for greater. */
 const COMPARISONS = { eq: 2, lt: 1, lte: 3, ne: 5 } as const;
+const FIND_PEAKS = 32;
+const CHECK_ORDER = 33;
+const COUNT_NUMBERS = 34;
 const PACK = 40;
 const COUNT_LINES = 41;
 /** Where a table of counts is, from the start of its program. */
@@ -242,8 +270,9 @@ const U32 = 4;
 const F32 = 6;
 const POLYGON_BYTES = 88;
 const CELLS_BYTES = 56;
-/** Where a tally has its counts. */
+/** Where a tally and a count of places have their counts. */
 const TALLY_BYTES = 80;
+const PLACES_BYTES = 16;
 /** Starts that one place of a guide can have. Each of them costs a step for every row. */
 const MAX_CELL_STEPS = 32;
 const MAX_GUIDE = 4096;
@@ -281,7 +310,7 @@ export interface KernelProgram {
   readonly foundCount: number;
   /** Steps that the zones of a column can decide. `at` is the byte that says so. */
   readonly zoned: readonly { readonly at: number; readonly step: ZonedStep }[];
-  /** The counts of a `RowCounting`, in bytes from its first step, and the place for the first row of a block. */
+  /** The counts of a `RowCounting` or `PlaceCounting`, in bytes from its first step. */
   readonly tally?: { readonly end: number; readonly start: number };
 }
 
@@ -296,7 +325,7 @@ const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.b
 const isIn = <T extends string>(names: readonly T[], op: string): op is T => (names as readonly string[]).includes(op);
 
 /** Null for more columns or levels than a program can have, or for cells that are too close to each other. */
-export function compile(kernel: CellPainting | LineCounting | NumberCounting | RowCounting | RowKernel | RowPacking | RowWriting, base: number): KernelProgram | null {
+export function compile(kernel: BlockKernel, base: number): KernelProgram | null {
   const columns: ProgramColumn[] = [];
   let measureCount = 0;
   let depth = 0;
@@ -371,6 +400,11 @@ export function compile(kernel: CellPainting | LineCounting | NumberCounting | R
         measureCount += 1;
         return steps;
       }
+      case 'places': {
+        const steps = write(node.arg);
+        const last = [...paintAll(node.places), { code: KEEP_PLACES, table: toBytes(node.marks) }];
+        return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+      }
       case 'polygon': return [
         ...write(node.arg),
         {
@@ -394,11 +428,7 @@ export function compile(kernel: CellPainting | LineCounting | NumberCounting | R
       }
     }
   };
-  const paint = (node: CellPaint | CodePaint | RowPaint): Step[] => {
-    if (node.op === 'numbers') {
-      const palette = Uint32Array.from({ length: 256 ** node.values.BYTES_PER_ELEMENT }, (_, code) => code);
-      return paint({ ...node, op: 'codes', palette, rows: { op: 'all' } });
-    }
+  const paint = (node: CellPaint | RowPaint): Step[] => {
     const rows = node.op === 'ramp'
       ? write({ args: [node.rows, { max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: node.values }], op: 'and' })
       : write(node.rows);
@@ -417,7 +447,7 @@ export function compile(kernel: CellPainting | LineCounting | NumberCounting | R
     return [...rows, node.op === 'codes'
       ? { ...values, code: PAINT_CODES, table: toBytes(node.palette) } : { ...values, code: PAINT_RAMP, table: createRampTable(node.ramp) }];
   };
-  const paintAll = ({ base: first, isRedFirst, paints }: CellPainting): Step[] => [
+  const paintAll = ({ base: first, isRedFirst, paints }: RowPainting): Step[] => [
     typeof first === 'number' ? { a: first, code: FILL_PAINT } : { a: slot(first), code: COPY_PAINT },
     ...paints.flatMap(paint),
     ...(isRedFirst ? [{ code: SWAP_PAINT }] : []),
@@ -427,13 +457,19 @@ export function compile(kernel: CellPainting | LineCounting | NumberCounting | R
     const table = createTallyTable(counting);
     isPossible &&= table !== null;
     const steps = [...(marked === undefined ? [] : write(marked)), ...write(rows)];
-    // Rows that have the number of their class in a column need no paint for it.
-    const [paint] = classes?.paints ?? [];
-    const codes = classes?.paints.length === 1 && paint!.op === 'numbers' ? paint!.values : null;
+    const codes = classes?.codes;
     if (table !== null) new Uint32Array(table.buffer, 68, 2).set(codes ? [typeOf(codes), slot(codes) + 1] : [U32, 0]);
     const last: Step[] = [...(classes === undefined || codes ? [] : paintAll(classes)), {
       a: slot(cells.values), b: typeOf(cells.values), code: TALLY, max: Number(marked !== undefined), pointers: TALLY_POINTERS, table: table ?? undefined,
     }];
+    return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
+  };
+  const countPlaces = ({ places, rows }: PlaceCounting): Step[] => {
+    const table = new Uint8Array(PLACES_BYTES + planPlaces(places.count).end);
+    const { firstRows, lastRows } = planPlaces(places.count);
+    new Uint32Array(table.buffer).set([0, firstRows, lastRows].map((at) => PLACES_BYTES + at));
+    const steps = write(rows);
+    const last = [...paintAll(places), { code: COUNT_PLACES, pointers: [0, 4, 8], table }];
     return [...steps, { a: last.length, code: SKIP_NONE }, ...last];
   };
   const writeNumbers = ({ codes, number, rows }: RowWriting): Step[] => [
@@ -459,7 +495,10 @@ export function compile(kernel: CellPainting | LineCounting | NumberCounting | R
     writeSteps(table, 0, { ...steps, above: 0, high: 0, low: 0 });
     return [{ a: slot(steps.values), code: PACK, table }];
   };
-  const steps = 'op' in kernel ? write(kernel) : 'cells' in kernel ? tally(kernel) : 'number' in kernel ? writeNumbers(kernel) :
+  const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
+  const steps = 'op' in kernel ? write(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
+    'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] :
+    'cells' in kernel ? tally(kernel) : 'places' in kernel ? countPlaces(kernel) : 'number' in kernel ? writeNumbers(kernel) :
     'paints' in kernel ? paintAll(kernel) : 'steps' in kernel ? pack(kernel) : 'counted' in kernel ? countNumbers(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
 
@@ -495,7 +534,10 @@ export function compile(kernel: CellPainting | LineCounting | NumberCounting | R
   return {
     bytes, columns, foundCount: 1 + measureCount * 3, opCount: steps.length,
     tally: 'cells' in kernel
-      ? { end: tallyAt + TALLY_BYTES + planTally(kernel).end, start: tallyAt + TALLY_BYTES } : undefined,
+      ? { end: tallyAt + TALLY_BYTES + planTally(kernel).end, start: tallyAt + TALLY_BYTES }
+      : 'rows' in kernel && 'places' in kernel
+        ? { end: tallyAt + PLACES_BYTES + planPlaces(kernel.places.count).end, start: tallyAt + PLACES_BYTES }
+        : undefined,
     zoned,
   };
 }
@@ -643,6 +685,10 @@ export function planTally({ cells, classes }: RowCounting): Record<'end' | 'mark
   return { end: marked + cellCount * 4, marked };
 }
 
+/** The same for a `PlaceCounting`, whose counts come first. */
+export const planPlaces = (count: number): Record<'end' | 'firstRows' | 'lastRows', number> =>
+  ({ end: count * (2 + PLACE_ROWS) * 4, firstRows: count * 8, lastRows: count * 4 });
+
 /** Starts with the counts, whose places do not depend on the cells. */
 function createTallyTable(counting: RowCounting): Uint8Array | null {
   const { end, marked } = planTally(counting);
@@ -651,3 +697,17 @@ function createTallyTable(counting: RowCounting): Uint8Array | null {
   new Uint32Array(bytes.buffer, 56, 3).set([TALLY_BYTES, counting.classes?.count ?? 0, TALLY_BYTES + marked]);
   return bytes;
 }
+
+/** Where the results go. The first block starts at `at`. */
+export interface BlockOutput {
+  readonly at: number;
+  readonly out: Float64Array | Uint8Array | Uint16Array | Uint32Array;
+  /** What to copy. Marks have one word for 32 rows. */
+  readonly place: 'mask' | 'numbers' | 'painted';
+  /** How many numbers each block writes, whatever its number of rows is. */
+  readonly blockLength?: number;
+}
+
+/** Numbers that some rows write. */
+export const getOutputLength = ({ blockLength, place }: BlockOutput, rows: number): number =>
+  blockLength === undefined ? Math.ceil(rows / (place === 'mask' ? 32 : 1)) : Math.ceil(rows / KERNEL_ROWS) * blockLength;

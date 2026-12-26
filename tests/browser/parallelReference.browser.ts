@@ -6,6 +6,8 @@ import type { ParallelAxisViewports } from '../../packages/m-charts/src/plots/in
 interface Case {
   axes?: number;
   brush?: { max: number; min: number };
+  /** Columns of whole numbers up to 60,000, and up to 250 on the last axis, instead of floats up to 100. */
+  compact?: boolean;
   /** Colors with this opacity from 0 to 255 instead of the two usual ones. */
   faint?: number;
   /** Hides the plot while it still counts. */
@@ -23,14 +25,15 @@ const FIRST_ALPHA = 0.22;
 const SELECTED_ALPHA = 0.92 * 0.95;
 
 /** Compares the picture of a plot with one that adds up every line on its own. */
-export async function compareWithReference({ axes = 3, brush, faint, hides = false, renderer, rows, styled = false, viewports = {} }: Case) {
+export async function compareWithReference({ axes = 3, brush, compact = false, faint, hides = false, renderer, rows, styled = false, viewports = {} }: Case) {
   let seed = 11;
   const random = () => (seed = (seed * 1664525 + 1013904223) >>> 0) / 2 ** 32;
   const names = Array.from({ length: axes }, (_, axis) => `v${axis}`);
-  const valuesByAxis = Object.fromEntries(names.map((name, axis) => [name, Float32Array.from({ length: rows }, (_, row) =>
-    row === 0 ? 0 : row === 1 ? 100 : axis === 1 && row % 50 === 0 ? Number.NaN : axis === 2 ? row % 9 * 12.5 : (random() + random() + random()) * 100 / 3)]));
+  const tops = Object.fromEntries(names.map((name, axis) => [name, !compact ? 100 : axis === axes - 1 ? 250 : 60_000]));
+  const valuesByAxis = Object.fromEntries(names.map((name, axis) => [name, new (!compact ? Float32Array : axis === axes - 1 ? Uint8Array : Uint16Array)(Array.from({ length: rows }, (_, row) =>
+    (row === 0 ? 0 : row === 1 ? 100 : axis === 1 && row % 50 === 0 ? Number.NaN : axis === 2 && !compact ? row % 9 * 12.5 : (random() + random() + random()) * 100 / 3) * tops[name]! / 100))]));
   const color = new Uint8Array(rows * 4);
-  for (let row = 0; row < rows; row++) color.set(valuesByAxis.v0![row]! > 60 ? [230, 60, 20, faint ?? 255] : [20, 140, 60, faint ?? 90], row * 4);
+  for (let row = 0; row < rows; row++) color.set(valuesByAxis.v0![row]! > 0.6 * tops.v0! ? [230, 60, 20, faint ?? 255] : [20, 140, 60, faint ?? 90], row * 4);
   const host = document.querySelector<HTMLElement>('#host')!;
   const plot = await createParallelPlot(host, {
     buffers: createParallelPlotBuffers({
@@ -61,7 +64,7 @@ export async function compareWithReference({ axes = 3, brush, faint, hides = fal
     function drawReference(): Float32Array {
       // A value belongs to one row of pixels, and values between two rows to the upper one.
       const place = (value: number, name: string) => {
-        const { max, min } = viewports[name] ?? { max: 100, min: 0 };
+        const { max, min } = viewports[name] ?? { max: tops[name]!, min: 0 };
         const edge = value >= min && value <= max ? 1 / 32 : 0;
         const at = Number.isNaN(value) ? 0.04 : value < min ? 0.06 : value > max ? 0.99 : 0.08 + (value - min) / (max - min) * 0.88;
         return Math.floor(at * height + edge) + 0.5;
@@ -389,6 +392,88 @@ export async function compareClientView({ colorBy, renderer }: { colorBy: 'axis'
     return { far: far / (expected.length / 4), most, painted: painted / (expected.length / 4) };
   } finally {
     plain.dispose();
+  }
+}
+
+/**
+ * Drags brushes and compares the pictures: while the drag goes on with the ones of the same brushes set at once, after a
+ * cancel with the ones before it, and after the end again. Returns the shares of pixels that are off by more than 3.
+ */
+export async function compareDraggedBrushes(
+  { compact = false, filters, renderer, rows }: { compact?: boolean; filters: boolean; renderer: 'webgl2' | 'webgpu'; rows: number },
+) {
+  let seed = 31;
+  const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const column = () => new (compact ? Uint16Array : Float32Array)(Array.from(
+    { length: rows }, (_, row) => row < 2 ? row * 100 : row % 40 === 0 ? Number.NaN : (random() + random()) * 50));
+  const buffers = createParallelPlotBuffers({
+    axisOrder: ['a', 'b', 'c'], ids: { length: rows } as unknown as string[],
+    valuesByAxis: { a: column(), b: column(), c: Uint8Array.from({ length: rows }, () => random() * 101) },
+  });
+  const host = document.querySelector<HTMLElement>('#host')!;
+  const wait = () => new Promise((resolve) => setTimeout(resolve, 500));
+  const create = async () => {
+    if (!filters) return createParallelPlot(host, { buffers, renderMode: 'density', renderer });
+    const view = createParallelClientDataView({ buffers });
+    view.addFilter({ id: 'c', predicate: { field: 'c', max: 70, min: 0, op: 'between' } });
+    return createParallelPlot(host, { buffers, clientView: { view }, renderMode: 'density', renderer });
+  };
+  const read = (plot: Awaited<ReturnType<typeof create>>) => {
+    const canvas = host.querySelector('canvas')!;
+    const copy = new OffscreenCanvas(canvas.width, canvas.height).getContext('2d')!;
+    plot.commands.render();
+    copy.drawImage(canvas, 0, 0);
+    return copy.getImageData(0, 0, canvas.width, canvas.height).data;
+  };
+  const farPixels = (left: Uint8ClampedArray, right: Uint8ClampedArray) => {
+    let far = 0;
+    for (let at = 0; at < left.length; at++) if (Math.abs(left[at]! - right[at]!) > 3) far++;
+    return far / left.length;
+  };
+  const first = { a: { max: 45, min: 20 } };
+  const events: { count: number; rows: number }[] = [];
+  const last = { a: [{ max: 40, min: 10 }, { max: 90, min: 70 }], b: { max: 60, min: 30.5 }, c: [{ max: 20, min: 3 }, { max: 66, min: 40 }] };
+  let expected: Uint8ClampedArray;
+  let selectedCount: number;
+  const plain = await create();
+  try {
+    plain.commands.commitBrushIntervals(last);
+    await wait();
+    expected = read(plain);
+    selectedCount = plain.commands.getStateSnapshot().selection.selectedCount;
+  } finally {
+    plain.dispose();
+  }
+  const plot = await create();
+  try {
+    await wait();
+    const without = read(plot);
+    for (let max = 30; max <= 45; max++) {
+      plot.commands.previewBrushIntervals({ a: { max, min: 20 } });
+      await new Promise(requestAnimationFrame);
+    }
+    await wait();
+    const dragged = read(plot);
+    plot.commands.cancelBrushPreview();
+    await wait();
+    const cancelled = read(plot);
+    plot.commands.commitBrushIntervals(first);
+    await wait();
+    const committed = read(plot);
+    plot.commands.previewBrushIntervals(last);
+    await wait();
+    const other = read(plot);
+    plot.on('selectionchange', ({ selectedCount: count, sourceIndices }) => { events.push({ count, rows: sourceIndices.length }); });
+    plot.commands.commitBrushIntervals(last);
+    await wait();
+    return {
+      events,
+      cancelled: farPixels(cancelled, without), changed: farPixels(dragged, without), committed: farPixels(read(plot), expected),
+      dragged: farPixels(dragged, committed), other: farPixels(other, expected),
+      selected: plot.commands.getStateSnapshot().selection.selectedCount, selectedCount,
+    };
+  } finally {
+    plot.dispose();
   }
 }
 

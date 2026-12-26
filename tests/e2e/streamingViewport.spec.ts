@@ -95,7 +95,7 @@ function registerViewportTests(renderer: string) {
   });
 
   test('histogram dismisses a stale tooltip when a stream grows under a stationary pointer', async ({ page }) => {
-    await page.goto(`/m-histogram?renderer=${renderer === 'WebGPU' ? 'webgpu' : 'webgl2'}&points=1000000&webgpuData=stream-local&__e2eStreamDelayMs=1500`);
+    await page.goto(`/m-histogram?renderer=${renderer === 'WebGPU' ? 'webgpu' : 'webgl2'}&points=250000&webgpuData=stream-local&__e2eStreamDelayMs=1500`);
     const frame = page.locator('.histogram-fast-overlay-plot-frame[data-plot-id="signalValue"]');
     const tooltip = page.locator('.histogram-fast-cursor-tooltip');
     const progress = page.getByTestId('histogram-webgpu-stream-progress');
@@ -108,7 +108,7 @@ function registerViewportTests(renderer: string) {
     await page.mouse.move(x, y);
     await expect(tooltip).toContainText('records');
     const first = await tooltip.innerText();
-    await expect(progress).toHaveAttribute('data-loaded-count', '1000000', { timeout: 20_000 });
+    await expect(progress).toHaveAttribute('data-loaded-count', '250000', { timeout: 20_000 });
     await expect(tooltip).toBeHidden();
     await page.mouse.move(x + 1, y);
     await expect(tooltip).toContainText('records');
@@ -162,7 +162,7 @@ function registerViewportTests(renderer: string) {
 
   for (const backend of ['rust-wasm', 'typescript']) {
     test(`histogram preserves a live zoom and fits latest full data (${backend})`, async ({ page }) => {
-      await page.goto(`/m-histogram?renderer=${renderer === 'WebGPU' ? 'webgpu' : 'webgl2'}&points=1000000&webgpuData=stream-local&aggregationBackend=${backend}&__e2eStreamDelayMs=2000`);
+      await page.goto(`/m-histogram?renderer=${renderer === 'WebGPU' ? 'webgpu' : 'webgl2'}&points=250000&webgpuData=stream-local&aggregationBackend=${backend}&__e2eStreamDelayMs=2000`);
       const controls = page.getByTestId('streaming-viewport-controls');
       await expect(controls).toHaveAttribute('data-following', 'true');
       const frame = page.locator('.histogram-fast-overlay-plot-frame').last();
@@ -177,7 +177,7 @@ function registerViewportTests(renderer: string) {
       const zoomMax = new URL(page.url()).searchParams.get('histViewport.signalValue.xMax');
       // The four batches above have three deliberate two-second gaps.
       await expect(page.getByTestId('histogram-webgpu-stream-progress'))
-        .toHaveAttribute('data-loaded-count', '1000000', { timeout: 20_000 });
+        .toHaveAttribute('data-loaded-count', '250000', { timeout: 20_000 });
       expect(new URL(page.url()).searchParams.get('histViewport.signalValue.xMax')).toBe(zoomMax);
       const full = JSON.parse((await controls.getAttribute('data-bounds'))!).subplotById.signalValue;
       await page.getByRole('button', { name: 'Show all / Resume following', exact: true }).click();

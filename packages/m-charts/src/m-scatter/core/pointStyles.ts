@@ -1,3 +1,6 @@
+import { getRowStyle, type RowStyle } from '../../client-data-view/core/rowStyles.js';
+import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
+import { getStyleColumnKey, getStylePainting, type XyStyleColumn } from '../../xy-plot/core/styleColumns.js';
 import type { FastScatterPointColumns } from './types.js';
 
 type StyleColumns = Pick<
@@ -27,26 +30,170 @@ export function packForm(shape: number, rotation: number, size: number): number 
 /** The form of marks without own sizes, shapes and rotations. */
 export const DEFAULT_FORM = packForm(0, 0, DEFAULT_POINT_SIZE);
 
-export function hasOwnColors({ color, opacity }: StyleColumns): boolean {
-  return color !== undefined || opacity !== undefined;
+export function hasOwnColors(columns: StyleColumns): boolean {
+  return hasColumn(columns, 'color') || hasColumn(columns, 'opacity');
 }
 
-export function hasOwnForms({ rotation, rotationRadians, shape, size }: StyleColumns): boolean {
-  return rotation !== undefined || rotationRadians !== undefined || shape !== undefined || size !== undefined;
+export function hasOwnForms(columns: StyleColumns): boolean {
+  return (['rotation', 'rotationRadians', 'shape', 'size'] as const).some((key) => hasColumn(columns, key));
+}
+
+/** Does not write a column that nothing has read so far. */
+export function hasColumn(columns: StyleColumns, key: XyStyleColumn): boolean {
+  return getStyleColumnKey(columns, key) !== undefined;
+}
+
+/** What the words of the colors and of the forms follow from. While it stays the same, so do they. */
+export function getColorKeys(columns: StyleColumns): readonly unknown[] {
+  return [getStyleColumnKey(columns, 'color'), columns.colorFormat, getStyleColumnKey(columns, 'opacity')];
+}
+
+export function getFormKeys(columns: StyleColumns): readonly unknown[] {
+  return [
+    getStyleColumnKey(columns, 'rotation') ?? getStyleColumnKey(columns, 'rotationRadians'),
+    getStyleColumnKey(columns, 'shape'), getStyleColumnKey(columns, 'size'),
+  ];
+}
+
+/** Undefined without the column, and null for values that do not follow from a rule. */
+function getColumnStyle(columns: StyleColumns, key: XyStyleColumn): RowStyle | null | undefined {
+  if (!hasColumn(columns, key)) return undefined;
+  const painting = getStylePainting(columns, key);
+  return painting === undefined ? null : getRowStyle(painting);
+}
+
+/**
+ * The words of `createColorPacker` as a rule, whose colors have red in the
+ * lowest byte. Null when each row needs a word.
+ */
+export function getColorStyle(columns: StyleColumns): RowStyle | null {
+  const color = getColumnStyle(columns, 'color');
+  const opacity = getColumnStyle(columns, 'opacity');
+  if (color === null || opacity === null) return null;
+  const { alpha, base } = { alpha: opacity ?? ONE, base: color ?? WHITE };
+  if (alpha.op === 'constant') return mapColors(base, (rgba) => fade(swapBytes(rgba), toFloat(alpha.value)));
+  if (alpha.op !== 'codes') return null;
+  const { palette, values } = alpha;
+  if (base.op === 'constant') return { op: 'codes', palette: palette.map((value) => fade(swapBytes(base.value), toFloat(value))), values };
+  if (base.op !== 'codes' || base.values !== values) return null;
+  return { op: 'codes', palette: palette.map((value, code) => fade(swapBytes(base.palette[code]!), toFloat(value))), values };
+}
+
+const ONE: RowStyle = { op: 'constant', value: toBits(1) };
+const WHITE: RowStyle = { op: 'constant', value: 0xffff_ffff };
+
+/** Null for a ramp whose steps would be rounded twice. */
+function mapColors(style: RowStyle, map: (rgba: number) => number): RowStyle | null {
+  if (style.op === 'constant') return { op: 'constant', value: map(style.value) };
+  if (style.op === 'codes') return { ...style, palette: style.palette.map(map) };
+  if (!('colors' in style.ramp.to)) return null;
+  const { colors: [first, last] } = style.ramp.to;
+  const colors = [map(first), map(last)] as const;
+  if ((first & 255) !== (last & 255) && (colors[0] !== swapBytes(first) || colors[1] !== swapBytes(last))) return null;
+  return { ...style, base: map(style.base), ramp: { ...style.ramp, to: { colors } } };
+}
+
+/**
+ * The words of `createFormPacker` as a rule, or null when each row needs a
+ * word. In a ramp, only the size changes. The rest is in `base`.
+ */
+export function getFormStyle(columns: StyleColumns): RowStyle | null {
+  const rotationKey = hasColumn(columns, 'rotation') ? 'rotation' : 'rotationRadians';
+  const [shape, rotation, size] = [
+    getColumnStyle(columns, 'shape') ?? (hasColumn(columns, 'shape') ? null : ZERO),
+    getColumnStyle(columns, rotationKey) ?? (hasColumn(columns, rotationKey) ? null : ZERO),
+    getColumnStyle(columns, 'size') ?? (hasColumn(columns, 'size') ? null : USUAL_SIZE),
+  ];
+  if (shape?.op !== 'constant' || rotation === null || size === null) return null;
+  if (rotation.op === 'constant' && size.op === 'constant') {
+    return { op: 'constant', value: packForm(shape.value, toFloat(rotation.value), toFloat(size.value)) };
+  }
+  if (rotation.op === 'constant' && size.op === 'ramp') {
+    // Without a clamp, only the rows tell the largest size.
+    if (!size.ramp.isClamped || !('numbers' in size.ramp.to)) return null;
+    return { ...size, base: packForm(shape.value, toFloat(rotation.value), toFloat(size.base)) };
+  }
+  const values = rotation.op === 'codes' ? rotation.values : size.op === 'codes' ? size.values : null;
+  const readCode = (style: RowStyle) => style.op === 'constant' ? () => style.value
+    : style.op === 'codes' && style.values === values ? (code: number) => style.palette[code]! : null;
+  const [readRotation, readSize] = [readCode(rotation), readCode(size)];
+  if (values === null || readRotation === null || readSize === null) return null;
+  const { length } = (rotation.op === 'codes' ? rotation : size as Extract<RowStyle, { op: 'codes' }>).palette;
+  return {
+    op: 'codes', palette: Uint32Array.from({ length }, (_, code) => packForm(shape.value, toFloat(readRotation(code)), toFloat(readSize(code)))),
+    values,
+  };
+}
+
+const ZERO: RowStyle = { op: 'constant', value: 0 };
+const USUAL_SIZE: RowStyle = { op: 'constant', value: toBits(DEFAULT_POINT_SIZE) };
+
+/** The size in a form. */
+export function getFormSize(form: number): number {
+  const half = form >>> 16;
+  const exponent = half >>> 10;
+  return exponent === 0 ? (half & 1023) * 2 ** -24 : (1024 + (half & 1023)) * 2 ** (exponent - 25);
+}
+
+/** The largest size of a style from `getFormStyle`. */
+export function getLargestSize(style: RowStyle): number {
+  if (style.op === 'constant') return getFormSize(style.value);
+  if (style.op === 'codes') return style.palette.reduce((largest, form) => Math.max(largest, getFormSize(form)), 0);
+  const { to } = style.ramp;
+  return Math.max(getFormSize(style.base), ...('numbers' in to ? to.numbers.map((size) => Math.min(to.max, Math.max(to.min, size))) : []));
+}
+
+function toBits(value: number): number {
+  FLOAT[0] = value;
+  return FLOAT_BITS[0]!;
+}
+
+function toFloat(bits: number): number {
+  FLOAT_BITS[0] = bits;
+  return FLOAT[0]!;
+}
+
+/** Between 0xRRGGBBAA and red in the lowest byte. */
+function swapBytes(color: number): number {
+  return ((color >>> 24) | ((color >>> 8) & 0xff00) | ((color << 8) & 0xff_0000) | (color << 24)) >>> 0;
+}
+
+function fade(color: number, opacity: number): number {
+  return ((color & 0xff_ffff) | (Math.round((color >>> 24) * (opacity > 0 ? Math.min(1, opacity) : 0)) << 24)) >>> 0;
+}
+
+/** Reads numbers of rows next to each other, without the array of a style that a view computes. */
+function createNumberReader(columns: StyleColumns, key: 'opacity' | 'rotation' | 'rotationRadians' | 'size') {
+  const painting = getStylePainting(columns, key);
+  const painter = painting && createRowPainter(painting);
+  if (!painter) {
+    const values = columns[key];
+    return values && ((start: number, count: number) => values.subarray(start, start + count));
+  }
+  let block = new Float32Array(0);
+  return (start: number, count: number) => {
+    if (block.length < count) block = new Float32Array(count);
+    painter.paint(start, start + count, new Uint32Array(block.buffer), 0);
+    return block;
+  };
 }
 
 /** Fills words with the forms of rows from `start` on. Returns the largest size. */
-export function packForms(words: Uint32Array, columns: StyleColumns, start: number, count: number): number {
-  const { shape, size } = columns;
-  const rotation = columns.rotation ?? columns.rotationRadians;
-  let max = size === undefined ? DEFAULT_POINT_SIZE : 0;
-  for (let index = 0; index < count; index += 1) {
-    const row = start + index;
-    const value = size === undefined ? DEFAULT_POINT_SIZE : size[row]!;
-    if (value > max) max = value;
-    words[index] = packForm(shape === undefined ? 0 : shape[row]!, rotation === undefined ? 0 : rotation[row]!, value);
-  }
-  return max;
+export function createFormPacker(columns: StyleColumns): (words: Uint32Array, start: number, count: number) => number {
+  const { shape } = columns;
+  const readRotation = createNumberReader(columns, hasColumn(columns, 'rotation') ? 'rotation' : 'rotationRadians');
+  const readSize = createNumberReader(columns, 'size');
+  return (words, start, count) => {
+    const rotation = readRotation?.(start, count);
+    const size = readSize?.(start, count);
+    let max = size === undefined ? DEFAULT_POINT_SIZE : 0;
+    for (let index = 0; index < count; index += 1) {
+      const value = size === undefined ? DEFAULT_POINT_SIZE : size[index]!;
+      if (value > max) max = value;
+      words[index] = packForm(shape === undefined ? 0 : shape[start + index]!, rotation === undefined ? 0 : rotation[index]!, value);
+    }
+    return max;
+  };
 }
 
 /** The form and size that all rows from `start` on share, or null. */
@@ -88,39 +235,41 @@ export function isSameColor(first: readonly number[], second: readonly number[])
 }
 
 /** Whether the colors can go to the GPU as they are. */
-export function isPackedColor({ color, colorFormat, opacity }: StyleColumns): boolean {
-  return color instanceof Uint8Array && opacity === undefined && (colorFormat === undefined || colorFormat === 'rgba8');
+export function isPackedColor(columns: StyleColumns): boolean {
+  return !hasColumn(columns, 'opacity') && getStylePainting(columns, 'color') === undefined &&
+    columns.color instanceof Uint8Array && (columns.colorFormat === undefined || columns.colorFormat === 'rgba8');
 }
 
 /**
  * Fills words whose bytes are red, green, blue and alpha. The opacity is part of
  * alpha. Without own colors the words are white, and shaders add the color.
  */
-export function createColorPacker(
-  { color, colorFormat, opacity }: StyleColumns,
-): (words: Uint32Array, start: number, count: number) => void {
-  if (color instanceof Uint8Array && colorFormat !== undefined && colorFormat !== 'rgba8') {
+export function createColorPacker(columns: StyleColumns): (words: Uint32Array, start: number, count: number) => void {
+  const painting = getStylePainting(columns, 'color');
+  const painter = painting && createRowPainter({ ...painting, isRedFirst: true });
+  const color = painter ? undefined : columns.color;
+  if (color instanceof Uint8Array && columns.colorFormat !== undefined && columns.colorFormat !== 'rgba8') {
     throw new Error('Fast scatter Uint8 color columns must use rgba8 format.');
   }
-  if (color instanceof Uint32Array && colorFormat !== 'rgba32') {
+  if (color instanceof Uint32Array && columns.colorFormat !== 'rgba32') {
     throw new Error('Fast scatter Uint32 color columns must use rgba32 format.');
   }
+  const readOpacity = createNumberReader(columns, 'opacity');
   return (words, start, count) => {
     const bytes = new Uint8Array(words.buffer, words.byteOffset, count * 4);
-    if (color === undefined) {
+    if (painter) {
+      painter.paint(start, start + count, words, 0);
+    } else if (color === undefined) {
       bytes.fill(255);
     } else if (color instanceof Uint8Array) {
       bytes.set(color.subarray(start * 4, (start + count) * 4));
     } else {
-      for (let index = 0; index < count; index += 1) {
-        const packed = color[start + index] ?? 0x000000ff;
-        // Reverses the bytes.
-        words[index] = (packed >>> 24) | ((packed >>> 8) & 0xff00) | ((packed << 8) & 0xff0000) | (packed << 24);
-      }
+      for (let index = 0; index < count; index += 1) words[index] = swapBytes(color[start + index] ?? 0x000000ff);
     }
+    const opacity = readOpacity?.(start, count);
     if (opacity === undefined) return;
     for (let index = 0; index < count; index += 1) {
-      const value = opacity[start + index]!;
+      const value = opacity[index]!;
       bytes[index * 4 + 3] = Math.round(bytes[index * 4 + 3]! * (value > 0 ? Math.min(1, value) : 0));
     }
   };

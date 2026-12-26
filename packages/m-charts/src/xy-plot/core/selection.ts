@@ -1,5 +1,8 @@
 import { BLOCK_ROWS, createBlockReader, createRangeTest, createShapeSearch, runBlocks } from '../../client-data-view/core/columnScan.js';
-import { combineRowMasks, countRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { getRowsCount, listRows, RowList, type Rows } from '../../client-data-view/core/rowList.js';
+import { combineRowMasks, isKnownFullRowMask, rowMaskLength, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { resolveRowId } from './sourceSelection.js';
 import {
   classifyPolygonCell, createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, POLYGON_CELL_EDGE, POLYGON_CELL_INSIDE,
@@ -57,6 +60,9 @@ export interface CreateXySelectionStateOptions {
 }
 
 const DEFAULT_SELECTION_SAMPLE_SIZE = 5;
+/** Fewer rows are not worth the start of WebAssembly. */
+const MIN_KERNEL_ROWS = 2 ** 14;
+const ROWS_AT_ONCE = 2 ** 25;
 
 export type SelectionColumns = Pick<XyColumns, 'activeMask' | 'sourceIndex' | 'x' | 'xOrder' | 'y'>;
 
@@ -89,8 +95,7 @@ export function estimateXySelectionCandidateCount(
 
   const { max, min } = limitRange(bounds.x);
   const rows = new Uint32Array(rowMaskLength(columns.x.length));
-  runBlocks(createRangeTest(createBlockReader(columns.x), min, max), 0, columns.x.length, rows);
-  return countRowMask(rows);
+  return runBlocks(createRangeTest(createBlockReader(columns.x), min, max), 0, columns.x.length, rows);
 }
 
 export function selectXySourceIndicesInPolygon(
@@ -155,11 +160,13 @@ export function createRowTest(
   y: XyColumns['x'],
   shape: RowShape,
   checkOrder = true,
+  /** How many rows are tested. */
+  testCount = columns.x.length,
 ): RowTest {
   const { activeMask, x } = columns;
   const xRange = normalizeRange(shape.x);
   const yRange = normalizeRange(shape.y);
-  const polygon = shape.points === undefined ? undefined : createPolygonTest(shape.points, x.length);
+  const polygon = shape.points === undefined ? undefined : createPolygonTest(shape.points, testCount);
   const isInside = (xValue: number, yValue: number) => {
     if (polygon === undefined) return true;
     const cell = polygon.grid === null ? POLYGON_CELL_EDGE : classifyPolygonCell(polygon.grid, xValue, yValue);
@@ -260,6 +267,36 @@ function collectRows(
   const search = createRowSearch(columns, y, shape);
   search.run(search.start, search.end);
   return { candidateCount: search.getCandidateCount(), sourceIndices: rowsToSourceIndices(search.rows, columns) };
+}
+
+/** The rows that are also active. Without own source indices, they stay a mask. */
+export function* findVisibleRows(
+  rows: RowMask, columns: Pick<SelectionColumns, 'activeMask' | 'sourceIndex' | 'x'>,
+): RowWork<Rows> {
+  const { activeMask, sourceIndex, x: { length } } = columns;
+  if (sourceIndex !== undefined) return rowsToSourceIndices(rows, columns);
+  const isFiltered = activeMask !== undefined && !isKnownFullRowMask(activeMask, length);
+  const runner = length < MIN_KERNEL_ROWS || (isFiltered && activeMask.length < rows.length)
+    ? null
+    : createRowRunner({ args: [rows, ...isFiltered ? [activeMask] : []].map((mask) => ({ mask, op: 'mask' })), op: 'and' });
+  if (runner === null) return new RowList(isFiltered ? combineRowMasks(rows, activeMask, 'intersect') : rows, length);
+  const visible = isFiltered ? new Uint32Array(rows.length) : undefined;
+  let count = 0;
+  for (let row = 0; row < length; row += ROWS_AT_ONCE) {
+    count += runner.run(row, Math.min(length, row + ROWS_AT_ONCE), visible).markedCount;
+    yield;
+  }
+  return new RowList(visible ?? rows, length, count);
+}
+
+/** The rows of both. */
+export function mergeRows(left: Rows | undefined, right: Rows): Rows {
+  if (left instanceof RowList && right instanceof RowList) {
+    const [longer, shorter] = left.mask.length < right.mask.length ? [right, left] : [left, right];
+    return new RowList(combineRowMasks(longer.mask, shorter.mask, 'union'), Math.max(left.rowCount, right.rowCount));
+  }
+  if (right instanceof RowList && getRowsCount(left) === 0) return right;
+  return mergeXySelectionSourceIndices(listRows(left ?? new Uint32Array(0)), listRows(right));
 }
 
 /** Sorted source indices of the rows that are also active. */

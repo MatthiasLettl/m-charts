@@ -4,7 +4,7 @@ use crate::{Mask, spread4};
 use core::arch::wasm32::*;
 
 #[inline(always)]
-fn spread2(bits: u32) -> v128 {
+pub fn spread2(bits: u32) -> v128 {
     let lanes = u64x2(1, 2);
     i64x2_eq(v128_and(u64x2_splat(u64::from(bits)), lanes), lanes)
 }
@@ -95,64 +95,67 @@ define!(
     u64
 );
 
+/// Turns 16 bits into 16 lanes.
 #[inline(always)]
-fn spread8(bits: u32) -> v128 {
+pub fn spread16(bits: u32) -> v128 {
+    let lanes = u8x16(1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128);
+    let bytes = u8x16_swizzle(
+        u32x4_splat(bits),
+        u8x16(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1),
+    );
+    i8x16_eq(v128_and(bytes, lanes), lanes)
+}
+
+/// Turns the lowest eight bits into eight lanes.
+#[inline(always)]
+pub fn spread8(bits: u32) -> v128 {
     let lanes = u16x8(1, 2, 4, 8, 16, 32, 64, 128);
     i16x8_eq(v128_and(u16x8_splat(bits as u16), lanes), lanes)
 }
 
-#[inline(always)]
-fn spread16(bits: u32) -> v128 {
-    let bits = u16x8_splat(bits as u16);
-    let bits = i8x16_shuffle::<0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1>(bits, bits);
-    let lanes = u64x2_splat(0x8040_2010_0804_0201);
-    i8x16_eq(v128_and(bits, lanes), lanes)
-}
-
-macro_rules! define_whole {
-    ($name:ident, $type:ty, $lanes:literal, $splat:ident, $min:ident, $max:ident, $spread:ident) => {
-        /// Whole numbers keep their type, so that as many of them as possible fit into one step.
+macro_rules! define_integers {
+    ($name:ident, $int:ty, $lanes:literal, $splat:ident, $min:ident, $max:ident, $spread:ident) => {
+        /// Integers are all finite, and compare in the width of their column.
         unsafe fn $name(values: *const v128, rows: usize, mask: &Mask) -> (f64, f64, u32) {
-            let (highest, lowest) = ($splat(<$type>::MAX), $splat(<$type>::MIN));
-            let (mut a, mut b) = ((highest, lowest), (highest, lowest));
+            let highest = $splat(<$int>::MAX);
+            let lowest = $splat(<$int>::MIN);
+            let mut low = [highest; 2];
+            let mut high = [lowest; 2];
             let mut count = 0;
             for (at, &word) in mask[..rows.div_ceil(32)].iter().enumerate() {
                 if word == 0 {
                     continue;
                 }
                 count += word.count_ones();
-                for index in (0..32 / $lanes).step_by(2) {
-                    let add = |group: &mut (v128, v128), index: usize| {
-                        let value = unsafe { v128_load(values.add(at * (32 / $lanes) + index)) };
-                        let (mut low, mut high) = (value, value);
-                        if word != u32::MAX {
-                            let is_used = $spread(word >> (index * $lanes));
-                            low = v128_bitselect(value, highest, is_used);
-                            high = v128_bitselect(value, lowest, is_used);
-                        }
-                        *group = ($min(group.0, low), $max(group.1, high));
-                    };
-                    add(&mut a, index);
-                    add(&mut b, index + 1);
+                for index in 0..32 / $lanes {
+                    let value = unsafe { v128_load(values.add(at * (32 / $lanes) + index)) };
+                    let group = index % 2;
+                    if word == u32::MAX {
+                        low[group] = $min(low[group], value);
+                        high[group] = $max(high[group], value);
+                    } else {
+                        let is_used = $spread(word >> (index * $lanes));
+                        low[group] = $min(low[group], v128_bitselect(value, highest, is_used));
+                        high[group] = $max(high[group], v128_bitselect(value, lowest, is_used));
+                    }
                 }
             }
             if count == 0 {
                 return (f64::INFINITY, f64::NEG_INFINITY, 0);
             }
-            let least: [$type; $lanes] = unsafe { core::mem::transmute($min(a.0, b.0)) };
-            let most: [$type; $lanes] = unsafe { core::mem::transmute($max(a.1, b.1)) };
-            let low = least
-                .iter()
-                .fold(<$type>::MAX, |low, value| low.min(*value));
-            let high = most
-                .iter()
-                .fold(<$type>::MIN, |high, value| high.max(*value));
-            (f64::from(low), f64::from(high), count)
+            let least: [$int; $lanes] = unsafe { core::mem::transmute($min(low[0], low[1])) };
+            let most: [$int; $lanes] = unsafe { core::mem::transmute($max(high[0], high[1])) };
+            let (mut min, mut max) = (<$int>::MAX, <$int>::MIN);
+            for lane in 0..$lanes {
+                min = min.min(least[lane]);
+                max = max.max(most[lane]);
+            }
+            (f64::from(min), f64::from(max), count)
         }
     };
 }
 
-define_whole!(
+define_integers!(
     measure_u8,
     u8,
     16,
@@ -161,7 +164,7 @@ define_whole!(
     u8x16_max,
     spread16
 );
-define_whole!(
+define_integers!(
     measure_i8,
     i8,
     16,
@@ -170,7 +173,7 @@ define_whole!(
     i8x16_max,
     spread16
 );
-define_whole!(
+define_integers!(
     measure_u16,
     u16,
     8,
@@ -179,7 +182,7 @@ define_whole!(
     u16x8_max,
     spread8
 );
-define_whole!(
+define_integers!(
     measure_i16,
     i16,
     8,
@@ -188,7 +191,7 @@ define_whole!(
     i16x8_max,
     spread8
 );
-define_whole!(
+define_integers!(
     measure_u32,
     u32,
     4,
@@ -197,7 +200,7 @@ define_whole!(
     u32x4_max,
     spread4
 );
-define_whole!(
+define_integers!(
     measure_i32,
     i32,
     4,
@@ -209,17 +212,17 @@ define_whole!(
 
 /// The smallest and largest finite value, and how many values are finite.
 pub unsafe fn measure(values: *const u8, kind: u32, rows: usize, mask: &Mask) -> (f64, f64, u32) {
-    let values = values.cast::<v128>();
+    let at = values.cast();
     unsafe {
         match kind {
-            U8 => measure_u8(values, rows, mask),
-            I8 => measure_i8(values, rows, mask),
-            U16 => measure_u16(values, rows, mask),
-            I16 => measure_i16(values, rows, mask),
-            U32 => measure_u32(values, rows, mask),
-            I32 => measure_i32(values, rows, mask),
-            F32 => measure4(values, rows, mask, false),
-            _ => measure2(values, rows, mask, false),
+            U8 => measure_u8(at, rows, mask),
+            I8 => measure_i8(at, rows, mask),
+            U16 => measure_u16(at, rows, mask),
+            I16 => measure_i16(at, rows, mask),
+            U32 => measure_u32(at, rows, mask),
+            I32 => measure_i32(at, rows, mask),
+            F32 => measure4(at, rows, mask, false),
+            _ => measure2(widen(values, kind, rows, 0).cast(), rows, mask, false),
         }
     }
 }

@@ -1,8 +1,8 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { getRowMaskChange, type RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
-import { continues } from '../../plot-engine/core/appendedRows.js';
 import {
-  createNumberCounter, createRowCounter, createRowPainter, createRowRunner, type KernelNumbers, type KernelResult, type RowCounter, type RowCounts, type RowKernel,
+  createNumberCounter, createRowCounter, createRowPainter, createRowRunner, MIN_KERNEL_ROWS,
+  type KernelNumbers, type KernelResult, type RowCounter, type RowCounts, type RowKernel,
 } from '../../plot-engine/core/rowKernels.js';
 import { hasThreads } from '../../plot-engine/core/rowKernelThreads.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
@@ -111,7 +111,7 @@ function* measureRows(values: NumberColumn, rows: RowKernel): RowWork<KernelResu
   return result;
 }
 
-/** The rows from a multiple of 32 on. The last one does not belong to it. */
+/** Kernels need a multiple of 32 as the first row. The last one does not belong to it. */
 export type RowPart = readonly [first: number, end: number];
 
 function splitRows(parts: readonly RowPart[], size: number): RowPart[] {
@@ -169,7 +169,7 @@ export async function countBinsLater(values: NumberColumn, grid: BinGrid, rows: 
 function createCellCounter(values: NumberColumn, cells: BinCells, { colors, marks, mask }: CountedRows, classCount: number): RowCounter | null {
   return createRowCounter({
     cells,
-    classes: colors?.classes ? { ...colors.classes.painting, count: classCount } : undefined,
+    classes: colors?.classes ? { ...colors.classes.painting, codes: colors.classes.codes, count: classCount } : undefined,
     marked: marks === null ? undefined : toKernel(marks, values.length),
     rows: toKernel(mask, values.length),
   });
@@ -189,6 +189,31 @@ export function sumNumbers(numbers: BinCounts, { min }: BinGrid, grid: BinGrid, 
   const { firstRows, firstValues } = numbers;
   const bins = Int32Array.from({ length: numbers.counts.length / (classCount || 1) }, (_, index) => classifyValue(grid, min + index));
   return collectBins({ counts: numbers.counts, firstRows, firstValues, marked: numbers.marked }, bins, 0, grid, classCount);
+}
+
+/** The counts of all rows, from those of the first `rowCount` ones. */
+export function* addRows(
+  values: NumberColumn, grid: BinGrid, known: BinCounts, rowCount: number, rows: CountedRows, usesKernels: boolean,
+): RowWork<BinCounts> {
+  const classCount = rows.colors?.classes ? rows.colors.palette.length : 0;
+  const middle = Math.min(values.length, Math.ceil(rowCount / 32) * 32);
+  const added = [
+    yield* countBins(values, grid, rows, false, [[rowCount, middle]]),
+    yield* countBins(values, grid, rows, usesKernels && values.length - middle >= MIN_KERNEL_ROWS, [[middle, values.length]]),
+  ];
+  const sums = createCounts(grid, classCount, rows.marks !== null);
+  for (const { counts, dropped, firstRows, firstValues, marked } of [known, ...added]) {
+    // The new rows can have more colors.
+    const size = counts.length / grid.binCount;
+    for (let place = 0; place < counts.length; place += 1) {
+      const to = Math.floor(place / size) * (classCount || 1) + place % size;
+      sums.counts[to]! += counts[place]!;
+      if (classCount > 0) setFirst(sums, to, firstValues[place]!, firstRows[place]!);
+    }
+    sums.dropped += dropped;
+    marked?.forEach((count, bin) => { sums.marked![bin]! += count; });
+  }
+  return sums;
 }
 
 function toKernel(mask: RowMask | null, rowCount: number): RowKernel {
@@ -270,9 +295,10 @@ function* countInLoops(
   values: NumberColumn, grid: BinGrid, { colors, marks, mask }: CountedRows, classCount: number, parts: readonly RowPart[],
 ): RowWork<BinCounts> {
   const result = createCounts(grid, classCount, marks !== null);
-  const classes = new Uint32Array(classCount > 0 ? ROWS_PER_LOOP : 0);
+  const classes = new Uint32Array(classCount > 0 ? ROWS_PER_LOOP + 32 : 0);
   for (const [start, end] of splitRows(parts, ROWS_PER_LOOP)) {
-    if (classCount > 0) colors!.classes!.read(start, classes.subarray(0, end - start));
+    const firstClass = start - start % 32;
+    if (classCount > 0) colors!.classes!.read(firstClass, classes.subarray(0, end - firstClass));
     for (let row = start; row < end; row += 1) {
       if (!hasRow(mask, row)) continue;
       const value = values[row]!;
@@ -286,55 +312,13 @@ function* countInLoops(
         result.counts[bin]! += 1;
         continue;
       }
-      const place = bin * classCount + classes[row - start]!;
+      const place = bin * classCount + classes[row - firstClass]!;
       result.counts[place]! += 1;
       setFirst(result, place, value, row);
     }
     yield;
   }
   return result;
-}
-
-/** Counts of the rows up to `rowCount`. */
-export interface KnownCounts {
-  readonly counted: BinCounts;
-  readonly rowCount: number;
-  readonly rows: CountedRows;
-}
-
-/** Whether counts of earlier rows count for these, which only have more of them. */
-export function continuesCounts({ rows }: KnownCounts, { colors, mask }: Pick<CountedRows, 'colors' | 'mask'>): boolean {
-  // Without classes, nobody knows the first row of a color.
-  return continues(mask, rows.mask) && continues(colors, rows.colors) && (!colors?.classes || !!rows.colors?.classes);
-}
-
-/** Counts only the rows after the known ones, or returns null when those before have changed. Without marks if these do not continue. */
-export function* addRows(
-  values: NumberColumn, grid: BinGrid, known: KnownCounts, rows: CountedRows, usesKernels: boolean,
-): RowWork<BinCounts | null> {
-  if (!continuesCounts(known, rows)) return null;
-  const { colors, marks, mask } = rows;
-  const added: CountedRows = { colors, marks: known.rows.marks !== null && continues(marks, known.rows.marks) ? marks : null, mask };
-  const classCount = colors?.classes ? colors.palette.length : 0;
-  // Kernels start at a whole word of a mask.
-  const start = Math.min(values.length, Math.ceil(known.rowCount / 32) * 32);
-  const first = yield* countInLoops(values, grid, added, classCount, [[known.rowCount, start]]);
-  const rest = yield* countBins(values, grid, added, usesKernels, [[start, values.length]]);
-  const knownCount = known.rows.colors?.classes ? known.rows.colors.palette.length : 0;
-  return addToCounts(addToCounts(rest, first, classCount, classCount), known.counted, knownCount, classCount);
-}
-
-/** Later rows can have more classes. */
-function addToCounts(sums: BinCounts, part: BinCounts, partClassCount: number, classCount: number): BinCounts {
-  const [partSize, size] = [partClassCount || 1, classCount || 1];
-  part.counts.forEach((count, from) => {
-    if (count === 0) return;
-    const to = Math.floor(from / partSize) * size + from % partSize;
-    sums.counts[to]! += count;
-    if (classCount > 0) setFirst(sums, to, part.firstValues[from]!, part.firstRows[from]!);
-  });
-  sums.marked?.forEach((count, bin) => { sums.marked![bin] = count + part.marked![bin]!; });
-  return { ...sums, dropped: sums.dropped + part.dropped };
 }
 
 /**
@@ -348,6 +332,7 @@ export function* followCounts(
   if (before.colors?.classes || colors?.classes || before.mask === null || mask === null) return null;
   const change = getRowMaskChange(before.mask, mask);
   if (change === null) return null;
+  yield;
   const counts = known.counts.slice();
   return { ...known, counts, dropped: known.dropped + (yield* addChange(values, grid, counts, change)), marked: null };
 }
@@ -358,16 +343,18 @@ export function* followMarks(
 ): RowWork<Uint32Array | null> {
   const change = getRowMaskChange(before, marks);
   if (change === null) return null;
+  yield;
   const counts = known.slice();
   yield* addChange(values, grid, counts, change);
   return counts;
 }
 
 /** Returns how many rows more have no bin. */
-function* addChange(values: NumberColumn, grid: BinGrid, counts: Uint32Array, { added, removed }: RowMaskChange): RowWork<number> {
+function* addChange(values: NumberColumn, grid: BinGrid, counts: Uint32Array, change: RowMaskChange): RowWork<number> {
   const block = new Float64Array(1024);
   let dropped = 0;
-  for (const [rows, step] of [[added, 1], [removed, -1]] as const) {
+  for (const [side, step] of [['added', 1], ['removed', -1]] as const) {
+    const rows = change[side];
     // First all reads from all over the column, so that they overlap.
     for (let start = 0; start < rows.length; start += block.length) {
       const count = Math.min(block.length, rows.length - start);

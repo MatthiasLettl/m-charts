@@ -26,8 +26,7 @@ function lastWordBits(rowCount: number): number {
 export function createFullRowMask(rowCount: number): RowMask {
   const mask = new Uint32Array(rowMaskLength(rowCount)).fill(0xffff_ffff);
   if (mask.length > 0) mask[mask.length - 1] = lastWordBits(rowCount);
-  counts.set(mask, rowCount);
-  return mask;
+  return setRowMaskCount(mask, rowCount);
 }
 
 export function createRowMask(rows: Uint32Array | readonly number[], rowCount: number): RowMask {
@@ -87,9 +86,15 @@ export function getRowMaskCount(mask: RowMask): number {
   return count;
 }
 
-/** For a mask that no longer changes, when its rows are counted already. */
-export function setRowMaskCount(mask: RowMask, count: number): void {
+/** Whether this mask is known to mark all rows. Does not look at other masks. */
+export function isKnownFullRowMask(mask: RowMask, rowCount: number): boolean {
+  return counts.get(mask) === rowCount;
+}
+
+/** Remembers the count of a mask that no longer changes, for whoever knows it already. */
+export function setRowMaskCount(mask: RowMask, count: number): RowMask {
   counts.set(mask, count);
+  return mask;
 }
 
 export function isRowMaskEmpty(mask: RowMask): boolean {

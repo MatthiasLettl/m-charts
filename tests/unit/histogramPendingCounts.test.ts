@@ -76,10 +76,9 @@ for (const usesKernels of [true, false]) {
   assert.deepEqual([results, counts.map(({ isDone }) => isDone)], [[false, false, false, true], [false, false, false, true]]);
   assert.deepEqual(readBins(steps.at(-1)!), buildPlain(columns, zoom({ max: 23, min: 5 })));
   const [first, second] = [40, 41].map((max) => getPendingCounts(provider.build(columns, zoom({ max, min: 5 })))!);
-  let isCurrent = true;
-  const waiting = first!.wait(() => isCurrent);
-  await new Promise((resolve) => setTimeout(resolve));
-  isCurrent = false;
+  // The next gesture comes right after the start of the first count.
+  let isStarted = false;
+  const waiting = first!.wait(() => !isStarted && (isStarted = true));
   assert.deepEqual([await waiting, first!.isDone, await second!.wait(() => true)], [false, true, true]);
 
   // The widest view is still there on the way back.

@@ -29,6 +29,7 @@ const dataset: ClientDataset = {
 const evaluate = (styles: readonly ClientStyleRule[], filters: ClientDataViewState['filters'] = []) =>
   evaluateClientDataView(dataset, { filters, revision: 0, styles, transformations: [], version: 2 });
 const filter = { id: 'f', predicate: { field: 'wide', op: 'lt', value: 6 } } as const;
+const places = Uint32Array.from({ length: KERNEL_ROWS + 1001 }, () => random() * rowCount);
 const hasRow = (mask: Uint32Array, row: number) => (mask[row >>> 5]! >>> (row & 31) & 1) === 1;
 
 const colors: readonly ClientStyleRule[] = [
@@ -61,6 +62,10 @@ const check = (channel: Exclude<ClientStyleChannel, 'shape'>, rules: readonly Cl
   // Parts can start in the middle of a block.
   painter.paint(0, 4096, words);
   painter.paint(4096, rowCount, words);
+  // The same rows in any order.
+  const picked = new Uint32Array(places.length);
+  painter.paintRows(places, picked);
+  places.forEach((row, index) => { if (picked[index] !== words[row]) assert.fail(`${channel} of row ${row} in a list`); });
   const painted = channel === 'color' ? words : new Float32Array(words.buffer);
   const { assigned, values } = computed;
   const base = channel === 'color' ? 7 : new Float32Array(Uint32Array.of(7).buffer)[0]!;

@@ -1,14 +1,16 @@
 import type { ResolvedPlotRenderer } from '@matthiaslettl/m-charts';
+import { useSearchParams } from 'react-router-dom';
+
 import {
   FAST_ROUTE_TABLES_PARAM,
   formatFastRouteTableMode,
   type FastRouteTableMode,
 } from '../data/fastRouteDataMode.ts';
-import { SCATTER_WEBGPU_DEMO_POINT_COUNTS } from '../data/scatterWebgpuDatasetStore.ts';
+import type { BenchmarkStreamKind as StreamKind } from '../data/benchmarkStream.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getWorkbenchTexts } from '../intl/texts/workbench.ts';
+import { getDemoSizes, MAX_HISTOGRAM_STREAM_ROWS, ROWS_PARAM } from '../state/demoRows.ts';
 
-type StreamKind = 'local' | 'function' | 'http';
 const SOURCES = {
   local: 'Browser local',
   http: 'Static HTTP pages',
@@ -17,45 +19,48 @@ const SOURCES = {
 
 interface DatasetControlsProps {
   chart: 'histogram' | 'parallel' | 'scatter';
-  disabled: boolean;
-  onPointCount: (count: number) => void;
-  onStreamKind?: (kind: StreamKind) => void;
-  pointCount: number | null;
+  /** Parameters that belong to the rows of before. */
+  onChange?: (params: URLSearchParams) => void;
+  pointCount: number;
   renderer: ResolvedPlotRenderer;
   streamKind: StreamKind | null;
   tableMode: FastRouteTableMode;
 }
 
-function openStream(kind: StreamKind) {
-  const next = new URL(window.location.href);
-  next.searchParams.set('webgpuData', `stream-${kind}`);
-  window.location.assign(next.href);
-}
-
 /** Keep the original URL parameters and test IDs on both renderers. */
 export function DatasetControls({
-  chart, disabled, onPointCount, onStreamKind = openStream, pointCount, renderer,
-  streamKind, tableMode,
+  chart, onChange, pointCount, renderer, streamKind, tableMode,
 }: DatasetControlsProps) {
   const t = useTexts(getWorkbenchTexts);
+  const [, setSearchParams] = useSearchParams();
   const label = (renderer === 'webgpu' ? 'WebGPU' : 'WebGL2') +
     (chart === 'scatter' ? '' : ` ${t(chart)}`);
   const prefix = `${chart}-webgpu`;
   const currentMode = streamKind === null ? tableMode : 'stream';
   const sources: StreamKind[] = chart === 'scatter' ? ['local', 'http', 'function'] : ['local', 'function'];
 
+  function open(change: (params: URLSearchParams) => void) {
+    // The page may have written its view without a new render.
+    const next = new URLSearchParams(window.location.search);
+    change(next);
+    setSearchParams(next);
+  }
+  const openStream = (kind: StreamKind) => open((params) => {
+    params.set('webgpuData', `stream-${kind}`);
+    onChange?.(params);
+  });
   function selectMode(mode: FastRouteTableMode | 'stream') {
     if (mode === currentMode) return;
     if (mode === 'stream') {
-      onStreamKind('local');
+      openStream('local');
       return;
     }
-    const next = new URL(window.location.href);
-    if (streamKind !== null) next.searchParams.delete('webgpuData');
-    const value = formatFastRouteTableMode(mode);
-    if (value === null) next.searchParams.delete(FAST_ROUTE_TABLES_PARAM);
-    else next.searchParams.set(FAST_ROUTE_TABLES_PARAM, value);
-    window.location.assign(next.href);
+    open((params) => {
+      if (streamKind !== null) params.delete('webgpuData');
+      const value = formatFastRouteTableMode(mode);
+      if (value === null) params.delete(FAST_ROUTE_TABLES_PARAM);
+      else params.set(FAST_ROUTE_TABLES_PARAM, value);
+    });
   }
 
   return (
@@ -70,7 +75,6 @@ export function DatasetControls({
           <button
             aria-pressed={currentMode === mode}
             className={currentMode === mode ? 'is-active' : undefined}
-            disabled={disabled}
             key={mode}
             onClick={() => selectMode(mode)}
             type="button"
@@ -90,9 +94,8 @@ export function DatasetControls({
             <button
               aria-pressed={streamKind === kind}
               className={streamKind === kind ? 'is-active' : undefined}
-              disabled={disabled}
-              key={kind}
-              onClick={() => { if (kind !== streamKind) onStreamKind(kind); }}
+                key={kind}
+              onClick={() => { if (kind !== streamKind) openStream(kind); }}
               type="button"
             >
               {t(SOURCES[kind])}
@@ -113,13 +116,12 @@ export function DatasetControls({
           data-testid={`${prefix}-${chart === 'scatter' ? 'dataset-size' : 'point-count'}`}
           role="group"
         >
-          {SCATTER_WEBGPU_DEMO_POINT_COUNTS.map((count) => (
+          {getDemoSizes(chart === 'histogram' && streamKind !== null ? MAX_HISTOGRAM_STREAM_ROWS : undefined).map((count) => (
             <button
               aria-pressed={pointCount === count}
               className={pointCount === count ? 'is-active' : undefined}
-              disabled={disabled}
-              key={count}
-              onClick={() => onPointCount(count)}
+                key={count}
+              onClick={() => { if (count !== pointCount) open((params) => params.set(ROWS_PARAM, String(count))); }}
               type="button"
             >
               {t.compact(count)}
@@ -130,8 +132,8 @@ export function DatasetControls({
       {streamKind === 'local' ? (
         <p className="compact-note">
           {tableMode === 'multi'
-            ? t('Streams multiple tables from browser storage when available. Otherwise, a worker generates the data in batches.')
-            : t('Streams one table from browser storage when available. Otherwise, a worker generates the data in batches.')}
+            ? t('Streams multiple tables. Workers make the rows in batches.')
+            : t('Streams one table. Workers make the rows in batches.')}
         </p>
       ) : null}
     </>

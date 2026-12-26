@@ -5,6 +5,7 @@ import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import {
   createXyClientDataSet, evaluateXyClientView, type CreateXyClientDataViewOptions, type XyClientViewBinding, type XyClientViewEvaluation,
 } from '../../xy-plot/core/clientView.js';
+import { renameSizeToWidth } from '../../xy-plot/core/styleColumns.js';
 import type { XyColumns } from '../../xy-plot/core/types.js';
 import type { LineColumns } from './types.js';
 
@@ -41,6 +42,5 @@ export function createLineViewSource(columns: LineColumns): XyColumns {
 /** @internal Rows without a style keep the color and width of their line. */
 export function evaluateLineClientView(binding: LineClientViewBinding, source: XyColumns): XyClientViewEvaluation {
   const evaluation = evaluateXyClientView(binding, source, [0, 0, 0, 0], 0);
-  const { size: width, ...interactionColumns } = evaluation.interactionColumns;
-  return extendEvaluation(evaluation, { interactionColumns: { ...interactionColumns, width } as XyColumns });
+  return extendEvaluation(evaluation, { interactionColumns: renameSizeToWidth(evaluation.interactionColumns) });
 }

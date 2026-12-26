@@ -356,7 +356,7 @@ export class ParallelLineField<T extends LineTable, I> {
 
   private drawsLines(layer: LineRows): boolean {
     // Pictures cannot count more lines than that on a pixel.
-    return layer.count * this.width <= LINE_PIXEL_LIMIT && layer.count <= LINE_COUNT_LIMIT;
+    return layer.brushes === undefined && layer.count * this.width <= LINE_PIXEL_LIMIT && layer.count <= LINE_COUNT_LIMIT;
   }
 
   private pairArea(pair: number): LinePairArea {

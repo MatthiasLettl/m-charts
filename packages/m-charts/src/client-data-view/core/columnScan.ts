@@ -1,8 +1,9 @@
 import {
   createKernelZones, createRowRunner, MIN_KERNEL_ROWS, type KernelZones, type NumberKernel, type RowKernel, type RowRunner,
 } from '../../plot-engine/core/rowKernels.js';
+import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
-import { countBits, setRowMaskCount, type RowMask } from './rowMask.js';
+import { countBits, countRowMask, setRowMaskCount, type RowMask } from './rowMask.js';
 import type { ClientDataValue } from './types.js';
 
 /**
@@ -303,6 +304,30 @@ export function measureColumn(
   return min <= max ? { max, min } : undefined;
 }
 
+/** Rows that a kernel measures in a few milliseconds. */
+const MEASURE_STEP_ROWS = 2 ** 22;
+
+/** The smallest and largest finite value of a column, with pauses. */
+export function* measureColumnInSteps(values: ArrayLike<number>): RowWork<{ readonly max: number; readonly min: number } | undefined> {
+  const runner = isNumberArray(values) ? createRowRunner({ arg: { op: 'all' }, op: 'measure', values }) : null;
+  const read = createBlockReader(values);
+  const [block, found] = [new Float64Array(BLOCK_ROWS), new Float64Array(2)];
+  let [max, min] = [-Infinity, Infinity];
+  for (let start = 0; start < values.length;) {
+    const count = Math.min(runner === null ? BLOCK_ROWS : MEASURE_STEP_ROWS, values.length - start);
+    const range = runner?.run(start, start + count).ranges[0];
+    if (range === undefined) {
+      read(start, count, block);
+      measureBlock(block, count, found);
+    }
+    min = Math.min(min, range?.min ?? found[0]!);
+    max = Math.max(max, range?.max ?? found[1]!);
+    start += count;
+    yield;
+  }
+  return min <= max ? { max, min } : undefined;
+}
+
 /** Rows from `min` to `max`, both finite and included. */
 export function createRangeTest(
   read: BlockReader, min: number, max: number, zones?: ColumnZones,
@@ -474,20 +499,18 @@ export function createRowwiseTest(matches: (row: number) => boolean): BlockTest 
 const createRunner = ({ kernel }: BlockTest, rowCount: number): RowRunner | null =>
   kernel === undefined || rowCount < MIN_KERNEL_ROWS ? null : createRowRunner(kernel);
 
-/** Runs a test over rows from `from` to `to`, which starts at a block. */
-export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array): void {
-  const runner = createRunner(test, to - from);
-  if (runner !== null) runner.run(from, to, out);
-  else runLoops(test, from, to, out);
+/** Runs a test over rows from `from` to `to`, which starts at a block. Returns how many of them it marks. */
+export function runBlocks(test: BlockTest, from: number, to: number, out: Uint32Array, runner = createRunner(test, to - from)): number {
+  if (runner !== null) return runner.run(from, to, out).markedCount;
+  runLoops(test, from, to, out);
+  return countRowMask(out.subarray(from >>> 5, Math.ceil(to / 32)));
 }
 
 /** The rows that pass a test as a mask, which must not change any more. */
 export function findRows(test: BlockTest, rowCount: number): RowMask {
   const runner = createRunner(test, rowCount);
   const mask = runner?.createMask(rowCount) ?? new Uint32Array(Math.ceil(rowCount / 32));
-  if (runner !== null) setRowMaskCount(mask, runner.run(0, rowCount, mask).markedCount);
-  else runLoops(test, 0, rowCount, mask);
-  return mask;
+  return setRowMaskCount(mask, runBlocks(test, 0, rowCount, mask, runner));
 }
 
 function runLoops(test: BlockTest, from: number, to: number, out: Uint32Array): void {

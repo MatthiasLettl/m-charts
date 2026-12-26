@@ -129,24 +129,6 @@ export interface ScatterFastRecord {
   shape: ScatterShape;
 }
 
-export interface ScatterFastColumnarBuilder {
-  accepted: Float64Array;
-  color: Uint8Array;
-  idPrefix: string;
-  idWidth: number;
-  opacity: Float32Array;
-  phase: Float64Array;
-  rotationDegrees: Float32Array;
-  rotationRadians: Float32Array;
-  shape: Uint8Array;
-  signalValue: Float64Array;
-  size: Float32Array;
-  sourceIndex: Uint32Array;
-  timestampNs: BigInt64Array;
-  timestampOriginNs: bigint | null;
-  x: Float64Array;
-}
-
 const SCATTER_FAST_OVERLAP_BLOCK_SIZE = 24;
 const SCATTER_FAST_OVERLAP_GROUPS = [
   { anchorOffset: 2, size: 3 },
@@ -308,97 +290,13 @@ export function createMixedTableRecord(
   };
 }
 
-export function createScatterFastColumnarBuilder(
-  count: number,
-  idWidth: number,
-): ScatterFastColumnarBuilder {
-  return {
-    accepted: new Float64Array(count),
-    color: new Uint8Array(count * 4),
-    idPrefix: 'sf-',
-    idWidth,
-    opacity: new Float32Array(count),
-    phase: new Float64Array(count),
-    rotationDegrees: new Float32Array(count),
-    rotationRadians: new Float32Array(count),
-    shape: new Uint8Array(count),
-    signalValue: new Float64Array(count),
-    size: new Float32Array(count),
-    sourceIndex: new Uint32Array(count),
-    timestampNs: new BigInt64Array(count),
-    timestampOriginNs: null,
-    x: new Float64Array(count),
-  };
-}
-
-export function appendScatterFastColumnarRecord(
-  builder: ScatterFastColumnarBuilder,
-  index: number,
-  record: ScatterFastRecord,
-): void {
-  const timestampNs = BigInt(record.timestampNs);
-  const origin = builder.timestampOriginNs ?? timestampNs;
-  builder.timestampOriginNs = origin;
-  builder.timestampNs[index] = timestampNs;
-  builder.x[index] = Number(timestampNs - origin) / 1_000_000;
-  builder.phase[index] = phaseToCode(record.phase);
-  builder.accepted[index] = record.accepted ? 1 : 0;
-  builder.signalValue[index] = record.signalValue;
-  writeHexColor(builder.color, index, record.color);
-  builder.opacity[index] = record.opacity;
-  builder.rotationDegrees[index] = normalizeDegrees(record.rotation);
-  builder.rotationRadians[index] = normalizeRadians((record.rotation * Math.PI) / 180);
-  builder.size[index] = record.size;
-  builder.shape[index] = shapeToCode(record.shape);
-  builder.sourceIndex[index] = index;
-}
-
-function phaseToCode(phase: ScatterFastRecord['phase']): number {
-  switch (phase) {
-    case 'idle':
-      return 0;
-    case 'ramp':
-      return 1;
-    case 'steady':
-      return 2;
-    case 'cooldown':
-      return 3;
-  }
-}
-
-function shapeToCode(shape: ScatterShape): number {
-  switch (shape) {
-    case 'circle':
-      return 0;
-    case 'rectangle':
-      return 1;
-    case 'triangle':
-      return 2;
-    case 'pin':
-      return 3;
-    case 'arrow':
-      return 4;
-  }
-}
-
-function writeHexColor(target: Uint8Array, index: number, color: string): void {
-  const normalized = color.startsWith('#') ? color.slice(1) : color;
-  const value = Number.parseInt(normalized, 16);
-  const offset = index * 4;
-
-  target[offset] = (value >>> 16) & 0xff;
-  target[offset + 1] = (value >>> 8) & 0xff;
-  target[offset + 2] = value & 0xff;
-  target[offset + 3] = 0xff;
-}
-
 interface StyleRangeSample {
   opacity: number;
   rotation: number;
   size: number;
 }
 
-export function createStyleRangeSample(
+function createStyleRangeSample(
   index: number,
   count: number,
 ): StyleRangeSample | undefined {
@@ -441,71 +339,7 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-export function normalizeDegrees(value: number): number {
-  const normalized = value % 360;
-
-  return normalized < 0 ? normalized + 360 : normalized;
-}
-
-function normalizeRadians(value: number): number {
-  const fullTurn = Math.PI * 2;
-  const normalized = value % fullTurn;
-
-  return normalized < 0 ? normalized + fullTurn : normalized;
-}
-
 export function round(value: number, decimals: number): number {
   const scale = 10 ** decimals;
   return Math.round(value * scale) / scale;
-}
-
-type ScatterFastColumnarArray =
-  | BigInt64Array
-  | Float32Array
-  | Float64Array
-  | Uint8Array
-  | Uint32Array;
-
-export function createScatterFastColumnarChunks(builder: ScatterFastColumnarBuilder): {
-  array: ScatterFastColumnarArray;
-  byteOffset: number;
-  length: number;
-  name: string;
-  padding: Uint8Array<ArrayBuffer>;
-  type: string;
-}[] {
-  const definitions: { array: ScatterFastColumnarArray; name: string; type: string }[] = [
-    { array: builder.x, name: 'x', type: 'Float64Array' },
-    { array: builder.phase, name: 'phase', type: 'Float64Array' },
-    { array: builder.accepted, name: 'accepted', type: 'Float64Array' },
-    { array: builder.signalValue, name: 'signalValue', type: 'Float64Array' },
-    { array: builder.color, name: 'color', type: 'Uint8Array' },
-    { array: builder.opacity, name: 'opacity', type: 'Float32Array' },
-    { array: builder.rotationDegrees, name: 'rotationDegrees', type: 'Float32Array' },
-    { array: builder.rotationRadians, name: 'rotationRadians', type: 'Float32Array' },
-    { array: builder.size, name: 'size', type: 'Float32Array' },
-    { array: builder.shape, name: 'shape', type: 'Uint8Array' },
-    { array: builder.sourceIndex, name: 'sourceIndex', type: 'Uint32Array' },
-    { array: builder.timestampNs, name: 'timestampNs', type: 'BigInt64Array' },
-  ];
-  let byteOffset = 0;
-
-  return definitions.map((definition) => {
-    const alignment = bytesPerElement(definition.array);
-    const paddingLength = (alignment - (byteOffset % alignment)) % alignment;
-    byteOffset += paddingLength;
-    const chunk = {
-      ...definition,
-      byteOffset,
-      length: definition.array.length,
-      padding: new Uint8Array(paddingLength),
-    };
-    byteOffset += definition.array.byteLength;
-
-    return chunk;
-  });
-}
-
-function bytesPerElement(array: ScatterFastColumnarArray): number {
-  return array.BYTES_PER_ELEMENT;
 }

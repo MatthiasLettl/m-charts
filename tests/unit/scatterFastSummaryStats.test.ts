@@ -12,6 +12,7 @@ import {
   createFastScatterVisibleCompareSummary,
   type FastScatterViewport,
 } from '../../packages/m-charts/src/m-scatter/core/index.ts';
+import { getKnownXOrder } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
 
 const records: ScatterRecord[] = [
   makeRecord('alpha', 0, -2, 10, 100),
@@ -62,6 +63,23 @@ assert.deepEqual(
   ),
   createSelectedCompareSummary(records, new Set()),
 );
+
+{
+  // Rows in any order get no sorted copy.
+  const count = 5000;
+  const x = Float64Array.from({ length: count }, (_, row) => row % 41 === 0 ? Number.NaN : (row * 389) % 1009);
+  const y = Float64Array.from({ length: count }, (_, row) => (row * 631) % 997);
+  const activeMask = new Uint32Array(Math.ceil(count / 32)).fill(0xfffe_ffff);
+  const spec = { plots: [{ id: 'plot', label: 'Y', yKey: 'y' }], xLabel: 'X' };
+  const { plot: summary } = createFastScatterVisibleCompareSummary(
+    { activeMask, x, y: { y } }, spec, { x: { max: 200, min: 700 }, yByPlot: { plot: { max: 600, min: 100 } } },
+  );
+  const values = [...y].filter((value, row) => row % 32 !== 16 && x[row]! >= 200 && x[row]! <= 700 && value >= 100 && value <= 600);
+  assert.deepEqual(summary, {
+    count: values.length, max: Math.max(...values), mean: values.reduce((sum, value) => sum + value, 0) / values.length, min: Math.min(...values),
+  });
+  assert.equal(getKnownXOrder({ x }), null);
+}
 
 console.log('scatter-fast summary stats tests passed');
 

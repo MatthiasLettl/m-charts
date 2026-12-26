@@ -1,5 +1,8 @@
-/** Work over many rows. It yields now and then, so that the page can react in between. */
-export type RowWork<T> = Generator<void, T, void>;
+/**
+ * Work over many rows. It yields now and then, so that the page can react in between.
+ * With a promise it waits for another processor. Who cannot wait goes on right away.
+ */
+export type RowWork<T> = Generator<Promise<void> | void, T, void>;
 
 /** Rows between two looks at the clock. */
 export const ROWS_PER_STEP = 1 << 16;
@@ -7,6 +10,13 @@ const SLICE_MS = 8;
 const QUIET_SLICE_MS = 5;
 /** Hidden pages have no frames. */
 const MAX_FRAME_MS = 100;
+
+/** Null without an answer, also for those who do not wait. */
+export function* waitFor<T extends object>(answer: Promise<T | null> | null): RowWork<T | null> {
+  let result: T | null = null;
+  if (answer !== null) yield answer.then((found) => { result = found; });
+  return result;
+}
 
 export function runNow<T>(work: RowWork<T>): T {
   for (;;) {

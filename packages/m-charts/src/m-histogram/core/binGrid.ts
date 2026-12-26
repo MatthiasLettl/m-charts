@@ -1,3 +1,4 @@
+import { findStart, getNext, roundUp } from '../../plot-engine/core/numberSteps.js';
 import type { KernelCells, KernelNumbers } from '../../plot-engine/core/rowKernels.js';
 
 /** Which values belong to which bin. Only values from `min` to `max` count. */
@@ -66,43 +67,6 @@ function findBinStart({ firstBin, origin, size }: BinGrid, bin: number): number 
   );
 }
 
-/** The first number that `isBefore` is false for, close to a guess. Its error comes from numbers up to `scale`. */
-export function findStart(guess: number, scale: number, isBefore: (value: number) => boolean): number {
-  const from = Number.isFinite(guess) ? guess : 0;
-  const precision = Math.max(Math.abs(from), scale, Number.MIN_VALUE / 2 ** -50) * 2 ** -50;
-  let low = from;
-  let high = from;
-  for (let step = precision; !isBefore(low); step *= 2) {
-    if (low === -Number.MAX_VALUE) return low;
-    low = Math.max(-Number.MAX_VALUE, low - step);
-  }
-  for (let step = precision; isBefore(high); step *= 2) {
-    if (high === Number.MAX_VALUE) return Infinity;
-    high = Math.min(Number.MAX_VALUE, high + step);
-  }
-  for (;;) {
-    const middle = low / 2 + high / 2;
-    if (middle <= low || middle >= high) return high;
-    if (isBefore(middle)) low = middle;
-    else high = middle;
-  }
-}
-
-const float = new Float64Array(1);
-const bits = new BigInt64Array(float.buffer);
-
-/** The number after this one. */
-export function getNext(value: number): number {
-  if (value === Infinity) return value;
-  // Adding zero turns -0 into 0.
-  float[0] = value + 0;
-  bits[0]! += value >= 0 ? 1n : -1n;
-  return float[0];
-}
-
-const float32 = new Float32Array(1);
-const bits32 = new Int32Array(float32.buffer);
-
 /** A bin for each number of a column of 8 or 16 bits. The bins of any other grid are sums of these. Null for other columns. */
 export function createNumberGrid(values: KernelNumbers): BinGrid | null {
   if (!isCompact(values)) return null;
@@ -120,13 +84,4 @@ export type CompactNumbers = Int8Array | Int16Array | Uint8Array | Uint16Array;
 
 export function isCompact(values: KernelNumbers): values is CompactNumbers {
   return values instanceof Uint8Array || values instanceof Uint16Array || values instanceof Int8Array || values instanceof Int16Array;
-}
-
-/** The smallest number from `value` on that the column can hold, as far as it matters for a comparison. */
-export function roundUp(values: KernelNumbers, value: number): number {
-  // Adding zero turns -0 into 0.
-  if (!(values instanceof Float32Array)) return values instanceof Float64Array ? value : Math.ceil(value) + 0;
-  float32[0] = value + 0;
-  if (float32[0] < value) bits32[0]! += value >= 0 ? 1 : -1;
-  return float32[0];
 }

@@ -1,10 +1,11 @@
+import type { Rows } from '../../client-data-view/core/rowList.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import type { XyRendererAppendOptions, XyRendererLike } from '../../xy-plot/engine/types.js';
-import { visitParts, type MapRowValues } from './buffers.js';
+import { visitParts } from './buffers.js';
 import type { MapCameraState } from './camera.js';
 import { MovingImages, type MovingImageBackend, type MovingImageStep } from './movingImages.js';
 import { PointImages, type PointImageBackend, type PointImageStep, type SceneFrame } from './pointImages.js';
-import { MapScene, type MapFrame, type MapImage, type MapPart, type MapSceneOptions } from './scene.js';
+import { MapScene, type MapFrame, type MapImage, type MapPart, type MapPointPart, type MapSceneOptions } from './scene.js';
 import { resolveMapSpec } from './spec.js';
 import type { MapColumns, MapLooks, MapMetricsEvent, MapPlotSpec } from './types.js';
 
@@ -34,7 +35,7 @@ export interface MapRendererOptions extends MapLooks {
   readonly onMetrics?: (metrics: MapMetricsEvent) => void;
   /** After every frame. */
   readonly onRender?: () => void;
-  readonly selectedSourceIndices?: Uint32Array;
+  readonly selectedRows?: Rows;
   readonly spec: MapPlotSpec;
 }
 
@@ -84,7 +85,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
   protected abstract drawFrame(frame: MapFrame): MapDrawMetrics | null;
   protected abstract release(): void;
   /** @internal Brings a part of the rows to the GPU before a frame needs it, see `PART_ROWS`. */
-  abstract uploadRows(source: MapRowValues, part: number): void;
+  abstract uploadRows(source: MapPointPart, part: number): void;
   /** @internal See `PointImageBackend`. */
   abstract beginImage(frame: MapFrame, options: { readonly levelCount: number; readonly maxReachPx: number }): void;
   /** @internal */
@@ -295,9 +296,7 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
       const indices = new Set<number>();
       visitParts(part.runs, (index) => indices.add(index));
       for (const index of indices) {
-        for (const values of [part.positions, part.looks, part.altitudes]) {
-          if (values !== null && 'write' in values) this.uploadRows(values, index);
-        }
+        this.uploadRows(part, index);
         if (performance.now() < endsAt) continue;
         await yieldToPage();
         if (this.isDisposed) return;
@@ -310,13 +309,8 @@ export abstract class MapRenderer implements MovingImageBackend, PointImageBacke
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
       if (this.isDisposed || this.isGesture || this.streamTimer !== undefined) return;
-      if (!this.scene.prepareLevel(PREPARE_MS)) {
-        if (!this.hasSamples) this.moving.prepare(this.scene);
-        return;
-      }
-      // The frame waited for this scale, and the one that follows goes on with the next scale.
-      if (this.scene.isCoarse && this.scene.isScaleReady()) this.scheduleDraw();
-      else this.prepareLater(0);
+      if (this.scene.prepareLevel(PREPARE_MS)) this.prepareLater(0);
+      else if (!this.hasSamples) this.moving.prepare(this.scene);
     }, delayMs);
   }
 }

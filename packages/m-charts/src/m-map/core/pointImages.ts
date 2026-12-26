@@ -1,6 +1,6 @@
 import { COVERAGE_BLOCK_ROWS, getCoverageLevels } from '../../plot-engine/core/coverage.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
-import { visitParts, type MapRowValues } from './buffers.js';
+import { visitParts } from './buffers.js';
 import type { MapFrame, MapImage, MapPart, MapPointPart } from './scene.js';
 import { MAP_UNIFORM_BYTES, writeMapUniforms } from './uniforms.js';
 
@@ -42,7 +42,8 @@ export interface PointImageBackend {
   endImage(): MapImage;
   /** Frees what only drawing needs. */
   releaseImageWork(): void;
-  uploadRows(source: MapRowValues, part: number): void;
+  /** Everything of the rows in one part, see `PART_ROWS`. */
+  uploadRows(source: MapPointPart, part: number): void;
   /** Resolves when the GPU is done with everything so far. */
   waitForGpu(): Promise<unknown>;
 }
@@ -164,9 +165,7 @@ export class PointImages {
     for (const step of createSteps(parts, getFirstRows(frame, parts), () => this.stepRows)) {
       for (const { part, runs } of step.draws) {
         for (const index of listParts(runs)) {
-          for (const values of [part.positions, part.looks, part.altitudes]) {
-            if (values !== null && 'write' in values) backend.uploadRows(values, index);
-          }
+          backend.uploadRows(part, index);
           if (performance.now() < endsAt) continue;
           await yieldToPage();
           if (this.work !== work) return;

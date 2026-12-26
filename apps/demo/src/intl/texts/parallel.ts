@@ -109,11 +109,5 @@ export const getParallelTexts = createTexts({
   'Below range: {$value}': 'Unter dem Bereich: {$value}',
   'Above range: {$value}': 'Über dem Bereich: {$value}',
 
-  'Preparing {$count} rows': '{$count} Zeilen werden vorbereitet',
-  '{$count} rows': '{$count} Zeilen',
-  '{$done} of {$total} rows': '{$done} von {$total} Zeilen',
-  'Generate {$count} rows locally': '{$count} Zeilen hier erzeugen',
-  'The shared scatter, histogram, and parallel dataset is generated in this browser and retained in IndexedDB. Nothing is uploaded. It uses about {$size} of browser storage.':
-    'Streudiagramm, Histogramm und parallele Koordinaten teilen sich diesen Datensatz. Er wird in diesem Browser erzeugt und dort gespeichert (IndexedDB). Nichts wird hochgeladen. Er braucht etwa {$size}.',
 });
 export type ParallelTexts = ReturnType<typeof getParallelTexts>;

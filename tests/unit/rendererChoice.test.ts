@@ -39,7 +39,7 @@ async function choose(renderer: PlotRenderer, adapter: object | null, webgl: Web
       };
     } }),
   } });
-  const plot = await mountPlot({ renderer },
+  const plot = await mountPlot({ renderer }, undefined,
     () => { calls.push('webgpu'); return createPlot(); }, () => { calls.push('webgl2'); return createPlot(); });
   return { calls, plot, released };
 }

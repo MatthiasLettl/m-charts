@@ -119,6 +119,7 @@ export function getParallelStreamTarget(plot: ParallelFastPlotInstance): Paralle
 type EngineRenderer = Omit<ParallelFastRendererLike, 'updateClientViewBuffers'> & {
   updateClientViewBuffers?(buffers: ParallelBuffers, selected?: MarkedRows): Promise<void>;
   updateSelectedRows?(selected: MarkedRows): ParallelWebgl2SelectedUpdateMetrics;
+  findBrushedRows?(buffers: ParallelBuffers, brushIntervals: ParallelBrushIntervals): MarkedRows | null;
 };
 
 export interface ParallelEngineDependencies {
@@ -339,9 +340,8 @@ export function createParallelEngine(
     brushIntervals = cloneBrushIntervals(nextBrushIntervals);
     optionsState = { ...optionsState, brushIntervals };
     activeBrushes = getActiveBrushes(brushIntervals, optionsState.buffers);
-    // Brush previews drive the lightweight DOM overlay only. In particular,
-    // the WebGPU renderer turns brush updates into a full density aggregation,
-    // so keep its committed membership unchanged until the gesture finishes.
+    // The picture can follow a preview, while the committed rows stay the same until the gesture ends.
+    if (phase === 'preview') renderer?.previewBrushes?.(brushIntervals);
     if (
       phase === 'commit' &&
       (activeBrushes.length === 0 || renderer?.selectByBrushes === undefined)
@@ -378,6 +378,7 @@ export function createParallelEngine(
     committedBrushIntervals = null;
     optionsState = { ...optionsState, brushIntervals };
     activeBrushes = getActiveBrushes(brushIntervals, optionsState.buffers);
+    endBrushPreview();
     emitter.emit('brushcancel', {
       ...createParallelBrushEvent({
         activeBrushes,
@@ -390,6 +391,11 @@ export function createParallelEngine(
       phase: 'cancel',
     });
     syncBrushOverlay();
+  }
+
+  /** Shows the selected rows again, unless a brush is still being dragged. */
+  function endBrushPreview(): void {
+    if (committedBrushIntervals === null) renderer?.previewBrushes?.(null);
   }
 
   function computeSelectionForBrushIntervals(
@@ -433,6 +439,7 @@ export function createParallelEngine(
             source,
             options,
           );
+          endBrushPreview();
           selectAppendedRows();
         },
         (error: unknown) => {
@@ -662,6 +669,7 @@ export function createParallelEngine(
     );
     renderer.updateAxisViewports?.(axisViewports);
     renderer.updateBrushIntervals?.(committedBrushIntervals ?? brushIntervals);
+    if (committedBrushIntervals !== null) renderer.previewBrushes?.(brushIntervals);
     createHoverRenderer();
     // Hovering goes on after a lost context.
     canvas.style.opacity = hoverState.dimBackground ? '0.25' : '';
@@ -915,7 +923,9 @@ export function createParallelEngine(
   }
 
   function showSelectedRows(): ParallelWebgl2SelectedUpdateMetrics | undefined {
-    return renderer?.updateSelectedRows?.(selected) ?? renderer?.updateSelectedSourceIndices(optionsState.buffers, selected.rows);
+    const metrics = renderer?.updateSelectedRows?.(selected) ?? renderer?.updateSelectedSourceIndices(optionsState.buffers, selected.rows);
+    endBrushPreview();
+    return metrics;
   }
 
   function applySelectedVisual(): void {
@@ -1450,7 +1460,7 @@ export function createParallelEngine(
           // The rows of a brush change with the visible ones, so that one picture shows both.
           const committedNow = committedBrushIntervals ?? brushIntervals;
           const nextRows = getActiveBrushes(committedNow, requestedBuffers).length === 0
-            ? selected : getMarkedRows(selectByBrushes(requestedBuffers, committedNow));
+            ? selected : activeRenderer.findBrushedRows?.(requestedBuffers, committedNow) ?? getMarkedRows(selectByBrushes(requestedBuffers, committedNow));
           void activeRenderer.updateClientViewBuffers!(requestedBuffers, nextRows).then(() => {
             if (disposed || optionsState.buffers !== requestedBuffers || renderer !== activeRenderer) return;
             activeRenderer.updateTheme(optionsState.theme);
@@ -1530,6 +1540,7 @@ export function createParallelEngine(
           brushIntervals = preview;
           optionsState = { ...optionsState, brushIntervals };
           activeBrushes = getActiveBrushes(brushIntervals, optionsState.buffers);
+          renderer?.previewBrushes?.(brushIntervals);
         }
         syncBrushOverlay();
         syncInspectionOverlay();

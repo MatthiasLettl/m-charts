@@ -132,27 +132,27 @@ export async function compareThreads(rowCount: number, rounds = 5) {
     };
   }
 
-  const tally = ({ codes, x, y }: typeof plain): RowCounting => ({
+  const count = ({ codes, x, y }: typeof plain): RowCounting => ({
     cells: { starts: Float64Array.from({ length: 65 }, (_, cell) => cell * 2 ** 18), values: x },
     classes: { base: 0, count: 256, paints: [{ op: 'codes', palette: Uint32Array.from({ length: 256 }, (_, code) => code), rows: { op: 'all' }, values: codes }] },
     marked: { max: 5e6, min: 0, op: 'range', values: y }, rows: { mask, op: 'mask' },
   });
-  const [oneTally, allTally] = [createRowCounter(tally(plain))!, createRowCounter(tally(shared))!];
-  const toText = ({ counts, firstRows, firstValues, marked }: ReturnType<typeof oneTally.count>) => JSON.stringify([counts, firstRows, firstValues, marked]);
+  const [oneRowCounter, allRowCounter] = [createRowCounter(count(plain))!, createRowCounter(count(shared))!];
+  const toText = ({ counts, firstRows, firstValues, marked }: ReturnType<typeof oneRowCounter.count>) => JSON.stringify([counts, firstRows, firstValues, marked]);
   result.count = {
-    isSame: toText(oneTally.count(0, rowCount)) === toText(allTally.count(0, rowCount)),
-    oneThreadMs: time(() => oneTally.count(0, rowCount)), threadsMs: time(() => allTally.count(0, rowCount)),
+    isSame: toText(oneRowCounter.count(0, rowCount)) === toText(allRowCounter.count(0, rowCount)),
+    oneThreadMs: time(() => oneRowCounter.count(0, rowCount)), threadsMs: time(() => allRowCounter.count(0, rowCount)),
   };
 
   // The page does not wait for these.
   const { codes } = shared;
   const [later, measured, tallied] = await Promise.all([
     createNumberCounter({ counted: codes, rows: { mask, op: 'mask' } })!.countLater(0, rowCount),
-    createRowRunner(kernels.combined!(shared))!.runLater(0, rowCount), allTally.countLater(0, rowCount),
+    createRowRunner(kernels.combined!(shared))!.runLater(0, rowCount), allRowCounter.countLater(0, rowCount),
   ]);
   const byNumber = (values: Uint8Array) => createNumberCounter({ counted: values, rows: { mask, op: 'mask' } })!;
   result.later = {
-    isSame: later !== null && tallied !== null && isSame(later, byNumber(plain.codes).count(0, rowCount)) && toText(tallied) === toText(oneTally.count(0, rowCount)) &&
+    isSame: later !== null && tallied !== null && isSame(later, byNumber(plain.codes).count(0, rowCount)) && toText(tallied) === toText(oneRowCounter.count(0, rowCount)) &&
       JSON.stringify(measured) === JSON.stringify(createRowRunner(kernels.combined!(plain))!.run(0, rowCount)),
     oneThreadMs: time(() => byNumber(plain.codes).count(0, rowCount)), threadsMs: time(() => byNumber(codes).count(0, rowCount)),
   };
