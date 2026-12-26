@@ -2,9 +2,9 @@ import { CHUNK_ROWS, type RowMaker, splitRows } from '../rowMaker.ts';
 import { createChunkRandom, createRandom } from './random.ts';
 
 export interface Stars {
+  /** The temperature, which also gives the color. Odd numbers are clouds of gas, so that a star needs no further column. */
+  readonly kelvin: Uint16Array;
   readonly size: Float32Array;
-  /** Place in a palette of 512 tones, see `getKelvin` and `starColorMaker`. */
-  readonly tone: Uint16Array;
   readonly x: Float32Array;
   readonly y: Float32Array;
 }
@@ -33,12 +33,15 @@ function toRgb(kelvin: number): readonly [number, number, number] {
 }
 const pack = (red: number, green: number, blue: number, alpha: number) => (red << 24 | green << 16 | blue << 8 | alpha) >>> 0;
 
-/** Colors for 256 temperatures. The first half is stars, the second one glowing gas. */
-function createPalette(isDark: boolean): Uint32Array {
-  return Uint32Array.from({ length: 512 }, (_, index) => {
+/** All temperatures, first those of 256 stars from red to blue, and then those of the gas. */
+export const KELVIN = Uint16Array.from({ length: 512 }, (_, index) => Math.round(1300 + 7000 * ((index & 255) / 255) ** 1.5) * 2 + (index >> 8));
+
+/** Their colors as 0xRRGGBBAA. */
+export function createStarPalette(isDark: boolean): Uint32Array {
+  return Uint32Array.from(KELVIN, (kelvin, index) => {
     const share = (index & 255) / 255;
     if (index >= 256) return isDark ? pack(255, 70 + 60 * share, 130 + 60 * share, 235) : pack(190, 20 + 30 * share, 90 + 30 * share, 235);
-    const [red, green, blue] = toRgb(2600 + 14_000 * share ** 1.5);
+    const [red, green, blue] = toRgb(kelvin);
     if (isDark) {
       // More color than the eye would see, as in pictures of long exposure.
       const mean = (red + green + blue) / 3;
@@ -69,23 +72,21 @@ function createClouds(random: () => number): (x: number, y: number) => number {
 }
 
 const SEED = 20_261_225;
-/** The temperatures of all tones, in Kelvin. */
-const KELVIN = Uint16Array.from({ length: 512 }, (_, tone) => 2600 + 14_000 * ((tone & 255) / 255) ** 1.5);
-export const getKelvin = (tone: number) => KELVIN[tone]!;
 
 /** One color for each star, for a dark or for a light sky. */
-export const starColorMaker: RowMaker<{ readonly isDark: boolean; readonly tone: Uint16Array }, { readonly color: Uint32Array }> = {
-  countRows: ({ tone }) => tone.length,
+export const starColorMaker: RowMaker<{ readonly isDark: boolean; readonly kelvin: Uint16Array }, { readonly color: Uint32Array }> = {
+  countRows: ({ kelvin }) => kelvin.length,
   getColumns: () => ({ color: 'u32' }),
   kind: 'star-colors',
-  start({ isDark, tone }) {
-    const starts = splitRows(tone.length);
-    const palette = createPalette(isDark);
+  start({ isDark, kelvin }) {
+    const starts = splitRows(kelvin.length);
+    const colors = new Uint32Array(KELVIN.at(-1)! + 1);
+    createStarPalette(isDark).forEach((value, index) => { colors[KELVIN[index]!] = value; });
     return {
       starts,
       fill(chunk, { color }) {
         const start = starts[chunk]!;
-        for (let row = 0; row < color.length; row += 1) color[row] = palette[tone[start + row]!]!;
+        for (let row = 0; row < color.length; row += 1) color[row] = colors[kelvin[start + row]!]!;
       },
     };
   },
@@ -121,7 +122,7 @@ const EDGE = 5;
  */
 export const starMaker: RowMaker<{ readonly rows: number }, Stars> = {
   countRows: ({ rows }) => rows,
-  getColumns: () => ({ size: 'f32', tone: 'u16', x: 'f32', y: 'f32' }),
+  getColumns: () => ({ kelvin: 'u16', size: 'f32', x: 'f32', y: 'f32' }),
   kind: 'stars',
   order: { key: 'x', max: EDGE, min: -EDGE },
   start({ rows }) {
@@ -132,7 +133,7 @@ export const starMaker: RowMaker<{ readonly rows: number }, Stars> = {
   },
 };
 
-function fillStars(chunk: number, { size, tone, x, y }: Stars, secretEvery: number, { clouds, clusters, halo }: ReturnType<typeof createSky>): void {
+function fillStars(chunk: number, { kelvin, size, x, y }: Stars, secretEvery: number, { clouds, clusters, halo }: ReturnType<typeof createSky>): void {
   const random = createChunkRandom(SEED + 1, chunk);
   const gauss = createGauss(random);
   const start = chunk * CHUNK_ROWS;
@@ -153,7 +154,7 @@ function fillStars(chunk: number, { size, tone, x, y }: Stars, secretEvery: numb
       x[row] = px;
       y[row] = py;
       size[row] = 1.6;
-      tone[row] = 150 + (r > 8 ? 0 : r > 3 ? 40 : 90);
+      kelvin[row] = KELVIN[150 + (r > 8 ? 0 : r > 3 ? 40 : 90)]!;
       continue;
     }
     const kind = random();
@@ -166,7 +167,7 @@ function fillStars(chunk: number, { size, tone, x, y }: Stars, secretEvery: numb
       share = 0.16 + 0.16 * random();
     } else if (kind < 0.67) {
       // The arms get wider and thinner towards the outside.
-      radius = 0.1 - 0.27 * Math.log(1 - random() * 0.965);
+      radius = 0.1 - 0.27 * Math.log(1 - random() * 0.9998);
       const pick = random();
       const arm = pick < 0.36 ? ARMS[0]! : pick < 0.72 ? ARMS[1]! : pick < 0.86 ? ARMS[2]! : ARMS[3]!;
       let spread = 0;
@@ -183,7 +184,7 @@ function fillStars(chunk: number, { size, tone, x, y }: Stars, secretEvery: numb
       share = 0.3 + 0.5 * young * random() + 0.12 * Math.min(1, radius);
     } else if (kind < 0.86) {
       // The disk between the arms.
-      radius = -0.3 * Math.log(1 - random() * 0.985);
+      radius = -0.3 * Math.log(1 - random() * 0.9995);
       angle = random() * 2 * Math.PI;
       [px, py] = [radius * Math.cos(angle), radius * Math.sin(angle)];
       share = 0.2 + 0.22 * random() + 0.1 * Math.min(1, radius);
@@ -208,7 +209,7 @@ function fillStars(chunk: number, { size, tone, x, y }: Stars, secretEvery: numb
       share = 0.2 + 0.1 * random();
     } else if (kind < 0.98) {
       // A small companion at the end of an arm.
-      radius = 0.05 * -Math.log(1 - random() * 0.995);
+      radius = 0.05 * -Math.log(1 - random() * 0.9999);
       angle = random() * 2 * Math.PI + radius * 14;
       [px, py] = [1.14 + radius * Math.cos(angle) * 1.3, -0.62 + radius * Math.sin(angle) * 0.8];
       share = 0.35 + 0.35 * random();
@@ -219,7 +220,7 @@ function fillStars(chunk: number, { size, tone, x, y }: Stars, secretEvery: numb
     }
     x[row] = Math.max(-EDGE, Math.min(EDGE, px));
     y[row] = py;
-    tone[row] = (isGas ? 256 : 0) + Math.max(0, Math.min(255, Math.round(share * 255)));
+    kelvin[row] = KELVIN[(isGas ? 256 : 0) + Math.max(0, Math.min(255, Math.round(share * 255)))]!;
     // Few stars are large.
     const brightness = random();
     size[row] = brightness > 0.9995 ? 3.2 + 2.6 * random() : brightness > 0.985 ? 1.9 + random() : 0.9 + 0.7 * random();

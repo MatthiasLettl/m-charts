@@ -32,7 +32,8 @@ const needsRowCheck = (rows: number, renderer: ResolvedDemoRenderer) =>
   rows > (renderer === 'webgpu' ? ALWAYS_BOUND_ROWS : 2048 ** 2);
 
 /** Throws when the renderer cannot draw so many rows on this device. */
-async function checkRows(rows: number, renderer: ResolvedDemoRenderer): Promise<void> {
+export async function checkRows(rows: number, renderer: ResolvedDemoRenderer): Promise<void> {
+  if (!needsRowCheck(rows, renderer)) return;
   if (renderer === 'webgl2') return checkWebglRows(rows);
   const { limits } = await diagnoseWebgpuSupport();
   // Without an adapter the chart shows its own message.

@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 
+import { createScatterClientDataView } from '@matthiaslettl/m-charts';
+
 import { earthMaker, travel } from '../../apps/demo/src/data/lab/earth.ts';
 import { createFlock, FLIGHTS } from '../../apps/demo/src/data/lab/flock.ts';
-import { getKelvin, SECRET, SECRET_STARS, starColorMaker, starMaker } from '../../apps/demo/src/data/lab/galaxy.ts';
+import { createStarPalette, KELVIN, SECRET, SECRET_STARS, starColorMaker, starMaker } from '../../apps/demo/src/data/lab/galaxy.ts';
 import { FIRST_STRANGE, getHabit, homeMaker, KILOWATTS } from '../../apps/demo/src/data/lab/homes.ts';
 import { LAND_COLUMNS, readLand } from '../../apps/demo/src/data/lab/land.ts';
 import { breakLines, placeLetters } from '../../apps/demo/src/data/lab/letters.ts';
 import { createRandom } from '../../apps/demo/src/data/lab/random.ts';
 import { createRangeMask, findRow, RIDE_DOMAINS, wallRideMaker } from '../../apps/demo/src/data/lab/rides.ts';
-import { type Rule, RULE_COLORS, ruleMaker } from '../../apps/demo/src/data/lab/rules.ts';
+import { createStarCounter, describeRule, kelvinCounter, type Rule, TRIANGLE } from '../../apps/demo/src/data/lab/rules.ts';
 import { createSensors, SENSOR_KEYS, SENSOR_RANGE } from '../../apps/demo/src/data/lab/sensors.ts';
 import { swarmMaker } from '../../apps/demo/src/data/lab/swarm.ts';
 import { CHUNK_ROWS, makeRows } from '../../apps/demo/src/data/rowMaker.ts';
@@ -43,12 +45,14 @@ const stars = makeRows(starMaker, { rows: 60_000 });
 assert.ok(isSorted(stars.x));
 const hidden = stars.x.reduce((sum, x, row) => sum + Number(Math.hypot(x - SECRET.x, stars.y[row]! - SECRET.y) < SECRET.radius * 1.5), 0);
 assert.ok(hidden >= SECRET_STARS * 0.9, `the logo has ${hidden} stars`);
-assert.ok(stars.tone.every((tone) => getKelvin(tone) >= 1000 && getKelvin(tone) <= 40_000));
-const { color } = makeRows(starColorMaker, { isDark: true, tone: stars.tone });
-assert.ok(color.every((value, row) => value === color[stars.tone.indexOf(stars.tone[row]!)]));
+assert.equal(new Set(KELVIN).size, KELVIN.length);
+assert.ok(stars.kelvin.every((kelvin) => KELVIN.includes(kelvin)));
+const { color } = makeRows(starColorMaker, { isDark: true, kelvin: stars.kelvin });
+const palette = createStarPalette(true);
+assert.ok(color.every((value, row) => value === palette[KELVIN.indexOf(stars.kelvin[row]!)]));
 // More stars keep the first ones, also those of the logo.
 {
-  const list = ({ size, tone, x, y }: typeof stars) => Array.from(x, (value, row) => [value, y[row], size[row], tone[row]].join());
+  const list = ({ kelvin, size, x, y }: typeof stars) => Array.from(x, (value, row) => [value, y[row], size[row], kelvin[row]].join());
   const [few, many] = [4 * CHUNK_ROWS, 5 * CHUNK_ROWS + 99].map((rows) => list(makeRows(starMaker, { rows })));
   const found = new Set(many);
   assert.equal(many!.length, 5 * CHUNK_ROWS + 99);
@@ -63,18 +67,26 @@ for (const count of [1000, 700_001]) {
   assert.ok(swarm.color.every((color) => color !== 0));
 }
 
-// All three looks of a rule agree about the rows they change.
-const hot = 200;
-const rows = { size: Float32Array.of(1, 2, 3), tone: Uint16Array.of(0, hot, hot + 1) };
-const applyRule = (rule: Rule) => {
-  const matches = new Int32Array(1);
-  return { ...makeRows(ruleMaker, { matches, rule, stars: rows }), matches: matches[0] };
-};
-assert.deepEqual(applyRule({ above: getKelvin(hot), isDark: true, look: 'color' }), { color: Uint32Array.of(RULE_COLORS.dark[0], RULE_COLORS.dark[0], RULE_COLORS.dark[1]), matches: 1 });
-assert.deepEqual(applyRule({ above: getKelvin(0), isDark: false, look: 'alone' }), { activeMask: Uint32Array.of(0b110), matches: 2 });
-const triangles = applyRule({ above: getKelvin(hot), isDark: true, look: 'shape' });
-assert.deepEqual([...triangles.shape!], [0, 0, 2]);
-assert.ok(triangles.size![2]! > rows.size[2]!);
+// All three looks of a rule agree about the stars that they change.
+{
+  const [cold, warm, hot] = [KELVIN[10]!, KELVIN[200]!, KELVIN[201]!];
+  const kelvin = Uint16Array.of(cold, warm, hot);
+  const evaluate = (rule: Rule) => {
+    const view = createScatterClientDataView({ columns: { ids: ['a', 'b', 'c'], x: Float32Array.of(1, 2, 3), y: { y: Float32Array.of(1, 2, 3) } }, fields: { kelvin: { kind: 'numeric', values: kelvin } }, state: describeRule(rule) });
+    const { activeSourceIndices, styles } = view.evaluate();
+    return { colors: [...styles.color!.values], rows: [...activeSourceIndices], shapes: styles.shape && [...styles.shape.values] };
+  };
+  const glowing = evaluate({ above: warm, isDark: true, look: 'color' });
+  assert.deepEqual([glowing.colors, glowing.rows], [[0x5a_60_78_70, 0x5a_60_78_70, 0xff_b0_20_ff], [0, 1, 2]]);
+  assert.deepEqual(evaluate({ above: cold, isDark: true, look: 'alone' }).rows, [1, 2]);
+  const triangles = evaluate({ above: warm, isDark: true, look: 'shape' });
+  assert.deepEqual([triangles.colors, triangles.shapes], [[10, 200, 201].map((index) => palette[index]), [0, 0, TRIANGLE.shape]]);
+}
+{
+  const { kelvin } = makeRows(starMaker, { rows: CHUNK_ROWS + 5000 });
+  const countHotter = createStarCounter(makeRows(kelvinCounter, { kelvin }).counts);
+  for (const above of [0, 5000, 9000, 20_000]) assert.equal(countHotter(above), kelvin.reduce((sum, value) => sum + Number(value > above), 0));
+}
 
 // Rides of one day, inside of what the charts show.
 const rides = makeRows(wallRideMaker, { rows: 20_000 });

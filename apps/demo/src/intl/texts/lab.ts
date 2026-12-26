@@ -192,6 +192,7 @@ export const getLabTexts = createTexts({
   'The last rule took': 'Dauer der letzten Regel',
   'You decide how each row looks and what each gesture does. Move the slider and watch both the stars and the code.':
     'Du bestimmst, wie jede Zeile aussieht und was jede Geste tut. Schieb den Regler und beobachte die Sterne und den Code.',
+  '{$matches :number} stars match.': '{$matches :number} Sterne passen.',
   '{$matches :number} stars match. Done in {$time :number} ms.': '{$matches :number} Sterne passen. Fertig in {$time :number} ms.',
   'The code for this': 'Der Code dafür',
   'Copy the code': 'Code kopieren',

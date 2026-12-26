@@ -1,22 +1,25 @@
 import { Check, ChevronDown, Copy } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createScatterClientDataView } from '@matthiaslettl/m-charts';
 
 import { Button } from '../../components/ui/button.tsx';
 import { Code } from '../../components/ui/code.tsx';
 import { createLazyIndexedArray } from '../../data/identity.ts';
 import { loadStars } from '../../data/lab/loadLabRows.ts';
-import { RULE_LOOKS, type RuleLook } from '../../data/lab/rules.ts';
-import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
+import { createStarCounter, describeRule, kelvinCounter, type Rule, RULE_COLORS, RULE_LOOKS, type RuleLook, TRIANGLE } from '../../data/lab/rules.ts';
+import { deriveRows } from '../../data/loadRows.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
+import { checkRows } from '../../state/demoRows.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
-import { createRuler } from './createRuler.ts';
 import { DragShape } from './DragShape.tsx';
+import { isNewPicture } from './frameMeter.ts';
 import { LabChoice, LabSlider } from './LabControls.tsx';
 import { PlotHost } from './PlotHost.tsx';
 import { BLEED, createSky, getSkyTheme, SKY, toCssColor, type Sky, ZOOM } from './skyPlot.ts';
 import { Stage } from './Stage.tsx';
+import { getStarCounts } from './starCounts.ts';
 import { steerSky, useSteeringKeys } from './steering.ts';
 import { useLabParam } from './useLabParam.ts';
 import { useLabRun, type LabRun, type LabTools } from './useLabRun.ts';
@@ -28,30 +31,29 @@ const LOOK_NAMES = { alone: 'stand alone', color: 'glow', shape: 'be triangles' 
 /** Close enough to see shapes. */
 const CLOSE = { span: 0.03, x: 0.8, y: -0.43 } as const;
 
-interface Rules extends LabRun { readonly apply: (rule: Parameters<ReturnType<typeof createRuler>['apply']>[0]) => void; readonly sky: Sky }
+interface Rules extends LabRun {
+  readonly apply: (rule: Rule) => void;
+  readonly countHotter: (above: number) => number;
+  readonly sky: Sky;
+}
+
 
 /** The code behind what is on the stage, as an application would write it. */
-function writeCode(above: number, look: RuleLook, drag: Drag, note: string): string {
+function writeCode({ above, isDark, look }: Rule, drag: Drag, note: string): string {
   const action = drag === 'zoom' ? "{ action: 'zoom', axisMode: 'xy' }" : `'${drag}'`;
-  const rule = {
-    alone: `const activeMask = new Uint32Array(Math.ceil(rows / 32));
-for (let row = 0; row < rows; row += 1) {
-  if (kelvin[row] > ${above}) {
-    activeMask[row >>> 5] |= 1 << (row & 31);
-  }
-}
-plot.update({ columns: { ...columns, activeMask } });`,
-    color: `const color = new Uint32Array(rows);
-for (let row = 0; row < rows; row += 1) {
-  color[row] = kelvin[row] > ${above} ? GLOW : DIM;
-}
-plot.update({ columns: { ...columns, color } });`,
-    shape: `const shape = new Uint8Array(rows);
-for (let row = 0; row < rows; row += 1) {
-  shape[row] = kelvin[row] > ${above} ? TRIANGLE : CIRCLE;
-}
-plot.update({ columns: { ...columns, shape, size } });`,
-  }[look];
+  const isHot = `{ field: 'kelvin', op: 'gt', value: ${above} }`;
+  const channels = look === 'shape' ? `shape: { op: 'constant', value: ${TRIANGLE.shape} },
+    size: { op: 'constant', value: ${TRIANGLE.size} },` : `color: { op: 'constant', value: '${RULE_COLORS[isDark ? 'dark' : 'light'].glow}' },`;
+  const rule = look === 'alone' ? `view.updateFilter('rule', {
+  id: 'rule',
+  predicate: ${isHot},
+});` : `view.updateStyle('rule', {
+  id: 'rule',
+  when: ${isHot},
+  channels: {
+    ${channels}
+  },
+});`;
   return `// ${note}
 ${rule}
 
@@ -68,51 +70,59 @@ export function RulesExperiment() {
   const t = useTexts(getLabTexts);
   const { themeMode } = useThemeMode();
   const [renderer] = useDemoRenderer();
-  const [count] = useState(() => (drawsOnCpu() ? 200_000 : isSmallDevice() ? 1_000_000 : 10_000_000));
+  const [counts] = useState(getStarCounts);
+  const [points, setPoints] = useLabParam('points', counts);
+  const count = Number(points);
   const [above, setAbove] = useState(9000);
   const [look, setLook] = useLabParam('look', RULE_LOOKS);
   const [drag, setDrag] = useState<Drag>('pan');
-  const [result, setResult] = useState<{ readonly matches: number; readonly milliseconds: number } | null>(null);
+  /** Null until somebody changes the rule. */
+  const [milliseconds, setMilliseconds] = useState<number | null>(null);
   const isDark = themeMode === 'dark';
-  const latestRef = useRef({ above, isDark, look });
-  useEffect(() => { latestRef.current = { above, isDark, look }; }, [above, isDark, look]);
+  const rule = useMemo((): Rule => ({ above, isDark, look }), [above, isDark, look]);
+  const latestRef = useRef(rule);
+  useEffect(() => { latestRef.current = rule; }, [rule]);
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Rules> => {
     onProgress(0);
+    await checkRows(count, renderer === 'webgl2' ? 'webgl2' : 'webgpu');
     const stars = await loadStars(count, signal, onProgress);
     onProgress(null);
-    const own = { colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(count, String), size: stars.size, x: stars.x, y: { y: stars.y } };
-    let sky: Sky | null = null;
-    const ruler = createRuler(stars, ({ matches, ...columns }, startedAt) => {
-      sky!.plot.update({ columns: { ...own, ...columns } });
-      setResult({ matches, milliseconds: performance.now() - startedAt });
-    }, fail, signal);
+    const countHotter = createStarCounter((await deriveRows(kelvinCounter, { kelvin: stars.kelvin }, signal)).counts);
+    const columns = { ids: createLazyIndexedArray(stars.x.length, String), size: stars.size, x: stars.x, y: { y: stars.y } };
     const first = latestRef.current;
-    const startedAt = performance.now();
-    const { matches, ...columns } = await ruler.start(first);
-    const milliseconds = performance.now() - startedAt;
-    sky = await createSky(host, {
-      canvasLabel: '', columns: { ...own, ...columns }, fail, meter, radius: 1,
-      // New looks for every row reach the graphics card sooner with WebGL2.
-      renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(first.isDark ? 'dark' : 'light'),
+    const view = createScatterClientDataView({ columns, fields: { kelvin: { kind: 'numeric', values: stars.kelvin } }, state: describeRule(first) });
+    const sky = await createSky(host, {
+      canvasLabel: '', clientView: { view }, columns, fail, meter, radius: 1, renderer, signal, theme: getSkyTheme(first.isDark ? 'dark' : 'light'),
       ...(first.look === 'shape' ? { start: () => CLOSE } : {}),
     });
-    const { dispose, plot } = sky;
-    setResult({ matches, milliseconds });
+    let shown = first;
+    let startedAt: number | null = null;
+    sky.plot.on('metrics', (event) => {
+      if (startedAt === null || !isNewPicture(event)) return;
+      setMilliseconds(performance.now() - startedAt);
+      startedAt = null;
+    });
     return {
-      apply: ruler.apply,
-      dispose() {
-        dispose();
-        setResult(null);
+      apply(next) {
+        if (next === shown) return;
+        shown = next;
+        startedAt ??= performance.now();
+        view.replaceState({ ...view.exportState(), ...describeRule(next) });
       },
-      info: plot.getDiagnostics(), sky,
+      dispose() {
+        sky.dispose();
+        view.dispose();
+        setMilliseconds(null);
+      },
+      countHotter, info: sky.plot.getDiagnostics(), sky,
     };
   }, [count, renderer]);
   const session = useLabRun(create);
   const { hostRef, run } = session;
   const sky = run?.sky ?? null;
   useEffect(() => { sky?.plot.update({ theme: getSkyTheme(themeMode) }); }, [sky, themeMode]);
-  useEffect(() => { run?.apply({ above, isDark, look }); }, [above, isDark, look, run]);
+  useEffect(() => { run?.apply(rule); }, [rule, run]);
   useEffect(() => {
     const action = drag === 'zoom' ? ZOOM : drag;
     sky?.setGestures({ 'double-click': 'undo', drag: action, 'touch-drag': action });
@@ -127,7 +137,8 @@ export function RulesExperiment() {
     if (next === 'shape') void sky?.fly(CLOSE, 1600);
     else if (look === 'shape') void sky?.fly(sky.home(), 1200);
   };
-  const code = useMemo(() => writeCode(above, look, drag, t('Your rule, for {$count :number} rows', { count })), [above, count, drag, look, t]);
+  const code = useMemo(() => writeCode(rule, drag, t('Your rule, for {$count :number} rows', { count })), [count, drag, rule, t]);
+  const matches = useMemo(() => run?.countHotter(above) ?? null, [above, run]);
   return (
     <Stage
       background={toCssColor(SKY[themeMode])}
@@ -137,15 +148,14 @@ export function RulesExperiment() {
           <LabSlider format={(value) => t('{$value :number} K', { value })} label={t('Stars hotter than')} max={16_000} min={3000} onChange={setAbove} step={100} testId="lab-above" value={above} />
           <LabChoice<RuleLook> label={t('should')} onChange={chooseLook} options={RULE_LOOKS.map((value) => [value, t(LOOK_NAMES[value])] as const)} testId="lab-look" value={look} />
           <LabChoice<Drag> label={t('and dragging')} onChange={setDrag} options={DRAGS.map((value) => [value, t(DRAG_NAMES[value])] as const)} testId="lab-drag-choice" value={drag} />
+          <LabChoice label={t('Stars')} onChange={setPoints} options={[...counts].sort((a, b) => Number(a) - Number(b)).map((value) => [value, t.compact(Number(value))] as const)} testId="lab-points" value={points} />
           <CodeFold code={code} />
         </>
       )}
       facts={[
         { isShort: true, label: t('Stars'), value: t('{$count :number} stars', { count }) },
-        ...(result === null ? [] : [
-          { label: t('Match your rule'), value: t.number(result.matches) },
-          { label: t('The last rule took'), value: t('{$value} ms', { value: t.number(Math.round(result.milliseconds)) }) },
-        ]),
+        ...(matches === null ? [] : [{ label: t('Match your rule'), value: t.number(matches) }]),
+        ...(milliseconds === null ? [] : [{ label: t('The last rule took'), value: t('{$value} ms', { value: t.number(Math.round(milliseconds)) }) }]),
       ]}
       isImmersive
       session={session}
@@ -156,7 +166,12 @@ export function RulesExperiment() {
         <PlotHost hostRef={hostRef} />
         <DragShape plot={sky?.plot ?? null} />
       </div>
-      {run === null ? null : <CodePanel code={code} status={result === null ? '' : t('{$matches :number} stars match. Done in {$time :number} ms.', { matches: result.matches, time: Math.round(result.milliseconds) })} />}
+      {matches === null ? null : (
+        <CodePanel
+          code={code}
+          status={milliseconds === null ? t('{$matches :number} stars match.', { matches }) : t('{$matches :number} stars match. Done in {$time :number} ms.', { matches, time: Math.round(milliseconds) })}
+        />
+      )}
     </Stage>
   );
 }

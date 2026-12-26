@@ -4,7 +4,7 @@ import { earthMaker } from './lab/earth.ts';
 import { starColorMaker, starMaker } from './lab/galaxy.ts';
 import { homeMaker } from './lab/homes.ts';
 import { wallRideMaker } from './lab/rides.ts';
-import { ruleMaker } from './lab/rules.ts';
+import { kelvinCounter } from './lab/rules.ts';
 import { swarmMaker } from './lab/swarm.ts';
 import { rideRowMaker } from './rideTable.ts';
 import { rowFieldMaker } from './rowFields.ts';
@@ -14,7 +14,7 @@ import { taxiRowMaker } from './taxiRides.ts';
 import { turbineRowMaker } from './windTurbines.ts';
 
 const MAKERS = [
-  benchmarkRowMaker, earthMaker, flightRowMaker, homeMaker, rideRowMaker, rowFieldMaker, ruleMaker, starColorMaker, starMaker, swarmMaker, taxiRowMaker,
+  benchmarkRowMaker, earthMaker, flightRowMaker, homeMaker, kelvinCounter, rideRowMaker, rowFieldMaker, starColorMaker, starMaker, swarmMaker, taxiRowMaker,
   turbineRowMaker, wallRideMaker,
 ] as readonly unknown[] as readonly RowMaker<unknown>[];
 

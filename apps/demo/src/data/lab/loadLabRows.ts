@@ -6,11 +6,11 @@ export type Progress = (share: number) => void;
 
 export const loadStars = (rows: number, signal: AbortSignal, onProgress?: Progress): Promise<Stars> => loadRows(starMaker, { rows }, signal, { onProgress });
 
-export const colorStars = async (tone: Uint16Array, isDark: boolean, signal: AbortSignal): Promise<Uint32Array> =>
-  (await deriveRows(starColorMaker, { isDark, tone }, signal)).color;
+export const colorStars = async (kelvin: Uint16Array, isDark: boolean, signal: AbortSignal): Promise<Uint32Array> =>
+  (await deriveRows(starColorMaker, { isDark, kelvin }, signal)).color;
 
 export async function loadSwarm(rows: number, isDark: boolean, signal: AbortSignal): Promise<Swarm> {
-  const { tone, x, y } = await loadStars(Math.min(SEED_STARS, rows), signal);
-  const seeds = { color: await colorStars(tone, isDark, signal), x, y };
+  const { kelvin, x, y } = await loadStars(Math.min(SEED_STARS, rows), signal);
+  const seeds = { color: await colorStars(kelvin, isDark, signal), x, y };
   return loadRows(swarmMaker, { rows, seeds }, signal);
 }

@@ -225,17 +225,17 @@ test('a rule changes the stars and the code', async ({ page }) => {
   await page.setViewportSize({ height: 800, width: 1440 });
   await open(page, 'experiment=rules&renderer=webgl2');
   const code = page.getByTestId('lab-code').filter({ visible: true });
-  await expect(code).toContainText('kelvin[row] > 9000');
+  await expect(code).toContainText("field: 'kelvin', op: 'gt', value: 9000");
   await ready(page);
   await page.getByRole('slider').first().press('End');
-  await expect(code).not.toContainText('> 9000');
+  await expect(code).not.toContainText('value: 9000');
   await page.getByTestId('lab-drag-choice').getByText('zooms').click();
   await expect(code).toContainText("drag: { action: 'zoom'");
   // Phones unfold it below the controls.
   await page.setViewportSize({ height: 844, width: 390 });
   await expect(code).toHaveCount(0);
   await page.getByTestId('lab-code-fold').locator('summary').click();
-  await expect(code).toContainText('kelvin[row]');
+  await expect(code).toContainText("field: 'kelvin'");
 });
 
 test('dragging zooms into the drawn box, also in a rule', async ({ page }) => {
