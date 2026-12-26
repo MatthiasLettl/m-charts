@@ -248,32 +248,41 @@ function calculateWebgpuBufferRequirements(pointCapacity: number): { requiredBuf
 /** A frame with all points. It can take several turns of the GPU. */
 interface ExactFrame {
   encoder: GPUCommandEncoder;
-  /** Rows of the commands that the GPU does not have yet. */
-  rows: number;
+  /** Marks of the commands that the GPU does not have yet. */
+  marks: number;
+  readonly markKind: MarkKind;
   /** Whether the view has moved on since the frame began. */
   isBehind: boolean;
   readonly overscan: number;
   /** The time that the GPU may take at once. */
   readonly sliceMs: number;
   timing?: WebgpuTimestampFrame | null;
-  /** Rows of the step that `steps` adds next. */
-  nextRows: number;
-  /** Yields the rows of the next step before it adds the commands. */
+  /** Marks of the step that `steps` adds next. */
+  nextMarks: number;
+  /** Yields the marks of the next step before it adds the commands. */
   readonly steps: Generator<number, void, undefined>;
   readonly viewport: FastScatterViewport;
 }
 
-/** How long the GPU takes for a row. Learned from the frames of all plots. */
-let msPerRow = 4e-6;
+type MarkKind = 'bubble' | 'row';
 
-function learnRowDuration(durationMs: number, rows: number): void {
-  // Other costs hide the one of the rows in short frames.
-  if (rows < 1_000_000) return;
-  msPerRow += (Math.min(1e-4, Math.max(1e-7, durationMs / rows)) - msPerRow) / 2;
+/** How long the GPU takes for one of them. Learned from the frames of all plots. */
+const msPerMark: Record<MarkKind, number> = { bubble: 2e-5, row: 4e-6 };
+const MARK_LIMITS = {
+  bubble: { max: 1.5e-4, min: 1e-6 }, row: { max: 1e-4, min: 1e-7 },
+} as const satisfies Record<MarkKind, { readonly max: number; readonly min: number }>;
+/** Other costs hide the one of the marks in shorter frames. */
+const MIN_LEARNED_MARKS: Record<MarkKind, number> = { bubble: 32_768, row: 1_000_000 };
+
+function learnMarkDuration(kind: MarkKind, durationMs: number, count: number): void {
+  if (count < MIN_LEARNED_MARKS[kind]) return;
+  const { max, min } = MARK_LIMITS[kind];
+  msPerMark[kind] += (Math.min(max, Math.max(min, durationMs / count)) - msPerMark[kind]) / 2;
 }
 
 /** Rows for the GPU at once, so that they take about this long. */
-const getMaxPhaseRows = (sliceMs: number) => Math.round(Math.min(MAX_PHASE_ROWS, Math.max(MAX_PHASE_ROWS / 16, sliceMs / msPerRow)));
+const getMaxPhaseRows = (sliceMs: number) => Math.round(Math.min(MAX_PHASE_ROWS, Math.max(MAX_PHASE_ROWS / 16, sliceMs / msPerMark.row)));
+const getMaxBubbles = (sliceMs: number) => Math.max(MIN_LEARNED_MARKS.bubble, Math.floor(sliceMs / msPerMark.bubble));
 
 interface CachedFrameSnapshot {
   readonly overscan: number;
@@ -716,7 +725,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
   private getExpectedFrameMs(): number {
     const { end, start } = this.lastVisibleRange;
-    return (end - start) * msPerRow * this.options.spec.plots.length;
+    return (end - start) * msPerMark.row * this.options.spec.plots.length;
   }
 
   /** Renews the cached frame during a gesture that has moved too far away from it. */
@@ -724,7 +733,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const isPoints = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
     if (
       this.exactFrame !== null || this.inFlightExactFrameCount > 0 || this.streamingAppendPending ||
-      (isPoints && this.options.columns.x.length * msPerRow * this.options.spec.plots.length > MAX_GESTURE_FRAME_MS) ||
+      (isPoints && this.options.columns.x.length * msPerMark.row * this.options.spec.plots.length > MAX_GESTURE_FRAME_MS) ||
       !isCachedViewOutdated(this.options.viewport, viewport, overscan)
     ) return;
     this.drawExactFrame(GESTURE_SLICE_MS);
@@ -1322,7 +1331,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.drawCachedFrame();
       return;
     }
-    this.drawExactFrame(this.cacheReady && isPreviewRowMask(this.options.columns.activeMask) ? GESTURE_SLICE_MS : EXACT_SLICE_MS);
+    this.drawExactFrame(this.cacheReady && (this.isMoving || isPreviewRowMask(this.options.columns.activeMask)) ? GESTURE_SLICE_MS : EXACT_SLICE_MS);
   }
 
   private drawExactFrame(sliceMs = EXACT_SLICE_MS): void {
@@ -1343,15 +1352,17 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     // The canvas keeps what it shows until the first counts are there.
     if (!this.prepareAggregate(context.device, gpu)) return;
     this.sharpenPositions(context.device, gpu);
-    const isPoints = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points';
+    const visualizationMode = normalizeFastScatterVisualizationMode(this.options.visualizationMode);
+    const isPoints = visualizationMode === 'points';
     const isFollowing = this.canFollow();
     const frame: ExactFrame = {
       encoder: context.device.createCommandEncoder({ label: 'm-scatter-webgpu/frame' }),
       isBehind: false,
-      nextRows: 0,
+      markKind: visualizationMode === 'bubble' ? 'bubble' : 'row',
+      marks: 0,
+      nextMarks: 0,
       // The other modes count only the rows in view.
       overscan: !isPoints ? 1 : isFollowing ? MOVING_OVERSCAN : INTERACTION_CACHE_OVERSCAN,
-      rows: 0,
       sliceMs: isFollowing ? GESTURE_SLICE_MS : sliceMs,
       steps: this.encodeExactFrame(() => frame, context, gpu),
       viewport: this.options.viewport,
@@ -1409,24 +1420,24 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const canWait = this.cacheReady && this.canceledFrameCount < MAX_CANCELED_FRAMES;
     while (!canWait || this.partsInWork < MAX_PARTS_IN_WORK) {
       do {
-        frame.rows += frame.nextRows;
+        frame.marks += frame.nextMarks;
         const step = frame.steps.next();
         if (step.done === true) return;
-        frame.nextRows = step.value;
-      } while (frame.rows === 0 || (frame.rows + frame.nextRows) * msPerRow <= frame.sliceMs);
+        frame.nextMarks = step.value;
+      } while (frame.marks === 0 || (frame.marks + frame.nextMarks) * msPerMark[frame.markKind] <= frame.sliceMs);
       this.submitExactFrame(context, frame);
-      this.watchPart(context, frame.rows);
-      frame.rows = 0;
+      this.watchPart(context, frame);
+      frame.marks = 0;
     }
   }
 
-  /** Learns how long the GPU takes for these rows, and gives it more work after that. */
-  private watchPart(context: LeasedWebgpuContext, rows: number, onDone?: () => void): void {
+  /** Learns how long the GPU takes for these marks, and gives it more work after that. */
+  private watchPart(context: LeasedWebgpuContext, { markKind, marks }: ExactFrame, onDone?: () => void): void {
     const submittedAt = performance.now();
     this.partsInWork += 1;
     void waitForGpuWork(context.device.queue).then(() => {
       const now = performance.now();
-      learnRowDuration(now - Math.max(submittedAt, this.gpuIdleAt), rows);
+      learnMarkDuration(markKind, now - Math.max(submittedAt, this.gpuIdleAt), marks);
       this.gpuIdleAt = now;
     }, () => undefined).then(() => {
       this.partsInWork -= 1;
@@ -1723,10 +1734,20 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
             },
             yRange: { min: yRange.min - aggregatePlot.instances.origin.y, max: yRange.max - aggregatePlot.instances.origin.y },
           });
-          background.setBindGroup(0, aggregatePlot.bindGroup);
-          background.setPipeline(gpu.aggregatePipeline);
-          background.draw(4, aggregatePlot.instances.count);
-          drawCalls += 1;
+          const { bindGroup, instances: { count } } = aggregatePlot;
+          const maxCount = visualizationMode === 'bubble' ? getMaxBubbles(frame.sliceMs) : count;
+          for (let first = 0; first < count; first += maxCount) {
+            const size = Math.min(maxCount, count - first);
+            if (count > maxCount) {
+              closePass();
+              yield size;
+            }
+            const target = openPass(rect);
+            target.setBindGroup(0, bindGroup);
+            target.setPipeline(gpu.aggregatePipeline);
+            target.draw(4, size, 0, first);
+            drawCalls += 1;
+          }
         }
         continue;
       }
@@ -1822,7 +1843,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.releaseTimer = globalThis.setTimeout(() => {
       if (this.exactFrame === null) this.gpu?.pointLayer?.release();
     }, RELEASE_DELAY_MS);
-    this.submitFrame(context, frame.encoder, timingFrame, true, true, 'exact', frame.rows);
+    this.submitFrame(context, frame.encoder, timingFrame, true, true, frame);
     const durationMs = performance.now() - startedAt;
     timingMetadata.cpuDurationMs = durationMs;
     timingMetadata.drawCalls = drawCalls;
@@ -2172,7 +2193,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       timingFrame?.timestampWrites,
     );
     timingFrame?.resolve(encoder);
-    this.submitFrame(context, encoder, timingFrame, true, false, 'cached');
+    this.submitFrame(context, encoder, timingFrame, true, false);
     this.emitMetrics({
       displayMode: normalizeFastScatterVisualizationMode(this.options.visualizationMode),
       drawCalls,
@@ -2304,18 +2325,17 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     timingFrame: ReturnType<WebgpuTimestampProfiler['beginFrame']>,
     resolvesFirstFrame = true,
     resolvesInteractiveFrame = false,
-    frameKind: 'cached' | 'exact' = 'exact',
-    rows = 0,
+    exactFrame: ExactFrame | null = null,
   ): void {
     context.device.queue.submit([encoder.finish()]);
     timingFrame?.submitted();
     this.submittedFrameCount += 1;
     // The canvas shows this frame with the DOM changes of the current task.
     this.options.onViewportRender?.(this.options.viewport);
-    if (frameKind === 'exact') this.inFlightExactFrameCount += 1;
+    if (exactFrame !== null) this.inFlightExactFrameCount += 1;
     else this.inFlightCachedFrameCount += 1;
     const onDone = () => {
-      if (frameKind === 'exact') {
+      if (exactFrame !== null) {
         this.inFlightExactFrameCount = Math.max(0, this.inFlightExactFrameCount - 1);
         this.settledFrameCount += 1;
       } else {
@@ -2334,8 +2354,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         this.scheduleDraw();
       }
     };
-    if (frameKind === 'exact') {
-      this.watchPart(context, rows, onDone);
+    if (exactFrame !== null) {
+      this.watchPart(context, exactFrame, onDone);
       return;
     }
     void waitForGpuWork(context.device.queue).catch(() => undefined).then(() => {
