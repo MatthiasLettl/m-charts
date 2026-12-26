@@ -86,8 +86,8 @@ export function* collectBubbles(
   }
   yield;
   const bounds = { xMax, xMin, yMax, yMin };
-  // Half of the limit is left for single rows, which may take what remains of the other half.
-  const isPlaceLimited = placeCount > view.limit / 2;
+  // Half of the limit is left for single rows, unless all fit. They may take what remains of the other half.
+  const isPlaceLimited = placeCount > view.limit / 2 && placeCount + places.singleCount > view.limit;
   const shown = new PixelPicker(
     isPlaceLimited ? Math.ceil(view.limit / 2) : placeCount, isPlaceLimited, selection !== null, view, bounds, placeCount,
   );

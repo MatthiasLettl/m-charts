@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import {
-  buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation,
+  buildFastScatterBubbleAggregation, buildFastScatterHeatmapAggregation, countBubbleAggregation,
 } from '../../packages/m-charts/src/m-scatter/core/aggregation.js';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
+import { BubbleCache } from '../../packages/m-charts/src/m-scatter/core/bubbleCache.js';
 import type { RowWork } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import type {
   FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns, FastScatterRange,
@@ -149,4 +150,22 @@ for (const length of [0, 1, 40, 20_000]) {
   assert.equal(drawn.size, all.size);
   assert.equal(subplot!.selectedCounts.reduce((sum, count) => sum + count, 0), 3);
   assert.equal(subplot!.counts.filter((count) => count === 100).length, 30);
+}
+
+// Every bubble of a view is there up to the limit, also when most of them have several rows.
+{
+  const pairs = 70_000;
+  const x = Float64Array.from({ length: pairs * 2 + 100 }, (_, row) => row < pairs * 2 ? (row % pairs) / pairs : row);
+  const columns = { ids: [], x, y: { y: x } } as FastScatterPointColumns;
+  for (const cache of [new BubbleCache(), new BubbleCache(false)]) {
+    for (const size of [1, 0.01, 1]) {
+      const view = { max: size, min: 0 };
+      const [subplot] = finish(countBubbleAggregation(columns, {
+        mode: 'bubble', xRange: view, subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: view }],
+      }, pairs + 100, cache)).subplots;
+      const expected = Float64Array.from({ length: pairs }, (_, place) => place / pairs).filter((value) => value <= size);
+      assert.deepEqual('centerX' in subplot! && subplot.centerX, expected);
+      assert.ok(subplot!.counts.every((count) => count === 2));
+    }
+  }
 }

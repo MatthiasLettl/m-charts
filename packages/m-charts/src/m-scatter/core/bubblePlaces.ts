@@ -1,9 +1,9 @@
+import { ROWS_PER_STEP, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { BLOCK_ROWS, createRowBlock, type RowBlock } from './rowBlocks.js';
 import type { FastScatterPointColumns } from './types.js';
 
 /** At least this many bits of the filter per row. Then few rows take part in the second pass for nothing. */
 const FILTER_BITS_PER_ROW = 8;
-const NONE = 0xffff_ffff;
 
 /** The places that more than one row shares, in the order of their first rows. */
 export interface BubblePlaces {
@@ -29,7 +29,7 @@ export interface BubblePlaces {
  */
 export function* findBubblePlaces(
   columns: Pick<FastScatterPointColumns, 'activeMask' | 'x'>, yValues: ArrayLike<number>,
-): Generator<void, BubblePlaces> {
+): RowWork<BubblePlaces> {
   const rowCount = columns.x.length;
   const block = createRowBlock(columns, yValues);
   const hashes = new Uint32Array(BLOCK_ROWS);
@@ -50,14 +50,15 @@ export function* findBubblePlaces(
     const end = Math.min(rowCount, start + BLOCK_ROWS);
     block.read(start, end);
     hashBlock(block, hashes, end - start);
+    yield* table.reserve(end - start);
     addBlock(block, hashes, end - start, start, isRepeated, table, isShared);
     yield;
   }
-  table.dropSingles(isShared);
+  const sharedCount = yield* table.dropSingles(isShared);
   const { count, counts, firstRows, lastRows, x, y } = table;
   return {
     count, counts, find: (left, right) => table.find(left, right), firstRows, isShared, lastRows,
-    singleCount: counts.reduce((left, rows) => left - rows, shownCount), x, y,
+    singleCount: shownCount - sharedCount, x, y,
   };
 }
 
@@ -68,18 +69,20 @@ function isPlace(x: number, y: number): boolean {
 /** Growing columns, one row per place, and an open addressing table over them. */
 class PlaceTable {
   count = 0;
-  counts = new Uint32Array(1024);
-  firstRows = new Uint32Array(1024);
-  lastRows = new Uint32Array(1024);
-  x = new Float64Array(1024);
-  y = new Float64Array(1024);
-  private hashes = new Uint32Array(1024);
-  private slots = new Uint32Array(4096).fill(NONE);
+  counts = new Uint32Array(0);
+  firstRows = new Uint32Array(0);
+  lastRows = new Uint32Array(0);
+  x = new Float64Array(0);
+  y = new Float64Array(0);
+  private hashes = new Uint32Array(0);
+  /** Numbers of the places plus 1, since new memory is 0. */
+  private slots = new Uint32Array(4);
 
+  /** Needs `reserve` before. */
   add(x: number, y: number, hash: number, row: number): void {
     const mask = this.slots.length - 1;
-    let slot = (hash >>> 7) & mask;
-    for (let place = this.slots[slot]!; place !== NONE; place = this.slots[slot]!) {
+    let slot = hash & mask;
+    for (let place = this.slots[slot]! - 1; place >= 0; place = this.slots[slot]! - 1) {
       if (this.x[place] === x && this.y[place] === y) {
         this.counts[place]! += 1;
         this.lastRows[place] = row;
@@ -87,7 +90,6 @@ class PlaceTable {
       }
       slot = (slot + 1) & mask;
     }
-    if (this.count === this.counts.length) this.resize(this.count * 2, this.count);
     const place = this.count++;
     this.counts[place] = 1;
     this.firstRows[place] = row;
@@ -95,59 +97,78 @@ class PlaceTable {
     this.lastRows[place] = row;
     this.x[place] = x;
     this.y[place] = y;
-    this.slots[slot] = place;
-    if (this.count * 2 > this.slots.length) this.fillSlots(this.slots.length * 2);
+    this.slots[slot] = place + 1;
   }
 
   find(x: number, y: number): number {
     const mask = this.slots.length - 1;
-    for (let slot = (hashPlace(x, y) >>> 7) & mask; ; slot = (slot + 1) & mask) {
-      const place = this.slots[slot]!;
-      if (place === NONE) return -1;
-      if (this.x[place] === x && this.y[place] === y) return place;
+    for (let slot = hashPlace(x, y) & mask; ; slot = (slot + 1) & mask) {
+      const place = this.slots[slot]! - 1;
+      if (place < 0 || (this.x[place] === x && this.y[place] === y)) return place;
     }
   }
 
-  /** The filter also lets rows through that only share their hash with another. */
-  dropSingles(isShared: Uint32Array): void {
+  /** Makes room for this many more places. */
+  *reserve(added: number): RowWork<void> {
+    const needed = this.count + added;
+    if (needed > this.counts.length) yield* this.resize(Math.max(needed, this.counts.length * 2));
+    if (needed * 2 > this.slots.length) yield* this.fillSlots(needed);
+  }
+
+  /** The filter also lets rows through that only share their hash with another. Returns the rows of all other places. */
+  *dropSingles(isShared: Uint32Array): RowWork<number> {
+    const { counts, firstRows, hashes, lastRows, x, y } = this;
     let count = 0;
+    let rowCount = 0;
     for (let place = 0; place < this.count; place += 1) {
-      if (this.counts[place] === 1) {
-        const row = this.firstRows[place]!;
+      if (place % ROWS_PER_STEP === 0) yield;
+      if (counts[place] === 1) {
+        const row = firstRows[place]!;
         isShared[row >>> 5]! &= ~(1 << (row & 31));
         continue;
       }
-      for (const column of [this.counts, this.firstRows, this.hashes, this.lastRows, this.x, this.y]) {
-        column[count] = column[place]!;
-      }
+      rowCount += counts[place]!;
+      counts[count] = counts[place]!;
+      firstRows[count] = firstRows[place]!;
+      hashes[count] = hashes[place]!;
+      lastRows[count] = lastRows[place]!;
+      x[count] = x[place]!;
+      y[count] = y[place]!;
       count += 1;
     }
     this.count = count;
-    this.resize(count, count);
-    let size = 4;
-    while (size < count * 2) size *= 2;
-    this.fillSlots(size);
+    yield* this.resize(count);
+    yield* this.fillSlots(count);
+    return rowCount;
   }
 
-  private resize(capacity: number, count: number): void {
-    const copy = <T extends Float64Array | Uint32Array>(from: T, to: T): T => {
-      to.set(from.subarray(0, count));
+  private *resize(capacity: number): RowWork<void> {
+    const { count } = this;
+    function* copy<T extends Float64Array | Uint32Array>(from: T, to: T): RowWork<T> {
+      for (let start = 0; start < count; start += ROWS_PER_STEP) {
+        to.set(from.subarray(start, Math.min(count, start + ROWS_PER_STEP)), start);
+        yield;
+      }
       return to;
-    };
-    this.counts = copy(this.counts, new Uint32Array(capacity));
-    this.firstRows = copy(this.firstRows, new Uint32Array(capacity));
-    this.hashes = copy(this.hashes, new Uint32Array(capacity));
-    this.lastRows = copy(this.lastRows, new Uint32Array(capacity));
-    this.x = copy(this.x, new Float64Array(capacity));
-    this.y = copy(this.y, new Float64Array(capacity));
+    }
+    this.counts = yield* copy(this.counts, new Uint32Array(capacity));
+    this.firstRows = yield* copy(this.firstRows, new Uint32Array(capacity));
+    this.hashes = yield* copy(this.hashes, new Uint32Array(capacity));
+    this.lastRows = yield* copy(this.lastRows, new Uint32Array(capacity));
+    this.x = yield* copy(this.x, new Float64Array(capacity));
+    this.y = yield* copy(this.y, new Float64Array(capacity));
   }
 
-  private fillSlots(size: number): void {
-    this.slots = new Uint32Array(size).fill(NONE);
-    for (let place = 0; place < this.count; place += 1) {
-      let slot = (this.hashes[place]! >>> 7) & (size - 1);
-      while (this.slots[slot] !== NONE) slot = (slot + 1) & (size - 1);
-      this.slots[slot] = place;
+  private *fillSlots(placeCount: number): RowWork<void> {
+    let size = 4;
+    while (size < placeCount * 2) size *= 2;
+    const slots = this.slots = new Uint32Array(size);
+    const { count, hashes } = this;
+    for (let place = 0; place < count; place += 1) {
+      let slot = hashes[place]! & (size - 1);
+      while (slots[slot] !== 0) slot = (slot + 1) & (size - 1);
+      slots[slot] = place + 1;
+      if (place % ROWS_PER_STEP === 0) yield;
     }
   }
 }
