@@ -114,7 +114,8 @@ export function classifyColors(painting: RowPainting, encodeBase: () => RowColor
   return { classes: classifyCodes(column, numbers.length), palette: paintAll(replaceColumns(painting, () => numbers, (mask) => mask), numbers.length) };
 }
 
-function classifyPaints({ base, paints }: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
+function classifyPaints({ base, fade, paints }: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
+  if (fade !== undefined) return null;
   const palette: number[] = [];
   const classPaints: (CellPaint | RowPaint)[] = [];
   if (typeof base === 'number') palette.push(base);

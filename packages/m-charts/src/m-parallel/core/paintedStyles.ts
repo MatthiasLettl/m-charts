@@ -68,7 +68,9 @@ export function createPalette(
 ): Uint32Array | null {
   if (column instanceof BigInt64Array) return null;
   const isWhole = !(column instanceof Float32Array || column instanceof Float64Array);
-  if (!(isWhole && step <= 1) && !painting.paints.every((paint) => paint.rows.op === 'all' &&
+  const { fade } = painting;
+  const paints = [...painting.paints, ...fade?.paints ?? [], ...fade?.known?.paints ?? []];
+  if (!(isWhole && step <= 1) && !paints.every((paint) => paint.rows.op === 'all' &&
     (paint.op === 'constant' || paint.op === 'ramp' && step <= Math.abs(paint.ramp.span) * RAMP_PART))) return null;
   const values = createColumn(column, 2 ** bits);
   for (let index = 0; index < values.length; index++) values[index] = isWhole ? Math.round(first + index * step) : first + index * step;

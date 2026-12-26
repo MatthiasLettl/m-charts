@@ -1,15 +1,15 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
   checkZones, compile, getOutputLength, KERNEL_ROWS, PEAK_WORDS, PLACE_ROWS, planPlaces, planTally, TABLE_AT, TALLY_TABLES, TYPES, typeOf,
-  type BlockKernel, type BlockOutput, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting,
+  type BlockKernel, type BlockOutput, type FormPainting, type KernelNumbers, type KernelProgram, type KernelSteps, type KernelZones, type LineCounting,
   type NumberCounting, type PlaceCounting, type RowCounting, type RowKernel, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
 import { createArrayLike, isShared, prepareThreads, runOnOtherThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
-  BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type KernelCells, type KernelEntries,
-  type KernelNumbers, type KernelRamp, type KernelZones, type LineCounting, type NumberKernel, type PlaceCounting, type RowCounting, type RowKernel,
+  BINARY_STEPS, KERNEL_ROWS, PEAK_ROWS, PEAK_WORDS, PLACE_ROWS, UNARY_STEPS, type CellPaint, type FormPainting, type KernelCells, type KernelEntries,
+  type KernelNumbers, type KernelRamp, type KernelZones, type LineCounting, type NumberKernel, type PaintSteps, type PlaceCounting, type RowCounting, type RowKernel,
   type RowPaint, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
@@ -202,7 +202,7 @@ export interface RowPainter {
 const PAINTED_ROWS = KERNEL_ROWS * 128;
 
 /** Null when this browser or this painting needs the slower way. */
-export function createRowPainter(painting: RowPainting): RowPainter | null {
+export function createRowPainter(painting: FormPainting | RowPainting): RowPainter | null {
   const run = prepare(painting);
   return run && {
     paint(from, to, out, at = from) {
