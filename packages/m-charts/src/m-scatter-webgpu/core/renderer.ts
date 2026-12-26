@@ -1346,8 +1346,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         writeWords(context.device.queue, gpu.visibleBuffer, evaluation.activeMask);
         gpu.showsAllRows = showsAllRows;
       }
-      this.cancelExactFrame();
       const keepsCoordinates = keepsX && gpu.plots.every(keepsY);
+      const isSamePicture = previous !== null && !showsStyles && sameMask && keepsCoordinates;
+      if (!isSamePicture) this.cancelExactFrame();
       if (!keepsCoordinates) this.originRun.cancel();
       gpu.clientViewAppliedEvaluation = evaluation;
       if (showsStyles) gpu.styledEvaluation = evaluation;
@@ -1373,16 +1374,18 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
 
       this.clientViewUploadBytes = viewUploadBytes;
       gpu.uploadBytes += viewUploadBytes;
-      if (!keepsCoordinates) this.aggregationProvider.reset();
-      else if (!sameMask) this.aggregationProvider.forgetFilter();
-      this.aggregationRun.cancel();
-      this.aggregateDirty = true;
-      if (!followsBrush) {
-        this.cacheReady = false;
-        this.cacheSnapshot = null;
+      if (!isSamePicture) {
+        if (!keepsCoordinates) this.aggregationProvider.reset();
+        else if (!sameMask) this.aggregationProvider.forgetFilter();
+        this.aggregationRun.cancel();
+        this.aggregateDirty = true;
+        if (!followsBrush) {
+          this.cacheReady = false;
+          this.cacheSnapshot = null;
+        }
+        this.sampleReady = false;
+        this.exactRequested = true;
       }
-      this.sampleReady = false;
-      this.exactRequested = true;
       this.emitMetrics({
         durationMs: performance.now() - startedAt,
         phase: 'buffer-upload',
@@ -1398,7 +1401,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
           viewUploadBytes,
         }),
       });
-      this.scheduleDraw();
+      if (this.exactRequested) this.scheduleDraw();
     } finally {
       if (!committed) {
         computedStyles?.destroy();
