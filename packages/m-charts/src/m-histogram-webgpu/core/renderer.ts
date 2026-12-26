@@ -8,6 +8,7 @@ import {
   type HistogramRendererRenderMetrics,
   type HistogramRendererUpdate,
 } from '../../m-histogram/core/index.js';
+import { isEstimate } from '../../m-histogram/core/aggregation.js';
 import type { HistogramRendererLike } from '../../m-histogram/engine/index.js';
 import {
   WebgpuTimestampProfiler,
@@ -123,7 +124,7 @@ export class HistogramWebgpuRenderer implements HistogramRendererLike {
     if (update.devicePixelRatio !== undefined) {
       this.devicePixelRatio = normalizeDpr(update.devicePixelRatio);
     }
-    if (aggregationChanged) this.emitAggregationMetrics(this.options.aggregation);
+    if (aggregationChanged && !isEstimate(this.options.aggregation)) this.emitAggregationMetrics(this.options.aggregation);
     this.buffersDirty ||= dirty;
   }
 

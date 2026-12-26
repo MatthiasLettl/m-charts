@@ -9,7 +9,7 @@ import {
 } from './fieldAccess.js';
 import { createFieldReader, getFieldDecoding, getFieldLength } from './fieldDecoding.js';
 import { compileNumberBlocks, markMissing, type NumberBlockContext } from './numberBlocks.js';
-import { createOutlineTest, createPolygonGrid, createPolygonOutline, resolvePolygonGridSize } from './polygonGrid.js';
+import { createOutlineTest, createPolygonGrid, createPolygonOutline, NARROW_REACH, resolvePolygonGridSize } from './polygonGrid.js';
 import { createSourceSelection } from './sourceSelection.js';
 import type { ClientDataField, ClientDataPredicate, ClientDataValue } from './types.js';
 
@@ -293,11 +293,14 @@ function compileComparison(
         : createAnyTest([compare(a, b, false), compare(b, a, false)]);
   const readA = markMissing(readLeft);
   const readB = markMissing(readRight);
-  return (start, count, out, at) => {
+  const numbers = readLeft.number && readRight.number && ([readLeft.number, readRight.number] as const);
+  const kernel = numbers && (comparison === 'gt' || comparison === 'gte'
+    ? { numbers: [numbers[1], numbers[0]], op: comparison === 'gt' ? 'lt' : 'lte' } as const : { numbers, op: comparison });
+  return withKernel((start, count, out, at) => {
     readA(start, count, a);
     readB(start, count, b);
     test(start, count, out, at);
-  };
+  }, kernel);
 }
 
 function compilePolygon(
@@ -305,7 +308,7 @@ function compilePolygon(
 ): BlockTest {
   const x = requireField(fields, xField);
   const y = requireField(fields, yField);
-  const grid = createPolygonGrid(points, resolvePolygonGridSize(getFieldLength(x)));
+  const grid = createPolygonGrid(points, resolvePolygonGridSize(getFieldLength(x)), undefined, NARROW_REACH);
   const outline = grid && createPolygonOutline(points, false);
   const column = (field: ClientDataField, min: number, size: number) => {
     const read = createNumberReader(field);

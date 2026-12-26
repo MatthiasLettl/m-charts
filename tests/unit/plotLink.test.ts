@@ -568,27 +568,32 @@ assert.throws(() => createPlotLink({ rowCount: 2 ** 32 }), TypeError);
   assert.deepEqual(again.rows, all);
 }
 
-// A range with a test for its outer steps finds the same rows as `rows()`, without calling it.
+// With a million rows, a range with a test for its outer steps soon finds its rows without `rows()`.
 {
-  const { link, plots: [a, b] } = connect();
-  const stepOf = Int16Array.from({ length: rowCount }, (_, row) => row % 11 === 10 ? -1 : row % 10);
+  const count = 1_000_001;
+  const link = createPlotLink({ rowCount: count });
+  const stepOf = Int16Array.from({ length: count }, (_, row) => row % 11 === 10 ? -1 : row % 10);
   let stepCalls = 0;
-  const dimension = { createSteps: () => { stepCalls += 1; return stepOf; }, key: 'exact', stepCount: 10 };
-  const show = (steps: readonly (readonly [number, number])[], partialSteps: readonly number[], matches: (row: number) => boolean) => a.listener.preview({
-    kind: 'replace', range: { dimension, exact: { matches, partialSteps }, steps }, rows: () => assert.fail('not needed'),
-  });
-  // The fake plots count ranges themselves, so ask for the rows of the link.
-  const plain = createClientDataView({ dataset: { fields: {}, rowCount } });
-  registerLinkAdapter(plain, withoutTiles(plain));
-  link.connect('d', plain as unknown as Parameters<typeof link.connect>[1]);
+  let reads = 0;
+  const dimension = { createSteps: () => { stepCalls += 1; return stepOf; }, key: 'exact', stepCount: 10, values: stepOf };
+  let listener!: LinkListener;
+  const [source, target] = [0, 1].map(() => createClientDataView({ dataset: { fields: {}, rowCount: count } })) as [ClientDataView, ClientDataView];
+  registerLinkAdapter(source, { ...withoutTiles(source), observe(next) { listener = next; return { dispose() {} }; }, rowCount: count });
+  registerLinkAdapter(target, { ...withoutTiles(target), rowCount: count });
+  link.connect('a', source as unknown as Parameters<typeof link.connect>[1]);
+  link.connect('b', target as unknown as Parameters<typeof link.connect>[1]);
   for (const [first, end] of [[2, 6], [3, 6], [0, 10], [7, 9]] as const) {
-    show([[first, end]], [first], (row) => row % 2 === 0);
+    const expected = new Uint32Array(Math.ceil(count / 32));
+    stepOf.forEach((step, row) => { if (step >= first && step < end && (step !== first || row % 2 === 0)) expected[row >>> 5]! |= 1 << (row & 31); });
+    listener.preview({
+      kind: 'replace', range: { dimension, exact: { matches: (row) => row % 2 === 0, partialSteps: [first] }, steps: [[first, end]] },
+      rows() { reads += 1; return expected; },
+    });
     nextFrame();
-    const expected = all.filter((row) => stepOf[row]! >= first && stepOf[row]! < end && (stepOf[row] !== first || row % 2 === 0));
-    assert.deepEqual(visible(plain), expected);
+    assert.deepEqual(target.evaluate().activeMask, expected);
+    if (reads === 1) await new Promise((done) => setTimeout(done, 300));
   }
-  assert.equal(stepCalls, 1, 'one gesture looks up the steps once');
-  assert.ok(b.previews > 0);
+  assert.deepEqual([reads, stepCalls], [1, 1], 'one gesture looks up the steps once');
   link.dispose();
 }
 

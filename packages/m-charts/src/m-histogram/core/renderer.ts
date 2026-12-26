@@ -1,6 +1,7 @@
 import { readWebglGpuInfo, type GpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { createWebglGpuTimer, type WebglGpuTimer } from '../../plot-engine/core/webglTimer.js';
+import { isEstimate } from './aggregation.js';
 import { histogramAxisToPixel } from './transforms.js';
 import type {
   HistogramAggregationSet,
@@ -317,7 +318,7 @@ export class HistogramWebglRenderer {
       this.devicePixelRatio = normalizeDevicePixelRatio(update.devicePixelRatio);
     }
 
-    if (aggregationChanged) {
+    if (aggregationChanged && !isEstimate(this.options.aggregation)) {
       this.emitAggregationMetrics(this.options.aggregation);
     }
 

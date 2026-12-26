@@ -1,20 +1,24 @@
 import {
   createHistogramClientDataView, createHistogramPlot, createParallelClientDataView, createParallelPlot, createParallelPlotBuffers,
-  createPlotLink, createScatterClientDataView, createScatterPlot, createSharedGpu, type ResolvedPlotRenderer,
+  createPlotLink, createScatterClientDataView, createScatterPlot, createSharedGpu, createTableClientDataView,
+  createTablePlot, type ResolvedPlotRenderer,
 } from '@matthiaslettl/m-charts';
 import { createHost, createIds, frame } from './dataCore.browser';
 
-export type OperationsChart = 'histogram' | 'linked' | 'parallel' | 'scatter';
+export type OperationsChart = 'histogram' | 'linked' | 'parallel' | 'scatter' | 'table';
 
+/** Without a new picture for so long, the last one was final. */
+const QUIET_MS = 700;
 const unit = { max: 1, min: 0 };
 const round = (value: number) => Math.round(value * 10) / 10;
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Values in clusters, with a pattern between the columns. */
-export function createOperationColumns(rowCount: number) {
-  const x = new Float32Array(rowCount);
-  const y = new Float32Array(rowCount);
-  const z = new Float32Array(rowCount);
+/** Values in clusters, with a pattern between the columns. In shared memory, workers can read them as well. */
+export function createOperationColumns(rowCount: number, isShared = false) {
+  const create = () => new Float32Array(isShared ? new SharedArrayBuffer(rowCount * 4) as unknown as ArrayBuffer : new ArrayBuffer(rowCount * 4));
+  const x = create();
+  const y = create();
+  const z = create();
   let seed = 7;
   const random = () => ((seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b_3c6d) + 0x9e37_79b9 | 0) >>> 0) / 2 ** 32;
   for (let row = 0; row < rowCount; row += 1) {
@@ -26,9 +30,10 @@ export function createOperationColumns(rowCount: number) {
   return { x, y, z };
 }
 
-/** Runs an operation and reports when its last picture was there, and how long the page did not answer. */
-function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown> | void) {
-  const results: Record<string, { blockedMs: number; doneMs: number; error?: string }> = {};
+/** Runs an operation and reports when its first and its last picture were there, and how long the page did not answer. */
+function createMeter(pictures: { first: number; last: number }, finishGpu: () => Promise<unknown> | void) {
+  const lastPicture = () => pictures.last;
+  const results: Record<string, { blockedMs: number; doneMs: number; error?: string; firstMs: number }> = {};
   return {
     results,
     async run(name: string, work: () => unknown) {
@@ -46,15 +51,16 @@ function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown
       await sleep(30);
       blocked = 0;
       const start = last = performance.now();
+      pictures.first = 0;
       let error: string | undefined;
       try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
       await finishGpu();
       const returned = performance.now();
-      // Charts draw in several steps. The last one counts.
-      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < 250) await sleep(20);
+      // Charts draw in several steps, and can count millions of rows in between. The last one counts.
+      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < QUIET_MS) await sleep(20);
       running = false;
       port1.close();
-      results[name] = { blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), ...(error && { error }) };
+      results[name] = { blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), firstMs: round(Math.max(0, pictures.first - start)), ...(error && { error }) };
     },
   };
 }
@@ -68,17 +74,36 @@ const lasso = (shift = 0) => ({
   }),
 });
 
+/** Moves something in every frame for a second. `followed` counts how often another view got new rows. */
+async function drag(move: (step: number) => void, follower: { on(event: 'change', listener: () => void): () => void }) {
+  let followed = 0;
+  const stop = follower.on('change', () => { followed += 1; });
+  const times: number[] = [];
+  for (let step = 0; step < 60; step += 1) {
+    await frame();
+    times.push(performance.now());
+    move(step);
+  }
+  stop();
+  const gaps = times.slice(1).map((time, index) => time - times[index]!).sort((left, right) => left - right);
+  return { followed, medianMs: round(gaps[gaps.length >> 1]!), slowestMs: round(gaps.at(-1)!) };
+}
+
 /** Every step of working with one chart, or with three linked ones. */
-export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: 'bubble' | 'heatmap' | 'points' = 'points') {
-  const { x, y, z } = createOperationColumns(rowCount);
+export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: 'bubble' | 'heatmap' | 'points' = 'points', isShared = false,
+  linkOptions: Partial<Parameters<typeof createPlotLink>[0]> = {}) {
+  const { x, y, z } = createOperationColumns(rowCount, isShared);
   const ids = createIds(rowCount);
-  let picture = 0;
-  const onMetrics = () => { picture = performance.now(); };
+  const pictures = { first: 0, last: 0 };
+  const onMetrics = (event: object) => {
+    pictures.last = performance.now();
+    if ('phase' in event && event.phase === 'render') pictures.first ||= pictures.last;
+  };
   const plots: { dispose(): void; hostElement: HTMLElement }[] = [];
   const finishGpu = async () => {
     for (const plot of plots) if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
   };
-  const { results, run } = createMeter(() => picture, finishGpu);
+  const { results, run } = createMeter(pictures, finishGpu);
   const size = chart === 'linked' ? [600, 400] as const : [1200, 800] as const;
   const sharedGpu = renderer === 'webgpu' && chart === 'linked' ? createSharedGpu() : undefined;
   const range = { id: 'z', predicate: { field: 'z', max: 0.7, min: 0.3, op: 'between' as const } };
@@ -112,6 +137,8 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     plots.push(plot);
     return { plot, view };
   };
+
+  const drags: Record<string, Awaited<ReturnType<typeof drag>>> = {};
 
   try {
     if (chart === 'scatter') {
@@ -156,11 +183,34 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
       await run('unfilter', () => view.removeFilter('z'));
       await run('color', () => view.addStyle(rule));
+    } else if (chart === 'table') {
+      const columns = { values: { x, y, z } };
+      const view = createTableClientDataView({ columns });
+      let plot!: Awaited<ReturnType<typeof createTablePlot>>;
+      await run('start', async () => {
+        plot = await createTablePlot(createHost(...size), { clientView: { view }, columns, onMetrics });
+        plots.push(plot);
+      });
+      const { commands } = plot;
+      await run('scroll', () => { commands.scrollBy({ rows: rowCount / 2 }); });
+      await run('sort', () => commands.setSort([{ columnId: 'x', direction: 'ascending' }]));
+      await run('sortDown', () => commands.setSort([{ columnId: 'x', direction: 'descending' }]));
+      await run('sortOther', () => commands.setSort([{ columnId: 'y', direction: 'ascending' }]));
+      await run('filterSorted', () => view.addFilter(range));
+      await run('unfilterSorted', () => view.removeFilter('z'));
+      await run('unsort', () => commands.setSort([]));
+      await run('filter', () => view.addFilter(range));
+      await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
+      await run('unfilter', () => view.removeFilter('z'));
+      await run('color', () => view.addStyle(rule));
+      await run('select', () => { commands.selectRows({ from: 1000, to: rowCount / 2 }); });
+      await run('clear', () => { commands.clearSelection(); });
+      await run('overview', () => { commands.showOverview(); });
     } else {
       let linked!: { histogram: Awaited<ReturnType<typeof createHistogram>>; parallel: Awaited<ReturnType<typeof createParallel>>; scatter: Awaited<ReturnType<typeof createScatter>> };
       await run('start', async () => { linked = { histogram: await createHistogram(), parallel: await createParallel(), scatter: await createScatter() }; });
       const { histogram, parallel, scatter } = linked;
-      const link = createPlotLink({ rowCount });
+      const link = createPlotLink({ rowCount, ...linkOptions });
       await run('connect', () => {
         link.connect('scatter', scatter.plot);
         link.connect('histogram', histogram.plot);
@@ -170,6 +220,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       await run('brushFirst', () => parallel.plot.commands.previewBrushIntervals(interval(0.5)));
       await run('brushNext', () => parallel.plot.commands.previewBrushIntervals(interval(0.52)));
       await run('brushThird', () => parallel.plot.commands.previewBrushIntervals(interval(0.55)));
+      drags.brushDrag = await drag((step) => parallel.plot.commands.previewBrushIntervals(interval(0.55 + step * 0.002)), scatter.view);
       await run('brushCommit', () => parallel.plot.commands.commitBrushIntervals(interval(0.55)));
       await run('lasso', () => scatter.plot.commands.selectLassoAsync(lasso()));
       await run('bins', () => histogram.plot.commands.selectBins({ binIndices: [3, 4, 5, 6, 7, 8], subplotId: 'z' }));
@@ -180,5 +231,5 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
     for (const plot of plots) { plot.dispose(); plot.hostElement?.remove(); }
     await frame();
   }
-  return results;
+  return { ...results, ...drags };
 }

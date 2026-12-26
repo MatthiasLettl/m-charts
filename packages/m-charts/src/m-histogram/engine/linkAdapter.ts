@@ -1,27 +1,34 @@
 import type { ClientDataView } from '../../client-data-view/core/types.js';
-import { combineRowMasks, createRowMask, rowMaskToIndices, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { createRowMask, getCombinedRowMask, getRowMaskCount, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { disposeAll, toDisposable } from '../../plot-engine/core/disposable.js';
 import {
   createLinkHistory, hasPositionalRows, objectKey, registerLinkAdapter, type LinkGesture, type LinkRange, type LinkSelectionKind,
 } from '../../client-data-view/core/linkAdapter.js';
 import {
-  createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile, type HistogramBinLayout,
+  createHistogramBinLayout, createHistogramBinsKey, createHistogramRowBins, createHistogramTile, findHistogramBinRows, type HistogramBinLayout,
 } from '../core/linkTile.js';
 import type {
-  HistogramAggregationSet, HistogramBinDescriptor, HistogramColumns, HistogramParameterSpec, HistogramSelectionEvent,
+  HistogramAggregationSet, HistogramBinDescriptor, HistogramColumns, HistogramParameterSpec, HistogramSelectionEvent, HistogramViewport,
 } from '../core/index.js';
+import { SelectedRows } from '../core/selectedRows.js';
+import { runNow } from '../../plot-engine/core/rowWork.js';
 import type { HistogramBrushEvent } from './histogramEvents.js';
-import type { HistogramPlotInstance } from './types.js';
+import type { HistogramPlotInstance, HistogramPlotOptions } from './types.js';
 
 /** @internal What the link needs from the engine beyond its public commands. */
 export interface HistogramLinkAccess {
   /** Forget the selected bins without an event, before an option replaces the selection. */
   dropSelection(): void;
+  /** The visible range as the chart shows it now. The y ranges of its state can wait for missing counts. */
+  getDrawnViewport(): HistogramViewport;
   getParameters(): readonly HistogramParameterSpec[];
+  getSelectedRows(): SelectedRows;
   /** Whether a gesture or command made the current selection. */
   hasSelection(): boolean;
   /** Draw other counts without changing the plot's state. Null draws the state again. */
   previewAggregation(aggregation: HistogramAggregationSet | null): void;
+  /** Like the method of the plot, with rows that nobody has to list. Repeated ones are the visible rows of the last selection. */
+  update(options: Partial<HistogramPlotOptions>, given?: { readonly isRepeated: boolean; readonly rows: SelectedRows }): void;
 }
 
 const access = new WeakMap<HistogramPlotInstance, HistogramLinkAccess>();
@@ -29,6 +36,22 @@ const access = new WeakMap<HistogramPlotInstance, HistogramLinkAccess>();
 /** @internal */
 export function registerHistogramLinkAccess(plot: HistogramPlotInstance, value: HistogramLinkAccess): void {
   access.set(plot, value);
+}
+
+/** @internal */
+export function getHistogramLinkAccess(plot: HistogramPlotInstance): HistogramLinkAccess {
+  return access.get(plot)!;
+}
+
+/** @internal */
+export function getDrawnHistogramViewport(plot: HistogramPlotInstance): HistogramViewport {
+  return access.get(plot)?.getDrawnViewport() ?? plot.commands.getStateSnapshot().viewport;
+}
+
+/** @internal The rows of a linked selection that a chart shows. */
+export function getVisibleRows(selection: RowMask, activeMask: RowMask): SelectedRows {
+  const visible = getCombinedRowMask(selection, activeMask, 'intersect');
+  return SelectedRows.fromMask(visible, getRowMaskCount(visible));
 }
 
 /** What one command or gesture added. Rows given by the application take the place of the bins. */
@@ -59,11 +82,13 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
   const { getParameters } = engine;
   const getAggregation = () => plot.commands.getStateSnapshot().aggregation;
 
+  function findParameter({ parameterKey }: HistogramBinLayout): HistogramParameterSpec | undefined {
+    return options.getColumns().valuesByParameter[parameterKey] && getParameters().find(({ key }) => key === parameterKey);
+  }
+
   function getBins(subplot: HistogramBinLayout) {
-    const parameter = getParameters().find((candidate) => candidate.key === subplot.parameterKey);
-    return parameter === undefined || options.getColumns().valuesByParameter[parameter.key] === undefined
-      ? new Int16Array(rowCount).fill(-1)
-      : createHistogramRowBins(options.getColumns(), parameter, subplot);
+    const parameter = findParameter(subplot);
+    return parameter === undefined ? new Int16Array(rowCount).fill(-1) : createHistogramRowBins(options.getColumns(), parameter, subplot);
   }
 
   function getRange(subplot: HistogramBinLayout): LinkRange {
@@ -72,6 +97,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
         createSteps: () => getBins(subplot),
         key: createHistogramBinsKey(options.getColumns(), subplot),
         stepCount: subplot.bins.length,
+        values: options.getColumns().valuesByParameter[subplot.parameterKey] ?? [],
       },
     };
   }
@@ -105,11 +131,11 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
       rows() {
         const mask = new Uint32Array(Math.ceil(rowCount / 32));
         for (const { marks, subplot } of found) {
-          const bins = getBins(subplot);
-          for (let row = 0; row < rowCount; row += 1) {
-            const bin = bins[row]!;
-            if (bin >= 0 && marks[bin] === 1) mask[row >>> 5]! |= 1 << (row & 31);
-          }
+          const parameter = findParameter(subplot);
+          if (parameter === undefined) continue;
+          const bins = new Set([...marks.keys()].filter((bin) => marks[bin] === 1));
+          const rows = findHistogramBinRows(options.getColumns(), parameter, subplot, bins);
+          for (let word = 0; word < rows.length; word += 1) mask[word]! |= rows[word]!;
         }
         return mask;
       },
@@ -154,10 +180,10 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
 
   registerLinkAdapter(plot, {
     clear() {
-      const { selectedSourceIndices, selectionFilters } = plot.commands.getStateSnapshot();
+      const { selectionFilters } = plot.commands.getStateSnapshot();
       const own = getSelection();
       // Other plots can hide all of its rows.
-      if (selectedSourceIndices.length > 0 || selectionFilters.length > 0 || own?.keepEmpty ||
+      if (engine.getSelectedRows().count > 0 || selectionFilters.length > 0 || own?.keepEmpty ||
         own?.rows().some((word) => word !== 0)) plot.commands.clearSelection();
     },
     getRanges: (name) => getAggregation().subplots
@@ -186,26 +212,25 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
     },
     showSelection(rows) {
       engine.dropSelection();
-      const visible = combineRowMasks(rows, options.view.evaluate().activeMask, 'intersect');
-      plot.update({ selectedSourceIndices: rowMaskToIndices(visible) });
+      engine.update({}, { isRepeated: false, rows: getVisibleRows(rows, options.view.evaluate().activeMask) });
     },
     tiles: {
       clearPreview: () => engine.previewAggregation(null),
       createTile(request) {
-        const selected = plot.commands.getStateSnapshot().selectedSourceIndices;
+        const selected = engine.getSelectedRows();
         return createHistogramTile({
           aggregation: getAggregation(),
           columns: options.getColumns(),
           parameters: getParameters(),
           // A preview can also show selected rows that are hidden at the moment.
-          selected: highlight ?? (selected.length === 0 ? null : createRowMask(selected, rowCount)),
+          selected: highlight ?? (selected.count === 0 ? null : runNow(selected.findMask()) ?? createRowMask(selected.getList(), rowCount)),
           show: (aggregation) => engine.previewAggregation(aggregation),
         }, request);
       },
       getLayoutKey: () => JSON.stringify([
         getAggregation().subplots.map((subplot) => createHistogramBinsKey(options.getColumns(), subplot)),
         objectKey(options.getColumns().color),
-        objectKey(highlight ?? plot.commands.getStateSnapshot().selectedSourceIndices),
+        objectKey(highlight ?? engine.getSelectedRows()),
       ]),
     },
     view: options.view,

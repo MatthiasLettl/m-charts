@@ -5,8 +5,10 @@ import {
   createClientDataView, type ClientDataField, type ClientDataSet,
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
-import { composeClientRowColors, uniformClientColor } from '../../client-data-view/core/chartProjection.js';
-import { registerHistogramProjection } from './histogramRows.js';
+import { composeClientRowColors, createClientRowPainting, uniformClientColor } from '../../client-data-view/core/chartProjection.js';
+import { createRowPainter, KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
+import { classifyColors, encodeColors, hasOtherColor, type RowColors } from './colorClasses.js';
+import { registerHistogramColors, registerHistogramProjection } from './histogramRows.js';
 import type { HistogramColumns, HistogramValueColumn } from './types.js';
 
 export interface HistogramClientViewBinding {
@@ -86,26 +88,67 @@ export function evaluateHistogramClientView(
   const sourceStyleMode = binding.view.getState().sourceStyleMode ?? 'preserve';
   const fallback = JSON.stringify(defaultColor);
   const reuseStyles = previous?.source === source && previous.result.styles === evaluation.styles && previous.result.sourceStyleMode === sourceStyleMode && previous.fallback === fallback;
-  const hasStyles = evaluation.styles.color !== undefined || evaluation.styles.opacity !== undefined;
-  // Unstyled rows use the theme's default bar color, so styled and unstyled bars match the plain plot.
-  const uniform = hasStyles ? uniformClientColor(evaluation, sourceStyleMode === 'preserve', source.color, defaultColor) : undefined;
-  const packedDefault = ((defaultColor[0]! << 24) | (defaultColor[1]! << 16) | (defaultColor[2]! << 8) | defaultColor[3]!) >>> 0;
-  const rgba = reuseStyles ? previous.result.columns.color : uniform !== undefined ? new Uint32Array(source.ids.length).fill(uniform) : hasStyles
-    ? composeClientRowColors(evaluation, sourceStyleMode === 'preserve', source.color, source.color instanceof Uint32Array || source.colorFormat === 'rgba32', defaultColor)
-    : sourceStyleMode === 'preserve' ? source.color : new Uint32Array(source.ids.length).fill(
-      ((defaultColor[0]! << 24) | (defaultColor[1]! << 16) | (defaultColor[2]! << 8) | defaultColor[3]!) >>> 0,
-    );
-  const composed = hasStyles && rgba instanceof Uint8Array ? Uint32Array.from({ length: source.ids.length }, (_, row) => {
-    const i = row * 4;
-    return ((rgba[i]! << 24) | (rgba[i + 1]! << 16) | (rgba[i + 2]! << 8) | rgba[i + 3]!) >>> 0;
-  }) : rgba;
-  // Rules that color no row leave an uncolored source uncolored, with identical stacks.
-  const color = !reuseStyles && hasStyles && sourceStyleMode === 'preserve' && source.color === undefined &&
-    composed instanceof Uint32Array && composed.every((value) => value === packedDefault) ? undefined : composed;
-  const columns: HistogramColumns = { ...source, activeMask: evaluation.activeMask, parameters, valuesByParameter, color,
-    colorFormat: color !== undefined && (hasStyles || sourceStyleMode === 'ignore') ? 'rgba32' : source.colorFormat };
+  const colors = reuseStyles ? colorsByEvaluation.get(previous.result)! : createColors(evaluation, sourceStyleMode === 'preserve', source, defaultColor);
+  const columns: HistogramColumns = {
+    ...source, activeMask: evaluation.activeMask, parameters, valuesByParameter, colorFormat: colors.format,
+    get color() { return colors.getColors(); },
+  };
+  if (colors.classes !== undefined) registerHistogramColors(columns, colors.classes);
   registerHistogramProjection(columns);
   const result = extendEvaluation(evaluation, { columns, sourceStyleMode });
+  colorsByEvaluation.set(result, colors);
   caches.set(binding, { source, fields: evaluation.fields, mapping, result, fallback });
   return result;
+}
+
+interface ViewColors {
+  /** The same colors without one for each row. */
+  readonly classes?: RowColors;
+  readonly format: HistogramColumns['colorFormat'];
+  getColors(): HistogramColumns['color'];
+}
+
+const colorsByEvaluation = new WeakMap<HistogramClientViewEvaluation, ViewColors>();
+
+function createColors(
+  evaluation: ClientDataViewEvaluation, preserve: boolean, source: HistogramColumns, defaultColor: readonly number[],
+): ViewColors {
+  const { color: sourceColor, colorFormat } = source;
+  const rowCount = source.ids.length;
+  const hasStyles = evaluation.styles.color !== undefined || evaluation.styles.opacity !== undefined;
+  if (!hasStyles && preserve) return { format: colorFormat, getColors: () => sourceColor };
+  // Unstyled rows use the theme's default bar color, so styled and unstyled bars match the plain plot.
+  const packedDefault = defaultColor.reduce((color, part) => color << 8 | part, 0) >>> 0;
+  const isUncolored = preserve && sourceColor === undefined;
+  const none: ViewColors = { format: colorFormat, getColors: () => undefined };
+  const uniform = hasStyles ? uniformClientColor(evaluation, preserve, sourceColor, defaultColor) : packedDefault;
+  if (uniform !== undefined) {
+    return isUncolored && uniform === packedDefault ? none
+      : createLazyColors(rowCount, { classes: null, palette: Uint32Array.of(uniform) }, (colors) => colors.fill(uniform));
+  }
+  const isPacked = sourceColor instanceof Uint32Array || colorFormat === 'rgba32';
+  const painting = rowCount < KERNEL_ROWS ? null : createClientRowPainting(evaluation, preserve, sourceColor, isPacked, defaultColor);
+  const classes = painting && classifyColors(painting, () => encodeColors(rowCount, (start, target) =>
+    target.set((painting.base as Uint32Array).subarray(start, start + target.length))));
+  if (classes !== null) {
+    // Rules that color no row leave an uncolored source uncolored, with identical stacks.
+    if (isUncolored && !hasOtherColor(painting!, rowCount, packedDefault)) return none;
+    return createLazyColors(rowCount, classes, (colors) => createRowPainter(painting!)!.paint(0, rowCount, colors));
+  }
+  const rgba = composeClientRowColors(evaluation, preserve, sourceColor, isPacked, defaultColor)!;
+  const colors = Uint32Array.from({ length: rowCount }, (_, row) => {
+    const i = row * 4;
+    return ((rgba[i]! << 24) | (rgba[i + 1]! << 16) | (rgba[i + 2]! << 8) | rgba[i + 3]!) >>> 0;
+  });
+  return isUncolored && colors.every((color) => color === packedDefault) ? none : { format: 'rgba32', getColors: () => colors };
+}
+
+/** Few rows have an array at once, as nobody waits for it. */
+function createLazyColors(rowCount: number, classes: RowColors, write: (colors: Uint32Array) => void): ViewColors {
+  let colors: Uint32Array | undefined;
+  const getColors = () => {
+    if (colors === undefined) write(colors = new Uint32Array(rowCount));
+    return colors;
+  };
+  return { ...(rowCount < KERNEL_ROWS ? {} : { classes }), format: 'rgba32', getColors };
 }

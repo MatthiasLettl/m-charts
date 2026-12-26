@@ -9,6 +9,7 @@ import { chromium, firefox, webkit } from '@playwright/test';
  *   pnpm benchmark:operations --charts scatter,linked --renderers webgpu --rows 10000000
  *   pnpm benchmark:operations --charts scatter --modes heatmap,bubble --rows 100000000
  *
+ * `--shared` puts the columns into shared memory on a page that is isolated from other origins, so that all cores can test rows.
  * `doneMs` is the time until the last picture, `blockedMs` the longest time in which the page did not answer.
  */
 const list = (name: string, fallback: string) => {
@@ -38,7 +39,9 @@ const { outputFiles } = await build({
   bundle: true, entryPoints: ['tests/browser/operations.browser.ts'], format: 'iife', globalName: 'benchmark', write: false,
 });
 const html = `<!doctype html><style>body{margin:0}</style><div id="host"></div><script>${outputFiles[0]!.text.replaceAll('</script', '<\\/script')}</script>`;
+const isShared = process.argv.includes('--shared');
 const server = createServer((_, response) => {
+  if (isShared) response.setHeader('cross-origin-opener-policy', 'same-origin').setHeader('cross-origin-embedder-policy', 'require-corp');
   response.setHeader('content-type', 'text/html; charset=utf-8');
   response.end(html);
 }).listen(0, '127.0.0.1');
@@ -66,9 +69,10 @@ try {
               const session = process.argv.includes('--profile') ? await page.context().newCDPSession(page) : undefined;
               await session?.send('Profiler.enable');
               await session?.send('Profiler.start');
-              const result = await page.evaluate(([chart, renderer, rows, mode]) =>
+              const result = await page.evaluate(([chart, renderer, rows, mode, shared, limit]) =>
                 (globalThis as unknown as { benchmark: typeof import('../tests/browser/operations.browser.js') })
-                  .benchmark.measureOperations(chart as never, renderer as never, Number(rows), mode as never), [chart, renderer, rows, mode])
+                  .benchmark.measureOperations(chart as never, renderer as never, Number(rows), mode as never, shared === 'shared', limit === '' ? {} : { previewRowLimit: Number(limit) }),
+              [chart, renderer, rows, mode, isShared ? 'shared' : '', list('preview-limit', '')[0]!])
                 .catch((error: Error) => ({ error: error.message.split('\n')[0] }));
               if (session) console.table(summarize((await session.send('Profiler.stop')).profile));
               if (process.argv.includes('--table')) {
