@@ -2,12 +2,14 @@ import { createClientDataFingerprint } from '../../client-data-view/core/fingerp
 import { decodeClientField, projectClientField } from '../../client-data-view/core/encoding.js';
 import { extendEvaluation } from '../../client-data-view/core/evaluation.js';
 import { getFormula } from '../../client-data-view/core/formulaColumn.js';
+import { getStylePaints } from '../../client-data-view/core/styles.js';
 import {
   createClientDataView, type ClientDataField, type ClientDataSet,
   type ClientDataView, type ClientDataViewEvaluation, type CreateClientDataViewOptions,
 } from '../../client-data-view/index.js';
 import { composeClientRowColors, createClientRowPainting } from '../../client-data-view/core/chartProjection.js';
-import type { ParallelBuffers, ParallelRawValuesByAxis } from './buffers.js';
+import type { ParallelAxisDomain, ParallelBuffers, ParallelRawValuesByAxis } from './buffers.js';
+import { partlyShownColumns } from './columnRange.js';
 import { boundParallelBuffers } from './keptLineCounts.js';
 import { createPaintedStyles } from './paintedStyles.js';
 
@@ -50,8 +52,15 @@ export function createParallelClientDataSet(options: CreateParallelClientDataVie
 export function createParallelClientDataView(options: CreateParallelClientDataViewOptions): ClientDataView {
   return createClientDataView({ dataset: createParallelClientDataSet(options), state: options.state, asyncEvaluator: options.asyncEvaluator, onListenerError: options.onListenerError });
 }
+/** An axis with other values than the ones of the source buffers. */
+interface ProjectedAxis {
+  readonly domain: ParallelAxisDomain;
+  readonly field: ClientDataField;
+  readonly metadata: NonNullable<ParallelBuffers['axisMetadataByAxis']>[string];
+  readonly values: ParallelRawValuesByAxis[string];
+}
 const caches = new WeakMap<ParallelClientViewBinding, {
-  source: ParallelBuffers; fields: ClientDataViewEvaluation['fields']; mapping: string;
+  axes: ReadonlyMap<string, ProjectedAxis>; source: ParallelBuffers; mapping: string;
   coordinates: ParallelBuffers; result: ParallelClientViewEvaluation; fallback: string;
 }>();
 export function evaluateParallelClientView(
@@ -60,38 +69,28 @@ export function evaluateParallelClientView(
 ): ParallelClientViewEvaluation {
   const evaluation = binding.view.evaluate();
   if (evaluation.metrics.rowCount !== source.recordCount) throw new TypeError('Parallel client view row count does not match source buffers.');
-  const previous = caches.get(binding);
+  const known = caches.get(binding);
+  const previous = known?.source === source ? known : undefined;
   const mapping = JSON.stringify(binding.fieldByAxis);
-  let coordinates = previous?.source === source && previous.fields === evaluation.fields && previous.mapping === mapping
-    ? previous.coordinates : undefined;
-  if (coordinates === undefined) {
-    let coordinatesChanged = false;
-    const rawValuesByAxis: ParallelRawValuesByAxis = {};
-    const domainsByAxis = { ...source.domainsByAxis };
-    const axisMetadataByAxis = { ...source.axisMetadataByAxis };
-    for (const key of source.axisOrder) {
-      const field = evaluation.fields[binding.fieldByAxis?.[key] ?? key];
-      if (field === undefined) throw new TypeError(`Parallel client-view field for "${key}" is missing.`);
-      const metadata = source.axisMetadataByAxis?.[key];
-      if (getFormula(field) === undefined && [field.values, decodedSources.get(field.values)].includes(source.rawValuesByAxis[key])) { rawValuesByAxis[key] = source.rawValuesByAxis[key]!; continue; }
-      coordinatesChanged = true;
-      const projection = projectClientField(field, source.rawValuesByAxis[key]!, metadata);
-      const output = projection.values instanceof Float64Array || projection.values instanceof Float32Array ? projection.values : Float64Array.from(projection.values);
-      rawValuesByAxis[key] = output;
-      const range = projection.encoding.domain ?? { min: 0, max: 1 };
-      const domain = { ...range, span: range.max - range.min };
-      domainsByAxis[key] = domain;
-      axisMetadataByAxis[key] = { ...metadata, ...projection.encoding, domain,
-        ...(projection.encoding.datetimeOriginNs === undefined ? {} : { datetimeOriginNsBigInt: BigInt(projection.encoding.datetimeOriginNs) }),
-      } as NonNullable<ParallelBuffers['axisMetadataByAxis']>[string];
-
-    }
-    coordinates = !coordinatesChanged ? source : { ...source, rawValuesByAxis, domainsByAxis, axisMetadataByAxis,
-      normalizedValuesDerivedFromRaw: true, normalizedValuesByAxis: {}, webgpuPackedData: undefined, webglSegmentBuffers: undefined };
+  const axes = new Map<string, ProjectedAxis>();
+  for (const key of source.axisOrder) {
+    const field = evaluation.fields[binding.fieldByAxis?.[key] ?? key];
+    if (field === undefined) throw new TypeError(`Parallel client-view field for "${key}" is missing.`);
+    if (getFormula(field) === undefined && [field.values, decodedSources.get(field.values)].includes(source.rawValuesByAxis[key])) continue;
+    axes.set(key, projectAxis(field, source, key, previous?.axes.get(key)));
   }
+  // Nothing about the lines but their rows changes with a filter, so a chart keeps what it has of them.
+  const isSame = previous !== undefined && previous.mapping === mapping && previous.axes.size === axes.size && [...axes].every(([key, axis]) => previous.axes.get(key) === axis);
+  const overlay = <T>(all: Readonly<Record<string, T>> | undefined, pick: (axis: ProjectedAxis) => T) =>
+    ({ ...all, ...Object.fromEntries([...axes].map(([key, axis]) => [key, pick(axis)])) });
+  const coordinates = isSame ? previous.coordinates : axes.size === 0 ? source : {
+    ...source, axisMetadataByAxis: overlay(source.axisMetadataByAxis, ({ metadata }) => metadata), domainsByAxis: overlay(source.domainsByAxis, ({ domain }) => domain),
+    rawValuesByAxis: overlay(source.rawValuesByAxis, ({ values }) => values),
+    normalizedValuesDerivedFromRaw: true, normalizedValuesByAxis: {}, webgpuPackedData: undefined, webglSegmentBuffers: undefined,
+  };
   const sourceStyleMode = binding.view.getState().sourceStyleMode ?? 'preserve';
   const fallback = JSON.stringify(defaultColor);
-  const reuseStyles = previous?.source === source && previous.result.styles === evaluation.styles && previous.result.sourceStyleMode === sourceStyleMode && previous.fallback === fallback;
+  const reuseStyles = previous !== undefined && previous.result.sourceStyleMode === sourceStyleMode && previous.fallback === fallback && hasSameColors(previous.result.styles, evaluation.styles);
   let styleBuffers = reuseStyles ? previous.result.buffers.styleBuffers : undefined;
   if (!reuseStyles) {
     if (evaluation.styles.color === undefined && evaluation.styles.opacity === undefined) {
@@ -109,6 +108,30 @@ export function evaluateParallelClientView(
     webgpuPackedData: styleBuffers === source.styleBuffers ? coordinates.webgpuPackedData : undefined,
   } });
   boundParallelBuffers.add(result.buffers);
-  caches.set(binding, { source, fields: evaluation.fields, mapping, coordinates, result, fallback });
+  caches.set(binding, { axes, source, mapping, coordinates, result, fallback });
   return result;
+}
+
+/** Gives the same axis back if neither its values nor its domain are other ones. */
+function projectAxis(field: ClientDataField, source: ParallelBuffers, key: string, previous: ProjectedAxis | undefined): ProjectedAxis {
+  if (previous?.field === field) return previous;
+  const sourceMetadata = source.axisMetadataByAxis?.[key];
+  const projection = projectClientField(field, source.rawValuesByAxis[key]!, sourceMetadata);
+  const { encoding } = projection;
+  const values = projection.values as ParallelRawValuesByAxis[string];
+  const { max, min } = encoding.domain ?? { max: 1, min: 0 };
+  if (getFormula(field) !== undefined) {
+    if (previous?.values === values && previous.domain.max === max && previous.domain.min === min) return previous;
+    partlyShownColumns.add(values);
+  }
+  const domain = { max, min, span: max - min };
+  return { domain, field, values, metadata: { ...sourceMetadata, ...encoding, domain,
+    ...(encoding.datetimeOriginNs === undefined ? {} : { datetimeOriginNsBigInt: BigInt(encoding.datetimeOriginNs) }),
+  } as ProjectedAxis['metadata'] };
+}
+
+/** Whether all rows have the colors that they had. Only the ones of a painting do not depend on the visible rows. */
+function hasSameColors(left: ClientDataViewEvaluation['styles'], right: ClientDataViewEvaluation['styles']): boolean {
+  return left === right || ([[left.color, right.color], [left.opacity, right.opacity]] as const).every(([before, after]) =>
+    before === after || before !== undefined && after !== undefined && getStylePaints(before) !== undefined && getStylePaints(before) === getStylePaints(after));
 }

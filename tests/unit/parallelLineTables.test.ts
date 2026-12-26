@@ -413,7 +413,7 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
     const clamped = packValues(wide, from, to - from, rowByRow);
     const packed = wide.axisOrder.map((axis) => {
       const words = new Uint32Array(Math.ceil((to - from) / 2));
-      return { clamped: createColumnPacker(wide, axis)(from, to, words), values: new Uint16Array(words.buffer, 0, to - from) };
+      return { clamped: createColumnPacker(wide.rawValuesByAxis[axis], wide.domainsByAxis[axis]!)(from, to, words), values: new Uint16Array(words.buffer, 0, to - from) };
     });
     assert.equal(packed.some((column) => column.clamped), clamped);
     packed.forEach(({ values }, axis) => assert.deepEqual(values, rowByRow.filter((_, index) => index % 4 === axis), `axis ${axis}`));

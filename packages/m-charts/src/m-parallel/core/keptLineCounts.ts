@@ -48,7 +48,7 @@ function sourceArrays(layer: LineRows, axes: readonly [string, string]): (object
   if (!boundParallelBuffers.has(buffers) || masks !== undefined || series !== undefined) return null;
   return [
     showsAllRows(buffers) ? undefined : buffers.activeMask, rows, styled ? buffers.styleBuffers : undefined,
-    ...axes.flatMap((axis) => [buffers.rawValuesByAxis[axis] as object | undefined, buffers.domainsByAxis[axis]]),
+    ...axes.map((axis) => buffers.rawValuesByAxis[axis] as object | undefined),
   ];
 }
 

@@ -18,3 +18,25 @@ for (const rows of [3_000_001, 17_000_001]) {
     expect(results[0].lines).toBeGreaterThan(rows);
   });
 }
+
+test('pages only load what a view changes, and have the same as new ones', async ({ page }) => {
+  test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1');
+  const rows = 5_000_000;
+  await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
+  const { errors, results } = await page.evaluate(async ({ fixture, rows }) => (await import(fixture)).comparePages({ rows }), { fixture, rows });
+  expect(errors).toEqual([]);
+  for (const step of Object.values(results)) expect(step).toMatchObject({ clamped: false, differs: 0 });
+  const bytes = Object.fromEntries(Object.entries(results as Record<string, { bytes: number }>).map(([name, step]) => [name, step.bytes]));
+  // The steps of a formula cover all of its values as long as a filter leaves enough of them.
+  expect(bytes).toMatchObject({ filter: 0, otherFilter: 0, start: 0 });
+  // Otherwise only its column is loaded again.
+  expect(bytes.narrowFilter).toBe(rows * 2);
+  expect(bytes.unfilter).toBe(rows * 2);
+  expect(bytes.color).toBe(rows * 4);
+  // The colors of a column that an axis has only take a palette.
+  expect(bytes.palette).toBeLessThan(2_000);
+  expect(bytes.paletteAgain).toBeLessThan(2_000);
+  expect(bytes.formula).toBe(rows * 2);
+  expect(bytes.rowColors).toBe(rows * 4);
+  expect(bytes.plain).toBe(0);
+});

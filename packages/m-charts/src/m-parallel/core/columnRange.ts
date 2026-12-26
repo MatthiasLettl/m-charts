@@ -15,6 +15,9 @@ const TYPE_ENDS = new Map<unknown, readonly [min: number, max: number]>([
 ]);
 const ENDS_ROWS = 2 ** 22;
 
+/** Columns with values outside of the domain of their axis, which only covers the visible rows. */
+export const partlyShownColumns = new WeakSet<object>();
+
 /** Smallest and largest value and the number of NaN values, or null if there are infinite ones. */
 export function readColumnRange(values: NumericColumn): { max: number; min: number; missing: number } | null {
   const ends = TYPE_ENDS.get(values.constructor);
