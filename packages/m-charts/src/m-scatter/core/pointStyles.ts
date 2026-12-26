@@ -3,7 +3,7 @@ import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
 import { getStyleColumnKey, getStylePainting, type XyStyleColumn } from '../../xy-plot/core/styleColumns.js';
 import type { FastScatterPointColumns } from './types.js';
 
-type StyleColumns = Pick<
+export type StyleColumns = Pick<
   FastScatterPointColumns, 'color' | 'colorFormat' | 'opacity' | 'rotation' | 'rotationRadians' | 'shape' | 'size'
 >;
 
