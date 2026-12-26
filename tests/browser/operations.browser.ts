@@ -49,7 +49,11 @@ function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown
       blocked = 0;
       const start = last = performance.now();
       let error: string | undefined;
-      try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
+      try { await work(); } catch (reason) {
+        // Without a chart, no other step can run.
+        if (name === 'start') throw reason;
+        error = String(reason).slice(0, 120);
+      }
       await finishGpu();
       const returned = performance.now();
       // Charts draw in several steps. The last one counts.
