@@ -114,13 +114,13 @@ npm, so the first version is published by hand.
 7. Publish the changelog section as a
    [GitHub release](https://github.com/MatthiasLettl/m-charts/releases). npm has
    no release notes of its own; the package README links there. `perl` joins
-   wrapped lines, which GitHub would otherwise show as line breaks. Add
+   wrapped lines, which GitHub would otherwise show as line breaks, and leaves tables alone. Add
    `--prerelease` for versions with a prerelease suffix.
 
    ```sh
    cd "$(git rev-parse --show-toplevel)"
    awk '$0 == "## 1.1.0" { p = 1; next } /^## / { p = 0 } p' CHANGELOG.md |
-     perl -0pe 's/(?<=\S)\n *(?=[^\s-])/ /g' |
+     perl -0pe 's/(?<=\S)\n *(?=[^\s|-])/ /g' |
      gh release create v1.1.0 --verify-tag --title v1.1.0 --notes-file -
    ```
 
