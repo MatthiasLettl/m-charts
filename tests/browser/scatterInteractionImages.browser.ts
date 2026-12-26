@@ -249,20 +249,30 @@ export async function flyScatter(renderer: 'webgl2' | 'webgpu', rows: number, re
   return { ...shown, colorCount: countColors(expected), settled: compare(settled, expected) };
 }
 
-/** A stream on a slow GPU that stays open and pauses while a frame is in work. Reads a pixel with the first rows, one with the last ones, and one without rows. */
-export async function pauseStream(rows: number) {
+/** A stream on a slow GPU that stays open and pauses while a frame is in work. How many pixels of a line are drawn where the first rows are, and where the last ones are. */
+export async function pauseStream(renderer: 'webgl2' | 'webgpu', rows: number) {
+  const slowMs = 250;
+  // WebGL2 takes several steps for a frame.
+  const lastBatchMs = renderer === 'webgl2' ? 300 : 150;
+  const queue = 'GPUQueue' in globalThis ? GPUQueue.prototype : null;
+  const onSubmittedWorkDone = queue?.onSubmittedWorkDone;
+  if (queue !== null) queue.onSubmittedWorkDone = async function () {
+    await onSubmittedWorkDone!.call(this);
+    await wait(slowMs);
+  };
   const prototype = WebGL2RenderingContext.prototype;
   const { fenceSync, getSyncParameter } = prototype;
   const readyAt = new WeakMap<WebGLSync, number>();
   prototype.fenceSync = function (...parameters) {
     const sync = fenceSync.apply(this, parameters);
-    if (sync !== null) readyAt.set(sync, performance.now() + 250);
+    if (sync !== null) readyAt.set(sync, performance.now() + slowMs);
     return sync;
   };
   prototype.getSyncParameter = function (sync, name) {
     return performance.now() < (readyAt.get(sync) ?? 0) ? this.UNSIGNALED : getSyncParameter.call(this, sync, name);
   };
   let finish = () => {};
+  const isFinished = new Promise<void>((done) => { finish = done; });
   const { ids, x, y } = createColumns(rows, 0);
   async function* batches() {
     for (let batch = 0; batch < 5; batch += 1) {
@@ -270,14 +280,14 @@ export async function pauseStream(rows: number) {
         ids: Array.from({ length: rows }, (_, row) => ids.at(row)!), x: x.map((value) => batch === 4 ? value + 2 : value), y: { a: y.a },
       } };
       // The last batch comes while the one before is in work.
-      await wait(batch === 3 ? 300 : 700);
+      await wait(batch === 3 ? lastBatchMs : 700);
     }
-    await new Promise<void>((done) => { finish = done; });
+    await isFinished;
   }
   const viewport = { x: range(0, 4), yByPlot: { a: range(0, 1) } };
   const plot = await createScatterStreamingPlot(host, {
     axisMode: 'xy', dataSource: { batches: batches(), domain: viewport, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' } },
-    mode: 'pan', renderer: 'webgl2', viewport, viewportPolicy: 'preserve',
+    mode: 'pan', renderer, viewport, viewportPolicy: 'preserve',
   });
   try {
     const width = Math.round(host.getBoundingClientRect().width * devicePixelRatio);
@@ -289,11 +299,14 @@ export async function pauseStream(rows: number) {
         const start = (line + Math.round((xCssPx + widthCssPx * share) * devicePixelRatio)) * 4;
         return pixels.subarray(start, start + 3).join();
       };
-      const [first, empty, last] = [read(0.15), read(0.45), read(0.65)];
-      if (last !== empty || performance.now() - startedAt > 12_000) return { empty, first, last };
+      const empty = read(0.45);
+      const count = (from: number) => Array.from({ length: 100 }, (_, index) => read(from + index / 500)).filter((pixel) => pixel !== empty).length;
+      const [first, last] = [count(0.02), count(0.52)];
+      if (last > 0 || performance.now() - startedAt > 12_000) return { first, last };
     }
   } finally {
     Object.assign(prototype, { fenceSync, getSyncParameter });
+    if (queue !== null) Object.assign(queue, { onSubmittedWorkDone });
     finish();
     await plot.streaming.done;
     plot.dispose();

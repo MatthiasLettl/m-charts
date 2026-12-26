@@ -405,7 +405,8 @@ assert.doesNotMatch(appendDataSource, /changed an indexed x layout/u);
 assert.match(rendererSource, /STREAMING_PREVIEW_INTERVAL_MS = 100/u);
 assert.match(rendererSource, /async finishDataAppend\(\): Promise<void>/u);
 assert.match(rendererSource, /await waitForGpuWork\(context\.device\.queue\)/u);
-assert.match(rendererSource, /if \(!this\.streamingAppendPending\) this\.pendingDraw = true/u);
+// tests/e2e/hardware.spec.ts pauses a stream while such a preview waits.
+assert.match(rendererSource, /if \(this\.streamingAppendPending\) \{[^}]*this\.scheduleStreamingPreview\(\);/u);
 assert.match(rendererSource, /streamingQueuedUploadBytes >= MAX_UPLOAD_STAGING_BYTES/u);
 assert.match(rendererSource, /this\.rendererOptions\.dataDomain/u);
 assert.match(rendererSource, /cannot rebuild or restore after streamed packed-style batches/u);

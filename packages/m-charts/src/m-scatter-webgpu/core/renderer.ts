@@ -1334,11 +1334,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const cachedFrame = !this.exactRequested && this.cacheReady && this.cacheSnapshot !== null;
     if (!cachedFrame && (this.canFollow() ? this.partsInWork >= MAX_PARTS_IN_WORK : this.inFlightExactFrameCount >= 1)) {
       this.coalescedFrameCount += 1;
-      // A preview requested while another streaming preview is still running
-      // is already stale. Drop it instead of turning `pendingDraw` into a
-      // continuous GPU loop. `finishDataAppend` clears the streaming flag, so
-      // the final static-equivalent frame is still guaranteed to run next.
-      if (!this.streamingAppendPending) this.pendingDraw = true;
+      this.pendingDraw = true;
       return;
     }
     if (cachedFrame) {
@@ -2389,7 +2385,12 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       }
       if (this.pendingDraw) {
         this.pendingDraw = false;
-        this.scheduleDraw();
+        if (this.streamingAppendPending) {
+          // Rows came while this frame was drawn. The pause keeps previews of
+          // a fast stream from turning into a continuous GPU loop.
+          this.nextStreamingPreviewAt = performance.now() + STREAMING_PREVIEW_INTERVAL_MS;
+          this.scheduleStreamingPreview();
+        } else this.scheduleDraw();
       }
     };
     if (exactFrame !== null) {
