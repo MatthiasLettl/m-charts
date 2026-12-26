@@ -11,6 +11,7 @@ const testFiles = (await readdir(testDir))
   .sort()
   .filter((_, index) => index % partCount === part - 1);
 
+const globals = new Set(Reflect.ownKeys(globalThis));
 for (const testFile of testFiles) {
   const path = join(testDir, testFile);
   // Keep the 16 ms first-hover budget independent of garbage collection
@@ -19,8 +20,8 @@ for (const testFile of testFiles) {
     execFileSync(process.execPath, ['--import', 'tsx', path], { stdio: 'inherit' });
   } else {
     await import(pathToFileURL(path).href);
-    // Some tests leave a page behind that has only what they need.
-    Reflect.deleteProperty(globalThis, 'window');
+    // Some tests leave parts of a page behind that have only what they need.
+    for (const key of Reflect.ownKeys(globalThis)) if (!globals.has(key)) Reflect.deleteProperty(globalThis, key);
   }
 }
 
