@@ -152,11 +152,14 @@ function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: 
       return [{ op: 'ramp', ramp: { ...ramp, to: { colors: [parseColor(String(first)), parseColor(String(last))] } }, rows, values }];
     }
     if (channel === 'color') return null;
-    const [min, max] = channel === 'opacity' ? [0, 1] : [channel === 'size' ? 0 : -Infinity, Infinity];
-    return [{ op: 'ramp', ramp: { ...ramp, to: { max, min, numbers: [first, last] } }, rows, values }];
+    return [{ op: 'ramp', ramp: { ...ramp, to: { ...getLimits(channel), numbers: [first, last] } }, rows, values }];
   }
 
   const isNumbers = isNumberArray(getColumnKey(field)) || (field.kind === 'numeric' && isFieldDecoded(field));
+  if (expression.op === 'field' && isNumbers && channel !== 'color') {
+    const { values } = createNumberReader(field);
+    return values ? [{ op: 'ramp', ramp: { isClamped: false, span: 1, start: 0, to: { ...getLimits(channel), numbers: [0, 1] } }, rows, values }] : null;
+  }
   const codes = expression.op === 'field' && isNumbers ? null : getColumnCodes(field, cache);
   if (codes === null) return null;
   const styles = codes.values.map(createValueStyle(expression, channel));
@@ -170,6 +173,11 @@ function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: 
   if (expression.op !== 'categorical' || expression.fallback === undefined || !styles.includes(USE_FALLBACK)) return paints;
   const fallback = paintStyle(expression.fallback, select((style) => style === USE_FALLBACK), target);
   return fallback && [...paints, ...fallback];
+}
+
+/** The results that a channel can have, as in `encodeStyleValue`. */
+function getLimits(channel: ClientStyleChannel): { readonly max: number; readonly min: number } {
+  return channel === 'opacity' ? { max: 1, min: 0 } : { max: Infinity, min: channel === 'size' ? 0 : -Infinity };
 }
 
 /** Each branch tests the ones before it again. */

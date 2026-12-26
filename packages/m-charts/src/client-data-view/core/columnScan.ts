@@ -1,5 +1,5 @@
 import {
-  createKernelZones, createRowRunner, type KernelZones, type RowKernel, type RowRunner,
+  createKernelZones, createRowRunner, type KernelZones, type NumberKernel, type RowKernel, type RowRunner,
 } from '../../plot-engine/core/rowKernels.js';
 import { POLYGON_CELL_INSIDE, type PolygonGrid, type PolygonOutline } from './polygonGrid.js';
 import { countBits } from './rowMask.js';
@@ -26,6 +26,8 @@ export interface BlockReader {
   (start: number, count: number, out: Float64Array): void;
   /** The array with exactly these values. */
   readonly values?: NumberArray;
+  /** Calculates the same values. */
+  readonly number?: NumberKernel;
 }
 
 export type NumberArray =
@@ -41,7 +43,11 @@ export function isNumberArray(values: unknown): values is NumberArray {
 export function createBlockReader(values: ArrayLike<ClientDataValue>): BlockReader {
   if (!isNumberArray(values)) return createRowReader((row) => values[row]);
   const read: BlockReader = (start, count, out) => { out.set(values.subarray(start, start + count)); };
-  return Object.assign(read, { values });
+  return Object.assign(read, { number: { op: 'column', values } as const, values });
+}
+
+export function withNumber(read: BlockReader, number: NumberKernel | undefined): BlockReader {
+  return number === undefined ? read : Object.assign(read, { number });
 }
 
 export function withKernel(test: BlockTest, kernel: RowKernel | undefined): BlockTest {
@@ -319,7 +325,7 @@ export function createRangeTest(
 }
 
 function createRangeKernel(read: BlockReader, { max, min, zones }: Omit<ShapeColumn, 'read'>): RowKernel | undefined {
-  return read.values && { max, min, op: 'range', values: read.values, zones };
+  return read.values ? { max, min, op: 'range', values: read.values, zones } : read.number && { max, min, number: read.number, op: 'between' };
 }
 
 export interface ShapeColumn {
@@ -374,8 +380,8 @@ function createShapeKernel(x: ShapeColumn, y: ShapeColumn, polygon: ShapePolygon
   const arg: RowKernel = { args: [{ arg: inX, op: 'count' }, inY], op: 'and' };
   if (polygon === undefined) return arg;
   const { grid, outline } = polygon;
-  return grid && outline
-    ? { arg, op: 'polygon', polygon: { ...grid, outline }, x: x.read.values!, y: y.read.values! } : undefined;
+  return grid && outline && x.read.values && y.read.values
+    ? { arg, op: 'polygon', polygon: { ...grid, outline }, x: x.read.values, y: y.read.values } : undefined;
 }
 
 function createShapeLoop(

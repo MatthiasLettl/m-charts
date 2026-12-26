@@ -1,12 +1,14 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
   checkZones, compile, KERNEL_ROWS, TYPES, typeOf, type KernelNumbers, type KernelProgram, type KernelZones, type RowKernel, type RowPainting,
+  type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
 import { runOnThreads } from './rowKernelThreads.js';
 
 export {
-  KERNEL_ROWS, type KernelNumbers, type KernelZones, type RowKernel, type RowPaint, type RowPainting,
+  BINARY_STEPS, KERNEL_ROWS, UNARY_STEPS, type KernelNumbers, type KernelZones, type NumberKernel, type RowKernel, type RowPaint,
+  type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 
 /**
@@ -23,6 +25,7 @@ export interface KernelModule {
   readonly columns: number;
   readonly found: number;
   readonly mask: number;
+  readonly numbers: number;
   readonly painted: number;
 }
 
@@ -42,11 +45,11 @@ function getKernels(): Kernels | null {
   try {
     const module = new WebAssembly.Module(decodeBase64(ROW_KERNELS_WASM_BASE64));
     const instance = new WebAssembly.Instance(module, { host: { load: (slot: number) => { engine.load(slot); } } });
-    const { columns, found, mask, memory, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
-      Record<'columns' | 'found' | 'mask' | 'painted' | 'program', () => number>;
+    const { columns, found, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
+      Record<'columns' | 'found' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
     const engine: Kernels = {
       base: Math.ceil(program() / 16) * 16, columns: columns(), found: found(), load: () => {}, mask: mask(), memory, module,
-      painted: painted(), run,
+      numbers: numbers(), painted: painted(), run,
     };
     kernels = engine;
   } catch {
@@ -83,7 +86,7 @@ export function createRowRunner(kernel: RowKernel): RowRunner | null {
   const run = prepare(kernel);
   return run && {
     run(from, to, out) {
-      const { results, stride } = run(from, to, out && { at: from >>> 5, out, shift: 5 });
+      const { results, stride } = run(from, to, out && { at: from >>> 5, out, place: 'mask' });
       let count = 0;
       let markedCount = 0;
       const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ max: -Infinity, min: Infinity }));
@@ -115,10 +118,30 @@ export function createRowPainter(painting: RowPainting): RowPainter | null {
       // Workers write to shared memory first, which should not get as large as all rows.
       for (let start = from; start < to; start += PAINTED_ROWS) {
         const end = Math.min(to, start + PAINTED_ROWS);
-        run(start, end, { at: at + start - from, out, shift: 0 });
+        run(start, end, { at: at + start - from, out, place: 'painted' });
       }
     },
   };
+}
+
+/**
+ * Writes a number for each row, see `RowWriting`. Returns how many of them are
+ * in `rows`, and for codes how many numbers stay the same. Null when this
+ * browser or this calculation needs the slower way.
+ */
+export function writeRows(
+  writing: RowWriting, rowCount: number, out: Float64Array | Uint8Array | Uint16Array,
+): { readonly count: number; readonly markedCount: number } | null {
+  const run = prepare(writing);
+  if (run === null) return null;
+  const { results, stride } = run(0, rowCount, { at: 0, out, place: writing.codes ? 'painted' : 'numbers' });
+  let count = 0;
+  let markedCount = 0;
+  for (let at = 0; at < results.length; at += stride) {
+    markedCount += results[at]!;
+    count += results[at + 1]!;
+  }
+  return { count, markedCount };
 }
 
 /** The smallest and largest finite value of each block, so that ranges can skip or accept whole blocks. */
@@ -143,13 +166,15 @@ interface BlockResults {
   readonly stride: number;
 }
 
-/** Where the marks or the painted rows go. The first block starts at `at`. */
+/** Where the results go. The first block starts at `at`. */
 export interface BlockOutput {
   readonly at: number;
-  readonly out: Uint32Array;
-  /** Five for marks, which have one word for 32 rows. */
-  readonly shift: number;
+  readonly out: Float64Array | Uint8Array | Uint16Array | Uint32Array;
+  /** What to copy. Marks have one word for 32 rows. */
+  readonly place: 'mask' | 'numbers' | 'painted';
 }
+
+export const getOutputShift = ({ place }: BlockOutput): number => place === 'mask' ? 5 : 0;
 
 /** A program with the rows it runs over. */
 export interface BlockJob extends BlockResults {
@@ -159,7 +184,7 @@ export interface BlockJob extends BlockResults {
   readonly to: number;
 }
 
-function prepare(kernel: RowKernel | RowPainting): ((from: number, to: number, output?: BlockOutput) => BlockResults) | null {
+function prepare(kernel: RowKernel | RowPainting | RowWriting): ((from: number, to: number, output?: BlockOutput) => BlockResults) | null {
   const engine = getKernels();
   const program = engine && compile(kernel, engine.base);
   if (engine === null || program === null || !reserve(engine, program)) return null;
@@ -192,7 +217,7 @@ function createBlockLoop(
   if (engine.program !== program) bytes.set(program.bytes, base);
   engine.program = program;
   const found = new Float64Array(buffer, engine.found, program.foundCount);
-  const written = new Uint32Array(buffer, output?.shift === 5 ? engine.mask : engine.painted, KERNEL_ROWS);
+  const written = output && new TYPES[typeOf(output.out)]!(buffer, engine[output.place], KERNEL_ROWS) as Uint32Array;
   const slots = program.columns.map(({ values }, slot) =>
     new TYPES[typeOf(values)]!(buffer, engine.columns + slot * SLOT_BYTES, KERNEL_ROWS) as Float64Array);
   let start = from;
@@ -210,8 +235,9 @@ function createBlockLoop(
       results[block * stride] = engine.run(base, program.opCount, end - start);
       results.set(found, block * stride + 1);
       if (output === undefined) continue;
-      const { at, out, shift } = output;
-      out.set(written.subarray(0, Math.ceil((end - start) / 2 ** shift)), at + (block * KERNEL_ROWS >>> shift));
+      const { at, out } = output;
+      const shift = getOutputShift(output);
+      out.set(written!.subarray(0, Math.ceil((end - start) / 2 ** shift)), at + (block * KERNEL_ROWS >>> shift));
     }
   };
 }

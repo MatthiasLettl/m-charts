@@ -17,7 +17,7 @@ fn narrow(min: f64, max: f64) -> (f32, f32) {
 
 /// Marks 32 rows at a time from tests of four lanes.
 #[inline(always)]
-fn write4(rows: usize, out: &mut Mask, test: impl Fn(usize) -> v128) {
+pub fn write4(rows: usize, out: &mut Mask, test: impl Fn(usize) -> v128) {
     for (at, word) in out[..rows.div_ceil(32)].iter_mut().enumerate() {
         let i = at * 8;
         *word = pack(test(i), test(i + 1), test(i + 2), test(i + 3))
