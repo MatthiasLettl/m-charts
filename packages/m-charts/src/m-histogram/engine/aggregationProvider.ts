@@ -59,8 +59,10 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   }
 
   /** @internal Counts somewhere else from now on, or here again. */
-  setCountElsewhere(countElsewhere: CountMeans['countElsewhere']): void {
-    this.means.countElsewhere = countElsewhere;
+  countElsewhere(elsewhere: CountMeans['elsewhere']): void {
+    if (this.requestedBackend !== 'auto') return;
+    this.means.elsewhere = elsewhere;
+    elsewhere?.prepare(Array.from(this.cache.values(), ({ plan }) => plan.bins.values));
   }
 
   prepare(
@@ -91,6 +93,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   }
 
   dispose(): void {
+    this.means.isDisposed = true;
     this.cache.clear();
     this.preparation = null;
   }

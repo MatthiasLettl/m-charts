@@ -1,5 +1,5 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
-import { getRowMaskChange, type RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
+import { findRowMaskChange, type RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
 import { createRowCounter, createRowPainter, createRowRunner, type KernelNumbers, type RowCounts, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { classifyValue, createBinCells, OUTSIDE, type BinCells, type BinGrid } from './binGrid.js';
@@ -91,14 +91,17 @@ export function* countBins(
   return sums === null ? createCounts(grid, classCount, rows.marks !== null) : collectCells(sums, cells, grid, classCount);
 }
 
-/** Rows past a short mask are hidden. */
 function toKernel(mask: RowMask | null, rowCount: number): RowKernel {
-  if (mask === null) return { op: 'all' };
+  return mask === null ? { op: 'all' } : { mask: fillMask(mask, rowCount), op: 'mask' };
+}
+
+/** Rows past a short mask are hidden. */
+export function fillMask(mask: RowMask, rowCount: number): RowMask {
   const length = Math.ceil(rowCount / 32);
-  if (mask.length >= length) return { mask, op: 'mask' };
+  if (mask.length >= length) return mask;
   const whole = new Uint32Array(length);
   whole.set(mask);
-  return { mask: whole, op: 'mask' };
+  return whole;
 }
 
 function addCounts(sums: RowCounts, part: RowCounts): void {
@@ -115,7 +118,7 @@ function addCounts(sums: RowCounts, part: RowCounts): void {
 
 type WritableCounts = { -readonly [Key in keyof BinCounts]: BinCounts[Key] };
 
-function createCounts({ binCount }: BinGrid, classCount: number, hasMarks: boolean): WritableCounts {
+export function createCounts({ binCount }: BinGrid, classCount: number, hasMarks: boolean): WritableCounts {
   return {
     counts: new Uint32Array(binCount * (classCount || 1)), dropped: 0,
     firstRows: new Uint32Array(binCount * classCount), firstValues: new Float64Array(binCount * classCount).fill(Infinity),
@@ -123,7 +126,8 @@ function createCounts({ binCount }: BinGrid, classCount: number, hasMarks: boole
   };
 }
 
-function collectCells({ counts, firstRows, firstValues, marked }: RowCounts, { bins }: BinCells, grid: BinGrid, classCount: number): BinCounts {
+/** The counts of the bins from those of the cells. */
+export function collectCells({ counts, firstRows, firstValues, marked }: RowCounts, { bins }: BinCells, grid: BinGrid, classCount: number): BinCounts {
   const result = createCounts(grid, classCount, marked.length > 0);
   const size = classCount || 1;
   for (let cell = 1; cell < bins.length; cell += 1) {
@@ -193,7 +197,7 @@ export function* followCounts(
 ): RowWork<BinCounts | null> {
   // Finding the class of single rows takes more than a count of all of them.
   if (before.colors?.classes || colors?.classes || before.mask === null || mask === null) return null;
-  const change = getRowMaskChange(before.mask, mask);
+  const change = yield* findRowMaskChange(before.mask, mask);
   if (change === null) return null;
   const counts = known.counts.slice();
   return { ...known, counts, dropped: known.dropped + (yield* addChange(values, grid, counts, change)), marked: null };
@@ -203,7 +207,7 @@ export function* followCounts(
 export function* followMarks(
   values: NumberColumn, grid: BinGrid, known: Uint32Array, before: RowMask, marks: RowMask,
 ): RowWork<Uint32Array | null> {
-  const change = getRowMaskChange(before, marks);
+  const change = yield* findRowMaskChange(before, marks);
   if (change === null) return null;
   const counts = known.slice();
   yield* addChange(values, grid, counts, change);

@@ -1,3 +1,4 @@
+import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { countBits, type RowMask } from './rowMask.js';
 
 /** Rows that only one of two masks shows, in ascending order. */
@@ -8,6 +9,8 @@ export interface RowMaskChange {
 
 /** With more changes than one row in eight, a new pass over all rows takes about as long. */
 const MAX_CHANGED_SHARE = 1 / 8;
+/** Words of a mask that one step compares. */
+const WORDS_PER_STEP = 1 << 18;
 
 const changes = new WeakMap<RowMask, WeakMap<RowMask, RowMaskChange | null>>();
 
@@ -18,14 +21,19 @@ const changes = new WeakMap<RowMask, WeakMap<RowMask, RowMaskChange | null>>();
  * count is as fast.
  */
 export function getRowMaskChange(previous: RowMask, next: RowMask): RowMaskChange | null {
+  return runNow(findRowMaskChange(previous, next));
+}
+
+/** The same in steps. */
+export function* findRowMaskChange(previous: RowMask, next: RowMask): RowWork<RowMaskChange | null> {
   let known = changes.get(next);
   if (known === undefined) changes.set(next, known = new WeakMap());
   let change = known.get(previous);
-  if (change === undefined) known.set(previous, change = findChange(previous, next));
+  if (change === undefined) known.set(previous, change = yield* findChange(previous, next));
   return change;
 }
 
-function findChange(previous: RowMask, next: RowMask): RowMaskChange | null {
+function* findChange(previous: RowMask, next: RowMask): RowWork<RowMaskChange | null> {
   if (previous.length !== next.length) return null;
   let addedCount = 0;
   let removedCount = 0;
@@ -34,6 +42,7 @@ function findChange(previous: RowMask, next: RowMask): RowMaskChange | null {
     const changed = before ^ next[index]!;
     removedCount += countBits(changed & before);
     addedCount += countBits(changed & ~before);
+    if (index % WORDS_PER_STEP === WORDS_PER_STEP - 1) yield;
   }
   if (addedCount + removedCount > next.length * 32 * MAX_CHANGED_SHARE) return null;
   // Both lists get every row, and one of them keeps it. A processor would guess wrong for half of the branches.
@@ -52,6 +61,7 @@ function findChange(previous: RowMask, next: RowMask): RowMaskChange | null {
       addedCount += 1 - wasActive;
       removedCount += wasActive;
     }
+    if (index % WORDS_PER_STEP === WORDS_PER_STEP - 1) yield;
   }
   return { added: added.subarray(0, addedCount), removed: removed.subarray(0, removedCount) };
 }
