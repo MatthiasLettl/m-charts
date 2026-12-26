@@ -58,7 +58,7 @@ export function evaluateTransformation(transformation: ClientDataTransformation,
   }
   if (transformation.op === 'difference') return calculateDifferences(transformation, input, context);
   const { factor, offset } = transformation;
-  const read = input.kind === 'numeric' ? createNumberReader(input) : createEpochReader(input);
+  const read = createNumberReader(input);
   const readInput = createFieldReader(input);
   return calculate(withNumber((start, count, out) => {
     read(start, count, out);
@@ -83,34 +83,6 @@ const FIELD_KEYS: ReadonlySet<string> = new Set(['field', 'input', 'xField', 'yF
 
 
 const HIGH = 2 ** 32;
-
-/** Nanoseconds since 1970, rounded once to the closest number as a conversion of the exact time is. */
-function createEpochReader(field: ClientDataField): BlockReader {
-  const times = getTimeNumbers(field);
-  if (times !== null && BigInt(Number(times.origin)) === times.origin) {
-    const origin = Number(times.origin);
-    return (start, count, out) => {
-      times.read(start, count, out);
-      for (let index = 0; index < count; index += 1) out[index]! += origin;
-    };
-  }
-  const halves = getEpochHalves(field);
-  if (halves !== null) {
-    return (start, count, out) => {
-      for (let index = 0; index < count; index += 1) {
-        const at = (start + index) * 2;
-        out[index] = halves[at + 1]! * HIGH + (halves[at]! >>> 0);
-      }
-    };
-  }
-  const read = createFieldReader(field);
-  return (start, count, out) => {
-    for (let index = 0; index < count; index += 1) {
-      const epoch = datetimeBigInt(read(start + index));
-      out[index] = epoch === null ? NaN : Number(epoch);
-    }
-  };
-}
 
 /** The lower and the upper half of every time in a column of 64 bit integers. */
 function getEpochHalves(field: ClientDataField): Int32Array | null {

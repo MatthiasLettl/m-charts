@@ -1,4 +1,5 @@
-import { createBlockReader, createRowReader, isNumberArray, measureColumn } from './columnScan.js';
+import type { NumberKernel } from '../../plot-engine/core/rowKernels.js';
+import { createBlockReader, createRowReader, isNumberArray, measureColumn, withNumber } from './columnScan.js';
 import { datetimeBigInt, finiteNumeric } from './expressions.js';
 import { getFieldDecoding, setFieldDecoding, type FieldDecoding } from './fieldDecoding.js';
 import { getFormula } from './formulaColumn.js';
@@ -53,13 +54,22 @@ function createDecoding(values: ArrayLike<ClientDataValue>, kind: ClientDataFiel
   const isNumbers = compactRead !== undefined || isNumberArray(values);
   const read = compactRead === undefined ? createBlockReader(values) : createRowReader(compactRead);
   const hasOwnTimes = kind === 'datetime-ns' && Boolean(epochNsValues?.length);
+  const apply = (op: 'add' | 'multiply', first: NumberKernel, second: number): NumberKernel => ({ numbers: [first, { op: 'number', value: second }], op });
   const convert = kind === 'numeric' ? (value: number) => value * encodedScale + encodedOffset
     : kind === 'datetime-ns' && isNumbers && origin !== null && !hasOwnTimes
       ? (value: number) => Math.round(value * encodedScaleMs * 1_000_000) : null;
+  // The same steps as in `convert`.
+  const number = read.number && (kind === 'numeric' ? apply('add', apply('multiply', read.number, encodedScale), encodedOffset)
+    : { number: apply('multiply', apply('multiply', read.number, encodedScaleMs), 1_000_000), op: 'round' } as const);
   return {
     hasOwnTimes,
     length: values.length,
-    numbers: convert && { convert, isFalling: (kind === 'numeric' ? encodedScale : encodedScaleMs) < 0, read },
+    numbers: convert && {
+      convert, isFalling: (kind === 'numeric' ? encodedScale : encodedScaleMs) < 0, read, result: withNumber((start, count, out) => {
+        read(start, count, out);
+        for (let index = 0; index < count; index += 1) out[index] = convert(out[index]!);
+      }, number),
+    },
     origin: origin ?? undefined,
     readSource,
     source: values,

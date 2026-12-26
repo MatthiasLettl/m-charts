@@ -86,6 +86,9 @@ export function writeNumbers(read: BlockReader, number: NumberKernel | undefined
 
 function getParts(number: NumberKernel): readonly NumberKernel[] {
   if (number.op === 'column' || number.op === 'number') return [];
+  if (number.op === 'elapsed') {
+    return number.times.map((time) => 'epochs' in time ? { op: 'column', values: time.epochs } : time.number);
+  }
   return 'numbers' in number ? number.numbers : number.op === 'pick' ? [number.number, number.otherwise] : [number.number];
 }
 
