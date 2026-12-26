@@ -1,0 +1,183 @@
+import {
+  createHistogramClientDataView, createHistogramPlot, createParallelClientDataView, createParallelPlot, createParallelPlotBuffers,
+  createPlotLink, createScatterClientDataView, createScatterPlot, createSharedGpu, type ResolvedPlotRenderer,
+} from '@matthiaslettl/m-charts';
+import { createHost, createIds, frame } from './dataCore.browser';
+
+export type OperationsChart = 'histogram' | 'linked' | 'parallel' | 'scatter';
+
+const unit = { max: 1, min: 0 };
+const round = (value: number) => Math.round(value * 10) / 10;
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Values in clusters, with a pattern between the columns. */
+export function createOperationColumns(rowCount: number) {
+  const x = new Float32Array(rowCount);
+  const y = new Float32Array(rowCount);
+  const z = new Float32Array(rowCount);
+  let seed = 7;
+  const random = () => ((seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b_3c6d) + 0x9e37_79b9 | 0) >>> 0) / 2 ** 32;
+  for (let row = 0; row < rowCount; row += 1) {
+    const cluster = row & 7;
+    x[row] = Math.min(1, Math.max(0, 0.1 + 0.11 * cluster + (random() + random() + random() - 1.5) * 0.2));
+    y[row] = Math.min(1, Math.max(0, 0.5 + 0.35 * Math.sin(cluster) + (random() + random() - 1) * 0.2));
+    z[row] = Math.min(1, Math.max(0, 0.6 * x[row]! + 0.4 * random()));
+  }
+  return { x, y, z };
+}
+
+/** Runs an operation and reports when its last picture was there, and how long the page did not answer. */
+function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown> | void) {
+  const results: Record<string, { blockedMs: number; doneMs: number; error?: string }> = {};
+  return {
+    results,
+    async run(name: string, work: () => unknown) {
+      let last = performance.now();
+      let blocked = 0;
+      let running = true;
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = () => {
+        const now = performance.now();
+        blocked = Math.max(blocked, now - last);
+        last = now;
+        if (running) setTimeout(() => port2.postMessage(0));
+      };
+      port2.postMessage(0);
+      await sleep(30);
+      blocked = 0;
+      const start = last = performance.now();
+      let error: string | undefined;
+      try { await work(); } catch (reason) { error = String(reason).slice(0, 120); }
+      await finishGpu();
+      const returned = performance.now();
+      // Charts draw in several steps. The last one counts.
+      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < 250) await sleep(20);
+      running = false;
+      port1.close();
+      results[name] = { blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), ...(error && { error }) };
+    },
+  };
+}
+
+const lasso = (shift = 0) => ({
+  plotId: 'y', yKey: 'y',
+  points: Array.from({ length: 200 }, (_, corner) => {
+    const angle = corner / 200 * Math.PI * 2;
+    const radius = 0.3 + 0.05 * Math.sin(5 * angle + shift);
+    return { x: 0.5 + radius * Math.cos(angle), y: 0.5 + radius * Math.sin(angle) };
+  }),
+});
+
+/** Every step of working with one chart, or with three linked ones. */
+export async function measureOperations(chart: OperationsChart, renderer: ResolvedPlotRenderer, rowCount: number, mode: 'bubble' | 'heatmap' | 'points' = 'points') {
+  const { x, y, z } = createOperationColumns(rowCount);
+  const ids = createIds(rowCount);
+  let picture = 0;
+  const onMetrics = () => { picture = performance.now(); };
+  const plots: { dispose(): void; hostElement: HTMLElement }[] = [];
+  const finishGpu = async () => {
+    for (const plot of plots) if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
+  };
+  const { results, run } = createMeter(() => picture, finishGpu);
+  const size = chart === 'linked' ? [600, 400] as const : [1200, 800] as const;
+  const sharedGpu = renderer === 'webgpu' && chart === 'linked' ? createSharedGpu() : undefined;
+  const range = { id: 'z', predicate: { field: 'z', max: 0.7, min: 0.3, op: 'between' as const } };
+  const rule = { channels: { color: { domain: [0, 1] as [number, number], field: 'z', op: 'continuous' as const, range: ['#3b82f6', '#e11d48'] as [string, string] } }, id: 'color' };
+
+  const createScatter = async () => {
+    const columns = { ids, x, y: { y } };
+    const view = createScatterClientDataView({ columns, fields: { z: { kind: 'numeric', values: z } } });
+    const plot = await createScatterPlot(createHost(...size), {
+      axisMode: 'xy', clientView: { view }, columns, mode: 'select', onMetrics, renderer, sharedGpu, visualizationMode: mode,
+      spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' }, viewport: { x: unit, yByPlot: { y: unit } },
+    });
+    plots.push(plot);
+    return { plot, view };
+  };
+  const createHistogram = async () => {
+    const parameters = [{ domain: unit, key: 'z', kind: 'numeric' as const, label: 'Z' }];
+    const columns = { ids, parameters, valuesByParameter: { z } };
+    const view = createHistogramClientDataView({ columns, fields: { x: { kind: 'numeric', values: x } } });
+    const plot = await createHistogramPlot(createHost(...size), {
+      clientView: { view }, columns, onMetrics, renderer, sharedGpu,
+      spec: { mode: 'histogram', parameters, subplots: [{ id: 'z', label: 'Z', parameterKey: 'z' }] },
+    });
+    plots.push(plot);
+    return { plot, view };
+  };
+  const createParallel = async () => {
+    const buffers = createParallelPlotBuffers({ axisOrder: ['x', 'y', 'z'], ids, valuesByAxis: { x, y, z } });
+    const view = createParallelClientDataView({ buffers });
+    const plot = await createParallelPlot(createHost(...size), { buffers, clientView: { view }, onMetrics, renderer, sharedGpu });
+    plots.push(plot);
+    return { plot, view };
+  };
+
+  try {
+    if (chart === 'scatter') {
+      let scatter!: Awaited<ReturnType<typeof createScatter>>;
+      await run('start', async () => { scatter = await createScatter(); });
+      const { plot, view } = scatter;
+      await run('zoomIn', () => plot.commands.setViewport({ x: { max: 0.55, min: 0.45 }, yByPlot: { y: { max: 0.6, min: 0.5 } } }));
+      await run('zoomOut', () => plot.commands.setViewport({ x: unit, yByPlot: { y: unit } }));
+      await run('selectBox', () => plot.commands.selectRectangle({ bounds: { x: { max: 0.6, min: 0.4 }, y: { max: 0.7, min: 0.3 }, yKey: 'y' }, plotId: 'y' }));
+      await run('lassoAsync', () => plot.commands.selectLassoAsync(lasso()));
+      await run('lassoAgain', () => plot.commands.selectLassoAsync(lasso(1)));
+      await run('clear', () => plot.commands.clearSelection());
+      await run('filter', () => view.addFilter(range));
+      await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
+      await run('unfilter', () => view.removeFilter('z'));
+      await run('color', () => view.addStyle(rule));
+    } else if (chart === 'histogram') {
+      let histogram!: Awaited<ReturnType<typeof createHistogram>>;
+      await run('start', async () => { histogram = await createHistogram(); });
+      const { plot, view } = histogram;
+      const axis = plot.commands.getDataViewport().subplotById.z!.y;
+      await run('zoomIn', () => plot.commands.setViewport({ subplotById: { z: { x: { max: 0.55, min: 0.45 }, y: axis } } }));
+      await run('zoomAgain', () => plot.commands.setViewport({ subplotById: { z: { x: { max: 0.56, min: 0.45 }, y: axis } } }));
+      await run('selectBins', () => plot.commands.selectBins({ binIndices: [3, 4, 5, 6], subplotId: 'z' }));
+      await run('clear', () => plot.commands.clearSelection());
+      const between = { id: 'x', predicate: { field: 'x', max: 0.7, min: 0.3, op: 'between' as const } };
+      await run('filter', () => view.addFilter(between));
+      await run('filterAgain', () => view.updateFilter('x', { ...between, predicate: { ...between.predicate, max: 0.71 } }));
+      await run('unfilter', () => view.removeFilter('x'));
+      await run('color', () => view.addStyle({ ...rule, channels: { color: { ...rule.channels.color, field: 'x' } } }));
+    } else if (chart === 'parallel') {
+      let parallel!: Awaited<ReturnType<typeof createParallel>>;
+      await run('start', async () => { parallel = await createParallel(); });
+      const { plot, view } = parallel;
+      await run('zoomAxis', () => plot.commands.setAxisViewports({ y: { max: 0.6, min: 0.4 } }));
+      await run('zoomAgain', () => plot.commands.setAxisViewports({ y: { max: 0.61, min: 0.4 } }));
+      await run('brushFirst', () => plot.commands.previewBrushIntervals({ x: [{ max: 0.5, min: 0.2 }] }));
+      await run('brushNext', () => plot.commands.previewBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] }));
+      await run('brushCommit', () => plot.commands.commitBrushIntervals({ x: [{ max: 0.52, min: 0.2 }] }));
+      await run('filter', () => view.addFilter(range));
+      await run('filterAgain', () => view.updateFilter('z', { ...range, predicate: { ...range.predicate, max: 0.71 } }));
+      await run('unfilter', () => view.removeFilter('z'));
+      await run('color', () => view.addStyle(rule));
+    } else {
+      let linked!: { histogram: Awaited<ReturnType<typeof createHistogram>>; parallel: Awaited<ReturnType<typeof createParallel>>; scatter: Awaited<ReturnType<typeof createScatter>> };
+      await run('start', async () => { linked = { histogram: await createHistogram(), parallel: await createParallel(), scatter: await createScatter() }; });
+      const { histogram, parallel, scatter } = linked;
+      const link = createPlotLink({ rowCount });
+      await run('connect', () => {
+        link.connect('scatter', scatter.plot);
+        link.connect('histogram', histogram.plot);
+        link.connect('parallel', parallel.plot);
+      });
+      const interval = (max: number) => ({ x: [{ max, min: 0.2 }] });
+      await run('brushFirst', () => parallel.plot.commands.previewBrushIntervals(interval(0.5)));
+      await run('brushNext', () => parallel.plot.commands.previewBrushIntervals(interval(0.52)));
+      await run('brushThird', () => parallel.plot.commands.previewBrushIntervals(interval(0.55)));
+      await run('brushCommit', () => parallel.plot.commands.commitBrushIntervals(interval(0.55)));
+      await run('lasso', () => scatter.plot.commands.selectLassoAsync(lasso()));
+      await run('bins', () => histogram.plot.commands.selectBins({ binIndices: [3, 4, 5, 6, 7, 8], subplotId: 'z' }));
+      await run('clear', () => link.clear());
+      link.dispose();
+    }
+  } finally {
+    for (const plot of plots) { plot.dispose(); plot.hostElement?.remove(); }
+    await frame();
+  }
+  return results;
+}
