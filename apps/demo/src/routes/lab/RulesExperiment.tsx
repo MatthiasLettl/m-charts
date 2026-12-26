@@ -4,8 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '../../components/ui/button.tsx';
 import { Code } from '../../components/ui/code.tsx';
 import { createLazyIndexedArray } from '../../data/identity.ts';
-import { loadLabRows } from '../../data/lab/loadLabRows.ts';
-import { RULE_LOOKS, type RuleLook, type RuleResult } from '../../data/lab/rules.ts';
+import { loadStars } from '../../data/lab/loadLabRows.ts';
+import { RULE_LOOKS, type RuleLook } from '../../data/lab/rules.ts';
 import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
@@ -74,39 +74,38 @@ export function RulesExperiment() {
   const [drag, setDrag] = useState<Drag>('pan');
   const [result, setResult] = useState<{ readonly matches: number; readonly milliseconds: number } | null>(null);
   const isDark = themeMode === 'dark';
-  const latestRef = useRef({ look, themeMode });
-  useEffect(() => { latestRef.current = { look, themeMode }; }, [look, themeMode]);
+  const latestRef = useRef({ above, isDark, look });
+  useEffect(() => { latestRef.current = { above, isDark, look }; }, [above, isDark, look]);
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Rules> => {
     onProgress(0);
-    const stars = await loadLabRows({ count, kind: 'stars' }, signal, onProgress);
+    const stars = await loadStars(count, signal, onProgress);
     onProgress(null);
     const own = { colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(count, String), size: stars.size, x: stars.x, y: { y: stars.y } };
-    const sky = await createSky(host, {
-      canvasLabel: '', columns: { ...own, color: stars[latestRef.current.themeMode] }, fail, meter, radius: 1,
-      // New looks for every row reach the graphics card sooner with WebGL2.
-      renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(latestRef.current.themeMode),
-      ...(latestRef.current.look === 'shape' ? { start: () => CLOSE } : {}),
-    });
-    const show = ({ matches, ...columns }: RuleResult, startedAt: number) => {
-      sky.plot.update({ columns: { ...own, color: stars[latestRef.current.themeMode], ...columns } });
+    let sky: Sky | null = null;
+    const ruler = createRuler(stars, ({ matches, ...columns }, startedAt) => {
+      sky!.plot.update({ columns: { ...own, ...columns } });
       setResult({ matches, milliseconds: performance.now() - startedAt });
-    };
-    let ruler: ReturnType<typeof createRuler>;
-    try {
-      ruler = createRuler({ size: stars.size, temperature: stars.temperature }, show, fail);
-    } catch (error) {
-      sky.dispose();
-      throw error;
-    }
+    }, fail, signal);
+    const first = latestRef.current;
+    const startedAt = performance.now();
+    const { matches, ...columns } = await ruler.start(first);
+    const milliseconds = performance.now() - startedAt;
+    sky = await createSky(host, {
+      canvasLabel: '', columns: { ...own, ...columns }, fail, meter, radius: 1,
+      // New looks for every row reach the graphics card sooner with WebGL2.
+      renderer: renderer === 'auto' ? 'webgl2' : renderer, signal, theme: getSkyTheme(first.isDark ? 'dark' : 'light'),
+      ...(first.look === 'shape' ? { start: () => CLOSE } : {}),
+    });
+    const { dispose, plot } = sky;
+    setResult({ matches, milliseconds });
     return {
       apply: ruler.apply,
       dispose() {
-        ruler.dispose();
-        sky.dispose();
+        dispose();
         setResult(null);
       },
-      info: sky.plot.getDiagnostics(), sky,
+      info: plot.getDiagnostics(), sky,
     };
   }, [count, renderer]);
   const session = useLabRun(create);

@@ -3,8 +3,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
 import { createLazyIndexedArray } from '../../data/identity.ts';
-import { SECRET, type Stars } from '../../data/lab/galaxy.ts';
-import { loadLabRows } from '../../data/lab/loadLabRows.ts';
+import { getKelvin, SECRET, type Stars } from '../../data/lab/galaxy.ts';
+import { colorStars, loadStars } from '../../data/lab/loadLabRows.ts';
 import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText, type LabTexts } from '../../intl/texts/lab.ts';
@@ -37,10 +37,16 @@ const LOOK_NAMES = { density: 'Density', heatmap: 'Heatmap', points: 'Points' } 
 const CLUSTER: Place = { span: 0.075, x: 0.8, y: -0.427 };
 const toSecret = ({ span }: Place): Place => ({ span: SECRET.radius * (span > 2.2 ? 5 : 3), x: SECRET.x, y: SECRET.y });
 
-interface Galaxy extends LabRun { readonly change: (stars: Stars) => void; readonly dim: () => void; readonly getStars: () => Stars; readonly setTheme: (themeMode: ThemeMode) => void; readonly sky: Sky }
+interface Galaxy extends LabRun {
+  readonly change: (stars: Stars) => Promise<void>;
+  readonly dim: () => void;
+  readonly getStars: () => Stars;
+  readonly setTheme: (themeMode: ThemeMode) => Promise<void>;
+  readonly sky: Sky;
+}
 
-const toColumns = (stars: Stars, themeMode: ThemeMode) => ({
-  color: stars[themeMode], colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(stars.x.length, String), size: stars.size, x: stars.x, y: { y: stars.y },
+const toColumns = ({ size, x, y }: Stars, color: Uint32Array) => ({
+  color, colorFormat: 'rgba32' as const, ids: createLazyIndexedArray(x.length, String), size, x, y: { y },
 });
 const toLook = (look: Look) => ({
   heatmapBinSizePx: 6, heatmapPalette: 'magma' as const, overviewMode: look === 'points' ? 'points' as const : 'density' as const,
@@ -76,8 +82,9 @@ export function GalaxyExperiment() {
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Galaxy> => {
     onProgress(0);
-    let current = await loadLabRows({ count: Math.min(FIRST, Number(counts[0])), kind: 'stars' }, signal, onProgress);
+    let current = await loadStars(Math.min(FIRST, Number(counts[0])), signal);
     const { look: startLook, themeMode: startTheme } = latestRef.current;
+    const startColor = await colorStars(current.tone, startTheme === 'dark', signal);
     const isShow = !hasFlown && !prefersReducedMotion();
     let shownTheme = startTheme;
     let opacityScale = 1;
@@ -93,27 +100,43 @@ export function GalaxyExperiment() {
     };
     let sky: Sky | null = null;
     sky = await createSky(host, {
-      canvasLabel: '', columns: toColumns(current, startTheme), fail, meter, radius: 1, renderer, signal, theme: getSkyTheme(startTheme),
+      canvasLabel: '', columns: toColumns(current, startColor), fail, meter, radius: 1, renderer, signal, theme: getSkyTheme(startTheme),
       ...(isShow ? { start: (home: Place, span: number) => ({ ...home, span }) } : {}), ...toLook(startLook),
     });
     sky.plot.on('viewportchange', ({ phase }) => { if (phase === 'commit') dim(); });
     dim();
     setStars(current.x.length);
-    return {
-      change(next) {
+    let wanted = current;
+    /** Shows the latest stars in the latest theme. */
+    const paint = async () => {
+      const [next, theme] = [wanted, shownTheme];
+      const color = await colorStars(next.tone, theme === 'dark', signal);
+      if (signal.aborted || next !== wanted || theme !== shownTheme) return;
+      if (next !== current) {
         // The same row is another star from now on.
         sky.plot.commands.clearSelection();
         setNote(null);
-        sky.plot.update({ columns: toColumns(next, latestRef.current.themeMode) });
-        current = next;
-        dim();
-        setStars(next.x.length);
+      }
+      sky.plot.update({ columns: toColumns(next, color), theme: getSkyTheme(theme) });
+      current = next;
+      dim();
+      setStars(next.x.length);
+    };
+    return {
+      async change(next) {
+        wanted = next;
+        try {
+          await paint();
+        } catch (error) {
+          wanted = current;
+          throw error;
+        }
       },
       dim, dispose: sky.dispose, getStars: () => current, info: sky.plot.getDiagnostics(),
-      setTheme(next) {
+      async setTheme(next) {
         if (next === shownTheme) return;
         shownTheme = next;
-        sky.plot.update({ columns: toColumns(current, next), theme: getSkyTheme(next) });
+        await paint();
       },
       sky,
     };
@@ -169,7 +192,7 @@ export function GalaxyExperiment() {
     const loading = new AbortController();
     if (run.getStars().x.length !== Number(points)) {
       const { signal } = loading;
-      loadLabRows({ count: Number(points), kind: 'stars' }, signal, setArriving).then((next) => { if (!signal.aborted) run.change(next); }).catch((error: unknown) => {
+      loadStars(Number(points), signal, setArriving).then(async (next) => { if (!signal.aborted) await run.change(next); }).catch((error: unknown) => {
         if (signal.aborted) return;
         console.warn(error);
         const count = Number(points);
@@ -194,7 +217,7 @@ export function GalaxyExperiment() {
     };
   }, [fly, run, showAround, stopFlight]);
 
-  useEffect(() => { run?.setTheme(themeMode); }, [run, themeMode]);
+  useEffect(() => { run?.setTheme(themeMode).catch(() => {}); }, [run, themeMode]);
   useEffect(() => {
     run?.sky.plot.update(toLook(look));
     run?.dim();
@@ -224,7 +247,7 @@ export function GalaxyExperiment() {
         }
         const { sourceIndex } = hit.point;
         const found = run.getStars();
-        setNote({ kelvin: found.temperature[sourceIndex]!, row: sourceIndex, xCssPx: hit.canvasPoint.canvasX + BLEED.left, yCssPx: hit.canvasPoint.canvasY + BLEED.top });
+        setNote({ kelvin: getKelvin(found.tone[sourceIndex]!), row: sourceIndex, xCssPx: hit.canvasPoint.canvasX + BLEED.left, yCssPx: hit.canvasPoint.canvasY + BLEED.top });
       }),
     ];
     return () => {

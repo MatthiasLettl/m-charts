@@ -1,26 +1,21 @@
 import assert from 'node:assert/strict';
 
-import { createEarth, travel } from '../../apps/demo/src/data/lab/earth.ts';
+import { earthMaker, travel } from '../../apps/demo/src/data/lab/earth.ts';
 import { createFlock, FLIGHTS } from '../../apps/demo/src/data/lab/flock.ts';
-import { createStars, SECRET, SECRET_STARS } from '../../apps/demo/src/data/lab/galaxy.ts';
-import { createHomes, FIRST_STRANGE, KILOWATTS } from '../../apps/demo/src/data/lab/homes.ts';
+import { getKelvin, SECRET, SECRET_STARS, starColorMaker, starMaker } from '../../apps/demo/src/data/lab/galaxy.ts';
+import { FIRST_STRANGE, getHabit, homeMaker, KILOWATTS } from '../../apps/demo/src/data/lab/homes.ts';
 import { LAND_COLUMNS, readLand } from '../../apps/demo/src/data/lab/land.ts';
 import { breakLines, placeLetters } from '../../apps/demo/src/data/lab/letters.ts';
-import { createRandom, sortRows } from '../../apps/demo/src/data/lab/random.ts';
-import { createRangeMask, createRides, findRow, RIDE_DOMAINS } from '../../apps/demo/src/data/lab/rides.ts';
-import { applyRule, RULE_COLORS } from '../../apps/demo/src/data/lab/rules.ts';
+import { createRandom } from '../../apps/demo/src/data/lab/random.ts';
+import { createRangeMask, findRow, RIDE_DOMAINS, wallRideMaker } from '../../apps/demo/src/data/lab/rides.ts';
+import { type Rule, RULE_COLORS, ruleMaker } from '../../apps/demo/src/data/lab/rules.ts';
 import { createSensors, SENSOR_KEYS, SENSOR_RANGE } from '../../apps/demo/src/data/lab/sensors.ts';
-import { createSwarm } from '../../apps/demo/src/data/lab/swarm.ts';
+import { swarmMaker } from '../../apps/demo/src/data/lab/swarm.ts';
+import { CHUNK_ROWS, makeRows } from '../../apps/demo/src/data/rowMaker.ts';
 import { placeBox } from '../../apps/demo/src/routes/lab/billion/starPicture.ts';
 
 const isSorted = (values: ArrayLike<number>) => Array.from(values).every((value, row, all) => row === 0 || all[row - 1]! <= value);
 const range = (values: ArrayLike<number>) => Array.from(values).reduce<[number, number]>(([low, high], value) => [Math.min(low, value), Math.max(high, value)], [Infinity, -Infinity]);
-
-// Rows in the order of their values, also with negative ones and doubles.
-const values = Float32Array.of(3, -1, 0, -7.5, 3, 1e9, -1e-9);
-const order = sortRows(values);
-assert.deepEqual([...new Set(order)].length, values.length);
-assert.ok(isSorted(Array.from(order, (row) => values[row]!)));
 
 // Whether a lasso has all, some or no stars of a box, compared with points in a fine grid.
 {
@@ -43,32 +38,46 @@ assert.ok(isSorted(Array.from(order, (row) => values[row]!)));
   assert.equal(seen.size, 3);
 }
 
-// The galaxy comes out the same every time, sorted for the chart, with the logo hidden in it.
-const stars = createStars(60_000);
-assert.deepEqual(createStars(60_000), stars);
+// The galaxy comes sorted for the chart, with the logo hidden in it.
+const stars = makeRows(starMaker, { rows: 60_000 });
 assert.ok(isSorted(stars.x));
 const hidden = stars.x.reduce((sum, x, row) => sum + Number(Math.hypot(x - SECRET.x, stars.y[row]! - SECRET.y) < SECRET.radius * 1.5), 0);
 assert.ok(hidden >= SECRET_STARS * 0.9, `the logo has ${hidden} stars`);
-assert.ok(stars.temperature.every((kelvin) => kelvin >= 1000 && kelvin <= 40_000));
+assert.ok(stars.tone.every((tone) => getKelvin(tone) >= 1000 && getKelvin(tone) <= 40_000));
+const { color } = makeRows(starColorMaker, { isDark: true, tone: stars.tone });
+assert.ok(color.every((value, row) => value === color[stars.tone.indexOf(stars.tone[row]!)]));
+// More stars keep the first ones, also those of the logo.
+{
+  const list = ({ size, tone, x, y }: typeof stars) => Array.from(x, (value, row) => [value, y[row], size[row], tone[row]].join());
+  const [few, many] = [4 * CHUNK_ROWS, 5 * CHUNK_ROWS + 99].map((rows) => list(makeRows(starMaker, { rows })));
+  const found = new Set(many);
+  assert.equal(many!.length, 5 * CHUNK_ROWS + 99);
+  assert.ok(few!.every((star) => found.has(star)));
+}
 
 // The rows for the device test need no sorting, and there are exactly as many as asked for.
 for (const count of [1000, 700_001]) {
-  const swarm = createSwarm(count, true);
+  const swarm = makeRows(swarmMaker, { rows: count, seeds: { color, x: stars.x, y: stars.y } });
   assert.deepEqual([swarm.x.length, swarm.y.length, swarm.color.length], [count, count, count]);
   assert.ok(isSorted(swarm.x));
   assert.ok(swarm.color.every((color) => color !== 0));
 }
 
 // All three looks of a rule agree about the rows they change.
-const rows = { size: Float32Array.of(1, 2, 3), temperature: Uint16Array.of(4000, 9000, 9001) };
-assert.deepEqual(applyRule(rows, { above: 9000, isDark: true, look: 'color' }), { color: Uint32Array.of(RULE_COLORS.dark[0], RULE_COLORS.dark[0], RULE_COLORS.dark[1]), matches: 1 });
-assert.deepEqual(applyRule(rows, { above: 4000, isDark: false, look: 'alone' }), { activeMask: Uint32Array.of(0b110), matches: 2 });
-const triangles = applyRule(rows, { above: 9000, isDark: true, look: 'shape' });
+const hot = 200;
+const rows = { size: Float32Array.of(1, 2, 3), tone: Uint16Array.of(0, hot, hot + 1) };
+const applyRule = (rule: Rule) => {
+  const matches = new Int32Array(1);
+  return { ...makeRows(ruleMaker, { matches, rule, stars: rows }), matches: matches[0] };
+};
+assert.deepEqual(applyRule({ above: getKelvin(hot), isDark: true, look: 'color' }), { color: Uint32Array.of(RULE_COLORS.dark[0], RULE_COLORS.dark[0], RULE_COLORS.dark[1]), matches: 1 });
+assert.deepEqual(applyRule({ above: getKelvin(0), isDark: false, look: 'alone' }), { activeMask: Uint32Array.of(0b110), matches: 2 });
+const triangles = applyRule({ above: getKelvin(hot), isDark: true, look: 'shape' });
 assert.deepEqual([...triangles.shape!], [0, 0, 2]);
 assert.ok(triangles.size![2]! > rows.size[2]!);
 
 // Rides of one day, inside of what the charts show.
-const rides = createRides(20_000);
+const rides = makeRows(wallRideMaker, { rows: 20_000 });
 assert.ok(isSorted(rides.hour));
 for (const column of Object.keys(RIDE_DOMAINS) as (keyof typeof RIDE_DOMAINS)[]) {
   const { max, min } = RIDE_DOMAINS[column];
@@ -129,11 +138,11 @@ SENSOR_KEYS.forEach((key, index) => {
 });
 
 // Nine homes are strange, and they come last.
-const homes = createHomes(100, 25);
+const homes = makeRows(homeMaker, { homes: 100, steps: 25 });
 assert.deepEqual([homes.hour[0], homes.hour[24], homes.home[24], homes.home[25]], [0, 24, 0, 1]);
-assert.ok(homes.habits.every((habit, home) => habit >= FIRST_STRANGE === home >= 91));
+for (let home = 0; home < 100; home += 1) assert.equal(getHabit(home, 100) >= FIRST_STRANGE, home >= 91);
 // All readings are on the chart, as nobody can move it further.
-for (const [count, steps] of [[10_000, 481], [50_000, 97]] as const) assert.ok(createHomes(count, steps).power.every((power) => power > KILOWATTS.min && power < KILOWATTS.max));
+for (const [homes, steps] of [[10_000, 481], [50_000, 97]] as const) assert.ok(makeRows(homeMaker, { homes, steps }).power.every((power) => power > KILOWATTS.min && power < KILOWATTS.max));
 
 // A third of a flat map is land. Berlin is, the middle of the Atlantic is not.
 const land = readLand();
@@ -141,7 +150,7 @@ const isLand = (longitude: number, latitude: number) => land[Math.floor((90 - la
 assert.deepEqual([isLand(13.4, 52.5), isLand(-100, 40), isLand(134, -25), isLand(-35, 30), isLand(-150, 0)], [true, true, true, false, false]);
 
 // Lights and routes share the rows of one table.
-const earth = createEarth(2000);
+const earth = makeRows(earthMaker, { isDark: true, lights: 2000 });
 assert.equal(earth.lightLatitude.filter((latitude) => !Number.isNaN(latitude)).length, 2000);
 assert.ok(earth.longitude.every((longitude, row) => Number.isNaN(earth.lightLatitude[row]!) !== Number.isNaN(earth.routeLatitude[row]!) && Math.abs(longitude) <= 540));
 // Halfway from the equator at 0 degrees to the one at 90 degrees.

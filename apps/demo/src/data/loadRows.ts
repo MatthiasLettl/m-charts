@@ -1,10 +1,14 @@
-import { createColumns, type RowMaker } from './rowMaker.ts';
-import type { RowAnswer, RowTask } from './rows.worker.ts';
+import { CHUNK_ROWS, createColumns, makeRows, type RowColumns, type RowMaker } from './rowMaker.ts';
+import { CELL_STARTS, planParts } from './rowOrder.ts';
+import type { RowAnswer, RowTask, SharedRows } from './rows.worker.ts';
 
 /** One core stays free for the page. More threads than these gain little, because the memory limits them. */
 const MAX_WORKERS = 10;
 /** Chunks per worker that a page asks for before it reads them. */
 const CHUNKS_AHEAD = 2;
+
+/** Memory that the workers share with the page where they may. */
+export const allocate = (bytes: number): ArrayBufferLike => (globalThis.crossOriginIsolated ? new SharedArrayBuffer(bytes) : new ArrayBuffer(bytes));
 
 type Reply = (answer: RowAnswer | Error) => void;
 const workers: { readonly replies: Map<string, Reply>; readonly thread: Worker }[] = [];
@@ -31,7 +35,13 @@ function getWorkers() {
 }
 
 /** Starts the workers, so that they are there when the page asks for rows. */
-export const prepareRowWorkers = () => void getWorkers();
+export function prepareRowWorkers() {
+  try {
+    getWorkers();
+  } catch {
+    // The page tells about it when it asks for rows.
+  }
+}
 
 const ask = ({ replies, thread }: (typeof workers)[number], task: RowTask) => new Promise<RowAnswer>((resolve, reject) => {
   replies.set(`${task.job}:${task.chunk}`, (answer) => (answer instanceof Error ? reject(answer) : resolve(answer)));
@@ -60,14 +70,29 @@ export async function* makeRowChunks<Request, Columns>(
   }
 }
 
-/** All rows at once, with room for `extraRows` at the end. */
+interface LoadRowsOptions<Columns> {
+  /** Room at the end. Not for rows in an order. */
+  readonly extraRows?: number;
+  /** Gets shares from 0 to 1 when the workers need a while. */
+  readonly onProgress?: ((share: number) => void) | undefined;
+  /** Columns that nobody needs any more. Their memory takes the new rows when it has the right size. */
+  readonly spare?: Columns | undefined;
+}
+const PROGRESS_MS = 100;
+
+/** All rows at once. */
 export async function loadRows<Request, Columns>(
-  maker: RowMaker<Request, Columns>, request: Request, signal: AbortSignal, extraRows = 0,
+  maker: RowMaker<Request, Columns>, request: Request, signal: AbortSignal, { extraRows = 0, onProgress, spare }: LoadRowsOptions<Columns> = {},
 ): Promise<Columns> {
   signal.throwIfAborted();
   const types = maker.getColumns(request);
   const rows = maker.countRows(request) + extraRows;
   if (!globalThis.crossOriginIsolated) {
+    if (maker.order !== undefined || maker.isLarge) {
+      const { columns } = await ask(getWorkers()[0]!, { chunk: null, job: jobs += 1, kind: maker.kind, request });
+      signal.throwIfAborted();
+      return columns as Columns;
+    }
     const columns = createColumns(types, rows, (bytes) => new ArrayBuffer(bytes));
     let start = 0;
     for await (const chunk of makeRowChunks(maker, request, signal)) {
@@ -78,16 +103,45 @@ export async function loadRows<Request, Columns>(
     return columns as Columns;
   }
   // All workers write into the same memory, so nothing is copied.
-  const columns = createColumns(types, rows, (bytes) => new SharedArrayBuffer(bytes));
-  const next = new Int32Array(new SharedArrayBuffer(4));
+  const free = Object.values((spare ?? {}) as RowColumns).map(({ buffer }) => buffer);
+  const columns = createColumns(types, rows, (bytes) => {
+    const place = free.findIndex(({ byteLength }) => byteLength === bytes);
+    return place < 0 ? allocate(bytes) : free.splice(place, 1)[0]!;
+  });
+  const next = new Int32Array(allocate(4));
   const job = jobs += 1;
+  const chunks = Math.ceil(rows / CHUNK_ROWS);
+  /** Every worker takes one step after the other until none is left. */
+  const run = (shared: Omit<SharedRows, 'columns' | 'next'>) => {
+    Atomics.store(next, 0, 0);
+    return Promise.all(getWorkers().map((worker, chunk) => ask(worker, { chunk, job, kind: maker.kind, request, shared: { ...shared, columns, next } })));
+  };
   const stop = () => Atomics.store(next, 0, 0x4000_0000);
   signal.addEventListener('abort', stop, { once: true });
+  let done = 0;
+  let steps = maker.order === undefined ? chunks : chunks * 2;
+  const timer = onProgress === undefined ? undefined : setInterval(() => onProgress(Math.min(1, (done + Atomics.load(next, 0)) / steps)), PROGRESS_MS);
   try {
-    await Promise.all(getWorkers().map((worker, chunk) => ask(worker, { chunk, job, kind: maker.kind, request, shared: { columns, next } })));
+    if (maker.order === undefined) {
+      await run({});
+      signal.throwIfAborted();
+      return columns as Columns;
+    }
+    const cellStarts = new Uint32Array(allocate(chunks * CELL_STARTS * 4));
+    await run({ cellStarts });
+    signal.throwIfAborted();
+    const [parts, sorted] = [planParts(cellStarts), createColumns(types, rows, allocate)];
+    [done, steps] = [chunks, chunks + parts.length];
+    await run({ cellStarts, sorting: { parts, sorted } });
+    signal.throwIfAborted();
+    return sorted as Columns;
   } finally {
+    clearInterval(timer);
     signal.removeEventListener('abort', stop);
   }
-  signal.throwIfAborted();
-  return columns as Columns;
 }
+
+/** Rows that follow from columns that the page already has. Without shared memory the page makes them itself, as copies would take longer. */
+export const deriveRows = async <Request, Columns>(
+  maker: RowMaker<Request, Columns>, request: Request, signal: AbortSignal, spare?: Columns,
+): Promise<Columns> => (globalThis.crossOriginIsolated ? loadRows(maker, request, signal, { spare }) : makeRows(maker, request));

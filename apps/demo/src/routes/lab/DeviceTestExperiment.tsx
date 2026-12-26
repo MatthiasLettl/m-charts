@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 
 import { Button } from '../../components/ui/button.tsx';
 import { createLazyIndexedArray } from '../../data/identity.ts';
-import { loadLabRows } from '../../data/lab/loadLabRows.ts';
+import { loadSwarm } from '../../data/lab/loadLabRows.ts';
 import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabTexts } from '../../intl/texts/lab.ts';
@@ -79,7 +79,7 @@ export function DeviceTestExperiment() {
 
   // Behind the words, while no test runs.
   const create = useCallback(async (host: HTMLElement, { fail, meter, signal }: LabTools): Promise<LabRun & { readonly sky: Sky }> => {
-    const { color, x, y } = await loadLabRows({ count: drawsOnCpu() ? 30_000 : 300_000, isDark: themeMode === 'dark', kind: 'swarm' }, signal);
+    const { color, x, y } = await loadSwarm(drawsOnCpu() ? 30_000 : 300_000, themeMode === 'dark', signal);
     const sky = await createSky(host, {
       canvasLabel: '', columns: { color, colorFormat: 'rgba32', ids: createLazyIndexedArray(x.length, String), x, y: { y } }, fail, meter,
       opacityScale: 0.3, pointSizeScale: 0.4, radius: 0.9, renderer, signal, theme: getSkyTheme(themeMode),

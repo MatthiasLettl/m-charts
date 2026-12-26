@@ -2,7 +2,7 @@ import type { ThemeMode } from '../../../state/themeMode.ts';
 import type { PlotRenderer } from '@matthiaslettl/m-charts';
 
 import { createLazyIndexedArray } from '../../../data/identity.ts';
-import { loadLabRows } from '../../../data/lab/loadLabRows.ts';
+import { loadSwarm } from '../../../data/lab/loadLabRows.ts';
 import { animate, getFlightPlace, wait, type Place } from '../camera.ts';
 import { getGaps, isNewPicture, isPicture, median, quantile, type DrawMetrics, type FrameMeter } from '../frameMeter.ts';
 import { AXES, createSky, getSkyTheme, type Sky } from '../skyPlot.ts';
@@ -123,7 +123,7 @@ export async function measureStep({ count, isOtherRenderer = false, isSmall = fa
   themeMode: ThemeMode;
 }): Promise<StepResult> {
   meter.reset();
-  const rows = await loadLabRows({ count, isDark: themeMode === 'dark', kind: 'swarm' }, testSignal);
+  const rows = await loadSwarm(count, themeMode === 'dark', testSignal);
   const host = document.createElement('div');
   // Half the width and height, enlarged to the same size. The room for the axes stays as it is, and out of sight.
   host.style.cssText = isSmall ? `width:calc(50% + ${(AXES.left + AXES.right) / 2}px);height:calc(50% + ${(AXES.top + AXES.bottom) / 2}px);transform:translate(${-AXES.left}px,${-AXES.top}px) scale(2);transform-origin:0 0`

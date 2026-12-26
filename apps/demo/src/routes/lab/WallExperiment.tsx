@@ -2,8 +2,8 @@ import { Pause, Play, X } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
-import { loadLabRows } from '../../data/lab/loadLabRows.ts';
-import type { RideColumn } from '../../data/lab/rides.ts';
+import { type RideColumn, wallRideMaker } from '../../data/lab/rides.ts';
+import { loadRows } from '../../data/loadRows.ts';
 import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts, type LabText } from '../../intl/texts/lab.ts';
@@ -68,7 +68,7 @@ function WallStage({ fallbackReason, onRefused, renderer }: Found & {
   const tiles = useMemo(() => getTiles(Number(count)), [count]);
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<WallRun> => {
-    const rides = await loadLabRows({ count: rowCount, kind: 'rides' }, signal);
+    const rides = await loadRows(wallRideMaker, { rows: rowCount }, signal);
     const hosts = new Map([...host.querySelectorAll<HTMLElement>('[data-tile]')].map((element) => [element.dataset.tile!, element]));
     const wall = await createWall(hosts, tiles, rides, { fail, meter, onProgress, renderer, signal, themeMode }).catch((error: unknown) => {
       if (!signal.aborted && !isMemoryError(error)) onRefused?.();

@@ -334,17 +334,19 @@ test('after a crash, the device test tells where the last one ended', async ({ p
   await expect(page.getByTestId('lab-test-crash')).toHaveCount(0);
 });
 
-test('too little memory and a lost graphics card end in words or in a new start', async ({ page }) => {
-  await page.addInitScript(() => {
-    const Real = window.Worker;
-    Object.assign(window, { isFull: true });
-    window.Worker = class extends Real {
-      constructor(...values: ConstructorParameters<typeof Worker>) {
-        if ((window as unknown as { isFull: boolean }).isFull) throw new RangeError('Array buffer allocation failed');
-        super(...values);
-      }
-    };
+/** While `isFull` is set, the browser has no memory for rows. */
+const limitMemory = (page: Page, isFull: boolean) => page.addInitScript((isFullAtStart) => {
+  Object.assign(window, { isFull: isFullAtStart });
+  window.SharedArrayBuffer = new Proxy(SharedArrayBuffer, {
+    construct(target, values, newTarget) {
+      if ((window as unknown as { isFull: boolean }).isFull && values[0] > 100_000) throw new RangeError('Array buffer allocation failed');
+      return Reflect.construct(target, values, newTarget) as object;
+    },
   });
+}, isFull);
+
+test('too little memory and a lost graphics card end in words or in a new start', async ({ page }) => {
+  await limitMemory(page, true);
   await open(page, `renderer=webgl2&points=${FEWEST_STARS}`);
   await expect(page.getByRole('alert')).toContainText('The memory of this browser is not enough');
   await page.evaluate(() => { Object.assign(window, { isFull: false }); });
@@ -390,16 +392,7 @@ for (const experiment of ['galaxy', 'wall', 'globe', 'stream', 'lines']) {
 }
 
 test('stars that do not arrive leave the ones before, and say so', async ({ page }) => {
-  await page.addInitScript(() => {
-    const Real = window.Worker;
-    Object.assign(window, { isFull: false });
-    window.Worker = class extends Real {
-      constructor(...values: ConstructorParameters<typeof Worker>) {
-        if ((window as unknown as { isFull: boolean }).isFull) throw new RangeError('Array buffer allocation failed');
-        super(...values);
-      }
-    };
-  });
+  await limitMemory(page, false);
   await open(page, `renderer=webgl2${HAS_GPU ? '&points=1000000' : ''}`);
   await ready(page);
   const stars = page.getByTestId('lab-points');

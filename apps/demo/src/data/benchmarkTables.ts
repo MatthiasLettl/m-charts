@@ -75,7 +75,7 @@ export async function loadBenchmarkTables<Column extends BenchmarkColumn>(
     readonly columns: readonly Column[]; readonly rows: number; readonly secondary: readonly MixedTableRecord[]; readonly signal: AbortSignal;
   },
 ) {
-  const values = await loadRows(benchmarkRowMaker, { columns, rows }, signal, secondary.length) as BenchmarkTables<Column>;
+  const values = await loadRows(benchmarkRowMaker, { columns, rows }, signal, { extraRows: secondary.length }) as BenchmarkTables<Column>;
   writeRecords(values, secondary, rows, rows, TIME_ORIGIN_NS);
   return values;
 }

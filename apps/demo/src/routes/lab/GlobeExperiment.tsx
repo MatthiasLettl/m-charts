@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { loadLabRows } from '../../data/lab/loadLabRows.ts';
+import { createRoutes, earthMaker } from '../../data/lab/earth.ts';
+import { loadRows } from '../../data/loadRows.ts';
 import { isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
 import { getLabTexts } from '../../intl/texts/lab.ts';
@@ -40,7 +41,7 @@ export function GlobeExperiment() {
 
   const create = useCallback(async (host: HTMLElement, { fail, meter, onProgress, signal }: LabTools): Promise<Globe> => {
     onProgress(0);
-    const earth = await loadLabRows({ count, kind: 'earth' }, signal, onProgress);
+    const earth = { routes: createRoutes(), rows: await loadRows(earthMaker, { isDark: themeMode === 'dark', lights: count }, signal, { onProgress }) };
     onProgress(null);
     return createGlobe({ ball: ballRef.current!, earthHost: host, planeHost: planesRef.current! }, earth, { fail, maxPlanes, meter, onSteer: () => setMotion((before) => (before === 'all' ? 'planes' : before)), renderer, signal, themeMode });
   }, [count, maxPlanes, renderer, themeMode]);
