@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 
 import type { HistogramColumns, HistogramPlotSpec } from '../../packages/m-charts/src/m-histogram/core/index.ts';
 import { AutoHistogramAggregationProvider } from '../../packages/m-charts/src/m-histogram/engine/aggregationProvider.ts';
+import { NumberBinRows, NumberRows } from '../../packages/m-charts/src/m-histogram/core/binRows.ts';
+import { createTypescriptKernel, findBin, RowPasses } from '../../packages/m-charts/src/m-histogram/core/rowPasses.ts';
+import { createWasmKernel } from '../../packages/m-charts/src/m-histogram/core/wasmRowKernel.ts';
 import { markAppended } from '../../packages/m-charts/src/plot-engine/core/appendedRows.ts';
 import { ParallelStreamStorage } from '../../packages/m-charts/src/m-parallel-webgpu/adapters/streamStorage.ts';
 import type { ParallelWebgpuStreamBatch } from '../../packages/m-charts/src/m-parallel-webgpu/index.ts';
@@ -10,6 +13,7 @@ import { KeptLineCounts } from '../../packages/m-charts/src/m-parallel/core/kept
 import { CpuLineCount, type LineCountRequest } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import { createRowGrid, createRowSteps } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
 import { GrowingColumn, PartList } from '../../packages/m-charts/src/plot-engine/core/growingColumn.ts';
+import { runNow } from '../../packages/m-charts/src/plot-engine/core/rowWork.ts';
 
 let seed = 5;
 const random = () => {
@@ -198,6 +202,47 @@ for (const colorCount of colorCounts) {
     assert.equal(streamed.getDiagnostics().backend, backend === 'typescript' ? 'typescript' : 'rust-wasm');
     streamed.dispose();
   }
+}
+
+// A stream that is zoomed at the same time puts its rows in order part by part. Views count them and the rest like all rows.
+for (const createKernel of [createTypescriptKernel, createWasmKernel]) {
+  const passes = new RowPasses(createKernel());
+  const count = 500_000;
+  const values = Float32Array.from({ length: count }, (_, row) => (random() < 0.01 ? NaN : random() < 0.01 ? 0.5 : random() * (row < 200_000 ? 1 : 1.5)));
+  const colors = [null, { codes: null, palette: Uint32Array.of(5) }, { codes: Uint8Array.from(values, () => random() * 3), palette: Uint32Array.of(1, 2, 3) }];
+  const mask = Uint32Array.from({ length: Math.ceil(count / 32) }, () => random() * 2 ** 32);
+  let rows = new NumberRows(values.subarray(0, 1000), () => passes);
+  let work = rows.prepareParts();
+  let mostParts = 0;
+  for (let length = 1000, step = 0; length < count; step += 1) {
+    length = Math.min(count, length + Math.floor(random() * 20_000));
+    rows = rows.extend(values.subarray(0, length), () => passes);
+    // Some orders are only ready after the next rows are there.
+    for (let slice = 0; slice < 4; slice += 1) if (work.next().done) work = rows.prepareParts();
+    const min = random() * 0.7;
+    const max = min + random() * 0.7;
+    const size = [0.01, 0.1, 0.037][step % 3]!;
+    const firstBin = Math.floor(min / size);
+    const grid = { binCount: Math.floor(max / size) - firstBin + 1, firstBin, last: max, max, min, origin: 0, size };
+    const visible = step % 7 === 6 ? mask : null;
+    const color = colors[step % 3]!;
+    mostParts = Math.max(mostParts, rows.getParts(visible, color).length);
+    const label = `${length} rows, step ${step}`;
+    const fresh = () => new NumberBinRows(new NumberRows(values.slice(0, length), () => passes), grid);
+    assert.deepEqual(new NumberBinRows(rows, grid).count(visible, color), fresh().count(visible, color), label);
+    assert.deepEqual(new NumberBinRows(rows, grid).countMarked(mask), fresh().countMarked(mask), label);
+    const expected = new Uint32Array(grid.binCount);
+    for (let row = 0; row < length; row += 1) {
+      const value = values[row]!;
+      const bin = value >= min && value <= max ? findBin(grid, value) : -1;
+      if (bin >= 0) expected[bin]! += 1;
+    }
+    assert.deepEqual([...new NumberBinRows(rows, grid).count(null, null).counts], [...expected], label);
+  }
+  assert.ok(mostParts > 1 && mostParts < 6, `${mostParts} parts`);
+  // The end of the stream needs all rows in order.
+  runNow(rows.prepare());
+  assert.ok(rows.hasOrder());
 }
 
 console.log('Streamed row tests passed');

@@ -43,6 +43,7 @@ const stepCells = new Int32Array(STEP_ROWS);
 export class ValueOrder {
   /** Rows with a finite number. */
   readonly length: number;
+  readonly rowCount: number;
   /** Null for a column that ascends from row to row. */
   private rows: Uint32Array | null = null;
   private root: Split | null = null;
@@ -54,6 +55,7 @@ export class ValueOrder {
   /** The extent covers all finite numbers. */
   constructor(private readonly values: NumberColumn, private readonly extent: ColumnExtent) {
     this.length = values.length - extent.invalidCount;
+    this.rowCount = values.length;
     this.partitionWork = this.createPartition();
     this.sortWork = this.createSort();
     this.isSorted = this.isAscending;

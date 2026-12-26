@@ -50,6 +50,8 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   private counters: HistogramBuildCounters = { countedRows: 0, reusedSubplots: 0 };
   private fallbackReason: string | undefined;
   private grownAt = -Infinity;
+  /** The rows of a stream that are put in order in parts at the moment. */
+  private growingRows: HistogramRows | null = null;
   private lastBuildMs = 0;
   /** The rows that are put in order at the moment. */
   private orderedRows: HistogramRows | null = null;
@@ -184,7 +186,14 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
     if (this.orderedRows === rows || rows.isInOrder() || typeof requestAnimationFrame !== 'function') return;
     clearTimeout(this.orderTimer);
     // The order of a stream would not have the rows that follow.
-    if (rows.isDone() || performance.now() - this.grownAt < SETTLED_MASK_MS) {
+    const isGrowing = performance.now() - this.grownAt < SETTLED_MASK_MS;
+    if (isGrowing && this.growingRows !== rows) {
+      this.growingRows = rows;
+      void runInSlices(rows.workOnParts(), () => this.preparation?.rows === rows, true).then(() => {
+        if (this.growingRows === rows) this.growingRows = null;
+      }, () => undefined);
+    }
+    if (isGrowing || rows.isDone()) {
       this.orderTimer = setTimeout(() => { if (this.preparation?.rows === rows) this.putInOrder(rows); }, SETTLED_MASK_MS);
       return;
     }
