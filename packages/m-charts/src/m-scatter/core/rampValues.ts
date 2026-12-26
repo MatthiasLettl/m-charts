@@ -1,20 +1,25 @@
-import type { KernelNumbers, KernelRamp } from '../../plot-engine/core/rowKernels.js';
+import { createRowPainter, type KernelNumbers, type KernelRamp, type NumberKernel, type RowPainter } from '../../plot-engine/core/rowKernels.js';
 
 /** A color part changes by less than an eighth of a step when positions are this precise. */
 const PRECISION = 2 ** -11;
 
-/** A column as 32-bit floats, for shaders that turn its values into styles. Another ramp needs no other floats. */
+const MAX_FLOAT = 3.4028234663852886e38;
+/** The bits of a 32-bit float. */
+const NOT_A_NUMBER = 0x7fc0_0000;
+
+/** A column or a calculated number as 32-bit floats, for shaders that turn its values into styles. Another ramp needs no other floats. */
 export class RampValues {
   /** Values are relative to it. */
   private readonly offset: number;
+  private painter?: RowPainter | null;
 
-  constructor(readonly values: KernelNumbers, { start }: KernelRamp) {
+  constructor(readonly values: KernelNumbers | NumberKernel, { start }: KernelRamp) {
     this.offset = this.isDirect ? 0 : start;
   }
 
   /** Whether a shader can read the column as it is. */
   get isDirect(): boolean {
-    return !(this.values instanceof Float64Array || this.values instanceof Int32Array || this.values instanceof Uint32Array);
+    return !('op' in this.values || this.values instanceof Float64Array || this.values instanceof Int32Array || this.values instanceof Uint32Array);
   }
 
   /** Whether the floats are precise enough for a ramp. */
@@ -31,7 +36,18 @@ export class RampValues {
       target.set((values as Float32Array).subarray(start, start + count));
       return;
     }
-    for (let index = 0; index < count; index += 1) target[index] = values[start + index]! - offset;
+    this.painter ??= this.createPainter();
+    if (this.painter !== null) this.painter.paint(start, start + count, new Uint32Array(target.buffer, target.byteOffset, count), 0);
+    // Without kernels, there are no calculated numbers either.
+    else for (let index = 0; index < count; index += 1) target[index] = (values as KernelNumbers)[start + index]! - offset;
+  }
+
+  private createPainter(): RowPainter | null {
+    const { offset, values } = this;
+    // Large numbers stay finite, as only those have a place on a ramp.
+    const ramp = { isClamped: false, span: 1, start: offset, to: { max: MAX_FLOAT, min: -MAX_FLOAT, numbers: [0, 1] } } as const;
+    const rows = { op: 'all' } as const;
+    return createRowPainter({ base: NOT_A_NUMBER, paints: ['op' in values ? { number: values, op: 'formula', ramp, rows } : { op: 'ramp', ramp, rows, values }] });
   }
 
   /** The start of a ramp in two parts, as one float would move it, the factor from values to positions, and whether they end at 0 and 1. */

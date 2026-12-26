@@ -1,9 +1,7 @@
 import { isNumberArray } from '../../client-data-view/core/columnScan.js';
 import { isAscending, MIN_KERNEL_ROWS } from '../../plot-engine/core/rowKernels.js';
-import { sortRows } from '../../plot-engine/core/sortRows.js';
-import { isNumberArray } from '../../client-data-view/core/columnScan.js';
-import { createRowRunner } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
+import { sortRows } from '../../plot-engine/core/sortRows.js';
 import type { XyColumns } from './types.js';
 
 type XColumns = Pick<XyColumns, 'x' | 'xOrder'>;
@@ -46,18 +44,11 @@ export function isXSorted(values: XColumns['x'], start = 0): boolean {
 
 /** Finds the answer of `isXSorted` with pauses, before somebody needs it at once. */
 export function* checkXOrder(values: XColumns['x']): RowWork<boolean> {
-  const last = values.length - 1;
-  if (last < CHECK_ROWS || projections.has(values) || unsorted.has(values) || !isNumberArray(values)) return isXSorted(values);
+  if (values.length <= CHECK_ROWS || projections.has(values) || unsorted.has(values)) return isXSorted(values);
   const revision = getXRevision(values);
-  const runner = createRowRunner({
-    numbers: [{ op: 'column', values: values.subarray(0, last) }, { op: 'column', values: values.subarray(1) }], op: 'lte',
-  });
   let isSorted = true;
-  for (let start = 0; start < last && isSorted; start += CHECK_ROWS) {
-    const end = Math.min(last, start + CHECK_ROWS);
-    // The loop decides about values that are not finite. Negative infinity could only come first here.
-    isSorted = (values[start] !== -Infinity && runner?.run(start, end).markedCount === end - start) ||
-      isSortedXRange(values, start, end + 1);
+  for (let start = 0; start < values.length && isSorted; start += CHECK_ROWS) {
+    isSorted = isSortedXRange(values, start, Math.min(values.length, start + CHECK_ROWS));
     yield;
   }
   // The app may have changed the values meanwhile.

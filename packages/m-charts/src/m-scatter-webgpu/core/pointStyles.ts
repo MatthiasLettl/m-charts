@@ -5,13 +5,15 @@ import {
   getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, isPackedColor, isSameColor, packForm,
 } from '../../m-scatter/core/pointStyles.js';
 import { RampValues } from '../../m-scatter/core/rampValues.js';
-import { getLargestPlannedSize, planColors, planForms, type StyleLayer, type StylePlan } from '../../m-scatter/core/stylePlan.js';
+import { findLargestSize, planColors, planForms, type StylePlan } from '../../m-scatter/core/stylePlan.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
+import type { KernelNumbers } from '../../plot-engine/core/rowKernels.js';
+import { runInSlices } from '../../plot-engine/core/rowWork.js';
 import { getStylePainting } from '../../xy-plot/core/styleColumns.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
 import { paceUploads } from '../../plot-engine-webgpu/core/upload.js';
 import { FAST_SCATTER_WEBGPU_STYLE_COMPOSE_SHADER } from './shaders.js';
-import { isRawColumn, paintStyles, type PaintColumn } from './stylePainter.js';
+import { isRawColumn, paintStyles, type ColumnLayer, type PaintColumn } from './stylePainter.js';
 import type { FastScatterWebgpuPackedStyles } from './types.js';
 
 /** 1 MB. Chromium takes three times as long for all rows with larger parts. */
@@ -76,6 +78,7 @@ export class ScatterPointStyles {
   private flags = 0;
   private floats?: ReadonlyMap<unknown, GPUBuffer>;
   private hasOwnColor = false;
+  private rowCount = 0;
   private sources: { colors?: Source; forms?: Source } = {};
 
   private constructor(private readonly device: GPUDevice, private capacity: number) {}
@@ -104,6 +107,7 @@ export class ScatterPointStyles {
     const styles = new ScatterPointStyles(device, capacity);
     styles.base = base;
     styles.floats = floats;
+    styles.rowCount = columns.x.length;
     const hasForms = hasOwnForms(columns);
     if (isIndexed && !hasForms && !hasOwnColors(columns)) {
       styles.flags = IS_INDEXED;
@@ -166,7 +170,7 @@ export class ScatterPointStyles {
       if (shared !== null) this.maxPointSize = this.base!.maxPointSize;
       else {
         this.forms = await this.paint('forms', plan, count);
-        if (this.forms !== null) this.maxPointSize = getLargestPlannedSize(plan!);
+        if (this.forms !== null) this.maxPointSize = (await runInSlices(findLargestSize(plan!, count), () => true))!;
         else {
           this.maxPointSize = 0;
           const pack = createFormPacker(columns);
@@ -192,10 +196,11 @@ export class ScatterPointStyles {
   }
 
   /** A column of a rule, which is on the GPU already unless its values are new. */
-  private async getColumn(layer: Exclude<StyleLayer, { op: 'constant' }>): Promise<PaintColumn> {
+  private async getColumn(layer: ColumnLayer): Promise<PaintColumn> {
     const { values } = layer;
     const isRaw = isRawColumn(layer);
-    const known = [...this.columns, ...this.base?.columns ?? []].find((column) => column.values === values &&
+    const rows = this.rowCount;
+    const known = [...this.columns, ...this.base?.columns ?? []].find((column) => isSameColumn(column.values, values) &&
       (isRaw ? column.numbers === undefined : layer.op === 'ramp' && column.numbers?.isPreciseFor(layer.ramp)));
     if (known !== undefined) {
       if (!this.columns.includes(known)) this.columns.push(known);
@@ -203,11 +208,12 @@ export class ScatterPointStyles {
     }
     const shared = isRaw ? this.floats?.get(values) : undefined;
     if (shared !== undefined) return { buffer: shared, values };
-    const numbers = isRaw ? undefined : new RampValues(values, (layer as Extract<StyleLayer, { op: 'ramp' }>).ramp);
-    const perWord = isRaw ? 4 / values.BYTES_PER_ELEMENT : 1;
-    const count = Math.ceil(values.length / perWord);
+    const numbers = layer.op === 'ramp' && !isRaw ? new RampValues(values, layer.ramp) : undefined;
+    const raw = values as KernelNumbers;
+    const perWord = isRaw ? 4 / raw.BYTES_PER_ELEMENT : 1;
+    const count = Math.ceil(rows / perWord);
     const buffer = await this.createWords('style-column', count, numbers === undefined
-      ? (words, start, length) => { copyBytes(values.subarray(start * perWord, (start + length) * perWord), words); }
+      ? (words, start, length) => { copyBytes(raw.subarray(start * perWord, Math.min(rows, (start + length) * perWord)), words); }
       : (words, start, length) => { numbers.write(new Float32Array(words.buffer, words.byteOffset, length), start, length); }, { size: count * 4 });
     const column = { buffer, numbers, values };
     this.columns.push(column);
@@ -220,7 +226,7 @@ export class ScatterPointStyles {
     const source = base?.sources[name];
     if (source === undefined || source.lookup !== undefined || !source.keys.every((key, index) => key === keys[index])) return null;
     this.columns.push(...base!.columns.filter((column) => !this.columns.includes(column) &&
-      plan?.layers.some((layer) => layer.op !== 'constant' && layer.values === column.values)));
+      plan?.layers.some((layer) => layer.op !== 'constant' && isSameColumn(layer.values, column.values))));
     return base![name];
   }
 
@@ -580,6 +586,11 @@ export class ScatterPointStyles {
     uniforms.destroy();
     empty.destroy();
   }
+}
+
+function isSameColumn(left: PaintColumn['values'], right: PaintColumn['values']): boolean {
+  return left === right || (!('op' in left) && !('op' in right) && left.constructor === right.constructor &&
+    left.buffer === right.buffer && left.byteOffset === right.byteOffset && left.length === right.length);
 }
 
 function copyBytes(values: ArrayBufferView, words: Words): void {
