@@ -321,8 +321,8 @@ export function toGlRect({ heightCssPx, widthCssPx, xCssPx, yCssPx }: FastScatte
 export class ScatterWebglPoints {
   /** The largest value of the size column. */
   maxPointSize = DEFAULT_POINT_SIZE;
+  hasOwnColor = false;
   private hasActive = false;
-  private hasOwnColor = false;
   private hasSelected = false;
   private capacity = 0;
   /** The color of all rows without `colors`. */

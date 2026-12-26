@@ -68,7 +68,7 @@ export class ScatterPointStyles {
   private base: ScatterPointStyles | null = null;
   private flags = 0;
   private floats?: ReadonlyMap<unknown, GPUBuffer>;
-  private hasOwnColor = false;
+  hasOwnColor = false;
   private sources: { colors?: Source; forms?: Source } = {};
 
   private constructor(private readonly device: GPUDevice, private capacity: number) {}

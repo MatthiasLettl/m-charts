@@ -72,6 +72,27 @@ for (const [renderer, rows] of [['webgl2', 400_000], ['webgpu', 60_000]] as cons
   });
 }
 
+for (const renderer of ['webgl2', 'webgpu'] as const) {
+  for (const [name, options] of Object.entries({
+    'colors': { rows: 150_000 },
+    'colors in a part of the data': { isZoomed: true, rows: 450_000 },
+    'one color': { hasOneColor: true, rows: 450_000 },
+    'large batches': { batch: 220_000, rows: 1_300_000, selected: 60_000 },
+    'selected rows': { rows: 450_000, selected: 60_000 },
+  })) {
+    test(`${renderer} draws only the new rows of a stream with ${name}`, async ({ page }) => {
+      test.skip(!hardware);
+      const result = await page.evaluate(async ({ images, options, renderer }) =>
+        (await import(images)).growStream(renderer, options), { images, options, renderer });
+      expect(result.colorCount).toBeGreaterThan(2);
+      expect(result.open.share).toBeLessThan(2e-5);
+      expect(result.finished.share).toBeLessThan(2e-5);
+      // Both plots draw them once, and once more for the selection.
+      expect(result.drawn).toBeLessThanOrEqual(result.newRows * 4);
+    });
+  }
+}
+
 test('WebGPU shows the last view of a pan as soon as the GPU has time, also while a stream is open', async ({ page }) => {
   test.skip(!hardware);
   const { last, shown, whileBusy } = await page.evaluate(async (images) => (await import(images)).panOpenStream(60_000), images);
