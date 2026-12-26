@@ -1,6 +1,6 @@
 import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { findRowMaskChange, type RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
-import { createRowCounter, createRowPainter, createRowRunner, type KernelNumbers, type RowCounts, type RowKernel } from '../../plot-engine/core/rowKernels.js';
+import { createRowCounter, createRowPainter, createRowRunner, type KernelNumbers, type KernelResult, type RowCounts, type RowKernel } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
 import { classifyValue, createBinCells, OUTSIDE, type BinCells, type BinGrid } from './binGrid.js';
 import type { RowColors } from './colorClasses.js';
@@ -45,12 +45,11 @@ export function hasRow(mask: RowMask | null, row: number): boolean {
 }
 
 /** Covers the values from `min` to `max`. */
-export function measureNumbers(values: NumberColumn, min: number, max: number, usesKernels: boolean): ColumnExtent {
-  const measure = (rows: RowKernel) => usesKernels ? createRowRunner({ arg: rows, op: 'measure', values })?.run(0, values.length).ranges[0] : undefined;
-  const all = measure({ op: 'all' });
-  if (all !== undefined) {
+export function* measureNumbers(values: NumberColumn, min: number, max: number, usesKernels: boolean): RowWork<ColumnExtent> {
+  const all = usesKernels ? yield* measureRows(values, { op: 'all' }) : null;
+  if (all !== null) {
     const isInside = !(all.min < min || all.max > max);
-    const inside = isInside ? all : measure({ max, min, op: 'range', values })!;
+    const inside = isInside ? all : (yield* measureRows(values, { max, min, op: 'range', values }))!;
     return {
       invalidCount: values.length - all.count, max: inside.max, min: inside.min, outsideCount: all.count - inside.count,
     };
@@ -63,8 +62,23 @@ export function measureNumbers(values: NumberColumn, min: number, max: number, u
       if (value > high) high = value;
     } else if (Number.isFinite(value)) outsideCount += 1;
     else invalidCount += 1;
+    if ((row + 1) % ROWS_PER_COUNT === 0) yield;
   }
   return { invalidCount, max: high, min: low, outsideCount };
+}
+
+function* measureRows(values: NumberColumn, rows: RowKernel): RowWork<KernelResult['ranges'][number] | null> {
+  const runner = createRowRunner({ arg: rows, op: 'measure', values });
+  if (runner === null) return null;
+  const result = { count: 0, max: -Infinity, min: Infinity };
+  for (const [first, end] of splitRows([[0, values.length]], ROWS_PER_COUNT)) {
+    const { count, max, min } = runner.run(first, end).ranges[0]!;
+    result.count += count;
+    result.max = Math.max(result.max, max);
+    result.min = Math.min(result.min, min);
+    yield;
+  }
+  return result;
 }
 
 /** The rows from a multiple of 32 on. The last one does not belong to it. */

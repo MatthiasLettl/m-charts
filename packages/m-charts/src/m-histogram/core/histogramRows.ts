@@ -1,5 +1,6 @@
 import { createSourceSelection } from '../../client-data-view/core/sourceSelection.js';
 import { combineRowMasks, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import { sortRows } from '../../plot-engine/core/sortRows.js';
 import { measureNumbers, type ColumnExtent, type NumberColumn } from './binCounts.js';
 import { BinRows, createCategoryGrid, type CountMeans, type ReadColor } from './binRows.js';
@@ -40,13 +41,23 @@ export class NumberRows {
 
   /** Covers the values from `min` to `max`. */
   measure(domain: HistogramRange): ColumnExtent {
+    return runNow(this.measureInSteps(domain));
+  }
+
+  *measureInSteps(domain: HistogramRange): RowWork<ColumnExtent> {
     const last = this.extent;
-    if (last !== null && (last.result.outsideCount === 0
-      ? domain.min <= last.result.min && domain.max >= last.result.max
-      : domain.min === last.domain.min && domain.max === last.domain.max)) return last.result;
-    const result = measureNumbers(this.values, domain.min, domain.max, this.usesKernels);
+    if (last !== null && this.isMeasured(domain)) return last.result;
+    const result = yield* measureNumbers(this.values, domain.min, domain.max, this.usesKernels);
     this.extent = { domain, result };
     return result;
+  }
+
+  /** Whether the last extent is that of this domain, too. */
+  isMeasured(domain: HistogramRange): boolean {
+    const last = this.extent;
+    return last !== null && (last.result.outsideCount === 0
+      ? domain.min <= last.result.min && domain.max >= last.result.max
+      : domain.min === last.domain.min && domain.max === last.domain.max);
   }
 
   /** All rows with a value in the range, by value. */

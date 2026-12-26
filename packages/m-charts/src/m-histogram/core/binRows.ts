@@ -134,19 +134,28 @@ export class BinCounting {
 export class BinRows {
   private known: { readonly counted: BinCounts; readonly rows: CountedRows } | null = null;
 
-  constructor(readonly values: NumberColumn, readonly grid: BinGrid, private readonly means: CountMeans) {}
+  /** A chart that shows the counts also needs what `measure` finds out. */
+  constructor(
+    readonly values: NumberColumn, readonly grid: BinGrid, private readonly means: CountMeans,
+    private readonly measure: () => RowWork<unknown> = function* () {},
+  ) {}
 
   count(request: BinRequest): BinCounting {
     const counting = new BinCounting(this.findCounts(request), this.means, async () => {
       const { elsewhere } = this.means;
       if (elsewhere === undefined || typeof request.colors === 'function') return null;
-      const rows = (await runInSlices(findRows(request), () => true))!;
+      const rows = (await runInSlices(this.prepare(request), () => true))!;
       const counted = await elsewhere.count(this.values, this.grid, rows);
       return counted && this.finish(request, rows, counted);
     });
     // Then there is nothing to count.
     if (this.hasCounts(request) && (request.marks === null || request.marks === this.known!.rows.marks || this.isWhole(request))) counting.read();
     return counting;
+  }
+
+  private *prepare(request: BinRequest): RowWork<CountedRows> {
+    yield* this.measure();
+    return yield* findRows(request);
   }
 
   private hasCounts({ colors, mask }: BinRequest): boolean {
@@ -168,7 +177,7 @@ export class BinRows {
       const marked = sumClasses(counted, rows.colors, grid.binCount).map((count, bin) => bins.has(bin) ? count : 0);
       return this.finish(request, { ...rows, marks: null }, { ...counted, marked });
     }
-    const rows = yield* findRows(request);
+    const rows = yield* this.prepare(request);
     const { known } = this;
     const isSame = this.hasCounts(request);
     const counted = known === null ? null : isSame ? known.counted : yield* followCounts(values, grid, known.counted, known.rows, rows);

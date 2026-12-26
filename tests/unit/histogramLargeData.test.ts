@@ -80,7 +80,7 @@ for (const [shape, values] of Object.entries(columnsByShape)) {
   const finite = [...values].filter(Number.isFinite);
   for (const [min, max] of [[-Number.MAX_VALUE, Number.MAX_VALUE], [10, 42]] as const) {
     const inside = finite.filter((value) => value >= min && value <= max);
-    for (const usesKernels of [true, false]) assert.deepEqual(measureNumbers(values, min, max, usesKernels), {
+    for (const usesKernels of [true, false]) assert.deepEqual(runNow(measureNumbers(values, min, max, usesKernels)), {
       invalidCount: rowCount - finite.length, max: inside.reduce((high, value) => Math.max(high, value), -Infinity),
       min: inside.reduce((low, value) => Math.min(low, value), Infinity), outsideCount: finite.length - inside.length,
     }, `${shape} ${min}`);

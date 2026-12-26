@@ -77,12 +77,14 @@ interface SubplotPlan {
   /** Changes with the bins, but not with their rows. */
   readonly key: string;
   readonly parameter: HistogramParameterSpec;
-  /** Smallest and largest value inside of the domain. */
-  readonly populated?: HistogramRange;
+  /** Whether `getPopulated` and `measure` know their results without a look at all rows. */
+  readonly isMeasured: boolean;
   readonly resolution?: HistogramSubplotBins['continuousBinResolution'];
   /** The part of the bars that counts. */
   readonly visible?: HistogramRange;
   describe(bin: number): HistogramBinDescriptor;
+  /** Smallest and largest value inside of the domain. */
+  getPopulated?(): HistogramRange | undefined;
   measure(counted: CountedBins, totalCount: number, mask: RowMask | null): SubplotExtent;
 }
 
@@ -248,8 +250,8 @@ function createPendingCounts(
   aggregation: HistogramAggregationSet, cached: readonly CachedSubplot[], missing: readonly CachedSubplot[],
 ): PendingCounts {
   const subplots = aggregation.subplots.map((subplot) => {
-    const bins = cached.find((result) => result.subplot.subplotId === subplot.subplotId)?.estimate;
-    return bins ? copyHistogramSubplot(subplot, { bins }) : subplot;
+    const { estimate: bins, plan } = cached.find((result) => result.subplot.subplotId === subplot.subplotId) ?? {};
+    return bins ? copyHistogramSubplot(subplot, plan!.isMeasured ? { bins } : { bins, domain: undefined }) : subplot;
   });
   const estimate: HistogramAggregationSet = {
     metrics: sumMetrics(subplots.map(({ bins }) => ({
@@ -387,12 +389,13 @@ function createSubplotResult(
     return rows;
   };
   let sourceIndices: Uint32Array | undefined;
+  const getDomain = once(() => plan.getPopulated?.());
   const subplot: HistogramSubplotBins = {
     binCount: plan.bins.grid.binCount,
     get bins() { return readResult().bins; },
     continuousBinResolution: plan.resolution,
     dataMode: 'histogram',
-    ...(plan.populated && { domain: plan.populated }),
+    get domain() { return getDomain(); },
     parameterKey,
     // Listing the rows of a large dataset takes time and memory, so wait until somebody asks.
     get sourceIndices() {
@@ -417,35 +420,39 @@ function planNumbers(
 ): SubplotPlan {
   const numbers = rows.getNumbers(parameter.key)!.rows;
   const prepared = preparedState?.parameterPlanByKey.get(parameter.key);
-  const domain = prepared?.kind === 'continuous' ? prepared.domain : measureHistogramDomain(rows, parameter);
+  const getDomain = () => prepared?.kind === 'continuous' ? prepared.domain : measureHistogramDomain(rows, parameter);
+  const { domain: given } = prepared?.kind === 'continuous' ? prepared.parameter : parameter;
+  // With a given domain, the first bars do not have to wait for a look at all values.
+  const range = given ? normalizeRange(given) : getDomain().range;
   const view = viewport?.subplotById[subplot.id]?.x;
   // The Rust backend always gave an empty view one unit of width, TypeScript nothing to count.
-  const visible = clipToDomain(domain.range, view) ?? (isWasm && view !== undefined ? normalizeRange({
-    max: Math.min(domain.range.max, view.max), min: Math.max(domain.range.min, view.min),
+  const visible = clipToDomain(range, view) ?? (isWasm && view !== undefined ? normalizeRange({
+    max: Math.min(range.max, view.max), min: Math.max(range.min, view.min),
   }) : null);
   const resolution = resolveHistogramContinuousBinSize({
     parameter: prepared?.kind === 'continuous' ? prepared.parameter : parameter,
     requestedBinSize: getRequestedBinSize(binSizes, subplot.id, parameter.key),
-    visibleRange: visible ?? domain.range,
+    visibleRange: visible ?? range,
   });
-  const plan = createContinuousBinPlan(domain.range, resolution);
+  const plan = createContinuousBinPlan(range, resolution);
   const grid = createBinGrid(plan, visible && {
-    max: Math.min(domain.range.max, resolution.visibleRange.max),
-    min: Math.max(domain.range.min, resolution.visibleRange.min),
+    max: Math.min(range.max, resolution.visibleRange.max),
+    min: Math.max(range.min, resolution.visibleRange.min),
   });
-  const { max, min } = numbers.measure(domain.range);
   return {
-    bins: new BinRows(numbers.values, grid, rows.means),
+    bins: new BinRows(numbers.values, grid, rows.means, () => numbers.measureInSteps(range)),
     describe: (bin) => createContinuousBinDescriptor(subplot.id, parameter.key, bin, plan),
+    getPopulated() {
+      const { max, min } = numbers.measure(range);
+      return min <= max ? normalizeRange({ max, min }) : undefined;
+    },
+    get isMeasured() { return numbers.isMeasured(range); },
     key: [...Object.values(grid), ...Object.values(resolution.visibleRange), plan.min, plan.domain.max].join(),
-    measure: ({ dropped }) => ({
-      invalid: domain.invalidValueCount,
-      missing: domain.missingValueCount,
-      outside: domain.outOfDomainValueCount + dropped,
-      rest: dropped,
-    }),
+    measure({ dropped }) {
+      const { invalidValueCount, missingValueCount, outOfDomainValueCount } = getDomain();
+      return { invalid: invalidValueCount, missing: missingValueCount, outside: outOfDomainValueCount + dropped, rest: dropped };
+    },
     parameter,
-    populated: min <= max ? normalizeRange({ max, min }) : undefined,
     resolution,
     visible: { max: grid.max, min: grid.min },
   };
@@ -466,6 +473,7 @@ function planCategories(parameter: HistogramParameterSpec, subplot: HistogramSub
   return {
     bins,
     describe: (bin) => createCategoryBinDescriptor(subplot.id, parameter.key, bin, plan),
+    isMeasured: true,
     key: 'categories',
     measure(_, totalCount, mask) {
       const rest = (mask === null ? column.length : countMaskedRows(mask, column.length)) - totalCount;

@@ -19,6 +19,8 @@ for (let row = 0; row < rowCount; row += 1) {
   values[row] = value * value * 100;
   color[row] = row % 3 * 0x0102_03ff;
 }
+// Some rows are outside of the domain or have no number.
+values.set([NaN, -5, 1000, Infinity], 40);
 const parameters = [{ domain: { max: 100, min: 0 }, key: 'v', kind: 'numeric' as const, label: 'V' }];
 const plotSpec = { mode: 'histogram' as const, parameters, subplots: [{ id: 'v', label: 'V', parameterKey: 'v' }] };
 const columns: HistogramColumns = { color, ids: { length: rowCount } as unknown as HistogramColumns['ids'], valuesByParameter: { v: values } };
@@ -34,12 +36,17 @@ for (const usesKernels of [true, false]) {
   // The first bars come from a sample of the rows.
   const all = provider.build(columns, zoom({ max: 100, min: 0 }));
   assert.ok(isPending(all));
-  const sampled = getPendingCounts(all)!.estimate.subplots[0]!.bins;
+  const { bins: sampled, domain } = getPendingCounts(all)!.estimate.subplots[0]!;
+  // Nothing has looked at all values yet.
+  assert.equal(domain, undefined);
   buildPlain(columns, zoom({ max: 100, min: 0 })).forEach(({ stack, totalCount }, bin) => {
     assert.ok(Math.abs(sampled[bin]!.totalCount - totalCount) < totalCount * 0.05);
     assert.deepEqual(sampled[bin]!.stack.map(({ color }) => color).sort(), stack.map(({ color }) => color).sort());
   });
   assert.equal(await getPendingCounts(all)!.wait(() => true), true);
+  const plain = buildHistogramAggregation(columns, zoom({ max: 100, min: 0 }));
+  assert.deepEqual([all.metrics.invalidValueCount, all.metrics.outOfDomainValueCount], [2, 2]);
+  assert.deepEqual([all.metrics, all.subplots[0]!.domain], [{ ...plain.metrics, aggregateBuildMs: all.metrics.aggregateBuildMs }, plain.subplots[0]!.domain]);
 
   const request = zoom({ max: 32, min: 7 });
   const pending = getPendingCounts(provider.build(columns, request))!;
