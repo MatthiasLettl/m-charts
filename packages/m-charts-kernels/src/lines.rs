@@ -223,16 +223,19 @@ pub unsafe fn count(
     let shared = unsafe { &mut SHARED_ENTRIES };
     let mut counts = [1; 2];
     if (lines.a.above.max(lines.b.above) as usize) < SIDE {
-        let mut looks = [[0u16; LOOKS]; 2];
         let look_count = rows / LOOK_AT;
-        for at in 0..look_count {
-            // At another place each time, as rows can repeat after a few.
-            let four = (at * LOOK_AT + (at * 13) % LOOK_AT) / 4;
-            unsafe {
-                looks[0][at] = u32x4_extract_lane::<0>(places_a.entries(a, kind_a, four)) as u16;
-                looks[1][at] = u32x4_extract_lane::<0>(places_b.entries(b, kind_b, four)) as u16;
-            }
-        }
+        let look = |places: &Places, values, kind| {
+            core::array::from_fn::<u16, LOOKS, _>(|at| {
+                // At another place each time, as rows can repeat after a few.
+                let four = (at * LOOK_AT + (at * 13) % LOOK_AT) / 4;
+                if at < look_count {
+                    u32x4_extract_lane::<0>(unsafe { places.entries(values, kind, four) }) as u16
+                } else {
+                    0
+                }
+            })
+        };
+        let looks = [look(&places_a, a, kind_a), look(&places_b, b, kind_b)];
         counts = [0, 1].map(|column| shared.number(column, &looks[column][..look_count]));
         let has_two = |at: &usize| {
             (0..2).all(|column| shared.numbers[column][usize::from(looks[column][*at])] != 0)
