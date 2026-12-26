@@ -1,13 +1,19 @@
-/** Arrays and objects with the rows of an earlier one and new ones after them. */
-const earlier = new WeakMap<object, object>();
+/** Arrays and objects that follow each other, each with the rows of those before it and new ones after them. */
+const places = new WeakMap<object, { readonly at: number; readonly line: { last: number } }>();
 
-/** Says that `next` starts with all rows of `previous`. Nothing keeps the ones before that. */
+/** Says that `next` starts with all rows of `previous`. */
 export function markAppended(next: object, previous: object): void {
-  earlier.set(next, previous);
-  earlier.delete(previous);
+  let place = places.get(previous);
+  // When something else follows already, a new line starts here.
+  if (place === undefined || place.line.last !== place.at) places.set(previous, place = { at: 0, line: { last: 0 } });
+  place.line.last += 1;
+  places.set(next, { at: place.line.last, line: place.line });
 }
 
 /** Whether both are the same, or `next` only has more rows. */
 export function continues(next: object | null, previous: object | null): boolean {
-  return next === previous || (next !== null && previous !== null && earlier.get(next) === previous);
+  if (next === previous) return true;
+  const place = next === null ? undefined : places.get(next);
+  const before = previous === null ? undefined : places.get(previous);
+  return place !== undefined && place.line === before?.line && place.at > before.at;
 }

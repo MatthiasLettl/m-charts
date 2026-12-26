@@ -53,7 +53,7 @@ onmessage = ({ data }) => {
   const first = new Uint32Array(buffer, kernels.first, 1);
   const written = output && new TYPES[output.type](buffer, kernels[output.place], ${KERNEL_ROWS});
   const slots = columns.map(({ type }, slot) => new TYPES[type](buffer, kernels.columns + slot * ${KERNEL_ROWS * 8}, ${KERNEL_ROWS}));
-  let start, end, doneCount = 0;
+  let start, end;
   load = (slot) => {
     const { at, shift, values } = columns[slot];
     slots[slot].set(values.subarray((start >>> shift) - at, Math.ceil(end / 2 ** shift) - at));

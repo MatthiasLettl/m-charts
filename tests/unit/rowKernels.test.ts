@@ -123,8 +123,6 @@ for (const Type of types) {
       const result = counter.count(from, count);
       assert.deepEqual([result.counts, result.marked, result.firstRows.length], [expected.counts, expected.marked, 0], name);
       const palette = Uint32Array.from({ length: 256 }, (_, code) => code);
-      // An earlier painting of more rows does not count.
-      createRowPainter({ base: 2 ** 32 - 1, paints: [] })!.paint(0, KERNEL_ROWS, new Uint32Array(KERNEL_ROWS));
       const classes = { base: 0, count: 5, paints: [{ op: 'codes', palette, rows: { op: 'all' }, values: codes }] } as const;
       const colored = createRowCounter({ ...input, classes })!.count(from, count);
       assert.deepEqual([colored.counts, colored.marked], [expected.classCounts, expected.marked], name);
@@ -135,6 +133,13 @@ for (const Type of types) {
       assert.deepEqual(out, painted, name);
     }
   }
+}
+// Colors of the last work do not count for the rows after the last one.
+{
+  createRowPainter({ base: 0xffff_fff0, paints: [] })!.paint(0, KERNEL_ROWS, new Uint32Array(KERNEL_ROWS));
+  const paints = [{ op: 'codes', palette: Uint32Array.of(0, 1), rows: { op: 'all' }, values: Uint8Array.of(0, 1, 1) }] as const;
+  const cells = { starts: Float64Array.of(0, 1, 2), values: Float32Array.of(0.5, 0.25, 1) };
+  assert.deepEqual(createRowCounter({ cells, classes: { base: 0, count: 2, paints }, rows: { op: 'all' } })!.count(0, 3).counts, Uint32Array.of(0, 0, 1, 1, 0, 1));
 }
 // Far too many starts next to each other need the slower way.
 assert.equal(createRowCounter({
