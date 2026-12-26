@@ -24,36 +24,33 @@ export class ColumnMerge {
   /** The first value that two readings understand differently. */
   example: string | null = null;
   readonly parts: StoredPart[] = [];
-  private readonly reports: (ColumnReport | null)[] = [];
-  private readonly summaries: [NumberSummary, NumberSummary] = [summarize([]), summarize([])];
-  private readonly unreadableCounts: [number, number] = [0, 0];
+  private summaries: readonly [NumberSummary, NumberSummary] = [summarize([]), summarize([])];
+  private unreadableCounts: readonly [number, number] = [0, 0];
   /** Null stands for an empty cell. */
   private readonly codes = new Map<string | null, number>();
   private readonly counts: number[] = [];
   /** The codes of the names of each part. */
-  private readonly partCodes: number[][] = [];
+  private readonly partCodes: Uint16Array[] = [];
   private hasTooManyNames = false;
 
   constructor(readonly label: string, readonly content: ColumnContent, private readonly usesSemicolons: boolean) {}
 
   /** The same parts, without those that come later. */
   copy(): ColumnMerge {
-    const copy = new ColumnMerge(this.label, this.content, this.usesSemicolons);
-    this.reports.forEach((report, index) => copy.add(this.parts[index]!, report));
-    return copy;
+    return Object.assign(new ColumnMerge(this.label, this.content, this.usesSemicolons), this, {
+      codes: new Map(this.codes), counts: [...this.counts], partCodes: [...this.partCodes], parts: [...this.parts],
+    });
   }
 
   add(part: StoredPart, report: ColumnReport | null): void {
     this.parts.push(part);
-    this.reports.push(report);
     if (report === null || this.hasTooManyNames) return;
     const { example, names, summaries, unreadable } = report;
     this.example ??= example;
-    unreadable.forEach((count, index) => { this.unreadableCounts[index as 0 | 1] += count; });
-    this.summaries[0] = summarize([this.summaries[0], summaries[0]!]);
-    this.summaries[1] = summarize([this.summaries[1], summaries.at(-1)!]);
+    this.unreadableCounts = [this.unreadableCounts[0] + unreadable[0], this.unreadableCounts[1] + unreadable[1]];
+    this.summaries = [summarize([this.summaries[0], summaries[0]!]), summarize([this.summaries[1], summaries.at(-1)!])];
     if (names === null) return;
-    this.partCodes.push((names.names ?? []).map((name, index) => {
+    this.partCodes.push(Uint16Array.from(names.names ?? [], (name, index) => {
       const code = this.codes.get(name) ?? this.codes.size;
       this.codes.set(name, code);
       this.counts[code] = (this.counts[code] ?? 0) + names.counts[index]!;

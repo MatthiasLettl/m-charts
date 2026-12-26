@@ -372,6 +372,7 @@ async function readRows(
         column.add({ column: index, id: part!.id, reader: part!.reader!, rowCount: report.rowCount }, report.columns[index]!);
       });
       table.rowCount += report.rowCount;
+      part.report = null;
       checked += 1;
       source.release(Math.min(start, part.to - 1));
       if (source.expectedSize !== null) onProgress(Math.min(1, start / source.expectedSize));
