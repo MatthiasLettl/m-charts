@@ -64,7 +64,8 @@ export function evaluateStyles(
       .every((name) => isSameField(known.fields[name], fields[name]));
     const paints = rowCount < MIN_PAINTED_ROWS ? null
       : isKnown && getStylePaints(known.styles[channel]!) || createPaints(channelRules, { cache, channel, compileTest, fields });
-    Object.assign(result, { [channel]: paints === null ? write() : createPaintedChannel(paints, write, channelRules, channel, showsAll) });
+    Object.assign(result, { [channel]: paints === null ? write()
+      : createPaintedChannel(paints, () => writePaints(paints, channel, activeMask, rowCount) ?? write(), channelRules, channel, showsAll) });
   }
   return result;
 }
@@ -84,6 +85,30 @@ const paintsByChannel = new WeakMap<object, readonly RowPaint[]>();
 /** The steps that give all rows their style, or undefined when only the arrays of the channel have it. */
 export function getStylePaints(channel: ClientComputedStyleChannel<ArrayBufferView>): readonly RowPaint[] | undefined {
   return paintsByChannel.get(channel);
+}
+
+/** The arrays of a channel for the active rows. Null when this browser needs the loops. */
+function writePaints(
+  paints: readonly RowPaint[], channel: ClientStyleChannel, activeMask: RowMask, rowCount: number,
+): ClientComputedStyleChannel<Float32Array | Uint8Array | Uint32Array> | null {
+  const active = paints.map((paint) => ({ ...paint, rows: { args: [{ mask: activeMask, op: 'mask' }, getPaintedRows(paint)], op: 'and' } as const }));
+  const painters = [active.map(({ rows }) => ({ op: 'constant', rows, value: 1 }) as const), active]
+    .map((steps) => createRowPainter({ base: 0, paints: steps }));
+  if (painters.includes(null)) return null;
+  const [assigned, bits] = painters.map((painter) => {
+    const words = new Uint32Array(rowCount);
+    painter!.paint(0, rowCount, words);
+    return words;
+  }) as [Uint32Array<ArrayBuffer>, Uint32Array<ArrayBuffer>];
+  const numbers = new Float32Array(bits.buffer);
+  return { assigned: new Uint8Array(assigned), values: channel === 'color' ? bits : channel === 'shape' ? new Uint8Array(numbers) : numbers };
+}
+
+/** The rows that a paint changes. */
+export function getPaintedRows(paint: RowPaint): RowKernel {
+  const limits = { max: Number.MAX_VALUE, min: -Number.MAX_VALUE };
+  return paint.op === 'ramp' ? { args: [paint.rows, { ...limits, op: 'range', values: paint.values }], op: 'and' }
+    : paint.op === 'formula' ? { args: [paint.rows, { ...limits, number: paint.number, op: 'between' }], op: 'and' } : paint.rows;
 }
 
 /** Writes the arrays only when something reads them. */
