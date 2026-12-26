@@ -54,7 +54,7 @@ try {
 
 // Rows that the GPU is unsure about are tested again, and a null means the CPU does the work.
 const inside = new Uint32Array(rowCount / 32).fill(0xffff_ffff);
-const all = inside.slice();
+const all = Uint32Array.from(x.keys());
 const checked = (await selectScatterRows(columns, triangle, always, () => Promise.resolve({ inside, uncertain: all })))!;
 assert.equal(checked.backend, 'webgpu');
 assert.deepEqual(checked.rows, cpu.rows);
@@ -84,7 +84,7 @@ assert.equal(encodeScatterSelectionOutline(outline, { offset: -1e9, scale: 1 }, 
     createBindGroup: ({ entries }: { entries: { resource: { buffer: unknown } }[] }) => { bound = entries[1]!.resource.buffer; },
     createBuffer: ({ label, size }: { label: string; size: number }) =>
       ({ destroy() {}, getMappedRange: () => new ArrayBuffer(size), label, mapAsync: () => Promise.resolve() }),
-    createCommandEncoder: () => ({ beginComputePass: () => pass, copyBufferToBuffer() {}, finish() {} }),
+    createCommandEncoder: () => ({ beginComputePass: () => pass, clearBuffer() {}, copyBufferToBuffer() {}, finish() {} }),
     createComputePipelineAsync() {
       Object.assign(column, { buffer: 'new', encoding: { offset: 0.25, scale: 1 } });
       return Promise.resolve({ getBindGroupLayout() {} });

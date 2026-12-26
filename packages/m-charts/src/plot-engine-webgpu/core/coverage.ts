@@ -258,6 +258,7 @@ export class WebgpuCoverage {
   private readonly mergePipeline: GPURenderPipeline;
   private phases: GPUBuffer | null = null;
   private readonly sumPipeline: GPUComputePipeline;
+  private warmLevel = 0;
 
   constructor(private readonly device: GPUDevice) {
     const { COMPUTE, FRAGMENT } = GPUShaderStage;
@@ -459,22 +460,31 @@ export class WebgpuCoverage {
   private dispatchLevels(pass: GPUComputePassEncoder, levelCount: number): void {
     const { levelGroups, levels, result } = this.images!;
     for (let level = 0; level <= levelCount; level += 1) {
-      pass.setPipeline(this.levelPipelines[level] ??= this.createLevelPipeline(level));
+      pass.setPipeline(this.levelPipelines[level] ??= this.device.createComputePipeline(this.describeLevelPipeline(level)));
       pass.setBindGroup(0, level === 0 ? this.firstLevelGroup ??= this.createLevelGroup(levels, 0, result!.texture.createView()) : levelGroups[level - 1]!);
       pass.dispatchWorkgroups(Math.ceil(levels.width / 8), Math.ceil(levels.height / 8));
     }
+    this.warmUpLevel(levelCount + 1);
   }
 
-  private createLevelPipeline(level: number): GPUComputePipeline {
+  /** Larger marks, for example selected ones, need another level. It should not have to compile in their first frame. */
+  private warmUpLevel(level: number): void {
+    if (this.warmLevel >= level || this.levelPipelines[level] !== undefined) return;
+    this.warmLevel = level;
+    void this.device.createComputePipelineAsync(this.describeLevelPipeline(level))
+      .then((pipeline) => { this.levelPipelines[level] ??= pipeline; }, () => undefined);
+  }
+
+  private describeLevelPipeline(level: number): GPUComputePipelineDescriptor {
     const { device } = this;
-    return device.createComputePipeline({
+    return {
       compute: {
         constants: level === 0 ? {} : { REACH: 2 ** (level - 1) }, entryPoint: level === 0 ? 'firstLevel' : 'nextLevel',
         module: this.levelModule ??= device.createShaderModule({ code: LEVEL_WGSL, label: 'coverage levels' }),
       },
       label: 'coverage level',
       layout: device.createPipelineLayout({ bindGroupLayouts: [this.levelLayouts[Math.min(1, level)]!] }),
-    });
+    };
   }
 
   private createLevelGroup(levels: GPUTexture, level: number, source: GPUTextureView): GPUBindGroup {

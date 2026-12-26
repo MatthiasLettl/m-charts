@@ -197,8 +197,15 @@ export function* countMarkedCells(source: HeatmapSource, rows: RowMask, start: n
   return counts;
 }
 
-/** The rows from `start` to `end` in the marked cells. */
-export function findRowsInCells(source: HeatmapSource, isMarked: Uint8Array, start = 0, end = source.columns.x.length): RowMask {
+/** The rows in the marked cells. */
+export function findRowsInCells(source: HeatmapSource, isMarked: Uint8Array): RowMask {
+  const { rows, run } = createCellSearch(source, isMarked);
+  run(0, source.columns.x.length);
+  return rows;
+}
+
+/** Looks for the rows in the marked cells. Parts start with a multiple of 32. */
+export function createCellSearch(source: HeatmapSource, isMarked: Uint8Array): { readonly rows: RowMask; run(start: number, end: number): void } {
   const { columns, grid: { xBinCount, yBinCount }, grid, yValues } = source;
   const mask = new Uint32Array(Math.ceil(columns.x.length / 32));
   let [left, right, bottom, top, markedCount] = [xBinCount, -1, yBinCount, -1, 0];
@@ -209,8 +216,7 @@ export function findRowsInCells(source: HeatmapSource, isMarked: Uint8Array, sta
     [left, right, bottom, top] = [Math.min(left, column), Math.max(right, column), Math.min(bottom, line), Math.max(top, line)];
     markedCount += 1;
   });
-  if (markedCount === 0) return mask;
-  const first = start - start % 32;
+  if (markedCount === 0) return { rows: mask, run: () => undefined };
   const kernel = createCellKernel(source);
   if (kernel !== null) {
     const { firstPlace, places, rows, xStarts, yStarts } = kernel;
@@ -224,19 +230,20 @@ export function findRowsInCells(source: HeatmapSource, isMarked: Uint8Array, sta
     // The cells of a box are all rows between its edges.
     const isBox = markedCount === (right - left + 1) * (top - bottom + 1);
     const runner = createRowRunner(isBox ? inside : { arg: inside, marks, op: 'places', places });
-    if (runner !== null) {
-      runner.run(first, end, mask);
-      return mask;
-    }
+    if (runner !== null) return { rows: mask, run: (start, end) => { runner.run(start, end, mask); } };
   }
   const block = createRowBlock(columns, yValues);
-  for (let row = first; row < end; row += BLOCK_ROWS) {
-    const count = Math.min(end - row, BLOCK_ROWS);
-    block.read(row, row + count);
-    for (let index = 0; index < count; index += 1) {
-      const cell = getCell(grid, block.x[index]!, block.y[index]!);
-      if (cell >= 0 && isMarked[cell] === 1) mask[row + index >>> 5]! |= 1 << (row + index & 31);
-    }
-  }
-  return mask;
+  return {
+    rows: mask,
+    run(start, end) {
+      for (let row = start; row < end; row += BLOCK_ROWS) {
+        const count = Math.min(end - row, BLOCK_ROWS);
+        block.read(row, row + count);
+        for (let index = 0; index < count; index += 1) {
+          const cell = getCell(grid, block.x[index]!, block.y[index]!);
+          if (cell >= 0 && isMarked[cell] === 1) mask[row + index >>> 5]! |= 1 << (row + index & 31);
+        }
+      }
+    },
+  };
 }

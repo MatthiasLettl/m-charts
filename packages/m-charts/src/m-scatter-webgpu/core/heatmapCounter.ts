@@ -3,6 +3,7 @@ import { findBinStarts, FIRST_ROWS, type HeatmapGrid } from '../../m-scatter/cor
 import { roundUpToFloat } from '../../plot-engine/core/numberSteps.js';
 import { createPlaceCounts } from '../../plot-engine/core/rowKernels.js';
 import { promptGpuSignal } from '../../plot-engine-webgpu/core/gpuWork.js';
+import type { CellRows } from '../../m-scatter/core/heatmap.js';
 import type { ScatterGpuSelectionColumn } from './gpuSelection.js';
 
 /** Rows of a workgroup, and of what goes to the GPU at once, so that it can show frames in between. */
@@ -33,15 +34,18 @@ struct Params {
   firstRow: u32,
   endRow: u32,
   hasSelection: u32,
+  // The place of the rows that are too close to an edge, after their number.
+  closeStart: u32,
 };
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> xValues: array<u32>;
 @group(0) @binding(2) var<storage, read> yValues: array<u32>;
 @group(0) @binding(3) var<storage, read> visible: array<u32>;
+// One bit per row, or per cell for markRows.
 @group(0) @binding(4) var<storage, read> selected: array<u32>;
 // Where the columns start and the last one ends, then the same for the lines.
 @group(0) @binding(5) var<storage, read> starts: array<f32>;
-// The cells, then how many rows are too close to an edge, and these rows.
+// The cells or one bit per row, then how many rows are too close to an edge, and these rows.
 @group(0) @binding(6) var<storage, read_write> found: array<atomic<u32>>;
 
 const NONE = 0xffffffffu;
@@ -80,25 +84,42 @@ fn isTiny(word: u32, mode: u32) -> bool {
   return mode == 0u && (word & 0x7f800000u) == 0u && (word & 0x7fffffu) != 0u;
 }
 
+// Rows that are too close to an edge go to the list.
+fn findCell(row: u32) -> u32 {
+  let xWord = xValues[row >> select(params.x.mode, 3u - params.x.mode, params.x.mode > 0u)];
+  let yWord = yValues[row >> select(params.y.mode, 3u - params.y.mode, params.y.mode > 0u)];
+  if (!isFinite(xWord, params.x.mode) || !isFinite(yWord, params.y.mode)) { return NONE; }
+  let column = findBin(readWord(xWord, row, params.x.mode), params.x, 0u);
+  if (column == NONE) { return NONE; }
+  let line = findBin(readWord(yWord, row, params.y.mode), params.y, params.x.count + 1u);
+  if (line == NONE) { return NONE; }
+  if (column == CLOSE || line == CLOSE || isTiny(xWord, params.x.mode) || isTiny(yWord, params.y.mode)) {
+    let index = atomicAdd(&found[params.closeStart - 1u], 1u);
+    if (index < ${MAX_CLOSE_ROWS}u) { atomicStore(&found[params.closeStart + index], row); }
+    return NONE;
+  }
+  return line * params.x.count + column;
+}
+
+@compute @workgroup_size(${GROUP_ROWS / 32})
+fn markRows(@builtin(global_invocation_id) invocation: vec3u) {
+  let start = params.firstRow + invocation.x * 32u;
+  var bits = 0u;
+  for (var row = start; row < min(start + 32u, params.endRow); row += 1u) {
+    let cell = findCell(row);
+    if (cell != NONE && isMarked(selected[cell >> 5u], cell)) { bits |= 1u << (row & 31u); }
+  }
+  if (bits != 0u) { atomicStore(&found[start >> 5u], bits); }
+}
+
 @compute @workgroup_size(256)
 fn countRows(@builtin(workgroup_id) block: vec3u, @builtin(local_invocation_index) local: u32) {
   let start = params.firstRow + block.x * ${GROUP_ROWS}u + local * ${GROUP_ROWS / 256}u;
   let cellCount = params.x.count * params.y.count;
   for (var row = start; row < min(start + ${GROUP_ROWS / 256}u, params.endRow); row += 1u) {
     if (!isMarked(visible[row >> 5u], row)) { continue; }
-    let xWord = xValues[row >> select(params.x.mode, 3u - params.x.mode, params.x.mode > 0u)];
-    let yWord = yValues[row >> select(params.y.mode, 3u - params.y.mode, params.y.mode > 0u)];
-    if (!isFinite(xWord, params.x.mode) || !isFinite(yWord, params.y.mode)) { continue; }
-    let column = findBin(readWord(xWord, row, params.x.mode), params.x, 0u);
-    if (column == NONE) { continue; }
-    let line = findBin(readWord(yWord, row, params.y.mode), params.y, params.x.count + 1u);
-    if (line == NONE) { continue; }
-    if (column == CLOSE || line == CLOSE || isTiny(xWord, params.x.mode) || isTiny(yWord, params.y.mode)) {
-      let index = atomicAdd(&found[cellCount * ${CELL_WORDS}u], 1u);
-      if (index < ${MAX_CLOSE_ROWS}u) { atomicStore(&found[cellCount * ${CELL_WORDS}u + 1u + index], row); }
-      continue;
-    }
-    let cell = line * params.x.count + column;
+    let cell = findCell(row);
+    if (cell == NONE) { continue; }
     atomicAdd(&found[cell], 1u);
     if (params.hasSelection != 0u && isMarked(selected[row >> 5u], row)) { atomicAdd(&found[cellCount + cell], 1u); }
     if (atomicLoad(&found[cellCount * 2u + cell]) <= row) { atomicMax(&found[cellCount * 2u + cell], row + 1u); }
@@ -125,19 +146,22 @@ export interface HeatmapGpuRows {
   readonly y: GpuColumn;
 }
 
-const pipelines = new WeakMap<GPUDevice, Promise<GPUComputePipeline>>();
+type EntryPoint = 'countRows' | 'markRows';
+const pipelines = new WeakMap<GPUDevice, Record<EntryPoint, Promise<GPUComputePipeline>>>();
 
-function getPipeline(device: GPUDevice): Promise<GPUComputePipeline> {
-  let pipeline = pipelines.get(device);
-  if (pipeline === undefined) {
-    pipeline = device.createComputePipelineAsync({
-      compute: { entryPoint: 'countRows', module: device.createShaderModule({ code: SHADER, label: 'm-scatter-webgpu/heatmap-count' }) },
-      label: 'm-scatter-webgpu/heatmap-count',
-      layout: 'auto',
+function getPipeline(device: GPUDevice, entryPoint: EntryPoint): Promise<GPUComputePipeline> {
+  let known = pipelines.get(device);
+  if (known === undefined) {
+    const module = device.createShaderModule({ code: SHADER, label: 'm-scatter-webgpu/heatmap' });
+    const create = (name: EntryPoint) => device.createComputePipelineAsync({
+      compute: { entryPoint: name, module }, label: `m-scatter-webgpu/heatmap-${name}`, layout: 'auto',
     });
-    pipelines.set(device, pipeline);
+    // Whoever counts cells may select some next.
+    known = { countRows: create('countRows'), markRows: create('markRows') };
+    known.markRows.catch(() => undefined);
+    pipelines.set(device, known);
   }
-  return pipeline;
+  return known[entryPoint];
 }
 
 /** Where the bins of an axis start in the numbers that the GPU has. */
@@ -155,14 +179,27 @@ function encodeStarts(starts: Float64Array, { encoding: { offset, scale }, stora
   };
 }
 
-/** Counts the rows of each cell on the GPU. Null when this device or these columns cannot tell. */
-export async function countHeatmapWithGpu(
-  device: GPUDevice, grid: HeatmapGrid, { end, selected, start, visible, x, y }: HeatmapGpuRows, isCurrent: () => boolean,
-): Promise<FoundHeatmapRows | null> {
-  const cellCount = grid.xBinCount * grid.yBinCount;
+type CellWork = Omit<HeatmapGpuRows, 'visible' | 'selected'> & {
+  readonly entryPoint: EntryPoint;
+  readonly foundWords: number;
+  /** A shader has only the buffers that it uses. */
+  readonly selected: GPUBuffer | Uint32Array<ArrayBuffer>;
+  readonly hasSelection?: boolean;
+  readonly visible?: GPUBuffer;
+};
+
+/** Gives the words that a shader has found, without the number of close rows. Null when this device or these columns cannot tell. */
+async function runOnCells(
+  device: GPUDevice, grid: HeatmapGrid, { end, entryPoint, foundWords, hasSelection = false, selected, start, visible, x, y }: CellWork,
+  isCurrent: () => boolean,
+): Promise<{ closeRows: Uint32Array; words: Uint32Array } | null> {
   const [xStarts, yStarts] = [findBinStarts(grid.xRange, grid.xBinCount), findBinStarts(grid.yRange, grid.yBinCount)];
-  if (cellCount > MAX_CELLS || xStarts === null || yStarts === null || x.storageMode === 4) return null;
-  const pipeline = await getPipeline(device);
+  const closeStart = foundWords + 1;
+  if (
+    grid.xBinCount * grid.yBinCount > MAX_CELLS || xStarts === null || yStarts === null || x.storageMode === 4 ||
+    (closeStart + MAX_CLOSE_ROWS) * 4 > device.limits.maxStorageBufferBindingSize
+  ) return null;
+  const pipeline = await getPipeline(device, entryPoint);
   if (!isCurrent()) return null;
 
   const axes = [encodeStarts(xStarts, x), encodeStarts(yStarts, y)] as const;
@@ -177,10 +214,9 @@ export async function countHeatmapWithGpu(
       floats.set([density, margin], at + axis * 4 + 2);
     });
     const firstRow = start + step * STEP_ROWS;
-    params.set([firstRow, Math.min(end, firstRow + STEP_ROWS), Number(selected !== null)], at + 8);
+    params.set([firstRow, Math.min(end, firstRow + STEP_ROWS), Number(hasSelection), closeStart], at + 8);
   }
 
-  const foundWords = cellCount * CELL_WORDS + 1;
   const buffers: GPUBuffer[] = [];
   const createBuffer = (label: string, size: number, usage: number, data?: ArrayBufferView<ArrayBuffer>) => {
     const buffer = device.createBuffer({ label: `m-scatter-webgpu/heatmap-${label}`, size, usage: usage | GPUBufferUsage.COPY_DST });
@@ -193,16 +229,17 @@ export async function countHeatmapWithGpu(
     const starts = Float32Array.of(...axes[0].encoded, ...axes[1].encoded);
     const paramsBuffer = createBuffer('params', params.byteLength, UNIFORM, params);
     const startsBuffer = createBuffer('starts', starts.byteLength, STORAGE, starts);
-    const found = createBuffer('found', (foundWords + MAX_CLOSE_ROWS) * 4, STORAGE | COPY_SRC);
+    const selectedBuffer = selected instanceof Uint32Array ? createBuffer('marks', selected.byteLength, STORAGE, selected) : selected;
+    const found = createBuffer('found', (closeStart + MAX_CLOSE_ROWS) * 4, STORAGE | COPY_SRC);
     for (let step = 0; step < stepCount; step += 1) {
-      const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/heatmap-count' });
-      const pass = encoder.beginComputePass({ label: 'm-scatter-webgpu/heatmap-count' });
+      const encoder = device.createCommandEncoder({ label: 'm-scatter-webgpu/heatmap' });
+      const pass = encoder.beginComputePass({ label: `m-scatter-webgpu/heatmap-${entryPoint}` });
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, device.createBindGroup({
         entries: [
           { buffer: paramsBuffer, offset: step * PARAMS_STRIDE, size: PARAMS_BYTES }, { buffer: x.buffer }, { buffer: y.buffer },
-          { buffer: visible }, { buffer: selected ?? visible }, { buffer: startsBuffer }, { buffer: found },
-        ].map((resource, binding) => ({ binding, resource })),
+          visible && { buffer: visible }, { buffer: selectedBuffer }, { buffer: startsBuffer }, { buffer: found },
+        ].flatMap((resource, binding) => resource === undefined ? [] : [{ binding, resource }]),
         layout: pipeline.getBindGroupLayout(0),
       }));
       pass.dispatchWorkgroups(Math.ceil((Math.min(end, start + (step + 1) * STEP_ROWS) - start - step * STEP_ROWS) / GROUP_ROWS));
@@ -215,23 +252,46 @@ export async function countHeatmapWithGpu(
       encoder.copyBufferToBuffer(found, from * 4, target, 0, words * 4);
       device.queue.submit([encoder.finish()]);
       await promptGpuSignal(device.queue, target.mapAsync(GPUMapMode.READ));
-      return new Uint32Array(target.getMappedRange());
+      return new Uint32Array(target.getMappedRange()).slice();
     };
-    const words = await readBack(0, foundWords);
-    const closeCount = words[foundWords - 1]!;
+    const words = await readBack(0, closeStart);
+    const closeCount = words[foundWords]!;
     if (closeCount > MAX_CLOSE_ROWS) return null;
-    const { counts, firstRows, lastRows } = createPlaceCounts(cellCount);
-    counts.set(words.subarray(0, cellCount));
-    for (let cell = 0; cell < cellCount; cell += 1) {
-      const count = Math.min(FIRST_ROWS, counts[cell]!);
-      if (count > 0) lastRows[cell] = words[cellCount * 2 + cell]! - 1;
-      for (let place = 0; place < count; place += 1) firstRows[cell * FIRST_ROWS + place] = ~words[cellCount * (3 + place) + cell]!;
-    }
-    return {
-      closeRows: closeCount === 0 ? new Uint32Array(0) : (await readBack(foundWords, closeCount)).slice(),
-      counts, firstRows, lastRows, selectedCounts: words.slice(cellCount, cellCount * 2),
-    };
+    return { closeRows: closeCount === 0 ? new Uint32Array(0) : await readBack(closeStart, closeCount), words: words.subarray(0, foundWords) };
   } finally {
     for (const buffer of buffers) buffer.destroy();
   }
+}
+
+/** Counts the rows of each cell on the GPU. Null when this device or these columns cannot tell. */
+export async function countHeatmapWithGpu(
+  device: GPUDevice, grid: HeatmapGrid, { selected, visible, ...rows }: HeatmapGpuRows, isCurrent: () => boolean,
+): Promise<FoundHeatmapRows | null> {
+  const cellCount = grid.xBinCount * grid.yBinCount;
+  const found = await runOnCells(device, grid, {
+    ...rows, entryPoint: 'countRows', foundWords: cellCount * CELL_WORDS, hasSelection: selected !== null, selected: selected ?? visible, visible,
+  }, isCurrent);
+  if (found === null) return null;
+  const { closeRows, words } = found;
+  const { counts, firstRows, lastRows } = createPlaceCounts(cellCount);
+  counts.set(words.subarray(0, cellCount));
+  for (let cell = 0; cell < cellCount; cell += 1) {
+    const count = Math.min(FIRST_ROWS, counts[cell]!);
+    if (count > 0) lastRows[cell] = words[cellCount * 2 + cell]! - 1;
+    for (let place = 0; place < count; place += 1) firstRows[cell * FIRST_ROWS + place] = ~words[cellCount * (3 + place) + cell]!;
+  }
+  return { closeRows, counts, firstRows, lastRows, selectedCounts: words.slice(cellCount, cellCount * 2) };
+}
+
+/** Finds all rows in the marked cells, whether a chart shows them or not. */
+export async function findCellRowsWithGpu(
+  device: GPUDevice, grid: HeatmapGrid, isMarked: Uint8Array,
+  { end, rowCount, start, x, y }: Pick<HeatmapGpuRows, 'end' | 'start' | 'x' | 'y'> & { readonly rowCount: number }, isCurrent: () => boolean,
+): Promise<CellRows | null> {
+  const marks = new Uint32Array(Math.ceil(isMarked.length / 32));
+  isMarked.forEach((marked, cell) => { marks[cell >>> 5]! |= marked << (cell & 31); });
+  const found = await runOnCells(device, grid, {
+    end, entryPoint: 'markRows', foundWords: Math.ceil(rowCount / 32), selected: marks, start: start - start % 32, x, y,
+  }, isCurrent);
+  return found && { closeRows: found.closeRows, rows: found.words };
 }

@@ -41,6 +41,7 @@ import { WebgpuTimestampProfiler, type WebgpuTimestampFrame } from '../../plot-e
 import { readWebgpuGpuInfo } from '../../plot-engine/core/gpuInfo.js';
 import { leaseWebgpuContext, type LeasedWebgpuContext } from '../../plot-engine-webgpu/core/context.js';
 import { waitForGpuWork } from '../../plot-engine-webgpu/core/gpuWork.js';
+import { markAll, paceUploads, writeWords } from '../../plot-engine-webgpu/core/upload.js';
 import { isPreviewRowMask } from '../../client-data-view/core/rowMask.js';
 import { createCoveragePhases, createScatteredPhases, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
 import {
@@ -76,7 +77,8 @@ import {
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-scatter/core/bubbles.js';
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
 import { createScatterPointGroup, ScatterPointLayer, type ScatterPointBuffers } from './pointLayer.js';
-import { countHeatmapWithGpu } from './heatmapCounter.js';
+import { countHeatmapWithGpu, findCellRowsWithGpu } from './heatmapCounter.js';
+import { heatmapRowFinders } from '../../m-scatter/core/heatmap.js';
 import { findRepeatedRowsWithGpu } from './repeatedRows.js';
 import { selectScatterRowsWithGpu } from './gpuSelection.js';
 import { ScatterPointStyles } from './pointStyles.js';
@@ -165,6 +167,8 @@ interface GpuResources {
   /** Columns of the client view, and of plots that need another origin than others with their column. */
   clientViewBuffers: Set<GPUBuffer>;
   clientViewAppliedEvaluation: FastScatterClientViewEvaluation | null;
+  /** Whether `visibleBuffer` marks all of them. */
+  showsAllRows: boolean;
   visibleBuffer: GPUBuffer;
   visibleBufferBytes: number;
 }
@@ -411,6 +415,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     } = rendererOptions;
     void _canvas;
     scatterGpuSelections.set(this, (request) => this.#selectRows(request));
+    heatmapRowFinders.set(this, (yKey, { columns: { x: { length: rowCount }, x: xValues }, end, grid, start, yValues }, isMarked) => {
+      const known = this.#getCountColumns(yKey, xValues, yValues);
+      return known && findCellRowsWithGpu(known.device, grid, isMarked, { end, rowCount, start, x: known.x, y: known.y }, known.isCurrent)
+        .catch(() => null);
+    });
     this.aggregationBackendPreference = _aggregationBackend ?? 'auto';
     void _dataDomain;
     void _indexedStyle;
@@ -1258,7 +1267,8 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     const startedAt = performance.now();
     const previous = gpu.clientViewAppliedEvaluation;
     const { transformedX, transformedYKeys } = evaluation;
-    const sameMask = previous?.activeMask === evaluation.activeMask;
+    const showsAllRows = evaluation.metrics.activeRowCount === evaluation.metrics.rowCount;
+    const sameMask = gpu.showsAllRows === showsAllRows && (showsAllRows || previous?.activeMask === evaluation.activeMask);
     const followsBrush = this.followsBrush(evaluation);
     let viewUploadBytes = sameMask ? 0 : evaluation.activeMask.byteLength;
     let committed = false;
@@ -1305,13 +1315,10 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       }
       if (this.disposed || this.gpu !== gpu || this.clientViewEvaluation !== evaluation) return;
 
-      if (!sameMask) context.device.queue.writeBuffer(
-        gpu.visibleBuffer,
-        0,
-        evaluation.activeMask.buffer,
-        evaluation.activeMask.byteOffset,
-        evaluation.activeMask.byteLength,
-      );
+      if (!sameMask) {
+        writeWords(context.device.queue, gpu.visibleBuffer, evaluation.activeMask);
+        gpu.showsAllRows = showsAllRows;
+      }
       this.cancelExactFrame();
       const keepsCoordinates = keepsX && gpu.plots.every(keepsY);
       if (!keepsCoordinates) this.originRun.cancel();
@@ -1423,15 +1430,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       gpu.selectedCapacity = requiredCapacity;
       bufferChanged = true;
     }
-    if (upload.length > 0) {
-      context.device.queue.writeBuffer(
-        gpu.selectedBuffer,
-        0,
-        upload.buffer,
-        upload.byteOffset,
-        upload.byteLength,
-      );
-    }
+    writeWords(context.device.queue, gpu.selectedBuffer, upload);
     gpu.selectedCount = count;
     gpu.selectedDense = dense;
     if (bufferChanged) recreatePlotBindGroups(context.device, gpu);
@@ -2941,14 +2940,11 @@ async function createGpuResources(
   const visibleWordCount = Math.max(1, Math.ceil(pointCapacity / 32));
   const visibleBuffer = device.createBuffer({
     label: 'm-scatter-webgpu/client-view-visible-mask',
-    mappedAtCreation: true,
     size: visibleWordCount * Uint32Array.BYTES_PER_ELEMENT,
     usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
   });
-  const visible = new Uint32Array(visibleBuffer.getMappedRange());
-  if (columns.activeMask) visible.set(columns.activeMask.subarray(0, visibleWordCount));
-  else visible.fill(0xffff_ffff);
-  visibleBuffer.unmap();
+  if (columns.activeMask) writeWords(device.queue, visibleBuffer, columns.activeMask.subarray(0, visibleWordCount));
+  else markAll(device.queue, visibleBuffer);
   const bindGroupLayout = device.createBindGroupLayout({
     entries: [
       { binding: 0, buffer: { type: 'uniform' }, visibility: GPUShaderStage.FRAGMENT | GPUShaderStage.VERTEX },
@@ -3169,6 +3165,7 @@ async function createGpuResources(
     xSorted: (indexedXMode !== 0 || isScatterXSorted(columns.x)) && columns.xOrder === undefined,
     clientViewBuffers: new Set(),
     clientViewAppliedEvaluation: null,
+    showsAllRows: columns.activeMask === undefined,
     visibleBuffer,
     visibleBufferBytes: visibleWordCount * Uint32Array.BYTES_PER_ELEMENT,
   };
@@ -3246,7 +3243,8 @@ async function createEncodedColumn(
   const write = createColumnWriter(values, encoding);
   for (let start = 0; start < pointCount; start += UPLOAD_ROWS) {
     const { at, bytes } = write(start, Math.min(pointCount, start + UPLOAD_ROWS));
-    device.queue.writeBuffer(buffer, at, bytes);
+    writeBytes(device.queue, buffer, at, bytes);
+    await paceUploads(device.queue, bytes.length);
     await pause();
   }
   return {
@@ -3278,18 +3276,28 @@ function measureValues(values: ArrayLike<number>, start: number, end: number): F
   return { max, min };
 }
 
-/** Gives rows as the GPU stores them, and where they belong. The bytes are gone with the next rows. */
+/** The specification allows shared memory here, which not every browser may know. */
+function writeBytes(queue: GPUQueue, buffer: GPUBuffer, at: number, bytes: Uint8Array<ArrayBuffer>): void {
+  try {
+    queue.writeBuffer(buffer, at, bytes);
+  } catch (error) {
+    if (bytes.buffer instanceof ArrayBuffer) throw error;
+    queue.writeBuffer(buffer, at, Uint8Array.from(bytes));
+  }
+}
+
+/** Gives rows as the GPU stores them, and where they belong. The bytes can be those of the column, and are gone with the next rows. */
 function createColumnWriter(
   values: ArrayLike<number>, { offset, scale }: ColumnEncoding,
 ): (start: number, end: number) => { at: number; bytes: Uint8Array<ArrayBuffer> } {
-  const direct = values instanceof Uint8Array || values instanceof Uint16Array || (values instanceof Float32Array && offset === 0 && scale === 1);
-  const part = new Float32Array(Math.min(UPLOAD_ROWS, values.length));
-  if (direct) {
+  if (values instanceof Uint8Array || values instanceof Uint16Array || (values instanceof Float32Array && offset === 0 && scale === 1)) {
     const size = values.BYTES_PER_ELEMENT;
     return (start, end) => {
-      const bytes = new Uint8Array(part.buffer, 0, Math.ceil((end - start) * size / 4) * 4);
-      bytes.set(new Uint8Array(values.buffer, values.byteOffset + start * size, (end - start) * size));
-      return { at: start * size, bytes };
+      const bytes = new Uint8Array(values.buffer as ArrayBuffer, values.byteOffset + start * size, (end - start) * size);
+      if (bytes.length % 4 === 0) return { at: start * size, bytes };
+      const padded = new Uint8Array(Math.ceil(bytes.length / 4) * 4);
+      padded.set(bytes);
+      return { at: start * size, bytes: padded };
     };
   }
   // Rows without a finite value become NaN.
@@ -3300,6 +3308,7 @@ function createColumnWriter(
       ramp: { isClamped: false, span: scale, start: offset, to: { max: Infinity, min: -Infinity, numbers: [0, 1] } },
     }],
   }) : null;
+  const part = new Float32Array(Math.min(UPLOAD_ROWS, values.length));
   const words = new Uint32Array(part.buffer);
   return (start, end) => {
     if (painter === null) encodeRows(part, values, start, end, { offset, scale }, 0);
@@ -3328,8 +3337,8 @@ function* moveColumns(
       const write = createColumnWriter(values, encoding);
       for (let row = 0; row < values.length; row += UPLOAD_ROWS) {
         const { at, bytes } = write(row, Math.min(values.length, row + UPLOAD_ROWS));
-        device.queue.writeBuffer(buffer, at, bytes);
-        yield;
+        writeBytes(device.queue, buffer, at, bytes);
+        yield paceUploads(device.queue, bytes.length);
       }
     }
     isDone = true;
@@ -3401,14 +3410,13 @@ function growGpuPointResources(
   if (visibleBytes > gpu.visibleBufferBytes) {
     const visible = device.createBuffer({
       label: 'm-scatter-webgpu/stream-visible-mask-grown',
-      mappedAtCreation: true,
       size: visibleBytes,
       usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.STORAGE,
     });
-    new Uint32Array(visible.getMappedRange()).fill(0xffff_ffff);
-    visible.unmap();
+    markAll(device.queue, visible);
     gpu.visibleBuffer.destroy();
     gpu.visibleBuffer = visible;
+    gpu.showsAllRows = true;
     gpu.visibleBufferBytes = visibleBytes;
   }
   gpu.pointCapacity = capacity;

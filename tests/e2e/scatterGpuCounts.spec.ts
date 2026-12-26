@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 
 test.skip(process.env.M_CHARTS_ENABLE_WEBGPU_E2E !== '1', 'Requires an actual WebGPU adapter.');
 
-test('the graphics card counts the cells of a heat map exactly like a plain loop', async ({ page }) => {
+test('the graphics card counts and selects the cells of a heat map exactly like a plain loop', async ({ page }) => {
   await page.goto(`/@fs${resolve('tests/browser/plots.html')}`);
   const result = await page.evaluate(
     async (fixture) => (await import(fixture)).compareHeatmapCounts(1_100_017), `/@fs${resolve('tests/browser/scatterGpuCounts.browser.ts')}`,
