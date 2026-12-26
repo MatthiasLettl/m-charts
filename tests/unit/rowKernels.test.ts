@@ -49,8 +49,10 @@ for (const Type of types) {
       assert.deepEqual(run({ ...range, zones: createKernelZones(values)! }, count).rows, expected);
       const measured = run({ arg: range, op: 'measure', values }, count).ranges[0]!;
       const inside = Array.from(values).filter((value) => value >= min && value <= max);
-      assert.equal(measured.min, inside.reduce((low, value) => Math.min(low, value), Infinity));
-      assert.equal(measured.max, inside.reduce((high, value) => Math.max(high, value), -Infinity));
+      // A sum with zero has no negative zero, which is the same number.
+      assert.equal(measured.min + 0, inside.reduce((low, value) => Math.min(low, value), Infinity) + 0);
+      assert.equal(measured.max + 0, inside.reduce((high, value) => Math.max(high, value), -Infinity) + 0);
+      assert.equal(measured.count, inside.length);
     }
     const members = Uint32Array.from({ length: 9 }, () => random() * 2 ** 32);
     assert.deepEqual(run({ members, op: 'members', values }, count).rows, mark(count, (row) => {
