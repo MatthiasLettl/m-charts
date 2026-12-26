@@ -99,7 +99,8 @@ function classifyCodes(codes: Uint8Array | Uint16Array, count: number): RowClass
 }
 
 /** Classes for the colors of a painting, or null when it has too many of them. `base` has classes of its own if it differs by row. */
-export function classifyColors({ base, paints }: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
+export function classifyColors({ base, fade, paints }: RowPainting, encodeBase: () => RowColors | null): RowColors | null {
+  if (fade !== undefined) return null;
   const palette: number[] = [];
   const classPaints: (CellPaint | RowPaint)[] = [];
   if (typeof base === 'number') palette.push(base);

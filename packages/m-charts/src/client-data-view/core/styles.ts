@@ -1,5 +1,5 @@
-import { createRowPainter, KERNEL_ROWS, type RowKernel, type RowPaint } from '../../plot-engine/core/rowKernels.js';
-import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockTest } from './columnScan.js';
+import { createRowPainter, KERNEL_ROWS, type KernelRamp, type RowKernel, type RowPaint } from '../../plot-engine/core/rowKernels.js';
+import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockReader, type BlockTest } from './columnScan.js';
 import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
 import { canonicalValue, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
@@ -102,7 +102,6 @@ type PaintTarget = Pick<StyleTarget, 'cache' | 'channel' | 'compileTest' | 'fiel
 
 /** Null when a rule needs the arrays. */
 function createPaints(rules: readonly ClientStyleRule[], target: PaintTarget): readonly RowPaint[] | null {
-  if (target.channel === 'shape') return null;
   const paints: RowPaint[] = [];
   for (const { channels, when } of rules) {
     const rows = when === undefined ? { op: 'all' } as const : target.compileTest(when).kernel;
@@ -145,23 +144,22 @@ function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: 
   }
   const field = requireField(fields, expression.field);
   if (expression.op === 'continuous') {
-    const { values } = createNumberReader(field);
+    const read = createNumberReader(field);
     const { clamp, domain: [start, end], range: [first, last] } = expression;
     // Without a span, all values are at the start.
     const span = end - start === 0 ? Infinity : end - start;
-    if (values === undefined || !Number.isFinite(start) || Number.isNaN(span)) return null;
+    if (!Number.isFinite(start) || Number.isNaN(span)) return null;
     const ramp = { isClamped: clamp !== false, span, start };
     if (typeof first !== 'number' || typeof last !== 'number') {
-      return [{ op: 'ramp', ramp: { ...ramp, to: { colors: [parseColor(String(first)), parseColor(String(last))] } }, rows, values }];
+      return paintRamp(read, { ...ramp, to: { colors: [parseColor(String(first)), parseColor(String(last))] } }, rows);
     }
     if (channel === 'color') return null;
-    return [{ op: 'ramp', ramp: { ...ramp, to: { ...getLimits(channel), numbers: [first, last] } }, rows, values }];
+    return paintRamp(read, { ...ramp, to: { ...getLimits(channel), numbers: [first, last] } }, rows);
   }
 
   const isNumbers = isNumberArray(getColumnKey(field)) || (field.kind === 'numeric' && isFieldDecoded(field));
   if (expression.op === 'field' && isNumbers && channel !== 'color') {
-    const { values } = createNumberReader(field);
-    return values ? [{ op: 'ramp', ramp: { isClamped: false, span: 1, start: 0, to: { ...getLimits(channel), numbers: [0, 1] } }, rows, values }] : null;
+    return paintRamp(createNumberReader(field), { isClamped: false, span: 1, start: 0, to: { ...getLimits(channel), numbers: [0, 1] } }, rows);
   }
   const codes = expression.op === 'field' && isNumbers ? null : getColumnCodes(field, cache);
   if (codes === null) return null;
@@ -178,8 +176,14 @@ function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: 
   return fallback && [...paints, ...fallback];
 }
 
+/** Null for values that no kernel can read. */
+function paintRamp({ number, values }: BlockReader, ramp: KernelRamp, rows: RowKernel): readonly RowPaint[] | null {
+  return values !== undefined ? [{ op: 'ramp', ramp, rows, values }] : number !== undefined ? [{ number, op: 'formula', ramp, rows }] : null;
+}
+
 /** The results that a channel can have, as in `encodeStyleValue`. */
-function getLimits(channel: ClientStyleChannel): { readonly max: number; readonly min: number } {
+function getLimits(channel: ClientStyleChannel): { readonly isWhole?: boolean; readonly max: number; readonly min: number } {
+  if (channel === 'shape') return { isWhole: true, max: 4, min: 0 };
   return channel === 'opacity' ? { max: 1, min: 0 } : { max: Infinity, min: channel === 'size' ? 0 : -Infinity };
 }
 
