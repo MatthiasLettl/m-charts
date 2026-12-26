@@ -3674,7 +3674,7 @@ from npm. Otherwise use the package: you get updates with one command, and bundl
 out what you do not use.
 
 The code has the MIT license. Keep the `LICENSE` file, and `THIRD_PARTY_NOTICES.md` for the
-WebAssembly part.
+WebAssembly part and the colors of the heatmap.
 
 ### Copy
 
