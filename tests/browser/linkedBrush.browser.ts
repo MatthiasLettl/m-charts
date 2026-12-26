@@ -228,8 +228,11 @@ export async function compareLinkedBrushes(options: Options) {
       const follower = NAMES.find((name) => name !== 'histogram' && !marked.has(name));
       if (follower && shown[follower]) await compare(shown[follower], marked, false);
     }
-    if (random() < 0.2) link.cancelPreview();
-    else selections.set(source, brush(source, min, max, 'end'));
+    if (random() < 0.2) {
+      // The chart itself shows what is inside of a brush, too.
+      if (source === 'parallel') plots.parallel.commands.cancelBrushPreview();
+      link.cancelPreview();
+    } else selections.set(source, brush(source, min, max, 'end'));
     await wait(300);
     await linked.finish();
     const mask = toMask([...selections.values()]);
