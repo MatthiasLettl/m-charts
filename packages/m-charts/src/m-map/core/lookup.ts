@@ -167,16 +167,15 @@ function findPoint(
   scene: MapScene, { altitude, looks, order }: LayerData, area: UnitArea, x: number, y: number, reach: number,
 ): { readonly count: number; readonly hit: Hit | null } {
   const { camera, sizeScale } = scene;
-  const { positions } = order;
   const clip = new Float64Array(4);
   // More than one where copies of the world meet, and next to the horizon.
   const drawn = camera.globeness > 0 ? null : scene.getCopies();
   const shifts = getWorldCopies(area.minX, area.maxX).filter((copy) => drawn?.includes(copy) ?? true).map((copy) => copy * WORLD_UNITS);
   const visit = (onPlace: (row: number, x: number, y: number) => void) => {
-    order.visitRows(area, camera.originX, camera.originY, (row) => {
-      const dy = positions.y[row]! - camera.originY;
+    order.visitRows(area, camera.originX, camera.originY, (row, px, py) => {
+      const dy = py - camera.originY;
       if (dy < area.minY || dy > area.maxY) return;
-      const closest = (positions.x[row]! - camera.originX) | 0;
+      const closest = (px - camera.originX) | 0;
       for (const shift of shifts) {
         const dx = closest + shift;
         if (dx < area.minX || dx > area.maxX || !scene.isRowActive(row)) continue;

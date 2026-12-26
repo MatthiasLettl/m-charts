@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import {
-  encodePositions, latToUnits, lonToUnits, measureBearing, measureDistance, movePosition, unitsToLat, unitsToLon,
+  latToUnits, lonToUnits, measureBearing, measureDistance, movePosition, unitsToLat, unitsToLon,
 } from '../../packages/m-charts/src/m-map/core/mercator.ts';
 import { findMeasuredCopy, getMeasuredPath } from '../../packages/m-charts/src/m-map/core/measuredPath.ts';
+import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { createMapMeasurement } from '../../packages/m-charts/src/m-map/engine/createMapEngine.ts';
 import {
   calculateMapDomain, fitMapBounds, getVisibleMapBounds, interpolateMapViewport, moveMapViewport, zoomMapToRectangle,

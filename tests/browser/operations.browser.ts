@@ -49,9 +49,18 @@ function createTimes(rowCount: number, mode: OperationsMode, isShared: boolean) 
   return { series, times };
 }
 
-/** Runs an operation and reports when its last picture was there, and how long the page did not answer. */
-function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown> | void) {
-  const results: Record<string, { blockedMs: number; doneMs: number; error?: string }> = {};
+/** The last frame of a map can still show a sample after this time. */
+const MAX_WAIT_MS = 30_000;
+
+/**
+ * Runs an operation and reports when its last picture was there, and how long the page did not answer.
+ * With `firstPicture` also when the first one was there, and `isCoarse` tells that a better one will follow.
+ */
+function createMeter(
+  lastPicture: () => number, finishGpu: () => Promise<unknown> | void,
+  { firstPicture, isCoarse = () => false }: { firstPicture?: (since: number) => number; isCoarse?: () => boolean } = {},
+) {
+  const results: Record<string, { blockedMs: number; doneMs: number; error?: string; firstMs?: number }> = {};
   return {
     results,
     async run(name: string, work: () => unknown) {
@@ -74,10 +83,10 @@ function createMeter(lastPicture: () => number, finishGpu: () => Promise<unknown
       await finishGpu();
       const returned = performance.now();
       // Charts draw in several steps. The last one counts.
-      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < 250) await sleep(20);
+      while (performance.now() - Math.max(lastPicture(), last - 20, start) < 0 || performance.now() - Math.max(lastPicture(), returned) < 250 || (isCoarse() && performance.now() - returned < MAX_WAIT_MS)) await sleep(20);
       running = false;
       port1.close();
-      results[name] = { blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), ...(error && { error }) };
+      results[name] = { ...(firstPicture && { firstMs: round(firstPicture(start) - start) }), blockedMs: round(blocked), doneMs: round(Math.max(lastPicture(), returned) - start), ...(error && { error }) };
     },
   };
 }
@@ -112,12 +121,20 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
   const { x, y, z } = createOperationColumns(rowCount, isShared);
   const ids = createIds(rowCount);
   let picture = 0;
+  const frames: number[] = [];
+  let isCoarse = false;
   const onMetrics = () => { picture = performance.now(); };
+  const onMapMetrics = ({ detail, phase }: { detail?: string; phase: string }) => {
+    if (phase !== 'render') return;
+    frames.push(picture = performance.now());
+    isCoarse = (JSON.parse(detail!) as { coarse: boolean }).coarse;
+  };
   const plots: { dispose(): void; hostElement: HTMLElement }[] = [];
   const finishGpu = async () => {
     for (const plot of plots) if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
   };
-  const { results, run } = createMeter(() => picture, finishGpu);
+  const { results, run } = createMeter(() => picture, finishGpu, chart === 'map'
+    ? { firstPicture: (since) => frames.find((time) => time >= since) ?? since, isCoarse: () => isCoarse } : {});
   const size = chart === 'linked' ? [600, 400] as const : [1200, 800] as const;
   const sharedGpu = renderer === 'webgpu' && chart === 'linked' ? createSharedGpu() : undefined;
   const range = { id: 'z', predicate: { field: 'z', max: 0.7, min: 0.3, op: 'between' as const } };
@@ -204,7 +221,7 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       let plot!: Awaited<ReturnType<typeof createMapPlot>>;
       await run('start', async () => {
         plot = await createMapPlot(createHost(...size), {
-          clientView: { view }, columns, onMetrics, renderer, spec: { layers: [{ type: mode === 'path' ? 'line' : 'point', yKey: 'y' }] }, viewport: whole,
+          clientView: { view }, columns, onMetrics: onMapMetrics, renderer, spec: { layers: [{ type: mode === 'path' ? 'line' : 'point', yKey: 'y' }] }, viewport: whole,
         });
         plots.push(plot);
       });

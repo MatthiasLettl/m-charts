@@ -4,7 +4,8 @@ import { rowMaskToIndices } from '../../packages/m-charts/src/client-data-view/c
 import { WIDTH_STEPS_PER_PX, type MapRowValues } from '../../packages/m-charts/src/m-map/core/buffers.ts';
 import { MapCamera, type MapCameraState } from '../../packages/m-charts/src/m-map/core/camera.ts';
 import { describeMapRow, lookupMapRow } from '../../packages/m-charts/src/m-map/core/lookup.ts';
-import { encodePositions, unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { unitsToLat, unitsToLon } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { findOutOfRangeRows } from '../../packages/m-charts/src/m-map/core/outOfRange.ts';
 import { PathDetail } from '../../packages/m-charts/src/m-map/core/pathDetail.ts';
 import { createPathRows, PathLevelBuilder, PathSample, STROKE_START, type PathSource } from '../../packages/m-charts/src/m-map/core/pathRows.ts';

@@ -23,6 +23,8 @@ export interface MapRowValues {
   write: (start: number, count: number, out: Uint32Array) => void;
 }
 
+/** Rows per block. Looking at a block costs about as much as looking at one row. */
+export const BLOCK_ROWS = 64;
 /** Rows that share a buffer on the GPU. */
 export const PART_ROWS = 131_072;
 /** Values of one part on their way to the GPU. */

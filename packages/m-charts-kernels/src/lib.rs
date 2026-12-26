@@ -10,6 +10,7 @@
 
 mod measure;
 mod numbers;
+mod order;
 mod paint;
 mod polygon;
 mod scan;
@@ -354,5 +355,96 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
             }
         }
         count(&masks[0], rows)
+    }
+}
+
+/// Positions of the rows of one block, from the longitudes and latitudes in the first two slots. X and Y are in the
+/// memory of the first two numbers, the mask tells which rows have a position, and the painted values are the rows that
+/// need the exact formula. Returns how many these are.
+///
+/// # Safety
+/// `curves` has to point to the values of `createCurves`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn project(
+    kind_x: u32,
+    kind_y: u32,
+    curves: *const f64,
+    rows: usize,
+) -> usize {
+    unsafe {
+        let longitudes = values::widen((&raw const COLUMNS.0[0]).cast(), kind_x, rows, 0);
+        let latitudes = values::widen((&raw const COLUMNS.0[1]).cast(), kind_y, rows, 1);
+        let out = order::Places {
+            x: &mut *(&raw mut NUMBERS.0[0]).cast(),
+            y: &mut *(&raw mut NUMBERS.0[1]).cast(),
+            valid: &mut MASKS.0[0],
+            inexact: &mut PAINTED.0,
+        };
+        order::project(longitudes, latitudes, curves, rows, out)
+    }
+}
+
+/// Appends the rows of a block that the mask marks. X and Y are where `project` puts them. Returns their number.
+///
+/// # Safety
+/// `out` needs room for all rows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pack(rows: usize, first: u32, out: *mut order::Record) -> usize {
+    unsafe {
+        let x = &*(&raw const NUMBERS.0[0]).cast();
+        let y = &*(&raw const NUMBERS.0[1]).cast();
+        order::pack(x, y, &MASKS.0[0][..rows.div_ceil(32)], first, out)
+    }
+}
+
+/// See `order::split`.
+///
+/// # Safety
+/// The caller gives each array the room that `order::split` needs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn split(
+    from: *const order::Record,
+    count: usize,
+    grid: *const order::Grid,
+    shift: u32,
+    squares: *mut u32,
+    out: *mut order::Record,
+    starts: *mut [u32; order::DIGIT + 1],
+) {
+    unsafe { order::split(from, count, &*grid, shift, squares, out, &mut *starts) }
+}
+
+/// Sorts records and puts them into their samples, see `order::sort` and `order::sample`.
+///
+/// # Safety
+/// The caller gives each array the room that these functions need.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn sort(
+    from: *const order::Record,
+    count: usize,
+    grid: *const order::Grid,
+    bits: u32,
+    entries: *mut u64,
+    counts: *mut [[u32; order::DIGIT]; 3],
+    first: u32,
+    samples: *mut order::Samples,
+    rows: *mut u32,
+    places: *mut [u32; 2],
+    blocks: *mut [u32; 4],
+) {
+    unsafe {
+        let other = entries.add(count + 3);
+        let sorted = order::sort(from, count, &*grid, bits, entries, other, &mut *counts);
+        order::sample(
+            from,
+            sorted,
+            count,
+            first,
+            &mut *samples,
+            rows,
+            places,
+            blocks,
+        );
     }
 }

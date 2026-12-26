@@ -98,7 +98,7 @@ function* visitRows(scene: MapScene, columns: MapColumns, shape: MapSelectionSha
 
 function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, only?: (row: number) => boolean): Generator<undefined, void> {
   for (state.order.start(); !state.order.isReady; state.order.advance()) yield;
-  const { altitude, order: { length, order, positions } } = state;
+  const { altitude, order: { length, order, places } } = state;
   // The rows that a filter hides in a path have no way to another row.
   const ends = only === undefined ? state.ends : undefined;
   const blocks = state.order.getBlocks(ends);
@@ -111,7 +111,7 @@ function* visitMarks(state: LayerData, test: ShapeTest, rows: RowMask, only?: (r
       const row = order[position]!;
       if ((only !== undefined && !only(row)) || (ends !== undefined && !hasEnd(state, row))) continue;
       const isInside = place === POLYGON_CELL_INSIDE || (ends === undefined
-        ? test.hasPoint((positions.x[row]! - test.originX) | 0, positions.y[row]! - test.originY, toAltitude(altitude, row))
+        ? test.hasPoint((places[position * 2]! - test.originX) | 0, places[position * 2 + 1]! - test.originY, toAltitude(altitude, row))
         : test.hasStroke(state, row, -1));
       if (isInside) rows[row >>> 5]! |= 1 << (row & 31);
     }

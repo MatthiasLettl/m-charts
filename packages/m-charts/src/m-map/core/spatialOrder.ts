@@ -1,8 +1,8 @@
 import { mixBits } from '../../plot-engine/core/mixBits.js';
+import { BLOCK_ROWS } from './buffers.js';
 import type { MapPositions } from './mercator.js';
 
-/** Rows per block. Looking at a block costs about as much as looking at one row. */
-export const BLOCK_ROWS = 64;
+export { BLOCK_ROWS };
 
 /** Bounds of every `BLOCK_ROWS` rows: smallest X, largest X, smallest Y, largest Y. */
 export type Blocks = Uint32Array;
@@ -29,6 +29,8 @@ export interface SampledOrder {
   readonly length: number;
   /** Rows by position in the order. Has room for as many rows as the positions. */
   readonly order: Uint32Array;
+  /** X and Y by position in the order. */
+  readonly places: Uint32Array;
   /** Where each finer sample starts. */
   readonly starts: readonly number[];
 }
@@ -220,6 +222,7 @@ class SampleWriter {
   private readonly next: number[];
   private readonly order: Uint32Array;
   private readonly picked: Uint32Array;
+  private readonly places: Uint32Array;
   private readonly sizes: readonly number[];
   private readonly steps: number;
 
@@ -229,6 +232,7 @@ class SampleWriter {
     this.chunk = { rows: new Uint32Array(size), x: new Uint32Array(size), y: new Uint32Array(size) };
     this.picked = new Uint32Array(size);
     this.order = new Uint32Array(capacity);
+    this.places = new Uint32Array(total * 2);
     this.blocks = new Uint32Array(Math.ceil(total / BLOCK_ROWS) * 4);
     for (let at = 0; at < this.blocks.length; at += 2) this.blocks[at] = 0xffff_ffff;
     this.sizes = Array.from({ length: this.steps + 2 }, (_, steps) => (steps > this.steps ? 0 : Math.ceil(total / 2 ** steps)));
@@ -262,7 +266,7 @@ class SampleWriter {
       }
       this.write(position % chunkRows, this.next[steps]!++);
     }
-    return { blocks: this.blocks, length: total, order: this.order, starts: sizes.slice(0, -1).reverse() };
+    return { blocks: this.blocks, length: total, order: this.order, places: this.places, starts: sizes.slice(0, -1).reverse() };
   }
 
   private writeChunk(chunk: number): void {
@@ -282,10 +286,10 @@ class SampleWriter {
   }
 
   private write(place: number, target: number): void {
-    const { blocks, chunk: { rows, x, y }, order } = this;
+    const { blocks, chunk: { rows, x, y }, order, places } = this;
     order[target] = rows[place]!;
-    const px = x[place]!;
-    const py = y[place]!;
+    const px = places[target * 2] = x[place]!;
+    const py = places[target * 2 + 1] = y[place]!;
     const at = (target >>> 6) * 4;
     if (px < blocks[at]!) blocks[at] = px;
     if (px > blocks[at + 1]!) blocks[at + 1] = px;
@@ -318,14 +322,32 @@ function spread(value: number): number {
   return (bits | bits << 1) & 0x5555_5555;
 }
 
-/** Bounds of the rows of `order`. With `ends` they contain a line from every row to its end. */
+/** Bounds of the rows by position. `previous` are blocks that are full already. */
+export function createPlaceBlocks(places: Uint32Array, count: number, previous: Blocks = new Uint32Array(0)): Blocks {
+  const blocks = new Uint32Array(Math.ceil(count / BLOCK_ROWS) * 4);
+  blocks.set(previous);
+  for (let at = previous.length; at < blocks.length; at += 4) {
+    let [minX, maxX, minY, maxY] = [0xffff_ffff, 0, 0xffff_ffff, 0];
+    const end = Math.min(count, (at / 4 + 1) * BLOCK_ROWS) * 2;
+    for (let index = at / 4 * BLOCK_ROWS * 2; index < end; index += 2) {
+      const x = places[index]!;
+      const y = places[index + 1]!;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+    blocks[at] = minX;
+    blocks[at + 1] = maxX;
+    blocks[at + 2] = minY;
+    blocks[at + 3] = maxY;
+  }
+  return blocks;
+}
+
+/** Bounds of the rows of `order`, and with `ends` of lines from every row to its end. `previous` are blocks that are full already. */
 export function createBlocks(
-  positions: MapPositions, order: Uint32Array, count: number,
-  { ends, previous }: {
-    readonly ends?: BlockEnds;
-    /** Blocks that are full already. */
-    readonly previous?: Blocks;
-  } = {},
+  positions: MapPositions, order: Uint32Array, count: number, ends?: BlockEnds, previous?: Blocks,
 ): Blocks {
   const blocks = new Uint32Array(Math.ceil(count / BLOCK_ROWS) * 4);
   if (previous !== undefined) blocks.set(previous);

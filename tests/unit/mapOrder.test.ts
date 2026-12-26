@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 
 import { ColumnHash } from '../../packages/m-charts/src/m-map/core/columnHash.ts';
-import { encodePositions, latToRowUnits, lonToUnits, type MapPositions } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { createKernelOrder } from '../../packages/m-charts/src/m-map/core/kernelOrder.ts';
+import { canUseKernels, type PositionSource } from '../../packages/m-charts/src/m-map/core/mapKernels.ts';
+import { latToRowUnits, lonToUnits, type MapPositions } from '../../packages/m-charts/src/m-map/core/mercator.ts';
+import { encodePositions } from '../../packages/m-charts/src/m-map/core/positions.ts';
 import { createPathRows, PathLevelBuilder, STROKE_START } from '../../packages/m-charts/src/m-map/core/pathRows.ts';
 import { PointOrder } from '../../packages/m-charts/src/m-map/core/pointOrder.ts';
 import { BLOCK_ROWS, createBlocks, createBlockTest, createSampledOrder, findBlocks, getSampleSteps, pickInGroup } from '../../packages/m-charts/src/m-map/core/spatialOrder.ts';
@@ -27,14 +30,23 @@ const same = (left: ArrayLike<unknown>, right: ArrayLike<unknown>, message: stri
   }
   latitudes.set([0, 80, -80, 79.999_999_99, -79.999_999_99, 85.06, 90, -90, 90.1, Number.NaN, Infinity]);
   const longitudes = Float64Array.from(latitudes, () => (random() - 0.5) * 1200);
-  const { valid, x, y } = encodePositions(longitudes, latitudes);
-  for (let row = 0; row < latitudes.length; row += 1) {
-    const [longitude, latitude] = [longitudes[row]!, latitudes[row]!];
-    assert.equal(isValid({ count: 0, valid, x, y }, row), Math.abs(longitude) <= 540 && Math.abs(latitude) <= 90);
-    if (!isValid({ count: 0, valid, x, y }, row)) continue;
-    assert.equal(x[row], Math.floor(lonToUnits(longitude)) >>> 0);
-    assert.equal(y[row], Math.floor(latToRowUnits(latitude)), `${latitude}`);
+  // Kernels only read typed arrays.
+  for (const read of [(values: Float64Array) => values, (values: Float64Array) => Array.from(values)]) {
+    const { valid, x, y } = encodePositions(read(longitudes), read(latitudes));
+    for (let row = 0; row < latitudes.length; row += 1) {
+      const [longitude, latitude] = [longitudes[row]!, latitudes[row]!];
+      assert.equal(isValid({ count: 0, valid, x, y }, row), Math.abs(longitude) <= 540 && Math.abs(latitude) <= 90);
+      if (!isValid({ count: 0, valid, x, y }, row)) continue;
+      assert.equal(x[row], Math.floor(lonToUnits(longitude)) >>> 0);
+      assert.equal(y[row], Math.floor(latToRowUnits(latitude)), `${latitude}`);
+    }
   }
+  // Rows that follow, in the middle of a word of the mask.
+  let grown = encodePositions(longitudes.subarray(0, 12_345), latitudes.subarray(0, 12_345), { capacity: 400_000 });
+  for (const end of [12_346, 12_399, 200_001, 400_000]) grown = encodePositions(longitudes, latitudes, { end, previous: grown, start: grown.count });
+  const whole = encodePositions(longitudes, latitudes);
+  same(grown.valid!, whole.valid!, 'mask of rows that follow');
+  for (let row = 0; row < latitudes.length; row += 1) if (isValid(whole, row) && (grown.x[row] !== whole.x[row] || grown.y[row] !== whole.y[row])) assert.fail(`row ${row}`);
 }
 
 /** What the order has to be, without any thought about speed. */
@@ -79,16 +91,51 @@ const cases: Record<string, readonly [number, (row: number) => readonly [number,
   spot: [180_000, () => [8, 48]],
   world: [100_063, () => [random() * 360 - 180, random() * 180 - 90]],
 };
-for (const [name, [count, place]] of Object.entries(cases)) {
-  const places = Array.from({ length: count }, (_, row) => place(row));
-  const positions = encodePositions(places.map(([x]) => x), places.map(([, y]) => y));
-  const steps = createSampledOrder(positions);
+const run = <Result>(steps: Generator<unknown, Result>): Result => {
   let result = steps.next();
   while (result.done !== true) result = steps.next();
-  const { blocks, length, order, starts } = result.value;
-  same(order.subarray(0, length), createReference(positions), name);
-  same(blocks, createBlocks(positions, order, length), `${name} blocks`);
-  assert.deepEqual(starts, [6, 5, 4, 3, 2, 1, 0].map((step) => Math.ceil(length / 2 ** step)));
+  return result.value;
+};
+const checkPlaces = ({ x, y }: MapPositions, { length, order, places }: { readonly length: number; readonly order: Uint32Array; readonly places: Uint32Array }) => {
+  for (let position = 0; position < length; position += 1) {
+    if (places[position * 2] !== x[order[position]!] || places[position * 2 + 1] !== y[order[position]!]) assert.fail(`place of position ${position}`);
+  }
+};
+assert.ok(canUseKernels({ x: new Float32Array(1), y: new Float64Array(1) }) && !canUseKernels({ x: [1], y: [1] }));
+for (const [name, [count, place]] of Object.entries(cases)) {
+  const places = Array.from({ length: count }, (_, row) => place(row));
+  const [x, y] = [Float64Array.from(places, ([value]) => value), Float64Array.from(places, ([, value]) => value)];
+  const positions = encodePositions(x, y);
+  const reference = createReference(positions);
+  const source: PositionSource = { count, isEncoded: true, mask: positions.valid, x: positions.x, y: positions.y };
+  for (const [kind, sorted] of Object.entries({
+    degrees: run(createKernelOrder({ count, isEncoded: false, x, y })),
+    encoded: run(createKernelOrder(source)),
+    script: run(createSampledOrder(positions)),
+  })) {
+    const { blocks, length, order, starts } = sorted;
+    same(order.subarray(0, length), reference, `${name} ${kind}`);
+    same(blocks, createBlocks(positions, order, length), `${name} ${kind} blocks`);
+    assert.deepEqual(starts, [6, 5, 4, 3, 2, 1, 0].map((step) => Math.ceil(length / 2 ** step)));
+    checkPlaces(positions, sorted);
+  }
+}
+// More rows than the kernels sort at once, also with all of them in the same square.
+for (const [name, place] of Object.entries({
+  clusters: (row: number) => [row % 7 * 20 + random() * 0.01, row % 5 * 10 + random() * 0.01],
+  gaps: cases.gaps![1],
+  spot: (row: number) => (row < 9 ? [0, 0] : [8, 48]),
+} satisfies Record<string, (row: number) => readonly [number, number]>)) {
+  const count = 700_001;
+  const [x, y] = [new Float32Array(count), new Float64Array(count)];
+  for (let row = 0; row < count; row += 1) [x[row], y[row]] = place(row) as [number, number];
+  const positions = encodePositions(x, y);
+  const [kernel, script] = [run(createKernelOrder({ count, isEncoded: false, x, y })), run(createSampledOrder(positions))];
+  assert.equal(kernel.length, script.length);
+  same(kernel.order, script.order, `${name} order`);
+  same(kernel.blocks, script.blocks, `${name} blocks`);
+  assert.deepEqual(kernel.starts, script.starts);
+  checkPlaces(positions, kernel);
 }
 
 // A large table shows an even sample until its order is ready, and finds the same rows meanwhile.
@@ -178,10 +225,9 @@ for (const [name, [count, place]] of Object.entries(cases)) {
     same(order.getBlocks(), reference, `blocks of ${count} rows`);
   };
   assert.ok(order.getDrawn([null], 0, 0, 3_000_000).isDraft);
-  order.advance();
+  for (let step = 0; step < 2; step += 1) order.advance();
   order.append(slice(1_600_000), undefined);
-  while (order.positions.count < 1_600_000) order.advance();
-  for (let step = 0; step < 20; step += 1) order.advance();
+  for (let step = 0; step < 4; step += 1) order.advance();
   order.append(slice(1_700_001), undefined);
   assert.ok(!order.isReady);
   order.finish();

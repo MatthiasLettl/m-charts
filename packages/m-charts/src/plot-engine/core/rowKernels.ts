@@ -30,6 +30,7 @@ export interface KernelModule {
 }
 
 interface Kernels extends KernelModule {
+  readonly exports: WebAssembly.Exports;
   readonly memory: WebAssembly.Memory;
   run(ops: number, count: number, rows: number): number;
   /** Is called for each column that a block needs. */
@@ -48,7 +49,7 @@ function getKernels(): Kernels | null {
     const { columns, found, mask, memory, numbers, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
       Record<'columns' | 'found' | 'mask' | 'numbers' | 'painted' | 'program', () => number>;
     const engine: Kernels = {
-      base: Math.ceil(program() / 16) * 16, columns: columns(), found: found(), load: () => {}, mask: mask(), memory, module,
+      base: Math.ceil(program() / 16) * 16, columns: columns(), exports: instance.exports, found: found(), load: () => {}, mask: mask(), memory, module,
       numbers: numbers(), painted: painted(), run,
     };
     kernels = engine;
@@ -62,6 +63,28 @@ function getKernels(): Kernels | null {
 /** Whether this browser can run kernels at all. */
 export function hasRowKernels(): boolean {
   return getKernels() !== null;
+}
+
+/** Functions that need more than the blocks of a program, and memory for them. */
+export interface KernelMemory {
+  /** The first byte that is free. */
+  readonly base: number;
+  readonly buffer: ArrayBuffer;
+  readonly exports: WebAssembly.Exports;
+  /** The memory of a block, as in the crate. */
+  readonly columns: number;
+  readonly mask: number;
+  readonly numbers: number;
+  readonly painted: number;
+}
+
+/** Gives a caller `bytes` of memory until something else runs a kernel. Null when this browser needs the slower way. */
+export function openKernelMemory(bytes: number): KernelMemory | null {
+  const engine = getKernels();
+  if (engine === null || !reserve(engine, bytes)) return null;
+  engine.program = undefined;
+  const { base, columns, exports, mask, memory: { buffer }, numbers, painted } = engine;
+  return { base, buffer, columns, exports, mask, numbers, painted };
 }
 
 export interface KernelResult {
@@ -195,7 +218,7 @@ export interface BlockJob extends BlockResults {
 function prepare(kernel: RowKernel | RowPainting | RowWriting): ((from: number, to: number, output?: BlockOutput) => BlockResults) | null {
   const engine = getKernels();
   const program = engine && compile(kernel, engine.base);
-  if (engine === null || program === null || !reserve(engine, program)) return null;
+  if (engine === null || program === null || !reserve(engine, program.bytes.byteLength)) return null;
   const stride = 1 + program.foundCount;
   return (from, to, output) => {
     const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
@@ -205,8 +228,8 @@ function prepare(kernel: RowKernel | RowPainting | RowWriting): ((from: number, 
   };
 }
 
-function reserve({ base, memory }: Kernels, { bytes }: KernelProgram): boolean {
-  const missing = base + bytes.byteLength - memory.buffer.byteLength;
+function reserve({ base, memory }: Kernels, bytes: number): boolean {
+  const missing = base + bytes - memory.buffer.byteLength;
   if (missing <= 0) return true;
   try {
     memory.grow(Math.ceil(missing / 0x1_0000));

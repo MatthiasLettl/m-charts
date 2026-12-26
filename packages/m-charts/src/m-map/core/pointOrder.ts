@@ -1,9 +1,12 @@
 import { countBits, countRowMask, type RowMask } from '../../client-data-view/core/rowMask.js';
 import { createMapBuffer, createRowValues, touchMapBuffer, type MapBuffer, type MapRowValues } from './buffers.js';
 import { ColumnHash } from './columnHash.js';
-import { encodePositions, type MapPositions } from './mercator.js';
+import { createKernelOrder } from './kernelOrder.js';
+import { canUseKernels, type PositionSource } from './mapKernels.js';
+import type { MapPositions } from './mercator.js';
+import { encodePositions } from './positions.js';
 import {
-  BLOCK_ROWS, createBlocks, createSampledOrder, fillBlocks, findBlocks, getSampleSteps, hasPosition, pickInGroup, type Blocks, type SampledOrder,
+  BLOCK_ROWS, createBlocks, createPlaceBlocks, createSampledOrder, fillBlocks, findBlocks, getSampleSteps, hasPosition, pickInGroup, type Blocks, type SampledOrder,
 } from './spatialOrder.js';
 import type { UnitArea } from './viewport.js';
 
@@ -24,6 +27,7 @@ const SPARSE_SHARE = 1 / 16;
 const HIDDEN_ROWS = 8;
 /** Rows of one step, about half a millisecond. */
 const STEP_ROWS = 65_536;
+const HASH_ROWS = STEP_ROWS * 8;
 
 /** First position and number of rows, one after the other, from back to front. */
 type Runs = readonly number[];
@@ -71,7 +75,7 @@ export interface PositionColumns {
   readonly y: ArrayLike<number>;
 }
 
-type RowVisitor = (row: number) => void;
+type RowVisitor = (row: number, x: number, y: number) => void;
 
 /**
  * The rows with a position in the order in which the GPU draws them. Every
@@ -96,9 +100,11 @@ export class PointOrder {
   private flagsByMask = new WeakMap<RowMask, RowFlags>();
   private hash: ColumnHash | null;
   private isSorted = false;
-  /** Positions of all rows, or of the first ones while there are more in `columns`. */
-  private known: MapPositions;
+  /** Positions in the order of the table, as far as something needed them. With `columns` there can be fewer than rows. */
+  private known: MapPositions | null;
   private mask: RowMask | undefined;
+  /** X and Y by position in the order, once that is ready. */
+  places: Uint32Array = new Uint32Array(0);
   private rows: Uint32Array = new Uint32Array(0);
   /** Where each finer sample starts. */
   private starts: readonly number[] = [];
@@ -109,26 +115,19 @@ export class PointOrder {
 
   /** With `columns` the order reads the positions on its own. `isHashed` when `matches` has to tell whether they changed. */
   constructor(positions: MapPositions | null, private columns: PositionColumns | null = null, isHashed = false) {
-    this.known = positions ?? encodePositions(columns!.x, columns!.y, { capacity: columns!.x.length, end: 0 });
+    this.known = positions;
     this.hash = isHashed ? new ColumnHash() : null;
-    this.values = createRowValues(2, 0, (start, count, out) => {
-      const { known: { x, y }, rows } = this;
-      for (let index = 0; index < count; index += 1) {
-        const row = rows[start + index]!;
-        out[index * 2] = x[row]!;
-        out[index * 2 + 1] = y[row]!;
-      }
-    });
+    this.values = createRowValues(2, 0, (start, count, out) => out.set(this.places.subarray(start * 2, (start + count) * 2)));
   }
 
   get rowCount(): number {
-    return this.columns?.x.length ?? this.known.count;
+    return this.columns?.x.length ?? this.known!.count;
   }
 
-  /** Positions of all rows. */
+  /** Positions of all rows in the order of the table, which only strokes need. */
   get positions(): MapPositions {
-    while (this.columns !== null) this.encode();
-    return this.known;
+    this.encode(this.rowCount);
+    return this.known!;
   }
 
   /** Rows by position in this order. */
@@ -184,22 +183,24 @@ export class PointOrder {
     }
     const x = new Uint32Array(count);
     const y = new Uint32Array(count);
-    const valid = known.valid && new Uint32Array(Math.ceil(count / 32));
+    const valid = known!.valid && new Uint32Array(Math.ceil(count / 32));
     for (let index = 0; index < count; index += 1) {
       const row = rows[index]!;
-      x[index] = known.x[row]!;
-      y[index] = known.y[row]!;
-      if (valid !== null && hasPosition(known.valid, row)) valid[index >>> 5]! |= 1 << (index & 31);
+      x[index] = known!.x[row]!;
+      y[index] = known!.y[row]!;
+      if (valid !== null && hasPosition(known!.valid, row)) valid[index >>> 5]! |= 1 << (index & 31);
     }
     return { count, valid, x, y };
   }
 
   /** Whether the positions still belong to these columns, which an application may have filled again. */
   matches({ x, y }: PositionColumns): boolean {
-    if (this.hash === null || this.columns !== null || x.length !== this.known.count) return false;
+    if (this.hash === null || !this.isSorted || x.length !== this.rowCount) return false;
     const hash = new ColumnHash();
     for (let row = 0; row < x.length; row += STEP_ROWS) addToHash(hash, x, y, row);
-    return hash.equals(this.hash);
+    if (!hash.equals(this.hash)) return false;
+    this.columns = { x, y };
+    return true;
   }
 
   /** `isRefilled` when the same mask can have other bits. */
@@ -220,26 +221,27 @@ export class PointOrder {
 
   /** New rows at the end of the table. The rows before them stay as they are. */
   append(columns: PositionColumns, mask: RowMask | undefined): void {
-    if (this.columns === null) {
-      this.extend(encodePositions(columns.x, columns.y, { previous: this.known, start: this.known.count }), mask);
-    } else {
-      this.columns = columns;
-      this.setMask(mask);
-    }
+    const count = this.rowCount;
+    this.columns = columns;
     this.hash = null;
+    this.follow(count, mask);
   }
 
   /** Like `append`, with the positions of all rows. */
   extend(positions: MapPositions, mask: RowMask | undefined): void {
-    const { count } = this.known;
+    const { count } = this.known!;
     this.known = positions;
+    this.follow(count, mask);
+  }
+
+  private follow(count: number, mask: RowMask | undefined): void {
     this.setMask(mask, true);
     if (!this.isSorted) return;
     this.addRows(count);
     if (this.steps !== null || !this.hasLongTail()) return;
     this.steps = this.run();
     // The order before stays in use while the new one is under way.
-    if (positions.count <= MAX_DIRECT_ROWS) while (!this.advance());
+    if (this.rowCount <= MAX_DIRECT_ROWS) while (!this.advance());
   }
 
   /**
@@ -347,25 +349,25 @@ export class PointOrder {
     if (known?.length === this.count) return known.blocks;
     // New rows only change the last block and the ones after it.
     const previous = known?.blocks.subarray(0, Math.floor(known.length / BLOCK_ROWS) * 4);
-    const blocks = createBlocks(this.positions, this.rows, this.count, { ends, previous });
+    const blocks = createBlocks(this.positions, this.rows, this.count, ends, previous);
     this.endBlocks.set(ends, { blocks, length: this.count, version: this.version });
     return blocks;
   }
 
-  /** Visits all rows that can be inside of an area, and some around it. */
+  /** Visits all rows that can be inside of an area, and some around it, with their positions. */
   visitRows(area: UnitArea, originX: number, originY: number, visit: RowVisitor, ends?: MapPositions): void {
     if (this.isSorted || this.rowCount <= MAX_DIRECT_ROWS) {
-      const { length, order } = this;
+      const { length, order, places } = this;
       const blocks = findBlocks(this.getBlocks(ends), area, originX, originY);
       for (let index = 0; index < blocks.length; index += 2) {
         const end = Math.min(length, blocks[index + 1]! * BLOCK_ROWS);
-        for (let position = blocks[index]! * BLOCK_ROWS; position < end; position += 1) visit(order[position]!);
+        for (let position = blocks[index]! * BLOCK_ROWS; position < end; position += 1) visit(order[position]!, places[position * 2]!, places[position * 2 + 1]!);
       }
       return;
     }
     const { count, valid, x, y } = this.positions;
     if (ends !== undefined) {
-      for (let row = 0; row < count; row += 1) if (hasPosition(valid, row)) visit(row);
+      for (let row = 0; row < count; row += 1) if (hasPosition(valid, row)) visit(row, x[row]!, y[row]!);
       return;
     }
     // One comparison for each axis, since a difference below 0 turns into a large number.
@@ -375,7 +377,7 @@ export class PointOrder {
     const maxY = Math.ceil(originY + area.maxY);
     for (let row = 0; row < count; row += 1) {
       const py = y[row]!;
-      if (py >= minY && py <= maxY && (x[row]! - minX) >>> 0 <= width && hasPosition(valid, row)) visit(row);
+      if (py >= minY && py <= maxY && (x[row]! - minX) >>> 0 <= width && hasPosition(valid, row)) visit(row, x[row]!, py);
     }
   }
 
@@ -389,29 +391,30 @@ export class PointOrder {
     if (!this.isSorted) this.steps ??= this.run();
   }
 
-  private encode(): void {
-    const { x, y } = this.columns!;
-    const start = this.known.count;
-    const end = Math.min(x.length, start + STEP_ROWS);
-    if (this.hash !== null) addToHash(this.hash, x, y, start);
-    this.known = encodePositions(x, y, { end, previous: this.known, start });
-    if (end === x.length) this.columns = null;
+  /** The first `count` rows in the order of the table. */
+  private encode(count: number): void {
+    const { columns, known } = this;
+    if (columns === null || (known !== null && known.count >= count)) return;
+    this.known = encodePositions(columns.x, columns.y, { capacity: columns.x.length, end: count, previous: known ?? undefined, start: known?.count ?? 0 });
   }
 
   private* run(): Generator<undefined, void> {
-    while (this.columns !== null) {
-      this.encode();
-      yield;
+    if (this.hash !== null) {
+      const { x, y } = this.columns!;
+      for (let row = 0; row < x.length; row += STEP_ROWS) {
+        addToHash(this.hash, x, y, row);
+        if (row % HASH_ROWS === 0) yield;
+      }
     }
     do {
       // Rows that follow meanwhile are not part of it.
-      const { known } = this;
-      const sorted = known.count <= MAX_TABLE_ORDER ? createTableOrder(known) : yield* createSampledOrder(known);
+      const count = this.rowCount;
+      const sorted = yield* this.sort(count);
       const endBlocks = new Map<MapPositions, Blocks>();
-      for (const ends of known.count > MAX_DIRECT_ROWS ? this.ends : []) {
+      for (const ends of count > MAX_DIRECT_ROWS ? this.ends : []) {
         const blocks = new Uint32Array(sorted.blocks.length);
         for (let from = 0; from < sorted.length; from += STEP_ROWS) {
-          fillBlocks(blocks, known, sorted.order, from, Math.min(sorted.length, from + STEP_ROWS), ends);
+          fillBlocks(blocks, this.positions, sorted.order, from, Math.min(sorted.length, from + STEP_ROWS), ends);
           yield;
         }
         endBlocks.set(ends, blocks);
@@ -423,12 +426,30 @@ export class PointOrder {
       this.forgetMasks();
       this.blocks = sorted.blocks;
       this.count = this.values.length = sorted.length;
+      this.places = sorted.places;
       this.rows = sorted.order;
       this.starts = sorted.starts;
       touchMapBuffer(this.values);
-      this.addRows(known.count);
+      this.addRows(count);
       yield;
     } while (this.hasLongTail());
+  }
+
+  /** Orders the first `count` rows. */
+  private* sort(count: number): Generator<undefined, SampledOrder> {
+    const { columns, known } = this;
+    if (count <= MAX_TABLE_ORDER) {
+      this.encode(count);
+      return createTableOrder({ ...this.known!, count });
+    }
+    const source: PositionSource = known !== null && known.count >= count
+      ? { count, isEncoded: true, mask: known.valid, x: known.x, y: known.y } : { count, isEncoded: false, ...columns! };
+    if (canUseKernels(source)) return yield* createKernelOrder(source);
+    for (let end = known?.count ?? 0; end < count;) {
+      this.encode(end = Math.min(count, end + STEP_ROWS));
+      yield;
+    }
+    return yield* createSampledOrder({ ...this.known!, count });
   }
 
   /** After rows got another position. */
@@ -445,20 +466,25 @@ export class PointOrder {
     sparse = null;
     const size = this.count > MAX_DIRECT_ROWS ? countRowMask(mask) : Infinity;
     if (size <= this.count * SPARSE_SHARE) {
-      const { count, known, rows, starts } = this;
+      const { columns, count, known, places, rows, starts } = this;
       const own = new Uint32Array(size);
+      const ownPlaces = new Uint32Array(size * 2);
       let length = 0;
       let position = 0;
       const ownStarts = [...starts, count].map((end) => {
         for (; position < end; position += 1) {
           const row = rows[position]!;
-          if ((mask[row >>> 5]! >>> (row & 31) & 1) === 1) own[length++] = row;
+          if ((mask[row >>> 5]! >>> (row & 31) & 1) === 0) continue;
+          ownPlaces[length * 2] = places[position * 2]!;
+          ownPlaces[length * 2 + 1] = places[position * 2 + 1]!;
+          own[length++] = row;
         }
         return length;
       });
-      sparse = new PointOrder(known);
+      sparse = new PointOrder(known, columns);
       sparse.isSorted = true;
-      sparse.blocks = createBlocks(known, own, length);
+      sparse.places = ownPlaces;
+      sparse.blocks = createPlaceBlocks(ownPlaces, length);
       sparse.count = sparse.values.length = length;
       sparse.rows = own;
       sparse.starts = ownStarts.slice(0, -1);
@@ -474,18 +500,33 @@ export class PointOrder {
 
   /** Puts the rows from `start` on behind the other ones. */
   private addRows(start: number): void {
-    const { count, valid, x } = this.known;
-    if (start === count) return;
+    const { columns, known, rowCount: end } = this;
+    if (start === end) return;
     this.forgetMasks();
+    const isKnown = known !== null && known.count >= end;
+    const { valid, x, y } = isKnown ? known : encodePositions(getTail(columns!.x, start), getTail(columns!.y, start));
+    const first = isKnown ? 0 : start;
     const last = this.count;
-    if (this.rows.length < last + count - start) {
-      const rows = new Uint32Array(Math.max(x.length, last + count - start));
+    if (this.rows.length < last + end - start) {
+      const room = Math.max(last + end - start, this.rows.length * 2);
+      const [places, rows] = [new Uint32Array(room * 2), new Uint32Array(room)];
+      places.set(this.places);
       rows.set(this.rows);
-      this.rows = rows;
+      [this.places, this.rows] = [places, rows];
+    } else if (this.places.length < this.rows.length * 2) {
+      const places = new Uint32Array(this.rows.length * 2);
+      places.set(this.places);
+      this.places = places;
     }
-    for (let row = start; row < count; row += 1) if (hasPosition(valid, row)) this.rows[this.count++] = row;
+    const { places, rows } = this;
+    for (let row = start; row < end; row += 1) {
+      if (!hasPosition(valid, row - first)) continue;
+      places[this.count * 2] = x[row - first]!;
+      places[this.count * 2 + 1] = y[row - first]!;
+      rows[this.count++] = row;
+    }
     this.values.length = this.count;
-    this.blocks = createBlocks(this.known, this.rows, this.count, { previous: this.blocks.subarray(0, Math.floor(last / BLOCK_ROWS) * 4) });
+    this.blocks = createPlaceBlocks(places, this.count, this.blocks.subarray(0, Math.floor(last / BLOCK_ROWS) * 4));
   }
 
   private findEndBlocks(ends: MapPositions) {
@@ -496,7 +537,7 @@ export class PointOrder {
   /** One of every so many visible rows. */
   private createDraft(): DrawnRows {
     const { columns, known, mask, rowCount } = this;
-    const valid = columns === null ? known.valid : null;
+    const valid = columns === null ? known!.valid : null;
     const getWord = mask === undefined && valid === null ? null
       : (index: number) => (mask?.[index] ?? 0xffff_ffff) & (valid?.[index] ?? 0xffff_ffff) &
         (index === rowCount >>> 5 ? (1 << (rowCount & 31)) - 1 : 0xffff_ffff);
@@ -568,6 +609,10 @@ export class PointOrder {
   }
 }
 
+/** The values from a row on. */
+const getTail = (values: ArrayLike<number>, start: number): ArrayLike<number> =>
+  ArrayBuffer.isView(values) ? (values as Float64Array).subarray(start) : Array.prototype.slice.call(values, start) as number[];
+
 const getSteps = (count: number, budget: number): number => Math.max(0, Math.ceil(Math.log2(count / budget)));
 
 /** Index of the first pair that ends behind a block. */
@@ -588,9 +633,15 @@ function addToHash(hash: ColumnHash, x: ArrayLike<number>, y: ArrayLike<number>,
 }
 
 /** The rows with a position as they follow in the table. */
-function createTableOrder(positions: MapPositions): SampledOrder {
-  const order = new Uint32Array(positions.x.length);
+function createTableOrder({ count, valid, x, y }: MapPositions): SampledOrder {
+  const order = new Uint32Array(count);
+  const places = new Uint32Array(count * 2);
   let length = 0;
-  for (let row = 0; row < positions.count; row += 1) if (hasPosition(positions.valid, row)) order[length++] = row;
-  return { blocks: createBlocks(positions, order, length), length, order, starts: new Array<number>(getSampleSteps(0) + 1).fill(length) };
+  for (let row = 0; row < count; row += 1) {
+    if (!hasPosition(valid, row)) continue;
+    places[length * 2] = x[row]!;
+    places[length * 2 + 1] = y[row]!;
+    order[length++] = row;
+  }
+  return { blocks: createPlaceBlocks(places, length), length, order, places, starts: new Array<number>(getSampleSteps(0) + 1).fill(length) };
 }
