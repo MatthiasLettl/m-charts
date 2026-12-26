@@ -14,6 +14,7 @@ import type { InteractionRequest } from '../tests/browser/interactionPerformance
  *   pnpm benchmark:interaction --charts map --lines 0,10000 --rows 1000000,25000000
  *   pnpm benchmark:interaction --charts table --looks text,colors,elements,overview --rows 1000000,25000000
  *
+ * `--motion zoom` also changes the scale of scatter plots, lines and maps, so that the last picture is not enough.
  * A map draws points with `--lines 0`, and otherwise that many paths. Headless Firefox on Linux has no GPU. Pass --headed there, with a display.
  */
 const list = (name: string, fallback: string) => {
@@ -60,7 +61,7 @@ try {
           for (const [rows, variant] of list('rows', '1000000,5000000').flatMap((rows) => variants.map((variant) => [rows, variant]))) {
             const tab = await browser.newPage({ deviceScaleFactor: 1, viewport: { height: 800, width: 1200 } });
             await tab.goto(url);
-            const request = { chart, renderer, [option]: option === 'look' ? variant : Number(variant), rows: Number(rows), seconds: Number(list('seconds', '3')[0]) } as InteractionRequest;
+            const request = { chart, renderer, [option]: option === 'look' ? variant : Number(variant), motion: list('motion', 'drag')[0], rows: Number(rows), seconds: Number(list('seconds', '3')[0]) } as InteractionRequest;
             const result = await tab.evaluate((options) =>
               (globalThis as unknown as { benchmark: typeof import('../tests/browser/interactionPerformance.browser.js') })
                 .benchmark.measureInteraction(options), request)

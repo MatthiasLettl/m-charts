@@ -16,6 +16,8 @@ export interface InteractionRequest {
    * What a scatter plot shows: points, a heatmap or bubbles.
    */
   look?: 'bubble' | 'colors' | 'elements' | 'heatmap' | 'overview' | 'points' | 'text';
+  /** A drag only moves the view, a zoom also changes its scale. Only scatter plots, lines and maps know both. */
+  motion?: 'drag' | 'zoom';
   renderer: PlotRenderer;
   rows: number;
   seconds?: number;
@@ -135,7 +137,7 @@ async function mountTable(host: HTMLElement, { x, y }: { x: Float32Array; y: Flo
 
 /** Moves a view like a drag for some seconds and counts the frames that appear. */
 export async function measureInteraction({
-  axes = 2, chart, distance = 0.2, lines = 1, look = chart === 'scatter' ? 'points' : 'text', renderer, rows, seconds = 3,
+  axes = 2, chart, distance = 0.2, lines = 1, look = chart === 'scatter' ? 'points' : 'text', motion = 'drag', renderer, rows, seconds = 3,
 }: InteractionRequest) {
   const host = document.querySelector<HTMLElement>('#host')!;
   const { x, y, series } = { series: undefined, ...(chart === 'map' ? createTracks(rows, lines || 10_000) : createColumns(rows)) };
@@ -152,14 +154,18 @@ export async function measureInteraction({
       const plot = await create(host, {
         axisMode: 'xy', mode: 'select', renderer, ...(chart === 'scatter' && look !== 'points' ? { visualizationMode: look as 'bubble' | 'heatmap' } : {}),
         onMetrics: ({ detail, phase }) => {
-          if (phase === 'render' && detail?.includes('"cachedInteractionFrame":false')) drawn += 1;
+          // WebGPU reports a picture again once it knows how long the GPU took.
+          if (phase === 'render' && !/"(?:cachedInteractionFrame|profileOnly)":true/u.test(detail ?? '')) drawn += 1;
         },
         columns: { ids, x, y: { y }, ...(lines > 1 ? { series: Uint16Array.from({ length: rows }, (_, row) => row % lines) } : {}) },
         spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
         viewport: { x: range(0.1, 0.6), yByPlot: { y: unit } },
       });
       plot.on('viewportrender', () => shown.push(performance.now()));
-      const view = (offset: number) => ({ x: range(0.1 + offset, 0.6), yByPlot: { y: range(offset / 2, 1) } });
+      const view = (offset: number) => {
+        const scale = motion === 'zoom' ? 1 - offset * 3 : 1;
+        return { x: range(0.1 + offset, 0.6 * scale), yByPlot: { y: range(offset / 2, scale) } };
+      };
       return {
         commit: (offset: number) => plot.commands.setViewport(view(offset), 'drag', 'commit'),
         move: (offset: number) => plot.commands.setViewport(view(offset), 'drag', 'preview'),
@@ -168,7 +174,7 @@ export async function measureInteraction({
     }
     if (chart === 'map') {
       const layer = { opacity: 0.5, yKey: 'y' };
-      const view = (offset: number) => ({ bearing: 0, center: { x: offset * 60, y: offset * 20 }, pitch: 0, zoom: 4 });
+      const view = (offset: number) => ({ bearing: 0, center: { x: offset * 60, y: offset * 20 }, pitch: 0, zoom: motion === 'zoom' ? 4 + offset * 5 : 4 });
       const plot = await createMapPlot(host, {
         columns: { ids, series, x, y: { y } }, renderer, viewport: view(0),
         spec: { layers: [lines === 0 ? { ...layer, size: 1.5, type: 'point' } : { ...layer, type: 'line', width: 1 }] },
@@ -224,16 +230,19 @@ export async function measureInteraction({
     drawn = 0;
     const from = performance.now();
     let ticks = 0;
+    // Several drawings before the next frame of the screen are one picture.
+    const pictures: number[] = [];
     while (performance.now() - from < seconds * 1000) {
       await frame();
       ticks += 1;
+      if (shown.length > 0) pictures.push(shown.at(-1)!);
+      shown.length = 0;
       move(distance * (0.5 - 0.5 * Math.cos((performance.now() - from) / 1000 * Math.PI)));
     }
     const drainMs = await drain();
     const elapsed = performance.now() - from;
     const drawnPerSecond = Math.round(drawn / elapsed * 1000);
-    const frames = [...new Set(shown)];
-    const gaps = frames.slice(1).map((time, index) => time - frames[index]!).sort((a, b) => a - b);
+    const gaps = pictures.slice(1).map((time, index) => time - pictures[index]!).sort((a, b) => a - b);
     const committedAt = performance.now();
     commit(0);
     await frame();
@@ -241,8 +250,8 @@ export async function measureInteraction({
     await drain();
     return {
       chart, renderer: 'renderer' in plot ? plot.renderer : 'canvas2d', rows, ...(chart === 'table' || chart === 'scatter' ? { look } : {}),
-      ...(chart === 'line' || chart === 'map' ? { lines } : {}), ...(chart === 'parallel' ? { axes } : {}),
-      framesPerSecond: Math.round(frames.length / elapsed * 1000),
+      ...(chart === 'line' || chart === 'map' ? { lines } : {}), ...(chart === 'parallel' ? { axes } : {}), ...(motion === 'zoom' ? { motion } : {}),
+      framesPerSecond: Math.round(pictures.length / elapsed * 1000),
       ...(chart === 'scatter' ? { drawnPerSecond } : {}),
       browserFramesPerSecond: Math.round(ticks / elapsed * 1000),
       gapP95Ms: Math.round(gaps[Math.floor(gaps.length * 0.95)] ?? elapsed),
