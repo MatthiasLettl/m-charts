@@ -3,7 +3,7 @@ import { countBubbleAggregation, countHeatmapAggregation } from './aggregation.j
 import { BubbleCache } from './bubbleCache.js';
 import { getBubbleSource, prepareBubbleInstances } from './bubbleLayer.js';
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT } from './bubbles.js';
-import { SelectedRows } from './selectionBits.js';
+import { SelectedRows, type SelectionBits } from './selectionBits.js';
 import type { FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns } from './types.js';
 
 /** Counts heat maps and bubbles for one renderer. Call reset when the data or its filter changes. */
@@ -16,7 +16,17 @@ export class ScatterAggregationProvider {
     this.bubbles = new BubbleCache(true, this.selectedRows);
   }
 
+  /** Call this when the selection changes, as its array may be an earlier one with other IDs. */
+  forgetSelection(): void {
+    this.selectedRows.forget();
+  }
+
+  findSelectedRows(ids: Uint32Array, columns: FastScatterPointColumns): RowWork<SelectionBits> {
+    return this.selectedRows.find(ids, columns);
+  }
+
   start(columns: FastScatterPointColumns, request: FastScatterAggregationRequest): RowWork<FastScatterAggregationSet> {
+    if (!request.selectedSourceIndices?.length) this.forgetSelection();
     return request.mode === 'heatmap'
       ? countHeatmapAggregation(columns, request, this.selectedRows)
       : countBubbles(columns, request, this.bubbles);

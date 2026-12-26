@@ -5,7 +5,7 @@ import { createParallelWebgpuBuffers, type ParallelBuffers } from '../../package
 import { readColumnRange } from '../../packages/m-charts/src/m-parallel/core/columnRange.ts';
 import { CpuLineCount, countActiveRows, gatherLines, normalizeLineRows, type LineRows } from '../../packages/m-charts/src/m-parallel/core/lineCounting.ts';
 import {
-  createMotionSteps, createRowGrid, createRowSteps, lineDisplayValue, lineTableSize, LINE_HEAVY_CELLS, resolveLineRange, stepsCover, stepsMatch,
+  createMotionSteps, createRowGrid, createRowPlacer, createRowSteps, lineDisplayValue, lineTableSize, LINE_HEAVY_CELLS, resolveLineRange, stepsCover, stepsMatch,
   writeEntryRows, writeRowEdges,
   type AxisSteps, type LineRange, type RowGrid,
 } from '../../packages/m-charts/src/m-parallel/core/lineTables.ts';
@@ -161,6 +161,45 @@ for (const grid of [createRowGrid(100), createRowGrid(100, 1, 20)]) {
     assert.equal(positions[index * 2], Math.fround(middle(a[row]!, rangeA)));
     assert.equal(positions[index * 2 + 1], Math.fround(middle(b[row]!, rangeB)));
   });
+}
+
+// Values far from zero lie in the same rows of pixels as the same values next to it. Times in microseconds need all of their digits.
+{
+  const grid = createRowGrid(720);
+  const read = (origin: number) => {
+    const shift = (values: Float32Array) => Float64Array.from(values, (value) => origin + Math.floor(value * 40));
+    const valuesByAxis = { a: shift(a), b: shift(b) };
+    const far = createParallelWebgpuBuffers({
+      axisOrder: ['a', 'b'], color, colorFormat: 'rgba8', ids: { length: count } as unknown as string[], valuesByAxis,
+    });
+    const rows = Uint32Array.from({ length: 5_000 }, (_, index) => index * 13);
+    const range = { max: origin + 4_000, min: origin };
+    const zoomed = { max: origin + 2_500, min: origin + 1_500 };
+    const steps = createRowSteps(range, grid);
+    const pages = new Uint16Array(2_000);
+    packValues(far, 0, 1_000, pages);
+    return [
+      ...[{ count, styled: false }, { count, styled: true }, { count: rows.length, rows, styled: false }, { count: rows.length, rows, styled: true }]
+        .map((layer) => {
+          const counter = new CpuLineCount({ a: steps, axisA: 'a', axisB: 'b', b: steps, layer: { ...layer, buffers: far, version: 9 }, motion: false });
+          while (!counter.run(Infinity));
+          return counter.table;
+        }),
+      ...[range, zoomed].flatMap((view) => {
+        const edges = new Uint32Array(grid.count + 1);
+        writeRowEdges(createMotionSteps(view, range, grid, 4096), view, grid, edges);
+        return [edges, gatherLines({ buffers: far, count, styled: false, version: 9 }, 'a', 'b', view, view, grid, 0, 1_000).positions];
+      }),
+      pages,
+    ];
+  };
+  const near = read(0);
+  read(1_700_000_000_000_000).forEach((values, part) =>
+    assert.equal(values.findIndex((value, index) => !Object.is(value, near[part]![index])), -1, `part ${part}`));
+
+  const place = createRowPlacer({ max: 1_700_000_000_000_002, min: 1_700_000_000_000_000 }, grid);
+  assert.deepEqual([0, 1, 2].map((value) => Math.floor(place(1_700_000_000_000_000 + value) * 720)), [0, 1, 2].map((value) =>
+    Math.floor(createRowPlacer({ max: 2, min: 0 }, grid)(value) * 720)));
 }
 
 // Lists lose hidden, unknown and repeated rows; masks count their set bits.

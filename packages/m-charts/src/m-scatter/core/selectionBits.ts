@@ -3,7 +3,7 @@ import { createSourceSelectionInSteps, type SourceSelection } from '../../client
 import { ROWS_PER_STEP, runNow, type RowWork } from '../../plot-engine/core/rowWork.js';
 import type { FastScatterPointColumns } from './types.js';
 
-interface SelectionBits {
+export interface SelectionBits {
   readonly bitset: Uint32Array;
   readonly count: number;
   readonly pending: boolean;
@@ -23,7 +23,7 @@ export function createSelectionBits(
   return runNow(createSelectionBitsInSteps(ids, pointCount, sourceIndex, inverse, capacity));
 }
 
-function* createSelectionBitsInSteps(
+export function* createSelectionBitsInSteps(
   ids: Uint32Array, pointCount: number, sourceIndex?: Uint32Array, inverse?: Uint32Array, capacity = pointCount,
 ): RowWork<SelectionBits> {
   const bitset = new Uint32Array(Math.ceil(capacity / 32));
@@ -66,17 +66,31 @@ function markRows(
   return count;
 }
 
-/** Finds the rows of a selection once for all subplots and views, as long as its arrays do not change. */
+/**
+ * Finds the rows of a selection once for all who ask, also while they still wait
+ * for it. The IDs must not change until `forget`.
+ */
 export class SelectedRows {
-  private known: {
-    readonly bits: Uint32Array; readonly ids: Uint32Array; readonly rowCount: number; readonly sourceIndex: Uint32Array | undefined;
+  private lookup: {
+    readonly ids: Uint32Array; result?: SelectionBits; readonly rowCount: number;
+    readonly sourceIndex: Uint32Array | undefined; readonly work: RowWork<SelectionBits>;
   } | null = null;
 
-  *find(ids: Uint32Array, { sourceIndex, x }: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>): RowWork<Uint32Array> {
-    const { known } = this;
-    if (known?.ids === ids && known.sourceIndex === sourceIndex && known.rowCount === x.length) return known.bits;
-    const { bitset: bits } = yield* createSelectionBitsInSteps(ids, x.length, sourceIndex);
-    this.known = { bits, ids, rowCount: x.length, sourceIndex };
-    return bits;
+  forget(): void {
+    this.lookup = null;
+  }
+
+  *find(ids: Uint32Array, { sourceIndex, x: { length: rowCount } }: Pick<FastScatterPointColumns, 'sourceIndex' | 'x'>): RowWork<SelectionBits> {
+    let { lookup } = this;
+    if (lookup?.ids !== ids || lookup.sourceIndex !== sourceIndex || lookup.rowCount !== rowCount) {
+      lookup = { ids, rowCount, sourceIndex, work: createSelectionBitsInSteps(ids, rowCount, sourceIndex) };
+      this.lookup = lookup;
+    }
+    while (lookup.result === undefined) {
+      const step = lookup.work.next();
+      if (step.done) lookup.result = step.value;
+      else yield;
+    }
+    return lookup.result;
   }
 }

@@ -188,13 +188,12 @@ const ABOVE = PARALLEL_ABOVE_VIEWPORT_DISPLAY_VALUE;
 
 /** Places the values of an axis between the edges of the canvas. */
 class InspectionColumn {
-  readonly offset: number;
+  readonly min: number;
   readonly scale: number;
   readonly values: Parameters<typeof readLineValues>[0];
   /** Whether all values outside of the axis lie on the two lines for them. */
   readonly zoomed: boolean;
   private readonly max: number;
-  private readonly min: number;
   private readonly span: number;
 
   constructor(buffers: ParallelBuffers, axis: string, viewports: ParallelAxisViewports) {
@@ -205,7 +204,6 @@ class InspectionColumn {
     this.max = domain?.max ?? Number.NaN;
     this.span = this.max - this.min;
     this.scale = (AXIS_MAX - AXIS_MIN) / this.span;
-    this.offset = AXIS_MIN - this.min * this.scale;
     this.values = normalized ?? buffers.rawValuesByAxis[axis];
     this.zoomed = viewport != null;
   }
@@ -231,16 +229,16 @@ function listNearRows(
 ): number {
   const { shift: shiftA, values: valuesA } = a;
   const { shift: shiftB, values: valuesB } = b;
-  const { offset: offsetA, scale: scaleA } = left;
-  const { offset: offsetB, scale: scaleB } = right;
+  const { min: minA, scale: scaleA } = left;
+  const { min: minB, scale: scaleB } = right;
   const clean = left.zoomed && right.zoomed;
   const rest = 1 - share;
   // Between the ends of an axis and the lines for values outside of it, `placed` is off by up to this much.
   const wide = reach + Math.max(AXIS_MIN - BELOW, ABOVE - AXIS_MAX);
   let maybe = 0;
   for (let row = from; row < to; row++) {
-    const placedA = Math.min(ABOVE, Math.max(BELOW, valuesA[row - shiftA]! * scaleA + offsetA));
-    const placedB = Math.min(ABOVE, Math.max(BELOW, valuesB[row - shiftB]! * scaleB + offsetB));
+    const placedA = Math.min(ABOVE, Math.max(BELOW, (valuesA[row - shiftA]! - minA) * scaleA + AXIS_MIN));
+    const placedB = Math.min(ABOVE, Math.max(BELOW, (valuesB[row - shiftB]! - minB) * scaleB + AXIS_MIN));
     // Without a branch, which processors often predict wrong here. Missing values are not numbers and always stay.
     near[maybe] = row;
     maybe += 1 - Number(Math.abs(placedA * rest + placedB * share - y) > wide);
@@ -248,8 +246,8 @@ function listNearRows(
   let count = 0;
   for (let i = 0; i < maybe; i++) {
     const row = near[i]!;
-    const placedA = Math.min(ABOVE, Math.max(BELOW, valuesA[row - shiftA]! * scaleA + offsetA));
-    const placedB = Math.min(ABOVE, Math.max(BELOW, valuesB[row - shiftB]! * scaleB + offsetB));
+    const placedA = Math.min(ABOVE, Math.max(BELOW, (valuesA[row - shiftA]! - minA) * scaleA + AXIS_MIN));
+    const placedB = Math.min(ABOVE, Math.max(BELOW, (valuesB[row - shiftB]! - minB) * scaleB + AXIS_MIN));
     if (Math.abs(placedA * rest + placedB * share - y) > reach && (placedA >= AXIS_MIN && placedA <= AXIS_MAX || clean && (placedA === BELOW || placedA === ABOVE)) &&
       (placedB >= AXIS_MIN && placedB <= AXIS_MAX || clean && (placedB === BELOW || placedB === ABOVE))) continue;
     near[count++] = row;

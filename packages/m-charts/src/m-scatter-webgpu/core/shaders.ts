@@ -472,7 +472,8 @@ struct AggregateUniforms {
   themeMix: vec4f,
   borderColor: vec4f,
   params: vec4f,
-  // In CSS pixels. Cells: their size. Bubbles: the radius with one row, of every further row, and the largest one.
+  // In CSS pixels. Cells: their size. Bubbles: the radius with one row, of every further row, and the largest one,
+  // then whether to leave out bubbles outside of the view.
   cellSize: vec4f,
 };
 
@@ -533,8 +534,8 @@ fn aggregateVertex(
     vec2f( 1.0,  1.0),
   );
   let corner = corners[vertexIndex];
-  let xSpan = max(uniforms.ranges.y - uniforms.ranges.x, 1e-30);
-  let ySpan = max(uniforms.ranges.w - uniforms.ranges.z, 1e-30);
+  let xSpan = max(uniforms.ranges.y - uniforms.ranges.x, 1e-12);
+  let ySpan = max(uniforms.ranges.w - uniforms.ranges.z, 1e-12);
   let canvasSize = max(uniforms.canvasAndOrigin.xy, vec2f(1.0));
   let plotOrigin = uniforms.canvasAndOrigin.zw;
   let plotSize = max(uniforms.plotAndScale.xy, vec2f(1.0));
@@ -566,8 +567,8 @@ fn aggregateVertex(
     bubbleMode,
   );
   let themeAlpha = select(1.0, uniforms.params.w, bubbleMode);
-  // The buffer has all bubbles, also those that the counts for this view leave out.
-  let isOutside = bubbleMode && (
+  // A buffer with all bubbles also has those that the counts for this view leave out.
+  let isOutside = bubbleMode && uniforms.cellSize.w > 0.0 && (
     any(instance.center < uniforms.ranges.xz) || any(instance.center > uniforms.ranges.yw)
   );
   var output: AggregateVertexOutput;

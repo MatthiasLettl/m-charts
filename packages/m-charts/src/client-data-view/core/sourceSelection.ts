@@ -18,10 +18,7 @@ export function createSourceSelection(ids: SourceIds | undefined, rowCount: numb
 /** The same with pauses in between. */
 export function* createSourceSelectionInSteps(ids: SourceIds | undefined, rowCount: number): RowWork<SourceSelection> {
   if (!ids?.length) return empty;
-  // Non-integer filters still need exact numeric comparison.
-  if (ids.length <= 4096 || (!(ids instanceof Uint32Array) && !ids.every(isUint32))) {
-    return new Set(ids);
-  }
+  if (ids.length <= 4096) return new Set(ids);
 
   // A Set of millions of boxed numbers is expensive and can exceed the JS
   // engine's maximum collection size. IDs close to each other need just one bit.
@@ -30,6 +27,8 @@ export function* createSourceSelectionInSteps(ids: SourceIds | undefined, rowCou
   let farCount = 0;
   for (let index = 0; index < ids.length; index += 1) {
     const id = ids[index]!;
+    // Non-integer filters still need exact numeric comparison.
+    if (!isUint32(id)) return new Set(ids);
     if (id >= limit) farCount += 1;
     else if (id >= size) size = id + 1;
     if (index % ROWS_PER_STEP === 0) yield;
@@ -43,7 +42,12 @@ export function* createSourceSelectionInSteps(ids: SourceIds | undefined, rowCou
     if (index % ROWS_PER_STEP === 0) yield;
   }
   yield* sortRowsInSteps(farPlaces, ids);
-  const far = farPlaces.map((place) => ids[place]!);
+  // The IDs take the room of their places.
+  const far = farPlaces;
+  for (let index = 0; index < farCount; index += 1) {
+    far[index] = ids[far[index]!]!;
+    if (index % ROWS_PER_STEP === 0) yield;
+  }
   return {
     has(id) {
       if (!isUint32(id)) return false;

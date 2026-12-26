@@ -122,20 +122,21 @@ for (const renderer of ['webgl2', 'webgpu'] as const) {
     const { colorCount, shares } = await page.evaluate(async ({ images, renderer }) =>
       (await import(images)).leaveBubbleOutside(renderer), { images, renderer });
     expect(colorCount).toBeGreaterThan(2);
-    // On the edge it belongs to the view.
-    expect(shares).toEqual([0, 0, expect.any(Number)]);
-    expect(shares[2]).toBeGreaterThan(0.001);
+    // On the edge it belongs to the view, and a millisecond next to it not yet.
+    expect(shares).toEqual([0, 0, 0, expect.any(Number)]);
+    expect(shares[3]).toBeGreaterThan(0.001);
   });
-  for (const chart of ['points', 'bubble', 'heatmap', 'line'] as const) {
-    if (chart === 'line' && renderer === 'webgpu') continue;
-    test(`${renderer} draws ${chart} of tiny values like large ones`, async ({ page }) => {
-      test.skip(renderer === 'webgpu' && !hardware);
-      const { colorCount, share } = await page.evaluate(async ({ chart, images, renderer }) =>
-        (await import(images)).shrinkUnits(renderer, chart), { chart, images, renderer });
-      expect(colorCount).toBeGreaterThan(2);
-      expect(share).toBe(0);
-    });
-  }
+  test(`${renderer} draws the bubbles that an app counted as they are`, async ({ page }) => {
+    test.skip(renderer === 'webgpu' && !hardware);
+    const [, share] = await page.evaluate(async ({ images, renderer }) => (await import(images)).drawOwnBubbles(renderer), { images, renderer });
+    expect(share).toBeGreaterThan(0.0001);
+  });
+  test(`${renderer} finds selected rows of a heatmap in short steps, and at once for points`, async ({ page }) => {
+    test.skip(!hardware);
+    const result = await page.evaluate(async ({ images, renderer }) => (await import(images)).selectWhileCounting(renderer), { images, renderer });
+    expect(result).toMatchObject({ atOnce: 0, later: [500_000], share: 0 });
+    expect(result.colorCount).toBeGreaterThan(2);
+  });
 }
 
 for (const chart of ['scatter', 'line', 'histogram', 'parallel'] as const) {

@@ -121,17 +121,18 @@ export function writeRowEdges(steps: AxisSteps, range: LineRange, grid: RowGrid,
   const missing = row(PARALLEL_MISSING_AXIS_DISPLAY_VALUE);
   const below = Math.max(missing, row(PARALLEL_BELOW_VIEWPORT_DISPLAY_VALUE));
   const above = Math.min(count - 1, row(PARALLEL_ABOVE_VIEWPORT_DISPLAY_VALUE));
-  const entry = (value: number) => FIRST_STEP - 1 +
-    Math.max(0, Math.min(steps.count, Math.round((value - steps.origin) * steps.scale + steps.offset)));
-  const bottomEntry = steps.low === range.min ? FIRST_STEP - 1 : entry(range.min);
-  const topEntry = steps.high === range.max ? FIRST_STEP - 1 + steps.count : entry(range.max);
+  const entry = (distance: number) => FIRST_STEP - 1 +
+    Math.max(0, Math.min(steps.count, Math.round(distance * steps.scale + steps.offset)));
+  const start = range.min - steps.origin;
   const span = range.max - range.min;
+  const bottomEntry = steps.low === range.min ? FIRST_STEP - 1 : entry(start);
+  const topEntry = steps.high === range.max ? FIRST_STEP - 1 + steps.count : entry(start + span);
   const inner = (edge: number) => {
     let part = (edge - bottom) / rows;
     // A whole bin lies in the row of its center.
     if (bins !== undefined) part = Math.max(0, Math.ceil(part * bins - 0.5) / bins);
     if (part >= 1) return topEntry;
-    return Math.max(bottomEntry, Math.min(topEntry, entry(range.min + part * span)));
+    return Math.max(bottomEntry, Math.min(topEntry, entry(start + part * span)));
   };
   for (let edge = 0; edge <= count; edge++) {
     edges[at + edge] = edge <= missing ? 0
@@ -155,9 +156,9 @@ export function createRowPlacer(range: LineRange, grid: RowGrid): (value: number
   const rows = new Uint32Array(lineTableSize(steps));
   writeRowEdges(steps, range, grid, edges);
   writeEntryRows(edges, grid.count, rows);
-  const { above, high, low, offset, scale } = createLookup(steps);
+  const { above, high, low, offset, origin, scale } = createLookup(steps);
   return (value) => {
-    const position = value * scale + offset;
+    const position = (value - origin) * scale + offset;
     return (rows[position >= low && position <= high ? position | 0 : outside(position, low, above)]! + 0.5) / grid.count;
   };
 }
@@ -257,8 +258,11 @@ export function countLines(input: LineCountInput, from: number, to: number, rows
 }
 
 function createLookup({ count, high, low, offset: start, origin, scale }: AxisSteps) {
-  const offset = start + FIRST_STEP - origin * scale;
-  return { above: count + FIRST_STEP, high: high * scale + offset, low: low * scale + offset, offset, scale };
+  // Values have to lose their origin first: a time in microseconds has no digits left for the pixels.
+  const offset = start + FIRST_STEP;
+  return {
+    above: count + FIRST_STEP, high: (high - origin) * scale + offset, low: (low - origin) * scale + offset, offset, origin, scale,
+  };
 }
 
 /** Entry of a value that is not between `low` and `high`: below, above or missing. */
@@ -270,12 +274,12 @@ function outside(position: number, low: number, above: number): number {
 // The loops repeat the lookup on purpose: one shared body with checks takes two to three times as long.
 // Call them for some ten thousand rows at a time. Engines optimize a returning function better than one long loop.
 function countAllLines({ a, b, shiftA, shiftB, table, valuesA, valuesB }: LineCountInput, from: number, to: number): void {
-  const { above: aboveA, high: highA, low: lowA, offset: offsetA, scale: scaleA } = createLookup(a);
-  const { above: aboveB, high: highB, low: lowB, offset: offsetB, scale: scaleB } = createLookup(b);
+  const { above: aboveA, high: highA, low: lowA, offset: offsetA, origin: originA, scale: scaleA } = createLookup(a);
+  const { above: aboveB, high: highB, low: lowB, offset: offsetB, origin: originB, scale: scaleB } = createLookup(b);
   const width = lineTableSize(a);
   for (let row = from; row < to; row++) {
-    const x = valuesA[(row - shiftA) | 0]! * scaleA + offsetA;
-    const y = valuesB[(row - shiftB) | 0]! * scaleB + offsetB;
+    const x = (valuesA[(row - shiftA) | 0]! - originA) * scaleA + offsetA;
+    const y = (valuesB[(row - shiftB) | 0]! - originB) * scaleB + offsetB;
     const column = x >= lowA && x <= highA ? x | 0 : outside(x, lowA, aboveA);
     const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
     const cell = (Math.imul(line, width) + column) | 0;
@@ -314,8 +318,8 @@ const listedB = new Float64Array(LISTED_ROWS);
 function countListedLines(
   { a, b, shiftA, shiftB, sign = 1, table, valuesA, valuesB }: LineCountInput, rows: Uint32Array, from: number, to: number,
 ): void {
-  const { above: aboveA, high: highA, low: lowA, offset: offsetA, scale: scaleA } = createLookup(a);
-  const { above: aboveB, high: highB, low: lowB, offset: offsetB, scale: scaleB } = createLookup(b);
+  const { above: aboveA, high: highA, low: lowA, offset: offsetA, origin: originA, scale: scaleA } = createLookup(a);
+  const { above: aboveB, high: highB, low: lowB, offset: offsetB, origin: originB, scale: scaleB } = createLookup(b);
   const width = lineTableSize(a);
   // First all reads from all over the columns, so that they overlap.
   for (let start = from; start < to; start += LISTED_ROWS) {
@@ -326,8 +330,8 @@ function countListedLines(
       listedB[index] = valuesB[row - shiftB]!;
     }
     for (let index = 0; index < count; index++) {
-      const x = listedA[index]! * scaleA + offsetA;
-      const y = listedB[index]! * scaleB + offsetB;
+      const x = (listedA[index]! - originA) * scaleA + offsetA;
+      const y = (listedB[index]! - originB) * scaleB + offsetB;
       const column = x >= lowA && x <= highA ? x | 0 : outside(x, lowA, aboveA);
       const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
       const cell = (Math.imul(line, width) + column) | 0;
@@ -341,8 +345,8 @@ function countColoredLines(input: LineCountInput, from: number, to: number): voi
   const colors = input.colors!;
   const shiftColors = input.shiftColors ?? 0;
   const drop = input.colorShift ?? 0;
-  const { above: aboveA, high: highA, low: lowA, offset: offsetA, scale: scaleA } = createLookup(a);
-  const { above: aboveB, high: highB, low: lowB, offset: offsetB, scale: scaleB } = createLookup(b);
+  const { above: aboveA, high: highA, low: lowA, offset: offsetA, origin: originA, scale: scaleA } = createLookup(a);
+  const { above: aboveB, high: highB, low: lowB, offset: offsetB, origin: originB, scale: scaleB } = createLookup(b);
   const width = lineTableSize(a);
   for (let row = from; row < to; row++) {
     if (mask !== undefined && (mask[row >>> 5]! & (1 << (row & 31))) === 0) continue;
@@ -350,8 +354,8 @@ function countColoredLines(input: LineCountInput, from: number, to: number): voi
     const alpha = color >>> 24;
     // Fully transparent rows draw nothing, so they must not weigh in either.
     if (alpha === 0) continue;
-    const x = valuesA[(row - shiftA) | 0]! * scaleA + offsetA;
-    const y = valuesB[(row - shiftB) | 0]! * scaleB + offsetB;
+    const x = (valuesA[(row - shiftA) | 0]! - originA) * scaleA + offsetA;
+    const y = (valuesB[(row - shiftB) | 0]! - originB) * scaleB + offsetB;
     const column = x >= lowA && x <= highA ? x | 0 : outside(x, lowA, aboveA);
     const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
     const cell = (Math.imul(line, width) + column) << 2;
@@ -369,16 +373,16 @@ function countListedColoredLines(input: LineCountInput, rows: Uint32Array, from:
   const colors = input.colors!;
   const shiftColors = input.shiftColors ?? 0;
   const drop = input.colorShift ?? 0;
-  const { above: aboveA, high: highA, low: lowA, offset: offsetA, scale: scaleA } = createLookup(a);
-  const { above: aboveB, high: highB, low: lowB, offset: offsetB, scale: scaleB } = createLookup(b);
+  const { above: aboveA, high: highA, low: lowA, offset: offsetA, origin: originA, scale: scaleA } = createLookup(a);
+  const { above: aboveB, high: highB, low: lowB, offset: offsetB, origin: originB, scale: scaleB } = createLookup(b);
   const width = lineTableSize(a);
   for (let index = from; index < to; index++) {
     const row = rows[index]!;
     const color = colors[row - shiftColors]! | 0;
     const alpha = color >>> 24;
     if (alpha === 0) continue;
-    const x = valuesA[row - shiftA]! * scaleA + offsetA;
-    const y = valuesB[row - shiftB]! * scaleB + offsetB;
+    const x = (valuesA[row - shiftA]! - originA) * scaleA + offsetA;
+    const y = (valuesB[row - shiftB]! - originB) * scaleB + offsetB;
     const column = x >= lowA && x <= highA ? x | 0 : outside(x, lowA, aboveA);
     const line = y >= lowB && y <= highB ? y | 0 : outside(y, lowB, aboveB);
     const cell = (Math.imul(line, width) + column) << 2;

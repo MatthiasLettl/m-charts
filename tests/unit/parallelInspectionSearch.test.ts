@@ -50,4 +50,22 @@ for (const [name, rows] of Object.entries({ all: buffers, masked: { ...buffers, 
   }
 }
 assert.ok(found > 200, `most places have rows (${found})`);
+
+// Values far from zero are found like the same values next to it.
+{
+  const values = Array.from({ length: 4 }, () => Float64Array.from({ length: 5_000 }, () => Math.floor(random() * 25)));
+  const read = async (origin: number) => {
+    const far = createParallelFastBuffers({
+      axisOrder: ['a', 'b', 'c', 'd'], ids: Array.from({ length: 5_000 }, (_, row) => String(row)),
+      valuesByAxis: Object.fromEntries(['a', 'b', 'c', 'd'].map((key, axis) => [key, values[axis]!.map((value) => origin + value)])),
+    });
+    const viewports = { b: { max: origin + 15, min: origin + 5 } };
+    const hits = [0.3, 1, 1.6, 2.2].flatMap((axisPosition) => [0.2, 0.5, 0.9].map((normalizedValue) =>
+      inspectParallelColumns(far, { ...size, axisPosition, normalizedValue }, viewports, () => true)));
+    return (await Promise.all(hits)).map((hit) => [hit?.recordIndex, ...hit?.sourceIndices ?? []]);
+  };
+  const near = await read(0);
+  assert.ok(near.filter(({ length }) => length > 5).length > 8);
+  assert.deepEqual(await read(9_000_000_000_000_000), near);
+}
 console.log('parallel inspection search tests passed');

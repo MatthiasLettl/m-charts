@@ -50,14 +50,17 @@ export class HistogramRows {
   private readonly categories = new Map<string, { readonly key: string; readonly rows: CategoryBinRows }>();
   private colors: { readonly format: unknown; readonly result: ReadColor | RowColors | null; readonly source: unknown } | null = null;
   private hovered: { readonly id: number; readonly rows: readonly number[]; readonly sourceIndex: unknown } | null = null;
-  private readonly numbers = new Map<string, NumberColumnRows>();
   private passes = getRowPasses('typescript');
   private selection: { readonly ids: unknown; readonly rows: RowMask | null; readonly sourceIndex: unknown } | null = null;
   private visibleSelection: { readonly mask: unknown; readonly rows: RowMask; readonly selected: unknown } | null = null;
   readonly rowCount: number;
 
-  constructor(readonly valuesByParameter: HistogramColumns['valuesByParameter'], idCount: number) {
-    this.rowCount = Object.values(valuesByParameter).reduce((count, { length }) => Math.max(count, length), idCount);
+  constructor(
+    readonly valuesByParameter: HistogramColumns['valuesByParameter'], idCount: number,
+    private readonly numbers = new Map<string, NumberColumnRows>(),
+  ) {
+    const lengths = [...Object.values(valuesByParameter), ...Array.from(numbers.values(), ({ rows }) => rows.values)];
+    this.rowCount = lengths.reduce((count, { length }) => Math.max(count, length), idCount);
   }
 
   readonly getPasses = (): RowPasses => this.passes;
@@ -128,14 +131,6 @@ export class HistogramRows {
     return result;
   }
 
-  /** What the last request passed in counts as new from now on, even if it is the same array. */
-  forgetRequest(): void {
-    this.colors = null;
-    this.hovered = null;
-    this.selection = null;
-    this.visibleSelection = null;
-  }
-
   /** The visible rows of the selection, or null without a selection. */
   getSelectedRows(ids: SelectedIds | undefined, { activeMask, sourceIndex }: HistogramColumns): RowMask | null {
     const selected = this.findSelectedRows(ids, sourceIndex);
@@ -177,6 +172,13 @@ export function registerHistogramRows(columns: HistogramColumns, rows: Histogram
 
 export function getHistogramRows(columns: HistogramColumns): HistogramRows {
   return rowsByIndexKey.get(histogramIndexKey(columns)) ?? new HistogramRows(columns.valuesByParameter, columns.ids.length);
+}
+
+/** The column of values that are known in order. Rows without one become NaN. */
+export function createPreparedNumbers(rowIndices: Uint32Array, sortedValues: Float64Array): NumberColumnRows {
+  const values = new Float64Array(rowIndices.reduce((count, row) => Math.max(count, row + 1), 0)).fill(Number.NaN);
+  for (let index = 0; index < rowIndices.length; index += 1) values[rowIndices[index]!] = sortedValues[index]!;
+  return { missingCount: 0, rows: new NumberRows(values, () => getRowPasses('typescript')) };
 }
 
 /** Values that are no numbers become NaN. */

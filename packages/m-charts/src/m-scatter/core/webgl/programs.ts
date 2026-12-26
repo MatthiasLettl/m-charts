@@ -63,7 +63,8 @@ in vec2 a_corner;
 uniform vec2 u_xRange;
 uniform vec2 u_yRange;
 uniform vec4 u_color;
-uniform vec3 u_radii;
+// The radius with one row, of every further row, and the largest one. Then whether to leave out bubbles outside of the view.
+uniform vec4 u_radii;
 uniform float u_opacityScale;
 uniform float u_themeAlphaScaleMultiplier;
 uniform float u_themeColorMixAmount;
@@ -77,8 +78,8 @@ out float v_selectedFraction;
 out vec2 v_local;
 
 void main() {
-  float xSpan = max(u_xRange.y - u_xRange.x, 1e-30);
-  float ySpan = max(u_yRange.y - u_yRange.x, 1e-30);
+  float xSpan = max(u_xRange.y - u_xRange.x, 1e-9);
+  float ySpan = max(u_yRange.y - u_yRange.x, 1e-9);
   float clipX = ((a_bubble.x - u_xRange.x) / xSpan) * 2.0 - 1.0;
   float clipY = ((a_bubble.y - u_yRange.x) / ySpan) * 2.0 - 1.0;
   // While the view moves, bubbles come in that were not there when the radii were chosen.
@@ -87,10 +88,10 @@ void main() {
     (radiusPx / max(u_viewportSizePx.x, 1.0)) * 2.0,
     (radiusPx / max(u_viewportSizePx.y, 1.0)) * 2.0
   );
-  // The buffer has all bubbles, also those that the counts for this view leave out.
-  bool culled =
+  // A buffer with all bubbles also has those that the counts for this view leave out.
+  bool culled = u_radii.w > 0.0 && (
     a_bubble.x < u_xRange.x || a_bubble.x > u_xRange.y ||
-    a_bubble.y < u_yRange.x || a_bubble.y > u_yRange.y;
+    a_bubble.y < u_yRange.x || a_bubble.y > u_yRange.y);
 
   v_color = vec4(
     mix(u_color.rgb, u_themeColorMixColor, clamp(u_themeColorMixAmount, 0.0, 1.0)),
@@ -196,8 +197,8 @@ out float v_selectedFraction;
 out vec2 v_local;
 
 void main() {
-  float xSpan = max(u_xRange.y - u_xRange.x, 1e-30);
-  float ySpan = max(u_yRange.y - u_yRange.x, 1e-30);
+  float xSpan = max(u_xRange.y - u_xRange.x, 1e-9);
+  float ySpan = max(u_yRange.y - u_yRange.x, 1e-9);
   float clipX = ((a_centerX - u_xRange.x) / xSpan) * 2.0 - 1.0;
   float clipY = ((a_centerY - u_yRange.x) / ySpan) * 2.0 - 1.0;
   float clipHalfWidth = (a_halfWidthAxis / xSpan) * 2.0;

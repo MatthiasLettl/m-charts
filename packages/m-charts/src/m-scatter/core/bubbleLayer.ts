@@ -8,6 +8,7 @@ export type BubbleSource = Pick<
 
 /** All bubbles of a subplot, whatever part of them is in view. */
 export interface AllBubbles extends BubbleSource {
+  readonly origin: { readonly x: number; readonly y: number };
   readonly xSpan: number;
   readonly ySpan: number;
 }
@@ -27,6 +28,42 @@ const allBubbles = new WeakMap<FastScatterBubbleSubplotAggregation, AllBubbles>(
 
 export function setAllBubbles(subplot: FastScatterBubbleSubplotAggregation, all: AllBubbles): void {
   allBubbles.set(subplot, all);
+}
+
+/** Whether the source also has bubbles that lie outside of the view. */
+export function isAllBubbles(source: BubbleSource): source is AllBubbles {
+  return 'xSpan' in source;
+}
+
+/**
+ * Whether the GPU finds exactly the bubbles in view among all of them. It compares
+ * 32-bit floats, where a bubble just past the edge can lie on the edge.
+ */
+export function* canCullOnGpu(
+  { centerX, centerY, origin }: AllBubbles, xRange: FastScatterRange, yRange: FastScatterRange,
+): RowWork<boolean> {
+  const nearest = (values: Float64Array, min: number, max: number) => {
+    let above = Number.POSITIVE_INFINITY;
+    let below = Number.NEGATIVE_INFINITY;
+    return {
+      add(from: number, to: number) {
+        for (let index = from; index < to; index += 1) {
+          const value = values[index]!;
+          if (value > max && value < above) above = value;
+          else if (value < min && value > below) below = value;
+        }
+      },
+      isOutside: (from: number) => Math.fround(above - from) > Math.fround(max - from) && Math.fround(below - from) < Math.fround(min - from),
+    };
+  };
+  const x = nearest(centerX, xRange.min, xRange.max);
+  const y = nearest(centerY, Math.min(yRange.min, yRange.max), Math.max(yRange.min, yRange.max));
+  for (let start = 0; start < centerX.length; start += ROWS_PER_STEP) {
+    x.add(start, Math.min(centerX.length, start + ROWS_PER_STEP));
+    y.add(start, Math.min(centerX.length, start + ROWS_PER_STEP));
+    yield;
+  }
+  return x.isOutside(origin.x) && y.isOutside(origin.y);
 }
 
 /**
@@ -60,11 +97,10 @@ export function takeBubbleInstances(source: BubbleSource): BubbleInstances {
   return instances;
 }
 
-function* writeBubbleInstances(
-  { aggregateCount, centerX, centerY, counts, hovered, selectedCounts }: BubbleSource,
-): RowWork<BubbleInstances> {
+function* writeBubbleInstances(source: BubbleSource): RowWork<BubbleInstances> {
+  const { aggregateCount, centerX, centerY, counts, hovered, selectedCounts } = source;
   const data = new Float32Array(aggregateCount * FLOATS);
-  const origin = { x: getMiddle(centerX), y: getMiddle(centerY) };
+  const { origin } = isAllBubbles(source) ? source : measureBubbles(source);
   for (let index = 0; index < aggregateCount; index += 1) {
     const offset = index * FLOATS;
     const count = counts[index]!;
@@ -77,7 +113,14 @@ function* writeBubbleInstances(
   return { data, origin };
 }
 
-function getMiddle(values: Float64Array): number {
+/** The middle of the bubbles, which their positions on the GPU start from, and how far they spread. */
+export function measureBubbles({ centerX, centerY }: Pick<BubbleSource, 'centerX' | 'centerY'>): Pick<AllBubbles, 'origin' | 'xSpan' | 'ySpan'> {
+  const x = measure(centerX);
+  const y = measure(centerY);
+  return { origin: { x: x.middle, y: y.middle }, xSpan: x.span, ySpan: y.span };
+}
+
+function measure(values: Float64Array): { middle: number; span: number } {
   let min = Number.POSITIVE_INFINITY;
   let max = Number.NEGATIVE_INFINITY;
   for (let index = 0; index < values.length; index += 1) {
@@ -85,7 +128,7 @@ function getMiddle(values: Float64Array): number {
     if (value < min) min = value;
     if (value > max) max = value;
   }
-  return min <= max ? min / 2 + max / 2 : 0;
+  return min <= max ? { middle: min / 2 + max / 2, span: max - min } : { middle: 0, span: 0 };
 }
 
 export function getMaxBubbleCount(subplots: readonly { readonly counts: ArrayLike<number> }[]): number {

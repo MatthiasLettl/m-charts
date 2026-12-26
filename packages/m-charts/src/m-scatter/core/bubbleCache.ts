@@ -1,5 +1,5 @@
 import { findBubblePlaces, type BubblePlaces } from './bubblePlaces.js';
-import type { AllBubbles } from './bubbleLayer.js';
+import { canCullOnGpu, measureBubbles, type AllBubbles } from './bubbleLayer.js';
 import {
   collectBubbles, countSelectedPlaces, filterBubbles, selectBubbles,
   type BubbleColumns, type BubbleCounts, type BubbleSelection, type BubbleView,
@@ -14,7 +14,7 @@ interface Entry {
   /** All bubbles without a selection, unless there are too many to keep. */
   all?: AllCounts;
   readonly places: BubblePlaces;
-  selected?: { all?: AllCounts; readonly selection: BubbleSelection; readonly sourceIndices: Uint32Array };
+  selected?: { all?: AllCounts; readonly selection: BubbleSelection };
 }
 
 /** What stays the same while the view changes, by Y column. */
@@ -30,10 +30,11 @@ export class BubbleCache {
     this.entries.set(view.yKey, entry);
     const { places } = entry;
     if (selected === undefined || selected.length === 0) entry.selected = undefined;
-    else if (entry.selected?.sourceIndices !== selected) {
-      const bits = yield* this.selectedRows.find(selected, columns);
-      const selection = yield* countSelectedPlaces(columns, yValues, places, bits);
-      entry.selected = { selection, sourceIndices: selected };
+    else {
+      const { bitset } = yield* this.selectedRows.find(selected, columns);
+      if (entry.selected?.selection.bits !== bitset) {
+        entry.selected = { selection: yield* countSelectedPlaces(columns, yValues, places, bitset) };
+      }
     }
     const selection = entry.selected?.selection ?? null;
     if (!this.keepsAll || places.count + places.singleCount > view.limit) {
@@ -43,7 +44,7 @@ export class BubbleCache {
       const bubbles = yield* collectBubbles(
         columns, yValues, places, null, { ...view, hoverRows: [], xRange: EVERYTHING, yRange: EVERYTHING },
       );
-      entry.all = { ...bubbles, xSpan: getSpan(bubbles.centerX), ySpan: getSpan(bubbles.centerY) };
+      entry.all = { ...bubbles, ...measureBubbles(bubbles) };
       yield;
     }
     let { all } = entry;
@@ -51,16 +52,7 @@ export class BubbleCache {
       entry.selected.all ??= { ...all, ...yield* selectBubbles(all, entry.selected.selection) };
       all = entry.selected.all;
     }
-    return { all, bubbles: yield* filterBubbles(all, columns, yValues, view), places };
+    const bubbles = yield* filterBubbles(all, columns, yValues, view);
+    return { all: (yield* canCullOnGpu(all, view.xRange, view.yRange)) ? all : null, bubbles, places };
   }
-}
-
-function getSpan(values: Float64Array): number {
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  for (let index = 0; index < values.length; index += 1) {
-    min = Math.min(min, values[index]!);
-    max = Math.max(max, values[index]!);
-  }
-  return Math.max(0, max - min);
 }

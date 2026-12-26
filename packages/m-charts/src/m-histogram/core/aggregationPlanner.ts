@@ -1,4 +1,4 @@
-import { HistogramRows } from './histogramRows.js';
+import { createPreparedNumbers, HistogramRows, type NumberColumnRows } from './histogramRows.js';
 import type {
   HistogramColumns,
   HistogramParameterKey,
@@ -47,15 +47,25 @@ export interface HistogramContinuousVisibleWindow {
   readonly visibleRange: HistogramRange;
 }
 
-const rowsByState = new WeakMap<HistogramAggregationPreparedState, HistogramRows>();
+const numbersByPlan = new WeakMap<HistogramPreparedContinuousPlan, NumberColumnRows>();
 
 export function prepareHistogramAggregationState(
   columns: HistogramColumns,
   plotSpec: Pick<HistogramPlotSpec, 'parameters'>,
 ): HistogramAggregationPreparedState {
-  const state = prepareHistogramRows(new HistogramRows(columns.valuesByParameter, columns.ids.length), plotSpec);
-  // Reads everything now, so that a plan stays as it is when the caller writes to the columns afterwards.
-  for (const plan of state.parameterPlanByKey.values()) Object.values(plan);
+  // A plan stays as it is when the caller writes to the columns afterwards, so it has its own numbers and reads everything now.
+  const values = { ...columns.valuesByParameter };
+  for (const parameter of plotSpec.parameters) {
+    const column = values[parameter.key];
+    if (!isCategoryParameter(parameter) && ArrayBuffer.isView(column)) values[parameter.key] = column.slice();
+  }
+  const rows = new HistogramRows(values, columns.ids.length);
+  const state = prepareHistogramRows(rows, plotSpec);
+  for (const [key, plan] of state.parameterPlanByKey) {
+    Object.values(plan);
+    const numbers = plan.kind === 'continuous' ? rows.getNumbers(key) : null;
+    if (numbers !== null) numbersByPlan.set(plan as HistogramPreparedContinuousPlan, numbers);
+  }
   return state;
 }
 
@@ -64,19 +74,24 @@ export function prepareHistogramRows(
   rows: HistogramRows,
   plotSpec: Pick<HistogramPlotSpec, 'parameters'>,
 ): HistogramAggregationPreparedState {
-  const state = {
+  return {
     parameterPlanByKey: new Map(plotSpec.parameters.map((parameter) => [parameter.key, createParameterPlan(rows, parameter)])),
   };
-  rowsByState.set(state, rows);
-  return state;
 }
 
-/** @internal Undefined for a state from somewhere else, or for other columns. */
-export function getPreparedRows(
-  state: HistogramAggregationPreparedState | undefined, columns: HistogramColumns,
-): HistogramRows | undefined {
-  const rows = state && rowsByState.get(state);
-  return rows?.valuesByParameter === columns.valuesByParameter ? rows : undefined;
+/** @internal The numbers of a state count, whatever the columns contain by now. Categories always come from the columns. */
+export function getPreparedNumbers(state: HistogramAggregationPreparedState | undefined): Map<HistogramParameterKey, NumberColumnRows> {
+  const result = new Map<HistogramParameterKey, NumberColumnRows>();
+  for (const [key, plan] of state?.parameterPlanByKey ?? []) {
+    if (plan.kind !== 'continuous') continue;
+    let numbers = numbersByPlan.get(plan);
+    if (numbers === undefined) {
+      numbers = createPreparedNumbers(plan.rowIndicesBySortedValue, plan.sortedValues);
+      numbersByPlan.set(plan, numbers);
+    }
+    result.set(key, numbers);
+  }
+  return result;
 }
 
 function createParameterPlan(rows: HistogramRows, parameter: HistogramParameterSpec): HistogramPreparedParameterPlan {

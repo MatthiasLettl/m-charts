@@ -1,6 +1,6 @@
 import { countMaskedRows, type RowMask } from '../../client-data-view/core/rowMask.js';
 import {
-  clipToDomain, getPreparedRows, isCategoryParameter, measureHistogramDomain, normalizeRange,
+  clipToDomain, getPreparedNumbers, isCategoryParameter, measureHistogramDomain, normalizeRange,
   type HistogramAggregationPreparedState, type HistogramCalculatedDomain,
 } from './aggregationPlanner.js';
 import { CategoryBinRows, NumberBinRows, hasRow, type BinRows, type CountedBins, type ReadColor, type ReadOptions } from './binRows.js';
@@ -122,9 +122,8 @@ export function buildHistogramAggregation(
   columns: HistogramColumns,
   request: HistogramAggregationRequest,
 ): HistogramAggregationSet {
-  const rows = getPreparedRows(request.preparedState, columns) ?? new HistogramRows(columns.valuesByParameter, columns.ids.length);
-  // Callers may write to their arrays between two calls.
-  rows.forgetRequest();
+  // Callers may write to their arrays between two calls, so only the numbers of a prepared state are known already.
+  const rows = new HistogramRows(columns.valuesByParameter, columns.ids.length, getPreparedNumbers(request.preparedState));
   const selected = request.selectedSourceIndices;
   // New arrays, as the rows of a mask or a selection are known by their array.
   const result = buildHistogramBins({ ...columns, activeMask: columns.activeMask?.slice() }, {
@@ -283,7 +282,7 @@ function planNumbers(
     max: Math.min(domain.range.max, view.max), min: Math.max(domain.range.min, view.min),
   }) : null);
   const resolution = resolveHistogramContinuousBinSize({
-    parameter,
+    parameter: prepared?.kind === 'continuous' ? prepared.parameter : parameter,
     requestedBinSize: getRequestedBinSize(binSizes, subplot.id, parameter.key),
     visibleRange: visible ?? domain.range,
   });

@@ -65,10 +65,10 @@ import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { findOriginMoves, type OriginMove, type OriginUser } from '../../m-scatter/core/nearOrigin.js';
 import { isCachedViewNear, isCachedViewOutdated, locateInImage } from '../../m-scatter/core/cachedView.js';
 import { getVisibleRows } from '../../m-scatter/core/visibleRows.js';
-import { createSelectionBits } from '../../m-scatter/core/selectionBits.js';
+import { createSelectionBits, createSelectionBitsInSteps, type SelectionBits } from '../../m-scatter/core/selectionBits.js';
 import { isScatterXSorted } from '../../m-scatter/core/xOrder.js';
 import {
-  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, type BubbleSource,
+  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from '../../m-scatter/core/bubbleLayer.js';
 import { MAX_BUBBLE_AGGREGATES_PER_SUBPLOT, MAX_LIVE_BUBBLES } from '../../m-scatter/core/bubbles.js';
 import { ScatterDensityLayer, type ScatterDensityPlot } from './densityLayer.js';
@@ -322,6 +322,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<ReadonlyMap<ColumnMove, EncodedColumn>>();
+  private readonly selectionRun = new WorkRun<SelectionBits>();
   private animationFrame = 0;
   private canceledFrameCount = 0;
   private isMoving = false;
@@ -473,6 +474,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     this.rendererOptions.canvas.dataset.renderer =
       `webgpu-${normalizeFastScatterVisualizationMode(this.options.visualizationMode)}`;
 
+    if (selectionChanged) this.aggregationProvider.forgetSelection();
     if (aggregateDataChanged) this.aggregateDirty = true;
     if (aggregateVisualChanged) this.aggregateVisualDirty = true;
 
@@ -480,8 +482,11 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       void this.rebuildResources();
       return;
     }
-    if (selectionChanged && this.context !== null && this.gpu !== null) {
-      this.updateSelectedIndices(options.selectedSourceIndices ?? new Uint32Array(0));
+    // Points cannot wait for a selection that is still looked up.
+    const needsSelection = this.selectionRun.busy && options.visualizationMode !== undefined &&
+      options.visualizationMode !== previous.visualizationMode;
+    if ((selectionChanged || needsSelection) && this.context !== null && this.gpu !== null) {
+      this.updateSelectedIndices(this.options.selectedSourceIndices ?? new Uint32Array(0));
     }
     if (drawChanged || selectionChanged) {
       this.exactRequested = true;
@@ -574,7 +579,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
     // draws execute after the GPU-to-GPU prefix copies on the same queue.
     this.options = { ...this.options, columns };
     this.pointCapacity = nextPointCapacity;
-    if (grew && this.options.selectedSourceIndices?.length) {
+    if ((grew || this.selectionRun.busy) && this.options.selectedSourceIndices?.length) {
       this.updateSelectedIndices(this.options.selectedSourceIndices);
     } else if (this.pendingSelectionBits) {
       // The selection was written for the reserved capacity. Only the
@@ -1240,17 +1245,38 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   }
 
   private updateSelectedIndices(sourceIndices: Uint32Array): void {
-    const context = this.context;
-    const gpu = this.gpu;
-    if (context === null || gpu === null) return;
+    const { gpu } = this;
+    if (this.context === null || gpu === null) return;
     const startedAt = performance.now();
-    const { x, sourceIndex } = this.options.columns;
-    const { bitset: upload, count, pending } = sourceIndices.length === 0
-      ? { bitset: sourceIndices, count: 0, pending: false }
-      : createSelectionBits(
-          sourceIndices, x.length, gpu.identitySourceOrder ? undefined : sourceIndex,
-          gpu.inverseSourceIndex, gpu.identitySourceOrder ? gpu.pointCapacity : x.length,
-        );
+    const { columns } = this.options;
+    const { x, sourceIndex } = columns;
+    let selection: SelectionBits | null;
+    if (sourceIndices.length === 0) {
+      this.selectionRun.cancel();
+      selection = { bitset: sourceIndices, count: 0, pending: false };
+    } else if (normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points') {
+      this.selectionRun.cancel();
+      selection = createSelectionBits(
+        sourceIndices, x.length, gpu.identitySourceOrder ? undefined : sourceIndex,
+        gpu.inverseSourceIndex, gpu.identitySourceOrder ? gpu.pointCapacity : x.length,
+      );
+    } else {
+      // Heat maps and bubbles show the selection in their counts, which look for the same rows.
+      const work = gpu.identitySourceOrder && gpu.pointCapacity > x.length
+        ? createSelectionBitsInSteps(sourceIndices, x.length, undefined, undefined, gpu.pointCapacity)
+        : this.aggregationProvider.findSelectedRows(sourceIndices, columns);
+      selection = this.selectionRun.start(work, (found) => {
+        if (this.gpu === gpu) this.showSelection(found, startedAt);
+      });
+    }
+    if (selection !== null) this.showSelection(selection, startedAt);
+    this.exactRequested = true;
+    this.scheduleDraw();
+  }
+
+  private showSelection({ bitset: upload, count, pending }: SelectionBits, startedAt: number): void {
+    const { context, gpu } = this;
+    if (context === null || gpu === null) return;
     this.pendingSelectionBits = pending ? upload : undefined;
     const dense = count > 0;
     const requiredCapacity = Math.max(1, nextPowerOfTwo(upload.length));
@@ -1292,8 +1318,6 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
         uploadBytes: upload.byteLength,
       }),
     });
-    this.exactRequested = true;
-    this.scheduleDraw();
   }
 
   private scheduleDraw(): void {
@@ -1733,6 +1757,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
             canvasWidth: gpu.cacheWidth,
             cellHeightPx: aggregatePlot.cellHeightPx,
             cellWidthPx: aggregatePlot.cellWidthPx,
+            hasAllBubbles: aggregatePlot.instances.source !== undefined && isAllBubbles(aggregatePlot.instances.source),
             maxRadiusPx: aggregatePlot.maxRadiusPx,
             mode: visualizationMode,
             devicePixelRatio: this.devicePixelRatio,
@@ -2040,7 +2065,9 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
       this.aggregatePlots = aggregation.subplots.map((subplot, index) => {
         const rect = plotRects[index];
         const radii = getBubbleRadii(maxCount, rect?.widthCssPx ?? 1, rect?.heightCssPx ?? 1, scale);
-        const source = getBubbleSource(subplot, viewport.x, viewport.yByPlot[subplot.plotId] ?? viewport.x);
+        // Counts from the app are drawn as they are.
+        const source: BubbleSource = this.aggregationBackend === 'external' ? subplot
+          : getBubbleSource(subplot, viewport.x, viewport.yByPlot[subplot.plotId] ?? viewport.x);
         let instances = previous.find((plot) => plot.instances.source === source)?.instances;
         if (instances === undefined) {
           const { data, origin } = takeBubbleInstances(source);
@@ -2450,6 +2477,7 @@ export class FastScatterWebgpuRenderer implements FastScatterRendererLike {
   private destroyResources(): void {
     this.cancelExactFrame();
     this.originRun.cancel();
+    this.selectionRun.cancel();
     this.deleteAggregateResources();
     this.deleteEasterEggResources();
     this.aggregationProvider.reset();
@@ -2598,6 +2626,7 @@ interface AggregateUniformInput {
   cellHeightPx: number;
   cellWidthPx: number;
   devicePixelRatio: number;
+  hasAllBubbles?: boolean;
   maxRadiusPx?: number;
   mode: 'bubble' | 'heatmap' | 'point';
   opacityScale: number;
@@ -2646,7 +2675,7 @@ function writeAggregateUniforms(
     input.opacityScale,
     input.theme.alphaScaleMultiplier ?? 1,
   ], 28);
-  values.set([input.cellWidthPx, input.cellHeightPx, input.maxRadiusPx ?? 0, 0], 32);
+  values.set([input.cellWidthPx, input.cellHeightPx, input.maxRadiusPx ?? 0, input.hasAllBubbles ? 1 : 0], 32);
   device.queue.writeBuffer(buffer, 0, values);
 }
 

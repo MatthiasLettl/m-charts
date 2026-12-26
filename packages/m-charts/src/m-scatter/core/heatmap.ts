@@ -69,7 +69,7 @@ export function* countHeatmapRows(
     yield;
   }
   if (selectedSourceIndices !== undefined && selectedSourceIndices.length > 0) {
-    const bits = yield* selectedRows.find(selectedSourceIndices, columns);
+    const { bitset: bits } = yield* selectedRows.find(selectedSourceIndices, columns);
     for (let word = rows.start >>> 5; word < bits.length; word += ROW_YIELD_WORDS) {
       yield;
       countMarkedRows(columns, yValues, grid, bits.subarray(word, word + ROW_YIELD_WORDS), word * 32, selectedCounts);

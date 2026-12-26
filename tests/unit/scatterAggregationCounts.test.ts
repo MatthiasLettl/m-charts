@@ -5,7 +5,9 @@ import {
 } from '../../packages/m-charts/src/m-scatter/core/aggregation.js';
 import { ScatterAggregationProvider } from '../../packages/m-charts/src/m-scatter/core/aggregationProvider.js';
 import { BubbleCache } from '../../packages/m-charts/src/m-scatter/core/bubbleCache.js';
-import { ROWS_PER_STEP, type RowWork } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
+import { SelectedRows } from '../../packages/m-charts/src/m-scatter/core/selectionBits.js';
+import { createSourceSelectionInSteps } from '../../packages/m-charts/src/client-data-view/core/sourceSelection.js';
+import { ROWS_PER_STEP, runNow as finish } from '../../packages/m-charts/src/plot-engine/core/rowWork.js';
 import type {
   FastScatterAggregationRequest, FastScatterAggregationSet, FastScatterPointColumns, FastScatterRange,
 } from '../../packages/m-charts/src/m-scatter/core/types.js';
@@ -13,12 +15,6 @@ import { buildFastScatterWebgpuBubbleAggregation } from '../../packages/m-charts
 
 let seed = 11;
 const random = () => (seed = (Math.imul(seed, 1_103_515_245) + 12_345) & 0x7fff_ffff) / 0x7fff_ffff;
-const finish = (work: RowWork<FastScatterAggregationSet>): FastScatterAggregationSet => {
-  for (;;) {
-    const step = work.next();
-    if (step.done) return step.value;
-  }
-};
 
 interface Expected { count: number; hovered: number; selected: number; sources: number[]; x: number; y: number }
 
@@ -201,12 +197,18 @@ for (const length of [0, 1, 40, 20_000]) {
 // Colors in a format that does not fit are no reason for WebGPU to have no bubbles, and 0 and -0 are one place.
 {
   const view = { max: 1, min: -1 };
-  const columns = { color: Uint32Array.of(5, 6), ids: [], x: Float64Array.of(0, -0), y: { y: Float64Array.of(-0, 0) } } as unknown as FastScatterPointColumns;
-  const count = (colorFormat?: 'rgba32') => buildFastScatterWebgpuBubbleAggregation({ ...columns, colorFormat }, {
+  const columns = { ids: [], x: Float64Array.of(0, -0), y: { y: Float64Array.of(-0, 0) } };
+  // Without a cast, since callers could always pass objects with other colors.
+  const count = (colors: { color?: unknown; colorFormat?: string }) => buildFastScatterWebgpuBubbleAggregation({ ...columns, ...colors }, {
     mode: 'bubble', subplots: [{ plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, yKey: 'y', yRange: view }], xRange: view,
   }).subplots[0]!;
-  assert.deepEqual([...count().representativeColor, ...count().counts], [0xffff_ffff, 2]);
-  assert.deepEqual([...count('rgba32').representativeColor], [5]);
+  for (const [color, colorFormat, expected] of [
+    [Uint32Array.of(5, 6), undefined, 0xffff_ffff], [Uint32Array.of(5, 6), 'rgba32', 5], [Uint32Array.of(5, 6), 'hex', 0xffff_ffff],
+    [Uint8Array.of(0, 0, 0, 7), 'hex', 0xffff_ffff], [Uint8Array.of(0, 0, 0, 7), undefined, 7], [['red'], undefined, 0xffff_ffff], [null, undefined, 0xffff_ffff],
+  ] as const) {
+    const subplot = count({ color, colorFormat });
+    assert.deepEqual([...subplot.representativeColor, ...subplot.counts], [expected, 2]);
+  }
 }
 
 // An order from the app counts more than what is known about the values from before.
@@ -258,5 +260,73 @@ for (const mode of ['bubble', 'heatmap'] as const) {
       break;
     }
     assert.equal(total, expectedReads);
+  }
+}
+
+// An array of IDs can come back with other IDs after the selection was empty, also for a plot that was hidden in between.
+for (const mode of ['bubble', 'heatmap'] as const) {
+  const view = { max: 2, min: 0 };
+  const columns = { ids: [], x: Float64Array.of(0, 1), y: { left: Float64Array.of(0, 1), right: Float64Array.of(0, 1) } } as FastScatterPointColumns;
+  const provider = new ScatterAggregationProvider();
+  const count = (selectedSourceIndices?: Uint32Array, keys = ['left', 'right']) => finish(provider.start(columns, {
+    ...(mode === 'heatmap' ? { heatBinPx: 50, mode } : { mode }), selectedSourceIndices, xRange: view,
+    subplots: keys.map((yKey) => ({ plotHeightPx: 100, plotId: yKey, plotWidthPx: 100, yKey, yRange: view })),
+  })).subplots.map(({ counts, selectedCounts }) => [...selectedCounts].filter((_, index) => counts[index]! > 0));
+  const ids = Uint32Array.of(0);
+  assert.deepEqual(count(ids), [[1, 0], [1, 0]]);
+  assert.deepEqual(count(undefined, ['left']), [[0, 0]]);
+  ids[0] = 1;
+  assert.deepEqual(count(ids), [[0, 1], [0, 1]]);
+  // A chart tells about every change, so it does not matter whether it drew the empty selection.
+  ids[0] = 0;
+  provider.forgetSelection();
+  assert.deepEqual(count(ids), [[1, 0], [1, 0]]);
+}
+
+// Several who look for the same rows share the work.
+{
+  const columns = { sourceIndex: Uint32Array.from({ length: 3 * ROWS_PER_STEP }, (_, row) => row * 5), x: new Float64Array(3 * ROWS_PER_STEP) };
+  const rows = new SelectedRows();
+  const ids = Uint32Array.of(5, 10, 7);
+  const [first, second] = [rows.find(ids, columns), rows.find(ids, columns)];
+  first.next();
+  // The work goes on without the one who started it.
+  first.return(undefined as never);
+  assert.equal(finish(second).count, 2);
+  assert.equal(finish(rows.find(ids, columns)), finish(rows.find(ids, columns)));
+}
+
+// Looking up millions of IDs from far above the number of rows pauses, too.
+{
+  const length = 5 * ROWS_PER_STEP;
+  let reads = 0;
+  const ids = new Proxy(Uint32Array.from({ length }, (_, index) => 4_000_000_000 - index * 7), { get: (target, key) => {
+    if (typeof key === 'string' && /^[0-9]/.test(key)) reads += 1;
+    const value: unknown = Reflect.get(target, key);
+    return typeof value === 'function' ? value.bind(target) : value;
+  } });
+  const work = createSourceSelectionInSteps(ids, 10);
+  for (let step = work.next(); ; step = work.next()) {
+    assert.ok(reads <= 2 * ROWS_PER_STEP, `${reads} reads`);
+    reads = 0;
+    if (step.done !== true) continue;
+    assert.ok(step.value.has(4_000_000_000) && step.value.has(4_000_000_000 - (length - 1) * 7));
+    assert.ok(!step.value.has(4_000_000_001) && !step.value.has(5));
+    break;
+  }
+}
+
+// The GPU gets all bubbles for all views, unless its 32-bit numbers would put one from outside onto the edge.
+{
+  const columns = { ids: [], x: Float64Array.of(0, 86_400_000, 86_400_000), y: { y: Float64Array.of(0, 5, 5) } } as FastScatterPointColumns;
+  const cache = new BubbleCache();
+  for (const [max, yMax, isShared] of [
+    [86_400_000, 5, true], [86_000_000, 5, true], [86_399_999, 5, false], [86_400_000, 4.9, true], [86_400_000, 5 - 1e-9, false],
+  ] as const) {
+    const { all, bubbles } = finish(cache.collect(columns, columns.y.y!, undefined, {
+      hoverRows: [], limit: 100, plotHeightPx: 100, plotId: 'y', plotWidthPx: 100, xRange: { max, min: 0 }, yKey: 'y', yRange: { max: yMax, min: 0 },
+    }));
+    assert.equal(all !== null, isShared, `${max} ${yMax}`);
+    assert.equal(bubbles.aggregateCount, max === 86_400_000 && yMax === 5 ? 2 : 1);
   }
 }

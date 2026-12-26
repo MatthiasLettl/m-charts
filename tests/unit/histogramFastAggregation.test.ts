@@ -406,6 +406,34 @@ assert.deepEqual(
   assert.deepEqual('sortedValues' in plan && [...plan.sortedValues], [1, 2, 3]);
 }
 
+// A prepared state keeps its numbers, while categories always come from the columns.
+{
+  const category = Uint8Array.of(0, 0, 1, 1);
+  const value = Float64Array.of(0, 0, 1, 1);
+  const columns: HistogramColumns = { ids: ['', '', '', ''], valuesByParameter: { category, value } };
+  const plotSpec: HistogramAggregationRequest['plotSpec'] = {
+    parameters: [
+      { domain: { max: 2, min: 0 }, key: 'value', kind: 'numeric', label: 'Value' },
+      { categories: [{ encoded: 0, label: 'Even', value: 0 }, { encoded: 1, label: 'Odd', value: 1 }], key: 'category', kind: 'categorical', label: 'Category' },
+    ],
+    subplots: ['value', 'category'].map((key) => ({ id: key, label: key, parameterKey: key })),
+  };
+  const preparedState = prepareHistogramAggregationState(columns, plotSpec);
+  const read = (input: HistogramColumns, state = preparedState) => buildHistogramAggregation(input, {
+    binSizes: [{ binSize: 1, mode: 'continuous', parameterKey: 'value', subplotId: 'value' }], plotSpec, preparedState: state,
+  }).subplots.map((subplot) => [subplot.bins.map(({ totalCount }) => totalCount), [...materializeHistogramBinSourceIndices(subplot, 1)]]);
+  assert.deepEqual(read(columns), [[[2, 2], [2, 3]], [[2, 2], [2, 3]]]);
+  value.set([1, 0, 0, 0]);
+  category.fill(1);
+  const expected = [[[2, 2], [2, 3]], [[0, 4], [0, 1, 2, 3]]];
+  assert.deepEqual(read(columns), expected);
+  // The same with other columns, and with a state that did not come from the library.
+  assert.deepEqual(read({ ...columns, valuesByParameter: { ...columns.valuesByParameter } }), expected);
+  assert.deepEqual(read(columns, {
+    parameterPlanByKey: new Map([...preparedState.parameterPlanByKey].map(([key, plan]) => [key, { ...plan }])),
+  }), expected);
+}
+
 // Callers may write to their arrays, also to the ones that a selection returned.
 {
   const rowCount = 20_000;

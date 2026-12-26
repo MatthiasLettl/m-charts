@@ -232,19 +232,19 @@ export function packValues(
       const column = readLineValues(values, start + from, start + from + rows, () => (scratch ??= new Float64Array(PACK_ROWS)));
       // The only value of a constant axis lies in the middle.
       const scale = max > min ? PARALLEL_DENSITY_VALUE_STEPS / (max - min) : 0;
-      const offset = max > min ? 0.5 - min * scale : PARALLEL_DENSITY_VALUE_STEPS / 2;
-      clamped = packColumn(column.values, start + from - column.shift, rows, scale, offset, target, from * buffers.axisCount + axis, buffers.axisCount) || clamped;
+      const offset = max > min ? 0.5 : PARALLEL_DENSITY_VALUE_STEPS / 2;
+      clamped = packColumn(column.values, start + from - column.shift, rows, min, scale, offset, target, from * buffers.axisCount + axis, buffers.axisCount) || clamped;
     }
   }
   return clamped;
 }
 
 function packColumn(
-  values: ArrayLike<number>, from: number, count: number, scale: number, offset: number, target: Uint16Array, at: number, stride: number,
+  values: ArrayLike<number>, from: number, count: number, min: number, scale: number, offset: number, target: Uint16Array, at: number, stride: number,
 ): boolean {
   let outside = 0;
   for (let row = 0, to = at; row < count; row++, to += stride) {
-    const step = values[from + row]! * scale + offset;
+    const step = (values[from + row]! - min) * scale + offset;
     if (step >= 0 && step < MISSING) target[to] = step;
     else if (Number.isFinite(step)) {
       target[to] = step < 0 ? 0 : MISSING - 1;

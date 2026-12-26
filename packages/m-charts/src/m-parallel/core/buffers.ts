@@ -453,6 +453,12 @@ export function createParallelFastBuffers(
       domain.max = 0;
     }
     domain.span = domain.max - domain.min;
+    if (reusableValues === null && options.rawStorage === 'float32' && needsDoubles(domain)) {
+      const exact = new Float64Array(recordCount);
+      if (isTyped) exact.set(sourceValues);
+      else for (let row = 0; row < recordCount; row += 1) exact[row] = encodeParallelAxisValue(encoder, sourceValues, parameter, row);
+      rawValuesByAxis[parameter] = exact;
+    }
     axisMetadataByAxis[parameter] = finalizeParallelAxisMetadata(
       encoder,
       domain,
@@ -1530,6 +1536,11 @@ function createParallelAxisEncoder(
       unit,
     },
   };
+}
+
+/** Whether 32-bit floats move values by more than a 16-bit step of their axis, like the seconds of an hour in this century. */
+function needsDoubles({ max, min, span }: ParallelAxisDomain): boolean {
+  return span > 0 && Math.max(Math.abs(min), Math.abs(max)) > span * 2 ** 8;
 }
 
 function getReusableParallelRawValues(

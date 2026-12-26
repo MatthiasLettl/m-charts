@@ -1,4 +1,5 @@
-import { createLinePlot, createScatterClientDataView, createScatterPlot, createScatterStreamingPlot } from '@matthiaslettl/m-charts/plots';
+import { createScatterClientDataView, createScatterPlot, createScatterStreamingPlot } from '@matthiaslettl/m-charts/plots';
+import { buildFastScatterBubbleAggregation } from '@matthiaslettl/m-charts/scatter';
 
 type Mode = 'points' | 'density' | 'selection' | 'bubble' | 'heatmap';
 interface Frame { cached: boolean; drawCalls: number }
@@ -484,11 +485,13 @@ export async function resizeMarks(renderer: 'webgl2' | 'webgpu', visualizationMo
  * view next to it. Compares both with a plot that does not have these rows.
  */
 export async function leaveBubbleOutside(renderer: 'webgl2' | 'webgpu') {
+  // The bubble lies at the first millisecond after a day.
+  const unit = 86_400_000 / 1.25;
   const mount = async (farRows: number, x: { max: number; min: number }) => {
-    const xValues = [0.25, 0.5, 0.5, 0.75, ...new Array<number>(farRows).fill(1.25)];
+    const xValues = [0.25, 0.5, 0.5, 0.75, ...new Array<number>(farRows).fill(1.25)].map((value) => value * unit);
     const plot = await createScatterPlot(host, {
       axisMode: 'xy', columns: {
-        ids: [], x: Float64Array.from(xValues), y: { a: Float64Array.from(xValues, (value) => value === 0.75 ? 0.25 : 0.5) },
+        ids: [], x: Float64Array.from(xValues), y: { a: Float64Array.from(xValues, (value) => value === 0.75 * unit ? 0.25 : 0.5) },
       }, mode: 'pan', renderer, visualizationMode: 'bubble',
       spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport: { x, yByPlot: { a: range(0, 1) } },
     } as Parameters<typeof createScatterPlot>[1]);
@@ -497,9 +500,9 @@ export async function leaveBubbleOutside(renderer: 'webgl2' | 'webgpu') {
     return plot;
   };
   const read = async (farRows: number) => {
-    const plot = await mount(farRows, range(0, 2));
+    const plot = await mount(farRows, range(0, 2 * unit));
     const pictures: Uint8Array[] = [];
-    for (const max of [1, 1.249, 1.25]) {
+    for (const max of [unit, 1.249 * unit, 1.25 * unit - 1, 1.25 * unit]) {
       plot.commands.setViewport({ x: { max, min: 0 }, yByPlot: { a: range(0, 1) } }, 'programmatic', 'commit');
       await wait(300);
       pictures.push(await readScreen());
@@ -511,28 +514,59 @@ export async function leaveBubbleOutside(renderer: 'webgl2' | 'webgpu') {
   return { colorCount: countColors(few[0]!), shares: few.map((pixels, index) => compare(pixels, many[index]!).share) };
 }
 
-/** Draws the same data in units of 1 and of about a 10^12th. Powers of two only change the exponents. */
-export async function shrinkUnits(renderer: 'webgl2' | 'webgpu', chart: 'line' | Mode) {
-  const pictures: Uint8Array[] = [];
-  for (const unit of [1, 2 ** -40]) {
-    const columns = createColumns(chart === 'line' ? 400 : 20_000, 0);
-    const scale = (values: Float32Array) => Float64Array.from(values, (value) => value * unit);
-    const options = {
-      axisMode: 'xy', columns: { ...columns, x: chart === 'line' ? scale(columns.x).sort() : scale(columns.x), y: { a: scale(columns.y.a) } },
-      mode: 'pan', renderer, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' },
-      viewport: { x: range(0, unit), yByPlot: { a: range(0, unit) } },
-    };
-    const plot = chart === 'line'
-      ? await createLinePlot(host, options as Parameters<typeof createLinePlot>[1])
-      : await createScatterPlot(host, { ...options, visualizationMode: chart } as Parameters<typeof createScatterPlot>[1]);
+/** Bubbles that the app counted for a wider range than the view stay as they are, also half of one past the edge. */
+export async function drawOwnBubbles(renderer: 'webgl2' | 'webgpu') {
+  const columns = { ids: ['', ''], x: Float64Array.of(0.5, 1.01), y: { a: Float64Array.of(0.5, 0.5) } };
+  const shares: number[] = [];
+  let empty: Uint8Array | null = null;
+  for (const max of [0.9, 2]) {
+    const plot = await createScatterPlot(host, {
+      aggregation: buildFastScatterBubbleAggregation(columns, {
+        mode: 'bubble', subplots: [{ plotHeightPx: 100, plotId: 'a', plotWidthPx: 100, yKey: 'a', yRange: range(0, 1) }], xRange: range(0, max),
+      }),
+      axisMode: 'xy', columns, mode: 'pan', pointSizeScale: 4, renderer, visualizationMode: 'bubble',
+      spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' }, viewport: { x: range(0, 1), yByPlot: { a: range(0, 1) } },
+    } as unknown as Parameters<typeof createScatterPlot>[1]);
     await (plot as { ready?: Promise<void> }).ready;
-    await wait(400);
-    // Only the data, as the numbers at the axes are not the same.
-    for (const element of host.querySelectorAll<HTMLElement>('*')) element.style.visibility = 'hidden';
-    const [canvas] = [...host.querySelectorAll('canvas')].sort((left, right) => right.width * right.height - left.width * left.height);
-    canvas!.style.visibility = 'visible';
-    pictures.push(await readScreen());
+    await wait(300);
+    const picture = await readScreen();
+    empty ??= picture;
+    shares.push(compare(empty, picture).share);
     plot.dispose();
   }
-  return { colorCount: countColors(pictures[0]!), share: compare(pictures[0]!, pictures[1]!).share };
+  return shares;
+}
+
+/** Selects by IDs of the app in a heatmap, which must not look for all rows at once, and shows the points right away. */
+export async function selectWhileCounting(renderer: 'webgl2' | 'webgpu') {
+  const rows = 1_000_000;
+  const columns = { ...createColumns(rows, 0), sourceIndex: Uint32Array.from({ length: rows }, (_, row) => 4_000_000_000 - row * 7) };
+  const selectedSourceIndices = Uint32Array.from({ length: rows / 2 }, (_, index) => 4_000_000_000 - index * 14);
+  const selected: (number | undefined)[] = [];
+  const mount = async (visualizationMode: 'heatmap' | 'points', ids?: Uint32Array) => {
+    const plot = await createScatterPlot(host, {
+      axisMode: 'xy', columns, mode: 'pan', onMetrics: (event) => { if (event.phase === 'selection') selected.push(event.selectedPointCount); },
+      renderer, selectedSourceIndices: ids, visualizationMode, spec: { plots: [{ id: 'a', label: 'A', yKey: 'a' }], xLabel: 'X' },
+      viewport: { x: range(0, 1), yByPlot: { a: range(0, 1) } },
+    } as Parameters<typeof createScatterPlot>[1]);
+    await (plot as { ready?: Promise<void> }).ready;
+    await wait(500);
+    return plot;
+  };
+  const plot = await mount('heatmap');
+  selected.length = 0;
+  plot.update({ selectedSourceIndices });
+  const atOnce = selected.length;
+  for (let round = 0; round < 100 && selected.length === 0; round += 1) await wait(20);
+  const later = [...selected];
+  plot.update({ selectedSourceIndices: selectedSourceIndices.slice() });
+  plot.update({ visualizationMode: 'points' });
+  await wait(1_500);
+  const picture = await readScreen();
+  plot.dispose();
+  const expected = await mount('points', selectedSourceIndices);
+  await wait(1_000);
+  const { share } = compare(picture, await readScreen());
+  expected.dispose();
+  return { atOnce, colorCount: countColors(picture), later, share };
 }

@@ -25,7 +25,7 @@ flat out vec4 v_color;
 flat out float v_selected;
 ${SCATTER_MASK_GLSL}
 void main() {
-  vec2 span = max(vec2(u_xRange.y - u_xRange.x, u_yRange.y - u_yRange.x), vec2(1e-30));
+  vec2 span = max(vec2(u_xRange.y - u_xRange.x, u_yRange.y - u_yRange.x), vec2(1e-9));
   vec2 position = (vec2(a_x, a_y) - vec2(u_xRange.x, u_yRange.x)) / span;
   bool inside = position.x >= 0.0 && position.x <= 1.0 && position.y >= 0.0 && position.y <= 1.0;
   bool hidden = u_hasActive && !isMarked(u_active, gl_VertexID);

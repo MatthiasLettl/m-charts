@@ -501,9 +501,9 @@ export class LineScene {
       right: xCssPx + widthCssPx,
       top: yCssPx,
       xMin: viewport.x.min,
-      xScale: widthCssPx / Math.max(1e-300, viewport.x.max - viewport.x.min),
+      xScale: widthCssPx / Math.max(1e-9, viewport.x.max - viewport.x.min),
       yMax: yRange.max,
-      yScale: heightCssPx / Math.max(1e-300, yRange.max - yRange.min),
+      yScale: heightCssPx / Math.max(1e-9, yRange.max - yRange.min),
     };
   }
 

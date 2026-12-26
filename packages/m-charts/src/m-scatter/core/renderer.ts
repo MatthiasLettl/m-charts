@@ -3,7 +3,7 @@ import { acquireWebgl2 } from '../../plot-engine/core/canvasContext.js';
 import { iterateCoveragePhases, getCoverageLevels, MIN_COVERAGE_ROWS } from '../../plot-engine/core/coverage.js';
 import { WebglCoverage } from '../../plot-engine/core/webglCoverage.js';
 import { normalizeHoverSourceIndex } from './sourceSelection.js';
-import { createSelectionBits } from './selectionBits.js';
+import { createSelectionBitsInSteps, type SelectionBits } from './selectionBits.js';
 import { getVisibleRows } from './visibleRows.js';
 import { isScatterXSorted } from './xOrder.js';
 import { boundScatterColumns } from './columnCache.js';
@@ -15,7 +15,7 @@ import type { ScatterWasmAggregationDiagnostics } from './wasmAggregation.js';
 import { WorkRun } from '../../plot-engine/core/workRun.js';
 import { createBubblePreview } from './bubblePreview.js';
 import {
-  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, type BubbleSource,
+  BUBBLE_INSTANCE_BYTES, takeBubbleInstances, getBubbleRadii, getBubbleSource, getMaxBubbleCount, isAllBubbles, type BubbleSource,
 } from './bubbleLayer.js';
 import {
   createFastScatterLayout,
@@ -296,6 +296,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private readonly aggregationProvider = new ScatterAggregationProvider();
   private readonly aggregationRun = new WorkRun<FastScatterAggregationSet>();
   private readonly originRun = new WorkRun<object>();
+  private readonly selectionRun = new WorkRun<SelectionBits>();
   private bubbleBuffers: BubbleBuffers[] = [];
   private bubblePlots: BubblePlot[] = [];
   private heatmapBuffers: HeatmapAggregateBuffers[] = [];
@@ -520,11 +521,15 @@ export class FastScatterWebglRenderer implements FastScatterController {
 
     if (selectionChanged) {
       this.selectedSourceIndices = options.selectedSourceIndices;
+      this.aggregationProvider.forgetSelection();
       this.selectionDirty = true;
       this.aggregateBuffersDirty = true;
     }
+    // Points cannot wait for it.
+    const needsSelection = visualizationModeChanged && this.selectionRun.busy;
+    if (needsSelection) this.selectionDirty = true;
 
-    if ((rowsChanged || selectionChanged) && !followsBrush) this.updateRows();
+    if ((rowsChanged || selectionChanged || needsSelection) && !followsBrush) this.updateRows();
 
     if (hoverChanged) {
       this.updateHoverSourceIndex(options.hoverSourceIndex ?? null);
@@ -660,7 +665,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     const uploadBytes = this.points.append(columns, startPoint, this.streamCapacity);
     this.options = { ...this.options, columns };
     if (this.selectedSourceIndices?.length) {
-      if (grow) {
+      if (grow || this.selectionRun.busy) {
         this.updateSelection(this.selectedSourceIndices);
       } else {
         for (let row = startPoint; row < count; row++) {
@@ -775,6 +780,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     this.disposed = true;
     this.aggregationRun.cancel();
     this.originRun.cancel();
+    this.selectionRun.cancel();
     window.clearTimeout(this.previewTimer);
     window.clearTimeout(this.followEndTimer);
     window.clearTimeout(this.gestureEndTimer);
@@ -1664,7 +1670,9 @@ export class FastScatterWebglRenderer implements FastScatterController {
         return {
           plotId: subplot.plotId,
           radii: getBubbleRadii(maxCount, widthCssPx, heightCssPx, pointSizeScale),
-          source: getBubbleSource(subplot, viewport.x, viewport.yByPlot[subplot.plotId] ?? viewport.x),
+          // Counts from the app are drawn as they are.
+          source: this.aggregationBackend === 'external' ? subplot
+            : getBubbleSource(subplot, viewport.x, viewport.yByPlot[subplot.plotId] ?? viewport.x),
           yKey: subplot.yKey,
         };
       }));
@@ -1745,7 +1753,7 @@ export class FastScatterWebglRenderer implements FastScatterController {
     gl.uniform3f(uniforms.themeColorMixColor, mix[0] / 255, mix[1] / 255, mix[2] / 255);
     gl.uniform2f(uniforms.xRange, sharedXRange.min - buffers.origin.x, sharedXRange.max - buffers.origin.x);
     gl.uniform2f(uniforms.yRange, yRange.min - buffers.origin.y, yRange.max - buffers.origin.y);
-    gl.uniform3f(uniforms.radii, radii.single * pixelRatio, radii.perRow * pixelRatio, radii.max * pixelRatio);
+    gl.uniform4f(uniforms.radii, radii.single * pixelRatio, radii.perRow * pixelRatio, radii.max * pixelRatio, isAllBubbles(buffers.source) ? 1 : 0);
     gl.uniform2f(uniforms.viewportSizePx, deviceRect.widthCssPx, deviceRect.heightCssPx);
     gl.bindVertexArray(buffers.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, buffers.buffer);
@@ -2155,13 +2163,28 @@ export class FastScatterWebglRenderer implements FastScatterController {
   private updateSelection(selectedSourceIndices: Uint32Array): void {
     this.selectionDirty = false;
     const startedAt = performance.now();
-    const { activeMask, sourceIndex, x } = this.options.columns;
-    const pointCount = x.length;
+    const { columns } = this.options;
+    const pointCount = columns.x.length;
+    const show = (selection: SelectionBits) => this.showSelection(selection, columns, startedAt);
+    if (selectedSourceIndices.length === 0) {
+      this.selectionRun.cancel();
+      show({ bitset: new Uint32Array(0), count: 0, pending: false });
+      return;
+    }
     // Selected rows can arrive later. The adapter of a stream keeps IDs equal to rows.
-    const { bitset, count } = createSelectionBits(
-      selectedSourceIndices, pointCount, selectedSourceIndices.length === 0 ? undefined : sourceIndex, undefined,
-      selectedSourceIndices.length === 0 ? 0 : Math.max(pointCount, this.streamCapacity),
-    );
+    const work = this.streamCapacity > pointCount
+      ? createSelectionBitsInSteps(selectedSourceIndices, pointCount, columns.sourceIndex, undefined, this.streamCapacity)
+      : this.aggregationProvider.findSelectedRows(selectedSourceIndices, columns);
+    // Heat maps and bubbles show the selection in their counts, which look for the same rows.
+    const selection = normalizeFastScatterVisualizationMode(this.options.visualizationMode) === 'points'
+      ? this.selectionRun.complete(work)
+      : this.selectionRun.start(work, show);
+    if (selection !== null) show(selection);
+  }
+
+  private showSelection(
+    { bitset, count }: SelectionBits, { activeMask, x: { length: pointCount } }: FastScatterPointColumns, startedAt: number,
+  ): void {
     this.selectedBits = bitset;
     this.selectedPointCount = count > 0 && activeMask !== undefined ? countCommonBits(bitset, activeMask) : count;
     this.points.setSelected(bitset.length > 0 ? bitset : undefined);
