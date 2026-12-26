@@ -425,7 +425,7 @@ export class LineStrip {
   private findAreaGroups({ levels, seriesEnd, seriesStart, style }: LineLayer, cover: LineCover): boolean {
     const { area: { xMin }, baseline, bottoms, content: { areaOpacity, x }, edges, isVisible, tops } = this;
     // A color of each row can be transparent, and a gap leaves a hole.
-    const weight = style.getColor === undefined && levels.isComplete(seriesStart, seriesEnd)
+    const weight = style.hasRowColors !== true && levels.isComplete(seriesStart, seriesEnd)
       ? getCoverWeight((style.color >>> 24) / 255 * areaOpacity) : 0;
     let hasVisible = false;
     for (let group = 0; group < cover.groupCount; group += 1) {
