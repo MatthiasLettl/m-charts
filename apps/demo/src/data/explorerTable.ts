@@ -18,6 +18,8 @@ export interface TableColumn {
   readonly key: string;
   readonly kind: ColumnKind;
   readonly label: string;
+  /** How many numbers or times are missing, where somebody knows it already. */
+  readonly missing?: number;
   /**
    * What the values count from: epoch milliseconds for `time`, 0 by default for numbers. Plots draw with single
    * precision, which cannot tell apart large values that are close together.
@@ -83,6 +85,13 @@ export function findExtent({ extent, values }: TableColumn): Range {
     if (value > max) max = value;
   }
   return { max, min };
+}
+
+export function countMissing({ kind, missing, values }: TableColumn): number {
+  if (missing !== undefined || kind === 'category') return missing ?? 0;
+  let count = 0;
+  for (const value of values) if (Number.isNaN(value)) count += 1;
+  return count;
 }
 
 export function categoryDomain(count: number): Range {

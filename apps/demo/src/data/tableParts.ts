@@ -7,7 +7,7 @@ import { decideTexts, isMissing, MAX_NUMBER, MAX_SAMPLE_ROWS, READINGS, SAMPLE_S
 export const MAX_NAMES = 20_000;
 /** The latest time that a date can hold. */
 const MAX_DATE_MS = 8.64e15;
-const NO_NUMBERS: NumberSummary = { decimals: 0, isInteger: true, isSingle: true, max: -Infinity, min: Infinity };
+const NO_NUMBERS: NumberSummary = { decimals: 0, isInteger: true, isSingle: true, max: -Infinity, min: Infinity, missing: 0 };
 
 /** What a part of a file says about one column. The values stay with the reader. */
 export interface ColumnReport {
@@ -177,7 +177,7 @@ function writeBlock({ codes, numbers, other }: Block, target: ColumnTarget, valu
 
 export const summarize = (summaries: readonly NumberSummary[]): NumberSummary => summaries.reduce((a, b) => ({
   decimals: Math.max(a.decimals, b.decimals), isInteger: a.isInteger && b.isInteger, isSingle: a.isSingle && b.isSingle,
-  max: b.max > a.max ? b.max : a.max, min: b.min < a.min ? b.min : a.min,
+  max: b.max > a.max ? b.max : a.max, min: b.min < a.min ? b.min : a.min, missing: a.missing + b.missing,
 }), NO_NUMBERS);
 
 /** Collects the values of one column in one part. */

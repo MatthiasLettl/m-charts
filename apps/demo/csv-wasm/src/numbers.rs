@@ -547,11 +547,12 @@ pub unsafe extern "C" fn summarize(values: *mut f64, count: usize) {
     let state = state();
     let numbers = unsafe { core::slice::from_raw_parts_mut(values, count) };
     let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
-    let (mut is_integer, mut is_single) = (true, true);
+    let (mut is_integer, mut is_single, mut missing) = (true, true, 0);
     for value in numbers.iter().copied() {
         min = if value < min { value } else { min };
         max = if value > max { value } else { max };
         let is_missing = value.is_nan();
+        missing += u32::from(is_missing);
         is_integer &= round(value.abs()) == value.abs() || is_missing;
         is_single &= value as f32 as f64 == value || is_missing;
     }
@@ -587,4 +588,5 @@ pub unsafe extern "C" fn summarize(values: *mut f64, count: usize) {
     state.decimals = decimals;
     state.is_single = u32::from(is_single);
     state.is_stored_single = u32::from(fits);
+    state.missing = missing;
 }

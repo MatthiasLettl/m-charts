@@ -135,9 +135,9 @@ export class ColumnMerge {
   }
 
   private async finishNumbers(key: string, isAmbiguous: boolean, isOther: boolean): Promise<FinishedColumn | null> {
-    const { isInteger: integer, isSingle, max, min, ...summary } = this.summaries[isOther ? 1 : 0];
+    const { isInteger: integer, isSingle, max, min, missing, ...summary } = this.summaries[isOther ? 1 : 0];
     if (min > max) return null;
-    const base = { key, label: this.label };
+    const base = { key, label: this.label, missing };
     const result = { codes: this.parts.map(() => null), isAmbiguous, isOther };
     if (this.content.kind === 'time') {
       const domain = max > min ? coverSingle({ max: max - min, min: 0 }, 0, max - min) : { max: 1000, min: -1000 };

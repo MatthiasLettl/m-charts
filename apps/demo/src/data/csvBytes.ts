@@ -17,6 +17,7 @@ export interface NumberSummary {
   /** Larger than `min` when all values are missing. */
   readonly max: number;
   readonly min: number;
+  readonly missing: number;
 }
 
 /** Numbers in half the memory, as long as every digit survives. */
@@ -42,7 +43,7 @@ interface Exports {
 const FIELD = {
   cells: 1, delimiter: 8, end: 11, firstDifference: 20, input: 0, isCut: 16, longRows: 13, names: 5, others: 3, otherUnreadable: 19,
   rowCount: 12, rows: 4, shortRows: 14, skip: 15, unreadable: 18, unusual: 17, values: 2, width: 6,
-  decimals: 27, isInteger: 26, isSingle: 28, isStoredSingle: 29, max: 12, min: 11,
+  decimals: 27, isInteger: 26, isSingle: 28, isStoredSingle: 29, missing: 30, max: 12, min: 11,
 } as const;
 
 /** Rows that are read at a time. Their cells and values fit into the cache of the processor. */
@@ -176,7 +177,7 @@ export class CsvBytes {
     this.wasm.summarize(numbers.byteOffset, numbers.length);
     const [decimals, isInteger, isSingle] = [this.get('decimals'), this.get('isInteger') === 1, this.get('isSingle') === 1];
     const start = this.state / 2;
-    const summary = { decimals, isInteger, isSingle, max: this.f64[start + FIELD.max]!, min: this.f64[start + FIELD.min]! };
+    const summary = { decimals, isInteger, isSingle, max: this.f64[start + FIELD.max]!, min: this.f64[start + FIELD.min]!, missing: this.get('missing') };
     const isStoredSingle = this.get('isStoredSingle') === 1;
     return {
       stored: {

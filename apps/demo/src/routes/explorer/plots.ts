@@ -9,7 +9,7 @@ import {
   type DefaultScatterAxesOptions, type DefaultScatterBindingsOptions,
   type HistogramPlotInstance, type LinePlotInstance, type MapPlotInstance, type MapViewport, type ParallelPlotInstance, type PlotLink, type ScatterPlotInstance, type SharedGpu, type TablePlotInstance,
 } from '@matthiaslettl/m-charts';
-import { categoryDomain, findExtent, formatTick, formatValue, getCategoryColors, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
+import { categoryDomain, countMissing, findExtent, formatTick, formatValue, getCategoryColors, roundIntegerDomain, type ExplorerTable, type Range, type TableColumn } from '../../data/explorerTable.ts';
 import type { ExplorerTexts } from '../../intl/texts/explorer.ts';
 import type { DemoRenderer } from '../../state/demoRenderer.ts';
 import type { ThemeMode } from '../../state/themeMode.ts';
@@ -549,7 +549,7 @@ export async function createParallel(
   }, {
     // The axes reach over round ranges instead of the smallest and largest value.
     preparedDomainsByAxis: Object.fromEntries(axes.map(({ domain, key }) => [key, { ...domain, span: domain.max - domain.min }])),
-    preparedMissingValueCountByAxis: Object.fromEntries(axes.map(({ key, values }) => [key, countMissing(values)])),
+    preparedMissingValueCountByAxis: Object.fromEntries(axes.map((column) => [column.key, countMissing(column)])),
     trustedEncodedTypedColumns: true,
   });
   const plot = await createParallelPlot(host, {
@@ -612,10 +612,4 @@ export async function createParallel(
     setTheme: (mode) => plot.update({ theme: getParallelFastTheme(mode) }),
     steps: STEPS,
   };
-}
-
-function countMissing(values: TableColumn['values']): number {
-  let missing = 0;
-  if (!(values instanceof Uint8Array)) for (const value of values) if (Number.isNaN(value)) missing += 1;
-  return missing;
 }

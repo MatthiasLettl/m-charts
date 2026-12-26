@@ -50,6 +50,7 @@ pub struct State {
     /// Whether single precision holds every value as it is.
     is_single: u32,
     is_stored_single: u32,
+    missing: u32,
 }
 
 pub const ESCAPED: u32 = 1 << 31;

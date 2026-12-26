@@ -138,7 +138,7 @@ class TableBuilder {
     const rows = rowCount <= 2 ** 24 ? new Float32Array(rowCount) : new Float64Array(rowCount);
     for (let row = 0; row < rowCount; row += 1) rows[row] = row + 1;
     const extent = { max: rowCount, min: 1 };
-    columns.push({ domain: roundDomain(extent), extent, integer: true, key: 'row', kind: 'number', label: 'Row number', values: rows });
+    columns.push({ domain: roundDomain(extent), extent, integer: true, key: 'row', kind: 'number', label: 'Row number', missing: 0, values: rows });
     return { ...notes, ambiguousDates, ambiguousNumbers, columns, leftOut, rowCount, totalRows, unreadable };
   }
 }
@@ -236,6 +236,8 @@ export class CsvRows {
   private read(text: string, isLast: boolean): string {
     const { delimiter } = this;
     let rowStart = 0;
+    // Kept for the next cells, as looking for a mark that never comes takes long.
+    let next = -1;
     while (rowStart < text.length) {
       const cells: string[] = [];
       let at = rowStart;
@@ -258,8 +260,9 @@ export class CsvRows {
         }
         if (lineEnd === -1 && !isLast) return text.slice(rowStart);
         const end = lineEnd === -1 ? text.length : lineEnd;
-        const next = text.indexOf(delimiter, at);
-        const isInner = next !== -1 && next < end;
+        if (next < at) next = text.indexOf(delimiter, at);
+        if (next === -1) next = Infinity;
+        const isInner = next < end;
         const cellEnd = isInner ? next : text[end - 1] === '\r' && end > at ? end - 1 : end;
         // Text after the closing quote means that the quotes belong to the value.
         cells.push(quoted !== null && text.slice(at, cellEnd).trim() === '' ? quoted : text.slice(cellStart, cellEnd));
