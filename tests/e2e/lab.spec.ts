@@ -364,7 +364,7 @@ test('stars that do not arrive leave the ones before, and say so', async ({ page
   if (!HAS_GPU) return;
   // The same rows are other stars after a change.
   await page.evaluate(() => { Object.assign(window, { isFull: false }); });
-  await stars.getByRole('radio', { checked: false }).last().click();
+  await stars.getByRole('radio', { checked: false }).first().click();
   await expect(page.getByTestId('lab-selected')).toHaveCount(0);
   await expect(page.getByTestId('lab-arriving')).toHaveCount(0);
 });
