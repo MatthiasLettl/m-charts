@@ -1,4 +1,6 @@
+import type { KernelNumbers } from './rowKernelProgram.js';
 import { ROWS_PER_STEP, runNow, type RowWork } from './rowWork.js';
+import { sortOnWorkers, type SortNumbers, type SortOptions } from './sortThreads.js';
 
 /** Shorter parts are sorted by insertion. */
 const SMALL = 48;
@@ -22,6 +24,13 @@ export function sortRows(rows: Uint32Array, values: ArrayLike<number>): Uint32Ar
 /** The same with pauses in between. */
 export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): RowWork<void> {
   const { length } = rows;
+  if (length >= MANY && ArrayBuffer.isView(values)) {
+    const sorted = yield* sortColumn(values as KernelNumbers, { rows });
+    if (sorted !== undefined) {
+      if (sorted !== null) rows.set(sorted);
+      return;
+    }
+  }
   const range: ValueRange = { isSorted: true, last: -Infinity, max: -Infinity, min: Infinity };
   for (let start = 0; start < length; start += ROWS_PER_STEP) {
     measureRows(rows, values, range, start, Math.min(length, start + ROWS_PER_STEP));
@@ -69,6 +78,19 @@ export function* sortRowsInSteps(rows: Uint32Array, values: ArrayLike<number>): 
     else if (end - start > 1) insertRows(rows, values, start, end);
     start = end;
   }
+}
+
+/** Sorts rows on all cores, see `sortOnWorkers`. Undefined when that does not work. */
+export function sortColumn(values: SortNumbers, options: Omit<SortOptions, 'sortFew'> = {}): RowWork<Uint32Array | null | undefined> {
+  return sortOnWorkers(values, { ...options, * sortFew(few) {
+    const sign = options.isDescending ? -1 : 1;
+    const first = values[few[0]!]!;
+    // Whole numbers with nearly the same key are close to each other.
+    const own = Float64Array.from(few, (row) => sign * (typeof first === 'bigint' ? Number(values[row] as bigint - first) : values[row] as number));
+    const order = Uint32Array.from(few, (_, index) => index);
+    yield* sortRowsInSteps(order, own);
+    few.set(order.map((index) => few[index]!));
+  } });
 }
 
 interface ValueRange {

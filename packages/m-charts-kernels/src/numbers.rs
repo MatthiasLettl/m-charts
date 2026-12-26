@@ -13,13 +13,27 @@ pub const FLOOR: u32 = 2;
 pub const NEGATE: u32 = 3;
 pub const ROUND: u32 = 4;
 pub const SQRT: u32 = 5;
-pub const ADD: u32 = 6;
-pub const SUBTRACT: u32 = 7;
-pub const MULTIPLY: u32 = 8;
-pub const DIVIDE: u32 = 9;
-pub const MAX: u32 = 10;
-pub const MIN: u32 = 11;
+pub const LOG: u32 = 6;
+pub const LOG10: u32 = 7;
+pub const EXP: u32 = 8;
+pub const ADD: u32 = 9;
+pub const SUBTRACT: u32 = 10;
+pub const MULTIPLY: u32 = 11;
+pub const DIVIDE: u32 = 12;
+pub const MAX: u32 = 13;
+pub const MIN: u32 = 14;
+pub const POWER: u32 = 15;
+pub const MODULO: u32 = 16;
 // Everything else is the second number where the first one is missing.
+
+#[link(wasm_import_module = "host")]
+unsafe extern "C" {
+    // The functions of the browser, so that a kernel has the same results as its scripts.
+    safe fn log(value: f64) -> f64;
+    safe fn log10(value: f64) -> f64;
+    safe fn exp(value: f64) -> f64;
+    safe fn pow(base: f64, exponent: f64) -> f64;
+}
 
 /// Not a number for every value that is not finite.
 #[inline(always)]
@@ -55,6 +69,27 @@ pub fn step(code: u32, numbers: &mut Numbers, other: &[f64], is_same: bool, rows
             }
         };
     }
+    // One row at a time, with both values finite.
+    macro_rules! each {
+        ($apply:expr) => {
+            for (row, number) in numbers[..rows].iter_mut().enumerate() {
+                let second = if is_same { other[0] } else { other[row] };
+                *number = if number.is_finite() && second.is_finite() {
+                    $apply(*number, second)
+                } else {
+                    f64::NAN
+                };
+            }
+        };
+    }
+    match code {
+        LOG => return each!(|value, _| log(value)),
+        LOG10 => return each!(|value, _| log10(value)),
+        EXP => return each!(|value, _| exp(value)),
+        POWER => return each!(pow),
+        MODULO => return each!(|a: f64, b: f64| a % b),
+        _ => {}
+    }
     let other = other.as_ptr().cast::<v128>();
     let stride = usize::from(!is_same);
     macro_rules! two {
@@ -72,7 +107,7 @@ pub fn step(code: u32, numbers: &mut Numbers, other: &[f64], is_same: bool, rows
         CEIL => one!(f64x2_ceil),
         FLOOR => one!(f64x2_floor),
         NEGATE => one!(f64x2_neg),
-                ROUND => one!(round),
+        ROUND => one!(round),
         SQRT => one!(f64x2_sqrt),
         ADD => two!(f64x2_add),
         SUBTRACT => two!(f64x2_sub),
@@ -130,6 +165,17 @@ pub fn keep(numbers: &mut Numbers, mask: &Mask, rows: usize) {
     }
 }
 
+/// Takes each number as a place in a table. All that is no place of it gets no value.
+pub fn look_up(numbers: &mut Numbers, table: &[f64], rows: usize) {
+    for number in numbers[..rows].iter_mut() {
+        let place = *number as u32;
+        *number = match table.get(place as usize) {
+            Some(value) if f64::from(place) == *number => *value,
+            _ => f64::NAN,
+        };
+    }
+}
+
 /// Marks the rows where the first number is less (1), equal (2) or greater (4) than the second one, or several of these.
 pub fn compare(code: u32, first: &Numbers, second: &Numbers, rows: usize, out: &mut Mask) {
     let (first, second) = (lanes(first), lanes(second));
@@ -171,4 +217,48 @@ pub fn to_codes(numbers: &Numbers, kind: u32, rows: usize, out: &mut Painted) ->
         fill!(u16)
     }
     same
+}
+
+/// Nanoseconds since 1970 from whole numbers that count from `origin`.
+pub fn to_epochs(numbers: &mut Numbers, origin: i64, rows: usize) {
+    for number in numbers[..rows].iter_mut() {
+        *number = if number.is_finite() {
+            // Rounds once, as a conversion of the exact time does.
+            match origin.checked_add(*number as i64) {
+                Some(epoch) if number.abs() < 9e18 => epoch as f64,
+                _ => (i128::from(origin) + *number as i128) as f64,
+            }
+        } else {
+            f64::NAN
+        };
+    }
+}
+
+/// The time from one number to another one plus `shift`. Either of them can have the bits of a 64-bit integer.
+pub fn elapse(to: &mut Numbers, from: &Numbers, is_whole: [bool; 2], shift: i64, rows: usize) {
+    let read = |value: f64, is_whole: bool| {
+        if is_whole {
+            i128::from(value.to_bits() as i64)
+        } else {
+            value as i128
+        }
+    };
+    for (to, from) in to[..rows].iter_mut().zip(from) {
+        *to = match is_whole {
+            [true, true] if shift == 0 => {
+                let (a, b) = (to.to_bits() as i64, from.to_bits() as i64);
+                match a.checked_sub(b) {
+                    Some(time) => time as f64,
+                    None => (i128::from(a) - i128::from(b)) as f64,
+                }
+            }
+            [false, false] if shift == 0 => *to - finite_number(*from),
+            _ if !is_whole[0] && !to.is_finite() || !is_whole[1] && !from.is_finite() => f64::NAN,
+            _ => (read(*to, is_whole[0]) - read(*from, is_whole[1]) + i128::from(shift)) as f64,
+        };
+    }
+}
+
+fn finite_number(value: f64) -> f64 {
+    if value.is_finite() { value } else { f64::NAN }
 }

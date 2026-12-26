@@ -68,14 +68,23 @@ export type RowKernel =
 
 /** Calculates a 64-bit float for each row. Numbers that are not finite stand for a missing value. */
 export type NumberKernel =
-  | { readonly op: 'column'; readonly values: KernelNumbers }
+  | { readonly op: 'column'; readonly values: BigInt64Array | KernelNumbers }
   | { readonly op: 'number'; readonly value: number }
   /** A missing value stays missing. */
   | { readonly op: typeof UNARY_STEPS[number]; readonly number: NumberKernel }
   /** Missing unless both values are there. Only `coalesce` takes the second one for a missing first one. */
   | { readonly op: typeof BINARY_STEPS[number]; readonly numbers: readonly [NumberKernel, NumberKernel] }
+  /** The number at this place of a table, and a missing value for everything that is no place of it. */
+  | { readonly op: 'lookup'; readonly number: NumberKernel; readonly table: Float64Array }
+  /** Nanoseconds since 1970, from a whole number of them since `origin`. */
+  | { readonly op: 'epoch'; readonly number: NumberKernel; readonly origin: bigint }
+  /** Nanoseconds from the first to the second time. */
+  | { readonly op: 'elapsed'; readonly times: readonly [KernelTimes, KernelTimes] }
   /** `number` in the rows, and `otherwise` in all others. */
   | { readonly op: 'pick'; readonly number: NumberKernel; readonly otherwise: NumberKernel; readonly rows: RowKernel };
+
+/** Exact times: nanoseconds since 1970, or whole numbers of them since `origin`. */
+export type KernelTimes = { readonly epochs: BigInt64Array } | { readonly number: NumberKernel; readonly origin: bigint };
 
 /** Writes a number for each row. */
 export interface RowWriting {
@@ -227,8 +236,34 @@ export interface LineCounting {
   readonly width: number;
 }
 
+/** The parts that rows belong to. Each code is below `count`. */
+export interface KernelParts {
+  readonly codes?: Uint8Array | Uint16Array | Uint32Array;
+  readonly count: number;
+  /** The rows of each part follow each other, which allows any number of parts. */
+  readonly isGrouped?: boolean;
+}
+
+/** Values that a block has to know about others, see `RowSubtraction`. */
+export const getKnownParts = ({ count, isGrouped }: KernelParts): number => isGrouped ? 1 : count;
+
+/**
+ * Subtracts the value of the marked row before each one, or with `isForward` its own from the one after it. Both belong to the same part.
+ * Without `known`, it only finds the last or first value of each part in a block: these values, and then the number of each part from one on, or zero without a value.
+ */
+export interface RowSubtraction {
+  readonly difference: BigInt64Array | NumberKernel;
+  readonly isForward: boolean;
+  /** For a row without another one, or without a value. */
+  readonly missing: number;
+  readonly parts: KernelParts;
+  readonly rows: RowKernel;
+  /** The same numbers for what is before each block, or after it. */
+  readonly known?: Float64Array;
+}
+
 export type BlockKernel =
-  | FormPainting | LineCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting;
+  | FormPainting | RowSubtraction | LineCounting | OrderCheck | PeakSearch | PlaceCounting | RowCounting | RowKernel | RowPacking | RowPainting | RowWriting;
 
 const OP_BYTES = 32;
 const SLOT_COUNT = 16;
@@ -269,8 +304,8 @@ const ADD_CELLS = 29;
 const COUNT_PLACES = 30;
 const KEEP_PLACES = 31;
 /** In the order of `numbers.rs`. */
-export const UNARY_STEPS = ['abs', 'ceil', 'floor', 'negate', 'round', 'sqrt'] as const;
-export const BINARY_STEPS = ['add', 'subtract', 'multiply', 'divide', 'max', 'min', 'coalesce'] as const;
+export const UNARY_STEPS = ['abs', 'ceil', 'floor', 'negate', 'round', 'sqrt', 'log', 'log10', 'exp'] as const;
+export const BINARY_STEPS = ['add', 'subtract', 'multiply', 'divide', 'max', 'min', 'power', 'modulo', 'coalesce'] as const;
 /** One for less, two for equal, four for greater. */
 const COMPARISONS = { eq: 2, lt: 1, lte: 3, ne: 5 } as const;
 const FIND_PEAKS = 32;
@@ -279,6 +314,12 @@ const HOLD = 34;
 const FADE = 35;
 const PACK_FORMS = 36;
 const PAINT_NUMBERS = 37;
+const LOOK_UP = 38;
+const FIND_ENDS = 39;
+const BITS_OF = 42;
+const TO_EPOCHS = 43;
+const ELAPSE = 44;
+const SUBTRACT_ROWS = 45;
 const PACK = 40;
 const COUNT_LINES = 41;
 /** Where a table of lines is, counted from the start of its program. */
@@ -316,6 +357,8 @@ interface Step {
 export interface ProgramColumn {
   /** Masks have one word for 32 rows, which is a shift of five. */
   readonly shift: number;
+  /** How many values each block has instead, whatever its number of rows is. */
+  readonly blockLength?: number;
   readonly values: KernelColumn;
 }
 
@@ -373,6 +416,20 @@ export function compile(
       depth -= 1;
       numberDepth -= 1;
       return steps;
+    }
+    if (node.op === 'lookup') return [...calculate(node.number), { a: node.table.length, code: LOOK_UP, table: toBytes(node.table) }];
+    if (node.op === 'epoch') return [...calculate(node.number), { code: TO_EPOCHS, min: node.origin }];
+    if (node.op === 'elapsed') {
+      const isWhole = node.times.map((time) => 'epochs' in time);
+      const [from, to] = node.times.map((time) => 'epochs' in time ? 0n : time.origin) as [bigint, bigint];
+      const steps = [node.times[1], node.times[0]].flatMap((time) => {
+        if ('number' in time) return calculate(time.number);
+        numberDepth += 1;
+        deepestNumber = Math.max(deepestNumber, numberDepth);
+        return [{ a: slot(time.epochs), code: BITS_OF }];
+      });
+      numberDepth -= 1;
+      return [...steps, { a: Number(isWhole[1]), b: Number(isWhole[0]), code: ELAPSE, min: to - from }];
     }
     if (isIn(UNARY_STEPS, node.op)) {
       return [...calculate((node as { readonly number: NumberKernel }).number), { a: UNARY_STEPS.indexOf(node.op), code: STEP }];
@@ -527,8 +584,20 @@ export function compile(
     writeSteps(table, 0, { ...steps, above: 0, high: 0, low: 0 });
     return [{ a: slot(steps.values), code: PACK, table }];
   };
+  const subtractRows = ({ difference, isForward, known, missing, parts, rows }: RowSubtraction): Step[] => {
+    const { codes, count, isGrouped = false } = parts;
+    const table = new Uint8Array(32);
+    const isWhole = difference instanceof BigInt64Array;
+    new Float64Array(table.buffer).set([missing]);
+    new Uint32Array(table.buffer, 8).set([count, codes?.BYTES_PER_ELEMENT ?? 0, Number(isForward), Number(isWhole), Number(isGrouped)]);
+    const values = isWhole ? [{ a: slot(difference), code: BITS_OF }] : calculate(difference);
+    const steps = [...write(rows), ...values];
+    const a = codes === undefined ? 0 : slot(codes);
+    if (known === undefined) return [...steps, { a, code: FIND_ENDS, table }];
+    return [...steps, { a, b: columns.push({ blockLength: getKnownParts(parts) * 2, shift: 0, values: known }) - 1, code: SUBTRACT_ROWS, table }];
+  };
   const findPeaks = ({ peaks, rows }: PeakSearch): Step[] => [...write(rows), { a: slot(peaks), b: typeOf(peaks), code: FIND_PEAKS }];
-  const steps = 'op' in kernel ? write(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
+  const steps = 'op' in kernel ? write(kernel) : 'difference' in kernel ? subtractRows(kernel) : 'peaks' in kernel ? findPeaks(kernel) :
     'ascending' in kernel ? [{ a: slot(kernel.ascending), b: typeOf(kernel.ascending), code: CHECK_ORDER }] : 'cells' in kernel ? tally(kernel) : 'places' in kernel ? countPlaces(kernel) :
     'number' in kernel ? writeNumbers(kernel) : 'paints' in kernel ? paintAll(kernel) : 'rotation' in kernel ? packForms(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
@@ -550,6 +619,7 @@ export function compile(
     view.setUint32(at + 4, a, true);
     view.setUint32(at + 8, b, true);
     view.setUint32(at + 12, table === undefined ? c : base + tables[index]!, true);
+    isPossible &&= typeof min !== 'bigint' || BigInt.asIntN(64, min) === min;
     if (typeof min === 'bigint') view.setBigInt64(at + 16, min, true);
     else view.setFloat64(at + 16, min, true);
     if (typeof max === 'bigint') view.setBigInt64(at + 24, max, true);
@@ -561,6 +631,7 @@ export function compile(
     }
     if (zones !== undefined) zoned.push({ at: base + at + 12, step: { max: max as number, min: min as number, zones } });
   });
+  if (!isPossible) return null;
   const tallyAt = tables.at(-1)!;
   return {
     bytes, columns, foundCount: 1 + measureCount * 3, opCount: steps.length,
@@ -741,6 +812,8 @@ export interface BlockOutput {
   readonly place: 'mask' | 'numbers' | 'painted';
   /** How many numbers each block writes, whatever its number of rows is. */
   readonly blockLength?: number;
+  /** Each number goes to its own row then, counted from `at`. */
+  readonly isScattered?: boolean;
 }
 
 /** Numbers that some rows write. */
