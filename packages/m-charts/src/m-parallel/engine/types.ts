@@ -16,6 +16,7 @@ import type {
   ParallelWebgl2RendererSetupMetrics,
   ParallelWebgl2SegmentRendererOptions,
   ParallelWebgl2SelectedUpdateMetrics,
+  ParallelWebgpuPackedPage,
 } from '../core/index.js';
 import type { ParallelFastTheme, ParallelWebgl2DensityDiagnostics } from '../core/webglSegmentRenderer.js';
 import type { ParallelRenderMode } from '../core/density.js';
@@ -57,6 +58,10 @@ export interface ParallelFastRendererLike {
   updateTheme(theme: ParallelFastTheme | undefined): void;
   /** @internal Optional resident-buffer update for creation-bound client views. */
   updateClientViewBuffers?(buffers: ParallelBuffers): Promise<void>;
+  /** @internal Shows rows that a stream has added at the end. Returns false if they need a call of `draw`. */
+  appendRows?(buffers: ParallelBuffers, packedPages: readonly ParallelWebgpuPackedPage[]): boolean;
+  /** @internal Resolves when the picture shows all rows. */
+  settle?(): Promise<void>;
   updateAxisViewports?(
     axisViewports: ParallelAxisViewports,
     options?: { phase: 'commit' | 'preview' },

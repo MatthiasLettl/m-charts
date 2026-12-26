@@ -1,3 +1,4 @@
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { yieldToPage } from '../../plot-engine/core/rowWork.js';
 import { BrushSelection, getMarkedRows } from '../../m-parallel/core/brushSelection.js';
 import {
@@ -87,10 +88,12 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   private readonly marked: (MarkedRows | null)[] = [null, null, null];
   private requested: { buffers: ParallelBuffers; selected?: MarkedRows } | null = null;
   private readonly rows: (LineRows | null)[] = [null, null, null];
+  private rowsVersion = 0;
   private selection = 0;
   private sourceBuilds = 0;
   private sourceUploadBytes = 0;
   private theme: ParallelFastTheme;
+  /** Changes with the view or the values, but not when a stream adds rows. */
   private version = 0;
   private viewports: ParallelAxisViewports = {};
   private wasmSelection: ParallelWebgpuWasmSelectionSession | null = null;
@@ -104,24 +107,22 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   ) {
     this.theme = options.theme ?? DEFAULT_THEME;
     this.lineOpacityScale = normalizeOpacityScale(options.lineOpacityScale);
-    const renderMode = resolveParallelRenderMode(capacityOf(buffers), buffers.axisCount, options);
-    const segmentCount = Math.max(0, buffers.axisCount - 1) * buffers.recordCount;
     this.setupMetrics = {
       blendMode: 'src-alpha-one-minus-src-alpha',
       densityMode: 'webgpu-pairwise-screen-bin-continuous-color',
-      lineAlpha: renderMode === 'direct' ? PARALLEL_DIRECT_LINE_ALPHA : PARALLEL_DENSITY_BASE_ALPHA,
+      lineAlpha: 0,
       lineOpacityScale: this.lineOpacityScale,
       selectedLineAlpha: PARALLEL_DENSITY_SELECTED_ALPHA,
-      segmentCount, uploadMs: 0, vertexCount: segmentCount * 2,
+      segmentCount: 0, uploadMs: 0, vertexCount: 0,
     };
     this.diagnostics = {
       aggregationBackend: 'typescript',
       aggregationBackendPreference: options.aggregationBackend ?? 'auto',
       backend: 'webgpu',
       coordinateQuantizationBits: 16,
-      directRecordCount: resolveParallelDirectRecordCount(buffers.recordCount, buffers.axisCount, options.directSegmentLimit),
+      directRecordCount: 0,
       hoverFallbackCount: 0,
-      hoverSearchRecordCount: buffers.recordCount,
+      hoverSearchRecordCount: 0,
       initialized: false,
       lastHoverResolveMs: 0,
       lastHoverUsedFullPopulation: false,
@@ -130,12 +131,13 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       refinedRecordCount: 0,
       refinementQualifiedRecordCount: 0,
       refinementStride: 1,
-      renderMode,
-      representativeRecordCount: resolveParallelRepresentativeRecordCount(capacityOf(buffers), options.representativeRecordLimit),
+      renderMode: 'direct',
+      representativeRecordCount: 0,
       selectedCount: 0,
       styleMode: styleModeOf(buffers),
       timestampQuerySupported: false,
     };
+    this.updateRowCount();
     this.updateRows();
     let resolveInteractive!: () => void;
     let rejectInteractive!: (error: unknown) => void;
@@ -169,36 +171,26 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     };
   }
 
-  /** @internal Adds rows that a decoder has packed already. */
-  async appendPackedPage(packedPage: ParallelWebgpuPackedPage, nextBuffers: ParallelBuffers): Promise<void> {
+  /** @internal Shows rows that a stream has added at the end of the same axes. A decoder may have packed them already. */
+  appendRows(buffers: ParallelBuffers, packedPages: readonly ParallelWebgpuPackedPage[]): boolean {
+    this.buffers = buffers;
+    // A copy of the data in WebAssembly would have to start over.
+    if (this.wasmSelection !== null) this.diagnostics = { ...this.diagnostics, aggregationBackend: 'typescript' };
+    this.wasmSelection = null;
+    this.updateRowCount();
+    this.setRows(0, {
+      buffers, count: buffers.recordCount, series: this.rows[0]?.series ?? {}, styled: buffers.styleBuffers !== undefined, version: 0,
+    });
+    this.gpu?.pages.extend(buffers, packedPages);
+    this.gpu?.loop.refresh();
+    return true;
+  }
+
+  /** @internal Resolves when the picture shows all rows. */
+  async settle(): Promise<void> {
     await this.interactive;
     await this.gpu?.pages.loading;
-    const { buffers, gpu } = this;
-    if (this.disposed || gpu === null) return;
-    const capacity = capacityOf(buffers);
-    if (
-      packedPage.start !== buffers.recordCount || packedPage.count <= 0 ||
-      nextBuffers.recordCount !== buffers.recordCount + packedPage.count ||
-      nextBuffers.axisCount !== buffers.axisCount ||
-      nextBuffers.axisOrder.some((axis, index) => axis !== buffers.axisOrder[index]) ||
-      Math.max(buffers.recordCount, nextBuffers.webgpuPackedData?.streamingCapacity ?? nextBuffers.recordCount) !== capacity ||
-      nextBuffers.recordCount > capacity
-    ) throw new Error('The streamed parallel page is incompatible with the resident renderer.');
-
-    // The plot and the renderer share this object.
-    Object.assign(buffers, nextBuffers);
-    this.wasmSelection = null;
-    gpu.pages.append(packedPage);
-    this.updateRows();
-    this.diagnostics = {
-      ...this.diagnostics,
-      directRecordCount: resolveParallelDirectRecordCount(buffers.recordCount, buffers.axisCount, this.options.directSegmentLimit),
-      hoverSearchRecordCount: buffers.recordCount,
-    };
-    this.setupMetrics.segmentCount = Math.max(0, buffers.axisCount - 1) * buffers.recordCount;
-    this.setupMetrics.vertexCount = this.setupMetrics.segmentCount * 2;
-    gpu.loop.refresh();
-    if (buffers.recordCount >= capacity) await this.settle();
+    if (this.gpu !== null && this.isVisible()) await this.gpu.loop.settle();
   }
 
   getClientViewStatus() {
@@ -446,6 +438,7 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
       const { gpu } = this;
       const before = gpu?.pages.uploadBytes ?? 0;
       const { rawValuesByAxis } = this.buffers;
+      this.version++;
       this.buffers = next;
       if (rawValuesByAxis !== next.rawValuesByAxis) this.updateWasmSelection();
       gpu?.pages.update(next);
@@ -460,9 +453,21 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
     }
   }
 
-  /** Resolves when the picture shows the latest rows. */
-  private async settle(): Promise<void> {
-    if (this.gpu !== null && this.isVisible()) await this.gpu.loop.settle();
+  /** What depends on the number of rows, also on those that a stream has announced. */
+  private updateRowCount(): void {
+    const { buffers: { axisCount, recordCount }, options, setupMetrics } = this;
+    const capacity = capacityOf(this.buffers);
+    const renderMode = resolveParallelRenderMode(capacity, axisCount, options);
+    this.diagnostics = {
+      ...this.diagnostics,
+      directRecordCount: resolveParallelDirectRecordCount(recordCount, axisCount, options.directSegmentLimit),
+      hoverSearchRecordCount: recordCount, renderMode,
+      representativeRecordCount: resolveParallelRepresentativeRecordCount(capacity, options.representativeRecordLimit),
+    };
+    setupMetrics.lineAlpha = renderMode === 'direct' ? PARALLEL_DIRECT_LINE_ALPHA : PARALLEL_DENSITY_BASE_ALPHA;
+    setupMetrics.segmentCount = Math.max(0, axisCount - 1) * recordCount;
+    setupMetrics.vertexCount = setupMetrics.segmentCount * 2;
+    this.gpu?.field.setBins(renderMode === 'direct' ? undefined : this.binResolution);
   }
 
   private updateRows(): void {
@@ -475,20 +480,22 @@ export class ParallelWebgpuRenderer implements ParallelFastRendererLike {
   }
 
   private setMarkedRows(layer: number, marked: MarkedRows): void {
-    if (!hasSameRows(this.marked[layer], marked)) {
+    const previous = this.marked[layer]!;
+    if (!hasSameRows(previous, marked)) {
       this.marked[layer] = marked;
-      this.markLayer(layer);
+      this.markLayer(layer, continues(marked, previous) ? this.rows[layer]?.series ?? {} : undefined);
     }
     this.gpu?.loop.refresh();
   }
 
-  private markLayer(layer: number): void {
+  /** `series` is for rows that a stream adds to the ones before. */
+  private markLayer(layer: number, series?: object): void {
     const rows = createMarkedLayer(this.buffers, this.marked[layer]!);
-    this.setRows(layer, rows && { ...rows, version: 0 });
+    this.setRows(layer, rows && { ...rows, series, version: 0 });
   }
 
   private setRows(layer: number, rows: LineRows | null): void {
-    this.rows[layer] = rows === null ? null : { ...rows, layer, version: ++this.version };
+    this.rows[layer] = rows === null ? null : { ...rows, layer, version: ++this.rowsVersion };
     this.gpu?.field.setLayer(layer, this.rows[layer]!);
   }
 

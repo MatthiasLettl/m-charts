@@ -13,6 +13,7 @@ import {
 import { isCategoryParameter, prepareHistogramRows } from '../core/aggregationPlanner.js';
 import { SETTLED_MASK_MS } from '../core/binRows.js';
 import { HistogramRows, histogramIndexKey, registerHistogramRows } from '../core/histogramRows.js';
+import { continues } from '../../plot-engine/core/appendedRows.js';
 import { runInSlices } from '../../plot-engine/core/rowWork.js';
 import type { HistogramAggregationProvider } from './types.js';
 import {
@@ -48,6 +49,7 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   private readonly cache = new Map<HistogramSubplotId, CachedSubplot>();
   private counters: HistogramBuildCounters = { countedRows: 0, reusedSubplots: 0 };
   private fallbackReason: string | undefined;
+  private grownAt = -Infinity;
   private lastBuildMs = 0;
   /** The rows that are put in order at the moment. */
   private orderedRows: HistogramRows | null = null;
@@ -139,11 +141,13 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   ): Preparation {
     const startedAt = performance.now();
     const isSameData = known !== null && histogramIndexKey(known.columns) === histogramIndexKey(columns);
-    const rows = isSameData ? known.rows : new HistogramRows(columns.valuesByParameter, columns.ids.length);
+    const isLonger = !isSameData && known !== null && continues(columns, known.columns);
+    if (isLonger) this.grownAt = startedAt;
+    const rows = isSameData ? known.rows : isLonger ? known.rows.extend(columns) : new HistogramRows(columns.valuesByParameter, columns.ids.length);
     const schema = JSON.stringify(parameters);
     const fallbackReason = this.requestedBackend === 'typescript' ? undefined : findFallbackReason(columns, parameters, rows);
     if (!isSameData) {
-      this.cache.clear();
+      if (!isLonger) this.cache.clear();
       registerHistogramRows(columns, rows);
     }
     const added = [
@@ -179,7 +183,8 @@ export class AutoHistogramAggregationProvider implements HistogramAggregationPro
   private putInOrder(rows: HistogramRows): void {
     if (this.orderedRows === rows || rows.isInOrder() || typeof requestAnimationFrame !== 'function') return;
     clearTimeout(this.orderTimer);
-    if (rows.isDone()) {
+    // The order of a stream would not have the rows that follow.
+    if (rows.isDone() || performance.now() - this.grownAt < SETTLED_MASK_MS) {
       this.orderTimer = setTimeout(() => { if (this.preparation?.rows === rows) this.putInOrder(rows); }, SETTLED_MASK_MS);
       return;
     }

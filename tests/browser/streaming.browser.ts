@@ -1,0 +1,217 @@
+import {
+  createDefaultHistogramBindings, createDefaultLineBindings, createDefaultMapBindings, createDefaultParallelBindings, createDefaultScatterBindings,
+  createDefaultTableBindings, createHistogramStreamingPlot, createLineStreamingPlot, createMapStreamingPlot, createParallelStreamingPlot,
+  createScatterStreamingPlot, createTableStreamingPlot, type PlotRenderer,
+} from '@matthiaslettl/m-charts';
+import { createHost } from './dataCore.browser';
+import { createOperationColumns } from './operations.browser';
+
+export interface StreamRequest {
+  /** Rows in each batch. */
+  batch: number;
+  chart: 'histogram' | 'line' | 'map' | 'parallel' | 'scatter' | 'table';
+  /** Zooms and hovers in every frame while rows arrive. */
+  gestures?: boolean;
+  /** Rows in the first batch, for new rows behind many old ones. */
+  first?: number;
+  look?: 'bubble' | 'heatmap' | 'points';
+  /** Rows per second that the source sends. Without it the next batch is always ready. */
+  pace?: number;
+  /** Whether the source tells the number of rows at the start. */
+  isCounted?: boolean;
+  renderer: PlotRenderer;
+  rows: number;
+}
+
+interface Batch { count: number; start: number; x: Float32Array | Float64Array; y: Float32Array; z: Float32Array }
+
+const unit = { max: 1, min: 0 };
+const range = (min: number, size: number) => ({ max: min + size, min });
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+const round = (value: number) => Math.round(value * 10) / 10;
+
+/** Batches of the same few million values again and again. X grows with the rows for lines. */
+function createSource({ batch, chart, first = batch, pace, rows }: StreamRequest) {
+  const isGrowing = chart === 'line';
+  const poolRows = Math.max(first, Math.ceil(Math.min(rows, 4_000_000) / batch) * batch);
+  const { x, y, z } = createOperationColumns(poolRows);
+  const sent = { at: 0, batches: 0, rows: 0 };
+  async function* read(): AsyncGenerator<Batch> {
+    const startedAt = performance.now();
+    while (sent.rows < rows) {
+      const start = sent.rows;
+      const count = Math.min(rows - start, start === 0 ? first : batch);
+      const from = start === 0 ? 0 : (sent.batches * batch) % Math.max(batch, poolRows - batch + 1);
+      const part = (values: Float32Array) => values.subarray(from, from + count);
+      if (pace !== undefined && start > 0) {
+        const wait = startedAt + (start - first) / pace * 1000 - performance.now();
+        if (wait > 1) await sleep(wait);
+      }
+      let ownX: Batch['x'] = part(x);
+      if (isGrowing) {
+        ownX = new Float64Array(count);
+        for (let row = 0; row < count; row += 1) ownX[row] = start + row;
+      }
+      sent.batches += 1;
+      sent.rows += count;
+      sent.at = performance.now();
+      yield { count, start, x: ownX, y: part(y), z: part(z) };
+    }
+  }
+  return { read, sent };
+}
+
+async function* map<T, R>(source: AsyncIterable<T>, change: (value: T) => R): AsyncGenerator<R> {
+  for await (const value of source) yield change(value);
+}
+
+/** Creates a chart for the stream. `move` shows a part of the data that depends on a number from 0 to 1. */
+async function mount(
+  { batch, chart, first = batch, isCounted = true, look = 'points', renderer, rows }: StreamRequest, batches: AsyncIterable<Batch>, onMetrics: (metric: object) => void,
+) {
+  const host = createHost(1200, 800);
+  // Sources that know their rows by number need no texts.
+  const idsByCount = new Map<number, readonly string[]>();
+  const getIds = (count: number) => idsByCount.get(count) ?? idsByCount.set(count, new Array<string>(count).fill('')).get(count)!;
+  const count = isCounted ? { expectedCount: rows } : {};
+  const shared = { onMetrics, renderer };
+  if (chart === 'scatter' || chart === 'line') {
+    const create = (chart === 'line' ? createLineStreamingPlot : createScatterStreamingPlot) as typeof createScatterStreamingPlot;
+    const plot = await create(host, {
+      ...shared, axisMode: 'xy', mode: 'zoom', ...(chart === 'scatter' && { visualizationMode: look }),
+      dataSource: {
+        ...count, batches: map(batches, ({ count: size, x, y }) => ({ columns: { ids: getIds(size), x, y: { y } } })), idAt: String,
+        spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
+      },
+    });
+    plot.use(chart === 'line' ? createDefaultLineBindings() as never : createDefaultScatterBindings());
+    const width = chart === 'line' ? rows : 1;
+    return {
+      host, plot,
+      move: (offset: number) => plot.commands.setViewport({ x: range(0.1 * offset * width, (0.6 - 0.3 * offset) * width), yByPlot: { y: range(offset / 4, 0.7) } }, 'drag', 'preview'),
+    };
+  }
+  if (chart === 'map') {
+    const plot = await createMapStreamingPlot(host, {
+      ...shared,
+      dataSource: {
+        ...count, batches: map(batches, ({ count: size, x, y }) => ({ columns: { ids: getIds(size), x, y: { y } } })), idAt: String,
+        spec: { layers: [{ opacity: 0.5, size: 1.5, type: 'point', yKey: 'y' }] },
+      },
+    });
+    plot.use(createDefaultMapBindings());
+    return {
+      host, plot,
+      move: (offset: number) => plot.commands.setViewport({ bearing: 0, center: { x: 0.5 + offset * 0.1, y: 0.5 }, pitch: 0, zoom: 9 + offset }, 'drag', 'preview'),
+    };
+  }
+  if (chart === 'histogram') {
+    const plot = await createHistogramStreamingPlot(host, {
+      ...shared,
+      dataSource: {
+        ...count, batches: map(batches, ({ count: size, z }) => ({ columns: { ids: getIds(size), valuesByParameter: { z } } })),
+        spec: { mode: 'histogram', parameters: [{ domain: unit, key: 'z', kind: 'numeric', label: 'Z' }], subplots: [{ id: 'z', label: 'Z', parameterKey: 'z' }] },
+      },
+    });
+    plot.use(createDefaultHistogramBindings());
+    return {
+      host, plot,
+      move: (offset: number) => plot.commands.setViewport({ subplotById: { z: { x: range(0.1 + offset / 4, 0.6), y: plot.commands.getDataViewport().subplotById.z!.y } } }, 'drag'),
+    };
+  }
+  if (chart === 'parallel') {
+    const plot = await createParallelStreamingPlot(host, {
+      ...shared,
+      dataSource: {
+        ...count, batches: map(batches, ({ count: size, x, y, z }) => ({ columns: { axisOrder: ['x', 'y', 'z'], ids: getIds(size), valuesByAxis: { x, y, z } } })),
+        domainsByAxis: Object.fromEntries(['x', 'y', 'z'].map((axis) => [axis, { ...unit, span: unit.max - unit.min }])),
+      },
+    });
+    plot.use(createDefaultParallelBindings());
+    return { host, plot, move: (offset: number) => plot.commands.setAxisViewports({ y: range(0.1 + offset / 4, 0.6) }, { phase: 'preview' }) };
+  }
+  const plot = await createTableStreamingPlot(host, {
+    dataSource: { ...count, batches: map(batches, ({ x, y, z }) => ({ columns: { values: { x, y, z } } })) }, viewportPolicy: 'expand',
+  });
+  plot.on('metrics', onMetrics);
+  plot.use(createDefaultTableBindings());
+  return { host, plot, move: (offset: number) => plot.commands.setViewport({ top: offset * first / 2 }, 'scroll', 'preview') };
+}
+
+/** Sends rows to a chart and measures how fast it shows them, and whether the page answers meanwhile. */
+export async function measureStream(request: StreamRequest) {
+  const { read, sent } = createSource(request);
+  const heap = () => ((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 2 ** 20;
+  await sleep(300);
+  const heapBefore = heap();
+  let [firstAt, lastAt, pictures, highestHeap] = [0, 0, 0, 0];
+  const onMetrics = (metric: object) => {
+    if (!('phase' in metric && metric.phase === 'render') && !('rendererRedrawMs' in metric)) return;
+    lastAt = performance.now();
+    firstAt ||= lastAt;
+    pictures += 1;
+  };
+
+  let isRunning = true;
+  let isArriving = true;
+  let blocked = 0;
+  const { port1, port2 } = new MessageChannel();
+  let answeredAt = performance.now();
+  port1.onmessage = () => {
+    const now = performance.now();
+    blocked = Math.max(blocked, now - answeredAt);
+    answeredAt = now;
+    if (isRunning) setTimeout(() => port2.postMessage(0));
+  };
+  port2.postMessage(0);
+  const startedAt = answeredAt = performance.now();
+  const mounted = await mount(request, read(), onMetrics);
+  const { host, move, plot } = mounted;
+  const frames: number[] = [];
+  const onFrame = (at: number) => {
+    if (!isArriving) return;
+    frames.push(at);
+    highestHeap = Math.max(highestHeap, heap());
+    if (request.gestures) {
+      const offset = 0.5 - 0.5 * Math.cos((performance.now() - startedAt) / 1000 * Math.PI);
+      move(offset);
+      const { left, top } = host.getBoundingClientRect();
+      const event = { bubbles: true, clientX: left + 200 + 700 * offset, clientY: top + 300, pointerId: 1, pointerType: 'mouse' };
+      document.elementFromPoint(event.clientX, event.clientY)?.dispatchEvent(new PointerEvent('pointermove', event));
+    }
+    requestAnimationFrame(onFrame);
+  };
+  requestAnimationFrame(onFrame);
+  let error: string | undefined;
+  await plot.streaming.done.catch((reason) => { error = String(reason).slice(0, 200); });
+  const arrivedAt = performance.now();
+  isArriving = isRunning = false;
+  if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
+  const idleAt = performance.now();
+  // Charts draw in several steps. The last one counts.
+  isRunning = true;
+  port2.postMessage(0);
+  while (performance.now() - Math.max(lastAt, idleAt) < 400) await sleep(20);
+  isRunning = false;
+  port1.close();
+  const doneAt = Math.max(lastAt, arrivedAt);
+  const seen = frames.filter((at) => at >= firstAt && at <= arrivedAt);
+  const gaps = seen.slice(1).map((at, index) => at - seen[index]!);
+  const { loadedCount } = plot.streaming.getProgress();
+  plot.dispose();
+  host.remove();
+  return {
+    millionRowsPerSecond: round(loadedCount / (doneAt - startedAt) / 1000),
+    doneMs: Math.round(doneAt - startedAt),
+    firstMs: Math.round(firstAt - startedAt),
+    /** From the last batch until its rows show. */
+    lagMs: Math.round(doneAt - sent.at),
+    blockedMs: Math.round(blocked),
+    framesPerSecond: Math.round(seen.length / Math.max(1, arrivedAt - firstAt) * 1000),
+    longestFrameMs: Math.round(Math.max(0, ...gaps)),
+    pictures,
+    heapMb: Math.round(highestHeap - heapBefore),
+    ...(loadedCount !== request.rows && { loadedCount }),
+    ...(error && { error }),
+  };
+}

@@ -35,6 +35,8 @@ export interface LineRows {
   /** Rows with a line from this axis to the next one, instead of `rows` and the mask of the buffers. */
   masks?: ReadonlyMap<string, Uint32Array>;
   rows?: Uint32Array;
+  /** The same for layers that only have more rows at their end, while a stream adds them. */
+  series?: object;
   /** Uses the colors of the rows. */
   styled: boolean;
   /** Changes with the rows, their values or their colors. */
@@ -61,6 +63,7 @@ function listedRows({ masks, rows }: LineRows): Uint32Array | undefined {
 
 /** Rows to go through: a range, or a list. Listed rows are taken away again with sign -1. */
 interface RowPass {
+  from?: number;
   mask?: Uint32Array;
   rows?: Uint32Array;
   sign?: 1 | -1;
@@ -106,6 +109,7 @@ export class CpuLineCount {
     this.passes ??= this.plan();
     for (; this.nextPass < this.passes.length; this.nextPass++, this.nextRow = 0) {
       const pass = this.passes[this.nextPass]!;
+      this.nextRow = Math.max(this.nextRow, pass.from ?? 0);
       while (this.nextRow < pass.total) {
         this.count(pass);
         if (performance.now() >= deadline) return false;
@@ -128,18 +132,20 @@ export class CpuLineCount {
 
   private plan(): RowPass[] {
     const { request, table } = this;
+    const { layer } = request;
+    const mask = lineMask(layer, request.axisA);
     const earlier = this.kept?.take(request) ?? null;
     if (earlier !== null) {
-      const { change: { added, removed }, counts } = earlier;
+      const { counts } = earlier;
       this.counts = counts;
+      if ('from' in earlier) return [{ from: earlier.from, ...(mask ? { mask } : {}), table: counts, total: layer.buffers.recordCount }];
+      const { change: { added, removed } } = earlier;
       return [
         { rows: removed, sign: -1, table: counts, total: removed.length },
         { rows: added, table: counts, total: added.length },
       ];
     }
     if (table === this.reuse) table.fill(0);
-    const { layer } = request;
-    const mask = lineMask(layer, request.axisA);
     const rows = listedRows(layer);
     return [{ ...(mask ? { mask } : {}), ...(rows ? { rows } : {}), table, total: rows?.length ?? layer.buffers.recordCount }];
   }

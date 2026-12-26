@@ -1,5 +1,5 @@
 import { createAllTest, createAnyTest, createBlockReader, createRangeTest, createRowReader, runBlocks, type BlockTest } from '../../client-data-view/core/columnScan.js';
-import { getRowMaskIndices, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
+import { createRowMask, getRowMaskIndices, rowMaskLength, type RowMask } from '../../client-data-view/core/rowMask.js';
 import {
   normalizeParallelBrushIntervals,
   type ParallelActiveBrushInterval,
@@ -27,7 +27,9 @@ const markedRows = new WeakMap<ParallelBrushSelectionResult, MarkedRows>();
 
 /** The rows of a selection, which other renderers than the built-in ones only list. */
 export function getMarkedRows(result: ParallelBrushSelectionResult): MarkedRows {
-  return markedRows.get(result) ?? MarkedRows.list(result.sourceIndices);
+  let marked = markedRows.get(result);
+  if (marked === undefined) markedRows.set(result, marked = MarkedRows.list(result.sourceIndices));
+  return marked;
 }
 
 function createBrushTest({ rawValuesByAxis }: ParallelBuffers, brushes: readonly ParallelActiveBrushInterval[]): BlockTest {
@@ -44,17 +46,20 @@ export class BrushSelection {
   private readonly activeBrushes: ParallelActiveBrushInterval[];
   private readonly key: string;
   private readonly mask: RowMask;
-  private nextRow = 0;
+  private nextRow: number;
   private spent = 0;
   private readonly test: BlockTest | null;
 
-  constructor(private readonly buffers: ParallelBuffers, intervals: ParallelBrushIntervals) {
+  /** With `earlier` rows, a stream has only added rows since. */
+  constructor(private readonly buffers: ParallelBuffers, intervals: ParallelBrushIntervals, earlier?: { rowCount: number; rows: MarkedRows }) {
     this.activeBrushes = normalizeParallelBrushIntervals(intervals, buffers.axisOrder);
     this.key = JSON.stringify(this.activeBrushes);
     const known = boundParallelBuffers.has(buffers) ? brushRows.get(buffers.rawValuesByAxis) : undefined;
     const isKnown = known?.key === this.key;
     this.mask = isKnown ? known.mask : new Uint32Array(rowMaskLength(buffers.recordCount));
     this.test = isKnown ? null : createBrushTest(buffers, this.activeBrushes);
+    this.nextRow = earlier === undefined ? 0 : Math.floor(earlier.rowCount / 32) * 32;
+    if (earlier !== undefined) this.mask.set(earlier.rows.mask ?? createRowMask(earlier.rows.rows, buffers.recordCount));
   }
 
   /** Works until `deadline`, at least one step. Returns whether all rows are checked. */

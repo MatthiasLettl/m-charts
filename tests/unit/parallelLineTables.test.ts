@@ -371,6 +371,9 @@ assert.deepEqual([...normalizeLineRows({ ...buffers, activeMask: undefined }, Ui
   const expected = Array.from(values.keys()).filter((row) => row < recordCount - 500 && values[row]! >= 0.25 && values[row]! <= 0.75);
   assert.equal(selectedCount, expected.length);
   for (const rows of [marked, MarkedRows.list(Uint32Array.from(expected))]) {
+    const more = new BrushSelection(large, { a: { max: 0.75, min: 0.25 } }, { rowCount: recordCount - 500, rows });
+    more.run(Infinity);
+    assert.deepEqual([...more.result.sourceIndices], Array.from(values.keys()).filter((row) => values[row]! >= 0.25 && values[row]! <= 0.75));
     const layer = createMarkedLayer(large, rows)!;
     assert.equal(layer.rows, undefined);
     assert.equal(layer.count, expected.length);

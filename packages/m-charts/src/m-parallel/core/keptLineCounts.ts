@@ -2,7 +2,7 @@ import type { RowMask } from '../../client-data-view/core/rowMask.js';
 import { getRowMaskChange, type RowMaskChange } from '../../client-data-view/core/rowMaskChange.js';
 import type { ParallelBuffers } from './buffers.js';
 import type { LineCountRequest } from './lineCounting.js';
-import type { AxisSteps } from './lineTables.js';
+import { lineColorShift, type AxisSteps } from './lineTables.js';
 
 /** Buffers of a client view, whose masks and columns never change in place. */
 export const boundParallelBuffers = new WeakSet<ParallelBuffers>();
@@ -17,54 +17,66 @@ interface KeptCounts<T> {
   b: AxisSteps;
   bytes: number;
   color: unknown;
+  colorShift: number;
   counts: T;
-  mask: RowMask;
+  mask: RowMask | undefined;
+  rowCount: number;
+  series: object | undefined;
   valuesA: unknown;
   valuesB: unknown;
 }
 
 /**
  * Keeps the counts between two axes from before they were added up, so that a
- * linked brush only adds and removes the rows that it changes.
+ * linked brush only adds and removes the rows that it changes, and a stream
+ * only adds its new ones.
  */
 export class KeptLineCounts<T> {
   private readonly kept = new Map<string, KeptCounts<T>>();
 
   constructor(private readonly release: (counts: T) => void = () => undefined) {}
 
-  /** Whether the next brush can go on from these counts. */
-  follows({ axisA, axisB, layer: { buffers, masks, rows }, motion }: LineCountRequest): boolean {
+  /** Whether the next brush or the next rows can go on from these counts. */
+  follows({ axisA, axisB, layer: { buffers, masks, rows, series }, motion }: LineCountRequest): boolean {
+    if (series !== undefined) return !motion && (rows?.length ?? buffers.recordCount) >= MIN_KEPT_ROWS;
     return !motion && rows === undefined && masks === undefined && buffers.activeMask !== undefined &&
       buffers.recordCount >= MIN_KEPT_ROWS && boundParallelBuffers.has(buffers) &&
       [buffers.rawValuesByAxis[axisA], buffers.rawValuesByAxis[axisB], buffers.styleBuffers?.color]
         .every((column) => column === undefined || (ArrayBuffer.isView(column) && column.byteOffset % 4 === 0));
   }
 
-  /** Earlier counts and the rows to change in them, or null. The caller gives them back with `keep`. */
-  take(request: LineCountRequest): { change: RowMaskChange; counts: T } | null {
+  /** Earlier counts and the rows to change in them or to add from a first one on, or null. The caller gives them back with `keep`. */
+  take(request: LineCountRequest): { change: RowMaskChange; counts: T } | { counts: T; from: number } | null {
     if (!this.follows(request)) return null;
     const key = pairKey(request);
     const entry = this.kept.get(key);
     if (entry === undefined) return null;
     this.kept.delete(key);
-    const { buffers } = request.layer;
-    const change = sameSteps(entry.a, request.a) && sameSteps(entry.b, request.b) && entry.color === buffers.styleBuffers?.color &&
-      entry.valuesA === buffers.rawValuesByAxis[request.axisA] && entry.valuesB === buffers.rawValuesByAxis[request.axisB]
-      ? getRowMaskChange(entry.mask, buffers.activeMask!) : null;
-    if (change === null) {
-      this.release(entry.counts);
-      return null;
+    const { buffers, rows, series } = request.layer;
+    const { counts } = entry;
+    if (sameSteps(entry.a, request.a) && sameSteps(entry.b, request.b) && entry.series === series) {
+      if (series !== undefined) {
+        const from = entry.rowCount;
+        if (from <= (rows?.length ?? buffers.recordCount) && entry.colorShift === colorShiftOf(request)) {
+          return rows === undefined ? { counts, from } : { change: { added: rows.subarray(from), removed: new Uint32Array(0) }, counts };
+        }
+      } else if (entry.color === buffers.styleBuffers?.color &&
+        entry.valuesA === buffers.rawValuesByAxis[request.axisA] && entry.valuesB === buffers.rawValuesByAxis[request.axisB]) {
+        const change = getRowMaskChange(entry.mask!, buffers.activeMask!);
+        if (change !== null) return { change, counts };
+      }
     }
-    return { change, counts: entry.counts };
+    this.release(counts);
+    return null;
   }
 
   keep(request: LineCountRequest, counts: T, bytes: number): void {
-    const { a, axisA, axisB, b, layer: { buffers } } = request;
+    const { a, axisA, axisB, b, layer: { buffers, rows, series } } = request;
     const key = pairKey(request);
     this.remove(key);
     this.kept.set(key, {
-      a, b, bytes, color: buffers.styleBuffers?.color, counts, mask: buffers.activeMask!,
-      valuesA: buffers.rawValuesByAxis[axisA], valuesB: buffers.rawValuesByAxis[axisB],
+      a, b, bytes, color: buffers.styleBuffers?.color, colorShift: colorShiftOf(request), counts, mask: buffers.activeMask,
+      rowCount: rows?.length ?? buffers.recordCount, series, valuesA: buffers.rawValuesByAxis[axisA], valuesB: buffers.rawValuesByAxis[axisB],
     });
     // Pairs that are no longer next to each other go first.
     const known = [...this.kept.keys()].filter((other) => other.startsWith(key.slice(0, key.indexOf('\n') + 1)));
@@ -77,7 +89,7 @@ export class KeptLineCounts<T> {
     let rows = 0;
     for (const entry of this.kept.values()) {
       bytes += entry.bytes;
-      rows = entry.mask.length * 32;
+      rows = Math.max(rows, entry.rowCount);
     }
     if (bytes > rows * RESTING_BYTES) this.clear();
   }
@@ -96,6 +108,10 @@ export class KeptLineCounts<T> {
 
 function pairKey({ axisA, axisB, layer: { layer } }: LineCountRequest): string {
   return `${layer}\n${axisA}\n${axisB}`;
+}
+
+function colorShiftOf({ layer: { buffers, styled } }: LineCountRequest): number {
+  return styled ? lineColorShift(buffers.recordCount) : 0;
 }
 
 function sameSteps(left: AxisSteps, right: AxisSteps): boolean {
