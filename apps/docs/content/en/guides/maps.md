@@ -118,6 +118,9 @@ Paths and segments are straight on the flat map. They take the shorter way
 around the world, also across the 180th meridian. For a great circle add rows
 in between, for example with `moveMapPosition`.
 
+Up to 100,000 points of a layer, later rows lie on top of earlier ones. With more, an even
+sample of them lies on top, and it stays the same at every zoom.
+
 ## View
 
 A view has a `center`, a `zoom`, and optionally a `bearing` and a `pitch` in

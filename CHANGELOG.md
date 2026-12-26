@@ -72,6 +72,8 @@ from 8 to 55. All numbers are in the
   Lines that many rows share are drawn as lines. Where colored groups cross, a pixel shows the mean
   color of all its rows, not the rows that come last. `representativeRecordLimit` only matters where
   WebGL2 cannot count.
+- On maps with more than 100,000 points, an even sample lies on top, the same at every zoom. Before,
+  neighbors covered each other like scales, which hid the shapes and colors of most points.
 - `aggregationBackend` has no effect in scatter plots anymore, since counting without WebAssembly is as
   fast. Histograms use it as before.
 

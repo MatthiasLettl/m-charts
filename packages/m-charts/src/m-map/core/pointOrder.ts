@@ -28,12 +28,6 @@ const STEP_ROWS = 65_536;
 /** First position and number of rows, one after the other, from back to front. */
 type Runs = readonly number[];
 
-export interface VisibleRuns {
-  /** Drawn rows stand for this many rows. */
-  readonly weight: number;
-  readonly runs: Runs;
-}
-
 /** Blocks that can have rows in an area. */
 interface VisibleBlocks {
   /** The first block and the one after the last, one after the other. */
@@ -257,7 +251,6 @@ export class PointOrder {
       readonly ends?: MapPositions;
       /** Up to `limit` rows need no sample then, and more of them come as `allRuns`. */
       readonly isAtRest?: boolean;
-      /** With more visible rows, coarser samples are in front of finer ones. So more rows can follow behind the ones that show. */
       readonly limit?: number;
       /** Other rows than the visible ones, such as selected rows. The bits of this object never change. */
       readonly mask?: RowMask;
@@ -275,26 +268,18 @@ export class PointOrder {
     const visible = areas.map((area) => this.findVisible(area, originX, originY, mask, ends));
     const count = Math.max(...visible.map((blocks) => blocks.count));
     const size = limit === Infinity ? 0 : Math.max(...visible.map((blocks) => blocks.size));
-    const isLayered = count > limit;
-    const isComplete = isAtRest && !isLayered && size <= limit * HIDDEN_ROWS;
+    const isComplete = isAtRest && count <= limit && size <= limit * HIDDEN_ROWS;
     const steps = isComplete ? 0 : Math.max(this.getSteps(count, budget), this.getSteps(size, budget * HIDDEN_ROWS));
     return {
-      allRuns: isAtRest && !isComplete ? visible.map(({ blocks }) => this.getRuns(blocks, 0, isLayered)) : null,
+      allRuns: isAtRest && !isComplete ? visible.map(({ blocks }) => this.getRuns(blocks, 0)) : null,
       flags: this.getFlags(mask)?.buffer ?? null,
       isDraft: false,
       kept: null,
       rows: this.rows,
-      runs: visible.map(({ blocks }) => this.getRuns(blocks, steps, isLayered)),
+      runs: visible.map(({ blocks }) => this.getRuns(blocks, steps)),
       values: this.values,
       weight: 2 ** steps,
     };
-  }
-
-  /** The same as positions in the order, which has to be ready. */
-  getVisible(area: UnitArea | null, originX: number, originY: number, budget: number, ends?: MapPositions): VisibleRuns {
-    const { blocks, count } = this.findVisible(area, originX, originY, this.mask, ends);
-    const steps = this.getSteps(count, budget);
-    return { runs: this.getRuns(blocks, steps, false), weight: 2 ** steps };
   }
 
   private findVisible(area: UnitArea | null, originX: number, originY: number, mask: RowMask | undefined, ends?: MapPositions): VisibleBlocks {
@@ -325,23 +310,22 @@ export class PointOrder {
     return Math.min(this.starts.length - 1, getSteps(count, budget));
   }
 
-  /** The rows of a sample that leaves out every second row for some `steps`. */
-  private getRuns(blocks: readonly number[], steps: number, isLayered: boolean): Runs {
+  /**
+   * The rows of a sample that leaves out every second row for some `steps`. Coarser
+   * samples are in front of finer ones: more rows follow behind the ones that show,
+   * and neighbors along the curve do not cover each other like scales.
+   */
+  private getRuns(blocks: readonly number[], steps: number): Runs {
     const { count: length, starts } = this;
     const last = starts.length - 1;
-    const sampleEnd = starts[last - steps]!;
     const sorted = starts[last]!;
     // Rows of a stream are not part of a sample yet.
-    const ranges: (readonly [number, number])[] = [[0, sampleEnd], [steps === 0 ? sampleEnd : sorted, length]];
-    if (isLayered) {
-      ranges.shift();
-      for (let level = 0; level <= last - steps; level += 1) ranges.unshift([starts[level - 1] ?? 0, starts[level]!]);
-    }
+    const ranges: (readonly [number, number])[] = [[sorted, length]];
+    for (let level = 0; level <= last - steps; level += 1) ranges.unshift([starts[level - 1] ?? 0, starts[level]!]);
     for (let gap = 1; ; gap *= 4) {
       const runs: number[] = [];
-      let first = 0;
       for (const [start, end] of ranges) {
-        if (isLayered) first = runs.length;
+        const first = runs.length;
         for (let index = findBlock(blocks, Math.floor(start / BLOCK_ROWS)); index < blocks.length; index += 2) {
           const from = Math.max(start, blocks[index]! * BLOCK_ROWS);
           const to = Math.min(end, blocks[index + 1]! * BLOCK_ROWS);

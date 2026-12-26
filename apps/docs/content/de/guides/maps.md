@@ -1,7 +1,7 @@
 ---
 title: Karten
 description: Zeig Millionen Positionen und Wege, flach oder als Globus, über einer Karte deiner Wahl oder ohne.
-source: 2daac5c0c2c9
+source: cdf730ed6408
 ---
 
 `createMapPlot` zeichnet Punkte, Wege, Strahlen und Verbindungen über Längen- und Breitengrad.
@@ -92,6 +92,9 @@ Eine Zeile geht ihrer Reihe vor, und eine Reihe der Ebene. Nur die Deckkraft wir
 Wege und Verbindungen sind auf der flachen Karte gerade. Sie nehmen den kürzeren Weg um die Erde, auch
 über den 180. Längengrad. Für einen Großkreis fügst du Zeilen dazwischen ein, zum Beispiel mit
 `moveMapPosition`.
+
+Bis 100.000 Punkte je Ebene liegen spätere Zeilen über früheren. Bei mehr Punkten liegt eine
+gleichmäßige Stichprobe oben, und zwar in jeder Zoomstufe dieselbe.
 
 ## Ansicht
 

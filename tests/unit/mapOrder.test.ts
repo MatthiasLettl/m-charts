@@ -152,7 +152,8 @@ for (const [name, [count, place]] of Object.entries(cases)) {
     if ((parts.flags!.data[position >>> 5]! >>> (position & 31) & 1) !== Number(isActive(row))) assert.fail(`flag of ${row}`);
   });
   const { isDraft, runs: [runs], weight } = parts.getDrawn([null], 0, 0, 200_000);
-  assert.deepEqual({ runs, weight }, whole.getVisible(null, 0, 0, 200_000));
+  const expected = whole.getDrawn([null], 0, 0, 200_000);
+  assert.deepEqual({ runs, weight }, { runs: expected.runs[0], weight: expected.weight });
   assert.ok(!isDraft);
 
   // An application can fill its columns again.
@@ -193,8 +194,12 @@ for (const [name, [count, place]] of Object.entries(cases)) {
   order.finish();
   assert.ok(order.version > version);
   check(total);
-  const { runs, weight } = order.getVisible(null, 0, 0, 800_000);
-  assert.deepEqual([weight, [...runs]], [4, [0, total / 4]]);
+  const { runs: [found], weight } = order.getDrawn([null], 0, 0, 800_000);
+  const runs = found!;
+  // Every finer sample is as large as all coarser ones together, and behind them.
+  const sizes = Array.from({ length: runs.length / 2 }, (_, index) => runs[index * 2 + 1]!);
+  assert.deepEqual([weight, sizes.reduce((sum, size) => sum + size, 0)], [4, total / 4]);
+  assert.ok(runs.every((value, index) => index % 2 === 1 || value === sizes.slice(index / 2 + 1).reduce((sum, size) => sum + size, 0)));
 }
 
 // More rows than one frame can draw: a sample in front, and the other rows behind it.

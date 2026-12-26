@@ -104,11 +104,13 @@ for (const [name, camera] of Object.entries(cameras)) {
   const scene = createScene(points, { viewport: { center: { x: 11.5, y: 48.1 }, zoom: 9 } });
   const { order } = scene.getLayers()[0]!;
   assert.equal(new Set(order.order.subarray(0, order.length)).size, order.length);
-  const { runs, weight } = order.getVisible(null, 0, 0, count / 4);
+  const countRows = (runs: readonly number[]) => runs.reduce((sum, value, index) => index % 2 === 1 ? sum + value : sum, 0);
+  const { runs: [runs], weight } = order.getDrawn([null], 0, 0, count / 4);
   assert.equal(weight, 4);
-  assert.ok(Math.abs(runs[1]! - order.length / 4) <= 1);
-  const small = order.getVisible({ maxX: 1000, maxY: 1000, minX: -1000, minY: -1000 }, scene.camera.originX, scene.camera.originY, count);
-  assert.ok(small.runs.reduce((sum, value, index) => index % 2 === 1 ? sum + value : sum, 0) < 4000);
+  assert.equal(runs!.at(-2), 0);
+  assert.ok(Math.abs(countRows(runs!) - order.length / 4) <= 1);
+  const small = order.getDrawn([{ maxX: 1000, maxY: 1000, minX: -1000, minY: -1000 }], scene.camera.originX, scene.camera.originY, count);
+  assert.ok(countRows(small.runs[0]!) < 4000);
   // A small table draws later rows above earlier ones.
   const few = createScene(points, cameras.flat!, { ids: [], x: longitude.subarray(0, 500), y: { lat: latitude.subarray(0, 500) } }).getLayers()[0]!.order;
   assert.ok(few.order.subarray(0, few.length).every((row, index, rows) => index === 0 || rows[index - 1]! < row));
@@ -470,7 +472,7 @@ for (const [close, distant] of [[700_000, 650_000], [450_000, 200_000]] as const
   only[3] = 1 << 6;
   const order = new PointOrder(encodePositions(longitude, latitude));
   order.setMask(only);
-  const { runs, weight } = order.getVisible(null, 0, 0, 1000);
+  const { runs: [runs], weight } = order.getDrawn([null], 0, 0, 1000);
   assert.equal(weight, 1);
   assert.ok(runs[0]! <= order.order.indexOf(102) && runs[0]! + runs[1]! > order.order.indexOf(102));
 }
