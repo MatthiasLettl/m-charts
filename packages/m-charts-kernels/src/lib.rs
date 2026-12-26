@@ -9,6 +9,7 @@
 #![allow(static_mut_refs)]
 
 mod measure;
+mod paint;
 mod polygon;
 mod scan;
 mod values;
@@ -28,8 +29,11 @@ pub type Mask = [u32; WORDS];
 struct Slots([[u8; BLOCK * 8]; SLOTS]);
 #[repr(C, align(16))]
 struct Masks([Mask; DEPTH]);
+#[repr(C, align(16))]
+struct Paints(paint::Painted);
 
 static mut COLUMNS: Slots = Slots([[0; BLOCK * 8]; SLOTS]);
+static mut PAINTED: Paints = Paints([0; BLOCK]);
 static mut MASKS: Masks = Masks([[0; WORDS]; DEPTH]);
 /// Results next to the masks: a count, and then the smallest value, the largest value and the number of finite values of each measured column.
 static mut FOUND: [f64; RESULTS] = [0.0; RESULTS];
@@ -76,6 +80,12 @@ const SKIP_ALL: u32 = 9;
 const COUNT: u32 = 10;
 const MASK: u32 = 11;
 const MEASURE: u32 = 12;
+const FILL_PAINT: u32 = 13;
+const COPY_PAINT: u32 = 14;
+const PAINT: u32 = 15;
+const PAINT_CODES: u32 = 16;
+const PAINT_RAMP: u32 = 17;
+const SWAP_PAINT: u32 = 18;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
@@ -90,6 +100,11 @@ pub extern "C" fn columns() -> *const u8 {
 #[unsafe(no_mangle)]
 pub extern "C" fn mask() -> *const u32 {
     &raw const MASKS as _
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn painted() -> *const u32 {
+    &raw const PAINTED as _
 }
 
 #[unsafe(no_mangle)]
@@ -240,6 +255,38 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                     FOUND[first] = min;
                     FOUND[first + 1] = max;
                     FOUND[first + 2] = f64::from(finite);
+                }
+                FILL_PAINT => PAINTED.0[..rows].fill(op.a),
+                COPY_PAINT => {
+                    let source = core::slice::from_raw_parts(column(op.a).cast(), rows);
+                    PAINTED.0[..rows].copy_from_slice(source);
+                }
+                SWAP_PAINT => {
+                    for value in PAINTED.0[..rows].iter_mut() {
+                        *value = value.swap_bytes();
+                    }
+                }
+                // These take the rows from the stack.
+                PAINT | PAINT_CODES | PAINT_RAMP => {
+                    depth -= 1;
+                    let mask = &masks[depth];
+                    if op.code == PAINT {
+                        paint::constant(op.a, rows, mask, &mut PAINTED.0);
+                    } else if !is_empty(mask, rows) {
+                        let values = column(op.a);
+                        if op.code == PAINT_CODES {
+                            paint::codes(values, op.b, op.c as _, rows, mask, &mut PAINTED.0);
+                        } else {
+                            paint::ramp(
+                                values,
+                                op.b,
+                                &*(op.c as *const paint::Ramp),
+                                rows,
+                                mask,
+                                &mut PAINTED.0,
+                            );
+                        }
+                    }
                 }
                 _ => unreachable(),
             }

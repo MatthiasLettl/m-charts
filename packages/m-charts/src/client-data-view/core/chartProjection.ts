@@ -1,3 +1,5 @@
+import { createRowPainter, type RowPaint, type RowPainter } from '../../plot-engine/core/rowKernels.js';
+import { getStylePaints } from './styles.js';
 import type { ClientDataViewEvaluation } from './types.js';
 
 /** Shared color/opacity composition for row-based chart adapters. */
@@ -21,6 +23,11 @@ export function composeClientRowColors(
     pixels.fill(swapBytes(uniform));
     return output;
   }
+  const painter = createClientRowPainter(evaluation, preserve, sourceColor, packed, fallback, sourceOpacity, true);
+  if (painter !== null) {
+    painter.paint(0, rowCount, pixels);
+    return output;
+  }
   const base = packColor(fallback, 0, fallback);
   const source = preserve ? sourceColor : undefined;
   for (let row = 0; row < rowCount; row += 1) {
@@ -41,6 +48,47 @@ export function composeClientRowColors(
     pixels[row] = swapBytes(rgba);
   }
   return output;
+}
+
+/**
+ * Writes the same colors a block at a time, so that a chart does not need an
+ * array for all rows. Null when only `composeClientRowColors` can tell them.
+ */
+export function createClientRowPainter(
+  evaluation: ClientDataViewEvaluation,
+  preserve: boolean,
+  sourceColor: ArrayLike<number> | undefined,
+  packed: boolean,
+  fallback: readonly number[],
+  sourceOpacity?: Float32Array,
+  /** Whether red comes first in memory, instead of 0xRRGGBBAA. */
+  isRedFirst = false,
+): RowPainter | null {
+  const { color, opacity } = evaluation.styles;
+  const source = preserve ? sourceColor : undefined;
+  if (color === undefined || preserve && sourceOpacity !== undefined && sourceOpacity.length > 0) return null;
+  if (source !== undefined && !(packed && source instanceof Uint32Array && source.length >= evaluation.metrics.rowCount)) return null;
+  if (opacity !== undefined && (opacity.constant === undefined || source !== undefined)) return null;
+  const paints = getStylePaints(color)?.map((paint) => opacity === undefined ? paint : fadePaint(paint, opacity.constant!));
+  if (paints === undefined || paints.includes(null)) return null;
+  const base = packColor(fallback, 0, fallback) >>> 0;
+  return createRowPainter({
+    base: source ?? (opacity === undefined ? base : fadeColor(base, opacity.constant!)), isRedFirst, paints: paints as readonly RowPaint[],
+  });
+}
+
+function fadeColor(rgba: number, opacity: number): number {
+  return ((rgba & 0xffff_ff00) | (Math.round((rgba & 255) * opacity) & 255)) >>> 0;
+}
+
+/** Null for a ramp between two opacities, whose steps would be rounded twice. */
+function fadePaint(paint: RowPaint, opacity: number): RowPaint | null {
+  if (paint.op === 'constant') return { ...paint, value: fadeColor(paint.value, opacity) };
+  if (paint.op === 'codes') return { ...paint, palette: paint.palette.map((rgba) => fadeColor(rgba, opacity)) };
+  if (!('colors' in paint.ramp.to)) return null;
+  const { colors: [first, last] } = paint.ramp.to;
+  return (first & 255) !== (last & 255) ? null
+    : { ...paint, ramp: { ...paint.ramp, to: { colors: [fadeColor(first, opacity), fadeColor(last, opacity)] } } };
 }
 
 function swapBytes(rgba: number): number {

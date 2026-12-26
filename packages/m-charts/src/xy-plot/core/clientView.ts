@@ -1,5 +1,7 @@
 import { withProjectedXOrder } from './xOrder.js';
 import { createClientDataFingerprint } from '../../client-data-view/core/fingerprint.js';
+import { createRowPainter } from '../../plot-engine/core/rowKernels.js';
+import { getStylePaints } from '../../client-data-view/core/styles.js';
 import { decodeClientField, isClientSource, projectClientField } from '../../client-data-view/core/encoding.js';
 import { createEvaluation } from '../../client-data-view/core/evaluation.js';
 import type { XyEncodedAxis } from './encodedAxis.js';
@@ -179,7 +181,7 @@ function applyComputedStyles(
   const computed = evaluation.styles;
   const color = computed.color === undefined
     ? sourceStyleMode === 'preserve' ? columns.color : undefined
-    : mergeColor(columns, computed.color.assigned, computed.color.values, sourceStyleMode, fallbackColor);
+    : mergeColor(columns, computed.color, sourceStyleMode, fallbackColor);
   const colorFormat = color === undefined
     ? undefined
     : computed.color === undefined ? columns.colorFormat : 'rgba32';
@@ -220,12 +222,20 @@ function applyComputedStyles(
 
 function mergeColor(
   columns: XyColumns,
-  assigned: Uint8Array,
-  computed: Uint32Array,
+  computed: ClientComputedStyleChannel<Uint32Array>,
   sourceStyleMode: 'ignore' | 'preserve',
   fallbackColor: number,
 ): Uint32Array {
   const output = new Uint32Array(columns.x.length);
+  const source = sourceStyleMode === 'preserve' ? columns.color : undefined;
+  if (source === undefined || (source instanceof Uint32Array && source.length === output.length)) {
+    const paints = getStylePaints(computed);
+    const painter = paints && createRowPainter({ base: source ?? fallbackColor, paints });
+    if (painter) {
+      painter.paint(0, output.length, output);
+      return output;
+    }
+  }
   output.fill(fallbackColor);
   if (sourceStyleMode === 'preserve') {
     if (columns.color instanceof Uint32Array) output.set(columns.color);
@@ -241,8 +251,9 @@ function mergeColor(
       }
     }
   }
+  const { assigned, values } = computed;
   for (let index = 0; index < output.length; index += 1) {
-    if (assigned[index] !== 0) output[index] = computed[index] ?? output[index]!;
+    if (assigned[index] !== 0) output[index] = values[index] ?? output[index]!;
   }
   return output;
 }
@@ -254,8 +265,19 @@ function mergeFloatChannel(
   fallback: number,
 ): Float32Array | undefined {
   if (computed === undefined) return source;
-  const output = source === undefined ? new Float32Array(pointCount) : new Float32Array(source);
+  const output = new Float32Array(pointCount);
+  const paints = getStylePaints(computed);
+  if (paints !== undefined && (source === undefined || source.length === pointCount)) {
+    const base = source === undefined
+      ? new Uint32Array(Float32Array.of(fallback).buffer)[0]! : new Uint32Array(source.buffer, source.byteOffset, pointCount);
+    const painter = createRowPainter({ base, paints });
+    if (painter !== null) {
+      painter.paint(0, pointCount, new Uint32Array(output.buffer));
+      return output;
+    }
+  }
   if (source === undefined) output.fill(fallback);
+  else output.set(source.subarray(0, pointCount));
   for (let index = 0; index < pointCount; index += 1) {
     if (computed.assigned[index] !== 0) output[index] = computed.values[index] ?? fallback;
   }

@@ -1,10 +1,11 @@
+import { createRowPainter, KERNEL_ROWS, type RowKernel, type RowPaint } from '../../plot-engine/core/rowKernels.js';
 import { BLOCK_ROWS, BLOCK_WORDS, isBlockEmpty, isNumberArray, type BlockTest } from './columnScan.js';
 import { createNumberReader, getColumnCodes, getColumnKey, type ColumnCache } from './fieldAccess.js';
 import { createFieldReader, isFieldDecoded } from './fieldDecoding.js';
 import { canonicalValue, compileBlockTest, requireField, type RowPredicateCompiler } from './predicates.js';
-import { countRowMask, type RowMask } from './rowMask.js';
+import { getRowMaskCount, type RowMask } from './rowMask.js';
 import type {
-  ClientComputedStyles, ClientDataField, ClientDataValue, ClientStyleChannel, ClientStyleExpression, ClientStyleRule, ClientStyleValue,
+  ClientComputedStyleChannel, ClientComputedStyles, ClientDataField, ClientDataValue, ClientStyleChannel, ClientStyleExpression, ClientStyleRule, ClientStyleValue,
 } from './types.js';
 
 export const STYLE_CHANNELS: readonly ClientStyleChannel[] = ['color', 'opacity', 'rotation', 'shape', 'size'];
@@ -31,34 +32,148 @@ export function evaluateStyles(
   compileNested: RowPredicateCompiler, cache: ColumnCache,
 ): ClientComputedStyles {
   const enabledRules = rules.filter((rule) => rule.enabled !== false);
-  const showsAll = countRowMask(activeMask) === rowCount;
+  const showsAll = getRowMaskCount(activeMask) === rowCount;
   const result: ClientComputedStyles = {};
+  const compileTest: StyleTarget['compileTest'] = (predicate) => compileBlockTest(predicate, fields, compileNested, cache);
   for (const channel of STYLE_CHANNELS) {
     const channelRules = enabledRules.filter((rule) => rule.channels[channel] !== undefined);
     if (channelRules.length === 0) continue;
-    const assigned = new Uint8Array(rowCount);
-    const values = channel === 'color'
-      ? new Uint32Array(rowCount)
-      : channel === 'shape'
-        ? new Uint8Array(rowCount)
-        : new Float32Array(rowCount);
-    const compileTest: StyleTarget['compileTest'] = (predicate) => compileBlockTest(predicate, fields, compileNested, cache);
-    const target: StyleTarget = { assigned, cache, channel, compileTest, fields, values };
-    let constant: number | null = null;
-    for (const { channels, when } of channelRules) {
-      const expression = channels[channel]!;
-      if (expression.op === 'constant' && when === undefined && showsAll) {
-        const encoded = encodeStyleValue(channel, expression.value);
-        if (encoded === null) continue;
-        values.fill(encoded);
-        assigned.fill(1);
-        if (channelRules.length === 1) constant = encoded;
-      } else writeRule(compileStyle(expression, target), when && compileTest(when), activeMask, rowCount);
-    }
-    Object.assign(result, { [channel]: { assigned, values, ...(constant === null ? {} : { constant: values[0] ?? constant }) } });
+    const write = (): ClientComputedStyleChannel<Float32Array | Uint8Array | Uint32Array> => {
+      const assigned = new Uint8Array(rowCount);
+      const values = channel === 'color'
+        ? new Uint32Array(rowCount) : channel === 'shape' ? new Uint8Array(rowCount) : new Float32Array(rowCount);
+      const target: StyleTarget = { assigned, cache, channel, compileTest, fields, values };
+      let constant: number | null = null;
+      for (const { channels, when } of channelRules) {
+        const expression = channels[channel]!;
+        if (expression.op === 'constant' && when === undefined && showsAll) {
+          const encoded = encodeStyleValue(channel, expression.value);
+          if (encoded === null) continue;
+          values.fill(encoded);
+          assigned.fill(1);
+          if (channelRules.length === 1) constant = encoded;
+        } else writeRule(compileStyle(expression, target), when && compileTest(when), activeMask, rowCount);
+      }
+      return { assigned, values, ...(constant === null ? {} : { constant: values[0] ?? constant }) };
+    };
+    const paints = rowCount < MIN_PAINTED_ROWS ? null : createPaints(channelRules, { cache, channel, compileTest, fields });
+    Object.assign(result, { [channel]: paints === null ? write() : createPaintedChannel(paints, write, channelRules, channel, showsAll) });
   }
   return result;
 }
+
+/** With fewer rows, writing all of them at once costs nothing. */
+const MIN_PAINTED_ROWS = KERNEL_ROWS;
+
+/**
+ * How to get a style, for charts that need it a block at a time. It has the
+ * style of hidden rows too, so it stays the same when only a filter changes.
+ */
+const paintsByChannel = new WeakMap<object, readonly RowPaint[]>();
+
+/** The steps that give all rows their style, or undefined when only the arrays of the channel have it. */
+export function getStylePaints(channel: ClientComputedStyleChannel<ArrayBufferView>): readonly RowPaint[] | undefined {
+  return paintsByChannel.get(channel);
+}
+
+/** Writes the arrays only when something reads them. */
+function createPaintedChannel(
+  paints: readonly RowPaint[], write: () => ClientComputedStyleChannel<Float32Array | Uint8Array | Uint32Array>,
+  rules: readonly ClientStyleRule[], channel: ClientStyleChannel, showsAll: boolean,
+): ClientComputedStyleChannel<Float32Array | Uint8Array | Uint32Array> {
+  let written: ClientComputedStyleChannel<Float32Array | Uint8Array | Uint32Array> | undefined;
+  const styles = {
+    get assigned() { return (written ??= write()).assigned; },
+    get values() { return (written ??= write()).values; },
+  };
+  const expression = rules[0]!.channels[channel]!;
+  if (rules.length === 1 && rules[0]!.when === undefined && expression.op === 'constant' && showsAll) {
+    const value = encodeStyleValue(channel, expression.value);
+    if (value !== null) Object.assign(styles, { constant: channel === 'color' ? value : Math.fround(value) });
+  }
+  paintsByChannel.set(styles, paints);
+  return styles;
+}
+
+type PaintTarget = Pick<StyleTarget, 'cache' | 'channel' | 'compileTest' | 'fields'>;
+
+/** Null when a rule needs the arrays. */
+function createPaints(rules: readonly ClientStyleRule[], target: PaintTarget): readonly RowPaint[] | null {
+  if (target.channel === 'shape') return null;
+  const paints: RowPaint[] = [];
+  for (const { channels, when } of rules) {
+    const rows = when === undefined ? { op: 'all' } as const : target.compileTest(when).kernel;
+    const added = rows && paintStyle(channels[target.channel]!, rows, target);
+    if (!added) return null;
+    paints.push(...added);
+  }
+  return createRowPainter({ base: 0, paints }) && paints;
+}
+
+const floatBits = new DataView(new ArrayBuffer(4));
+
+/** The bits of a result, which are the ones of a 32-bit float for all channels but the color. */
+function toBits(channel: ClientStyleChannel, value: number): number {
+  if (channel === 'color') return value;
+  floatBits.setFloat32(0, value);
+  return floatBits.getUint32(0);
+}
+
+function paintStyle(expression: ClientStyleExpression, rows: RowKernel, target: PaintTarget): readonly RowPaint[] | null {
+  const { cache, channel, compileTest, fields } = target;
+  if (expression.op === 'constant') {
+    const value = encodeStyleValue(channel, expression.value);
+    return value === null ? [] : [{ op: 'constant', rows, value: toBits(channel, value) }];
+  }
+  if (expression.op === 'case') {
+    // The first branch that matches wins, also when it has no value for the row.
+    const paints: RowPaint[] = [];
+    const earlier: RowKernel[] = [];
+    if (expression.branches.length > MAX_BRANCHES) return null;
+    for (const { value, when } of expression.branches) {
+      const { kernel } = compileTest(when);
+      const added = kernel && paintStyle(value, { args: [rows, kernel, ...earlier], op: 'and' }, target);
+      if (!added) return null;
+      paints.push(...added);
+      earlier.push({ arg: kernel!, op: 'not' });
+    }
+    const fallback = expression.fallback ? paintStyle(expression.fallback, { args: [rows, ...earlier], op: 'and' }, target) : [];
+    return fallback && [...paints, ...fallback];
+  }
+  const field = requireField(fields, expression.field);
+  if (expression.op === 'continuous') {
+    const { values } = createNumberReader(field);
+    const { clamp, domain: [start, end], range: [first, last] } = expression;
+    // Without a span, all values are at the start.
+    const span = end - start === 0 ? Infinity : end - start;
+    if (values === undefined || !Number.isFinite(start) || Number.isNaN(span)) return null;
+    const ramp = { isClamped: clamp !== false, span, start };
+    if (typeof first !== 'number' || typeof last !== 'number') {
+      return [{ op: 'ramp', ramp: { ...ramp, to: { colors: [parseColor(String(first)), parseColor(String(last))] } }, rows, values }];
+    }
+    if (channel === 'color') return null;
+    const [min, max] = channel === 'opacity' ? [0, 1] : [channel === 'size' ? 0 : -Infinity, Infinity];
+    return [{ op: 'ramp', ramp: { ...ramp, to: { max, min, numbers: [first, last] } }, rows, values }];
+  }
+
+  const isNumbers = isNumberArray(getColumnKey(field)) || (field.kind === 'numeric' && isFieldDecoded(field));
+  const codes = expression.op === 'field' && isNumbers ? null : getColumnCodes(field, cache);
+  if (codes === null) return null;
+  const styles = codes.values.map(createValueStyle(expression, channel));
+  // The loop over the rows tells whether a row has the invalid color.
+  if (styles.includes(INVALID_COLOR)) return null;
+  const select = (matches: (style: number) => boolean): RowKernel => ({
+    args: [rows, { marks: Uint8Array.from(styles, (style) => Number(matches(style))), op: 'codes', values: codes.codes }], op: 'and',
+  });
+  const palette = Uint32Array.from(styles, (style) => toBits(channel, style));
+  const paints: RowPaint[] = [{ op: 'codes', palette, rows: select((style) => style - style === 0), values: codes.codes }];
+  if (expression.op !== 'categorical' || expression.fallback === undefined || !styles.includes(USE_FALLBACK)) return paints;
+  const fallback = paintStyle(expression.fallback, select((style) => style === USE_FALLBACK), target);
+  return fallback && [...paints, ...fallback];
+}
+
+/** Each branch tests the ones before it again. */
+const MAX_BRANCHES = 8;
 
 function writeRule(write: StyleWriter, when: BlockTest | undefined, activeMask: RowMask, rowCount: number): void {
   const rows = new Uint32Array(BLOCK_WORDS);

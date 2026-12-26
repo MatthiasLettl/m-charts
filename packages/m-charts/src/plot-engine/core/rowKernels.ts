@@ -63,6 +63,24 @@ export type RowKernel =
   /** Also finds the smallest and largest finite value in the rows of `arg`. */
   | { readonly op: 'measure'; readonly arg: RowKernel; readonly values: KernelNumbers };
 
+/** Gives each marked row 32 bits: a color as in 0xRRGGBBAA, or the bits of a 32-bit float. */
+export type RowPaint =
+  | { readonly op: 'constant'; readonly rows: RowKernel; readonly value: number }
+  /** `palette` has the bits for each code. */
+  | { readonly op: 'codes'; readonly palette: Uint32Array; readonly rows: RowKernel; readonly values: Uint8Array | Uint16Array }
+  /** All rows without a finite value stay as they are. */
+  | { readonly op: 'ramp'; readonly ramp: KernelRamp; readonly rows: RowKernel; readonly values: KernelNumbers };
+
+/** Values from `start` to `start + span` go from the first to the last color, or from the first to the last number. */
+export interface KernelRamp {
+  readonly isClamped: boolean;
+  readonly span: number;
+  readonly start: number;
+  readonly to:
+    | { readonly colors: readonly [first: number, last: number] }
+    | { readonly max: number; readonly min: number; readonly numbers: readonly [first: number, last: number] };
+}
+
 export interface KernelResult {
   /** Rows of `count`. */
   readonly count: number;
@@ -76,9 +94,26 @@ const SLOT_COUNT = 16;
 const SLOT_BYTES = KERNEL_ROWS * 8;
 const MAX_DEPTH = 16;
 const MAX_MEASURED = 20;
-const MASK_WORDS = KERNEL_ROWS / 32;
-const [FILL, RANGE, CODES, MEMBERS, POLYGON, AND, OR, NOT, SKIP_NONE, SKIP_ALL, COUNT, MASK, MEASURE] =
-  Array.from({ length: 13 }, (_, code) => code) as [number, number, number, number, number, number, number, number, number, number, number, number, number];
+/** The numbers of the steps, as in `lib.rs`. */
+const FILL = 0;
+const RANGE = 1;
+const CODES = 2;
+const MEMBERS = 3;
+const POLYGON = 4;
+const AND = 5;
+const OR = 6;
+const NOT = 7;
+const SKIP_NONE = 8;
+const SKIP_ALL = 9;
+const COUNT = 10;
+const MASK = 11;
+const MEASURE = 12;
+const FILL_PAINT = 13;
+const COPY_PAINT = 14;
+const PAINT = 15;
+const PAINT_CODES = 16;
+const PAINT_RAMP = 17;
+const SWAP_PAINT = 18;
 const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
 const F32 = 6;
 const POLYGON_BYTES = 88;
@@ -90,6 +125,7 @@ export interface KernelModule {
   readonly columns: number;
   readonly found: number;
   readonly mask: number;
+  readonly painted: number;
 }
 
 interface Kernels extends KernelModule {
@@ -108,10 +144,11 @@ function getKernels(): Kernels | null {
   try {
     const module = new WebAssembly.Module(decodeBase64(ROW_KERNELS_WASM_BASE64));
     const instance = new WebAssembly.Instance(module, { host: { load: (slot: number) => { engine.load(slot); } } });
-    const { columns, found, mask, memory, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
-      Record<'columns' | 'found' | 'mask' | 'program', () => number>;
+    const { columns, found, mask, memory, painted, program, run } = instance.exports as Pick<Kernels, 'memory' | 'run'> &
+      Record<'columns' | 'found' | 'mask' | 'painted' | 'program', () => number>;
     const engine: Kernels = {
-      base: Math.ceil(program() / 16) * 16, columns: columns(), found: found(), load: () => {}, mask: mask(), memory, module, run,
+      base: Math.ceil(program() / 16) * 16, columns: columns(), found: found(), load: () => {}, mask: mask(), memory, module,
+      painted: painted(), run,
     };
     kernels = engine;
   } catch {
@@ -163,7 +200,7 @@ const typeOf = (values: KernelColumn): number =>
 const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
 
 /** Null for more columns or levels than a program can have. */
-function compile(kernel: RowKernel, base: number): KernelProgram | null {
+function compile(kernel: RowKernel | RowPainting, base: number): KernelProgram | null {
   const columns: ProgramColumn[] = [];
   let measureCount = 0;
   let depth = 0;
@@ -220,7 +257,21 @@ function compile(kernel: RowKernel, base: number): KernelProgram | null {
       }
     }
   };
-  const steps = write(kernel);
+  const paint = (node: RowPaint): Step[] => {
+    const rows = node.op === 'ramp'
+      ? write({ args: [node.rows, { max: Number.MAX_VALUE, min: -Number.MAX_VALUE, op: 'range', values: node.values }], op: 'and' })
+      : write(node.rows);
+    depth -= 1;
+    if (node.op === 'constant') return [...rows, { a: node.value, code: PAINT }];
+    const values = { a: slot(node.values), b: typeOf(node.values) };
+    return [...rows, node.op === 'codes'
+      ? { ...values, code: PAINT_CODES, table: toBytes(node.palette) } : { ...values, code: PAINT_RAMP, table: createRampTable(node.ramp) }];
+  };
+  const steps = 'op' in kernel ? write(kernel) : [
+    typeof kernel.base === 'number' ? { a: kernel.base, code: FILL_PAINT } : { a: slot(kernel.base), code: COPY_PAINT },
+    ...kernel.paints.flatMap(paint),
+    ...(kernel.isRedFirst ? [{ code: SWAP_PAINT }] : []),
+  ];
   if (columns.length > SLOT_COUNT || deepest > MAX_DEPTH || measureCount > MAX_MEASURED) return null;
 
   // Tables follow the steps, each at a multiple of 16 bytes.
@@ -279,6 +330,17 @@ function createCodeTable(values: Uint8Array | Uint16Array, marks: Uint8Array): U
   return toBytes(table);
 }
 
+function createRampTable({ isClamped, span, start, to }: KernelRamp): Uint8Array {
+  const isColor = 'colors' in to;
+  const [first, last] = isColor
+    ? to.colors.map((color) => [24, 16, 8, 0].map((shift) => color >>> shift & 255)) as [number[], number[]]
+    : to.numbers.map((value) => [value, 0, 0, 0]) as [number[], number[]];
+  return toBytes(Float64Array.of(
+    start, span, Number(isClamped), ...first, ...last.map((value, part) => value - first[part]!),
+    isColor ? 0 : to.min, isColor ? 0 : to.max, Number(!isColor),
+  ));
+}
+
 /** One structure for the kernel, then the cells and the sides. Their places are relative to the table until it has its own. */
 function createPolygonTable(
   { cellHeight, cells, cellWidth, minX, minY, outline, size }: KernelPolygon, xType: number, yType: number,
@@ -320,7 +382,9 @@ export function createRowRunner(kernel: RowKernel): RowRunner | null {
   const run = prepare(kernel);
   return run && {
     run(from, to, out) {
-      const { results, stride } = run(from, to, out);
+      const { results, stride } = run(from, to, out && ((engine, start, end) => {
+        out.set(new Uint32Array(engine.memory.buffer, engine.mask, Math.ceil((end - start) / 32)), start >>> 5);
+      }));
       let count = 0;
       let markedCount = 0;
       const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ max: -Infinity, min: Infinity }));
@@ -333,6 +397,32 @@ export function createRowRunner(kernel: RowKernel): RowRunner | null {
         });
       }
       return { count, markedCount, ranges };
+    },
+  };
+}
+
+/** Later paints win over earlier ones, and over `base`. */
+export interface RowPainting {
+  /** For all rows, or the bits of each row. */
+  readonly base: Uint32Array | number;
+  /** Whether the first byte of the result is red, as in the arrays of an image. */
+  readonly isRedFirst?: boolean;
+  readonly paints: readonly RowPaint[];
+}
+
+export interface RowPainter {
+  /** Writes the rows from `from`, a multiple of 32, to `to`. The first one goes to `at`, which is `from` unless given. */
+  paint(from: number, to: number, out: Uint32Array, at?: number): void;
+}
+
+/** Null when this browser or this painting needs the slower way. */
+export function createRowPainter(painting: RowPainting): RowPainter | null {
+  const run = prepare(painting);
+  return run && {
+    paint(from, to, out, at = from) {
+      run(from, to, (engine, start, end) => {
+        out.set(new Uint32Array(engine.memory.buffer, engine.painted, end - start), at + start - from);
+      });
     },
   };
 }
@@ -359,10 +449,14 @@ interface BlockResults {
   readonly stride: number;
 }
 
-function prepare(kernel: RowKernel): ((from: number, to: number, out?: Uint32Array) => BlockResults) | null {
+/** Takes what a block left in the memory. */
+type BlockListener = (engine: Kernels, start: number, end: number) => void;
+
+function prepare(kernel: RowKernel | RowPainting): ((from: number, to: number, onBlock?: BlockListener) => BlockResults) | null {
   const engine = getKernels();
   const program = engine && compile(kernel, engine.base);
-  return engine && program && reserve(engine, program) ? (from, to, out) => runBlocks(engine, program, from, to, out) : null;
+  return engine && program && reserve(engine, program)
+    ? (from, to, onBlock) => runBlocks(engine, program, from, to, onBlock) : null;
 }
 
 function reserve({ base, memory }: Kernels, { bytes }: KernelProgram): boolean {
@@ -376,13 +470,12 @@ function reserve({ base, memory }: Kernels, { bytes }: KernelProgram): boolean {
   }
 }
 
-function runBlocks(engine: Kernels, program: KernelProgram, from: number, to: number, out?: Uint32Array): BlockResults {
+function runBlocks(engine: Kernels, program: KernelProgram, from: number, to: number, onBlock?: BlockListener): BlockResults {
   const { base, memory: { buffer } } = engine;
   const bytes = new Uint8Array(buffer);
   if (engine.program !== program) bytes.set(program.bytes, base);
   engine.program = program;
   const stride = 1 + program.foundCount;
-  const mask = new Uint32Array(buffer, engine.mask, MASK_WORDS);
   const found = new Float64Array(buffer, engine.found, program.foundCount);
   const slots = program.columns.map(({ values }, slot) =>
     new TYPES[typeOf(values)]!(buffer, engine.columns + slot * SLOT_BYTES, KERNEL_ROWS) as Float64Array);
@@ -399,7 +492,7 @@ function runBlocks(engine: Kernels, program: KernelProgram, from: number, to: nu
     found.fill(0);
     results[block * stride] = engine.run(base, program.opCount, end - start);
     results.set(found, block * stride + 1);
-    if (out !== undefined) out.set(mask.subarray(0, Math.ceil((end - start) / 32)), start >>> 5);
+    onBlock?.(engine, start, end);
   }
   return { results, stride };
 }
