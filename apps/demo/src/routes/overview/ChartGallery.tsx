@@ -19,7 +19,7 @@ const PICTURES = import.meta.glob<string>('../../assets/card-*.webp', { eager: t
 
 const RENDERER_LABEL: Readonly<Record<OverviewRenderer, string>> = { webgl2: 'WebGL2', webgpu: 'WebGPU' };
 const WEBGPU_STATUS = {
-  available: 'up to 25M rows', checking: 'checking…', unavailable: 'not available',
+  available: 'up to 100M rows', checking: 'checking…', unavailable: 'not available',
 } as const satisfies Record<WebgpuSupport, string>;
 
 type Params = Readonly<Record<string, string>>;

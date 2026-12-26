@@ -9,7 +9,7 @@ import {
 import type { BenchmarkStreamKind as StreamKind } from '../data/benchmarkStream.ts';
 import { useTexts } from '../intl/LanguageProvider.tsx';
 import { getWorkbenchTexts } from '../intl/texts/workbench.ts';
-import { getDemoSizes, ROWS_PARAM } from '../state/demoRows.ts';
+import { getDemoSizes, MAX_HISTOGRAM_STREAM_ROWS, ROWS_PARAM } from '../state/demoRows.ts';
 
 const SOURCES = {
   local: 'Browser local',
@@ -116,7 +116,7 @@ export function DatasetControls({
           data-testid={`${prefix}-${chart === 'scatter' ? 'dataset-size' : 'point-count'}`}
           role="group"
         >
-          {getDemoSizes().map((count) => (
+          {getDemoSizes(chart === 'histogram' && streamKind !== null ? MAX_HISTOGRAM_STREAM_ROWS : undefined).map((count) => (
             <button
               aria-pressed={pointCount === count}
               className={pointCount === count ? 'is-active' : undefined}

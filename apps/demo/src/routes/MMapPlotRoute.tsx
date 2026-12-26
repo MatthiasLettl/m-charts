@@ -454,7 +454,7 @@ export function MMapPlotRoute() {
                 <div><dt>{t('Rows')}</dt><dd data-testid="map-row-count">{rowCount === 0 ? t('loading') : t.number(rowCount)}</dd></div>
                 <div><dt>{t('Flights')}</dt><dd>{t.number(flights.length)}</dd></div>
               </dl>
-              <p className="compact-note">{t('Made-up flights between real airports, one position about every half minute.')}</p>
+              <p className="compact-note">{t('Made-up flights between real airports, one position about every half minute or more often.')}</p>
             </section>
             <section className="control-section">
               <h2>{t('Map')}</h2>

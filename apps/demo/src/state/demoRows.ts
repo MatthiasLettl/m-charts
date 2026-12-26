@@ -8,20 +8,23 @@ const SIZES = [1_000_000, 10_000_000, 25_000_000, 100_000_000];
 /** Every WebGPU device binds 128 MiB, which are this many rows with four bytes. */
 const ALWAYS_BOUND_ROWS = 2 ** 25;
 
+/** Streamed histograms keep a text and an object for each row. */
+export const MAX_HISTOGRAM_STREAM_ROWS = 25_000_000;
+
 /** The sizes that this device has the memory for. */
-export function getDemoSizes(): readonly number[] {
+export function getDemoSizes(limit = Infinity): readonly number[] {
   // Browsers without `deviceMemory` do not tell.
   const { deviceMemory = 8 } = navigator as Navigator & { readonly deviceMemory?: number };
   const isTouch = matchMedia('(pointer: coarse)').matches;
   const isPhone = isTouch && Math.min(screen.width, screen.height) < 600;
   const most = isPhone || deviceMemory < 4 ? 10_000_000 : isTouch || deviceMemory < 8 ? 25_000_000 : 100_000_000;
-  return SIZES.filter((size) => size <= most);
+  return SIZES.filter((size) => size <= Math.min(limit, most));
 }
 
 /** How many rows a link asks for, and no more than the device can hold. */
-export function parseDemoRows(params: URLSearchParams): number {
+export function parseDemoRows(params: URLSearchParams, limit?: number): number {
   const rows = Number(params.get(ROWS_PARAM));
-  return Number.isSafeInteger(rows) && rows > 0 ? Math.min(getDemoSizes().at(-1)!, rows) : SIZES[0]!;
+  return Number.isSafeInteger(rows) && rows > 0 ? Math.min(getDemoSizes(limit).at(-1)!, rows) : SIZES[0]!;
 }
 
 /** Whether a renderer has to be asked first if it can draw so many rows. */
