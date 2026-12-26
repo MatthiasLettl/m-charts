@@ -111,6 +111,14 @@ export async function measureOperations(chart: OperationsChart, renderer: Resolv
       draw.apply(this, args);
     };
   }
+  // The ones with WebGPU report only some pictures, but each needs a new texture.
+  if (typeof GPUCanvasContext !== 'undefined') {
+    const { getCurrentTexture } = GPUCanvasContext.prototype;
+    GPUCanvasContext.prototype.getCurrentTexture = function () {
+      if (pictures.first === 0) pictures.first = performance.now();
+      return getCurrentTexture.call(this);
+    };
+  }
   const plots: { dispose(): void; hostElement: HTMLElement }[] = [];
   const finishGpu = async () => {
     for (const plot of plots) if ('waitForGpuIdle' in plot) await (plot.waitForGpuIdle as () => Promise<void>)();
