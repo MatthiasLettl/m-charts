@@ -1,10 +1,10 @@
 import { decodeBase64 } from './aggregationWasm.js';
 import {
-  checkZones, compile, KERNEL_ROWS, LINE_TABLE_AT, planTally, TALLY_TABLES, TYPES, typeOf, type CellPainting, type KernelNumbers, type KernelProgram,
-  type KernelSteps, type KernelZones, type LineCounting, type RowCounting, type RowKernel, type RowPacking, type RowWriting,
+  checkZones, compile, KERNEL_ROWS, TABLE_AT, planTally, TALLY_TABLES, TYPES, typeOf, type CellPainting, type KernelNumbers, type KernelProgram,
+  type KernelSteps, type KernelZones, type LineCounting, type NumberCounting, type RowCounting, type RowKernel, type RowPacking, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
-import { runOnThreads } from './rowKernelThreads.js';
+import { createArrayLike, isShared, runOnOtherThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, UNARY_STEPS, type CellPaint, type CellPainting, type KernelCells, type KernelEntries, type KernelNumbers, type KernelZones, type LineCounting,
@@ -86,29 +86,39 @@ export interface RowRunner {
    * from zero on. `from` has to be a multiple of 32.
    */
   run(from: number, to: number, out?: Uint32Array): KernelResult;
+  /** Other threads look at the rows while the page does something else. Null when they cannot do it. */
+  runLater(from: number, to: number): Promise<KernelResult | null>;
+  /** An empty mask, in shared memory if a tested column is. Then all cores can also use the mask. */
+  createMask(rowCount: number): Uint32Array;
 }
 
 /** Null when this browser or this kernel needs the slower way. */
 export function createRowRunner(kernel: RowKernel): RowRunner | null {
   const run = prepare(kernel);
   return run && {
-    run(from, to, out) {
-      const { results, stride } = run(from, to, out && { at: from >>> 5, out, place: 'mask' });
-      let count = 0;
-      let markedCount = 0;
-      const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ finiteCount: 0, max: -Infinity, min: Infinity }));
-      for (let at = 0; at < results.length; at += stride) {
-        markedCount += results[at]!;
-        count += results[at + 1]!;
-        ranges.forEach((range, index) => {
-          range.min = Math.min(range.min, results[at + 2 + index * 3]!);
-          range.max = Math.max(range.max, results[at + 3 + index * 3]!);
-          range.finiteCount += results[at + 4 + index * 3]!;
-        });
-      }
-      return { count, markedCount, ranges };
+    createMask: (rowCount) => createArrayLike(Uint32Array, Math.ceil(rowCount / 32), run.columns.find(isShared)),
+    run: (from, to, out) => sumBlocks(run(from, to, out && { at: from >>> 5, out, place: 'mask' })),
+    async runLater(from, to) {
+      const blocks = await run.later(from, to);
+      return blocks && sumBlocks(blocks);
     },
   };
+}
+
+function sumBlocks({ results, stride }: BlockResults): KernelResult {
+  let count = 0;
+  let markedCount = 0;
+  const ranges = Array.from({ length: (stride - 2) / 3 }, () => ({ finiteCount: 0, max: -Infinity, min: Infinity }));
+  for (let at = 0; at < results.length; at += stride) {
+    markedCount += results[at]!;
+    count += results[at + 1]!;
+    ranges.forEach((range, index) => {
+      range.min = Math.min(range.min, results[at + 2 + index * 3]!);
+      range.max = Math.max(range.max, results[at + 3 + index * 3]!);
+      range.finiteCount += results[at + 4 + index * 3]!;
+    });
+  }
+  return { count, markedCount, ranges };
 }
 
 /** How many rows of each block a mask marks. */
@@ -172,7 +182,7 @@ export function createLineCounter(): LineCounter | null {
   const module = getKernels()?.module;
   if (module === undefined) return null;
   const engine = createKernels(module);
-  const at = engine.base + LINE_TABLE_AT;
+  const at = engine.base + TABLE_AT;
   let table = new Int32Array(0);
   return {
     clear(length) {
@@ -183,6 +193,32 @@ export function createLineCounter(): LineCounter | null {
     prepare(lines) {
       const run = prepare(lines, engine);
       return run && ((from, to) => { run(from, to, undefined, table); });
+    },
+  };
+}
+
+export interface NumberCounter {
+  /** Counts from `from`, a multiple of 32, to `to`. The next work of a kernel overwrites the result. */
+  count(from: number, to: number): Int32Array;
+  /** See `RowCounter`. Nothing overwrites this result. */
+  countLater(from: number, to: number): Promise<Int32Array | null>;
+}
+
+/** Null when this browser needs the slower way. */
+export function createNumberCounter(counting: NumberCounting): NumberCounter | null {
+  const engine = getKernels();
+  const run = prepare(counting);
+  const length = 256 ** counting.counted.BYTES_PER_ELEMENT;
+  if (engine === null || run === null || !reserve(engine, engine.base + TABLE_AT + length * 4)) return null;
+  return {
+    count(from, to) {
+      const table = new Int32Array(engine.memory.buffer, engine.base + TABLE_AT, length).fill(0);
+      run(from, to, undefined, table);
+      return table;
+    },
+    async countLater(from, to) {
+      const table = new Int32Array(length);
+      return await run.later(from, to, table) && table;
     },
   };
 }
@@ -221,6 +257,8 @@ export interface RowCounts {
 export interface RowCounter {
   /** Counts the rows from `from`, a multiple of 32, to `to`. */
   count(from: number, to: number): RowCounts;
+  /** Other threads count while the page does something else. Null when they cannot do it. */
+  countLater(from: number, to: number): Promise<RowCounts | null>;
 }
 
 /** Null when this browser or this counting needs the slower way. */
@@ -230,14 +268,13 @@ export function createRowCounter(counting: RowCounting): RowCounter | null {
   const places = planTally(counting);
   const cellCount = starts.length;
   const classCount = classes?.count ?? 0;
-  return run && {
-    count(from, to) {
+  const add = (tallies: readonly Uint8Array[]) => {
       const result: RowCounts = {
         counts: new Uint32Array(cellCount * (classCount || 1)), firstRows: new Uint32Array(cellCount * classCount),
         firstValues: new Float64Array(cellCount * classCount).fill(Infinity), marked: new Uint32Array(marked === undefined ? 0 : cellCount),
       };
       const { counts, firstRows, firstValues } = result;
-      for (const { buffer, byteOffset } of run(from, to).tallies) {
+      for (const { buffer, byteOffset } of tallies) {
         const tables = new Uint32Array(buffer, byteOffset + places.counts, cellCount * (classCount || TALLY_TABLES));
         const width = tables.length / counts.length;
         for (let at = classCount || 1; at < counts.length; at += 1) {
@@ -254,6 +291,12 @@ export function createRowCounter(counting: RowCounting): RowCounter | null {
         });
       }
       return result;
+  };
+  return run && {
+    count: (from, to) => add(run(from, to).tallies),
+    async countLater(from, to) {
+      const job = await run.later(from, to);
+      return job && add(job.tallies);
     },
   };
 }
@@ -302,20 +345,35 @@ export interface BlockJob extends BlockResults {
   readonly to: number;
 }
 
+interface BlockRunner {
+  (from: number, to: number, output?: BlockOutput, table?: Int32Array): BlockResults;
+  /** Leaves everything to other threads. Null when they cannot do it. */
+  later(from: number, to: number, table?: Int32Array): Promise<BlockResults | null>;
+  readonly columns: readonly ArrayBufferView[];
+}
+
 function prepare(
-  kernel: CellPainting | LineCounting | RowCounting | RowKernel | RowPacking | RowWriting, engine = getKernels(),
-): ((from: number, to: number, output?: BlockOutput, table?: Int32Array) => BlockResults) | null {
+  kernel: CellPainting | LineCounting | NumberCounting | RowCounting | RowKernel | RowPacking | RowWriting, engine = getKernels(),
+): BlockRunner | null {
   const program = engine && compile(kernel, engine.base);
   if (engine === null || program === null || !reserve(engine, engine.base + program.bytes.byteLength)) return null;
   const stride = 1 + program.foundCount;
-  return (from, to, output, table) => {
-    const blockCount = Math.ceil((to - from) / KERNEL_ROWS);
-    const job: BlockJob = { from, output, program, results: new Float64Array(blockCount * stride), stride, table, tallies: [], to };
-    if (runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) === null) createBlockLoop(engine, job)(0, blockCount);
+  const createJob = (from: number, to: number, output?: BlockOutput, table?: Int32Array): BlockJob =>
+    ({ from, output, program, results: new Float64Array(Math.ceil((to - from) / KERNEL_ROWS) * stride), stride, table, tallies: [], to });
+  const run = (from: number, to: number, output?: BlockOutput, table?: Int32Array) => {
+    const job = createJob(from, to, output, table);
+    if (runOnThreads(engine, job, (shared) => createBlockLoop(engine, shared)) === null) createBlockLoop(engine, job)(0, job.results.length / stride);
     const { tally } = program;
     if (tally !== undefined) job.tallies.push(new Uint8Array(engine.memory.buffer, engine.base + tally.start, tally.end - tally.start));
     return job;
   };
+  return Object.assign(run, {
+    columns: program.columns.map(({ values }) => values),
+    async later(from: number, to: number, table?: Int32Array) {
+      const job = createJob(from, to, undefined, table);
+      return await runOnOtherThreads(engine, job) ? job : null;
+    },
+  });
 }
 
 function reserve({ memory }: Kernels, end: number): boolean {

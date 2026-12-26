@@ -106,6 +106,7 @@ const TO_CODES: u32 = 26;
 const PAINT_CELLS: u32 = 27;
 const TALLY: u32 = 28;
 const ADD_CELLS: u32 = 29;
+const COUNT_NUMBERS: u32 = 30;
 const PACK: u32 = 40;
 const COUNT_LINES: u32 = 41;
 
@@ -345,6 +346,13 @@ pub unsafe extern "C" fn run(ops: *const Op, op_count: usize, rows: usize) -> u3
                         marked,
                         &PAINTED.0,
                     );
+                }
+                COUNT_NUMBERS => {
+                    depth -= 1;
+                    if !is_empty(&masks[depth], rows) {
+                        let counts = op.c as *mut u32;
+                        count::numbers(column(op.a), op.b, rows, &masks[depth], counts);
+                    }
                 }
                 PACK => {
                     let steps = &*(op.c as *const lines::Steps);

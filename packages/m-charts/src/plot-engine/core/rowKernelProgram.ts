@@ -147,6 +147,12 @@ export interface RowCounting {
   readonly rows: RowKernel;
 }
 
+/** Counts how often each number of a column of 8 or 16 bits occurs, from the smallest number of its type on. */
+export interface NumberCounting {
+  readonly counted: Int8Array | Int16Array | Uint8Array | Uint16Array;
+  readonly rows: RowKernel;
+}
+
 /** Positions along a column: `(value - origin) * scale + offset`. */
 export interface KernelSteps {
   readonly offset: number;
@@ -214,6 +220,7 @@ const TO_CODES = 26;
 const PAINT_CELLS = 27;
 const TALLY = 28;
 const ADD_CELLS = 29;
+const COUNT_NUMBERS = 30;
 /** In the order of `numbers.rs`. */
 export const UNARY_STEPS = ['abs', 'ceil', 'floor', 'negate', 'round', 'sqrt'] as const;
 export const BINARY_STEPS = ['add', 'subtract', 'multiply', 'divide', 'max', 'min', 'coalesce'] as const;
@@ -221,8 +228,8 @@ export const BINARY_STEPS = ['add', 'subtract', 'multiply', 'divide', 'max', 'mi
 const COMPARISONS = { eq: 2, lt: 1, lte: 3, ne: 5 } as const;
 const PACK = 40;
 const COUNT_LINES = 41;
-/** Where a table of lines is, counted from the start of its program. */
-export const LINE_TABLE_AT = 2 ** 20;
+/** Where a table of counts is, from the start of its program. */
+export const TABLE_AT = 2 ** 20;
 const STEPS_BYTES = 48;
 export const TYPES = [Uint8Array, Int8Array, Uint16Array, Int16Array, Uint32Array, Int32Array, Float32Array, Float64Array, BigInt64Array] as const;
 const F32 = 6;
@@ -282,7 +289,7 @@ const toBytes = (values: ArrayBufferView): Uint8Array => new Uint8Array(values.b
 const isIn = <T extends string>(names: readonly T[], op: string): op is T => (names as readonly string[]).includes(op);
 
 /** Null for more columns or levels than a program can have, or for cells that are too close to each other. */
-export function compile(kernel: CellPainting | LineCounting | RowCounting | RowKernel | RowPacking | RowWriting, base: number): KernelProgram | null {
+export function compile(kernel: CellPainting | LineCounting | NumberCounting | RowCounting | RowKernel | RowPacking | RowWriting, base: number): KernelProgram | null {
   const columns: ProgramColumn[] = [];
   let measureCount = 0;
   let depth = 0;
@@ -426,17 +433,19 @@ export function compile(kernel: CellPainting | LineCounting | RowCounting | RowK
     const { shift = 0, values = null } = colors ?? {};
     const paints = values === null || values instanceof Uint32Array ? [] : paintAll(values);
     new Uint32Array(table.buffer, STEPS_BYTES * 2).set([
-      width, base + LINE_TABLE_AT, ...(values === null ? [0, 0] : values instanceof Uint32Array ? [1, slot(values)] : [2, 0]), shift,
+      width, base + TABLE_AT, ...(values === null ? [0, 0] : values instanceof Uint32Array ? [1, slot(values)] : [2, 0]), shift,
     ]);
     return [...marks, { a: paints.length, code: SKIP_NONE }, ...paints, { a: slot(a.values), b: slot(b.values), code: COUNT_LINES, table }];
   };
+  const countNumbers = ({ counted, rows }: NumberCounting): Step[] =>
+    [...write(rows), { a: slot(counted), b: typeOf(counted), c: base + TABLE_AT, code: COUNT_NUMBERS }];
   const pack = ({ steps }: RowPacking): Step[] => {
     const table = new Uint8Array(STEPS_BYTES);
     writeSteps(table, 0, { ...steps, above: 0, high: 0, low: 0 });
     return [{ a: slot(steps.values), code: PACK, table }];
   };
   const steps = 'op' in kernel ? write(kernel) : 'cells' in kernel ? tally(kernel) : 'number' in kernel ? writeNumbers(kernel) :
-    'paints' in kernel ? paintAll(kernel) : 'steps' in kernel ? pack(kernel) : countLines(kernel);
+    'paints' in kernel ? paintAll(kernel) : 'steps' in kernel ? pack(kernel) : 'counted' in kernel ? countNumbers(kernel) : countLines(kernel);
   if (!isPossible || columns.length > SLOT_COUNT || deepest > MAX_DEPTH || deepestNumber > MAX_NUMBERS || measureCount > MAX_MEASURED) return null;
 
   // Tables follow the steps, each at a multiple of 16 bytes.
@@ -446,7 +455,7 @@ export function compile(kernel: CellPainting | LineCounting | RowCounting | RowK
     size += Math.ceil((table?.byteLength ?? 0) / 16) * 16;
     return at;
   });
-  if ('width' in kernel && size > LINE_TABLE_AT) return null;
+  if (('width' in kernel || 'counted' in kernel) && size > TABLE_AT) return null;
   const bytes = new Uint8Array(size);
   const view = new DataView(bytes.buffer);
   const zoned: KernelProgram['zoned'][number][] = [];

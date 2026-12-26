@@ -254,6 +254,33 @@ pub unsafe fn paint(
     }
 }
 
+/// Counts how often each number of 8 or 16 bits occurs.
+pub unsafe fn numbers(values: *const u8, kind: u32, rows: usize, mask: &Mask, counts: *mut u32) {
+    macro_rules! count {
+        ($type:ty, $sign:literal) => {
+            for (at, &word) in mask[..rows.div_ceil(32)].iter().enumerate() {
+                if word == 0 {
+                    continue;
+                }
+                let is_whole = word == u32::MAX;
+                for row in 0..32 {
+                    unsafe {
+                        let value = *values.cast::<$type>().add(at * 32 + row) ^ $sign;
+                        let step = if is_whole { 1 } else { word >> row & 1 };
+                        *counts.add(value as usize) += step;
+                    }
+                }
+            }
+        };
+    }
+    match kind {
+        U8 => count!(u8, 0),
+        I8 => count!(u8, 0x80),
+        U16 => count!(u16, 0),
+        _ => count!(u16, 0x8000),
+    }
+}
+
 /// `marked` are the rows to count once more.
 pub unsafe fn tally(
     values: *const u8,
