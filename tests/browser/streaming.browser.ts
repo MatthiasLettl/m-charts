@@ -14,7 +14,8 @@ export interface StreamRequest {
   gestures?: boolean;
   /** Rows in the first batch, for new rows behind many old ones. */
   first?: number;
-  look?: 'bubble' | 'heatmap' | 'points';
+  /** What a scatter plot shows, or whether a table sorts its rows. */
+  look?: 'bubble' | 'heatmap' | 'points' | 'sorted';
   /** Rows per second that the source sends. Without it the next batch is always ready. */
   pace?: number;
   /** Whether the source tells the number of rows at the start. */
@@ -78,7 +79,7 @@ async function mount(
   if (chart === 'scatter' || chart === 'line') {
     const create = (chart === 'line' ? createLineStreamingPlot : createScatterStreamingPlot) as typeof createScatterStreamingPlot;
     const plot = await create(host, {
-      ...shared, axisMode: 'xy', mode: 'zoom', ...(chart === 'scatter' && { visualizationMode: look }),
+      ...shared, axisMode: 'xy', mode: 'zoom', ...(chart === 'scatter' && look !== 'sorted' && { visualizationMode: look }),
       dataSource: {
         ...count, batches: map(batches, ({ count: size, x, y }) => ({ columns: { ids: getIds(size), x, y: { y } } })), idAt: String,
         spec: { plots: [{ id: 'y', label: 'Y', yKey: 'y' }], xLabel: 'X' },
@@ -132,6 +133,7 @@ async function mount(
   }
   const plot = await createTableStreamingPlot(host, {
     dataSource: { ...count, batches: map(batches, ({ x, y, z }) => ({ columns: { values: { x, y, z } } })) }, viewportPolicy: 'expand',
+    ...(look === 'sorted' && { sort: [{ columnId: 'y', direction: 'descending' }] }),
   });
   plot.on('metrics', onMetrics);
   plot.use(createDefaultTableBindings());

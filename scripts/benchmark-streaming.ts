@@ -64,7 +64,7 @@ const results: Record<string, object> = {};
 try {
   for (const name of list('browsers', 'chromium') as (keyof typeof launch)[]) {
     for (const chart of list('charts', 'scatter,histogram,parallel,line,map,table') as StreamRequest['chart'][]) {
-      for (const look of chart === 'scatter' ? list('looks', 'points') : ['points']) {
+      for (const look of chart === 'scatter' || chart === 'table' ? list('looks', 'points') : ['points']) {
         // A table draws without a GPU API.
         for (const renderer of chart === 'table' ? ['webgl2'] : list('renderers', 'webgpu,webgl2')) {
           for (const rows of list('rows', '10000000')) {

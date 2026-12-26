@@ -10,6 +10,7 @@ import { BLOCK_ROWS, countSelectedRows, createCategoryLevels, createNumberLevels
 import { createTableColumns } from '../../packages/m-charts/src/m-table/core/pointColumns.ts';
 import { getBarDomain, readRowColor } from '../../packages/m-charts/src/m-table/core/renderer.ts';
 import { createPositionMask, filterOrder, findPosition, hasRow, intersectMasks, resizeRowMask } from '../../packages/m-charts/src/m-table/core/rows.ts';
+import { canInsertRows, insertRows } from '../../packages/m-charts/src/m-table/core/insertRows.ts';
 import { sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
 import type { TableColumns, TablePlotSpec } from '../../packages/m-charts/src/m-table/core/types.ts';
 import { runInSlices, runNow } from '../../packages/m-charts/src/m-table/core/work.ts';
@@ -65,6 +66,22 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     for (const isDescending of [false, true]) check([{ isDescending, source }], `${key} ${isDescending ? 'down' : 'up'}`);
   }
   check([{ isDescending: true, source: sources.byte! }, { isDescending: false, source: sources.text! }, { isDescending: true, source: sources.float! }], 'three columns');
+  // Rows of a stream get the same places as in a new sort.
+  const checkInserted = (keys: TableSortKey[], label: string) => {
+    let known: Uint32Array | null = null;
+    let knownCount = 0;
+    for (const end of [1, 900, 901, 913, 5_000, 5_050, 5_128, count]) {
+      const work = insertRows(keys, known, knownCount, end, 'en');
+      known = runNow(work);
+      knownCount = end;
+      assert.deepEqual(known ?? Uint32Array.from(rows.slice(0, end)), runNow(sortRows(keys, end, 'en')) ?? Uint32Array.from(rows.slice(0, end)), `${label} ${end}`);
+    }
+  };
+  for (const [key, source] of Object.entries({ ...sources, ascending: createColumnSource(Uint32Array.from(rows), count) })) {
+    assert.equal(canInsertRows(source), !['bigids', 'bigints', 'boolean', 'date', 'numbers'].includes(key), key);
+    if (canInsertRows(source)) for (const isDescending of [false, true]) checkInserted([{ isDescending, source }], `${key} ${isDescending ? 'down' : 'up'}`);
+  }
+  checkInserted([{ isDescending: true, source: sources.byte! }, { isDescending: false, source: sources.text! }, { isDescending: true, source: sources.float! }], 'three columns');
   assert.deepEqual(columns, copies, 'sorting leaves the values of the application alone');
   // Rows that are in order need no memory for one.
   assert.equal(runNow(sortRows([{ isDescending: false, source: createColumnSource(Uint32Array.from(rows), count) }], count)), null);
