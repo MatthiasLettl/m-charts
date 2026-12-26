@@ -135,10 +135,48 @@ export async function findChangedLines(change: () => unknown): Promise<readonly 
 }
 export const findJump = (sourceIndex: number) => findChangedLines(() => plot.commands.scrollToRow({ sourceIndex }));
 
+/** Columns that are no typed arrays need a sort of all rows before the first ones can show. */
+const createUnsearchable = (count: number, modulus: number) => Array.from({ length: count }, (_, row) => (row * 37) % modulus);
+
+/** Sorts of many numbers show the right rows at once, before and after the whole order is known. */
+export async function sortMany() {
+  const count = 1_500_000;
+  const value = Float32Array.from({ length: count }, (_, row) => (row * 7919) % 1_000_003 / 7);
+  const kind = Uint8Array.from({ length: count }, (_, row) => row % 3);
+  const plain = Array.from({ length: count }, (_, row) => row).sort((left, right) => kind[right]! - kind[left]! || value[left]! - value[right]! || left - right);
+  const view = createTableClientDataView({ columns: { values: { kind, value } } });
+  plot = await createTablePlot(host, { clientView: { view }, columns: { values: { kind, value } } });
+  const { commands } = plot;
+  const places = [0, 1, 777_777, count - 1];
+  const readRows = () => places.map((position) => commands.getSourceIndex(position)!);
+  let changes = 0;
+  plot.on('rowschange', () => { changes += 1; });
+  void commands.setSort([{ columnId: 'kind', direction: 'descending' }, { columnId: 'value', direction: 'ascending' }]);
+  const isReady = !commands.getStateSnapshot().isOrdering;
+  const isRight = () => readRows().every((row, index) => row === plain[places[index]!]);
+  const results = { isReady, isRight: isRight(), rowPosition: commands.getRowPosition(plain[1234]!) };
+  const selected = commands.selectRows({ from: 10, to: 700_000 })!;
+  const isSelectionRight = selected.selectedCount === 699_991 && [...selected.sourceIndices.subarray(0, 1000)].every((row) => hasPlace(row, 10, 700_000));
+  function hasPlace(row: number, from: number, to: number) {
+    const position = plain.indexOf(row);
+    return position >= from && position <= to;
+  }
+  commands.showOverview();
+  // The overview reads all rows in the background.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  commands.fitRows();
+  await settle();
+  const later = { isRight: isRight(), text: commands.getSelectionText({ maxRows: 2 }).split('\n').length };
+  view.addFilter({ id: 'low', predicate: { field: 'value', max: 1000, min: 0, op: 'between' } });
+  const low = plain.filter((row) => value[row]! <= 1000);
+  const filtered = { count: commands.getLayout().rowCount === low.length, isRight: [0, 5000, low.length - 1].every((at) => commands.getSourceIndex(at) === low[at]) };
+  return { ...results, changes, filtered, isSelectionRight, later };
+}
+
 /** Rows on the screen before the first sort of many rows is ready, and what a zoom reports while another one runs. */
 export async function openManyFiltered() {
   const count = 4_000_000;
-  const columns = { values: { value: Float32Array.from({ length: count }, (_, row) => (row * 37) % 101) } };
+  const columns = { values: { value: createUnsearchable(count, 101) } };
   const activeMask = new Uint32Array(Math.ceil(count / 32)).fill(0x5555_5555);
   plot = await createTablePlot(host, { columns: { ...columns, activeMask }, sort: [{ columnId: 'value', direction: 'ascending' }] });
   const first = { isOrdering: plot.commands.getStateSnapshot().isOrdering, rowCount: plot.commands.getLayout().rowCount };
@@ -547,7 +585,7 @@ export async function updateWithPlace(isControlled: boolean) {
 
 /** A place for rows that are still sorted in the background, after a filter and after a zoom, and when somebody scrolls first. */
 export async function updateManyWithPlace() {
-  const createMany = (count: number): TableColumns => ({ values: { value: Float32Array.from({ length: count }, (_, row) => (row * 37) % 10_007) } });
+  const createMany = (count: number): TableColumns => ({ values: { value: createUnsearchable(count, 10_007) } });
   const sort = [{ columnId: 'value', direction: 'ascending' }] as const;
   const ready = async () => { while (plot.commands.getStateSnapshot().isOrdering) await settle(); };
   const tops: number[] = [];
@@ -570,7 +608,7 @@ export async function updateManyWithPlace() {
 
 /** What follows an update while its rows are still sorted, step by step. */
 export async function changeWhileSorting() {
-  const createMany = (count: number): TableColumns => ({ values: { value: Float32Array.from({ length: count }, (_, row) => (row * 37) % 10_007) } });
+  const createMany = (count: number): TableColumns => ({ values: { value: createUnsearchable(count, 10_007) } });
   const sort = [{ columnId: 'value', direction: 'ascending' }] as const;
   const ready = async () => { while (plot.commands.getStateSnapshot().isOrdering) await settle(); };
   const readView = () => {

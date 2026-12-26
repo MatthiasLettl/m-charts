@@ -1,19 +1,23 @@
 import type { ExplorerTable } from './explorerTable.ts';
-import type { ReadLimits, ReadNotes, TableFileProblem } from './readTableFile.ts';
+import type { ReadLimits, ReadNotes, TableFileData, TableFileProblem } from './readTableFile.ts';
 import type { SampleId } from './sampleTables.ts';
-import type { TableFileReply } from './tableFile.worker.ts';
+import { sendStream, type TableInput } from './tableSource.ts';
+import type { TableFileQuestion, TableFileReply } from './tableFile.worker.ts';
 
 const DAMAGED = 'This file could not be read. It may be damaged or use an unusual format.';
 
 /** A table from a file, and what the page tells about reading it. */
 export interface FileTable extends ExplorerTable, ReadNotes {
-  readonly fileSize: number;
+  /** Where it came from, or the size of a file of the visitor. */
+  readonly origin: { readonly host: string } | { readonly size: number };
   /** Null when the file goes on after the rows shown. */
   readonly totalRows: number | null;
 }
 
 /** Runs a worker for one answer. `read` returns undefined for messages before the answer. */
-function ask<T>(worker: Worker, question: unknown, signal: AbortSignal, read: (message: unknown) => T | undefined): Promise<T> {
+function ask<T>(
+  worker: Worker, question: unknown, signal: AbortSignal, read: (message: unknown) => T | undefined, transfer: Transferable[] = [],
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const abort = () => reject(signal.reason);
     signal.addEventListener('abort', abort, { once: true });
@@ -25,7 +29,7 @@ function ask<T>(worker: Worker, question: unknown, signal: AbortSignal, read: (m
     };
     worker.onerror = (event) => reject(new Error(event.message || 'The worker did not start.'));
     if (signal.aborted) abort();
-    else worker.postMessage(question);
+    else worker.postMessage(question, transfer);
   }).finally(() => worker.terminate());
 }
 
@@ -62,20 +66,72 @@ function findSoftwareRenderer(): boolean {
   return isSoftwareName(unmasked);
 }
 
-/** Reads a file of the visitor in this browser. Rejects with text for the page, or with null for unexpected errors. */
-export async function loadTableFile(file: File, signal: AbortSignal, onProgress: (share: number) => void): Promise<FileTable> {
-  const limits: ReadLimits = isSmallDevice() ? { rows: 1_000_000, values: 10_000_000 } : { rows: 5_000_000, values: 50_000_000 };
+/** What the memory of the device has room for next to the charts. Firefox and Safari do not tell its size. */
+function getLimits(): ReadLimits {
+  if (isSmallDevice()) return { rows: 1_000_000, values: 10_000_000 };
+  const { deviceMemory = 8, hardwareConcurrency } = navigator as Navigator & { readonly deviceMemory?: number };
+  return hardwareConcurrency >= 8 && deviceMemory >= 8 ? { rows: 100_000_000, values: 600_000_000 } : { rows: 25_000_000, values: 150_000_000 };
+}
+
+export interface LoadOptions {
+  readonly onProgress?: (share: number) => void;
+  /** Gets the first rows, and more of them a few times, while the rest is on its way. */
+  readonly onRows?: (data: TableFileData) => void;
+  /** Bytes of a stream, if somebody knows them. */
+  readonly size?: number;
+}
+
+/**
+ * Reads a CSV or Parquet file in this browser: a file of the visitor, a file on a server, or the bytes of a running
+ * response. Rejects with text for the page, or with null for unexpected errors.
+ */
+export function loadTableData(
+  input: TableInput, signal: AbortSignal, { onProgress, onRows, size }: LoadOptions = {},
+): Promise<TableFileData> {
   const worker = new Worker(new URL('./tableFile.worker.ts', import.meta.url), { type: 'module' });
-  const data = await ask(worker, { file, limits }, signal, (message) => {
+  const sent = input instanceof ReadableStream ? sendStream(input) : null;
+  const question: TableFileQuestion = {
+    input: input instanceof ReadableStream ? sent!.port : input instanceof URL ? input.href : input, limits: getLimits(), showsRows: onRows !== undefined, size: size ?? null,
+  };
+  return ask(worker, question, signal, (message) => {
     const reply = message as TableFileReply;
-    if (reply.type === 'progress') {
-      onProgress(reply.share);
-      return undefined;
-    }
+    if (reply.type === 'done') return reply.data;
     if (reply.type === 'error') throw new TableReadError(reply.problem);
-    return reply.data;
-  });
-  return { ...data, fileSize: file.size, name: file.name, rowsLabel: 'rows' };
+    if (reply.type === 'progress') onProgress?.(reply.share);
+    else onRows?.(reply.data);
+    return undefined;
+  }, sent === null ? [] : [sent.port]).finally(() => sent?.stop());
+}
+
+export async function loadTableFile(file: File, signal: AbortSignal, onProgress: (share: number) => void): Promise<FileTable> {
+  return { ...await loadTableData(file, signal, { onProgress }), name: file.name, origin: { size: file.size }, rowsLabel: 'rows' };
+}
+
+/** Reads a file from a server. `onRows` gets the first rows long before the end of a large one. */
+export async function loadTableAddress(
+  address: URL, signal: AbortSignal, onProgress: (share: number) => void, onRows: (table: FileTable) => void,
+): Promise<FileTable> {
+  const about = { name: nameAddress(address), origin: { host: address.host }, rowsLabel: 'rows' };
+  const data = await loadTableData(address, signal, { onProgress, onRows: (rows) => { if (!signal.aborted) onRows({ ...rows, ...about }); } });
+  return { ...data, ...about };
+}
+
+/** The last part of the path, as a download would be called. */
+export function nameAddress({ host, pathname }: URL): string {
+  const name = pathname.split('/').filter((part) => part !== '').at(-1);
+  if (name === undefined) return host;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
+}
+
+/** The address of a file on a server, or null for other texts. */
+export function parseAddress(text: string | null): URL | null {
+  if (text === null || !URL.canParse(text)) return null;
+  const address = new URL(text);
+  return /^https?:$/u.test(address.protocol) ? address : null;
 }
 
 /** The page shows the problem in the language of the visitor. */

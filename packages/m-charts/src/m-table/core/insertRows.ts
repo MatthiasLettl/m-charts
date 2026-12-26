@@ -1,6 +1,6 @@
 import type { TableColumnSource } from './columns.js';
 import { sortRows, type TableSortKey } from './sort.js';
-import { ROWS_PER_STEP, type RowWork } from './work.js';
+import type { RowWork } from './work.js';
 
 /** Sorting all rows is as fast when the table has fewer known rows for each new one. */
 export const isFasterToInsert = (addedCount: number, knownCount: number) => addedCount * 64 <= knownCount;
@@ -34,7 +34,7 @@ export function* insertRows(
   // Most streams follow their time.
   if ((yield* sortAmong(Uint32Array.of(knownCount - 1))) === null) {
     if (known === null) return null;
-    const order = reserve(rowCount);
+    const order = new Uint32Array(rowCount);
     order.set(known);
     for (let row = knownCount; row < rowCount; row += 1) order[row] = row;
     return order;
@@ -59,7 +59,7 @@ export function* insertRows(
   const positions = between.subarray(0, length);
   const sorted = yield* sortAmong(positions);
 
-  const order = reserve(rowCount);
+  const order = new Uint32Array(rowCount);
   let from = 0;
   let place = 0;
   function* copyKnown(to: number): RowWork<void> {
@@ -96,11 +96,6 @@ function visit(order: Uint32Array | null, knownCount: number, addedCount: number
     if (row < knownCount) before += 1;
     else onRow(row - knownCount, before);
   }
-}
-
-/** An order of this length, with room for rows that a stream adds behind it. */
-export function reserve(length: number): Uint32Array {
-  return new Uint32Array(length + Math.max(ROWS_PER_STEP, length >>> 2)).subarray(0, length);
 }
 
 function pickRows(source: TableColumnSource, rows: Uint32Array): TableColumnSource {

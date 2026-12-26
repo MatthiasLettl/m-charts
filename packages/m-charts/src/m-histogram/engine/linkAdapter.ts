@@ -72,6 +72,7 @@ export function registerHistogramLink(plot: HistogramPlotInstance, options: {
         createSteps: () => getBins(subplot),
         key: createHistogramBinsKey(options.getColumns(), subplot),
         stepCount: subplot.bins.length,
+        values: options.getColumns().valuesByParameter[subplot.parameterKey] ?? [],
       },
     };
   }

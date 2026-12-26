@@ -4,12 +4,15 @@ import { createRowMask, countRowMask } from '../../packages/m-charts/src/client-
 import {
   createColumnSource, createDefaultTableSpec, createTableSources, createTimeFormat, getTableRowCount, resolveTableColumns,
 } from '../../packages/m-charts/src/m-table/core/columns.ts';
-import { createTableClientDataView, createTableViewReader, viewSources } from '../../packages/m-charts/src/m-table/core/clientView.ts';
+import { createTableClientDataView, createTableViewReader, getRowLooks, viewSources } from '../../packages/m-charts/src/m-table/core/clientView.ts';
 import { clampTableViewport, createTableGeometry, getBoxRange, getMinRowHeight } from '../../packages/m-charts/src/m-table/core/layout.ts';
 import { BLOCK_ROWS, countSelectedRows, createCategoryLevels, createNumberLevels, createSelectionMarks, findCategories } from '../../packages/m-charts/src/m-table/core/levels.ts';
 import { createTableColumns } from '../../packages/m-charts/src/m-table/core/pointColumns.ts';
-import { getBarDomain, readRowColor } from '../../packages/m-charts/src/m-table/core/renderer.ts';
-import { createPositionMask, filterOrder, findPosition, hasRow, intersectMasks, resizeRowMask } from '../../packages/m-charts/src/m-table/core/rows.ts';
+import { createRowLooks, toCssColor } from '../../packages/m-charts/src/m-table/core/looks.ts';
+import { getBarDomain } from '../../packages/m-charts/src/m-table/core/renderer.ts';
+import {
+  appendRows, clipOrder, createListedOrder, createMaskedOrder, createPlainOrder, filterOrder, hasRow, intersectMasks, resizeRowMask, type TableRowOrder,
+} from '../../packages/m-charts/src/m-table/core/rows.ts';
 import { canInsertRows, insertRows } from '../../packages/m-charts/src/m-table/core/insertRows.ts';
 import { sortRows, type TableSortKey } from '../../packages/m-charts/src/m-table/core/sort.ts';
 import type { TableColumns, TablePlotSpec } from '../../packages/m-charts/src/m-table/core/types.ts';
@@ -100,26 +103,45 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   }
 }
 
-// Orders, filters and rows between two positions.
+// Orders, filters and rows between two positions. Every kind of order equals a plain list of its rows.
 {
-  const order = { count: 100, order: Uint32Array.from({ length: 100 }, (_, position) => 99 - position) };
-  const even = createRowMask(Array.from({ length: 50 }, (_, index) => index * 2), 100);
-  const filtered = runNow(filterOrder(order.order, even, 100));
-  assert.deepEqual([filtered.count, filtered.order![0], filtered.order![49]], [50, 98, 0]);
-  assert.deepEqual(runNow(filterOrder(null, null, 100)), { count: 100, order: null });
-  assert.equal(findPosition(filtered, 98), 0);
-  assert.equal(findPosition(filtered, 97), -1);
-  assert.equal(findPosition({ count: 5, order: null }, 5), -1);
-  const mask = createPositionMask(filtered, 0, 3, 100);
-  assert.deepEqual([98, 96, 94, 92].map((row) => hasRow(mask, row)), [true, true, true, false]);
-  for (const [from, to] of [[0, 100], [3, 70], [31, 33], [32, 64], [40, 40]] as const) {
-    const plain = createPositionMask({ count: 100, order: null }, from, to, 100);
-    assert.equal(countRowMask(plain), to - from, `${from} to ${to}`);
-    assert.equal(hasRow(plain, from), to > from);
+  const count = 5_000;
+  const even = createRowMask(Array.from({ length: count / 2 }, (_, index) => index * 2), count);
+  const some = createRowMask(Array.from({ length: count }, (_, row) => row).filter((row) => (row >>> 9) % 2 === 1 || row % 97 === 0), count);
+  const backwards = Uint32Array.from({ length: count }, (_, position) => count - 1 - position);
+  const filtered = runNow(filterOrder(backwards, even, count));
+  const orders: Record<string, TableRowOrder> = {
+    appended: appendRows(appendRows(filtered, count, count + 3), count + 3, count + 40), empty: createMaskedOrder(new Uint32Array(200)), filtered,
+    listed: createListedOrder(backwards), longer: appendRows(createPlainOrder(count), count, count + 100), masked: createMaskedOrder(some),
+    plain: createPlainOrder(count), shorter: clipOrder(filtered, 100),
+  };
+  const lists: Record<string, number[]> = {
+    appended: [...Array.from({ length: count / 2 }, (_, index) => count - 2 - index * 2), ...Array.from({ length: 40 }, (_, index) => count + index)],
+    empty: [], filtered: Array.from({ length: count / 2 }, (_, index) => count - 2 - index * 2), listed: [...backwards],
+    longer: Array.from({ length: count + 100 }, (_, row) => row), masked: Array.from({ length: count }, (_, row) => row).filter((row) => hasRow(some, row)),
+    plain: Array.from({ length: count }, (_, row) => row), shorter: Array.from({ length: 50 }, (_, index) => 98 - index * 2),
+  };
+  for (const [name, order] of Object.entries(orders)) {
+    const list = lists[name]!;
+    assert.equal(order.count, list.length, name);
+    assert.deepEqual([...order.read(0, order.count)], list, name);
+    for (let step = 0; step < 60; step += 1) {
+      const from = Math.floor(random() * list.length);
+      const to = Math.min(list.length, from + Math.floor(random() ** 3 * list.length));
+      assert.deepEqual([...order.read(from, to)], list.slice(from, to), `${name} ${from} to ${to}`);
+      if (list.length > 0) assert.deepEqual([order.getRow(from), order.getPosition(list[from]!)], [list[from], from], name);
+      const mask = order.mark(from - 1, to, count + 100);
+      assert.equal(countRowMask(mask), to - Math.max(0, from - 1), name);
+      assert.ok(list.slice(Math.max(0, from - 1), to).every((row) => hasRow(mask, row)), name);
+    }
+    assert.equal(countRowMask(order.mark(0, order.count, count + 100)), order.count, name);
   }
-  assert.equal(countRowMask(intersectMasks(even, createPositionMask({ count: 100, order: null }, 0, 10, 100))!), 5);
+  for (const [order, row] of [[filtered, 97], [orders.masked!, 1], [orders.plain!, count], [orders.masked!, count + 1000], [orders.appended!, count + 40]] as const) assert.equal(order.getPosition(row), -1);
+  assert.equal(runNow(filterOrder(null, null, 100)).isPlain, true);
+  assert.equal(runNow(filterOrder(null, Uint32Array.of(0xffff_ffff, 0xffff_ffff), 40)).isPlain, true, 'bits past the last row do not count');
+  assert.equal(countRowMask(intersectMasks(even, createPlainOrder(count).mark(0, 10, count))!), 5);
   assert.equal(intersectMasks(null, undefined), null);
-  assert.equal(countRowMask(resizeRowMask(even, 200)), 50);
+  assert.equal(countRowMask(resizeRowMask(even, count * 2)), count / 2);
   // The word of the last row can lose rows without getting shorter.
   assert.deepEqual([...resizeRowMask(Uint32Array.of(0b1101), 3)], [0b101]);
   assert.deepEqual([...resizeRowMask(Uint32Array.of(0xffff_ffff), 32)], [0xffff_ffff]);
@@ -129,12 +151,13 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
 {
   const count = BLOCK_ROWS * 40 + 17;
   const values = Float32Array.from({ length: count }, (_, row) => (row % 11 === 0 ? Number.NaN : Math.round(random() * 1000)));
-  const order = { count, order: Uint32Array.from({ length: count }, (_, position) => count - 1 - position) };
+  const rows = Uint32Array.from({ length: count }, (_, position) => count - 1 - position);
+  const order = createListedOrder(rows);
   const levels = runNow(createNumberLevels(order, (row) => values[row]!));
   assert.equal(levels.kind, 'numbers');
   for (const level of levels.kind === 'numbers' ? levels.levels : []) {
     for (let block = 0; block * level.rows < count; block += 1) {
-      const own = [...order.order.subarray(block * level.rows, (block + 1) * level.rows)].map((row) => values[row]!).filter((value) => !Number.isNaN(value));
+      const own = [...rows.subarray(block * level.rows, (block + 1) * level.rows)].map((row) => values[row]!).filter((value) => !Number.isNaN(value));
       assert.equal(level.count[block], own.length);
       assert.equal(level.max[block], Math.max(...own));
       assert.equal(level.min[block], Math.min(...own));
@@ -143,7 +166,7 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   }
   // Rows that a stream adds go on from what is known.
   for (const known of [5, BLOCK_ROWS * 32, BLOCK_ROWS * 36 + 3, count]) {
-    const first = { count: known, order: order.order };
+    const first = createListedOrder(rows.subarray(0, known));
     const read = (row: number) => values[row]!;
     const getCode = (row: number) => (row % 13 === 4 ? -1 : row % 9);
     assert.deepEqual(runNow(createNumberLevels(order, read, { count: known, levels: runNow(createNumberLevels(first, read)) })), levels);
@@ -153,24 +176,25 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
     );
   }
   // Large numbers keep their small differences.
-  const near = runNow(createNumberLevels({ count: 2 * BLOCK_ROWS, order: null }, (row) => 1_000_000 + (row < BLOCK_ROWS ? 0.01 : 0.02)));
+  const near = runNow(createNumberLevels(createPlainOrder(2 * BLOCK_ROWS), (row) => 1_000_000 + (row < BLOCK_ROWS ? 0.01 : 0.02)));
   assert.ok(near.kind === 'numbers' && near.levels[0]!.max[1]! - near.levels[0]!.max[0]! > 0.009);
-  const codes = runNow(createCategoryLevels({ count, order: null }, (row) => (row % 5 === 4 ? -1 : row % 5)));
+  const codes = runNow(createCategoryLevels(createPlainOrder(count), (row) => (row % 5 === 4 ? -1 : row % 5)));
   assert.deepEqual([...codes.kind === 'categories' ? codes.levels[0]!.counts.subarray(0, 9) : []], [26, 26, 26, 25, 0, 0, 0, 0, 0]);
-  const counts = runNow(countSelectedRows({ count, order: null }, createPositionMask({ count, order: null }, 100, 300, count)));
-  assert.deepEqual([...counts.subarray(0, 4)], [28, 128, 44, 0]);
+  const chosen = createPlainOrder(count).mark(100, 300, count);
+  assert.deepEqual([...runNow(countSelectedRows(createPlainOrder(count), chosen)).subarray(0, 4)], [28, 128, 44, 0]);
+  assert.deepEqual([...runNow(countSelectedRows(order, chosen)).subarray(-4)], [27, 128, 45, 0]);
   // Marks are at the rows, also when a block is higher than a pixel or a row is.
   const markRow = (rowCount: number, row: number, length: number) => {
-    const all = { count: rowCount, order: null };
-    const mask = createPositionMask(all, row, row + 1, rowCount);
+    const all = createPlainOrder(rowCount);
+    const mask = all.mark(row, row + 1, rowCount);
     const marks = createSelectionMarks(all, mask, runNow(countSelectedRows(all, mask)), length);
     return [...marks.keys()].filter((mark) => marks[mark]! > 0);
   };
   assert.deepEqual([markRow(100, 99, 600), markRow(100, 0, 200), markRow(10_000, 5_000, 100), markRow(1_000_000, 999_999, 100)], [[594, 595, 596, 597, 598, 599], [0, 1], [50], [99]]);
   const zones = createColumnSource(Array.from({ length: 100 }, (_, row) => (row % 10 === 0 ? 'b' : 'a')), 100);
-  const rows = Array.from({ length: 100 }, (_, row) => row);
-  assert.deepEqual(findCategories(zones, rows), ['a', 'b']);
-  assert.equal(findCategories(createColumnSource(rows.map((row) => `name ${row}`), 100), rows), null);
+  const rowList = Array.from({ length: 100 }, (_, row) => row);
+  assert.deepEqual(findCategories(zones, rowList), ['a', 'b']);
+  assert.equal(findCategories(createColumnSource(rowList.map((row) => `name ${row}`), 100), rowList), null);
 }
 
 // Texts of the cells
@@ -240,9 +264,9 @@ const resolve = (columns: TableColumns, spec: TablePlotSpec = createDefaultTable
   assert.deepEqual([info!.label, info!.sortable, info!.format(0), info!.source.read(0)], ['', false, '', null]);
   assert.equal(getTableRowCount({ ids: ['a', 'b'], values: {} }), 2);
   // The colors of a row are the ones of the other charts, in both formats.
-  assert.equal(readRowColor({ color: Uint32Array.of(0xff000080, 0), values: {} }, 0), `rgb(255 0 0 / ${128 / 255})`);
-  assert.equal(readRowColor({ color: Uint32Array.of(0xff000080, 0), values: {} }, 1), null);
-  assert.equal(readRowColor({ color: Uint8Array.of(1, 2, 3, 255), colorFormat: 'rgba8', values: {} }, 0), 'rgb(1 2 3 / 1)');
+  const packed = createRowLooks({ color: Uint32Array.of(0xff000080, 0), values: {} }).readColor!;
+  assert.deepEqual([packed(0), packed(1)].map(toCssColor), [`rgb(255 0 0 / ${128 / 255})`, null]);
+  assert.equal(toCssColor(createRowLooks({ color: Uint8Array.of(1, 2, 3, 255), colorFormat: 'rgba8', values: {} }).readColor!(0)), 'rgb(1 2 3 / 1)');
   const points = createTableColumns({ x: Float32Array.of(1, 2), xKey: 'time', y: { speed: Float32Array.of(3, 4) } } as never);
   assert.deepEqual([Object.keys(points.values), points.rowCount], [['time', 'speed'], 2]);
 }
@@ -291,9 +315,10 @@ assert.deepEqual(getBarDomain({ max: 5, min: 5 }, { domain: { max: 9, min: 1 }, 
   // Rows that a filter hides are not computed.
   assert.deepEqual([0, 1, 2, 3].map((row) => sources.twice!.read(row)), [null, 4, 6, 8]);
   assert.equal(sources.info!.read(0), null);
-  assert.equal(first.columns.color, columns.color);
+  const readColors = (shown: TableColumns) => [0, 1, 2, 3].map((row) => getRowLooks(shown).readColor!(row).toString(16));
+  assert.deepEqual(readColors(first.columns), ['11', '0', '0', '44']);
   view.addStyle({ channels: { color: { op: 'constant', value: '#ff0000' } }, id: 's', when: { field: 'value', op: 'eq', value: 2 } });
-  assert.deepEqual([...read(spec).columns.color as Uint32Array].map((color) => color.toString(16)), ['11', 'ff0000ff', '0', '44']);
+  assert.deepEqual(readColors(read(spec).columns), ['11', 'ff0000ff', '0', '44']);
   assert.throws(() => read({ columns: [{ key: 'other' }] }), /"other" is missing/u);
   assert.throws(() => createTableViewReader({ view }, { values: { value: [1] } })(spec), /4 rows for 1 rows/u);
 }

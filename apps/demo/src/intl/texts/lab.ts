@@ -7,6 +7,20 @@ export const getLabTexts = createTexts({
   'Test my device': 'Mein Gerät testen',
   'Experiments': 'Experimente',
   'Galaxy': 'Galaxie',
+  'One billion': 'Eine Milliarde',
+  'One billion stars': 'Eine Milliarde Sterne',
+  'Every star counts': 'Jeder Stern zählt',
+  '1 billion': '1 Milliarde',
+  'Every single one is counted for every picture.': 'Für jedes Bild wird jeder einzelne gezählt.',
+  'Each one has a place of its own.': 'Jeder hat seinen eigenen Platz.',
+  'Read for the last picture': 'Fürs letzte Bild gelesen',
+  '{$count :number} stars in {$time :number} ms': '{$count :number} Sterne in {$time :number} ms',
+  'Drag to move. Scroll or pinch to zoom. The graphics card makes the stars and counts them again for every picture. The gestures and the lasso are m-charts.':
+    'Zieh zum Verschieben, zoom mit dem Mausrad oder zwei Fingern. Die Grafikkarte erzeugt die Sterne und zählt sie für jedes Bild neu. Die Gesten und das Lasso sind m-charts.',
+  'Draw around stars, and their number follows you.': 'Zeichne um Sterne herum, ihre Anzahl folgt dir.',
+  'There is not enough memory for more than {$count :number} stars.': 'Für mehr als {$count :number} Sterne reicht der Speicher nicht.',
+  'This experiment needs WebGPU, which this browser does not offer with this graphics card. Up to 25 million stars also work without it.':
+    'Dieses Experiment braucht WebGPU, und das bietet dieser Browser mit dieser Grafikkarte nicht. Bis zu 25 Millionen Sterne gehen auch ohne.',
 
   'The memory of this browser is not enough for that.': 'Dafür reicht der Speicher dieses Browsers nicht.',
   'Something went wrong, and this experiment stopped.': 'Etwas ist schiefgegangen, das Experiment wurde beendet.',

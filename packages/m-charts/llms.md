@@ -1767,8 +1767,11 @@ plot.on('sortchange', ({ sort }) => save(sort));
 ```
 
 Missing values always come last, and rows with the same value keep their order.
-Sorting runs in small steps, so the page stays usable. Until the new order is
-ready, the table shows the old one. The option `sort` sets the first order. To
+The first rows of the new order show at once, also with 100 million rows, since the
+table only looks for the rows in view. The rest follows in the background. All rows are
+sorted first if a column is no typed array or has more than 4,096 categories, or if the page
+does not allow WebAssembly. That runs in small steps. Until the new order is ready, the table
+shows the old one, and `isOrdering` in `getStateSnapshot()` is `true`. The option `sort` sets the first order. To
 reset the view in that time, use `commands.fitRows()`. A `viewport` in `update`
 that repeats the last reported view counts as passed back and changes nothing.
 
@@ -1982,7 +1985,11 @@ and has larger targets for fingers.
 
 - The table only touches the rows in view, so the number of rows does not matter
   while you scroll.
-- Sorting uses a radix sort over the typed arrays. It works in steps of 8 ms.
+- After a sort, the table looks at a sample of the rows to estimate which values are in view, and
+  finds their rows in one pass. The idea comes from
+  [Floyd and Rivest](https://doi.org/10.1145/360680.360691) (1975). The order of all rows follows in the
+  background, with a radix sort in steps of 8 ms.
+- A selection is one bit per row. It only becomes a list when you read `sourceIndices`.
 - The overview reads prepared summaries of 128 rows each, for every column. They
   are made in the background once you zoom out, in at most 5 ms per frame.
 
@@ -2053,9 +2060,12 @@ stands in the array. Replace them in the query as well, for example with
 
 Use a parser that you like, in a [web worker](https://m-charts.matthiaslettl.com/docs/guides/loading-data.md#large-files) for large files. Then fill the
 arrays as above. The [explorer of the demo](https://m-charts.matthiaslettl.com/explorer)
-opens CSV and Parquet files, and
-[its source](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/readTableFile.ts)
-shows how to detect dates, categories and decimal commas.
+opens CSV and Parquet files, also from your server with `/explorer?file=https://…` if the server
+[allows other websites](https://developer.mozilla.org/en-US/docs/Web/HTTP/Guides/CORS). Its first
+rows appear while the rest is on its way. The source shows how to
+[detect dates, categories and decimal commas](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/readings.ts)
+and how to
+[read a large file in several workers](https://github.com/MatthiasLettl/m-charts/blob/main/apps/demo/src/data/loadTable.ts).
 
 ### Which array for which value
 
@@ -2075,7 +2085,9 @@ How to name categories and times on an axis is described under
 - **Parse in a [worker](https://developer.mozilla.org/en-US/docs/Web/API/Worker)** and send the arrays
   as [transferable objects](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API/Transferable_objects),
   which copies nothing:
-  `postMessage(columns, [columns.x.buffer, columns.y.fare.buffer])`.
+  `postMessage(columns, [columns.x.buffer, columns.y.fare.buffer])`. Columns in
+  [shared memory](https://m-charts.matthiaslettl.com/docs/guides/speed.md#use-all-processor-cores) need no transfer, and several workers can fill
+  them at once.
 - **Send columns, not JSON.** Ten million rows with two `Float32` columns are 80 MB as
   binary data, and several times that as JSON.
 - **Show the first rows early.** With [live data](https://m-charts.matthiaslettl.com/docs/guides/streaming.md), the chart starts with
@@ -2083,6 +2095,34 @@ How to name categories and times on an axis is described under
 - **Keep the ids short.** Strings use more memory than all numbers of a row. If a row
   number is enough, create the ids when you need them, see
   [Speed](https://m-charts.matthiaslettl.com/docs/guides/speed.md#memory).
+
+### From a server, all rows
+
+The fastest way is one binary file per column, as the browser has nothing to parse then. Write each
+part to its place while it arrives. That needs no second copy of the column, and the memory can be
+shared between the processor cores:
+
+```ts
+async function loadColumn(url: string, rowCount: number, signal?: AbortSignal) {
+  const { body, ok, status } = await fetch(url, { signal });
+  if (!ok || body === null) throw new Error(`The server answered with ${status}.`);
+  const byteLength = rowCount * Float32Array.BYTES_PER_ELEMENT;
+  const bytes = new Uint8Array(globalThis.crossOriginIsolated ? new SharedArrayBuffer(byteLength) : new ArrayBuffer(byteLength));
+  const reader = body.getReader();
+  let length = 0;
+  for (let part = await reader.read(); !part.done; part = await reader.read()) {
+    bytes.set(part.value, length);
+    length += part.value.length;
+  }
+  if (length !== byteLength) throw new Error(`Expected ${byteLength} bytes and got ${length}.`);
+  return new Float32Array(bytes.buffer);
+}
+const [x, fare] = await Promise.all([loadColumn('/rides/distance.f32', rowCount), loadColumn('/rides/fare.f32', rowCount)]);
+```
+
+To see the first rows before the last ones arrive, send the rows in batches and use
+[live data](https://m-charts.matthiaslettl.com/docs/guides/streaming.md). CSV and Parquet files from a server work like local ones, since the
+body of a response is a stream as well.
 
 ### From a server, only what is needed
 
@@ -2524,9 +2564,10 @@ its own, its words would count as row numbers. `createRowMask` and
 Linked plots follow a gesture while it runs. Histograms count ranges on one
 column (a parallel axis or a histogram brush) from prepared tables, so each
 step costs well under a millisecond at any size. Plots that draw single rows
-follow up to `previewRowLimit` rows, 10,000,000 by default, and change at the
-end of the gesture above it. With many rows they can be a few frames behind the
-gesture, and plots that are out of view follow later. The same limit applies to histograms with more than
+follow at any size as well. With many rows they can be a few frames behind the
+gesture, and plots that are out of view follow later. To let them change only at
+the end of a gesture, set `previewRowLimit` to the number of rows from which that
+should happen. The limit also applies to histograms with more than
 64 colors, or with so many bins that a table would need more than 8 million cells.
 
 A gesture prepares the tables with its start, on parallel coordinates with its
@@ -3618,6 +3659,32 @@ acceleration when available" is off.
   each save a scan over all rows.
 - **Prepare in a worker,** so that the page stays usable while loading. See
   [Large files](https://m-charts.matthiaslettl.com/docs/guides/loading-data.md#large-files).
+
+### Use all processor cores
+
+Filters, selections, colors and sorting go through all rows. From a million rows on, the charts
+share this work between all processor cores, if the columns are in memory that every core can read:
+
+```ts
+const byteLength = rowCount * Float32Array.BYTES_PER_ELEMENT;
+const fare = new Float32Array(globalThis.crossOriginIsolated ? new SharedArrayBuffer(byteLength) : new ArrayBuffer(byteLength));
+```
+
+On an Apple M4 Pro, a filter on a column with 25 million rows then takes 1 millisecond instead of 6. Without
+shared memory everything works the same, on one core.
+
+Browsers only allow it on pages that are
+[cross-origin isolated](https://developer.mozilla.org/en-US/docs/Web/API/Window/crossOriginIsolated).
+Your server sends two headers for that:
+
+```http
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+They also keep out images, frames and scripts from other sites that do not agree to it, so try the page
+afterwards. If your site sets a content security policy, it needs `blob:` in
+[`worker-src`](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/worker-src).
 
 ### Memory
 
@@ -5684,7 +5751,7 @@ How to use it is described in [Linked plots](https://m-charts.matthiaslettl.com/
 | --- | --- | --- |
 | `rowCount` (required) | `number` | Number of rows that all linked charts share. |
 | `resolve` | `'crossfilter' \| 'intersect' \| 'single' \| 'union'` | Defaults to `crossfilter`. |
-| `previewRowLimit` | `number` | While a gesture is running, plots that draw single rows follow it up to this many rows. Above it they change when the gesture ends. Histograms follow ranges on one column at any size. Defaults to 10,000,000, where linked plots can be a few frames behind the pointer. |
+| `previewRowLimit` | `number` | While a gesture is running, plots that draw single rows follow it up to this many rows. Above it they change when the gesture ends. Histograms follow ranges on one column at any size. Without a limit, plots with more than 10,000,000 rows follow as long as the browser keeps up. |
 
 ### Methods
 

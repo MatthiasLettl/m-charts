@@ -1,7 +1,9 @@
 import {
   createBlockReader, createColumnZones, createRowReader, fillBlock, isNumberArray, withKernel, type BlockReader, type BlockTest,
-  type ColumnZones,
+  type ColumnZones, type NumberArray,
 } from './columnScan.js';
+import { createArrayLike } from '../../plot-engine/core/rowKernelThreads.js';
+import { createRowRunner, writeRows } from '../../plot-engine/core/rowKernels.js';
 import { datetimeBigInt } from './expressions.js';
 import { createFieldReader, getFieldDecoding, getFieldLength, isFieldDecoded, type DecodedNumbers } from './fieldDecoding.js';
 import type { ClientDataField, ClientDataValue } from './types.js';
@@ -144,6 +146,20 @@ function createColumnCodes(
   if (source instanceof Uint8Array || source instanceof Uint16Array) {
     return { codes: source, values: Array.from({ length: source instanceof Uint8Array ? 256 : MAX_CODES }, (_, code) => code) };
   }
+  return (isNumberArray(source) && createNumberCodes(source)) || createMappedCodes(source, read);
+}
+
+/** Null unless all values are integers that fit into a code themselves. */
+function createNumberCodes(source: NumberArray): ColumnCodes | null {
+  const range = createRowRunner({ arg: { op: 'all' }, op: 'measure', values: source })?.run(0, source.length).ranges[0];
+  if (range === undefined || !(range.min >= 0 && range.max < MAX_CODES)) return null;
+  const Type = range.max < 256 ? Uint8Array : Uint16Array;
+  const codes = createArrayLike<Uint8Array | Uint16Array>(Type, source.length, source);
+  const written = writeRows({ codes: Type, number: { op: 'column', values: source }, rows: { op: 'all' } }, source.length, codes);
+  return written?.count === source.length ? { codes, values: Array.from({ length: range.max + 1 }, (_, code) => code) } : null;
+}
+
+function createMappedCodes(source: ArrayLike<ClientDataValue>, read: (row: number) => ClientDataValue): ColumnCodes | null {
   const known = new Map<ClientDataValue, number>();
   let codes: Uint8Array | Uint16Array = new Uint8Array(source.length);
   let last: ClientDataValue;
