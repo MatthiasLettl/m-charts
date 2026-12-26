@@ -5,6 +5,7 @@ import {
   appendLineRows, appendLineValues, createActiveBits, createLineRows, createLineValues, createStreamedRows, findNearPosition, findPosition,
   findRowPosition, moveLineValues,
 } from '../../packages/m-charts/src/m-line/core/lineRows.ts';
+import { isSortedXRange } from '../../packages/m-charts/src/xy-plot/core/xOrder.ts';
 import type { LineColumns } from '../../packages/m-charts/src/m-line/core/types.ts';
 
 let state = 7;
@@ -73,6 +74,97 @@ const random = () => (state = (state * 1_103_515_245 + 12_345) & 0x7fff_ffff) / 
   assert.deepEqual([grown.isComplete(0, 140), grown.isComplete(0, 141), grown.isComplete(141, 4_096)], [true, false, true]);
   assert.deepEqual([grown.firstMissing(0, 4_096), grown.firstMissing(141, 4_096)], [140, 4_096]);
   assert.deepEqual([grown.first(140, 4_096), grown.last(0, 141), grown.first(140, 141)], [141, 139, NO_POSITION]);
+}
+
+// The kernel finds the first of the smallest and largest values in every type, with whole, partly and never marked groups.
+{
+  const count = 100_003;
+  const scales = [
+    [Int8Array, 255, -128], [Uint8Array, 256, 0], [Int16Array, 60_000, -30_000], [Uint16Array, 65_536, 0], [Int32Array, 4e9, -2e9], [Uint32Array, 4e9, 0],
+    [Float32Array, 2, -1], [Float64Array, 2, -1],
+  ] as const;
+  const words = Math.ceil(count / 32);
+  const mask = Uint32Array.from({ length: words }, (_, word) => word < 300 ? 0xffff_ffff : word < 1_200 ? Math.floor(random() * 2 ** 32) : word < 2_300 ? 0 : word % 5 === 0 ? 1 << (word % 32) : 0);
+  for (const [Type, span, low] of scales) {
+    // Few different values, so that many are equal, and the ends of the type.
+    const values = Type.from({ length: count }, (_, row) => row % 331 === 0 ? low + span * Math.round(random()) - (Type.name.startsWith('Float') ? 0 : 1) * Number(random() > 2) : low + Math.floor(random() * 40) / 40 * span);
+    for (const active of [null, mask]) {
+      const levels = new LineLevels(values, count, active === null ? null : active.slice());
+      const plain = new LineLevels(Array.from(values), count, active === null ? null : active.slice());
+      for (let round = 0; round < 200; round += 1) {
+        const start = Math.floor(random() * count * (round % 2));
+        const end = start + Math.floor(random() * (count - start + 1));
+        if (round % 3 === 0) levels.prepare(start, end);
+        levels.find(start, end);
+        plain.find(start, end);
+        assert.deepEqual([levels.min, levels.max, levels.getSpan()], [plain.min, plain.max, plain.getSpan()]);
+      }
+      let [lowest, highest] = [NO_POSITION, NO_POSITION];
+      values.forEach((value, row) => {
+        if (active !== null && (active[row >>> 5]! >>> (row & 31) & 1) === 0) return;
+        if (lowest === NO_POSITION || value < values[lowest]!) lowest = row;
+        if (highest === NO_POSITION || value > values[highest]!) highest = row;
+      });
+      levels.find(0, count);
+      assert.deepEqual([levels.min, levels.max], [lowest, highest]);
+      // Another filter only reads what it changes.
+      const next = active === null ? mask.slice() : null;
+      levels.replaceActive(next);
+      plain.replaceActive(next);
+      for (const [start, end] of [[0, count], [9_000, 9_700], [40_000, 90_000], [77_777, count]] as const) {
+        levels.find(start, end);
+        plain.find(start, end);
+        assert.deepEqual([levels.min, levels.max], [plain.min, plain.max]);
+        assert.deepEqual([levels.first(start, end), levels.last(start, end), levels.firstMissing(start, end)],
+          [plain.first(start, end), plain.last(start, end), plain.firstMissing(start, end)]);
+      }
+    }
+  }
+}
+
+// Large columns are checked for their order and their gaps by kernels as well.
+for (const Type of [Uint8Array, Int16Array, Uint32Array, Float32Array, Float64Array]) {
+  const count = 70_001;
+  const x = Type.from({ length: count }, (_, row) => Math.floor(row / 600));
+  assert.equal(isSortedXRange(x, 0, count), true);
+  for (const row of [1, 15, 16, 4_097, 32_767, 32_768, 65_536, count - 1]) {
+    const mixed = x.slice();
+    mixed[row] = 200;
+    mixed[row - 1] = 201;
+    assert.equal(isSortedXRange(mixed, 0, count), false);
+    assert.equal(isSortedXRange(mixed, row + 1, count), row === count - 1);
+  }
+}
+{
+  const count = 70_001;
+  const x = Float64Array.from({ length: count }, (_, row) => row);
+  for (const [row, value, isSorted] of [[count - 1, Number.NaN, true], [count - 1, Infinity, true], [0, -Infinity, false], [40_000, Number.NaN, false]] as const) {
+    const own = x.slice();
+    own[row] = value;
+    assert.equal(isSortedXRange(own, 0, count), isSorted);
+  }
+  const mask = Uint32Array.from({ length: Math.ceil(count / 32) }, () => Math.floor(random() * 2 ** 32));
+  mask[mask.length - 1]! &= (1 << count % 32) - 1;
+  const reversed = Uint32Array.from({ length: count }, (_, position) => count - 1 - position);
+  const y = x.map((value) => value % 1_000 === 7 ? Number.NaN : value % 1_000 === 8 ? -Infinity : value);
+  for (const [values, isComplete] of [[x, true], [y, false]] as const) {
+    for (const order of [null, reversed]) {
+      const column = createLineValues(values, { ends: Uint32Array.of(count), order, size: count, starts: Uint32Array.of(0), x });
+      assert.deepEqual([column.isComplete, column.min, column.max], [isComplete, 0, count - 1]);
+      for (const active of [undefined, mask]) {
+        const bits = createActiveBits(column, order, active, 0, count);
+        if (active === undefined && isComplete) {
+          assert.equal(bits, null);
+          continue;
+        }
+        for (let position = 0; position < count; position += 1) {
+          const row = order?.[position] ?? position;
+          const isOn = Number.isFinite(values[row]) && (active === undefined || (active[row >>> 5]! >>> (row & 31) & 1) === 1);
+          if ((bits![position >>> 5]! >>> (position & 31) & 1) !== Number(isOn)) assert.fail(`position ${position}`);
+        }
+      }
+    }
+  }
 }
 
 const base = { ids: [], y: {} };

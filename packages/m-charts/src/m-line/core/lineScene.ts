@@ -1,7 +1,9 @@
 import { rowMaskLength } from '../../client-data-view/core/rowMask.js';
 import { boundColumns } from '../../xy-plot/core/columnCache.js';
 import { createXyPointRef } from '../../xy-plot/core/pointRef.js';
+import { createRowStyles, type RowStyles } from '../../xy-plot/core/rowStyles.js';
 import { findRow } from '../../xy-plot/core/sourceSelection.js';
+import { getStyleColumnKey, getStylePainting } from '../../xy-plot/core/styleColumns.js';
 import {
   axisToPixel, createXyPlotRects, rectToDevicePixels, type XyPlotRect,
 } from '../../xy-plot/core/transforms.js';
@@ -137,6 +139,7 @@ export class LineScene {
   private readonly points = new LinePoints();
   private readonly pictures = new Map<string, LinePictures>();
   private rows: LineRows | null = null;
+  private readonly rowStyles = new Map<'color' | 'opacity' | 'width', RowStyles | undefined>();
   private readonly selectedLevels = new Map<string, LineLevels>();
   /** By the index of the line. */
   private readonly styles: LineRowStyle[] = [];
@@ -208,11 +211,12 @@ export class LineScene {
     this.frame = null;
     this.hoverDirty = true;
     this.resetSelection();
-    if (this.widthRange !== null && columns.width !== undefined) {
-      const added = getPositiveRange(columns.width.subarray(previous.x.length));
+    if (this.rowStyles.size > 0) this.styles.length = 0;
+    this.rowStyles.clear();
+    if (this.widthRange !== null) {
+      const added = this.getRowStyles('width')?.getPositiveRange(previous.x.length) ?? [Infinity, 0];
       this.widthRange = [Math.min(this.widthRange[0], added[0]), Math.max(this.widthRange[1], added[1])];
     }
-    if (columns.opacity !== undefined || columns.width !== undefined) this.styles.length = 0;
     if (this.rows === null) return;
     if (columns.activeMask !== undefined || columns.xOrder !== undefined) {
       this.resetRows();
@@ -557,6 +561,7 @@ export class LineScene {
     const visible = this.getVisibleRows(seriesStart, seriesEnd);
     // Finding the peaks of a line with few more rows takes longer than drawing them.
     const isDense = visible.end - visible.start > 2 * POINTS_PER_COLUMN * (area.right - area.left);
+    if (isDense) levels.prepare(visible.start, visible.end);
     const pixelColumns = isDense ? this.getPixelColumns(area, visible) : null;
     this.points.addLine({
       area, breaks, columnCount: pixelColumns?.count ?? 0, columnStarts: pixelColumns?.starts ?? null, connectGaps,
@@ -696,7 +701,7 @@ export class LineScene {
   }
 
   private createContent(part: LinePart, plotId: string): LineContent {
-    const { areaBaseline = 0, areaOpacity = 0.2, columns: { width }, connectGaps = false, lineWidthScale = 1, visualizationMode } = this.options;
+    const { areaBaseline = 0, areaOpacity = 0.2, connectGaps = false, lineWidthScale = 1, visualizationMode } = this.options;
     const pixelRatio = this.widthPx / this.widthCssPx;
     const { ends, order, starts, x } = this.getRows();
     const entries = this.getEntries();
@@ -734,7 +739,13 @@ export class LineScene {
       if (part === 'lines') layers.push(createLayer(index + 1, seriesStart, seriesEnd, entry, style));
       else {
         layers.push(createLayer(layers.length + 1, seriesStart, seriesEnd, entry, {
-          color: halo, ...(style.getWidthPx && { getWidthPx: (row: number) => style.getWidthPx!(row) + haloPx }), widthPx: style.widthPx + haloPx,
+          color: halo, widthPx: style.widthPx + haloPx, ...(style.readRows && {
+            readRows: (rows, colors, widths) => {
+              style.readRows!(rows, colors, widths);
+              colors.fill(halo, 0, rows.length);
+              for (let index = 0; index < rows.length; index += 1) widths[index]! += haloPx;
+            },
+          }),
         }, haloPx), createLayer(layers.length + 2, seriesStart, seriesEnd, entry, style));
       }
       widthRange[0] = Math.min(widthRange[0], style.widthPx);
@@ -749,8 +760,9 @@ export class LineScene {
       yRange[0] = Math.min(yRange[0], min);
       yRange[1] = Math.max(yRange[1], max);
     }
-    if (width !== undefined && layers.length > 0) {
-      const [narrowest, widest] = this.widthRange ??= getPositiveRange(width);
+    const widths = layers.length > 0 ? this.getRowStyles('width') : undefined;
+    if (widths !== undefined) {
+      const [narrowest, widest] = this.widthRange ??= widths.getPositiveRange();
       const scale = lineWidthScale * pixelRatio;
       widthRange[0] = Math.min(widthRange[0], Math.max(1, narrowest * scale));
       widthRange[1] = Math.max(widthRange[1], Math.max(1, widest * scale));
@@ -897,33 +909,61 @@ export class LineScene {
 
   /** Style of a row, or of the whole line when no column changes it. */
   private getStyle(entry: LineEntry, pixelRatio: number): LineRowStyle {
-    const { columns: { color, opacity, width }, lineWidthScale = 1, opacityScale = 1 } = this.options;
+    const { lineWidthScale = 1, opacityScale = 1 } = this.options;
     const scale = lineWidthScale * pixelRatio;
     // Thinner lines would fade away.
     const toWidthPx = (value: number) => Math.max(1, value * scale);
     const lineOpacity = entry.opacity * opacityScale;
+    const color = packLineColor(entry.color, lineOpacity);
+    const widthPx = toWidthPx(entry.width);
+    const channels = this.getColorChannels();
+    const [ownColors, opacities, ownWidths] = [channels === undefined ? this.getRowStyles('color') : undefined, this.getRowStyles('opacity'), this.getRowStyles('width')];
+    const hasRowColors = channels !== undefined || ownColors !== undefined || opacities !== undefined;
+    if (!hasRowColors && ownWidths === undefined) return { color, widthPx };
+    let numbers = new Float32Array(0);
     return {
-      color: packLineColor(entry.color, lineOpacity),
-      ...(color !== undefined || opacity !== undefined ? {
-        getColor: (row: number) => packLineColor(this.getRowColor(entry, row), lineOpacity * (opacity?.[row] ?? 1)),
-      } : {}),
-      ...(width !== undefined ? {
-        getWidthPx: (row: number) => toWidthPx(width[row]! > 0 ? width[row]! : entry.width),
-      } : {}),
-      widthPx: toWidthPx(entry.width),
+      color, hasRowColors, widthPx,
+      readRows(rows, colors, widths) {
+        const count = rows.length;
+        if (numbers.length < count) numbers = new Float32Array(count);
+        if (ownWidths === undefined) widths.fill(widthPx, 0, count);
+        else {
+          ownWidths.readNumbers(rows, widths.subarray(0, count));
+          for (let index = 0; index < count; index += 1) widths[index] = widths[index]! > 0 ? toWidthPx(widths[index]!) : widthPx;
+        }
+        if (!hasRowColors) {
+          colors.fill(color, 0, count);
+          return;
+        }
+        if (opacities === undefined) numbers.fill(1, 0, count);
+        else opacities.readNumbers(rows, numbers.subarray(0, count));
+        if (ownColors !== undefined) ownColors.readColors(rows, colors.subarray(0, count));
+        else if (channels === undefined) colors.fill(0, 0, count);
+        else for (let index = 0; index < count; index += 1) colors[index] = readChannels(channels, rows[index]!);
+        for (let index = 0; index < count; index += 1) colors[index] = packRowColor(colors[index]!, entry.color, lineOpacity * numbers[index]!);
+      },
     };
   }
 
+  private getRowStyles(key: 'color' | 'opacity' | 'width'): RowStyles | undefined {
+    if (!this.rowStyles.has(key)) this.rowStyles.set(key, createRowStyles(this.options.columns, key));
+    return this.rowStyles.get(key);
+  }
+
+  /** Four bytes for each row, or undefined when the colors are packed. */
+  private getColorChannels(): Uint8Array | undefined {
+    const { columns } = this.options;
+    if (getStyleColumnKey(columns, 'color') === undefined || getStylePainting(columns, 'color') !== undefined) return undefined;
+    if (columns.color instanceof Uint8Array) return columns.color;
+    if (columns.colorFormat === 'rgba8') throw new TypeError('Uint32 color columns must use the rgba32 format.');
+    return undefined;
+  }
+
   private getRowColor(entry: LineEntry, row: number): LineColor {
-    const { color, colorFormat } = this.options.columns;
-    if (color === undefined) return entry.color;
-    const isPacked = color instanceof Uint32Array;
-    if (isPacked && colorFormat === 'rgba8') throw new TypeError('Uint32 color columns must use the rgba32 format.');
-    const own: LineColor = isPacked
-      ? [color[row]! >>> 24, (color[row]! >>> 16) & 255, (color[row]! >>> 8) & 255, color[row]! & 255]
-      : [color[row * 4]!, color[row * 4 + 1]!, color[row * 4 + 2]!, color[row * 4 + 3]!];
+    const channels = this.getColorChannels();
+    const color = channels === undefined ? this.getRowStyles('color')?.getColor(row) ?? 0 : readChannels(channels, row);
     // A row without a color of its own has the color of its line.
-    return own[3] === 0 ? entry.color : own;
+    return (color & 255) === 0 ? entry.color : [color >>> 24, color >>> 16 & 255, color >>> 8 & 255, color & 255];
   }
 
   private getEntries(): LineEntry[] {
@@ -997,6 +1037,7 @@ export class LineScene {
   /** Only the columns of a client view keep their values. Other arrays can have been filled again. */
   private resetColumns(previous: LineColumns): void {
     const { columns } = this.options;
+    this.rowStyles.clear();
     this.widthRange = null;
     const isSameData = boundColumns.has(columns as XyColumns) && boundColumns.has(previous as XyColumns);
     if (!isSameData || columns.x !== previous.x || columns.xOrder !== previous.xOrder || columns.series !== previous.series) this.resetRows();
@@ -1070,17 +1111,17 @@ function getBaseline({ bottom, top, yMax, yScale }: LineArea, baseline: number |
   return Math.min(bottom + 1024, Math.max(top - 1024, top + (yMax - baseline) * yScale));
 }
 
-/** Range of the values above 0. */
-function getPositiveRange(values: Float32Array): readonly [min: number, max: number] {
-  let min = Infinity;
-  let max = 0;
-  for (let index = 0; index < values.length; index += 1) {
-    const value = values[index]!;
-    if (!(value > 0)) continue;
-    min = Math.min(min, value);
-    max = Math.max(max, value);
-  }
-  return max === 0 ? [Infinity, 0] : [min, max];
+/** The color of a row as in 0xRRGGBBAA. */
+function readChannels(channels: Uint8Array, row: number): number {
+  const at = row * 4;
+  return (channels[at]! << 24 | channels[at + 1]! << 16 | channels[at + 2]! << 8 | channels[at + 3]!) >>> 0;
+}
+
+/** RGBA bytes in the order of the GPU. A row without a color of its own has the color of its line. */
+function packRowColor(color: number, lineColor: LineColor, opacity: number): number {
+  if ((color & 255) === 0) return packLineColor(lineColor, opacity);
+  const alpha = Math.round(Math.min(255, Math.max(0, (color & 255) * opacity)));
+  return (color >>> 24 | color >>> 8 & 0xff00 | (color & 0xff00) << 8 | alpha << 24) >>> 0;
 }
 
 function packUnitColor([red, green, blue, alpha]: readonly [number, number, number, number]): number {
