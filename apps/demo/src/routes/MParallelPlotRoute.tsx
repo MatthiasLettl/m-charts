@@ -1486,12 +1486,12 @@ export function MParallelPlotRoute() {
                       inspectionOverlay={
                         <MParallelInspectionOverlay
                           axisViewports={axisViewports}
-                          buffers={clientDisplayBuffers ?? readyBuffers}
+                          getBuffers={() => clientDisplayBuffers ?? readyBuffers}
                           getOverlays={() => parallelOverlays}
                         />
                       }
                       brushIntervals={selectionState.brushIntervals}
-                      buffers={readyBuffers}
+                      getBuffers={() => readyBuffers}
                       getInspection={() => inspectionState}
                       lineOpacityScale={lineOpacityScale}
                       onSelectionChange={(event, source) => {
@@ -1522,7 +1522,6 @@ export function MParallelPlotRoute() {
                       onOverlaysChange={setParallelOverlays}
                       preserveDrawingBuffer={shouldPreserveWebglDrawingBufferForE2e()}
                       preselectedOverlayEnabled={preselectedOverlayEnabled}
-                      preselectedSourceIndices={readyBuffers.preselectedSourceIndices}
                       selectedHighlightCount={selectionState.selectedCount}
                       selectedVisualUpdateDelayMs={100}
                       shortcutGate={getPlotInteractionActive}
@@ -2002,7 +2001,7 @@ function MParallelEngineChart({
   onAxisViewportsChange,
   inspectionOverlay,
   brushIntervals,
-  buffers,
+  getBuffers,
   getInspection,
   lineOpacityScale = 1,
   onBrushIntervalsCancel,
@@ -2015,7 +2014,6 @@ function MParallelEngineChart({
   onSelectionChange,
   preserveDrawingBuffer = false,
   preselectedOverlayEnabled,
-  preselectedSourceIndices,
   selectedHighlightCount,
   selectedVisualUpdateDelayMs,
   shortcutGate,
@@ -2034,7 +2032,7 @@ function MParallelEngineChart({
   ) => void;
   inspectionOverlay: ReactNode;
   brushIntervals: ParallelBrushIntervals;
-  buffers: ParallelBuffers;
+  getBuffers: () => ParallelBuffers;
   getInspection: () => ParallelFastInspectionState | null;
   lineOpacityScale?: number;
   onSelectionChange: (
@@ -2056,7 +2054,6 @@ function MParallelEngineChart({
   onOverlaysChange: (overlays: readonly ParallelFastOverlayDescriptor[]) => void;
   preserveDrawingBuffer?: boolean;
   preselectedOverlayEnabled: boolean;
-  preselectedSourceIndices: Uint32Array;
   selectedHighlightCount: number;
   selectedVisualUpdateDelayMs: number;
   shortcutGate: () => boolean;
@@ -2069,8 +2066,10 @@ function MParallelEngineChart({
   ) => void;
 }) {
   const t = useTexts(getParallelTexts);
-  // React's development profiler walks changed props. Keep the potentially
-  // million-row hit list in the inspection and overlay snapshots.
+  // React's development profiler walks changed props. Keep the rows of a stream and
+  // the potentially million-row hit list in the inspection and overlay snapshots.
+  const buffers = getBuffers();
+  const { preselectedSourceIndices } = buffers;
   const inspection = getInspection();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const shellRef = useRef<HTMLDivElement | null>(null);
@@ -2577,11 +2576,11 @@ function PlotLoadingOverlay({
 
 function MParallelInspectionOverlay({
   axisViewports,
-  buffers,
+  getBuffers,
   getOverlays,
 }: {
   axisViewports: ParallelAxisViewports;
-  buffers: ParallelBuffers;
+  getBuffers: () => ParallelBuffers;
   getOverlays: () => readonly ParallelFastOverlayDescriptor[];
 }) {
   const t = useTexts(getParallelTexts);
@@ -2592,7 +2591,7 @@ function MParallelInspectionOverlay({
   if (inspection === null) return null;
   return (
     <div className="parallel-fast-inspection-overlay" data-testid="parallel-fast-inspection-overlay">
-      {renderParallelInspectionMarkers(axisViewports, buffers, inspection, t)}
+      {renderParallelInspectionMarkers(axisViewports, getBuffers(), inspection, t)}
     </div>
   );
 }
