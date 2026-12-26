@@ -17,7 +17,7 @@ import { useSteeringKeys } from './steering.ts';
 import { useLabParam } from './useLabParam.ts';
 import { useLabRun, type LabTools } from './useLabRun.ts';
 
-const LIGHTS = { few: 300_000, many: 1_000_000, most: 3_000_000 } as const;
+const LIGHTS = { few: 300_000, some: 1_000_000, many: 3_000_000, most: 10_000_000 } as const;
 type Lights = keyof typeof LIGHTS;
 
 const BALL = {
@@ -30,8 +30,8 @@ export function GlobeExperiment() {
   const { themeMode } = useThemeMode();
   const [renderer] = useDemoRenderer();
   const [isSmall] = useState(isSmallDevice);
-  const options = isSmall ? ['few', 'many'] as const : ['few', 'many', 'most'] as const;
-  const [size, setSize] = useLabParam<Lights>('lights', options);
+  const options = isSmall ? ['few', 'some'] as const : ['some', 'many', 'most'] as const;
+  const [size, setSize] = useLabParam<Lights>('lights', options, isSmall ? 'few' : 'many');
   const count = LIGHTS[size];
   const maxPlanes = isSmall ? 10_000 : 50_000;
   const [planes, setPlanes] = useState(isSmall ? 500 : 2000);

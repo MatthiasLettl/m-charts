@@ -102,17 +102,25 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
   };
   /** On the way back to the size it started with. While the globe turns, every picture does a part of it. */
   let isGoingHome = false;
+  /** Then the chart draws only as many lights as it has time for. */
+  let isTurning = false;
+  /** The chart prepares the routes while it rests, so the globe turns once its first picture has everything. */
+  let isComplete = false;
+  plot.on('metrics', ({ detail, phase }) => {
+    if (phase === 'render') isComplete ||= (JSON.parse(detail!) as { coarse: boolean }).coarse === false;
+  });
   const isMoving = () => motion === 'all' || (motion === 'planes' && planeCount > 0);
   const step = (now: number) => {
     const passed = Math.min(100, now - last) / 1000;
     last = now;
-    if (motion === 'all') {
+    if (motion === 'all' && isComplete) {
       const { viewport } = plot.commands.getStateSnapshot();
       const x = viewport.center.x - DEGREES_PER_SECOND * passed;
       const missing = isGoingHome ? (home.zoom - viewport.zoom) * Math.exp(-passed * 7) : 0;
       const zoom = isGoingHome ? home.zoom - (Math.abs(missing) < 0.005 ? 0 : missing) : viewport.zoom;
       isGoingHome &&= missing !== 0 && zoom !== home.zoom;
-      plot.commands.setViewport({ ...viewport, center: { ...viewport.center, x: x < -180 ? x + 360 : x }, zoom }, 'programmatic');
+      plot.commands.setViewport({ ...viewport, center: { ...viewport.center, x: x < -180 ? x + 360 : x }, zoom }, 'programmatic', 'preview');
+      isTurning = true;
     }
     seconds += passed;
     if (planeCount > 0) movePlanes();
@@ -176,6 +184,10 @@ export async function createGlobe({ earthHost, planeHost, ball }: { ball: HTMLEl
     reset,
     setMotion(next) {
       motion = next;
+      if (isTurning && next !== 'all') {
+        isTurning = false;
+        plot.commands.setViewport(plot.commands.getStateSnapshot().viewport, 'programmatic');
+      }
       wake();
     },
     setPlanes(next) {
