@@ -1,5 +1,8 @@
 import { createXValueReader } from './xOrder.js';
-import { createColorPacker, createFormPacker, getFormSize, hasOwnColors, hasOwnForms, ROTATION_STEPS } from './pointStyles.js';
+import { createRowPainter, type FormPainting, type RowPainting } from '../../plot-engine/core/rowKernels.js';
+import {
+  createColorPacker, createFormPacker, getColorPainting, getFormPainting, getFormSize, hasOwnColors, hasOwnForms, ROTATION_STEPS,
+} from './pointStyles.js';
 import type { FastScatterPointColumns } from './types.js';
 
 /** Fewer rows are on the GPU before the next frame. */
@@ -29,8 +32,15 @@ export function createScatterSample(columns: FastScatterPointColumns, yKeys: rea
     for (let row = 0; row < count; row += 1) picked[row] = read(starts[Math.floor(row / RUN_ROWS)]! + row % RUN_ROWS);
     return picked;
   };
-  const pack = (write: (words: Uint32Array, start: number, rows: number) => unknown) => {
+  const list = () => Uint32Array.from({ length: count }, (_, row) => starts[Math.floor(row / RUN_ROWS)]! + row % RUN_ROWS);
+  let rows: Uint32Array | undefined;
+  const pack = (painting: FormPainting | RowPainting | null, write: (words: Uint32Array, start: number, rows: number) => unknown) => {
     const words = new Uint32Array(count);
+    const painter = painting && createRowPainter(painting);
+    if (painter) {
+      painter.paintRows(rows ??= list(), words);
+      return words;
+    }
     for (const [run, start] of starts.entries()) write(words.subarray(run * RUN_ROWS, (run + 1) * RUN_ROWS), start, RUN_ROWS);
     return words;
   };
@@ -41,10 +51,10 @@ export function createScatterSample(columns: FastScatterPointColumns, yKeys: rea
       if ((activeMask[from >>> 5]! >>> (from & 31) & 1) === 0) positions[row] = Number.NaN;
     }
   }
-  const forms = hasOwnForms(columns) ? pack(createFormPacker(columns)) : null;
+  const forms = hasOwnForms(columns) ? pack(getFormPainting(columns), createFormPacker(columns)) : null;
   return {
     ids: [], x: positions, y: Object.fromEntries(yKeys.flatMap((key) => y[key] === undefined ? [] : [[key, pick(y[key])]])),
-    ...hasOwnColors(columns) && { color: new Uint8Array(pack(createColorPacker(columns)).buffer) },
+    ...hasOwnColors(columns) && { color: new Uint8Array(pack(getColorPainting(columns), createColorPacker(columns)).buffer) },
     ...forms && {
       rotationRadians: Float32Array.from(forms, (form) => (form >>> 3 & ROTATION_STEPS - 1) * (Math.PI * 2 / ROTATION_STEPS)),
       shape: Uint8Array.from(forms, (form) => form & 7), size: Float32Array.from(forms, getFormSize),

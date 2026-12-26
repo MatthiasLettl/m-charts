@@ -1,15 +1,14 @@
 import type { FastScatterClientViewEvaluation, FastScatterPointColumns } from '../../m-scatter/core/index.js';
 import type { RowStyle } from '../../client-data-view/core/rowStyles.js';
 import {
-  createColorPacker, createFormPacker, DEFAULT_FORM, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
-  getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, isPackedColor, isSameColor, packForm,
+  COLOR_COLUMNS, createColorPacker, createFormPacker, DEFAULT_FORM, FORM_COLUMNS, DEFAULT_POINT_SIZE, getColorKeys, getColorStyle, getCommonColor, getCommonForm, getFormKeys,
+  getFormStyle, getLargestSize, hasColumn, hasOwnColors, hasOwnForms, hasPainting, isPackedColor, isSameColor, packForm,
 } from '../../m-scatter/core/pointStyles.js';
 import { RampValues } from '../../m-scatter/core/rampValues.js';
 import { findLargestSize, planColors, planForms, type StylePlan } from '../../m-scatter/core/stylePlan.js';
 import { createPauses } from '../../plot-engine/core/pauses.js';
 import type { KernelNumbers } from '../../plot-engine/core/rowKernels.js';
 import { runInSlices } from '../../plot-engine/core/rowWork.js';
-import { getStylePainting } from '../../xy-plot/core/styleColumns.js';
 import { iterateWithAbort } from '../../plot-engine/core/streamSource.js';
 import { paceUploads } from '../../plot-engine-webgpu/core/upload.js';
 import { FAST_SCATTER_WEBGPU_STYLE_COMPOSE_SHADER } from './shaders.js';
@@ -133,8 +132,7 @@ export class ScatterPointStyles {
     const keys = getColorKeys(columns);
     this.hasOwnColor = hasColumn(columns, 'color');
     const style = getColorStyle(columns);
-    const isPainted = getStylePainting(columns, 'color') !== undefined || getStylePainting(columns, 'opacity') !== undefined;
-    const common = style === null ? isPainted ? null : getCommonColor(columns) : style.op === 'constant' ? unpackColor(style.value) : null;
+    const common = style === null ? hasPainting(columns, COLOR_COLUMNS) ? null : getCommonColor(columns) : style.op === 'constant' ? unpackColor(style.value) : null;
     if (common !== null) {
       this.color = common;
       return;
@@ -142,7 +140,7 @@ export class ScatterPointStyles {
     if (style === null || style.op === 'constant') {
       this.flags |= HAS_COLORS;
       const count = columns.x.length;
-      const plan = isPackedColor(columns) ? null : planColors(columns, count);
+      const plan = isPackedColor(columns) ? null : planColors(columns);
       this.colors = this.getSharedBuffer('colors', keys, plan) ?? await this.paint('colors', plan, count) ??
         await this.createWords('colors', count, createColorPacker(columns));
       this.sources.colors = { keys };
@@ -156,8 +154,7 @@ export class ScatterPointStyles {
     const keys = getFormKeys(columns);
     const style = getFormStyle(columns);
     if (style === null || style.op === 'constant') {
-      const isPainted = (['rotation', 'rotationRadians', 'shape', 'size'] as const).some((key) => getStylePainting(columns, key) !== undefined);
-      const common = style !== null ? { form: style.value, size: getLargestSize(style) } : isPainted ? null : getCommonForm(columns);
+      const common = style !== null ? { form: style.value, size: getLargestSize(style) } : hasPainting(columns, FORM_COLUMNS) ? null : getCommonForm(columns);
       if (common !== null) {
         this.form = common.form;
         this.maxPointSize = common.size;
@@ -165,7 +162,7 @@ export class ScatterPointStyles {
       }
       this.flags |= HAS_FORMS;
       const count = columns.x.length;
-      const plan = planForms(columns, count);
+      const plan = planForms(columns);
       const shared = this.getSharedBuffer('forms', keys, plan);
       if (shared !== null) this.maxPointSize = this.base!.maxPointSize;
       else {

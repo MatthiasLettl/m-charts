@@ -1,9 +1,9 @@
 import {
-  createRowPainter, createRowRunner, type KernelNumbers, type KernelRamp, type NumberKernel, type RowKernel, type RowPaint,
+  createRowPainter, createRowRunner, type KernelNumbers, type KernelRamp, type NumberKernel, type PaintSteps, type RowKernel, type RowPaint,
 } from '../../plot-engine/core/rowKernels.js';
 import type { RowWork } from '../../plot-engine/core/rowWork.js';
-import { getStylePainting, type XyStyleColumn } from '../../xy-plot/core/styleColumns.js';
-import { DEFAULT_POINT_SIZE, hasColumn, type StyleColumns } from './pointStyles.js';
+import { getColorPainting, getFormPainting } from './pointStyles.js';
+import type { FastScatterPointColumns } from './types.js';
 
 /** Rows whose rules are tested at once, in a few milliseconds. */
 const TEST_ROWS = 2 ** 22;
@@ -21,7 +21,7 @@ export type StyleLayer = {
   /** Rows without a finite value stay as they are. */
   | { readonly op: 'ramp'; readonly ramp: KernelRamp; readonly values: KernelNumbers | NumberKernel }
   /** The column has the bits. In colors, red can be the first byte. */
-  | { readonly isRedFirst?: boolean; readonly op: 'bits'; readonly values: Float32Array | Uint32Array }
+  | { readonly isRedFirst?: boolean; readonly op: 'bits'; readonly values: Uint32Array }
 );
 
 /** How the words of `createColorPacker` or `createFormPacker` follow from columns and rules, for shaders that work them out. */
@@ -32,63 +32,32 @@ export interface StylePlan {
   readonly layers: readonly StyleLayer[];
 }
 
-const toBits = (value: number): number => new Uint32Array(Float32Array.of(value).buffer)[0]!;
+const FULL_OPACITY: PaintSteps = { base: 0x3f80_0000, paints: [] };
 
 /** Null for columns that only the page can read. */
-export function planColors(columns: StyleColumns, rowCount: number): StylePlan | null {
-  const { colorFormat } = columns;
-  const read = (): StyleLayer | null => {
-    const { color } = columns;
-    if (color instanceof Uint32Array) return colorFormat === 'rgba32' && color.length >= rowCount ? { channel: 0, op: 'bits', values: color } : null;
-    if (!(color instanceof Uint8Array) || (colorFormat ?? 'rgba8') !== 'rgba8' || color.length < rowCount * 4 || color.byteOffset % 4 !== 0) return null;
-    return { channel: 0, isRedFirst: true, op: 'bits', values: new Uint32Array(color.buffer, color.byteOffset, rowCount) };
-  };
-  return createPlan([
-    planColumn(columns, 'color', 0, 0xffff_ffff, read), planColumn(columns, 'opacity', 1, toBits(1), () => readNumbers(columns, 'opacity', 1, rowCount)),
-  ], true);
+export function planColors(columns: FastScatterPointColumns): StylePlan | null {
+  const painting = getColorPainting(columns);
+  return painting && createPlan([painting, painting.fade ?? FULL_OPACITY], true, painting.isBaseRedFirst);
 }
 
 /** Null for columns that only the page can read. */
-export function planForms(columns: StyleColumns, rowCount: number): StylePlan | null {
-  const rotation = hasColumn(columns, 'rotation') ? 'rotation' : 'rotationRadians';
-  return createPlan([
-    planColumn(columns, 'shape', 0, 0, () => columns.shape instanceof Uint8Array && columns.shape.length >= rowCount
-      ? { channel: 0, op: 'ramp', ramp: AS_NUMBERS, values: columns.shape.subarray(0, rowCount) } : null),
-    planColumn(columns, rotation, 1, 0, () => readNumbers(columns, rotation, 1, rowCount)),
-    planColumn(columns, 'size', 2, toBits(DEFAULT_POINT_SIZE), () => readNumbers(columns, 'size', 2, rowCount)),
-  ], false);
+export function planForms(columns: FastScatterPointColumns): StylePlan | null {
+  const painting = getFormPainting(columns);
+  return painting && createPlan([painting.shape, painting.rotation, painting.size], false);
 }
 
-type ChannelPlan = Pick<StylePlan, 'layers'> & { readonly base: number };
-
-function createPlan(channels: readonly (ChannelPlan | null)[], isColor: boolean): StylePlan | null {
-  if (channels.includes(null)) return null;
-  const known = channels as readonly ChannelPlan[];
-  return { bases: known.map(({ base }) => base), isColor, layers: known.flatMap(({ layers }) => layers) };
-}
-
-function readNumbers(columns: StyleColumns, key: 'opacity' | 'rotation' | 'rotationRadians' | 'size', channel: number, rowCount: number): StyleLayer | null {
-  const values = columns[key];
-  return values instanceof Float32Array && values.length >= rowCount ? { channel, op: 'bits', values: values.subarray(0, rowCount) } : null;
-}
-
-const AS_NUMBERS: KernelRamp = { isClamped: true, span: 255, start: 0, to: { max: 255, min: 0, numbers: [0, 255] } };
-
-function planColumn(columns: StyleColumns, key: XyStyleColumn, channel: number, fallback: number, read: () => StyleLayer | null): ChannelPlan | null {
-  if (!hasColumn(columns, key)) return { base: fallback, layers: [] };
-  const painting = getStylePainting(columns, key);
-  if (painting === undefined) {
-    const layer = read();
-    return layer && { base: fallback, layers: [layer] };
+function createPlan(channels: readonly PaintSteps[], isColor: boolean, isRedFirst = false): StylePlan | null {
+  const layers: StyleLayer[] = [];
+  for (const [channel, { base, paints }] of channels.entries()) {
+    if (typeof base !== 'number') layers.push({ channel, isRedFirst: channel === 0 && isRedFirst, op: 'bits', values: base });
+    for (const paint of paints) {
+      if (paint.op === 'cells') return null;
+      const simple = simplify(paint.rows);
+      const rows = simple.op === 'all' ? undefined : simple;
+      layers.push(paint.op === 'formula' ? { channel, op: 'ramp', ramp: paint.ramp, rows, values: paint.number } : { ...paint, channel, rows });
+    }
   }
-  const layers: StyleLayer[] = typeof painting.base === 'number' ? [] : [{ channel, op: 'bits', values: painting.base }];
-  for (const paint of painting.paints) {
-    if (paint.op === 'cells') return null;
-    const all = simplify(paint.rows);
-    const rows = all.op === 'all' ? undefined : all;
-    layers.push(paint.op === 'formula' ? { channel, op: 'ramp', ramp: paint.ramp, rows, values: paint.number } : { ...paint, channel, rows });
-  }
-  return { base: typeof painting.base === 'number' ? painting.base : fallback, layers };
+  return { bases: channels.map(({ base }) => typeof base === 'number' ? base : 0), isColor, layers };
 }
 
 /** Leaves out tests that every row passes. */
@@ -122,7 +91,7 @@ function* measureSizes(layer: Extract<StyleLayer, { op: 'bits' | 'ramp' }>, rowC
   let largest = 0;
   for (let start = 0; start < rowCount; start += BLOCK_ROWS) {
     const end = Math.min(rowCount, start + BLOCK_ROWS);
-    if (layer.op === 'bits') largest = Math.max(largest, findLargest((layer.values as Float32Array).subarray(start, end)));
+    if (layer.op === 'bits') largest = Math.max(largest, findLargest(new Float32Array(layer.values.buffer, layer.values.byteOffset + start * 4, end - start)));
     else {
       painter!.paint(start, end, new Uint32Array(block.buffer), 0);
       largest = Math.max(largest, findLargest(block.subarray(0, end - start)));
