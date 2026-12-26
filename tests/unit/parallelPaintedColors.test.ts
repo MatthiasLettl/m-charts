@@ -27,7 +27,14 @@ const ramp = { domain: [0, 100], field: 'a', op: 'continuous', range: ['#3b82f60
 const groups = { field: 'group', op: 'categorical', values: { x: '#ff0000', y: '#00ff0080' } } as const;
 const between: ClientDataPredicate = { field: 'b', max: 60, min: 20, op: 'between' };
 const polygon: ClientDataPredicate = { op: 'pointInPolygon', points: [{ x: 10, y: 10 }, { x: 90, y: 20 }, { x: 50, y: 95 }], xField: 'a', yField: 'b' };
+const [a, b, number] = ['a', 'b', 'number'].map((field) => ({ field, op: 'field' }) as const);
+const distance = { input: { left: number!, op: 'subtract', right: { op: 'literal', value: 250 } }, op: 'abs' } as const;
 const rules: Record<string, ClientStyleRule[]> = {
+  calculated: [{
+    channels: { color: { op: 'constant', value: '#ff8800' } }, id: 'near',
+    when: { comparison: 'lt', left: distance, op: 'compare', right: { left: number!, op: 'divide', right: { op: 'literal', value: 2 } } },
+  }],
+  compared: [{ channels: { color: groups }, id: 'larger', when: { comparison: 'gt', left: a!, op: 'compare', right: b! } }],
   constant: [{ channels: { color: { op: 'constant', value: '#12345678' } }, id: 'all' }],
   faded: [{ channels: { color: groups, opacity: { op: 'constant', value: 0.4 } }, id: 'groups' }],
   groups: [{ channels: { color: groups }, id: 'groups' }],
@@ -53,7 +60,7 @@ mask[mask.length - 1]! &= 2 ** (count % 32) - 1;
 const listed = Uint32Array.from({ length: 70_000 }, () => random() * count).sort();
 
 /** How far the colors of a palette may be off, or null for colors that need more than a palette. */
-const palettes: Record<string, number | null> = { constant: 0, faded: 0, groups: 0, numbers: null, ramp: 1, rampOfSome: null, several: null, someNumbers: 0, steepRamp: null };
+const palettes: Record<string, number | null> = { calculated: 0, compared: null, constant: 0, faded: 0, groups: 0, numbers: null, ramp: 1, rampOfSome: null, several: null, someNumbers: 0, steepRamp: null };
 assert.deepEqual(Object.keys(palettes), Object.keys(rules).sort());
 
 function checkPalette(name: string, buffers: ParallelBuffers): void {
