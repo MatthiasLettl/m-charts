@@ -1,4 +1,5 @@
 import { clientRowIsActive } from '../../client-data-view/core/chartProjection.js';
+import { mixBits } from '../../plot-engine/core/mixBits.js';
 import type { ParallelBuffers, ParallelCompactNumericView } from './buffers.js';
 import type { ParallelFastAxisMetadata } from './types.js';
 
@@ -318,7 +319,7 @@ function addBucketedCandidates(
     const start = Math.floor((bucketIndex * candidates.length) / bucketCount);
     const end = Math.floor(((bucketIndex + 1) * candidates.length) / bucketCount);
     const length = Math.max(1, end - start);
-    const offset = mixRepresentativeBucket(bucketIndex, salt) % length;
+    const offset = mixBits(bucketIndex + salt) % length;
     for (let attempt = 0; attempt < length; attempt += 1) {
       const sourceIndex = candidates[start + ((offset + attempt) % length)]!;
       if (selected.has(sourceIndex)) continue;
@@ -341,7 +342,7 @@ function addBucketedSourceRange(
     const start = Math.floor((bucketIndex * recordCount) / bucketCount);
     const end = Math.floor(((bucketIndex + 1) * recordCount) / bucketCount);
     const length = Math.max(1, end - start);
-    const offset = mixRepresentativeBucket(bucketIndex, 0xa511_e9b3) % length;
+    const offset = mixBits(bucketIndex + 0xa511_e9b3) % length;
     for (let attempt = 0; attempt < length; attempt += 1) {
       const sourceIndex = start + ((offset + attempt) % length);
       if (selected.has(sourceIndex)) continue;
@@ -350,7 +351,7 @@ function addBucketedSourceRange(
       break;
     }
   }
-  const fallbackStart = mixRepresentativeBucket(recordCount, 0x63d8_35ad) % recordCount;
+  const fallbackStart = mixBits(recordCount + 0x63d8_35ad) % recordCount;
   for (
     let attempt = 0;
     addedCount < budget && attempt < recordCount;
@@ -361,15 +362,6 @@ function addBucketedSourceRange(
     add(sourceIndex);
     addedCount += 1;
   }
-}
-
-function mixRepresentativeBucket(bucketIndex: number, salt: number): number {
-  let value = (Math.imul(bucketIndex, 747_796_405) + salt) >>> 0;
-  value = Math.imul(
-    ((value >>> ((value >>> 28) + 4)) ^ value) >>> 0,
-    277_803_737,
-  ) >>> 0;
-  return ((value >>> 22) ^ value) >>> 0;
 }
 
 async function yieldToHost(): Promise<void> {

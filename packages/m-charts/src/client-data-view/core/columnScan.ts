@@ -5,7 +5,8 @@ import type { ClientDataValue } from './types.js';
 /**
  * Tests over whole columns, one block of rows at a time. Every step is a short
  * loop over numbers that stay in the first cache level, as in vectorized
- * database engines (Boncz et al., MonetDB/X100, CIDR 2005).
+ * database engines (Boncz et al., "MonetDB/X100: Hyper-Pipelining Query Execution",
+ * CIDR 2005, https://ir.cwi.nl/pub/16497).
  */
 export const BLOCK_ROWS = 2048;
 export const BLOCK_WORDS = BLOCK_ROWS / 32;

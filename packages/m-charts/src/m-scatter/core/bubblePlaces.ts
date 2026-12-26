@@ -24,8 +24,9 @@ export interface BubblePlaces {
  * Finds rows with exactly the same X and Y without sorting. A Bloom filter (1970,
  * https://doi.org/10.1145/362686.362692) first sorts out the rows that are alone
  * for sure, which are nearly all rows of most data. Its bits of one row are in
- * the same word, which takes one access to memory. Only the others get into a
- * hash table. Pauses are possible between blocks of rows.
+ * the same word, which takes one access to memory, like the blocked filters of
+ * Putze et al. (2007, https://doi.org/10.1007/978-3-540-72845-0_9). Only the
+ * others get into a hash table. Pauses are possible between blocks of rows.
  */
 export function* findBubblePlaces(
   columns: Pick<FastScatterPointColumns, 'activeMask' | 'x'>, yValues: ArrayLike<number>,
@@ -212,7 +213,7 @@ function addBlock(
   }
 }
 
-/** The bits of both values, mixed like the final step of MurmurHash3. */
+/** The bits of both values, mixed like the last steps of MurmurHash3, see `mixBits`. */
 function mix(xLow: number, xHigh: number, yLow: number, yHigh: number): number {
   let hash = Math.imul(xLow ^ Math.imul(xHigh, 0x9e37_79b1), 0x85eb_ca6b);
   hash = Math.imul(hash ^ (hash >>> 15) ^ yLow, 0xc2b2_ae35) ^ Math.imul(yHigh, 0x27d4_eb2f);

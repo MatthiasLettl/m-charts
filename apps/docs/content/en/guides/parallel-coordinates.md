@@ -90,6 +90,10 @@ counts. Every row is in the picture, and lines with a large share of the rows st
 While someone drags an axis or zooms, the chart draws from the same counts, so it stays
 fluid with 25 million rows as well.
 
+Counting rows per pair of axes and drawing these counts is also how
+[Stumpfegger and others](https://doi.org/10.1016/j.cag.2022.10.008) (2022) show billions of rows. They
+build on the binned plots of Matej Novotny and Helwig Hauser (2006).
+
 These options change that, and can only be set at creation:
 
 | Option | Default | Meaning |

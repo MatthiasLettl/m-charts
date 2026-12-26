@@ -43,9 +43,11 @@ in portions, starting with those on top, and notes which pixels are full. The gr
 these notes first and leaves out every point that would only touch full pixels. The picture is the
 same as if every point had been drawn, one after the other.
 
-Asking a coarse summary of the picture before drawing goes back to
-[Hierarchical Z-Buffer Visibility](https://doi.org/10.1145/166117.166147) (Greene, Kass and Miller,
-1993). Charts with thousands of lines work the same way, with
+The method comes from
+[Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang and others, 1997): draw what
+lies on top, keep how much it covers in coarser and coarser summaries, and ask these before drawing the
+rest. An earlier method, [Hierarchical Z-Buffer Visibility](https://doi.org/10.1145/166117.166147) (Greene,
+Kass and Miller, 1993), asks such summaries of the depth. Charts with thousands of lines work the same way, with
 [masks per pixel](https://doi.org/10.1145/237170.237207) (Greene, 1996).
 
 ## What you see with many rows

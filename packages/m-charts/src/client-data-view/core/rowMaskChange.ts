@@ -13,8 +13,8 @@ const changes = new WeakMap<RowMask, WeakMap<RowMask, RowMaskChange | null>>();
 
 /**
  * What a brush changes from one step to the next. Linked charts add and remove
- * only these rows, as crossfilter.js does, instead of counting all rows again.
- * They share the lists, so the masks must not change any more. Null when a new
+ * only these rows instead of counting all rows again, an idea from Crossfilter
+ * (https://github.com/crossfilter/crossfilter). They share the lists, so the masks must not change any more. Null when a new
  * count is as fast.
  */
 export function getRowMaskChange(previous: RowMask, next: RowMask): RowMaskChange | null {

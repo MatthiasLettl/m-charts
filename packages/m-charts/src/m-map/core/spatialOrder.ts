@@ -1,3 +1,4 @@
+import { mixBits } from '../../plot-engine/core/mixBits.js';
 import type { MapPositions } from './mercator.js';
 
 /** Rows per block. Looking at a block costs about as much as looking at one row. */
@@ -299,17 +300,11 @@ class SampleWriter {
  * repeats, such as the way back of a path or every second row of a filter.
  */
 export function pickInGroup(group: number, size: number): number {
-  return Math.floor((mixBits(group) >>> 0) / 2 ** 32 * size);
+  return Math.floor(mixBits(group) / 2 ** 32 * size);
 }
 
 /** The same for groups of two. */
 const pickOfTwo = (group: number): number => mixBits(group) >>> 31;
-
-function mixBits(value: number): number {
-  let bits = Math.imul(value ^ value >>> 16, 0x045d_9f3b);
-  bits = Math.imul(bits ^ bits >>> 16, 0x045d_9f3b);
-  return bits ^ bits >>> 16;
-}
 
 /** Whether a sample of one row of every `size` rows has this one. */
 export const isInSample = (row: number, size: number): boolean => size === 1 || row % size === pickInGroup(Math.floor(row / size), size);

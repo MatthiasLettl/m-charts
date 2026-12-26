@@ -1,7 +1,7 @@
 ---
 title: Warum es schnell ist
 description: Was zwischen deinen Spalten und dem Bild passiert, und welche Arbeit sich die Bibliothek spart.
-source: 2f8bb9227a6c
+source: ef317f1df92a
 ---
 
 10 Millionen Zeilen im Browser zu zeichnen gelingt nicht mit einem einzelnen Trick. Das meiste Tempo
@@ -46,9 +46,12 @@ zeichnet seine Zeilen deshalb in Portionen, die obersten zuerst, und merkt sich,
 Die Grafikkarte sieht dort zuerst nach und lässt jeden Punkt weg, der nur volle Pixel treffen würde. Das
 Bild ist dasselbe, als wäre jeder Punkt nacheinander gezeichnet worden.
 
-Vor dem Zeichnen eine grobe Zusammenfassung des Bildes zu fragen, geht auf
-[Hierarchical Z-Buffer Visibility](https://doi.org/10.1145/166117.166147) zurück (Greene, Kass und
-Miller, 1993). Diagramme mit Tausenden Linien arbeiten genauso, mit
+Das Verfahren stammt aus
+[Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang und andere, 1997): erst das
+Oberste zeichnen, in immer gröberen Zusammenfassungen festhalten, wie viel es verdeckt, und diese fragen,
+bevor der Rest gezeichnet wird. Ein früheres Verfahren,
+[Hierarchical Z-Buffer Visibility](https://doi.org/10.1145/166117.166147) (Greene, Kass und Miller, 1993),
+fragt solche Zusammenfassungen der Tiefe. Diagramme mit Tausenden Linien arbeiten genauso, mit
 [Masken pro Pixel](https://doi.org/10.1145/237170.237207) (Greene, 1996).
 
 ## Was du bei vielen Zeilen siehst

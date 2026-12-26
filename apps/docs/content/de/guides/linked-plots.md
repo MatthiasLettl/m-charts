@@ -1,7 +1,7 @@
 ---
 title: Verknüpfte Diagramme
 description: Lass eine Auswahl in einem Diagramm alle anderen filtern, mit Vorschau beim Ziehen und einer gemeinsam genutzten Grafikkarte.
-source: 3eabcffd4c79
+source: a1bea7b178a7
 ---
 
 `createPlotLink` verbindet Streudiagramme, Linien, Karten, Histogramme, parallele Koordinaten und
@@ -137,4 +137,5 @@ Die Arten, eine Auswahl zu kombinieren (crossfilter, intersect, union und single
 vorbereiteten Zählungen für die sofortige Vorschau folgen Ideen aus
 [Mosaic](https://idl.uw.edu/mosaic/) vom UW Interactive Data Lab. Solche Zählungen beschreiben auch
 Dominik Moritz, Bill Howe und Jeffrey Heer in [Falcon](https://doi.org/10.1145/3290605.3300924) (2019).
-Der Code von m-charts ist eigenständig.
+Bewegt sich eine Auswahl, zählen die Diagramme nur die Zeilen, die dazukommen oder wegfallen. Diese Idee
+stammt von [Crossfilter](https://github.com/crossfilter/crossfilter). Der Code von m-charts ist eigenständig.

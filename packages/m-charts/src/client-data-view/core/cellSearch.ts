@@ -73,7 +73,7 @@ const SLICE_MS = 4;
 /**
  * Groups the rows by cell, four bytes each, while the page keeps working. A
  * shape that moves then only touches the rows of cells that it enters, leaves
- * or crosses, as crossfilter.js does with sorted columns.
+ * or crosses, as Crossfilter does with sorted columns (https://github.com/crossfilter/crossfilter).
  */
 export function createCellSearch(rowCount: number, layout: CellLayout): CellSearch {
   const { cellCount } = layout;

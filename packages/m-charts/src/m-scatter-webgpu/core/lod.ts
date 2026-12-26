@@ -1,3 +1,5 @@
+import { mixBits } from '../../plot-engine/core/mixBits.js';
+
 /** @deprecated There is no such limit since 1.5. */
 export const FAST_SCATTER_WEBGPU_MAX_RENDERED_POINTS_PER_SUBPLOT = 1_000_000;
 
@@ -29,14 +31,8 @@ export function calculateFastScatterWebgpuLodPointIndex(
   const normalizedStride = Math.max(1, Math.floor(stride));
   if (normalizedStride === 1) return normalizedStart + normalizedInstanceIndex;
   const bucketIndex = Math.floor(normalizedStart / normalizedStride) + normalizedInstanceIndex;
-  let value = (Math.imul(bucketIndex, 747_796_405) + 2_891_336_453) >>> 0;
-  value = Math.imul(
-    ((value >>> ((value >>> 28) + 4)) ^ value) >>> 0,
-    277_803_737,
-  ) >>> 0;
-  value = ((value >>> 22) ^ value) >>> 0;
   return normalizedStart + normalizedInstanceIndex * normalizedStride +
-    (value % normalizedStride);
+    mixBits(bucketIndex) % normalizedStride;
 }
 
 /** @deprecated The renderer draws all points since 1.5. */

@@ -275,7 +275,7 @@ for (const [low, high] of [[-10, 20], [6.5, 12.8], [-2.8, 3.5]] as const) {
 // An area reaches from its line to the baseline, also where the view shows neither of them. An edge of the view moves with it.
 for (const [low, high] of [[1, 9], [15, 16], [-6, -5]] as const) {
   const columns = createColumns(300, 100, () => low + random() * (high - low));
-  for (const areaBaseline of [0, 5, 30, 'bottom', 'top'] as const) {
+  for (const areaBaseline of [0, 5, 30, Number.NaN, 'bottom', 'top'] as const) {
     for (const areaOpacity of [0.2, 1]) {
       const options = { areaBaseline, areaOpacity, visualizationMode: 'area', viewport: { x: range(1, 6), yByPlot: { p: range(20, 10) } } } as const;
       const scene = createScene(columns, options);

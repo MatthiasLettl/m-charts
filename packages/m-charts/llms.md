@@ -1549,6 +1549,10 @@ counts. Every row is in the picture, and lines with a large share of the rows st
 While someone drags an axis or zooms, the chart draws from the same counts, so it stays
 fluid with 25 million rows as well.
 
+Counting rows per pair of axes and drawing these counts is also how
+[Stumpfegger and others](https://doi.org/10.1016/j.cag.2022.10.008) (2022) show billions of rows. They
+build on the binned plots of Matej Novotny and Helwig Hauser (2006).
+
 These options change that, and can only be set at creation:
 
 | Option | Default | Meaning |
@@ -2599,7 +2603,8 @@ The ways to combine selections (crossfilter, intersect, union and single) and th
 counts prepared in advance for instant previews follow ideas from
 [Mosaic](https://idl.uw.edu/mosaic/) by the UW Interactive Data Lab. Such counts are also
 described in [Falcon](https://doi.org/10.1145/3290605.3300924) by Dominik Moritz, Bill Howe
-and Jeffrey Heer (2019). The code of m-charts is its own.
+and Jeffrey Heer (2019). While a brush moves, only the rows that it adds or takes away are counted, an
+idea from [Crossfilter](https://github.com/crossfilter/crossfilter). The code of m-charts is its own.
 
 ---
 
@@ -3747,9 +3752,11 @@ in portions, starting with those on top, and notes which pixels are full. The gr
 these notes first and leaves out every point that would only touch full pixels. The picture is the
 same as if every point had been drawn, one after the other.
 
-Asking a coarse summary of the picture before drawing goes back to
-[Hierarchical Z-Buffer Visibility](https://doi.org/10.1145/166117.166147) (Greene, Kass and Miller,
-1993). Charts with thousands of lines work the same way, with
+The method comes from
+[Hierarchical Occlusion Maps](https://doi.org/10.1145/258734.258781) (Zhang and others, 1997): draw what
+lies on top, keep how much it covers in coarser and coarser summaries, and ask these before drawing the
+rest. An earlier method, [Hierarchical Z-Buffer Visibility](https://doi.org/10.1145/166117.166147) (Greene,
+Kass and Miller, 1993), asks such summaries of the depth. Charts with thousands of lines work the same way, with
 [masks per pixel](https://doi.org/10.1145/237170.237207) (Greene, 1996).
 
 ### What you see with many rows

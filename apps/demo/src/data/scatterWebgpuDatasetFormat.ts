@@ -412,6 +412,7 @@ const COLOR_VALUES: Record<string, number> = {
   '#EA580C': 0xea580c,
 };
 
+/** Mulberry32 by Tommy Ettinger, which is in the public domain: https://gist.github.com/tommyettinger/46a874533244883189143505d203312c */
 function createRandom(seed: number): () => number {
   let state = seed >>> 0;
   return () => {

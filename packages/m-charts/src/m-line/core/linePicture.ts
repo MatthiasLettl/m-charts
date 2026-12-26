@@ -263,7 +263,9 @@ export class LinePicture {
   private getYRange(): readonly [low: number, high: number] {
     const { areaBaseline, layers, yRange: [low, high] } = this.content;
     if (!layers.some(({ hasArea }) => hasArea)) return [low, high];
-    return areaBaseline === 'bottom' ? [-Infinity, high] : areaBaseline === 'top' ? [low, Infinity] : [Math.min(low, areaBaseline), Math.max(high, areaBaseline)];
+    if (areaBaseline === 'bottom') return [-Infinity, high];
+    if (areaBaseline === 'top') return [low, Infinity];
+    return [areaBaseline < low ? areaBaseline : low, areaBaseline > high ? areaBaseline : high];
   }
 
   /** An edge of the view moves with it, so the picture fills everything up to its own edge. */

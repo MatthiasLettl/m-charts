@@ -3,8 +3,11 @@
  * marks cover completely. The image is the same as with all marks in the order
  * of their rows, but the work depends on the pixels and not on the rows.
  *
- * It is occlusion culling with a hierarchy of covered pixels as in Greene et al.
- * 1993 (https://doi.org/10.1145/166117.166147), with opacity instead of depth.
+ * It is occlusion culling as in Zhang et al., "Visibility Culling using Hierarchical
+ * Occlusion Maps", SIGGRAPH 1997, https://doi.org/10.1145/258734.258781: what lies
+ * on top comes first, and a pyramid of its opacity tells what else can be seen.
+ * Before, Greene et al. used a pyramid of depths ("Hierarchical Z-Buffer Visibility",
+ * SIGGRAPH 1993, https://doi.org/10.1145/166117.166147).
  */
 
 /** A pixel is covered when less than half a step of an 8 bit color can still show through. */

@@ -248,7 +248,8 @@ The ways to combine selections (crossfilter, intersect, union and single) and th
 counts prepared in advance for instant previews follow ideas from
 [Mosaic](https://idl.uw.edu/mosaic/) by the UW Interactive Data Lab. Such counts are also
 described in [Falcon](https://doi.org/10.1145/3290605.3300924) by Dominik Moritz, Bill Howe
-and Jeffrey Heer (2019). The code of m-charts is its own.
+and Jeffrey Heer (2019). While a brush moves, only the rows that it adds or takes away are counted, an
+idea from [Crossfilter](https://github.com/crossfilter/crossfilter). The code of m-charts is its own.
 
 ## Linked plots
 
