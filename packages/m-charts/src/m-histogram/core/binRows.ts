@@ -145,8 +145,8 @@ export function createNumberBins(values: NumberColumn, means: CountMeans): BinRo
 
 /** The rows in the bins of one subplot, whichever rows are hidden or marked. */
 export class BinRows {
-  /** The last counts, and those of all rows without colors. Bins with the same rows and more have them as well. */
-  private last: { all: KnownCounts | null; counts: KnownCounts | null } = { all: null, counts: null };
+  /** The last counts, and those of all rows with and without colors. Bins with the same rows and more have them as well. */
+  private last: Record<'all' | 'colored' | 'counts', KnownCounts | null> = { all: null, colored: null, counts: null };
   private missing: BinRows | null = null;
 
   /** A chart that shows the counts also needs what `measure` finds out. */
@@ -157,9 +157,9 @@ export class BinRows {
 
   /** The counts of these rows, or else the last ones. */
   private getKnown(rows: Pick<CountedRows, 'colors' | 'mask'>): KnownCounts | null {
-    const { all, counts } = this.last;
+    const { all, colored, counts } = this.last;
     const { length } = this.values;
-    return [counts, all].find((known) => known !== null && this.isSame(known, rows)) ?? (counts !== null && counts.rowCount <= length ? counts : null);
+    return [counts, all, colored].find((known) => known !== null && this.isSame(known, rows)) ?? (counts !== null && counts.rowCount <= length ? counts : null);
   }
 
   /** The rows start with those of `earlier`, whose counts can still be missing. */
@@ -283,9 +283,9 @@ export class BinRows {
 
   private keep(rows: CountedRows, counted: BinCounts): BinCounts {
     const rowCount = this.values.length;
-    const known: KnownCounts = { counted, rowCount, rows };
-    if ((this.last.counts?.rowCount ?? 0) <= rowCount) this.last.counts = known;
-    if (rows.mask === null && !rows.colors?.classes && (this.last.all?.rowCount ?? 0) <= rowCount) this.last.all = known;
+    for (const key of ['counts', ...(rows.mask === null ? [rows.colors?.classes ? 'colored' : 'all'] as const : [])] as const) {
+      if ((this.last[key]?.rowCount ?? 0) <= rowCount) this.last[key] = { counted, rowCount, rows };
+    }
     return counted;
   }
 
