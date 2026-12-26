@@ -2,7 +2,6 @@ import { Check, ChevronsUp, Copy, Gauge, RotateCcw, SlidersHorizontal, TriangleA
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 
 import { Button } from '../../components/ui/button.tsx';
-import { createLazyIndexedArray } from '../../data/identity.ts';
 import { loadSwarm } from '../../data/lab/loadLabRows.ts';
 import { drawsOnCpu, isSmallDevice } from '../../data/loadTable.ts';
 import { useTexts } from '../../intl/LanguageProvider.tsx';
@@ -10,9 +9,11 @@ import { getLabTexts, type LabTexts } from '../../intl/texts/lab.ts';
 import { cn } from '../../lib/utils.ts';
 import { shortenGpuName } from '../../state/demoGpu.ts';
 import { useDemoRenderer } from '../../state/demoRenderer.ts';
+import { getLargeSizes } from '../../state/demoRows.ts';
 import { useThemeMode } from '../../theme/ThemeModeProvider.tsx';
 import { createCrashGuard } from './deviceTest/crashGuard.ts';
 import { describeHeadline, describeNotes, formatMs, writeReport, type DeviceInfo } from './deviceTest/describeReport.ts';
+import { describeSwarm } from './deviceTest/describeSwarm.ts';
 import { GraphicsLostError, measureScreen, measureStep, until } from './deviceTest/measureStep.ts';
 import { runDeviceTest, type Step, type StepResult, type StopReason, type TestReport } from './deviceTest/runDeviceTest.ts';
 import { LabChoice } from './LabControls.tsx';
@@ -23,15 +24,17 @@ import { useLabParam } from './useLabParam.ts';
 import { findWebgpuProblem, IN_SOFTWARE, NOT_STARTED } from './webgpuAdapter.ts';
 import { isMemoryError, useLabRun, type LabRun, type LabTools, type PlotInfo } from './useLabRun.ts';
 
-const LEVELS = [1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000] as const;
+const LEVELS = [1_000_000, 2_500_000, 5_000_000, 10_000_000, 25_000_000, 50_000_000, 100_000_000] as const;
 /** Only after asking, as they need a lot of memory. */
-const HUGE_LEVELS = [50_000_000, 100_000_000, 250_000_000] as const;
+const HUGE_LEVELS = [250_000_000, 500_000_000, 1_000_000_000] as const;
+/** The largest one that fits into a texture of WebGL2. */
+const MAX_WEBGL_COUNT = HUGE_LEVELS[0];
 const SMALL_LEVELS = [200_000, 500_000, 1_000_000, 2_500_000, 5_000_000] as const;
 /** Without a graphics card the page stands still for each picture, so these are small enough to cancel at any time. */
 const CPU_LEVELS = [1000, 2000, 5000, 10_000, 20_000, 50_000, 100_000] as const;
 const LOOKS = ['points', 'density'] as const;
-/** The least it takes: coordinates and colors, in the page and on the graphics card. */
-const BYTES_PER_POINT = 24;
+/** The least it takes: coordinates and lights, in the page and on the graphics card. */
+const BYTES_PER_POINT = 10;
 
 type Phase = 'cause' | 'levels' | 'repeat';
 interface Running {
@@ -79,12 +82,18 @@ export function DeviceTestExperiment() {
 
   // Behind the words, while no test runs.
   const create = useCallback(async (host: HTMLElement, { fail, meter, signal }: LabTools): Promise<LabRun & { readonly sky: Sky }> => {
-    const { color, x, y } = await loadSwarm(drawsOnCpu() ? 30_000 : 300_000, themeMode === 'dark', signal);
+    const swarm = describeSwarm(await loadSwarm(drawsOnCpu() ? 30_000 : 300_000, signal), themeMode === 'dark');
     const sky = await createSky(host, {
-      canvasLabel: '', columns: { color, colorFormat: 'rgba32', ids: createLazyIndexedArray(x.length, String), x, y: { y } }, fail, meter,
+      ...swarm, canvasLabel: '', fail, meter,
       opacityScale: 0.3, pointSizeScale: 0.4, radius: 0.9, renderer, signal, theme: getSkyTheme(themeMode),
     });
-    return { dispose: sky.dispose, info: sky.plot.getDiagnostics(), sky };
+    return {
+      dispose() {
+        sky.dispose();
+        swarm.clientView.view.dispose();
+      },
+      info: sky.plot.getDiagnostics(), sky,
+    };
   }, [renderer, themeMode]);
   const session = useLabRun(create);
   const { failure, hostRef, meter, restart, run } = session;
@@ -117,7 +126,7 @@ export function DeviceTestExperiment() {
     const screenMs = await measureScreen(signal);
     // Without the graphics card, the comparison would draw for minutes.
     const other = info.renderer === 'webgpu' ? (drawsOnCpu() ? IN_SOFTWARE : null) : await until(findWebgpuProblem(), signal).catch(() => NOT_STARTED);
-    const hasOtherRenderer = other === null || (other === IN_SOFTWARE && isSoftware);
+    const canCompare = other === null || (other === IN_SOFTWARE && isSoftware);
     // The controls of the running test have their place by now. All levels get the same size, also when the bars of a phone come or go.
     const frame = stage.parentElement!;
     // In low windows the picture gets the room.
@@ -138,7 +147,8 @@ export function DeviceTestExperiment() {
       gpu: shortenGpuName(info.gpu), info, isSoftware, looks, pixels, renderer: info.renderer,
     };
     const report = last !== null ? { ...last.report, end: signal.reason as StopReason } : await runDeviceTest({
-      before, counts, hasOtherRenderer, screenMs, signal,
+      before, counts, screenMs, signal,
+      hasOtherRenderer: (count) => canCompare && (info.renderer !== 'webgpu' || count <= MAX_WEBGL_COUNT),
       explain: (error) => (isMemoryError(error) ? 'memory' : error instanceof GraphicsLostError ? 'lost' : 'failed'),
       async measure(step, stepSignal) {
         guard.enter(step.count);
@@ -171,7 +181,8 @@ export function DeviceTestExperiment() {
   const levels = isSoftware ? CPU_LEVELS : isSmall ? SMALL_LEVELS : LEVELS;
   const lastCount = done?.report.steps.at(-1)?.count;
   // The levels only belong together when everything else stays the same.
-  const canGoOn = done?.report.end === 'top' && done.report.later === null && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
+  const mostCount = Math.max(MAX_WEBGL_COUNT, info?.renderer === 'webgpu' ? getLargeSizes().at(-1) ?? 0 : 0);
+  const canGoOn = globalThis.crossOriginIsolated && done?.report.end === 'top' && done.report.later === null && !isSmall && lastCount === LEVELS.at(-1) && done.device.renderer === (info ?? done.device.info).renderer && done.device.looks === looks;
   return (
     <Stage
       background={toCssColor(SKY[themeMode])}
@@ -238,7 +249,8 @@ export function DeviceTestExperiment() {
                   isChangingRef.current = true;
                   setDone(null);
                 }}
-                onMore={canGoOn ? () => void start(HUGE_LEVELS, done.report.steps) : null}
+                mostCount={mostCount}
+                onMore={canGoOn ? () => void start(HUGE_LEVELS.filter((count) => count <= mostCount), done.report.steps) : null}
                 report={done.report}
                 t={t}
               />
@@ -277,8 +289,8 @@ function LiveResults({ results, t }: { results: readonly StepResult[]; t: LabTex
   );
 }
 
-function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
-  device: DeviceInfo; isReady: boolean; onAgain: () => void; onChange: () => void; onMore: (() => void) | null; report: TestReport; t: LabTexts;
+function Result({ device, isReady, mostCount, onAgain, onChange, onMore, report, t }: {
+  device: DeviceInfo; isReady: boolean; mostCount: number; onAgain: () => void; onChange: () => void; onMore: (() => void) | null; report: TestReport; t: LabTexts;
 }) {
   const [isCopied, setIsCopied] = useState(false);
   const text = useMemo(() => writeReport(report, device, t), [device, report, t]);
@@ -342,7 +354,7 @@ function Result({ device, isReady, onAgain, onChange, onMore, report, t }: {
         </Button>
         {onMore === null ? null : (
           <Button data-testid="lab-test-more" disabled={!isReady} onClick={onMore} variant="outline">
-            <ChevronsUp aria-hidden="true" />{t('Go on to 250 million (at least {$gigabytes :number} GB of memory)', { gigabytes: 250_000_000 * BYTES_PER_POINT / 1e9 })}
+            <ChevronsUp aria-hidden="true" />{t('Go on to {$count} (at least {$gigabytes :number} GB of memory)', { count: t.compact(mostCount), gigabytes: mostCount * BYTES_PER_POINT / 1e9 })}
           </Button>
         )}
         <Button disabled={!isReady} onClick={onAgain} variant="outline"><RotateCcw aria-hidden="true" />{t('Test again')}</Button>

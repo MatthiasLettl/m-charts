@@ -12,7 +12,7 @@ import { createRandom } from '../../apps/demo/src/data/lab/random.ts';
 import { createRangeMask, findRow, RIDE_DOMAINS, wallRideMaker } from '../../apps/demo/src/data/lab/rides.ts';
 import { createStarCounter, describeRule, kelvinCounter, type Rule, TRIANGLE } from '../../apps/demo/src/data/lab/rules.ts';
 import { createSensors, SENSOR_KEYS, SENSOR_RANGE } from '../../apps/demo/src/data/lab/sensors.ts';
-import { swarmMaker } from '../../apps/demo/src/data/lab/swarm.ts';
+import { SWARM_GRID, swarmMaker } from '../../apps/demo/src/data/lab/swarm.ts';
 import { CHUNK_ROWS, makeRows } from '../../apps/demo/src/data/rowMaker.ts';
 import { placeBox } from '../../apps/demo/src/routes/lab/billion/starPicture.ts';
 
@@ -61,10 +61,19 @@ assert.ok(color.every((value, row) => value === palette[KELVIN.indexOf(stars.kel
 
 // The rows for the device test need no sorting, and there are exactly as many as asked for.
 for (const count of [1000, 700_001]) {
-  const swarm = makeRows(swarmMaker, { rows: count, seeds: { color, x: stars.x, y: stars.y } });
-  assert.deepEqual([swarm.x.length, swarm.y.length, swarm.color.length], [count, count, count]);
+  const light = Uint8Array.from(stars.kelvin, (kelvin) => KELVIN.indexOf(kelvin) >> 1);
+  const swarm = makeRows(swarmMaker, { rows: count, seeds: { light, x: stars.x, y: stars.y } });
+  assert.deepEqual([swarm.x.length, swarm.y.length, swarm.light.length], [count, count, count]);
   assert.ok(isSorted(swarm.x));
-  assert.ok(swarm.color.every((color) => color !== 0));
+  // Two bytes hold the farthest star, and its place is right to a step of the grid.
+  const { middle, steps } = SWARM_GRID;
+  if (count > stars.x.length) {
+    for (const [row, copy] of [[0, 0], [stars.x.length - 1, Math.floor((stars.x.length - 1) * count / stars.x.length)]] as const) {
+      assert.ok(Math.abs(swarm.y[copy]! - (middle + steps * stars.y[row]!)) <= 1);
+      assert.equal(swarm.light[copy], light[row]);
+    }
+    assert.ok(Math.abs(swarm.x.at(-1)! - (middle + steps * stars.x.at(-1)!)) <= 1 && Math.abs(swarm.x[0]! - (middle + steps * stars.x[0]!)) < steps);
+  }
 }
 
 // All three looks of a rule agree about the stars that they change.
