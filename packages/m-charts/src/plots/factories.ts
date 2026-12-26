@@ -48,7 +48,7 @@ export type ParallelPlotInstance = ParallelInstance & Omit<RendererInfo, 'getDia
 export async function createScatterPlot(host: HTMLElement, options: ScatterPlotOptions): Promise<ScatterPlotInstance> {
   const { renderer, signal, ...rest } = options;
   const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
-  return mountPlot<ScatterInstance>({ renderer, signal },
+  return mountPlot<ScatterInstance>({ renderer, signal }, settings.columns,
     () => createScatterWebgpuPlot(host, settings),
     () => {
       const { columns, packedStyles, indexedStyle } = settings;
@@ -66,7 +66,7 @@ export async function createScatterPlot(host: HTMLElement, options: ScatterPlotO
 /** Lines and filled areas over a shared X axis. */
 export async function createLinePlot(host: HTMLElement, options: LinePlotOptions): Promise<LinePlotInstance> {
   const { renderer, signal, ...settings } = options;
-  return mountPlot<LineInstance>({ renderer, signal },
+  return mountPlot<LineInstance>({ renderer, signal }, settings.columns,
     () => createLineWebgpuPlot(host, settings),
     () => createLineGl(host, settings),
   );
@@ -75,7 +75,7 @@ export async function createLinePlot(host: HTMLElement, options: LinePlotOptions
 /** Points, paths and directions on a map, with or without a basemap below. */
 export async function createMapPlot(host: HTMLElement, options: MapPlotOptions): Promise<MapPlotInstance> {
   const { renderer, signal, ...settings } = options;
-  return mountPlot<MapInstance>({ renderer, signal },
+  return mountPlot<MapInstance>({ renderer, signal }, settings.columns,
     () => createMapWebgpuPlot(host, settings),
     () => createMapGl(host, settings),
   );
@@ -84,7 +84,7 @@ export async function createMapPlot(host: HTMLElement, options: MapPlotOptions):
 export async function createHistogramPlot(host: HTMLElement, options: HistogramPlotOptions): Promise<HistogramPlotInstance> {
   const { renderer, signal, ...rest } = options;
   const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
-  const plot = await mountPlot<HistogramInstance>({ renderer, signal },
+  const plot = await mountPlot<HistogramInstance>({ renderer, signal }, settings.columns,
     () => {
       // Expose the same aggregation counters on both renderers.
       const gpu = createHistogramWebgpuPlot(host, settings);
@@ -107,7 +107,7 @@ export async function createHistogramPlot(host: HTMLElement, options: HistogramP
 export async function createParallelPlot(host: HTMLElement, options: ParallelPlotOptions): Promise<ParallelPlotInstance> {
   const { renderer, signal, ...rest } = options;
   const settings = { ...rest, aggregationBackend: rest.aggregationBackend ?? 'auto' };
-  const plot = await mountPlot<ParallelInstance>({ renderer, signal },
+  const plot = await mountPlot<ParallelInstance>({ renderer, signal }, settings.buffers,
     () => createParallelWebgpuPlot(host, settings),
     () => mountParallelGl(host, settings),
   );

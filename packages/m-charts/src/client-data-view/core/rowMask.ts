@@ -19,7 +19,7 @@ function lastWordBits(rowCount: number): number {
 export function createFullRowMask(rowCount: number): RowMask {
   const mask = new Uint32Array(rowMaskLength(rowCount)).fill(0xffff_ffff);
   if (mask.length > 0) mask[mask.length - 1] = lastWordBits(rowCount);
-  return mask;
+  return setRowMaskCount(mask, rowCount);
 }
 
 export function createRowMask(rows: Uint32Array | readonly number[], rowCount: number): RowMask {
@@ -70,6 +70,12 @@ export function getRowMaskCount(mask: RowMask): number {
   let count = counts.get(mask);
   if (count === undefined) counts.set(mask, count = countRowMask(mask));
   return count;
+}
+
+/** Remembers the count of a mask that no longer changes, for whoever knows it already. */
+export function setRowMaskCount(mask: RowMask, count: number): RowMask {
+  counts.set(mask, count);
+  return mask;
 }
 
 export function isRowMaskEmpty(mask: RowMask): boolean {

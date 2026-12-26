@@ -4,7 +4,7 @@ import {
   type LineCounting, type RowKernel, type RowPacking, type RowPainting, type RowWriting,
 } from './rowKernelProgram.js';
 import { ROW_KERNELS_WASM_BASE64 } from './rowKernelsBinary.js';
-import { runOnThreads } from './rowKernelThreads.js';
+import { prepareThreads, runOnThreads } from './rowKernelThreads.js';
 
 export {
   BINARY_STEPS, KERNEL_ROWS, UNARY_STEPS, type KernelEntries, type KernelNumbers, type KernelZones, type LineCounting, type NumberKernel,
@@ -69,6 +69,14 @@ function createKernels(module: WebAssembly.Module): Kernels {
 /** Whether this browser can run kernels at all. */
 export function hasRowKernels(): boolean {
   return getKernels() !== null;
+}
+
+/**
+ * Starts threads for these columns before the first job, which would otherwise run on one core.
+ * Resolves when they can help, or at once when they never will.
+ */
+export function prepareRowKernels(columns: Iterable<unknown>): Promise<void> {
+  return prepareThreads(columns, getKernels);
 }
 
 export interface KernelResult {
